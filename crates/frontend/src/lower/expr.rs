@@ -41,13 +41,35 @@ impl<'a> FnCx<'a> {
     /// The ops made from here on point at `n` in the source.
     #[inline]
     pub(super) fn locate(&mut self, b: &mut Builder, source: u32, n: NodeId) {
-        if self.last_loc == n {
+        if self.last_loc == n && self.last_exp_loc.is_none() {
             return;
         }
         self.last_loc = n;
+        self.last_exp_loc = None;
         let span = self.tree.span(n);
         let loc = b.loc_tokens(source, span.start_index().value() as u32, span.end_index().value() as u32);
         b.set_loc(Some(loc));
+    }
+
+    /// Sets the builder location for core node `id`: when `id` was synthesized from a `Code` expansion,
+    /// attaches `loc(callsite("<expansions.dk>":line:col to end_line:end_col at <caller>))`; otherwise
+    /// uses the fast `locate()` path with a single predicted branch.
+    #[inline]
+    pub(super) fn locate_core(&mut self, b: &mut Builder, source: u32, id: CoreId, at: NodeId) {
+        if let Some(exp) = self.core.exp_loc(id) {
+            if self.last_loc == at && self.last_exp_loc == Some(exp) {
+                return;
+            }
+            self.last_loc = at;
+            self.last_exp_loc = Some(exp);
+            let span = self.tree.span(at);
+            let caller = b.loc_tokens(source, span.start_index().value() as u32, span.end_index().value() as u32);
+            let exp_loc = b.loc_range(self.s.expansions.path(), exp.line, exp.col, exp.end_line, exp.end_col);
+            let callsite = b.loc_callsite(exp_loc, caller);
+            b.set_loc(Some(callsite));
+        } else {
+            self.locate(b, source, at);
+        }
     }
 
     /// The slots of the locals assigned after they are declared (and the counters of loops that are `cf` blocks), and
@@ -246,7 +268,7 @@ impl<'a> FnCx<'a> {
         let core = self.core;
         let node = core.node(id);
         let (at, ty) = (node.at, node.ty);
-        self.locate(b, source, at);
+        self.locate_core(b, source, id, at);
         match &node.kind {
             Kind::Unit => Ok(None),
             Kind::Int(v) => Ok(self.ir(lw, at, ty)?.map(|t| b.const_int(t, *v))),
@@ -628,6 +650,21 @@ impl<'a> FnCx<'a> {
                 b.br(targets.next, &[]);
                 Ok(None)
             }
+            Kind::Assert { cond, msg } => {
+                let Some(cond_v) = self.lower(lw, b, source, *cond)? else {
+                    return Err(self.not_yet(at, "an assert condition of no value"));
+                };
+                let (tmpl, vals) = self.lower_trap_msg(lw, b, source, at, *msg, "assertion failed")?;
+                self.locate_core(b, source, id, at);
+                b.assert(cond_v, &tmpl, &vals, &[]);
+                Ok(None)
+            }
+            Kind::Panic { msg } => {
+                let (tmpl, vals) = self.lower_trap_msg(lw, b, source, at, *msg, "explicit panic")?;
+                self.locate_core(b, source, id, at);
+                b.panic(&tmpl, &vals, &[]);
+                Ok(None)
+            }
             Kind::Return(v) => {
                 let values: SmallVec<[Value; 1]> = match v {
                     Some(v) => self.lower(lw, b, source, *v)?.into_iter().collect(),
@@ -639,6 +676,57 @@ impl<'a> FnCx<'a> {
                 Ok(None)
             }
         }
+    }
+
+    /// Builds the DIL [`Template`] and runtime operand list for `cf.assert` / `cf.panic`.
+    /// Constant byte strings lower directly to literal templates; runtime `str` / `Slice(u8)` values
+    /// extract `(ptr, len)` for `{(%ptr, %len):str}`.
+    fn lower_trap_msg(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        msg: Option<CoreId>,
+        default_text: &str,
+    ) -> Result<(dark_lang_dil::parser::ir::template::Template, SmallVec<[Value; 2]>), String> {
+        use dark_lang_dil::parser::ir::template::{Spec, Template};
+        let Some(m) = msg else {
+            return Ok((Template::new().text(default_text), SmallVec::new()));
+        };
+        let node = self.core.node(m);
+        match &node.kind {
+            Kind::Bytes(bytes) => {
+                let text = String::from_utf8_lossy(bytes);
+                return Ok((Template::new().text(&text), SmallVec::new()));
+            }
+            Kind::Const(CtValue::Bytes(bytes)) => {
+                let text = String::from_utf8_lossy(bytes);
+                return Ok((Template::new().text(&text), SmallVec::new()));
+            }
+            _ => {}
+        }
+        let m_ty = self.concrete(node.ty);
+        let Some(v) = self.lower(lw, b, source, m)? else {
+            return Ok((Template::new().text(default_text), SmallVec::new()));
+        };
+        let slice_val = if matches!(self.s.types.get(m_ty), Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.slice) {
+            v
+        } else if let Some((_, h, _)) = self.record(m_ty)
+            && let Some(only) = h.fields.iter().find(|f| !f.compile_time)
+        {
+            if self.transparent(h) {
+                v
+            } else {
+                let fname = self.s.stores.identifiers().get(only.name);
+                b.struct_extract(v, fname)
+            }
+        } else {
+            return Err(self.not_yet(at, "an assert/panic message that is not `str` or `Slice(u8)`"));
+        };
+        let ptr = b.struct_extract(slice_val, "ptr");
+        let len = b.struct_extract(slice_val, "len");
+        Ok((Template::new().value(Spec::Str), smallvec::smallvec![ptr, len]))
     }
 
     /// A local's value: its SSA value, or its slot's.
@@ -804,7 +892,7 @@ impl<'a> FnCx<'a> {
                 Arg::Type(_) => {}
             }
         }
-        self.locate(b, source, at);
+        self.locate_core(b, source, id, at);
         let result: SmallVec<[Ty; 1]> = self.ir(lw, at, core.node(id).ty)?.into_iter().collect();
         let out = b.op("func.call").operands(&values).results(&result).attr("callee", Attr::sym(name)).build();
         let ret = out.iter().next().copied();

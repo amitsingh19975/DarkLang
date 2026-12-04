@@ -673,6 +673,7 @@ impl Lowerer {
             scratch: FastMap::default(),
             affine_depth: 0,
             last_loc: NodeId::INVALID,
+            last_exp_loc: None,
         };
         // a computed argument (section 3) is a function of no parameters whose body is its expression
         let comptime = entity.kind == EntityKind::Comptime;
@@ -804,6 +805,7 @@ static EMPTY: std::sync::LazyLock<crate::desugar::core::Body> = std::sync::LazyL
     args: Vec::new(),
     items: Vec::new(),
     fields: Vec::new(),
+    exp_locs: Vec::new(),
     root: crate::desugar::core::CoreId(0),
 });
 
@@ -839,6 +841,8 @@ pub(super) struct FnCx<'a> {
     pub(super) scratch: FastMap<Ty, Value>,
     /// Last AST node passed to `locate()`, avoiding duplicate `b.loc_tokens` calls for adjacent core nodes.
     pub(super) last_loc: NodeId,
+    /// Last expansion-file range passed to `locate_core()`, avoiding duplicate `b.loc_callsite` calls.
+    pub(super) last_exp_loc: Option<crate::comptime::expansion::ExpansionRange>,
 }
 
 /// Where a local lives.

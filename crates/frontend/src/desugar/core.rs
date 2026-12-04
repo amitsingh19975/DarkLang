@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use dark_lang_common::value_store::IdentifierId;
 
+use crate::comptime::expansion::ExpansionRange;
 use crate::comptime::value::{CtKeyPath, CtValue};
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::syntax::NodeId;
@@ -58,11 +59,24 @@ pub struct Body {
     pub items: Vec<CoreId>,
     /// Flat pool of `Place` field projection chains indexed by [`CoreRange`].
     pub fields: Vec<IdentifierId>,
+    /// Sparse sorted expansion-file ranges for core nodes emitted from `Code` expansions (empty for normal bodies).
+    pub exp_locs: Vec<(CoreId, ExpansionRange)>,
     /// The body: a `Block` that returns with `Return`, or a `Return` of the value (an expression body, a computed one).
     pub root: CoreId,
 }
 
 impl Body {
+    /// Returns the expansion-file range for `id` if it was emitted from a `Code` expansion.
+    #[inline]
+    pub fn exp_loc(&self, id: CoreId) -> Option<ExpansionRange> {
+        if self.exp_locs.is_empty() {
+            return None;
+        }
+        self.exp_locs
+            .binary_search_by_key(&id.0, |&(k, _)| k.0)
+            .ok()
+            .map(|i| self.exp_locs[i].1)
+    }
     #[inline]
     pub fn node(&self, id: CoreId) -> &Node {
         &self.nodes[id.0 as usize]
@@ -229,6 +243,10 @@ pub enum Kind {
     Counted { id: LoopId, var: LocalId, start: CoreId, end: CoreId, step: i128, inclusive: bool, body: CoreId, exits: bool },
     Break { to: LoopId, value: Option<CoreId> },
     Continue(LoopId),
+    /// `builtin.assert(cond, msg)` — traps with `msg` when `cond` is false (`cf.assert`).
+    Assert { cond: CoreId, msg: Option<CoreId> },
+    /// `builtin.panic(msg)` — unconditional trap with `msg` (`cf.panic`).
+    Panic { msg: Option<CoreId> },
     Return(Option<CoreId>),
     /// Not reached (after an exhaustive `match`'s arms).
     Unreachable,

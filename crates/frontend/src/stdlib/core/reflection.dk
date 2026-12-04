@@ -527,11 +527,11 @@ extend VariantsInfo {
 extend $F where F.Info is .function(_) {
     /// Tuple type of the function's parameter types (usable with `...args: F.Params`).
     @compiler(Type.fn_params)
-    Params :: type
+    Params : type
 
     /// Return type of the function (`()` for void functions).
     @compiler(Type.fn_result)
-    Result :: type
+    Result : type
 }
 
 /** Implement after when we declare basic syntax like match

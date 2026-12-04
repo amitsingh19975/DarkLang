@@ -230,14 +230,12 @@ impl<'a> Checker<'a> {
             }
             return Ok(Some((Arranged::Variadic { v_idx, pre, pack, post }, h)));
         }
-        // Non-variadic function: cannot accept `...` spread arguments.
-        if vals.iter().any(|&(a, _)| {
-            let expr = if t.kind(a) == K::NamedArg { t.child(a, 1) } else { a };
-            t.kind(expr) == K::Spread
-        }) {
+        // Named arguments cannot be `...` spreads.
+        if vals.iter().any(|&(a, _)| t.kind(a) == K::NamedArg && t.kind(t.child(a, 1)) == K::Spread) {
             return Ok(None);
         }
-        if !has_named {
+        let has_spread = vals.iter().any(|&(a, _)| t.kind(a) == K::Spread);
+        if !has_named && !has_spread {
             if vals.len() == h.params.len() {
                 return Ok(Some((Arranged::Borrowed(vals), h)));
             }
@@ -251,8 +249,33 @@ impl<'a> Checker<'a> {
             }
             return Ok(Some((Arranged::Owned(out), h)));
         }
-        let t = self.tree;
-        let positional: SmallVec<[(NodeId, Val); 4]> = vals.iter().copied().filter(|&(a, _)| t.kind(a) != K::NamedArg).collect();
+        let mut positional = SmallVec::<[(NodeId, Val); 4]>::new();
+        for &(a, v) in vals {
+            if t.kind(a) == K::NamedArg {
+                continue;
+            }
+            if t.kind(a) == K::Spread {
+                match v {
+                    Val::Array(arr) => {
+                        let elems: SmallVec<[NodeId; 4]> = t.nodes(arr).collect();
+                        for e in elems {
+                            positional.push((e, self.value(e)?));
+                        }
+                    }
+                    Val::Typed(ty) => {
+                        let Some((elem_ty, count)) = self.array_parts(ty) else {
+                            return Ok(None);
+                        };
+                        for _ in 0..count as usize {
+                            positional.push((a, Val::Typed(elem_ty)));
+                        }
+                    }
+                    _ => return Ok(None),
+                }
+            } else {
+                positional.push((a, v));
+            }
+        }
         if positional.len() > h.params.len() {
             return Ok(None);
         }
@@ -938,7 +961,10 @@ impl<'a> Checker<'a> {
                     .zip(modes.iter().chain(std::iter::repeat(&crate::types::header::Mode::Default)))
                     .enumerate()
                 {
-                    if !matches!(v, Val::Typed(t) if t == ty) {
+                    if self.tree.kind(node) == K::Spread {
+                        let inner_ty = self.side.ty(self.tree.child(node, 0));
+                        self.side.set(node, NodeState::Done, inner_ty);
+                    } else if !matches!(v, Val::Typed(t) if t == ty) {
                         self.fit_call_arg(node, v, ty)?;
                     }
                     let is_receiver = has_implicit_receiver && i == 0;

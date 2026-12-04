@@ -8,7 +8,7 @@ use super::{CalleeDesc, Checker, DefaultType, Method, OpKey, Problem, ResolvedOp
 use crate::comptime::fold::{Env, Folder, Problem as FoldProblem, Stop};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
-use crate::names::scope::{Lookup, lookup_fast, suggest};
+use crate::names::scope::{Lookup, suggest};
 use crate::syntax::{NodeId, NodeKind as K};
 use crate::types::header::Header;
 use crate::types::ty::Type;
@@ -19,10 +19,22 @@ impl<'a> Checker<'a> {
     pub(super) fn call(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
         let callee = t.child(n, 0);
-        // `builtin.integer.spec(T)`: the compiler's, typed by where it goes
+        // `builtin.integer.spec(T)`: the compiler's, typed by where it goes; `builtin.assert` / `builtin.panic`
+        // have fixed runtime signatures checked directly here.
         if self.has_builtin {
             match self.is_builtin_path(callee) {
-                Ok(true) => return Visit::Soft,
+                Ok(true) => {
+                    if t.kind(callee) == K::Member && t.kind(t.child(callee, 0)) == K::Name {
+                        let member = t.child(callee, 1);
+                        if let Some(at) = t.token(member) {
+                            let name = self.s.stores.identifiers().get(self.tokens.get_identifier(at));
+                            if name == "assert" || name == "panic" {
+                                return self.check_builtin_trap(n, name == "assert");
+                            }
+                        }
+                    }
+                    return Visit::Soft;
+                }
                 Ok(false) => {}
                 Err(v) => return v,
             }
@@ -84,8 +96,15 @@ impl<'a> Checker<'a> {
             Ok(_) => return Visit::Error,
             Err(v) => return v,
         };
-        // a generic or variadic function is solved as an overload set of one
-        if h.has_generic_params || h.has_variadic() {
+        // Fast O(1) check for compile-time `Code` macro calls (`assert`, `debugAssert`, user macros).
+        if h.has_code_params && h.returns_code
+            && let Some(v) = self.try_code_macro_call(n, f, h)
+        {
+            return v;
+        }
+        // a generic, variadic, or spread call is solved as an overload set of one
+        let has_spread = t.nodes(n).skip(1).any(|a| t.kind(a) == K::Spread);
+        if h.has_generic_params || h.has_variadic() || has_spread {
             return self.overloaded_call(n, &[f]);
         }
         // every argument's value first: a wait comes before any report, so a resume reports nothing twice
@@ -493,6 +512,52 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Checks `builtin.assert(cond, msg?, ...)` (returns `()`) and `builtin.panic(msg?, ...)` (returns `never`).
+    fn check_builtin_trap(&mut self, n: NodeId, is_assert: bool) -> Visit {
+        let t = self.tree;
+        let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();
+        let mut positional = SmallVec::<[NodeId; 3]>::new();
+        for &a in &args {
+            if t.kind(a) == K::NamedArg {
+                // Evaluate optional metadata args (`loc = ...`, `labels = ...`) so no child is left unvisited.
+                if let Err(v) = self.arg_value(a) {
+                    return v;
+                }
+            } else {
+                positional.push(a);
+            }
+        }
+        let bool_ty = match self.default_type(super::DefaultType::Bool) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        let str_ty = match self.default_type(super::DefaultType::String) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        if is_assert {
+            let Some(&cond) = positional.first() else {
+                return self.report(n, Problem::Arguments("`builtin.assert` expects a `bool` condition".into()));
+            };
+            if let Err(v) = self.expect(cond, bool_ty) {
+                return v;
+            }
+            if let Some(&msg) = positional.get(1)
+                && let Err(v) = self.expect(msg, str_ty)
+            {
+                return v;
+            }
+            Visit::Done(self.unit())
+        } else {
+            if let Some(&msg) = positional.first()
+                && let Err(v) = self.expect(msg, str_ty)
+            {
+                return v;
+            }
+            Visit::Done(self.never())
+        }
+    }
+
     /// Finds static methods named `name` on generic extensions of nominal type entity `ty_entity`
     /// (`extend Box($T) { empty :: fn() -> Self }`), returning `(fn_entity, ext_entity, ext_target, ext_binder_count)`.
     fn static_generic_methods(
@@ -659,15 +724,28 @@ impl<'a> Checker<'a> {
             };
             (it, f)
         };
-        // `len` and `at`: counted (a slice, an adapter over one); the element is what `at` gives
-        let (lens, ats) = (self.methods(iterator, c.len_field)?, self.methods(iterator, c.at)?);
+        // `len` and `index` (from `Index`, falling back to `at`): counted (a slice, a fixed array, an adapter);
+        // the element is what `index` gives.
+        let lens = self.methods(iterator, c.len_field)?;
+        let (idx_id, ats) = {
+            let idxs = self.methods(iterator, c.index)?;
+            if !idxs.is_empty() {
+                (c.index, idxs)
+            } else {
+                (c.at, self.methods(iterator, c.at)?)
+            }
+        };
         if let ([len], [_, ..]) = (lens.as_slice(), ats.as_slice()) {
             let index = match self.header(ats[0].f)? {
-                Header::Function(h) if h.params.len() == 2 && !self.is_open(h.params[1].ty) => Some(h.params[1].ty),
+                Header::Function(h) if h.params.len() == 2 => match h.params[1].variadic {
+                    Some(crate::types::header::Variadic::Fixed { elem, count: Some(1), .. }) if !self.is_open(elem) => Some(elem),
+                    None if !self.is_open(h.params[1].ty) => Some(h.params[1].ty),
+                    _ => None,
+                },
                 _ => None,
             };
             if let Some(index) = index {
-                let elem = self.resolve_methods(root, CalleeDesc::Method(c.at), &ats, &[(subject, Val::Typed(iterator)), (subject, Val::Typed(index))])?;
+                let elem = self.resolve_methods(root, CalleeDesc::Method(idx_id), &ats, &[(subject, Val::Typed(iterator)), (subject, Val::Typed(index))])?;
                 if let crate::check::side::Resolution::Entity(at) = self.side.res(root) {
                     let iteration = crate::check::side::Iteration::Indexed { iter: iter_fn, len: len.f, at };
                     self.side.set_iteration(subject, iteration);
@@ -943,20 +1021,14 @@ impl<'a> Checker<'a> {
         for &ty in &uniq {
             if let Type::Nominal { entity, .. } = self.s.types.get(ty) {
                 let home = self.s.entities.get(*entity).file;
-                if home != self.walk.file {
-                    if let Some(hit) = self.caches.lookups.get(&(home, id)) {
-                        functions.extend(
-                            hit.iter()
-                                .copied()
-                                .filter(|&e| matches!(self.s.entities.get(e).kind, EntityKind::Function(_))),
-                        );
-                    } else if let Lookup::Found(ids) = lookup_fast(&self.s.sources, &self.s.entities, home, id) {
-                        self.caches.lookups.insert((home, id), SmallVec::from_slice(&ids));
-                        functions.extend(
-                            ids.into_iter()
-                                .filter(|e| matches!(self.s.entities.get(*e).kind, EntityKind::Function(_))),
-                        );
-                    }
+                if home != self.walk.file
+                    && let Lookup::Found(ids) =
+                        crate::names::scope::lookup_overloads(&self.s.sources, &self.s.entities, home, id)
+                {
+                    functions.extend(
+                        ids.into_iter()
+                            .filter(|e| matches!(self.s.entities.get(*e).kind, EntityKind::Function(_))),
+                    );
                 }
             }
         }

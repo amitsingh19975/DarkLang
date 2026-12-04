@@ -552,6 +552,7 @@ impl CheckTask {
                 has_builtin,
                 instance: instance.clone(),
                 walk: &mut walk,
+                quote_splices: None,
             };
             let keys = Walk::resume(&mut c);
             // a computed argument's value, settled: a literal takes its default type
@@ -578,10 +579,14 @@ impl CheckTask {
             debug_assert!(!keys.is_empty(), "a deferred node waits on a key");
             return Step::Wait(keys);
         }
+        let tree_len = tree.len();
+        if !side.expansions.is_empty() {
+            crate::check::side::register_side_expansions(s, file, &mut side.expansions);
+        }
         if using_local {
             let dst = match instance {
-                Some(_) => s.instance_sides.entry(e).or_insert_with(|| Side::new(tree.len())),
-                None => s.sides.get_or_insert_with(file, || Side::new(tree.len())),
+                Some(_) => s.instance_sides.entry(e).or_insert_with(|| Side::new(tree_len)),
+                None => s.sides.get_or_insert_with(file, || Side::new(tree_len)),
             };
             side.merge_into(dst);
         } else {

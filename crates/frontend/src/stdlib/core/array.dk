@@ -4,7 +4,9 @@
 //! the inline storage primitive; all array operations live on [`FixedArray`].
 
 builtin :: use @compiler(builtin)
+use .assert
 use .base
+use .index
 
 /// `N` values of `T` stored inline (for example, `[1, 2, 3]` has type `FixedArray(i32, 3)`).
 ///
@@ -35,8 +37,10 @@ extend FixedArray($T, $N) {
     /// assert(a.len() == 4)
     /// ```
     len :: fn(self) -> usize = N
+}
 
-    /// Reads the element at index [`i`], bounds-checked at run time.
+extend FixedArray($T, $N): Index {
+    /// Returns a borrowed view of the element at index [`i`], trapping if out of bounds.
     ///
     /// # Examples
     ///
@@ -44,5 +48,16 @@ extend FixedArray($T, $N) {
     /// values := [5, 10, 15]
     /// assert(values[1] == 10)
     /// ```
-    [] :: fn.op.subscript(self, i: usize) -> T = self.raw[i]
+    index :: fn(in self, i: usize) -> in T {
+        assert(i < N, "index out of bounds")
+        return self.raw[i]
+    }
+}
+
+extend FixedArray($T, $N): IndexMut {
+    /// Returns a mutable reference to the element at index [`i`], trapping if out of bounds.
+    indexMut :: fn(inout self, i: usize) -> inout T {
+        assert(i < N, "index out of bounds")
+        return self.raw[i]
+    }
 }

@@ -129,9 +129,18 @@ impl Declarer<'_> {
                 });
                 // (target, trait | None, where | None, members...): each member an entity of its own, its type's
                 let mut members = SmallVec::new();
-                for m in self.tree.nodes(n).skip(3).filter(|&m| self.tree.kind(m) == K::Const) {
+                for m in self.tree.nodes(n).skip(3).filter(|&m| {
+                    self.tree.kind(m) == K::Const
+                        || (self.tree.kind(m) == K::Var
+                            && self.tree.kind(self.tree.child(m, 2)) != K::None
+                            && self.tree.kind(self.tree.child(m, 3)) == K::None)
+                }) {
                     let Some((name, _)) = self.ident(self.tree.child(m, 1)) else { continue };
-                    let kind = self.const_kind(m);
+                    let kind = if self.tree.kind(m) == K::Const {
+                        self.const_kind(m)
+                    } else {
+                        EntityKind::Variable
+                    };
                     let attrs = self.tree.child(m, 0);
                     let id = make(Entity {
                         kind,

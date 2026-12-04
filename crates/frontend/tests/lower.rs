@@ -1586,16 +1586,16 @@ main :: fn() -> i64 {
     if art.path.len() != 10 { return 2 }
     if CONST_ART.size != 8192 { return 3 }
     if cli.raw.len != 2 { return 4 }
-    if cli.raw.at(0).len() != 9 { return 5 }
+    if cli.raw[0].len() != 9 { return 5 }
 
     if CONST_GRANTS.len != 2 { return 6 }
-    match CONST_GRANTS.at(1) {
+    match CONST_GRANTS[1] {
         .fsRead(glob) => { if glob.len() != 4 { return 7 } },
         _ => { return 8 },
     }
 
     if output.symbols.len != 2 { return 9 }
-    if output.symbols.at(0).size != 128 || output.symbols.at(1).size != 64 { return 10 }
+    if output.symbols[0].size != 128 || output.symbols[1].size != 64 { return 10 }
     match h.fix {
         .some(s) => { if s.len() != 3 { return 11 } },
         .none => { return 12 },

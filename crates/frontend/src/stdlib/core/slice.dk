@@ -3,7 +3,9 @@
 //! Fixed arrays and growable arrays coerce to [`Slice`] at call sites, and slice
 //! literals (`[]`, `[a, b]`) create views over backing arrays.
 
+use .assert
 use .base
+use .index
 use .ptr
 
 /// A borrowed view of [`Slice.len`] contiguous values of type `T` starting at [`Slice.ptr`].
@@ -30,15 +32,6 @@ Slice :: struct($T: type) {
 }
 
 extend Slice($T) {
-    /// Returns the element at index [`i`], trapping if out of bounds.
-    ///
-    /// # Examples
-    ///
-    /// ```dark check
-    /// second :: fn(xs: Slice(i32)) -> i32 = xs[1]
-    /// ```
-    [] :: fn.op.subscript(self, i: usize) -> T = unsafe { self.ptr.add(i).read() }
-
     /// Returns the number of elements in this slice (used by counted `for` loops).
     ///
     /// # Examples
@@ -47,13 +40,18 @@ extend Slice($T) {
     /// is_empty :: fn(xs: Slice(i32)) -> bool = xs.len() == 0
     /// ```
     len :: fn(self) -> usize = self.len
+}
 
-    /// Returns the element at index [`i`] (used by counted `for` loops).
+extend Slice($T): Index {
+    /// Returns a borrowed view of the element at index [`i`], trapping if out of bounds.
     ///
     /// # Examples
     ///
     /// ```dark check
-    /// first :: fn(xs: Slice(i32)) -> i32 = xs.at(0)
+    /// second :: fn(xs: Slice(i32)) -> i32 = xs[1]
     /// ```
-    at :: fn(self, i: usize) -> T = unsafe { self.ptr.add(i).read() }
+    index :: fn(in self, i: usize) -> in T {
+        assert(i < self.len, "index out of bounds")
+        return unsafe { self.ptr.add(i).read() }
+    }
 }

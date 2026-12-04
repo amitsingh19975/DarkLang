@@ -20,6 +20,7 @@ const CORE_FILES: &[&str] = &[
     "syntax.dk",
     "base.dk",
     "ops.dk",
+    "index.dk",
     "ptr.dk",
     "array.dk",
     "slice.dk",
@@ -276,8 +277,8 @@ main :: fn() -> i64 {
 fn some_trait_parameter_with_dependent_variadic_rank() {
     let src = r#"
 Index2 :: trait {
-    Elem :: type
-    Rank :: usize
+    Elem: type
+    Rank: usize
     at :: fn(self, ...[Self.Rank] i: usize) -> Self.Elem
 }
 
@@ -347,17 +348,25 @@ bad :: fn(s: Slice(i64)) -> usize = countOf(...s)
     );
     assert!(!r.is_empty(), "expected error spreading dynamic Slice into ...[$N]");
 
-    // 5. Spreading into a non-variadic function
+    // 5. Spreading a dynamic Slice or wrong-length FixedArray into a non-variadic function
+    let r = check_report(
+        r#"
+plain :: fn(a: i64, b: i64) -> i64 = a + b
+bad :: fn(s: Slice(i64)) -> i64 = plain(...s)
+"#,
+    );
+    assert!(!r.is_empty(), "expected error spreading dynamic Slice into non-variadic function");
+
     let r = check_report(
         r#"
 plain :: fn(a: i64, b: i64) -> i64 = a + b
 main :: fn() -> i64 {
-    arr: FixedArray(i64, 2) = [1, 2]
+    arr: FixedArray(i64, 3) = [1, 2, 3]
     return plain(...arr)
 }
 "#,
     );
-    assert!(!r.is_empty(), "expected error spreading into non-variadic function");
+    assert!(!r.is_empty(), "expected error spreading wrong-length FixedArray(i64, 3) into 2-param fn");
 
     // 6. Naming the variadic parameter at call site
     let r = check_report(
@@ -390,8 +399,8 @@ bad :: fn(s: Slice(i64)) -> i64 = sum(1, ...s)
     let r = check_report(
         r#"
 Index2 :: trait {
-    Elem :: type
-    Rank :: usize
+    Elem: type
+    Rank: usize
     at :: fn(self, ...[Self.Rank] i: usize) -> Self.Elem
 }
 Mat2 :: struct { data: FixedArray(i64, 4) }
@@ -498,8 +507,8 @@ bad :: fn(s: Slice(i64)) -> i64 = sumWild(...s)
 fn free_variadic_subscript_operator_with_some_trait_and_dependent_rank() {
     let src = r#"
 Index2 :: trait {
-    Elem :: type
-    Rank :: usize
+    Elem: type
+    Rank: usize
     at :: fn(self, ...[Self.Rank] i: usize) -> Self.Elem
 }
 
@@ -534,4 +543,453 @@ main :: fn() -> i64 {
 "#;
     let res = run(src, &[]).expect("runs");
     assert_eq!(res, Value::Int(20 + 40 + 3));
+}
+
+#[test]
+fn fixed_variadic_matches_scalar_params_in_traits_and_calls() {
+    let src = r#"
+Index2 :: trait {
+    Elem: type
+    Rank: usize
+    at :: fn(self, ...[Self.Rank] i: usize) -> Self.Elem
+}
+
+[] :: fn.op.subscript(item: some Index2, ...[item.Type.Rank] i: usize) -> item.Type.Elem = item.at(...i)
+
+// 1D: satisfies `...[1] i: usize` with a single scalar parameter `i: usize`!
+Vec1 :: struct {
+    data: FixedArray(i64, 3),
+}
+
+extend Vec1: Index2 {
+    Elem :: i64
+    Rank :: 1
+    at :: fn(self, i: usize) -> i64 = self.data[i]
+}
+
+// 2D: satisfies `...[2] i: usize` with two scalar parameters `r: usize, c: usize`!
+Mat2 :: struct {
+    data: FixedArray(i64, 4),
+}
+
+extend Mat2: Index2 {
+    Elem :: i64
+    Rank :: 2
+    at :: fn(self, r: usize, c: usize) -> i64 = self.data[r * 2 + c]
+}
+
+// Reverse: trait requires scalar params `r, c`, impl satisfies with `...[2] i: usize`!
+Grid2 :: trait {
+    cell :: fn(self, r: usize, c: usize) -> i64
+}
+
+extend Mat2: Grid2 {
+    cell :: fn(self, ...[2] i: usize) -> i64 = self.data[i[0] * 2 + i[1]]
+}
+
+readCell :: fn(g: some Grid2, r: usize, c: usize) -> i64 = g.cell(r, c)
+
+// Spreading fixed-size arrays and array literals into ordinary non-variadic functions
+combine3 :: fn(a: i64, b: i64, c: i64 = 9) -> i64 = a * 100 + b * 10 + c
+
+main :: fn() -> i64 {
+    v := Vec1.{ data = [1, 2, 3] }
+    m := Mat2.{ data = [10, 20, 30, 40] }
+    c: FixedArray(usize, 2) = [1, 0]
+    a := v[2]                                // 3
+    b := m[0, 1]                             // 20
+    d := m[...c]                             // 30
+    e := readCell(m, 1, 1)                   // 40
+    arr3: FixedArray(i64, 3) = [1, 2, 3]
+    pair: FixedArray(i64, 2) = [4, 5]
+    p1 := combine3(...arr3)                  // 123
+    p2 := combine3(7, ...pair)               // 745
+    p3 := combine3(...[2, 3], c = 4)         // 234
+    p4 := combine3(...pair)                  // 459 (uses default c = 9)
+    return a + b + d + e + p1 + p2 + p3 + p4
+}
+"#;
+    let res = run(src, &[]).expect("runs");
+    assert_eq!(res, Value::Int(3 + 20 + 30 + 40 + 123 + 745 + 234 + 459));
+
+    // Trait conformance catches wrong scalar arity for `...[Self.Rank]`
+    let r = check_report(
+        r#"
+Index2 :: trait {
+    Elem: type
+    Rank: usize
+    at :: fn(self, ...[Self.Rank] i: usize) -> Self.Elem
+}
+BadMat :: struct { data: FixedArray(i64, 4) }
+extend BadMat: Index2 {
+    Elem :: i64
+    Rank :: 2
+    at :: fn(self, r: usize) -> i64 = self.data[r]
+}
+"#,
+    );
+    assert!(!r.is_empty(), "expected trait conformance error when Rank=2 impl only takes 1 scalar param");
+
+    // Trait conformance catches wrong fixed-variadic rank (`...[3]` vs `Rank = 2`)
+    let r = check_report(
+        r#"
+Index2 :: trait {
+    Elem: type
+    Rank: usize
+    at :: fn(self, ...[Self.Rank] i: usize) -> Self.Elem
+}
+BadMat2 :: struct { data: FixedArray(i64, 4) }
+extend BadMat2: Index2 {
+    Elem :: i64
+    Rank :: 2
+    at :: fn(self, ...[3] i: usize) -> i64 = self.data[i[0]]
+}
+"#,
+    );
+    assert!(!r.is_empty(), "expected trait conformance error when Rank=2 impl takes ...[3]");
+}
+
+#[test]
+fn infer_associated_types_and_variadic_rank_from_witness_methods() {
+    let src = r#"
+Index2 :: trait {
+    Elem: type
+    Rank: usize
+    at :: fn(self, ...[Self.Rank] i: usize) -> Self.Elem
+}
+
+[] :: fn.op.subscript(item: some Index2, ...[item.Type.Rank] i: usize) -> item.Type.Elem = item.at(...i)
+
+// Neither `Elem` nor `Rank` written: inferred as `Elem :: i64`, `Rank :: 1`
+Vec1 :: struct {
+    data: FixedArray(i64, 3),
+}
+
+extend Vec1: Index2 {
+    at :: fn(self, i: usize) -> i64 = self.data[i]
+}
+
+// Neither `Elem` nor `Rank` written: inferred as `Elem :: i64`, `Rank :: 2`
+Mat2 :: struct {
+    data: FixedArray(i64, 4),
+}
+
+extend Mat2: Index2 {
+    at :: fn(self, r: usize, c: usize) -> i64 = self.data[r * 2 + c]
+}
+
+// Generic 1D container: infers `Elem :: T`, `Rank :: 1`
+Single :: struct($T: type) {
+    val: T,
+}
+
+extend Single($T): Index2 {
+    at :: fn(self, _i: usize) -> T = self.val
+}
+
+// Generic N-D container: infers `Elem :: T`, `Rank :: R` from `...[R] i: usize`
+ConstGrid :: struct($T: type, $R: usize) {
+    val: T,
+}
+
+extend ConstGrid($T, $R): Index2 {
+    at :: fn(self, ...[R] _i: usize) -> T = self.val
+}
+
+// Nested generic associated type inference (`Option(Self.Item)` -> `Option(i64)` => `Item :: i64`)
+Iter2 :: trait {
+    Item: type
+    peek :: fn(self) -> Option(Self.Item)
+}
+
+One :: struct {
+    v: i64,
+}
+
+extend One: Iter2 {
+    peek :: fn(self) -> Option(i64) = .some(self.v)
+}
+
+firstOrZero :: fn(it: some Iter2) -> Option(it.Type.Item) = it.peek()
+
+main :: fn() -> i64 {
+    v := Vec1.{ data = [1, 2, 3] }
+    m := Mat2.{ data = [10, 20, 30, 40] }
+    s := Single(i64).{ val = 7 }
+    g := ConstGrid(i64, 3).{ val = 9 }
+    c: FixedArray(usize, 2) = [1, 0]
+    // Inferred associated type and rank are usable directly as type-level members too:
+    x: Mat2.Elem = 5
+    pair: FixedArray(i64, Mat2.Rank) = [x, 6]
+    one := One.{ v = 100 }
+    o := firstOrZero(one)
+    ov: i64 = match o {
+        .some(n) => n,
+        .none => 0,
+    }
+    return v[2] + m[0, 1] + m[...c] + s[0] + g[0, 1, 2] + pair[0] + pair[1] + ov
+}
+"#;
+    let res = run(src, &[]).expect("runs");
+    assert_eq!(res, Value::Int(3 + 20 + 30 + 7 + 9 + 5 + 6 + 100));
+
+    // Negative 1: wrong coordinate type (`i64` instead of `usize`) is still caught even when Rank/Elem are inferred
+    let r = check_report(
+        r#"
+Index2 :: trait {
+    Elem: type
+    Rank: usize
+    at :: fn(self, ...[Self.Rank] i: usize) -> Self.Elem
+}
+BadCoords :: struct { data: FixedArray(i64, 4) }
+extend BadCoords: Index2 {
+    at :: fn(self, r: i64, c: i64) -> i64 = self.data[0]
+}
+"#,
+    );
+    assert!(!r.is_empty(), "expected signature mismatch for non-usize coords");
+
+    // Negative 2: conflicting inferred associated types across two witness methods
+    let r = check_report(
+        r#"
+RW :: trait {
+    Elem: type
+    read :: fn(self) -> Self.Elem
+    write :: fn(self, v: Self.Elem)
+}
+BadRW :: struct { v: i64 }
+extend BadRW: RW {
+    read :: fn(self) -> i64 = self.v
+    write :: fn(self, _v: bool) {}
+}
+"#,
+    );
+    assert!(r.contains("conflicting inferred"), "expected conflicting inferred error:\n{r}");
+
+    // Negative 3: `...[_]` leaves `Rank` unconstrained -> reported as missing `Rank`
+    let r = check_report(
+        r#"
+Index2 :: trait {
+    Elem: type
+    Rank: usize
+    at :: fn(self, ...[Self.Rank] i: usize) -> Self.Elem
+}
+Unconstrained :: struct { v: i64 }
+extend Unconstrained: Index2 {
+    at :: fn(self, ...[_] _i: usize) -> i64 = self.v
+}
+"#,
+    );
+    assert!(r.contains("Rank"), "expected missing Rank error when impl uses ...[_]:\n{r}");
+
+    // Negative 4: wrong kind for associated constant (`Rank: usize` given a type `i64` or negative `-1`)
+    let r = check_report(
+        r#"
+Index2 :: trait {
+    Elem: type
+    Rank: usize
+    at :: fn(self, ...[Self.Rank] i: usize) -> Self.Elem
+}
+BadRankType :: struct { v: i64 }
+extend BadRankType: Index2 {
+    Elem :: i64
+    Rank :: i64
+    at :: fn(self, i: usize) -> i64 = self.v
+}
+"#,
+    );
+    assert!(!r.is_empty(), "expected error when Rank: usize is given type i64");
+
+    let r = check_report(
+        r#"
+Index2 :: trait {
+    Elem: type
+    Rank: usize
+    at :: fn(self, ...[Self.Rank] i: usize) -> Self.Elem
+}
+BadElemVal :: struct { v: i64 }
+extend BadElemVal: Index2 {
+    Elem :: 42
+    Rank :: 1
+    at :: fn(self, i: usize) -> i64 = self.v
+}
+"#,
+    );
+    assert!(!r.is_empty(), "expected error when Elem: type is given integer 42");
+}
+
+#[test]
+fn core_index_and_index_mut_work_end_to_end() {
+    let src = r#"
+use core.index
+
+Vec1 :: struct {
+    data: FixedArray(i64, 3),
+}
+
+extend Vec1: Index {
+    index :: fn(in self, i: usize) -> in i64 = self.data[i]
+}
+
+Mat2 :: struct {
+    data: FixedArray(i64, 4),
+}
+
+extend Mat2: Index {
+    index :: fn(in self, r: usize, c: usize) -> in i64 = self.data[r * 2 + c]
+}
+
+extend Mat2: IndexMut {
+    indexMut :: fn(inout self, r: usize, c: usize) -> inout i64 = self.data[r * 2 + c]
+}
+
+main :: fn() -> i64 {
+    v := Vec1.{ data = [1, 2, 3] }
+    m := Mat2.{ data = [10, 20, 30, 40] }
+    c: FixedArray(usize, 2) = [1, 0]
+    arr: FixedArray(i64, 3) = [4, 5, 6]
+    arr_sum: i64 = 0
+    for x in arr {
+        arr_sum = arr_sum + x
+    }
+    return v[2] + m[0, 1] + m[...c] + arr_sum
+}
+"#;
+    let res = run(src, &[]).expect("runs");
+    assert_eq!(res, Value::Int(3 + 20 + 30 + 15));
+
+    // Mutating contexts (`m[r, c] = v`, `m[r, c] += 1`, `&m[r, c]`) select `IndexMut`'s `[]` cleanly
+    let r = check_report(
+        r#"
+use core.index
+
+Mat2 :: struct {
+    data: FixedArray(i64, 4),
+}
+
+extend Mat2: Index {
+    index :: fn(in self, r: usize, c: usize) -> in i64 = self.data[r * 2 + c]
+}
+
+extend Mat2: IndexMut {
+    indexMut :: fn(inout self, r: usize, c: usize) -> inout i64 = self.data[r * 2 + c]
+}
+
+bump :: fn(x: inout i64) { x = x + 1 }
+
+checkMut :: fn() {
+    m := Mat2.{ data = [1, 2, 3, 4] }
+    m[0, 1] = 99
+    m[1, 0] += 5
+    bump(&m[1, 1])
+}
+"#,
+    );
+    assert!(r.is_empty(), "expected IndexMut mutating subscripts to check cleanly:\n{r}");
+
+    // Read-only `Index` type cannot be assigned through `[]`
+    let r = check_report(
+        r#"
+use core.index
+
+ReadOnly :: struct {
+    data: FixedArray(i64, 3),
+}
+
+extend ReadOnly: Index {
+    index :: fn(in self, i: usize) -> in i64 = self.data[i]
+}
+
+bad :: fn() {
+    v := ReadOnly.{ data = [1, 2, 3] }
+    v[0] = 5
+}
+"#,
+    );
+    assert!(!r.is_empty(), "expected error assigning through read-only Index");
+
+    // Out-of-bounds indexing on FixedArray traps via `core.assert`
+    let err = run(
+        r#"
+main :: fn() -> i64 {
+    arr: FixedArray(i64, 3) = [10, 20, 30]
+    return arr[5]
+}
+"#,
+        &[],
+    )
+    .expect_err("expected FixedArray OOB trap");
+    assert!(
+        err.contains("index out of bounds"),
+        "expected OOB message for FixedArray:\n{err}"
+    );
+
+    // Out-of-bounds indexing on Slice traps via `core.assert`
+    let err = run(
+        r#"
+readAt :: fn(...xs: i64) -> i64 = xs[4]
+main :: fn() -> i64 = readAt(10, 20)
+"#,
+        &[],
+    )
+    .expect_err("expected Slice OOB trap");
+    assert!(
+        err.contains("index out of bounds"),
+        "expected OOB message for Slice:\n{err}"
+    );
+
+    // Direct `core.assert` (`assert`, `debugAssert`, `panic`) end-to-end
+    let res = run(
+        r#"
+use core.assert
+
+main :: fn() -> i64 {
+    assert(1 + 1 == 2)
+    assert(3 < 4, "three is less than four")
+    debugAssert(10 == 10, "debug check passes")
+    return 42
+}
+"#,
+        &[],
+    )
+    .expect("passing asserts run cleanly");
+    assert_eq!(res, Value::Int(42));
+
+    let err = run(
+        r#"
+use core.assert
+main :: fn() -> i64 {
+    assert(false, "custom invariant failed")
+    return 0
+}
+"#,
+        &[],
+    )
+    .expect_err("failing assert must trap");
+    assert!(err.contains("custom invariant failed"), "expected custom assert msg:\n{err}");
+
+    let err = run(
+        r#"
+use core.assert
+main :: fn() -> i64 {
+    debugAssert(false, "debug check failed")
+    return 0
+}
+"#,
+        &[],
+    )
+    .expect_err("failing debugAssert in debug mode must trap");
+    assert!(err.contains("debug check failed"), "expected debugAssert msg:\n{err}");
+
+    let err = run(
+        r#"
+use core.assert
+main :: fn() -> i64 {
+    panic("kaboom")
+}
+"#,
+        &[],
+    )
+    .expect_err("panic must trap");
+    assert!(err.contains("kaboom"), "expected panic msg:\n{err}");
 }

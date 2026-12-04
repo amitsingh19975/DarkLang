@@ -1,0 +1,33 @@
+//! Positional indexing traits ([`Index`] and [`IndexMut`]) and the subscript operator (`[]`).
+//!
+//! Types conform by implementing [`Index.index`] (and optionally [`IndexMut.indexMut`] for mutable
+//! access). Both [`Index.Elem`] and [`Index.Rank`] are inferred automatically from the witness
+//! method signature when omitted — for example `index :: fn(in self, i: usize) -> in T` infers
+//! `Rank = 1` and `Elem = T`, while `index :: fn(in self, r: usize, c: usize) -> in T` infers
+//! `Rank = 2`.
+
+use .base
+use .ops
+
+/// Read-only positional indexing by [`Index.Rank`] `usize` coordinates (`a[i]`, `m[r, c]`, `m[...coords]`).
+Index :: trait {
+    /// Element type returned by indexing.
+    Elem: type
+    /// Number of `usize` coordinate indices (1 for slices/arrays, 2 for matrices, `N` for tensors).
+    Rank: usize
+
+    /// Returns a borrowed view of the element at coordinates [`i`].
+    index :: fn(in self, ...[Self.Rank] i: usize) -> in Self.Elem
+}
+
+/// Mutable positional indexing (`a[i] = v`, `m[r, c] += 1`, `&a[i]`).
+IndexMut :: trait: Index {
+    /// Returns a mutable reference to the element at coordinates [`i`].
+    indexMut :: fn(inout self, ...[Self.Rank] i: usize) -> inout Self.Elem
+}
+
+/// Subscript read operator (`item[i]` or `item[i, j]`) dispatching to [`Index.index`].
+[] :: fn.op.subscript(item: in some Index, ...[item.Type.Rank] i: usize) -> in item.Type.Elem = item.index(...i)
+
+/// Subscript mutable-place operator (`item[i] = v`, `&item[i]`) dispatching to [`IndexMut.indexMut`].
+[] :: fn.op.subscript(item: inout some IndexMut, ...[item.Type.Rank] i: usize) -> inout item.Type.Elem = item.indexMut(...i)

@@ -268,7 +268,9 @@ pub fn position_of(
                 end_line,
                 end_col,
             } => file_position(module.get_string(*file), *line, *col, *end_line, *end_col),
-            Loc::Callsite { callee, .. } => go(ctx, module, *callee, depth + 1),
+            Loc::Callsite { callee, caller } => {
+                go(ctx, module, *callee, depth + 1).or_else(|| go(ctx, module, *caller, depth + 1))
+            }
             Loc::Fused { locs, .. } => locs.iter().find_map(|l| go(ctx, module, *l, depth + 1)),
             Loc::Tagged { base, .. } => go(ctx, module, *base, depth + 1),
             Loc::File { .. } | Loc::Name(_) | Loc::Unknown => None,

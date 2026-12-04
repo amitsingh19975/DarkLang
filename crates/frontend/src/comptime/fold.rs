@@ -15,10 +15,12 @@ use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
-use super::value::{CtKeyPath, CtValue, KeyPathStep};
+use super::code::BlockFlow;
+use super::value::{CtCode, CtKeyPath, CtValue, KeyPathStep};
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::names::scope::{Lookup, Offered, lookup, lookup_fast, offered_fast};
 use crate::session::Session;
+use crate::syntax::forms::BuiltinForm;
 use crate::syntax::{NodeId, NodeKind as K, Tok, Tokens, Tree};
 use crate::types::header::Header;
 use crate::types::ty::{FloatFormat, Type};
@@ -90,6 +92,9 @@ pub struct Located {
 pub struct Env {
     pub file: FileId,
     pub vars: SmallVec<[(IdentifierId, CtValue); 4]>,
+    /// Optional declared `TypeId`s for typed compile-time bindings (e.g. `n: i64`, `labels: Slice(Label)`),
+    /// preserved across `#insert(n)` splices so scalar literals keep their exact type.
+    pub(crate) var_types: SmallVec<[(IdentifierId, TypeId); 4]>,
 }
 
 impl Env {
@@ -98,6 +103,7 @@ impl Env {
         Env {
             file,
             vars: SmallVec::new(),
+            var_types: SmallVec::new(),
         }
     }
 
@@ -107,8 +113,19 @@ impl Env {
     }
 
     #[inline]
+    pub(crate) fn bind_typed(&mut self, name: IdentifierId, value: CtValue, ty: TypeId) {
+        self.vars.push((name, value));
+        self.var_types.push((name, ty));
+    }
+
+    #[inline]
     pub(crate) fn get(&self, name: IdentifierId) -> Option<&CtValue> {
         self.vars.iter().rev().find(|(n, _)| *n == name).map(|(_, v)| v)
+    }
+
+    #[inline]
+    pub(crate) fn get_type(&self, name: IdentifierId) -> Option<TypeId> {
+        self.var_types.iter().rev().find(|(n, _)| *n == name).map(|&(_, t)| t)
     }
 }
 
@@ -124,7 +141,7 @@ pub struct Folder<'a> {
     stages: &'a Stages,
     /// Optional mutable handle to `Session::check_caches` (supplied by `HeaderTask`), so repeated lookups and plain
     /// type names (`i32`, `Point`, `Shape`) are cached and shared with `CheckTask`.
-    caches: Option<&'a mut crate::check::CheckCaches>,
+    pub(crate) caches: Option<&'a mut crate::check::CheckCaches>,
     pub problems: Vec<Located>,
     depth: u32,
     /// Folding a signature: what needs a binder's value stops with `Stop::Generic` rather than an error.
@@ -135,6 +152,10 @@ pub struct Folder<'a> {
     pub binders: Option<(EntityId, Vec<IdentifierId>)>,
     /// The first index the binders get (a function's binders nested in its parameters' types come after its parameters).
     pub binder_base: u16,
+    /// `(ty, name)` currently being inferred by `traits::inferred_assoc_of` (guards against cyclic self-references).
+    pub(crate) inferring_assocs: SmallVec<[(TypeId, IdentifierId); 4]>,
+    /// Temporary `(ty, name, value)` bindings active while folding trait requirement signatures against inferred assocs.
+    pub(crate) assoc_overrides: SmallVec<[(TypeId, IdentifierId, CtValue); 4]>,
 }
 
 impl<'a> Folder<'a> {
@@ -150,6 +171,8 @@ impl<'a> Folder<'a> {
             allow_infer: false,
             binders: None,
             binder_base: 0,
+            inferring_assocs: SmallVec::new(),
+            assoc_overrides: SmallVec::new(),
         }
     }
 
@@ -165,6 +188,8 @@ impl<'a> Folder<'a> {
             allow_infer: false,
             binders: None,
             binder_base: 0,
+            inferring_assocs: SmallVec::new(),
+            assoc_overrides: SmallVec::new(),
         }
     }
 
@@ -268,7 +293,7 @@ impl<'a> Folder<'a> {
 
     /// In a signature, a value that needs a binder stops the fold there: the expression is computed at each call.
     #[inline]
-    fn generic_stop(&self, values: &[CtValue]) -> Result<(), Stop> {
+    pub(crate) fn generic_stop(&self, values: &[CtValue]) -> Result<(), Stop> {
         if self.generic && values.iter().any(|v| self.is_generic(v)) {
             return Err(Stop::Generic);
         }
@@ -349,6 +374,22 @@ impl<'a> Folder<'a> {
             K::WithMode => self.fold(env, tree.child(n, 0)),
             K::Tuple => self.tuple_type(env, n),
             K::KeyPath => self.fold_keypath(env, n),
+            K::Quote => self.fold_quote(env, n),
+            K::Interp => self.fold_interp(env, n),
+            K::Array => self.fold_array(env, n),
+            K::StructLit | K::ImplicitStruct => self.fold_struct_lit(env, n),
+            K::Block => {
+                let mut local = env.clone();
+                match self.fold_block_flow(&mut local, n)? {
+                    BlockFlow::Value(v) | BlockFlow::Return(v) => Ok(v),
+                }
+            }
+            K::Form if matches!(tree.builtin_form(n), Some(BuiltinForm::If | BuiltinForm::CtIf)) => {
+                let mut local = env.clone();
+                match self.fold_if_flow(&mut local, n)? {
+                    BlockFlow::Value(v) | BlockFlow::Return(v) => Ok(v),
+                }
+            }
             _ => self.fail(env, n, Problem::NeedsVm),
         }
     }
@@ -441,6 +482,9 @@ impl<'a> Folder<'a> {
             }
             return self.fail(env, n, Problem::NeedsVm);
         }
+        if let Some(v) = self.eval_value_member(&base, name) {
+            return Ok(v);
+        }
         if let CtValue::Record(fields) = &base {
             return match fields.iter().find(|(f, _)| *f == name) {
                 Some((_, v)) => Ok(v.clone()),
@@ -470,6 +514,9 @@ impl<'a> Folder<'a> {
             }
             CtValue::Type(t) => {
                 self.generic_stop(&[CtValue::Type(t)])?;
+                if let Some((_, _, v)) = self.assoc_overrides.iter().rev().find(|&&(ot, on, _)| ot == t && on == name) {
+                    return Ok(v.clone());
+                }
                 if let Type::Nominal { entity, .. } = self.s.types.get(t) {
                     let entity = *entity;
                     if let Some(v) = self.variant(env, n, entity, name)? {
@@ -487,6 +534,11 @@ impl<'a> Folder<'a> {
                         (v, _) => v,
                     });
                 }
+                if members.is_empty()
+                    && let Some(inferred) = crate::types::traits::inferred_assoc_of(self, env.file, t, name)?
+                {
+                    return Ok(inferred);
+                }
                 self.fail(env, n, Problem::NeedsVm)
             }
             _ => self.fail(env, n, Problem::NeedsVm),
@@ -494,7 +546,7 @@ impl<'a> Folder<'a> {
     }
 
     /// The payload-less variant `name` of the enum `e`, if it is an enum and has one.
-    fn variant(&mut self, env: &Env, n: NodeId, e: EntityId, name: IdentifierId) -> Result<Option<CtValue>, Stop> {
+    pub(crate) fn variant(&mut self, env: &Env, n: NodeId, e: EntityId, name: IdentifierId) -> Result<Option<CtValue>, Stop> {
         if self.s.entities.get(e).kind != EntityKind::Enum {
             return Ok(None);
         }
@@ -523,7 +575,12 @@ impl<'a> Folder<'a> {
             let (method_name, _) = self.ident(env.file, tree.child(callee_node, 1));
             let is_value_recv = match &base {
                 CtValue::Record(fields) => !fields.iter().any(|(k, _)| *k == method_name),
-                CtValue::Variant { .. } | CtValue::VariantOf { .. } | CtValue::KeyPath(_) => true,
+                CtValue::Variant { .. }
+                | CtValue::VariantOf { .. }
+                | CtValue::KeyPath(_)
+                | CtValue::Bytes(_)
+                | CtValue::Array(_)
+                | CtValue::Code(_) => true,
                 _ => false,
             };
             if is_value_recv {
@@ -543,6 +600,9 @@ impl<'a> Folder<'a> {
                     values.push(self.fold(env, a)?);
                 }
                 self.generic_stop(&values)?;
+                if let Some(v) = self.eval_value_method(env, n, &base, method_name, &values)? {
+                    return Ok(v);
+                }
                 if let Some(v) = crate::comptime::target::eval_build_method(
                     self.s,
                     self.stages,
@@ -662,6 +722,27 @@ impl<'a> Folder<'a> {
                 .copied()
                 .or_else(|| named.iter().find(|(name, _)| *name == p.name).map(|&(_, a)| a));
             let value = match node {
+                Some(a) if self.is_code_type(p.ty) => {
+                    let v = match tree.kind(a) {
+                        K::Quote => self.fold_quote(env, a)?,
+                        K::Name if matches!(env.get(self.ident(env.file, a).0), Some(CtValue::Code(_))) => {
+                            env.get(self.ident(env.file, a).0).expect("checked").clone()
+                        }
+                        K::Call => {
+                            let saved_problems = self.problems.len();
+                            match self.fold(env, a) {
+                                Ok(v @ CtValue::Code(_)) => v,
+                                Ok(_) | Err(Stop::Failed) => {
+                                    self.problems.truncate(saved_problems);
+                                    CtValue::Code(Box::new(CtCode::Node { file: env.file, node: a }))
+                                }
+                                Err(stop) => return Err(stop),
+                            }
+                        }
+                        _ => CtValue::Code(Box::new(CtCode::Node { file: env.file, node: a })),
+                    };
+                    Some(v)
+                }
                 Some(a) => Some(self.fold(env, a)?),
                 None => None,
             };
@@ -904,12 +985,139 @@ impl<'a> Folder<'a> {
         // Fast path: all parameters supplied, no defaults needed -> look up memo directly without building Env.
         if args.len() == h.params.len() {
             self.generic_stop(args)?;
+            if Some(f) == self.s.well_known.loc_of {
+                return self.eval_loc_of(env, n, args);
+            }
             if crate::comptime::target::is_target_binding(self.s, f)
                 && let Some(v) = crate::comptime::target::eval_target_binding(self.s, self.stages, f, args, true)?
             {
                 return Ok(v);
             }
-            let key: (EntityId, SmallVec<[CtValue; 4]>) = (f, args.iter().cloned().collect());
+            let memoize = !h.is_code_fn();
+            let key: (EntityId, SmallVec<[CtValue; 4]>) = if memoize {
+                (f, args.iter().cloned().collect())
+            } else {
+                (f, SmallVec::new())
+            };
+            if memoize {
+                if let Some(caches) = self.caches.as_deref()
+                    && let Some(v) = caches.memo.get(&key)
+                {
+                    return Ok(v.clone());
+                }
+                if let Some(v) = self.s.memo.results.get(&key) {
+                    let v = v.clone();
+                    if let Some(caches) = self.caches.as_deref_mut() {
+                        caches.memo.insert(key, v.clone());
+                    }
+                    return Ok(v);
+                }
+            }
+            let fn_entity = self.s.entities.get(f);
+            let block_body = if h.body.is_none() && matches!(fn_entity.kind, EntityKind::Function(_)) {
+                let fn_tree = self.tree(fn_entity.file);
+                let b = fn_tree.child(fn_tree.child(fn_entity.node, 3), 4);
+                (fn_tree.kind(b) == K::Block).then_some(b)
+            } else {
+                None
+            };
+            if h.body.is_none() && block_body.is_none() {
+                return self.fail(env, n, Problem::NeedsVm);
+            }
+            if self.depth >= MAX_DEPTH {
+                return self.fail(env, n, Problem::TooDeep);
+            }
+            let mut inner = Env::new(fn_entity.file);
+            for (p, v) in h.params.iter().zip(args) {
+                if !matches!(self.s.types.get(p.ty), Type::Param { .. } | Type::Dependent { .. })
+                    && p.ty != self.s.types.type_type()
+                {
+                    inner.bind_typed(p.name, v.clone(), p.ty);
+                } else {
+                    inner.bind(p.name, v.clone());
+                }
+            }
+            self.depth += 1;
+            let result = if let Some(body) = h.body {
+                self.fold(&inner, body)
+            } else {
+                match self.fold_block_flow(&mut inner, block_body.expect("checked")) {
+                    Ok(BlockFlow::Value(v) | BlockFlow::Return(v)) => Ok(v),
+                    Err(e) => Err(e),
+                }
+            };
+            self.depth -= 1;
+            let v = result?;
+            if memoize {
+                self.s.memo.results.insert(key.clone(), v.clone());
+                if let Some(caches) = self.caches.as_deref_mut() {
+                    caches.memo.insert(key, v.clone());
+                }
+            }
+            return Ok(v);
+        }
+        let mut given: SmallVec<[Option<CtValue>; 4]> = SmallVec::with_capacity(h.params.len());
+        for a in args {
+            given.push(Some(a.clone()));
+        }
+        given.resize(h.params.len(), None);
+        self.run(env, n, f, &given)
+    }
+
+    /// Runs `f`'s body (expression or compile-time block) with its parameters bound: the values given, the defaults
+    /// for the rest. Pure non-`Code` functions are memoized per function and arguments.
+    pub(crate) fn run_fn(&mut self, env: &Env, n: NodeId, f: EntityId, given: &[Option<CtValue>]) -> Result<CtValue, Stop> {
+        self.run(env, n, f, given)
+    }
+
+    fn run(&mut self, env: &Env, n: NodeId, f: EntityId, given: &[Option<CtValue>]) -> Result<CtValue, Stop> {
+        let Header::Function(h) = self.header(f)? else {
+            return Err(Stop::Failed);
+        };
+        let fn_entity = self.s.entities.get(f);
+        let mut inner = Env::new(fn_entity.file);
+        let mut values: SmallVec<[CtValue; 4]> = SmallVec::with_capacity(h.params.len());
+        for (p, value) in h.params.iter().zip(given) {
+            let value = match (value, p.default) {
+                (Some(v), _) => v.clone(),
+                (None, Some(d)) => self.fold(&inner, d)?,
+                (None, None) => {
+                    let what = format!("an argument for `{}`", self.text(p.name));
+                    return self.fail(env, n, Problem::BadArguments { what });
+                }
+            };
+            if !matches!(self.s.types.get(p.ty), Type::Param { .. } | Type::Dependent { .. })
+                && p.ty != self.s.types.type_type()
+            {
+                inner.bind_typed(p.name, value.clone(), p.ty);
+            } else {
+                inner.bind(p.name, value.clone());
+            }
+            values.push(value);
+        }
+        // a generic signature computes it at each call, whatever the body
+        self.generic_stop(&values)?;
+        if Some(f) == self.s.well_known.loc_of {
+            return self.eval_loc_of(env, n, &values);
+        }
+        if crate::comptime::target::is_target_binding(self.s, f)
+            && let Some(v) = crate::comptime::target::eval_target_binding(self.s, self.stages, f, &values, true)?
+        {
+            return Ok(v);
+        }
+        let block_body = if h.body.is_none() && matches!(fn_entity.kind, EntityKind::Function(_)) {
+            let fn_tree = self.tree(fn_entity.file);
+            let b = fn_tree.child(fn_tree.child(fn_entity.node, 3), 4);
+            (fn_tree.kind(b) == K::Block).then_some(b)
+        } else {
+            None
+        };
+        if h.body.is_none() && block_body.is_none() {
+            return self.fail(env, n, Problem::NeedsVm);
+        }
+        let memoize = !h.is_code_fn();
+        let key = if memoize { (f, values) } else { (f, SmallVec::new()) };
+        if memoize {
             if let Some(caches) = self.caches.as_deref()
                 && let Some(v) = caches.memo.get(&key)
             {
@@ -922,87 +1130,26 @@ impl<'a> Folder<'a> {
                 }
                 return Ok(v);
             }
-            let Some(body) = h.body else {
-                return self.fail(env, n, Problem::NeedsVm);
-            };
-            if self.depth >= MAX_DEPTH {
-                return self.fail(env, n, Problem::TooDeep);
-            }
-            let mut inner = Env::new(self.s.entities.get(f).file);
-            for (p, v) in h.params.iter().zip(args) {
-                inner.bind(p.name, v.clone());
-            }
-            self.depth += 1;
-            let result = self.fold(&inner, body);
-            self.depth -= 1;
-            let v = result?;
-            self.s.memo.results.insert(key.clone(), v.clone());
-            if let Some(caches) = self.caches.as_deref_mut() {
-                caches.memo.insert(key, v.clone());
-            }
-            return Ok(v);
-        }
-        let mut given: SmallVec<[Option<CtValue>; 4]> = SmallVec::with_capacity(h.params.len());
-        for a in args {
-            given.push(Some(a.clone()));
-        }
-        given.resize(h.params.len(), None);
-        self.run(env, n, f, &given)
-    }
-
-    /// Runs `f`'s one-expression body with its parameters bound: the values given, the defaults for the rest.
-    /// Memoized per function and arguments.
-    fn run(&mut self, env: &Env, n: NodeId, f: EntityId, given: &[Option<CtValue>]) -> Result<CtValue, Stop> {
-        let Header::Function(h) = self.header(f)? else {
-            return Err(Stop::Failed);
-        };
-        let mut inner = Env::new(self.s.entities.get(f).file);
-        let mut values: SmallVec<[CtValue; 4]> = SmallVec::with_capacity(h.params.len());
-        for (p, value) in h.params.iter().zip(given) {
-            let value = match (value, p.default) {
-                (Some(v), _) => v.clone(),
-                (None, Some(d)) => self.fold(&inner, d)?,
-                (None, None) => {
-                    let what = format!("an argument for `{}`", self.text(p.name));
-                    return self.fail(env, n, Problem::BadArguments { what });
-                }
-            };
-            inner.bind(p.name, value.clone());
-            values.push(value);
-        }
-        // a generic signature computes it at each call, whatever the body
-        self.generic_stop(&values)?;
-        if crate::comptime::target::is_target_binding(self.s, f)
-            && let Some(v) = crate::comptime::target::eval_target_binding(self.s, self.stages, f, &values, true)?
-        {
-            return Ok(v);
-        }
-        let Some(body) = h.body else {
-            return self.fail(env, n, Problem::NeedsVm);
-        };
-        let key = (f, values);
-        if let Some(caches) = self.caches.as_deref()
-            && let Some(v) = caches.memo.get(&key)
-        {
-            return Ok(v.clone());
-        }
-        if let Some(v) = self.s.memo.results.get(&key) {
-            let v = v.clone();
-            if let Some(caches) = self.caches.as_deref_mut() {
-                caches.memo.insert(key, v.clone());
-            }
-            return Ok(v);
         }
         if self.depth >= MAX_DEPTH {
             return self.fail(env, n, Problem::TooDeep);
         }
         self.depth += 1;
-        let result = self.fold(&inner, body);
+        let result = if let Some(body) = h.body {
+            self.fold(&inner, body)
+        } else {
+            match self.fold_block_flow(&mut inner, block_body.expect("checked")) {
+                Ok(BlockFlow::Value(v) | BlockFlow::Return(v)) => Ok(v),
+                Err(e) => Err(e),
+            }
+        };
         self.depth -= 1;
         let v = result?;
-        self.s.memo.results.insert(key.clone(), v.clone());
-        if let Some(caches) = self.caches.as_deref_mut() {
-            caches.memo.insert(key, v.clone());
+        if memoize {
+            self.s.memo.results.insert(key.clone(), v.clone());
+            if let Some(caches) = self.caches.as_deref_mut() {
+                caches.memo.insert(key, v.clone());
+            }
         }
         Ok(v)
     }
@@ -1176,7 +1323,7 @@ impl<'a> Folder<'a> {
         }
     }
 
-    fn bad<T>(&mut self, env: &Env, n: NodeId, what: &str) -> Result<T, Stop> {
+    pub(crate) fn bad<T>(&mut self, env: &Env, n: NodeId, what: &str) -> Result<T, Stop> {
         self.fail(env, n, Problem::BadArguments { what: what.to_string() })
     }
 
@@ -1358,7 +1505,7 @@ impl<'a> Folder<'a> {
         Ok(())
     }
 
-    fn fail<T>(&mut self, env: &Env, n: NodeId, problem: Problem) -> Result<T, Stop> {
+    pub(crate) fn fail<T>(&mut self, env: &Env, n: NodeId, problem: Problem) -> Result<T, Stop> {
         let at = self.tree(env.file).span(n).start_index();
         self.problems.push(Located {
             file: env.file,

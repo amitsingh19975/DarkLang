@@ -5,9 +5,11 @@
 //! Layout: 9 bytes per node (`NodeState` 1 B + `TypeId` 4 B + `PackedRes` 4 B), well under section 11's 32 B/node gate.
 
 use dark_lang_common::index::Index;
+use dark_lang_common::lexer::token_buffer::TokenIndex;
 
-use crate::comptime::value::CtKeyPath;
-use crate::ids::{EntityId, TypeId};
+use crate::comptime::expansion::{ExpansionLoc, SpliceSpanMap};
+use crate::comptime::value::{CtKeyPath, CtValue};
+use crate::ids::{EntityId, FileId, TypeId};
 use crate::syntax::NodeId;
 
 #[repr(u8)]
@@ -126,6 +128,91 @@ pub struct VariadicCall {
     pub is_slice: bool,
 }
 
+/// Checked splice value attached to a `K::Insert` node inside an expanded `#code { ... }` quote.
+pub enum SpliceValue {
+    /// Empty splice (`Code.empty()` / `#code {}`): desugars to `()`.
+    Empty,
+    /// A spliced expression residing in the caller's own syntax tree (already checked in caller's `Side`).
+    CallerNode { node: NodeId, ty: TypeId },
+    /// A spliced compile-time constant value (`str`, `int`, `bool`, `Loc`, `Slice`, `Record`, ...).
+    Const { value: CtValue, ty: TypeId },
+    /// A nested expanded `#code { ... }` quote.
+    Nested(Box<CheckedQuote>),
+}
+
+/// A checked `#code { ... }` expansion, storing only the tiny `Side` slice for the quote's subtree
+/// plus its rendered text and offset map for the single generated expansion file.
+pub struct CheckedQuote {
+    pub file: FileId,
+    pub body: NodeId,
+    pub side: Side,
+    pub splices: Box<[(NodeId, SpliceValue)]>,
+    pub result_ty: TypeId,
+    pub macro_name: String,
+    pub caller_at: TokenIndex,
+    pub rendered: String,
+    pub span_map: SpliceSpanMap,
+    /// Assigned deterministically on commit when appended to `Session::expansions`.
+    pub exp_loc: Option<ExpansionLoc>,
+}
+
+/// Appends every [`CheckedQuote`] in `items` to `s.expansions` in deterministic order and stamps
+/// its [`ExpansionLoc`] (and recursively for nested quotes).
+pub(crate) fn register_side_expansions(
+    s: &mut crate::session::Session,
+    caller_file: FileId,
+    items: &mut [(NodeId, ExpandedCode)],
+) {
+    if items.is_empty() {
+        return;
+    }
+    let caller_name = s.sources.get(caller_file).text.id().to_owned();
+    let caller_tokens = s.sources.lexed_arc(caller_file).clone();
+    fn visit_quote(
+        s: &mut crate::session::Session,
+        caller_file: FileId,
+        caller_name: &str,
+        caller_tokens: &crate::syntax::Tokens,
+        q: &mut CheckedQuote,
+    ) {
+        if q.exp_loc.is_none() {
+            let line = caller_tokens.get_line_number_from_token_index(q.caller_at) + 1;
+            let col = caller_tokens.get_column_number(q.caller_at);
+            let loc = s.expansions.append(
+                &q.macro_name,
+                caller_file,
+                caller_name,
+                line,
+                col,
+                &q.rendered,
+            );
+            q.exp_loc = Some(loc);
+        }
+        for (_, splice) in q.splices.iter_mut() {
+            if let SpliceValue::Nested(inner) = splice {
+                visit_quote(s, caller_file, caller_name, caller_tokens, inner);
+            }
+        }
+    }
+    for (_, exp) in items.iter_mut() {
+        if let ExpandedCode::Quote(q) = exp {
+            visit_quote(s, caller_file, &caller_name, &caller_tokens, q);
+        }
+    }
+}
+
+/// Compile-time `Code` expansion attached to a macro call or `#insert(...)` CST node.
+pub enum ExpandedCode {
+    /// Expanded to nothing (`Code.empty()` / `#code {}`): type `()`, desugars to `Kind::Unit`.
+    Empty,
+    /// Expanded directly to an existing node in the caller's own tree (e.g. `fn(c: Code) -> Code = c`).
+    CallerNode(NodeId),
+    /// Expanded to a compile-time constant value.
+    Const(CtValue),
+    /// Expanded to a checked `#code { ... }` quote with hygienic splices.
+    Quote(Box<CheckedQuote>),
+}
+
 pub struct Side {
     /// Node-id base offset (`0` for a full-file side table; `start` for a per-body sliced table during parallel checks).
     pub base: usize,
@@ -149,6 +236,9 @@ pub struct Side {
     /// Resolved variadic call metadata (`...xs: T`, `...[N] xs: T`, `...[$N] xs: T`).
     pub variadic_calls: Vec<(NodeId, VariadicCall)>,
     variadic_calls_sorted: bool,
+    /// Expanded compile-time `Code` macro calls and `#insert(...)` splices (empty for non-macro bodies).
+    pub expansions: Vec<(NodeId, ExpandedCode)>,
+    expansions_sorted: bool,
 }
 
 const _: () = {
@@ -179,6 +269,8 @@ impl Side {
             dyn_ops_sorted: true,
             variadic_calls: Vec::new(),
             variadic_calls_sorted: true,
+            expansions: Vec::new(),
+            expansions_sorted: true,
         }
     }
 
@@ -201,6 +293,8 @@ impl Side {
         self.dyn_ops_sorted = true;
         self.variadic_calls.clear();
         self.variadic_calls_sorted = true;
+        self.expansions.clear();
+        self.expansions_sorted = true;
     }
 
     /// Records how the `for` clause over `iterable` iterates.
@@ -333,6 +427,32 @@ impl Side {
         }
     }
 
+    /// Records a checked `Code` expansion for CST node `n`.
+    #[inline]
+    pub(crate) fn set_expansion(&mut self, n: NodeId, exp: ExpandedCode) {
+        if let Some(last) = self.expansions.last_mut() {
+            if last.0 == n {
+                last.1 = exp;
+                return;
+            }
+            if last.0 > n {
+                self.expansions_sorted = false;
+            }
+        }
+        self.expansions.push((n, exp));
+    }
+
+    /// Appends a batch of `(NodeId, ExpandedCode)` entries from a completed body.
+    #[inline]
+    pub(crate) fn extend_expansions(&mut self, items: impl IntoIterator<Item = (NodeId, ExpandedCode)>) {
+        if self.expansions.is_empty() {
+            self.expansions.reserve(4);
+        }
+        for (k, v) in items {
+            self.set_expansion(k, v);
+        }
+    }
+
     /// Merges non-unvisited entries from this body slice into the file's full side table (`dst.base == 0`),
     /// preserving any already-committed inner `#run` subtrees that this body jumped over.
     pub(crate) fn merge_into(&mut self, dst: &mut Side) {
@@ -369,6 +489,10 @@ impl Side {
         if !self.variadic_calls.is_empty() {
             dst.extend_variadic_calls(self.variadic_calls.drain(..));
             self.variadic_calls_sorted = true;
+        }
+        if !self.expansions.is_empty() {
+            dst.extend_expansions(self.expansions.drain(..));
+            self.expansions_sorted = true;
         }
     }
 }
@@ -601,6 +725,22 @@ impl Side {
                 .map(|i| self.variadic_calls[i].1)
         } else {
             self.variadic_calls.iter().rev().find(|(k, _)| *k == n).map(|&(_, v)| v)
+        }
+    }
+
+    /// The resolved `Code` expansion at CST node `n`, if any.
+    #[inline]
+    pub fn expansion(&self, n: NodeId) -> Option<&ExpandedCode> {
+        if self.expansions.is_empty() {
+            return None;
+        }
+        if self.expansions_sorted {
+            self.expansions
+                .binary_search_by_key(&n, |&(k, _)| k)
+                .ok()
+                .map(|i| &self.expansions[i].1)
+        } else {
+            self.expansions.iter().rev().find(|(k, _)| *k == n).map(|(_, v)| v)
         }
     }
 

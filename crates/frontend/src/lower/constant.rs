@@ -120,6 +120,12 @@ impl<'a> FnCx<'a> {
                 Ok(out.iter().next().copied())
             }
             (Type::Nominal { entity, args }, _) => {
+                // `Loc` (`@repr(transparent) struct { index: u32 }`) from `CtValue::Loc`
+                if Some(entity) == self.s.well_known.loc
+                    && matches!(v, CtValue::Loc { .. })
+                {
+                    return Ok(Some(b.const_int(b.i32(), 0)));
+                }
                 // bytes: a `Slice(u8)`, or a struct of one such field (`str`, `FixedArray(u8, N)`)
                 if let CtValue::Bytes(bytes) = v {
                     if Some(entity) == self.s.well_known.slice {

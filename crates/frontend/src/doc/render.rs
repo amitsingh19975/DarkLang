@@ -283,22 +283,37 @@ pub fn collect_docs(session: &Session, files: &[FileId]) -> Vec<ModuleDocData> {
                     }
                     K::Trait if !item_opaque => {
                         for c in tree.nodes(val) {
-                            if tree.kind(c) == K::Const {
+                            let is_assoc_var = tree.kind(c) == K::Var
+                                && tree.kind(tree.child(c, 2)) != K::None
+                                && tree.kind(tree.child(c, 3)) == K::None;
+                            if tree.kind(c) == K::Const || is_assoc_var {
                                 if is_member_hidden(session, file, tokens, tree, c) {
                                     continue;
                                 }
                                 let mname = node_text(tokens, tree, tree.child(c, 1));
-                                let msig = decl_signature(session, file, tokens, tree, c, false);
+                                let msig = if is_assoc_var {
+                                    let m_indent = node_base_indent(tokens, tree, c);
+                                    let raw = node_text(tokens, tree, c);
+                                    strip_internal_attrs(&strip_doc_comment_lines(&raw, m_indent))
+                                        .trim()
+                                        .to_owned()
+                                } else {
+                                    decl_signature(session, file, tokens, tree, c, false)
+                                };
                                 let mdoc = session
                                     .member_doc(file, c)
                                     .map(|d| strip_setup_fences(&d.raw_markdown));
-                                let mval = tree.child(c, 3);
-                                let badge = if tree.kind(mval) == K::Fn
-                                    && tree.kind(tree.child(mval, 4)) != K::None
-                                {
-                                    Some("provided")
-                                } else {
+                                let badge = if is_assoc_var {
                                     Some("required")
+                                } else {
+                                    let mval = tree.child(c, 3);
+                                    if tree.kind(mval) == K::Fn
+                                        && tree.kind(tree.child(mval, 4)) != K::None
+                                    {
+                                        Some("provided")
+                                    } else {
+                                        Some("required")
+                                    }
                                 };
                                 trait_methods.push(MemberEntry {
                                     name: mname,
@@ -3566,6 +3581,9 @@ fn decl_signature(
                 .filter(|&c| {
                     if is_trait {
                         tree.kind(c) == K::Const
+                            || (tree.kind(c) == K::Var
+                                && tree.kind(tree.child(c, 2)) != K::None
+                                && tree.kind(tree.child(c, 3)) == K::None)
                     } else {
                         matches!(
                             tree.kind(c),
@@ -3590,7 +3608,7 @@ fn decl_signature(
                         .copied()
                         .filter(|&c| !is_member_hidden(session, file, tokens, tree, c))
                         .map(|c| {
-                            if is_trait {
+                            if is_trait && tree.kind(c) == K::Const {
                                 decl_signature(session, file, tokens, tree, c, false)
                             } else {
                                 let m_indent = node_base_indent(tokens, tree, c);

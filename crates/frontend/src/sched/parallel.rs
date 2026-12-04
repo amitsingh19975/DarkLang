@@ -96,6 +96,7 @@ pub struct CheckExtras {
     keypaths: SmallVec<[(NodeId, crate::comptime::value::CtKeyPath); 2]>,
     dyn_ops: SmallVec<[(NodeId, crate::check::side::DynInfo); 2]>,
     variadic_calls: SmallVec<[(NodeId, crate::check::side::VariadicCall); 2]>,
+    expansions: SmallVec<[(NodeId, crate::check::side::ExpandedCode); 2]>,
     problems: Vec<(TokenIndex, Problem)>,
     foreign: Vec<Located>,
 }
@@ -586,15 +587,19 @@ impl ParallelDriver for Session {
             TaskOut::CheckDirect { entity, file, extras_idx } => {
                 if extras_idx != u32::MAX {
                     let scratch = scratch.expect("check scratch");
-                    let CheckExtras { iterations, known, keypaths, dyn_ops, variadic_calls, mut problems, foreign } = scratch.check_extras
+                    let CheckExtras { iterations, known, keypaths, dyn_ops, variadic_calls, mut expansions, mut problems, foreign } = scratch.check_extras
                         [extras_idx as usize]
                         .take()
                         .expect("check extras slab entry");
+                    if !expansions.is_empty() {
+                        crate::check::side::register_side_expansions(self, file, &mut expansions);
+                    }
                     if !iterations.is_empty()
                         || !known.is_empty()
                         || !keypaths.is_empty()
                         || !dyn_ops.is_empty()
                         || !variadic_calls.is_empty()
+                        || !expansions.is_empty()
                     {
                         let dst = self.sides.get_mut(&file).expect("pre-allocated side");
                         if !iterations.is_empty() {
@@ -612,6 +617,9 @@ impl ParallelDriver for Session {
                         if !variadic_calls.is_empty() {
                             dst.extend_variadic_calls(variadic_calls);
                         }
+                        if !expansions.is_empty() {
+                            dst.extend_expansions(expansions);
+                        }
                     }
                     if !problems.is_empty() {
                         problems.sort_by_key(|(at, _)| at.index());
@@ -627,17 +635,27 @@ impl ParallelDriver for Session {
             TaskOut::CheckDone { entity, file, is_instance, has_jumps, slab_offset, base, len, extras_idx } => {
                 let scratch = scratch.expect("check scratch");
                 let tree_len = self.sources.tree(file).len();
-                let dst = if is_instance {
-                    self.instance_sides.entry(entity).or_insert_with(|| Side::new(tree_len))
-                } else {
-                    self.sides.get_or_insert_with(file, || Side::new(tree_len))
-                };
-                scratch.slab.merge_range_into(slab_offset, base, len, has_jumps, dst);
+                {
+                    let dst = if is_instance {
+                        self.instance_sides.entry(entity).or_insert_with(|| Side::new(tree_len))
+                    } else {
+                        self.sides.get_or_insert_with(file, || Side::new(tree_len))
+                    };
+                    scratch.slab.merge_range_into(slab_offset, base, len, has_jumps, dst);
+                }
                 if extras_idx != u32::MAX {
-                    let CheckExtras { iterations, known, keypaths, dyn_ops, variadic_calls, mut problems, foreign } = scratch.check_extras
+                    let CheckExtras { iterations, known, keypaths, dyn_ops, variadic_calls, mut expansions, mut problems, foreign } = scratch.check_extras
                         [extras_idx as usize]
                         .take()
                         .expect("check extras slab entry");
+                    if !expansions.is_empty() {
+                        crate::check::side::register_side_expansions(self, file, &mut expansions);
+                    }
+                    let dst = if is_instance {
+                        self.instance_sides.entry(entity).or_insert_with(|| Side::new(tree_len))
+                    } else {
+                        self.sides.get_or_insert_with(file, || Side::new(tree_len))
+                    };
                     if !iterations.is_empty() {
                         dst.extend_iterations(iterations);
                     }
@@ -652,6 +670,9 @@ impl ParallelDriver for Session {
                     }
                     if !variadic_calls.is_empty() {
                         dst.extend_variadic_calls(variadic_calls);
+                    }
+                    if !expansions.is_empty() {
+                        dst.extend_expansions(expansions);
                     }
                     if !problems.is_empty() {
                         problems.sort_by_key(|(at, _)| at.index());
@@ -901,6 +922,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
             has_builtin,
             instance: instance.clone(),
             walk: &mut walk,
+            quote_splices: None,
         };
         let keys = Walk::resume(&mut c);
         if comptime && keys.is_empty() && c.walk.is_done() {
@@ -930,6 +952,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         || !side.keypaths.is_empty()
         || !side.dyn_ops.is_empty()
         || !side.variadic_calls.is_empty()
+        || !side.expansions.is_empty()
         || !problems.is_empty()
         || !foreign.is_empty();
     let extras_idx = if has_extras {
@@ -940,6 +963,8 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         let dyn_ops: SmallVec<[(NodeId, crate::check::side::DynInfo); 2]> = side.dyn_ops.drain(..).collect();
         let variadic_calls: SmallVec<[(NodeId, crate::check::side::VariadicCall); 2]> =
             side.variadic_calls.drain(..).collect();
+        let expansions: SmallVec<[(NodeId, crate::check::side::ExpandedCode); 2]> =
+            side.expansions.drain(..).collect();
         let idx = scratch.check_extras.len() as u32;
         scratch.check_extras.push(Some(CheckExtras {
             iterations,
@@ -947,6 +972,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
             keypaths,
             dyn_ops,
             variadic_calls,
+            expansions,
             problems,
             foreign,
         }));

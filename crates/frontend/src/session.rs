@@ -77,8 +77,12 @@ pub struct WellKnownBindings {
     pub fixed_array: Option<EntityId>,
     pub ptr: Option<EntityId>,
     pub code: Option<EntityId>,
+    pub code_span: Option<EntityId>,
+    pub code_text: Option<EntityId>,
+    pub code_kind: Option<EntityId>,
     pub span: Option<EntityId>,
     pub loc: Option<EntityId>,
+    pub loc_of: Option<EntityId>,
     pub slice: Option<EntityId>,
     pub range: Option<EntityId>,
     pub range_inclusive: Option<EntityId>,
@@ -257,6 +261,8 @@ pub struct Session {
     pub build: BuildConfig,
     /// Lazy side cache of extracted documentation (empty on normal builds).
     pub docs: crate::doc::DocCache,
+    /// Single Jai-style generated code-expansion file collecting all compile-time `Code` expansions.
+    pub expansions: crate::comptime::expansion::ExpansionFile,
 }
 
 impl Session {
@@ -298,6 +304,7 @@ impl Session {
             comptime_cache: FastMap::default(),
             comptime_runs: 0,
             docs: crate::doc::DocCache::default(),
+            expansions: crate::comptime::expansion::ExpansionFile::default(),
         }
     }
 
@@ -457,8 +464,12 @@ impl Session {
             "FixedArray" => self.well_known.fixed_array = Some(id),
             "Ptr" => self.well_known.ptr = Some(id),
             "Code" => self.well_known.code = Some(id),
+            "Code.span" => self.well_known.code_span = Some(id),
+            "Code.text" => self.well_known.code_text = Some(id),
+            "Code.kind" => self.well_known.code_kind = Some(id),
             "Span" => self.well_known.span = Some(id),
             "Loc" => self.well_known.loc = Some(id),
+            "Loc.of" => self.well_known.loc_of = Some(id),
             "Slice" => self.well_known.slice = Some(id),
             "Range" => self.well_known.range = Some(id),
             "RangeInclusive" => self.well_known.range_inclusive = Some(id),
@@ -687,6 +698,21 @@ impl Frontend {
     /// Registers a compile-time constant queryable via `core.build.define($T, name)`.
     pub fn define(&mut self, name: impl Into<String>, value: crate::comptime::value::CtValue) {
         self.session.build.defines.insert(name.into(), value);
+    }
+
+    /// Sets the display/output path of the single generated code-expansion file (default `.dark/expansions.dk`).
+    pub fn set_expansion_path(&mut self, path: impl Into<String>) {
+        self.session.expansions.set_path(path);
+    }
+
+    /// Returns the full generated text of the single code-expansion file (empty when no `Code` expansions ran).
+    pub fn expansion_source(&self) -> &str {
+        self.session.expansions.text()
+    }
+
+    /// Writes the single code-expansion file to disk if any expansions were produced.
+    pub fn write_expansion_file(&self) -> io::Result<Option<PathBuf>> {
+        self.session.expansions.write_if_non_empty()
     }
 
     /// Adds every `.dk` file of the folder `dir` to `package`, in name order: how a driver loads a library (the stdlib

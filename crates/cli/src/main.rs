@@ -160,6 +160,10 @@ struct Args {
     #[arg(long, default_value_t = false)]
     dump_ir: bool,
 
+    /// On `.dk` files: print the generated single code-expansion file (`.dark/expansions.dk`).
+    #[arg(long, default_value_t = false)]
+    dump_expansions: bool,
+
     /// Worker threads for parsing and conversion: 0 uses every core, 1 runs sequentially.
     #[arg(long, default_value_t = 0)]
     threads: usize,
@@ -829,7 +833,13 @@ fn run_frontend(args: &Args) {
         eprintln!("error: the build is stuck: {report:?}");
         std::process::exit(1);
     }
+    if let Err(e) = fe.write_expansion_file() {
+        eprintln!("warning: failed to write expansion file: {e}");
+    }
     if consumer.seen_error() {
+        if args.dump_expansions && !fe.expansion_source().is_empty() {
+            println!("{}", fe.expansion_source());
+        }
         std::process::exit(1);
     }
     // `--run f`: the program lowered to DIL (as IR, through the builder) and `f` run on the VM
@@ -850,6 +860,12 @@ fn run_frontend(args: &Args) {
                 std::process::exit(1);
             }
         };
+        if let Err(e) = fe.write_expansion_file() {
+            eprintln!("warning: failed to write expansion file: {e}");
+        }
+        if args.dump_expansions && !fe.expansion_source().is_empty() {
+            println!("{}", fe.expansion_source());
+        }
         if consumer.seen_error() {
             std::process::exit(1);
         }
@@ -902,5 +918,7 @@ fn run_frontend(args: &Args) {
                 std::process::exit(1);
             }
         }
+    } else if args.dump_expansions && !fe.expansion_source().is_empty() {
+        println!("{}", fe.expansion_source());
     }
 }

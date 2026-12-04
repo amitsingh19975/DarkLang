@@ -140,9 +140,19 @@ pub struct FnHeader {
     pub has_generic_params: bool,
     /// True if the signature has no generic parameters, no `where` clause, and no open result type (fast path in `call` / `try_candidate`).
     pub is_plain: bool,
+    /// True if any parameter has type `core.syntax.Code`.
+    pub has_code_params: bool,
+    /// True if the return type is `core.syntax.Code`.
+    pub returns_code: bool,
 }
 
 impl FnHeader {
+    /// Whether this function takes or returns `core.syntax.Code` (compile-time macro / syntax function).
+    #[inline]
+    pub fn is_code_fn(&self) -> bool {
+        self.has_code_params || self.returns_code
+    }
+
     /// Whether this function is exported with `cc = .naked` (no prologue/epilogue, body is inline assembly).
     #[inline]
     pub fn is_naked(&self) -> bool {
@@ -344,6 +354,8 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             noexit: false,
             has_generic_params: false,
             is_plain: true,
+            has_code_params: false,
+            returns_code: false,
         })),
         EntityKind::Trait => super::traits::sugar(f, e, &env, tree.child(n, 3)),
         EntityKind::Import(_) | EntityKind::Operator => Ok(Header::None),
@@ -486,6 +498,14 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                                         fixed_array_type(f.s, raw_ty, len),
                                         Some(Variadic::Fixed { elem: raw_ty, count: None, count_node }),
                                     ),
+                                    Ok(CtValue::Type(t)) if matches!(f.s.types.get(t), Type::Param { .. }) => {
+                                        let Type::Param { owner, index } = *f.s.types.get(t) else { unreachable!() };
+                                        let len = CtValue::Param { owner, index };
+                                        (
+                                            fixed_array_type(f.s, raw_ty, len),
+                                            Some(Variadic::Fixed { elem: raw_ty, count: None, count_node }),
+                                        )
+                                    }
                                     Err(Stop::Generic) => {
                                         let len = CtValue::Param { owner: e, index: VARIADIC_COUNT_BINDER };
                                         (
@@ -585,7 +605,16 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
             || matches!(f.s.types.get(p.ty), Type::Dependent { .. })
             || crate::types::subst::holds_param_of(f.s, p.ty, e)
     }) || result.is_some_and(|r| crate::types::subst::holds_param_of(f.s, r, e));
+    let is_code_ty = |ty: TypeId| {
+        f.s.well_known.code.is_some_and(|code_e| {
+            matches!(f.s.types.get(ty), Type::Nominal { entity, .. } if *entity == code_e)
+        })
+    };
+    let has_code_params = params.iter().any(|p| is_code_ty(p.ty));
+    let returns_code = result.is_some_and(is_code_ty);
     let is_plain = !has_generic_params
+        && !has_code_params
+        && !returns_code
         && !params.iter().any(|p| p.variadic.is_some())
         && where_.is_none()
         && !params.iter().any(|p| matches!(f.s.types.get(p.ty), Type::Param { .. }))
@@ -604,6 +633,8 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         noexit,
         has_generic_params,
         is_plain,
+        has_code_params,
+        returns_code,
     }))
 }
 
@@ -1502,7 +1533,9 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         extern_: None,
         noexit: g.noexit,
         has_generic_params: false,
-        is_plain: true,
+        is_plain: !g.has_code_params && !g.returns_code,
+        has_code_params: g.has_code_params,
+        returns_code: g.returns_code,
     }))
 }
 

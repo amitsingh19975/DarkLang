@@ -322,12 +322,70 @@ impl<'a> Checker<'a> {
             let help = "a type is indexed by an overload of `[]`, in its `extend`:\n    [] :: fn.op.subscript(self, i: usize) -> T { ... }";
             return self.problem(base, Problem::NotIndexable(name).help(help));
         }
+        // When both read (`in`/`Default`) and mutating (`inout`) `[]` overloads are in scope (e.g. `core.index`'s
+        // `Index` vs `IndexMut`), choose by context so `m[i]` reads via `Index` and `m[i] = v` / `&m[i]` writes via `IndexMut`.
+        let mut read_ops = SmallVec::<[super::Method; 4]>::new();
+        let mut mut_ops = SmallVec::<[super::Method; 4]>::new();
+        for m in overloads.iter().cloned() {
+            let is_mut = matches!(
+                self.header(m.f)?,
+                Header::Function(h)
+                    if h.result_mode == crate::types::header::Mode::Inout
+                        || h.params.first().is_some_and(|p| p.mode == crate::types::header::Mode::Inout)
+            );
+            if is_mut {
+                mut_ops.push(m);
+            } else {
+                read_ops.push(m);
+            }
+        }
+        let is_mut_ctx = !read_ops.is_empty() && !mut_ops.is_empty() && self.is_mut_index_context(n);
+        let chosen: &[super::Method] = if !read_ops.is_empty() && !mut_ops.is_empty() {
+            if is_mut_ctx { &mut_ops } else { &read_ops }
+        } else {
+            &overloads
+        };
         let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
         vals.push((base, Val::Typed(ty)));
         for &i in &indices {
             vals.push((i, self.arg_value(i)?));
         }
-        self.resolve_methods(n, CalleeDesc::Op(sub), &overloads, &vals)
+        self.resolve_methods(n, CalleeDesc::Op(sub), chosen, &vals)
+    }
+
+    /// Whether subscript node `n` appears in a mutating place position (`a[i] = v`, `a[i].x = v`, `a[i] += v`, `&a[i]`, `inout a[i]`).
+    fn is_mut_index_context(&mut self, mut n: NodeId) -> bool {
+        let t = self.tree;
+        let c = &self.s.common;
+        while let Some(p) = self.parent(n) {
+            match t.kind(p) {
+                K::Paren => n = p,
+                K::Member | K::Index if t.child(p, 0) == n => n = p,
+                K::Assign => return t.child(p, 0) == n,
+                K::Binary if t.child(p, 0) == n => {
+                    if let Some(at) = t.token(p) {
+                        let op_str = self.s.stores.identifiers().get(self.tokens.get_identifier(at));
+                        if op_str.ends_with('=')
+                            && !matches!(op_str, "==" | "!=" | "<=" | ">=" | ".==" | ".!=" | ".<=" | ".>=" | "..=")
+                        {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                K::Prefix => {
+                    return t.token(p).is_some_and(|at| self.tokens.get_identifier(at) == c.amp);
+                }
+                K::WithMode => {
+                    return t.token(p).is_some_and(|at| {
+                        let id = self.tokens.get_identifier(at);
+                        id == c.inout || id == c.out
+                    });
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// An index into a fixed array or a pointer: an integer (a literal is a `usize`).
@@ -507,8 +565,12 @@ impl<'a> Checker<'a> {
         if expected == self.s.types.error() || self.interp_target(expected) {
             return done(self);
         }
-        // `str` is a view of bytes that exist: an interpolated string makes new ones
+        // `str` is a view of bytes that exist: an interpolated string makes new ones at run time,
+        // but inside compile-time `Code` functions (`assert`, etc.) it evaluates to a compile-time `str`.
         if self.s.well_known.default_string.is_some() && self.default_type(DefaultType::String)? == expected {
+            if self.header.is_code_fn() {
+                return done(self);
+            }
             let help = "write `String` (it allocates), or pass it where a `Text` goes (`print`, `log`, `panic`)";
             return self.problem(at, Problem::InterpIntoStr.help(help));
         }

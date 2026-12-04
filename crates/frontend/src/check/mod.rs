@@ -9,6 +9,7 @@
 
 mod call;
 mod closure;
+mod code;
 mod control;
 mod data;
 mod dyn_;
@@ -185,6 +186,10 @@ pub struct CheckCaches {
     >,
     /// Whether a type satisfies a trait, as seen from a file (what it can see decides its members).
     pub(crate) satisfies: FastMap<(FileId, EntityId, TypeId), bool>,
+    /// Cached top-level `K::Insert` splice nodes for each `#code { ... }` block (`(file, body)`).
+    pub(crate) quote_inserts: FastMap<(FileId, NodeId), SmallVec<[NodeId; 4]>>,
+    /// Pooled `Walk` reused across `#code { ... }` quote expansions (avoids per-call `Walk` allocation).
+    pub(crate) quote_walk: Option<Box<Walk>>,
 }
 
 /// Lazy description of a callee or operator: formatted to `String` only when an overload error is actually reported,
@@ -250,6 +255,14 @@ pub enum Problem {
     Fixed(Box<Problem>, dark_lang_diagnostics::basic::Fix),
     /// A problem with a note at another place (where what it is about is declared).
     Note(Box<Problem>, TokenIndex, String),
+    /// A problem encountered inside a compile-time `Code` expansion: carries the rendered expanded source
+    /// and the exact failing byte range `(rel_start, rel_end)` inside it for the single expansion file.
+    InExpansion {
+        inner: Box<Problem>,
+        macro_name: String,
+        rendered: String,
+        err_range: (u32, u32),
+    },
     NotExhaustive(String),
     PatternMismatch(String),
     PayloadCount { variant: String, expected: usize, found: usize },
@@ -415,6 +428,8 @@ pub struct Checker<'a> {
     /// Checking an instance's body (section 19): its binders' types and its extension's arguments.
     pub instance: Option<std::sync::Arc<crate::units::entity::InstanceOf>>,
     pub walk: &'a mut Walk,
+    /// Active splice table while checking an expanded `#code { ... }` quote (`None` for ordinary bodies).
+    pub(crate) quote_splices: Option<&'a [(NodeId, side::SpliceValue)]>,
 }
 
 impl Walk {
@@ -682,6 +697,14 @@ impl Walk {
                 }
                 // a quote is code, not values: what it holds is checked where it is inserted
                 K::Quote => {
+                    let lo = first(tree, n).index();
+                    for j in lo..i {
+                        side.set(NodeId::new(j as i32), NodeState::Skipped, None);
+                    }
+                    i = lo;
+                }
+                // `#insert(expr)`: evaluated at compile time, so only the `Insert` node itself is visited
+                K::Insert => {
                     let lo = first(tree, n).index();
                     for j in lo..i {
                         side.set(NodeId::new(j as i32), NodeState::Skipped, None);
@@ -1073,6 +1096,7 @@ impl<'a> Checker<'a> {
             K::Placeholder | K::FormatSpec => self.placeholder(n),
             K::Ssa => Visit::Done(self.unit()),
             K::Run => self.run(n),
+            K::Insert => self.insert_expr(n),
             K::Quote => match self.s.well_known.code {
                 Some(e) => Visit::Done(self.s.types.intern(crate::types::ty::Type::Nominal { entity: e, args: Box::new([]) })),
                 None => Visit::Done(self.unit()),

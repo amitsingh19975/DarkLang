@@ -19,7 +19,8 @@ use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
 use self::core::{Arg, Body, CoreId, CoreRange, Kind, Local, LocalId, LoopId, Node, Place, Root};
-use crate::check::side::{Resolution, Side};
+use crate::check::side::{CheckedQuote, ExpandedCode, Resolution, Side, SpliceValue};
+use crate::comptime::expansion::{ExpansionLoc, ExpansionRange, SpliceSpanMap, node_byte_span};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::session::Session;
@@ -80,7 +81,14 @@ fn run(
         args: Vec::with_capacity(est_nodes),
         items: Vec::with_capacity(est_nodes),
         fields: Vec::new(),
+        exp_locs: Vec::new(),
         local_of: SmallVec::new(),
+        current_scope: 0,
+        next_scope: 1,
+        expansion_at: None,
+        active_exp: None,
+        splices: None,
+        quote_frames: SmallVec::new(),
         loops: SmallVec::new(),
         next_loop: 0,
         label: None,
@@ -111,6 +119,7 @@ fn run(
         args: d.args,
         items: d.items,
         fields: d.fields,
+        exp_locs: d.exp_locs,
         root,
     })
 }
@@ -128,6 +137,28 @@ pub(super) struct Frame {
     pub(super) defers: usize,
 }
 
+/// Active quote expansion metadata for mapping each synthesized `core::Node` to its exact
+/// line/col range inside `Session::expansions`.
+#[derive(Clone, Copy)]
+pub(super) struct ActiveExpansion<'a> {
+    pub(super) loc: ExpansionLoc,
+    pub(super) rendered_len: u32,
+    pub(super) span_map: &'a SpliceSpanMap,
+}
+
+/// Saved caller/outer-quote state pushed while desugaring an expanded `#code { ... }` quote.
+#[derive(Clone, Copy)]
+pub(super) struct QuoteFrame<'a> {
+    pub(super) file: FileId,
+    pub(super) tree: &'a Tree,
+    pub(super) tokens: &'a Tokens,
+    pub(super) side: &'a Side,
+    pub(super) scope: u32,
+    pub(super) expansion_at: Option<NodeId>,
+    pub(super) active_exp: Option<ActiveExpansion<'a>>,
+    pub(super) splices: Option<&'a [(NodeId, SpliceValue)]>,
+}
+
 pub(super) struct Desugarer<'a> {
     pub(super) s: &'a Session,
     /// The function (or computed expression) desugared.
@@ -142,8 +173,21 @@ pub(super) struct Desugarer<'a> {
     pub(super) args: Vec<Arg>,
     pub(super) items: Vec<CoreId>,
     pub(super) fields: Vec<IdentifierId>,
-    /// Each declaration (`Var`, a pattern's `PatBind`) -> its local (inline to avoid per-function map allocs).
-    pub(super) local_of: SmallVec<[(NodeId, LocalId); 16]>,
+    /// Sparse sorted expansion-file ranges recorded for core nodes produced inside `Code` expansions.
+    pub(super) exp_locs: Vec<(CoreId, ExpansionRange)>,
+    /// Each declaration `(scope, decl_node)` -> its local (hygienic across quote expansions; inline for zero map allocs).
+    pub(super) local_of: SmallVec<[(u32, NodeId, LocalId); 16]>,
+    /// Active lexical scope id (`0` for the caller function; incremented per expanded quote for hygiene).
+    pub(super) current_scope: u32,
+    pub(super) next_scope: u32,
+    /// Call-site `NodeId` in the caller's tree while desugaring an expanded quote (keeps `Node.at` valid for `Lowerer`).
+    pub(super) expansion_at: Option<NodeId>,
+    /// Active expansion-file location & offset map while desugaring a `CheckedQuote`.
+    pub(super) active_exp: Option<ActiveExpansion<'a>>,
+    /// Active splice table while desugaring a `CheckedQuote`.
+    pub(super) splices: Option<&'a [(NodeId, SpliceValue)]>,
+    /// Stack of saved caller / enclosing quote frames (empty when not inside a quote expansion).
+    pub(super) quote_frames: SmallVec<[QuoteFrame<'a>; 2]>,
     pub(super) loops: SmallVec<[Frame; 4]>,
     pub(super) next_loop: u32,
     /// The label of the loop or block desugared next (`outer@ for ...`).
@@ -189,8 +233,24 @@ impl<'a> Desugarer<'a> {
 
     #[inline]
     pub(super) fn node(&mut self, kind: Kind, ty: TypeId, at: NodeId) -> CoreId {
-        self.nodes.push(Node { kind, ty, at });
-        CoreId(self.nodes.len() as u32 - 1)
+        let mapped_at = self.expansion_at.unwrap_or(at);
+        self.nodes.push(Node { kind, ty, at: mapped_at });
+        let id = CoreId(self.nodes.len() as u32 - 1);
+        if let Some(active) = self.active_exp {
+            let range = self.quote_node_exp_range(active, at);
+            self.exp_locs.push((id, range));
+        }
+        id
+    }
+
+    #[inline]
+    pub(super) fn quote_node_exp_range(&self, active: ActiveExpansion<'_>, quote_node: NodeId) -> ExpansionRange {
+        let src_len = self.s.sources.get(self.file).text.as_str().len();
+        let (os, oe) = node_byte_span(self.tree, self.tokens, quote_node, src_len);
+        let (rs, re) = active.span_map.map_span(os, oe, active.rendered_len);
+        self.s
+            .expansions
+            .range_of_bytes(active.loc.byte_start + rs, active.loc.byte_start + re)
     }
 
     #[inline]
@@ -225,20 +285,136 @@ impl<'a> Desugarer<'a> {
 
     #[inline]
     pub(super) fn lookup_local(&self, decl: NodeId) -> Option<LocalId> {
-        self.local_of.iter().find(|&&(d, _)| d == decl).map(|&(_, id)| id)
+        let scope = self.current_scope;
+        self.local_of.iter().find(|&&(sc, d, _)| sc == scope && d == decl).map(|&(_, _, id)| id)
     }
 
     pub(super) fn local(&mut self, decl: NodeId, ty: TypeId) -> LocalId {
-        self.locals.push(Local { ty, assigned: false, at: decl });
+        let at = self.expansion_at.unwrap_or(decl);
+        self.locals.push(Local { ty, assigned: false, at });
         let id = LocalId(self.locals.len() as u32 - 1);
-        self.local_of.push((decl, id));
+        self.local_of.push((self.current_scope, decl, id));
         id
     }
 
     /// A local nothing names (a `match`'s subject, an iterator).
     pub(super) fn hidden(&mut self, at: NodeId, ty: TypeId, assigned: bool) -> LocalId {
+        let at = self.expansion_at.unwrap_or(at);
         self.locals.push(Local { ty, assigned, at });
         LocalId(self.locals.len() as u32 - 1)
+    }
+
+    /// Desugars a checked `Code` expansion attached to CST node `n`.
+    pub(super) fn desugar_expansion(&mut self, n: NodeId, exp: &'a ExpandedCode) -> Result<CoreId, String> {
+        match exp {
+            ExpandedCode::Empty => Ok(self.node(Kind::Unit, self.unit(), n)),
+            ExpandedCode::CallerNode(arg) => self.expr(*arg),
+            ExpandedCode::Const(v) => {
+                let ty = self.ty(n)?;
+                Ok(self.node(Kind::Const(v.clone()), ty, n))
+            }
+            ExpandedCode::Quote(q) => self.desugar_checked_quote(n, q),
+        }
+    }
+
+    /// Hygienically desugars a [`CheckedQuote`] directly into the caller's `core::Body` arenas.
+    pub(super) fn desugar_checked_quote(&mut self, call_at: NodeId, q: &'a CheckedQuote) -> Result<CoreId, String> {
+        let saved = QuoteFrame {
+            file: self.file,
+            tree: self.tree,
+            tokens: self.tokens,
+            side: self.side,
+            scope: self.current_scope,
+            expansion_at: self.expansion_at,
+            active_exp: self.active_exp,
+            splices: self.splices,
+        };
+        self.quote_frames.push(saved);
+        let new_scope = self.next_scope;
+        self.next_scope += 1;
+        self.file = q.file;
+        self.tree = self.s.sources.tree(q.file);
+        self.tokens = self.s.sources.lexed(q.file);
+        self.side = &q.side;
+        self.current_scope = new_scope;
+        self.expansion_at = Some(self.expansion_at.unwrap_or(call_at));
+        self.active_exp = q.exp_loc.map(|loc| ActiveExpansion {
+            loc,
+            rendered_len: q.rendered.len() as u32,
+            span_map: &q.span_map,
+        });
+        self.splices = Some(&q.splices);
+
+        let res = if self.tree.kind(q.body) == K::Block {
+            let stmts: SmallVec<[NodeId; 4]> = self.tree.nodes(q.body).collect();
+            match stmts.as_slice() {
+                [] => Ok(self.node(Kind::Unit, self.unit(), call_at)),
+                [only] if !matches!(self.tree.kind(*only), K::Var | K::Const | K::Defer) => self.stmt(*only),
+                _ => self.block(q.body),
+            }
+        } else {
+            self.expr(q.body)
+        };
+
+        let frame = self.quote_frames.pop().expect("balanced quote frame");
+        self.file = frame.file;
+        self.tree = frame.tree;
+        self.tokens = frame.tokens;
+        self.side = frame.side;
+        self.current_scope = frame.scope;
+        self.expansion_at = frame.expansion_at;
+        self.active_exp = frame.active_exp;
+        self.splices = frame.splices;
+        res
+    }
+
+    /// Desugars a `K::Insert` splice inside an active quote expansion.
+    pub(super) fn desugar_splice(&mut self, n: NodeId) -> Result<CoreId, String> {
+        let Some(splices) = self.splices else {
+            return Err(self.not_yet(n, "`#insert` outside a quote"));
+        };
+        let Some(idx) = splices.binary_search_by_key(&n, |&(k, _)| k).ok() else {
+            return Err(self.not_yet(n, "unresolved `#insert` splice"));
+        };
+        match &splices[idx].1 {
+            SpliceValue::Empty => Ok(self.node(Kind::Unit, self.unit(), n)),
+            SpliceValue::Const { value, ty } => Ok(self.node(Kind::Const(value.clone()), *ty, n)),
+            SpliceValue::Nested(inner) => {
+                let at = self.expansion_at.unwrap_or(n);
+                self.desugar_checked_quote(at, inner)
+            }
+            SpliceValue::CallerNode { node, .. } => {
+                let caller = self.quote_frames[0];
+                let saved = QuoteFrame {
+                    file: self.file,
+                    tree: self.tree,
+                    tokens: self.tokens,
+                    side: self.side,
+                    scope: self.current_scope,
+                    expansion_at: self.expansion_at,
+                    active_exp: self.active_exp,
+                    splices: self.splices,
+                };
+                self.file = caller.file;
+                self.tree = caller.tree;
+                self.tokens = caller.tokens;
+                self.side = caller.side;
+                self.current_scope = caller.scope;
+                self.expansion_at = caller.expansion_at;
+                self.active_exp = caller.active_exp;
+                self.splices = caller.splices;
+                let res = self.expr(*node);
+                self.file = saved.file;
+                self.tree = saved.tree;
+                self.tokens = saved.tokens;
+                self.side = saved.side;
+                self.current_scope = saved.scope;
+                self.expansion_at = saved.expansion_at;
+                self.active_exp = saved.active_exp;
+                self.splices = saved.splices;
+                res
+            }
+        }
     }
 
     #[inline(always)]

@@ -12,6 +12,7 @@ use dark_lang_diagnostics::errors::diganostic_error::{
 };
 
 use super::Problem;
+use crate::comptime::expansion::ExpansionConverter;
 use crate::ids::FileId;
 use crate::report::{did_you_mean, fold_report};
 use crate::session::Session;
@@ -22,13 +23,53 @@ pub fn report_checked(s: &mut Session, file: FileId, problems: Vec<(TokenIndex, 
     if problems.is_empty() {
         return;
     }
-    let tokens = s.sources.lexed(file);
-    let converter = TokenDiagnosticConverter::new(tokens);
-    let emitter = Emitter::with_registry(&s.consumer, &converter, s.codes.clone());
+    let tokens_arc = s.sources.lexed_arc(file).clone();
+    let caller_name = s.sources.get(file).text.id().to_owned();
+    let tokens = &*tokens_arc;
     for (at, p) in problems {
         if !s.reported.insert((file, at)) {
             continue;
         }
+        if let Problem::InExpansion { inner, macro_name, rendered, err_range } = p {
+            let caller_line = tokens.get_line_number_from_token_index(at) + 1;
+            let caller_col = tokens.get_column_number(at);
+            let exp_loc = s.expansions.append(
+                &macro_name,
+                file,
+                &caller_name,
+                caller_line,
+                caller_col,
+                &rendered,
+            );
+            let err_start = exp_loc.byte_start + err_range.0;
+            let err_end = exp_loc.byte_start + err_range.1;
+            let (err_line, err_col) = s.expansions.line_col(err_start);
+            let exp_path = s.expansions.path().to_owned();
+            // 1. Primary error at the user's call site, noting the exact expansion-file position.
+            {
+                let converter = TokenDiagnosticConverter::new(tokens);
+                let emitter = Emitter::with_registry(&s.consumer, &converter, s.codes.clone());
+                checked_report(&emitter, tokens, at, &inner)
+                    .note(format!("in expansion of `{macro_name}` at {exp_path}:{err_line}:{err_col}"))
+                    .emit()
+                    .expect("emits");
+            }
+            // 2. Follow-up note pointing directly into the single expansion file with the expanded snippet.
+            {
+                let exp_conv = ExpansionConverter::new(&s.expansions);
+                let exp_emitter = Emitter::with_registry(&s.consumer, &exp_conv, s.codes.clone());
+                exp_emitter
+                    .note(
+                        (err_start, err_end),
+                        format!("expanded code from `{macro_name}` ({caller_name}:{caller_line}:{caller_col})"),
+                    )
+                    .emit()
+                    .expect("emits");
+            }
+            continue;
+        }
+        let converter = TokenDiagnosticConverter::new(tokens);
+        let emitter = Emitter::with_registry(&s.consumer, &converter, s.codes.clone());
         checked_report(&emitter, tokens, at, &p).emit().expect("emits");
     }
 }
@@ -46,6 +87,7 @@ fn checked_report<'e>(
         Problem::Note(inner, note_at, note) => {
             checked_report(emitter, tokens, at, inner).note_at_loc(*note_at, note.clone())
         }
+        Problem::InExpansion { inner, .. } => checked_report(emitter, tokens, at, inner),
         Problem::Mismatch { expected, found } => emitter.error(at, ValueTypeMismatch::diag(expected, found)),
         Problem::NotCallable(name) => emitter.error(at, NotCallable::diag(name)),
         Problem::NotCheckedYet(what) => emitter.error(at, NotCheckedYet::diag(what)),

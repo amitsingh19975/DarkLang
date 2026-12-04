@@ -3,9 +3,11 @@
 
 use std::sync::Arc;
 
+use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_common::value_store::IdentifierId;
 
 use crate::ids::{EntityId, FileId, TypeId};
+use crate::syntax::NodeId;
 
 /// A self-contained, relocatable read-only memory snapshot copied out of the compile-time VM.
 ///
@@ -64,6 +66,22 @@ pub enum CtKeyPath {
     },
 }
 
+/// A compile-time `core.syntax.Code` syntax fragment (zero re-lexing / re-parsing).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum CtCode {
+    /// Empty code fragment (`#code {}` / `Code.empty()`).
+    Empty,
+    /// A single parsed CST subtree in `file` at `node` (e.g., an argument passed to a `Code` parameter).
+    Node { file: FileId, node: NodeId },
+    /// A `#code { ... }` block from `file` at `body` (`K::Block`) with its evaluated `#insert(...)` splices.
+    /// `splices` is sorted by `NodeId` (`K::Insert` node -> `(evaluated CtValue, optional declared TypeId)`).
+    Quote {
+        file: FileId,
+        body: NodeId,
+        splices: Box<[(NodeId, CtValue, Option<TypeId>)]>,
+    },
+}
+
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum CtValue {
     Int(i128),
@@ -105,6 +123,12 @@ pub enum CtValue {
     VariantOf { ty: EntityId, index: u32, payload: Box<[CtValue]> },
     /// A resolved key path (`\Point.y`, `\Writer.write`, `\Option(i32).some`).
     KeyPath(Box<CtKeyPath>),
+    /// A compile-time `Code` syntax fragment (`#code { ... }`, `Code.empty()`, or a quoted argument).
+    Code(Box<CtCode>),
+    /// A lightweight compile-time `Span` handle (`cond.span()`): resolves `file`/`line`/`col` lazily on demand.
+    Span { file: FileId, token: TokenIndex },
+    /// A lightweight compile-time `Loc` handle (`Loc.of(span)` or `#loc`).
+    Loc { file: FileId, token: TokenIndex },
 }
 
 impl CtValue {

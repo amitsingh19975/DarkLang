@@ -408,7 +408,11 @@ fn resolve_member(
             }
             K::Trait => {
                 for c in tree.nodes(val) {
-                    if tree.kind(c) == K::Const {
+                    if tree.kind(c) == K::Const
+                        || (tree.kind(c) == K::Var
+                            && tree.kind(tree.child(c, 2)) != K::None
+                            && tree.kind(tree.child(c, 3)) == K::None)
+                    {
                         let name_node = tree.child(c, 1);
                         if let Some((mname, _)) = extract_ident_or_binder(tokens, tree, name_node) {
                             available_names.push(mname);

@@ -70,9 +70,13 @@ impl<'a> Desugarer<'a> {
     }
 
     fn expr_raw(&mut self, n: NodeId) -> Result<CoreId, String> {
+        if let Some(exp) = self.side.expansion(n) {
+            return self.desugar_expansion(n, exp);
+        }
         let t = self.tree;
         match t.kind(n) {
             K::Paren => self.expr(t.child(n, 0)),
+            K::Insert => self.desugar_splice(n),
             K::Int => {
                 let at = t.token(n).expect("a literal's token");
                 let value = self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_i128().unwrap_or(0);
@@ -89,6 +93,12 @@ impl<'a> Desugarer<'a> {
             }
             K::Real => {
                 let ty = self.ty(n)?;
+                if self.expansion_at.is_some()
+                    && let Some(at) = t.token(n)
+                    && let Ok(v) = self.tokens.get_token_text(at).replace('_', "").parse::<f64>()
+                {
+                    return Ok(self.node(Kind::Const(CtValue::float(v)), ty, n));
+                }
                 Ok(self.node(Kind::Real(n), ty, n))
             }
             // `e.(T)`: `e`, its type said
@@ -344,6 +354,61 @@ impl<'a> Desugarer<'a> {
             let payload = self.push_items(&payload);
             return Ok(self.node(Kind::Variant { index, payload }, ty, n));
         }
+        // `builtin.assert(cond, msg?)` and `builtin.panic(msg?)` -> `Kind::Assert` / `Kind::Panic`.
+        if t.kind(callee) == K::Member
+            && t.kind(t.child(callee, 0)) == K::Name
+            && let Some(base_id) = self.ident(t.child(callee, 0))
+            && let crate::names::scope::Lookup::Found(ids) =
+                crate::names::scope::lookup_fast(&self.s.sources, &self.s.entities, self.file, base_id)
+            && ids.len() == 1
+            && self.s.entities.get(ids[0]).kind
+                == EntityKind::Import(crate::units::entity::Import::Compiler)
+            && let Some(field_id) = self.ident(t.child(callee, 1))
+        {
+            let name = self.s.stores.identifiers().get(field_id);
+            if name == "assert" || name == "panic" {
+                let positional: SmallVec<[NodeId; 3]> =
+                    t.nodes(n).skip(1).filter(|&a| t.kind(a) != K::NamedArg).collect();
+                let ty = self.ty(n)?;
+                if name == "assert" {
+                    let Some(&cond_node) = positional.first() else {
+                        return Err(self.not_yet(n, "`builtin.assert` without a condition"));
+                    };
+                    // If `cond_node` is a `#insert(cond)` splicing a caller node, tag the lowered `cf.assert`
+                    // with the caller's exact condition span for crisp failure locations.
+                    let assert_at = if t.kind(cond_node) == K::Insert
+                        && let Some(splices) = self.splices
+                        && let Ok(idx) = splices.binary_search_by_key(&cond_node, |&(k, _)| k)
+                        && let crate::check::side::SpliceValue::CallerNode { node: orig, .. } = &splices[idx].1
+                    {
+                        Some(*orig)
+                    } else {
+                        None
+                    };
+                    let cond = self.expr(cond_node)?;
+                    let msg = match positional.get(1) {
+                        Some(&m) => Some(self.expr(m)?),
+                        None => None,
+                    };
+                    if let Some(orig) = assert_at {
+                        self.nodes.push(super::core::Node { kind: Kind::Assert { cond, msg }, ty, at: orig });
+                        let id = CoreId(self.nodes.len() as u32 - 1);
+                        if let Some(active) = self.active_exp {
+                            let range = self.quote_node_exp_range(active, n);
+                            self.exp_locs.push((id, range));
+                        }
+                        return Ok(id);
+                    }
+                    return Ok(self.node(Kind::Assert { cond, msg }, ty, n));
+                } else {
+                    let msg = match positional.first() {
+                        Some(&m) => Some(self.expr(m)?),
+                        None => None,
+                    };
+                    return Ok(self.node(Kind::Panic { msg }, ty, n));
+                }
+            }
+        }
         // Indirect call through a function-typed value (`self.writeFn(data, n)` or `f(x)`)
         if self.side.res(n) == Resolution::None
             && !matches!(self.side.res(callee), Resolution::Entity(_))
@@ -429,6 +494,57 @@ impl<'a> Desugarer<'a> {
         let mut out = SmallVec::<[Arg; 4]>::new();
         let mut prelude = SmallVec::<[CoreId; 2]>::new();
         let variadic_idx = h.variadic_index();
+
+        // For non-variadic calls with fixed-size spreads (`f(...arr)`, `item.get(...i)`), unpack spreads positionally.
+        #[derive(Clone, Copy)]
+        enum PosArg {
+            Node(NodeId),
+            SpreadElem { at: NodeId, tmp: crate::desugar::core::LocalId, arr_ty: TypeId, elem_ty: TypeId, idx: u64 },
+        }
+        let expanded_positional: Option<SmallVec<[PosArg; 4]>> = if variadic_idx.is_none()
+            && positional.iter().any(|&a| t.kind(a) == K::Spread)
+        {
+            let mut exp = SmallVec::<[PosArg; 4]>::new();
+            for &a in &positional {
+                if t.kind(a) != K::Spread {
+                    exp.push(PosArg::Node(a));
+                    continue;
+                }
+                let inner = t.child(a, 0);
+                if t.kind(inner) == K::Array {
+                    for e in t.nodes(inner) {
+                        exp.push(PosArg::Node(e));
+                    }
+                    continue;
+                }
+                let inner_ty = self.ty(inner)?;
+                let (elem_ty, len) = match self.s.types.get(inner_ty) {
+                    Type::Array { elem, len: CtValue::Int(n) } => {
+                        (*elem, u64::try_from(*n).map_err(|_| self.not_yet(a, "negative array length in spread"))?)
+                    }
+                    Type::Nominal { entity, args: fa_args } if Some(*entity) == self.s.well_known.fixed_array => {
+                        match &fa_args[..] {
+                            [CtValue::Type(elem), CtValue::Int(n)] => (
+                                *elem,
+                                u64::try_from(*n).map_err(|_| self.not_yet(a, "negative FixedArray length in spread"))?,
+                            ),
+                            _ => return Err(self.not_yet(a, "spreading a non-fixed-size value into a non-variadic call")),
+                        }
+                    }
+                    _ => return Err(self.not_yet(a, "spreading a non-fixed-size value into a non-variadic call")),
+                };
+                let arr_val = self.expr(inner)?;
+                let tmp = self.hidden(a, inner_ty, false);
+                prelude.push(self.node(Kind::Let { local: tmp, value: arr_val }, self.unit(), a));
+                for idx in 0..len {
+                    exp.push(PosArg::SpreadElem { at: a, tmp, arr_ty: inner_ty, elem_ty, idx });
+                }
+            }
+            Some(exp)
+        } else {
+            None
+        };
+
         for (i, p) in h.params.iter().enumerate() {
             if Some(i) == variadic_idx {
                 let vc = self.side.variadic_call(n).or_else(|| {
@@ -446,11 +562,37 @@ impl<'a> Desugarer<'a> {
                 out.push(Arg::Value(packed));
                 continue;
             }
+            if let Some(ref exp) = expanded_positional
+                && let Some(PosArg::SpreadElem { at, tmp, arr_ty, elem_ty, idx }) = exp.get(i).copied()
+            {
+                let read = self.node(Kind::Local(tmp), arr_ty, at);
+                let elem = self.node(Kind::ArrayElem { base: read, index: idx }, elem_ty, at);
+                let pinned_by_ref = matches!(p.mode, Mode::Default | Mode::In | Mode::Inout)
+                    && (crate::types::header::is_pinned(self.s, p.ty)
+                        || crate::types::header::is_pinned(self.s, elem_ty));
+                if pinned_by_ref {
+                    let slot = self.hidden(at, elem_ty, true);
+                    prelude.push(self.node(Kind::Let { local: slot, value: elem }, self.unit(), at));
+                    out.push(Arg::Place(Place { root: Root::Local(slot), fields: CoreRange::EMPTY, ty: elem_ty }));
+                } else {
+                    out.push(Arg::Value(elem));
+                }
+                continue;
+            }
             let a_opt = if variadic_idx.is_some_and(|vi| i > vi) {
                 args.iter()
                     .copied()
                     .find(|&a| t.kind(a) == K::NamedArg && self.ident(t.child(a, 0)) == Some(p.name))
                     .map(|a| t.child(a, 1))
+            } else if let Some(ref exp) = expanded_positional {
+                match exp.get(i) {
+                    Some(&PosArg::Node(a)) => Some(a),
+                    _ => args
+                        .iter()
+                        .copied()
+                        .find(|&a| t.kind(a) == K::NamedArg && self.ident(t.child(a, 0)) == Some(p.name))
+                        .map(|a| t.child(a, 1)),
+                }
             } else {
                 match positional.get(i) {
                     Some(&a) => Some(a),
@@ -464,10 +606,30 @@ impl<'a> Desugarer<'a> {
             let Some(a) = a_opt else {
                 if let Some(def_node) = p.default {
                     let callee_file = self.s.entities.get(f).file;
+                    let callee_tree = self.s.sources.tree(callee_file);
                     let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
                     let env = crate::comptime::fold::Env::new(callee_file);
                     if let Ok(val) = folder.fold(&env, def_node) {
                         out.push(Arg::Value(self.node(Kind::Const(val), p.ty, n)));
+                        continue;
+                    }
+                    // Empty slice default (`labels: Slice(T) = []`)
+                    if callee_tree.kind(def_node) == K::Array
+                        && callee_tree.nodes(def_node).next().is_none()
+                        && let Type::Nominal { entity, args: sargs } = self.s.types.get(p.ty)
+                        && Some(*entity) == self.s.well_known.slice
+                        && let Some(CtValue::Type(elem_ty)) = sargs.first()
+                    {
+                        out.push(Arg::Value(self.node(
+                            Kind::SliceFromArray { array: None, elem_ty: *elem_ty, len: 0 },
+                            p.ty,
+                            n,
+                        )));
+                        continue;
+                    }
+                    // Call-site `#loc` default (`at: Loc = #loc`)
+                    if callee_tree.kind(def_node) == K::HashName {
+                        out.push(Arg::Value(self.node(Kind::Int(0), p.ty, n)));
                         continue;
                     }
                 }

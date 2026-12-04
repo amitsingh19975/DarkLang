@@ -1347,8 +1347,9 @@ Numeric :: trait {                             // sugar for the same thing; `Sel
   There is no return value: the context at the end of the body is the result, so there is no chaining and no `.end()`.
   `Name :: trait { ... }` is sugar that writes these calls: a declaration flavour like `struct` and `enum`, so a trait is
   declared with the same `Name :: flavour(...) { ... }` shape as everything else. The subject is implicit and is `Self` in the body, as in an
-  `extend` (Swift's protocols); the parentheses hold only the extra parameters (`Add :: trait(Rhs: type = Self) { ... }`), an associated type is
-  a bodiless `Output: type`, and the traits it refines follow a `:`, as a Swift protocol inherits protocols (`Ord :: trait: Eq, Hash { ... }`;
+  `extend` (Swift's protocols); the parentheses hold only the extra parameters (`Add :: trait(Rhs: type = Self) { ... }`), an associated type
+  or constant requirement is a bodiless `Output: type` or `Rank: usize` (implemented in `extend` with `Output :: ...` / `Rank :: ...`, or
+  inferred automatically from witness methods when uniquely determined), and the traits it refines follow a `:`, as a Swift protocol inherits protocols (`Ord :: trait: Eq, Hash { ... }`;
   the builder form's `r.extends(Eq)`). A use still passes the subject first: `Numeric(T)`, `Add(T, Output = T)`, `Into(T, U)`.
 - **Refinement.** A refining trait requires what the traits it refines require, and what any of them provides (a member with a
   body) answers a requirement. A bound `where Ord(T)` gives `Eq(T)` and `Hash(T)` too. A name after `:` that is no trait is
@@ -2944,14 +2945,24 @@ Four homogeneous variadic spellings are supported (no brackets = `Slice`, bracke
   naming `N`.
 - **Spreads (`...expr`) in calls and subscripts**:
   - `f(...arr)` spreads a `FixedArray(T, K)` (or array literal `...[1, 2, 3]`) into any variadic parameter (`...xs: T`, `...[N] xs: T`,
-    `...[$N] xs: T`, or `...[_] xs: T`), and may be freely mixed with scalar arguments and other fixed-size spreads (`f(a, ...pair, b)`).
+    `...[$N] xs: T`, or `...[_] xs: T`) **or** positionally into ordinary non-variadic parameters (`add2(...pair)`, `combine(1, ...pair, c = 9)`),
+    and may be freely mixed with scalar arguments and other fixed-size spreads (`f(a, ...pair, b)`).
     Passing a single `FixedArray(T, N)` directly to a `...[N]`, `...[$N]`, or `...[_]` parameter forwards the array value without copying
     elements one by one.
   - `f(...slice)` forwards a `Slice(T)` directly to a dynamic `...xs: T` parameter (without copying). A dynamic `Slice(T)` cannot be spread
-    into a fixed-arity (`...[N]` / `...[$N]` / `...[_]`) parameter because its length is not known at compile time, and cannot be mixed with
-    extra positional arguments in the same variadic pack.
+    into a fixed-arity (`...[N]` / `...[$N]` / `...[_]`) parameter or a non-variadic function because its length is not known at compile
+    time, and cannot be mixed with extra positional arguments in the same variadic pack.
   - Subscript calls support spreads identically: `grid[1, 2]`, `grid[...coords]`, `grid[1, ...tail]`.
-  - Spreading into a non-variadic function is a compile-time error.
+- **Trait conformance symmetry & associated inference**: when a trait requirement has a fixed-arity variadic whose count resolves to a known
+  constant `N` (such as `at :: fn(in self, ...[Self.Rank] i: usize) -> Self.Elem`), `...[N] xs: T` matches `N` scalar parameters
+  `(x0: T, ..., xN-1: T)` symmetrically. Furthermore, omitted associated types (`Self.Elem`, `Option(Self.Item)`) and associated constants
+  (`Self.Rank` in `...[Self.Rank]`) are inferred automatically from the extension's witness methods whenever uniquely determined (explicit
+  declarations always take precedence, and conflicts across methods are reported):
+  ```text
+  extend Slice($T): Index { at :: fn(in self, i: usize) -> T = ... }            // infers Rank :: 1, Elem :: T
+  extend Mat2: Index      { at :: fn(in self, r: usize, c: usize) -> i64 = ... } // infers Rank :: 2, Elem :: i64
+  ```
+  Generic callers (`item.at(...i)`) unpack `FixedArray(usize, Rank)` directly into those scalar parameters.
 - **Parameters after the variadic one** are given by name (section 21's rule), so a variadic parameter need not be last. The variadic one takes
   every positional argument left over, and what follows it is named or takes its default:
   ```text
