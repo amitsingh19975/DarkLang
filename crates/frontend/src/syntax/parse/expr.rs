@@ -979,7 +979,14 @@ impl<'t> Grammar<Parser<'t>> for Expr {
             Tok::LBracket => {
                 p.within(true, |p| {
                     p.list(|p| {
-                        p.expr();
+                        if p.op_is(p.pos, p.w.ellipsis) && p.glued(p.pos + 1) {
+                            let m = p.mark();
+                            p.bump();
+                            p.expr();
+                            p.finish(m, K::Spread);
+                        } else {
+                            p.expr();
+                        }
                     })
                 });
             }

@@ -448,7 +448,8 @@ impl<'t> Parser<'t> {
                 return;
             }
             K::Var | K::Const | K::PatBind => 1,
-            K::Param | K::VariadicParam => 2,
+            K::Param => 2,
+            K::VariadicParam => 3,
             // `Point{ x }`: the field's name is bound
             K::PatField => 0,
             _ => return,

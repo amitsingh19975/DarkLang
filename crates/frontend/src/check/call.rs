@@ -84,8 +84,8 @@ impl<'a> Checker<'a> {
             Ok(_) => return Visit::Error,
             Err(v) => return v,
         };
-        // a generic function is solved as an overload set of one
-        if h.has_generic_params {
+        // a generic or variadic function is solved as an overload set of one
+        if h.has_generic_params || h.has_variadic() {
             return self.overloaded_call(n, &[f]);
         }
         // every argument's value first: a wait comes before any report, so a resume reports nothing twice
@@ -103,6 +103,15 @@ impl<'a> Checker<'a> {
                     Ok(val) => positional.push((a, val)),
                     Err(visit) => return visit,
                 }
+            }
+        }
+        for &(node, _) in &positional {
+            if t.kind(node) == K::Spread {
+                return self.report(
+                    node,
+                    Problem::Arguments("cannot spread `...` into a non-variadic function".into())
+                        .help(self.signature_help(f)),
+                );
             }
         }
         if positional.len() > h.params.len() {

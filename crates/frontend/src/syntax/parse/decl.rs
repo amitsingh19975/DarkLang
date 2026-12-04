@@ -262,6 +262,20 @@ impl Parser<'_> {
         if self.op_is(self.pos, self.w.ellipsis) {
             self.bump();
             kind = K::VariadicParam;
+            // Fixed-arity variadic `...[N] xs: T`, inferred `...[$N] xs: T`, or anonymous inferred `...[_] xs: T` (slot 2 of `VariadicParam`).
+            if self.at(Tok::LBracket) {
+                self.within(true, |p| {
+                    if p.at(Tok::Dollar) {
+                        p.binder();
+                    } else if p.at_word(p.w.wildcard) && p.pos + 1 == p.end {
+                        p.leaf(K::Wildcard);
+                    } else {
+                        p.expr();
+                    }
+                });
+            } else {
+                self.none();
+            }
         }
         let named = matches!(self.kind(), Tok::Identifier | Tok::RawIdentifier)
             && self.kind_at(self.pos + 1) == Tok::Colon;

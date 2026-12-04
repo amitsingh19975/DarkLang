@@ -44,11 +44,12 @@ pub struct Program {
 pub(super) struct Instance {
     pub(super) f: EntityId,
     pub(super) binders: Box<[Option<TypeId>]>,
+    pub(super) const_binders: Box<[(u16, CtValue)]>,
     pub(super) ext: Box<[CtValue]>,
 }
 
-/// An instance as the session numbers it (`Loaded::instances`): its function, binders and extension arguments.
-pub(crate) type InstanceKey = (EntityId, Box<[Option<TypeId>]>, Box<[CtValue]>);
+/// An instance as the session numbers it (`Loaded::instances`): its function, binders, value binders, and extension arguments.
+pub(crate) type InstanceKey = (EntityId, Box<[Option<TypeId>]>, Box<[(u16, CtValue)]>, Box<[CtValue]>);
 
 /// Why lowering stopped: a stage it needs isn't reached yet (the keys to run, then lower again), or a mistake.
 pub enum LowerStop {
@@ -189,7 +190,7 @@ impl LowerSession {
             };
             let mut named_roots = Vec::with_capacity(self.roots.len());
             for &r in &self.roots {
-                let inst = Instance { f: r, binders: Box::new([]), ext: Box::new([]) };
+                let inst = Instance { f: r, binders: Box::new([]), const_binders: Box::new([]), ext: Box::new([]) };
                 let name = if s.entities.get(r).kind == EntityKind::Comptime {
                     let name = format!("comptime${}", r.index());
                     lw.names.insert(inst.clone(), name.clone());
@@ -405,7 +406,7 @@ fn agree(s: &Session, symbol: &str, a: EntityId, b: EntityId) -> Result<(), Stri
 /// The entity whose core is lowered for `inst`: the instance of a generic function made for its arguments (its body
 /// checked with them, nothing left open), made the first time; or the function itself (a plain one, a computed one).
 fn body_of(s: &Session, stages: &Stages, inst: &Instance) -> EntityId {
-    if inst.binders.is_empty() && inst.ext.is_empty() {
+    if inst.binders.is_empty() && inst.const_binders.is_empty() && inst.ext.is_empty() {
         return inst.f;
     }
     let entity = *s.entities.get(inst.f);
@@ -417,7 +418,12 @@ fn body_of(s: &Session, stages: &Stages, inst: &Instance) -> EntityId {
     if !matches!(tree.kind(body), K::Block | K::ExprBody) {
         return inst.f;
     }
-    let of = crate::units::entity::InstanceOf { f: inst.f, binders: inst.binders.clone(), ext: inst.ext.clone() };
+    let of = crate::units::entity::InstanceOf {
+        f: inst.f,
+        binders: inst.binders.clone(),
+        const_binders: inst.const_binders.clone(),
+        ext: inst.ext.clone(),
+    };
     if let Some(e) = s.entities.instance(&of) {
         return e;
     }
@@ -566,7 +572,7 @@ impl Lowerer {
                 self.unchecked.push(inst.f);
             }
             if let Some(other) = self.externs.get(&ext.symbol) {
-                let name = self.names[&Instance { f: *other, binders: Box::new([]), ext: Box::new([]) }].clone();
+                let name = self.names[&Instance { f: *other, binders: Box::new([]), const_binders: Box::new([]), ext: Box::new([]) }].clone();
                 self.names.insert(inst, name.clone());
                 return Ok(name);
             }
@@ -599,12 +605,12 @@ impl Lowerer {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
             .collect();
-        let generic = !inst.binders.is_empty() || !inst.ext.is_empty();
+        let generic = !inst.binders.is_empty() || !inst.const_binders.is_empty() || !inst.ext.is_empty();
         let name = if generic {
             // numbered for the session: the same name in every module is the same instance
             let mut loaded = s.vm.loaded();
             let next = loaded.instances.len() as u32;
-            let key = (inst.f, inst.binders.clone(), inst.ext.clone());
+            let key = (inst.f, inst.binders.clone(), inst.const_binders.clone(), inst.ext.clone());
             let n = *loaded.instances.entry(key).or_insert(next);
             format!("{base}${}${n}", inst.f.index())
         } else {

@@ -323,12 +323,9 @@ fn param_name_text<'a>(tokens: &'a Tokens, tree: &Tree, node: NodeId) -> Option<
             extract_ident_or_binder(tokens, tree, name_node)
         }
         K::VariadicParam => {
-            for c in tree.nodes(node) {
-                if let Some(hit) = extract_ident_or_binder(tokens, tree, c) {
-                    return Some(hit);
-                }
-            }
-            None
+            // Slot 2 is `count | None` (`...[N]` / `...[$N]`), slot 3 is `name | None`.
+            let name_node = tree.child(node, 3);
+            extract_ident_or_binder(tokens, tree, name_node)
         }
         K::IrParam => {
             let ssa = tree.child(node, 0);

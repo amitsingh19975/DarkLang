@@ -95,6 +95,7 @@ pub struct CheckExtras {
     known: SmallVec<[(NodeId, bool); 4]>,
     keypaths: SmallVec<[(NodeId, crate::comptime::value::CtKeyPath); 2]>,
     dyn_ops: SmallVec<[(NodeId, crate::check::side::DynInfo); 2]>,
+    variadic_calls: SmallVec<[(NodeId, crate::check::side::VariadicCall); 2]>,
     problems: Vec<(TokenIndex, Problem)>,
     foreign: Vec<Located>,
 }
@@ -585,11 +586,16 @@ impl ParallelDriver for Session {
             TaskOut::CheckDirect { entity, file, extras_idx } => {
                 if extras_idx != u32::MAX {
                     let scratch = scratch.expect("check scratch");
-                    let CheckExtras { iterations, known, keypaths, dyn_ops, mut problems, foreign } = scratch.check_extras
+                    let CheckExtras { iterations, known, keypaths, dyn_ops, variadic_calls, mut problems, foreign } = scratch.check_extras
                         [extras_idx as usize]
                         .take()
                         .expect("check extras slab entry");
-                    if !iterations.is_empty() || !known.is_empty() || !keypaths.is_empty() || !dyn_ops.is_empty() {
+                    if !iterations.is_empty()
+                        || !known.is_empty()
+                        || !keypaths.is_empty()
+                        || !dyn_ops.is_empty()
+                        || !variadic_calls.is_empty()
+                    {
                         let dst = self.sides.get_mut(&file).expect("pre-allocated side");
                         if !iterations.is_empty() {
                             dst.extend_iterations(iterations);
@@ -602,6 +608,9 @@ impl ParallelDriver for Session {
                         }
                         if !dyn_ops.is_empty() {
                             dst.extend_dyn_ops(dyn_ops);
+                        }
+                        if !variadic_calls.is_empty() {
+                            dst.extend_variadic_calls(variadic_calls);
                         }
                     }
                     if !problems.is_empty() {
@@ -625,7 +634,7 @@ impl ParallelDriver for Session {
                 };
                 scratch.slab.merge_range_into(slab_offset, base, len, has_jumps, dst);
                 if extras_idx != u32::MAX {
-                    let CheckExtras { iterations, known, keypaths, dyn_ops, mut problems, foreign } = scratch.check_extras
+                    let CheckExtras { iterations, known, keypaths, dyn_ops, variadic_calls, mut problems, foreign } = scratch.check_extras
                         [extras_idx as usize]
                         .take()
                         .expect("check extras slab entry");
@@ -640,6 +649,9 @@ impl ParallelDriver for Session {
                     }
                     if !dyn_ops.is_empty() {
                         dst.extend_dyn_ops(dyn_ops);
+                    }
+                    if !variadic_calls.is_empty() {
+                        dst.extend_variadic_calls(variadic_calls);
                     }
                     if !problems.is_empty() {
                         problems.sort_by_key(|(at, _)| at.index());
@@ -917,6 +929,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         || !side.known.is_empty()
         || !side.keypaths.is_empty()
         || !side.dyn_ops.is_empty()
+        || !side.variadic_calls.is_empty()
         || !problems.is_empty()
         || !foreign.is_empty();
     let extras_idx = if has_extras {
@@ -925,12 +938,15 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         let known: SmallVec<[(NodeId, bool); 4]> = side.known.drain(..).collect();
         let keypaths: SmallVec<[(NodeId, crate::comptime::value::CtKeyPath); 2]> = side.keypaths.drain(..).collect();
         let dyn_ops: SmallVec<[(NodeId, crate::check::side::DynInfo); 2]> = side.dyn_ops.drain(..).collect();
+        let variadic_calls: SmallVec<[(NodeId, crate::check::side::VariadicCall); 2]> =
+            side.variadic_calls.drain(..).collect();
         let idx = scratch.check_extras.len() as u32;
         scratch.check_extras.push(Some(CheckExtras {
             iterations,
             known,
             keypaths,
             dyn_ops,
+            variadic_calls,
             problems,
             foreign,
         }));

@@ -44,6 +44,98 @@ pub fn subst(s: &Session, ty: TypeId, owner: EntityId, args: &[CtValue]) -> Type
     subst_slow(s, ty, owner, args)
 }
 
+/// Replaces sparse compile-time value binders (`(index, CtValue)`, such as `...[$N]` inferred variadic counts)
+/// belonging to `owner` inside `ty`.
+#[inline]
+pub fn subst_const(s: &Session, ty: TypeId, owner: EntityId, consts: &[(u16, CtValue)]) -> TypeId {
+    if consts.is_empty() || !s.types.has_param(ty) {
+        return ty;
+    }
+    subst_const_slow(s, ty, owner, consts)
+}
+
+fn subst_const_slow(s: &Session, ty: TypeId, owner: EntityId, consts: &[(u16, CtValue)]) -> TypeId {
+    let types = &s.types;
+    let lookup = |index: u16| consts.iter().find(|&&(i, _)| i == index).map(|(_, v)| v.clone());
+    let arg = |c: &CtValue| match c {
+        CtValue::Type(t) => CtValue::Type(subst_const(s, *t, owner, consts)),
+        CtValue::Param { owner: o, index } if *o == owner => lookup(*index).unwrap_or_else(|| c.clone()),
+        other => other.clone(),
+    };
+    match types.get(ty) {
+        Type::Param { owner: o, index } if *o == owner => match lookup(*index) {
+            Some(CtValue::Type(t)) => t,
+            _ => ty,
+        },
+        Type::Nominal { entity, args: inner } if !inner.is_empty() => {
+            let mut changed = false;
+            let mut out = Vec::with_capacity(inner.len());
+            for a in inner.iter() {
+                let next = match a {
+                    CtValue::Type(t) => match types.get(*t) {
+                        Type::Param { owner: o, index } if *o == owner => lookup(*index).unwrap_or_else(|| arg(a)),
+                        _ => arg(a),
+                    },
+                    other => arg(other),
+                };
+                if next != *a {
+                    changed = true;
+                }
+                out.push(next);
+            }
+            if !changed {
+                return ty;
+            }
+            types.intern(Type::Nominal { entity: *entity, args: out.into_boxed_slice() })
+        }
+        Type::Ptr { pointee } => {
+            let next = subst_const(s, *pointee, owner, consts);
+            if next == *pointee { ty } else { types.intern(Type::Ptr { pointee: next }) }
+        }
+        Type::Array { elem, len } => {
+            let next_elem = subst_const(s, *elem, owner, consts);
+            let next_len = arg(len);
+            if next_elem == *elem && next_len == *len {
+                ty
+            } else {
+                types.intern(Type::Array { elem: next_elem, len: next_len })
+            }
+        }
+        Type::Tuple { elems, names } => {
+            let mut changed = false;
+            let mut out = Vec::with_capacity(elems.len());
+            for &e in elems.iter() {
+                let next = subst_const(s, e, owner, consts);
+                if next != e {
+                    changed = true;
+                }
+                out.push(next);
+            }
+            if !changed {
+                return ty;
+            }
+            types.intern(Type::Tuple { elems: out.into_boxed_slice(), names: names.clone() })
+        }
+        Type::Fn { params, result } => {
+            let mut changed = false;
+            let mut out = Vec::with_capacity(params.len());
+            for &p in params.iter() {
+                let next = subst_const(s, p, owner, consts);
+                if next != p {
+                    changed = true;
+                }
+                out.push(next);
+            }
+            let next_res = subst_const(s, *result, owner, consts);
+            if !changed && next_res == *result {
+                return ty;
+            }
+            types.intern(Type::Fn { params: out.into_boxed_slice(), result: next_res })
+        }
+        _ => ty,
+    }
+}
+
 fn subst_slow(s: &Session, ty: TypeId, owner: EntityId, args: &[CtValue]) -> TypeId {
     let types = &s.types;
     let arg = |c: &CtValue| match c {

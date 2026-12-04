@@ -224,7 +224,20 @@ impl<'a> Desugarer<'a> {
                 }
                 _ => Err(self.not_yet(n, "a global, or a constant that isn't a value, read as a value")),
             },
-            Resolution::None => Err(self.not_yet(n, "a name the checker left unresolved")),
+            Resolution::None => {
+                if let Some(id) = self.ident(n) {
+                    let is_binder = self.h.params.iter().any(|p| {
+                        (p.name == id && matches!(p.kind, ParamKind::Const | ParamKind::Bake))
+                            || matches!(p.variadic, Some(crate::types::header::Variadic::Inferred { count_name: Some(count_name), .. }) if count_name == id)
+                    }) || self.s.entities.get(self.me).owner.is_some_and(|ext| {
+                        matches!(self.header(ext), Some(Header::Extension { binders, .. }) if binders.contains(&id))
+                    });
+                    if is_binder {
+                        return Ok(self.node(Kind::Fold(n), ty, n));
+                    }
+                }
+                Err(self.not_yet(n, "a name the checker left unresolved"))
+            }
         }
     }
 
@@ -415,21 +428,52 @@ impl<'a> Desugarer<'a> {
         let amp = self.s.common.amp;
         let mut out = SmallVec::<[Arg; 4]>::new();
         let mut prelude = SmallVec::<[CoreId; 2]>::new();
+        let variadic_idx = h.variadic_index();
         for (i, p) in h.params.iter().enumerate() {
-            let a = match positional.get(i) {
-                Some(&a) => a,
-                None => {
-                    let named = args
+            if Some(i) == variadic_idx {
+                let vc = self.side.variadic_call(n).or_else(|| {
+                    p.variadic.map(|v| crate::check::side::VariadicCall {
+                        elem_ty: v.elem(),
+                        container_ty: p.ty,
+                        is_slice: matches!(v, crate::types::header::Variadic::Slice { .. }),
+                    })
+                });
+                let Some(vc) = vc else {
+                    return Err(self.not_yet(n, "variadic call without resolved element type"));
+                };
+                let pack_nodes = &positional[i..];
+                let packed = self.desugar_variadic_pack(n, pack_nodes, vc, &mut prelude)?;
+                out.push(Arg::Value(packed));
+                continue;
+            }
+            let a_opt = if variadic_idx.is_some_and(|vi| i > vi) {
+                args.iter()
+                    .copied()
+                    .find(|&a| t.kind(a) == K::NamedArg && self.ident(t.child(a, 0)) == Some(p.name))
+                    .map(|a| t.child(a, 1))
+            } else {
+                match positional.get(i) {
+                    Some(&a) => Some(a),
+                    None => args
                         .iter()
                         .copied()
-                        .find(|&a| t.kind(a) == K::NamedArg && self.ident(t.child(a, 0)) == Some(p.name));
-                    match named {
-                        Some(a) => t.child(a, 1),
-                        None => return Err(self.not_yet(n, "a call that leaves a parameter to its default")),
-                    }
+                        .find(|&a| t.kind(a) == K::NamedArg && self.ident(t.child(a, 0)) == Some(p.name))
+                        .map(|a| t.child(a, 1)),
                 }
             };
-            if p.kind != ParamKind::Run {
+            let Some(a) = a_opt else {
+                if let Some(def_node) = p.default {
+                    let callee_file = self.s.entities.get(f).file;
+                    let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+                    let env = crate::comptime::fold::Env::new(callee_file);
+                    if let Ok(val) = folder.fold(&env, def_node) {
+                        out.push(Arg::Value(self.node(Kind::Const(val), p.ty, n)));
+                        continue;
+                    }
+                }
+                return Err(self.not_yet(n, "a call that leaves a parameter to its default"));
+            };
+            if matches!(p.kind, ParamKind::Const | ParamKind::Bake) {
                 if p.ty != type_ty {
                     return Err(self.not_yet(a, &format!("a compile-time value argument (parameter {i})")));
                 }
@@ -477,6 +521,116 @@ impl<'a> Desugarer<'a> {
         } else {
             let stmts = self.push_items(&prelude);
             Ok(self.node(Kind::Block { stmts, value: Some(call) }, ty, n))
+        }
+    }
+
+    /// Packs variadic call arguments (and `...spread`s) into either a `FixedArray(elem_ty, N)` (`Kind::Array`)
+    /// or a `Slice(elem_ty)` (`Kind::SliceFromArray` or direct `Slice` pass-through).
+    fn desugar_variadic_pack(
+        &mut self,
+        call_node: NodeId,
+        pack_nodes: &[NodeId],
+        vc: crate::check::side::VariadicCall,
+        prelude: &mut SmallVec<[CoreId; 2]>,
+    ) -> Result<CoreId, String> {
+        let t = self.tree;
+        let amp = self.s.common.amp;
+        let array_len = |ty: TypeId| -> Option<u64> {
+            match self.s.types.get(ty) {
+                Type::Array { len: CtValue::Int(n), .. } => u64::try_from(*n).ok(),
+                Type::Nominal { entity, args } if Some(*entity) == self.s.well_known.fixed_array => match &args[..] {
+                    [_, CtValue::Int(n)] => u64::try_from(*n).ok(),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        let is_slice_ty = |ty: TypeId| -> bool {
+            matches!(self.s.types.get(ty), Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.slice)
+        };
+
+        // Fast path: single spread `f(...xs)`
+        if let &[only] = pack_nodes
+            && t.kind(only) == K::Spread
+        {
+            let inner = t.child(only, 0);
+            let inner_ty = self.ty(inner)?;
+            if !vc.is_slice {
+                // `...[N]` / `...[$N]`: `...arr` passes the `FixedArray(T, N)` directly!
+                return self.expr(inner);
+            }
+            if is_slice_ty(inner_ty) {
+                // `...xs: T`: `...slice` passes the `Slice(T)` directly!
+                return self.expr(inner);
+            }
+            if let Some(len) = array_len(inner_ty) {
+                let arr_val = self.expr(inner)?;
+                return Ok(self.node(
+                    Kind::SliceFromArray {
+                        array: (len > 0).then_some(arr_val),
+                        elem_ty: vc.elem_ty,
+                        len,
+                    },
+                    vc.container_ty,
+                    call_node,
+                ));
+            }
+        }
+
+        // Empty variadic `f()`
+        if pack_nodes.is_empty() {
+            if vc.is_slice {
+                return Ok(self.node(
+                    Kind::SliceFromArray { array: None, elem_ty: vc.elem_ty, len: 0 },
+                    vc.container_ty,
+                    call_node,
+                ));
+            }
+            let empty = self.push_items(&[]);
+            return Ok(self.node(Kind::Array(empty), vc.container_ty, call_node));
+        }
+
+        // General case: collect all elements (unpacking any `...fixedArr` spreads into `Kind::ArrayElem` reads)
+        let mut elems = SmallVec::<[CoreId; 8]>::new();
+        for &a in pack_nodes {
+            if t.kind(a) == K::Spread {
+                let inner = t.child(a, 0);
+                let inner_ty = self.ty(inner)?;
+                let len = array_len(inner_ty)
+                    .ok_or_else(|| self.not_yet(a, "spreading a non-fixed-array in a mixed variadic list"))?;
+                let arr_val = self.expr(inner)?;
+                if len > 0 {
+                    let tmp = self.hidden(a, inner_ty, false);
+                    prelude.push(self.node(Kind::Let { local: tmp, value: arr_val }, self.unit(), a));
+                    for idx in 0..len {
+                        let read = self.node(Kind::Local(tmp), inner_ty, a);
+                        elems.push(self.node(Kind::ArrayElem { base: read, index: idx }, vc.elem_ty, a));
+                    }
+                }
+            } else {
+                let inner = strip_ref(t, self.tokens, amp, a);
+                elems.push(self.expr(inner)?);
+            }
+        }
+        let total = elems.len() as u64;
+        let items = self.push_items(&elems);
+        if vc.is_slice {
+            if total == 0 {
+                return Ok(self.node(
+                    Kind::SliceFromArray { array: None, elem_ty: vc.elem_ty, len: 0 },
+                    vc.container_ty,
+                    call_node,
+                ));
+            }
+            let arr_ty = crate::types::header::fixed_array_type(self.s, vc.elem_ty, CtValue::Int(i128::from(total)));
+            let arr = self.node(Kind::Array(items), arr_ty, call_node);
+            Ok(self.node(
+                Kind::SliceFromArray { array: Some(arr), elem_ty: vc.elem_ty, len: total },
+                vc.container_ty,
+                call_node,
+            ))
+        } else {
+            Ok(self.node(Kind::Array(items), vc.container_ty, call_node))
         }
     }
 
@@ -700,6 +854,16 @@ impl<'a> Desugarer<'a> {
             all.push(base);
             all.extend_from_slice(&indices);
             return self.call_resolved(n, n, &all);
+        }
+        // Raw inline array storage (`self.raw[i]` inside `FixedArray.[]`): `Type::Array { elem, .. }`
+        if indices.len() == 1
+            && let Ok(bty) = self.ty(base)
+            && matches!(self.s.types.get(bty), Type::Array { .. })
+        {
+            let base_val = self.expr(base)?;
+            let idx_val = self.expr(indices[0])?;
+            let ty = self.ty(n)?;
+            return Ok(self.node(Kind::ArrayIndex { base: base_val, index: idx_val }, ty, n));
         }
         Err(self.not_yet(n, "indexing"))
     }

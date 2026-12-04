@@ -1515,7 +1515,11 @@ row  :: fn(x: $T) -> some View where Display(T) = HStack { Text("{x}") }        
 - **Stages.** The function's `Header` publishes the bound and a name for the hidden type (`card.Result`), so callers are checked against
   `Tr` and never wait for the body; the `Body` stage publishes the concrete type, and only what needs it waits: a size, a layout, an instance
   that inlines it (`frontend-arch.md`). The result type is still written: `some Tr` is a written type whose identity the body supplies.
-- Only in a function's result (and so in a function type's): not as a parameter type (that is `a: Tr`, a generic), a field or a local's type.
+- In a function's result (and function types), `some Tr` is an opaque return type whose concrete identity the body supplies. In a
+  parameter (`a: some Tr`, `item: some Index`, `...xs: some Integer`), `some Tr` introduces an anonymous generic parameter bounded by
+  the trait or predicate `Tr` (monomorphized per caller type), and its associated types and constants can be read via `item.Type.Member`
+  in later parameter types, dependent variadic counts (`...[item.Type.Rank]`), and the return type. It is not used as a struct field or
+  local variable type.
 - At run time it is the concrete type: rank-1 (section 19), no boxing.
 
 ### `extend`
@@ -2913,31 +2917,52 @@ buf: Tensor(f32, [?, 3]) = [0; n, 3]         // the first dimension chosen at ru
 
 ## 34. Variadics
 
-One marker, `...`, in a parameter list, and a call site spread.
+One marker, `...`, in a parameter list, and a spread (`...expr`) in a call or subscript argument list.
 
 ```text
-print  :: fn(fmt: str, ...args: $Ts) { #for a in args { ... } }   // static pack: a tuple, one type per argument
-printf :: fn(fmt: str, ...args: Any) { for a in args { ... } }   // `args` is `Slice(Any)`: one function
-sum    :: fn(...xs: i32) -> i32 { total := 0; for x in xs { total += x }; return total }   // `xs` is `Slice(i32)`
+sum      :: fn(...xs: i64) -> i64 { total: i64 = 0; for x in xs { total = total + x }; return total }  // `xs` is `Slice(i64)`
+dot3     :: fn(...[3] v: i64) -> i64 = v[0] + v[1] + v[2]                                               // `v` is `FixedArray(i64, 3)`
+sumFixed :: fn(...[$N] xs: i64) -> i64 { total: i64 = 0; for i in 0..N { total = total + xs[i] }; return total }  // `xs` is `FixedArray(i64, N)`
+sumWild  :: fn(...[_] xs: i64) -> i64 { total: i64 = 0; for i in 0..xs.len() { total = total + xs[i] }; return total }  // anonymous `FixedArray(i64, N)`
+[]       :: fn.op.subscript(item: some Index, ...[item.Type.Rank] i: usize) -> item.Type.Elem = item.at(...i)     // dependent fixed arity
 ```
 
-- `...args: T` with a concrete `T` is `args: Slice(T)` and nothing else; at the call each extra argument converts to `T`. `...args: Any` is
-  `args: Slice(Any)`: each argument becomes a view, `Any.{ type, data }` (a pointer to its record and to the value, section 25), the views are put in a
-  temporary array for the call, and the arguments are borrowed (`in`); nothing is allocated. The function is compiled once, however it is called. A call with no extra arguments passes an empty slice.
-- `...args: $Ts` is a static pack: `Ts` is a comptime array of types, `args` is the tuple of those types, and the function is
-  instantiated per call shape. Use it where each element must be checked or its type kept (forwarding, tuples), not for formatting.
-- `#for` over a tuple or a pack is unrolled at compile time (section 38); `break`, `continue` and labels work, the index is a comptime value,
-  and the body is checked once per element, which is why it is written with `#` (each copy has its own type, as the arms of `#match`).
+Four homogeneous variadic spellings are supported (no brackets = `Slice`, brackets = `FixedArray`), and inside the body the parameter is a plain slice or fixed array with nothing special about it:
+
+- **Dynamic slice variadic — `...xs: T`**: inside the function, `xs` has type `Slice(T)`. At the call site, zero or more positional
+  arguments of type `T` are packed into a temporary stack array and passed as a `Slice(T)` (zero arguments pass an empty slice).
+  A concrete `...xs: T` compiles once regardless of call arity. `T` may also be generic (`...xs: $T`) or trait-bounded (`...xs: some Integer`),
+  instantiated per element type.
+- **Fixed-arity variadic — `...[N] xs: T`**: inside the function, `xs` has type `FixedArray(T, N)` (desugared `[N]T`), so normal array
+  assignment (`a: FixedArray(T, N) = xs`), indexing (`xs[i]`), and forwarding (`call(...xs)`) work directly. `N` is a compile-time `usize`
+  expression: a literal (`...[3]`), a constant (`...[RANK]`), an associated constant (`...[Self.Rank]`), or a dependent expression over an
+  earlier parameter (`...[item.Type.Rank]`). Call sites must supply exactly `N` arguments (after expanding any fixed-size spreads).
+- **Inferred fixed-arity variadic — `...[$N] xs: T` and `...[_] xs: T`**: infers `N: usize` at each call site and monomorphizes the function
+  per count `N`, giving `xs` the type `FixedArray(T, N)`. With `$N`, `N` is bound as a compile-time `usize` usable in `where` clauses
+  (`where N > 0`), return types (`-> FixedArray(T, N)`), and loops (`for i in 0..N` lowers to a constant-bound `affine.for`). With `_`, the
+  count is anonymous — useful when you want per-arity `FixedArray` specialization (`xs.len()`, fixed-arity forwarding `other(...xs)`) without
+  naming `N`.
+- **Spreads (`...expr`) in calls and subscripts**:
+  - `f(...arr)` spreads a `FixedArray(T, K)` (or array literal `...[1, 2, 3]`) into any variadic parameter (`...xs: T`, `...[N] xs: T`,
+    `...[$N] xs: T`, or `...[_] xs: T`), and may be freely mixed with scalar arguments and other fixed-size spreads (`f(a, ...pair, b)`).
+    Passing a single `FixedArray(T, N)` directly to a `...[N]`, `...[$N]`, or `...[_]` parameter forwards the array value without copying
+    elements one by one.
+  - `f(...slice)` forwards a `Slice(T)` directly to a dynamic `...xs: T` parameter (without copying). A dynamic `Slice(T)` cannot be spread
+    into a fixed-arity (`...[N]` / `...[$N]` / `...[_]`) parameter because its length is not known at compile time, and cannot be mixed with
+    extra positional arguments in the same variadic pack.
+  - Subscript calls support spreads identically: `grid[1, 2]`, `grid[...coords]`, `grid[1, ...tail]`.
+  - Spreading into a non-variadic function is a compile-time error.
 - **Parameters after the variadic one** are given by name (section 21's rule), so a variadic parameter need not be last. The variadic one takes
   every positional argument left over, and what follows it is named or takes its default:
   ```text
-  log :: fn(...args: Any, level: Level = .info, sep: str = " ")
-  log("a", 1, x)                       // all three go to args
-  log("a", x, level = .warn)           // the named one binds level; "a" and x go to args
+  scaled :: fn(factor: i64, ...xs: i64, bias: i64 = 0) -> i64
+  scaled(2, 3, 4)                  // factor = 2, xs = [3, 4], bias = 0
+  scaled(2, 3, 4, bias = 5)        // factor = 2, xs = [3, 4], bias = 5
   ```
-  A positional argument can never reach a parameter after the variadic one, and the variadic one itself can't be named.
-- There is one variadic parameter. A spread, `f(...xs)`, passes an array, a slice or (for a static pack) a tuple as
-  separate arguments; without it `xs` is one argument. `Tuple(...Ts)` builds the tuple type back. *(Proposed.)*
+  A positional argument can never reach a parameter after the variadic one, and the variadic parameter itself can't be named or have a default value.
+- **Rules**: a function may declare at most one variadic parameter, and a variadic parameter cannot have a default value.
+- **Heterogeneous packs *(Proposed)*:** `...args: Any` (a `Slice(Any)` of borrowed views) and static heterogeneous tuple packs
+  `...args: $Ts` with `#for` unrolling and `Tuple(...Ts)` are reserved for future work.
 
 ## 35. Constraints and specialization
 

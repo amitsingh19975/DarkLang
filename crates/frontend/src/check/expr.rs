@@ -117,6 +117,7 @@ impl<'a> Checker<'a> {
         if (self.header.has_generic_params || self.extension.is_some() || self.instance.is_some())
             && let Some(t) = self.binder_value(id)?
         {
+            self.side.set(n, NodeState::Done, Some(t));
             return Ok(Val::Typed(t));
         }
         if let Some(hit) = self.caches.lookups.get(&(self.walk.file, id)) {
@@ -156,6 +157,11 @@ impl<'a> Checker<'a> {
             }
             if p.name == id && matches!(p.kind, ParamKind::Const | ParamKind::Bake) {
                 return Ok(Some(p.ty));
+            }
+            if let Some(crate::types::header::Variadic::Inferred { count_name: Some(count_name), .. }) = p.variadic
+                && count_name == id
+            {
+                return Ok(Some(self.s.types.intern(Type::Index { signed: false })));
             }
         }
         let Some(ext) = self.extension else { return Ok(None) };
@@ -1128,7 +1134,16 @@ impl<'a> Checker<'a> {
         }
         for (i, p) in self.header.params.iter().enumerate() {
             if let Some(b) = p.binder {
-                env.bind(b, CtValue::Type(p.ty));
+                let bound_ty = p.variadic.map_or(p.ty, crate::types::header::Variadic::elem);
+                env.bind(b, CtValue::Type(bound_ty));
+            }
+            if let Some(crate::types::header::Variadic::Inferred { count_name: Some(count_name), count_binder, .. }) = p.variadic {
+                let v = self
+                    .instance
+                    .as_ref()
+                    .and_then(|of| of.const_binders.iter().find(|&&(idx, _)| idx == count_binder).map(|(_, v)| v.clone()))
+                    .unwrap_or(CtValue::Param { owner: self.me, index: count_binder });
+                env.bind(count_name, v);
             }
             match p.kind {
                 ParamKind::Run | ParamKind::Pack => env.bind(p.name, CtValue::Typed(p.ty)),

@@ -68,18 +68,54 @@ pub enum Mode {
     Move,
 }
 
+/// How a variadic parameter (`...xs: T`, `...[N] xs: T`, `...[$N] xs: T`) collects arguments.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Variadic {
+    /// `...xs: T`: dynamic count; parameter's type inside the function is `Slice(T)` (`Param::ty`),
+    /// and `elem` is `T` (the per-argument element type).
+    Slice { elem: TypeId },
+    /// `...[N] xs: T`: fixed compile-time count `N`; parameter's type inside the function is `FixedArray(T, N)`,
+    /// `elem` is `T`, and `count` is the resolved count (`None` when dependent on earlier binders — folded from `count_node`).
+    Fixed {
+        elem: TypeId,
+        count: Option<u64>,
+        count_node: NodeId,
+    },
+    /// `...[$N] xs: T` or `...[_] xs: T`: inferred compile-time count (`$N: usize` or anonymous `_`); parameter's
+    /// type inside the function is `FixedArray(T, N)` (monomorphized per `N`), `elem` is `T`.
+    Inferred {
+        elem: TypeId,
+        count_name: Option<IdentifierId>,
+        /// Value-binder index (`CtValue::Param { owner, index }`) bound to `CtValue::Int(N)` per call.
+        count_binder: u16,
+    },
+}
+
+impl Variadic {
+    /// The per-argument element type `T`.
+    #[inline]
+    pub fn elem(self) -> TypeId {
+        match self {
+            Variadic::Slice { elem } | Variadic::Fixed { elem, .. } | Variadic::Inferred { elem, .. } => elem,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Param {
     pub name: IdentifierId,
     pub kind: ParamKind,
     pub mode: Mode,
     /// Its type: a binder's (`Type::Param`) when the call decides it, `Type::Dependent` when the binders compute it.
+    /// For variadic parameters, this is the container type seen inside the function (`Slice(T)` or `FixedArray(T, N)`).
     pub ty: TypeId,
     pub default: Option<NodeId>,
     /// `a: Integer`: the predicate its anonymous binder must satisfy (section 19).
     pub bound: Option<EntityId>,
     /// `x: $T`: the binder's name, which the rest of the signature uses.
     pub binder: Option<IdentifierId>,
+    /// Variadic specification when `kind == ParamKind::Pack`.
+    pub variadic: Option<Variadic>,
 }
 
 #[derive(Debug)]
@@ -111,6 +147,40 @@ impl FnHeader {
     #[inline]
     pub fn is_naked(&self) -> bool {
         self.export.as_ref().is_some_and(|e| e.cc == "naked")
+    }
+
+    /// Index of the variadic parameter (`...xs: T`, `...[N] xs: T`, `...[$N] xs: T`), if any.
+    #[inline]
+    pub fn variadic_index(&self) -> Option<usize> {
+        self.params.iter().position(|p| p.variadic.is_some())
+    }
+
+    /// Whether this function declares a variadic parameter.
+    #[inline]
+    pub fn has_variadic(&self) -> bool {
+        self.variadic_index().is_some()
+    }
+}
+
+/// Constructs `Slice(elem)` using the library's `@compiler(Slice)` struct (or `Type::Error` if not loaded).
+pub fn slice_type(s: &crate::session::Session, elem: TypeId) -> TypeId {
+    match s.well_known.slice {
+        Some(slice) => s.types.intern(Type::Nominal {
+            entity: slice,
+            args: Box::new([CtValue::Type(elem)]),
+        }),
+        None => s.types.error(),
+    }
+}
+
+/// Constructs `FixedArray(elem, len)` using the library's `@compiler(FixedArray)` struct (or bare `Type::Array`).
+pub fn fixed_array_type(s: &crate::session::Session, elem: TypeId, len: CtValue) -> TypeId {
+    match s.well_known.fixed_array {
+        Some(arr) => s.types.intern(Type::Nominal {
+            entity: arr,
+            args: Box::new([CtValue::Type(elem), len]),
+        }),
+        None => s.types.intern(Type::Array { elem, len }),
     }
 }
 
@@ -291,18 +361,26 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     // binders written inside a parameter's type (`t: Tag($T)`): the function's parameters after its own, solved from
     // the argument's type at each call (section 19)
     let mut nested: Vec<IdentifierId> = Vec::new();
+    let mut seen_variadic = false;
     // `fn.syntax`'s items are the forms table's, not parameters
     if tree.kind(list) == K::Params {
         for (index, p) in tree.nodes(list).enumerate() {
             match tree.kind(p) {
-                // (attrs | None, mode | None, name, type | None, default | None)
+                // `Param`: (attrs | None, mode | None, name, type | None, default | None)
+                // `VariadicParam`: (attrs | None, mode | None, count | None, name, type | None, default | None)
                 K::Param | K::VariadicParam => {
-                    let (_, mode_node, name_node, mut ty_node) = tree.children4(p);
+                    let is_variadic = tree.kind(p) == K::VariadicParam;
+                    let (mode_node, count_node, name_node, mut ty_node, default_node) = if is_variadic {
+                        (tree.child(p, 1), tree.child(p, 2), tree.child(p, 3), tree.child(p, 4), tree.child(p, 5))
+                    } else {
+                        let (_, mode_node, name_node, ty_node) = tree.children4(p);
+                        (mode_node, NodeId::INVALID, name_node, ty_node, tree.child(p, 4))
+                    };
                     let mut mode = mode(f, env.file, mode_node);
                     let (kind, name) = match tree.kind(name_node) {
                         K::Binder => (ParamKind::Const, tree.child(name_node, 0)),
                         K::BakeBinder => (ParamKind::Bake, tree.child(name_node, 0)),
-                        _ if tree.kind(p) == K::VariadicParam => (ParamKind::Pack, name_node),
+                        _ if is_variadic => (ParamKind::Pack, name_node),
                         _ => (ParamKind::Run, name_node),
                     };
                     if tree.kind(name) != K::Name {
@@ -316,7 +394,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         }
                         ty_node = tree.child(ty_node, 0);
                     }
-                    let (ty, bound, binder) = if tree.kind(ty_node) == K::None && name == c.self_ {
+                    let (raw_ty, bound, binder) = if tree.kind(ty_node) == K::None && name == c.self_ {
                         // `self`: a value of the extended type
                         match env.get(c.self_type) {
                             Some(CtValue::Type(t)) => (*t, None, None),
@@ -324,7 +402,11 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         }
                     } else if tree.kind(ty_node) == K::None {
                         (f.s.types.error(), None, None)
-                    } else if tree.kind(ty_node) != K::Name && tree.kind(ty_node) != K::Binder && holds_binder(tree, ty_node) {
+                    } else if tree.kind(ty_node) != K::Name
+                        && tree.kind(ty_node) != K::Binder
+                        && tree.kind(ty_node) != K::SomeType
+                        && holds_binder(tree, ty_node)
+                    {
                         f.binders = Some((e, std::mem::take(&mut nested)));
                         f.binder_base = NESTED_BINDERS;
                         let folded = f.ty(&env, ty_node);
@@ -342,13 +424,99 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                     } else {
                         param_type(f, &mut env, e, index, ty_node)?
                     };
-                    let default = Some(tree.child(p, 4)).filter(|&d| tree.kind(d) != K::None);
+                    let default = Some(default_node).filter(|&d| tree.kind(d) != K::None);
+                    let (ty, variadic) = if is_variadic {
+                        if seen_variadic {
+                            let at = tree.span(p).start_index();
+                            f.problems.push(Located {
+                                file: env.file,
+                                at,
+                                problem: Problem::BadArguments {
+                                    what: "at most one variadic parameter per function".into(),
+                                },
+                            });
+                            (f.s.types.error(), None)
+                        } else {
+                            seen_variadic = true;
+                            if default.is_some() {
+                                let at = tree.span(default_node).start_index();
+                                f.problems.push(Located {
+                                    file: env.file,
+                                    at,
+                                    problem: Problem::BadArguments {
+                                        what: "a variadic parameter cannot have a default value".into(),
+                                    },
+                                });
+                            }
+                            if tree.kind(count_node) == K::None {
+                                (slice_type(f.s, raw_ty), Some(Variadic::Slice { elem: raw_ty }))
+                            } else if tree.kind(count_node) == K::Binder {
+                                let count_name = f.ident(env.file, tree.child(count_node, 0)).0;
+                                let count_binder = VARIADIC_COUNT_BINDER;
+                                let len = CtValue::Param { owner: e, index: count_binder };
+                                env.bind(count_name, len.clone());
+                                (
+                                    fixed_array_type(f.s, raw_ty, len),
+                                    Some(Variadic::Inferred { elem: raw_ty, count_name: Some(count_name), count_binder }),
+                                )
+                            } else if tree.kind(count_node) == K::Wildcard {
+                                let count_binder = VARIADIC_COUNT_BINDER;
+                                let len = CtValue::Param { owner: e, index: count_binder };
+                                (
+                                    fixed_array_type(f.s, raw_ty, len),
+                                    Some(Variadic::Inferred { elem: raw_ty, count_name: None, count_binder }),
+                                )
+                            } else {
+                                f.generic = true;
+                                let folded = f.fold(&env, count_node);
+                                f.generic = false;
+                                match folded {
+                                    Ok(CtValue::Int(n)) if n >= 0 => {
+                                        let len = CtValue::Int(n);
+                                        (
+                                            fixed_array_type(f.s, raw_ty, len),
+                                            Some(Variadic::Fixed {
+                                                elem: raw_ty,
+                                                count: Some(n as u64),
+                                                count_node,
+                                            }),
+                                        )
+                                    }
+                                    Ok(len @ CtValue::Param { .. }) => (
+                                        fixed_array_type(f.s, raw_ty, len),
+                                        Some(Variadic::Fixed { elem: raw_ty, count: None, count_node }),
+                                    ),
+                                    Err(Stop::Generic) => {
+                                        let len = CtValue::Param { owner: e, index: VARIADIC_COUNT_BINDER };
+                                        (
+                                            fixed_array_type(f.s, raw_ty, len),
+                                            Some(Variadic::Fixed { elem: raw_ty, count: None, count_node }),
+                                        )
+                                    }
+                                    Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                                    _ => {
+                                        let at = tree.span(count_node).start_index();
+                                        f.problems.push(Located {
+                                            file: env.file,
+                                            at,
+                                            problem: Problem::BadArguments {
+                                                what: "a non-negative compile-time integer count in `...[N]`".into(),
+                                            },
+                                        });
+                                        (f.s.types.error(), None)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        (raw_ty, None)
+                    };
                     bind_param(f, &mut env, e, index, name, kind, ty);
                     // a run-time parameter is a value of its type: the signature after it may ask `a.Type`
-                    if kind == ParamKind::Run {
+                    if matches!(kind, ParamKind::Run | ParamKind::Pack) {
                         env.bind(name, CtValue::Typed(ty));
                     }
-                    params.push(Param { name, kind, mode, ty, default, bound, binder });
+                    params.push(Param { name, kind, mode, ty, default, bound, binder, variadic });
                 }
                 // `%name: [mode] T`
                 K::IrParam => {
@@ -363,6 +531,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         default: None,
                         bound: None,
                         binder: None,
+                        variadic: None,
                     });
                 }
                 _ => {}
@@ -409,13 +578,15 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let noexit = f.s.entities.get(e).kind == EntityKind::Function(Flavour::Pure)
         || (has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.noexit).is_some());
     let has_generic_params = params.iter().any(|p| {
-        p.kind != ParamKind::Run
+        matches!(p.kind, ParamKind::Const | ParamKind::Bake)
+            || matches!(p.variadic, Some(Variadic::Inferred { .. } | Variadic::Fixed { count: None, .. }))
             || p.bound.is_some()
             || p.binder.is_some()
             || matches!(f.s.types.get(p.ty), Type::Dependent { .. })
             || crate::types::subst::holds_param_of(f.s, p.ty, e)
     }) || result.is_some_and(|r| crate::types::subst::holds_param_of(f.s, r, e));
     let is_plain = !has_generic_params
+        && !params.iter().any(|p| p.variadic.is_some())
         && where_.is_none()
         && !params.iter().any(|p| matches!(f.s.types.get(p.ty), Type::Param { .. }))
         && !result.is_some_and(|r| {
@@ -752,13 +923,16 @@ fn extern_(
 /// The first index of a function's binders nested in its parameters' types (`t: Tag($T)`): after any parameter list.
 pub const NESTED_BINDERS: u16 = 256;
 
+/// Binder index for a function's inferred variadic count (`...[$N] xs: T`) or dependent fixed count.
+pub const VARIADIC_COUNT_BINDER: u16 = 512;
+
 /// Whether the type written at `n` holds a binder (`Tag($T)`).
 fn holds_binder(tree: &crate::syntax::Tree, n: NodeId) -> bool {
     matches!(tree.kind(n), K::Binder | K::BakeBinder) || tree.nodes(n).any(|c| holds_binder(tree, c))
 }
 
-/// A parameter's type, its bound and its binder's name: `x: $T` introduces the binder `T`; `a: Integer` (a predicate,
-/// not a type) is an anonymous binder bounded by it; the rest is folded, dependent when it needs a binder.
+/// A parameter's type, its bound and its binder's name: `x: $T` introduces the binder `T`; `a: Integer` or
+/// `a: some Integer` (a trait/predicate) is an anonymous binder bounded by it; the rest is folded, dependent when it needs a binder.
 fn param_type(
     f: &mut Folder<'_>,
     env: &mut Env,
@@ -767,6 +941,7 @@ fn param_type(
     node: NodeId,
 ) -> Result<(TypeId, Option<EntityId>, Option<IdentifierId>), Stop> {
     let tree = f.tree(env.file);
+    let node = if tree.kind(node) == K::SomeType { tree.child(node, 0) } else { node };
     if tree.kind(node) == K::Binder {
         let binder = f.s.types.intern(Type::Param { owner: e, index: index as u16 });
         let name = f.ident(env.file, tree.child(node, 0)).0;
@@ -1224,6 +1399,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         .collect();
     let concrete = |ty: TypeId| {
         let t = crate::types::subst::subst(s, ty, of.f, &args);
+        let t = crate::types::subst::subst_const(s, t, of.f, &of.const_binders);
         match generic.owner {
             Some(x) if !of.ext.is_empty() => crate::types::subst::subst(s, t, x, &of.ext),
             _ => t,
@@ -1246,12 +1422,51 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
     }
     let mut params = Vec::with_capacity(g.params.len());
     for (i, p) in g.params.iter().enumerate() {
-        let ty = match s.types.get(p.ty) {
-            Type::Dependent { node, .. } => {
-                let node = *node;
-                f.ty(&env, node)?
+        let (ty, variadic) = match p.variadic {
+            Some(Variadic::Slice { elem }) => {
+                let elem = concrete(elem);
+                (slice_type(s, elem), Some(Variadic::Slice { elem }))
             }
-            _ => concrete(p.ty),
+            Some(Variadic::Fixed { elem, count, count_node }) => {
+                let elem = concrete(elem);
+                let n = match count {
+                    Some(n) => n,
+                    None => match f.fold(&env, count_node)? {
+                        CtValue::Int(v) if v >= 0 => v as u64,
+                        _ => return Err(Stop::Failed),
+                    },
+                };
+                (
+                    fixed_array_type(s, elem, CtValue::Int(i128::from(n))),
+                    Some(Variadic::Fixed { elem, count: Some(n), count_node }),
+                )
+            }
+            Some(Variadic::Inferred { elem, count_name, count_binder }) => {
+                let elem = concrete(elem);
+                let n_val = of
+                    .const_binders
+                    .iter()
+                    .find(|&&(idx, _)| idx == count_binder)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or(CtValue::Param { owner: of.f, index: count_binder });
+                if let Some(count_name) = count_name {
+                    env.bind(count_name, n_val.clone());
+                }
+                (
+                    fixed_array_type(s, elem, n_val),
+                    Some(Variadic::Inferred { elem, count_name, count_binder }),
+                )
+            }
+            None => {
+                let ty = match s.types.get(p.ty) {
+                    Type::Dependent { node, .. } => {
+                        let node = *node;
+                        f.ty(&env, node)?
+                    }
+                    _ => concrete(p.ty),
+                };
+                (ty, None)
+            }
         };
         match p.kind {
             ParamKind::Run | ParamKind::Pack => env.bind(p.name, CtValue::Typed(ty)),
@@ -1262,9 +1477,10 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             }
         }
         if let Some(b) = p.binder {
-            env.bind(b, CtValue::Type(ty));
+            let bound_ty = variadic.map_or(ty, Variadic::elem);
+            env.bind(b, CtValue::Type(bound_ty));
         }
-        params.push(Param { name: p.name, kind: p.kind, mode: p.mode, ty, default: p.default, bound: None, binder: p.binder });
+        params.push(Param { name: p.name, kind: p.kind, mode: p.mode, ty, default: p.default, bound: None, binder: p.binder, variadic });
     }
     let result = match g.result {
         Some(r) => Some(match s.types.get(r) {

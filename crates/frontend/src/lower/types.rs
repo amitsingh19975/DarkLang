@@ -18,7 +18,9 @@ impl<'a> FnCx<'a> {
     /// `ty` in this instance: its binders and its extension's put in.
     #[inline]
     pub(super) fn concrete(&self, ty: TypeId) -> TypeId {
-        if (self.inst.binders.is_empty() && self.inst.ext.is_empty()) || !self.s.types.has_param(ty) {
+        if (self.inst.binders.is_empty() && self.inst.const_binders.is_empty() && self.inst.ext.is_empty())
+            || !self.s.types.has_param(ty)
+        {
             return ty;
         }
         let mut t = ty;
@@ -31,6 +33,9 @@ impl<'a> FnCx<'a> {
                 });
             }
             t = crate::types::subst::subst(self.s, t, self.me, &args);
+        }
+        if !self.inst.const_binders.is_empty() {
+            t = crate::types::subst::subst_const(self.s, t, self.me, &self.inst.const_binders);
         }
         match self.ext {
             Some(ext) if !self.inst.ext.is_empty() => crate::types::subst::subst(self.s, t, ext, &self.inst.ext),
@@ -139,7 +144,7 @@ impl<'a> FnCx<'a> {
     /// Whether parameter `i` is a `Pinned` value passed by `!llvm.ptr` (guaranteed pass-by-pointer regardless of size).
     pub(super) fn pinned_param(&self, i: u16) -> bool {
         let Some(p) = self.h.params.get(i as usize) else { return false };
-        if p.kind != ParamKind::Run
+        if !matches!(p.kind, ParamKind::Run | ParamKind::Pack)
             || !matches!(
                 p.mode,
                 crate::types::header::Mode::Default
@@ -157,7 +162,7 @@ impl<'a> FnCx<'a> {
     pub(super) fn param_types(&self, lw: &mut Lowerer) -> Result<Vec<Option<Ty>>, String> {
         let mut out = Vec::with_capacity(self.h.params.len());
         for (i, p) in self.h.params.iter().enumerate() {
-            if p.kind != ParamKind::Run {
+            if !matches!(p.kind, ParamKind::Run | ParamKind::Pack) {
                 out.push(None);
                 continue;
             }
@@ -215,13 +220,19 @@ impl<'a> FnCx<'a> {
                 Type::Dependent { .. } => self.solve(p.ty, i)?,
                 _ => self.concrete(p.ty),
             };
-            if p.kind == ParamKind::Run {
+            if matches!(p.kind, ParamKind::Run | ParamKind::Pack) {
                 env.bind(p.name, CtValue::Typed(pt));
             } else if let Some(Some(t)) = self.inst.binders.get(i) {
                 env.bind(p.name, CtValue::Type(*t));
             }
+            if let Some(crate::types::header::Variadic::Inferred { count_name: Some(count_name), count_binder, .. }) = p.variadic
+                && let Some((_, v)) = self.inst.const_binders.iter().find(|&&(idx, _)| idx == count_binder)
+            {
+                env.bind(count_name, v.clone());
+            }
             if let Some(b) = p.binder {
-                env.bind(b, CtValue::Type(pt));
+                let bound_ty = p.variadic.map_or(pt, |v| self.concrete(v.elem()));
+                env.bind(b, CtValue::Type(bound_ty));
             }
         }
         let mut folder = Folder::new(self.s, self.stages);
@@ -290,7 +301,13 @@ impl<'a> FnCx<'a> {
                 }
             }
             if let Some(b) = p.binder {
-                env.bind(b, CtValue::Type(pt));
+                let bound_ty = p.variadic.map_or(pt, |v| self.concrete(v.elem()));
+                env.bind(b, CtValue::Type(bound_ty));
+            }
+            if let Some(crate::types::header::Variadic::Inferred { count_name: Some(count_name), count_binder, .. }) = p.variadic
+                && let Some((_, v)) = self.inst.const_binders.iter().find(|&&(idx, _)| idx == count_binder)
+            {
+                env.bind(count_name, v.clone());
             }
         }
         if let Some(ext) = self.ext

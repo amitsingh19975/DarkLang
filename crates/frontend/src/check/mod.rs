@@ -129,6 +129,8 @@ pub struct Fit {
     pub(super) result: TypeId,
     /// False when a binder of the calling generic body decides whether it fits: it may, and the instance says.
     pub(super) sure: bool,
+    /// When the callee has a variadic parameter, its resolved element and container types.
+    pub(super) variadic: Option<side::VariadicCall>,
 }
 
 /// Key for the direct monomorphic operator resolution cache: `(file, op, t0, t1, shape)`.
@@ -1034,6 +1036,11 @@ impl<'a> Checker<'a> {
             }
             K::Block => self.block(n),
             K::List | K::NamedArg | K::FieldInit | K::StructBase => Visit::Done(self.unit()),
+            K::Spread => match self.value(self.tree.child(n, 0)) {
+                Ok(Val::Typed(t)) => Visit::Done(t),
+                Ok(_) => Visit::Soft,
+                Err(v) => v,
+            },
             K::ImplicitMember | K::ImplicitStruct => Visit::Soft,
             K::KeyPath => self.keypath_visit(n),
             K::Member => self.member_read(n),

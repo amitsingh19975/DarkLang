@@ -51,7 +51,7 @@ impl<'a> FnCx<'a> {
                 let Some(Header::Function(fh)) = self.s.entities.header(*f) else {
                     return Err(cant(self));
                 };
-                let sym = lw.name(self.s, super::Instance { f: *f, binders: Box::new([]), ext: Box::new([]) })?;
+                let sym = lw.name(self.s, super::Instance { f: *f, binders: Box::new([]), const_binders: Box::new([]), ext: Box::new([]) })?;
                 let mut fn_inputs = SmallVec::<[Ty; 8]>::new();
                 for p in &fh.params {
                     if p.kind != crate::types::header::ParamKind::Run {

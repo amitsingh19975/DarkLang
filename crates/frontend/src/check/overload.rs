@@ -2,19 +2,27 @@
 
 use smallvec::SmallVec;
 
-use super::side::{NodeState, Resolution};
+use super::side::{NodeState, Resolution, VariadicCall};
 use super::{CalleeDesc, Checker, DefaultType, Fit, Method, Problem, Val, Visit};
 use crate::comptime::fold::{Env, Folder, Stop};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, TypeId};
 use crate::syntax::{NodeId, NodeKind as K};
-use crate::types::header::{FnHeader, Header, ParamKind};
+use crate::types::header::{FnHeader, Header, ParamKind, Variadic, fixed_array_type, slice_type};
 use crate::types::ty::Type;
 
 /// Arguments arranged in parameter order: borrowed without copying in the common positional case.
 enum Arranged<'b> {
     Borrowed(&'b [(NodeId, Val)]),
     Owned(SmallVec<[(NodeId, Val); 4]>),
+    /// Variadic call: `pre` maps to `h.params[..v_idx]`, `pack` maps to `h.params[v_idx]`,
+    /// `post` maps to `h.params[v_idx + 1..]` (by name or default).
+    Variadic {
+        v_idx: usize,
+        pre: SmallVec<[(NodeId, Val); 4]>,
+        pack: SmallVec<[(NodeId, Val); 4]>,
+        post: SmallVec<[(NodeId, Val); 2]>,
+    },
 }
 
 impl<'b> Arranged<'b> {
@@ -23,8 +31,36 @@ impl<'b> Arranged<'b> {
         match self {
             Arranged::Borrowed(s) => s,
             Arranged::Owned(v) => v.as_slice(),
+            Arranged::Variadic { .. } => &[],
         }
     }
+
+    fn into_owned(self) -> Arranged<'static> {
+        match self {
+            Arranged::Borrowed(s) => Arranged::Owned(SmallVec::from_slice(s)),
+            Arranged::Owned(v) => Arranged::Owned(v),
+            Arranged::Variadic { v_idx, pre, pack, post } => Arranged::Variadic { v_idx, pre, pack, post },
+        }
+    }
+
+    fn has_open(&self, c: &Checker<'_>) -> bool {
+        let is_open_val = |&(_, val): &(NodeId, Val)| matches!(val, Val::Typed(t) if c.is_open(t));
+        match self {
+            Arranged::Borrowed(s) => s.iter().any(is_open_val),
+            Arranged::Owned(v) => v.iter().any(is_open_val),
+            Arranged::Variadic { pre, pack, post, .. } => {
+                pre.iter().any(is_open_val) || pack.iter().any(is_open_val) || post.iter().any(is_open_val)
+            }
+        }
+    }
+}
+
+/// One element or spread inside a variadic call's pack arguments.
+enum PackItem {
+    Elem(Val),
+    FixedSpread { elem_ty: TypeId },
+    SoftArraySpread { elems: SmallVec<[(NodeId, Val); 4]> },
+    SliceSpread { elem_ty: TypeId },
 }
 
 impl<'a> Checker<'a> {
@@ -113,7 +149,7 @@ impl<'a> Checker<'a> {
         self.resolve_vals(n, what, candidates, &vals)
     }
 
-    /// An argument's value: unwraps `name = v` and call-site mode markers (`&x`, `inout x`, `out x`, `in x`, `move x`).
+    /// An argument's value: unwraps `name = v`, spread `...xs`, and call-site mode markers (`&x`, `inout x`, `out x`, `in x`, `move x`).
     #[inline]
     pub(super) fn arg_value(&mut self, a: NodeId) -> Result<Val, Visit> {
         let expr = if self.tree.kind(a) == K::NamedArg {
@@ -121,6 +157,9 @@ impl<'a> Checker<'a> {
         } else {
             a
         };
+        if self.tree.kind(expr) == K::Spread {
+            return self.value(self.tree.child(expr, 0));
+        }
         if let Some((marker, inner)) = self.arg_mode_marker(expr) {
             return match marker {
                 super::expr::CallArgMarker::Amp
@@ -152,6 +191,52 @@ impl<'a> Checker<'a> {
         has_named: bool,
     ) -> Result<Option<(Arranged<'b>, &'a FnHeader)>, Visit> {
         let Header::Function(h) = self.header(f)? else { return Ok(None) };
+        let t = self.tree;
+        if let Some(v_idx) = h.variadic_index() {
+            let positional: SmallVec<[(NodeId, Val); 4]> =
+                vals.iter().copied().filter(|&(a, _)| t.kind(a) != K::NamedArg).collect();
+            if positional.len() < v_idx {
+                return Ok(None);
+            }
+            // Spread `...xs` is only valid inside the variadic parameter's arguments.
+            if positional[..v_idx].iter().any(|&(a, _)| t.kind(a) == K::Spread) {
+                return Ok(None);
+            }
+            let named_id = |c: &Self, a: NodeId| c.tokens.get_identifier(t.token(t.child(a, 0)).expect("a name"));
+            // Parameters after the variadic one are given by name; the variadic itself cannot be named.
+            for &(a, _) in vals.iter().filter(|&&(a, _)| t.kind(a) == K::NamedArg) {
+                let id = named_id(self, a);
+                match h.params.iter().position(|p| p.name == id) {
+                    Some(i) if i > v_idx => {}
+                    _ => return Ok(None),
+                }
+            }
+            let pre: SmallVec<[(NodeId, Val); 4]> = positional[..v_idx].iter().copied().collect();
+            let pack: SmallVec<[(NodeId, Val); 4]> = positional[v_idx..].iter().copied().collect();
+            let mut post = SmallVec::<[(NodeId, Val); 2]>::new();
+            for p in &h.params[v_idx + 1..] {
+                if let Some(&(a, v)) = vals.iter().find(|&&(a, _)| t.kind(a) == K::NamedArg && named_id(self, a) == p.name) {
+                    let val_node = t.child(a, 1);
+                    if t.kind(val_node) == K::Spread {
+                        return Ok(None);
+                    }
+                    post.push((val_node, v));
+                } else if p.default.is_some() {
+                    let ty = if self.is_open(p.ty) { self.s.types.deferred() } else { p.ty };
+                    post.push((n, Val::Typed(ty)));
+                } else {
+                    return Ok(None);
+                }
+            }
+            return Ok(Some((Arranged::Variadic { v_idx, pre, pack, post }, h)));
+        }
+        // Non-variadic function: cannot accept `...` spread arguments.
+        if vals.iter().any(|&(a, _)| {
+            let expr = if t.kind(a) == K::NamedArg { t.child(a, 1) } else { a };
+            t.kind(expr) == K::Spread
+        }) {
+            return Ok(None);
+        }
         if !has_named {
             if vals.len() == h.params.len() {
                 return Ok(Some((Arranged::Borrowed(vals), h)));
@@ -219,15 +304,12 @@ impl<'a> Checker<'a> {
         let mut sig_matches = 0usize;
         for &f in candidates {
             let Some((arranged, h)) = self.arrange(f, n, vals, has_named)? else { continue };
-            let args_open = match &arranged {
-                Arranged::Borrowed(_) => open,
-                Arranged::Owned(v) => open || v.iter().any(|&(_, val)| matches!(val, Val::Typed(t) if self.is_open(t))),
-            };
+            let args_open = open || arranged.has_open(self);
             let mut matched_sig = false;
-            let res = self.try_candidate(
+            let res = self.try_arranged(
                 f,
                 h,
-                arranged.as_slice(),
+                &arranged,
                 args_open,
                 None,
                 false,
@@ -263,7 +345,7 @@ impl<'a> Checker<'a> {
             let mut deferred_cands = SmallVec::<[(EntityId, Option<super::DeferredExt>); 2]>::new();
             for &f in candidates {
                 if let Some((arranged, h)) = self.arrange(f, n, vals, has_named)?
-                    && self.has_deferrable_return_param(f, h, arranged.as_slice())?
+                    && self.has_deferrable_return_param_arranged(f, h, &arranged)?
                 {
                     let ext_ctx = self
                         .instances
@@ -287,26 +369,7 @@ impl<'a> Checker<'a> {
         match fits.len() {
             1 => {
                 let (f, fit, arranged) = fits.pop().expect("one");
-                self.side.resolve(n, Resolution::Entity(f));
-                let modes: SmallVec<[crate::types::header::Mode; 4]> = match self.s.entities.header(f) {
-                    Some(Header::Function(h)) => h.params.iter().map(|p| p.mode).collect(),
-                    _ => SmallVec::new(),
-                };
-                let has_implicit_receiver =
-                    matches!(what, CalleeDesc::Method(_) | CalleeDesc::Op(_) | CalleeDesc::Literal(_));
-                for (i, ((&(node, v), &ty), &mode)) in arranged
-                    .as_slice()
-                    .iter()
-                    .zip(&fit.params)
-                    .zip(modes.iter().chain(std::iter::repeat(&crate::types::header::Mode::Default)))
-                    .enumerate()
-                {
-                    if !matches!(v, Val::Typed(t) if t == ty) {
-                        self.fit_call_arg(node, v, ty)?;
-                    }
-                    let is_receiver = has_implicit_receiver && i == 0;
-                    self.check_call_arg_mode(n, node, mode, ty, is_receiver)?;
-                }
+                self.apply_fit_args(n, f, what, &arranged, &fit)?;
                 let unique_sig = fit.sure && (!track_int_sig || sig_matches == 1);
                 Ok((fit.result, Some((f, fit.params, unique_sig))))
             }
@@ -426,6 +489,7 @@ impl<'a> Checker<'a> {
                 params,
                 result: h.result.unwrap_or_else(|| self.unit()),
                 sure: true,
+                variadic: None,
             }));
         }
 
@@ -797,7 +861,758 @@ impl<'a> Checker<'a> {
         if !clean {
             self.walk.foreign.append(&mut folder.problems);
         }
-        Ok((Some(Fit { params, result, sure }), clean))
+        Ok((Some(Fit { params, result, sure, variadic: None }), clean))
+    }
+
+    /// Dispatches candidate matching for both ordinary and variadic arranged arguments.
+    #[allow(clippy::too_many_arguments)]
+    fn try_arranged(
+        &mut self,
+        f: EntityId,
+        h: &'a FnHeader,
+        arranged: &Arranged<'_>,
+        any_open: bool,
+        expected_ret: Option<TypeId>,
+        allow_default_literals: bool,
+        ignore_int_range: bool,
+        sig_match: Option<&mut bool>,
+    ) -> Result<Option<Fit>, Visit> {
+        match arranged {
+            Arranged::Borrowed(s) => self.try_candidate(
+                f,
+                h,
+                s,
+                any_open,
+                expected_ret,
+                allow_default_literals,
+                ignore_int_range,
+                sig_match,
+            ),
+            Arranged::Owned(v) => self.try_candidate(
+                f,
+                h,
+                v.as_slice(),
+                any_open,
+                expected_ret,
+                allow_default_literals,
+                ignore_int_range,
+                sig_match,
+            ),
+            Arranged::Variadic { v_idx, pre, pack, post } => self.try_variadic_candidate(
+                f,
+                h,
+                *v_idx,
+                pre,
+                pack,
+                post,
+                any_open,
+                expected_ret,
+                allow_default_literals,
+                ignore_int_range,
+            ),
+        }
+    }
+
+    /// Commits a winning `Fit` onto `side` and fits/checks every argument (including variadic elements and spreads).
+    fn apply_fit_args(
+        &mut self,
+        call: NodeId,
+        f: EntityId,
+        what: CalleeDesc,
+        arranged: &Arranged<'_>,
+        fit: &Fit,
+    ) -> Result<(), Visit> {
+        self.side.resolve(call, Resolution::Entity(f));
+        let modes: SmallVec<[crate::types::header::Mode; 4]> = match self.s.entities.header(f) {
+            Some(Header::Function(h)) => h.params.iter().map(|p| p.mode).collect(),
+            _ => SmallVec::new(),
+        };
+        let has_implicit_receiver =
+            matches!(what, CalleeDesc::Method(_) | CalleeDesc::Op(_) | CalleeDesc::Literal(_));
+        match arranged {
+            Arranged::Borrowed(_) | Arranged::Owned(_) => {
+                for (i, ((&(node, v), &ty), &mode)) in arranged
+                    .as_slice()
+                    .iter()
+                    .zip(&fit.params)
+                    .zip(modes.iter().chain(std::iter::repeat(&crate::types::header::Mode::Default)))
+                    .enumerate()
+                {
+                    if !matches!(v, Val::Typed(t) if t == ty) {
+                        self.fit_call_arg(node, v, ty)?;
+                    }
+                    let is_receiver = has_implicit_receiver && i == 0;
+                    self.check_call_arg_mode(call, node, mode, ty, is_receiver)?;
+                }
+            }
+            Arranged::Variadic { v_idx, pre, pack, post } => {
+                let vc = fit.variadic.expect("variadic fit carries VariadicCall");
+                self.side.set_variadic_call(call, vc);
+                // 1. Pre-variadic parameters
+                for (i, &(node, v)) in pre.iter().enumerate() {
+                    let ty = fit.params[i];
+                    let mode = modes.get(i).copied().unwrap_or(crate::types::header::Mode::Default);
+                    if !matches!(v, Val::Typed(t) if t == ty) {
+                        self.fit_call_arg(node, v, ty)?;
+                    }
+                    let is_receiver = has_implicit_receiver && i == 0;
+                    self.check_call_arg_mode(call, node, mode, ty, is_receiver)?;
+                }
+                // 2. Variadic pack items (individual elements and `...spread`s)
+                let v_mode = modes.get(*v_idx).copied().unwrap_or(crate::types::header::Mode::Default);
+                for &(node, v) in pack.iter() {
+                    if self.tree.kind(node) == K::Spread {
+                        let inner = self.tree.child(node, 0);
+                        match v {
+                            Val::Array(arr) => {
+                                let len = self.tree.nodes(arr).count() as u64;
+                                let arr_ty = fixed_array_type(self.s, vc.elem_ty, CtValue::Int(i128::from(len)));
+                                self.fit(inner, v, arr_ty)?;
+                                self.side.set(node, NodeState::Done, Some(arr_ty));
+                            }
+                            Val::Typed(t) => {
+                                self.side.set(node, NodeState::Done, Some(t));
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        if !matches!(v, Val::Typed(t) if t == vc.elem_ty) {
+                            self.fit_call_arg(node, v, vc.elem_ty)?;
+                        }
+                        self.check_call_arg_mode(call, node, v_mode, vc.elem_ty, false)?;
+                    }
+                }
+                // 3. Post-variadic parameters (named / default)
+                for (off, &(node, v)) in post.iter().enumerate() {
+                    let i = *v_idx + 1 + off;
+                    let ty = fit.params[i];
+                    let mode = modes.get(i).copied().unwrap_or(crate::types::header::Mode::Default);
+                    if !matches!(v, Val::Typed(t) if t == ty) {
+                        self.fit_call_arg(node, v, ty)?;
+                    }
+                    self.check_call_arg_mode(call, node, mode, ty, false)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Scans variadic pack arguments into elements and spreads, returning `None` if an invalid spread is present.
+    fn scan_pack_items(
+        &mut self,
+        pack: &[(NodeId, Val)],
+        variadic: Variadic,
+    ) -> Result<Option<(SmallVec<[PackItem; 4]>, Option<u64>)>, Visit> {
+        let t = self.tree;
+        let mut items = SmallVec::<[PackItem; 4]>::new();
+        let mut static_count: Option<u64> = Some(0);
+        for &(node, v) in pack {
+            if t.kind(node) == K::Spread {
+                match v {
+                    Val::Typed(spread_ty) => {
+                        if let Some((elem_ty, len)) = self.array_parts(spread_ty) {
+                            if let Some(c) = static_count.as_mut() {
+                                *c += len;
+                            }
+                            items.push(PackItem::FixedSpread { elem_ty });
+                        } else if let Some(elem_ty) = self.slice_elem(spread_ty) {
+                            // Dynamic `Slice` spread is only allowed as the sole pack argument to `...xs: T`.
+                            if !matches!(variadic, Variadic::Slice { .. }) || pack.len() != 1 {
+                                return Ok(None);
+                            }
+                            static_count = None;
+                            items.push(PackItem::SliceSpread { elem_ty });
+                        } else {
+                            return Ok(None);
+                        }
+                    }
+                    Val::Array(arr) => {
+                        let mut elems = SmallVec::<[(NodeId, Val); 4]>::new();
+                        for e in t.nodes(arr) {
+                            elems.push((e, self.value(e)?));
+                        }
+                        if let Some(c) = static_count.as_mut() {
+                            *c += elems.len() as u64;
+                        }
+                        items.push(PackItem::SoftArraySpread { elems });
+                    }
+                    _ => return Ok(None),
+                }
+            } else {
+                if let Some(c) = static_count.as_mut() {
+                    *c += 1;
+                }
+                items.push(PackItem::Elem(v));
+            }
+        }
+        Ok(Some((items, static_count)))
+    }
+
+    /// Candidate matching for functions with a variadic parameter (`...xs: T`, `...[N] xs: T`, `...[$N] xs: T`).
+    #[allow(clippy::too_many_arguments)]
+    fn try_variadic_candidate(
+        &mut self,
+        f: EntityId,
+        h: &'a FnHeader,
+        v_idx: usize,
+        pre: &[(NodeId, Val)],
+        pack: &[(NodeId, Val)],
+        post: &[(NodeId, Val)],
+        any_open: bool,
+        expected_ret: Option<TypeId>,
+        allow_default_literals: bool,
+        ignore_int_range: bool,
+    ) -> Result<Option<Fit>, Visit> {
+        let Some(variadic) = h.params[v_idx].variadic else {
+            return Ok(None);
+        };
+        let Some((pack_items, static_count)) = self.scan_pack_items(pack, variadic)? else {
+            return Ok(None);
+        };
+        // Static arity checks for fixed / inferred variadics
+        match variadic {
+            Variadic::Fixed { count: Some(expected), .. } => {
+                if static_count != Some(expected) {
+                    return Ok(None);
+                }
+            }
+            Variadic::Inferred { .. } => {
+                if static_count.is_none() {
+                    return Ok(None);
+                }
+            }
+            Variadic::Fixed { count: None, .. } => {
+                if static_count.is_none() {
+                    return Ok(None);
+                }
+            }
+            Variadic::Slice { .. } => {}
+        }
+
+        let inst_idx = if self.instances.is_empty() {
+            None
+        } else {
+            self.instances.iter().position(|(m, ..)| *m == f)
+        };
+        let subst_ext = |c: &Self, t: TypeId| match inst_idx {
+            Some(idx) => {
+                let (_, ext, ref ext_args) = c.instances[idx];
+                c.subst(t, ext, ext_args)
+            }
+            None => t,
+        };
+        let mut const_binders = SmallVec::<[(u16, CtValue); 2]>::new();
+        if let Variadic::Inferred { count_binder, .. } = variadic {
+            const_binders.push((count_binder, CtValue::Int(i128::from(static_count.unwrap()))));
+        }
+
+        let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, h.params.len());
+        let mut literal_only: SmallVec<[usize; 2]> = SmallVec::new();
+
+        // Pre-bind return generics from expected_ret
+        if let (Some(exp), Some(res_pat)) = (expected_ret, h.result) {
+            let res_pat = subst_ext(self, res_pat);
+            let res_pat = crate::types::subst::subst_const(self.s, res_pat, f, &const_binders);
+            if self.holds_param_of(res_pat, f) && !self.bind_structural(res_pat, exp, f, &mut binders) {
+                return Ok(None);
+            }
+        }
+
+        // Bind `$U: type` parameters in `pre` and `post`
+        let type_ty = self.s.types.type_type();
+        for (i, &(node, _)) in pre.iter().enumerate() {
+            let p = &h.params[i];
+            if matches!(p.kind, ParamKind::Const | ParamKind::Bake) && p.ty == type_ty {
+                match self.fold_type_quiet(node)? {
+                    Some(t) => binders[i] = Some(t),
+                    None => return Ok(None),
+                }
+            }
+        }
+        for (off, &(node, _)) in post.iter().enumerate() {
+            let i = v_idx + 1 + off;
+            let p = &h.params[i];
+            if matches!(p.kind, ParamKind::Const | ParamKind::Bake) && p.ty == type_ty {
+                match self.fold_type_quiet(node)? {
+                    Some(t) => binders[i] = Some(t),
+                    None => return Ok(None),
+                }
+            }
+        }
+
+        // Bind structural & direct type params from `pre`, `post`, and `pack_items`
+        let bind_from_val = |c: &Self,
+                             p_ty: TypeId,
+                             v: Val,
+                             literals_pass: bool,
+                             binders: &mut SmallVec<[Option<TypeId>; 4]>,
+                             literal_only: &mut SmallVec<[usize; 2]>|
+         -> bool {
+            let p_ty = subst_ext(c, p_ty);
+            if !literals_pass
+                && !matches!(c.s.types.get(p_ty), Type::Param { .. })
+                && c.holds_param_of(p_ty, f)
+                && let Val::Typed(t) = v
+            {
+                return c.bind_structural(p_ty, t, f, binders);
+            }
+            if let Type::Param { owner, index } = *c.s.types.get(p_ty)
+                && owner == f
+            {
+                let idx = index as usize;
+                if idx < binders.len() {
+                    match (v, literals_pass) {
+                        (Val::Typed(t), false) => match binders[idx] {
+                            Some(b) if b != t => return false,
+                            _ => binders[idx] = Some(t),
+                        },
+                        (Val::Int(_) | Val::Real(_) | Val::DeferredCall(_), true)
+                            if binders[idx].is_none() && !literal_only.contains(&idx) =>
+                        {
+                            literal_only.push(idx);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            true
+        };
+
+        let elem_pat = variadic.elem();
+        for literals_pass in [false, true] {
+            for (i, &(_, v)) in pre.iter().enumerate() {
+                if h.params[i].kind == ParamKind::Run
+                    && !bind_from_val(self, h.params[i].ty, v, literals_pass, &mut binders, &mut literal_only)
+                {
+                    return Ok(None);
+                }
+            }
+            for item in &pack_items {
+                match item {
+                    PackItem::Elem(v) => {
+                        if !bind_from_val(self, elem_pat, *v, literals_pass, &mut binders, &mut literal_only) {
+                            return Ok(None);
+                        }
+                    }
+                    PackItem::FixedSpread { elem_ty } | PackItem::SliceSpread { elem_ty } => {
+                        if !bind_from_val(
+                            self,
+                            elem_pat,
+                            Val::Typed(*elem_ty),
+                            literals_pass,
+                            &mut binders,
+                            &mut literal_only,
+                        ) {
+                            return Ok(None);
+                        }
+                    }
+                    PackItem::SoftArraySpread { elems } => {
+                        for &(_, v) in elems {
+                            if !bind_from_val(self, elem_pat, v, literals_pass, &mut binders, &mut literal_only) {
+                                return Ok(None);
+                            }
+                        }
+                    }
+                }
+            }
+            for (off, &(_, v)) in post.iter().enumerate() {
+                let i = v_idx + 1 + off;
+                if h.params[i].kind == ParamKind::Run
+                    && !bind_from_val(self, h.params[i].ty, v, literals_pass, &mut binders, &mut literal_only)
+                {
+                    return Ok(None);
+                }
+            }
+        }
+
+        // Phase 2: resolve literal-only binders
+        if !literal_only.is_empty() {
+            let mut tries = SmallVec::<[TypeId; 4]>::new();
+            if let Some(exp) = expected_ret {
+                tries.push(exp);
+                if let Type::Nominal { args: exp_args, .. } = self.s.types.get(exp) {
+                    for a in exp_args.iter() {
+                        if let CtValue::Type(t) = a && !tries.contains(t) {
+                            tries.push(*t);
+                        }
+                    }
+                }
+            }
+            let mut wants_float = false;
+            for item in &pack_items {
+                match item {
+                    PackItem::Elem(Val::Real(_)) => wants_float = true,
+                    PackItem::Elem(Val::DeferredCall(c)) if self.deferred_call_has_real(*c) => wants_float = true,
+                    PackItem::SoftArraySpread { elems } => {
+                        for &(_, v) in elems {
+                            if matches!(v, Val::Real(_))
+                                || matches!(v, Val::DeferredCall(c) if self.deferred_call_has_real(c))
+                            {
+                                wants_float = true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for &(_, v) in pre.iter().chain(post.iter()) {
+                if let Val::Typed(t) = v && !tries.contains(&t) {
+                    tries.push(t);
+                }
+                if matches!(v, Val::Real(_)) {
+                    wants_float = true;
+                }
+            }
+            let res_depends = h.result.is_some_and(|r| {
+                matches!(self.s.types.get(r), Type::Dependent { .. }) || self.holds_param_of(r, f)
+            });
+            if allow_default_literals || !res_depends || expected_ret.is_some() {
+                let def = if wants_float {
+                    self.default_type(DefaultType::Float)?
+                } else {
+                    self.default_type(DefaultType::Int)?
+                };
+                if !tries.contains(&def) {
+                    tries.push(def);
+                }
+            }
+            for &t in &tries {
+                let mut try_binders = binders.clone();
+                for &idx in &literal_only {
+                    try_binders[idx] = Some(t);
+                }
+                if let Some(fit) = self.fit_variadic_with(
+                    f,
+                    h,
+                    v_idx,
+                    variadic,
+                    pre,
+                    &pack_items,
+                    post,
+                    static_count,
+                    &try_binders,
+                    &const_binders,
+                    inst_idx,
+                    any_open,
+                    ignore_int_range,
+                )? {
+                    return Ok(Some(fit));
+                }
+            }
+            return Ok(None);
+        }
+
+        self.fit_variadic_with(
+            f,
+            h,
+            v_idx,
+            variadic,
+            pre,
+            &pack_items,
+            post,
+            static_count,
+            &binders,
+            &const_binders,
+            inst_idx,
+            any_open,
+            ignore_int_range,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fit_variadic_with(
+        &mut self,
+        f: EntityId,
+        h: &'a FnHeader,
+        v_idx: usize,
+        variadic: Variadic,
+        pre: &[(NodeId, Val)],
+        pack_items: &[PackItem],
+        post: &[(NodeId, Val)],
+        static_count: Option<u64>,
+        binders: &[Option<TypeId>],
+        const_binders: &[(u16, CtValue)],
+        inst_idx: Option<usize>,
+        any_open: bool,
+        ignore_int_range: bool,
+    ) -> Result<Option<Fit>, Visit> {
+        let mut sure = !any_open;
+        let entity = self.s.entities.get(f);
+        let mut env = Env::new(entity.file);
+        if let Some(idx) = inst_idx {
+            let (_, ext, ref ext_args) = self.instances[idx];
+            if let Header::Extension { target, binders: eb, .. } = self.header(ext)? {
+                let target_ty = self.subst(*target, ext, ext_args);
+                env.bind(self.s.common.self_type, CtValue::Type(target_ty));
+                for (i, &b) in eb.iter().enumerate() {
+                    if let Some(v) = ext_args.get(i) {
+                        env.bind(b, v.clone());
+                    }
+                }
+            }
+        }
+        // Check trait/predicate bounds (`a: some Integer`, `a: Integer`, `...xs: some Integer`) on bound params
+        for p in &h.params {
+            let Some(pred) = p.bound else { continue };
+            let bound_ty = p.variadic.map_or(p.ty, Variadic::elem);
+            let Type::Param { owner, index } = *self.s.types.get(bound_ty) else { continue };
+            if owner != f {
+                continue;
+            }
+            let Some(t) = binders.get(index as usize).copied().flatten() else { return Ok(None) };
+            if crate::types::traits::is_trait(self.s.entities.get(pred).kind) {
+                match self.satisfies(pred, t)? {
+                    Some(true) => {}
+                    Some(false) => return Ok(None),
+                    None => {
+                        if !self.has_fact(pred, t)? {
+                            sure = false;
+                        }
+                    }
+                }
+                continue;
+            }
+            let memo_key = (pred, smallvec::smallvec![CtValue::Type(t)]);
+            if let Some(cached) = self.caches.memo.get(&memo_key) {
+                if matches!(cached, CtValue::Bool(true)) {
+                    continue;
+                }
+                return Ok(None);
+            }
+            let (applied, clean) = {
+                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                folder.generic = true;
+                let res = folder.apply(&env, entity.node, pred, &[CtValue::Type(t)]);
+                (res, folder.problems.is_empty())
+            };
+            match applied {
+                Ok(v @ CtValue::Bool(true)) => {
+                    self.caches.memo.insert(memo_key, v);
+                }
+                Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                Err(Stop::Generic) => {
+                    if !self.has_fact(pred, t)? {
+                        sure = false;
+                    }
+                }
+                Ok(v) => {
+                    if clean {
+                        self.caches.memo.insert(memo_key, v);
+                    }
+                    return Ok(None);
+                }
+                Err(_) => return Ok(None),
+            }
+        }
+
+        let mut folder = Folder::new(self.s, self.stages);
+        folder.generic = true;
+        let subst_all = |c: &Self, ty: TypeId| -> TypeId {
+            let t = crate::types::subst::subst_const(c.s, ty, f, const_binders);
+            match inst_idx {
+                Some(idx) => {
+                    let (_, ext, ref a) = c.instances[idx];
+                    c.subst(t, ext, a)
+                }
+                None => t,
+            }
+        };
+
+        let mut params = SmallVec::<[TypeId; 4]>::new();
+        let mut resolved_elem = self.s.types.error();
+        let mut resolved_container = self.s.types.error();
+        let mut is_slice = false;
+
+        for (i, p) in h.params.iter().enumerate() {
+            if i == v_idx {
+                let elem_ty = match self.solve(&mut folder, &env, f, variadic.elem(), binders, &mut sure)? {
+                    Some(t) => subst_all(self, t),
+                    None => return Ok(None),
+                };
+                if let Some(b) = p.binder {
+                    env.bind(b, CtValue::Type(elem_ty));
+                }
+                let container_ty = match variadic {
+                    Variadic::Slice { .. } => {
+                        is_slice = true;
+                        slice_type(self.s, elem_ty)
+                    }
+                    Variadic::Fixed { count: Some(n), .. } => {
+                        fixed_array_type(self.s, elem_ty, CtValue::Int(i128::from(n)))
+                    }
+                    Variadic::Fixed { count: None, count_node, .. } => match folder.fold(&env, count_node) {
+                        Ok(CtValue::Int(n)) if n >= 0 => {
+                            if static_count != Some(n as u64) {
+                                return Ok(None);
+                            }
+                            fixed_array_type(self.s, elem_ty, CtValue::Int(n))
+                        }
+                        Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                        Err(Stop::Generic) => {
+                            sure = false;
+                            fixed_array_type(self.s, elem_ty, CtValue::Int(i128::from(static_count.unwrap_or(0))))
+                        }
+                        _ => return Ok(None),
+                    },
+                    Variadic::Inferred { count_name, .. } => {
+                        let n = static_count.unwrap_or(0);
+                        if let Some(count_name) = count_name {
+                            env.bind(count_name, CtValue::Int(i128::from(n)));
+                        }
+                        fixed_array_type(self.s, elem_ty, CtValue::Int(i128::from(n)))
+                    }
+                };
+                env.bind(p.name, CtValue::Typed(container_ty));
+                resolved_elem = elem_ty;
+                resolved_container = container_ty;
+                params.push(container_ty);
+            } else {
+                let ty = match self.solve(&mut folder, &env, f, p.ty, binders, &mut sure)? {
+                    Some(t) => subst_all(self, t),
+                    None => return Ok(None),
+                };
+                if matches!(p.kind, ParamKind::Const | ParamKind::Bake) && ty == self.s.types.type_type() {
+                    let given = binders.get(i).copied().flatten().unwrap_or(self.s.types.deferred());
+                    env.bind(p.name, CtValue::Type(given));
+                } else {
+                    env.bind(p.name, CtValue::Typed(ty));
+                }
+                if let Some(b) = p.binder {
+                    env.bind(b, CtValue::Type(ty));
+                }
+                params.push(ty);
+            }
+        }
+
+        if let Some(w) = h.where_ {
+            match self.where_holds(&mut folder, &env, w)? {
+                Ok(true) => {}
+                Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                Err(Stop::Generic) => sure = false,
+                _ => return Ok(None),
+            }
+        }
+
+        let result = match h.result {
+            Some(r) => {
+                let r = crate::types::subst::subst_const(self.s, r, f, const_binders);
+                match self.solve(&mut folder, &env, f, r, binders, &mut sure)? {
+                    Some(t) => subst_all(self, t),
+                    None => return Ok(None),
+                }
+            }
+            None => self.unit(),
+        };
+
+        // Check every argument actually fits its solved type
+        let arg_fits = |c: &Self, v: Val, ty: TypeId| {
+            if ignore_int_range {
+                c.fits_ignoring_int_range(v, ty)
+            } else {
+                c.fits(v, ty)
+            }
+        };
+        for (i, &(_, v)) in pre.iter().enumerate() {
+            if !arg_fits(self, v, params[i]) {
+                return Ok(None);
+            }
+        }
+        for item in pack_items {
+            let ok = match item {
+                PackItem::Elem(v) => arg_fits(self, *v, resolved_elem),
+                PackItem::FixedSpread { elem_ty } | PackItem::SliceSpread { elem_ty } => {
+                    *elem_ty == resolved_elem || self.is_open(*elem_ty) || self.is_open(resolved_elem)
+                }
+                PackItem::SoftArraySpread { elems } => {
+                    elems.iter().all(|&(_, v)| arg_fits(self, v, resolved_elem))
+                }
+            };
+            if !ok {
+                return Ok(None);
+            }
+        }
+        for (off, &(_, v)) in post.iter().enumerate() {
+            if !arg_fits(self, v, params[v_idx + 1 + off]) {
+                return Ok(None);
+            }
+        }
+
+        if !folder.problems.is_empty() {
+            self.walk.foreign.append(&mut folder.problems);
+        }
+        Ok(Some(Fit {
+            params,
+            result,
+            sure,
+            variadic: Some(VariadicCall {
+                elem_ty: resolved_elem,
+                container_ty: resolved_container,
+                is_slice,
+            }),
+        }))
+    }
+
+    fn has_deferrable_return_param_arranged(
+        &mut self,
+        f: EntityId,
+        h: &FnHeader,
+        arranged: &Arranged<'_>,
+    ) -> Result<bool, Visit> {
+        match arranged {
+            Arranged::Borrowed(s) => self.has_deferrable_return_param(f, h, s),
+            Arranged::Owned(v) => self.has_deferrable_return_param(f, h, v.as_slice()),
+            Arranged::Variadic { v_idx, pre, pack, post } => {
+                let Some(res) = h.result else { return Ok(false) };
+                let Some(variadic) = h.params[*v_idx].variadic else { return Ok(false) };
+                let Some((pack_items, static_count)) = self.scan_pack_items(pack, variadic)? else {
+                    return Ok(false);
+                };
+                match variadic {
+                    Variadic::Fixed { count: Some(n), .. } if static_count != Some(n) => return Ok(false),
+                    Variadic::Inferred { .. } | Variadic::Fixed { count: None, .. } if static_count.is_none() => {
+                        return Ok(false);
+                    }
+                    _ => {}
+                }
+                let is_dep = matches!(self.s.types.get(res), Type::Dependent { .. });
+                if !is_dep && !self.holds_param_of(res, f) {
+                    return Ok(false);
+                }
+                let mut res_params = SmallVec::<[u16; 4]>::new();
+                if is_dep {
+                    for p in &h.params {
+                        self.collect_param_indices(p.ty, f, &mut res_params);
+                    }
+                } else {
+                    self.collect_param_indices(res, f, &mut res_params);
+                }
+                if res_params.is_empty() {
+                    return Ok(false);
+                }
+                let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, h.params.len());
+                for (i, &(_, v)) in pre.iter().enumerate() {
+                    if let Val::Typed(t) = v {
+                        let _ = self.bind_structural(h.params[i].ty, t, f, &mut binders);
+                    }
+                }
+                for item in &pack_items {
+                    let typed = match item {
+                        PackItem::Elem(Val::Typed(t)) => Some(*t),
+                        PackItem::FixedSpread { elem_ty } | PackItem::SliceSpread { elem_ty } => Some(*elem_ty),
+                        _ => None,
+                    };
+                    if let Some(t) = typed {
+                        let _ = self.bind_structural(variadic.elem(), t, f, &mut binders);
+                    }
+                }
+                for (off, &(_, v)) in post.iter().enumerate() {
+                    if let Val::Typed(t) = v {
+                        let _ = self.bind_structural(h.params[*v_idx + 1 + off].ty, t, f, &mut binders);
+                    }
+                }
+                Ok(res_params.iter().any(|&idx| binders.get(idx as usize).copied().flatten().is_none()))
+            }
+        }
     }
 
     /// A signature's type for one call: a binder's value, a dependent type folded, a type holding binders with them
@@ -1117,7 +1932,7 @@ impl<'a> Checker<'a> {
             let f = *f;
             let Some(Header::Function(h)) = self.s.entities.header(f) else { continue };
             let Some(res) = h.result else { continue };
-            if !has_named && pending.args.len() > h.params.len() {
+            if !has_named && !h.has_variadic() && pending.args.len() > h.params.len() {
                 continue;
             }
             let ext_subst: Option<(EntityId, SmallVec<[CtValue; 2]>)> = match ext_info {
@@ -1219,10 +2034,10 @@ impl<'a> Checker<'a> {
         pending: &super::DeferredCall,
         expected: Option<TypeId>,
         ignore_int_range: bool,
-    ) -> Result<SmallVec<[(EntityId, Fit, SmallVec<[(NodeId, Val); 4]>); 2]>, Visit> {
+    ) -> Result<SmallVec<[(EntityId, Fit, Arranged<'static>); 2]>, Visit> {
         let has_named = pending.args.iter().any(|&(a, _)| self.tree.kind(a) == K::NamedArg);
         let open = pending.args.iter().any(|&(_, v)| matches!(v, Val::Typed(t) if self.is_open(t)));
-        let mut matched: SmallVec<[(EntityId, Fit, SmallVec<[(NodeId, Val); 4]>); 2]> = SmallVec::new();
+        let mut matched: SmallVec<[(EntityId, Fit, Arranged<'static>); 2]> = SmallVec::new();
         for (f, ext_info) in &pending.candidates {
             let f = *f;
             let Some((arranged, h)) = self.arrange(f, call, &pending.args, has_named)? else { continue };
@@ -1270,13 +2085,12 @@ impl<'a> Checker<'a> {
                 }
                 None => {}
             }
-            let res = self.try_candidate(f, h, arranged.as_slice(), open, expected, true, ignore_int_range, None);
+            let res = self.try_arranged(f, h, &arranged, open, expected, true, ignore_int_range, None);
             self.instances.truncate(saved_instances);
             if let Some(fit) = res?
                 && expected.is_none_or(|exp| fit.result == exp || exp == self.s.types.error())
             {
-                let args_vec: SmallVec<[(NodeId, Val); 4]> = arranged.as_slice().iter().copied().collect();
-                matched.push((f, fit, args_vec));
+                matched.push((f, fit, arranged.into_owned()));
             }
         }
         Ok(matched)
@@ -1306,25 +2120,7 @@ impl<'a> Checker<'a> {
         match matched.len() {
             1 => {
                 let (f, fit, arranged) = matched.pop().expect("one");
-                self.side.resolve(call, Resolution::Entity(f));
-                let modes: SmallVec<[crate::types::header::Mode; 4]> = match self.s.entities.header(f) {
-                    Some(Header::Function(h)) => h.params.iter().map(|p| p.mode).collect(),
-                    _ => SmallVec::new(),
-                };
-                let has_implicit_receiver =
-                    matches!(pending.what, CalleeDesc::Method(_) | CalleeDesc::Op(_) | CalleeDesc::Literal(_));
-                for (i, ((&(node, v), &ty), &mode)) in arranged
-                    .iter()
-                    .zip(&fit.params)
-                    .zip(modes.iter().chain(std::iter::repeat(&crate::types::header::Mode::Default)))
-                    .enumerate()
-                {
-                    if !matches!(v, Val::Typed(t) if t == ty) {
-                        self.fit_call_arg(node, v, ty)?;
-                    }
-                    let is_receiver = has_implicit_receiver && i == 0;
-                    self.check_call_arg_mode(call, node, mode, ty, is_receiver)?;
-                }
+                self.apply_fit_args(call, f, pending.what, &arranged, &fit)?;
                 self.mark_call_done(at, call, fit.result);
                 Ok(())
             }
@@ -1337,7 +2133,7 @@ impl<'a> Checker<'a> {
                     let (f, fit, arranged) = range_matched.pop().expect("one");
                     self.side.resolve(call, Resolution::Entity(f));
                     let mut failed = false;
-                    for (&(node, v), &ty) in arranged.iter().zip(&fit.params) {
+                    for (&(node, v), &ty) in arranged.as_slice().iter().zip(&fit.params) {
                         if !matches!(v, Val::Typed(t) if t == ty) {
                             match self.fit(node, v, ty) {
                                 Ok(()) => {}
@@ -1403,25 +2199,7 @@ impl<'a> Checker<'a> {
             let mut matched = self.match_deferred_candidates(call, pending, None, false)?;
             if matched.len() == 1 {
                 let (f, fit, arranged) = matched.pop().expect("one");
-                self.side.resolve(call, Resolution::Entity(f));
-                let modes: SmallVec<[crate::types::header::Mode; 4]> = match self.s.entities.header(f) {
-                    Some(Header::Function(h)) => h.params.iter().map(|p| p.mode).collect(),
-                    _ => SmallVec::new(),
-                };
-                let has_implicit_receiver =
-                    matches!(pending.what, CalleeDesc::Method(_) | CalleeDesc::Op(_) | CalleeDesc::Literal(_));
-                for (i, ((&(node, v), &ty), &mode)) in arranged
-                    .iter()
-                    .zip(&fit.params)
-                    .zip(modes.iter().chain(std::iter::repeat(&crate::types::header::Mode::Default)))
-                    .enumerate()
-                {
-                    if !matches!(v, Val::Typed(t) if t == ty) {
-                        self.fit_call_arg(node, v, ty)?;
-                    }
-                    let is_receiver = has_implicit_receiver && i == 0;
-                    self.check_call_arg_mode(call, node, mode, ty, is_receiver)?;
-                }
+                self.apply_fit_args(call, f, pending.what, &arranged, &fit)?;
                 self.mark_call_done(at, call, fit.result);
                 return Ok(fit.result);
             }

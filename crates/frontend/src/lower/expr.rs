@@ -319,6 +319,155 @@ impl<'a> FnCx<'a> {
                 let out = b.op("array.make").operands(&values).result(ir).build();
                 Ok(out.iter().next().copied())
             }
+            Kind::ArrayElem { base, index } => {
+                let arr_val = self
+                    .lower(lw, b, source, *base)?
+                    .ok_or_else(|| self.not_yet(at, "an array of no run-time value"))?;
+                let Some(elem_ir) = self.ir(lw, at, ty)? else {
+                    return Ok(None);
+                };
+                self.locate(b, source, at);
+                let idx_str = index.to_string();
+                let out = b
+                    .op("array.extract")
+                    .operand(arr_val)
+                    .attr("field", Attr::str(&idx_str))
+                    .result(elem_ir)
+                    .build();
+                Ok(out.iter().next().copied())
+            }
+            Kind::ArrayIndex { base, index } => {
+                let arr_ty = core.node(*base).ty;
+                let arr_ir = self
+                    .ir(lw, at, arr_ty)?
+                    .ok_or_else(|| self.not_yet(at, "an array of no run-time value"))?;
+                let arr_val = self
+                    .lower(lw, b, source, *base)?
+                    .ok_or_else(|| self.not_yet(at, "an array of no run-time value"))?;
+                let Some(elem_ir) = self.ir(lw, at, ty)? else {
+                    return Ok(None);
+                };
+                self.locate(b, source, at);
+                // Constant integer index: direct `array.extract` (no stack spill!).
+                if let Kind::Int(k) = core.node(*index).kind
+                    && k >= 0
+                {
+                    let idx_str = k.to_string();
+                    let out = b
+                        .op("array.extract")
+                        .operand(arr_val)
+                        .attr("field", Attr::str(&idx_str))
+                        .result(elem_ir)
+                        .build();
+                    return Ok(out.iter().next().copied());
+                }
+                // Runtime index: spill array to a scratch slot, GEP element `index`, and load.
+                let idx_val = self
+                    .lower(lw, b, source, *index)?
+                    .ok_or_else(|| self.not_yet(at, "an index of no run-time value"))?;
+                let idx_i64 = if idx_val.ty() == b.index() {
+                    b.index_castui(idx_val, b.i64())
+                } else if idx_val.ty() == b.i64() {
+                    idx_val
+                } else {
+                    b.extui(idx_val, b.i64())
+                };
+                let ptr_ty = b.ptr();
+                let one = b.const_int(b.i64(), 1);
+                let slot = b
+                    .op("llvm.alloca")
+                    .operand(one)
+                    .attr("elem_type", Attr::ty(arr_ir))
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "array index scratch slot"))?;
+                b.op("llvm.store").operand(arr_val).operand(slot).build();
+                let elem_ptr = b
+                    .op("llvm.getelementptr")
+                    .operand(slot)
+                    .operand(idx_i64)
+                    .attr("elem_type", Attr::ty(elem_ir))
+                    .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "array element GEP"))?;
+                let out = b.op("llvm.load").operand(elem_ptr).result(elem_ir).build();
+                Ok(out.iter().next().copied())
+            }
+            Kind::SliceFromArray { array, elem_ty, len } => {
+                let slice_entity = self
+                    .s
+                    .well_known
+                    .slice
+                    .ok_or_else(|| self.not_yet(at, "a variadic slice without the library's `Slice`"))?;
+                let Some(Header::Record(h)) = self.s.entities.header(slice_entity) else {
+                    return Err(self.not_yet(at, "a variadic slice without the library's `Slice`"));
+                };
+                let slice_ir = self
+                    .ir(lw, at, ty)?
+                    .ok_or_else(|| self.not_yet(at, "a variadic slice of no run-time value"))?;
+                self.locate(b, source, at);
+                let ptr_ty = b.ptr();
+                let data_ptr = match array {
+                    Some(arr_id) if *len > 0 => {
+                        let arr_ty = core.node(*arr_id).ty;
+                        let arr_ir = self
+                            .ir(lw, at, arr_ty)?
+                            .ok_or_else(|| self.not_yet(at, "a variadic array of no run-time value"))?;
+                        let arr_val = self
+                            .lower(lw, b, source, *arr_id)?
+                            .ok_or_else(|| self.not_yet(at, "a variadic array of no run-time value"))?;
+                        let one = b.const_int(b.i64(), 1);
+                        let slot = b
+                            .op("llvm.alloca")
+                            .operand(one)
+                            .attr("elem_type", Attr::ty(arr_ir))
+                            .result(ptr_ty)
+                            .build()
+                            .iter()
+                            .next()
+                            .copied()
+                            .ok_or_else(|| self.not_yet(at, "variadic slice stack allocation"))?;
+                        b.op("llvm.store").operand(arr_val).operand(slot).build();
+                        slot
+                    }
+                    _ => {
+                        let align = crate::types::layout::Sizer::eager(self.s, self.stages)
+                            .type_layout(self.concrete(*elem_ty))
+                            .map(|l| l.align.max(1) as i64)
+                            .unwrap_or(1);
+                        let word = b.const_int(b.i64(), align);
+                        b.op("llvm.inttoptr")
+                            .operand(word)
+                            .result(ptr_ty)
+                            .build()
+                            .iter()
+                            .next()
+                            .copied()
+                            .ok_or_else(|| self.not_yet(at, "empty variadic slice pointer"))?
+                    }
+                };
+                let len_val = b.const_index(*len as i64);
+                let c = &self.s.common;
+                let mut fields = SmallVec::<[Value; 2]>::new();
+                for f in h.fields.iter().filter(|f| !f.compile_time) {
+                    if f.name == c.ptr {
+                        fields.push(data_ptr);
+                    } else if f.name == c.len_field {
+                        fields.push(len_val);
+                    } else {
+                        let other = self.s.stores.identifiers().get(f.name);
+                        return Err(self.not_yet(at, &format!("a `Slice` with a field `{other}`")));
+                    }
+                }
+                Ok(Some(b.struct_make(slice_ir, &fields)))
+            }
             Kind::Field { base, name } => {
                 let bty = self.concrete(core.node(*base).ty);
                 let (_, h, _) = self.record(bty).ok_or_else(|| self.not_yet(at, "a member of a value that is no struct"))?;
@@ -539,16 +688,17 @@ impl<'a> FnCx<'a> {
         };
         // the instance: each binder's type from its arguments (including nested binders) and return type,
         // the extension's from the receiver or static return type
-        let binders: Box<[Option<TypeId>]> = if h.is_plain {
-            Box::new([])
+        let (binders, const_binders): (Box<[Option<TypeId>]>, Box<[(u16, CtValue)]>) = if h.is_plain {
+            (Box::new([]), Box::new([]))
         } else {
             let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, h.params.len());
+            let mut consts: SmallVec<[(u16, CtValue); 2]> = SmallVec::new();
             let mut generic = false;
             for (i, (p, a)) in h.params.iter().zip(args).enumerate() {
                 match a {
                     Arg::Value(_) | Arg::Place(_) => {
                         if let Some(t) = self.arg_ty(a)
-                            && self.bind_param_types(p.ty, t, f, &mut binders)
+                            && self.bind_param_types(p.ty, t, f, &mut binders, &mut consts)
                         {
                             generic = true;
                         }
@@ -562,11 +712,20 @@ impl<'a> FnCx<'a> {
             }
             if let Some(res_pat) = h.result {
                 let res_actual = self.concrete(core.node(id).ty);
-                if self.bind_param_types(res_pat, res_actual, f, &mut binders) {
+                if self.bind_param_types(res_pat, res_actual, f, &mut binders, &mut consts) {
                     generic = true;
                 }
             }
-            if generic { binders.into_iter().collect() } else { Box::new([]) }
+            if generic {
+                let b: Box<[Option<TypeId>]> = if binders.iter().any(Option::is_some) {
+                    binders.into_iter().collect()
+                } else {
+                    Box::new([])
+                };
+                (b, consts.into_iter().collect())
+            } else {
+                (Box::new([]), Box::new([]))
+            }
         };
         let mut ext: Box<[CtValue]> = Box::new([]);
         if let Some(x) = self.s.entities.get(f).owner
@@ -601,7 +760,7 @@ impl<'a> FnCx<'a> {
                 None => return Err(self.not_yet(at, "a call of a generic extension's member whose receiver doesn't say its arguments")),
             }
         }
-        let name = lw.name(self.s, Instance { f, binders, ext })?;
+        let name = lw.name(self.s, Instance { f, binders, const_binders, ext })?;
         let mut values: SmallVec<[Value; 4]> = SmallVec::new();
         let mut ptr_writebacks: SmallVec<[(Value, Value); 2]> = SmallVec::new();
         for a in args {
@@ -930,11 +1089,18 @@ impl<'a> FnCx<'a> {
         actual: TypeId,
         owner: crate::ids::EntityId,
         binders: &mut SmallVec<[Option<TypeId>; 4]>,
+        const_binders: &mut SmallVec<[(u16, CtValue); 2]>,
     ) -> bool {
         if !crate::types::subst::holds_param_of(self.s, pattern, owner) {
             return false;
         }
         let types = &self.s.types;
+        let bind_const = |index: u16, val: &CtValue, const_binders: &mut SmallVec<[(u16, CtValue); 2]>| -> bool {
+            if !const_binders.iter().any(|&(i, _)| i == index) {
+                const_binders.push((index, val.clone()));
+            }
+            true
+        };
         match (types.get(pattern), types.get(actual)) {
             (Type::Param { owner: o, index }, _) if *o == owner => {
                 let i = *index as usize;
@@ -949,27 +1115,43 @@ impl<'a> FnCx<'a> {
             {
                 let mut bound = false;
                 for (p, act) in pa.iter().zip(aa.iter()) {
-                    if let (CtValue::Type(pt), CtValue::Type(at)) = (p, act) {
-                        bound |= self.bind_param_types(*pt, *at, owner, binders);
+                    match (p, act) {
+                        (CtValue::Type(pt), CtValue::Type(at)) => {
+                            bound |= self.bind_param_types(*pt, *at, owner, binders, const_binders);
+                        }
+                        (CtValue::Param { owner: o, index }, act) if *o == owner => {
+                            bound |= bind_const(*index, act, const_binders);
+                        }
+                        _ => {}
                     }
                 }
                 bound
             }
-            (Type::Ptr { pointee: p }, Type::Ptr { pointee: a }) => self.bind_param_types(*p, *a, owner, binders),
-            (Type::Array { elem: p, .. }, Type::Array { elem: a, .. }) => self.bind_param_types(*p, *a, owner, binders),
+            (Type::Ptr { pointee: p }, Type::Ptr { pointee: a }) => {
+                self.bind_param_types(*p, *a, owner, binders, const_binders)
+            }
+            (Type::Array { elem: p, len: pl }, Type::Array { elem: a, len: al }) => {
+                let mut bound = self.bind_param_types(*p, *a, owner, binders, const_binders);
+                if let CtValue::Param { owner: o, index } = pl
+                    && *o == owner
+                {
+                    bound |= bind_const(*index, al, const_binders);
+                }
+                bound
+            }
             (Type::Tuple { elems: pe, .. }, Type::Tuple { elems: ae, .. }) if pe.len() == ae.len() => {
                 let mut bound = false;
                 for (&p, &a) in pe.iter().zip(ae.iter()) {
-                    bound |= self.bind_param_types(p, a, owner, binders);
+                    bound |= self.bind_param_types(p, a, owner, binders, const_binders);
                 }
                 bound
             }
             (Type::Fn { params: pp, result: pr }, Type::Fn { params: ap, result: ar }) if pp.len() == ap.len() => {
                 let mut bound = false;
                 for (&p, &a) in pp.iter().zip(ap.iter()) {
-                    bound |= self.bind_param_types(p, a, owner, binders);
+                    bound |= self.bind_param_types(p, a, owner, binders, const_binders);
                 }
-                bound |= self.bind_param_types(*pr, *ar, owner, binders);
+                bound |= self.bind_param_types(*pr, *ar, owner, binders, const_binders);
                 bound
             }
             _ => false,

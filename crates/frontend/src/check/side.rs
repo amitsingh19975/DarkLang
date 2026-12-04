@@ -115,6 +115,17 @@ pub enum DynInfo {
     },
 }
 
+/// Resolved variadic call metadata recorded by the checker for desugaring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VariadicCall {
+    /// Per-element type `T`.
+    pub elem_ty: TypeId,
+    /// Container type passed to the callee (`Slice(T)` or `FixedArray(T, N)`).
+    pub container_ty: TypeId,
+    /// True if the variadic parameter is a dynamic `Slice(T)`; false if it is a fixed `FixedArray(T, N)`.
+    pub is_slice: bool,
+}
+
 pub struct Side {
     /// Node-id base offset (`0` for a full-file side table; `start` for a per-body sliced table during parallel checks).
     pub base: usize,
@@ -135,6 +146,9 @@ pub struct Side {
     /// Resolved dynamic-dispatch coercions, virtual method calls, and virtual field reads.
     pub dyn_ops: Vec<(NodeId, DynInfo)>,
     dyn_ops_sorted: bool,
+    /// Resolved variadic call metadata (`...xs: T`, `...[N] xs: T`, `...[$N] xs: T`).
+    pub variadic_calls: Vec<(NodeId, VariadicCall)>,
+    variadic_calls_sorted: bool,
 }
 
 const _: () = {
@@ -163,6 +177,8 @@ impl Side {
             keypaths_sorted: true,
             dyn_ops: Vec::new(),
             dyn_ops_sorted: true,
+            variadic_calls: Vec::new(),
+            variadic_calls_sorted: true,
         }
     }
 
@@ -183,6 +199,8 @@ impl Side {
         self.keypaths_sorted = true;
         self.dyn_ops.clear();
         self.dyn_ops_sorted = true;
+        self.variadic_calls.clear();
+        self.variadic_calls_sorted = true;
     }
 
     /// Records how the `for` clause over `iterable` iterates.
@@ -289,6 +307,32 @@ impl Side {
         }
     }
 
+    /// Records resolved variadic call metadata for CST node `n`.
+    #[inline]
+    pub(crate) fn set_variadic_call(&mut self, n: NodeId, info: VariadicCall) {
+        if let Some(last) = self.variadic_calls.last_mut() {
+            if last.0 == n {
+                last.1 = info;
+                return;
+            }
+            if last.0 > n {
+                self.variadic_calls_sorted = false;
+            }
+        }
+        self.variadic_calls.push((n, info));
+    }
+
+    /// Appends a batch of `(NodeId, VariadicCall)` entries from a completed body.
+    #[inline]
+    pub(crate) fn extend_variadic_calls(&mut self, items: impl IntoIterator<Item = (NodeId, VariadicCall)>) {
+        if self.variadic_calls.is_empty() {
+            self.variadic_calls.reserve(8);
+        }
+        for (k, v) in items {
+            self.set_variadic_call(k, v);
+        }
+    }
+
     /// Merges non-unvisited entries from this body slice into the file's full side table (`dst.base == 0`),
     /// preserving any already-committed inner `#run` subtrees that this body jumped over.
     pub(crate) fn merge_into(&mut self, dst: &mut Side) {
@@ -321,6 +365,10 @@ impl Side {
         if !self.dyn_ops.is_empty() {
             dst.extend_dyn_ops(self.dyn_ops.drain(..));
             self.dyn_ops_sorted = true;
+        }
+        if !self.variadic_calls.is_empty() {
+            dst.extend_variadic_calls(self.variadic_calls.drain(..));
+            self.variadic_calls_sorted = true;
         }
     }
 }
@@ -537,6 +585,22 @@ impl Side {
                 .map(|i| &self.dyn_ops[i].1)
         } else {
             self.dyn_ops.iter().rev().find(|(k, _)| *k == n).map(|(_, v)| v)
+        }
+    }
+
+    /// The resolved variadic call metadata at CST node `n`, if any.
+    #[inline]
+    pub fn variadic_call(&self, n: NodeId) -> Option<VariadicCall> {
+        if self.variadic_calls.is_empty() {
+            return None;
+        }
+        if self.variadic_calls_sorted {
+            self.variadic_calls
+                .binary_search_by_key(&n, |&(k, _)| k)
+                .ok()
+                .map(|i| self.variadic_calls[i].1)
+        } else {
+            self.variadic_calls.iter().rev().find(|(k, _)| *k == n).map(|&(_, v)| v)
         }
     }
 

@@ -346,7 +346,7 @@ impl<'a> FnCx<'a> {
             return Err(format!("waits on {k:?}"));
         };
         let receiver_mode = target_h.params.first().map_or(method.receiver_mode, |p| p.mode);
-        let target_inst = Instance { f: target_f, binders: Box::new([]), ext: ext_args.into_boxed_slice() };
+        let target_inst = Instance { f: target_f, binders: Box::new([]), const_binders: Box::new([]), ext: ext_args.into_boxed_slice() };
         let target_symbol = lw.name(self.s, target_inst)?;
         lw.private_fns.insert(target_symbol.clone());
         let concrete_ir = self.ir(lw, at, concrete)?;
@@ -502,7 +502,7 @@ impl<'a> FnCx<'a> {
             Some((_, args)) => args.into_iter().collect(),
             None => Box::new([]),
         };
-        let from_sym = lw.name(self.s, Instance { f: from_fn, binders, ext })?;
+        let from_sym = lw.name(self.s, Instance { f: from_fn, binders, const_binders: Box::new([]), ext })?;
         lw.private_fns.insert(from_sym.clone());
 
         let mut call_args: SmallVec<[Value; 2]> = SmallVec::new();
@@ -687,8 +687,8 @@ impl<'a> FnCx<'a> {
             Some((_, a)) => a.into_iter().collect(),
             None => Box::new([]),
         };
-        let data_sym = lw.name(self.s, Instance { f: data_fn, binders: Box::new([]), ext: data_ext })?;
-        let vt_sym = lw.name(self.s, Instance { f: vt_fn, binders: Box::new([]), ext: vt_ext })?;
+        let data_sym = lw.name(self.s, Instance { f: data_fn, binders: Box::new([]), const_binders: Box::new([]), ext: data_ext })?;
+        let vt_sym = lw.name(self.s, Instance { f: vt_fn, binders: Box::new([]), const_binders: Box::new([]), ext: vt_ext })?;
         lw.private_fns.insert(data_sym.clone());
         lw.private_fns.insert(vt_sym.clone());
         let recv_val = self

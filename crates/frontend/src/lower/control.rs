@@ -421,6 +421,7 @@ impl<'a> FnCx<'a> {
         }
         match &self.core.node(id).kind {
             Kind::Int(_) | Kind::Const(CtValue::Int(_)) => true,
+            Kind::Fold(n) => matches!(self.fold_value(*n), Ok(CtValue::Int(_))),
             Kind::Local(l) => !plus_one && self.affine_ivs.contains(l),
             _ => false,
         }
@@ -431,6 +432,13 @@ impl<'a> FnCx<'a> {
         let node = self.core.node(id);
         match &node.kind {
             Kind::Int(v) | Kind::Const(CtValue::Int(v)) if i64::try_from(*v).is_ok() => return Ok(Bound::Const(*v as i64)),
+            Kind::Fold(n) => {
+                if let Ok(CtValue::Int(v)) = self.fold_value(*n)
+                    && i64::try_from(v).is_ok()
+                {
+                    return Ok(Bound::Const(v as i64));
+                }
+            }
             Kind::Local(l) if self.ivs.contains_key(l) => return Ok(Bound::Value(self.ivs[l])),
             _ => {}
         }

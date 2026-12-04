@@ -137,12 +137,13 @@ pub struct Entities {
     instance_by: dark_lang_adt::map::ConcurrentMap<InstanceOf, EntityId>,
 }
 
-/// What an instance is: its generic function, the binders' types (one per parameter, none for one no binder takes) and its
-/// extension's arguments.
+/// What an instance is: its generic function, the binders' types (one per parameter, none for one no binder takes),
+/// sparse compile-time value binders (e.g. `...[$N]` inferred variadic counts), and its extension's arguments.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct InstanceOf {
     pub f: EntityId,
     pub binders: Box<[Option<TypeId>]>,
+    pub const_binders: Box<[(u16, CtValue)]>,
     pub ext: Box<[CtValue]>,
 }
 

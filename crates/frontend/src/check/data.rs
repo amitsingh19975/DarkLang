@@ -137,6 +137,17 @@ impl<'a> Checker<'a> {
 
     // MARK: Arrays
 
+    /// A slice's element type: the library's `Slice(T)`.
+    pub(super) fn slice_elem(&self, ty: TypeId) -> Option<TypeId> {
+        match self.s.types.get(ty) {
+            Type::Nominal { entity, args } if Some(*entity) == self.s.well_known.slice => match &args[..] {
+                [CtValue::Type(elem)] => Some(*elem),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// A fixed array's element type and length: the library's `FixedArray(T, N)`, or the storage it holds.
     pub(super) fn array_parts(&self, ty: TypeId) -> Option<(TypeId, u64)> {
         match self.s.types.get(ty) {
@@ -314,7 +325,7 @@ impl<'a> Checker<'a> {
         let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
         vals.push((base, Val::Typed(ty)));
         for &i in &indices {
-            vals.push((i, self.value(i)?));
+            vals.push((i, self.arg_value(i)?));
         }
         self.resolve_methods(n, CalleeDesc::Op(sub), &overloads, &vals)
     }

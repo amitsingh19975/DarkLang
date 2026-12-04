@@ -171,6 +171,12 @@ pub enum Kind {
     Struct(CoreRange),
     Tuple(CoreRange),
     Array(CoreRange),
+    /// Extracts element `index` from a `FixedArray(T, N)` (e.g. unpacking a `...arr` spread).
+    ArrayElem { base: CoreId, index: u64 },
+    /// Indexes a raw inline array (`builtin.array.make(T, N)`) by a runtime or constant integer index.
+    ArrayIndex { base: CoreId, index: CoreId },
+    /// Builds a `Slice(elem_ty)` view over a stack-allocated `FixedArray(elem_ty, len)` (or an empty slice when `array` is `None`).
+    SliceFromArray { array: Option<CoreId>, elem_ty: TypeId, len: u64 },
     Field { base: CoreId, name: IdentifierId },
     /// A tuple's element by its place.
     Element { base: CoreId, index: u32 },

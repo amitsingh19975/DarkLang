@@ -468,16 +468,27 @@ impl<'a> Folder<'a> {
                     }
                 }
             }
-            CtValue::Type(t) => match self.s.types.get(t) {
-                Type::Nominal { entity, .. } => {
+            CtValue::Type(t) => {
+                self.generic_stop(&[CtValue::Type(t)])?;
+                if let Type::Nominal { entity, .. } = self.s.types.get(t) {
                     let entity = *entity;
-                    match self.variant(env, n, entity, name)? {
-                        Some(v) => Ok(v),
-                        None => self.fail(env, n, Problem::NeedsVm),
+                    if let Some(v) = self.variant(env, n, entity, name)? {
+                        return Ok(v);
                     }
                 }
-                _ => self.fail(env, n, Problem::NeedsVm),
-            },
+                let members = crate::types::traits::members_of(self, env.file, t, Some(name))?;
+                if let [(m, ext_args)] = &members[..] {
+                    let owner = self.s.entities.get(*m).owner;
+                    let val = self.entity(env, n, *m)?;
+                    return Ok(match (val, owner) {
+                        (CtValue::Type(mt), Some(ext)) if !ext_args.is_empty() => {
+                            CtValue::Type(crate::types::subst::subst(self.s, mt, ext, ext_args))
+                        }
+                        (v, _) => v,
+                    });
+                }
+                self.fail(env, n, Problem::NeedsVm)
+            }
             _ => self.fail(env, n, Problem::NeedsVm),
         }
     }

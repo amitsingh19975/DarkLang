@@ -27,7 +27,7 @@ impl<'a> Checker<'a> {
 
     /// An inline `fn(...)` expression's parameter: typed by its written type, or soft until seeded by its reader.
     pub(super) fn inline_fn_param(&mut self, n: NodeId) -> Visit {
-        let ty_node = self.tree.child(n, 3);
+        let ty_node = self.tree.child(n, if self.tree.kind(n) == K::VariadicParam { 4 } else { 3 });
         if self.tree.kind(ty_node) == K::None {
             return Visit::Soft;
         }
