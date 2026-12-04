@@ -24,7 +24,7 @@ use .iter.{ Shaped }
 @compiler(FixedArray)
 @repr(transparent)
 FixedArray :: struct($T: type, $N: usize) {
-    @private
+    @private(file)
     raw: builtin.array.make(T, N)
 }
 

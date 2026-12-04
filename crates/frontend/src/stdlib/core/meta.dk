@@ -353,7 +353,7 @@ extend All($S, $K, $G) {
     /// Returns all collected event handles in deterministic source order.
     @compiler(Meta.All.items) items :: fn(self) -> Slice(EventAt(S, K))
     /// Returns the number of collected items.
-    len :: fn(self) -> usize = self.items().len
+    len :: fn(self) -> usize = self.items().len()
 }
 
 /// High-level classification of a compiler [`Diagnostic`].
@@ -374,12 +374,14 @@ DiagKind :: enum {
 
 @private
 strEq :: fn(a: str, b: str) -> bool {
-    if a.bytes.len != b.bytes.len {
+    ab := a.asBytes()
+    bb := b.asBytes()
+    if ab.len() != bb.len() {
         return false
     }
     i: usize = 0
-    while i < a.bytes.len {
-        if a.bytes[i] != b.bytes[i] {
+    while i < ab.len() {
+        if ab[i] != bb[i] {
             return false
         }
         i += 1
@@ -411,7 +413,8 @@ extend Signature {
         return .none
     }
     /// Returns the list of parameter names.
-    paramNames :: fn(self) -> Slice(str) = self.params.map(fn(p) = p.name)
+    @compiler(Meta.Signature.paramNames)
+    paramNames :: fn(self) -> Slice(str)
 }
 
 /// Compile-time descriptor of a single function parameter.
@@ -724,7 +727,7 @@ LiteralNode :: struct {
 
 extend LiteralNode {
     /// Returns the source text of the literal.
-    text :: fn(self) -> str = .{ bytes = self.code.text() }
+    text :: fn(self) -> str = unsafe { str.fromBytesUnchecked(self.code.text()) }
     /// Returns this literal's source [`Span`].
     span :: fn(self) -> Span = self.code.span()
 }

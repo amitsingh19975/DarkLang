@@ -63,6 +63,8 @@ struct Facts {
     ranges: Vec<(u32, u32, u64, u64)>,
     /// Calling convention recorded by `dark.cc` (`"c"`, `"naked"`, `"win64"`, ...).
     cc: Option<String>,
+    /// Whether the MLIR `llvm.func` carried `sym_visibility = "private"`.
+    private: bool,
 }
 
 fn facts_of(module: &Module) -> Vec<Facts> {
@@ -143,13 +145,19 @@ fn facts_of(module: &Module) -> Vec<Facts> {
             .ok()
             .and_then(|a| StringAttribute::try_from(a).ok())
             .map(|s| s.value().to_owned());
-        if memory.is_some() || !pointers.is_empty() || !ranges.is_empty() || cc.is_some() {
+        let private = f
+            .attribute("sym_visibility")
+            .ok()
+            .and_then(|a| StringAttribute::try_from(a).ok())
+            .is_some_and(|s| s.value() == "private");
+        if memory.is_some() || !pointers.is_empty() || !ranges.is_empty() || cc.is_some() || private {
             out.push(Facts {
                 name,
                 pointers,
                 memory,
                 ranges,
                 cc,
+                private,
             });
         }
     }
@@ -158,11 +166,14 @@ fn facts_of(module: &Module) -> Vec<Facts> {
 
 /// Puts the facts on the LLVM functions. MLIR drops the attributes of a memref parameter when it expands the descriptor and has no
 /// constructor for `memory(...)`, so they are put on the LLVM function here.
+///
+/// Must run after [`set_dark_function_conventions`] so `swiftself` is attached only to functions lowered with `swiftcc`.
 unsafe fn apply_facts(context: LLVMContextRef, ir: LLVMModuleRef, facts: &[Facts]) {
     use llvm_sys::core::{
         LLVMAddAttributeAtIndex, LLVMCreateEnumAttribute, LLVMGetEnumAttributeKindForName,
-        LLVMGetNamedFunction,
+        LLVMGetFunctionCallConv, LLVMGetNamedFunction,
     };
+    const SWIFT: u32 = llvm_sys::LLVMCallConv::LLVMSwiftCallConv as u32;
     let enumeration = |name: &str, value: u64| {
         // SAFETY: `name` is valid for the length given
         let kind =
@@ -177,6 +188,7 @@ unsafe fn apply_facts(context: LLVMContextRef, ir: LLVMModuleRef, facts: &[Facts
         if function.is_null() {
             continue;
         }
+        let is_swift = unsafe { LLVMGetFunctionCallConv(function) } == SWIFT;
         for (argument, hints) in &fact.pointers {
             for hint in hints {
                 // LLVM 22 spells `nocapture` as `captures(none)`
@@ -189,6 +201,10 @@ unsafe fn apply_facts(context: LLVMContextRef, ir: LLVMModuleRef, facts: &[Facts
                     }
                     "llvm.nonnull" => enumeration("nonnull", 0),
                     "llvm.noundef" => enumeration("noundef", 0),
+                    // `swiftself` is only valid on `swiftcc` functions; internal `fastcc` functions and
+                    // targets without `swiftcc` keep `%ctx` as an ordinary pointer argument so LLVM's
+                    // `DeadArgElim` and target lowering handle it cleanly.
+                    "llvm.swiftself" if is_swift => enumeration("swiftself", 0),
                     _ => None,
                 };
                 if let Some(attribute) = attribute {
@@ -299,19 +315,32 @@ unsafe fn mark_streaming(context: LLVMContextRef, ir: LLVMModuleRef) {
                 block = LLVMGetNextBasicBlock(block);
             }
             if found {
-                // (a string attribute, written `"aarch64_pstate_sm_body"` in IR)
-                let name = "aarch64_pstate_sm_body";
-                LLVMAddAttributeAtIndex(
-                    function,
-                    llvm_sys::LLVMAttributeFunctionIndex,
-                    LLVMCreateStringAttribute(
-                        context,
-                        name.as_ptr() as *const c_char,
-                        name.len() as u32,
-                        std::ptr::null(),
-                        0,
-                    ),
-                );
+                // Skip adding `aarch64_pstate_sm_body` if the function already declared an explicit
+                // SME streaming mode attribute (`aarch64_pstate_sm_enabled` or `aarch64_pstate_sm_body`).
+                let has_sm = |attr: &str| {
+                    !llvm_sys::core::LLVMGetStringAttributeAtIndex(
+                        function,
+                        llvm_sys::LLVMAttributeFunctionIndex,
+                        attr.as_ptr() as *const c_char,
+                        attr.len() as u32,
+                    )
+                    .is_null()
+                };
+                if !has_sm("aarch64_pstate_sm_enabled") && !has_sm("aarch64_pstate_sm_body") {
+                    // (a string attribute, written `"aarch64_pstate_sm_body"` in IR)
+                    let name = "aarch64_pstate_sm_body";
+                    LLVMAddAttributeAtIndex(
+                        function,
+                        llvm_sys::LLVMAttributeFunctionIndex,
+                        LLVMCreateStringAttribute(
+                            context,
+                            name.as_ptr() as *const c_char,
+                            name.len() as u32,
+                            std::ptr::null(),
+                            0,
+                        ),
+                    );
+                }
                 let (key, value) = ("target-features", "+sme,+sve,+sve2,+neon,+fp-armv8");
                 LLVMAddAttributeAtIndex(
                     function,
@@ -327,6 +356,87 @@ unsafe fn mark_streaming(context: LLVMContextRef, ir: LLVMModuleRef) {
             }
         }
         function = unsafe { LLVMGetNextFunction(function) };
+    }
+}
+
+/// Whether `ir`'s target architecture supports LLVM's `swiftcc` + `swiftself` calling convention.
+/// Falls back cleanly to `ccc` on targets without `swiftcc` (e.g. embedded/GPU targets).
+unsafe fn supports_swiftcc(ir: LLVMModuleRef) -> bool {
+    let target = unsafe {
+        let raw = llvm_sys::core::LLVMGetTarget(ir);
+        if raw.is_null() {
+            ""
+        } else {
+            CStr::from_ptr(raw).to_str().unwrap_or("")
+        }
+    };
+    if target.is_empty() {
+        return cfg!(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "powerpc64",
+            target_arch = "s390x",
+            target_arch = "wasm32",
+            target_arch = "wasm64",
+        ));
+    }
+    [
+        "x86_64",
+        "amd64",
+        "aarch64",
+        "arm64",
+        "arm",
+        "thumb",
+        "riscv32",
+        "riscv64",
+        "powerpc64",
+        "ppc64",
+        "s390x",
+        "wasm32",
+        "wasm64",
+    ]
+    .iter()
+    .any(|prefix| target.starts_with(prefix))
+}
+
+/// External Dark calling convention for `ir`'s target: `swiftcc` when supported, else `ccc`.
+unsafe fn dark_external_cc(ir: LLVMModuleRef) -> u32 {
+    use llvm_sys::LLVMCallConv;
+    if unsafe { supports_swiftcc(ir) } {
+        LLVMCallConv::LLVMSwiftCallConv as u32
+    } else {
+        LLVMCallConv::LLVMCCallConv as u32
+    }
+}
+
+/// Whether every use of `function` in the module is a direct call/invoke callee (i.e. its address is
+/// never taken for indirect calls, vtables, or data storage).
+unsafe fn is_direct_only(function: llvm_sys::prelude::LLVMValueRef) -> bool {
+    use llvm_sys::core::{
+        LLVMGetCalledValue, LLVMGetFirstUse, LLVMGetNextUse, LLVMGetNumArgOperands,
+        LLVMGetOperand, LLVMGetUser, LLVMIsACallInst, LLVMIsAInvokeInst,
+    };
+    unsafe {
+        let mut use_ref = LLVMGetFirstUse(function);
+        while !use_ref.is_null() {
+            let user = LLVMGetUser(use_ref);
+            let is_call = !LLVMIsACallInst(user).is_null() || !LLVMIsAInvokeInst(user).is_null();
+            if !is_call || LLVMGetCalledValue(user) != function {
+                return false;
+            }
+            // If `function` is also passed as a data argument to the call, its address is taken.
+            let num_args = LLVMGetNumArgOperands(user);
+            for i in 0..num_args {
+                if LLVMGetOperand(user, i) == function {
+                    return false;
+                }
+            }
+            use_ref = LLVMGetNextUse(use_ref);
+        }
+        true
     }
 }
 
@@ -347,7 +457,8 @@ unsafe fn llvm_call_conv(cc: &str, ir: LLVMModuleRef) -> u32 {
         target.starts_with("x86_64") || target.starts_with("amd64")
     };
     match cc {
-        "dark" => LLVMCallConv::LLVMFastCallConv as u32,
+        "dark" | "swift" => unsafe { dark_external_cc(ir) },
+        "fast" => LLVMCallConv::LLVMFastCallConv as u32,
         "c" | "naked" | "cdecl" | "aapcs64" => LLVMCallConv::LLVMCCallConv as u32,
         "win64" | "gnuw64" => LLVMCallConv::LLVMWin64CallConv as u32,
         "sysv" | "unix64" => {
@@ -365,22 +476,28 @@ unsafe fn llvm_call_conv(cc: &str, ir: LLVMModuleRef) -> u32 {
     }
 }
 
-/// The `dark` calling convention (see asm.md): every function the module defines is `fastcc` unless it names an explicit
-/// `dark.cc` (e.g. `c`, `naked`, `win64`), and every direct call matches its callee's convention. MLIR drops `llvm.cconv`
-/// when it translates, so it is set here. Left as C: the `$boxed` entries (the cross-tier boundary), and declarations
-/// (libc, the runtime's helpers, archives) unless they name a platform convention. An indirect call is `fastcc` too: a
-/// pointer is taken to one of our functions.
-unsafe fn use_dark_convention(ir: LLVMModuleRef, facts: &[Facts]) {
+/// Phase 1 of the `dark` calling convention (see `asm.md`): sets every function's LLVM calling convention.
+///
+/// - Public/exported or address-taken Dark definitions use `swiftcc` (`ccc` fallback on unsupported targets).
+/// - Internal/private Dark definitions whose address is not taken use `fastcc` so LLVM optimizes freely
+///   (`DeadArgElim`, `ArgumentPromotion`, SROA, TCO, IPRA).
+/// - `$boxed` entries and declarations (libc, runtime helpers, archives) stay C unless they name a platform CC.
+unsafe fn set_dark_function_conventions(ir: LLVMModuleRef, facts: &[Facts]) {
+    use llvm_sys::LLVMLinkage;
     use llvm_sys::core::{
-        LLVMCountBasicBlocks, LLVMGetCalledValue, LLVMGetFirstBasicBlock,
-        LLVMGetFirstFunction, LLVMGetFirstInstruction, LLVMGetFunctionCallConv, LLVMGetInstructionOpcode,
-        LLVMGetNextBasicBlock, LLVMGetNextFunction, LLVMGetNextInstruction, LLVMGetValueName2,
-        LLVMIsAFunction, LLVMIsAInlineAsm, LLVMSetFunctionCallConv, LLVMSetInstructionCallConv,
+        LLVMCountBasicBlocks, LLVMGetFirstFunction, LLVMGetLinkage, LLVMGetNextFunction,
+        LLVMGetValueName2, LLVMSetFunctionCallConv, LLVMSetLinkage,
     };
     const FAST: u32 = llvm_sys::LLVMCallConv::LLVMFastCallConv as u32;
+    let ext_cc = unsafe { dark_external_cc(ir) };
     let explicit: std::collections::HashMap<&str, &str> = facts
         .iter()
         .filter_map(|f| f.cc.as_deref().map(|cc| (f.name.as_str(), cc)))
+        .collect();
+    let privates: std::collections::HashSet<&str> = facts
+        .iter()
+        .filter(|f| f.private)
+        .map(|f| f.name.as_str())
         .collect();
     // SAFETY: the module is the caller's, alive for the call
     unsafe {
@@ -393,16 +510,52 @@ unsafe fn use_dark_convention(ir: LLVMModuleRef, facts: &[Facts]) {
             if !is_boxed {
                 let name = std::str::from_utf8(name_bytes).unwrap_or("");
                 let defined = LLVMCountBasicBlocks(function) > 0;
-                if let Some(&cc) = explicit.get(name) {
-                    if defined || cc != "dark" {
+                let is_private = defined
+                    && (privates.contains(name)
+                        || matches!(
+                            LLVMGetLinkage(function),
+                            LLVMLinkage::LLVMInternalLinkage | LLVMLinkage::LLVMPrivateLinkage
+                        ));
+                if is_private {
+                    LLVMSetLinkage(function, LLVMLinkage::LLVMInternalLinkage);
+                }
+                match explicit.get(name).copied() {
+                    Some("dark") | None if defined => {
+                        let cc = if is_private && is_direct_only(function) {
+                            FAST
+                        } else {
+                            ext_cc
+                        };
+                        LLVMSetFunctionCallConv(function, cc);
+                    }
+                    Some(cc) if defined || cc != "dark" => {
                         LLVMSetFunctionCallConv(function, llvm_call_conv(cc, ir));
                     }
-                } else if defined {
-                    LLVMSetFunctionCallConv(function, FAST);
+                    _ => {}
                 }
             }
             function = LLVMGetNextFunction(function);
         }
+    }
+}
+
+/// Phase 2 of the `dark` calling convention: aligns every `call`/`invoke` instruction with its callee's
+/// calling convention (and propagates `swiftself` from `swiftcc` callee parameters onto matching call-site
+/// arguments). Indirect calls use the external Dark convention (`swiftcc`, matching address-taken Dark functions).
+unsafe fn propagate_call_conventions(context: LLVMContextRef, ir: LLVMModuleRef) {
+    use llvm_sys::core::{
+        LLVMAddCallSiteAttribute, LLVMCountParams, LLVMCreateEnumAttribute, LLVMGetCalledValue,
+        LLVMGetEnumAttributeAtIndex, LLVMGetEnumAttributeKindForName, LLVMGetFirstBasicBlock,
+        LLVMGetFirstFunction, LLVMGetFirstInstruction, LLVMGetFunctionCallConv,
+        LLVMGetInstructionOpcode, LLVMGetNextBasicBlock, LLVMGetNextFunction,
+        LLVMGetNextInstruction, LLVMGetNumArgOperands, LLVMIsAFunction, LLVMIsAInlineAsm,
+        LLVMSetInstructionCallConv,
+    };
+    const SWIFT: u32 = llvm_sys::LLVMCallConv::LLVMSwiftCallConv as u32;
+    let ext_cc = unsafe { dark_external_cc(ir) };
+    let swiftself_kind = unsafe { LLVMGetEnumAttributeKindForName(c"swiftself".as_ptr(), 9) };
+    // SAFETY: the module is the caller's, alive for the call
+    unsafe {
         let mut function = LLVMGetFirstFunction(ir);
         while !function.is_null() {
             let mut block = LLVMGetFirstBasicBlock(function);
@@ -413,9 +566,19 @@ unsafe fn use_dark_convention(ir: LLVMModuleRef, facts: &[Facts]) {
                     if matches!(opcode, llvm_sys::LLVMOpcode::LLVMCall | llvm_sys::LLVMOpcode::LLVMInvoke) {
                         let callee = LLVMGetCalledValue(instruction);
                         if !LLVMIsAFunction(callee).is_null() {
-                            LLVMSetInstructionCallConv(instruction, LLVMGetFunctionCallConv(callee));
+                            let cc = LLVMGetFunctionCallConv(callee);
+                            LLVMSetInstructionCallConv(instruction, cc);
+                            if cc == SWIFT && swiftself_kind != 0 {
+                                let n = LLVMCountParams(callee).min(LLVMGetNumArgOperands(instruction));
+                                for i in 0..n {
+                                    if !LLVMGetEnumAttributeAtIndex(callee, i + 1, swiftself_kind).is_null() {
+                                        let attr = LLVMCreateEnumAttribute(context, swiftself_kind, 0);
+                                        LLVMAddCallSiteAttribute(instruction, i + 1, attr);
+                                    }
+                                }
+                            }
                         } else if LLVMIsAInlineAsm(callee).is_null() {
-                            LLVMSetInstructionCallConv(instruction, FAST);
+                            LLVMSetInstructionCallConv(instruction, ext_cc);
                         }
                     }
                     instruction = LLVMGetNextInstruction(instruction);
@@ -442,9 +605,10 @@ fn translate(module: &Module) -> Result<(LLVMContextRef, LLVMModuleRef), String>
             );
         }
         let facts = facts_of(module);
+        set_dark_function_conventions(ir, &facts);
         apply_facts(context, ir, &facts);
+        propagate_call_conventions(context, ir);
         mark_streaming(context, ir);
-        use_dark_convention(ir, &facts);
         Ok((context, ir))
     }
 }

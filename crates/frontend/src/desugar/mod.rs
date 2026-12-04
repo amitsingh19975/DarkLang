@@ -182,6 +182,8 @@ pub(super) struct OuterSource {
 /// Per-closure desugaring state active while desugaring a lambda-lifted [`ClosureBody`].
 pub(super) struct ClosureState {
     pub(super) is_move: bool,
+    /// True when escaping closure auto-copies `@copy` (non-`Pinned`) `in` captures by value.
+    pub(super) escape_copy: bool,
     /// Closure's own explicit parameters: `(decl_node, param_index_with_env_offset, ty)`.
     pub(super) param_decls: SmallVec<[(NodeId, u16, TypeId); 4]>,
     /// Outer bindings visible from the enclosing function / outer closures.
@@ -345,7 +347,10 @@ impl<'a> Desugarer<'a> {
             return Some((cap.local, cap.ty, cap.by_ref));
         }
         let src = state.available_outer.iter().find(|s| s.key == key).copied()?;
-        let by_ref = !state.is_move && src.addressable;
+        let escape_copy_val = state.escape_copy
+            && crate::types::header::is_copy(self.s, src.ty)
+            && !crate::types::header::is_pinned(self.s, src.ty);
+        let by_ref = !state.is_move && !escape_copy_val && src.addressable;
         let slot_ty = if by_ref {
             self.s.types.intern(Type::Ptr { pointee: src.ty })
         } else {
@@ -893,7 +898,24 @@ impl<'a> Desugarer<'a> {
         let (root, ty) = match self.tree.kind(cur) {
             K::Name => match self.side.res(cur) {
                 Resolution::Local(decl) => {
-                    if let Some((ptr_local, elem_ty)) = self.lookup_ref_local(decl) {
+                    if self.tree.kind(decl) == K::ParamSplice
+                        && !fields.is_empty()
+                        && let Some(pack) = self.h.packs.iter().find(|pk| pk.decl == decl)
+                    {
+                        let pack_field = fields.pop().expect("non-empty");
+                        let start = pack.start as usize;
+                        let end = (start + pack.len as usize).min(self.h.params.len());
+                        if let Some((off, p)) = self.h.params[start..end]
+                            .iter()
+                            .enumerate()
+                            .find(|(_, p)| p.name == pack_field)
+                            && matches!(p.mode, Mode::Inout | Mode::Out)
+                        {
+                            (Root::Param((start + off) as u16), p.ty)
+                        } else {
+                            return Err(self.not_yet(cur, "an assignment to a read-only spliced parameter"));
+                        }
+                    } else if let Some((ptr_local, elem_ty)) = self.lookup_ref_local(decl) {
                         let ptr_ty = self.s.types.intern(Type::Ptr { pointee: elem_ty });
                         let p = self.node(Kind::Local(ptr_local), ptr_ty, cur);
                         let deref = self.node(Kind::Deref(p), elem_ty, cur);
@@ -972,7 +994,23 @@ impl<'a> Desugarer<'a> {
         let (root, ty) = match self.tree.kind(cur) {
             K::Name => match self.side.res(cur) {
                 Resolution::Local(decl) => {
-                    if let Some((ptr_local, elem_ty)) = self.lookup_ref_local(decl) {
+                    if self.tree.kind(decl) == K::ParamSplice
+                        && !fields.is_empty()
+                        && let Some(pack) = self.h.packs.iter().find(|pk| pk.decl == decl)
+                    {
+                        let pack_field = fields.pop().expect("non-empty");
+                        let start = pack.start as usize;
+                        let end = (start + pack.len as usize).min(self.h.params.len());
+                        if let Some((off, p)) = self.h.params[start..end]
+                            .iter()
+                            .enumerate()
+                            .find(|(_, p)| p.name == pack_field)
+                        {
+                            (Root::Param((start + off) as u16), p.ty)
+                        } else {
+                            return None;
+                        }
+                    } else if let Some((ptr_local, elem_ty)) = self.lookup_ref_local(decl) {
                         let ptr_ty = self.s.types.intern(Type::Ptr { pointee: elem_ty });
                         let p = self.node(Kind::Local(ptr_local), ptr_ty, cur);
                         let deref = self.node(Kind::Deref(p), elem_ty, cur);

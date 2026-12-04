@@ -31,6 +31,14 @@ fn holds_param_of_slow(s: &Session, t: TypeId, owner: EntityId) -> bool {
         Type::Fn { params, result } => {
             params.iter().any(|&p| holds_param_of(s, p, owner)) || holds_param_of(s, *result, owner)
         }
+        Type::SomeFn { args, params, result, .. } => {
+            args.iter().any(|a| match a {
+                CtValue::Type(t) => holds_param_of(s, *t, owner),
+                CtValue::Param { owner: o, .. } => *o == owner,
+                _ => false,
+            }) || params.iter().any(|&p| holds_param_of(s, p, owner))
+                || holds_param_of(s, *result, owner)
+        }
         _ => false,
     }
 }
@@ -132,6 +140,42 @@ fn subst_const_slow(s: &Session, ty: TypeId, owner: EntityId, consts: &[(u16, Ct
             }
             types.intern(Type::Fn { params: out.into_boxed_slice(), result: next_res })
         }
+        Type::SomeFn { owner: sf_owner, args: sf_args, params, result } => {
+            let mut changed = false;
+            let mut out_args = Vec::with_capacity(sf_args.len());
+            for a in sf_args.iter() {
+                let next = match a {
+                    CtValue::Type(t) => CtValue::Type(subst_const(s, *t, owner, consts)),
+                    CtValue::Param { owner: o, index } if *o == owner => consts
+                        .iter()
+                        .find(|(idx, _)| idx == index)
+                        .map_or_else(|| a.clone(), |(_, v)| v.clone()),
+                    other => other.clone(),
+                };
+                if next != *a {
+                    changed = true;
+                }
+                out_args.push(next);
+            }
+            let mut out_params = Vec::with_capacity(params.len());
+            for &p in params.iter() {
+                let next = subst_const(s, p, owner, consts);
+                if next != p {
+                    changed = true;
+                }
+                out_params.push(next);
+            }
+            let next_res = subst_const(s, *result, owner, consts);
+            if !changed && next_res == *result {
+                return ty;
+            }
+            types.intern(Type::SomeFn {
+                owner: *sf_owner,
+                args: out_args.into_boxed_slice(),
+                params: out_params.into_boxed_slice(),
+                result: next_res,
+            })
+        }
         _ => ty,
     }
 }
@@ -217,6 +261,35 @@ fn subst_slow(s: &Session, ty: TypeId, owner: EntityId, args: &[CtValue]) -> Typ
                 return ty;
             }
             types.intern(Type::Fn { params: out.into_boxed_slice(), result: next_res })
+        }
+        Type::SomeFn { owner: sf_owner, args: sf_args, params, result } => {
+            let mut changed = false;
+            let mut out_args = Vec::with_capacity(sf_args.len());
+            for a in sf_args.iter() {
+                let next = arg(a);
+                if next != *a {
+                    changed = true;
+                }
+                out_args.push(next);
+            }
+            let mut out_params = Vec::with_capacity(params.len());
+            for &p in params.iter() {
+                let next = subst(s, p, owner, args);
+                if next != p {
+                    changed = true;
+                }
+                out_params.push(next);
+            }
+            let next_res = subst(s, *result, owner, args);
+            if !changed && next_res == *result {
+                return ty;
+            }
+            types.intern(Type::SomeFn {
+                owner: *sf_owner,
+                args: out_args.into_boxed_slice(),
+                params: out_params.into_boxed_slice(),
+                result: next_res,
+            })
         }
         _ => ty,
     }

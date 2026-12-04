@@ -242,7 +242,17 @@ pub struct Side {
     /// Expanded compile-time `Code` macro calls and `#insert(...)` splices (empty for non-macro bodies).
     pub expansions: Vec<(NodeId, ExpandedCode)>,
     expansions_sorted: bool,
+    /// Sparse per-closure lowering flags (`CLOSURE_ESCAPE_COPY`, `CLOSURE_VALUE`, `CLOSURE_THIN`).
+    pub closure_flags: Vec<(NodeId, u8)>,
+    closure_flags_sorted: bool,
 }
+
+/// Closure `in`-captures of `@copy` locals are promoted to by-value copies (closure escapes its scope).
+pub const CLOSURE_ESCAPE_COPY: u8 = 1 << 0;
+/// Closure lowers as an inline value struct (`some fn(...)`), not a 16-byte borrowed `{ fn_ptr, env_ptr }`.
+pub const CLOSURE_VALUE: u8 = 1 << 1;
+/// Captureless closure lowers as an 8-byte thin C function pointer (for `cc = .c` callbacks).
+pub const CLOSURE_THIN: u8 = 1 << 2;
 
 const _: () = {
     assert!(std::mem::size_of::<NodeState>() == 1);
@@ -274,6 +284,8 @@ impl Side {
             variadic_calls_sorted: true,
             expansions: Vec::new(),
             expansions_sorted: true,
+            closure_flags: Vec::new(),
+            closure_flags_sorted: true,
         }
     }
 
@@ -298,6 +310,8 @@ impl Side {
         self.variadic_calls_sorted = true;
         self.expansions.clear();
         self.expansions_sorted = true;
+        self.closure_flags.clear();
+        self.closure_flags_sorted = true;
     }
 
     /// Records how the `for` clause over `iterable` iterates.
@@ -496,6 +510,10 @@ impl Side {
         if !self.expansions.is_empty() {
             dst.extend_expansions(self.expansions.drain(..));
             self.expansions_sorted = true;
+        }
+        if !self.closure_flags.is_empty() {
+            dst.extend_closure_flags(self.closure_flags.drain(..));
+            self.closure_flags_sorted = true;
         }
     }
 }
@@ -744,6 +762,44 @@ impl Side {
                 .map(|i| &self.expansions[i].1)
         } else {
             self.expansions.iter().rev().find(|(k, _)| *k == n).map(|(_, v)| v)
+        }
+    }
+
+    /// ORs `flag` into the sparse closure flags for `n`.
+    #[inline]
+    pub(crate) fn set_closure_flag(&mut self, n: NodeId, flag: u8) {
+        if let Some(entry) = self.closure_flags.iter_mut().rev().find(|(k, _)| *k == n) {
+            entry.1 |= flag;
+            return;
+        }
+        if let Some(last) = self.closure_flags.last()
+            && last.0 > n
+        {
+            self.closure_flags_sorted = false;
+        }
+        self.closure_flags.push((n, flag));
+    }
+
+    #[inline]
+    pub(crate) fn extend_closure_flags(&mut self, items: impl IntoIterator<Item = (NodeId, u8)>) {
+        for (k, v) in items {
+            self.set_closure_flag(k, v);
+        }
+    }
+
+    /// Returns the closure bitflags recorded for `n` (`0` if none).
+    #[inline]
+    pub fn closure_flags(&self, n: NodeId) -> u8 {
+        if self.closure_flags.is_empty() {
+            return 0;
+        }
+        if self.closure_flags_sorted {
+            self.closure_flags
+                .binary_search_by_key(&n, |&(k, _)| k)
+                .ok()
+                .map_or(0, |i| self.closure_flags[i].1)
+        } else {
+            self.closure_flags.iter().rev().find(|(k, _)| *k == n).map_or(0, |&(_, v)| v)
         }
     }
 

@@ -23,7 +23,7 @@ use .base.{ u32, NonZero }
 /// ```
 @compiler(Loc) @copy @repr(transparent)
 Loc :: struct {
-    @private
+    @private(file)
     index: u32,
 }
 

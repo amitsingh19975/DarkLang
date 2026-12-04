@@ -80,6 +80,7 @@ pub struct Words {
     pub(super) bar_bar: IdentifierId,
     pub(super) dot_dot: IdentifierId,
     pub(super) dot_dot_eq: IdentifierId,
+    pub(super) amp: IdentifierId,
     pub(super) bang: IdentifierId,
     pub(super) percent: IdentifierId,
     pub(super) minus: IdentifierId,
@@ -124,6 +125,7 @@ impl Words {
             bar_bar: w("||"),
             dot_dot: w(".."),
             dot_dot_eq: w("..="),
+            amp: w("&"),
             bang: w("!"),
             percent: w("%"),
             minus: w("-"),
@@ -448,7 +450,7 @@ impl<'t> Parser<'t> {
                 return;
             }
             K::Var | K::Const | K::PatBind => 1,
-            K::Param => 2,
+            K::Param | K::ParamSplice => 2,
             K::VariadicParam => 3,
             // `Point{ x }`: the field's name is bound
             K::PatField => 0,
@@ -483,6 +485,41 @@ impl<'t> Parser<'t> {
         }
         let name = self.t.get_identifier(at);
         // `_` discards a binding (`_ := 4`, `_: i32 = 4`, `_ :: 4`, `fn(_: i32)`) and never enters scope.
+        if name == self.w.wildcard {
+            return;
+        }
+        let idx = self.decls.len() as u32;
+        let sc = &mut self.scopes[scope as usize];
+        let prev = sc.last_decl;
+        sc.last_decl = idx;
+        sc.bloom |= scope_bloom_bit(name);
+        self.decls.push(LocalDecl { name, node: id, scope });
+        self.prev_in_scope.push(prev);
+    }
+
+    /// Registers a [`K::CaptureItem`]'s bound name in `scope` (the closure's scope), after the capture
+    /// item's own expression/source name was parsed in the enclosing scope.
+    pub(super) fn bind_capture_item(&mut self, id: NodeId, scope: u32) {
+        let cst = self.b.cst();
+        let Some(name_node) = cst
+            .children_of(id)
+            .iter()
+            .filter_map(|c| match c {
+                CstChild::Node(n) => Some(n),
+                CstChild::Token(_) => None,
+            })
+            .nth(1)
+        else {
+            return;
+        };
+        if cst.node(name_node).kind != K::Name {
+            return;
+        }
+        let at = cst.node(name_node).token.start_index();
+        if !matches!(self.t.get_kind(at), Tok::Identifier | Tok::RawIdentifier) {
+            return;
+        }
+        let name = self.t.get_identifier(at);
         if name == self.w.wildcard {
             return;
         }

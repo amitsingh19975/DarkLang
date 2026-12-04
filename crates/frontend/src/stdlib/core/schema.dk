@@ -1,0 +1,216 @@
+//! Compile-time field and parameter schemas ([`Schema`], [`FieldSpec`], [`Default`], [`Visibility`]).
+//!
+//! Schemas represent ordered compile-time field or parameter lists that can be introspected
+//! (`fieldsOf(T)`, `paramsOf(f)`), built incrementally (`Schema.empty().field(...)`), transformed
+//! with typo-proof [`FieldPath`]s (`Omit(User, \.id)`, `Pick(User, \.name, \.email)`) or plain
+//! functions (`.filter`, `.map`, `.partial`, `.required`), and spliced with zero runtime cost
+//! via `..` into `struct` definitions, `fn` parameter lists, struct literals, and function calls.
+
+use .base
+use .keypath.{ FieldPath }
+use .meta.{ ParamMode }
+use .option.{ Option }
+use .slice.{ Slice }
+use .str.{ str }
+use .syntax.{ Code }
+
+/// Visibility of a struct field or declaration.
+@copy
+Visibility :: enum: u8 {
+    /// Visible everywhere.
+    public,
+    /// Visible within the declaring package (`@private`).
+    package,
+    /// Visible only within the declaring file (`@private(file)`).
+    file,
+}
+
+/// Opaque compile-time value carried inside [`Default.value`].
+@compiler(Schema.CtVal)
+CtVal :: struct.comptime
+
+/// Default value or call-site expression attached to a [`FieldSpec`].
+@compiler(Schema.Default)
+Default :: enum.comptime {
+    /// No default value.
+    none,
+    /// A compile-time value (validated against `FieldSpec.type` when spliced).
+    value(CtVal),
+    /// A quoted call-site / construction-site expression (e.g. `quote { #loc }`, `quote { .none }`).
+    code(Code),
+}
+
+extend Default {
+    /// Wraps any compile-time value [`val`] as [`Default.value`].
+    @compiler(Schema.Default.of)
+    of :: fn(val: $T) -> Self
+
+    /// Returns `true` when this default is `.none`.
+    isNone :: fn(self) -> bool = self is .none
+}
+
+/// Compile-time descriptor of a single struct field or function parameter.
+@compiler(Schema.FieldSpec)
+FieldSpec :: struct.comptime {
+    /// Field or parameter name.
+    name:       str,
+    /// Field or parameter type.
+    type:       type,
+    /// Parameter passing mode (`.in` for struct fields).
+    mode:       ParamMode  = .in,
+    /// Field visibility.
+    visibility: Visibility = .public,
+    /// Optional default value or quoted expression.
+    default:    Default    = .none,
+}
+
+extend FieldSpec {
+    /// Returns `true` if this field has [`Visibility.public`].
+    isPublic :: fn(self) -> bool = self.visibility == .public
+
+    /// Returns `true` if this field carries a default value or expression.
+    hasDefault :: fn(self) -> bool = !self.default.isNone()
+
+    /// Returns a copy of this descriptor with a new [`name`].
+    withName :: fn(self, name: str) -> Self = .{ name, ..self }
+
+    /// Returns a copy of this descriptor with a new [`type`].
+    withType :: fn(self, type: type) -> Self = .{ type, ..self }
+
+    /// Returns a copy of this descriptor with a new passing [`mode`].
+    withMode :: fn(self, mode: ParamMode) -> Self = .{ mode, ..self }
+
+    /// Returns a copy of this descriptor with a new [`visibility`].
+    withVisibility :: fn(self, visibility: Visibility) -> Self = .{ visibility, ..self }
+
+    /// Returns a copy of this descriptor with compile-time default value [`val`].
+    withDefault :: fn(self, val: $T) -> Self = .{ default = Default.of(val), ..self }
+
+    /// Returns a copy of this descriptor with quoted call-site default expression [`expr`].
+    withDefaultCode :: fn(self, expr: Code) -> Self = .{ default = .code(expr), ..self }
+
+    /// Returns a copy of this descriptor with no default value.
+    withoutDefault :: fn(self) -> Self = .{ default = .none, ..self }
+}
+
+/// Compile-time ordered list of [`FieldSpec`] descriptors, optionally rooted at `Root`
+/// so `.omit(\.field)`, `.pick(\.field)`, `.update(\.field, ...)`, and `.rename(\.field, ...)`
+/// infer `Root` automatically without stringly-typed field names.
+@compiler(Schema)
+Schema :: struct.comptime($Root: type = ())
+
+extend Schema($Root) {
+    /// Returns an empty `Schema(())`.
+    @compiler(Schema.empty)
+    empty :: fn() -> Schema(())
+
+    /// Builds a `Schema(())` from a slice/array of [`FieldSpec`].
+    @compiler(Schema.from)
+    from :: fn(fields: Slice(FieldSpec)) -> Schema(())
+
+    /// Builds a `Schema(())` from `(name, type)` pairs.
+    @compiler(Schema.fromPairs)
+    from :: fn(pairs: Slice((str, type))) -> Schema(())
+
+    /// Builds a `Schema(())` from `(name, type, default)` triples.
+    @compiler(Schema.fromTriples)
+    from :: fn(triples: Slice((str, type, $V))) -> Schema(())
+
+    /// Appends a field `(name, T)` with optional passing [`mode`].
+    @compiler(Schema.field)
+    field :: fn(self, name: str, $T: type, mode: ParamMode = .in) -> Schema(())
+
+    /// Appends a field `(name, T)` with a type-checked compile-time default value [`default`].
+    @compiler(Schema.fieldDefault)
+    field :: fn(self, name: str, $T: type, default: T, mode: ParamMode = .in) -> Schema(())
+
+    /// Appends a field `(name, T)` with a quoted call-site default expression [`defaultCode`].
+    @compiler(Schema.fieldDefaultCode)
+    field :: fn(self, name: str, $T: type, defaultCode: Code, mode: ParamMode = .in) -> Schema(())
+
+    /// Removes fields identified by [`FieldPath`]s of `Root`.
+    @compiler(Schema.omit)
+    omit :: fn(self, ...$keys: FieldPath(Root)) -> Self
+
+    /// Keeps only fields identified by [`FieldPath`]s of `Root`.
+    @compiler(Schema.pick)
+    pick :: fn(self, ...$keys: FieldPath(Root)) -> Self
+
+    /// Removes fields by string name.
+    @compiler(Schema.omitNamed)
+    omitNamed :: fn(self, ...names: str) -> Schema(())
+
+    /// Keeps only fields matching the given string names.
+    @compiler(Schema.pickNamed)
+    pickNamed :: fn(self, ...names: str) -> Schema(())
+
+    /// Renames a field identified by [`FieldPath`] of `Root` to [`to`].
+    @compiler(Schema.rename)
+    rename :: fn(self, $key: FieldPath(Root), to: str) -> Schema(())
+
+    /// Updates a single field identified by [`FieldPath`] of `Root` via [`f`].
+    @compiler(Schema.update)
+    update :: fn(self, $key: FieldPath(Root), f: fn(FieldSpec) -> FieldSpec) -> Self
+
+    /// Keeps fields for which [`pred`] returns `true`.
+    @compiler(Schema.filter)
+    filter :: fn(self, pred: fn(FieldSpec) -> bool) -> Self
+
+    /// Transforms each [`FieldSpec`] via [`f`].
+    @compiler(Schema.map)
+    map :: fn(self, f: fn(FieldSpec) -> FieldSpec) -> Self
+
+    /// Concatenates [`other`] after `self`.
+    @compiler(Schema.concat)
+    concat :: fn(self, other: Schema($Other)) -> Schema(())
+
+    /// Appends a single [`FieldSpec`] after `self`.
+    @compiler(Schema.append)
+    append :: fn(self, spec: FieldSpec) -> Schema(())
+
+    /// Keeps only fields with [`Visibility.public`].
+    @compiler(Schema.publicOnly)
+    publicOnly :: fn(self) -> Self
+
+    /// Wraps every field's type in `Option(T)` with default `.none`.
+    @compiler(Schema.partial)
+    partial :: fn(self) -> Self
+
+    /// Strips defaults from all fields.
+    @compiler(Schema.required)
+    required :: fn(self) -> Self
+
+    /// Returns the number of fields in this schema.
+    @compiler(Schema.len)
+    len :: fn(self) -> usize
+
+    /// Returns the underlying slice of [`FieldSpec`] descriptors.
+    @compiler(Schema.fields)
+    fields :: fn(self) -> Slice(FieldSpec)
+}
+
+/// Extracts the fields of a `struct` or named tuple type `T` as `Schema(T)`.
+@compiler(Schema.fieldsOf)
+fieldsOf :: fn($T: type) -> Schema(T)
+
+/// Extracts the parameters of function `f` (preserving names, types, modes, defaults) as `Schema(())`.
+@compiler(Schema.paramsOf)
+paramsOf :: fn($f) -> Schema(())
+
+/// Returns a schema containing only the public fields of `T`.
+Public :: fn($T: type) -> Schema(T) = fieldsOf(T).publicOnly()
+
+/// Returns a schema containing only the selected [`FieldPath`]s of `T`.
+Pick :: fn($T: type, ...$keys: FieldPath(T)) -> Schema(T) = fieldsOf(T).pick(...keys)
+
+/// Returns a schema containing all fields of `T` except the selected [`FieldPath`]s.
+Omit :: fn($T: type, ...$keys: FieldPath(T)) -> Schema(T) = fieldsOf(T).omit(...keys)
+
+/// Returns a schema where every field of `T` is wrapped in `Option(F)` with default `.none`.
+Partial :: fn($T: type) -> Schema(T) = fieldsOf(T).partial()
+
+/// Returns a schema containing all fields of `T` with defaults removed.
+Required :: fn($T: type) -> Schema(T) = fieldsOf(T).required()
+
+/// Returns the parameter schema of function `f` (preserving names, types, modes, and defaults).
+Params :: fn($f) -> Schema(()) = paramsOf(f)

@@ -286,6 +286,10 @@ pub enum Problem {
     PinnedMove(String),
     BadArgMode(String),
     BadPositionalParam(String),
+    ClosureCaptureNotAllowed(String),
+    ClosureModeViolation(String),
+    ClosureEscape(String),
+    PrivateField(String),
     Fold(FoldProblem),
 }
 
@@ -375,6 +379,9 @@ pub struct Walk {
     pub(super) value_block_outer_owner: FastMap<NodeId, Option<NodeId>>,
     /// Decided return type of an inline `K::Fn`, `K::Closure`, or shorthand/0-arg `K::Block` (read by `ret()`).
     pub(super) closure_ret: FastMap<NodeId, TypeId>,
+    /// When a closure is expected to satisfy an opaque `Type::SomeFn` return type, maps the inner closure
+    /// node to that `Type::SomeFn` so finishing it stamps the concrete `Type::SomeFn` directly.
+    pub(super) closure_some_fn: FastMap<NodeId, TypeId>,
     /// Plain `value_blocks` that were fitted/settled as eager block expressions (so `return` inside them targets outer).
     pub(super) eager_blocks: dark_lang_adt::map::FastSet<NodeId>,
     /// Each node's parent, built lazily on first use and reused across functions without reallocating.
@@ -456,6 +463,7 @@ impl Walk {
             owner_returns: FastMap::default(),
             value_block_outer_owner: FastMap::default(),
             closure_ret: FastMap::default(),
+            closure_some_fn: FastMap::default(),
             eager_blocks: dark_lang_adt::map::FastSet::default(),
             parents: Vec::new(),
             parents_ready: false,
@@ -517,6 +525,7 @@ impl Walk {
         self.owner_returns.clear();
         self.value_block_outer_owner.clear();
         self.closure_ret.clear();
+        self.closure_some_fn.clear();
         self.eager_blocks.clear();
         self.parents_ready = false;
         self.breaks.clear();
@@ -578,16 +587,33 @@ impl Walk {
                         skip_subtree(tree, side, ty);
                     }
                 }
+                // a closure's explicit capture item: `[move x, in y, &z, n = expr]`
+                K::CaptureItem => {
+                    let (mode, name, init) = tree.children3(n);
+                    if tree.kind(mode) != K::None {
+                        skip_subtree(tree, side, mode);
+                    }
+                    if tree.kind(init) != K::None {
+                        // `n = expr`: `n` is the newly bound name, not an outer expression to read.
+                        skip_subtree(tree, side, name);
+                    }
+                }
                 K::Closure => {
-                    let result = tree.child(n, 1);
+                    let params = tree.child(n, 1);
+                    let result = tree.child(n, 2);
                     if tree.kind(result) != K::None {
                         skip_subtree(tree, side, result);
                     }
-                    let blk = tree.child(n, 2);
+                    let blk = tree.child(n, 3);
                     if tree.kind(blk) == K::Block {
                         structural_blocks.insert(blk);
                     }
-                    scope_stack.push((first(tree, n).index(), n, ScopeKind::ExplicitClosure));
+                    if tree.kind(params) == K::None {
+                        // `{ [captures] $0 + 1 }` or `{ [captures] work() }`: shorthand/0-arg closure with captures.
+                        scope_stack.push((first(tree, n).index(), n, ScopeKind::ValueBlock));
+                    } else {
+                        scope_stack.push((first(tree, n).index(), n, ScopeKind::ExplicitClosure));
+                    }
                 }
                 // inline anonymous `fn(p) = ...` or `fn(x: i32) -> i32 { return x + 1 }`, or type-only `fn(i32) -> i32`
                 K::Fn if i < end => {
@@ -875,6 +901,8 @@ impl Walk {
                                 | K::StructBase
                                 | K::Discard
                                 | K::ClosureParams
+                                | K::CaptureList
+                                | K::CaptureRest
                                 | K::Params
                                 | K::Unit
                                 | K::Defer
@@ -1081,10 +1109,22 @@ impl<'a> Checker<'a> {
                 Ok(_) => Visit::Soft,
                 Err(v) => v,
             },
+            K::ArgSplice => match self.value(self.tree.child(n, 0)) {
+                Ok(Val::Typed(t)) => {
+                    if let Err(v) = self.check_splice_source_visible(n, t) {
+                        return v;
+                    }
+                    Visit::Done(t)
+                }
+                Ok(_) => Visit::Soft,
+                Err(v) => v,
+            },
             K::ImplicitMember | K::ImplicitStruct => Visit::Soft,
             K::KeyPath => self.keypath_visit(n),
             K::Member => self.member_read(n),
             K::ClosureParam => self.closure_param(n),
+            K::CaptureItem => self.capture_item(n),
+            K::CaptureList | K::CaptureRest => Visit::Done(self.unit()),
             K::Closure => self.closure(n),
             K::ClosureParams | K::Params => Visit::Done(self.unit()),
             K::MoveClosure => self.move_closure(n),

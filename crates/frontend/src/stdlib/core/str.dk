@@ -17,6 +17,7 @@ use .slice.{ Slice }
 /// ```
 str :: struct {
     /// Underlying read-only byte slice.
+    @private(file)
     bytes: Slice(u8)
 }
 
@@ -29,7 +30,20 @@ extend str {
     /// assert("dark".len() == 4)
     /// assert("".len() == 0)
     /// ```
-    len :: fn(self) -> usize = self.bytes.len
+    len :: fn(self) -> usize = self.bytes.len()
+
+    /// Returns `true` if this string view has length `0`.
+    isEmpty :: fn(self) -> bool = self.bytes.isEmpty()
+
+    /// Returns the underlying read-only byte slice of this string view.
+    asBytes :: fn(self) -> Slice(u8) = self.bytes
+
+    /// Wraps raw [`bytes`] as a [`str`] without validating UTF-8 encoding.
+    ///
+    /// > [!SAFETY]
+    /// > [`bytes`] must contain valid UTF-8 data for the lifetime of the returned view.
+    @unsafe
+    fromBytesUnchecked :: fn(bytes: Slice(u8)) -> Self = .{ bytes = bytes }
 }
 
 /// Constructs a [`str`] directly from immortal read-only literal bytes with zero copies.

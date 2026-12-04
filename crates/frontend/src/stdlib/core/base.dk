@@ -1115,7 +1115,7 @@ extend $T where Unsigned(T) {
 /// definitions (`@export`).
 @compiler(CallingConvention)
 CallingConvention :: enum {
-    /// Default Dark calling convention (carries implicit `ctx` where needed).
+    /// Default Dark calling convention (`swiftcc` + `swiftself` at external boundaries, `fastcc` for internal helpers).
     dark,
     /// Platform default C ABI.
     c,

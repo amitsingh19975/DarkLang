@@ -1327,11 +1327,11 @@ ok :: fn(inout u: User, f: Flags) -> i32 {
     let report = check_with_core(&[("main.dk", ok_src)]);
     assert!(report.is_empty(), "{report}");
 
-    // 2. `@private` field cannot be referenced by a KeyPath from another file
+    // 2. `@private(file)` field cannot be referenced by a KeyPath from another file in the same package
     let priv_def = "\
 use core.base
 Secret :: struct {
-    @private
+    @private(file)
     token: i32,
     pubVal: i32,
 }
@@ -1643,8 +1643,8 @@ extend BufSink: Writer {
     }
 }
 
-makeRel :: fn(off: i32) -> RelPtr(i32) = .{ off = off }
-readRel :: fn(r: in RelPtr(i32)) -> i32 = r.off
+makeRel :: fn(off: i32) -> RelPtr(i32) = unsafe { RelPtr(i32).fromOffset(off) }
+readRel :: fn(r: in RelPtr(i32)) -> i32 = r.offset()
 readOuter :: fn(o: Outer) -> i32 = readRel(o.rel)
 projectRel :: fn(r: in RelPtr(i32)) -> in RelPtr(i32) = r
 writeViaDyn :: fn(w: inout Dyn(Writer), bytes: Slice(u8)) {
@@ -1656,8 +1656,8 @@ copyPtr :: fn(p: Ptr(RelPtr(i32))) -> Ptr(RelPtr(i32)) {
 }
 
 test :: fn(rs: in RelSlice(u8), bytes: Slice(u8)) -> i32 {
-    r := RelPtr(i32).{ off = 12 }
-    o := Outer.{ tag = 1, rel = .{ off = 34 } }
+    r := unsafe { RelPtr(i32).fromOffset(12) }
+    o := Outer.{ tag = 1, rel = unsafe { RelPtr(i32).fromOffset(34) } }
     bh := BorrowedHolder.{ rs = rs }
     sink := BufSink.{ count = 0 }
     writeViaDyn(&sink, bytes)
@@ -1683,7 +1683,7 @@ takeMove :: fn(x: move RelPtr(i32)) { _ = x }
 badReturn :: fn(r: in RelPtr(i32)) -> RelPtr(i32) = r
 
 bad :: fn() {
-    r := RelPtr(i32).{ off = 4 }
+    r := unsafe { RelPtr(i32).fromOffset(4) }
     r2 := r
     o := Outer.{ rel = r }
     t := (r, 1)

@@ -18,6 +18,19 @@ impl Parser<'_> {
     /// parameters `|` ends it. Two forms are a type's own: `fn(params) -> R`, a function type with no body, and
     /// `some Tr` in a result (section 20).
     pub(super) fn ty(&mut self) -> NodeId {
+        if self.at(Tok::Identifier)
+            && self.w.is_mode(self.t.get_identifier(self.tok(self.pos)))
+            && (self.kind_at(self.pos + 1) == Tok::Identifier
+                && matches!(
+                    self.t.get_identifier(self.tok(self.pos + 1)),
+                    w if w == self.w.fn_ || w == self.w.some
+                ))
+        {
+            let m = self.mark();
+            self.bump();
+            self.ty();
+            return self.finish(m, K::WithMode);
+        }
         if self.at_word(self.w.fn_) {
             let m = self.mark();
             self.bump();
@@ -259,7 +272,10 @@ impl Parser<'_> {
             self.none();
         }
         let mut kind = K::Param;
-        if self.op_is(self.pos, self.w.ellipsis) {
+        if self.op_is(self.pos, self.w.dot_dot) {
+            self.bump();
+            kind = K::ParamSplice;
+        } else if self.op_is(self.pos, self.w.ellipsis) {
             self.bump();
             kind = K::VariadicParam;
             // Fixed-arity variadic `...[N] xs: T`, inferred `...[$N] xs: T`, or anonymous inferred `...[_] xs: T` (slot 2 of `VariadicParam`).
@@ -354,6 +370,12 @@ impl Parser<'_> {
             self.attrs();
         } else {
             self.none();
+        }
+        if self.op_is(self.pos, self.w.dot_dot) {
+            self.bump();
+            self.expr();
+            self.finish(m, K::FieldSplice);
+            return;
         }
         let mut kind = K::Field;
         if self.at_word(self.w.using) {

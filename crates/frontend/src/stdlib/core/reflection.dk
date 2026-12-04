@@ -25,8 +25,24 @@ use .slice.{ Slice }
 @repr(transparent)
 RelPtr :: struct($T: type) {
     /// Signed byte offset from the address of this pointer to the target `T`.
-    off: i32,
-    @private _pin: Pinned = .{},
+    @private(file) off: i32,
+    @private(file) _pin: Pinned = .{},
+}
+
+extend RelPtr($T) {
+    /// Returns the signed byte offset from this pointer to its target `T` (`0` when null).
+    offset :: fn(in self) -> i32 = self.off
+
+    /// Returns `true` if this relative pointer is null (`offset == 0`).
+    isNull :: fn(in self) -> bool = self.off == 0
+
+    /// Constructs a [`RelPtr`] from a raw relative byte offset [`off`].
+    ///
+    /// > [!SAFETY]
+    /// > [`off`] must be `0` (null) or the exact signed byte distance from the pinned storage
+    /// > location of the returned `RelPtr` to a valid, aligned `T`.
+    @unsafe
+    fromOffset :: fn(off: i32) -> Self = .{ off = off }
 }
 
 /// Self-relative slice header inside the reflection metadata blob.
@@ -35,10 +51,29 @@ RelPtr :: struct($T: type) {
 @repr(c)
 RelSlice :: struct($T: type) {
     /// Signed byte offset from this header to the first element.
-    off: i32,
+    @private(file) off: i32,
     /// Number of contiguous `T` elements.
-    len: u32,
-    @private _pin: Pinned = .{},
+    @private(file) len: u32,
+    @private(file) _pin: Pinned = .{},
+}
+
+extend RelSlice($T) {
+    /// Returns the signed byte offset from this slice header to its first element.
+    offset :: fn(in self) -> i32 = self.off
+
+    /// Returns the number of elements in this relative slice.
+    len :: fn(in self) -> usize = self.len.to(usize)
+
+    /// Returns `true` if this relative slice contains zero elements.
+    isEmpty :: fn(in self) -> bool = self.len == 0
+
+    /// Constructs a [`RelSlice`] from a raw relative byte offset [`off`] and element count [`len`].
+    ///
+    /// > [!SAFETY]
+    /// > When [`len`] is non-zero, [`off`] must be the exact signed byte distance from the pinned
+    /// > storage location of the returned `RelSlice` to [`len`] contiguous valid, aligned `T` values.
+    @unsafe
+    fromRaw :: fn(off: i32, len: u32) -> Self = .{ off = off, len = len }
 }
 
 /// Length-prefixed UTF-8 string entry inside the reflection string pool.

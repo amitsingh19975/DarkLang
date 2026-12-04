@@ -4,11 +4,13 @@ use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex
 use dark_lang_diagnostics::basic::DiagnosticBuilder;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousOverload, BadArgMode, BadArguments, BadPositionalParam, BreakValues, ClosureNeedsTypes, ContinueBlock, InterpIntoStr, IsBindingHere, RunReadsLocal,
+    AmbiguousOverload, BadArgMode, BadArguments, BadPositionalParam, BreakValues,
+    ClosureCaptureNotAllowed, ClosureEscape, ClosureModeViolation, ClosureNeedsTypes,
+    ContinueBlock, InterpIntoStr, IsBindingHere, RunReadsLocal,
     AmbiguousResult, CtIfUnknown, IsMatchesAll, NeedsUnsafe, NotAPrefix, NotASuffix, NotAPointer, NotIndexable, OutsideLoop, UnknownLabel, LiteralDoesntFit, MemberNeedsType,
     MissingField, NoDefaultType, NoOverload, NoSuchField, NoVariant, NotAValue, NotAssignable,
     NotCallable, NotCheckedYet, NotExhaustive, NotIterable, PatternMismatch, PayloadCount,
-    PinnedMove, ValueTypeMismatch,
+    PinnedMove, PrivateField, ValueTypeMismatch,
 };
 
 use super::Problem;
@@ -134,5 +136,9 @@ fn checked_report<'e>(
         Problem::PinnedMove(ty) => emitter.error(at, PinnedMove::diag(ty)),
         Problem::BadArgMode(detail) => emitter.error(at, BadArgMode::diag(detail)),
         Problem::BadPositionalParam(detail) => emitter.error(at, BadPositionalParam::diag(detail)),
+        Problem::ClosureCaptureNotAllowed(detail) => emitter.error(at, ClosureCaptureNotAllowed::diag(detail)),
+        Problem::ClosureModeViolation(detail) => emitter.error(at, ClosureModeViolation::diag(detail)),
+        Problem::ClosureEscape(detail) => emitter.error(at, ClosureEscape::diag(detail)),
+        Problem::PrivateField(detail) => emitter.error(at, PrivateField::diag(detail)),
     }
 }

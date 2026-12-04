@@ -60,9 +60,26 @@ impl<'a> Checker<'a> {
             (Type::Tuple { elems: pe, names: pn }, Type::Tuple { elems: te, names: tn }) if pn == tn && pe.len() == te.len() => {
                 pe.iter().zip(te.iter()).all(|(&p, &t)| self.bind_structural(p, t, owner, binders))
             }
-            (Type::Fn { params: pp, result: pr }, Type::Fn { params: tp, result: tr }) if pp.len() == tp.len() => {
+            (Type::Fn { params: pp, result: pr }, Type::Fn { params: tp, result: tr } | Type::SomeFn { params: tp, result: tr, .. })
+                if pp.len() == tp.len() =>
+            {
                 pp.iter().zip(tp.iter()).all(|(&p, &t)| self.bind_structural(p, t, owner, binders))
                     && self.bind_structural(*pr, *tr, owner, binders)
+            }
+            // `KeyPath(Root, Value)` coerces to `FieldPath(Root)` in generic calls (`Omit(User, \.id)`)
+            (
+                Type::Nominal { entity: pe, args: pa },
+                Type::Nominal { entity: te, args: ta },
+            ) if Some(*pe) == self.s.well_known.field_path
+                && Some(*te) == self.s.well_known.key_path
+                && pa.len() == 1
+                && ta.len() == 2 =>
+            {
+                if let (CtValue::Type(pr), CtValue::Type(tr)) = (&pa[0], &ta[0]) {
+                    self.bind_structural(*pr, *tr, owner, binders)
+                } else {
+                    false
+                }
             }
             // `KeyPath(Root, Value)` coerces to `fn(Root) -> Value` in generic calls (`map(users, kp)`)
             (Type::Fn { params: pp, result: pr }, Type::Nominal { entity, args })

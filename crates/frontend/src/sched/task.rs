@@ -530,7 +530,19 @@ impl CheckTask {
         let has_builtin = s.sources.get(file).scope.get().is_some_and(|sc| sc.has_builtin());
         let params_node = if comptime { crate::syntax::NodeId::INVALID } else { tree.child(func, 1) };
         let param_nodes: SmallVec<[crate::syntax::NodeId; 8]> = if params_node.is_valid() {
-            tree.nodes(params_node).collect()
+            let mut out = SmallVec::with_capacity(h.params.len());
+            for p in tree.nodes(params_node) {
+                if tree.kind(p) == crate::syntax::NodeKind::ParamSplice {
+                    if let Some(pack) = h.packs.iter().find(|pk| pk.decl == p) {
+                        for _ in 0..pack.len {
+                            out.push(p);
+                        }
+                    }
+                } else {
+                    out.push(p);
+                }
+            }
+            out
         } else {
             SmallVec::new()
         };

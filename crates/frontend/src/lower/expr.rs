@@ -99,7 +99,10 @@ impl<'a> FnCx<'a> {
         let mut need_ptr: SmallVec<[bool; 16]> = core
             .locals
             .iter()
-            .map(|l| self.type_pass_by_ptr(self.concrete(l.ty)))
+            .map(|l| {
+                let cty = self.concrete(l.ty);
+                self.type_pass_by_ptr(cty) || matches!(self.s.types.get(cty), Type::SomeFn { .. })
+            })
             .collect();
         let fn_returns_ptr = self.returns_ptr();
         // Single pass over `core.nodes` for cf-loop counters, address-taken locals, and enum payload scratch slots.
@@ -333,8 +336,12 @@ impl<'a> FnCx<'a> {
             Kind::Struct(fields) => {
                 let ty = self.concrete(ty);
                 let (entity, h, args) = self.record(ty).ok_or_else(|| self.not_yet(at, "a value of a type that is no struct"))?;
+                let rec_fields = self
+                    .s
+                    .resolve_record_fields_cached(self.stages, entity, args, h)
+                    .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
                 let mut values = SmallVec::<[(TypeId, Value); 4]>::new();
-                for (&f_id, fl) in core.items(*fields).iter().zip(h.fields.iter().filter(|f| !f.compile_time)) {
+                for (&f_id, fl) in core.items(*fields).iter().zip(rec_fields.iter().filter(|f| !f.compile_time)) {
                     let fty = crate::types::subst::subst(self.s, fl.ty, entity, args);
                     values.push((fty, self.field_value(lw, b, source, f_id)?));
                 }
@@ -580,7 +587,15 @@ impl<'a> FnCx<'a> {
                 }
             }
             Kind::Let { local, value } => {
-                let v = self.lower(lw, b, source, *value)?;
+                let local_ty = self.concrete(core.locals[local.0 as usize].ty);
+                let val_ty = self.concrete(core.node(*value).ty);
+                let v = if matches!(self.s.types.get(val_ty), Type::SomeFn { .. })
+                    && matches!(self.s.types.get(local_ty), Type::Fn { .. })
+                {
+                    Some(self.coerce_some_fn_to_fn(lw, b, source, at, *value, val_ty, local_ty)?)
+                } else {
+                    self.lower(lw, b, source, *value)?
+                };
                 match (self.slots[local.0 as usize], v) {
                     (Slot::Mem(m), Some(v)) => b.store(v, m, &[]),
                     (Slot::Ptr(p, _), Some(v)) => {
@@ -592,7 +607,15 @@ impl<'a> FnCx<'a> {
                 Ok(None)
             }
             Kind::Assign { place, value } => {
-                let v = self.lower(lw, b, source, *value)?;
+                let place_ty = self.concrete(place.ty);
+                let val_ty = self.concrete(core.node(*value).ty);
+                let v = if matches!(self.s.types.get(val_ty), Type::SomeFn { .. })
+                    && matches!(self.s.types.get(place_ty), Type::Fn { .. })
+                {
+                    Some(self.coerce_some_fn_to_fn(lw, b, source, at, *value, val_ty, place_ty)?)
+                } else {
+                    self.lower(lw, b, source, *value)?
+                };
                 if let Some(v) = v {
                     self.write(lw, b, source, at, place, v)?;
                 }
@@ -991,7 +1014,23 @@ impl<'a> FnCx<'a> {
             match a {
                 Arg::Value(v) => {
                     let target_ty = self.concrete(core.node(*v).ty);
-                    if super::types::param_mode_by_ptr(self.s, self.stages, h, p_hdr.mode, target_ty) {
+                    if Self::uses_c_abi(h) && matches!(self.s.types.get(p_hdr.ty), Type::Fn { .. }) {
+                        values.push(self.lower_thin_c_callback(lw, b, source, at, *v, target_ty)?);
+                    } else if matches!(self.s.types.get(target_ty), Type::SomeFn { .. })
+                        && matches!(self.s.types.get(p_hdr.ty), Type::Fn { .. })
+                    {
+                        let fn_ty = self.s.types.intern(Type::Fn {
+                            params: match self.s.types.get(target_ty) {
+                                Type::SomeFn { params, .. } => params.clone(),
+                                _ => unreachable!(),
+                            },
+                            result: match self.s.types.get(target_ty) {
+                                Type::SomeFn { result, .. } => *result,
+                                _ => unreachable!(),
+                            },
+                        });
+                        values.push(self.coerce_some_fn_to_fn(lw, b, source, at, *v, target_ty, fn_ty)?);
+                    } else if super::types::param_mode_by_ptr(self.s, self.stages, h, p_hdr.mode, target_ty) {
                         if self.ir(lw, at, target_ty)?.is_none() {
                             continue;
                         }
@@ -1003,10 +1042,15 @@ impl<'a> FnCx<'a> {
                 // `inout`, `out`, and `@pinned` arguments always pass `!llvm.ptr` directly (zero copy).
                 Arg::Place(p) => {
                     let target_ty = self.arg_ty(a).unwrap_or_else(|| self.concrete(p.ty));
-                    if self.ir(lw, at, target_ty)?.is_none() {
+                    if matches!(self.s.types.get(target_ty), Type::SomeFn { .. })
+                        && matches!(self.s.types.get(p_hdr.ty), Type::Fn { .. })
+                    {
+                        values.push(self.coerce_some_fn_place_to_fn_ptr(lw, b, source, at, p, target_ty)?);
+                    } else if self.ir(lw, at, target_ty)?.is_none() {
                         continue;
+                    } else {
+                        values.push(self.place_ptr(lw, b, source, at, p)?);
                     }
-                    values.push(self.place_ptr(lw, b, source, at, p)?);
                 }
                 Arg::Type(_) => {}
             }
@@ -1410,7 +1454,10 @@ impl<'a> FnCx<'a> {
                 }
                 bound
             }
-            (Type::Fn { params: pp, result: pr }, Type::Fn { params: ap, result: ar }) if pp.len() == ap.len() => {
+            (
+                Type::Fn { params: pp, result: pr } | Type::SomeFn { params: pp, result: pr, .. },
+                Type::Fn { params: ap, result: ar } | Type::SomeFn { params: ap, result: ar, .. },
+            ) if pp.len() == ap.len() => {
                 let mut bound = false;
                 for (&p, &a) in pp.iter().zip(ap.iter()) {
                     bound |= self.bind_param_types(p, a, owner, binders, const_binders);
@@ -1445,7 +1492,7 @@ impl<'a> FnCx<'a> {
             && self.s.entities.get(*entity).kind == EntityKind::Struct
             && let Some(Header::Record(h)) = self.s.entities.header(*entity)
         {
-            return h.fields.iter().all(|f| f.compile_time);
+            return h.splices.is_empty() && h.fields.iter().all(|f| f.compile_time);
         }
         false
     }
@@ -1619,7 +1666,7 @@ impl<'a> FnCx<'a> {
     }
 
     /// GEPs `base_ptr` by a static byte offset `off` (no-op when `off == 0`).
-    fn gep_byte_offset(&self, b: &mut Builder, at: NodeId, base_ptr: Value, off: u64) -> Result<Value, String> {
+    pub(super) fn gep_byte_offset(&self, b: &mut Builder, at: NodeId, base_ptr: Value, off: u64) -> Result<Value, String> {
         if off == 0 {
             return Ok(base_ptr);
         }
@@ -1933,6 +1980,38 @@ impl<'a> FnCx<'a> {
         closure_idx: u32,
         captures: &[Arg],
     ) -> Result<Option<Value>, String> {
+        let concrete_ty = self.concrete(ty);
+        if matches!(self.s.types.get(concrete_ty), Type::SomeFn { .. }) {
+            // Concrete value closure (`-> some fn(...)`): pack captures directly into an inline struct value
+            // (0 bytes / `None` when captureless) — zero heap allocations, zero stack-pointer escape!
+            if captures.is_empty() {
+                return Ok(None);
+            }
+            let mut env_vals: SmallVec<[Value; 4]> = SmallVec::with_capacity(captures.len());
+            let mut env_tys: SmallVec<[Ty; 4]> = SmallVec::with_capacity(captures.len());
+            for a in captures {
+                match a {
+                    Arg::Place(p) => {
+                        let pval = self.place_ptr(lw, b, source, at, p)?;
+                        env_tys.push(pval.ty());
+                        env_vals.push(pval);
+                    }
+                    Arg::Value(cid) => {
+                        if let Some(v) = self.lower(lw, b, source, *cid)? {
+                            env_tys.push(v.ty());
+                            env_vals.push(v);
+                        }
+                    }
+                    Arg::Type(_) => {}
+                }
+            }
+            if env_vals.is_empty() {
+                return Ok(None);
+            }
+            let env_struct_ty = self.tuple_ir_type(&env_tys);
+            return Ok(Some(b.struct_make(env_struct_ty, &env_vals)));
+        }
+
         let cl = &self.core.closures[closure_idx as usize];
         let cl_sym = format!("{}$cl{closure_idx}", self.sym_name);
         let ptr_ty = b.ptr();
@@ -2024,6 +2103,243 @@ impl<'a> FnCx<'a> {
             return Ok(None);
         };
         Ok(Some(b.struct_make(fn_pair_ty, &[fn_ptr, env_ptr])))
+    }
+
+    /// Builds `{ cast(func.constant @cl_sym), env_ptr }` (16-byte borrowed `Type::Fn` view)
+    /// from a `Type::SomeFn` value expression `cid`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn coerce_some_fn_to_fn(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        cid: CoreId,
+        some_fn_ty: TypeId,
+        fn_ty: TypeId,
+    ) -> Result<Value, String> {
+        let sf = lw.resolve_some_fn(self.s, self.stages, some_fn_ty)?;
+        let ptr_ty = b.ptr();
+        let mut fn_inputs: SmallVec<[Ty; 8]> = SmallVec::with_capacity(1 + sf.params.len());
+        fn_inputs.push(ptr_ty);
+        for &pty in sf.params.iter() {
+            let cty = self.concrete(pty);
+            if let Some(ir) = self.ir(lw, at, cty)? {
+                fn_inputs.push(if self.type_pass_by_ptr(cty) { ptr_ty } else { ir });
+            }
+        }
+        let res_ty = self.concrete(sf.result);
+        let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, res_ty)?.into_iter().collect();
+        let ir_fn_ty = self.fn_ir_type(&fn_inputs, &ret_tys);
+        let fn_const = b
+            .op("func.constant")
+            .attr("value", Attr::sym(&sf.cl_sym))
+            .result(ir_fn_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "some fn func.constant"))?;
+        let fn_ptr = b
+            .op("builtin.unrealized_conversion_cast")
+            .operand(fn_const)
+            .result(ptr_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "some fn ptr cast"))?;
+        let env_ptr = if sf.env_ty.is_none() {
+            let _ = self.lower(lw, b, source, cid)?;
+            b.op("llvm.mlir.zero")
+                .result(ptr_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "some fn null env"))?
+        } else {
+            self.lower_as_ptr(lw, b, source, at, cid)?
+        };
+        let fn_pair_ty = self
+            .ir(lw, at, fn_ty)?
+            .ok_or_else(|| self.not_yet(at, "fn pair type"))?;
+        Ok(b.struct_make(fn_pair_ty, &[fn_ptr, env_ptr]))
+    }
+
+    /// Materializes a temporary stack `{ fn_ptr, env_ptr }` pointing at `place` (of type `Type::SomeFn`)
+    /// so `&f` can be passed to an `inout fn(...)` parameter while mutating `f`'s env in-place.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn coerce_some_fn_place_to_fn_ptr(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        place: &Place,
+        some_fn_ty: TypeId,
+    ) -> Result<Value, String> {
+        let sf = lw.resolve_some_fn(self.s, self.stages, some_fn_ty)?;
+        let ptr_ty = b.ptr();
+        let mut fn_inputs: SmallVec<[Ty; 8]> = SmallVec::with_capacity(1 + sf.params.len());
+        fn_inputs.push(ptr_ty);
+        for &pty in sf.params.iter() {
+            let cty = self.concrete(pty);
+            if let Some(ir) = self.ir(lw, at, cty)? {
+                fn_inputs.push(if self.type_pass_by_ptr(cty) { ptr_ty } else { ir });
+            }
+        }
+        let res_ty = self.concrete(sf.result);
+        let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, res_ty)?.into_iter().collect();
+        let ir_fn_ty = self.fn_ir_type(&fn_inputs, &ret_tys);
+        let fn_const = b
+            .op("func.constant")
+            .attr("value", Attr::sym(&sf.cl_sym))
+            .result(ir_fn_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "some fn place func.constant"))?;
+        let fn_ptr = b
+            .op("builtin.unrealized_conversion_cast")
+            .operand(fn_const)
+            .result(ptr_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "some fn place ptr cast"))?;
+        let env_ptr = if sf.env_ty.is_none() {
+            b.op("llvm.mlir.zero")
+                .result(ptr_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "some fn place null env"))?
+        } else {
+            self.place_ptr(lw, b, source, at, place)?
+        };
+        let fn_pair_ty = self.tuple_ir_type(&[ptr_ty, ptr_ty]);
+        let pair_val = b.struct_make(fn_pair_ty, &[fn_ptr, env_ptr]);
+        let one = b.const_int(b.i64(), 1);
+        let slot = b
+            .op("llvm.alloca")
+            .operand(one)
+            .result(ptr_ty)
+            .attr("elem_type", Attr::ty(fn_pair_ty))
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "some fn inout pair slot"))?;
+        b.op("llvm.store").operand(pair_val).operand(slot).build();
+        Ok(slot)
+    }
+
+    /// Lowers a captureless closure or plain function argument to a thin 8-byte C (`cc = "c"`) function pointer
+    /// (`!llvm.ptr` with no `%env` argument) for `@extern(..., cc = .c)` / `@export(..., cc = .c)` parameters.
+    pub(super) fn lower_thin_c_callback(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        cid: CoreId,
+        fn_ty: TypeId,
+    ) -> Result<Value, String> {
+        let ptr_ty = b.ptr();
+        let (fn_params, fn_result) = match self.s.types.get(fn_ty).clone() {
+            Type::Fn { params, result } => (params, result),
+            _ => return Err(self.not_yet(at, "non-function passed as C callback")),
+        };
+        let mut c_inputs: SmallVec<[Ty; 8]> = SmallVec::with_capacity(fn_params.len());
+        for &pty in fn_params.iter() {
+            let cty = self.concrete(pty);
+            if let Some(ir) = self.ir(lw, at, cty)? {
+                c_inputs.push(ir);
+            }
+        }
+        let res_ty = self.concrete(fn_result);
+        let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, res_ty)?.into_iter().collect();
+        let c_fn_ty = self.fn_ir_type(&c_inputs, &ret_tys);
+
+        match &self.core.node(cid).kind {
+            Kind::MakeClosure { closure, .. } => {
+                let cl_sym = format!("{}$cl{closure}", self.sym_name);
+                let wrap_sym = lw.intern_c_callback_wrapper(&cl_sym, true, &c_inputs, &ret_tys);
+                let fn_const = b
+                    .op("func.constant")
+                    .attr("value", Attr::sym(&wrap_sym))
+                    .result(c_fn_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "C callback func.constant"))?;
+                b.op("builtin.unrealized_conversion_cast")
+                    .operand(fn_const)
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "C callback ptr cast"))
+            }
+            Kind::Const(CtValue::Function(target_f)) => {
+                let target_f = *target_f;
+                let target_sym = lw.name(
+                    self.s,
+                    Instance { f: target_f, binders: Box::new([]), const_binders: Box::new([]), ext: Box::new([]) },
+                )?;
+                let already_c = matches!(
+                    self.s.entities.header(target_f),
+                    Some(Header::Function(th)) if Self::uses_c_abi(th)
+                );
+                let sym = if already_c {
+                    target_sym
+                } else {
+                    lw.intern_c_callback_wrapper(&target_sym, false, &c_inputs, &ret_tys)
+                };
+                let fn_const = b
+                    .op("func.constant")
+                    .attr("value", Attr::sym(&sym))
+                    .result(c_fn_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "C callback fn func.constant"))?;
+                b.op("builtin.unrealized_conversion_cast")
+                    .operand(fn_const)
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "C callback fn ptr cast"))
+            }
+            _ => {
+                // Pre-existing thin C callback parameter or fat `{ fn_ptr, env_ptr }` value:
+                let val = self
+                    .lower(lw, b, source, cid)?
+                    .ok_or_else(|| self.not_yet(at, "zero-sized C callback"))?;
+                if val.ty() == ptr_ty {
+                    Ok(val)
+                } else {
+                    b.op("struct.extract")
+                        .operand(val)
+                        .result(ptr_ty)
+                        .attr("field", Attr::str("0"))
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .ok_or_else(|| self.not_yet(at, "C callback fn ptr extract"))
+                }
+            }
+        }
     }
 }
 

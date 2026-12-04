@@ -95,10 +95,16 @@ node_kinds! {
     StructBase,
     /// `{ statements }`: a block; a closure where a function type is expected.
     Block,
-    /// `{ |a, b| body }`: (`ClosureParams`, result | None, `Block`).
+    /// `{ [captures] |a, b| -> R body }`: (`CaptureList` | None, `ClosureParams` | None, result | None, `Block`).
     Closure,
     /// `move { ... }` or `move { |a| ... }`: as `Closure`, owning its captures.
     MoveClosure,
+    /// `[move buf, in cfg, &sum, n = x + 1, ..]`: `CaptureItem` / `CaptureRest` children.
+    CaptureList,
+    /// One capture entry inside `[...]`: (`Mode` | None, `Name`, init_expr | None).
+    CaptureItem,
+    /// `..` inside `[.., move buf]` allowing unlisted outer bindings to use default capture rules.
+    CaptureRest,
     ClosureParams,
     /// `a`, `a: T`, `_`, `(pattern)`: (pattern, type | None).
     ClosureParam,
@@ -112,6 +118,8 @@ node_kinds! {
     Rest,
     /// `...xs` as an argument: an array, a slice or a tuple passed as separate arguments (section 34).
     Spread,
+    /// `..pack` as an argument: splices a parameter pack, struct, or named tuple by name into a call.
+    ArgSplice,
     /// `a.b`: (base, `Name`).
     Member,
     /// `a[i, j]`: (base, indices...).
@@ -218,6 +226,8 @@ node_kinds! {
     Param,
     /// `...name: T`
     VariadicParam,
+    /// `..pack: Schema`: (attrs | None, mode | None, name, schema_expr, None).
+    ParamSplice,
     /// `fn.syntax`'s items in place of parameters (section 9): `SyntaxItem` children.
     SyntaxItems,
     /// `name: kind`, `.glued`, or an exact token: (`Name` | `Str` | `ImplicitMember`, kind | None).
@@ -245,6 +255,8 @@ node_kinds! {
     CtField,
     /// `using name: T`
     UsingField,
+    /// `..Schema` inside a `struct { ... }` body: (attrs | None, schema_expr).
+    FieldSplice,
     /// `name`, `name(A, B)`, `name = v`: (`Attrs` | None, name, payload `Tuple` | None, value | None).
     Variant,
     /// `extend T: A, B where c { items }`: (target, `Supers` | None, where | None, items...).

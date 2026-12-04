@@ -195,7 +195,9 @@ impl<'a> FnCx<'a> {
                         self.const_variant(lw, b, n, ty, *index, payload)
                     }
                     (EntityKind::Struct, Some(Header::Record(_)), CtValue::KeyPath(kp))
-                        if Some(entity) == self.s.well_known.key_path || Some(entity) == self.s.well_known.case_path =>
+                        if Some(entity) == self.s.well_known.key_path
+                            || Some(entity) == self.s.well_known.field_path
+                            || Some(entity) == self.s.well_known.case_path =>
                     {
                         match kp.as_ref() {
                             crate::comptime::value::CtKeyPath::Field { root, steps, .. } => {

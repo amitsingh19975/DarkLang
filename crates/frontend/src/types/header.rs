@@ -101,6 +101,17 @@ impl Variadic {
     }
 }
 
+/// A `..name: Schema` parameter pack expanded into `params[start..start + len]` on a [`FnHeader`].
+#[derive(Debug, Clone)]
+pub struct ParamPack {
+    pub name: IdentifierId,
+    pub decl: NodeId,
+    pub start: u16,
+    pub len: u16,
+    /// When the pack came directly from a concrete struct/tuple type (`..opts: WindowOpts`), its `TypeId`.
+    pub source_ty: Option<TypeId>,
+}
+
 #[derive(Debug)]
 pub struct Param {
     pub name: IdentifierId,
@@ -110,6 +121,10 @@ pub struct Param {
     /// For variadic parameters, this is the container type seen inside the function (`Slice(T)` or `FixedArray(T, N)`).
     pub ty: TypeId,
     pub default: Option<NodeId>,
+    /// File owning `default` when spliced from another file's schema (`None` means the function's own file).
+    pub default_file: Option<FileId>,
+    /// Compile-time value or quoted default synthesized by a `Schema` (`Default.of(...)` / `Default.code(...)`).
+    pub default_val: Option<crate::comptime::value::CtDefault>,
     /// `a: Integer`: the predicate its anonymous binder must satisfy (section 19).
     pub bound: Option<EntityId>,
     /// `x: $T`: the binder's name, which the rest of the signature uses.
@@ -121,6 +136,8 @@ pub struct Param {
 #[derive(Debug)]
 pub struct FnHeader {
     pub params: Vec<Param>,
+    /// Expanded `..name: Schema` parameter packs in this function's signature.
+    pub packs: Vec<ParamPack>,
     /// None when none is written (the unit type).
     pub result: Option<TypeId>,
     /// `-> in T`, `-> inout T`: a projection, a place in what the function borrows from (section 26).
@@ -215,17 +232,23 @@ pub struct Extern {
     pub pure: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Field {
     pub name: IdentifierId,
     pub ty: TypeId,
     pub default: Option<NodeId>,
+    /// File owning `default` when spliced from another file's schema (`None` means this record's own file).
+    pub default_file: Option<FileId>,
+    /// Compile-time value or quoted default synthesized by a `Schema`.
+    pub default_val: Option<crate::comptime::value::CtDefault>,
     /// `$name: T`: known at compile time.
     pub compile_time: bool,
     /// `using name: T`: its names are promoted.
     pub using: bool,
     /// `@private`: visible only within the declaring file/package.
     pub private: bool,
+    /// Granular field visibility (`Public`, `Package`, `File`).
+    pub visibility: crate::comptime::value::CtVisibility,
     /// Borrowed field mode (`allocator: in Allocator`), or `Mode::Default` for owned embedded fields.
     pub mode: Mode,
     /// `@compiler(X)`: the compiler's meaning of it.
@@ -241,6 +264,8 @@ pub struct RecordHeader {
     /// `@copy`: instances are trivially copyable.
     pub copy: bool,
     pub fields: Vec<Field>,
+    /// Unresolved `..Schema` field splices inside generic structs (expanded per concrete instance).
+    pub splices: Vec<NodeId>,
     /// True if any field is `using`, has `Type::Fn`, or is open (allows `member_call` to skip `field_type` in O(1)).
     pub has_fn_field: bool,
 }
@@ -347,6 +372,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         // a computed argument: checked as a function of no parameters whose body is the expression
         EntityKind::Comptime => Ok(Header::Function(FnHeader {
             params: Vec::new(),
+            packs: Vec::new(),
             result: None,
             result_mode: Mode::Default,
             body: Some(n),
@@ -373,14 +399,67 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let c = &f.s.common;
     let list = tree.child(func, 1);
     let mut params = Vec::new();
+    let mut packs = Vec::new();
     // binders written inside a parameter's type (`t: Tag($T)`): the function's parameters after its own, solved from
     // the argument's type at each call (section 19)
     let mut nested: Vec<IdentifierId> = Vec::new();
     let mut seen_variadic = false;
     // `fn.syntax`'s items are the forms table's, not parameters
     if tree.kind(list) == K::Params {
-        for (index, p) in tree.nodes(list).enumerate() {
+        for p in tree.nodes(list) {
+            let index = params.len();
             match tree.kind(p) {
+                // `ParamSplice`: `..pack: Schema` -> expands schema into real parameters and records a `ParamPack`.
+                K::ParamSplice => {
+                    let (_, _, name_node, schema_node) = tree.children4(p);
+                    if tree.kind(name_node) != K::Name {
+                        continue;
+                    }
+                    let pack_name = f.ident(env.file, name_node).0;
+                    let start = params.len() as u16;
+                    let schema = f.fold_schema(&env, schema_node)?;
+                    for fs in schema.fields.iter() {
+                        if params.iter().any(|existing: &Param| existing.name == fs.name) {
+                            let dup = f.s.stores.identifiers().get(fs.name).to_owned();
+                            let at = tree.span(p).start_index();
+                            f.problems.push(Located {
+                                file: env.file,
+                                at,
+                                problem: Problem::BadArguments {
+                                    what: format!("duplicate spliced parameter `{dup}`"),
+                                },
+                            });
+                            continue;
+                        }
+                        let (default, default_file, default_val) = match &fs.default {
+                            crate::comptime::value::CtDefault::None => (None, None, None),
+                            crate::comptime::value::CtDefault::Node { file, node } => (Some(*node), Some(*file), None),
+                            other => (None, None, Some(other.clone())),
+                        };
+                        let pmode = crate::comptime::schema::u8_to_mode(fs.mode);
+                        env.bind(fs.name, CtValue::Typed(fs.ty));
+                        params.push(Param {
+                            name: fs.name,
+                            kind: ParamKind::Run,
+                            mode: pmode,
+                            ty: fs.ty,
+                            default,
+                            default_file,
+                            default_val,
+                            bound: None,
+                            binder: None,
+                            variadic: None,
+                        });
+                    }
+                    let len = (params.len() as u16).saturating_sub(start);
+                    packs.push(ParamPack {
+                        name: pack_name,
+                        decl: p,
+                        start,
+                        len,
+                        source_ty: schema.root,
+                    });
+                }
                 // `Param`: (attrs | None, mode | None, name, type | None, default | None)
                 // `VariadicParam`: (attrs | None, mode | None, count | None, name, type | None, default | None)
                 K::Param | K::VariadicParam => {
@@ -539,7 +618,18 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                     if matches!(kind, ParamKind::Run | ParamKind::Pack) {
                         env.bind(name, CtValue::Typed(ty));
                     }
-                    params.push(Param { name, kind, mode, ty, default, bound, binder, variadic });
+                    params.push(Param {
+                        name,
+                        kind,
+                        mode,
+                        ty,
+                        default,
+                        default_file: None,
+                        default_val: None,
+                        bound,
+                        binder,
+                        variadic,
+                    });
                 }
                 // `%name: [mode] T`
                 K::IrParam => {
@@ -552,6 +642,8 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         mode: mode(f, env.file, tree.child(p, 1)),
                         ty,
                         default: None,
+                        default_file: None,
+                        default_val: None,
                         bound: None,
                         binder: None,
                         variadic: None,
@@ -567,29 +659,62 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let result_mode = mode(f, env.file, result_node);
     let result = match Some(result_node).filter(|&r| tree.kind(r) != K::None && !syntax) {
         // `-> in T`, `-> inout Writer`: a projection; its mode is the borrow's, its type `T`
+        // `-> some fn(A) -> R`: concrete value-closure opaque return type (`Type::SomeFn`)
         Some(r) => {
             let r_ty = if tree.kind(r) == K::WithMode { tree.child(r, 0) } else { r };
-            if holds_binder(tree, r_ty) {
+            let is_some_fn = tree.kind(r_ty) == K::SomeType && tree.kind(tree.child(r_ty, 0)) == K::FnType;
+            let fold_node = if is_some_fn { tree.child(r_ty, 0) } else { r_ty };
+            let raw_res = if holds_binder(tree, fold_node) {
                 f.binders = Some((e, std::mem::take(&mut nested)));
                 f.binder_base = NESTED_BINDERS;
                 f.generic = true;
-                let folded = f.ty(&env, r_ty);
+                let folded = f.ty(&env, fold_node);
                 f.generic = false;
                 f.binder_base = 0;
                 nested = f.binders.take().map(|(_, names)| names).unwrap_or_default();
-                collect_binders(f, env.file, r_ty, &mut nested);
+                collect_binders(f, env.file, fold_node, &mut nested);
                 for (k, &b) in nested.iter().enumerate() {
                     let index = NESTED_BINDERS + k as u16;
                     env.bind(b, CtValue::Type(f.s.types.intern(Type::Param { owner: e, index })));
                 }
                 match folded {
-                    Ok(t) => Some(t),
-                    Err(Stop::Generic) => Some(f.s.types.intern(Type::Dependent { owner: e, node: r_ty })),
+                    Ok(t) => t,
+                    Err(Stop::Generic) => f.s.types.intern(Type::Dependent { owner: e, node: fold_node }),
                     Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
-                    Err(_) => Some(f.s.types.error()),
+                    Err(_) => f.s.types.error(),
                 }
             } else {
-                Some(signature_type(f, &env, e, r_ty)?)
+                signature_type(f, &env, e, fold_node)?
+            };
+            if is_some_fn && let Type::Fn { params: fp, result: fr } = f.s.types.get(raw_res).clone() {
+                let any_generic = params.iter().any(|p| {
+                    p.binder.is_some()
+                        || p.bound.is_some()
+                        || matches!(p.kind, ParamKind::Const | ParamKind::Bake)
+                });
+                let sf_args: Box<[CtValue]> = if any_generic {
+                    params
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| {
+                            if p.binder.is_some()
+                                || p.bound.is_some()
+                                || matches!(f.s.types.get(p.ty), Type::Type)
+                            {
+                                CtValue::Type(f.s.types.intern(Type::Param { owner: e, index: i as u16 }))
+                            } else if matches!(p.kind, ParamKind::Const | ParamKind::Bake) {
+                                CtValue::Param { owner: e, index: i as u16 }
+                            } else {
+                                CtValue::Tuple(Box::new([]))
+                            }
+                        })
+                        .collect()
+                } else {
+                    Box::new([])
+                };
+                Some(f.s.types.intern(Type::SomeFn { owner: e, args: sf_args, params: fp, result: fr }))
+            } else {
+                Some(raw_res)
             }
         }
         None => None,
@@ -631,6 +756,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         });
     Ok(Header::Function(FnHeader {
         params,
+        packs,
         result,
         result_mode,
         body,
@@ -1103,7 +1229,40 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
     let tokens = f.tokens(env.file);
     let compiler = f.s.common.compiler;
     let mut fields = Vec::new();
+    let mut splices = Vec::new();
     for field in tree.nodes(rec).skip(2) {
+        if tree.kind(field) == K::FieldSplice {
+            let expr = tree.child(field, 1);
+            let saved_generic = f.generic;
+            f.generic = !params.is_empty();
+            let res = f.fold_schema(&env, expr);
+            f.generic = saved_generic;
+            match res {
+                Ok(sc) => {
+                    for fs in sc.fields.iter() {
+                        if fields.iter().any(|existing: &Field| existing.name == fs.name) {
+                            let dup = f.s.stores.identifiers().get(fs.name).to_owned();
+                            let at = tree.span(field).start_index();
+                            f.problems.push(Located {
+                                file: env.file,
+                                at,
+                                problem: Problem::BadArguments {
+                                    what: format!("duplicate spliced field `{dup}`"),
+                                },
+                            });
+                            continue;
+                        }
+                        fields.push(crate::comptime::schema::field_from_spec(fs));
+                    }
+                }
+                Err(Stop::Generic) => {
+                    splices.push(field);
+                }
+                Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                Err(Stop::Failed) => {}
+            }
+            continue;
+        }
         // (attrs | None, name, type, default | None)
         let (compile_time, using) = match tree.kind(field) {
             K::Field => (false, false),
@@ -1123,14 +1282,18 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
         let field_mode = mode(f, env.file, ty_node);
         let ty = f.ty_or_error(&env, ty_node)?;
         let attrs = tree.child(field, 0);
-        let private = has_node_flag_attr(tree, tokens, attrs, f.s.common.private);
+        let visibility = field_visibility(tree, tokens, attrs, f.s.common.private, f.s.common.file);
+        let private = visibility != crate::comptime::value::CtVisibility::Public;
         fields.push(Field {
             name: f.ident(env.file, name).0,
             ty,
             default: Some(tree.child(field, 3)).filter(|&d| tree.kind(d) != K::None),
+            default_file: None,
+            default_val: None,
             compile_time,
             using,
             private,
+            visibility,
             mode: field_mode,
             binding: tree.compiler_binding(tokens, attrs, compiler),
         });
@@ -1168,7 +1331,37 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
                 Type::Fn { .. } | Type::Param { .. } | Type::Dependent { .. } | Type::Deferred
             )
     });
-    Ok(Header::Record(RecordHeader { params, repr, variant, copy, fields, has_fn_field }))
+    Ok(Header::Record(RecordHeader { params, repr, variant, copy, fields, splices, has_fn_field }))
+}
+
+fn field_visibility(
+    tree: &crate::syntax::Tree,
+    tokens: &crate::syntax::Tokens,
+    attrs: NodeId,
+    private_id: IdentifierId,
+    file_id: IdentifierId,
+) -> crate::comptime::value::CtVisibility {
+    use crate::comptime::value::CtVisibility;
+    if tree.kind(attrs) != K::Attrs {
+        return CtVisibility::Public;
+    }
+    for attr in tree.nodes(attrs).filter(|&a| tree.kind(a) == K::Attr) {
+        let mut parts = tree.nodes(attr);
+        let Some(path) = parts.next() else { continue };
+        let Some(tok) = tree.token(path) else { continue };
+        if tokens.get_kind(tok) != Tok::Identifier || tokens.get_identifier(tok) != private_id {
+            continue;
+        }
+        if let Some(arg) = parts.next()
+            && let Some(atok) = tree.token(arg)
+            && tokens.get_kind(atok) == Tok::Identifier
+            && tokens.get_identifier(atok) == file_id
+        {
+            return CtVisibility::File;
+        }
+        return CtVisibility::Package;
+    }
+    CtVisibility::Public
 }
 
 /// `@repr(c)` / `@copy` / `enum($T: type): u8 { variants }`: its parameters, reprs, tag type, variant and variants with payload types.
@@ -1295,6 +1488,7 @@ fn is_copy_inner(
                 || Some(*entity) == s.well_known.slice
                 || Some(*entity) == s.well_known.default_string
                 || Some(*entity) == s.well_known.key_path
+                || Some(*entity) == s.well_known.field_path
                 || Some(*entity) == s.well_known.case_path
             {
                 return true;
@@ -1598,7 +1792,18 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             let bound_ty = variadic.map_or(ty, Variadic::elem);
             env.bind(b, CtValue::Type(bound_ty));
         }
-        params.push(Param { name: p.name, kind: p.kind, mode: p.mode, ty, default: p.default, bound: None, binder: p.binder, variadic });
+        params.push(Param {
+            name: p.name,
+            kind: p.kind,
+            mode: p.mode,
+            ty,
+            default: p.default,
+            default_file: p.default_file,
+            default_val: p.default_val.clone(),
+            bound: None,
+            binder: p.binder,
+            variadic,
+        });
     }
     let result = match g.result {
         Some(r) => Some(match s.types.get(r) {
@@ -1612,6 +1817,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
     };
     Ok(Header::Function(FnHeader {
         params,
+        packs: g.packs.clone(),
         result,
         result_mode: g.result_mode,
         body: g.body,

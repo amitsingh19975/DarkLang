@@ -255,7 +255,7 @@ extend Code {
     /// # Examples
     ///
     /// ```dark ignore
-    /// expr := Code.parse("1 + 2".bytes)
+    /// expr := Code.parse("1 + 2".asBytes())
     /// assert(expr.isExpr())
     /// ```
     @compiler(Code.parse)
@@ -269,7 +269,7 @@ extend Code {
     /// expr := Code.parse("1 + 2")
     /// assert(expr.isExpr())
     /// ```
-    parse :: fn(s: str) -> Code = Code.parse(s.bytes)
+    parse :: fn(s: str) -> Code = Code.parse(s.asBytes())
 
     /// Returns the child statements of a block code fragment.
     ///

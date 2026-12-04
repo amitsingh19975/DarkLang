@@ -8,7 +8,7 @@ use super::side::NodeState;
 use super::{Checker, Problem, Val, Visit};
 use crate::comptime::fold::{Env, Folder, Problem as FoldProblem, Stop};
 use crate::comptime::value::{CtKeyPath, CtValue, KeyPathStep};
-use crate::ids::{EntityId, FileId, TypeId};
+use crate::ids::{EntityId, TypeId};
 use crate::names::scope::{Lookup, Offered, offered_fast, suggest};
 use crate::syntax::{NodeId, NodeKind as K, Tok};
 use crate::types::header::{Header, ParamKind, RecordHeader};
@@ -33,6 +33,25 @@ impl<'a> Checker<'a> {
             },
             _ => None,
         }
+    }
+
+    /// Extracts `Root` if `ty` is `FieldPath(Root)`.
+    pub(super) fn field_path_parts(&self, ty: TypeId) -> Option<TypeId> {
+        let fp = self.s.well_known.field_path?;
+        match self.s.types.get(ty) {
+            Type::Nominal { entity, args } if *entity == fp => match &args[..] {
+                [CtValue::Type(r)] => Some(*r),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether `kp_ty` (`KeyPath(Root, Value)`) coerces to `expected` (`FieldPath(Root)`).
+    pub(super) fn keypath_coerces_to_field_path(&self, kp_ty: TypeId, expected: TypeId) -> bool {
+        let Some((root, _)) = self.keypath_parts(kp_ty) else { return false };
+        let Some(exp_root) = self.field_path_parts(expected) else { return false };
+        root == exp_root || exp_root == self.s.types.deferred()
     }
 
     /// Extracts `(Root, Sig)` if `ty` is `MemberPath(Root, Sig)`.
@@ -77,6 +96,7 @@ impl<'a> Checker<'a> {
             return true;
         }
         self.keypath_parts(expected).is_some()
+            || self.field_path_parts(expected).is_some()
             || self.member_path_parts(expected).is_some()
             || self.case_path_parts(expected).is_some()
             || matches!(self.s.types.get(expected), Type::Fn { params, .. } if params.len() == 1)
@@ -153,6 +173,8 @@ impl<'a> Checker<'a> {
         }
         let inferred_root = if let Some((r, _)) = self.keypath_parts(expected) {
             r
+        } else if let Some(r) = self.field_path_parts(expected) {
+            r
         } else if let Some((r, _)) = self.member_path_parts(expected) {
             r
         } else if let Some((r, _)) = self.case_path_parts(expected) {
@@ -174,6 +196,10 @@ impl<'a> Checker<'a> {
             self.check_keypath_not_packed(n, root, steps)?;
         }
         self.side.set_keypath(n, ct);
+        if self.keypath_coerces_to_field_path(kp_ty, expected) {
+            self.side.set(n, NodeState::Done, Some(expected));
+            return Ok(());
+        }
         self.side.set(n, NodeState::Done, Some(kp_ty));
 
         if kp_ty == expected || self.keypath_coerces_to_fn(kp_ty, expected) {
@@ -525,7 +551,7 @@ impl<'a> Checker<'a> {
         Ok((ty, CtKeyPath::Field { root, value: cur, steps: steps.into_boxed_slice() }))
     }
 
-    /// Finds field `name` on struct `owner` (directly or through `using` fields), checking `@private` visibility.
+    /// Finds field `name` on struct `owner` (directly or through `using` fields), checking `@private` / `@private(file)`.
     fn find_record_field(
         &mut self,
         owner: EntityId,
@@ -534,23 +560,19 @@ impl<'a> Checker<'a> {
         name: IdentifierId,
         at: NodeId,
     ) -> Result<Option<(SmallVec<[KeyPathStep; 2]>, TypeId)>, Visit> {
-        let owner_file: FileId = self.s.entities.get(owner).file;
-        if let Some(f) = h.fields.iter().find(|f| f.name == name) {
-            if f.private && owner_file != self.walk.file {
-                let ids = self.s.stores.identifiers();
-                let fname = ids.get(name).to_string();
-                let ty_name = self.ty_name(self.s.types.intern(Type::Nominal { entity: owner, args: args.into() }));
-                let p = Problem::NoField { name: fname.clone(), ty: ty_name, suggestion: None }
-                    .help(format!("field `{fname}` is `@private` and cannot be referenced by a key path outside its declaring file"));
-                return self.problem(at, p);
+        let fields = self.record_fields_of(owner, h, args)?;
+        if let Some(f) = fields.iter().find(|f| f.name == name) {
+            if !self.field_visible(owner, f.visibility) {
+                let ty = self.s.types.intern(Type::Nominal { entity: owner, args: args.into() });
+                return self.problem(at, self.private_field_problem(ty, name, f.visibility));
             }
             let fty = self.subst(f.ty, owner, args);
             let mut path = SmallVec::new();
             path.push(KeyPathStep::Field(f.name));
             return Ok(Some((path, fty)));
         }
-        for f in h.fields.iter().filter(|f| f.using) {
-            if f.private && owner_file != self.walk.file {
+        for f in fields.iter().filter(|f| f.using) {
+            if !self.field_visible(owner, f.visibility) {
                 continue;
             }
             let sub_ty = self.subst(f.ty, owner, args);

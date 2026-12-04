@@ -6,13 +6,20 @@ use smallvec::SmallVec;
 use super::side::{NodeState, Resolution};
 use super::{Checker, Problem, Val, Visit};
 use crate::comptime::fold::Problem as FoldProblem;
-use crate::comptime::value::CtValue;
+use crate::comptime::value::{CtValue, CtVisibility};
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::names::scope::{Lookup, Offered, offered_fast, suggest};
 use crate::syntax::{NodeId, NodeKind as K, Tok};
 use crate::types::header::{Header, Mode, RecordHeader};
 use crate::types::ty::Type;
 use crate::units::entity::{EntityKind, Import};
+
+/// Result of looking up a named field on a struct/union (including `using` fields) with visibility checking.
+pub(super) enum FieldLookup {
+    Found(TypeId),
+    Private { vis: CtVisibility },
+    Missing,
+}
 
 impl<'a> Checker<'a> {
     /// `.name` as written: its name.
@@ -109,26 +116,128 @@ impl<'a> Checker<'a> {
         crate::types::subst::subst(self.s, ty, owner, args)
     }
 
-    /// The type of the field `name` of a value of type `t`: none when `t` has no such field.
-    pub(super) fn field_type(&self, t: TypeId, name: IdentifierId) -> Result<Option<TypeId>, Visit> {
-        let Some((owner, h, args)) = self.record_of(t)? else { return Ok(None) };
-        if let Some(f) = h.fields.iter().find(|f| f.name == name) {
-            return Ok(Some(self.subst(f.ty, owner, args)));
+    /// Concrete fields of record `owner` instantiated with `args` (expanding any deferred generic `..Schema` splices).
+    pub(super) fn record_fields_of(
+        &self,
+        owner: EntityId,
+        h: &'a RecordHeader,
+        args: &[CtValue],
+    ) -> Result<std::borrow::Cow<'a, [crate::types::header::Field]>, Visit> {
+        match self.s.resolve_record_fields_cached(self.stages, owner, args, h) {
+            Ok(fields) => Ok(fields),
+            Err(crate::comptime::fold::Stop::Wait(k)) => Err(Visit::Wait(k)),
+            Err(_) => Ok(std::borrow::Cow::Borrowed(&h.fields)),
         }
-        // a `using` field's names are this struct's too (Jai's `using`): the field stays nested
-        for f in h.fields.iter().filter(|f| f.using) {
-            if let Some(ty) = self.field_type(self.subst(f.ty, owner, args), name)? {
-                return Ok(Some(ty));
-            }
-        }
-        Ok(None)
     }
 
-    /// The field of the struct `t` closest to `name`.
+    /// Whether a field on record `owner` with visibility `vis` is accessible from `self.walk.file`.
+    #[inline]
+    pub(super) fn field_visible(&self, owner: EntityId, vis: CtVisibility) -> bool {
+        match vis {
+            CtVisibility::Public => true,
+            CtVisibility::Package => {
+                let owner_file = self.s.entities.get(owner).file;
+                self.s.sources.get(owner_file).package == self.s.sources.get(self.walk.file).package
+            }
+            CtVisibility::File => self.s.entities.get(owner).file == self.walk.file,
+        }
+    }
+
+    #[inline]
+    pub(super) fn private_field_scope(vis: CtVisibility) -> &'static str {
+        match vis {
+            CtVisibility::File => "file",
+            CtVisibility::Package | CtVisibility::Public => "package",
+        }
+    }
+
+    pub(super) fn private_field_problem(&self, ty: TypeId, name: IdentifierId, vis: CtVisibility) -> Problem {
+        let fname = self.s.stores.identifiers().get(name).to_string();
+        let ty_name = self.ty_name(ty);
+        let scope = Self::private_field_scope(vis);
+        let attr = match vis {
+            CtVisibility::File => "`@private(file)`",
+            _ => "`@private`",
+        };
+        Problem::PrivateField(format!("field `{fname}` of `{ty_name}` is private to its {scope}"))
+            .help(format!("{attr} keeps this field inaccessible outside its declaring {scope}"))
+    }
+
+    /// Ensures splicing a struct value (`..val` in a call or struct literal) does not read inaccessible private fields.
+    pub(super) fn check_splice_source_visible(&mut self, at: NodeId, ty: TypeId) -> Result<(), Visit> {
+        let Some((owner, h, args)) = self.record_of(ty)? else {
+            return Ok(());
+        };
+        let fields = self.record_fields_of(owner, h, args)?;
+        if let Some(f) = fields.iter().find(|f| !f.compile_time && !self.field_visible(owner, f.visibility)) {
+            let fname = self.s.stores.identifiers().get(f.name).to_string();
+            let ty_name = self.ty_name(ty);
+            let scope = Self::private_field_scope(f.visibility);
+            return self.problem(
+                at,
+                Problem::PrivateField(format!(
+                    "cannot splice `{ty_name}`: field `{fname}` is private to its {scope}"
+                )),
+            );
+        }
+        Ok(())
+    }
+
+    /// Looks up the field `name` on `t` (directly or through `using` fields), enforcing `@private` / `@private(file)`.
+    pub(super) fn field_lookup(&self, t: TypeId, name: IdentifierId) -> Result<FieldLookup, Visit> {
+        let Some((owner, h, args)) = self.record_of(t)? else { return Ok(FieldLookup::Missing) };
+        let fields = self.record_fields_of(owner, h, args)?;
+        if let Some(f) = fields.iter().find(|f| f.name == name) {
+            return if self.field_visible(owner, f.visibility) {
+                Ok(FieldLookup::Found(self.subst(f.ty, owner, args)))
+            } else {
+                Ok(FieldLookup::Private { vis: f.visibility })
+            };
+        }
+        // a `using` field's names are this struct's too (Jai's `using`): the field stays nested
+        let mut private_hit: Option<CtVisibility> = None;
+        for f in fields.iter().filter(|f| f.using) {
+            match self.field_lookup(self.subst(f.ty, owner, args), name)? {
+                FieldLookup::Found(ty) => {
+                    if self.field_visible(owner, f.visibility) {
+                        return Ok(FieldLookup::Found(ty));
+                    }
+                    private_hit.get_or_insert(f.visibility);
+                }
+                FieldLookup::Private { vis } => {
+                    private_hit.get_or_insert(vis);
+                }
+                FieldLookup::Missing => {}
+            }
+        }
+        Ok(match private_hit {
+            Some(vis) => FieldLookup::Private { vis },
+            None => FieldLookup::Missing,
+        })
+    }
+
+    /// The type of the visible field `name` of a value of type `t`: none when `t` has no such visible field.
+    pub(super) fn field_type(&self, t: TypeId, name: IdentifierId) -> Result<Option<TypeId>, Visit> {
+        match self.field_lookup(t, name)? {
+            FieldLookup::Found(ty) => Ok(Some(ty)),
+            FieldLookup::Private { .. } | FieldLookup::Missing => Ok(None),
+        }
+    }
+
+    /// The visible field of the struct `t` closest to `name`.
     fn no_field(&self, t: TypeId, name: IdentifierId) -> Option<String> {
         let ids = self.s.stores.identifiers();
         match self.record_of(t) {
-            Ok(Some((_, h, _))) => suggest(ids.get(name), h.fields.iter().map(|f| ids.get(f.name))),
+            Ok(Some((owner, h, args))) => {
+                let fields = self.record_fields_of(owner, h, args).ok()?;
+                suggest(
+                    ids.get(name),
+                    fields
+                        .iter()
+                        .filter(|f| self.field_visible(owner, f.visibility))
+                        .map(|f| ids.get(f.name)),
+                )
+            }
             _ => None,
         }
     }
@@ -227,9 +336,24 @@ impl<'a> Checker<'a> {
             }
         }
         // Own fields come first (`p.x`, or `self.raw` in `Ptr`'s methods): return immediately on hit (one lookup, no auto_deref).
-        match self.field_type(ty, name) {
-            Ok(Some(f)) => return Visit::Done(f),
-            Ok(None) => {}
+        // If an own field exists but is private (e.g. `Ptr.raw`), only step through `auto_deref` when the pointee
+        // actually exposes a field of that name (so `p: Ptr(i64); p.raw` reports `E331` instead of `E294`).
+        match self.field_lookup(ty, name) {
+            Ok(FieldLookup::Found(f)) => return Visit::Done(f),
+            Ok(FieldLookup::Private { vis }) => {
+                let pointee_has_field = match self.pointee(ty) {
+                    Some(pt) => match self.field_lookup(pt, name) {
+                        Ok(FieldLookup::Found(_)) => true,
+                        Ok(_) => false,
+                        Err(v) => return v,
+                    },
+                    None => false,
+                };
+                if !pointee_has_field {
+                    return self.report(field, self.private_field_problem(ty, name, vis));
+                }
+            }
+            Ok(FieldLookup::Missing) => {}
             Err(v) => return v,
         }
         let derefed = match self.auto_deref(n, ty) {
@@ -248,11 +372,14 @@ impl<'a> Checker<'a> {
         {
             return Visit::Done(self.s.types.deferred());
         }
-        // Only re-check `field_type` if `auto_deref` actually stepped through a pointer.
+        // Only re-check `field_lookup` if `auto_deref` actually stepped through a pointer.
         if derefed != ty {
-            match self.field_type(derefed, name) {
-                Ok(Some(f)) => return Visit::Done(f),
-                Ok(None) => {}
+            match self.field_lookup(derefed, name) {
+                Ok(FieldLookup::Found(f)) => return Visit::Done(f),
+                Ok(FieldLookup::Private { vis }) => {
+                    return self.report(field, self.private_field_problem(derefed, name, vis));
+                }
+                Ok(FieldLookup::Missing) => {}
                 Err(v) => return v,
             }
         }
@@ -353,6 +480,7 @@ impl<'a> Checker<'a> {
             let found = self.ty_name(ty);
             return self.problem(n, Problem::Mismatch { expected: "a struct".into(), found });
         };
+        let rec_fields = self.record_fields_of(owner, h, args)?;
         // every value first: a wait comes before any report
         let t = self.tree;
         let mut given = SmallVec::<[(IdentifierId, NodeId, NodeId, Val); 4]>::new();
@@ -371,9 +499,16 @@ impl<'a> Checker<'a> {
             given.push((self.tokens.get_identifier(at), name_node, value, self.value(value)?));
         }
         let mut failed = false;
+        let mut reported_private = false;
         for &(name, name_node, value, v) in &given {
-            match h.fields.iter().find(|f| f.name == name) {
+            match rec_fields.iter().find(|f| f.name == name) {
                 Some(f) => {
+                    if !self.field_visible(owner, f.visibility) {
+                        self.report(name_node, self.private_field_problem(ty, name, f.visibility));
+                        failed = true;
+                        reported_private = true;
+                        continue;
+                    }
                     let fty = self.subst(f.ty, owner, args);
                     match self.fit(value, v, fty) {
                         Ok(()) => {
@@ -398,24 +533,117 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        // Strict Rust-style privacy: if the struct has any inaccessible runtime field (even with a default),
+        // external struct literals and `..base` updates are forbidden — use a constructor in its declaring scope.
+        if !reported_private
+            && let Some(priv_f) = rec_fields
+                .iter()
+                .find(|f| !f.compile_time && !self.field_visible(owner, f.visibility))
+        {
+            let fname = self.s.stores.identifiers().get(priv_f.name).to_string();
+            let ty_name = self.ty_name(ty);
+            let scope = Self::private_field_scope(priv_f.visibility);
+            let p = Problem::PrivateField(format!(
+                "cannot construct `{ty_name}` directly: field `{fname}` is private to its {scope}"
+            ))
+            .help(format!(
+                "construct `{ty_name}` via a public constructor in its declaring {scope}"
+            ));
+            self.report(n, p);
+            failed = true;
+        }
+        let mut base_covered: SmallVec<[IdentifierId; 8]> = SmallVec::new();
+        let mut same_type_base = false;
         if let Some((value, v)) = base {
-            match self.fit(value, v, ty) {
-                Ok(()) => {
-                    if let Err(v) = self.check_not_pinned_move(value, ty) {
-                        match v {
-                            Visit::Wait(_) | Visit::Blocked => return Err(v),
-                            _ => failed = true,
+            // Cross-type by-name splice (`..pack` from `..pub: Public(Self)`, named tuple, or another struct):
+            let cross_fields: Option<SmallVec<[(IdentifierId, TypeId); 8]>> = match v {
+                Val::Typed(bty) if bty != ty && bty != self.s.types.error() && bty != self.s.types.deferred() => {
+                    match self.s.types.get(bty).clone() {
+                        Type::Tuple { elems, names } if names.len() == elems.len() && !names.is_empty() => {
+                            Some(names.iter().copied().zip(elems.iter().copied()).collect())
+                        }
+                        Type::Nominal { .. } => {
+                            if let Some((b_owner, b_h, b_args)) = self.record_of(bty)? {
+                                let bf = self.record_fields_of(b_owner, b_h, b_args)?;
+                                if let Some(pf) = bf
+                                    .iter()
+                                    .find(|f| !f.compile_time && !self.field_visible(b_owner, f.visibility))
+                                {
+                                    let fname = self.s.stores.identifiers().get(pf.name).to_string();
+                                    let bty_name = self.ty_name(bty);
+                                    let scope = Self::private_field_scope(pf.visibility);
+                                    self.report(
+                                        value,
+                                        Problem::PrivateField(format!(
+                                            "cannot splice `{bty_name}`: field `{fname}` is private to its {scope}"
+                                        )),
+                                    );
+                                    failed = true;
+                                }
+                                Some(
+                                    bf.iter()
+                                        .filter(|f| !f.compile_time)
+                                        .map(|f| (f.name, self.subst(f.ty, b_owner, b_args)))
+                                        .collect(),
+                                )
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(spliced) = cross_fields {
+                for (sname, sty) in spliced {
+                    match rec_fields.iter().find(|f| f.name == sname) {
+                        Some(f) => {
+                            if !given.iter().any(|g| g.0 == sname) {
+                                let expected_fty = self.subst(f.ty, owner, args);
+                                if !self.fits(Val::Typed(sty), expected_fty) {
+                                    let (expected, found) = (self.ty_name(expected_fty), self.ty_name(sty));
+                                    self.report(value, Problem::Mismatch { expected, found });
+                                    failed = true;
+                                }
+                            }
+                            base_covered.push(sname);
+                        }
+                        None => {
+                            // No silent drops: every spliced field must exist on the target struct.
+                            let p = self.no_field_problem(ty, sname);
+                            self.report(value, p);
+                            failed = true;
                         }
                     }
                 }
-                // a wait (a header not made yet) or a node not checked yet: resumed, not failed
-                Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
-                Err(_) => failed = true,
+            } else {
+                same_type_base = true;
+                match self.fit(value, v, ty) {
+                    Ok(()) => {
+                        if let Err(v) = self.check_not_pinned_move(value, ty) {
+                            match v {
+                                Visit::Wait(_) | Visit::Blocked => return Err(v),
+                                _ => failed = true,
+                            }
+                        }
+                    }
+                    // a wait (a header not made yet) or a node not checked yet: resumed, not failed
+                    Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
+                    Err(_) => failed = true,
+                }
             }
         }
-        if base.is_none() {
-            for f in &h.fields {
-                if f.default.is_none() && !given.iter().any(|g| g.0 == f.name) {
+        if !same_type_base {
+            for f in rec_fields.iter() {
+                if f.compile_time || !self.field_visible(owner, f.visibility) {
+                    continue;
+                }
+                let has_default = f.default.is_some() || f.default_val.is_some();
+                if !has_default
+                    && !given.iter().any(|g| g.0 == f.name)
+                    && !base_covered.contains(&f.name)
+                {
                     let field = self.s.stores.identifiers().get(f.name).to_string();
                     let ty = self.ty_name(ty);
                     let help = format!(
@@ -442,6 +670,29 @@ impl<'a> Checker<'a> {
                             Val::Typed(ty) => Ok(ty),
                             _ => Err(Visit::Error),
                         },
+                        K::CaptureItem => {
+                            let (mode_node, _, init_node) = t.children3(decl);
+                            let mode_txt = (t.kind(mode_node) != K::None)
+                                .then(|| t.token(mode_node).map(|tok| self.tokens.get_token_text(tok)))
+                                .flatten();
+                            let writable = t.kind(init_node) != K::None
+                                || matches!(mode_txt.as_deref(), Some("inout" | "&" | "move"));
+                            if writable {
+                                match self.value(n)? {
+                                    Val::Typed(ty) => Ok(ty),
+                                    _ => Err(Visit::Error),
+                                }
+                            } else {
+                                let text = self.text(n);
+                                return self.problem(
+                                    n,
+                                    Problem::ClosureModeViolation(format!(
+                                        "cannot mutate read-only captured variable `{text}`"
+                                    ))
+                                    .help(format!("capture `{text}` as `&{text}` / `inout {text}` (to mutate the outer variable) or `move {text}` (to mutate a private copy)")),
+                                );
+                            }
+                        }
                         K::PatBind
                             if t.kind(t.child(decl, 0)) == K::Mode
                                 && t.token(t.child(decl, 0))
@@ -504,26 +755,58 @@ impl<'a> Checker<'a> {
                 }
             }
             K::Member => {
-                // through a pointer the pointee is written, whatever holds the pointer
+                // `args.x` where `args` is a `K::ParamSplice` pack and `x` is an `inout`/`out` parameter in that pack
+                let base_node = t.child(n, 0);
                 let field = t.child(n, 1);
-                let base = match self.value(t.child(n, 0))? {
-                    Val::Typed(ty)
-                        if self.pointee(ty).is_some()
-                            && t.token(field).is_some_and(|at| {
-                                !matches!(self.field_type(ty, self.tokens.get_identifier(at)), Ok(Some(_)))
-                            }) =>
-                    {
-                        self.auto_deref(n, ty)?
+                if t.kind(base_node) == K::Name
+                    && let Some(bat) = t.token(base_node)
+                    && let Some(decl) = t.local(self.tokens.get_identifier(bat), base_node)
+                    && t.kind(decl) == K::ParamSplice
+                    && let Some(pack) = self.header.packs.iter().find(|pk| pk.decl == decl)
+                    && let Some(fat) = t.token(field)
+                {
+                    let fname = self.tokens.get_identifier(fat);
+                    let start = pack.start as usize;
+                    let end = (start + pack.len as usize).min(self.header.params.len());
+                    if let Some(p) = self.header.params[start..end].iter().find(|p| p.name == fname) {
+                        if matches!(p.mode, Mode::Inout | Mode::Out) {
+                            return Ok(p.ty);
+                        }
+                        return self.problem(n, Problem::NotAssignable(self.text(n)));
                     }
-                    _ => self.place(t.child(n, 0))?,
+                }
+                // through a pointer the pointee is written, whatever holds the pointer
+                let mut own_private: Option<(TypeId, CtVisibility)> = None;
+                let base = match self.value(base_node)? {
+                    Val::Typed(ty) if self.pointee(ty).is_some() => {
+                        let own = t
+                            .token(field)
+                            .map(|at| self.field_lookup(ty, self.tokens.get_identifier(at)))
+                            .transpose()?;
+                        match own {
+                            Some(FieldLookup::Found(_)) => self.place(base_node)?,
+                            Some(FieldLookup::Private { vis }) => {
+                                own_private = Some((ty, vis));
+                                self.auto_deref(n, ty)?
+                            }
+                            _ => self.auto_deref(n, ty)?,
+                        }
+                    }
+                    _ => self.place(base_node)?,
                 };
                 if let Some(r) = self.tuple_field(base, field) {
                     return r;
                 }
                 let name = self.tokens.get_identifier(t.token(field).expect("a name"));
-                match self.field_type(base, name)? {
-                    Some(ty) => Ok(ty),
-                    None => {
+                match self.field_lookup(base, name)? {
+                    FieldLookup::Found(ty) => Ok(ty),
+                    FieldLookup::Private { vis } => {
+                        self.problem(field, self.private_field_problem(base, name, vis))
+                    }
+                    FieldLookup::Missing => {
+                        if let Some((pty, vis)) = own_private {
+                            return self.problem(field, self.private_field_problem(pty, name, vis));
+                        }
                         let p = self.no_field_problem(base, name);
                         self.problem(field, p)
                     }

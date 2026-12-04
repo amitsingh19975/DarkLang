@@ -1,0 +1,436 @@
+//! End-to-end tests for refined closures (item 1.4):
+//! - Swift-style explicit capture lists `{ [move x, in y, &z, n = expr, ..] ... }` with C++ closed semantics (`E328`)
+//! - Capture mutability enforcement via existing `in` / `inout` / `move` modes (`E329`)
+//! - Escape analysis & `@copy` auto-copy (`E330`)
+//! - Concrete zero-heap escaping value closures (`-> some fn(A) -> R`), direct monomorphic calls, stateful env mutation,
+//!   and coercion to non-escaping borrowed `fn(A) -> R` / `inout fn(A) -> R`
+//! - Thin 8-byte C function pointers (`cc = .c` callbacks)
+
+use dark_lang_diagnostics::consumer::StringConsumer;
+use dark_lang_dil::vm::{Value, Vm};
+use dark_lang_frontend::ids::EntityId;
+use dark_lang_frontend::lower::lower;
+use dark_lang_frontend::sched::Outcome;
+use dark_lang_frontend::session::Frontend;
+use dark_lang_frontend::units::entity::EntityKind;
+use dark_lang_frontend::units::{EntityStage, FileStage, UnitId};
+use dark_lang_frontend::workspace::Workspace;
+
+fn compile(src: &str) -> (Result<(dark_lang_dil::builder::Built, String), String>, String) {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    fe.set_workspace(Workspace::core(core));
+    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .expect("the core library");
+    let app = fe.add_package("app");
+    let file = fe.add_file(app, "main.dk", src);
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == file
+                && matches!(entity.kind, EntityKind::Function(_))
+                && entity.name.is_some_and(|n| fe.session.stores.identifiers().get(n) == "main")
+        })
+        .expect("`main` declared");
+    let lowered = lower(&mut fe, &[main]);
+    let report = consumer.take();
+    let res = lowered.map(|p| (p.built, p.roots[0].1.clone()));
+    (res, report)
+}
+
+fn check_only(src: &str) -> String {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    fe.set_workspace(Workspace::core(core));
+    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .expect("the core library");
+    let app = fe.add_package("app");
+    let file = fe.add_file(app, "main.dk", src);
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
+    let fns: Vec<_> = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .filter(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == file && matches!(entity.kind, EntityKind::Function(_))
+        })
+        .map(|f| fe.key(UnitId::Entity(f), EntityStage::Body))
+        .collect();
+    let _ = fe.run(&fns);
+    consumer.take()
+}
+
+fn run(src: &str, args: &[Value]) -> (Value, String) {
+    let (built, report) = compile(src);
+    assert!(report.is_empty(), "unexpected diagnostics:\n{report}");
+    let (built, main) = built.expect("lowering succeeded");
+    let ir_text = built.text();
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&built).unwrap_or_else(|e| panic!("VM load failed: {e}\nIR:\n{ir_text}"));
+    let val = vm.call(&main, args).unwrap_or_else(|e| panic!("VM call failed: {e}\nIR:\n{ir_text}"));
+    (val, ir_text)
+}
+
+#[test]
+fn explicit_capture_lists_parse_check_and_run() {
+    let src = "\
+use core.base
+use core.ops
+
+apply :: fn(x: i64, f: fn(i64) -> i64) -> i64 = f(x)
+applyMut :: fn(x: i64, f: inout fn(i64) -> ()) { f(x) }
+
+main :: fn() -> i64 {
+    // 1. Captureless `{ [] ... }`
+    a := apply(10, { [] |x: i64| x + 1 })
+
+    // 2. Bare `[k]` snapshots `@copy` value (subsequent mutation to outer `k` does NOT affect closure)
+    k := 5i64
+    snap := { [k] |x: i64| x + k }
+    k = 999
+    b := apply(10, snap)
+
+    // 3. Explicit `[in v]` borrows outer variable (sees later outer updates while non-escaping)
+    v := 3i64
+    borrowed := { [in v] |x: i64| x + v }
+    v = 7
+    c := apply(10, borrowed)
+
+    // 4. Explicit `[&sum]` and `[inout sum]` mutate outer local
+    sum := 0i64
+    applyMut(12, { [&sum] |x: i64| sum = sum + x })
+    applyMut(8, { [inout sum] |x: i64| sum = sum + x })
+
+    // 5. Capture initializer `[n = base * 2 + 1]` + shadowing `[base = base + 10]` + `$0` shorthand
+    base := 4i64
+    d := apply(10, { [n = base * 2 + 1] $0 + n })
+    e := apply(1, { [base = base + 10] $0 + base })
+
+    // 6. `[.., n = base + 5]` opts back into default capture for unlisted locals
+    other := 2i64
+    f := apply(1, { [.., n = base + 5] |x: i64| x + n + other })
+
+    // 7. `{ [1, 2, 3] }` still parses as an array literal block (no grammar ambiguity!)
+    arr := { [1i64, 2i64, 3i64] }
+    g := arr[0] + arr[1] + arr[2]
+
+    // a=11, b=15, c=17, sum=20, d=19, e=15, f=12, g=6 => total = 115
+    return a + b + c + sum + d + e + f + g
+}
+";
+    let (val, _ir) = run(src, &[]);
+    assert_eq!(val, Value::Int(115));
+}
+
+#[test]
+fn closed_capture_list_and_duplicate_diagnostics_e328() {
+    let src = "\
+use core.base
+use core.ops
+
+apply :: fn(x: i64, f: fn(i64) -> i64) -> i64 = f(x)
+
+badEmpty :: fn() -> i64 {
+    outer := 5i64
+    return apply(1, { [] |x: i64| x + outer })
+}
+
+badUnlisted :: fn() -> i64 {
+    a := 1i64
+    b := 2i64
+    return apply(1, { [a] |x: i64| x + a + b })
+}
+
+badDup :: fn() -> i64 {
+    a := 1i64
+    return apply(1, { [a, a] |x: i64| x + a })
+}
+
+badOut :: fn() -> i64 {
+    a := 1i64
+    return apply(1, { [out a] |x: i64| x + a })
+}
+
+badModeInit :: fn() -> i64 {
+    a := 1i64
+    return apply(1, { [move n = a + 1] |x: i64| x + n })
+}
+";
+    let report = check_only(src);
+    assert!(report.contains("E328"), "expected E328 diagnostics, got:\n{report}");
+    assert!(report.contains("cannot capture `outer`"), "expected captureless error:\n{report}");
+    assert!(report.contains("cannot capture `b`"), "expected unlisted capture error:\n{report}");
+    assert!(report.contains("duplicate capture `a`"), "expected duplicate capture error:\n{report}");
+    assert!(report.contains("`out` is not a valid closure capture mode"), "expected bad out capture:\n{report}");
+    assert!(report.contains("capture initializer"), "expected bad mode+init error:\n{report}");
+}
+
+#[test]
+fn closure_mode_enforcement_in_inout_move_e329() {
+    // Diagnostics: mutating closure passed to `in fn`, consuming closure passed to `in`/`inout fn`.
+    let bad = "\
+use core.base
+use core.ops
+
+Token :: struct { id: i64 }
+
+consume :: fn(t: move Token) -> i64 = t.id
+readOnly :: fn(x: i64, f: in fn(i64) -> ()) { f(x) }
+runIn :: fn(f: in fn() -> i64) -> i64 = f()
+runInout :: fn(f: inout fn() -> i64) -> i64 = f()
+
+badMutIn :: fn() -> i64 {
+    sum := 0i64
+    readOnly(10, { sum = sum + $0 })
+    return sum
+}
+
+badNamedMutIn :: fn() -> i64 {
+    sum := 0i64
+    cb := { |x: i64| sum = sum + x }
+    readOnly(10, cb)
+    return sum
+}
+
+badMoveIn :: fn() -> i64 {
+    tok := Token.{ id = 7 }
+    return runIn({ consume(move tok) })
+}
+
+badMoveInout :: fn() -> i64 {
+    tok := Token.{ id = 9 }
+    return runInout({ consume(move tok) })
+}
+";
+    let report = check_only(bad);
+    let e329_count = report.matches("E329").count();
+    assert!(
+        e329_count >= 4,
+        "expected at least 4 E329 errors (got {e329_count}):\n{report}"
+    );
+
+    // Valid execution: inline closure on `inout fn` (no `&`), named closure with `&cb`,
+    // consuming closure on `move fn`, and `arr.forEach { ... }`.
+    let good = "\
+use core.base
+use core.ops
+use core.iter
+
+Token :: struct { id: i64 }
+
+consume :: fn(t: move Token) -> i64 = t.id
+applyMut :: fn(x: i64, f: inout fn(i64) -> ()) { f(x) }
+runOnce :: fn(f: move fn() -> i64) -> i64 = f()
+
+main :: fn() -> i64 {
+    sum := 0i64
+    // Inline closure literal on `inout fn` omits `&`
+    applyMut(10, { sum = sum + $0 })
+    // Named closure local on `inout fn` uses `&cb`
+    cb := { |x: i64| sum = sum + x * 2 }
+    applyMut(5, &cb)
+    // `forEach` takes `inout fn`
+    arr := [1i64, 2i64, 3i64, 4i64]
+    arr.forEach { sum = sum + $0 }
+    // One-shot consuming closure on `move fn`
+    tok := Token.{ id = 12 }
+    v := runOnce({ consume(move tok) })
+    // sum = 10 + 10 + 10 = 30, v = 12 => 42
+    return sum + v
+}
+";
+    let (val, _ir) = run(good, &[]);
+    assert_eq!(val, Value::Int(42));
+}
+
+#[test]
+fn closure_escape_analysis_and_auto_copy_e330() {
+    let bad = "\
+use core.base
+use core.ops
+
+Boxed :: struct { v: i64 }
+
+badInoutEscape :: fn() -> some fn(i64) -> i64 {
+    acc := 0i64
+    return { [&acc] |x: i64| acc = acc + x; acc }
+}
+
+badNonCopyInEscape :: fn() -> some fn() -> i64 {
+    b := Boxed.{ v = 42 }
+    return { b.v }
+}
+
+badFatFnEscape :: fn(k: i64) -> fn(i64) -> i64 {
+    return move { $0 + k }
+}
+";
+    let report = check_only(bad);
+    let e330_count = report.matches("E330").count();
+    assert!(
+        e330_count >= 3,
+        "expected at least 3 E330 escape errors (got {e330_count}):\n{report}"
+    );
+    assert!(report.contains("inout"), "expected inout escape diagnostic:\n{report}");
+    assert!(report.contains("non-`@copy`"), "expected non-copy in escape diagnostic:\n{report}");
+    assert!(report.contains("some fn"), "expected suggestion to use `some fn`:\n{report}");
+
+    // Valid escapes:
+    // 1. Captureless closure escaping as `-> fn(i64) -> i64` (null env ptr)
+    // 2. `@copy` `in` capture auto-copied when returning `-> some fn(i64) -> i64`
+    let good = "\
+use core.base
+use core.ops
+
+makeCapturelessFn :: fn() -> fn(i64) -> i64 = { [] $0 * 2 }
+
+makeAutoCopyAdder :: fn(k: i64) -> some fn(i64) -> i64 {
+    offset := k + 1
+    // `offset` is `@copy` (i64) and captured `in` — auto-copied by value on escape!
+    return { |x: i64| x + offset }
+}
+
+main :: fn() -> i64 {
+    f := makeCapturelessFn()
+    g := makeAutoCopyAdder(9)
+    // f(11) = 22, g(10) = 20 => 42
+    return f(11) + g(10)
+}
+";
+    let (val, _ir) = run(good, &[]);
+    assert_eq!(val, Value::Int(42));
+}
+
+#[test]
+fn concrete_some_fn_value_closures_zero_heap_direct_call_and_coercion() {
+    let src = "\
+use core.base
+use core.ops
+
+// 1. Concrete value closure capturing `k: i64` inline by value
+makeAdder :: fn(k: i64) -> some fn(i64) -> i64 = move { $0 + k }
+
+// 2. Captureless 0-byte concrete value closure
+makeDouble :: fn() -> some fn(i64) -> i64 = { [] $0 * 2 }
+
+// 3. Stateful escaping value closure mutating its own env in-place across calls!
+makeCounter :: fn(start: i64) -> some fn() -> i64 = { [n = start] n = n + 1; n }
+
+// 4. Generic function returning `-> some fn(T) -> T`
+makeAdderG :: fn(k: $T) -> some fn(T) -> T where Integer(T) = move { $0 + k }
+
+// 5. Borrowed `fn(...)` & `in some fn(...)` & `inout fn(...)` consumers
+apply :: fn(x: i64, f: fn(i64) -> i64) -> i64 = f(x)
+applySome :: fn(x: i64, f: in some fn(i64) -> i64) -> i64 = f(x)
+stepTwice :: fn(f: inout fn() -> i64) -> i64 = f() + f()
+
+main :: fn() -> i64 {
+    // Direct calls on concrete `some fn` values (zero `call_indirect`, zero heap!)
+    add10 := makeAdder(10)
+    r1 := add10(5)
+
+    // Captureless 0-byte `some fn`
+    dbl := makeDouble()
+    r2 := dbl(4)
+
+    // Stateful `some fn` mutated in-place across direct calls AND via coerced `inout fn`!
+    ctr := makeCounter(0)
+    c1 := ctr()
+    c2 := ctr()
+    c34 := stepTwice(&ctr)
+
+    // Generic `-> some fn`
+    addG := makeAdderG(7i64)
+    r3 := addG(3)
+
+    // Coercion of `some fn` -> `fn` and `in some fn`
+    r4 := apply(2, add10)
+    r5 := applySome(3, dbl)
+
+    // r1=15, r2=8, c1=1, c2=2, c34=3+4=7, r3=10, r4=12, r5=6 => total = 61
+    return r1 + r2 + c1 + c2 + c34 + r3 + r4 + r5
+}
+";
+    let (val, ir) = run(src, &[]);
+    assert_eq!(val, Value::Int(61));
+    // Verify `makeAdder` returns inline env struct directly (no `llvm.alloca` in `makeAdder`)
+    // and direct calls on `add10`/`dbl`/`ctr`/`addG` lower to direct `func.call @...$cl0`!
+    assert!(
+        ir.contains("$cl0"),
+        "expected lambda-lifted closure symbol in IR:\n{ir}"
+    );
+    // Verify `main` invokes `@makeAdder...$cl0` directly via `func.call`, NOT `func.call_indirect`
+    let main_ir = ir
+        .split("func.func @\"main$")
+        .nth(1)
+        .or_else(|| ir.split("func.func @main").nth(1))
+        .unwrap_or_else(|| panic!("main function not found in IR:\n{ir}"));
+    let main_body = main_ir.split("\nfunc.func").next().unwrap_or(main_ir);
+    assert!(
+        !main_body.contains("func.call_indirect"),
+        "direct calls on `some fn` values in `main` must NOT use `func.call_indirect`!\n{main_body}"
+    );
+    // Verify `makeAdder` packs captures inline by value with zero stack `llvm.alloca`!
+    let adder_ir = ir
+        .split("func.func @\"makeAdder$")
+        .nth(1)
+        .unwrap_or_else(|| panic!("makeAdder function not found in IR:\n{ir}"));
+    let adder_body = adder_ir.split("\nfunc.func").next().unwrap_or(adder_ir);
+    assert!(
+        !adder_body.contains("llvm.alloca"),
+        "`makeAdder -> some fn` must return inline env struct by value with zero `llvm.alloca`!\n{adder_body}"
+    );
+}
+
+#[test]
+fn thin_c_function_pointer_callbacks() {
+    // Reject capturing closures passed to a `cc = .c` function with E330.
+    let bad = "\
+use core.base
+use core.ops
+
+@export(\"c_apply_bad\", cc = .c)
+cApply :: fn(x: i64, cb: fn(i64) -> i64) -> i64 = cb(x)
+
+bad :: fn(k: i64) -> i64 {
+    return cApply(10, { |v: i64| v + k })
+}
+";
+    let report = check_only(bad);
+    assert!(
+        report.contains("E330") && report.contains("cc = .c"),
+        "expected E330 rejecting capturing closure for C callback, got:\n{report}"
+    );
+
+    // Valid: captureless `{ [] ... }` closure AND plain Dark function coerce to thin 8-byte C callbacks!
+    let good = "\
+use core.base
+use core.ops
+
+@export(\"c_apply\", cc = .c)
+cApply :: fn(x: i64, cb: fn(i64) -> i64) -> i64 = cb(x)
+
+triple :: fn(v: i64) -> i64 = v * 3
+
+main :: fn() -> i64 {
+    a := cApply(10, { [] |v: i64| v + 2 })
+    b := cApply(10, triple)
+    return a + b
+}
+";
+    let (val, ir) = run(good, &[]);
+    assert_eq!(val, Value::Int(42));
+    // Verify `@c_apply` takes an 8-byte `!llvm.ptr` (NOT a 16-byte struct) and trampolines use `cc = "c"`!
+    assert!(
+        ir.contains("@c_apply(") && ir.contains("%cb: !llvm.ptr"),
+        "expected thin `!llvm.ptr` callback parameter on `@c_apply`:\n{ir}"
+    );
+    assert!(
+        ir.contains("$c_cb"),
+        "expected thin `$c_cb` C callback trampoline in IR:\n{ir}"
+    );
+}

@@ -131,7 +131,13 @@ impl<'a> Sizer<'a> {
                 if h.variant == Some(c.opaque) {
                     return Err(SizeStop::Unsized(Unsized::Opaque, None));
                 }
-                let fields: SmallVec<[_; 8]> = h.fields.iter().filter(|f| !f.compile_time).collect();
+                let resolved_fields = match self.s.resolve_record_fields_cached(self.stages, e, args, h) {
+                    Ok(f) => f,
+                    Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                    Err(crate::comptime::fold::Stop::Generic) => return Err(SizeStop::Unsized(Unsized::Generic, None)),
+                    Err(_) => return Err(SizeStop::Unsized(Unsized::Error, None)),
+                };
+                let fields: SmallVec<[_; 8]> = resolved_fields.iter().filter(|f| !f.compile_time).collect();
                 if has(c.transparent) {
                     // Rust-style `@repr(transparent)`: 1 non-zero-sized field plus any number of 1-aligned ZST fields
                     // (such as `Pinned` markers).
@@ -168,9 +174,9 @@ impl<'a> Sizer<'a> {
                 let ir = self.ctx.intern_type(Ir::Struct { fields: ir_fields, layout });
                 // the offsets by position as written: compile-time fields have none
                 let mut layout_out = self.of(ir, Some(layout))?;
-                let mut by_position = Vec::with_capacity(h.fields.len());
+                let mut by_position = Vec::with_capacity(resolved_fields.len());
                 let mut runtime = layout_out.offsets.iter();
-                for f in &h.fields {
+                for f in resolved_fields.iter() {
                     by_position.push(if f.compile_time { 0 } else { *runtime.next().unwrap_or(&0) });
                 }
                 layout_out.offsets = by_position;
@@ -271,6 +277,10 @@ impl<'a> Sizer<'a> {
             Type::Fn { .. } => {
                 let ptr = ctx.intern_type(Ir::Ptr);
                 self.tuple(&[ptr, ptr])
+            }
+            Type::SomeFn { .. } => {
+                // Concrete value-closure layout is resolved during lowering from its owner's `ClosureBody`.
+                return Err(SizeStop::Unsized(Unsized::Generic, None));
             }
             Type::Tuple { elems, .. } => {
                 let mut tys = SmallVec::<[IrType; 4]>::new();
@@ -403,10 +413,14 @@ impl<'a> Sizer<'a> {
                     let Some(Header::Record(h)) = self.s.entities.header(entity) else {
                         return Err(KeyPathOffsetErr::Invalid);
                     };
-                    let Some(idx) = h.fields.iter().position(|f| f.name == name) else {
+                    let resolved_fields = self
+                        .s
+                        .resolve_record_fields_cached(self.stages, entity, &args, h)
+                        .map_err(|_| KeyPathOffsetErr::Invalid)?;
+                    let Some(idx) = resolved_fields.iter().position(|f| f.name == name) else {
                         return Err(KeyPathOffsetErr::Invalid);
                     };
-                    let field_ty = crate::types::subst::subst(self.s, h.fields[idx].ty, entity, &args);
+                    let field_ty = crate::types::subst::subst(self.s, resolved_fields[idx].ty, entity, &args);
                     if h.repr.contains(&c.transparent) {
                         cur = field_ty;
                         continue;

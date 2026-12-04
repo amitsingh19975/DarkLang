@@ -66,6 +66,44 @@ pub enum CtKeyPath {
     },
 }
 
+/// Visibility of a field in a compile-time [`CtFieldSpec`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CtVisibility {
+    Public,
+    Package,
+    File,
+}
+
+/// Default initializer attached to a compile-time [`CtFieldSpec`].
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum CtDefault {
+    None,
+    /// A compile-time value (e.g. `8080`, `"localhost"`, `true`, `.none`).
+    Value(Box<CtValue>),
+    /// A quoted call-site / construction-site expression (`quote { #loc }`, `quote { .none }`).
+    Code(Box<CtCode>),
+    /// Original AST default expression from a declared struct field or function parameter.
+    Node { file: FileId, node: NodeId },
+}
+
+/// One field or parameter descriptor inside a compile-time [`CtSchema`].
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct CtFieldSpec {
+    pub name: IdentifierId,
+    pub ty: TypeId,
+    /// Parameter passing mode (`0`=Default/In, `1`=Inout, `2`=Out, `3`=Move).
+    pub mode: u8,
+    pub visibility: CtVisibility,
+    pub default: CtDefault,
+}
+
+/// Compile-time `core.schema.Schema(Root)` value.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct CtSchema {
+    pub root: Option<TypeId>,
+    pub fields: Arc<[CtFieldSpec]>,
+}
+
 /// A compile-time `core.syntax.Code` syntax fragment (zero re-lexing / re-parsing).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum CtCode {
@@ -129,6 +167,12 @@ pub enum CtValue {
     Span { file: FileId, token: TokenIndex },
     /// A lightweight compile-time `Loc` handle (`Loc.of(span)` or `#loc`).
     Loc { file: FileId, token: TokenIndex },
+    /// A compile-time `core.schema.Schema(Root)` field/parameter list.
+    Schema(Box<CtSchema>),
+    /// A compile-time `core.schema.FieldSpec` descriptor.
+    FieldSpec(Box<CtFieldSpec>),
+    /// A compile-time `core.schema.Default` value/code initializer.
+    Default(Box<CtDefault>),
 }
 
 impl CtValue {

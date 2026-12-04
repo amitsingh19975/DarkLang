@@ -181,11 +181,14 @@ impl LowerSession {
                 pending_thunks: Vec::new(),
                 fn_wrappers: FastMap::default(),
                 pending_fn_wrappers: Vec::new(),
+                c_wrappers: FastMap::default(),
+                pending_c_wrappers: Vec::new(),
                 private_fns: FastSet::default(),
                 root_entities: self.roots.iter().copied().collect(),
                 queue: VecDeque::new(),
                 sources: FastMap::default(),
                 ir_types: FastMap::default(),
+                some_fn_layouts: FastMap::default(),
                 empty_ty: None,
                 next_capture: 0,
                 need: Vec::new(),
@@ -287,6 +290,10 @@ impl LowerSession {
         }
         // Closure-ABI wrappers for plain functions / witness methods taking a leading `%env: !llvm.ptr`
         for w in &lw.pending_fn_wrappers {
+            w.emit(&mut b);
+        }
+        // Thin C (`cc = "c"`) callback trampolines with no `%env` argument
+        for w in &lw.pending_c_wrappers {
             w.emit(&mut b);
         }
         // the string literals' bytes: read-only globals at the module's level
@@ -504,6 +511,71 @@ impl FnEnvWrapper {
     }
 }
 
+/// A thin private `cc = "c"` trampoline adapting a captureless Dark closure `@target_sym(%env: !llvm.ptr, T0, ...) -> R`
+/// (or a plain Dark function `@target_sym(T0, ...) -> R`) to a thin 8-byte C callback `(T0, ...) -> R` with no `%env`.
+pub(in crate::lower) struct FnCWrapper {
+    pub(super) wrap_sym: String,
+    pub(super) target_sym: String,
+    pub(super) pass_null_env: bool,
+    pub(super) inputs: smallvec::SmallVec<[Ty; 8]>,
+    pub(super) ret_tys: smallvec::SmallVec<[Ty; 1]>,
+}
+
+impl FnCWrapper {
+    fn emit(&self, b: &mut Builder) {
+        let ptr_ty = b.ptr();
+        let mut arg_names: smallvec::SmallVec<[String; 8]> = smallvec::SmallVec::with_capacity(self.inputs.len());
+        for i in 0..self.inputs.len() {
+            arg_names.push(format!("a{i}"));
+        }
+        let mut args: smallvec::SmallVec<[(&str, Ty); 8]> = smallvec::SmallVec::with_capacity(self.inputs.len());
+        for (i, &ty) in self.inputs.iter().enumerate() {
+            args.push((arg_names[i].as_str(), ty));
+        }
+        let mut f = b.func(&self.wrap_sym);
+        f.private()
+            .args(&args)
+            .returns(&self.ret_tys)
+            .attr("cc", Attr::str("c"));
+        f.define(|b, values| {
+            let mut call_args: smallvec::SmallVec<[Value; 8]> =
+                smallvec::SmallVec::with_capacity(values.len() + usize::from(self.pass_null_env));
+            if self.pass_null_env {
+                let null_env = b
+                    .op("llvm.mlir.zero")
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .expect("null env");
+                call_args.push(null_env);
+            }
+            call_args.extend(values.iter().copied());
+            let res = b
+                .op("func.call")
+                .attr("callee", Attr::sym(&self.target_sym))
+                .operands(&call_args)
+                .results(&self.ret_tys)
+                .build();
+            let ret_vals: smallvec::SmallVec<[Value; 1]> = res.iter().copied().collect();
+            b.ret(&ret_vals);
+            Values::new()
+        });
+    }
+}
+
+/// Resolved lowering layout of an opaque concrete value-closure return type (`Type::SomeFn`).
+#[derive(Clone, Debug)]
+pub(super) struct SomeFnLayout {
+    /// Lambda-lifted closure symbol (`@owner_sym$clN`).
+    pub(super) cl_sym: String,
+    /// Inline capture environment struct type (`None` when captureless / 0 bytes).
+    pub(super) env_ty: Option<Ty>,
+    pub(super) params: Box<[TypeId]>,
+    pub(super) result: TypeId,
+}
+
 pub(super) struct Lowerer {
     /// The module is for the session's VM: what it holds is declared, not defined.
     pub(super) reuse: bool,
@@ -534,6 +606,10 @@ pub(super) struct Lowerer {
     pub(super) fn_wrappers: FastMap<String, String>,
     /// Closure-ABI wrappers queued for module-level emission.
     pub(in crate::lower) pending_fn_wrappers: Vec<FnEnvWrapper>,
+    /// Deduplicated thin C callback wrappers (`cc = "c"`, no `%env`) per `(target_sym, pass_null_env)`.
+    pub(super) c_wrappers: FastMap<(String, bool), String>,
+    /// Thin C callback wrappers queued for module-level emission.
+    pub(in crate::lower) pending_c_wrappers: Vec<FnCWrapper>,
     /// Symbol names of non-root concrete vtable methods that can be emitted `private` so
     /// `compact-vtables` + `symbol-dce` can eliminate unused trait method implementations.
     pub(super) private_fns: FastSet<String>,
@@ -545,6 +621,8 @@ pub(super) struct Lowerer {
     pub(super) sources: FastMap<FileId, u32>,
     /// Cached concrete frontend `TypeId` -> DIL `Option<Ty>` (`None` for `()` / `never`), avoiding repeated eager sizing.
     pub(super) ir_types: FastMap<TypeId, Option<Ty>>,
+    /// Cached resolved layouts for opaque concrete value-closure types (`Type::SomeFn`).
+    pub(super) some_fn_layouts: FastMap<TypeId, SomeFnLayout>,
     /// Cached empty-struct IR type for `()` fields/elements.
     pub(super) empty_ty: Option<Ty>,
     /// Counter for unique `~assert_N` capture table names.
@@ -610,6 +688,163 @@ impl Lowerer {
             vtable_trait: Some(trait_key),
         });
         name
+    }
+
+    /// Resolves a concrete `Type::SomeFn { owner, args, params, result }` to its closure symbol and inline env type,
+    /// queuing `owner` for lowering so `@owner_sym$clN` is emitted into the module.
+    pub(super) fn resolve_some_fn(
+        &mut self,
+        s: &Session,
+        stages: &Stages,
+        ty: TypeId,
+    ) -> Result<SomeFnLayout, String> {
+        if let Some(cached) = self.some_fn_layouts.get(&ty) {
+            return Ok(cached.clone());
+        }
+        let crate::types::ty::Type::SomeFn { owner, args, params, result } = s.types.get(ty).clone() else {
+            return Err("expected `some fn` type".to_owned());
+        };
+        let owner_inst = if args.is_empty() {
+            Instance { f: owner, binders: Box::new([]), const_binders: Box::new([]), ext: Box::new([]) }
+        } else {
+            let mut binders = Vec::with_capacity(args.len());
+            let mut const_binders = Vec::new();
+            for (i, a) in args.iter().enumerate() {
+                match a {
+                    CtValue::Type(t) => binders.push(Some(*t)),
+                    CtValue::Tuple(es) if es.is_empty() => binders.push(None),
+                    v => {
+                        binders.push(None);
+                        const_binders.push((i as u16, v.clone()));
+                    }
+                }
+            }
+            let b = if binders.iter().any(Option::is_some) {
+                binders.into_boxed_slice()
+            } else {
+                Box::new([])
+            };
+            Instance { f: owner, binders: b, const_binders: const_binders.into_boxed_slice(), ext: Box::new([]) }
+        };
+        let body_e = body_of(s, stages, &owner_inst);
+        match stages.check_stage(UnitId::Entity(body_e), EntityStage::Desugared) {
+            Ok(()) => {}
+            Err(Some(key)) => {
+                if !self.need.contains(&key) {
+                    self.need.push(key);
+                }
+                return Err(format!("waits on {key:?}"));
+            }
+            Err(None) => return Err("owner of `some fn` did not check".to_owned()),
+        }
+        let owner_sym = self.name(s, owner_inst.clone())?;
+        let Some(Ok(owner_core)) = s.cores.get(&body_e) else {
+            return Err("owner of `some fn` has no desugared body".to_owned());
+        };
+        // Find the `MakeClosure` node producing this `Type::SomeFn` (or closure 0 if unique).
+        let cl_idx = owner_core
+            .nodes
+            .iter()
+            .find_map(|node| match node.kind {
+                crate::desugar::core::Kind::MakeClosure { closure, .. }
+                    if matches!(s.types.get(node.ty), crate::types::ty::Type::SomeFn { owner: o, .. } if *o == owner) =>
+                {
+                    Some(closure as usize)
+                }
+                _ => None,
+            })
+            .or_else(|| (!owner_core.closures.is_empty()).then_some(0))
+            .ok_or_else(|| "owner of `some fn` does not return a closure".to_owned())?;
+        let cl = &owner_core.closures[cl_idx];
+        let ctx = s.vm.context();
+        let ptr_ty = Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Ptr));
+        let mut env_field_tys: smallvec::SmallVec<[Ty; 4]> = smallvec::SmallVec::new();
+        let sizer = crate::types::layout::Sizer::eager(s, stages);
+        for cap in cl.captures.iter() {
+            if cap.by_ref {
+                env_field_tys.push(ptr_ty);
+                continue;
+            }
+            let mut cty = cap.ty;
+            if !owner_inst.binders.is_empty() && s.types.has_param(cty) {
+                let b_args: smallvec::SmallVec<[CtValue; 4]> = owner_inst
+                    .binders
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| match b {
+                        Some(t) => CtValue::Type(*t),
+                        None => CtValue::Type(s.types.intern(crate::types::ty::Type::Param {
+                            owner,
+                            index: i as u16,
+                        })),
+                    })
+                    .collect();
+                cty = crate::types::subst::subst(s, cty, owner, &b_args);
+            }
+            if !owner_inst.const_binders.is_empty() && s.types.has_param(cty) {
+                cty = crate::types::subst::subst_const(s, cty, owner, &owner_inst.const_binders);
+            }
+            if matches!(s.types.get(cty), crate::types::ty::Type::Unit | crate::types::ty::Type::Never) {
+                continue;
+            }
+            if matches!(s.types.get(cty), crate::types::ty::Type::SomeFn { .. }) {
+                let nested = self.resolve_some_fn(s, stages, cty)?;
+                if let Some(ft) = nested.env_ty {
+                    env_field_tys.push(ft);
+                }
+                continue;
+            }
+            match sizer.ir(cty) {
+                Ok(ir) => env_field_tys.push(Ty::from_ir(ir)),
+                Err(crate::types::layout::SizeStop::Wait(key)) => {
+                    if !self.need.contains(&key) {
+                        self.need.push(key);
+                    }
+                    return Err(format!("waits on {key:?}"));
+                }
+                Err(_) => return Err(format!("cannot size capture type `{}`", crate::types::display::name(s, cty))),
+            }
+        }
+        let env_ty = if env_field_tys.is_empty() {
+            None
+        } else {
+            use dark_lang_dil::parser::ir::types::{Field, StructLayout, Type as Ir};
+            let strs = s.stores.string_literals();
+            let fields = env_field_tys
+                .iter()
+                .enumerate()
+                .map(|(i, t)| Field { name: strs.intern(i.to_string()), ty: t.ir() })
+                .collect();
+            Some(Ty::from_ir(ctx.intern_type(Ir::Struct { fields, layout: StructLayout::REORDER })))
+        };
+        let layout = SomeFnLayout { cl_sym: format!("{owner_sym}$cl{cl_idx}"), env_ty, params, result };
+        self.some_fn_layouts.insert(ty, layout.clone());
+        self.ir_types.insert(ty, env_ty);
+        Ok(layout)
+    }
+
+    /// Interns a private `cc = "c"` thin callback wrapper (no `%env` arg) for a captureless closure or plain function.
+    pub(super) fn intern_c_callback_wrapper(
+        &mut self,
+        target_sym: &str,
+        pass_null_env: bool,
+        inputs: &[Ty],
+        ret_tys: &[Ty],
+    ) -> String {
+        let key = (target_sym.to_owned(), pass_null_env);
+        if let Some(existing) = self.c_wrappers.get(&key) {
+            return existing.clone();
+        }
+        let wrap_sym = format!("{target_sym}$c_cb");
+        self.c_wrappers.insert(key, wrap_sym.clone());
+        self.pending_c_wrappers.push(FnCWrapper {
+            wrap_sym: wrap_sym.clone(),
+            target_sym: target_sym.to_owned(),
+            pass_null_env,
+            inputs: inputs.iter().copied().collect(),
+            ret_tys: ret_tys.iter().copied().collect(),
+        });
+        wrap_sym
     }
 
     /// Interns a private `inline` closure-ABI wrapper taking a leading `%env: !llvm.ptr` for `target_sym`.
@@ -955,21 +1190,30 @@ impl Lowerer {
             let result = fx.ir(self, cl.at, res_ty).map_err(|e| map_err(self, e))?;
             let returns: smallvec::SmallVec<[Ty; 1]> = result.into_iter().collect();
 
-            // Compute env struct type (matching `lower_make_closure` field order).
-            let mut cap_ir_tys: smallvec::SmallVec<[(usize, Option<Ty>); 4]> =
+            // Compute env struct type and field byte offsets (matching `lower_make_closure` field order).
+            let mut cap_ir_tys: smallvec::SmallVec<[(usize, Option<(Ty, u64)>); 4]> =
                 smallvec::SmallVec::with_capacity(cl.captures.len());
             let mut env_field_tys: smallvec::SmallVec<[Ty; 4]> = smallvec::SmallVec::new();
+            let mut env_byte_off = 0u64;
+            let sizer = crate::types::layout::Sizer::eager(s, stages);
             for (ci, cap) in cl.captures.iter().enumerate() {
                 let cty = fx.concrete(cap.ty);
-                let field_ty = if cap.by_ref {
-                    Some(ptr_ty)
+                let (dark_field_ty, field_ty) = if cap.by_ref {
+                    (s.types.intern(crate::types::ty::Type::Ptr { pointee: cty }), Some(ptr_ty))
                 } else {
-                    fx.ir(self, cl.at, cty).map_err(|e| map_err(self, e))?
+                    (cty, fx.ir(self, cl.at, cty).map_err(|e| map_err(self, e))?)
                 };
                 if let Some(ft) = field_ty {
+                    let lay = sizer.type_layout(dark_field_ty).ok();
+                    let size = lay.as_ref().map_or(0, |l| l.size);
+                    let align = lay.as_ref().map_or(1, |l| l.align).max(1);
+                    env_byte_off = (env_byte_off + align - 1) & !(align - 1);
+                    cap_ir_tys.push((ci, Some((ft, env_byte_off))));
+                    env_byte_off += size;
                     env_field_tys.push(ft);
+                } else {
+                    cap_ir_tys.push((ci, None));
                 }
-                cap_ir_tys.push((ci, field_ty));
             }
             let env_struct_ty = (!env_field_tys.is_empty()).then(|| fx.tuple_ir_type(&env_field_tys));
 
@@ -1001,32 +1245,49 @@ impl Lowerer {
                 let out = fx.slots(self, b).and_then(|()| {
                     // Unpack captured outer bindings from `%env` into their closure locals.
                     if let (Some(env_ty), Some(env_ptr)) = (env_struct_ty, fx.params[0]) {
-                        let env_val = b
-                            .op("llvm.load")
-                            .operand(env_ptr)
-                            .result(env_ty)
-                            .build()
-                            .iter()
-                            .next()
-                            .copied()
-                            .ok_or_else(|| fx.not_yet(cl.at, "closure env load"))?;
+                        let need_env_load = cap_ir_tys.iter().any(|&(ci, info)| {
+                            let cap = cl.captures[ci];
+                            info.is_some() && (cap.by_ref || !cl.body.locals[cap.local.0 as usize].assigned)
+                        });
+                        let env_val = if need_env_load {
+                            Some(
+                                b.op("llvm.load")
+                                    .operand(env_ptr)
+                                    .result(env_ty)
+                                    .build()
+                                    .iter()
+                                    .next()
+                                    .copied()
+                                    .ok_or_else(|| fx.not_yet(cl.at, "closure env load"))?,
+                            )
+                        } else {
+                            None
+                        };
                         let mut field_idx = 0usize;
-                        for (ci, field_ty) in &cap_ir_tys {
-                            let Some(ft) = *field_ty else { continue };
-                            let field_name = field_idx.to_string();
-                            let extracted = b
-                                .op("struct.extract")
-                                .operand(env_val)
-                                .result(ft)
-                                .attr("field", Attr::str(field_name.as_str()))
-                                .build()
-                                .iter()
-                                .next()
-                                .copied()
-                                .ok_or_else(|| fx.not_yet(cl.at, "closure env extract"))?;
+                        for &(ci, info) in &cap_ir_tys {
+                            let Some((ft, byte_off)) = info else { continue };
+                            let cap = cl.captures[ci];
+                            let cap_local = cap.local;
+                            if !cap.by_ref && cl.body.locals[cap_local.0 as usize].assigned {
+                                // Mutated by-value capture (e.g. `{ [count = 0] count = count + 1 }`):
+                                // point directly into `%env` so mutations persist across calls!
+                                let field_ptr = fx.gep_byte_offset(b, cl.at, env_ptr, byte_off)?;
+                                fx.slots[cap_local.0 as usize] = Slot::Ptr(field_ptr, ft);
+                            } else if let Some(ev) = env_val {
+                                let field_name = field_idx.to_string();
+                                let extracted = b
+                                    .op("struct.extract")
+                                    .operand(ev)
+                                    .result(ft)
+                                    .attr("field", Attr::str(field_name.as_str()))
+                                    .build()
+                                    .iter()
+                                    .next()
+                                    .copied()
+                                    .ok_or_else(|| fx.not_yet(cl.at, "closure env extract"))?;
+                                fx.store_local_slot(b, cap_local, extracted);
+                            }
                             field_idx += 1;
-                            let cap_local = cl.captures[*ci].local;
-                            fx.store_local_slot(b, cap_local, extracted);
                         }
                     }
                     fx.lower(self, b, source, cl.body.root)

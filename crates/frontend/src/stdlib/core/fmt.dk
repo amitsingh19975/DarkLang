@@ -218,7 +218,7 @@ extend bool {
 
 extend str {
     /// Writes this string slice padded according to [`f`].
-    show  :: fn(self, w: inout Dyn(Writer), f: Format) { builtin.fmt.pad(w, self.bytes, f) }
+    show  :: fn(self, w: inout Dyn(Writer), f: Format) { builtin.fmt.pad(w, self.asBytes(), f) }
     /// Writes this string slice quoted and escaped (e.g. `"a\n\"b\""`).
     @compiler(Fmt.quoted) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }

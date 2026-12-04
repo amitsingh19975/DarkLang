@@ -192,6 +192,19 @@ impl<'a> Checker<'a> {
                 .note(at, format!("`{name}` is declared here"));
             return self.problem(n, p);
         }
+        if t.kind(decl) == K::ParamSplice {
+            self.side.resolve(n, Resolution::Local(decl));
+            if let Some(pack) = self.header.packs.iter().find(|pk| pk.decl == decl) {
+                let start = pack.start as usize;
+                let end = start + pack.len as usize;
+                let slice = &self.header.params[start..end.min(self.header.params.len())];
+                let elems: Box<[TypeId]> = slice.iter().map(|p| p.ty).collect();
+                let names: Box<[dark_lang_common::value_store::IdentifierId]> = slice.iter().map(|p| p.name).collect();
+                let ty = self.s.types.intern(Type::Tuple { elems, names });
+                return Ok(Val::Typed(ty));
+            }
+            return Err(Visit::Error);
+        }
         if matches!(t.kind(decl), K::Param | K::VariadicParam) {
             if let Some(index) = self.param_nodes.iter().position(|&p| p == decl) {
                 self.side.resolve(n, Resolution::Param(index as u16));
@@ -275,7 +288,14 @@ impl<'a> Checker<'a> {
                     let rhs = decl_tree.child(entity.node, 3);
                     if decl_tree.kind(rhs) == K::Run {
                         let inner = decl_tree.child(rhs, 0);
-                        if let Some(ty) = self.s.sides.get(&entity.file).and_then(|side| side.ty(inner)) {
+                        let ty = if entity.file == self.walk.file {
+                            self.side
+                                .ty(inner)
+                                .or_else(|| self.s.sides.get(&entity.file).and_then(|side| side.ty(inner)))
+                        } else {
+                            self.s.sides.get(&entity.file).and_then(|side| side.ty(inner))
+                        };
+                        if let Some(ty) = ty {
                             self.side.set(n, NodeState::Done, Some(ty));
                             return Ok(Val::Typed(ty));
                         }
@@ -337,6 +357,18 @@ impl<'a> Checker<'a> {
                 Ok(())
             }
             Val::Typed(t) if self.keypath_coerces_to_fn(t, expected) => Ok(()),
+            Val::Typed(t) if self.keypath_coerces_to_field_path(t, expected) => Ok(()),
+            Val::Typed(t) if self.some_fn_coerces_to_fn(t, expected) => Ok(()),
+            Val::Typed(t)
+                if self.closure_fits_some_fn(n, t, expected) =>
+            {
+                let inner = self.unwrap_closure(n);
+                self.side.set(inner, NodeState::Done, Some(expected));
+                if inner != n {
+                    self.side.set(n, NodeState::Done, Some(expected));
+                }
+                Ok(())
+            }
             Val::Typed(t) => {
                 if self.fit_dyn(n, t, expected)? {
                     return Ok(());
@@ -467,6 +499,32 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// True when `found` is `Type::SomeFn` and `expected` is `Type::Fn` with matching signature
+    /// (concrete value closure coercing to a non-escaping 16-byte borrowed `fn(...)` view).
+    pub(super) fn some_fn_coerces_to_fn(&self, found: TypeId, expected: TypeId) -> bool {
+        match (self.s.types.get(found), self.s.types.get(expected)) {
+            (Type::SomeFn { params: fp, result: fr, .. }, Type::Fn { params: ep, result: er }) => {
+                fp == ep && fr == er
+            }
+            _ => false,
+        }
+    }
+
+    /// True when `n` is a closure expression already typed as `Type::Fn` (e.g. with explicit parameter types)
+    /// being returned from the function `owner` whose opaque return type is `Type::SomeFn { owner, .. }`.
+    pub(super) fn closure_fits_some_fn(&self, n: NodeId, found: TypeId, expected: TypeId) -> bool {
+        if !matches!(self.tree.kind(n), K::Closure | K::MoveClosure | K::Fn | K::Block) {
+            return false;
+        }
+        match (self.s.types.get(found), self.s.types.get(expected)) {
+            (
+                Type::Fn { params: fp, result: fr },
+                Type::SomeFn { owner, params: ep, result: er, .. },
+            ) => *owner == self.me && fp == ep && fr == er,
+            _ => false,
+        }
+    }
+
     /// Whether `v` fits `ty`, with nothing recorded: how an overload is tried.
     pub(super) fn fits(&self, v: Val, ty: TypeId) -> bool {
         let err_ty = self.s.types.error();
@@ -479,6 +537,8 @@ impl<'a> Checker<'a> {
                     || t == self.never()
                     || t == self.s.types.deferred()
                     || self.keypath_coerces_to_fn(t, ty)
+                    || self.keypath_coerces_to_field_path(t, ty)
+                    || self.some_fn_coerces_to_fn(t, ty)
                     || self.dyn_coerces_candidate(t, ty)
             }
             Val::Int(_) | Val::Real(_) if matches!(self.s.types.get(ty), Type::Param { .. }) => true,
@@ -504,7 +564,7 @@ impl<'a> Checker<'a> {
             Val::Branch(br) => self.branch_fits(br, ty),
             Val::DeferredCall(c) => self.deferred_call_fits(c, ty),
             Val::Closure(c) => match self.s.types.get(ty) {
-                Type::Fn { params, .. } => self.closure_arity_fits(c, params.len()),
+                Type::Fn { params, .. } | Type::SomeFn { params, .. } => self.closure_arity_fits(c, params.len()),
                 _ => false,
             },
             Val::Block(b) => self.block_fits(b, ty),
@@ -717,11 +777,35 @@ impl<'a> Checker<'a> {
                                 && t.token(t.child(decl, 0))
                                     .is_some_and(|m| self.tokens.get_identifier(m) == self.s.common.inout)
                         }
+                        K::CaptureItem => {
+                            let mode_node = t.child(decl, 0);
+                            t.kind(mode_node) == K::Mode
+                                && t.token(mode_node)
+                                    .is_some_and(|m| matches!(self.tokens.get_token_text(m).as_ref(), "inout" | "&"))
+                        }
                         _ => false,
                     };
                 }
                 _ => return false,
             }
+        }
+    }
+
+    /// True if `n` is an inline closure literal (`{ ... }`, `{ |x| ... }`, `move { ... }`, `fn(x) = ...`).
+    pub(super) fn is_inline_closure_expr(&self, mut n: NodeId) -> bool {
+        let t = self.tree;
+        while t.kind(n) == K::Paren {
+            n = t.child(n, 0);
+        }
+        match t.kind(n) {
+            K::Closure | K::MoveClosure => true,
+            K::Fn => t.kind(t.child(n, 4)) != K::None,
+            K::Block => {
+                self.walk.shorthand_blocks.contains_key(&n)
+                    || self.walk.closure_ret.contains_key(&n)
+                    || self.side.ty(n).is_some_and(|ty| matches!(self.s.types.get(ty), Type::Fn { .. } | Type::SomeFn { .. }))
+            }
+            _ => false,
         }
     }
 
@@ -758,6 +842,16 @@ impl<'a> Checker<'a> {
         } else {
             arg_node
         };
+        if self.tree.kind(expr) == K::ArgSplice {
+            if self.fits(v, expected) {
+                return Ok(());
+            }
+            let found = match v {
+                Val::Typed(t) => self.ty_name(t),
+                _ => "a spliced argument".into(),
+            };
+            return self.problem(expr, Problem::Mismatch { expected: self.ty_name(expected), found });
+        }
         if let Some((CallArgMarker::In | CallArgMarker::Move, inner)) = self.arg_mode_marker(expr) {
             self.fit(inner, v, expected)?;
             self.side.set(expr, NodeState::Done, Some(expected));
@@ -782,8 +876,8 @@ impl<'a> Checker<'a> {
     ) -> Result<(), Visit> {
         use crate::types::header::Mode;
         self.check_param_not_pinned_move(arg_node, mode, ty)?;
-        // Defaulted parameter sentinel (`arg_node == call_node`) or implicit method receiver (`a.push(1)`).
-        if arg_node == call_node || is_receiver {
+        // Defaulted parameter sentinel (`arg_node == call_node`), spliced pack (`..args`), or implicit method receiver (`a.push(1)`).
+        if arg_node == call_node || is_receiver || self.tree.kind(arg_node) == K::ArgSplice {
             return Ok(());
         }
         let expr = if self.tree.kind(arg_node) == K::NamedArg {
@@ -805,6 +899,11 @@ impl<'a> Checker<'a> {
             (Mode::Inout, None) => {
                 if self.is_relaxed_inout_place(expr) {
                     self.place(expr)?;
+                    return Ok(());
+                }
+                // Inline closure literals (`arr.forEach { sum = sum + $0 }`) are rvalue temporaries
+                // that don't require `&` at the call site (named closure variables still require `&cb`).
+                if self.is_inline_closure_expr(expr) {
                     return Ok(());
                 }
                 let (desc, sample) = arg_desc(expr);

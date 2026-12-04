@@ -131,6 +131,11 @@ impl Parser<'_> {
         let alone = |p: &Self, i: usize| i >= p.end || p.kind_at(i) == Tok::Comma;
         if self.op_is(self.pos, self.w.dot_dot) && alone(self, self.pos + 1) {
             self.leaf(K::Rest);
+        } else if self.op_is(self.pos, self.w.dot_dot) {
+            let m = self.mark();
+            self.bump();
+            self.expr();
+            self.finish(m, K::ArgSplice);
         } else if self.op_is(self.pos, self.w.ellipsis) && self.glued(self.pos + 1) {
             let m = self.mark();
             self.bump();
@@ -626,13 +631,58 @@ impl Parser<'_> {
         self.finish(m, if dict { K::Dict } else { K::Array })
     }
 
-    /// `{ statements }` or `{ |params| statements }`
+    /// `{ statements }`, `{ |params| statements }`, `{ [captures] |params| statements }`, or `{ [captures] statements }`
     fn brace_expr(&mut self) -> NodeId {
         let next = self.pos + 1;
         if self.op_is(next, self.w.bar) || self.op_is(next, self.w.bar_bar) {
-            return self.closure();
+            return self.closure(false);
+        }
+        if self.kind_at(next) == Tok::LBracket && self.is_closure_capture_list(next) {
+            return self.closure(true);
         }
         self.block()
+    }
+
+    /// Lookahead deciding whether `{ [...] ... }` starts a closure capture list rather than a block whose
+    /// first statement is an array/dict literal (e.g. `{ [1, 2, 3] }`).
+    fn is_closure_capture_list(&self, lbracket: usize) -> bool {
+        let close = self.closer(lbracket);
+        if close <= lbracket || close >= self.end {
+            return false;
+        }
+        let after = close + 1;
+        if after >= self.end {
+            return false;
+        }
+        // `{ [...] |...| ... }`, `{ [...] || ... }`, `{ [...] -> R ... }`: unambiguously a closure.
+        if self.op_is(after, self.w.bar)
+            || self.op_is(after, self.w.bar_bar)
+            || self.kind_at(after) == Tok::Arrow
+        {
+            return true;
+        }
+        // Check whether `[...]` contains capture-only syntax (`..`, `move x`, `in x`, `inout x`, `&x`, `x = e`).
+        let inside = lbracket + 1;
+        let has_capture_marker = inside < close
+            && (self.op_is(inside, self.w.dot_dot)
+                || self.op_is(inside, self.w.amp)
+                || (self.kind_at(inside) == Tok::Identifier
+                    && (self.w.is_mode(self.t.get_identifier(self.tok(inside)))
+                        || (inside + 1 < close && self.kind_at(inside + 1) == Tok::Eq))));
+        if has_capture_marker && self.kind_at(after) != Tok::RBrace {
+            return true;
+        }
+        // Same-line expression immediately after `]` (e.g. `{ [factor] $0 * factor }`, `{ [] 42 }`):
+        // an array literal cannot be followed by a space-separated expression on the same line.
+        if !self.newline_before(after) && self.starts_expr(after) {
+            let k = self.kind_at(after);
+            let is_postfix_or_infix = matches!(k, Tok::Dot | Tok::LBracket | Tok::LParen) && self.glued(after)
+                || (k == Tok::Operator && self.info(after).infix.is_some());
+            if !is_postfix_or_infix {
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn block(&mut self) -> NodeId {
@@ -657,13 +707,30 @@ impl Parser<'_> {
         self.finish(m, K::Block)
     }
 
-    /// `{ |a, b: T| -> R  statements }`
-    fn closure(&mut self) -> NodeId {
+    /// `{ [captures] |a, b: T| -> R  statements }` or `{ [captures] statements }`
+    fn closure(&mut self, has_captures: bool) -> NodeId {
         let m = self.mark();
         let saved = std::mem::replace(&mut self.items, false);
-        self.open_scope();
+        let mut cap_items: smallvec::SmallVec<[NodeId; 4]> = smallvec::SmallVec::new();
         self.within(false, |p| {
-            p.closure_params();
+            // Parse `[captures]` in the *outer* scope so source names and `n = expr` initializers
+            // resolve against the enclosing bindings, then open the closure scope and bind each item.
+            if has_captures {
+                p.capture_list(&mut cap_items);
+            } else {
+                p.none();
+            }
+            p.open_scope();
+            if let Some(&scope) = p.open_scopes.last() {
+                for &item in &cap_items {
+                    p.bind_capture_item(item, scope);
+                }
+            }
+            if p.op_is(p.pos, p.w.bar) || p.op_is(p.pos, p.w.bar_bar) {
+                p.closure_params();
+            } else {
+                p.none();
+            }
             if p.eat(Tok::Arrow) {
                 p.ty();
             } else {
@@ -672,10 +739,49 @@ impl Parser<'_> {
             let bm = p.mark();
             p.statements();
             p.finish(bm, K::Block);
+            p.close_scope();
         });
-        self.close_scope();
         self.items = saved;
         self.finish(m, K::Closure)
+    }
+
+    /// `[move buf, in cfg, &sum, inout count, n = x + 1, ..]`
+    fn capture_list(&mut self, items: &mut smallvec::SmallVec<[NodeId; 4]>) {
+        let m = self.mark();
+        self.within(true, |p| {
+            p.list(|p| {
+                if p.op_is(p.pos, p.w.dot_dot) {
+                    let rm = p.mark();
+                    p.bump();
+                    p.finish(rm, K::CaptureRest);
+                    return;
+                }
+                let im = p.mark();
+                if p.op_is(p.pos, p.w.amp) {
+                    let mm = p.mark();
+                    p.bump();
+                    p.finish(mm, K::Mode);
+                } else if p.at(Tok::Identifier)
+                    && p.w.is_mode(p.t.get_identifier(p.tok(p.pos)))
+                    && matches!(p.kind_at(p.pos + 1), Tok::Identifier | Tok::RawIdentifier)
+                {
+                    let mm = p.mark();
+                    p.bump();
+                    p.finish(mm, K::Mode);
+                } else {
+                    p.none();
+                }
+                p.name("a capture variable name");
+                if p.eat(Tok::Eq) {
+                    p.expr();
+                } else {
+                    p.none();
+                }
+                let item = p.finish(im, K::CaptureItem);
+                items.push(item);
+            });
+        });
+        self.finish(m, K::CaptureList);
     }
 
     /// `|a, b|` or `||`

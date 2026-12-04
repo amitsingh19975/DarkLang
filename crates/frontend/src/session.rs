@@ -65,6 +65,40 @@ pub struct BuildBindings {
     pub idle: Option<EntityId>,
 }
 
+/// Compiler bindings for `core.schema` (`Schema`, `FieldSpec`, `Default`, `fieldsOf`, `paramsOf`).
+#[derive(Default)]
+pub struct SchemaBindings {
+    pub schema: Option<EntityId>,
+    pub field_spec: Option<EntityId>,
+    pub default: Option<EntityId>,
+    pub ct_val: Option<EntityId>,
+    pub default_of: Option<EntityId>,
+    pub empty: Option<EntityId>,
+    pub from: Option<EntityId>,
+    pub from_pairs: Option<EntityId>,
+    pub from_triples: Option<EntityId>,
+    pub field: Option<EntityId>,
+    pub field_default: Option<EntityId>,
+    pub field_default_code: Option<EntityId>,
+    pub omit: Option<EntityId>,
+    pub pick: Option<EntityId>,
+    pub omit_named: Option<EntityId>,
+    pub pick_named: Option<EntityId>,
+    pub rename: Option<EntityId>,
+    pub update: Option<EntityId>,
+    pub filter: Option<EntityId>,
+    pub map: Option<EntityId>,
+    pub concat: Option<EntityId>,
+    pub append: Option<EntityId>,
+    pub public_only: Option<EntityId>,
+    pub partial: Option<EntityId>,
+    pub required: Option<EntityId>,
+    pub len: Option<EntityId>,
+    pub fields: Option<EntityId>,
+    pub fields_of: Option<EntityId>,
+    pub params_of: Option<EntityId>,
+}
+
 /// Cached well-known `@compiler(...)` binding entities so hot paths never hash path strings.
 #[derive(Default)]
 pub struct WellKnownBindings {
@@ -92,6 +126,10 @@ pub struct WellKnownBindings {
     pub key_path_path: Option<EntityId>,
     pub key_path_info: Option<EntityId>,
     pub key_path_offset_of: Option<EntityId>,
+    pub field_path: Option<EntityId>,
+    pub field_path_name: Option<EntityId>,
+    pub field_path_path: Option<EntityId>,
+    pub field_path_info: Option<EntityId>,
     pub member_path: Option<EntityId>,
     pub member_path_name: Option<EntityId>,
     pub case_path: Option<EntityId>,
@@ -124,6 +162,7 @@ pub struct WellKnownBindings {
     pub target_define: Option<EntityId>,
     pub meta: MetaBindings,
     pub build: BuildBindings,
+    pub schema: SchemaBindings,
 }
 
 /// Dense per-file side-table storage indexed directly by [`FileId`] (O(1) array indexing, zero hashing).
@@ -263,6 +302,8 @@ pub struct Session {
     pub docs: crate::doc::DocCache,
     /// Single Jai-style generated code-expansion file collecting all compile-time `Code` expansions.
     pub expansions: crate::comptime::expansion::ExpansionFile,
+    /// Cached concrete field lists for generic structs with deferred `..Schema` field splices.
+    pub record_splices: dark_lang_adt::map::ConcurrentMap<(EntityId, Box<[crate::comptime::value::CtValue]>), Arc<[crate::types::header::Field]>>,
 }
 
 impl Session {
@@ -305,7 +346,32 @@ impl Session {
             comptime_runs: 0,
             docs: crate::doc::DocCache::default(),
             expansions: crate::comptime::expansion::ExpansionFile::default(),
+            record_splices: dark_lang_adt::map::ConcurrentMap::default(),
         }
+    }
+
+    /// Resolves the concrete field list of `entity` instantiated with `args` (expanding any deferred
+    /// generic `..Schema` splices once and caching them in `self.record_splices`).
+    pub fn resolve_record_fields_cached<'a>(
+        &'a self,
+        stages: &crate::units::Stages,
+        entity: EntityId,
+        args: &[crate::comptime::value::CtValue],
+        h: &'a crate::types::header::RecordHeader,
+    ) -> Result<std::borrow::Cow<'a, [crate::types::header::Field]>, crate::comptime::fold::Stop> {
+        if h.splices.is_empty() {
+            return Ok(std::borrow::Cow::Borrowed(&h.fields));
+        }
+        let key = (entity, args.to_vec().into_boxed_slice());
+        if let Some(cached) = self.record_splices.get(&key) {
+            return Ok(std::borrow::Cow::Owned(cached.to_vec()));
+        }
+        let entity_file = self.entities.get(entity).file;
+        let mut folder = crate::comptime::fold::Folder::new(self, stages);
+        let resolved = folder.resolve_record_fields(entity, args, entity_file, h)?;
+        let arc: Arc<[crate::types::header::Field]> = Arc::from(resolved.clone());
+        self.record_splices.insert(key, arc);
+        Ok(std::borrow::Cow::Owned(resolved))
     }
 
     /// Lazy file/module-level `//!` doc comment for `file` (requires `FileStage::Parsed`).
@@ -440,6 +506,39 @@ impl Session {
             "KeyPath.path" => self.well_known.key_path_path = Some(id),
             "KeyPath.info" => self.well_known.key_path_info = Some(id),
             "KeyPath.offsetOf" => self.well_known.key_path_offset_of = Some(id),
+            "FieldPath" => self.well_known.field_path = Some(id),
+            "FieldPath.name" => self.well_known.field_path_name = Some(id),
+            "FieldPath.path" => self.well_known.field_path_path = Some(id),
+            "FieldPath.info" => self.well_known.field_path_info = Some(id),
+            "Schema" => self.well_known.schema.schema = Some(id),
+            "Schema.FieldSpec" => self.well_known.schema.field_spec = Some(id),
+            "Schema.Default" => self.well_known.schema.default = Some(id),
+            "Schema.CtVal" => self.well_known.schema.ct_val = Some(id),
+            "Schema.Default.of" => self.well_known.schema.default_of = Some(id),
+            "Schema.empty" => self.well_known.schema.empty = Some(id),
+            "Schema.from" => self.well_known.schema.from = Some(id),
+            "Schema.fromPairs" => self.well_known.schema.from_pairs = Some(id),
+            "Schema.fromTriples" => self.well_known.schema.from_triples = Some(id),
+            "Schema.field" => self.well_known.schema.field = Some(id),
+            "Schema.fieldDefault" => self.well_known.schema.field_default = Some(id),
+            "Schema.fieldDefaultCode" => self.well_known.schema.field_default_code = Some(id),
+            "Schema.omit" => self.well_known.schema.omit = Some(id),
+            "Schema.pick" => self.well_known.schema.pick = Some(id),
+            "Schema.omitNamed" => self.well_known.schema.omit_named = Some(id),
+            "Schema.pickNamed" => self.well_known.schema.pick_named = Some(id),
+            "Schema.rename" => self.well_known.schema.rename = Some(id),
+            "Schema.update" => self.well_known.schema.update = Some(id),
+            "Schema.filter" => self.well_known.schema.filter = Some(id),
+            "Schema.map" => self.well_known.schema.map = Some(id),
+            "Schema.concat" => self.well_known.schema.concat = Some(id),
+            "Schema.append" => self.well_known.schema.append = Some(id),
+            "Schema.publicOnly" => self.well_known.schema.public_only = Some(id),
+            "Schema.partial" => self.well_known.schema.partial = Some(id),
+            "Schema.required" => self.well_known.schema.required = Some(id),
+            "Schema.len" => self.well_known.schema.len = Some(id),
+            "Schema.fields" => self.well_known.schema.fields = Some(id),
+            "Schema.fieldsOf" => self.well_known.schema.fields_of = Some(id),
+            "Schema.paramsOf" => self.well_known.schema.params_of = Some(id),
             "MemberPath" => self.well_known.member_path = Some(id),
             "MemberPath.name" => self.well_known.member_path_name = Some(id),
             "CasePath" => self.well_known.case_path = Some(id),

@@ -88,7 +88,7 @@ extend $T: IndexedIterator where Shaped(T) && Index(T) {
 
 /// Multi-dimensional coordinate space `0..dims[0] × ... × 0..dims[R - 1]`.
 Indices :: struct($R: usize) {
-    dims: FixedArray(usize, R),
+    @private(file) dims: FixedArray(usize, R),
 }
 
 extend Indices($R): Shaped, IndexedIterator {
@@ -99,7 +99,7 @@ extend Indices($R): Shaped, IndexedIterator {
 
 /// Yields `(coords, elem)` pairs for every coordinate in an [`IndexedIterator`] of any rank.
 Enumerate :: struct($S: type) {
-    base: S,
+    @private(file) base: S,
 }
 
 extend Enumerate($S): Shaped, IndexedIterator where IndexedIterator(S) {
@@ -109,8 +109,8 @@ extend Enumerate($S): Shaped, IndexedIterator where IndexedIterator(S) {
 
 /// Lockstep iteration over two [`IndexedIterator`]s of matching rank and shape.
 Zip :: struct($A: type, $B: type) {
-    first: A,
-    second: B,
+    @private(file) first: A,
+    @private(file) second: B,
 }
 
 extend Zip($A, $B): Shaped, IndexedIterator where IndexedIterator(A) && IndexedIterator(B) && A.Rank == B.Rank {
@@ -120,8 +120,8 @@ extend Zip($A, $B): Shaped, IndexedIterator where IndexedIterator(A) && IndexedI
 
 /// Rank-preserving lazy transform over any [`IndexedIterator`]. Fuses into `affine.for` under `OPT`.
 Map :: struct($S: type, $In: type, $Out: type) {
-    base: S,
-    f: fn(In) -> Out,
+    @private(file) base: S,
+    @private(file) f: fn(In) -> Out,
 }
 
 extend Map($S, $In, $Out): Shaped, IndexedIterator where IndexedIterator(S) && S.Elem == In {
@@ -134,7 +134,7 @@ extend Map($S, $In, $Out): Shaped, IndexedIterator where IndexedIterator(S) && S
 
 /// Reversed 1D [`IndexedIterator`] adapter (`len - 1 - i`).
 Rev :: struct($S: type) {
-    base: S,
+    @private(file) base: S,
 }
 
 extend Rev($S): Shaped, IndexedIterator where IndexedIterator(S) && S.Rank == 1 {
@@ -145,8 +145,8 @@ extend Rev($S): Shaped, IndexedIterator where IndexedIterator(S) && S.Rank == 1 
 
 /// First `min(count, len)` elements of a 1D [`IndexedIterator`].
 Take :: struct($S: type) {
-    base: S,
-    count: usize,
+    @private(file) base: S,
+    @private(file) count: usize,
 }
 
 extend Take($S): Shaped, IndexedIterator where IndexedIterator(S) && S.Rank == 1 {
@@ -160,8 +160,8 @@ extend Take($S): Shaped, IndexedIterator where IndexedIterator(S) && S.Rank == 1
 
 /// Skips the first `offset` elements of a 1D [`IndexedIterator`].
 Skip :: struct($S: type) {
-    base: S,
-    offset: usize,
+    @private(file) base: S,
+    @private(file) offset: usize,
 }
 
 extend Skip($S): Shaped, IndexedIterator where IndexedIterator(S) && S.Rank == 1 {
@@ -175,8 +175,8 @@ extend Skip($S): Shaped, IndexedIterator where IndexedIterator(S) && S.Rank == 1
 
 /// Steps through a 1D [`IndexedIterator`] by stride `step` (`step > 0`).
 StepBy :: struct($S: type) {
-    base: S,
-    step: usize,
+    @private(file) base: S,
+    @private(file) step: usize,
 }
 
 extend StepBy($S): Shaped, IndexedIterator where IndexedIterator(S) && S.Rank == 1 {
@@ -193,8 +193,8 @@ extend StepBy($S): Shaped, IndexedIterator where IndexedIterator(S) && S.Rank ==
 
 /// Concatenates two 1D [`IndexedIterator`]s of the same element type.
 Chain :: struct($A: type, $B: type) {
-    first: A,
-    second: B,
+    @private(file) first: A,
+    @private(file) second: B,
 }
 
 extend Chain($A, $B): Shaped, IndexedIterator where IndexedIterator(A) && IndexedIterator(B) && A.Rank == 1 && B.Rank == 1 && A.Elem == B.Elem {
@@ -219,9 +219,9 @@ extend Chain($A, $B): Shaped, IndexedIterator where IndexedIterator(A) && Indexe
 
 /// Pull-based [`Iterator`] cursor over any 1D [`IndexedIterator`].
 IndexedIter1D :: struct($S: type) {
-    base: S,
-    pos: usize,
-    end: usize,
+    @private(file) base: S,
+    @private(file) pos: usize,
+    @private(file) end: usize,
 }
 
 extend IndexedIter1D($S): Iterator where IndexedIterator(S) && S.Rank == 1 {
@@ -237,8 +237,8 @@ extend IndexedIter1D($S): Iterator where IndexedIterator(S) && S.Rank == 1 {
 
 /// Pull-based lazy map over an [`Iterator`].
 IterMap :: struct($S: type, $In: type, $Out: type) {
-    base: S,
-    f: fn(In) -> Out,
+    @private(file) base: S,
+    @private(file) f: fn(In) -> Out,
 }
 
 extend IterMap($S, $In, $Out): Iterator where Iterator(S) && S.Item == In {
@@ -253,8 +253,8 @@ extend IterMap($S, $In, $Out): Iterator where Iterator(S) && S.Item == In {
 
 /// Pull-based filter yielding only elements matching `pred`.
 Filter :: struct($S: type, $Elem: type) {
-    base: S,
-    pred: fn(Elem) -> bool,
+    @private(file) base: S,
+    @private(file) pred: fn(Elem) -> bool,
 }
 
 extend Filter($S, $Elem): Iterator where Iterator(S) && S.Item == Elem {
@@ -276,8 +276,8 @@ extend Filter($S, $Elem): Iterator where Iterator(S) && S.Item == Elem {
 
 /// Pull-based filter+map yielding unwrapped `.some(out)` values from `f`.
 FilterMap :: struct($S: type, $In: type, $Out: type) {
-    base: S,
-    f: fn(In) -> Option(Out),
+    @private(file) base: S,
+    @private(file) f: fn(In) -> Option(Out),
 }
 
 extend FilterMap($S, $In, $Out): Iterator where Iterator(S) && S.Item == In {
@@ -300,8 +300,8 @@ extend FilterMap($S, $In, $Out): Iterator where Iterator(S) && S.Item == In {
 
 /// Pull-based adapter yielding at most `remaining` elements.
 IterTake :: struct($S: type) {
-    base: S,
-    remaining: usize,
+    @private(file) base: S,
+    @private(file) remaining: usize,
 }
 
 extend IterTake($S): Iterator where Iterator(S) {
@@ -316,8 +316,8 @@ extend IterTake($S): Iterator where Iterator(S) {
 
 /// Pull-based adapter skipping the first `remaining` elements.
 IterSkip :: struct($S: type) {
-    base: S,
-    remaining: usize,
+    @private(file) base: S,
+    @private(file) remaining: usize,
 }
 
 extend IterSkip($S): Iterator where Iterator(S) {
@@ -335,9 +335,9 @@ extend IterSkip($S): Iterator where Iterator(S) {
 
 /// Pull-based adapter stepping by `step` (`step > 0`).
 IterStepBy :: struct($S: type) {
-    base: S,
-    step: usize,
-    started: bool,
+    @private(file) base: S,
+    @private(file) step: usize,
+    @private(file) started: bool,
 }
 
 extend IterStepBy($S): Iterator where Iterator(S) {
@@ -360,9 +360,9 @@ extend IterStepBy($S): Iterator where Iterator(S) {
 
 /// Pull-based adapter yielding elements while `pred` remains `true`.
 TakeWhile :: struct($S: type, $Elem: type) {
-    base: S,
-    pred: fn(Elem) -> bool,
-    done: bool,
+    @private(file) base: S,
+    @private(file) pred: fn(Elem) -> bool,
+    @private(file) done: bool,
 }
 
 extend TakeWhile($S, $Elem): Iterator where Iterator(S) && S.Item == Elem {
@@ -389,9 +389,9 @@ extend TakeWhile($S, $Elem): Iterator where Iterator(S) && S.Item == Elem {
 
 /// Pull-based adapter skipping elements while `pred` holds, then yielding the rest.
 SkipWhile :: struct($S: type, $Elem: type) {
-    base: S,
-    pred: fn(Elem) -> bool,
-    skipping: bool,
+    @private(file) base: S,
+    @private(file) pred: fn(Elem) -> bool,
+    @private(file) skipping: bool,
 }
 
 extend SkipWhile($S, $Elem): Iterator where Iterator(S) && S.Item == Elem {
@@ -420,8 +420,8 @@ extend SkipWhile($S, $Elem): Iterator where Iterator(S) && S.Item == Elem {
 
 /// Pull-based `(index, item)` enumeration over an [`Iterator`].
 IterEnumerate :: struct($S: type) {
-    base: S,
-    idx: usize,
+    @private(file) base: S,
+    @private(file) idx: usize,
 }
 
 extend IterEnumerate($S): Iterator where Iterator(S) {
@@ -439,8 +439,8 @@ extend IterEnumerate($S): Iterator where Iterator(S) {
 
 /// Pull-based lockstep zip over two [`Iterator`]s (stops at the shorter one).
 IterZip :: struct($A: type, $B: type) {
-    first: A,
-    second: B,
+    @private(file) first: A,
+    @private(file) second: B,
 }
 
 extend IterZip($A, $B): Iterator where Iterator(A) && Iterator(B) {
@@ -459,9 +459,9 @@ extend IterZip($A, $B): Iterator where Iterator(A) && Iterator(B) {
 
 /// Pull-based concatenation of two [`Iterator`]s with the same [`Iterator.Item`].
 IterChain :: struct($A: type, $B: type) {
-    first: A,
-    second: B,
-    firstDone: bool,
+    @private(file) first: A,
+    @private(file) second: B,
+    @private(file) firstDone: bool,
 }
 
 extend IterChain($A, $B): Iterator where Iterator(A) && Iterator(B) && A.Item == B.Item {
@@ -529,7 +529,7 @@ extend $T where IndexedIterator(T) {
     }
 
     /// Invokes [`f`] on every element across all axes.
-    forEach :: fn(in self, f: fn(T.Elem) -> ()) {
+    forEach :: fn(in self, f: inout fn(T.Elem) -> ()) {
         for x in self {
             f(x)
         }
@@ -786,7 +786,7 @@ extend $T where Iterator(T) {
     }
 
     /// Invokes [`f`] on every yielded item.
-    forEach :: fn(in self, f: fn(T.Item) -> ()) {
+    forEach :: fn(in self, f: inout fn(T.Item) -> ()) {
         it := self
         for x in it {
             f(x)

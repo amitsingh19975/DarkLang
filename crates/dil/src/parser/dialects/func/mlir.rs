@@ -35,6 +35,7 @@ const HINTS: &[&str] = &[
     "writeonly",
     "nonnull",
     "noundef",
+    "swiftself",
 ];
 
 /// The number of arguments MLIR turns a parameter of type `ty` into, and which of them is the pointer that is accessed.
@@ -262,6 +263,13 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
         ("cold", "cold"),
         ("nounwind", "nounwind"),
         ("noreturn", "noreturn"),
+        ("aarch64_pstate_sm_enabled", "aarch64_pstate_sm_enabled"),
+        ("aarch64_pstate_sm_body", "aarch64_pstate_sm_body"),
+        ("aarch64_new_za", "aarch64_new_za"),
+        ("aarch64_in_za", "aarch64_in_za"),
+        ("aarch64_out_za", "aarch64_out_za"),
+        ("aarch64_inout_za", "aarch64_inout_za"),
+        ("aarch64_preserves_za", "aarch64_preserves_za"),
     ] {
         if attrs.take(dil_key).and_then(|a| a.as_flag_bool()).unwrap_or(false) {
             push_flag(llvm_flag);

@@ -102,8 +102,8 @@ impl<'a> Checker<'a> {
         {
             return v;
         }
-        // a generic, variadic, or spread call is solved as an overload set of one
-        let has_spread = t.nodes(n).skip(1).any(|a| t.kind(a) == K::Spread);
+        // a generic, variadic, or spread/splice call is solved as an overload set of one
+        let has_spread = t.nodes(n).skip(1).any(|a| matches!(t.kind(a), K::Spread | K::ArgSplice));
         if h.has_generic_params || h.has_variadic() || has_spread {
             return self.overloaded_call(n, &[f]);
         }
@@ -159,7 +159,7 @@ impl<'a> Checker<'a> {
                     Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return v,
                     Err(_) => failed = true,
                 },
-                None if p.default.is_some() => {}
+                None if p.default.is_some() || p.default_val.is_some() => {}
                 None => {
                     let what = format!("an argument for `{}`", self.s.stores.identifiers().get(p.name));
                     return self.report(n, Problem::Arguments(what).help(self.signature_help(f)));
@@ -365,7 +365,7 @@ impl<'a> Checker<'a> {
             };
             if may_have_fn_field {
                 match self.field_type(recv, name) {
-                    Ok(Some(fty)) if matches!(self.s.types.get(fty), Type::Fn { .. }) => {
+                    Ok(Some(fty)) if matches!(self.s.types.get(fty), Type::Fn { .. } | Type::SomeFn { .. }) => {
                         self.side.set(callee, NodeState::Done, Some(fty));
                         return self.call_of_type(n, field, fty);
                     }

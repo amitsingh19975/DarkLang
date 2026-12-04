@@ -179,7 +179,7 @@ impl<'a> Desugarer<'a> {
                 Ok(self.node(Kind::Variant { index, payload: CoreRange::EMPTY }, ty, n))
             }
             K::Block => {
-                if matches!(self.ty(n).ok().map(|ty| self.s.types.get(ty)), Some(Type::Fn { .. })) {
+                if matches!(self.ty(n).ok().map(|ty| self.s.types.get(ty)), Some(Type::Fn { .. } | Type::SomeFn { .. })) {
                     self.desugar_closure(n)
                 } else {
                     self.block(n)
@@ -487,7 +487,8 @@ impl<'a> Desugarer<'a> {
         if self.side.res(n) == Resolution::None
             && !matches!(self.side.res(callee), Resolution::Entity(_))
             && let Ok(callee_ty) = self.ty(callee)
-            && let Type::Fn { params: fn_params, .. } = self.s.types.get(callee_ty).clone()
+            && let Type::Fn { params: fn_params, .. } | Type::SomeFn { params: fn_params, .. } =
+                self.s.types.get(callee_ty).clone()
         {
             let callee_val = self.expr(callee)?;
             let amp = self.s.common.amp;
@@ -563,10 +564,74 @@ impl<'a> Desugarer<'a> {
             let ty = self.ty(n)?;
             return Ok(self.node(Kind::Fold(n), ty, n));
         }
-        let positional: SmallVec<[NodeId; 4]> = args.iter().copied().filter(|&a| t.kind(a) != K::NamedArg).collect();
+        let positional: SmallVec<[NodeId; 4]> = args
+            .iter()
+            .copied()
+            .filter(|&a| !matches!(t.kind(a), K::NamedArg | K::ArgSplice))
+            .collect();
         let amp = self.s.common.amp;
         let mut out = SmallVec::<[Arg; 4]>::new();
         let mut prelude = SmallVec::<[CoreId; 2]>::new();
+
+        // Expand any `..pack` / `..cfg` argument splices into named argument sources.
+        #[derive(Clone, Copy)]
+        enum SplicedArg {
+            PackParam { idx: u16, ty: TypeId, at: NodeId },
+            StructField { local: crate::desugar::core::LocalId, base_ty: TypeId, field: IdentifierId, fty: TypeId, at: NodeId },
+            TupleElem { local: crate::desugar::core::LocalId, base_ty: TypeId, elem_idx: u32, fty: TypeId, at: NodeId },
+        }
+        let mut spliced_named = SmallVec::<[(IdentifierId, SplicedArg); 4]>::new();
+        for &a in args {
+            if t.kind(a) != K::ArgSplice {
+                continue;
+            }
+            let inner = self.unwrap_parens(t.child(a, 0));
+            if t.kind(inner) == K::Name
+                && let Resolution::Local(decl) = self.side.res(inner)
+                && t.kind(decl) == K::ParamSplice
+                && let Some(pack) = self.h.packs.iter().find(|pk| pk.decl == decl)
+            {
+                let start = pack.start as usize;
+                let end = (start + pack.len as usize).min(self.h.params.len());
+                for (off, pp) in self.h.params[start..end].iter().enumerate() {
+                    spliced_named.push((
+                        pp.name,
+                        SplicedArg::PackParam { idx: (start + off) as u16, ty: pp.ty, at: a },
+                    ));
+                }
+                continue;
+            }
+            let sty = self.ty(inner)?;
+            let sval = self.expr(inner)?;
+            let tmp = self.hidden(a, sty, false);
+            prelude.push(self.node(Kind::Let { local: tmp, value: sval }, self.unit(), a));
+            match self.s.types.get(sty).clone() {
+                Type::Tuple { elems, names } if names.len() == elems.len() => {
+                    for (ei, (&name, &fty)) in names.iter().zip(elems.iter()).enumerate() {
+                        spliced_named.push((
+                            name,
+                            SplicedArg::TupleElem { local: tmp, base_ty: sty, elem_idx: ei as u32, fty, at: a },
+                        ));
+                    }
+                }
+                Type::Nominal { entity, args: sargs } => {
+                    if let Some(Header::Record(sh)) = self.header(entity) {
+                        let sfields = self
+                            .s
+                            .resolve_record_fields_cached(self.stages, entity, &sargs, sh)
+                            .unwrap_or(std::borrow::Cow::Borrowed(&sh.fields));
+                        for sf in sfields.iter().filter(|fl| !fl.compile_time) {
+                            let fty = crate::types::subst::subst(self.s, sf.ty, entity, &sargs);
+                            spliced_named.push((
+                                sf.name,
+                                SplicedArg::StructField { local: tmp, base_ty: sty, field: sf.name, fty, at: a },
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         let variadic_idx = h.variadic_index();
         let named_v_pos = variadic_idx.and_then(|vi| {
             let v_name = h.params[vi].name;
@@ -715,34 +780,39 @@ impl<'a> Desugarer<'a> {
                 }
             };
             let Some(a) = a_opt else {
-                if let Some(def_node) = p.default {
-                    let callee_file = self.s.entities.get(f).file;
-                    let callee_tree = self.s.sources.tree(callee_file);
-                    let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
-                    let env = crate::comptime::fold::Env::new(callee_file);
-                    if let Ok(val) = folder.fold(&env, def_node) {
-                        out.push(Arg::Value(self.node(Kind::Const(val), p.ty, n)));
-                        continue;
+                if let Some(&(_, sa)) = spliced_named.iter().find(|&&(sname, _)| sname == p.name) {
+                    match sa {
+                        SplicedArg::PackParam { idx, ty: pty, at } => {
+                            if matches!(p.mode, Mode::Inout | Mode::Out) {
+                                out.push(Arg::Place(Place { root: Root::Param(idx), fields: CoreRange::EMPTY, ty: pty }));
+                            } else {
+                                out.push(Arg::Value(self.node(Kind::Param(idx), pty, at)));
+                            }
+                            continue;
+                        }
+                        SplicedArg::StructField { local, base_ty, field, fty, at } => {
+                            let read = self.node(Kind::Local(local), base_ty, at);
+                            let val = self.node(Kind::Field { base: read, name: field }, fty, at);
+                            out.push(Arg::Value(val));
+                            continue;
+                        }
+                        SplicedArg::TupleElem { local, base_ty, elem_idx, fty, at } => {
+                            let read = self.node(Kind::Local(local), base_ty, at);
+                            let val = self.node(Kind::Element { base: read, index: elem_idx }, fty, at);
+                            out.push(Arg::Value(val));
+                            continue;
+                        }
                     }
-                    // Empty slice default (`labels: Slice(T) = []`)
-                    if callee_tree.kind(def_node) == K::Array
-                        && callee_tree.nodes(def_node).next().is_none()
-                        && let Type::Nominal { entity, args: sargs } = self.s.types.get(p.ty)
-                        && Some(*entity) == self.s.well_known.slice
-                        && let Some(CtValue::Type(elem_ty)) = sargs.first()
-                    {
-                        out.push(Arg::Value(self.node(
-                            Kind::SliceFromArray { array: None, elem_ty: *elem_ty, len: 0 },
-                            p.ty,
-                            n,
-                        )));
-                        continue;
-                    }
-                    // Call-site `#loc` default (`at: Loc = #loc`)
-                    if callee_tree.kind(def_node) == K::HashName {
-                        out.push(Arg::Value(self.node(Kind::Int(0), p.ty, n)));
-                        continue;
-                    }
+                }
+                if let Some(def_core) = self.desugar_default_value(
+                    n,
+                    p.default,
+                    p.default_file.unwrap_or_else(|| self.s.entities.get(f).file),
+                    p.default_val.as_ref(),
+                    p.ty,
+                )? {
+                    out.push(Arg::Value(def_core));
+                    continue;
                 }
                 return Err(self.not_yet(n, "a call that leaves a parameter to its default"));
             };
@@ -778,6 +848,17 @@ impl<'a> Desugarer<'a> {
                         let tmp = self.hidden(a, target_ty, true);
                         prelude.push(self.node(Kind::Let { local: tmp, value: dyn_val }, self.unit(), a));
                         out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: target_ty }));
+                    } else if p.mode == Mode::Inout
+                        && arg_ty.is_some_and(|at| matches!(self.s.types.get(at), Type::Fn { .. } | Type::SomeFn { .. }))
+                        && matches!(t.kind(inner), K::Closure | K::MoveClosure | K::Fn | K::Block)
+                    {
+                        // Inline closure literal passed directly to an `inout fn(...)` parameter (e.g. `arr.forEach { ... }`):
+                        // materialize the closure value into a temporary stack slot and pass its address.
+                        let aty = arg_ty.unwrap_or(p.ty);
+                        let cl_val = self.expr(inner)?;
+                        let tmp = self.hidden(a, aty, true);
+                        prelude.push(self.node(Kind::Let { local: tmp, value: cl_val }, self.unit(), a));
+                        out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: aty }));
                     } else {
                         // the callee reads/writes (or initializes for `out`) the caller's place (`&x`, `inout x`, `out x`, or receiver)
                         out.push(Arg::Place(self.place(inner)?));
@@ -977,43 +1058,119 @@ impl<'a> Desugarer<'a> {
             Some(Header::Record(h)) if self.s.entities.get(entity).kind == EntityKind::Struct => h,
             _ => return Err(self.not_yet(n, "a value of a type that is no struct")),
         };
+        let rec_fields = self
+            .s
+            .resolve_record_fields_cached(self.stages, entity, args, h)
+            .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
         let inits: SmallVec<[NodeId; 4]> = t.nodes(n).filter(|&c| matches!(t.kind(c), K::FieldInit | K::StructBase)).collect();
         let mut stmts = SmallVec::<[CoreId; 2]>::new();
+        enum BaseKind {
+            SameStruct(crate::desugar::core::LocalId, NodeId),
+            Pack { decl: NodeId, at: NodeId },
+            OtherStruct { local: crate::desugar::core::LocalId, base_ty: TypeId, fields: SmallVec<[IdentifierId; 8]>, at: NodeId },
+            NamedTuple { local: crate::desugar::core::LocalId, base_ty: TypeId, names: Box<[IdentifierId]>, at: NodeId },
+        }
         let mut base = None;
         if let Some(&b) = inits.iter().find(|&&i| t.kind(i) == K::StructBase) {
-            let v = self.expr(t.child(b, 0))?;
-            let local = self.local(b, ty);
-            stmts.push(self.node(Kind::Let { local, value: v }, self.unit(), b));
-            base = Some((local, b));
-        }
-        let mut fields = SmallVec::<[CoreId; 8]>::new();
-        for f in h.fields.iter().filter(|f| !f.compile_time) {
-            let init = inits.iter().copied().find(|&i| t.kind(i) == K::FieldInit && self.ident(t.child(i, 0)) == Some(f.name));
-            let v = match (init, base) {
-                (Some(i), _) => {
-                    let value = t.child(i, 1);
-                    // `b` alone: the local `b`
-                    self.expr(if t.kind(value) == K::None { t.child(i, 0) } else { value })?
-                }
-                (None, Some((local, at))) => {
-                    let read = self.node(Kind::Local(local), ty, at);
-                    let fty = crate::types::subst::subst(self.s, f.ty, entity, args);
-                    self.node(Kind::Field { base: read, name: f.name }, fty, at)
-                }
-                (None, None) => {
-                    let fty = crate::types::subst::subst(self.s, f.ty, entity, args);
-                    // Zero-field marker struct defaults (such as `_pin: Pinned = .{}`): construct empty struct directly.
-                    let is_empty_struct = f.default.is_some()
-                        && matches!(self.s.types.get(fty), Type::Nominal { entity: fe, .. }
-                            if self.s.entities.get(*fe).kind == EntityKind::Struct
-                            && matches!(self.header(*fe), Some(Header::Record(fh)) if fh.fields.iter().all(|fl| fl.compile_time)));
-                    if is_empty_struct {
-                        self.node(Kind::Struct(CoreRange::EMPTY), fty, n)
-                    } else {
-                        let name = self.s.stores.identifiers().get(f.name);
-                        return Err(self.not_yet(n, &format!("a field left to its default (`{name}`)")));
+            let base_expr = self.unwrap_parens(t.child(b, 0));
+            if t.kind(base_expr) == K::Name
+                && let Resolution::Local(decl) = self.side.res(base_expr)
+                && t.kind(decl) == K::ParamSplice
+            {
+                base = Some(BaseKind::Pack { decl, at: b });
+            } else {
+                let bty = self.ty(base_expr)?;
+                let v = self.expr(base_expr)?;
+                let local = self.local(b, bty);
+                stmts.push(self.node(Kind::Let { local, value: v }, self.unit(), b));
+                if bty == ty {
+                    base = Some(BaseKind::SameStruct(local, b));
+                } else {
+                    match self.s.types.get(bty).clone() {
+                        Type::Tuple { names, .. } if !names.is_empty() => {
+                            base = Some(BaseKind::NamedTuple { local, base_ty: bty, names, at: b });
+                        }
+                        Type::Nominal { entity: be, args: bargs } => {
+                            let bfields: SmallVec<[IdentifierId; 8]> = match self.header(be) {
+                                Some(Header::Record(bh)) => self
+                                    .s
+                                    .resolve_record_fields_cached(self.stages, be, &bargs, bh)
+                                    .unwrap_or(std::borrow::Cow::Borrowed(&bh.fields))
+                                    .iter()
+                                    .filter(|fl| !fl.compile_time)
+                                    .map(|fl| fl.name)
+                                    .collect(),
+                                _ => SmallVec::new(),
+                            };
+                            base = Some(BaseKind::OtherStruct { local, base_ty: bty, fields: bfields, at: b });
+                        }
+                        _ => {
+                            base = Some(BaseKind::SameStruct(local, b));
+                        }
                     }
                 }
+            }
+        }
+        let rec_file = self.s.entities.get(entity).file;
+        let mut fields = SmallVec::<[CoreId; 8]>::new();
+        for f in rec_fields.iter().filter(|f| !f.compile_time) {
+            let fty = crate::types::subst::subst(self.s, f.ty, entity, args);
+            let init = inits.iter().copied().find(|&i| t.kind(i) == K::FieldInit && self.ident(t.child(i, 0)) == Some(f.name));
+            let from_base: Option<CoreId> = if init.is_some() {
+                None
+            } else {
+                match &base {
+                    Some(BaseKind::SameStruct(local, at)) => {
+                        let read = self.node(Kind::Local(*local), ty, *at);
+                        Some(self.node(Kind::Field { base: read, name: f.name }, fty, *at))
+                    }
+                    Some(BaseKind::Pack { decl, at }) => self
+                        .h
+                        .packs
+                        .iter()
+                        .find(|pk| pk.decl == *decl)
+                        .and_then(|pack| {
+                            let start = pack.start as usize;
+                            let end = (start + pack.len as usize).min(self.h.params.len());
+                            self.h.params[start..end]
+                                .iter()
+                                .position(|p| p.name == f.name)
+                                .map(|off| self.node(Kind::Param((start + off) as u16), fty, *at))
+                        }),
+                    Some(BaseKind::OtherStruct { local, base_ty, fields: bfields, at }) => {
+                        if bfields.contains(&f.name) {
+                            let read = self.node(Kind::Local(*local), *base_ty, *at);
+                            Some(self.node(Kind::Field { base: read, name: f.name }, fty, *at))
+                        } else {
+                            None
+                        }
+                    }
+                    Some(BaseKind::NamedTuple { local, base_ty, names, at }) => {
+                        names.iter().position(|&nm| nm == f.name).map(|idx| {
+                            let read = self.node(Kind::Local(*local), *base_ty, *at);
+                            self.node(Kind::Element { base: read, index: idx as u32 }, fty, *at)
+                        })
+                    }
+                    None => None,
+                }
+            };
+            let v = if let Some(i) = init {
+                let value = t.child(i, 1);
+                // `b` alone: the local `b`
+                self.expr(if t.kind(value) == K::None { t.child(i, 0) } else { value })?
+            } else if let Some(bv) = from_base {
+                bv
+            } else if let Some(dv) = self.desugar_default_value(
+                n,
+                f.default,
+                f.default_file.unwrap_or(rec_file),
+                f.default_val.as_ref(),
+                fty,
+            )? {
+                dv
+            } else {
+                let name = self.s.stores.identifiers().get(f.name);
+                return Err(self.not_yet(n, &format!("a field left to its default (`{name}`)")));
             };
             fields.push(v);
         }
@@ -1026,6 +1183,113 @@ impl<'a> Desugarer<'a> {
         Ok(self.node(Kind::Block { stmts, value: Some(value) }, ty, n))
     }
 
+    /// Desugars an omitted field or parameter default (`default` AST node or synthesized `CtDefault`).
+    fn desugar_default_value(
+        &mut self,
+        at: NodeId,
+        default_node: Option<NodeId>,
+        default_file: crate::ids::FileId,
+        default_val: Option<&crate::comptime::value::CtDefault>,
+        target_ty: TypeId,
+    ) -> Result<Option<CoreId>, String> {
+        use crate::comptime::value::{CtCode, CtDefault};
+        // 1. Synthesized compile-time `CtDefault` (from `Schema.field(..., default = ...)`, `Partial`, `Default.code(...)`)
+        if let Some(dv) = default_val {
+            match dv {
+                CtDefault::None => return Ok(None),
+                CtDefault::Value(val) => {
+                    return Ok(Some(self.desugar_ct_default_val(at, val, target_ty)?));
+                }
+                CtDefault::Node { file, node } => {
+                    return self.desugar_default_node(at, *file, *node, target_ty);
+                }
+                CtDefault::Code(code) => match &**code {
+                    CtCode::Node { file, node } => {
+                        return self.desugar_default_node(at, *file, *node, target_ty);
+                    }
+                    CtCode::Quote { file, body, .. } => {
+                        let qtree = self.s.sources.tree(*file);
+                        if let Some(last) = qtree.nodes(*body).last() {
+                            return self.desugar_default_node(at, *file, last, target_ty);
+                        }
+                    }
+                    CtCode::Empty => return Ok(None),
+                },
+            }
+        }
+        // 2. Declared CST default expression (`x: T = expr`)
+        if let Some(def_node) = default_node {
+            return self.desugar_default_node(at, default_file, def_node, target_ty);
+        }
+        Ok(None)
+    }
+
+    fn desugar_ct_default_val(&mut self, at: NodeId, val: &CtValue, target_ty: TypeId) -> Result<CoreId, String> {
+        match val {
+            CtValue::Member(mname) => {
+                if let Some(idx) = self.variant_index(target_ty, *mname) {
+                    return Ok(self.node(Kind::Variant { index: idx, payload: CoreRange::EMPTY }, target_ty, at));
+                }
+                Ok(self.node(Kind::Const(val.clone()), target_ty, at))
+            }
+            CtValue::Variant { index, .. } => {
+                Ok(self.node(Kind::Variant { index: *index, payload: CoreRange::EMPTY }, target_ty, at))
+            }
+            _ => Ok(self.node(Kind::Const(val.clone()), target_ty, at)),
+        }
+    }
+
+    fn desugar_default_node(
+        &mut self,
+        at: NodeId,
+        def_file: crate::ids::FileId,
+        def_node: NodeId,
+        target_ty: TypeId,
+    ) -> Result<Option<CoreId>, String> {
+        let def_tree = self.s.sources.tree(def_file);
+        // Zero-field marker struct default (`_pin: Pinned = .{}`)
+        if matches!(def_tree.kind(def_node), K::ImplicitStruct | K::StructLit)
+            && matches!(self.s.types.get(target_ty), Type::Nominal { entity: fe, .. }
+                if self.s.entities.get(*fe).kind == EntityKind::Struct
+                && matches!(self.header(*fe), Some(Header::Record(fh)) if fh.splices.is_empty() && fh.fields.iter().all(|fl| fl.compile_time)))
+        {
+            return Ok(Some(self.node(Kind::Struct(CoreRange::EMPTY), target_ty, at)));
+        }
+        // Implicit enum variant default (`.none`, `.ok`)
+        if def_tree.kind(def_node) == K::ImplicitMember
+            && let Some(tok) = def_tree.tokens(def_node).find(|&tk| self.s.sources.lexed(def_file).get_kind(tk) == Tok::Identifier)
+        {
+            let vname = self.s.sources.lexed(def_file).get_identifier(tok);
+            if let Some(idx) = self.variant_index(target_ty, vname) {
+                return Ok(Some(self.node(Kind::Variant { index: idx, payload: CoreRange::EMPTY }, target_ty, at)));
+            }
+        }
+        // Compile-time foldable default (`8080`, `"localhost"`, `true`, `1 + 2`, etc.)
+        let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+        let env = crate::comptime::fold::Env::new(def_file);
+        if let Ok(val) = folder.fold(&env, def_node) {
+            return Ok(Some(self.desugar_ct_default_val(at, &val, target_ty)?));
+        }
+        // Empty slice default (`labels: Slice(T) = []`)
+        if def_tree.kind(def_node) == K::Array
+            && def_tree.nodes(def_node).next().is_none()
+            && let Type::Nominal { entity, args: sargs } = self.s.types.get(target_ty)
+            && Some(*entity) == self.s.well_known.slice
+            && let Some(CtValue::Type(elem_ty)) = sargs.first()
+        {
+            return Ok(Some(self.node(
+                Kind::SliceFromArray { array: None, elem_ty: *elem_ty, len: 0 },
+                target_ty,
+                at,
+            )));
+        }
+        // Call-site `#loc` default (`at: Loc = #loc`)
+        if def_tree.kind(def_node) == K::HashName {
+            return Ok(Some(self.node(Kind::Int(0), target_ty, at)));
+        }
+        Ok(None)
+    }
+
     /// `s.field`, `t.0`: a run-time field of a struct, an element of a tuple; a member of a compile-time value is folded.
     fn member(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
@@ -1033,6 +1297,19 @@ impl<'a> Desugarer<'a> {
         if let Some(&DynInfo::Field { trait_entity, slot, ty }) = self.side.dyn_op(n) {
             let receiver = self.expr(base)?;
             return Ok(self.node(Kind::DynField { receiver, trait_entity, slot }, ty, n));
+        }
+        // Direct zero-copy parameter projection for `..pack: Schema` (`pack.field` -> `Kind::Param(idx)`).
+        if t.kind(base) == K::Name
+            && let Resolution::Local(decl) = self.side.res(base)
+            && t.kind(decl) == K::ParamSplice
+            && let Some(pack) = self.h.packs.iter().find(|pk| pk.decl == decl)
+            && let Some(fname) = self.ident(field)
+        {
+            let start = pack.start as usize;
+            let end = (start + pack.len as usize).min(self.h.params.len());
+            if let Some((off, p)) = self.h.params[start..end].iter().enumerate().find(|(_, p)| p.name == fname) {
+                return Ok(self.node(Kind::Param((start + off) as u16), p.ty, n));
+            }
         }
         let bty = self.ty(base)?;
         let ty = self.ty(n)?;
@@ -1050,9 +1327,11 @@ impl<'a> Desugarer<'a> {
             let b = self.expr(base)?;
             return Ok(self.node(Kind::Element { base: b, index }, ty, n));
         }
-        let h = match self.s.types.get(bty) {
-            Type::Nominal { entity, .. } => match self.header(*entity) {
-                Some(Header::Record(h)) if self.s.entities.get(*entity).kind == EntityKind::Struct => Some(h),
+        let rec_info = match self.s.types.get(bty) {
+            Type::Nominal { entity, args } => match self.header(*entity) {
+                Some(Header::Record(h)) if self.s.entities.get(*entity).kind == EntityKind::Struct => {
+                    Some((*entity, args.clone(), h))
+                }
                 _ => None,
             },
             _ => None,
@@ -1065,11 +1344,15 @@ impl<'a> Desugarer<'a> {
             return Ok(self.node(Kind::Variant { index, payload: CoreRange::EMPTY }, ty, n));
         }
         // a member of a compile-time value (`intSpec(a.Type).bits`): folded per instance
-        let Some(h) = h else {
+        let Some((entity, args, h)) = rec_info else {
             return Ok(self.node(Kind::Fold(n), ty, n));
         };
         let name = self.ident(field).ok_or_else(|| self.not_yet(n, "a member with no name"))?;
-        if !h.fields.iter().any(|f| f.name == name && !f.compile_time) {
+        let rec_fields = self
+            .s
+            .resolve_record_fields_cached(self.stages, entity, &args, h)
+            .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
+        if !rec_fields.iter().any(|f| f.name == name && !f.compile_time) {
             return Err(self.not_yet(n, "a member that is no run-time field (a `using` field's, `.Type`)"));
         }
         let b = self.expr(base)?;
@@ -1267,8 +1550,11 @@ impl<'a> Desugarer<'a> {
             }
             return Ok(Some(self.expr(args[0])?));
         }
-        // `.name()` on `KeyPath` / `MemberPath` / `CasePath`
-        if (Some(f) == wk.key_path_name || Some(f) == wk.member_path_name || Some(f) == wk.case_path_name)
+        // `.name()` on `KeyPath` / `FieldPath` / `MemberPath` / `CasePath`
+        if (Some(f) == wk.key_path_name
+            || Some(f) == wk.field_path_name
+            || Some(f) == wk.member_path_name
+            || Some(f) == wk.case_path_name)
             && args.len() == 1
         {
             let recv = self.unwrap_parens(args[0]);
@@ -1287,8 +1573,8 @@ impl<'a> Desugarer<'a> {
                 return Ok(Some(self.node(Kind::Const(CtValue::Bytes(Arc::from(text.as_bytes()))), ty, n)));
             }
         }
-        // `.path()` on `KeyPath`
-        if Some(f) == wk.key_path_path && args.len() == 1 {
+        // `.path()` on `KeyPath` / `FieldPath`
+        if (Some(f) == wk.key_path_path || Some(f) == wk.field_path_path) && args.len() == 1 {
             let recv = self.unwrap_parens(args[0]);
             if let Some(CtKeyPath::Field { steps, .. }) = self.side.keypath(recv).cloned() {
                 let ids = self.s.stores.identifiers();
@@ -1490,9 +1776,13 @@ impl<'a> Desugarer<'a> {
         } else {
             (false, n)
         };
+        let escape_copy = ((self.side.closure_flags(n) | self.side.closure_flags(inner))
+            & crate::check::side::CLOSURE_ESCAPE_COPY)
+            != 0;
         let fn_ty = self.ty(n)?;
-        let Type::Fn { params, result } = self.s.types.get(fn_ty).clone() else {
-            return Err(self.not_yet(n, "a closure with non-function type"));
+        let (params, result) = match self.s.types.get(fn_ty).clone() {
+            Type::Fn { params, result } | Type::SomeFn { params, result, .. } => (params, result),
+            _ => return Err(self.not_yet(n, "a closure with non-function type")),
         };
         let available_outer = self.snapshot_outer();
         let mut child = Desugarer {
@@ -1512,6 +1802,7 @@ impl<'a> Desugarer<'a> {
             closures: Vec::new(),
             closure_state: Some(super::ClosureState {
                 is_move,
+                escape_copy,
                 param_decls: SmallVec::new(),
                 available_outer,
                 captures: Vec::new(),
@@ -1535,33 +1826,108 @@ impl<'a> Desugarer<'a> {
             need: self.need,
         };
 
+        let mut explicit_captures: SmallVec<[(super::core::ClosureCapture, Arg); 4]> = SmallVec::new();
+        if t.kind(inner) == K::Closure {
+            let cap_list = t.child(inner, 0);
+            if t.kind(cap_list) != K::None {
+                let items: SmallVec<[NodeId; 4]> = t.nodes(cap_list).collect();
+                for item in items {
+                    if t.kind(item) != K::CaptureItem {
+                        continue;
+                    }
+                    let (mode_node, name_node, init_node) = t.children3(item);
+                    let cap_ty = self.ty(item)?;
+                    if t.kind(init_node) != K::None {
+                        let val = self.expr(init_node)?;
+                        let local = child.hidden(item, cap_ty, false);
+                        child.local_of.push((child.current_scope, item, local));
+                        explicit_captures.push((
+                            super::core::ClosureCapture { local, ty: cap_ty, by_ref: false },
+                            Arg::Value(val),
+                        ));
+                    } else {
+                        let mode_txt = (t.kind(mode_node) != K::None)
+                            .then(|| t.token(mode_node).map(|tok| self.tokens.get_token_text(tok)))
+                            .flatten();
+                        let outer_key = match self.side.res(name_node) {
+                            Resolution::Local(decl) => Some(super::OuterKey::Local(self.current_scope, decl)),
+                            Resolution::Param(i) => Some(super::OuterKey::Param(i)),
+                            _ => None,
+                        };
+                        let is_addressable = outer_key
+                            .and_then(|k| {
+                                child
+                                    .closure_state
+                                    .as_ref()
+                                    .unwrap()
+                                    .available_outer
+                                    .iter()
+                                    .find(|s| s.key == k)
+                                    .map(|s| s.addressable)
+                            })
+                            .unwrap_or(false);
+                        let can_copy = crate::types::header::is_copy(self.s, cap_ty)
+                            && !crate::types::header::is_pinned(self.s, cap_ty);
+                        let by_ref = match mode_txt.as_deref() {
+                            Some("move") => false,
+                            Some("inout" | "&") => true,
+                            Some("in") => !is_move && !(escape_copy && can_copy) && is_addressable,
+                            _ => !is_move && !can_copy && is_addressable,
+                        };
+                        if by_ref {
+                            let key = outer_key
+                                .ok_or_else(|| self.not_yet(item, "by-ref capture of non-place"))?;
+                            let arg = self.materialize_capture(item, key, cap_ty, true)?;
+                            let ptr_ty = self.s.types.intern(Type::Ptr { pointee: cap_ty });
+                            let local = child.hidden(item, ptr_ty, false);
+                            child.ref_locals.push((child.current_scope, item, local, cap_ty));
+                            explicit_captures.push((
+                                super::core::ClosureCapture { local, ty: cap_ty, by_ref: true },
+                                arg,
+                            ));
+                        } else {
+                            let val = self.expr(name_node)?;
+                            let local = child.hidden(item, cap_ty, false);
+                            child.local_of.push((child.current_scope, item, local));
+                            explicit_captures.push((
+                                super::core::ClosureCapture { local, ty: cap_ty, by_ref: false },
+                                Arg::Value(val),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
         let mut prologue: SmallVec<[CoreId; 4]> = SmallVec::new();
         match t.kind(inner) {
             K::Closure => {
-                let params_node = t.child(inner, 0);
-                for (i, p) in t.nodes(params_node).enumerate() {
-                    let Some(&pty) = params.get(i) else { break };
-                    let pat = t.child(p, 0);
-                    let param_idx = 1 + i as u16;
-                    match t.kind(pat) {
-                        K::Name => {
-                            let cs = child.closure_state.as_mut().unwrap();
-                            cs.param_decls.push((pat, param_idx, pty));
-                            cs.param_decls.push((p, param_idx, pty));
-                        }
-                        K::PatBind => {
-                            let cs = child.closure_state.as_mut().unwrap();
-                            cs.param_decls.push((pat, param_idx, pty));
-                            cs.param_decls.push((p, param_idx, pty));
-                        }
-                        K::Wildcard => {}
-                        _ => {
-                            let pv = child.node(Kind::Param(param_idx), pty, pat);
-                            let mut tests = super::Tests::default();
-                            child.pattern(pat, pv, pty, &mut tests)?;
-                            for (local, value) in tests.binds {
-                                let let_n = child.node(Kind::Let { local, value }, child.unit(), pat);
-                                prologue.push(let_n);
+                let params_node = t.child(inner, 1);
+                if t.kind(params_node) != K::None {
+                    for (i, p) in t.nodes(params_node).enumerate() {
+                        let Some(&pty) = params.get(i) else { break };
+                        let pat = t.child(p, 0);
+                        let param_idx = 1 + i as u16;
+                        match t.kind(pat) {
+                            K::Name => {
+                                let cs = child.closure_state.as_mut().unwrap();
+                                cs.param_decls.push((pat, param_idx, pty));
+                                cs.param_decls.push((p, param_idx, pty));
+                            }
+                            K::PatBind => {
+                                let cs = child.closure_state.as_mut().unwrap();
+                                cs.param_decls.push((pat, param_idx, pty));
+                                cs.param_decls.push((p, param_idx, pty));
+                            }
+                            K::Wildcard => {}
+                            _ => {
+                                let pv = child.node(Kind::Param(param_idx), pty, pat);
+                                let mut tests = super::Tests::default();
+                                child.pattern(pat, pv, pty, &mut tests)?;
+                                for (local, value) in tests.binds {
+                                    let let_n = child.node(Kind::Let { local, value }, child.unit(), pat);
+                                    prologue.push(let_n);
+                                }
                             }
                         }
                     }
@@ -1594,7 +1960,7 @@ impl<'a> Desugarer<'a> {
         let unit = child.unit();
         let body_core = match t.kind(inner) {
             K::Closure => {
-                let body_node = t.child(inner, 2);
+                let body_node = t.child(inner, 3);
                 let v = if t.kind(body_node) == K::Block {
                     child.block(body_node)?
                 } else {
@@ -1647,8 +2013,17 @@ impl<'a> Desugarer<'a> {
         };
 
         let captures_raw = child.closure_state.take().unwrap().captures;
-        let closure_captures: Box<[super::core::ClosureCapture]> =
-            captures_raw.iter().map(|&(_, cap)| cap).collect();
+        let mut closure_captures_vec = Vec::with_capacity(explicit_captures.len() + captures_raw.len());
+        let mut parent_args = SmallVec::<[Arg; 4]>::with_capacity(explicit_captures.len() + captures_raw.len());
+        for (cap, arg) in explicit_captures {
+            closure_captures_vec.push(cap);
+            parent_args.push(arg);
+        }
+        for (key, cap) in captures_raw {
+            closure_captures_vec.push(cap);
+            parent_args.push(self.materialize_capture(n, key, cap.ty, cap.by_ref)?);
+        }
+        let closure_captures: Box<[super::core::ClosureCapture]> = closure_captures_vec.into_boxed_slice();
         let child_body = super::core::Body {
             file: child.file,
             nodes: child.nodes,
@@ -1669,10 +2044,6 @@ impl<'a> Desugarer<'a> {
             body: child_body,
         });
 
-        let mut parent_args = SmallVec::<[Arg; 4]>::with_capacity(captures_raw.len());
-        for (key, cap) in captures_raw {
-            parent_args.push(self.materialize_capture(n, key, cap.ty, cap.by_ref)?);
-        }
         let captures_range = self.push_args(&parent_args);
         Ok(self.node(Kind::MakeClosure { closure: closure_idx, captures: captures_range }, fn_ty, n))
     }

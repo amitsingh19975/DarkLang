@@ -633,6 +633,26 @@ mod tests {
         assert!(load.get("readonly").is_none());
         assert!(matches!(load.get("alignment"), Some(MlirAttr::Int(8, Some(_)))));
         assert!(matches!(load.get("ordering"), Some(MlirAttr::Int(4, Some(_)))));
+
+        // 5. `swiftself` parameter hint -> `dark.pointer_hints`, and SME ZA/streaming attrs -> `passthrough`.
+        let sme_swift = asked(
+            "func.func @k(%x: i64, %ctx: !llvm.ptr {swiftself}) -> i64 attributes {aarch64_pstate_sm_enabled, aarch64_out_za} {\n func.return %x : i64\n}",
+            "func.func",
+        );
+        assert_eq!(
+            sme_swift.get("dark.pointer_hints"),
+            Some(&MlirAttr::Array(vec![MlirAttr::Array(vec![
+                MlirAttr::Int(1, None),
+                MlirAttr::Str("llvm.swiftself".into()),
+            ])]))
+        );
+        assert_eq!(
+            sme_swift.get("passthrough"),
+            Some(&MlirAttr::Array(vec![
+                MlirAttr::Str("aarch64_pstate_sm_enabled".into()),
+                MlirAttr::Str("aarch64_out_za".into()),
+            ]))
+        );
     }
 
     /// A dialect of one op that lowers to `ptr` (the VM's choice) or to `arith` (the one it prefers for MLIR), to tell which is taken.

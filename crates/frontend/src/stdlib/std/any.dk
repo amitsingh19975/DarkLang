@@ -30,8 +30,10 @@ use core.ptr.{ Ptr }
 /// ```
 Any :: struct {
     /// Pointer to the value's unique static [`TypeInfo`] record.
+    @private(file)
     type: Ptr(TypeInfo),
     /// Pointer to the type-erased value storage.
+    @private(file)
     data: Ptr(u8),
 }
 
@@ -65,8 +67,19 @@ extend Any {
     @drop
     drop :: fn(move self) {
         if self.type.head.drop is .some(glue) { unsafe { glue(self.data) } }
-        self.ctx.allocator.free(self.data, self.type.head.size.to(usize), .{ log2 = self.type.head.alignLog2 })
+        self.ctx.allocator.free(self.data, self.type.head.size.to(usize), unsafe { Align.fromLog2Unchecked(self.type.head.alignLog2) })
     }
+
+    /// Returns the pointer to the erased value's static [`TypeInfo`] record.
+    typeInfo :: fn(self) -> Ptr(TypeInfo) = self.type
+
+    /// Returns the raw type-erased data pointer of this value.
+    ///
+    /// > [!SAFETY]
+    /// > The returned pointer is valid only while `self` remains alive and unmoved, and must
+    /// > only be accessed according to the type described by [`Any.typeInfo`].
+    @unsafe
+    dataPtr :: fn(self) -> Ptr(u8) = self.data
 
     /// Returns `true` if the erased value has concrete type `T` (single pointer comparison).
     is :: fn(self, $T: type) -> bool = self.type == ptrOf(T.Info)

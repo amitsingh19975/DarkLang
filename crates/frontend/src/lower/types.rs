@@ -57,12 +57,17 @@ impl<'a> FnCx<'a> {
                 lw.ir_types.insert(ty, None);
                 return Ok(None);
             }
+            Type::SomeFn { .. } => {
+                let sf = lw.resolve_some_fn(self.s, self.stages, ty)?;
+                return Ok(sf.env_ty);
+            }
             Type::Nominal { entity, .. }
                 if self.s.entities.get(*entity).kind == EntityKind::Struct
                     && !crate::types::header::is_pinned(self.s, ty) =>
             {
                 if let Some(Header::Record(h)) = self.s.entities.header(*entity)
                     && h.repr.is_empty()
+                    && h.splices.is_empty()
                     && h.fields.iter().all(|f| f.compile_time)
                 {
                     lw.ir_types.insert(ty, None);
@@ -110,6 +115,9 @@ impl<'a> FnCx<'a> {
             match self.s.types.get(ty) {
                 Type::Unit | Type::Never => {
                     lw.ir_types.insert(ty, None);
+                }
+                Type::SomeFn { .. } => {
+                    let _ = lw.resolve_some_fn(self.s, self.stages, ty);
                 }
                 Type::Deferred | Type::Param { .. } | Type::Dependent { .. } => {}
                 _ => match Sizer::eager(self.s, self.stages).ir(ty) {
@@ -276,9 +284,15 @@ impl<'a> FnCx<'a> {
     }
 
     /// Parameter `i`'s type: a binder's, a dependent type folded with the parameters before it, or as written.
+    /// For `cc = .c` functions (`@extern(..., cc = .c)` / `@export(..., cc = .c)`), `Type::Fn` parameters
+    /// use an 8-byte thin C function pointer (`!llvm.ptr`) rather than a 16-byte `{ fn_ptr, env_ptr }` pair.
     pub(super) fn param_type(&self, lw: &mut Lowerer, i: usize) -> Result<Option<Ty>, String> {
         let at = self.tree.child(self.s.entities.get(self.me).node, 3);
         let ty = self.solve(self.h.params[i].ty, i)?;
+        if Self::uses_c_abi(self.h) && matches!(self.s.types.get(ty), Type::Fn { .. }) {
+            let ctx = self.s.vm.context();
+            return Ok(Some(Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Ptr))));
+        }
         self.ir(lw, at, ty)
     }
 
@@ -435,6 +449,7 @@ pub(super) fn type_pass_by_ptr_with(s: &crate::session::Session, stages: &crate:
             | Type::Mask { .. }
             | Type::Ptr { .. }
             | Type::Fn { .. }
+            | Type::SomeFn { .. }
             | Type::Unit
             | Type::Never
             | Type::Error

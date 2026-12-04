@@ -28,7 +28,7 @@ use .reflection.{ Member }
 @copy
 @repr(transparent)
 KeyPath :: struct($Root: type, $Value: type) {
-    @private
+    @private(file)
     byteOffset: usize,
 }
 
@@ -49,6 +49,46 @@ extend KeyPath($Root, $Value) {
 
     /// Returns the compile-time reflection metadata ([`Member`]) of the target field.
     @compiler(KeyPath.info)
+    info :: fn(self) -> Member
+}
+
+/// A value-type-erased key path to any field of `Root` (8-byte `@copy` `@repr(transparent)` byte offset).
+///
+/// Any [`KeyPath`](Root, Value) and root-inferred `\.field` coerces directly to `FieldPath(Root)`,
+/// enabling homogeneous variadics and slices of fields with differing value types (such as
+/// `Omit(User, \.id, \.createdAt)` and `Pick(User, \.name, \.email)`).
+///
+/// # Examples
+///
+/// ```dark check
+/// use core.array.{ FixedArray }
+/// use core.str.{ str }
+/// User :: struct { id: u64, name: str }
+/// cols: FixedArray(FieldPath(User), 2) = [\.id, \.name]
+/// _ = cols
+/// ```
+@compiler(FieldPath)
+@copy
+@repr(transparent)
+FieldPath :: struct($Root: type) {
+    @private(file)
+    byteOffset: usize,
+}
+
+extend FieldPath($Root) {
+    /// Returns the byte offset of the target field inside `Root`.
+    offset :: fn(self) -> usize = self.byteOffset
+
+    /// Returns the compile-time leaf field name of this field path.
+    @compiler(FieldPath.name)
+    name :: fn(self) -> str
+
+    /// Returns the compile-time dot-separated field path.
+    @compiler(FieldPath.path)
+    path :: fn(self) -> str
+
+    /// Returns the compile-time reflection metadata ([`Member`]) of the target field.
+    @compiler(FieldPath.info)
     info :: fn(self) -> Member
 }
 
@@ -84,7 +124,7 @@ extend MemberPath($Root, $Sig) {
 @copy
 @repr(transparent)
 CasePath :: struct($Root: type, $Payload: type) {
-    @private
+    @private(file)
     tagIndex: usize,
 }
 

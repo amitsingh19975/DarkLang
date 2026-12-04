@@ -111,9 +111,9 @@ DynDispatch :: trait($Tr: type) {
 @copy
 @repr(c)
 Dyn :: struct($Tr: type) {
-    @private
+    @private(file)
     data: Ptr(u8),
-    @private
+    @private(file)
     vtable: Ptr(VTable(Tr)),
 }
 

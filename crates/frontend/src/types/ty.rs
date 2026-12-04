@@ -47,6 +47,10 @@ pub enum Type {
     Ptr { pointee: TypeId },
     /// `fn(A, B) -> R`: a function's type, by its parameters' types and its result's (unit when it gives none).
     Fn { params: Box<[TypeId]>, result: TypeId },
+    /// `some fn(A, B) -> R`: concrete value-closure opaque return type owned by `owner`.
+    /// Stored inline by value (0 bytes if captureless, inline env struct if capturing); escapes safely by value
+    /// and coerces to a non-escaping 16-byte `Type::Fn` view.
+    SomeFn { owner: EntityId, args: Box<[CtValue]>, params: Box<[TypeId]>, result: TypeId },
     /// A declared struct, enum, union or trait, with its parameters' arguments (none for one with no parameters).
     Nominal { entity: EntityId, args: Box<[CtValue]> },
     /// The `index`-th parameter of the generic declaration `owner` (`$T`), inside its own declaration: a function's
@@ -122,6 +126,10 @@ impl TypeTable {
             Type::Tuple { elems, .. } => elems.iter().fold(0u8, |acc, &e| acc | self.flags_of(e)),
             Type::Fn { params, result } => {
                 params.iter().fold(self.flags_of(*result), |acc, &p| acc | self.flags_of(p))
+            }
+            Type::SomeFn { args, params, result, .. } => {
+                let f = args.iter().fold(self.flags_of(*result), |acc, a| acc | ct_flags(a));
+                params.iter().fold(f, |acc, &p| acc | self.flags_of(p))
             }
             _ => 0,
         }

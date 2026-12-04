@@ -223,9 +223,15 @@ impl<'a> Checker<'a> {
         for field in t.nodes(p).skip(1) {
             let name_node = t.child(field, 0);
             let name = self.tokens.get_identifier(t.token(name_node).expect("a name"));
-            let Some(fty) = self.field_type(ty, name)? else {
-                let problem = self.no_field_problem(ty, name);
-                return self.problem(name_node, problem);
+            let fty = match self.field_lookup(ty, name)? {
+                super::record::FieldLookup::Found(fty) => fty,
+                super::record::FieldLookup::Private { vis } => {
+                    return self.problem(name_node, self.private_field_problem(ty, name, vis));
+                }
+                super::record::FieldLookup::Missing => {
+                    let problem = self.no_field_problem(ty, name);
+                    return self.problem(name_node, problem);
+                }
             };
             let sub = t.child(field, 1);
             if t.kind(sub) != K::None {

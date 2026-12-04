@@ -43,7 +43,7 @@ impl<'a> Checker<'a> {
                 self.has_placeholder(*elem) || matches!(len, CtValue::Type(t) if self.has_placeholder(*t))
             }
             Type::Tuple { elems, .. } => elems.iter().any(|&e| self.has_placeholder(e)),
-            Type::Fn { params, result } => {
+            Type::Fn { params, result } | Type::SomeFn { params, result, .. } => {
                 params.iter().any(|&p| self.has_placeholder(p)) || self.has_placeholder(*result)
             }
             _ => false,
@@ -100,7 +100,9 @@ impl<'a> Checker<'a> {
                 }
                 Some(types.intern(Type::Tuple { elems: out.into_boxed_slice(), names: pn }))
             }
-            (Type::Fn { params: pp, result: pr }, Type::Fn { params: ap, result: ar }) if pp.len() == ap.len() => {
+            (Type::Fn { params: pp, result: pr }, Type::Fn { params: ap, result: ar } | Type::SomeFn { params: ap, result: ar, .. })
+                if pp.len() == ap.len() =>
+            {
                 let mut out = Vec::with_capacity(pp.len());
                 for (&p, &a) in pp.iter().zip(ap.iter()) {
                     out.push(self.fill_placeholders(p, a)?);
@@ -500,6 +502,11 @@ impl<'a> Checker<'a> {
                 let out: Box<[TypeId]> = params.iter().map(|&p| self.params_to_deferred(p, owner)).collect();
                 let r = self.params_to_deferred(result, owner);
                 types.intern(Type::Fn { params: out, result: r })
+            }
+            Type::SomeFn { owner: sf_owner, args, params, result } => {
+                let out: Box<[TypeId]> = params.iter().map(|&p| self.params_to_deferred(p, owner)).collect();
+                let r = self.params_to_deferred(result, owner);
+                types.intern(Type::SomeFn { owner: sf_owner, args, params: out, result: r })
             }
             _ => ty,
         }

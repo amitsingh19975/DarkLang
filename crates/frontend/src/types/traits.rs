@@ -1962,7 +1962,7 @@ fn mentions_type(s: &crate::session::Session, ty: TypeId, needle: TypeId) -> boo
         Type::Ptr { pointee } => mentions_type(s, *pointee, needle),
         Type::Array { elem, .. } => mentions_type(s, *elem, needle),
         Type::Tuple { elems, .. } => elems.iter().any(|&e| mentions_type(s, e, needle)),
-        Type::Fn { params, result } => {
+        Type::Fn { params, result } | Type::SomeFn { params, result, .. } => {
             params.iter().any(|&p| mentions_type(s, p, needle)) || mentions_type(s, *result, needle)
         }
         Type::Nominal { args, .. } => args.iter().any(|a| match a {

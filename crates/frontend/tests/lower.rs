@@ -1013,7 +1013,7 @@ extend Path {
 count :: fn.prefix(text: str) -> i64 = text.len().to(i64) * 10
 main :: fn() -> i64 {
     p := Path\"/tmp\"
-    return p.bytes.len.to(i64) + count\"hello\"
+    return p.bytes.len().to(i64) + count\"hello\"
 }
 ";
     assert_eq!(run(src, &[]), Ok(Value::Int(54)));
@@ -1247,7 +1247,7 @@ make_pts :: fn() -> Slice(Point) {
         p.write(Point.{ x = 3, y = 4 })
         p.add(1).write(Point.{ x = 5, y = 6 })
     }
-    return Slice(Point).{ ptr = p, len = 2 }
+    return unsafe { Slice(Point).fromRaw(p, 2) }
 }
 make_strs :: fn() -> Slice(str) {
     raw := malloc(32)
@@ -1258,7 +1258,7 @@ make_strs :: fn() -> Slice(str) {
         p.write(\"ab\")
         p.add(1).write(\"cde\")
     }
-    return Slice(str).{ ptr = p, len = 2 }
+    return unsafe { Slice(str).fromRaw(p, 2) }
 }
 make_vec :: fn() -> i32x4 {
     return #ir() -> i32x4 {
@@ -1300,11 +1300,11 @@ main :: fn() -> i64 {
     }
     score += arrSum
     unsafe {
-        p0 := pts.ptr.read()
-        p1 := pts.ptr.add(1).read()
+        p0 := pts.asPtr().read()
+        p1 := pts.asPtr().add(1).read()
         score += p0.x + p0.y + p1.x + p1.y
-        s0 := strs.ptr.read()
-        s1 := strs.ptr.add(1).read()
+        s0 := strs.asPtr().read()
+        s1 := strs.asPtr().add(1).read()
         score += (s0.len() + s1.len()).to(i64)
     }
     vsum := #ir(%vec = v) -> i32 {
@@ -1545,7 +1545,7 @@ makeArgs :: fn() -> Args {
         p.write(\"--release\")
         p.add(1).write(\"--verbose\")
     }
-    return .{ raw = Slice(str).{ ptr = p, len = 2 } }
+    return .{ raw = unsafe { Slice(str).fromRaw(p, 2) } }
 }
 
 makeGrants :: fn() -> Slice(Capability) {
@@ -1556,7 +1556,7 @@ makeGrants :: fn() -> Slice(Capability) {
         p.write(c0)
         p.add(1).write(c1)
     }
-    return Slice(Capability).{ ptr = p, len = 2 }
+    return unsafe { Slice(Capability).fromRaw(p, 2) }
 }
 
 makeOutput :: fn() -> Output {
@@ -1567,7 +1567,7 @@ makeOutput :: fn() -> Output {
     }
     return .{
         target = \"linux-x64\",
-        symbols = Slice(Symbol).{ ptr = p, len = 2 },
+        symbols = unsafe { Slice(Symbol).fromRaw(p, 2) },
     }
 }
 
@@ -1585,16 +1585,16 @@ main :: fn() -> i64 {
     if art.size != 8192 { return 1 }
     if art.path.len() != 10 { return 2 }
     if CONST_ART.size != 8192 { return 3 }
-    if cli.raw.len != 2 { return 4 }
+    if cli.raw.len() != 2 { return 4 }
     if cli.raw[0].len() != 9 { return 5 }
 
-    if CONST_GRANTS.len != 2 { return 6 }
+    if CONST_GRANTS.len() != 2 { return 6 }
     match CONST_GRANTS[1] {
         .fsRead(glob) => { if glob.len() != 4 { return 7 } },
         _ => { return 8 },
     }
 
-    if output.symbols.len != 2 { return 9 }
+    if output.symbols.len() != 2 { return 9 }
     if output.symbols[0].size != 128 || output.symbols[1].size != 64 { return 10 }
     match h.fix {
         .some(s) => { if s.len() != 3 { return 11 } },
@@ -2169,8 +2169,8 @@ extend ByteCounter: Writer {
     }
 }
 writeTwo :: fn(w: inout Dyn(Writer)) {
-    w.write(\"hi\".bytes)
-    w.write(\"dark!\".bytes)
+    w.write(\"hi\".asBytes())
+    w.write(\"dark!\".asBytes())
 }
 
 // Trait used to inspect the live runtime address (`dynData().addr()`) of any pinned value
@@ -2179,7 +2179,7 @@ Addr :: trait {
 }
 
 extend RelPtr(i32): Addr {
-    val :: fn(self) -> i64 = self.off.to(i64)
+    val :: fn(self) -> i64 = self.offset().to(i64)
 }
 
 // 8-byte intrusive vtable struct (<= 16 bytes!) that embeds `Pinned` — guaranteed pass-by-pointer!
@@ -2210,29 +2210,29 @@ CounterSink :: struct {
 
 calleeRelAddr :: fn(r: in RelPtr(i32)) -> u64 {
     d: Dyn(Addr) = r.asDyn(Addr)
-    return d.data.addr()
+    return unsafe { d.dynData().addr() }
 }
 
-calleeRelRead :: fn(r: in RelPtr(i32)) -> i32 = r.off
+calleeRelRead :: fn(r: in RelPtr(i32)) -> i32 = r.offset()
 
 sinkWrite :: fn(self: inout MiniWriter, delta: i64) -> i64 {
     d: Dyn(Addr) = self.asDyn(Addr)
-    return d.data.addr().to(i64) + delta
+    return unsafe { d.dynData().addr().to(i64) } + delta
 }
 
 main :: fn() -> i64 {
     // 1. 4-byte `RelPtr(i32)` (`@repr(transparent)` + ZST `Pinned`): size == 4, passed by `!llvm.ptr` with exact caller address!
-    r := RelPtr(i32).{ off = 42 }
+    r := unsafe { RelPtr(i32).fromOffset(42) }
     callerD: Dyn(Addr) = r.asDyn(Addr)
-    if callerD.vtable.size() != 4 { return 1 }
-    if calleeRelAddr(r) != callerD.data.addr() { return 2 }
+    if unsafe { callerD.dynVTable().size() } != 4 { return 1 }
+    if calleeRelAddr(r) != unsafe { callerD.dynData().addr() } { return 2 }
     if calleeRelRead(r) != 42 { return 3 }
     if callerD.val() != 42 { return 4 }
 
     // 2. Field projection at non-zero byte offset (`h.rel` at offset 8) MUST pass exact field address!
-    h := Holder.{ pad = 99, rel = .{ off = 123 } }
+    h := Holder.{ pad = 99, rel = unsafe { RelPtr(i32).fromOffset(123) } }
     fieldD: Dyn(Addr) = h.rel.asDyn(Addr)
-    if calleeRelAddr(h.rel) != fieldD.data.addr() { return 5 }
+    if calleeRelAddr(h.rel) != unsafe { fieldD.dynData().addr() } { return 5 }
     if calleeRelRead(h.rel) != 123 { return 6 }
 
     // 3. 16-byte `MiniWriter` (`<= 16` bytes!) indirect vtable call `cw.base.write(7)` passes exact address of `cw.base`!
@@ -2241,8 +2241,8 @@ main :: fn() -> i64 {
         total = 10,
     }
     sinkD: Dyn(Addr) = cw.base.asDyn(Addr)
-    if sinkD.vtable.size() != 16 { return 7 }
-    expected := sinkD.data.addr().to(i64) + 7
+    if unsafe { sinkD.dynVTable().size() } != 16 { return 7 }
+    expected := unsafe { sinkD.dynData().addr().to(i64) } + 7
     if cw.base.write(7) != expected { return 8 }
 
     // 4. `core.fmt.Writer` trait via `inout Dyn(Writer)`: movable sink, zero `unsafe`!
@@ -2397,6 +2397,7 @@ fn empty_tag_structs_and_hot_loop_dyn_inlining_end_to_end() {
     use dark_lang_dil::vm::{Value, Vm};
 
     let src = "use core.dyn.Dyn
+use core.range
 
 // 1. Empty tag structs acting purely as compile-time markers/tags.
 Metric :: struct {}
@@ -2421,7 +2422,7 @@ extend AddDouble: Stepper {
 }
 
 runLoop :: fn(d: Dyn(Stepper), n: i64) -> i64 {
-    acc := 0
+    acc: i64 = 0
     for i in 0..n {
         acc = d.step(acc)
     }

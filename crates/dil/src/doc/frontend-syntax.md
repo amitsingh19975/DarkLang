@@ -3653,37 +3653,45 @@ task := move { send(buf, count) }         // owns its captures
   and so does an operator (`fold(xs, 0, +)`, section 22). A bound method is `a.add(..)`, and a partial call `clamp(_, 0, 255)`
   (section 21).
 
-### Captures (Rust's rules)
+### Captures & Escape Rules
 
-- **Inferred by use.** Each captured variable gets the weakest mode its uses need: only read is `in`, changed is `inout`, moved inside is
-  `move`. A field is captured by itself (`{ p.x + 1 }` captures `p.x`, so the rest of `p` stays usable), as in Rust 2021.
-- **`move { }`** takes every capture by move: the closure owns its environment and may be stored, returned or sent to another thread. `move`
-  then `{` is decided at the second token (moving a block expression means nothing).
-- **No capture list.** A value computed for the closure or a copy is a local declared before it:
+- **Inferred by use (when no `[...]` list is written).** Each captured variable gets the weakest mode its uses need: only read is `in`,
+  changed is `inout`, moved inside is `move`.
+- **Explicit capture lists (`{ [captures] ... }`, Swift-style placement with C++ closed semantics):**
   ```text
-  n := items.len()
-  task := {
-      b := buf.clone()
-      move { send(b, n) }
-  }
+  cb1 := { [] |x: i32| x + 1 }                        // strictly captureless (`E328` if any outer local is used)
+  cb2 := { [move buf, in cfg] |x| x + buf.len() }     // closed: only `buf` and `cfg` may be captured
+  cb3 := { [move buf, n = x + 1] $0 + n }             // init/rename capture + positional shorthand
+  cb4 := { [.., move buf] |y| y + cfg.k + buf.len() } // `..` allows unlisted locals to use default capture rules
+  arr.forEach { [&sum] |x| sum = sum + x }            // explicit mutable borrow (`inout sum` or `&sum`)
   ```
-- A closure that borrows can't outlive what it borrows (the view rules of section 26); storing or returning one is an error that suggests
-  `move`.
+  - Inside `[...]`: `move x` moves/copies `x` into the closure; `in x` explicitly borrows read-only; `inout x` / `&x` explicitly borrows
+    mutably; `name = expr` evaluates `expr` in the enclosing scope and stores the result as an owned closure field; bare `x` snapshots a copy
+    if `@copy` or borrows `in` otherwise; `..` opts back into default capture for unlisted locals.
+  - **`move { ... }`** is shorthand for capturing every referenced outer local by value (`move` / copy).
+- **Escape analysis (`E330`):**
+  - `inout` captures always borrow the caller's stack slot and **cannot escape** their defining scope.
+  - `in` captures borrow without copying when non-escaping; when a closure escapes, `@copy` `in` captures auto-copy into the closure's value
+    environment, while non-`@copy` `in` captures are an error (`E330`) suggesting `move` or `.clone()`.
+  - A capturing 16-byte borrowed `fn(...)` view (`{ fn_ptr, env_ptr }`) cannot escape its stack frame (`E330`); return or store a concrete
+    value closure (`some fn(...)`) instead.
 
-### Type
+### Types & Representation (3-Tier Model)
 
-| The body | Trait | Called |
+Capture mutability is controlled directly by Dark's existing `in` / `inout` / `move` parameter modes — no separate `Fn` / `FnMut` / `FnOnce` traits:
+
+| Parameter mode | Allowed captures | Typical APIs |
 |---|---|---|
-| only reads its captures | `Fn` | any number of times, through `in` |
-| changes a capture | `FnMut` | any number of times, through `inout` |
-| moves a capture out | `FnOnce` | once, by `move` |
+| `in f: ...` *(default)* | Read-only captures only (`E329` on mutating or consuming capture) | `map`, `filter`, `sortBy`, `for.parallel` |
+| `inout f: ...` | May mutate captured locals (`forEach`, stateful callbacks); inline `{ ... }` literals omit `&`, named closure locals write `&cb` | `forEach`, `inspect`, stateful generators |
+| `move f: ...` | One-shot consuming call; may `move` non-`@copy` captures out | `unwrapOrElse`, `mapErr`, thread spawn |
 
-- The trait is inferred. A parameter asks for the weakest it needs (`f: $F where F: FnMut(T) -> bool`, specialized, so a call is direct) or
-  takes an erased view (`f: in Dyn(Fn(T)) -> bool`: environment and function, 16 bytes).
-- **`fn(...)` stays a thin function pointer.** Only a closure that captures nothing converts to it, so `heap`'s closures fit the allocator's
-  fields.
-- **The context** is taken as by any function (section 26): a closure whose body reads it names `ctx` among its parameters (`{ ctx, e in ... }`),
-  it fits only a function type that says `ctx`, and it is the caller's at the call, not the one where the closure was made.
+Three runtime representations with automatic one-way coercion:
+1. **Concrete value closure (`some fn(A) -> R`):** unique anonymous inline struct holding captures directly (`0 B` if captureless, inline
+   `N B` when capturing). Direct monomorphized calls, zero heap allocations, **escapes safely by value** (`makeAdder :: fn(k: i64) -> some fn(i64) -> i64 = move { $0 + k }`).
+2. **Borrowed closure view (`fn(A) -> R`):** uniform 16-byte `{ fn_ptr, env_ptr }` pair, non-escaping unless captureless (`env_ptr == null`).
+   Any concrete closure coerces to `fn(...)` for non-escaping calls.
+3. **Thin C function pointer (`cc = .c`):** 8-byte raw pointer with no `%env` argument. Captureless closures and plain functions coerce directly.
 
 ### Control
 

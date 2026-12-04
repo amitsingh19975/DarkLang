@@ -870,10 +870,105 @@ impl<'a> FnCx<'a> {
         callee: CoreId,
         args: &[Arg],
     ) -> Result<Option<Value>, String> {
+        let callee_ty = self.concrete(self.core.node(callee).ty);
+        if matches!(self.s.types.get(callee_ty), Type::SomeFn { .. }) {
+            // Direct monomorphic call to concrete value closure (`some fn(...)`): zero `call_indirect`!
+            let sf = lw.resolve_some_fn(self.s, self.stages, callee_ty)?;
+            let ptr_ty = b.ptr();
+            let env_ptr = if sf.env_ty.is_none() {
+                let _ = self.lower(lw, b, source, callee)?;
+                b.op("llvm.mlir.zero")
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "some fn call null env"))?
+            } else {
+                self.lower_as_ptr(lw, b, source, at, callee)?
+            };
+            let mut call_vals: SmallVec<[Value; 8]> = SmallVec::with_capacity(1 + args.len());
+            call_vals.push(env_ptr);
+            for (i, a) in args.iter().enumerate() {
+                let exp_pty = sf.params.get(i).copied();
+                match a {
+                    Arg::Value(cid) => {
+                        let arg_ty = self.concrete(self.core.node(*cid).ty);
+                        if matches!(self.s.types.get(arg_ty), Type::SomeFn { .. })
+                            && exp_pty.is_some_and(|p| matches!(self.s.types.get(p), Type::Fn { .. }))
+                        {
+                            call_vals.push(self.coerce_some_fn_to_fn(lw, b, source, at, *cid, arg_ty, exp_pty.unwrap())?);
+                        } else if self.type_pass_by_ptr(arg_ty) {
+                            if self.ir(lw, at, arg_ty)?.is_none() {
+                                continue;
+                            }
+                            call_vals.push(self.lower_as_ptr(lw, b, source, at, *cid)?);
+                        } else if let Some(v) = self.lower(lw, b, source, *cid)? {
+                            call_vals.push(v);
+                        }
+                    }
+                    Arg::Place(p) => {
+                        call_vals.push(self.place_ptr(lw, b, source, at, p)?);
+                    }
+                    Arg::Type(_) => {}
+                }
+            }
+            let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, result_ty)?.into_iter().collect();
+            self.locate(b, source, at);
+            let out = b
+                .op("func.call")
+                .attr("callee", Attr::sym(&sf.cl_sym))
+                .operands(&call_vals)
+                .results(&ret_tys)
+                .build();
+            return Ok(out.iter().next().copied());
+        }
+
         let closure_val = self
             .lower(lw, b, source, callee)?
             .ok_or_else(|| self.not_yet(at, "indirect call of zero-sized value"))?;
         let ptr_ty = b.ptr();
+        if closure_val.ty() == ptr_ty {
+            // Thin 8-byte C function pointer (e.g. `fn(...)` parameter of a `cc = .c` function):
+            // call directly with no `%env` argument!
+            let mut call_vals: SmallVec<[Value; 8]> = SmallVec::with_capacity(args.len());
+            let mut fn_inputs: SmallVec<[Ty; 8]> = SmallVec::with_capacity(args.len());
+            for a in args {
+                match a {
+                    Arg::Value(cid) => {
+                        if let Some(v) = self.lower(lw, b, source, *cid)? {
+                            fn_inputs.push(v.ty());
+                            call_vals.push(v);
+                        }
+                    }
+                    Arg::Place(p) => {
+                        let ptr = self.place_ptr(lw, b, source, at, p)?;
+                        fn_inputs.push(ptr.ty());
+                        call_vals.push(ptr);
+                    }
+                    Arg::Type(_) => {}
+                }
+            }
+            let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, result_ty)?.into_iter().collect();
+            let fn_ty = self.fn_ir_type(&fn_inputs, &ret_tys);
+            let fn_val = b
+                .op("builtin.unrealized_conversion_cast")
+                .operand(closure_val)
+                .result(fn_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "thin C indirect function cast"))?;
+            self.locate(b, source, at);
+            let out = b
+                .op("func.call_indirect")
+                .operand(fn_val)
+                .operands(&call_vals)
+                .results(&ret_tys)
+                .build();
+            return Ok(out.iter().next().copied());
+        }
         let raw_fn = b
             .op("struct.extract")
             .operand(closure_val)

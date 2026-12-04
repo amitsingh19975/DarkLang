@@ -16,15 +16,17 @@ use core.dyn.{ Dyn }
 /// # Examples
 ///
 /// ```dark ignore
-/// a := Align.{ log2 = 4 } // 16-byte alignment
-/// assert(a.bytes() == 16)
-/// assert(a.alignUp(18) == 32)
-/// assert(a.isAligned(32))
-/// assert(!a.isAligned(18))
+/// if Align.fromBytes(16) is .some(a) {
+///     assert(a.bytes() == 16)
+///     assert(a.alignUp(18) == 32)
+///     assert(a.isAligned(32))
+///     assert(!a.isAligned(18))
+/// }
 /// ```
 @repr(transparent)
 Align :: struct {
     /// Base-2 logarithm of the alignment in bytes.
+    @private(file)
     log2: u8,
 }
 
@@ -32,12 +34,46 @@ extend Align {
     /// Returns the required [`Align`] for type `T` from its reflection record.
     of :: fn($T: type) -> Self = .{ log2 = T.Info.head.alignLog2 }
 
+    /// Returns the base-2 logarithm of this alignment.
+    log2 :: fn(self) -> u8 = self.log2
+
+    /// Constructs an [`Align`] from its base-2 logarithm [`n`], returning `.none` if `1 << n` overflows `usize`.
+    fromLog2 :: fn(n: u8) -> Option(Self) {
+        if n.to(usize) >= intSpec(usize).bits {
+            return .none
+        }
+        return .some(.{ log2 = n })
+    }
+
+    /// Constructs an [`Align`] from a power-of-two byte count [`n`], returning `.none` if [`n`] is zero or not a power of two.
+    fromBytes :: fn(n: usize) -> Option(Self) {
+        if n == 0 || (n & (n - 1)) != 0 {
+            return .none
+        }
+        shift: u8 = 0
+        v := n
+        while v > 1 {
+            v = v >> 1
+            shift += 1
+        }
+        return .some(.{ log2 = shift })
+    }
+
+    /// Constructs an [`Align`] directly from its base-2 logarithm [`n`] without bounds checking.
+    ///
+    /// > [!SAFETY]
+    /// > [`n`] must be strictly less than `intSpec(usize).bits` so `1 << n` does not overflow `usize`.
+    @unsafe
+    fromLog2Unchecked :: fn(n: u8) -> Self = .{ log2 = n }
+
     /// Returns this alignment as a power-of-two byte count.
     ///
     /// # Examples
     ///
     /// ```dark ignore
-    /// assert((Align.{ log2 = 3 }).bytes() == 8)
+    /// if Align.fromLog2(3) is .some(a) {
+    ///     assert(a.bytes() == 8)
+    /// }
     /// ```
     bytes :: fn(self) -> usize = 1 << self.log2.to(usize)
 
@@ -46,9 +82,10 @@ extend Align {
     /// # Examples
     ///
     /// ```dark ignore
-    /// a := Align.{ log2 = 3 } // 8-byte alignment
-    /// assert(a.alignUp(0) == 0)
-    /// assert(a.alignUp(9) == 16)
+    /// if Align.fromBytes(8) is .some(a) {
+    ///     assert(a.alignUp(0) == 0)
+    ///     assert(a.alignUp(9) == 16)
+    /// }
     /// ```
     alignUp :: fn(self, x: usize) -> usize {
         m := self.bytes() - 1
@@ -60,9 +97,10 @@ extend Align {
     /// # Examples
     ///
     /// ```dark ignore
-    /// a := Align.{ log2 = 3 } // 8-byte alignment
-    /// assert(a.isAligned(24))
-    /// assert(!a.isAligned(20))
+    /// if Align.fromBytes(8) is .some(a) {
+    ///     assert(a.isAligned(24))
+    ///     assert(!a.isAligned(20))
+    /// }
     /// ```
     isAligned :: fn(self, x: usize) -> bool = x & (self.bytes() - 1) == 0
 }

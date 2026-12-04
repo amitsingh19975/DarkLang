@@ -97,6 +97,7 @@ pub struct CheckExtras {
     dyn_ops: SmallVec<[(NodeId, crate::check::side::DynInfo); 2]>,
     variadic_calls: SmallVec<[(NodeId, crate::check::side::VariadicCall); 2]>,
     expansions: SmallVec<[(NodeId, crate::check::side::ExpandedCode); 2]>,
+    closure_flags: SmallVec<[(NodeId, u8); 2]>,
     problems: Vec<(TokenIndex, Problem)>,
     foreign: Vec<Located>,
 }
@@ -587,7 +588,7 @@ impl ParallelDriver for Session {
             TaskOut::CheckDirect { entity, file, extras_idx } => {
                 if extras_idx != u32::MAX {
                     let scratch = scratch.expect("check scratch");
-                    let CheckExtras { iterations, known, keypaths, dyn_ops, variadic_calls, mut expansions, mut problems, foreign } = scratch.check_extras
+                    let CheckExtras { iterations, known, keypaths, dyn_ops, variadic_calls, mut expansions, closure_flags, mut problems, foreign } = scratch.check_extras
                         [extras_idx as usize]
                         .take()
                         .expect("check extras slab entry");
@@ -600,6 +601,7 @@ impl ParallelDriver for Session {
                         || !dyn_ops.is_empty()
                         || !variadic_calls.is_empty()
                         || !expansions.is_empty()
+                        || !closure_flags.is_empty()
                     {
                         let dst = self.sides.get_mut(&file).expect("pre-allocated side");
                         if !iterations.is_empty() {
@@ -619,6 +621,9 @@ impl ParallelDriver for Session {
                         }
                         if !expansions.is_empty() {
                             dst.extend_expansions(expansions);
+                        }
+                        if !closure_flags.is_empty() {
+                            dst.extend_closure_flags(closure_flags);
                         }
                     }
                     if !problems.is_empty() {
@@ -644,7 +649,7 @@ impl ParallelDriver for Session {
                     scratch.slab.merge_range_into(slab_offset, base, len, has_jumps, dst);
                 }
                 if extras_idx != u32::MAX {
-                    let CheckExtras { iterations, known, keypaths, dyn_ops, variadic_calls, mut expansions, mut problems, foreign } = scratch.check_extras
+                    let CheckExtras { iterations, known, keypaths, dyn_ops, variadic_calls, mut expansions, closure_flags, mut problems, foreign } = scratch.check_extras
                         [extras_idx as usize]
                         .take()
                         .expect("check extras slab entry");
@@ -673,6 +678,9 @@ impl ParallelDriver for Session {
                     }
                     if !expansions.is_empty() {
                         dst.extend_expansions(expansions);
+                    }
+                    if !closure_flags.is_empty() {
+                        dst.extend_closure_flags(closure_flags);
                     }
                     if !problems.is_empty() {
                         problems.sort_by_key(|(at, _)| at.index());
@@ -901,7 +909,19 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
     let has_builtin = s.sources.get(file).scope.get().is_some_and(|sc| sc.has_builtin());
     let params_node = if comptime { crate::syntax::NodeId::INVALID } else { tree.child(func, 1) };
     let param_nodes: SmallVec<[crate::syntax::NodeId; 8]> = if params_node.is_valid() {
-        tree.nodes(params_node).collect()
+        let mut out = SmallVec::with_capacity(h.params.len());
+        for p in tree.nodes(params_node) {
+            if tree.kind(p) == crate::syntax::NodeKind::ParamSplice {
+                if let Some(pack) = h.packs.iter().find(|pk| pk.decl == p) {
+                    for _ in 0..pack.len {
+                        out.push(p);
+                    }
+                }
+            } else {
+                out.push(p);
+            }
+        }
+        out
     } else {
         SmallVec::new()
     };
@@ -953,6 +973,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         || !side.dyn_ops.is_empty()
         || !side.variadic_calls.is_empty()
         || !side.expansions.is_empty()
+        || !side.closure_flags.is_empty()
         || !problems.is_empty()
         || !foreign.is_empty();
     let extras_idx = if has_extras {
@@ -965,6 +986,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
             side.variadic_calls.drain(..).collect();
         let expansions: SmallVec<[(NodeId, crate::check::side::ExpandedCode); 2]> =
             side.expansions.drain(..).collect();
+        let closure_flags: SmallVec<[(NodeId, u8); 2]> = side.closure_flags.drain(..).collect();
         let idx = scratch.check_extras.len() as u32;
         scratch.check_extras.push(Some(CheckExtras {
             iterations,
@@ -973,6 +995,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
             dyn_ops,
             variadic_calls,
             expansions,
+            closure_flags,
             problems,
             foreign,
         }));

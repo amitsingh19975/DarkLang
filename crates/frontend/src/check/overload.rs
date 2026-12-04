@@ -162,7 +162,7 @@ impl<'a> Checker<'a> {
         } else {
             a
         };
-        if self.tree.kind(expr) == K::Spread {
+        if matches!(self.tree.kind(expr), K::Spread | K::ArgSplice) {
             return self.value(self.tree.child(expr, 0));
         }
         if let Some((marker, inner)) = self.arg_mode_marker(expr) {
@@ -320,11 +320,16 @@ impl<'a> Checker<'a> {
             return Ok(None);
         }
         let has_spread = vals.iter().any(|&(a, _)| t.kind(a) == K::Spread);
-        if !has_named && !has_spread {
+        let has_arg_splice = vals.iter().any(|&(a, _)| t.kind(a) == K::ArgSplice);
+        if !has_named && !has_spread && !has_arg_splice {
             if vals.len() == h.params.len() {
                 return Ok(Some((Arranged::Borrowed(vals), h)));
             }
-            if vals.len() > h.params.len() || !h.params[vals.len()..].iter().all(|p| p.default.is_some()) {
+            if vals.len() > h.params.len()
+                || !h.params[vals.len()..]
+                    .iter()
+                    .all(|p| p.default.is_some() || p.default_val.is_some())
+            {
                 return Ok(None);
             }
             let mut out = SmallVec::from_slice(vals);
@@ -335,11 +340,30 @@ impl<'a> Checker<'a> {
             return Ok(Some((Arranged::Owned(out), h)));
         }
         let mut positional = SmallVec::<[(NodeId, Val); 4]>::new();
+        let mut spliced_named = SmallVec::<[(dark_lang_common::value_store::IdentifierId, NodeId, Val); 4]>::new();
         for &(a, v) in vals {
             if t.kind(a) == K::NamedArg {
                 continue;
             }
-            if t.kind(a) == K::Spread {
+            if t.kind(a) == K::ArgSplice {
+                let Val::Typed(sty) = v else { return Ok(None) };
+                match self.s.types.get(sty).clone() {
+                    Type::Tuple { elems, names } if names.len() == elems.len() && !names.is_empty() => {
+                        for (&name, &fty) in names.iter().zip(elems.iter()) {
+                            spliced_named.push((name, a, Val::Typed(fty)));
+                        }
+                    }
+                    Type::Nominal { .. } => {
+                        let Some((s_owner, s_h, s_args)) = self.record_of(sty)? else { return Ok(None) };
+                        let s_fields = self.record_fields_of(s_owner, s_h, s_args)?;
+                        for f in s_fields.iter().filter(|f| !f.compile_time) {
+                            let fty = self.subst(f.ty, s_owner, s_args);
+                            spliced_named.push((f.name, a, Val::Typed(fty)));
+                        }
+                    }
+                    _ => return Ok(None),
+                }
+            } else if t.kind(a) == K::Spread {
                 match v {
                     Val::Array(arr) => {
                         let elems: SmallVec<[NodeId; 4]> = t.nodes(arr).collect();
@@ -373,11 +397,19 @@ impl<'a> Checker<'a> {
                 _ => return Ok(None),
             }
         }
+        for &(id, _, _) in &spliced_named {
+            match h.params.iter().position(|p| p.name == id) {
+                Some(i) if i >= positional.len() => {}
+                _ => return Ok(None),
+            }
+        }
         let mut out = positional;
         for p in &h.params[out.len()..] {
             if let Some(&(a, v)) = vals.iter().find(|&&(a, _)| t.kind(a) == K::NamedArg && named_id(self, a) == p.name) {
                 out.push((t.child(a, 1), v));
-            } else if p.default.is_some() {
+            } else if let Some(&(_, a, v)) = spliced_named.iter().find(|&&(id, _, _)| id == p.name) {
+                out.push((a, v));
+            } else if p.default.is_some() || p.default_val.is_some() {
                 let ty = if self.is_open(p.ty) { self.s.types.deferred() } else { p.ty };
                 out.push((n, Val::Typed(ty)));
             } else {
@@ -1948,7 +1980,11 @@ impl<'a> Checker<'a> {
                 }
                 let p_ty = self.resolve_dep_param_ty(f, h, inst_idx, p.ty, &binders)?;
                 let sub = self.subst(p_ty, f, &ct_args);
-                let Type::Fn { params: fn_params, .. } = self.s.types.get(sub) else { continue };
+                let (Type::Fn { params: fn_params, .. } | Type::SomeFn { params: fn_params, .. }) =
+                    self.s.types.get(sub)
+                else {
+                    continue;
+                };
                 let arity_ok = if is_block {
                     fn_params.is_empty()
                 } else {
@@ -2071,7 +2107,7 @@ impl<'a> Checker<'a> {
                     self.collect_param_indices(e, owner, out);
                 }
             }
-            Type::Fn { params, result } => {
+            Type::Fn { params, result } | Type::SomeFn { params, result, .. } => {
                 for &p in params.iter() {
                     self.collect_param_indices(p, owner, out);
                 }

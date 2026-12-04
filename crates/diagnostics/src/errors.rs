@@ -1113,6 +1113,22 @@ pub mod diganostic_error {
             , help: ["wrap a single identifier name in backticks: " code("`if`") ", " code("`Info`")]
             , class: User
         };
+        ClosureCaptureNotAllowed("E328", detail: &str) {
+            msg: [val(detail)]
+            , class: User
+        };
+        ClosureModeViolation("E329", detail: &str) {
+            msg: [val(detail)]
+            , class: User
+        };
+        ClosureEscape("E330", detail: &str) {
+            msg: [val(detail)]
+            , class: User
+        };
+        PrivateField("E331", detail: &str) {
+            msg: [val(detail)]
+            , class: User
+        };
         ExternBody("E301", name: &str) {
             msg: [code(name) " is " code("@extern") ", so it has no body here: its body is in the library"]
             , class: User

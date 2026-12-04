@@ -663,15 +663,91 @@ mod attributes {
     }
 
     #[test]
-    fn our_functions_and_the_calls_between_them_are_fastcc_and_the_boxed_entry_is_c() {
-        let compiled = frontend::compile("func.func @g(%a: i64) -> i64 {\n %r = arith.addi %a, %a : i64\n func.return %r : i64\n}\nfunc.func @f(%a: i64) -> i64 {\n %r = func.call @g(%a) : (i64) -> i64\n func.return %r : i64\n}").unwrap_or_else(|e| panic!("{e}"));
+    fn dark_functions_use_swiftcc_public_fastcc_private_and_c_boxed() {
+        let compiled = frontend::compile(
+            "func.func private @helper(%a: i64) -> i64 {\n %r = arith.addi %a, %a : i64\n func.return %r : i64\n}\n\
+             func.func @g(%a: i64) -> i64 {\n %r = func.call @helper(%a) : (i64) -> i64\n func.return %r : i64\n}\n\
+             func.func @f(%a: i64) -> i64 {\n %r = func.call @g(%a) : (i64) -> i64\n func.return %r : i64\n}",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
         let context = jit::context();
         let mut module = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
         jit::lower(&context, &mut module).expect("lowers");
         let ir = crate::orc::llvm_ir(&module).expect("translates");
-        assert!(ir.contains("define fastcc i64 @f(") && ir.contains("define fastcc i64 @g("), "{ir}");
-        assert!(ir.contains("call fastcc i64 @g("), "{ir}");
-        assert!(!ir.contains("fastcc void @f$boxed") && !ir.contains("define fastcc void @\"f$boxed"), "{ir}");
+        assert!(ir.contains("define internal fastcc i64 @helper("), "{ir}");
+        assert!(ir.contains("call fastcc i64 @helper("), "{ir}");
+        assert!(ir.contains("define swiftcc i64 @f(") && ir.contains("define swiftcc i64 @g("), "{ir}");
+        assert!(ir.contains("call swiftcc i64 @g("), "{ir}");
+        assert!(
+            !ir.contains("fastcc void @f$boxed")
+                && !ir.contains("swiftcc void @f$boxed")
+                && !ir.contains("define swiftcc void @\"f$boxed"),
+            "{ir}"
+        );
+    }
+
+    #[test]
+    fn dark_swiftself_external_vs_internal_fastcc_and_sme_za_attrs() {
+        let compiled = frontend::compile(
+            "func.func private @priv_helper(%a: i64, %ctx: !llvm.ptr {swiftself}) -> i64 {\n \
+               %v = llvm.load %ctx : !llvm.ptr -> i64\n \
+               %r = arith.addi %a, %v : i64\n \
+               func.return %r : i64\n \
+             }\n \
+             func.func private @priv_cb(%a: i64, %ctx: !llvm.ptr {swiftself}) -> i64 {\n \
+               %v = llvm.load %ctx : !llvm.ptr -> i64\n \
+               %r = arith.addi %a, %v : i64\n \
+               func.return %r : i64\n \
+             }\n \
+             func.func @ext(%a: i64, %ctx: !llvm.ptr {swiftself}) -> i64 {\n \
+               %r = func.call @priv_helper(%a, %ctx) : (i64, !llvm.ptr) -> i64\n \
+               func.return %r : i64\n \
+             }\n \
+             func.func @get_cb() -> ((i64, !llvm.ptr) -> i64) {\n \
+               %p = func.constant @priv_cb : (i64, !llvm.ptr) -> i64\n \
+               func.return %p : (i64, !llvm.ptr) -> i64\n \
+             }\n \
+             func.func @caller(%fp: (i64, !llvm.ptr) -> i64, %a: i64, %ctx: !llvm.ptr {swiftself}) -> i64 {\n \
+               %r1 = func.call @ext(%a, %ctx) : (i64, !llvm.ptr) -> i64\n \
+               %r2 = func.call_indirect %fp(%r1, %ctx) : (i64, !llvm.ptr) -> i64\n \
+               func.return %r2 : i64\n \
+             }\n \
+             func.func @sme_kernel(%a: i64) -> i64 attributes {aarch64_pstate_sm_enabled, aarch64_out_za} {\n \
+               func.return %a : i64\n \
+             }",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let context = jit::context();
+        let mut module = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        jit::lower(&context, &mut module).expect("lowers");
+        let ir = crate::orc::llvm_ir(&module).expect("translates");
+        // Direct-only private helper: `fastcc`, no `swiftself` (LLVM DeadArgElim/fastcc optimizes freely).
+        assert!(ir.contains("define internal fastcc i64 @priv_helper(i64 %0, ptr %1)"), "{ir}");
+        assert!(ir.contains("call fastcc i64 @priv_helper(i64 %0, ptr %1)"), "{ir}");
+        // Address-taken private callback: stays `swiftcc` with `swiftself` to match indirect calls.
+        assert!(ir.contains("define internal swiftcc i64 @priv_cb(i64 %0, ptr swiftself %1)"), "{ir}");
+        // Public Dark functions: `swiftcc` with `swiftself`, propagated onto direct call sites.
+        assert!(ir.contains("define swiftcc i64 @ext(i64 %0, ptr swiftself %1)"), "{ir}");
+        assert!(ir.contains("define swiftcc i64 @caller(ptr %0, i64 %1, ptr swiftself %2)"), "{ir}");
+        assert!(ir.contains("call swiftcc i64 @ext(i64 %1, ptr swiftself %2)"), "{ir}");
+        // Indirect call uses `swiftcc`.
+        assert!(ir.contains("call swiftcc i64 %0("), "{ir}");
+        // SME ZA + streaming attributes pass through cleanly without clobbering.
+        assert!(ir.contains("\"aarch64_pstate_sm_enabled\"") && ir.contains("\"aarch64_out_za\""), "{ir}");
+
+        // Compile and run `@ext` natively through the JIT's C `$boxed` wrapper to verify end-to-end LLVM codegen!
+        let orc = crate::orc::OrcJit::new().expect("jit");
+        orc.add_module(&module, 2).expect("compiles swiftcc + swiftself");
+        let entry: unsafe extern "C" fn(*mut dark_lang_dil::vm::boxed::RawValue, *mut dark_lang_dil::vm::boxed::RawValue) =
+            unsafe { std::mem::transmute(orc.lookup("ext$boxed").expect("ext$boxed")) };
+        let ctx_val: i64 = 30;
+        let mut args = [
+            dark_lang_dil::vm::boxed::RawValue { lo: 12, hi: 0 },
+            dark_lang_dil::vm::boxed::RawValue { lo: (&ctx_val as *const i64) as u64, hi: 0 },
+        ];
+        let mut ret = dark_lang_dil::vm::boxed::RawValue { lo: 0, hi: 0 };
+        unsafe { entry(args.as_mut_ptr(), &mut ret) };
+        assert_eq!(ret.lo, 42);
     }
 }
 
@@ -5650,9 +5726,9 @@ func.func @\"__start_call\"() attributes {{cc = \"naked\"}} {{
     );
     let stages = crate::inspect::stages_checked(&source, 0, false).unwrap();
     let ir = &stages.iter().find(|s| s.name == "llvm-ir").unwrap().text;
-    assert!(ir.contains("define fastcc i64 @dark_add("), "expected `fastcc` on dark_add:\n{ir}");
+    assert!(ir.contains("define swiftcc i64 @dark_add("), "expected `swiftcc` on public dark_add:\n{ir}");
     assert!(ir.contains("define i64 @c_entry("), "expected C cc on c_entry:\n{ir}");
-    assert!(ir.contains("call fastcc i64 @dark_add("), "expected fastcc call to dark_add:\n{ir}");
+    assert!(ir.contains("call swiftcc i64 @dark_add("), "expected swiftcc call to dark_add:\n{ir}");
     assert!(ir.contains("define void @__start()"), "expected C cc on __start:\n{ir}");
     assert!(ir.contains("define void @__start_ir()"), "expected C cc on __start_ir:\n{ir}");
     assert!(ir.contains("define void @__start_call()"), "expected C cc on __start_call:\n{ir}");

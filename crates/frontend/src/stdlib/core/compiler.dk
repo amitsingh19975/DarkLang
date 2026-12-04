@@ -244,7 +244,7 @@ BuildResult :: struct {
     artifacts: Slice(Artifact),
     /// Diagnostics reported during the build.
     errors:    Slice(Diagnostic),
-    @private
+    @private(file)
     workspace: u32,
 }
 

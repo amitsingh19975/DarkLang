@@ -27,7 +27,7 @@ use.syntax .syntax
 @compiler(Ptr)
 @repr(transparent)
 Ptr :: struct($T: type) {
-    @private
+    @private(file)
     raw: builtin.ptr.make(T)
 }
 

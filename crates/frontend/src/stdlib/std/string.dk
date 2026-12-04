@@ -24,10 +24,13 @@ use core.ptr.{ Ptr }
 /// ```
 String :: struct {
     /// Non-null pointer to heap buffer (dangling non-null pointer when [`String.cap`] is `0`).
+    @private(file)
     ptr: Ptr(u8),
     /// Current string length in bytes.
+    @private(file)
     len: usize,
     /// Allocated buffer capacity in bytes.
+    @private(file)
     cap: usize,
 }
 
@@ -41,8 +44,8 @@ extend String {
     ///
     /// ```dark ignore
     /// buf := String.new()
-    /// assert(buf.len == 0)
-    /// assert(buf.cap == 0)
+    /// assert(buf.len() == 0)
+    /// assert(buf.cap() == 0)
     /// ```
     new :: fn() -> Self {
         return .{
@@ -51,6 +54,18 @@ extend String {
             cap = 0,
         }
     }
+
+    /// Returns the current length of this string in bytes.
+    len :: fn(self) -> usize = self.len
+
+    /// Returns the allocated buffer capacity of this string in bytes.
+    cap :: fn(self) -> usize = self.cap
+
+    /// Returns `true` if this string has length `0`.
+    isEmpty :: fn(self) -> bool = self.len == 0
+
+    /// Returns the raw pointer to this string's backing byte buffer.
+    asPtr :: fn(self) -> Ptr(u8) = self.ptr
 
     /// Borrows this string's contents as an immutable [`str`] view with zero copies.
     @compiler(String.view)

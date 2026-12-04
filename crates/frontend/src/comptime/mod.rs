@@ -5,5 +5,6 @@ pub mod expansion;
 pub mod fold;
 pub mod meta;
 pub mod run;
+pub mod schema;
 pub mod target;
 pub mod value;

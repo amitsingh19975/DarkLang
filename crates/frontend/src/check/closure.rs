@@ -95,6 +95,15 @@ impl<'a> Checker<'a> {
         self.pattern(pat, ty)
     }
 
+    /// Interns a closure's finished type: preserves `Type::SomeFn` when fitted to an opaque `-> some fn(...)`
+    /// return type, otherwise interns `Type::Fn`.
+    fn intern_closure_type(&mut self, owner: NodeId, tys: SmallVec<[TypeId; 4]>, result: TypeId) -> TypeId {
+        if let Some(&some_ty) = self.walk.closure_some_fn.get(&owner) {
+            return some_ty;
+        }
+        self.intern_fn_type(tys, result)
+    }
+
     /// Interns `fn(tys...) -> result`, using the fast 0-/1-arg cache.
     fn intern_fn_type(&mut self, tys: SmallVec<[TypeId; 4]>, result: TypeId) -> TypeId {
         match tys.as_slice() {
@@ -219,7 +228,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            return Visit::Done(self.intern_fn_type(tys, r));
+            return Visit::Done(self.intern_closure_type(owner, tys, r));
         }
 
         // No written or expected return type yet: synthesize from `return` statements and/or trailing expression.
@@ -287,23 +296,91 @@ impl<'a> Checker<'a> {
                 return v;
             }
         }
-        Visit::Done(self.intern_fn_type(tys, r))
+        Visit::Done(self.intern_closure_type(owner, tys, r))
     }
 
-    /// `{ |a: A| -> R body }`: a function of its parameters' types giving its body's value (its result's type when
-    /// written). A parameter with no type makes it soft: its reader's function type gives them, and the body is
-    /// checked once they have them.
+    /// Explicit capture item `[move x, in y, &z, inout z, n = expr]` inside `{ [...] ... }`.
+    pub(super) fn capture_item(&mut self, n: NodeId) -> Visit {
+        let t = self.tree;
+        let (mode_node, name_node, init_node) = t.children3(n);
+        if t.kind(init_node) != K::None {
+            if t.kind(mode_node) != K::None {
+                return self.report(
+                    mode_node,
+                    Problem::ClosureCaptureNotAllowed(
+                        "a capture initializer (`name = expr`) cannot also have a capture mode".into(),
+                    )
+                    .help("remove the mode prefix, or capture a variable directly (`move x`, `&x`, `in x`)"),
+                );
+            }
+            let val = match self.value(init_node) {
+                Ok(v) => v,
+                Err(v) => return v,
+            };
+            let ty = match self.settle(init_node, val) {
+                Ok(ty) => ty,
+                Err(v) => return v,
+            };
+            return Visit::Done(ty);
+        }
+        let val = match self.value(name_node) {
+            Ok(v) => v,
+            Err(v) => return v,
+        };
+        let ty = match self.settle(name_node, val) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        if t.kind(mode_node) != K::None
+            && let Some(tok) = t.token(mode_node)
+        {
+            let txt = self.tokens.get_token_text(tok);
+            if txt == "inout" || txt == "&" {
+                if let Err(v) = self.place(name_node) {
+                    return v;
+                }
+            } else if txt == "move" {
+                if let Err(v) = self.check_not_pinned_move(name_node, ty) {
+                    return v;
+                }
+            } else if txt == "out" {
+                return self.report(
+                    mode_node,
+                    Problem::ClosureCaptureNotAllowed("`out` is not a valid closure capture mode".into())
+                        .help("use `move`, `in`, `inout`, or `&` in a capture list"),
+                );
+            }
+        }
+        Visit::Done(ty)
+    }
+
+    /// `{ [captures] |a: A| -> R body }` or `{ [captures] $0 ... }`: a function of its parameters' types giving its
+    /// body's value (its result's type when written). A parameter with no type (or shorthand `$0`) makes it soft:
+    /// its reader's function type gives them, and the body is checked once they have them.
     pub(super) fn closure(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
-        let (params, result_node, body) = t.children3(n);
+        let (_captures, params, result_node, body) = t.children4(n);
         let given = self.walk.finished.iter().find(|(c, _)| *c == n).map(|&(_, r)| r);
         let mut tys = SmallVec::<[TypeId; 4]>::new();
-        for p in t.nodes(params) {
-            match self.side.state(p) {
-                NodeState::Done => tys.push(self.side.ty(p).expect("a parameter's type")),
-                NodeState::Soft if given.is_none() => return Visit::Soft,
-                NodeState::Soft | NodeState::Deferred | NodeState::Unvisited => return Visit::Blocked,
-                _ => return Visit::Error,
+        if t.kind(params) == K::None {
+            if let Some(sc) = self.walk.shorthand_blocks.get(&n) {
+                if sc.poisoned {
+                    return Visit::Error;
+                }
+                let Some(seeded) = sc.params.clone() else {
+                    return if given.is_none() { Visit::Soft } else { Visit::Blocked };
+                };
+                tys = seeded;
+            }
+            // Otherwise: 0-parameter closure with explicit capture list (e.g. `{ [] 42 }` or `{ [move x] work(x) }`).
+        } else {
+            for p in t.nodes(params) {
+                match self.side.state(p) {
+                    NodeState::Done => tys.push(self.side.ty(p).expect("a parameter's type")),
+                    NodeState::Soft if given.is_none() => return Visit::Soft,
+                    NodeState::Soft | NodeState::Deferred | NodeState::Unvisited => return Visit::Blocked,
+                    _ => return Visit::Error,
+                }
             }
         }
         let written = if t.kind(result_node) == K::None {
@@ -314,6 +391,9 @@ impl<'a> Checker<'a> {
                 Err(v) => return v,
             }
         };
+        if let Err(v) = self.settle_block_statements(body, false) {
+            return v;
+        }
         self.finish_callable_body(n, tys, written, given, body, true)
     }
 
@@ -417,7 +497,17 @@ impl<'a> Checker<'a> {
     pub(super) fn closure_arity_fits(&self, c: NodeId, param_count: usize) -> bool {
         let inner = self.unwrap_closure(c);
         match self.tree.kind(inner) {
-            K::Closure => self.tree.nodes(self.tree.child(inner, 0)).count() == param_count,
+            K::Closure => {
+                let params = self.tree.child(inner, 1);
+                if self.tree.kind(params) == K::None {
+                    match self.walk.shorthand_blocks.get(&inner) {
+                        Some(sc) => param_count >= sc.min_arity,
+                        None => param_count == 0,
+                    }
+                } else {
+                    self.tree.nodes(params).count() == param_count
+                }
+            }
             K::Fn => self
                 .tree
                 .nodes(self.tree.child(inner, 1))
@@ -435,33 +525,59 @@ impl<'a> Checker<'a> {
     /// A soft closure given the function type `expected`: its parameters take their types, and it is checked again
     /// (its body, then itself) once they have them.
     pub(super) fn finish_closure(&mut self, at: NodeId, c: NodeId, expected: TypeId) -> Result<(), Visit> {
-        let Type::Fn { params, result } = self.s.types.get(expected) else {
-            self.poison_closure(c);
-            let expected = self.ty_name(expected);
-            return self.problem(at, Problem::Mismatch { expected, found: "a closure".into() });
+        let (params, result): (&'a [TypeId], TypeId) = match self.s.types.get(expected) {
+            Type::Fn { params, result } | Type::SomeFn { params, result, .. } => (params, *result),
+            _ => {
+                self.poison_closure(c);
+                let expected = self.ty_name(expected);
+                return self.problem(at, Problem::Mismatch { expected, found: "a closure".into() });
+            }
         };
-        let (params, result): (&'a [TypeId], TypeId) = (params, *result);
         let inner = self.unwrap_closure(c);
+        if matches!(self.s.types.get(expected), Type::SomeFn { .. }) {
+            self.walk.closure_some_fn.insert(inner, expected);
+        }
         match self.tree.kind(inner) {
             K::Closure => {
-                let mine: SmallVec<[NodeId; 4]> = self.tree.nodes(self.tree.child(inner, 0)).collect();
-                if mine.len() != params.len() {
-                    self.poison_closure(c);
-                    let expected = self.ty_name(expected);
-                    let found = format!("a closure of {} parameter(s)", mine.len());
-                    return self.problem(at, Problem::Mismatch { expected, found });
-                }
-                for (&p, &ty) in mine.iter().zip(params.iter()) {
-                    match self.side.state(p) {
-                        NodeState::Done if self.side.ty(p) != Some(ty) => {
-                            let (expected, found) =
-                                (self.ty_name(ty), self.ty_name(self.side.ty(p).expect("a type")));
-                            return self.problem(p, Problem::Mismatch { expected, found });
+                let params_node = self.tree.child(inner, 1);
+                if self.tree.kind(params_node) == K::None {
+                    if let Some(sc) = self.walk.shorthand_blocks.get_mut(&inner) {
+                        if params.len() < sc.min_arity {
+                            let min_arity = sc.min_arity;
+                            self.poison_closure(c);
+                            let expected = self.ty_name(expected);
+                            let found = format!("a closure of at least {min_arity} parameter(s)");
+                            return self.problem(at, Problem::Mismatch { expected, found });
                         }
-                        NodeState::Done => {}
-                        _ => {
-                            self.bind_pattern(self.tree.child(p, 0), ty)?;
-                            self.side.set(p, NodeState::Done, Some(ty));
+                        sc.params = Some(params.iter().copied().collect());
+                    } else if !params.is_empty() {
+                        self.poison_closure(c);
+                        let expected = self.ty_name(expected);
+                        return self.problem(
+                            at,
+                            Problem::Mismatch { expected, found: "a closure of 0 parameter(s)".into() },
+                        );
+                    }
+                } else {
+                    let mine: SmallVec<[NodeId; 4]> = self.tree.nodes(params_node).collect();
+                    if mine.len() != params.len() {
+                        self.poison_closure(c);
+                        let expected = self.ty_name(expected);
+                        let found = format!("a closure of {} parameter(s)", mine.len());
+                        return self.problem(at, Problem::Mismatch { expected, found });
+                    }
+                    for (&p, &ty) in mine.iter().zip(params.iter()) {
+                        match self.side.state(p) {
+                            NodeState::Done if self.side.ty(p) != Some(ty) => {
+                                let (expected, found) =
+                                    (self.ty_name(ty), self.ty_name(self.side.ty(p).expect("a type")));
+                                return self.problem(p, Problem::Mismatch { expected, found });
+                            }
+                            NodeState::Done => {}
+                            _ => {
+                                self.bind_pattern(self.tree.child(p, 0), ty)?;
+                                self.side.set(p, NodeState::Done, Some(ty));
+                            }
                         }
                     }
                 }
@@ -536,21 +652,33 @@ impl<'a> Checker<'a> {
         let inner = self.unwrap_closure(c);
         match self.tree.kind(inner) {
             K::Closure => {
-                let mine: SmallVec<[NodeId; 4]> = self.tree.nodes(self.tree.child(inner, 0)).collect();
-                if mine.len() != params.len() {
-                    return Ok(());
-                }
-                for (&p, &ty) in mine.iter().zip(params.iter()) {
-                    match self.side.state(p) {
-                        NodeState::Done if self.side.ty(p) != Some(ty) => {
-                            let (expected, found) =
-                                (self.ty_name(ty), self.ty_name(self.side.ty(p).expect("a type")));
-                            return self.problem(p, Problem::Mismatch { expected, found });
+                let params_node = self.tree.child(inner, 1);
+                if self.tree.kind(params_node) == K::None {
+                    if let Some(sc) = self.walk.shorthand_blocks.get_mut(&inner) {
+                        if params.len() < sc.min_arity {
+                            return Ok(());
                         }
-                        NodeState::Done => {}
-                        _ => {
-                            self.bind_pattern(self.tree.child(p, 0), ty)?;
-                            self.side.set(p, NodeState::Done, Some(ty));
+                        sc.params = Some(params.iter().copied().collect());
+                    } else if !params.is_empty() {
+                        return Ok(());
+                    }
+                } else {
+                    let mine: SmallVec<[NodeId; 4]> = self.tree.nodes(params_node).collect();
+                    if mine.len() != params.len() {
+                        return Ok(());
+                    }
+                    for (&p, &ty) in mine.iter().zip(params.iter()) {
+                        match self.side.state(p) {
+                            NodeState::Done if self.side.ty(p) != Some(ty) => {
+                                let (expected, found) =
+                                    (self.ty_name(ty), self.ty_name(self.side.ty(p).expect("a type")));
+                                return self.problem(p, Problem::Mismatch { expected, found });
+                            }
+                            NodeState::Done => {}
+                            _ => {
+                                self.bind_pattern(self.tree.child(p, 0), ty)?;
+                                self.side.set(p, NodeState::Done, Some(ty));
+                            }
                         }
                     }
                 }
@@ -633,7 +761,7 @@ impl<'a> Checker<'a> {
     /// Fast candidate check for a plain `{ ... }` value block: fits 0-arg `Type::Fn` as a shorthand closure,
     /// or checks its tail expression against any non-`Fn` type as an eager block expression.
     pub(super) fn block_fits(&self, b: NodeId, ty: TypeId) -> bool {
-        if let Type::Fn { params, .. } = self.s.types.get(ty) {
+        if let Type::Fn { params, .. } | Type::SomeFn { params, .. } = self.s.types.get(ty) {
             return params.is_empty();
         }
         let Some(last) = self.tree.nodes(b).last() else {
@@ -669,7 +797,7 @@ impl<'a> Checker<'a> {
     /// Fits a plain `{ ... }` value block `b`: as a 0-arg shorthand closure when `expected` is `Type::Fn`,
     /// or as an eager block expression otherwise.
     pub(super) fn fit_block(&mut self, at: NodeId, b: NodeId, expected: TypeId) -> Result<(), Visit> {
-        if matches!(self.s.types.get(expected), Type::Fn { .. }) {
+        if matches!(self.s.types.get(expected), Type::Fn { .. } | Type::SomeFn { .. }) {
             return self.finish_closure(at, b, expected);
         }
         self.walk.eager_blocks.insert(b);
@@ -708,15 +836,22 @@ impl<'a> Checker<'a> {
         let inner = self.unwrap_closure(c);
         match self.tree.kind(inner) {
             K::Closure => {
-                for p in self.tree.nodes(self.tree.child(inner, 0)) {
-                    let pat = self.tree.child(p, 0);
-                    for i in first(self.tree, pat).index()..=pat.index() {
-                        if self.side.state(NodeId::new(i as i32)) != NodeState::Done {
-                            self.side.set(NodeId::new(i as i32), NodeState::Poison, None);
-                        }
+                let params_node = self.tree.child(inner, 1);
+                if self.tree.kind(params_node) == K::None {
+                    if let Some(sc) = self.walk.shorthand_blocks.get_mut(&inner) {
+                        sc.poisoned = true;
                     }
-                    if self.side.state(p) != NodeState::Done {
-                        self.side.set(p, NodeState::Poison, None);
+                } else {
+                    for p in self.tree.nodes(params_node) {
+                        let pat = self.tree.child(p, 0);
+                        for i in first(self.tree, pat).index()..=pat.index() {
+                            if self.side.state(NodeId::new(i as i32)) != NodeState::Done {
+                                self.side.set(NodeId::new(i as i32), NodeState::Poison, None);
+                            }
+                        }
+                        if self.side.state(p) != NodeState::Done {
+                            self.side.set(p, NodeState::Poison, None);
+                        }
                     }
                 }
             }
@@ -812,14 +947,16 @@ impl<'a> Checker<'a> {
         if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Dependent { .. }) {
             return Visit::Done(self.s.types.deferred());
         }
-        let Type::Fn { params, result } = self.s.types.get(ty) else {
-            if ty == self.s.types.error() {
-                return Visit::Error;
+        let (params, result): (&'a [TypeId], TypeId) = match self.s.types.get(ty) {
+            Type::Fn { params, result } | Type::SomeFn { params, result, .. } => (params, *result),
+            _ => {
+                if ty == self.s.types.error() {
+                    return Visit::Error;
+                }
+                let found = self.ty_name(ty);
+                return self.report(callee, Problem::NotCallable(found));
             }
-            let found = self.ty_name(ty);
-            return self.report(callee, Problem::NotCallable(found));
         };
-        let (params, result): (&'a [TypeId], TypeId) = (params, *result);
         let t = self.tree;
         let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
         for a in t.nodes(n).skip(1) {
