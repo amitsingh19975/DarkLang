@@ -561,43 +561,122 @@ impl<'a> FnCx<'a> {
         relocs: &mut Vec<(u32, String, i64)>,
         at: usize,
         ty: TypeId,
-        ir: IrType,
+        _ir: IrType,
         index: u32,
         payload: &[CtValue],
     ) -> Result<(), String> {
-        let tag = self.tag_value(n, ty, index)?;
+        use crate::types::layout::EnumLayout;
         let little = self.s.build.target.is_little_endian();
         let ctx = self.s.vm.context();
-        match ctx.get_type(ir).cloned() {
-            Some(Ir::Struct { fields, .. }) if fields.len() == 2 => {
-                let offsets = self.struct_field_offsets(ir)?;
-                let tag_size = layout_for(self.s.rules, ctx, fields[0].ty)
-                    .ok_or("enum tag has no layout")?
-                    .size as usize;
-                put_uint(&mut bytes[at + offsets[0] as usize..at + offsets[0] as usize + tag_size], tag as u128, little);
-                if !payload.is_empty() {
-                    let ptys = self.payload_types(n, ty, index)?;
-                    let payload_at = at + offsets[1] as usize;
-                    if ptys.len() == 1 {
-                        self.serialize_ct_into_bytes(lw, n, bytes, relocs, payload_at, ptys[0], &payload[0])?;
-                    } else {
-                        let tuple_ty = self.s.types.intern(Type::Tuple {
-                            elems: ptys.iter().copied().collect(),
-                            names: Box::new([]),
-                        });
-                        let tuple_val = CtValue::Tuple(payload.to_vec().into());
-                        self.serialize_ct_into_bytes(lw, n, bytes, relocs, payload_at, tuple_ty, &tuple_val)?;
-                    }
-                }
-                Ok(())
+        match self.enum_layout(lw, n, ty)? {
+            EnumLayout::Empty { .. } => Ok(()),
+            EnumLayout::SingleVariant { payload_tys, .. } => {
+                self.serialize_enum_payload(lw, n, bytes, relocs, at, &payload_tys, payload)
             }
-            _ => {
+            EnumLayout::UnitTag { ir, .. } => {
+                let tag = self.tag_value(n, ty, index)?;
                 let tag_size = layout_for(self.s.rules, ctx, ir)
                     .ok_or("enum tag has no layout")?
                     .size as usize;
                 put_uint(&mut bytes[at..at + tag_size], tag as u128, little);
                 Ok(())
             }
+            EnumLayout::Niche { ir, data_variant, payload_tys, niche, unit_niches, .. } => {
+                if index == data_variant {
+                    self.serialize_enum_payload(lw, n, bytes, relocs, at, &payload_tys, payload)
+                } else {
+                    let nv = unit_niches
+                        .iter()
+                        .find(|&&(vi, _)| vi == index)
+                        .map(|&(_, v)| v)
+                        .ok_or("unit variant missing niche encoding")?;
+                    let mut cur_ir = ir;
+                    let mut niche_off = 0usize;
+                    for step in &niche.path {
+                        let offsets = self.struct_field_offsets(cur_ir)?;
+                        niche_off += offsets[step.index] as usize;
+                        cur_ir = match ctx.get_type(cur_ir) {
+                            Some(Ir::Struct { fields, .. }) => fields[step.index].ty,
+                            _ => return Err("niche path step on non-struct".into()),
+                        };
+                    }
+                    let leaf_bytes = (niche.storage_bits / 8) as usize;
+                    put_uint(&mut bytes[at + niche_off..at + niche_off + leaf_bytes], nv, little);
+                    Ok(())
+                }
+            }
+            EnumLayout::SingleDataTagged { ir, tag_ir, data_variant, payload_tys, .. } => {
+                let tag = self.tag_value(n, ty, index)?;
+                let offsets = self.struct_field_offsets(ir)?;
+                let tag_size = layout_for(self.s.rules, ctx, tag_ir)
+                    .ok_or("enum tag has no layout")?
+                    .size as usize;
+                put_uint(&mut bytes[at + offsets[0] as usize..at + offsets[0] as usize + tag_size], tag as u128, little);
+                if index == data_variant {
+                    for (fi, (&pt, pv)) in payload_tys.iter().zip(payload.iter()).enumerate() {
+                        self.serialize_ct_into_bytes(lw, n, bytes, relocs, at + offsets[1 + fi] as usize, pt, pv)?;
+                    }
+                }
+                Ok(())
+            }
+            EnumLayout::Tagged { ir, tag_ir, .. } => {
+                let tag = self.tag_value(n, ty, index)?;
+                let offsets = self.struct_field_offsets(ir)?;
+                let tag_size = layout_for(self.s.rules, ctx, tag_ir)
+                    .ok_or("enum tag has no layout")?
+                    .size as usize;
+                put_uint(&mut bytes[at + offsets[0] as usize..at + offsets[0] as usize + tag_size], tag as u128, little);
+                if !payload.is_empty() {
+                    let ptys = self.payload_types(n, ty, index)?;
+                    self.serialize_enum_payload(lw, n, bytes, relocs, at + offsets[1] as usize, &ptys, payload)?;
+                }
+                Ok(())
+            }
+            EnumLayout::TaggedFlat { tag_ir, variants, .. } => {
+                let tag = self.tag_value(n, ty, index)?;
+                let tag_size = layout_for(self.s.rules, ctx, tag_ir)
+                    .ok_or("enum tag has no layout")?
+                    .size as usize;
+                put_uint(&mut bytes[at..at + tag_size], tag as u128, little);
+                if let Some(fv) = variants.get(index as usize).and_then(|v| v.as_ref()) {
+                    let v_offsets = self.struct_field_offsets(fv.struct_ir)?;
+                    for (pos, &fi) in fv.field_order.iter().enumerate() {
+                        self.serialize_ct_into_bytes(
+                            lw,
+                            n,
+                            bytes,
+                            relocs,
+                            at + v_offsets[1 + pos] as usize,
+                            fv.payload_tys[fi],
+                            &payload[fi],
+                        )?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn serialize_enum_payload(
+        &mut self,
+        lw: &mut Lowerer,
+        n: NodeId,
+        bytes: &mut [u8],
+        relocs: &mut Vec<(u32, String, i64)>,
+        at: usize,
+        ptys: &[TypeId],
+        payload: &[CtValue],
+    ) -> Result<(), String> {
+        if ptys.len() == 1 {
+            self.serialize_ct_into_bytes(lw, n, bytes, relocs, at, ptys[0], &payload[0])
+        } else {
+            let tuple_ty = self.s.types.intern(Type::Tuple {
+                elems: ptys.iter().copied().collect(),
+                names: Box::new([]),
+            });
+            let tuple_val = CtValue::Tuple(payload.to_vec().into());
+            self.serialize_ct_into_bytes(lw, n, bytes, relocs, at, tuple_ty, &tuple_val)
         }
     }
 
@@ -628,46 +707,15 @@ impl<'a> FnCx<'a> {
         index: u32,
         payload: &[CtValue],
     ) -> Result<Option<Value>, String> {
-        let (tag_ty, storage) = self.enum_parts(lw, n, ty)?;
-        let tag = self.tag_value(n, ty, index)?;
-        let Some((enum_ir, storage_ty)) = storage else {
-            return Ok(Some(b.const_int(tag_ty, tag)));
-        };
-        let (pty, _) = self.payload_ir(lw, n, ty, index)?;
-        let stored = match pty {
-            Some(pty) => {
-                let ptys = self.payload_types(n, ty, index)?;
-                if ptys.len() != payload.len() {
-                    return Err(self.not_yet(n, "a compile-time enum variant with mismatched payload"));
-                }
-                let mut values = SmallVec::<[Value; 2]>::new();
-                for (&pt, pv) in ptys.iter().zip(payload.iter()) {
-                    values.push(self.field(lw, b, n, pt, pv)?);
-                }
-                let p = match values.as_slice() {
-                    [one] => *one,
-                    many => b.struct_make(pty, many),
-                };
-                self.pun(b, p, storage_ty)
-            }
-            None => {
-                let slot = self
-                    .scratch
-                    .get(&storage_ty)
-                    .copied()
-                    .ok_or_else(|| self.not_yet(n, "an enum with no storage slot"))?;
-                b.op("llvm.load")
-                    .operand(slot)
-                    .result(storage_ty)
-                    .build()
-                    .iter()
-                    .next()
-                    .copied()
-                    .unwrap_or(Value::POISON)
-            }
-        };
-        let tag = b.const_int(tag_ty, tag);
-        Ok(Some(b.struct_make(enum_ir, &[tag, stored])))
+        let ptys = self.payload_types(n, ty, index)?;
+        if ptys.len() != payload.len() {
+            return Err(self.not_yet(n, "a compile-time enum variant with mismatched payload"));
+        }
+        let mut values = SmallVec::<[Value; 4]>::with_capacity(payload.len());
+        for (&pt, pv) in ptys.iter().zip(payload.iter()) {
+            values.push(self.field(lw, b, n, pt, pv)?);
+        }
+        self.variant_from_values(lw, b, n, ty, index, &values)
     }
 
     /// A field's or an element's value: a `()` one is an empty struct in its aggregate's layout.

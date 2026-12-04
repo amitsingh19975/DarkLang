@@ -224,14 +224,14 @@ impl<'a> FnCx<'a> {
 
     #[inline]
     fn ensure_enum_scratch(&mut self, lw: &mut Lowerer, b: &mut Builder, at: NodeId, ety: TypeId) -> Result<(), String> {
-        if let (_, Some((_, storage))) = self.enum_parts(lw, at, ety)?
-            && !self.scratch.contains_key(&storage)
-        {
-            let i64 = b.i64();
-            let one = b.const_int(i64, 1);
-            let ptr = b.ptr();
-            let slot = b.op("llvm.alloca").operand(one).attr("elem_type", Attr::ty(storage)).result(ptr).build();
-            self.scratch.insert(storage, slot.iter().next().copied().unwrap_or(Value::POISON));
+        for storage in self.enum_scratch_tys(lw, at, ety)? {
+            if !self.scratch.contains_key(&storage) {
+                let i64 = b.i64();
+                let one = b.const_int(i64, 1);
+                let ptr = b.ptr();
+                let slot = b.op("llvm.alloca").operand(one).attr("elem_type", Attr::ty(storage)).result(ptr).build();
+                self.scratch.insert(storage, slot.iter().next().copied().unwrap_or(Value::POISON));
+            }
         }
         Ok(())
     }
@@ -617,10 +617,7 @@ impl<'a> FnCx<'a> {
             Kind::Is { value, index } => {
                 let ety = self.concrete(core.node(*value).ty);
                 let v = self.lower(lw, b, source, *value)?.ok_or_else(|| self.not_yet(at, "an enum of no run-time value"))?;
-                let tag = self.tag_of(lw, at, ety, v, b)?;
-                let want = self.tag_value(at, ety, *index)?;
-                let want = b.const_int(tag.ty(), want);
-                Ok(Some(b.cmpi(IntPredicate::Eq, tag, want)))
+                Ok(Some(self.is_variant(lw, b, at, ety, v, *index)?))
             }
             Kind::Payload { value, index, field } => {
                 let ety = self.concrete(core.node(*value).ty);

@@ -315,6 +315,10 @@ Wide :: enum: u16 { a, b }
 Big :: enum { a = 300, b }
          Maybe :: enum { none, some(i32) }
 Pair :: enum { none, both(u8, i32) }
+@repr(c)
+MaybeC :: enum { none, some(i32) }
+@repr(c)
+PairC :: enum { none, both(u8, i32) }
 ",
     );
     assert!(report.is_empty(), "{report}");
@@ -322,9 +326,12 @@ Pair :: enum { none, both(u8, i32) }
     assert_eq!(layout(&fe, f, "Color").0, 1);
     assert_eq!(layout(&fe, f, "Wide").0, 2);
     assert_eq!(layout(&fe, f, "Big").0, 2);
-    // a tag then the payloads' storage, in C's order
-    assert_eq!(layout(&fe, f, "Maybe"), (8, 4, vec![0, 4]));
-    assert_eq!(layout(&fe, f, "Pair"), (12, 4, vec![0, 4]));
+    // Default enums reorder fields and pack small fields alongside the tag (like Rust's `#[repr(Rust)]`).
+    assert_eq!(layout(&fe, f, "Maybe"), (8, 4, vec![4, 0]));
+    assert_eq!(layout(&fe, f, "Pair"), (8, 4, vec![4, 5, 0]));
+    // `@repr(c)` enums keep C order: tag first, then payload storage.
+    assert_eq!(layout(&fe, f, "MaybeC"), (8, 4, vec![0, 4]));
+    assert_eq!(layout(&fe, f, "PairC"), (12, 4, vec![0, 4]));
 }
 
 #[test]
@@ -461,4 +468,110 @@ fn updated_core_meta_and_build_structs_match_compiler_schemas_and_layouts() {
         sizer.entity(wk.meta.ir.unwrap()),
         Err(SizeStop::Unsized(Unsized::Opaque, None))
     ));
+}
+
+#[test]
+fn rust_style_enum_niche_and_reorder_layouts() {
+    use dark_lang_frontend::types::layout::Sizer;
+
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .expect("core");
+    fe.set_workspace(dark_lang_frontend::workspace::Workspace::core(core));
+    let app = fe.add_package("app");
+    let src = "\
+use core.base
+use core.option.{ Option }
+use core.ptr.{ Ptr }
+use core.slice.{ Slice }
+use core.str.{ str }
+use core.reflection.{ TypeRef }
+
+Color :: enum { red, green, blue }
+@repr(open)
+OpenColor :: enum: u8 { red, green }
+Tri :: enum { a, b, val(bool) }
+Wrap :: enum { only(i64) }
+FlatMulti :: enum { a(u8, i32), b(u16, u8) }
+@repr(c)
+MaybeBoolC :: enum { none, some(bool) }
+@repr(c)
+PairC :: enum { none, both(u8, i32) }
+Pair :: enum { none, both(u8, i32) }
+@repr(packed)
+BitPacked :: struct { a: UInt(3), b: UInt(5), c: u8 }
+
+OptPtr :: Option(Ptr(i32))
+OptOptPtr :: Option(Option(Ptr(i32)))
+OptSlice :: Option(Slice(u8))
+OptStr :: Option(str)
+OptNzU32 :: Option(NonZero(u32))
+OptNzI32 :: Option(NonZero(i32))
+OptWithin :: Option(u8 within 0..=10)
+OptBool :: Option(bool)
+OptOptBool :: Option(Option(bool))
+OptOptOptBool :: Option(Option(Option(bool)))
+OptTupleBool :: Option((i64, bool))
+OptColor :: Option(Color)
+OptOpenColor :: Option(OpenColor)
+OptI64 :: Option(i64)
+OptOptI64 :: Option(Option(i64))
+OptTypeRef :: Option(TypeRef)
+";
+    let file = fe.add_file(app, "main.dk", src);
+    let imp = fe.key(UnitId::File(file), FileStage::Imported);
+    assert!(matches!(fe.run(&[imp]), Outcome::Done));
+    let keys: Vec<_> = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .filter(|&e| {
+            let ent = fe.session.entities.get(e);
+            ent.file == file && matches!(ent.kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Constant)
+        })
+        .map(|e| fe.key(UnitId::Entity(e), EntityStage::Sized))
+        .collect();
+    assert!(matches!(fe.run(&keys), Outcome::Done));
+    let report = consumer.take();
+    assert!(report.is_empty(), "{report}");
+
+    let sz = |name: &str| {
+        let l = fe.session.entities.layout(entity(&fe, file, name)).unwrap_or_else(|| panic!("{name} sized"));
+        (l.size, l.align)
+    };
+    let sizer = Sizer::eager(&fe.session, fe.sched.stages());
+    let _ = sizer;
+
+    // Non-null pointers, Slice, str: zero-overhead null niche (just like Rust!)
+    assert_eq!(sz("OptPtr"), (8, 8));
+    assert_eq!(sz("OptOptPtr"), (16, 8)); // Ptr's single niche exhausted by inner Option
+    assert_eq!(sz("OptSlice"), (16, 8));
+    assert_eq!(sz("OptStr"), (16, 8));
+    // NonZero & restricted `within` integers: zero-overhead niche
+    assert_eq!(sz("OptNzU32"), (4, 4));
+    assert_eq!(sz("OptNzI32"), (4, 4));
+    assert_eq!(sz("OptWithin"), (1, 1));
+    // `bool` (254 niches) and nested `Option(Option(Option(bool)))`
+    assert_eq!(sz("OptBool"), (1, 1));
+    assert_eq!(sz("OptOptBool"), (1, 1));
+    assert_eq!(sz("OptOptOptBool"), (1, 1));
+    // Niche borrowed from field inside tuple
+    assert_eq!(sz("OptTupleBool"), (16, 8));
+    // Fieldless enum niche vs `@repr(open)` (no niche!)
+    assert_eq!(sz("OptColor"), (1, 1));
+    assert_eq!(sz("OptOpenColor"), (2, 1));
+    // Tagged `Option(i64)` (16B) donates its tag niche to `Option(Option(i64))` (still 16B!)
+    assert_eq!(sz("OptI64"), (16, 8));
+    assert_eq!(sz("OptOptI64"), (16, 8));
+    // Single-field `@repr(packed)` `TypeRef { index: u31 }` donates its spare bit to `Option(TypeRef)` (4B!)
+    assert_eq!(sz("OptTypeRef"), (4, 4));
+    // Multi-unit-variant niche, tagless single-variant, flattened multi-variant, and `reorder` single-data
+    assert_eq!(sz("Tri"), (1, 1));
+    assert_eq!(sz("Wrap"), (8, 8));
+    assert_eq!(sz("Pair"), (8, 4));
+    assert_eq!(sz("FlatMulti"), (8, 4));
+    // `@repr(c)` opts out of niche and reorder; `@repr(packed)` stays decoupled bit-packed integer
+    assert_eq!(sz("MaybeBoolC"), (2, 1));
+    assert_eq!(sz("PairC"), (12, 4));
+    assert_eq!(layout(&fe, file, "BitPacked"), (2, 2, vec![0, 3, 8]));
 }

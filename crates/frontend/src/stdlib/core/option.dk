@@ -7,8 +7,10 @@ use.syntax .syntax
 
 /// Represents an optional value of type `T`: either [some][`Option.some`] or [none][`Option.none`].
 ///
-/// Packed layout lets `Option(T)` reuse unused bit-pattern niches in `T` (such as
-/// non-null pointers or restricted integers) without extra tag storage.
+/// Uses Dark's default unpacked layout with Rust-style niche optimization: when `T` has an unused
+/// bit pattern (such as non-null `Ptr(U)`, `Slice(U)`, `str`, `bool`, `NonZero(U)`, restricted
+/// `within` integers, enums, or structs/tuples containing them), `Option(T)` reuses that niche for
+/// `.none` with zero extra tag storage while preserving normal alignment.
 ///
 /// # Examples
 ///
@@ -20,7 +22,6 @@ use.syntax .syntax
 /// assert(empty.isNone())
 /// ```
 @compiler(Option)
-@repr(packed)
 Option :: enum($T: type) {
     /// No value present.
     none,

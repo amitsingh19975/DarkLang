@@ -281,6 +281,7 @@ impl<'a> Checker<'a> {
                         if matches!(self.header(e), Ok(Header::Enum(h)) if !h.params.is_empty()) {
                             return self.unchecked(n, "a variant of a generic enum named without its arguments");
                         }
+                        self.side.set(base, NodeState::Done, Some(s.types.type_type()));
                         return match self.payload_call(n, ty, field, name) {
                             Ok(()) => Visit::Done(ty),
                             Err(v) => v,

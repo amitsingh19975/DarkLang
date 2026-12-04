@@ -1,8 +1,14 @@
 //! Sizes (frontend-arch.md section 2's `Sized`; frontend-syntax.md section 4): each type as the IR type it lowers to,
 //! laid out by DIL's own rules (`dil::parser::ir::layout`) for the target, so the front end and the IR agree on every
-//! offset. A struct is `struct<reorder, ...>` (`@repr(c)`: C's order, `@repr(packed)`: one integer of its fields'
-//! bits); a union is its storage, an integer or an array of them; an enum with no payload is its tag, and one with
-//! payloads `struct<tag, payload storage>` in C's order.
+//! offset.
+//!
+//! Layout rules mirror Rust's `#[repr(Rust)]` / `#[repr(C)]` / `#[repr(transparent)]`, plus Zig-style `@repr(packed)`:
+//! - Plain `struct` / tuple: unpacked `struct<reorder, ...>` (fields sorted by decreasing alignment).
+//! - `@repr(c)` `struct` / `enum`: fixed C field order, no reordering, no niche optimization.
+//! - `@repr(packed)` `struct`: bit-packed integer of its fields' bits (orthogonal to enum niche optimization).
+//! - Plain `enum` (including `Option(T)`): unpacked default layout with Rust-style niche optimization (reusing invalid
+//!   bit patterns in non-null pointers, `Slice`, `str`, `bool`, `NonZero` / `within` integers, sub-byte/packed ints,
+//!   enums, and structs/tuples containing them), single-variant tag elision, and `reorder`/tag-flattened variant storage.
 
 use dark_lang_common::value_store::IdentifierId;
 use dark_lang_dil::parser::ir::context::Context;
@@ -31,6 +37,116 @@ pub struct Layout {
     /// packed struct (from the least significant bit of the integer it is).
     pub offsets: Vec<u64>,
     pub packed: bool,
+}
+
+/// One step down into an aggregate IR struct/tuple to reach a niche-bearing scalar leaf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NicheStep {
+    pub name: String,
+    pub index: usize,
+}
+
+/// A contiguous (wrapping mod `2^storage_bits`) range of invalid bit patterns inside a scalar leaf of a type `T`
+/// that an enclosing enum can borrow to encode unit variants without extra tag storage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Niche {
+    /// Field path from the root IR value of `T` to the niche-bearing scalar leaf.
+    pub path: SmallVec<[NicheStep; 4]>,
+    /// True when the leaf is a non-null `!llvm.ptr` (invalid value is `0`, `count == 1`).
+    pub is_ptr: bool,
+    /// Logical valid bit width of the leaf (`1` for `bool`, `31` for `u31`/`TypeRef`, `8`/`16`/`32`/`64` for byte-sized ints).
+    pub value_bits: u32,
+    /// Byte-aligned storage integer width in bits (`8`, `16`, `32`, `64`, `128`).
+    pub storage_bits: u32,
+    /// First invalid bit pattern (unsigned, in `0..(1 << storage_bits)`).
+    pub start: u128,
+    /// Number of consecutive invalid bit patterns (mod `2^storage_bits`) starting at `start`.
+    pub count: u128,
+}
+
+/// One variant's flattened IR struct inside [`EnumLayout::TaggedFlat`] (`tag` always at byte offset 0).
+#[derive(Debug, Clone)]
+pub struct FlatVariantLayout {
+    /// `Ir::Struct` with `StructLayout::empty()`: field 0 is `tag` at offset 0, followed by payload fields in greedy
+    /// padding-minimizing physical order.
+    pub struct_ir: IrType,
+    /// Physical order of logical payload field indices (`0..payload.len()`).
+    pub field_order: SmallVec<[usize; 4]>,
+    /// Logical payload types of this variant.
+    pub payload_tys: SmallVec<[TypeId; 4]>,
+}
+
+/// Complete physical layout strategy of an `enum` (shared across `Sizer`, lowering, constants, and `#run` VM).
+#[derive(Debug, Clone)]
+pub enum EnumLayout {
+    /// Zero-sized singleton payload-less enum (`tuple<>`).
+    Empty { ir: IrType },
+    /// Single payload-bearing variant without `@repr(c)` or explicit tag: no discriminant stored (`ir == payload_ir`).
+    SingleVariant {
+        ir: IrType,
+        variant: u32,
+        payload_tys: SmallVec<[TypeId; 4]>,
+    },
+    /// Payload-less multi-variant enum represented directly as its tag integer.
+    UnitTag {
+        ir: IrType,
+        tag_bits: u32,
+    },
+    /// Rust-style niche-optimized enum: one data-bearing variant plus `k >= 1` unit variants encoded inside
+    /// unused bit patterns of the data variant's payload.
+    Niche {
+        /// Final IR type of the enum (equals `payload_ir`, except any sub-byte niche leaf like `i1`/`i31` is widened
+        /// to its storage integer `i8`/`i32` with identical size, alignment, and offsets).
+        ir: IrType,
+        /// Original IR type of `data_variant`'s payload (a single value or positional tuple of its fields).
+        payload_ir: IrType,
+        data_variant: u32,
+        payload_tys: SmallVec<[TypeId; 4]>,
+        niche: Niche,
+        /// `(variant_index, niche_bit_pattern)` for every unit variant (`k >= 1`).
+        unit_niches: SmallVec<[(u32, u128); 4]>,
+    },
+    /// Single data-bearing variant plus `k >= 1` unit variants with no usable niche: `tag` and the data variant's
+    /// fields live in one `struct<reorder, tag, f0, f1, ...>` (zero punning, packs small fields beside `tag`).
+    SingleDataTagged {
+        ir: IrType,
+        tag_ir: IrType,
+        tag_bits: u32,
+        data_variant: u32,
+        payload_tys: SmallVec<[TypeId; 4]>,
+        layout: StructLayout,
+    },
+    /// Standard tagged union `struct<tag, payload>` (`StructLayout::REORDER` by default, C order for `@repr(c)`).
+    Tagged {
+        ir: IrType,
+        tag_ir: IrType,
+        tag_bits: u32,
+        storage_ir: IrType,
+        layout: StructLayout,
+    },
+    /// Multi-payload-variant default enum where per-variant `tag`-at-0 flattening saves space over `Tagged`
+    /// (e.g. `enum E { a(u8, i32), b(u16, u8) }` -> 8 bytes instead of 12).
+    TaggedFlat {
+        ir: IrType,
+        tag_ir: IrType,
+        tag_bits: u32,
+        /// Indexed by variant index (`None` for unit variants, which only store `tag` at byte offset 0).
+        variants: Vec<Option<FlatVariantLayout>>,
+    },
+}
+
+impl EnumLayout {
+    pub fn ir(&self) -> IrType {
+        match self {
+            EnumLayout::Empty { ir }
+            | EnumLayout::SingleVariant { ir, .. }
+            | EnumLayout::UnitTag { ir, .. }
+            | EnumLayout::Niche { ir, .. }
+            | EnumLayout::SingleDataTagged { ir, .. }
+            | EnumLayout::Tagged { ir, .. }
+            | EnumLayout::TaggedFlat { ir, .. } => *ir,
+        }
+    }
 }
 
 /// Why a type has no size at run time.
@@ -192,54 +308,13 @@ impl<'a> Sizer<'a> {
                 }
                 self.storage(&members)?
             }
-            (EntityKind::Enum, Header::Enum(h)) => {
-                if !h.params.is_empty() && args.is_empty() {
-                    return Err(SizeStop::Unsized(Unsized::Generic, None));
-                }
-                let tag = match h.tag {
-                    Some(t) => self.ir(t)?,
-                    // one variant and nothing else: there is nothing to tell apart, so no tag (as Rust's)
-                    None if h.variants.len() <= 1 && h.variants.iter().all(|v| v.payload.is_empty() && v.value.is_none()) => {
-                        return self.of(self.tuple(&[]), None);
-                    }
-                    None => {
-                        // the smallest integer that holds every tag
-                        let mut largest = h.variants.len().saturating_sub(1) as i128;
-                        let mut next = 0i128;
-                        for v in &h.variants {
-                            let tag = v.value.unwrap_or(next);
-                            largest = largest.max(tag);
-                            next = tag + 1;
-                        }
-                        let bits = [8u32, 16, 32, 64].into_iter().find(|&b| largest < 1i128 << b).unwrap_or(64);
-                        self.ctx.intern_type(Ir::Integer(bits))
-                    }
+            (EntityKind::Enum, Header::Enum(_)) => {
+                let el = self.enum_layout(e, args)?;
+                return match el {
+                    EnumLayout::SingleDataTagged { ir, layout, .. }
+                    | EnumLayout::Tagged { ir, layout, .. } => self.of(ir, Some(layout)),
+                    other => self.of(other.ir(), None),
                 };
-                let mut payloads = SmallVec::<[IrType; 4]>::new();
-                for v in h.variants.iter().filter(|v| !v.payload.is_empty()) {
-                    let mut tys = SmallVec::<[IrType; 3]>::new();
-                    for &t in &v.payload {
-                        tys.push(self.field(sub(t), v.name)?);
-                    }
-                    payloads.push(match tys.as_slice() {
-                        [one] => *one,
-                        many => self.tuple(many),
-                    });
-                }
-                if payloads.is_empty() {
-                    tag
-                } else {
-                    let storage = self.storage(&payloads)?;
-                    let ir = self.ctx.intern_type(Ir::Struct {
-                        fields: smallvec![
-                            IrField { name: c.tag_str, ty: tag },
-                            IrField { name: c.payload_str, ty: storage },
-                        ],
-                        layout: StructLayout::empty(),
-                    });
-                    // the tag's offset and the payload's
-                    return self.of(ir, Some(StructLayout::empty()));
-                }
             }
             _ => return Err(SizeStop::Unsized(Unsized::Error, None)),
         };
@@ -398,6 +473,574 @@ impl<'a> Sizer<'a> {
         self.of(ir, None)
     }
 
+    /// Computes the full physical [`EnumLayout`] for an enum `TypeId` (`Type::Nominal`).
+    pub fn enum_layout_of(&self, ty: TypeId) -> Result<EnumLayout, SizeStop> {
+        let Type::Nominal { entity, args } = self.s.types.get(ty) else {
+            return Err(SizeStop::Unsized(Unsized::Error, None));
+        };
+        let (entity, args) = (*entity, args.clone());
+        self.enum_layout(entity, &args)
+    }
+
+    /// Computes the physical [`EnumLayout`] of enum declaration `e` instantiated with `args`:
+    /// Rust-style niche optimization + `reorder` / flattened variant layouts by default, or fixed
+    /// C layout for `@repr(c)`.
+    pub fn enum_layout(&self, e: EntityId, args: &[CtValue]) -> Result<EnumLayout, SizeStop> {
+        if self.depth.get() > 64 {
+            return Err(SizeStop::Unsized(Unsized::Error, None));
+        }
+        let header = match self.s.entities.header(e) {
+            Some(Header::Enum(h)) => h,
+            None if self.eager => {
+                let key = self.stages.key(UnitId::Entity(e), EntityStage::Header);
+                return Err(if self.stages.failed(key) {
+                    SizeStop::Unsized(Unsized::Error, None)
+                } else {
+                    SizeStop::Wait(key)
+                });
+            }
+            _ => return Err(SizeStop::Unsized(Unsized::Error, None)),
+        };
+        if !header.params.is_empty() && args.is_empty() {
+            return Err(SizeStop::Unsized(Unsized::Generic, None));
+        }
+        let c = &self.s.common;
+        let is_repr_c = header.repr.contains(&c.c);
+        let has_explicit_tag = header.tag.is_some();
+        let has_explicit_values = header.variants.iter().any(|v| v.value.is_some());
+        let sub = |t: TypeId| crate::types::subst::subst(self.s, t, e, args);
+
+        let (tag_ir, tag_bits) = match header.tag {
+            Some(t) => {
+                let ir = self.ir(t)?;
+                let bits = match self.ctx.get_type(ir) {
+                    Some(Ir::Integer(b) | Ir::Signed(b) | Ir::Unsigned(b)) => *b,
+                    Some(Ir::Index) => self.rules.pointer_width,
+                    _ => layout_for(self.rules, self.ctx, ir).map_or(8, |l| (l.size * 8) as u32),
+                };
+                (ir, bits)
+            }
+            None => {
+                let mut largest = header.variants.len().saturating_sub(1) as i128;
+                let mut next = 0i128;
+                for v in &header.variants {
+                    let tv = v.value.unwrap_or(next);
+                    largest = largest.max(tv);
+                    next = tv + 1;
+                }
+                let bits = [8u32, 16, 32, 64]
+                    .into_iter()
+                    .find(|&b| largest < 1i128 << b)
+                    .unwrap_or(64);
+                (self.ctx.intern_type(Ir::Integer(bits)), bits)
+            }
+        };
+
+        let mut data_variants: SmallVec<[(u32, SmallVec<[TypeId; 4]>, SmallVec<[IrType; 4]>); 4]> = SmallVec::new();
+        for (vi, v) in header.variants.iter().enumerate() {
+            if v.payload.is_empty() {
+                continue;
+            }
+            let mut ptys = SmallVec::<[TypeId; 4]>::new();
+            let mut pirs = SmallVec::<[IrType; 4]>::new();
+            for &t in &v.payload {
+                let st = sub(t);
+                ptys.push(st);
+                pirs.push(self.field(st, v.name)?);
+            }
+            data_variants.push((vi as u32, ptys, pirs));
+        }
+
+        // 0. Payload-less enum
+        if data_variants.is_empty() {
+            if header.variants.len() <= 1 && !has_explicit_tag && !has_explicit_values && !is_repr_c {
+                return Ok(EnumLayout::Empty { ir: self.tuple(&[]) });
+            }
+            return Ok(EnumLayout::UnitTag { ir: tag_ir, tag_bits });
+        }
+
+        // 1. Single payload-bearing variant with no unit variants, no `@repr(c)`, no explicit tag: no discriminant stored.
+        if header.variants.len() == 1 && !is_repr_c && !has_explicit_tag && !has_explicit_values {
+            let (vi, ptys, pirs) = data_variants.pop().expect("one");
+            let ir = match pirs.as_slice() {
+                [one] => *one,
+                many => self.tuple(many),
+            };
+            return Ok(EnumLayout::SingleVariant { ir, variant: vi, payload_tys: ptys });
+        }
+
+        // 2. Single data-bearing variant + `k >= 1` unit variants under default layout: try Rust-style niche optimization,
+        //    else `SingleDataTagged` (`struct<reorder, tag, f0, f1, ...>`).
+        if !is_repr_c && !has_explicit_tag && data_variants.len() == 1 {
+            let (dv, ptys, pirs) = data_variants.pop().expect("one");
+            let payload_ir = match pirs.as_slice() {
+                [one] => *one,
+                many => self.tuple(many),
+            };
+            let payload_ty = match ptys.as_slice() {
+                [one] => *one,
+                many => self.s.types.intern(Type::Tuple {
+                    elems: many.iter().copied().collect(),
+                    names: Box::new([]),
+                }),
+            };
+            let unit_count = (header.variants.len() - 1) as u128;
+            self.depth.set(self.depth.get() + 1);
+            let niche = self.niche_of(payload_ty);
+            self.depth.set(self.depth.get() - 1);
+            if let Some(niche) = niche?
+                && niche.count >= unit_count
+            {
+                let mut unit_niches = SmallVec::<[(u32, u128); 4]>::new();
+                let mut k = 0u128;
+                let mask = if niche.storage_bits >= 128 {
+                    u128::MAX
+                } else {
+                    (1u128 << niche.storage_bits) - 1
+                };
+                for vi in 0..header.variants.len() as u32 {
+                    if vi == dv {
+                        continue;
+                    }
+                    let bit_pat = niche.start.wrapping_add(k) & mask;
+                    unit_niches.push((vi, bit_pat));
+                    k += 1;
+                }
+                let ir = if !niche.is_ptr && niche.value_bits < niche.storage_bits {
+                    let storage_leaf = self.ctx.intern_type(Ir::Integer(niche.storage_bits));
+                    self.replace_niche_leaf(payload_ir, &niche.path, storage_leaf)
+                        .unwrap_or(payload_ir)
+                } else {
+                    payload_ir
+                };
+                return Ok(EnumLayout::Niche {
+                    ir,
+                    payload_ir,
+                    data_variant: dv,
+                    payload_tys: ptys,
+                    niche,
+                    unit_niches,
+                });
+            }
+
+            // No usable niche: put `tag` alongside the data variant's fields in one `struct<reorder, tag, f0, f1, ...>`.
+            // This eliminates payload punning AND lets `reorder` pack small fields next to `tag` (e.g. `Pair { none, both(u8, i32) }` -> 8B).
+            let strs = self.s.stores.string_literals();
+            let mut fields = SmallVec::<[IrField; 3]>::with_capacity(1 + pirs.len());
+            fields.push(IrField { name: c.tag_str, ty: tag_ir });
+            for (fi, &fir) in pirs.iter().enumerate() {
+                fields.push(IrField { name: strs.intern(format!("f{fi}")), ty: fir });
+            }
+            let ir = self.ctx.intern_type(Ir::Struct { fields, layout: StructLayout::REORDER });
+            return Ok(EnumLayout::SingleDataTagged {
+                ir,
+                tag_ir,
+                tag_bits,
+                data_variant: dv,
+                payload_tys: ptys,
+                layout: StructLayout::REORDER,
+            });
+        }
+
+        // 3. Multi-payload-variant enum (or `@repr(c)` / explicit tag).
+        let mut payload_irs = SmallVec::<[IrType; 4]>::new();
+        for (_, _, pirs) in &data_variants {
+            payload_irs.push(match pirs.as_slice() {
+                [one] => *one,
+                many => self.tuple(many),
+            });
+        }
+        let storage_ir = self.storage(&payload_irs)?;
+        let struct_layout = if is_repr_c { StructLayout::empty() } else { StructLayout::REORDER };
+        let tagged_ir = self.ctx.intern_type(Ir::Struct {
+            fields: smallvec![
+                IrField { name: c.tag_str, ty: tag_ir },
+                IrField { name: c.payload_str, ty: storage_ir },
+            ],
+            layout: struct_layout,
+        });
+
+        // Under default layout, if any variant has >= 2 fields, check whether per-variant `tag`-at-0 greedy flattening
+        // produces a strictly smaller enum than `struct<reorder, tag, payload_storage>` (Rust's multi-variant packing).
+        if !is_repr_c && data_variants.iter().any(|(_, ptys, _)| ptys.len() >= 2) {
+            let tag_size = layout_for(self.rules, self.ctx, tag_ir)
+                .ok_or(SizeStop::Unsized(Unsized::Error, None))?
+                .size;
+            let strs = self.s.stores.string_literals();
+            let mut flat_variants: Vec<Option<FlatVariantLayout>> = vec![None; header.variants.len()];
+            let mut flat_members = SmallVec::<[IrType; 4]>::new();
+            flat_members.push(tag_ir);
+            let mut ok = true;
+            for (vi, ptys, pirs) in &data_variants {
+                let Some(field_order) = self.greedy_pack_after_tag(tag_size, pirs) else {
+                    ok = false;
+                    break;
+                };
+                let mut fields = SmallVec::<[IrField; 3]>::with_capacity(1 + pirs.len());
+                fields.push(IrField { name: c.tag_str, ty: tag_ir });
+                for &fi in &field_order {
+                    fields.push(IrField { name: strs.intern(format!("f{fi}")), ty: pirs[fi] });
+                }
+                let struct_ir = self.ctx.intern_type(Ir::Struct { fields, layout: StructLayout::empty() });
+                flat_members.push(struct_ir);
+                flat_variants[*vi as usize] = Some(FlatVariantLayout {
+                    struct_ir,
+                    field_order,
+                    payload_tys: ptys.clone(),
+                });
+            }
+            if ok {
+                let flat_ir = self.storage(&flat_members)?;
+                let tagged_size = layout_for(self.rules, self.ctx, tagged_ir).map(|l| l.size);
+                let flat_size = layout_for(self.rules, self.ctx, flat_ir).map(|l| l.size);
+                if let (Some(ts), Some(fs)) = (tagged_size, flat_size)
+                    && fs < ts
+                {
+                    return Ok(EnumLayout::TaggedFlat {
+                        ir: flat_ir,
+                        tag_ir,
+                        tag_bits,
+                        variants: flat_variants,
+                    });
+                }
+            }
+        }
+
+        Ok(EnumLayout::Tagged {
+            ir: tagged_ir,
+            tag_ir,
+            tag_bits,
+            storage_ir,
+            layout: struct_layout,
+        })
+    }
+
+    /// Finds the best (largest-count) unused bit-pattern niche inside `ty`, if any.
+    /// Recursively inspects pointers, `bool`, `within` restricted integers, sub-byte/non-power-of-two integers,
+    /// single-field `@repr(packed)` structs (e.g. `TypeRef`), enums (unit, tagged, and already-niched),
+    /// `@repr(transparent)` wrappers, structs, and tuples.
+    pub fn niche_of(&self, ty: TypeId) -> Result<Option<Niche>, SizeStop> {
+        if self.depth.get() > 64 {
+            return Ok(None);
+        }
+        match self.s.types.get(ty).clone() {
+            Type::Ptr { .. } => Ok(Some(Niche {
+                path: SmallVec::new(),
+                is_ptr: true,
+                value_bits: self.rules.pointer_width,
+                storage_bits: self.rules.pointer_width,
+                start: 0,
+                count: 1,
+            })),
+            Type::Mask { lanes: 1 } => Ok(Some(Niche {
+                path: SmallVec::new(),
+                is_ptr: false,
+                value_bits: 1,
+                storage_bits: 8,
+                start: 2,
+                count: 254,
+            })),
+            Type::Int { bits, lanes: 1, .. } if (1..=128).contains(&bits) => {
+                let bits = u32::from(bits);
+                let storage_bits = bits.div_ceil(8).next_power_of_two() * 8;
+                if bits < storage_bits {
+                    let valid = 1u128 << bits;
+                    let total = if storage_bits >= 128 { u128::MAX } else { 1u128 << storage_bits };
+                    let count = if storage_bits >= 128 {
+                        (u128::MAX - valid).saturating_add(1)
+                    } else {
+                        total - valid
+                    };
+                    Ok(Some(Niche {
+                        path: SmallVec::new(),
+                        is_ptr: false,
+                        value_bits: bits,
+                        storage_bits,
+                        start: valid,
+                        count,
+                    }))
+                } else {
+                    Ok(None)
+                }
+            }
+            Type::Within { base, lo: CtValue::Int(lo_v), hi: CtValue::Int(hi_v) } => {
+                let bits = match self.s.types.get(base) {
+                    Type::Int { bits, lanes: 1, .. } => u32::from(*bits),
+                    Type::Index { .. } => self.rules.pointer_width,
+                    _ => return Ok(None),
+                };
+                if bits == 0 || bits > 128 {
+                    return Ok(None);
+                }
+                let storage_bits = bits.div_ceil(8).next_power_of_two() * 8;
+                let base_mask = if bits == 128 { u128::MAX } else { (1u128 << bits) - 1 };
+                let storage_mask = if storage_bits == 128 { u128::MAX } else { (1u128 << storage_bits) - 1 };
+                let lo_u = (lo_v as u128) & base_mask;
+                let hi_u = (hi_v as u128) & base_mask;
+                let (start, count) = if lo_u <= hi_u {
+                    // Valid values in `storage_bits` are contiguous `[lo_u..=hi_u]`.
+                    let valid = hi_u - lo_u; // actually valid - 1
+                    let count = storage_mask - valid;
+                    let start = hi_u.wrapping_add(1) & storage_mask;
+                    (start, count)
+                } else if bits == storage_bits {
+                    // Wrapping range `[lo_u..=mask] U [0..=hi_u]`: invalid values are `(hi_u + 1)..lo_u`.
+                    let start = hi_u.wrapping_add(1) & storage_mask;
+                    let count = lo_u.saturating_sub(start);
+                    (start, count)
+                } else {
+                    // Wrapping sub-storage range: values `>= (1 << bits)` are always invalid.
+                    let start = 1u128 << bits;
+                    let count = (storage_mask - start).saturating_add(1);
+                    (start, count)
+                };
+                if count == 0 {
+                    return Ok(None);
+                }
+                Ok(Some(Niche {
+                    path: SmallVec::new(),
+                    is_ptr: false,
+                    value_bits: bits,
+                    storage_bits,
+                    start,
+                    count,
+                }))
+            }
+            Type::Tuple { elems, .. } => {
+                let mut best: Option<Niche> = None;
+                self.depth.set(self.depth.get() + 1);
+                for (i, &e) in elems.iter().enumerate() {
+                    if let Some(mut n) = self.niche_of(e)? {
+                        n.path.insert(0, NicheStep { name: i.to_string(), index: i });
+                        if best.as_ref().is_none_or(|b| n.count > b.count) {
+                            best = Some(n);
+                        }
+                    }
+                }
+                self.depth.set(self.depth.get() - 1);
+                Ok(best)
+            }
+            Type::Nominal { entity, args } => {
+                let kind = self.s.entities.get(entity).kind;
+                let header = match self.s.entities.header(entity) {
+                    Some(h) => h,
+                    None if self.eager => {
+                        let key = self.stages.key(UnitId::Entity(entity), EntityStage::Header);
+                        return Err(if self.stages.failed(key) {
+                            SizeStop::Unsized(Unsized::Error, None)
+                        } else {
+                            SizeStop::Wait(key)
+                        });
+                    }
+                    None => return Ok(None),
+                };
+                let c = &self.s.common;
+                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, &args);
+                match (kind, header) {
+                    (EntityKind::Struct, Header::Record(h)) => {
+                        if (!h.params.is_empty() && args.is_empty())
+                            || h.variant == Some(c.comptime)
+                            || h.variant == Some(c.opaque)
+                        {
+                            return Ok(None);
+                        }
+                        let resolved_fields = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
+                            Ok(f) => f,
+                            Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                            Err(_) => return Ok(None),
+                        };
+                        let rfields: SmallVec<[_; 8]> = resolved_fields.iter().filter(|f| !f.compile_time).collect();
+                        if h.repr.contains(&c.transparent) {
+                            for f in &rfields {
+                                let fty = sub(f.ty);
+                                let fir = self.ir(fty)?;
+                                if let Some(fl) = layout_for(self.rules, self.ctx, fir)
+                                    && fl.size == 0
+                                    && fl.align == 1
+                                {
+                                    continue;
+                                }
+                                self.depth.set(self.depth.get() + 1);
+                                let res = self.niche_of(fty);
+                                self.depth.set(self.depth.get() - 1);
+                                return res;
+                            }
+                            return Ok(None);
+                        }
+                        if h.repr.contains(&c.packed) {
+                            // Single-field `@repr(packed)` struct with a sub-storage integer field (e.g. `TypeRef { index: u31 }`):
+                            // its spare upper bits are directly usable as a scalar niche without bit-shifting.
+                            if let [only] = rfields.as_slice() {
+                                let fty = sub(only.ty);
+                                self.depth.set(self.depth.get() + 1);
+                                let inner = self.niche_of(fty);
+                                self.depth.set(self.depth.get() - 1);
+                                if let Some(n) = inner?
+                                    && !n.is_ptr
+                                    && n.path.is_empty()
+                                    && n.value_bits < n.storage_bits
+                                {
+                                    return Ok(Some(n));
+                                }
+                            }
+                            return Ok(None);
+                        }
+                        let ids = self.s.stores.identifiers();
+                        let mut best: Option<Niche> = None;
+                        self.depth.set(self.depth.get() + 1);
+                        for (i, f) in rfields.iter().enumerate() {
+                            let fty = sub(f.ty);
+                            if let Some(mut n) = self.niche_of(fty)? {
+                                n.path.insert(0, NicheStep { name: ids.get(f.name).to_owned(), index: i });
+                                if best.as_ref().is_none_or(|b| n.count > b.count) {
+                                    best = Some(n);
+                                }
+                            }
+                        }
+                        self.depth.set(self.depth.get() - 1);
+                        Ok(best)
+                    }
+                    (EntityKind::Enum, Header::Enum(h)) => {
+                        if h.repr.contains(&c.open) || (!h.params.is_empty() && args.is_empty()) {
+                            return Ok(None);
+                        }
+                        self.depth.set(self.depth.get() + 1);
+                        let el = self.enum_layout(entity, &args);
+                        self.depth.set(self.depth.get() - 1);
+                        let el = el?;
+                        match el {
+                            EnumLayout::Empty { .. } | EnumLayout::TaggedFlat { .. } => Ok(None),
+                            EnumLayout::SingleVariant { payload_tys, .. } => {
+                                let pty = match payload_tys.as_slice() {
+                                    [one] => *one,
+                                    many => self.s.types.intern(Type::Tuple {
+                                        elems: many.iter().copied().collect(),
+                                        names: Box::new([]),
+                                    }),
+                                };
+                                self.depth.set(self.depth.get() + 1);
+                                let res = self.niche_of(pty);
+                                self.depth.set(self.depth.get() - 1);
+                                res
+                            }
+                            EnumLayout::UnitTag { tag_bits, .. } => {
+                                let used = enum_tag_values_unsigned(h, tag_bits);
+                                let storage_bits = tag_bits.div_ceil(8).next_power_of_two() * 8;
+                                Ok(largest_unused_gap(&used, storage_bits).map(|(start, count)| Niche {
+                                    path: SmallVec::new(),
+                                    is_ptr: false,
+                                    value_bits: tag_bits,
+                                    storage_bits,
+                                    start,
+                                    count,
+                                }))
+                            }
+                            EnumLayout::SingleDataTagged { tag_bits, .. }
+                            | EnumLayout::Tagged { tag_bits, .. } => {
+                                let used = enum_tag_values_unsigned(h, tag_bits);
+                                let storage_bits = tag_bits.div_ceil(8).next_power_of_two() * 8;
+                                Ok(largest_unused_gap(&used, storage_bits).map(|(start, count)| Niche {
+                                    path: smallvec![NicheStep { name: "tag".to_owned(), index: 0 }],
+                                    is_ptr: false,
+                                    value_bits: tag_bits,
+                                    storage_bits,
+                                    start,
+                                    count,
+                                }))
+                            }
+                            EnumLayout::Niche { niche, unit_niches, .. } => {
+                                let used_k = unit_niches.len() as u128;
+                                if niche.count <= used_k {
+                                    return Ok(None);
+                                }
+                                let mask = if niche.storage_bits >= 128 {
+                                    u128::MAX
+                                } else {
+                                    (1u128 << niche.storage_bits) - 1
+                                };
+                                let new_start = niche.start.wrapping_add(used_k) & mask;
+                                // Inner niched enum's IR leaf is already widened to `storage_bits`.
+                                Ok(Some(Niche {
+                                    path: niche.path,
+                                    is_ptr: niche.is_ptr,
+                                    value_bits: niche.storage_bits,
+                                    storage_bits: niche.storage_bits,
+                                    start: new_start,
+                                    count: niche.count - used_k,
+                                }))
+                            }
+                        }
+                    }
+                    _ => Ok(None),
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Rebuilds an aggregate IR type replacing the leaf at `path` with `replacement` (preserving struct layouts and field names).
+    fn replace_niche_leaf(&self, ir: IrType, path: &[NicheStep], replacement: IrType) -> Option<IrType> {
+        let Some((first, rest)) = path.split_first() else {
+            return Some(replacement);
+        };
+        let Ir::Struct { fields, layout } = self.ctx.get_type(ir)?.clone() else {
+            return None;
+        };
+        let mut new_fields = fields;
+        let child = new_fields.get(first.index)?.ty;
+        new_fields[first.index].ty = self.replace_niche_leaf(child, rest, replacement)?;
+        Some(self.ctx.intern_type(Ir::Struct { fields: new_fields, layout }))
+    }
+
+    /// Orders a variant's payload fields after a `tag` of `tag_size` bytes at offset 0 so small fields fill alignment
+    /// padding right after `tag`, minimizing total variant size.
+    fn greedy_pack_after_tag(&self, tag_size: u64, pirs: &[IrType]) -> Option<SmallVec<[usize; 4]>> {
+        let layouts: SmallVec<[(usize, u64, u64); 4]> = pirs
+            .iter()
+            .enumerate()
+            .map(|(i, &ty)| {
+                let l = layout_for(self.rules, self.ctx, ty)?;
+                Some((i, l.size, l.align))
+            })
+            .collect::<Option<_>>()?;
+        let mut remaining = layouts;
+        let mut order = SmallVec::<[usize; 4]>::with_capacity(pirs.len());
+        let mut cursor = tag_size;
+        while !remaining.is_empty() {
+            let max_align = remaining.iter().map(|&(_, _, a)| a).max().unwrap_or(1);
+            let next_max = cursor.div_ceil(max_align) * max_align;
+            let gap = next_max - cursor;
+            // If `cursor` has alignment padding before `next_max`, greedily fill it with the best-fitting smaller field.
+            let pick = if gap > 0 {
+                remaining
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &(_, sz, al))| {
+                        let start = cursor.div_ceil(al) * al;
+                        start + sz <= next_max
+                    })
+                    .max_by_key(|&(_, &(_, sz, al))| (al, sz))
+                    .map(|(idx, _)| idx)
+            } else {
+                None
+            };
+            let chosen_idx = pick.unwrap_or_else(|| {
+                remaining
+                    .iter()
+                    .enumerate()
+                    .max_by(|&(ia, &(_, sza, ala)), &(ib, &(_, szb, alb))| {
+                        ala.cmp(&alb).then(sza.cmp(&szb)).then(ib.cmp(&ia))
+                    })
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(0)
+            });
+            let (orig_i, sz, al) = remaining.remove(chosen_idx);
+            cursor = cursor.div_ceil(al) * al + sz;
+            order.push(orig_i);
+        }
+        Some(order)
+    }
+
     /// Computes the total physical byte offset of `steps` starting from `root` (section 47).
     /// Rejects `@repr(packed)` structs where fields live at bit offsets instead of byte offsets.
     pub fn keypath_byte_offset(&self, root: TypeId, steps: &[KeyPathStep]) -> Result<u64, KeyPathOffsetErr> {
@@ -439,7 +1082,7 @@ impl<'a> Sizer<'a> {
                     };
                     let next = *elems.get(idx as usize).ok_or(KeyPathOffsetErr::Invalid)?;
                     let ir = self.ir(cur)?;
-                    let layout = self.of(ir, Some(StructLayout::empty()))?;
+                    let layout = self.of(ir, Some(StructLayout::REORDER))?;
                     total += *layout.offsets.get(idx as usize).ok_or(KeyPathOffsetErr::Invalid)?;
                     cur = next;
                 }
@@ -464,4 +1107,49 @@ impl From<SizeStop> for KeyPathOffsetErr {
     fn from(s: SizeStop) -> Self {
         KeyPathOffsetErr::Size(s)
     }
+}
+
+/// Collects all unsigned tag values of `h`'s variants masked to `bits` bits.
+fn enum_tag_values_unsigned(h: &crate::types::header::EnumHeader, bits: u32) -> SmallVec<[u128; 8]> {
+    let mask = if bits >= 128 { u128::MAX } else { (1u128 << bits) - 1 };
+    let mut used = SmallVec::<[u128; 8]>::with_capacity(h.variants.len());
+    let mut next = 0i128;
+    for v in &h.variants {
+        let tv = v.value.unwrap_or(next);
+        used.push((tv as u128) & mask);
+        next = tv + 1;
+    }
+    used
+}
+
+/// Finds the largest contiguous (wrapping mod `2^bits`) unused range in `0..(1 << bits)` not in `used`.
+fn largest_unused_gap(used: &[u128], bits: u32) -> Option<(u128, u128)> {
+    if bits == 0 || bits > 128 {
+        return None;
+    }
+    let mask = if bits == 128 { u128::MAX } else { (1u128 << bits) - 1 };
+    if used.is_empty() {
+        return Some((0, if bits == 128 { u128::MAX } else { 1u128 << bits }));
+    }
+    let mut vals: SmallVec<[u128; 16]> = used.iter().map(|&v| v & mask).collect();
+    vals.sort_unstable();
+    vals.dedup();
+    let mut best_start = 0u128;
+    let mut best_len = 0u128;
+    for w in vals.windows(2) {
+        let gap = w[1] - w[0] - 1;
+        if gap > best_len {
+            best_len = gap;
+            best_start = w[0] + 1;
+        }
+    }
+    // Wrap-around gap from `last` through `mask` to `first`.
+    let first = vals[0];
+    let last = *vals.last().unwrap();
+    let wrap_len = (mask - last).saturating_add(first);
+    if wrap_len > best_len {
+        best_len = wrap_len;
+        best_start = last.wrapping_add(1) & mask;
+    }
+    (best_len > 0).then_some((best_start, best_len))
 }

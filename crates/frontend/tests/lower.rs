@@ -2471,3 +2471,119 @@ main :: fn(pick: i64, n: i64) -> i64 {
     assert_eq!(vm.call(&name, &[Value::Int(1), Value::Int(5)]).unwrap(), Value::Int(30));
     assert_eq!(vm.call(&name, &[Value::Int(0), Value::Int(5)]).unwrap(), Value::Int(55));
 }
+
+#[test]
+fn rust_style_niche_and_reordered_enum_layouts_run_end_to_end() {
+    let src = "\
+use core.base
+use core.ops
+use core.option.{ Option }
+use core.str.{ str }
+use core.reflection.{ TypeRef }
+
+Color :: enum { red, green, blue }
+Tri :: enum { a, b, val(bool) }
+Wrap :: enum { only(i64) }
+Pair :: enum { none, both(u8, i32) }
+FlatMulti :: enum { a(u8, i32), b(u16, u8), empty }
+
+makeOptBoolTrue :: fn() -> Option(Option(bool)) = .some(.some(true))
+makeOptBoolInnerNone :: fn() -> Option(Option(bool)) = .some(.none)
+makeOptBoolOuterNone :: fn() -> Option(Option(bool)) = .none
+makeOptStr :: fn() -> Option(str) = .some(\"dark\")
+makeFlat :: fn() -> FlatMulti = .a(7, 1000)
+
+evalTri :: fn(t: Tri) -> i64 = match t {
+    .a => 10,
+    .b => 20,
+    .val(b) => { if b { 40 } else { 30 } },
+}
+
+evalFlat :: fn(e: FlatMulti) -> i64 = match e {
+    .a(x, y) => x.to(i64) + y.to(i64),
+    .b(x, y) => x.to(i64) * 10 + y.to(i64),
+    .empty => 5,
+}
+
+main :: fn() -> i64 {
+    acc: i64 = 0
+
+    // 1. Nested `Option(Option(bool))` (1 byte!) at runtime and via `#run`
+    b0: Option(Option(bool)) = .none
+    b1: Option(Option(bool)) = .some(.none)
+    b2: Option(Option(bool)) = .some(.some(false))
+    b3: Option(Option(bool)) = .some(.some(true))
+    acc = acc + match b0 { .none => 1, .some(_) => 0 }
+    acc = acc + match b1 { .some(.none) => 2, _ => 0 }
+    acc = acc + match b2 { .some(.some(false)) => 4, _ => 0 }
+    acc = acc + match b3 { .some(.some(true)) => 8, _ => 0 }
+    ctBool := #run makeOptBoolTrue()
+    ctInnerNone := #run makeOptBoolInnerNone()
+    ctOuterNone := #run makeOptBoolOuterNone()
+    acc = acc + match ctBool { .some(.some(true)) => 16, _ => 0 }
+    acc = acc + match ctInnerNone { .some(.none) => 32, _ => 0 }
+    acc = acc + match ctOuterNone { .none => 64, _ => 0 }
+
+    // 2. `Option((i64, bool))` (16 bytes, niche inside tuple field 1!)
+    tp1: Option((i64, bool)) = .some((100, true))
+    tp0: Option((i64, bool)) = .none
+    acc = acc + match tp1 { .some((v, f)) => { if f { v } else { 0 } }, .none => 0 }
+    acc = acc + match tp0 { .none => 1, .some(_) => 0 }
+
+    // 3. `Option(Option(i64))` (16 bytes, tag niche!)
+    oo0: Option(Option(i64)) = .none
+    oo1: Option(Option(i64)) = .some(.none)
+    oo2: Option(Option(i64)) = .some(.some(77))
+    acc = acc + match oo0 { .none => 1, _ => 0 }
+    acc = acc + match oo1 { .some(.none) => 2, _ => 0 }
+    acc = acc + match oo2 { .some(.some(v)) => v, _ => 0 }
+
+    // 4. `Option(Color)` (1 byte) and `Tri` (1 byte, 2 unit variants + bool niche!)
+    c1: Option(Color) = .some(.green)
+    c0: Option(Color) = .none
+    acc = acc + match c1 { .some(.green) => 10, _ => 0 }
+    acc = acc + match c0 { .none => 1, _ => 0 }
+    acc = acc + evalTri(.a) + evalTri(.b) + evalTri(.val(false)) + evalTri(.val(true))
+
+    // 5. `Option(str)` (16 bytes, Ptr niche) via runtime & `#run`
+    os0: Option(str) = .none
+    acc = acc + match os0 { .none => 1, .some(_) => 0 }
+    ctStr := #run makeOptStr()
+    acc = acc + match ctStr { .some(s) => s.len().wrapTo(i64), .none => 0 }
+
+    // 6. `Option(NonZero(u32))` (4 bytes)
+    nz1 := NonZero(u32).new(42)
+    nz0 := NonZero(u32).new(0)
+    acc = acc + match nz1 { .some(n) => n.get().to(i64), .none => 0 }
+    acc = acc + match nz0 { .none => 1, .some(_) => 0 }
+
+    // 7. `Option(TypeRef)` (4 bytes, packed u31 niche!)
+    tr1: Option(TypeRef) = .some(TypeRef.{ index = 123 })
+    tr0: Option(TypeRef) = .none
+    acc = acc + match tr1 { .some(r) => r.index.to(i64), .none => 0 }
+    acc = acc + match tr0 { .none => 1, .some(_) => 0 }
+
+    // 8. `Wrap` (tagless single-variant, 8B), `Pair` (reordered single-data, 8B), `FlatMulti` (flattened multi-variant, 8B)
+    w := Wrap.only(50)
+    acc = acc + match w { .only(x) => x }
+    p1: Pair = .both(3, 40)
+    p0: Pair = .none
+    acc = acc + match p1 { .both(a, b) => a.to(i64) + b.to(i64), .none => 0 }
+    acc = acc + match p0 { .none => 1, .both(_, _) => 0 }
+    ctFlat := #run makeFlat()
+    acc = acc + evalFlat(.a(4, 200)) + evalFlat(.b(30, 5)) + evalFlat(.empty) + evalFlat(ctFlat)
+
+    return acc
+}
+";
+    let expected =
+        (1 + 2 + 4 + 8 + 16 + 32 + 64)
+        + (100 + 1)
+        + (1 + 2 + 77)
+        + (10 + 1 + 10 + 20 + 30 + 40)
+        + (1 + 4)
+        + (42 + 1)
+        + (123 + 1)
+        + (50 + 43 + 1 + 204 + 305 + 5 + 1007);
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(expected));
+}

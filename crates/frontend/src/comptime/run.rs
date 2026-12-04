@@ -372,51 +372,102 @@ impl<'a> Reader<'a> {
                         Ok(CtValue::Record(out.into()))
                     }
                     (EntityKind::Enum, Some(Header::Enum(h))) => {
-                        let has_payload = h.variants.iter().any(|var| !var.payload.is_empty());
-                        if !has_payload {
-                            // Single-variant payload-less enum lowers to empty struct
-                            if h.variants.len() == 1 && h.tag.is_none() && h.variants[0].value.is_none() {
-                                return Ok(CtValue::Variant { ty: entity, index: 0 });
+                        let el = Sizer::eager(self.s, self.stages)
+                            .enum_layout(entity, &args)
+                            .map_err(|_| cant("whose enum layout isn't ready"))?;
+                        match el {
+                            crate::types::layout::EnumLayout::Empty { .. } => {
+                                Ok(CtValue::Variant { ty: entity, index: 0 })
                             }
-                            let Value::Int(tag) = v else {
-                                return Err(cant("not a tag in the VM"));
-                            };
-                            let index = find_variant_by_tag(h, i128::from(*tag))
-                                .ok_or_else(|| cant("a tag no variant has"))?;
-                            return Ok(CtValue::Variant { ty: entity, index });
+                            crate::types::layout::EnumLayout::SingleVariant { variant, payload_tys, .. } => {
+                                let ct_payload = self.read_enum_payload(&payload_tys, v, &cant)?;
+                                Ok(CtValue::VariantOf { ty: entity, index: variant, payload: ct_payload })
+                            }
+                            crate::types::layout::EnumLayout::UnitTag { .. } => {
+                                let Value::Int(tag) = v else {
+                                    return Err(cant("not a tag in the VM"));
+                                };
+                                let index = find_variant_by_tag(h, i128::from(*tag))
+                                    .ok_or_else(|| cant("a tag no variant has"))?;
+                                Ok(CtValue::Variant { ty: entity, index })
+                            }
+                            crate::types::layout::EnumLayout::Niche { data_variant, payload_tys, niche, unit_niches, .. } => {
+                                let leaf_bits = vm_extract_niche_bits(v, &niche)
+                                    .ok_or_else(|| cant("malformed niched enum in the VM"))?;
+                                if let Some(&(vi, _)) = unit_niches.iter().find(|&&(_, nv)| nv == leaf_bits) {
+                                    return Ok(CtValue::Variant { ty: entity, index: vi });
+                                }
+                                let ct_payload = self.read_enum_payload(&payload_tys, v, &cant)?;
+                                Ok(CtValue::VariantOf { ty: entity, index: data_variant, payload: ct_payload })
+                            }
+                            crate::types::layout::EnumLayout::SingleDataTagged { data_variant, payload_tys, .. } => {
+                                let Value::Struct(parts) = v else {
+                                    return Err(cant("not an enum struct in the VM"));
+                                };
+                                let Some(Value::Int(tag)) = parts.first() else {
+                                    return Err(cant("malformed payload enum in the VM"));
+                                };
+                                let index = find_variant_by_tag(h, i128::from(*tag))
+                                    .ok_or_else(|| cant("a tag no variant has"))?;
+                                if index != data_variant {
+                                    return Ok(CtValue::Variant { ty: entity, index });
+                                }
+                                let mut ct_payload = Vec::with_capacity(payload_tys.len());
+                                for (&pt, pv) in payload_tys.iter().zip(parts.iter().skip(1)) {
+                                    ct_payload.push(self.read(pt, pv)?);
+                                }
+                                Ok(CtValue::VariantOf { ty: entity, index, payload: ct_payload.into() })
+                            }
+                            crate::types::layout::EnumLayout::Tagged { storage_ir, .. } => {
+                                let Value::Struct(parts) = v else {
+                                    return Err(cant("not an enum struct in the VM"));
+                                };
+                                let [Value::Int(tag), storage_val] = parts.as_slice() else {
+                                    return Err(cant("malformed payload enum in the VM"));
+                                };
+                                let index = find_variant_by_tag(h, i128::from(*tag))
+                                    .ok_or_else(|| cant("a tag no variant has"))?;
+                                let var = &h.variants[index as usize];
+                                if var.payload.is_empty() {
+                                    return Ok(CtValue::Variant { ty: entity, index });
+                                }
+                                let payload_tys: smallvec::SmallVec<[TypeId; 3]> = var
+                                    .payload
+                                    .iter()
+                                    .map(|&p| crate::types::subst::subst(self.s, p, entity, &args))
+                                    .collect();
+                                let unpacked = self.unpack_enum_payload(storage_ir, storage_val, &payload_tys)?;
+                                let mut ct_payload = Vec::with_capacity(payload_tys.len());
+                                for (&pt, pv) in payload_tys.iter().zip(unpacked.iter()) {
+                                    ct_payload.push(self.read(pt, pv)?);
+                                }
+                                Ok(CtValue::VariantOf { ty: entity, index, payload: ct_payload.into() })
+                            }
+                            crate::types::layout::EnumLayout::TaggedFlat { ir, tag_ir, variants, .. } => {
+                                let (tag, raw_buf) = self.load_flat_enum_tag(ir, tag_ir, v)?;
+                                let index = find_variant_by_tag(h, i128::from(tag))
+                                    .ok_or_else(|| cant("a tag no variant has"))?;
+                                let Some(fv) = variants.get(index as usize).and_then(|x| x.as_ref()) else {
+                                    return Ok(CtValue::Variant { ty: entity, index });
+                                };
+                                let loaded = unsafe {
+                                    memory::load(&self.built.module, &self.built.ctx, raw_buf.as_ptr() as usize, fv.struct_ir)?
+                                };
+                                let Value::Struct(phys_fields) = loaded else {
+                                    return Err(cant("malformed flattened enum in the VM"));
+                                };
+                                let mut logical: Vec<Option<&Value>> = vec![None; fv.payload_tys.len()];
+                                for (pos, &fi) in fv.field_order.iter().enumerate() {
+                                    logical[fi] = phys_fields.get(1 + pos);
+                                }
+                                let mut ct_payload = Vec::with_capacity(fv.payload_tys.len());
+                                for (&pt, pv) in fv.payload_tys.iter().zip(logical.into_iter()) {
+                                    let pv = pv.ok_or_else(|| cant("missing flattened enum field"))?;
+                                    ct_payload.push(self.read(pt, pv)?);
+                                }
+                                Ok(CtValue::VariantOf { ty: entity, index, payload: ct_payload.into() })
+                            }
                         }
-                        let Value::Struct(parts) = v else {
-                            return Err(cant("not an enum struct in the VM"));
-                        };
-                        let [Value::Int(tag), storage_val] = parts.as_slice() else {
-                            return Err(cant("malformed payload enum in the VM"));
-                        };
-                        let index = find_variant_by_tag(h, i128::from(*tag))
-                            .ok_or_else(|| cant("a tag no variant has"))?;
-                        let var = &h.variants[index as usize];
-                        if var.payload.is_empty() {
-                            return Ok(CtValue::Variant { ty: entity, index });
-                        }
-                        let payload_tys: smallvec::SmallVec<[TypeId; 3]> = var
-                            .payload
-                            .iter()
-                            .map(|&p| crate::types::subst::subst(self.s, p, entity, &args))
-                            .collect();
-                        let enum_ir = self.ir_type(ty)?;
-                        let storage_ir = match self.built.ctx.get_type(enum_ir) {
-                            Some(Ir::Struct { fields, .. }) if fields.len() == 2 => fields[1].ty,
-                            _ => return Err(cant("enum IR has no payload storage")),
-                        };
-                        let unpacked = self.unpack_enum_payload(storage_ir, storage_val, &payload_tys)?;
-                        let mut ct_payload = Vec::with_capacity(payload_tys.len());
-                        for (&pt, pv) in payload_tys.iter().zip(unpacked.iter()) {
-                            ct_payload.push(self.read(pt, pv)?);
-                        }
-                        Ok(CtValue::VariantOf {
-                            ty: entity,
-                            index,
-                            payload: ct_payload.into(),
-                        })
                     }
                     _ => Err(cant("which can't come back from compile time yet")),
                 }
@@ -641,50 +692,107 @@ impl<'a> Reader<'a> {
                         Ok(())
                     }
                     (EntityKind::Enum, Some(Header::Enum(h))) => {
-                        let has_payload = h.variants.iter().any(|var| !var.payload.is_empty());
-                        if !has_payload {
-                            return self.write_raw_ir(at, ir, size, v);
-                        }
-                        let Value::Struct(parts) = v else {
-                            return Err("expected payload enum struct value in VM".into());
-                        };
-                        let [tag_val @ Value::Int(tag), storage_val] = parts.as_slice() else {
-                            return Err("malformed payload enum in VM".into());
-                        };
-                        let offsets = field_offsets(&self.built.module, &self.built.ctx, ir)
-                            .ok_or_else(|| "enum IR has no field offsets".to_owned())?;
-                        let (tag_ir, storage_ir) = match self.built.ctx.get_type(ir) {
-                            Some(Ir::Struct { fields, .. }) if fields.len() == 2 => (fields[0].ty, fields[1].ty),
-                            _ => return Err("enum IR has unexpected shape".into()),
-                        };
-                        let (tag_size, _) = self.ir_layout(tag_ir)?;
-                        self.write_raw_ir(at + offsets[0] as usize, tag_ir, tag_size, tag_val)?;
-                        let index = find_variant_by_tag(h, i128::from(*tag))
-                            .ok_or_else(|| "enum tag matches no variant".to_owned())?;
-                        let var = &h.variants[index as usize];
-                        if !var.payload.is_empty() {
-                            let payload_tys: smallvec::SmallVec<[TypeId; 3]> = var
-                                .payload
-                                .iter()
-                                .map(|&p| crate::types::subst::subst(self.s, p, entity, &args))
-                                .collect();
-                            let unpacked = self.unpack_enum_payload(storage_ir, storage_val, &payload_tys)?;
-                            let payload_at = at + offsets[1] as usize;
-                            if payload_tys.len() == 1 {
-                                let pty = payload_tys[0];
-                                let pir = self.ir_type(pty)?;
-                                self.write_value_into_arena(payload_at, pty, pir, &unpacked[0])?;
-                            } else {
-                                let tuple_ty = self.s.types.intern(Type::Tuple {
-                                    elems: payload_tys.iter().copied().collect(),
-                                    names: Box::new([]),
-                                });
-                                let tuple_ir = self.ir_type(tuple_ty)?;
-                                let tuple_val = Value::Struct(Arc::new(unpacked));
-                                self.write_value_into_arena(payload_at, tuple_ty, tuple_ir, &tuple_val)?;
+                        let el = Sizer::eager(self.s, self.stages)
+                            .enum_layout(entity, &args)
+                            .map_err(|_| "enum layout not ready".to_owned())?;
+                        match el {
+                            crate::types::layout::EnumLayout::Empty { .. } => Ok(()),
+                            crate::types::layout::EnumLayout::UnitTag { .. } => self.write_raw_ir(at, ir, size, v),
+                            crate::types::layout::EnumLayout::SingleVariant { payload_tys, .. } => {
+                                self.write_enum_payload_into_arena(at, &payload_tys, ir, v)
+                            }
+                            crate::types::layout::EnumLayout::Niche { payload_ir, payload_tys, niche, unit_niches, .. } => {
+                                let leaf_bits = vm_extract_niche_bits(v, &niche)
+                                    .ok_or_else(|| "malformed niched enum in VM".to_owned())?;
+                                if unit_niches.iter().any(|&(_, nv)| nv == leaf_bits) {
+                                    return self.write_raw_ir(at, ir, size, v);
+                                }
+                                self.write_enum_payload_into_arena(at, &payload_tys, payload_ir, v)
+                            }
+                            crate::types::layout::EnumLayout::SingleDataTagged { tag_ir, data_variant, payload_tys, .. } => {
+                                let Value::Struct(parts) = v else {
+                                    return Err("expected payload enum struct value in VM".into());
+                                };
+                                let Some(tag_val @ Value::Int(tag)) = parts.first() else {
+                                    return Err("malformed payload enum in VM".into());
+                                };
+                                let offsets = field_offsets(&self.built.module, &self.built.ctx, ir)
+                                    .ok_or_else(|| "enum IR has no field offsets".to_owned())?;
+                                let (tag_size, _) = self.ir_layout(tag_ir)?;
+                                self.write_raw_ir(at + offsets[0] as usize, tag_ir, tag_size, tag_val)?;
+                                let index = find_variant_by_tag(h, i128::from(*tag))
+                                    .ok_or_else(|| "enum tag matches no variant".to_owned())?;
+                                if index == data_variant {
+                                    for (fi, (&pt, pv)) in payload_tys.iter().zip(parts.iter().skip(1)).enumerate() {
+                                        let pir = self.ir_type(pt)?;
+                                        self.write_value_into_arena(at + offsets[1 + fi] as usize, pt, pir, pv)?;
+                                    }
+                                }
+                                Ok(())
+                            }
+                            crate::types::layout::EnumLayout::Tagged { tag_ir, storage_ir, .. } => {
+                                let Value::Struct(parts) = v else {
+                                    return Err("expected payload enum struct value in VM".into());
+                                };
+                                let [tag_val @ Value::Int(tag), storage_val] = parts.as_slice() else {
+                                    return Err("malformed payload enum in VM".into());
+                                };
+                                let offsets = field_offsets(&self.built.module, &self.built.ctx, ir)
+                                    .ok_or_else(|| "enum IR has no field offsets".to_owned())?;
+                                let (tag_size, _) = self.ir_layout(tag_ir)?;
+                                self.write_raw_ir(at + offsets[0] as usize, tag_ir, tag_size, tag_val)?;
+                                let index = find_variant_by_tag(h, i128::from(*tag))
+                                    .ok_or_else(|| "enum tag matches no variant".to_owned())?;
+                                let var = &h.variants[index as usize];
+                                if !var.payload.is_empty() {
+                                    let payload_tys: smallvec::SmallVec<[TypeId; 3]> = var
+                                        .payload
+                                        .iter()
+                                        .map(|&p| crate::types::subst::subst(self.s, p, entity, &args))
+                                        .collect();
+                                    let unpacked = self.unpack_enum_payload(storage_ir, storage_val, &payload_tys)?;
+                                    let payload_at = at + offsets[1] as usize;
+                                    if payload_tys.len() == 1 {
+                                        let pty = payload_tys[0];
+                                        let pir = self.ir_type(pty)?;
+                                        self.write_value_into_arena(payload_at, pty, pir, &unpacked[0])?;
+                                    } else {
+                                        let tuple_ty = self.s.types.intern(Type::Tuple {
+                                            elems: payload_tys.iter().copied().collect(),
+                                            names: Box::new([]),
+                                        });
+                                        let tuple_ir = self.ir_type(tuple_ty)?;
+                                        let tuple_val = Value::Struct(Arc::new(unpacked));
+                                        self.write_value_into_arena(payload_at, tuple_ty, tuple_ir, &tuple_val)?;
+                                    }
+                                }
+                                Ok(())
+                            }
+                            crate::types::layout::EnumLayout::TaggedFlat { tag_ir, variants, .. } => {
+                                let (tag, raw_buf) = self.load_flat_enum_tag(ir, tag_ir, v)?;
+                                let (tag_size, _) = self.ir_layout(tag_ir)?;
+                                self.write_raw_ir(at, tag_ir, tag_size, &Value::Int(tag))?;
+                                let index = find_variant_by_tag(h, i128::from(tag))
+                                    .ok_or_else(|| "enum tag matches no variant".to_owned())?;
+                                if let Some(fv) = variants.get(index as usize).and_then(|x| x.as_ref()) {
+                                    let v_offsets = field_offsets(&self.built.module, &self.built.ctx, fv.struct_ir)
+                                        .ok_or_else(|| "flattened variant IR has no offsets".to_owned())?;
+                                    let loaded = unsafe {
+                                        memory::load(&self.built.module, &self.built.ctx, raw_buf.as_ptr() as usize, fv.struct_ir)?
+                                    };
+                                    let Value::Struct(phys_fields) = loaded else {
+                                        return Err("malformed flattened enum in VM".into());
+                                    };
+                                    for (pos, &fi) in fv.field_order.iter().enumerate() {
+                                        let pt = fv.payload_tys[fi];
+                                        let pir = self.ir_type(pt)?;
+                                        let pv = phys_fields.get(1 + pos).ok_or("missing flattened enum field")?;
+                                        self.write_value_into_arena(at + v_offsets[1 + pos] as usize, pt, pir, pv)?;
+                                    }
+                                }
+                                Ok(())
                             }
                         }
-                        Ok(())
                     }
                     _ => Err(format!(
                         "`{}` cannot be snapshotted into compile-time constant memory",
@@ -770,6 +878,73 @@ impl<'a> Reader<'a> {
         self.arena.bytes[at..at + size].copy_from_slice(&buf);
         Ok(())
     }
+
+    fn read_enum_payload(
+        &mut self,
+        payload_tys: &[TypeId],
+        v: &Value,
+        cant: &impl Fn(&str) -> String,
+    ) -> Result<Box<[CtValue]>, String> {
+        if payload_tys.len() == 1 {
+            Ok(Box::new([self.read(payload_tys[0], v)?]))
+        } else {
+            let Value::Struct(fields) = v else {
+                return Err(cant("malformed multi-value enum payload in the VM"));
+            };
+            let mut out = Vec::with_capacity(payload_tys.len());
+            for (&pt, pv) in payload_tys.iter().zip(fields.iter()) {
+                out.push(self.read(pt, pv)?);
+            }
+            Ok(out.into())
+        }
+    }
+
+    fn write_enum_payload_into_arena(
+        &mut self,
+        at: usize,
+        payload_tys: &[TypeId],
+        payload_ir: IrType,
+        v: &Value,
+    ) -> Result<(), String> {
+        if payload_tys.len() == 1 {
+            self.write_value_into_arena(at, payload_tys[0], payload_ir, v)
+        } else {
+            let tuple_ty = self.s.types.intern(Type::Tuple {
+                elems: payload_tys.iter().copied().collect(),
+                names: Box::new([]),
+            });
+            self.write_value_into_arena(at, tuple_ty, payload_ir, v)
+        }
+    }
+
+    fn load_flat_enum_tag(&self, ir: IrType, tag_ir: IrType, v: &Value) -> Result<(i64, Vec<u8>), String> {
+        let (size, _) = self.ir_layout(ir)?;
+        let mut buf = vec![0u8; size.max(1)];
+        // SAFETY: `buf` is a local writable buffer of at least `size` bytes.
+        let tag_val = unsafe {
+            memory::store(&self.built.module, &self.built.ctx, buf.as_mut_ptr() as usize, ir, v)?;
+            memory::load(&self.built.module, &self.built.ctx, buf.as_ptr() as usize, tag_ir)?
+        };
+        let Value::Int(tag) = tag_val else {
+            return Err("malformed flattened enum tag in VM".into());
+        };
+        Ok((tag, buf))
+    }
+}
+
+/// Extracts the unsigned bit pattern at `niche.path` from a VM [`Value`].
+fn vm_extract_niche_bits(mut v: &Value, niche: &crate::types::layout::Niche) -> Option<u128> {
+    for step in &niche.path {
+        let Value::Struct(fields) = v else { return None };
+        v = fields.get(step.index)?;
+    }
+    let Value::Int(bits) = v else { return None };
+    let mask = if niche.storage_bits >= 128 {
+        u128::MAX
+    } else {
+        (1u128 << niche.storage_bits) - 1
+    };
+    Some((*bits as u64 as u128) & mask)
 }
 
 /// Replaces every placeholder `Arc<ConstArena>` inside `v` with the finalized `arena`.
