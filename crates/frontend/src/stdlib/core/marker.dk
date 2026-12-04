@@ -1,0 +1,9 @@
+//! Marker traits for compile-time type properties ([`Sized`]).
+
+use .base
+use .reflection
+
+/// Types with a statically known size at compile time.
+Sized :: trait {}
+
+extend $T: Sized where T.Info is .int(_) || T.Info is .float(_) || T.Info is .mask(_) {}

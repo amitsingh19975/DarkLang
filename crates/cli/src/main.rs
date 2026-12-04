@@ -907,15 +907,18 @@ fn run_frontend(args: &Args) {
                 },
             })
             .collect();
-        match vm.call(&lowered.roots[0].1, &values) {
+        match vm.call_traced(&lowered.roots[0].1, &values) {
             Ok(dark_lang_dil::vm::Value::Int(i)) => println!("{i}"),
             Ok(dark_lang_dil::vm::Value::Float(f)) => println!("{f}"),
             // a function that returns nothing
             Ok(dark_lang_dil::vm::Value::Struct(fields)) if fields.is_empty() => {}
             Ok(v) => println!("{v:?}"),
             Err(e) => {
-                eprintln!("{e}");
-                std::process::exit(1);
+                match args.panic {
+                    PanicArg::Full => eprintln!("{}", e.render()),
+                    PanicArg::Short => eprintln!("{}", e.render_short()),
+                }
+                std::process::exit(101);
             }
         }
     } else if args.dump_expansions && !fe.expansion_source().is_empty() {

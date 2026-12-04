@@ -185,6 +185,7 @@ impl LowerSession {
                 sources: FastMap::default(),
                 ir_types: FastMap::default(),
                 empty_ty: None,
+                next_capture: 0,
                 need: Vec::new(),
                 unchecked: Vec::new(),
             };
@@ -494,6 +495,8 @@ pub(super) struct Lowerer {
     pub(super) ir_types: FastMap<TypeId, Option<Ty>>,
     /// Cached empty-struct IR type for `()` fields/elements.
     pub(super) empty_ty: Option<Ty>,
+    /// Counter for unique `~assert_N` capture table names.
+    pub(super) next_capture: u32,
     /// Stages lowering found unreached on the way (a type's header): it stops, they are run, and it starts over.
     pub(super) need: Vec<Key>,
 }

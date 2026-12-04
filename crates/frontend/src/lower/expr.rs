@@ -651,12 +651,40 @@ impl<'a> FnCx<'a> {
                 Ok(None)
             }
             Kind::Assert { cond, msg } => {
+                use dark_lang_dil::parser::ir::template::Template;
                 let Some(cond_v) = self.lower(lw, b, source, *cond)? else {
                     return Err(self.not_yet(at, "an assert condition of no value"));
                 };
-                let (tmpl, vals) = self.lower_trap_msg(lw, b, source, at, *msg, "assertion failed")?;
-                self.locate_core(b, source, id, at);
-                b.assert(cond_v, &tmpl, &vals, &[]);
+                let (mut tmpl, vals) = self.lower_trap_msg(lw, b, source, at, *msg, "assertion failed")?;
+                // Tag `cf.assert` with a capture table (`whole` + `cond`, plus `expanded` when from a `Code` macro)
+                // so panic reports underline the failing condition, splice `{cond:src}` into the message,
+                // and preserve the `callsite` link into `.dark/expansions.dk`.
+                let span = self.tree.span(at);
+                let caller_loc = b.loc_tokens(source, span.start_index().value() as u32, span.end_index().value() as u32);
+                let cap_id = lw.next_capture;
+                lw.next_capture += 1;
+                let cap_name = format!("assert_{cap_id}");
+                let (tagged_loc, exp_note) = if let Some(exp) = self.core.exp_loc(id) {
+                    let exp_loc = b.loc_range(self.s.expansions.path(), exp.line, exp.col, exp.end_line, exp.end_col);
+                    let base = b.loc_callsite(exp_loc, caller_loc);
+                    let table = b.capture_table(&cap_name, &[("whole", caller_loc), ("cond", caller_loc), ("expanded", exp_loc)]);
+                    let note = format!(
+                        "condition `{{cond:src}}` was false (expanded at {}:{}:{})",
+                        self.s.expansions.path(),
+                        exp.line,
+                        exp.col
+                    );
+                    (b.loc_tagged(Some(base), table), note)
+                } else {
+                    let table = b.capture_table(&cap_name, &[("whole", caller_loc), ("cond", caller_loc)]);
+                    (b.loc_tagged(Some(caller_loc), table), "condition `{cond:src}` was false".to_owned())
+                };
+                tmpl = tmpl.text(" (`").capture("cond").text("`)");
+                let cond_label = Template::parse(&exp_note).unwrap_or_else(|_| Template::new().text("condition was false"));
+                self.last_loc = NodeId::INVALID;
+                self.last_exp_loc = None;
+                b.set_loc(Some(tagged_loc));
+                b.assert(cond_v, &tmpl, &vals, &[("cond", &cond_label, &[])]);
                 Ok(None)
             }
             Kind::Panic { msg } => {

@@ -1,0 +1,52 @@
+//! Equality and ordering comparison traits ([`PartialEq`], [`Eq`], [`Ordering`], [`PartialOrd`]).
+
+use .base
+use .ops
+use .option.{ Option }
+
+/// Partial equivalence relation supporting equality (`eq`) and inequality (`neq`).
+PartialEq :: trait($Rhs: type = Self) {
+    /// Returns `true` if `self` equals `other`.
+    eq :: fn(in self, other: in Rhs) -> bool
+
+    /// Returns `true` if `self` does not equal `other`.
+    neq :: fn(in self, other: in Rhs) -> bool {
+        return !self.eq(other)
+    }
+}
+
+/// Marker trait for full equivalence relations (reflexive, symmetric, transitive).
+Eq :: trait: PartialEq {}
+
+/// Result of comparing two values.
+Ordering :: enum: i8 {
+    less = -1,
+    equal = 0,
+    greater = 1,
+}
+
+/// Partial ordering relation supporting `partialCmp` and comparison helpers.
+PartialOrd :: trait($Rhs: type = Self): PartialEq(Rhs) {
+    /// Returns the ordering between `self` and `other`, or `.none` if incomparable.
+    partialCmp :: fn(in self, other: in Rhs) -> Option(Ordering)
+
+    /// Returns `true` if `self` is strictly less than `other`.
+    lt :: fn(in self, other: in Rhs) -> bool {
+        return self.partialCmp(other) is .some(.less)
+    }
+
+    /// Returns `true` if `self` is less than or equal to `other`.
+    le :: fn(in self, other: in Rhs) -> bool {
+        return self.lt(other) || self.eq(other)
+    }
+
+    /// Returns `true` if `self` is strictly greater than `other`.
+    gt :: fn(in self, other: in Rhs) -> bool {
+        return self.partialCmp(other) is .some(.greater)
+    }
+
+    /// Returns `true` if `self` is greater than or equal to `other`.
+    ge :: fn(in self, other: in Rhs) -> bool {
+        return self.gt(other) || self.eq(other)
+    }
+}
