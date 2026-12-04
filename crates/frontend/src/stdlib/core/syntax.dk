@@ -45,12 +45,6 @@ Span :: struct {
 /// Opaque compile-time handle to a syntax form's AST builder function.
 @compiler(Builder) Builder :: struct.opaque
 
-extend Token {
-    /// Formats this token as written in source.
-    @compiler(Token.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
-    /// Debug-formats this token.
-    @compiler(Token.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
-}
 extend Ident {
     /// Formats this identifier's text.
     @compiler(Ident.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
@@ -68,6 +62,317 @@ extend Builder {
     @compiler(Builder.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats this syntax builder handle.
     @compiler(Builder.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
+}
+
+// =====================================================================================================================
+// Tokens, TokenStreams, and Embedded Language (`fn.lang`) / LSP Metadata
+// =====================================================================================================================
+
+/// Lexical category of a [`Token`] produced by the Dark lexer, [`TokenStream.lex`], or a custom `fn.lang` lexer.
+@copy
+TokenKind :: enum: u8 {
+    /// Identifier (`main`, `count`, `x`).
+    ident,
+    /// Language keyword (`auto`, `return`, `fn`, `SELECT`).
+    keyword,
+    /// Numeric literal (`0`, `42`, `3.14`, `0xff`, `10px`).
+    number,
+    /// String literal (`"hello"`, `'sql'`, `` `raw` ``).
+    string,
+    /// Character literal (`'a'`).
+    char,
+    /// Punctuation or operator (`+`, `-`, `>`, `;`, `,`).
+    punct,
+    /// Opening or closing delimiter (`(`, `)`, `[`, `]`, `{`, `}`).
+    delim,
+    /// Line or block comment (`// ...`, `/* ... */`), preserved for LSP syntax coloring.
+    comment,
+    /// Significant whitespace or newline (for indentation-sensitive custom lexers).
+    whitespace,
+    /// Unrecognized or error token.
+    other,
+}
+
+/// Semantic highlighting category for LSP `textDocument/semanticTokens` inside `fn.lang` blocks.
+///
+/// Discriminants match the LSP server's `TOKEN_TYPES` legend 1:1.
+@copy
+SemanticKind :: enum: u8 {
+    /// Line or block comment.
+    comment,
+    /// Language keyword (`auto`, `return`, `SELECT`).
+    keyword,
+    /// Module, namespace, or schema prefix.
+    namespace,
+    /// Function or method name.
+    function,
+    /// Local or global variable.
+    variable,
+    /// Type name (`int`, `i32`, `String`).
+    type,
+    /// Branch, block, or loop label.
+    label,
+    /// Attribute, annotation, or decorator (`@inline`, `#[...]`).
+    decorator,
+    /// Numeric literal.
+    number,
+    /// String or character literal.
+    string,
+    /// Operator or punctuation.
+    operator,
+    /// Macro or preprocessor directive.
+    macro,
+    /// Function or template parameter.
+    parameter,
+    /// Struct field, column, or object property.
+    property,
+    /// Enum variant or constant member.
+    enumMember,
+}
+
+/// Semantic token modifier for LSP `textDocument/semanticTokens` (matches LSP `TOKEN_MODIFIERS` 1:1).
+@copy
+SemanticModifier :: enum: u8 {
+    /// Declaration site (e.g. `main` in `auto main() -> int`).
+    declaration,
+    /// Immutable / constant binding.
+    readonly,
+    /// Static / compile-time item.
+    static,
+    /// Built-in / standard-library symbol.
+    defaultLibrary,
+}
+
+/// Delimiter pair surrounding a grouped [`TokenTree.group`].
+@copy
+Delimiter :: enum: u8 {
+    /// Parentheses: `(...)`.
+    parenthesis,
+    /// Square brackets: `[...]`.
+    bracket,
+    /// Curly braces: `{...}`.
+    brace,
+    /// Invisible group with no explicit delimiters.
+    none,
+}
+
+/// Adjacency of a punctuation [`Token`] to the immediately following token.
+@copy
+Spacing :: enum: u8 {
+    /// Followed by whitespace or a non-punctuation token (e.g. `+ `).
+    alone,
+    /// Immediately adjacent to the next punctuation character with no whitespace (e.g. `-` in `->`, `=` in `==`).
+    joint,
+}
+
+/// LSP completion item category returned by `fn.lang` embedded language handlers.
+@copy
+CompletionKind :: enum: u8 {
+    keyword,
+    function,
+    variable,
+    type,
+    field,
+    module,
+    constant,
+    snippet,
+    operator,
+}
+
+/// Single semantic highlight span emitted for the LSP.
+SemanticToken :: struct.comptime {
+    /// Source span to color.
+    span:     Span,
+    /// Semantic token type.
+    kind:     SemanticKind,
+    /// Optional semantic modifier.
+    modifier: Option(SemanticModifier) = .none,
+}
+
+/// Single autocomplete suggestion emitted for the LSP inside an embedded `"""lang ... """` block.
+CompletionItem :: struct.comptime {
+    /// Displayed completion label.
+    label:      str,
+    /// Completion category icon in the editor.
+    kind:       CompletionKind = .keyword,
+    /// Short type or signature detail shown beside the label.
+    detail:     str            = "",
+    /// Text inserted when accepted (defaults to `label` when empty).
+    insertText: str            = "",
+}
+
+/// Ordered, balanced compile-time sequence of [`TokenTree`]s with preserved comment trivia and source spans.
+///
+/// Used both to inspect Dark [`Code`] fragments and to lex/parse/highlight arbitrary text
+/// inside `fn.lang` embedded blocks (`"""lang ... """`) with either the built-in balanced lexer
+/// ([`TokenStream.lex`]) or a custom lexer ([`TokenStream.empty`], [`TokenStream.fromTrees`], [`TokenStream.push`]).
+TokenStream :: struct.comptime
+
+/// Single balanced element of a [`TokenStream`] (Rust-style token tree carrying rich [`Token`]s with spans and LSP roles).
+TokenTree :: enum.comptime {
+    /// Delimited nested group (`(...)`, `[...]`, `{...}`, or `.none`).
+    group(Delimiter, TokenStream),
+    /// Identifier or keyword [`Token`].
+    ident(Token),
+    /// Punctuation or operator [`Token`] (carries [`Spacing.alone`] / [`Spacing.joint`]).
+    punct(Token),
+    /// Numeric, string, or character literal [`Token`].
+    literal(Token),
+}
+
+/// Compile-time output of an embedded `fn.lang` handler: generated Dark [`Code`] plus optional LSP metadata.
+LangOutput :: struct.comptime {
+    /// Generated Dark code spliced at the `"""lang ... """` site.
+    code:        Code,
+    /// Semantic highlights for LSP syntax coloring inside the embedded block.
+    highlights:  Slice(SemanticToken)  = [],
+    /// Context-aware autocomplete items for the LSP inside the embedded block.
+    completions: Slice(CompletionItem) = [],
+}
+
+extend Token {
+    /// Formats this token as written in source.
+    @compiler(Token.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
+    /// Debug-formats this token.
+    @compiler(Token.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
+
+    /// Constructs a synthetic [`Token`] (for custom `fn.lang` lexers and code generators).
+    @compiler(Token.new)
+    new :: fn(kind: TokenKind, text: str, spacing: Spacing = .alone) -> Token
+
+    /// Constructs an identifier [`Token`].
+    ident :: fn(text: str) -> Token = Token.new(.ident, text)
+    /// Constructs a keyword [`Token`].
+    keyword :: fn(text: str) -> Token = Token.new(.keyword, text)
+    /// Constructs a punctuation [`Token`] with optional [`Spacing`].
+    punct :: fn(text: str, spacing: Spacing = .alone) -> Token = Token.new(.punct, text, spacing)
+    /// Constructs a numeric literal [`Token`].
+    number :: fn(text: str) -> Token = Token.new(.number, text)
+    /// Constructs a string literal [`Token`].
+    string :: fn(text: str) -> Token = Token.new(.string, text)
+    /// Constructs a character literal [`Token`].
+    charLit :: fn(text: str) -> Token = Token.new(.char, text)
+    /// Constructs a comment [`Token`].
+    comment :: fn(text: str) -> Token = Token.new(.comment, text)
+
+    /// Returns the raw source text of this token.
+    @compiler(Token.text)
+    text :: fn(self) -> str
+
+    /// Returns the lexical [`TokenKind`] of this token.
+    @compiler(Token.kind)
+    kind :: fn(self) -> TokenKind
+
+    /// Returns the punctuation adjacency [`Spacing`] of this token.
+    @compiler(Token.spacing)
+    spacing :: fn(self) -> Spacing
+
+    /// Returns the source [`Span`] of this token (accurate inside `"""lang ... """` blocks for LSP and diagnostics).
+    @compiler(Token.span)
+    span :: fn(self) -> Span
+
+    /// Returns the explicit LSP [`SemanticKind`] attached to this token, if any.
+    @compiler(Token.semantic)
+    semantic :: fn(self) -> Option(SemanticKind)
+
+    /// Returns the explicit LSP [`SemanticModifier`] attached to this token, if any.
+    @compiler(Token.modifier)
+    modifier :: fn(self) -> Option(SemanticModifier)
+
+    /// Returns a copy of this token tagged with LSP [`SemanticKind`] [`role`] for syntax coloring.
+    @compiler(Token.withSemantic)
+    withSemantic :: fn(self, role: SemanticKind) -> Token
+
+    /// Returns a copy of this token tagged with LSP [`SemanticModifier`] [`mod`].
+    @compiler(Token.withModifier)
+    withModifier :: fn(self, mod: SemanticModifier) -> Token
+
+    /// Returns a copy of this token attached to source [`span`].
+    @compiler(Token.withSpan)
+    withSpan :: fn(self, span: Span) -> Token
+
+    /// Returns `true` when this token is an identifier with text [`name`].
+    isIdent :: fn(self, name: str) -> bool = self.kind() == .ident && self.text() == name
+
+    /// Returns `true` when this token is a keyword with text [`name`].
+    isKeyword :: fn(self, name: str) -> bool = self.kind() == .keyword && self.text() == name
+
+    /// Returns `true` when this token is punctuation with text [`text`].
+    isPunct :: fn(self, text: str) -> bool = self.kind() == .punct && self.text() == text
+
+    /// Returns `true` when this token is immediately glued to the following punctuation token.
+    isJoint :: fn(self) -> bool = self.spacing() == .joint
+
+    /// Returns `true` when this token is not glued to a following punctuation token.
+    isAlone :: fn(self) -> bool = self.spacing() == .alone
+}
+
+extend TokenStream {
+    /// Returns an empty [`TokenStream`].
+    @compiler(TokenStream.empty)
+    empty :: fn() -> TokenStream
+
+    /// Lexes arbitrary UTF-8 source text [`src`] (e.g. from a `"""lang ... """` block)
+    /// into a balanced [`TokenStream`], grouping `()`, `[]`, and `{}` while preserving
+    /// comment trivia and exact source spans for the LSP.
+    @compiler(TokenStream.lex)
+    lex :: fn(src: str) -> TokenStream
+
+    /// Converts a Dark [`Code`] fragment into a balanced [`TokenStream`] without reparsing.
+    @compiler(TokenStream.fromCode)
+    fromCode :: fn(code: Code) -> TokenStream
+
+    /// Builds a [`TokenStream`] from a slice of custom-lexed or transformed [`TokenTree`]s.
+    @compiler(TokenStream.fromTrees)
+    fromTrees :: fn(trees: Slice(TokenTree)) -> TokenStream
+
+    /// Returns the top-level [`TokenTree`]s in this stream (comments are kept separately in [`TokenStream.comments`]).
+    @compiler(TokenStream.trees)
+    trees :: fn(self) -> Slice(TokenTree)
+
+    /// Returns the top-level [`TokenTree`] at [`index`], or `.none` if out of bounds.
+    @compiler(TokenStream.at)
+    at :: fn(self, index: usize) -> Option(TokenTree)
+
+    /// Returns the number of top-level [`TokenTree`]s in this stream.
+    @compiler(TokenStream.len)
+    len :: fn(self) -> usize
+
+    /// Returns `true` when this stream contains no token trees.
+    isEmpty :: fn(self) -> bool = self.len() == 0
+
+    /// Returns a new [`TokenStream`] with [`tree`] appended at the end.
+    @compiler(TokenStream.push)
+    push :: fn(self, tree: TokenTree) -> TokenStream
+
+    /// Returns a new [`TokenStream`] containing the trees (and trivia) of `self` followed by [`other`].
+    @compiler(TokenStream.append)
+    append :: fn(self, other: TokenStream) -> TokenStream
+
+    /// Returns the sub-stream covering half-open top-level index range `start..end`.
+    @compiler(TokenStream.slice)
+    slice :: fn(self, start: usize, end: usize) -> TokenStream
+
+    /// Returns the source [`Span`] covering this stream or group.
+    @compiler(TokenStream.span)
+    span :: fn(self) -> Span
+
+    /// Returns the comment tokens preserved as trivia inside this stream (with spans for LSP highlighting).
+    @compiler(TokenStream.comments)
+    comments :: fn(self) -> Slice(Token)
+
+    /// Flattens every token in this stream (including nested groups and comments) in source order.
+    @compiler(TokenStream.allTokens)
+    allTokens :: fn(self) -> Slice(Token)
+
+    /// Extracts LSP [`SemanticToken`]s from this stream (honoring explicit [`Token.withSemantic`] tags
+    /// and falling back to lexical defaults for comments, keywords, numbers, strings, and operators).
+    @compiler(TokenStream.semanticTokens)
+    semanticTokens :: fn(self) -> Slice(SemanticToken)
+
+    /// Renders this [`TokenStream`] back to UTF-8 source text.
+    @compiler(TokenStream.text)
+    text :: fn(self) -> str
 }
 
 /// Repetition quantifier for a syntax pattern ([`Rep`]).
@@ -307,6 +612,9 @@ extend Code {
     /// ```
     @compiler(Code.tokens)
     tokens :: fn(self) -> Slice(Token)
+
+    /// Converts this [`Code`] fragment into a balanced [`TokenStream`].
+    tokenStream :: fn(self) -> TokenStream = TokenStream.fromCode(self)
 
     /// Classifies this unchecked syntax fragment into a curated [`Form`].
     ///

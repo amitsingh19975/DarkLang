@@ -292,6 +292,8 @@ pub enum Problem {
     ClosureEscape(String),
     PrivateField(String),
     Fold(FoldProblem),
+    /// User-emitted compile-time diagnostic (`core.diag.Diag.emit()` / `core.meta.report(...)`).
+    Custom(Box<crate::comptime::value::CtDiag>),
 }
 
 impl Problem {
@@ -1463,11 +1465,15 @@ impl<'a> Checker<'a> {
             matches!(self.s.entities.header(x), Some(Header::Extension { binders, .. }) if !binders.is_empty())
         }));
         let env = self.env();
-        let folded = {
+        let (folded, emitted) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
             folder.generic = self.instance.is_none();
-            folder.fold(&env, cond)
+            let res = folder.fold(&env, cond);
+            (res, folder.emitted_diags)
         };
+        if !matches!(folded, Err(crate::comptime::fold::Stop::Wait(_))) {
+            self.drain_emitted_diags(cond, emitted);
+        }
         let holds = match folded {
             Ok(CtValue::Bool(holds)) => holds,
             Err(crate::comptime::fold::Stop::Wait(k)) => return Some(k),
@@ -1500,6 +1506,24 @@ impl<'a> Checker<'a> {
             }
         }
         None
+    }
+
+    /// Drains user-emitted compile-time diagnostics (`core.diag.Diag.emit()` / `core.meta.report(...)`)
+    /// into this checker's problem list, returning `true` if any diagnostic had `Level.error`.
+    pub(super) fn drain_emitted_diags(
+        &mut self,
+        call_node: NodeId,
+        emitted: Vec<crate::comptime::diag::EmittedDiag>,
+    ) -> bool {
+        let mut had_error = false;
+        let call_at = self.tree.span(call_node).start_index();
+        for item in emitted {
+            if item.diag.level == crate::comptime::value::CtDiagLevel::Error {
+                had_error = true;
+            }
+            self.walk.problems.push((call_at, Problem::Custom(Box::new(item.diag))));
+        }
+        had_error
     }
 
     /// The value of `n`, the root of a computed argument (section 3), given its type: a literal its default.

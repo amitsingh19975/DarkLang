@@ -29,6 +29,10 @@ pub fn report_checked(s: &mut Session, file: FileId, problems: Vec<(TokenIndex, 
     let caller_name = s.sources.get(file).text.id().to_owned();
     let tokens = &*tokens_arc;
     for (at, p) in problems {
+        if let Problem::Custom(diag) = p {
+            crate::comptime::diag::emit_user_diag(s, file, at, &diag);
+            continue;
+        }
         if !s.reported.insert((file, at)) {
             continue;
         }
@@ -101,6 +105,7 @@ fn checked_report<'e>(
         Problem::NotAValue(name) => emitter.error(at, NotAValue::diag(name)),
         Problem::Arguments(what) => emitter.error(at, BadArguments::diag(what)),
         Problem::Fold(p) => fold_report(emitter, tokens, at, p),
+        Problem::Custom(d) => emitter.error(at, d.message.as_ref()),
         Problem::NoOverload { what, args } => emitter.error(at, NoOverload::diag(what, args)),
         Problem::NeedsType(what) => emitter.error(at, MemberNeedsType::diag(what)),
         Problem::ClosureNeedsTypes => emitter.error(at, ClosureNeedsTypes::diag()),

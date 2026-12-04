@@ -102,11 +102,11 @@ impl<'a> Checker<'a> {
         } else {
             crate::comptime::fold::Env::new(self.walk.file)
         };
-        let (res, problems) = {
+        let (res, problems, emitted) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
             folder.generic = self.instance.is_none();
             let res = folder.eval_code_call(&env, n, f, args);
-            (res, folder.problems)
+            (res, folder.problems, folder.emitted_diags)
         };
         let macro_name = self
             .s
@@ -116,13 +116,19 @@ impl<'a> Checker<'a> {
             .map(|id| self.s.stores.identifiers().get(id).to_owned())
             .unwrap_or_else(|| "macro".to_owned());
         match res {
-            Ok(code) => self.finish_code_expansion(n, code, &macro_name),
+            Ok(code) => {
+                self.drain_emitted_diags(n, emitted);
+                self.finish_code_expansion(n, code, &macro_name)
+            }
             Err(Stop::Wait(k)) => Visit::Wait(k),
             Err(Stop::Generic) if self.instance.is_none() => {
                 // Defer generic-dependent macro expansion to the concrete monomorphized instance.
                 Visit::Done(self.unit())
             }
-            Err(_) => self.report_fold_errors(n, problems),
+            Err(_) => {
+                self.drain_emitted_diags(n, emitted);
+                self.report_fold_errors(n, problems)
+            }
         }
     }
 
@@ -143,24 +149,33 @@ impl<'a> Checker<'a> {
         }
         let expr = self.tree.child(n, 0);
         let env = self.env();
-        let (res, problems) = {
+        let (res, problems, emitted) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
             folder.generic = self.instance.is_none();
             let res = folder.fold(&env, expr);
-            (res, folder.problems)
+            (res, folder.problems, folder.emitted_diags)
         };
         match res {
-            Ok(CtValue::Code(code)) => self.finish_code_expansion(n, *code, "#insert"),
-            Ok(val) => match self.ct_value_type(&val) {
-                Ok(ty) => {
-                    self.side.set_expansion(n, ExpandedCode::Const(val));
-                    Visit::Done(ty)
+            Ok(CtValue::Code(code)) => {
+                self.drain_emitted_diags(n, emitted);
+                self.finish_code_expansion(n, *code, "#insert")
+            }
+            Ok(val) => {
+                self.drain_emitted_diags(n, emitted);
+                match self.ct_value_type(&val) {
+                    Ok(ty) => {
+                        self.side.set_expansion(n, ExpandedCode::Const(val));
+                        Visit::Done(ty)
+                    }
+                    Err(v) => v,
                 }
-                Err(v) => v,
-            },
+            }
             Err(Stop::Wait(k)) => Visit::Wait(k),
             Err(Stop::Generic) if self.instance.is_none() => Visit::Done(self.unit()),
-            Err(_) => self.report_fold_errors(n, problems),
+            Err(_) => {
+                self.drain_emitted_diags(n, emitted);
+                self.report_fold_errors(n, problems)
+            }
         }
     }
 
@@ -274,7 +289,20 @@ impl<'a> Checker<'a> {
                 walk: &mut quote_walk,
                 quote_splices: Some(&checked_splices),
             };
-            Walk::resume(&mut sub)
+            let keys = Walk::resume(&mut sub);
+            if keys.is_empty() {
+                if quote_tree.kind(quote_body) == K::Block {
+                    if let Some(last) = quote_tree.nodes(quote_body).last()
+                        && is_value_stmt(quote_tree.kind(last))
+                        && sub.side.state(last) == NodeState::Soft
+                    {
+                        sub.settle_root(last);
+                    }
+                } else if sub.side.state(quote_body) == NodeState::Soft {
+                    sub.settle_root(quote_body);
+                }
+            }
+            keys
         };
         let foreign = std::mem::take(&mut quote_walk.foreign);
         let problems = std::mem::take(&mut quote_walk.problems);
@@ -389,7 +417,7 @@ impl<'a> Checker<'a> {
                 .loc
                 .map(|e| self.s.entities.nominal_type(e, &self.s.types))
                 .unwrap_or_else(|| self.unit())),
-            CtValue::Span { .. } => Ok(self
+            CtValue::Span { .. } | CtValue::ByteSpan { .. } => Ok(self
                 .s
                 .well_known
                 .span

@@ -104,6 +104,154 @@ pub struct CtSchema {
     pub fields: Arc<[CtFieldSpec]>,
 }
 
+/// Lexical category of a compile-time [`CtToken`] (matches `core.syntax.TokenKind`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub enum CtTokenKind {
+    Ident = 0,
+    Keyword = 1,
+    Number = 2,
+    String = 3,
+    Char = 4,
+    Punct = 5,
+    Delim = 6,
+    Comment = 7,
+    Whitespace = 8,
+    Other = 9,
+}
+
+/// Semantic highlighting category for LSP `semanticTokens` (matches `core.syntax.SemanticKind`
+/// and `crates/lsp/src/handlers/semantic_tokens.rs::TOKEN_TYPES` 1:1).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub enum CtSemanticKind {
+    Comment = 0,
+    Keyword = 1,
+    Namespace = 2,
+    Function = 3,
+    Variable = 4,
+    Type = 5,
+    Label = 6,
+    Decorator = 7,
+    Number = 8,
+    String = 9,
+    Operator = 10,
+    Macro = 11,
+    Parameter = 12,
+    Property = 13,
+    EnumMember = 14,
+}
+
+/// Semantic token modifier for LSP `semanticTokens` (matches `core.syntax.SemanticModifier`
+/// and `crates/lsp/src/handlers/semantic_tokens.rs::TOKEN_MODIFIERS` 1:1).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub enum CtSemanticModifier {
+    Declaration = 0,
+    Readonly = 1,
+    Static = 2,
+    DefaultLibrary = 3,
+}
+
+/// Source span carried by a compile-time [`CtToken`], [`CtTokenStream`], or [`CtDiag`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CtTokenSpan {
+    /// Synthetic token with no source location.
+    Synthetic,
+    /// Single lexed token inside a Dark source file.
+    FileToken { file: FileId, index: TokenIndex },
+    /// Full inclusive token range inside a Dark source file (e.g. `Code.span()`).
+    FileRange { file: FileId, start: TokenIndex, end: TokenIndex },
+    /// Exact byte/line/col range inside a Dark file or embedded `"""lang ... """` block (1-based `line` & `col`).
+    ByteRange {
+        file: Option<FileId>,
+        byte_start: u32,
+        byte_len: u32,
+        line: u32,
+        col: u32,
+    },
+}
+
+/// Severity level of a compile-time [`CtDiag`] (matches `core.diag.Level`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub enum CtDiagLevel {
+    Error = 0,
+    Warning = 1,
+    Note = 2,
+    Help = 3,
+}
+
+/// Compile-time `core.diag.Diag` builder state emitted through the compiler and LSP.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct CtDiag {
+    pub level: CtDiagLevel,
+    pub message: Arc<str>,
+    pub code: Option<Arc<str>>,
+    pub primary: Option<CtTokenSpan>,
+    pub labels: Vec<(CtTokenSpan, Arc<str>)>,
+    pub notes: Vec<Arc<str>>,
+    pub helps: Vec<Arc<str>>,
+    pub fixes: Vec<(CtTokenSpan, Arc<str>, Arc<str>)>,
+}
+
+/// Delimiter pair surrounding a [`CtTokenTree::Group`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub enum CtDelimiter {
+    Parenthesis = 0,
+    Bracket = 1,
+    Brace = 2,
+    None = 3,
+}
+
+/// Adjacency spacing of a punctuation [`CtToken`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub enum CtSpacing {
+    Alone = 0,
+    Joint = 1,
+}
+
+/// Unified compile-time `core.syntax.Token` carrying text, lexical kind, spacing, source span,
+/// and optional LSP semantic highlight role/modifier.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct CtToken {
+    pub kind: CtTokenKind,
+    pub text: Arc<str>,
+    pub spacing: CtSpacing,
+    pub span: CtTokenSpan,
+    pub semantic: Option<CtSemanticKind>,
+    pub modifier: Option<CtSemanticModifier>,
+}
+
+/// One balanced token tree inside a compile-time [`CtTokenStream`].
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum CtTokenTree {
+    Group { delim: CtDelimiter, stream: CtTokenStream },
+    Ident(CtToken),
+    Punct(CtToken),
+    Literal(CtToken),
+}
+
+/// Compile-time `core.syntax.TokenStream` balanced token sequence with preserved comment trivia and span.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct CtTokenStream {
+    pub trees: Arc<[CtTokenTree]>,
+    pub trivia: Arc<[CtToken]>,
+    pub span: CtTokenSpan,
+}
+
+impl Default for CtTokenStream {
+    fn default() -> Self {
+        Self {
+            trees: Arc::from([]),
+            trivia: Arc::from([]),
+            span: CtTokenSpan::Synthetic,
+        }
+    }
+}
+
 /// A compile-time `core.syntax.Code` syntax fragment (zero re-lexing / re-parsing).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum CtCode {
@@ -165,6 +313,14 @@ pub enum CtValue {
     Code(Box<CtCode>),
     /// A lightweight compile-time `Span` handle (`cond.span()`): preserves full `(start..=end)` token span.
     Span { file: FileId, start: TokenIndex, end: TokenIndex },
+    /// A byte-level compile-time `Span` handle (for `TokenStream.lex` / `"""lang ... """` blocks and LSP).
+    ByteSpan {
+        file: Option<FileId>,
+        byte_start: u32,
+        byte_len: u32,
+        line: u32,
+        col: u32,
+    },
     /// A lightweight compile-time `Loc` handle (`Loc.of(span)` or `#loc`).
     Loc { file: FileId, start: TokenIndex, end: TokenIndex },
     /// A compile-time `core.schema.Schema(Root)` field/parameter list.
@@ -173,6 +329,12 @@ pub enum CtValue {
     FieldSpec(Box<CtFieldSpec>),
     /// A compile-time `core.schema.Default` value/code initializer.
     Default(Box<CtDefault>),
+    /// A compile-time `core.syntax.Token` (from Dark `Code`, `TokenStream.lex`, or a custom lexer).
+    Token(Box<CtToken>),
+    /// A compile-time `core.syntax.TokenStream` balanced sequence of token trees.
+    TokenStream(CtTokenStream),
+    /// A compile-time `core.diag.Diag` diagnostic builder.
+    Diag(Box<CtDiag>),
 }
 
 impl CtValue {

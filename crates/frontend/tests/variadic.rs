@@ -33,6 +33,7 @@ const CORE_FILES: &[&str] = &[
     "trait.dk",
     "literal.dk",
     "loc.dk",
+    "diag.dk",
     "assert.dk",
     "compiler.dk",
     "reflection.dk",

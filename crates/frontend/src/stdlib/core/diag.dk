@@ -1,0 +1,115 @@
+//! General compile-time diagnostic reporting API ([`Diag`], [`Level`]).
+//!
+//! Usable everywhere compile-time code runs: `Code` macros, `fn.lang` (`"""lang ... """`)
+//! parsers, `#if` / `#run` / `#insert` expressions, `Schema` validators, and `core.meta` hooks.
+//! Emitted diagnostics render through Dark's diagnostic engine (with multi-span labels, notes,
+//! help, and fix-its) and travel directly to the LSP.
+//!
+//! # Examples
+//!
+//! ```dark ignore
+//! use core.diag.{ Diag }
+//!
+//! Diag.error("unknown C++ type `foo`")
+//!     .at(tok.span())
+//!     .code("CPP001")
+//!     .label(fn_tok.span(), "in return type of this function")
+//!     .help("supported types: int, long, float, double, bool, void")
+//!     .fix(tok.span(), "int", "use `int`")
+//!     .emit()
+//! ```
+
+use .base
+use.syntax .syntax
+use .option.{ Option }
+use .str.{ str }
+use .syntax.{ Span }
+
+/// Severity level of a compile-time diagnostic.
+@copy
+Level :: enum: u8 {
+    /// Fatal compilation error.
+    error,
+    /// Non-fatal compiler warning.
+    warning,
+    /// Informational note.
+    note,
+    /// Actionable help message.
+    help,
+}
+
+/// Compile-time diagnostic builder emitted through the compiler and LSP.
+Diag :: struct.comptime
+
+extend Diag {
+    /// Starts a compile-time diagnostic at [`level`] with [`msg`].
+    @compiler(Diag.new)
+    new :: fn(level: Level, msg: str) -> Diag
+
+    /// Starts a compile-time error diagnostic.
+    error :: fn(msg: str) -> Diag = Diag.new(.error, msg)
+
+    /// Starts a compile-time warning diagnostic.
+    warning :: fn(msg: str) -> Diag = Diag.new(.warning, msg)
+
+    /// Starts a compile-time note diagnostic.
+    note :: fn(msg: str) -> Diag = Diag.new(.note, msg)
+
+    /// Starts a compile-time help diagnostic.
+    help :: fn(msg: str) -> Diag = Diag.new(.help, msg)
+
+    /// Sets the primary source [`span`] (defaults to the active macro / comptime call site).
+    @compiler(Diag.at)
+    at :: fn(self, span: Span) -> Diag
+
+    /// Attaches an optional diagnostic code (e.g. `"CPP001"`, `"SQL012"`).
+    @compiler(Diag.code)
+    code :: fn(self, code: str) -> Diag
+
+    /// Attaches a secondary source-annotated label at [`span`] with [`text`].
+    @compiler(Diag.label)
+    label :: fn(self, span: Span, text: str) -> Diag
+
+    /// Appends a note line under the diagnostic.
+    @compiler(Diag.note)
+    note :: fn(self, text: str) -> Diag
+
+    /// Appends a help box/line under the diagnostic.
+    @compiler(Diag.help)
+    help :: fn(self, text: str) -> Diag
+
+    /// Attaches a compiler fix-it / LSP quick-fix replacing [`span`] with [`replacement`].
+    @compiler(Diag.fix)
+    fix :: fn(self, span: Span, replacement: str, message: str = "") -> Diag
+
+    /// Emits this diagnostic to the compiler and LSP without aborting further compile-time checks.
+    @compiler(Diag.emit)
+    emit :: fn(self)
+}
+
+/// Emits a one-line compile-time error at [`at`] (or the active call site when `.none`).
+error :: fn(msg: str, at: Option(Span) = .none) {
+    d := Diag.error(msg)
+    match at {
+        .some(sp) => d.at(sp).emit(),
+        .none => d.emit(),
+    }
+}
+
+/// Emits a one-line compile-time warning at [`at`] (or the active call site when `.none`).
+warn :: fn(msg: str, at: Option(Span) = .none) {
+    d := Diag.warning(msg)
+    match at {
+        .some(sp) => d.at(sp).emit(),
+        .none => d.emit(),
+    }
+}
+
+/// Emits a one-line compile-time note at [`at`] (or the active call site when `.none`).
+note :: fn(msg: str, at: Option(Span) = .none) {
+    d := Diag.note(msg)
+    match at {
+        .some(sp) => d.at(sp).emit(),
+        .none => d.emit(),
+    }
+}

@@ -528,6 +528,16 @@ fn render_splice_value(s: &Session, val: &CtValue, out: &mut String) {
                 col
             );
         }
+        CtValue::ByteSpan { file, line, col, .. } => {
+            let path = file.map(|f| s.sources.get(f).text.id()).unwrap_or("");
+            let _ = write!(
+                out,
+                "Span.{{ file = \"{}\", line = {}, col = {} }}",
+                path,
+                line,
+                col
+            );
+        }
         CtValue::Array(items) => {
             out.push('[');
             for (idx, item) in items.iter().enumerate() {
@@ -550,6 +560,8 @@ fn render_splice_value(s: &Session, val: &CtValue, out: &mut String) {
         }
         CtValue::Type(ty) => out.push_str(&crate::types::display::name(s, *ty)),
         CtValue::Member(id) => out.push_str(s.stores.identifiers().get(*id)),
+        CtValue::Token(tok) => out.push_str(&tok.text),
+        CtValue::TokenStream(ts) => out.push_str(&super::token_stream::render_token_stream(ts)),
         CtValue::Record(fields) => {
             out.push_str(".{ ");
             for (idx, (k, v)) in fields.iter().enumerate() {

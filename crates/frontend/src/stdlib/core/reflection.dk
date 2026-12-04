@@ -100,7 +100,8 @@ u2 :: UInt(2)
 u31 :: UInt(31)
 
 /// Parameter or return value passing mode.
-Mode :: enum: u2 {
+@copy
+ParamMode :: enum: u2 {
     /// Immutable borrow (`in`).
     in,
     /// Mutable borrow (`inout`).
@@ -176,8 +177,8 @@ RecordExtra :: struct {
 /// Kind-specific flags for function types.
 @repr(packed)
 FunctionExtra :: struct {
-    /// Passing [`Mode`] of the return value.
-    resultMode: Mode,
+    /// Passing [`ParamMode`] of the return value.
+    resultMode: ParamMode,
     /// Function is marked `@unsafe`.
     unsafe: bool,
     /// Function accepts variadic arguments.
@@ -377,8 +378,8 @@ Param :: struct {
     name: RelStr,
     /// Parameter type reference.
     type: TypeRef,
-    /// Parameter passing [`Mode`].
-    mode: Mode,
+    /// Parameter passing [`ParamMode`].
+    mode: ParamMode,
 }
 
 /// Reflected attribute applied to a type or member.

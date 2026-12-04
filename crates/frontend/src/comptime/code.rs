@@ -130,6 +130,8 @@ impl<'a> Folder<'a> {
             CtValue::Type(t) => out.push_str(&crate::types::display::name(self.s, *t)),
             CtValue::Member(id) => out.push_str(self.text(*id)),
             CtValue::Code(c) => out.push_str(&self.code_source_text(c)),
+            CtValue::Token(tok) => out.push_str(&tok.text),
+            CtValue::TokenStream(ts) => out.push_str(&super::token_stream::render_token_stream(ts)),
             _ => {}
         }
     }
@@ -515,6 +517,12 @@ impl<'a> Folder<'a> {
                 let tokens = self.tokens(*file);
                 Some(CtValue::Int(i128::from(tokens.get_column_number(*start))))
             }
+            (CtValue::ByteSpan { file, .. }, "file") => {
+                let path = file.map(|f| self.s.sources.get(f).text.id()).unwrap_or("");
+                Some(CtValue::Bytes(Arc::from(path.as_bytes())))
+            }
+            (CtValue::ByteSpan { line, .. }, "line") => Some(CtValue::Int(i128::from(*line))),
+            (CtValue::ByteSpan { col, .. }, "col") => Some(CtValue::Int(i128::from(*col))),
             _ => None,
         }
     }
@@ -533,6 +541,7 @@ impl<'a> Folder<'a> {
             (CtValue::Bytes(b), "len", []) => Ok(Some(CtValue::Int(b.len() as i128))),
             (CtValue::Array(items), "len", []) => Ok(Some(CtValue::Int(items.len() as i128))),
             (CtValue::Code(code), _, _) => self.eval_code_method(env, n, code, method_name, args),
+            (CtValue::Token(tok), _, _) => self.eval_token_method(env, n, tok, method_name, args),
             _ => Ok(None),
         }
     }
@@ -581,6 +590,7 @@ impl<'a> Folder<'a> {
             }
             ("form", []) => self.eval_code_form(code).map(Some),
             ("kind", []) => self.eval_code_kind(code).map(Some),
+            ("tokens", []) => Ok(Some(self.eval_code_tokens(code))),
             _ => {
                 // Fall back to extension methods defined on `Code` in `core.syntax` (e.g. `then`, `inBlock`, `parens`).
                 let Some(code_entity) = self.s.well_known.code else {
@@ -600,7 +610,7 @@ impl<'a> Folder<'a> {
         }
     }
 
-    fn syntax_enum_variant(&self, enum_name: &str, variant_name: &str, payload: Vec<CtValue>) -> Result<CtValue, Stop> {
+    pub(crate) fn syntax_enum_variant(&self, enum_name: &str, variant_name: &str, payload: Vec<CtValue>) -> Result<CtValue, Stop> {
         let Some(code_entity) = self.s.well_known.code else {
             return Err(Stop::Failed);
         };

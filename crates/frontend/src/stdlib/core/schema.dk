@@ -8,7 +8,7 @@
 
 use .base
 use .keypath.{ FieldPath }
-use .meta.{ ParamMode }
+use .reflection.{ ParamMode }
 use .option.{ Option }
 use .slice.{ Slice }
 use .str.{ str }

@@ -99,6 +99,53 @@ pub struct SchemaBindings {
     pub params_of: Option<EntityId>,
 }
 
+/// Cached `@compiler(TokenStream.*)` and `@compiler(Token.*)` bindings.
+#[derive(Default)]
+pub struct TokenStreamBindings {
+    pub token: Option<EntityId>,
+    pub token_new: Option<EntityId>,
+    pub token_text: Option<EntityId>,
+    pub token_kind: Option<EntityId>,
+    pub token_spacing: Option<EntityId>,
+    pub token_span: Option<EntityId>,
+    pub token_semantic: Option<EntityId>,
+    pub token_modifier: Option<EntityId>,
+    pub token_with_semantic: Option<EntityId>,
+    pub token_with_modifier: Option<EntityId>,
+    pub token_with_span: Option<EntityId>,
+    pub stream: Option<EntityId>,
+    pub empty: Option<EntityId>,
+    pub lex: Option<EntityId>,
+    pub from_code: Option<EntityId>,
+    pub from_trees: Option<EntityId>,
+    pub trees: Option<EntityId>,
+    pub at: Option<EntityId>,
+    pub len: Option<EntityId>,
+    pub push: Option<EntityId>,
+    pub append: Option<EntityId>,
+    pub slice: Option<EntityId>,
+    pub span: Option<EntityId>,
+    pub comments: Option<EntityId>,
+    pub all_tokens: Option<EntityId>,
+    pub semantic_tokens: Option<EntityId>,
+    pub text: Option<EntityId>,
+}
+
+/// Cached `@compiler(Diag.*)` and `@compiler(Meta.report)` bindings.
+#[derive(Default)]
+pub struct DiagBindings {
+    pub diag: Option<EntityId>,
+    pub new: Option<EntityId>,
+    pub at: Option<EntityId>,
+    pub code: Option<EntityId>,
+    pub label: Option<EntityId>,
+    pub note: Option<EntityId>,
+    pub help: Option<EntityId>,
+    pub fix: Option<EntityId>,
+    pub emit: Option<EntityId>,
+    pub meta_report: Option<EntityId>,
+}
+
 /// Cached well-known `@compiler(...)` binding entities so hot paths never hash path strings.
 #[derive(Default)]
 pub struct WellKnownBindings {
@@ -114,6 +161,9 @@ pub struct WellKnownBindings {
     pub code_span: Option<EntityId>,
     pub code_text: Option<EntityId>,
     pub code_kind: Option<EntityId>,
+    pub code_tokens: Option<EntityId>,
+    pub token_stream: TokenStreamBindings,
+    pub diag: DiagBindings,
     pub span: Option<EntityId>,
     pub loc: Option<EntityId>,
     pub loc_of: Option<EntityId>,
@@ -274,6 +324,9 @@ pub struct Session {
     pub check_caches: CheckCaches,
     /// The places a compile-time problem was reported at: each is reported once.
     pub reported: FastSet<(FileId, TokenIndex)>,
+    /// Deduplication hashes for user-emitted compile-time `Diag`s (so retries never duplicate
+    /// while distinct diagnostics from the same macro call are all preserved).
+    pub reported_custom: FastSet<u64>,
     /// Each file's side tables (what the checker found of each node), made when a body of it is first checked.
     pub sides: FileSides,
     /// Pre-extracted disjoint write handles into `sides` active only during a parallel `CheckTask` wave.
@@ -334,6 +387,7 @@ impl Session {
             memo: CallMemo::default(),
             check_caches: CheckCaches::default(),
             reported: FastSet::default(),
+            reported_custom: FastSet::default(),
             rules,
             build,
             bindings: FastMap::default(),
@@ -642,6 +696,57 @@ impl Session {
             }
             "Code.text" => self.well_known.code_text = Some(id),
             "Code.kind" => self.well_known.code_kind = Some(id),
+            "Code.tokens" => self.well_known.code_tokens = Some(id),
+            "Token" => self.well_known.token_stream.token = Some(id),
+            "Token.new" => {
+                self.well_known.token_stream.token_new = Some(id);
+                if self.well_known.token_stream.token.is_none() {
+                    self.well_known.token_stream.token = self.extend_target_entity(id);
+                }
+            }
+            "Token.text" => self.well_known.token_stream.token_text = Some(id),
+            "Token.kind" => self.well_known.token_stream.token_kind = Some(id),
+            "Token.spacing" => self.well_known.token_stream.token_spacing = Some(id),
+            "Token.span" => self.well_known.token_stream.token_span = Some(id),
+            "Token.semantic" => self.well_known.token_stream.token_semantic = Some(id),
+            "Token.modifier" => self.well_known.token_stream.token_modifier = Some(id),
+            "Token.withSemantic" => self.well_known.token_stream.token_with_semantic = Some(id),
+            "Token.withModifier" => self.well_known.token_stream.token_with_modifier = Some(id),
+            "Token.withSpan" => self.well_known.token_stream.token_with_span = Some(id),
+            "TokenStream.empty" => {
+                self.well_known.token_stream.empty = Some(id);
+                if self.well_known.token_stream.stream.is_none() {
+                    self.well_known.token_stream.stream = self.extend_target_entity(id);
+                }
+            }
+            "TokenStream.lex" => self.well_known.token_stream.lex = Some(id),
+            "TokenStream.fromCode" => self.well_known.token_stream.from_code = Some(id),
+            "TokenStream.fromTrees" => self.well_known.token_stream.from_trees = Some(id),
+            "TokenStream.trees" => self.well_known.token_stream.trees = Some(id),
+            "TokenStream.at" => self.well_known.token_stream.at = Some(id),
+            "TokenStream.len" => self.well_known.token_stream.len = Some(id),
+            "TokenStream.push" => self.well_known.token_stream.push = Some(id),
+            "TokenStream.append" => self.well_known.token_stream.append = Some(id),
+            "TokenStream.slice" => self.well_known.token_stream.slice = Some(id),
+            "TokenStream.span" => self.well_known.token_stream.span = Some(id),
+            "TokenStream.comments" => self.well_known.token_stream.comments = Some(id),
+            "TokenStream.allTokens" => self.well_known.token_stream.all_tokens = Some(id),
+            "TokenStream.semanticTokens" => self.well_known.token_stream.semantic_tokens = Some(id),
+            "TokenStream.text" => self.well_known.token_stream.text = Some(id),
+            "Diag.new" => {
+                self.well_known.diag.new = Some(id);
+                if self.well_known.diag.diag.is_none() {
+                    self.well_known.diag.diag = self.extend_target_entity(id);
+                }
+            }
+            "Diag.at" => self.well_known.diag.at = Some(id),
+            "Diag.code" => self.well_known.diag.code = Some(id),
+            "Diag.label" => self.well_known.diag.label = Some(id),
+            "Diag.note" => self.well_known.diag.note = Some(id),
+            "Diag.help" => self.well_known.diag.help = Some(id),
+            "Diag.fix" => self.well_known.diag.fix = Some(id),
+            "Diag.emit" => self.well_known.diag.emit = Some(id),
+            "Meta.report" => self.well_known.diag.meta_report = Some(id),
             "Span" => self.well_known.span = Some(id),
             "Loc" => self.well_known.loc = Some(id),
             "Loc.of" => {

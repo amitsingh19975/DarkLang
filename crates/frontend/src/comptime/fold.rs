@@ -150,6 +150,8 @@ pub struct Folder<'a> {
     /// type names (`i32`, `Point`, `Shape`) are cached and shared with `CheckTask`.
     pub(crate) caches: Option<&'a mut crate::check::CheckCaches>,
     pub problems: Vec<Located>,
+    /// User-emitted compile-time diagnostics (`core.diag.Diag.emit()` / `core.meta.report(...)`).
+    pub emitted_diags: Vec<super::diag::EmittedDiag>,
     depth: u32,
     /// Folding a signature: what needs a binder's value stops with `Stop::Generic` rather than an error.
     pub generic: bool,
@@ -174,6 +176,7 @@ impl<'a> Folder<'a> {
             stages,
             caches: None,
             problems: Vec::new(),
+            emitted_diags: Vec::new(),
             depth: 0,
             generic: false,
             allow_infer: false,
@@ -192,6 +195,7 @@ impl<'a> Folder<'a> {
             stages,
             caches: Some(caches),
             problems: Vec::new(),
+            emitted_diags: Vec::new(),
             depth: 0,
             generic: false,
             allow_infer: false,
@@ -662,10 +666,31 @@ impl<'a> Folder<'a> {
                 }
                 return self.fail(env, n, Problem::NeedsVm);
             }
-            if let CtValue::Type(t) = base
-                && let Some(v) = self.eval_schema_type_method(env, n, t, method_name, &args)?
-            {
-                return Ok(v);
+            if let CtValue::TokenStream(ts) = &base {
+                if let Some(v) = self.eval_token_stream_method(env, n, ts, method_name, &args)? {
+                    return Ok(v);
+                }
+                return self.fail(env, n, Problem::NeedsVm);
+            }
+            if let CtValue::Diag(diag) = &base {
+                if let Some(v) = self.eval_diag_method(env, n, diag, method_name, &args)? {
+                    return Ok(v);
+                }
+                return self.fail(env, n, Problem::NeedsVm);
+            }
+            if let CtValue::Type(t) = base {
+                if let Some(v) = self.eval_schema_type_method(env, n, t, method_name, &args)? {
+                    return Ok(v);
+                }
+                if let Some(v) = self.eval_token_type_method(env, n, t, method_name, &args)? {
+                    return Ok(v);
+                }
+                if let Some(v) = self.eval_token_stream_type_method(env, n, t, method_name, &args)? {
+                    return Ok(v);
+                }
+                if let Some(v) = self.eval_diag_type_method(env, n, t, method_name, &args)? {
+                    return Ok(v);
+                }
             }
             let is_value_recv = match &base {
                 CtValue::Record(fields) => !fields.iter().any(|(k, _)| *k == method_name),
@@ -674,7 +699,8 @@ impl<'a> Folder<'a> {
                 | CtValue::KeyPath(_)
                 | CtValue::Bytes(_)
                 | CtValue::Array(_)
-                | CtValue::Code(_) => true,
+                | CtValue::Code(_)
+                | CtValue::Token(_) => true,
                 _ => false,
             };
             if is_value_recv {
@@ -725,6 +751,33 @@ impl<'a> Folder<'a> {
                 self.builtin(env, n, &path, &values)
             }
             CtValue::Function(f) => self.call_fn(env, n, f, args),
+            CtValue::Variant { ty, index } => {
+                let mut values = Vec::with_capacity(args.len());
+                for &a in args {
+                    values.push(self.fold(env, a)?);
+                }
+                self.generic_stop(&values)?;
+                if let Header::Enum(h) = self.header(ty)?
+                    && let Some(var) = h.variants.get(index as usize)
+                {
+                    let payload_tys: SmallVec<[TypeId; 4]> = var.payload.iter().copied().collect();
+                    for (val, &pty) in values.iter_mut().zip(payload_tys.iter()) {
+                        if let CtValue::Member(mname) = *val
+                            && let Type::Nominal { entity, .. } = self.s.types.get(pty)
+                        {
+                            let entity = *entity;
+                            if let Some(resolved) = self.variant(env, n, entity, mname)? {
+                                *val = resolved;
+                            }
+                        }
+                    }
+                }
+                Ok(CtValue::VariantOf {
+                    ty,
+                    index,
+                    payload: values.into_boxed_slice(),
+                })
+            }
             CtValue::Type(t) => match self.s.types.get(t) {
                 // a generic type applied to its arguments: `Pair(i32)`
                 Type::Nominal { entity, args: none } if none.is_empty() => {
@@ -857,6 +910,12 @@ impl<'a> Folder<'a> {
         if let Some(v) = self.eval_schema_fn(env, n, f, args)? {
             return Ok(v);
         }
+        if let Some(v) = self.eval_token_stream_fn(env, n, f, args)? {
+            return Ok(v);
+        }
+        if let Some(v) = self.eval_diag_fn(env, n, f, args)? {
+            return Ok(v);
+        }
         let Header::Function(h) = self.header(f)? else {
             return Err(Stop::Failed);
         };
@@ -905,6 +964,29 @@ impl<'a> Folder<'a> {
                         _ => CtValue::Code(Box::new(CtCode::Node { file: env.file, node: a })),
                     };
                     Some(v)
+                }
+                Some(a)
+                    if tree.kind(a) == K::Call
+                        && tree.kind(tree.child(a, 0)) == K::ImplicitMember
+                        && matches!(self.s.types.get(p.ty), Type::Nominal { .. }) =>
+                {
+                    let entity = match self.s.types.get(p.ty) {
+                        Type::Nominal { entity, .. } => *entity,
+                        _ => unreachable!(),
+                    };
+                    let callee = tree.child(a, 0);
+                    let mname = tree
+                        .tokens(callee)
+                        .find(|&t| self.tokens(env.file).get_kind(t) == Tok::Identifier)
+                        .map(|t| self.tokens(env.file).get_identifier(t));
+                    if let Some(mname) = mname
+                        && let Some(variant @ CtValue::Variant { .. }) = self.variant(env, a, entity, mname)?
+                    {
+                        let call_args: SmallVec<[NodeId; 4]> = tree.nodes(a).skip(1).collect();
+                        Some(self.call_callee(env, a, variant, &call_args)?)
+                    } else {
+                        Some(self.fold(env, a)?)
+                    }
                 }
                 Some(a) => Some(self.fold(env, a)?),
                 None => None,
@@ -1218,6 +1300,7 @@ impl<'a> Folder<'a> {
                     inner.bind(p.name, v.clone());
                 }
             }
+            let prev_diags = self.emitted_diags.len();
             self.depth += 1;
             let result = if let Some(body) = h.body {
                 self.fold(&inner, body)
@@ -1229,7 +1312,7 @@ impl<'a> Folder<'a> {
             };
             self.depth -= 1;
             let v = result?;
-            if memoize {
+            if memoize && self.emitted_diags.len() == prev_diags {
                 self.s.memo.results.insert(key.clone(), v.clone());
                 if let Some(caches) = self.caches.as_deref_mut() {
                     caches.memo.insert(key, v.clone());
@@ -1315,6 +1398,7 @@ impl<'a> Folder<'a> {
         if self.depth >= MAX_DEPTH {
             return self.fail(env, n, Problem::TooDeep);
         }
+        let prev_diags = self.emitted_diags.len();
         self.depth += 1;
         let result = if let Some(body) = h.body {
             self.fold(&inner, body)
@@ -1326,7 +1410,7 @@ impl<'a> Folder<'a> {
         };
         self.depth -= 1;
         let v = result?;
-        if memoize {
+        if memoize && self.emitted_diags.len() == prev_diags {
             self.s.memo.results.insert(key.clone(), v.clone());
             if let Some(caches) = self.caches.as_deref_mut() {
                 caches.memo.insert(key, v.clone());

@@ -1214,15 +1214,18 @@ impl<'a> Checker<'a> {
             }
         }
         let env = self.env();
-        let (folded, problems) = {
+        let (folded, problems, emitted) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
             // a generic function's types hold its parameters (`Base(a.Type)` with `a: Integer`): what needs them waits for
             // an instance, quietly
             folder.generic = true;
             folder.allow_infer = allow_infer;
             let folded = folder.ty_or_error(&env, n);
-            (folded, folder.problems)
+            (folded, folder.problems, folder.emitted_diags)
         };
+        if !matches!(folded, Err(Stop::Wait(_))) {
+            self.drain_emitted_diags(n, emitted);
+        }
         for p in problems {
             self.walk.problems.push((p.at, Problem::Fold(p.problem)));
         }

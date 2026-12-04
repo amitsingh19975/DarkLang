@@ -320,11 +320,12 @@ impl HeaderTask {
     fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
         let e = self.entity;
         let mut caches = std::mem::take(&mut s.check_caches);
-        let (built, problems) = {
+        let (built, problems, emitted) = {
             let mut folder = Folder::with_caches(s, cx.stages(), &mut caches);
             let built = header::build(&mut folder, e);
             let problems = std::mem::take(&mut folder.problems);
-            (built, problems)
+            let emitted = std::mem::take(&mut folder.emitted_diags);
+            (built, problems, emitted)
         };
         s.check_caches = caches;
         match built {
@@ -332,12 +333,20 @@ impl HeaderTask {
                 if !problems.is_empty() {
                     report_fold_problems(s, problems);
                 }
+                for item in emitted {
+                    crate::comptime::diag::emit_user_diag(s, item.fallback_file, item.fallback_at, &item.diag);
+                }
                 s.entities.set_header(e, h);
                 cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Header));
                 Step::Done
             }
             Err(Stop::Wait(key)) => Step::wait(key),
-            Err(Stop::Failed | Stop::Generic) => Step::Fail,
+            Err(Stop::Failed | Stop::Generic) => {
+                for item in emitted {
+                    crate::comptime::diag::emit_user_diag(s, item.fallback_file, item.fallback_at, &item.diag);
+                }
+                Step::Fail
+            }
         }
     }
 }

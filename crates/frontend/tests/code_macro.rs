@@ -31,6 +31,7 @@ const CORE_FILES: &[&str] = &[
     "trait.dk",
     "literal.dk",
     "loc.dk",
+    "diag.dk",
     "assert.dk",
     "compiler.dk",
     "reflection.dk",
@@ -475,5 +476,239 @@ main :: fn(x: i64) -> i64 {
             && err_call.contains("arg0 = 10")
             && err_call.contains("arg1 = 15"),
         "expected call-arg expansion values (arg0=10, arg1=15), got:\n{err_call}"
+    );
+}
+
+#[test]
+fn token_stream_lexing_custom_construction_and_code_tokens() {
+    let src = r#"
+use core.syntax.{
+    Token, TokenStream, TokenTree, Delimiter, Spacing, TokenKind,
+    SemanticKind, SemanticModifier,
+}
+
+// 1. Default balanced lexer (`TokenStream.lex`) on C++ snippet with comment trivia + LSP semantic tokens:
+//    auto main() -> int {
+//       // entry
+//       return 0;
+//    }
+translateCpp :: fn() -> Code {
+    ts := TokenStream.lex("// header\nauto main() -> int {\n   // entry\n   return 0;\n}")
+    trees := ts.trees()
+    // Top-level: `auto`, `main`, `()`, `-`, `>`, `int`, `{ return 0; }` => 7 trees
+    n := ts.len()
+    // Comment trivia preserved for LSP highlighting (1 top-level comment, 1 inside `{ ... }`):
+    top_comments := ts.comments().len()
+    kw_auto := match trees[0] {
+        .ident(t) => t.isIdent("auto") && t.span().line == 2 && t.span().col == 1,
+        _ => false,
+    }
+    fn_name := match trees[1] {
+        .ident(t) => t.text(),
+        _ => "",
+    }
+    arrow_ok := match trees[3] {
+        .punct(p1) => p1.isPunct("-") && p1.isJoint() && match trees[4] {
+            .punct(p2) => p2.isPunct(">") && p2.isAlone(),
+            _ => false,
+        },
+        _ => false,
+    }
+    ret_ty := match trees[5] {
+        .ident(t) => if t.text() == "int" { "i32" } else { t.text() },
+        _ => "",
+    }
+    // Extract body `{ return 0; }` and drop trailing `;`, checking number literal + inner comment trivia:
+    body_ok := match trees[6] {
+        .group(.brace, body) => {
+            bt := body.trees()
+            has_num := match bt[1] {
+                .literal(lit) => lit.kind() == .number && lit.text() == "0",
+                _ => false,
+            }
+            body.len() == 3 && body.comments().len() == 1 && has_num
+        }
+        _ => false,
+    }
+    // Build Dark output stream AND tag tokens with LSP semantic roles + modifiers:
+    dk_body := TokenStream.fromTrees([
+        TokenTree.ident(Token.keyword("return").withSemantic(.keyword)),
+        TokenTree.literal(Token.number("0")),
+    ])
+    dk := TokenStream.empty()
+        .push(.ident(Token.ident(fn_name).withSemantic(.function).withModifier(.declaration)))
+        .push(.punct(Token.punct(":", .joint)))
+        .push(.punct(Token.punct(":", .alone)))
+        .push(.ident(Token.keyword("fn")))
+        .push(.group(.parenthesis, TokenStream.empty()))
+        .push(.punct(Token.punct("-", .joint)))
+        .push(.punct(Token.punct(">", .alone)))
+        .push(.ident(Token.ident(ret_ty).withSemantic(.type)))
+        .push(.group(.brace, dk_body))
+    // Verify LSP semantic tokens on `dk` (all 9 tokens have explicit or default semantic kinds):
+    sems := dk.semanticTokens()
+    // Verify `ts.at(0)` bounds-safe lookahead & `ts.at(99)` == `.none`:
+    at_ok := match ts.at(99) { .none => true, _ => false }
+    if n == 7 && top_comments == 1 && kw_auto && arrow_ok && body_ok && at_ok
+        && dk.text() == "main :: fn () -> i32 { return 0 }"
+        && sems.len() == 9
+    {
+        return #code { 100 }
+    }
+    return #code { 0 }
+}
+
+// 2. Custom lexer / builder API (`Token.ident/punct/number/string/charLit`, `append`, `slice`, `allTokens`).
+buildCustomStream :: fn() -> Code {
+    inner := TokenStream.fromTrees([
+        TokenTree.ident(Token.ident("x")),
+        TokenTree.punct(Token.punct("+", .alone)),
+        TokenTree.literal(Token.number("1")),
+    ])
+    s := TokenStream.empty()
+        .push(.ident(Token.keyword("fn")))
+        .push(.group(.parenthesis, inner))
+        .append(TokenStream.lex("-> i64 'a' \"ok\""))
+    sub := s.slice(0, 2)
+    lit_kinds_ok := match s.trees()[5] {
+        .literal(c) => c.kind() == .char && match s.trees()[6] {
+            .literal(st) => st.kind() == .string,
+            _ => false,
+        },
+        _ => false,
+    }
+    if s.len() == 7 && !s.isEmpty() && sub.len() == 2 && lit_kinds_ok
+        && s.allTokens().len() == 9
+        && s.text() == "fn (x + 1) -> i64 'a' \"ok\""
+    {
+        return #code { 20 }
+    }
+    return #code { 0 }
+}
+
+// 3. Dark `Code` interop (`Code.tokens()`, `Token.text/kind/span/withSemantic`, and `code.tokenStream()`).
+inspectCode :: fn(expr: Code) -> Code {
+    toks := expr.tokens()
+    t0 := toks[0]
+    t1 := toks[1]
+    t2 := toks[2]
+    tagged := t0.withSemantic(.variable)
+    sem_ok := match tagged.semantic() {
+        .some(.variable) => true,
+        _ => false,
+    }
+    tok_ok := t0.text() == "a" && t0.kind() == .ident && sem_ok
+        && t1.text() == "==" && t1.kind() == .punct
+        && t2.text() == "(" && t2.kind() == .delim
+    ts := expr.tokenStream()
+    // `a`, `=`, `=`, `(b + 1)` => 4 top-level token trees
+    ts_ok := ts.len() == 4 && match ts.trees()[3] {
+        .group(.parenthesis, inner) => inner.len() == 3,
+        _ => false,
+    }
+    if tok_ok && ts_ok {
+        return #code { 3 }
+    }
+    return #code { 0 }
+}
+
+main :: fn() -> i32 {
+    a := 1
+    b := 2
+    x := #insert(translateCpp())
+    y := #insert(buildCustomStream())
+    z := inspectCode(a == (b + 1))
+    return x + y + z
+}
+"#;
+    assert_eq!(
+        run_mode(src, BuildMode::Debug, &[]).expect("TokenStream test must run"),
+        Value::Int(123)
+    );
+}
+
+#[test]
+fn compile_time_diag_api_emits_errors_warnings_labels_and_fixes() {
+    // 1. Rich builder diagnostic with custom code, primary span, secondary label, note, help, and fix-it,
+    //    plus one-liners (`diag.warn`, `meta.report`) emitted in the same pass.
+    let err_src = r#"
+use core.diag.{ Diag, warn }
+use core.meta.{ report }
+
+checkPair :: fn(a: Code, b: Code) -> Code {
+    Diag.error("unsupported pair operand")
+        .at(b.span())
+        .code("DSL001")
+        .label(a.span(), "paired with this left operand")
+        .note("custom compile-time diagnostic from Dark code")
+        .help("replace the right operand with a literal `0`")
+        .fix(b.span(), "0", "use `0`")
+        .emit()
+    warn("deprecated macro form", at = .some(a.span()))
+    report(.note, "reported via core.meta.report")
+    return #code { #insert(a) + #insert(b) }
+}
+
+main :: fn(x: i32) -> i32 {
+    return checkPair(x, x + 1)
+}
+"#;
+    let report = check_report(err_src);
+    assert!(
+        report.contains("error[DSL001]: unsupported pair operand")
+            && report.contains("paired with this left operand")
+            && report.contains("custom compile-time diagnostic from Dark code")
+            && report.contains("replace the right operand with a literal `0`")
+            && report.contains("warning: deprecated macro form")
+            && report.contains("note: reported via core.meta.report"),
+        "expected full compile-time diagnostics report, got:\n{report}"
+    );
+
+    // 2. Warning-only diagnostic does not block compilation or runtime execution.
+    let warn_src = r#"
+use core.diag.{ Diag }
+
+warnAndDouble :: fn(expr: Code) -> Code {
+    Diag.warning("consider using `x * 2`")
+        .at(expr.span())
+        .emit()
+    return #code {
+        v := #insert(expr)
+        v + v
+    }
+}
+
+main :: fn(x: i32) -> i32 {
+    return warnAndDouble(x)
+}
+"#;
+    let (mut fe, consumer, file) = setup_with_mode(warn_src, BuildMode::Debug);
+    assert!(matches!(
+        fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]),
+        Outcome::Done
+    ));
+    let main_entity: EntityId = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let ent = fe.session.entities.get(e);
+            ent.file == file
+                && matches!(ent.kind, EntityKind::Function(_))
+                && ent
+                    .name
+                    .is_some_and(|n| fe.session.stores.identifiers().get(n) == "main")
+        })
+        .expect("`main` function");
+    let prog = lower(&mut fe, &[main_entity]).expect("warning-only macro must still lower");
+    let warn_report = consumer.take();
+    assert!(
+        warn_report.contains("warning: consider using `x * 2`"),
+        "expected warning diagnostic, got:\n{warn_report}"
+    );
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&prog.built).expect("vm load");
+    assert_eq!(
+        vm.call(&prog.roots[0].1, &[Value::Int(21)]).expect("run"),
+        Value::Int(42)
     );
 }

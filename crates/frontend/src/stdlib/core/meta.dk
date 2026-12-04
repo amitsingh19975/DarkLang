@@ -21,8 +21,9 @@ use .dyn.{ Dyn }
 use .fmt.{ Writer, Format }
 use .syntax.{ Code, Span, Ident }
 use .str.{ str }
+use .diag.{ Level }
 use .loc.{ Loc }
-use .reflection.{ TypeInfo }
+use .reflection.{ TypeInfo, ParamMode }
 use.syntax .syntax      // the forms: `if`, `for`, `match`
 use .slice.{ Slice }
 use .option.{ Option }
@@ -428,18 +429,6 @@ ParamDecl :: struct {
     type:  type,
     /// Parameter passing [`ParamMode`].
     mode:  ParamMode,
-}
-
-/// Ownership and borrowing mode of a function parameter.
-ParamMode :: enum {
-    /// Shared immutable borrow (`in`).
-    in,
-    /// Exclusive mutable borrow (`inout`).
-    inout,
-    /// Uninitialized output slot (`out`).
-    out,
-    /// Ownership transfer (`move`).
-    move,
 }
 
 /// Compile-time descriptor of a struct field or enum variant.
@@ -913,16 +902,6 @@ SymbolOut  :: struct {
 // =====================================================================================================================
 // Reporting
 // =====================================================================================================================
-
-/// Severity level of a compile-time diagnostic emitted via [`report`].
-Level :: enum {
-    /// Fatal compilation error.
-    error,
-    /// Non-fatal compiler warning.
-    warning,
-    /// Informational note.
-    note,
-}
 
 /// Emits a compile-time diagnostic at [`level`] with [`msg`].
 ///
