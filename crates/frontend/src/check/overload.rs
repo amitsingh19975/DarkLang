@@ -212,14 +212,14 @@ impl<'a> Checker<'a> {
         }
         if let Some((marker, inner)) = self.arg_mode_marker(expr) {
             return match marker {
-                super::expr::CallArgMarker::Amp
-                | super::expr::CallArgMarker::Inout
-                | super::expr::CallArgMarker::Out => {
+                super::expr::CallArgMarker::Inout | super::expr::CallArgMarker::Out => {
                     let ty = self.place(inner)?;
                     self.side.set(expr, NodeState::Done, Some(ty));
                     Ok(Val::Typed(ty))
                 }
-                super::expr::CallArgMarker::In | super::expr::CallArgMarker::Move => {
+                super::expr::CallArgMarker::Amp
+                | super::expr::CallArgMarker::In
+                | super::expr::CallArgMarker::Move => {
                     let val = self.value(inner)?;
                     if let Val::Typed(ty) = val {
                         self.side.set(expr, NodeState::Done, Some(ty));

@@ -20,9 +20,54 @@ pub fn token_span(tokens: &Tokens, at: TokenIndex) -> Span {
     Span::new(start, start + tokens.get_token_text(at).len())
 }
 
+/// The bytes from the start of `first` through the end of `last` (inclusive).
+pub fn span_between(tokens: &Tokens, first: TokenIndex, last: TokenIndex) -> Span {
+    let start = tokens.get_token_offset(first) as usize;
+    let end = tokens.get_token_offset(last) as usize + tokens.get_token_text(last).len();
+    Span::new(start, end.max(start))
+}
+
+/// Byte length for a single-line primary/secondary underline from `first` through `last`.
+/// Falls back to `first`'s own token length when the range crosses lines.
+pub fn single_line_len(tokens: &Tokens, first: TokenIndex, last: TokenIndex) -> usize {
+    if tokens.get_line_number_from_token_index(first) == tokens.get_line_number_from_token_index(last) {
+        let s = span_between(tokens, first, last);
+        s.end().saturating_sub(s.start())
+    } else {
+        tokens.get_token_text(first).len()
+    }
+}
+
 /// A fix that writes `text` in place of the token `at`.
 pub fn replace(tokens: &Tokens, at: TokenIndex, text: &str, why: String) -> Fix {
     Fix::replace(token_span(tokens, at), text.to_owned(), Some(why))
+}
+
+/// A fix that replaces the inclusive token range `first..=last` with `text`.
+pub fn replace_span(tokens: &Tokens, first: TokenIndex, last: TokenIndex, text: &str, why: String) -> Fix {
+    Fix::replace(span_between(tokens, first, last), text.to_owned(), Some(why))
+}
+
+/// A fix that replaces from the start of `first` up to (but not including) the start of `before_next`
+/// (e.g. replacing `"out "` with `"&"` in `out a` → `&a`).
+pub fn replace_prefix(
+    tokens: &Tokens,
+    first: TokenIndex,
+    before_next: TokenIndex,
+    text: &str,
+    why: String,
+) -> Option<Fix> {
+    let start = tokens.get_token_offset(first) as usize;
+    let end = tokens.get_token_offset(before_next) as usize;
+    (end > start).then(|| Fix::replace(Span::new(start, end), text.to_owned(), Some(why)))
+}
+
+/// A fix that deletes from the start of `first` up to (but not including) the start of `before_next`
+/// (e.g. deleting `"inout "` from `inout d` → `d`, or `"&"` from `&4` → `4`).
+pub fn delete_prefix(tokens: &Tokens, first: TokenIndex, before_next: TokenIndex, why: String) -> Option<Fix> {
+    let start = tokens.get_token_offset(first) as usize;
+    let end = tokens.get_token_offset(before_next) as usize;
+    (end > start).then(|| Fix::delete(Span::new(start, end), Some(why)))
 }
 
 /// A fix that writes `before` ahead of the tokens `first..=last` and `after` behind them (`unsafe { p.* }`).

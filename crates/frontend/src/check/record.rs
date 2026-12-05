@@ -717,18 +717,59 @@ impl<'a> Checker<'a> {
                                     self.side.resolve(n, Resolution::Local(decl));
                                     Ok(p.ty)
                                 }
-                                // a parameter with no mode: `inout` lets the function write it, and the caller sees it
-                                Some(p) if p.mode == Mode::Default => {
-                                    let name = t.token(t.child(decl, 2)).expect("a parameter's name");
+                                // a parameter with no mode (or explicit `in`): `inout` lets the function write it, and the caller sees it
+                                Some(p) if matches!(p.mode, Mode::Default | Mode::In) => {
+                                    use dark_lang_diagnostics::basic::{Applicability, Confidence};
                                     let text = self.text(n);
-                                    let fix = crate::report::insert_before(
-                                        self.tokens,
-                                        name,
-                                        "inout ",
-                                        format!("make `{text}` an `inout` parameter"),
-                                    );
+                                    let is_variadic = t.kind(decl) == K::VariadicParam;
+                                    let (mode_node, name_node, ty_node) = if is_variadic {
+                                        (t.child(decl, 1), t.child(decl, 3), t.child(decl, 4))
+                                    } else {
+                                        (t.child(decl, 1), t.child(decl, 2), t.child(decl, 3))
+                                    };
+                                    let name_tok = t.token(name_node).unwrap_or_else(|| t.span(name_node).start_index());
+                                    let explicit_in_tok = if p.mode == Mode::In {
+                                        if t.kind(ty_node) == K::WithMode {
+                                            t.token(ty_node)
+                                        } else if t.kind(mode_node) == K::Mode {
+                                            t.token(mode_node)
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    let (note_tok, note_msg, fix) = if let Some(mode_tok) = explicit_in_tok {
+                                        let fix = crate::report::replace(
+                                            self.tokens,
+                                            mode_tok,
+                                            "inout",
+                                            format!("change `{text}` from `in` to `inout`"),
+                                        )
+                                        .with_confidence(Confidence::Medium)
+                                        .with_applicability(Applicability::MaybeIncorrect);
+                                        (
+                                            mode_tok,
+                                            format!("`{text}` is declared `in` (read-only) here"),
+                                            fix,
+                                        )
+                                    } else {
+                                        let fix = crate::report::insert_before(
+                                            self.tokens,
+                                            name_tok,
+                                            "inout ",
+                                            format!("make `{text}` an `inout` parameter"),
+                                        )
+                                        .with_confidence(Confidence::Medium)
+                                        .with_applicability(Applicability::MaybeIncorrect);
+                                        (
+                                            name_tok,
+                                            format!("`{text}` is a parameter with no mode: the function reads it"),
+                                            fix,
+                                        )
+                                    };
                                     let p = Problem::NotAssignable(text.clone())
-                                        .note(name, format!("`{text}` is a parameter with no mode: the function reads it"))
+                                        .note(note_tok, note_msg)
                                         .fixed(fix);
                                     self.problem(n, p)
                                 }

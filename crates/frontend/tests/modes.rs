@@ -460,3 +460,76 @@ badDangling :: fn(x: inout i64) -> inout i64 {
         "expected dangling projection error:\n{rep}"
     );
 }
+
+#[test]
+fn amp_temporary_bind_works_for_in_only() {
+    let src = "\
+use core.base
+use core.ops
+
+Big :: struct { a: i64, b: i64, c: i64, d: i64 }
+
+bindI32 :: fn(x: in i32) -> i32 = x
+bindIn :: fn(x: in i64) -> i64 = x
+bindDefault :: fn(x: i64) -> i64 = x
+takeMove :: fn(x: move i64) -> i64 = x
+readBig :: fn(b: in Big) -> i64 = b.a + b.b + b.c + b.d
+takeBig :: fn(b: move Big) -> i64 = b.a * 2 + b.b * 3 + b.c * 4 + b.d * 5
+bump :: fn(x: inout i64, d: in i64) { x = x + d }
+initOut :: fn(dst: out i64, v: in i64) { dst = v }
+
+main :: fn() -> i64 {
+    if bindI32(&4) != 4 { return -1 }
+    s := bindIn(&4) + bindDefault(&5) + takeMove(move 6) + bindIn(x = &7) // 4+5+6+7 = 22
+    r5 := readBig(&Big.{ a = 1, b = 2, c = 3, d = 4 })                    // 10
+    r6 := takeBig(move Big.{ a = 1, b = 2, c = 3, d = 4 })                // 2+6+12+20 = 40
+    local: i64 = 10
+    bump(&local, &5)                                                      // local = 15
+    outVal: i64
+    initOut(&outVal, &8)                                                  // outVal = 8
+    return s + r5 + r6 + local + outVal                                   // 22+10+40+15+8 = 95
+}
+";
+    let (val, _) = run(src, &[]);
+    assert_eq!(val, Value::Int(95));
+
+    // `&rvalue` must be rejected on `inout` and `out` (`E281`), and `&` must be rejected on `move` (`E324`).
+    let bad = "\
+use core.base
+use core.ops
+
+Handle :: struct { fd: i64 }
+bump :: fn(x: inout i32) { x = x + 1 }
+initOut :: fn(x: out i32) { x = 1 }
+consume :: fn(h: move Handle) -> i64 = h.fd
+
+badInoutLit :: fn() { bump(&4) }
+badOutLit :: fn() { initOut(&4) }
+badInoutReadOnlyParam :: fn(ro: in i32) { bump(&ro) }
+badMoveAmp :: fn() -> i64 {
+    h := Handle.{ fd = 9 }
+    return consume(&h)
+}
+";
+    let rep = check_only(bad);
+    assert_eq!(
+        rep.matches("error[E281]").count(),
+        3,
+        "expected 3 E281 errors (inout &4, out &4, inout &ro), got:\n{rep}"
+    );
+    assert!(
+        rep.contains("error[E324]: `move` parameter does not accept `&` marker")
+            && rep.contains("replace `&` with `move`"),
+        "expected E324 with `replace `&` with `move`` fixit for `consume(&h)`, got:\n{rep}"
+    );
+    assert!(
+        rep.contains("temporary binding (`&value`) is only allowed for `in` parameters")
+            && rep.contains("bind `4` to a local variable first"),
+        "expected note + help for `&4` on inout/out, got:\n{rep}"
+    );
+    assert!(
+        rep.contains("`ro` is declared `in` (read-only) here")
+            && rep.contains("change `ro` from `in` to `inout`"),
+        "expected note + fixit for `&ro` read-only parameter, got:\n{rep}"
+    );
+}

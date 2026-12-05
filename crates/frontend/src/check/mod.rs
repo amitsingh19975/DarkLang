@@ -270,6 +270,14 @@ pub enum Problem {
     Fixed(Box<Problem>, dark_lang_diagnostics::basic::Fix),
     /// A problem with a note at another place (where what it is about is declared).
     Note(Box<Problem>, TokenIndex, String),
+    /// A problem with a free-standing note (no secondary span).
+    PlainNote(Box<Problem>, String),
+    /// A problem with an `expected` (`═`) secondary label at `at` (optionally widened to `len` bytes).
+    ExpectedAt(Box<Problem>, TokenIndex, usize, String),
+    /// A problem with a `found` (`╍`) secondary label at `at` (optionally widened to `len` bytes).
+    FoundAt(Box<Problem>, TokenIndex, usize, String),
+    /// Widens the primary label's underline to `len` bytes from its start token.
+    MarkerLen(Box<Problem>, usize),
     /// A problem encountered inside a compile-time `Code` expansion: carries the rendered expanded source
     /// and the exact failing byte range `(rel_start, rel_end)` inside it for the single expansion file.
     InExpansion {
@@ -321,6 +329,22 @@ impl Problem {
 
     pub(super) fn note(self, at: TokenIndex, note: impl Into<String>) -> Problem {
         Problem::Note(Box::new(self), at, note.into())
+    }
+
+    pub(super) fn plain_note(self, note: impl Into<String>) -> Problem {
+        Problem::PlainNote(Box::new(self), note.into())
+    }
+
+    pub(super) fn expected_at(self, at: TokenIndex, len: usize, msg: impl Into<String>) -> Problem {
+        Problem::ExpectedAt(Box::new(self), at, len, msg.into())
+    }
+
+    pub(super) fn found_at(self, at: TokenIndex, len: usize, msg: impl Into<String>) -> Problem {
+        Problem::FoundAt(Box::new(self), at, len, msg.into())
+    }
+
+    pub(super) fn marker_len(self, len: usize) -> Problem {
+        Problem::MarkerLen(Box::new(self), len)
     }
 }
 

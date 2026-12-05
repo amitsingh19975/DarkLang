@@ -1968,14 +1968,17 @@ EnumPinned :: enum {
 
 #[test]
 fn call_site_mode_markers_interchangeable_and_relaxed_forwarding() {
-    // 1. Valid: `&x` and `inout x` interchangeably for `inout`, `&x` and `out x` for `out`,
-    //    bare `x` and `in x` for `in`/default, implicit method receiver, and Rust-like relaxed forwarding
-    //    for `inout` params, `inout self`, `-> inout T` projections, and `p.*`.
+    // 1. Valid: `&x` and `inout x` interchangeably for `inout` places, `&x` and `out x` for `out` places,
+    //    bare `x`, `in x`, and `&x` (including rvalue temporaries like `&4`) for `in`/default,
+    //    bare `x` and `move x` (including temporaries like `move 4`) for `move`,
+    //    implicit method receiver, and Rust-like relaxed forwarding for `inout` params, `inout self`,
+    //    `-> inout T` projections, and `p.*`.
     let ok = "
 Boxed :: struct { v: i32 }
 bump :: fn(x: inout i32, delta: in i32) { x = x + delta }
 initOut :: fn(dst: out i32, v: i32) { dst = v }
 takeMove :: fn(v: move i32) -> i32 = v
+readDefault :: fn(v: i32) -> i32 = v
 projectMut :: fn(b: inout Boxed) -> inout i32 = b.v
 
 extend Boxed {
@@ -1984,15 +1987,15 @@ extend Boxed {
         bump(self.v, d)
         // Explicit `&` and `inout` also remain accepted
         bump(&self.v, in d)
-        bump(inout self.v, d)
+        bump(inout self.v, &d)
     }
 }
 
 forwardInout :: fn(x: inout i32, b: inout Boxed, o: out i32) {
     // Relaxed forwarding: `x` is already `inout`, `o` is already `out`, `projectMut(b)` returns `-> inout i32`
-    bump(x, 1)
+    bump(x, &1)
     bump(projectMut(b), 2)
-    initOut(o, 3)
+    initOut(o, &3)
 }
 
 caller :: fn() -> i32 {
@@ -2001,51 +2004,80 @@ caller :: fn() -> i32 {
     c: i32 = 0
     bump(&a, 1)
     bump(inout a, in 2)
+    bump(&a, &3)
     initOut(&c, 7)
-    initOut(out c, 8)
-    b.add(3)
+    initOut(out c, &8)
+    b.add(&3)
     forwardInout(&a, inout b, out c)
-    return takeMove(move a) + b.v + c
+    return takeMove(move a) + takeMove(move 4) + takeMove(4) + readDefault(&5) + b.v + c
 }
 ";
     let (_, _, report) = checked(ok);
     assert!(report.is_empty(), "expected clean check, got:\n{report}");
 
-    // 2. Invalid: missing marker on local `inout`/`out`, `&x`/`inout x` on `in`/default param,
-    //    wrong mode marker (`out x` on `inout`, `inout x` on `out`), and standalone `&x`/`inout x`.
+    // 2. Invalid: missing marker on local `inout`/`out`, `&rvalue` on `inout`/`out`,
+    //    wrong mode marker (`inout`/`out` on `in`, `&`/`inout`/`in` on `move`, `out` on `inout`, `inout` on `out`),
+    //    and standalone `&x`/`&4`/`inout x`.
     let bad = "
 bump :: fn(x: inout i32, delta: in i32) { x = x + delta }
 initOut :: fn(dst: out i32, v: i32) { dst = v }
+takeMove :: fn(v: move i32) -> i32 = v
 
 badCalls :: fn() {
     a := 10
     d := 1
     // Missing `&` / `inout` on local variable
     bump(a, d)
-    // `&` not allowed on read-only `in` parameter (so `&` always signals mutation)
-    bump(&a, &d)
+    // `&` rvalue temporary is NOT allowed on `inout` parameter
+    bump(&4, d)
     // `inout` not allowed on read-only `in` parameter
     bump(&a, inout d)
     // `out` not allowed on `inout` parameter
     bump(out a, d)
     // Missing `&` / `out` on local variable
     initOut(a, d)
+    // `&` rvalue temporary is NOT allowed on `out` parameter
+    initOut(&4, d)
     // `inout` not allowed on `out` parameter
     initOut(inout a, d)
-    // `&x` and `inout x` are call-site markers, never standalone values
+    // `&` / `inout` / `in` not allowed on `move` parameter
+    _ = takeMove(&4)
+    _ = takeMove(inout a)
+    _ = takeMove(in a)
+    // `&x`, `&4`, and `inout x` are call-site markers, never standalone values
     y := &a
+    w := &4
     z := inout a
     _ = y
+    _ = w
     _ = z
 }
 ";
     let (_, _, report) = checked(bad);
     assert_eq!(
         codes(&report),
-        ["E324", "E324", "E324", "E324", "E324", "E324", "E324", "E324"],
+        ["E324", "E281", "E324", "E324", "E324", "E281", "E324", "E324", "E324", "E324", "E324", "E324", "E324"],
         "{report}"
     );
     assert!(report.contains("ptrOf(x)"), "standalone &x should hint ptrOf(x):\n{report}");
+    assert!(
+        report.contains("temporary binding (`&value`) is only allowed for `in` parameters"),
+        "expected temporary-binding note on `&4` for inout/out:\n{report}"
+    );
+    assert!(
+        report.contains("parameter requires a mutable place because it is `inout`")
+            && report.contains("parameter requires a mutable place because it is `out`"),
+        "expected callee parameter declaration labels on `&4` errors:\n{report}"
+    );
+    assert!(
+        report.contains("replace `out` with `&`")
+            && report.contains("remove `inout`")
+            && report.contains("replace `&` with `move`")
+            && report.contains("replace `inout` with `move`")
+            && report.contains("take a pointer with `ptrOf(a)`")
+            && report.contains("remove `&`"),
+        "expected rich mode fix-its in diagnostic output:\n{report}"
+    );
 }
 
 #[test]

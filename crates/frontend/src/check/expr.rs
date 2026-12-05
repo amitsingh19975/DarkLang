@@ -934,10 +934,75 @@ impl<'a> Checker<'a> {
     }
 
     fn report_mode_outside_call<T>(&mut self, n: NodeId, marker: CallArgMarker) -> Result<T, Visit> {
+        use dark_lang_diagnostics::basic::{Applicability, Confidence};
         let spelling = marker.spelling();
-        let mut p = Problem::BadArgMode(format!("`{spelling}` can only be used on a call argument"));
+        let inner = self.tree.child(n, 0);
+        let len = self.node_marker_len(n);
+        let mut p = Problem::BadArgMode(format!("`{spelling}` can only be used on a call argument")).marker_len(len);
+        let marker_tok = self.tree.token(n);
+        let inner_span = self.tree.span(inner);
+        let inner_start = inner_span.is_valid().then(|| inner_span.start_index());
         if marker == CallArgMarker::Amp {
-            p = p.help("`&x` is a call-site marker for `inout`/`out` arguments, never a value; use `ptrOf(x)` for a `Ptr(T)`");
+            let place_like = matches!(self.tree.kind(inner), K::Name | K::Member | K::Index | K::Paren);
+            if place_like {
+                p = p.help(
+                    "`&x` is a call-site argument marker, never a standalone value; use `ptrOf(x)` for a `Ptr(T)` or remove `&` to read the value",
+                );
+                let n_span = self.tree.span(n);
+                if n_span.is_valid() && inner_span.is_valid() {
+                    let inner_src = crate::report::source_text(
+                        self.tokens,
+                        inner_span.start_index(),
+                        inner_span.end_index(),
+                    );
+                    if !inner_src.contains('\n') && inner_src.len() <= 40 {
+                        p = p.fixed(
+                            crate::report::replace_span(
+                                self.tokens,
+                                n_span.start_index(),
+                                n_span.end_index(),
+                                &format!("ptrOf({inner_src})"),
+                                format!("take a pointer with `ptrOf({inner_src})`"),
+                            )
+                            .with_confidence(Confidence::Medium)
+                            .with_applicability(Applicability::MaybeIncorrect),
+                        );
+                    }
+                }
+                if let (Some(mt), Some(it)) = (marker_tok, inner_start)
+                    && let Some(del) = crate::report::delete_prefix(self.tokens, mt, it, "remove `&`".into())
+                {
+                    p = p.fixed(
+                        del.with_confidence(Confidence::Medium)
+                            .with_applicability(Applicability::MaybeIncorrect),
+                    );
+                }
+            } else {
+                p = p.help(
+                    "`&value` binds a temporary only on `in` call arguments, never as a standalone value; remove `&` to use the value directly, or bind to a local and use `ptrOf(x)` for a `Ptr(T)`",
+                );
+                if let (Some(mt), Some(it)) = (marker_tok, inner_start)
+                    && let Some(del) = crate::report::delete_prefix(self.tokens, mt, it, "remove `&`".into())
+                {
+                    p = p.fixed(
+                        del.with_confidence(Confidence::High)
+                            .with_applicability(Applicability::MachineApplicable),
+                    );
+                }
+            }
+        } else {
+            p = p.help(format!(
+                "`{spelling}` is a call-site argument mode marker and cannot be used as a value; remove `{spelling}`"
+            ));
+            if let (Some(mt), Some(it)) = (marker_tok, inner_start)
+                && let Some(del) =
+                    crate::report::delete_prefix(self.tokens, mt, it, format!("remove `{spelling}`"))
+            {
+                p = p.fixed(
+                    del.with_confidence(Confidence::High)
+                        .with_applicability(Applicability::MachineApplicable),
+                );
+            }
         }
         self.problem(n, p)
     }
@@ -1044,8 +1109,8 @@ impl<'a> Checker<'a> {
         false
     }
 
-    /// Fits a call argument `arg_node` against `expected`, unwrapping `in`/`move` `K::WithMode` wrappers so
-    /// soft literals (`in 42`, `move .{ ... }`) record their concrete type on the inner expression too.
+    /// Fits a call argument `arg_node` against `expected`, unwrapping `in`/`move`/`&` call-site markers so
+    /// soft literals (`in 42`, `&42`, `move .{ ... }`) record their concrete type on the inner expression too.
     pub(super) fn fit_call_arg(&mut self, arg_node: NodeId, v: Val, expected: TypeId) -> Result<(), Visit> {
         self.fit_call_arg_with_mode(arg_node, v, expected, crate::types::header::Mode::Default)
     }
@@ -1107,7 +1172,7 @@ impl<'a> Checker<'a> {
             }
             return self.problem(expr, p);
         }
-        if let Some((CallArgMarker::In | CallArgMarker::Move, inner)) = self.arg_mode_marker(expr) {
+        if let Some((CallArgMarker::In | CallArgMarker::Move | CallArgMarker::Amp, inner)) = self.arg_mode_marker(expr) {
             self.fit(inner, v, expected)?;
             self.side.set(expr, NodeState::Done, Some(expected));
             return Ok(());
@@ -1116,10 +1181,10 @@ impl<'a> Checker<'a> {
     }
 
     /// Enforces Hylo-style call-site mode markers with Rust-like relaxed forwarding:
-    /// - `inout`: requires `&x` or `inout x`, OR relaxed forwarding when `x` is already an `inout` place.
-    /// - `out`: requires `&x` or `out x`, OR relaxed forwarding when `x` is already an `out` parameter.
-    /// - `in` / `Default`: accepts bare `x` or `in x`; rejects `&x` / `inout x` / `out x` / `move x`.
-    /// - `move`: accepts `move x` (or bare `x`); rejects `&x` / `inout x` / `out x` / `in x`.
+    /// - `inout`: requires `&x` or `inout x` (on a mutable place), OR relaxed forwarding when `x` is already an `inout` place.
+    /// - `out`: requires `&x` or `out x` (on a mutable place), OR relaxed forwarding when `x` is already an `out` parameter.
+    /// - `in` / `Default`: accepts bare `x`, `in x`, or `&x` (including temporary rvalues like `&4`); rejects `inout x` / `out x` / `move x`.
+    /// - `move`: accepts `move x` or bare `x`; rejects `&x` / `inout x` / `out x` / `in x`.
     /// Method receivers (`is_receiver = true`) remain implicit.
     pub(super) fn check_call_arg_mode(
         &mut self,
@@ -1130,6 +1195,7 @@ impl<'a> Checker<'a> {
         is_receiver: bool,
     ) -> Result<(), Visit> {
         use crate::types::header::Mode;
+        use dark_lang_diagnostics::basic::{Applicability, Confidence};
         self.check_param_not_pinned_move(arg_node, mode, ty)?;
         // Defaulted parameter sentinel (`arg_node == call_node`), spliced pack (`..args`), or implicit method receiver (`a.push(1)`).
         if arg_node == call_node || is_receiver || self.tree.kind(arg_node) == K::ArgSplice {
@@ -1145,12 +1211,26 @@ impl<'a> Checker<'a> {
             if self.tree.kind(n) == K::Name {
                 let s = self.text(n);
                 (format!("`{s}`"), s)
+            } else if let Some(s) = self.short_expr_text(n) {
+                (format!("`{s}`"), s)
             } else {
                 ("this argument".to_owned(), "x".to_owned())
             }
         };
+        let param_loc = self.callee_param_span(call_node, arg_node);
+        let with_param_expected = |p: Problem, msg: &str| -> Problem {
+            if let Some((ptok, plen)) = param_loc {
+                p.expected_at(ptok, plen, msg)
+            } else {
+                p
+            }
+        };
+        let expr_len = self.node_marker_len(expr);
         match (mode, marker) {
-            (Mode::Inout, Some((CallArgMarker::Amp | CallArgMarker::Inout, _))) => Ok(()),
+            (Mode::Inout, Some((CallArgMarker::Amp, inner))) => {
+                self.check_amp_place_arg(expr, inner, Mode::Inout, param_loc)
+            }
+            (Mode::Inout, Some((CallArgMarker::Inout, _))) => Ok(()),
             (Mode::Inout, None) => {
                 if self.is_relaxed_inout_place(expr) {
                     self.place(expr)?;
@@ -1165,27 +1245,86 @@ impl<'a> Checker<'a> {
                 let mut p = Problem::BadArgMode(format!(
                     "`inout` argument {desc} must be marked with `&` or `inout`"
                 ))
-                .help(format!("write `&{sample}` or `inout {sample}` at the call site"));
-                if let Some(tok) = self.first_token(expr) {
-                    p = p.fixed(crate::report::insert_before(
-                        self.tokens,
-                        tok,
-                        "&",
-                        format!("mark {desc} with `&`"),
-                    ));
+                .marker_len(expr_len);
+                p = with_param_expected(p, "parameter declared `inout` here");
+                if self.is_obvious_rvalue(expr) {
+                    p = p
+                        .plain_note("`inout` parameters require a mutable place; temporary values cannot be mutated")
+                        .help(format!(
+                            "bind `{sample}` to a local variable first (e.g. `tmp := {sample}`) and pass `&tmp`"
+                        ));
+                } else {
+                    p = p.help(format!("write `&{sample}` or `inout {sample}` at the call site"));
+                    let span = self.tree.span(expr);
+                    if span.is_valid() {
+                        let tok = span.start_index();
+                        p = p
+                            .fixed(
+                                crate::report::insert_before(
+                                    self.tokens,
+                                    tok,
+                                    "&",
+                                    format!("mark {desc} with `&`"),
+                                )
+                                .with_confidence(Confidence::High)
+                                .with_applicability(Applicability::MachineApplicable),
+                            )
+                            .fixed(
+                                crate::report::insert_before(
+                                    self.tokens,
+                                    tok,
+                                    "inout ",
+                                    format!("mark {desc} with `inout`"),
+                                )
+                                .with_confidence(Confidence::Medium)
+                                .with_applicability(Applicability::MachineApplicable),
+                            );
+                    }
                 }
                 self.problem(expr, p)
             }
             (Mode::Inout, Some((other, inner))) => {
                 let (_, sample) = arg_desc(inner);
-                let p = Problem::BadArgMode(format!(
+                let mut p = Problem::BadArgMode(format!(
                     "`inout` parameter expects `&` or `inout`, found `{}`",
                     other.spelling()
                 ))
-                .help(format!("write `&{sample}` or `inout {sample}`"));
+                .marker_len(expr_len)
+                .help(format!("replace `{}` with `&` or `inout` (e.g. `&{sample}` or `inout {sample}`)", other.spelling()));
+                p = with_param_expected(p, "parameter declared `inout` here");
+                if let Some(mt) = self.tree.token(expr) {
+                    let ispan = self.tree.span(inner);
+                    if ispan.is_valid()
+                        && let Some(fix) = crate::report::replace_prefix(
+                            self.tokens,
+                            mt,
+                            ispan.start_index(),
+                            "&",
+                            format!("replace `{}` with `&`", other.spelling()),
+                        )
+                    {
+                        p = p.fixed(
+                            fix.with_confidence(Confidence::High)
+                                .with_applicability(Applicability::MachineApplicable),
+                        );
+                    }
+                    p = p.fixed(
+                        crate::report::replace(
+                            self.tokens,
+                            mt,
+                            "inout",
+                            format!("replace `{}` with `inout`", other.spelling()),
+                        )
+                        .with_confidence(Confidence::Medium)
+                        .with_applicability(Applicability::MachineApplicable),
+                    );
+                }
                 self.problem(expr, p)
             }
-            (Mode::Out, Some((CallArgMarker::Amp | CallArgMarker::Out, _))) => Ok(()),
+            (Mode::Out, Some((CallArgMarker::Amp, inner))) => {
+                self.check_amp_place_arg(expr, inner, Mode::Out, param_loc)
+            }
+            (Mode::Out, Some((CallArgMarker::Out, _))) => Ok(()),
             (Mode::Out, None) => {
                 if self.is_relaxed_out_place(expr) {
                     self.place(expr)?;
@@ -1195,56 +1334,369 @@ impl<'a> Checker<'a> {
                 let mut p = Problem::BadArgMode(format!(
                     "`out` argument {desc} must be marked with `&` or `out`"
                 ))
-                .help(format!("write `&{sample}` or `out {sample}` at the call site"));
-                if let Some(tok) = self.first_token(expr) {
-                    p = p.fixed(crate::report::insert_before(
-                        self.tokens,
-                        tok,
-                        "&",
-                        format!("mark {desc} with `&`"),
-                    ));
+                .marker_len(expr_len);
+                p = with_param_expected(p, "parameter declared `out` here");
+                if self.is_obvious_rvalue(expr) {
+                    p = p
+                        .plain_note("`out` parameters require an assignable place to initialize")
+                        .help(format!(
+                            "declare a local variable first (e.g. `dst: ...`) and pass `&dst`"
+                        ));
+                } else {
+                    p = p.help(format!("write `&{sample}` or `out {sample}` at the call site"));
+                    let span = self.tree.span(expr);
+                    if span.is_valid() {
+                        let tok = span.start_index();
+                        p = p
+                            .fixed(
+                                crate::report::insert_before(
+                                    self.tokens,
+                                    tok,
+                                    "&",
+                                    format!("mark {desc} with `&`"),
+                                )
+                                .with_confidence(Confidence::High)
+                                .with_applicability(Applicability::MachineApplicable),
+                            )
+                            .fixed(
+                                crate::report::insert_before(
+                                    self.tokens,
+                                    tok,
+                                    "out ",
+                                    format!("mark {desc} with `out`"),
+                                )
+                                .with_confidence(Confidence::Medium)
+                                .with_applicability(Applicability::MachineApplicable),
+                            );
+                    }
                 }
                 self.problem(expr, p)
             }
             (Mode::Out, Some((other, inner))) => {
                 let (_, sample) = arg_desc(inner);
-                let p = Problem::BadArgMode(format!(
+                let mut p = Problem::BadArgMode(format!(
                     "`out` parameter expects `&` or `out`, found `{}`",
                     other.spelling()
                 ))
-                .help(format!("write `&{sample}` or `out {sample}`"));
+                .marker_len(expr_len)
+                .help(format!("replace `{}` with `&` or `out` (e.g. `&{sample}` or `out {sample}`)", other.spelling()));
+                p = with_param_expected(p, "parameter declared `out` here");
+                if let Some(mt) = self.tree.token(expr) {
+                    let ispan = self.tree.span(inner);
+                    if ispan.is_valid()
+                        && let Some(fix) = crate::report::replace_prefix(
+                            self.tokens,
+                            mt,
+                            ispan.start_index(),
+                            "&",
+                            format!("replace `{}` with `&`", other.spelling()),
+                        )
+                    {
+                        p = p.fixed(
+                            fix.with_confidence(Confidence::High)
+                                .with_applicability(Applicability::MachineApplicable),
+                        );
+                    }
+                    p = p.fixed(
+                        crate::report::replace(
+                            self.tokens,
+                            mt,
+                            "out",
+                            format!("replace `{}` with `out`", other.spelling()),
+                        )
+                        .with_confidence(Confidence::Medium)
+                        .with_applicability(Applicability::MachineApplicable),
+                    );
+                }
                 self.problem(expr, p)
             }
-            (Mode::In | Mode::Default, None | Some((CallArgMarker::In, _))) => Ok(()),
+            (Mode::In | Mode::Default, None | Some((CallArgMarker::In | CallArgMarker::Amp, _))) => Ok(()),
             (Mode::In | Mode::Default, Some((other, inner))) => {
                 let (_, sample) = arg_desc(inner);
-                let p = Problem::BadArgMode(format!(
+                let mut p = Problem::BadArgMode(format!(
                     "read-only parameter does not accept `{}` marker",
                     other.spelling()
                 ))
-                .help(format!("pass `{sample}` (or `in {sample}`) without `{}`", other.spelling()));
+                .marker_len(expr_len)
+                .help(format!(
+                    "remove `{}` to pass `{sample}` by read-only borrow, or use `in {sample}` / `&{sample}`",
+                    other.spelling()
+                ));
+                p = with_param_expected(p, "parameter is read-only (`in`) here");
+                if let Some(mt) = self.tree.token(expr) {
+                    let ispan = self.tree.span(inner);
+                    if ispan.is_valid()
+                        && let Some(fix) = crate::report::delete_prefix(
+                            self.tokens,
+                            mt,
+                            ispan.start_index(),
+                            format!("remove `{}`", other.spelling()),
+                        )
+                    {
+                        p = p.fixed(
+                            fix.with_confidence(Confidence::High)
+                                .with_applicability(Applicability::MachineApplicable),
+                        );
+                    }
+                    p = p.fixed(
+                        crate::report::replace(
+                            self.tokens,
+                            mt,
+                            "in",
+                            format!("replace `{}` with `in`", other.spelling()),
+                        )
+                        .with_confidence(Confidence::Medium)
+                        .with_applicability(Applicability::MaybeIncorrect),
+                    );
+                }
                 self.problem(expr, p)
             }
             (Mode::Move, None | Some((CallArgMarker::Move, _))) => Ok(()),
             (Mode::Move, Some((other, inner))) => {
                 let (_, sample) = arg_desc(inner);
-                let p = Problem::BadArgMode(format!(
+                let mut p = Problem::BadArgMode(format!(
                     "`move` parameter does not accept `{}` marker",
                     other.spelling()
                 ))
-                .help(format!("write `move {sample}` or `{sample}`"));
+                .marker_len(expr_len)
+                .help(format!(
+                    "replace `{}` with `move`, or omit it to pass `{sample}`",
+                    other.spelling()
+                ));
+                p = with_param_expected(p, "parameter declared `move` here");
+                if let Some(mt) = self.tree.token(expr) {
+                    let ispan = self.tree.span(inner);
+                    if other == CallArgMarker::Amp {
+                        if ispan.is_valid()
+                            && let Some(fix) = crate::report::replace_prefix(
+                                self.tokens,
+                                mt,
+                                ispan.start_index(),
+                                "move ",
+                                "replace `&` with `move`".into(),
+                            )
+                        {
+                            p = p.fixed(
+                                fix.with_confidence(Confidence::High)
+                                    .with_applicability(Applicability::MachineApplicable),
+                            );
+                        }
+                    } else {
+                        p = p.fixed(
+                            crate::report::replace(
+                                self.tokens,
+                                mt,
+                                "move",
+                                format!("replace `{}` with `move`", other.spelling()),
+                            )
+                            .with_confidence(Confidence::High)
+                            .with_applicability(Applicability::MachineApplicable),
+                        );
+                    }
+                    if ispan.is_valid()
+                        && let Some(fix) = crate::report::delete_prefix(
+                            self.tokens,
+                            mt,
+                            ispan.start_index(),
+                            format!("remove `{}`", other.spelling()),
+                        )
+                    {
+                        p = p.fixed(
+                            fix.with_confidence(Confidence::Medium)
+                                .with_applicability(Applicability::MachineApplicable),
+                        );
+                    }
+                }
                 self.problem(expr, p)
             }
         }
     }
 
-    fn first_token(&self, mut n: NodeId) -> Option<dark_lang_common::lexer::token_buffer::TokenIndex> {
-        // Walk down to the leftmost leaf node so compound expressions (`f(x)`, `p.x`, `a[i]`) point
-        // at their opening token rather than `(` / `.` / `[`.
-        while let Some(first_child) = self.tree.nodes(n).next() {
-            n = first_child;
+    /// Validates `&inner` for an `inout`/`out` parameter, enriching `E281` with a full-span underline,
+    /// callee parameter declaration label (`═`), temporary-binding explanation, and actionable help.
+    fn check_amp_place_arg(
+        &mut self,
+        expr: NodeId,
+        inner: NodeId,
+        mode: crate::types::header::Mode,
+        param_loc: Option<(dark_lang_common::lexer::token_buffer::TokenIndex, usize)>,
+    ) -> Result<(), Visit> {
+        let before = self.walk.problems.len();
+        match self.place(inner) {
+            Ok(_) => Ok(()),
+            Err(Visit::Error) => {
+                let mode_name = match mode {
+                    crate::types::header::Mode::Out => "out",
+                    _ => "inout",
+                };
+                if self.walk.problems.len() > before {
+                    let (at, prob) = self.walk.problems.pop().expect("pushed problem");
+                    let enriched = match prob {
+                        Problem::NotAssignable(what) => {
+                            let sample = self.short_expr_text(inner).unwrap_or_else(|| what.clone());
+                            let what_label = if what == "this" { sample.clone() } else { what };
+                            let mut p = Problem::NotAssignable(what_label)
+                                .marker_len(self.node_marker_len(expr))
+                                .found_at(
+                                    self.tokens_at(expr),
+                                    self.node_marker_len(expr),
+                                    format!("cannot bind temporary with `&` for `{mode_name}` parameter"),
+                                )
+                                .plain_note(
+                                    "temporary binding (`&value`) is only allowed for `in` parameters, not `inout` or `out`",
+                                )
+                                .help(format!(
+                                    "bind `{sample}` to a local variable first (e.g. `tmp := {sample}`) and pass `&tmp`"
+                                ));
+                            if let Some((ptok, plen)) = param_loc {
+                                p = p.expected_at(
+                                    ptok,
+                                    plen,
+                                    format!("parameter requires a mutable place because it is `{mode_name}`"),
+                                );
+                            }
+                            (self.tokens_at(expr), p)
+                        }
+                        other => {
+                            // E.g. `bump(&ro)` where `place()` already added a read-only param note + fixit.
+                            let mut p = other;
+                            if let Some((ptok, plen)) = param_loc {
+                                p = p.expected_at(
+                                    ptok,
+                                    plen,
+                                    format!("parameter requires a mutable place because it is `{mode_name}`"),
+                                );
+                            }
+                            (at, p)
+                        }
+                    };
+                    self.walk.problems.push(enriched);
+                }
+                Err(Visit::Error)
+            }
+            Err(v) => Err(v),
         }
-        self.tree.token(n)
+    }
+
+    /// Single-line byte length of `n`'s token span for widening primary/secondary diagnostic underlines.
+    fn node_marker_len(&self, n: NodeId) -> usize {
+        let span = self.tree.span(n);
+        if span.is_valid() {
+            crate::report::single_line_len(self.tokens, span.start_index(), span.end_index())
+        } else {
+            0
+        }
+    }
+
+    /// Compact source text of `n` (single-line, <= 32 chars) for human-readable help messages.
+    fn short_expr_text(&self, n: NodeId) -> Option<String> {
+        let span = self.tree.span(n);
+        if !span.is_valid() {
+            return None;
+        }
+        let s = crate::report::source_text(self.tokens, span.start_index(), span.end_index());
+        if !s.is_empty() && !s.contains('\n') && s.len() <= 32 {
+            Some(s)
+        } else {
+            None
+        }
+    }
+
+    /// True if `n` is obviously a non-assignable rvalue literal/temporary (so suggesting `insert "&"`
+    /// on an `inout`/`out` argument would only produce an invalid `&4`).
+    fn is_obvious_rvalue(&self, mut n: NodeId) -> bool {
+        let t = self.tree;
+        while t.kind(n) == K::Paren {
+            n = t.child(n, 0);
+        }
+        matches!(
+            t.kind(n),
+            K::Int
+                | K::Real
+                | K::Str
+                | K::Char
+                | K::Interp
+                | K::Bool
+                | K::Binary
+                | K::Prefix
+                | K::Tuple
+                | K::Array
+                | K::StructLit
+                | K::ImplicitStruct
+        )
+    }
+
+    /// Resolves the callee's parameter CST span when the callee is declared in the same file,
+    /// enabling `expected_at_loc` (`═`) secondary labels on call-site mode errors.
+    fn callee_param_span(
+        &self,
+        call_node: NodeId,
+        arg_node: NodeId,
+    ) -> Option<(dark_lang_common::lexer::token_buffer::TokenIndex, usize)> {
+        let t = self.tree;
+        let res = match self.side.res(call_node) {
+            Resolution::None => self.side.res(t.child(call_node, 0)),
+            r => r,
+        };
+        let Resolution::Entity(f) = res else { return None };
+        let entity = self.s.entities.get(f);
+        if entity.file != self.walk.file {
+            return None;
+        }
+        let Header::Function(h) = self.s.entities.header(f)? else { return None };
+        let decl = entity.node;
+        let func = if t.kind(decl) == K::Const { t.child(decl, 3) } else { decl };
+        if t.kind(func) != K::Fn {
+            return None;
+        }
+        let params_list = t.child(func, 1);
+        if t.kind(params_list) != K::Params {
+            return None;
+        }
+        let param_nodes: SmallVec<[NodeId; 8]> = t
+            .nodes(params_list)
+            .filter(|&p| matches!(t.kind(p), K::Param | K::VariadicParam))
+            .collect();
+        if param_nodes.len() != h.params.len() {
+            return None;
+        }
+        let param_idx = if t.kind(arg_node) == K::NamedArg {
+            let name_tok = t.token(t.child(arg_node, 0))?;
+            let id = self.tokens.get_identifier(name_tok);
+            h.params.iter().position(|p| p.name == id)?
+        } else {
+            let callee_child = t.child(call_node, 0);
+            let is_method = t.kind(callee_child) == K::Member
+                && matches!(self.side.res(call_node), Resolution::Entity(e) if e == f)
+                && !matches!(self.side.res(callee_child), Resolution::Entity(e) if e == f);
+            let mut arg_pos = t.nodes(call_node).skip(1).position(|a| a == arg_node)?;
+            if is_method {
+                arg_pos += 1;
+            }
+            let mut seen = 0usize;
+            let mut found = None;
+            for (idx, p) in h.params.iter().enumerate() {
+                if matches!(
+                    p.kind,
+                    crate::types::header::ParamKind::Const | crate::types::header::ParamKind::Bake
+                ) {
+                    continue;
+                }
+                if seen == arg_pos || p.variadic.is_some() {
+                    found = Some(idx);
+                    break;
+                }
+                seen += 1;
+            }
+            found?
+        };
+        let pnode = *param_nodes.get(param_idx)?;
+        let span = t.span(pnode);
+        if !span.is_valid() {
+            return None;
+        }
+        let len = crate::report::single_line_len(self.tokens, span.start_index(), span.end_index());
+        Some((span.start_index(), len))
     }
 
     /// `x := v`, `x: T = v`, `x: T`, `x: Container(_) = v`.

@@ -93,6 +93,19 @@ fn checked_report<'e>(
         Problem::Note(inner, note_at, note) => {
             checked_report(emitter, tokens, at, inner).note_at_loc(*note_at, note.clone())
         }
+        Problem::PlainNote(inner, note) => checked_report(emitter, tokens, at, inner).note(note.clone()),
+        Problem::ExpectedAt(inner, exp_at, len, msg) => {
+            let b = checked_report(emitter, tokens, at, inner).expected_at_loc(*exp_at, msg.clone());
+            if *len > 0 { b.set_label_marker_len(*len) } else { b }
+        }
+        Problem::FoundAt(inner, found_at, len, msg) => {
+            let b = checked_report(emitter, tokens, at, inner).found_at_loc(*found_at, msg.clone());
+            if *len > 0 { b.set_label_marker_len(*len) } else { b }
+        }
+        Problem::MarkerLen(inner, len) => {
+            let b = checked_report(emitter, tokens, at, inner);
+            if *len > 0 { b.set_primary_marker_len(*len) } else { b }
+        }
         Problem::InExpansion { inner, .. } => checked_report(emitter, tokens, at, inner),
         Problem::Mismatch { expected, found } => emitter.error(at, ValueTypeMismatch::diag(expected, found)),
         Problem::NotCallable(name) => emitter.error(at, NotCallable::diag(name)),
