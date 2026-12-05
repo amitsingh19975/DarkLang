@@ -1,16 +1,22 @@
 //! Borrowed contiguous sequence views ([`Slice`]).
 //!
 //! Fixed arrays and growable arrays coerce to [`Slice`] at call sites, and slice
-//! literals (`[]`, `[a, b]`) create views over backing arrays.
+//! literals (`[]`, `[a, b]`) create views over backing storage. Internally [`Slice`]
+//! wraps the compiler's 1D dynamic `memref` primitive (`memref<?xT>`) so all slice,
+//! `Vec`, `String`, and `Dict` accesses participate in DIL's `memref` optimizations
+//! without exposing IR details in user code.
 
+builtin :: use @compiler(builtin)
+use.syntax .syntax
 use .array.{ FixedArray }
-use .assert
+use .assert.{ assert }
 use .base
 use .index
 use .iter.{ Shaped }
-use .ptr
+use .ptr.{ Ptr }
+use .reflection.{ sizeOf }
 
-/// A borrowed view of [`Slice.len`] contiguous values of type `T` starting at [`Slice.asPtr`].
+/// A borrowed view of contiguous values of type `T` (type shorthand: `[]T`).
 ///
 /// A slice does not own its elements and cannot outlive the backing storage it views.
 ///
@@ -18,23 +24,24 @@ use .ptr
 ///
 /// ```dark check
 /// sum :: fn(xs: Slice(i32)) -> i32 {
-///     total := 0
+///     total: i32 = 0
 ///     for x in xs {
 ///         total = total + x
 ///     }
 ///     return total
 /// }
 /// ```
+@repr(transparent)
 Slice :: struct($T: type) {
-    /// Non-null pointer to the first element.
+    /// Underlying 1D dynamic `memref<?xT>` buffer view.
     @private(file)
-    ptr: Ptr(T),
-    /// Number of elements in the view.
-    @private(file)
-    len: usize,
+    raw: builtin.memref.make(T),
 }
 
 extend Slice($T) {
+    /// Returns an empty slice of length `0` without allocating memory.
+    empty :: fn() -> Self = unsafe { Self.fromRaw(Ptr(T).dangling(), 0) }
+
     /// Returns the number of elements in this slice (used by counted `for` loops).
     ///
     /// # Examples
@@ -43,14 +50,25 @@ extend Slice($T) {
     /// is_empty :: fn(xs: Slice(i32)) -> bool = xs.len() == 0
     /// ```
     @compiler(Slice.len)
-    len :: fn(self) -> usize = self.len
+    len :: fn(self) -> usize {
+        return #ir(!M = Self, %m = self.raw) {
+            %c0 = arith.constant 0 : index
+            %n = memref.dim %m, %c0 : M
+            scf.yield %n : index
+        }
+    }
 
     /// Returns `true` if this slice contains zero elements.
-    isEmpty :: fn(self) -> bool = self.len == 0
+    isEmpty :: fn(self) -> bool = self.len() == 0
 
     /// Returns the raw pointer to the first element of this slice.
     @compiler(Slice.asPtr)
-    asPtr :: fn(self) -> Ptr(T) = self.ptr
+    asPtr :: fn(self) -> Ptr(T) {
+        return #ir(!M = Self, %m = self.raw) {
+            %p = memref.as_ptr %m : M
+            scf.yield %p : !llvm.ptr
+        }
+    }
 
     /// Constructs a [`Slice`] from a raw base pointer [`ptr`] and element count [`len`].
     ///
@@ -59,7 +77,65 @@ extend Slice($T) {
     /// > contiguous initialized elements for the entire lifetime of the returned slice.
     @compiler(Slice.fromRaw)
     @unsafe
-    fromRaw :: fn(ptr: Ptr(T), len: usize) -> Self = .{ ptr = ptr, len = len }
+    fromRaw :: fn(ptr: Ptr(T), len: usize) -> Self {
+        return #ir(!M = Self, %p = ptr, %n = len) {
+            %m = memref.from_ptr %p, %n : M
+            scf.yield %m : M
+        }
+    }
+
+    /// Returns a contiguous sub-slice spanning elements `start..end`, trapping if out of bounds.
+    slice :: fn(in self, start: usize, end: usize) -> Self {
+        assert(start <= end && end <= self.len(), "slice range out of bounds")
+        count := end - start
+        return #ir(!M = Self, %m = self.raw, %off = start, %n = count) {
+            %v = memref.subview %m[%off][%n][1] : M to M
+            scf.yield %v : M
+        }
+    }
+
+    /// Writes [`value`] directly into slot [`i`] without running a destructor on the previous contents.
+    ///
+    /// > [!SAFETY]
+    /// > [`i`] must be `< self.len()`, and the caller must ensure any previously initialized
+    /// > value at slot [`i`] does not leak.
+    @unsafe
+    writeUninit :: fn(inout self, i: usize, value: T) {
+        assert(i < self.len(), "index out of bounds")
+        #ir(!M = Self, %m = self.raw, %idx = i, %v = value) -> () {
+            memref.store %v, %m[%idx] : M
+        }
+    }
+
+    /// Reinterprets this slice as its underlying contiguous byte slice (`[]u8`).
+    ///
+    /// > [!SAFETY]
+    /// > Caller must ensure reading or freeing the underlying bytes respects `T`'s layout and ownership.
+    @unsafe
+    asBytes :: fn(in self) -> Slice(u8) {
+        total := self.len() * sizeOf(T)
+        return #ir(!M = Self, %m = self.raw, %n = total) {
+            %c0 = arith.constant 0 : index
+            %b = memref.view %m[%c0][%n] : M to memref<?xi8>
+            scf.yield %b : memref<?xi8>
+        }
+    }
+
+    /// Reinterprets this slice as a slice of [`U`] covering the same backing memory.
+    ///
+    /// > [!SAFETY]
+    /// > The backing memory must be properly aligned for [`U`] and valid for `count` elements of [`U`].
+    @unsafe
+    cast :: fn(in self, $U: type) -> Slice(U) {
+        total := self.len() * sizeOf(T)
+        elemSize := sizeOf(U)
+        count := if elemSize == 0 { 0 } else { total / elemSize }
+        return #ir(!M = Self, !Out = Slice(U), %m = self.raw, %n = count) {
+            %c0 = arith.constant 0 : index
+            %v = memref.view %m[%c0][%n] : M to Out
+            scf.yield %v : Out
+        }
+    }
 }
 
 extend Slice($T): Index {
@@ -71,20 +147,20 @@ extend Slice($T): Index {
     /// second :: fn(xs: Slice(i32)) -> i32 = xs[1]
     /// ```
     index :: fn(in self, i: usize) -> in T {
-        debugAssert(i < self.len, "index out of bounds")
-        return unsafe { self.ptr.add(i).* }
+        assert(i < self.len(), "index out of bounds")
+        return self.raw[i]
     }
 }
 
 extend Slice($T): IndexMut {
     /// Returns a mutable reference to the element at index [`i`], trapping if out of bounds.
     indexMut :: fn(inout self, i: usize) -> inout T {
-        debugAssert(i < self.len, "index out of bounds")
-        return unsafe { self.ptr.add(i).* }
+        assert(i < self.len(), "index out of bounds")
+        return self.raw[i]
     }
 }
 
 extend Slice($T): Shaped {
     Rank :: 1
-    shape :: fn(in self) -> FixedArray(usize, 1) = [self.len]
+    shape :: fn(in self) -> FixedArray(usize, 1) = [self.len()]
 }

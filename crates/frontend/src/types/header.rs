@@ -1692,6 +1692,7 @@ fn is_copy_inner(
         | Type::Within { .. }
         | Type::Mask { .. }
         | Type::Ptr { .. }
+        | Type::MemRef { .. }
         | Type::Fn { .. }
         | Type::Unit
         | Type::Never

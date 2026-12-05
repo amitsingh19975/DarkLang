@@ -532,13 +532,27 @@ impl<'a> FnCx<'a> {
         sym: Option<String>,
         len: usize,
     ) -> Result<(), String> {
+        let little = self.s.build.target.is_little_endian();
+        let idx_bytes = (self.s.rules.pointer_width / 8) as usize;
+        if matches!(self.s.vm.context().get_type(slice_ir), Some(Ir::Memref { .. })) {
+            // 1D memref descriptor layout: [alloc, aligned, offset(0), size0(len), stride0(1)]
+            if let Some(ref sym) = sym {
+                relocs.push((at as u32, sym.clone(), 0));
+                relocs.push(((at + idx_bytes) as u32, sym.clone(), 0));
+            } else {
+                put_uint(&mut bytes[at..at + idx_bytes], 8, little);
+                put_uint(&mut bytes[at + idx_bytes..at + 2 * idx_bytes], 8, little);
+            }
+            put_uint(&mut bytes[at + 2 * idx_bytes..at + 3 * idx_bytes], 0, little);
+            put_uint(&mut bytes[at + 3 * idx_bytes..at + 4 * idx_bytes], len as u128, little);
+            put_uint(&mut bytes[at + 4 * idx_bytes..at + 5 * idx_bytes], 1, little);
+            return Ok(());
+        }
         let offsets = self.struct_field_offsets(slice_ir)?;
         let slice_entity = self.s.well_known.slice.ok_or("no `Slice` binding")?;
         let Some(Header::Record(h)) = self.s.entities.header(slice_entity) else {
             return Err("`Slice` has no record header".into());
         };
-        let little = self.s.build.target.is_little_endian();
-        let idx_bytes = (self.s.rules.pointer_width / 8) as usize;
         let c = &self.s.common;
         for (f, &off) in h.fields.iter().filter(|f| !f.compile_time).zip(offsets.iter()) {
             if f.name == c.ptr {

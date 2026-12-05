@@ -2220,6 +2220,7 @@ impl<'a> Checker<'a> {
                 }
             }
             Type::Ptr { pointee } => self.collect_param_indices(*pointee, owner, out),
+            Type::MemRef { elem } => self.collect_param_indices(*elem, owner, out),
             Type::Array { elem, .. } => self.collect_param_indices(*elem, owner, out),
             Type::Tuple { elems, .. } => {
                 for &e in elems.iter() {

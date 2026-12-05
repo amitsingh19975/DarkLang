@@ -350,6 +350,14 @@ impl<'a> Sizer<'a> {
             Type::Unit | Type::Never => self.tuple(&[]),
             // a raw pointer is an address; a function/closure value is `{ fn_ptr, env_ptr }` (16 B, 2 registers)
             Type::Ptr { .. } => ctx.intern_type(Ir::Ptr),
+            Type::MemRef { elem } => {
+                let elem = self.ir(*elem)?;
+                ctx.intern_type(Ir::Memref {
+                    elem,
+                    dims: smallvec![Dim::Dynamic],
+                    attrs: dark_lang_dil::parser::ir::ids::AttrId::INVALID,
+                })
+            }
             Type::Fn { .. } => {
                 let ptr = ctx.intern_type(Ir::Ptr);
                 self.tuple(&[ptr, ptr])

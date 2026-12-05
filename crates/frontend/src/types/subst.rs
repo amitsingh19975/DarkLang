@@ -24,6 +24,7 @@ fn holds_param_of_slow(s: &Session, t: TypeId, owner: EntityId) -> bool {
             _ => false,
         }),
         Type::Ptr { pointee } => holds_param_of(s, *pointee, owner),
+        Type::MemRef { elem } => holds_param_of(s, *elem, owner),
         Type::Array { elem, len } => {
             holds_param_of(s, *elem, owner) || matches!(len, CtValue::Param { owner: o, .. } if *o == owner)
         }
@@ -104,6 +105,10 @@ fn subst_const_slow(s: &Session, ty: TypeId, owner: EntityId, consts: &[(u16, Ct
         Type::Ptr { pointee } => {
             let next = subst_const(s, *pointee, owner, consts);
             if next == *pointee { ty } else { types.intern(Type::Ptr { pointee: next }) }
+        }
+        Type::MemRef { elem } => {
+            let next = subst_const(s, *elem, owner, consts);
+            if next == *elem { ty } else { types.intern(Type::MemRef { elem: next }) }
         }
         Type::Array { elem, len } => {
             let next_elem = subst_const(s, *elem, owner, consts);
@@ -237,6 +242,10 @@ fn subst_slow(s: &Session, ty: TypeId, owner: EntityId, args: &[CtValue]) -> Typ
             let next = subst(s, *pointee, owner, args);
             if next == *pointee { ty } else { types.intern(Type::Ptr { pointee: next }) }
         }
+        Type::MemRef { elem } => {
+            let next = subst(s, *elem, owner, args);
+            if next == *elem { ty } else { types.intern(Type::MemRef { elem: next }) }
+        }
         Type::Array { elem, len } => {
             let next_elem = subst(s, *elem, owner, args);
             let next_len = arg(len);
@@ -352,6 +361,7 @@ pub fn unify(s: &Session, pattern: TypeId, ty: TypeId, owner: EntityId, binds: &
             })
         }
         (Type::Ptr { pointee: p }, Type::Ptr { pointee: t }) => unify(s, *p, *t, owner, binds),
+        (Type::MemRef { elem: p }, Type::MemRef { elem: t }) => unify(s, *p, *t, owner, binds),
         (Type::Array { elem: p, len: a }, Type::Array { elem: t, len: b }) => {
             let len = match a {
                 CtValue::Param { owner: o, index } if *o == owner => bind(*index, b.clone(), binds),

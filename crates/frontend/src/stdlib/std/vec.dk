@@ -1,42 +1,48 @@
-//! Owned, growable contiguous array ([`Vec`]) allocated through its provenance context (`self.ctx`).
+//! Owned, growable contiguous array ([`Vec`]) allocated through its provenance [`Context`].
 //!
 //! Type shorthand: `[..]T` desugars to `Vec(T)`.
 
 use core.base
 use core.assert.{ debugAssert, panic }
 use core.array.{ FixedArray }
+use core.dyn.{ Dyn }
 use core.index.{ Index, IndexMut }
 use core.iter.{ Shaped }
 use core.option.{ Option }
 use core.ptr.{ Ptr }
+use core.reflection.{ sizeOf }
 use core.slice.{ Slice }
 use core.view.{ View, ViewMut }
-use .allocator.{ Align }
+use .allocator.{ Align, Allocator }
+use .context.{ Context }
 
-/// Owned, growable contiguous array of `T` allocated through `self.ctx.allocator`.
+/// Owned, growable contiguous array of `T` backed by a slice allocated through its [`Context`].
 ///
 /// Type shorthand: `[..]T`.
 @compiler(Vec)
 Vec :: struct($T: type) {
-    /// Non-null pointer to heap backing buffer (dangling non-null pointer when [`Vec.cap`] is `0`).
+    /// Backing capacity buffer (`self.buf.len()` is the allocated capacity in elements).
     @private(file)
-    ptr: Ptr(T),
+    buf: []T,
     /// Number of initialized elements currently stored.
     @private(file)
     len: usize,
-    /// Allocated capacity in elements.
+    /// Provenance allocator captured from [`Context`].
     @private(file)
-    cap: usize,
+    alloc: Dyn(Allocator),
 }
 
 extend Vec($T) {
-    /// Creates an empty [`Vec`] without allocating memory.
+    /// Creates an empty [`Vec`] using the default heap [`Context`] without allocating memory.
     @compiler(Vec.new)
-    new :: fn() -> Self {
+    new :: fn() -> Self = Self.withContext(Context.default())
+
+    /// Creates an empty [`Vec`] bound to [`ctx`]'s allocator without allocating memory.
+    withContext :: fn(ctx: Context) -> Self {
         return .{
-            ptr = Ptr(T).dangling(),
+            buf = Slice(T).empty(),
             len = 0,
-            cap = 0,
+            alloc = ctx.allocator,
         }
     }
 
@@ -44,20 +50,61 @@ extend Vec($T) {
     len :: fn(in self) -> usize = self.len
 
     /// Returns the allocated capacity in elements.
-    cap :: fn(in self) -> usize = self.cap
+    cap :: fn(in self) -> usize = self.buf.len()
 
     /// Returns `true` if this vector contains zero elements.
     isEmpty :: fn(in self) -> bool = self.len == 0
 
     /// Returns a raw pointer to the backing buffer.
-    asPtr :: fn(in self) -> Ptr(T) = self.ptr
+    asPtr :: fn(in self) -> Ptr(T) = self.buf.asPtr()
 
     /// Borrows all initialized elements as a contiguous [`Slice`].
-    asSlice :: fn(in self) -> Slice(T) = unsafe { Slice(T).fromRaw(self.ptr, self.len) }
+    asSlice :: fn(in self) -> []T = self.buf.slice(0, self.len)
 
     /// Removes all elements while keeping allocated capacity.
     clear :: fn(inout self) {
         self.len = 0
+    }
+
+    /// Ensures capacity for at least one additional element (`0 -> 4 -> 8 -> ...`).
+    @private(file)
+    grow :: fn(inout self) {
+        elemSize := sizeOf(T)
+        align := Align.of(T)
+        oldCap := self.buf.len()
+        newCap := if oldCap == 0 { 4 } else { oldCap * 2 }
+        newBytes := newCap * elemSize
+
+        if oldCap == 0 {
+            match self.alloc.alloc(newBytes, align, #loc) {
+                .some(bytes) => { self.buf = unsafe { bytes.cast(T) } },
+                .none => panic("Vec allocation failed (out of memory)"),
+            }
+        } else {
+            res := self.alloc.resize(unsafe { self.buf.asBytes() }, newBytes, align, #loc)
+            if !res.1 {
+                panic("Vec resize failed (out of memory)")
+            }
+            self.buf = unsafe { res.0.cast(T) }
+        }
+    }
+
+    /// Appends [`value`] to the end of this vector, growing capacity if needed.
+    push :: fn(inout self, value: T) {
+        if self.len == self.buf.len() {
+            self.grow()
+        }
+        unsafe { self.buf.writeUninit(self.len, value) }
+        self.len += 1
+    }
+
+    /// Removes and returns the last element, or `.none` if the vector is empty.
+    pop :: fn(inout self) -> Option(T) {
+        if self.len == 0 {
+            return .none
+        }
+        self.len -= 1
+        return .some(self.buf[self.len])
     }
 
     /// Constructs a [`Vec`] initialized with the elements of [`slice`].
@@ -65,35 +112,36 @@ extend Vec($T) {
     /// Used by array-literal initialization: `a: [..]T = [1, 2, 3, 4]` desugars to
     /// `Vec(T).fromSlice([1, 2, 3, 4])`.
     @compiler(Vec.fromSlice)
-    fromSlice :: fn(slice: Slice(T)) -> Self {
-        if slice.len() == 0 {
-            return Self.new()
+    fromSlice :: fn(slice: []T) -> Self {
+        v := Self.new()
+        for i in 0..slice.len() {
+            v.push(slice[i])
         }
-        panic("Vec.fromSlice: waiting on Context allocator design")
+        return v
     }
 
-    /// Frees the backing buffer through `self.ctx.allocator` if any capacity was allocated.
+    /// Frees the backing buffer through this vector's provenance allocator if any capacity was allocated.
     @drop
     drop :: fn(move self) {
-        if self.cap > 0 {
-            panic("Vec.drop: waiting on Context allocator design")
+        if self.buf.len() > 0 {
+            self.alloc.free(unsafe { self.buf.asBytes() }, Align.of(T))
         }
     }
 }
 
 extend Vec($T): Index {
-    /// Returns a borrowed reference to element [`i`], trapping if out of bounds.
+    /// Returns a borrowed reference to element [`i`], trapping if out of bounds in debug/test builds.
     index :: fn(in self, i: usize) -> in T {
         debugAssert(i < self.len, "Vec index out of bounds")
-        return unsafe { self.ptr.add(i).* }
+        return self.buf[i]
     }
 }
 
 extend Vec($T): IndexMut {
-    /// Returns a mutable reference to element [`i`], trapping if out of bounds.
+    /// Returns a mutable reference to element [`i`], trapping if out of bounds in debug/test builds.
     indexMut :: fn(inout self, i: usize) -> inout T {
         debugAssert(i < self.len, "Vec index out of bounds")
-        return unsafe { self.ptr.add(i).* }
+        return self.buf[i]
     }
 }
 
@@ -104,10 +152,10 @@ extend Vec($T): Shaped {
 
 extend Vec($T): View(Slice(T)) {
     /// Borrows this vector as a read-only [`Slice`].
-    asView :: fn(in self) -> Slice(T) = self.asSlice()
+    asView :: fn(in self) -> []T = self.asSlice()
 }
 
 extend Vec($T): ViewMut(Slice(T)) {
     /// Borrows this vector as a mutable [`Slice`].
-    asViewMut :: fn(inout self) -> Slice(T) = self.asSlice()
+    asViewMut :: fn(inout self) -> []T = self.asSlice()
 }

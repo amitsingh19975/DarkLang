@@ -109,6 +109,10 @@ impl<'a> Desugarer<'a> {
             K::Within | K::ArrayType | K::SliceType | K::VecType => {
                 Ok(self.node(Kind::Fold(n), self.s.types.type_type(), n))
             }
+            K::HashName => {
+                let ty = self.ty(n)?;
+                Ok(self.node(Kind::Int(0), ty, n))
+            }
             K::Prefix => {
                 if self.ty(n).ok() == Some(self.s.types.type_type()) {
                     return Ok(self.node(Kind::Fold(n), self.s.types.type_type(), n));
@@ -1611,6 +1615,26 @@ impl<'a> Desugarer<'a> {
             let receiver = self.expr(base)?;
             return Ok(self.node(Kind::DynField { receiver, trait_entity, slot }, ty, n));
         }
+        // `T.Info.head().size` / `T.Info.head().alignLog2`: fold directly from `T`'s target layout without needing a runtime blob.
+        if t.kind(base) == K::Call
+            && t.nodes(base).count() == 1
+            && let Some(fname) = self.ident(field)
+            && (fname == self.s.common.size || fname == self.s.common.align_log2)
+        {
+            let callee = t.child(base, 0);
+            if t.kind(callee) == K::Member
+                && self.ident(t.child(callee, 1)) == Some(self.s.common.head)
+            {
+                let info_node = t.child(callee, 0);
+                if t.kind(info_node) == K::Member
+                    && self.ident(t.child(info_node, 1)) == Some(self.s.common.info)
+                {
+                    let ty_node = t.child(info_node, 0);
+                    let ty = self.ty(n)?;
+                    return Ok(self.node(Kind::TypeInfoField { ty_node, field: fname }, ty, n));
+                }
+            }
+        }
         // Direct zero-copy parameter projection for `..pack: Schema` (`pack.field` -> `Kind::Param(idx)`).
         if t.kind(base) == K::Name
             && let Resolution::Local(decl) = self.side.res(base)
@@ -1759,10 +1783,10 @@ impl<'a> Desugarer<'a> {
             all.extend_from_slice(&indices);
             return self.call_resolved(n, n, &all);
         }
-        // Raw inline array storage (`self.raw[i]` inside `FixedArray.[]`): `Type::Array { elem, .. }`
+        // Raw inline array or memref storage (`self.raw[i]` inside `FixedArray.[]` / `Slice.[]`)
         if indices.len() == 1
             && let Ok(bty) = self.ty(base)
-            && matches!(self.s.types.get(bty), Type::Array { .. })
+            && matches!(self.s.types.get(bty), Type::Array { .. } | Type::MemRef { .. })
         {
             let base_val = self.expr(base)?;
             let idx_val = self.expr(indices[0])?;

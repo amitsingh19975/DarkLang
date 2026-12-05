@@ -89,12 +89,13 @@ impl IrCstParser for MemrefDialect {
                 p.opt_attr_dict();
                 p.colon_type();
             }
-            // memref.realloc %m(%size) : memref<?xf32> to memref<?xf32>
+            // memref.realloc %m(%size) {attrs} : memref<?xf32> to memref<?xf32>
             "memref.realloc" => {
                 p.value_use();
                 if p.at(LParen) {
                     p.operands_in(LParen, RParen);
                 }
+                p.opt_attr_dict();
                 cast_sign(p);
             }
             // memref.global @name {attrs} : memref<2xf32> [= dense<[1.0, 2.0]> : tensor<2xf32>]
@@ -158,6 +159,18 @@ impl IrCstParser for MemrefDialect {
                 parse_flat_list(p);
                 parse_flat_list(p);
                 cast_sign(p);
+            }
+            // memref.from_ptr %ptr, %len : memref<?xT>
+            "memref.from_ptr" => {
+                p.value_use();
+                p.expect(Comma);
+                p.value_use();
+                p.colon_type();
+            }
+            // memref.as_ptr %m : memref<?xT>
+            "memref.as_ptr" => {
+                p.value_use();
+                p.colon_type();
             }
             // memref.assume_alignment %m, 16 : memref<…>
             "memref.assume_alignment" => {

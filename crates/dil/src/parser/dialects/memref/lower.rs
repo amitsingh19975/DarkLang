@@ -140,6 +140,12 @@ pub(super) fn patterns(set: &mut PatternSet) {
     set.on("memref.view")
         .named("memref-view-to-ptr")
         .run(lower_view);
+    set.on("memref.from_ptr")
+        .named("memref-from-ptr")
+        .run(lower_from_ptr);
+    set.on("memref.as_ptr")
+        .named("memref-as-ptr")
+        .run(lower_as_ptr);
     set.on("memref.field")
         .named("memref-field-to-ptr")
         .run(lower_field);
@@ -862,7 +868,7 @@ fn lower_subview(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let ty = rw.module().value(result).ty;
     let shape = shape_of(rw, src)?;
     let rank = shape.dims.len();
-    shape_of_type(rw, ty).filter(|to| to.dims.len() == rank)?;
+    let to_shape = shape_of_type(rw, ty).filter(|to| to.dims.len() == rank)?;
     let lists: Vec<Vec<Option<i64>>> = ["static_offsets", "static_sizes", "static_strides"]
         .iter()
         .map(|key| match rw.m().attr(op, key)? {
@@ -912,8 +918,35 @@ fn lower_subview(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         Some(o) => o,
         None => emit.constant(0),
     };
-    let (alloc, aligned) = (emit.field(d, rank, ALLOC), emit.field(d, rank, ALIGNED));
-    let made = emit.make_descriptor(alloc, aligned, offset, sizes, &strides);
+    let (alloc, mut aligned) = (emit.field(d, rank, ALLOC), emit.field(d, rank, ALIGNED));
+    let desc_offset = if to_shape.layout.is_none() {
+        // Identity-layout result (`memref<?xT>` without `strided<...>`): bake non-zero element offset into `aligned`
+        // so subsequent `memref.load`/`memref.store`/`memref.as_ptr` (which assume offset == 0) address the subview.
+        if emit.rw.const_int(offset) != Some(0) {
+            let elem = emit
+                .rw
+                .ctx()
+                .intern_attr(AttrValue::Type(shape.elem, TokenSpanIndex::INVALID));
+            let ptr = emit.ptr;
+            aligned = emit.make(
+                OpSpec::new("llvm.getelementptr")
+                    .operands(&[aligned, offset])
+                    .result(ptr)
+                    .attr("elem_type", elem)
+                    .attr(
+                        "rawConstantIndices",
+                        crate::parser::dialects::llvm::build::dynamic_index(
+                            emit.rw.ctx(),
+                            emit.rw.module(),
+                        ),
+                    ),
+            );
+        }
+        emit.constant(0)
+    } else {
+        offset
+    };
+    let made = emit.make_descriptor(alloc, aligned, desc_offset, sizes, &strides);
     let view = emit.make(
         OpSpec::new("builtin.unrealized_conversion_cast")
             .operand(made)
@@ -1305,6 +1338,41 @@ fn lower_view(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
             .result(ty),
     );
     rw.replace(op, &[m])
+}
+
+/// `memref.from_ptr %ptr, %len : memref<?xT>`: wraps a raw pointer and element count as a contiguous 1D descriptor.
+fn lower_from_ptr(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let [ptr, len] = operands(rw, op)[..] else {
+        return None;
+    };
+    let [result] = rw.results(op)[..] else {
+        return None;
+    };
+    let ty = rw.module().value(result).ty;
+    let to = plain(shape_of_type(rw, ty)?)?;
+    if to.dims.len() != 1 {
+        return None;
+    }
+    let mut emit = Emit::new(rw, op);
+    let made = emit.build(ptr, &to.dims, &[len], None)?;
+    let m = emit.make(
+        OpSpec::new("builtin.unrealized_conversion_cast")
+            .operand(made)
+            .result(ty),
+    );
+    rw.replace(op, &[m])
+}
+
+/// `memref.as_ptr %m : memref<?xT>`: extracts the aligned `!llvm.ptr` directly without `ptrtoint`/`inttoptr`.
+fn lower_as_ptr(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let [m] = operands(rw, op)[..] else {
+        return None;
+    };
+    let rank = shape_of(rw, m)?.dims.len();
+    let mut emit = Emit::new(rw, op);
+    let d = emit.descriptor(m, rank);
+    let aligned = emit.field(d, rank, ALIGNED);
+    rw.replace(op, &[aligned])
 }
 
 /// `memref.copy` between views: one loop over `0 .. size₀·size₁·…`, the position worked out from the counter, the

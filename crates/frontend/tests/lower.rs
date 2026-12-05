@@ -1251,7 +1251,7 @@ make_pts :: fn() -> Slice(Point) {
     return unsafe { Slice(Point).fromRaw(p, 2) }
 }
 make_strs :: fn() -> Slice(str) {
-    raw := malloc(32)
+    raw := malloc(80)
     p := #ir(%r = raw) -> Ptr(str) {
         scf.yield %r : !llvm.ptr
     }
@@ -1541,7 +1541,7 @@ makeArtifact :: fn() -> Artifact = .{
 }
 
 makeArgs :: fn() -> Args {
-    p := alloc(str, 64)
+    p := alloc(str, 128)
     unsafe {
         p.write(\"--release\")
         p.add(1).write(\"--verbose\")
@@ -1550,7 +1550,7 @@ makeArgs :: fn() -> Args {
 }
 
 makeGrants :: fn() -> Slice(Capability) {
-    p := alloc(Capability, 128)
+    p := alloc(Capability, 256)
     c0: Capability = .net
     c1: Capability = .fsRead(\"*.dk\")
     unsafe {
@@ -1561,7 +1561,7 @@ makeGrants :: fn() -> Slice(Capability) {
 }
 
 makeOutput :: fn() -> Output {
-    p := alloc(Symbol, 128)
+    p := alloc(Symbol, 256)
     unsafe {
         p.write(Symbol.{ name = \"main\", size = 128 })
         p.add(1).write(Symbol.{ name = \"helper\", size = 64 })

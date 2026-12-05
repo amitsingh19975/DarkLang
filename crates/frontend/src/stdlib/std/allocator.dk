@@ -1,14 +1,14 @@
 //! Memory alignment ([`Align`]), custom allocator interface ([`Allocator`]), and the global [`heap`] allocator.
 //!
-//! Allocators are passed implicitly via `std.context.Context` (`ctx.allocator`) and transfer
-//! block ownership through `move Ptr(u8)` modes so the ownership verifier checks every
-//! allocation is freed exactly once.
+//! Allocators are passed via `std.context.Context` (`ctx.allocator`) and transfer
+//! block ownership through `move []u8` slices so callers work with ordinary slices
+//! while DIL optimizes the underlying `memref<?xi8>` buffers.
 
 use core.base
-use core.reflection
 use core.loc.{ Loc }
 use core.option.{ Option }
-use core.ptr.{ Ptr }
+use core.reflection
+use core.slice.{ Slice }
 use core.dyn.{ Dyn }
 
 /// Power-of-two memory alignment stored compactly as its base-2 logarithm (`log2`).
@@ -31,8 +31,8 @@ Align :: struct {
 }
 
 extend Align {
-    /// Returns the required [`Align`] for type `T` from its reflection record.
-    of :: fn($T: type) -> Self = .{ log2 = T.Info.head.alignLog2 }
+    /// Returns the required [`Align`] for type `T` from its [`TypeInfo`] header.
+    of :: fn($T: type) -> Self = .{ log2 = T.Info.head().alignLog2 }
 
     /// Returns the base-2 logarithm of this alignment.
     log2 :: fn(self) -> u8 = self.log2
@@ -109,14 +109,13 @@ extend Align {
 ///
 /// Implement `Allocator` on any custom allocator via `extend MyAlloc: Allocator` and pass it
 /// dynamically through `Dyn(Allocator)` (as stored in `std.context.Context.allocator`).
-/// Allocator methods take no implicit `ctx`, allowing them to run safely in drop glue,
-/// runtime hooks, and FFI callbacks. Allocation failure returns `.none`; `free` and `resize`
-/// receive the original size and alignment so allocators need no per-block header.
+/// Allocators return owned byte slices (`[]u8`), which carry their length and lower to
+/// `memref<?xi8>` for DIL alias analysis, load forwarding, and stack/escape optimization.
 ///
 /// # Examples
 ///
 /// ```dark ignore
-/// allocate_buffer :: fn(ctx, len: usize) -> Option(Ptr(u8)) {
+/// allocate_buffer :: fn(ctx: Context, len: usize) -> Option([]u8) {
 ///     return ctx.allocator.alloc(len, Align.of(u8))
 /// }
 /// ```
@@ -124,65 +123,65 @@ Allocator :: trait {
     /// Allocates an owned block of [`size`] bytes with [`align`], returning `.none` on OOM.
     ///
     /// [`at`] defaults to the call site (`#loc`) for leak-tracking allocators.
-    alloc :: fn(self, size: usize, align: Align, at: Loc = #loc) -> move Option(Ptr(u8))
+    alloc :: fn(inout self, size: usize, align: Align, at: Loc = #loc) -> move Option([]u8)
 
-    /// Resizes owned block [`p`] from [`oldSize`] to [`newSize`] (in place if possible, else moving).
+    /// Resizes owned block [`buf`] to [`newSize`] bytes (in place if possible, else moving).
     ///
-    /// Returns `(ptr, succeeded)`; on failure the original owned block is returned unchanged.
-    resize :: fn(self, p: move Ptr(u8), oldSize: usize, newSize: usize, align: Align, at: Loc = #loc) -> move (Ptr(u8), bool)
+    /// Returns `(buf, succeeded)`; on failure the original owned block is returned unchanged.
+    resize :: fn(inout self, buf: move []u8, newSize: usize, align: Align, at: Loc = #loc) -> move ([]u8, bool)
 
-    /// Frees owned block [`p`] previously allocated with [`size`] and [`align`].
-    free :: fn(self, p: move Ptr(u8), size: usize, align: Align)
+    /// Frees owned block [`buf`] previously allocated with [`align`].
+    free :: fn(inout self, buf: move []u8, align: Align)
 }
 
 extend Dyn(Allocator) {
-    /// Fallback resize helper for allocators without in-place growth: allocates, copies, and frees [`p`].
-    resizeByCopy :: fn(self, p: move Ptr(u8), oldSize: usize, newSize: usize, align: Align, at: Loc) -> move (Ptr(u8), bool) {
-        if self.alloc(newSize, align, at = at) is .some(n) {
-            unsafe { copy(n, p, if oldSize < newSize { oldSize } else { newSize }) }
-            self.free(p, oldSize, align)
-            return (n, true)
+    /// Fallback resize helper for allocators without in-place growth: allocates, copies, and frees [`buf`].
+    resizeByCopy :: fn(inout self, buf: move []u8, newSize: usize, align: Align, at: Loc) -> move ([]u8, bool) {
+        if self.alloc(newSize, align, at = at) is .some(dst) {
+            n := if buf.len() < newSize { buf.len() } else { newSize }
+            for i in 0..n {
+                unsafe { dst.writeUninit(i, buf[i]) }
+            }
+            self.free(buf, align)
+            return (dst, true)
         }
-        return (p, false)
+        return (buf, false)
     }
 }
 
-/// Low-level runtime heap allocation primitive (traps on out-of-memory, never returns null).
-@doc(hidden)
-@compiler(Runtime.sysAlloc)
-sysAlloc :: fn(size: usize, align: usize) -> move Ptr(u8)
-
-/// Low-level runtime heap reallocation primitive (consumes [`p`] and returns an owned resized block).
-@doc(hidden)
-@compiler(Runtime.sysRealloc)
-sysRealloc :: fn(p: move Ptr(u8), oldSize: usize, newSize: usize, align: usize) -> move Ptr(u8)
-
-/// Low-level runtime heap deallocation primitive consuming owned block [`p`].
-@doc(hidden)
-@compiler(Runtime.sysFree)
-sysFree :: fn(p: move Ptr(u8), size: usize, align: usize)
-
-/// Zero-sized default system [`Allocator`] backed by the runtime heap.
+/// Zero-sized default system [`Allocator`] backed by DIL `memref.alloc` / `memref.realloc` / `memref.dealloc`.
 ///
-/// Out-of-memory conditions trap inside the runtime rather than returning `.none`.
+/// When devirtualized, allocations expose `memref.alloc` / `memref.dealloc` directly to DIL's
+/// `promote-allocs` (stack promotion) and `pea` (partial escape analysis) passes.
 HeapAllocator :: struct {}
 
 extend HeapAllocator: Allocator {
     /// Allocates [`size`] bytes aligned to [`align`] from the runtime heap.
-    alloc :: fn(self, size: usize, align: Align, at: Loc = #loc) -> move Option(Ptr(u8)) {
-        _ = at
-        return .some(sysAlloc(size, align.bytes()))
+    alloc :: fn(inout self, size: usize, align: Align, at: Loc = #loc) -> move Option([]u8) {
+        _ = (align, at)
+        buf: []u8 = #ir(%n = size) {
+            %m = memref.alloc(%n) : memref<?xi8>
+            scf.yield %m : memref<?xi8>
+        }
+        return .some(buf)
     }
 
-    /// Resizes [`p`] from [`oldSize`] to [`newSize`] bytes with [`align`] via the runtime heap.
-    resize :: fn(self, p: move Ptr(u8), oldSize: usize, newSize: usize, align: Align, at: Loc = #loc) -> move (Ptr(u8), bool) {
-        _ = at
-        return (sysRealloc(p, oldSize, newSize, align.bytes()), true)
+    /// Resizes [`buf`] to [`newSize`] bytes via the runtime heap.
+    resize :: fn(inout self, buf: move []u8, newSize: usize, align: Align, at: Loc = #loc) -> move ([]u8, bool) {
+        _ = (align, at)
+        grown: []u8 = #ir(%b = buf, %n = newSize) {
+            %m = memref.realloc %b(%n) {unchecked} : memref<?xi8> to memref<?xi8>
+            scf.yield %m : memref<?xi8>
+        }
+        return (grown, true)
     }
 
-    /// Frees [`p`] previously allocated from the runtime heap.
-    free :: fn(self, p: move Ptr(u8), size: usize, align: Align) {
-        sysFree(p, size, align.bytes())
+    /// Frees [`buf`] previously allocated from the runtime heap.
+    free :: fn(inout self, buf: move []u8, align: Align) {
+        _ = align
+        #ir(%b = buf) -> () {
+            memref.dealloc %b {unchecked} : memref<?xi8>
+        }
     }
 }
 

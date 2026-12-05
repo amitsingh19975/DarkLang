@@ -1,24 +1,31 @@
 //! Implicit execution context ([`Context`]) threaded through Dark calls.
 //!
 //! Functions that read or override ambient services (such as the active `Allocator`)
-//! accept `ctx` in their parameter list; owning types record their provenance in `self.ctx`.
+//! accept `ctx` in their parameter list; owning types record their provenance from `ctx`.
 
 use core.dyn.{ Dyn }
-use .allocator.{ Allocator }
+use .allocator.{ Allocator, HeapAllocator }
 
-/// Ambient execution context passed implicitly under the `dark` calling convention.
+/// Ambient execution context passed under the `dark` calling convention.
 ///
 /// # Examples
 ///
 /// ```dark ignore
-/// with_custom_allocator :: fn(ctx, custom: Dyn(Allocator)) {
-///     // Override the ambient allocator for callees within this scope:
+/// with_custom_allocator :: fn(ctx: Context, custom: Dyn(Allocator)) {
 ///     local_ctx := Context.{ allocator = custom }
-///     run_work(ctx = local_ctx)
+///     run_work(local_ctx)
 /// }
 /// ```
 @compiler(Context)
 Context :: struct {
     /// Active memory allocator borrowed for allocations made under this context.
     allocator: Dyn(Allocator),
+}
+
+extend Context {
+    /// Returns the default execution context backed by the system [`HeapAllocator`].
+    default :: fn() -> Self {
+        h := HeapAllocator.{}
+        return .{ allocator = h.asDyn(Allocator) }
+    }
 }

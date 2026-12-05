@@ -451,7 +451,7 @@ impl<'a> Reader<'a> {
                                     return Ok(CtValue::Variant { ty: entity, index });
                                 };
                                 let loaded = unsafe {
-                                    memory::load(&self.built.module, &self.built.ctx, raw_buf.as_ptr() as usize, fv.struct_ir)?
+                                    self.vm_load(raw_buf.as_ptr() as usize, fv.struct_ir)?
                                 };
                                 let Value::Struct(phys_fields) = loaded else {
                                     return Err(cant("malformed flattened enum in the VM"));
@@ -519,7 +519,7 @@ impl<'a> Reader<'a> {
         for i in 0..len_usize {
             let elem_addr = base + i * elem_size;
             // SAFETY: `vm.validate_read(base, total_bytes)` verified every element lies inside live VM memory.
-            let vm_val = unsafe { memory::load(&self.built.module, &self.built.ctx, elem_addr, elem_ir)? };
+            let vm_val = unsafe { self.vm_load(elem_addr, elem_ir)? };
             out.push(self.read(elem, &vm_val)?);
         }
         Ok(CtValue::Array(out.into()))
@@ -548,14 +548,8 @@ impl<'a> Reader<'a> {
         let mut buf = vec![0u8; buf_len];
         // SAFETY: `buf` is a valid local writable/readable buffer of `buf_len >= max(storage_size, payload_size)` bytes.
         unsafe {
-            memory::store(
-                &self.built.module,
-                &self.built.ctx,
-                buf.as_mut_ptr() as usize,
-                storage_ir,
-                storage_val,
-            )?;
-            let loaded = memory::load(&self.built.module, &self.built.ctx, buf.as_ptr() as usize, payload_ir)?;
+            self.vm_store(buf.as_mut_ptr() as usize, storage_ir, storage_val)?;
+            let loaded = self.vm_load(buf.as_ptr() as usize, payload_ir)?;
             if payload_tys.len() == 1 {
                 Ok(vec![loaded])
             } else if let Value::Struct(fields) = loaded {
@@ -583,7 +577,7 @@ impl<'a> Reader<'a> {
             return Ok(off);
         }
         // SAFETY: `vm.validate_read(vm_addr, size)` verified `[vm_addr, vm_addr + size)` is live VM memory.
-        let val = unsafe { memory::load(&self.built.module, &self.built.ctx, vm_addr, ir)? };
+        let val = unsafe { self.vm_load(vm_addr, ir)? };
         self.write_value_into_arena(off as usize, pointee, ir, &val)?;
         Ok(off)
     }
@@ -778,7 +772,7 @@ impl<'a> Reader<'a> {
                                     let v_offsets = field_offsets(&self.built.module, &self.built.ctx, fv.struct_ir)
                                         .ok_or_else(|| "flattened variant IR has no offsets".to_owned())?;
                                     let loaded = unsafe {
-                                        memory::load(&self.built.module, &self.built.ctx, raw_buf.as_ptr() as usize, fv.struct_ir)?
+                                        self.vm_load(raw_buf.as_ptr() as usize, fv.struct_ir)?
                                     };
                                     let Value::Struct(phys_fields) = loaded else {
                                         return Err("malformed flattened enum in VM".into());
@@ -821,6 +815,42 @@ impl<'a> Reader<'a> {
             Some(Ir::Struct { fields, .. }) if fields.len() == 1 => fields[0].ty,
             _ => ir,
         };
+        if matches!(self.built.ctx.get_type(slice_ir), Some(Ir::Memref { .. })) {
+            let word = (self.s.rules.pointer_width / 8) as usize;
+            let idx_ir = self.built.ctx.intern_type(Ir::Index);
+            let (idx_size, _) = self.ir_layout(idx_ir)?;
+            if len > 0 {
+                let target_off = if is_byte(self.s, elem) {
+                    self.snapshot_raw_bytes(vm_ptr, len)?
+                } else {
+                    let eir = self.ir_type(elem)?;
+                    let (esize, ealign) = self.ir_layout(eir)?;
+                    let total = len
+                        .checked_mul(esize)
+                        .ok_or_else(|| "compile-time slice byte size overflow".to_owned())?;
+                    self.vm.validate_read(vm_ptr, total)?;
+                    let base_off = self.arena.alloc_aligned(total, ealign)?;
+                    for i in 0..len {
+                        // SAFETY: `vm.validate_read(vm_ptr, total)` verified every element lies inside live VM memory.
+                        let elem_val = unsafe {
+                            self.vm_load(vm_ptr + i * esize, eir)?
+                        };
+                        self.write_value_into_arena(base_off as usize + i * esize, elem, eir, &elem_val)?;
+                    }
+                    base_off
+                };
+                // 1D memref descriptor: [alloc, aligned, offset, size0, stride0]
+                self.arena.relocs.push((at as u32, target_off));
+                self.arena.relocs.push(((at + word) as u32, target_off));
+            } else {
+                // Non-null dangling pointer for empty slice (matches `Ptr.dangling()` = 8)
+                self.write_raw_ir(at, idx_ir, idx_size, &Value::Int(8))?;
+                self.write_raw_ir(at + word, idx_ir, idx_size, &Value::Int(8))?;
+            }
+            self.write_raw_ir(at + 2 * word, idx_ir, idx_size, &Value::Int(0))?;
+            self.write_raw_ir(at + 3 * word, idx_ir, idx_size, &Value::Int(len as i64))?;
+            return self.write_raw_ir(at + 4 * word, idx_ir, idx_size, &Value::Int(1));
+        }
         let offsets = field_offsets(&self.built.module, &self.built.ctx, slice_ir)
             .ok_or_else(|| "slice IR has no field offsets".to_owned())?;
         let slice_entity = self.s.well_known.slice.ok_or("no `Slice` binding")?;
@@ -922,13 +952,62 @@ impl<'a> Reader<'a> {
         let mut buf = vec![0u8; size.max(1)];
         // SAFETY: `buf` is a local writable buffer of at least `size` bytes.
         let tag_val = unsafe {
-            memory::store(&self.built.module, &self.built.ctx, buf.as_mut_ptr() as usize, ir, v)?;
-            memory::load(&self.built.module, &self.built.ctx, buf.as_ptr() as usize, tag_ir)?
+            self.vm_store(buf.as_mut_ptr() as usize, ir, v)?;
+            self.vm_load(buf.as_ptr() as usize, tag_ir)?
         };
         let Value::Int(tag) = tag_val else {
             return Err("malformed flattened enum tag in VM".into());
         };
         Ok((tag, buf))
+    }
+
+    /// Lowers any `Ir::Memref` inside `ir` to its runtime descriptor struct so `memory::load`/`store` can read/write it.
+    fn vm_ir_type(&self, ir: IrType) -> IrType {
+        use dark_lang_dil::parser::ir::types::{Dim, Field, StructLayout};
+        let ctx = &self.built.ctx;
+        let module = &self.built.module;
+        let Some(ty) = ctx.get_type(ir).cloned() else {
+            return ir;
+        };
+        match ty {
+            Ir::Memref { dims, .. } => {
+                let ptr = ctx.intern_type(Ir::Ptr);
+                let index = ctx.intern_type(Ir::Index);
+                let field = |name: &str, ty| Field { name: module.intern_string(name), ty };
+                let mut fields = smallvec::smallvec![field("alloc", ptr), field("aligned", ptr), field("offset", index)];
+                if !dims.is_empty() {
+                    let array = ctx.intern_type(Ir::Array { elem: index, len: Dim::Fixed(dims.len() as u64) });
+                    fields.push(field("sizes", array));
+                    fields.push(field("strides", array));
+                }
+                ctx.intern_type(Ir::Struct { fields, layout: StructLayout::empty() })
+            }
+            Ir::Struct { fields, layout } => {
+                let mut changed = false;
+                let mut next = smallvec::SmallVec::with_capacity(fields.len());
+                for f in fields {
+                    let ft = self.vm_ir_type(f.ty);
+                    changed |= ft != f.ty;
+                    next.push(Field { name: f.name, ty: ft });
+                }
+                if changed { ctx.intern_type(Ir::Struct { fields: next, layout }) } else { ir }
+            }
+            Ir::Array { elem, len } => {
+                let ne = self.vm_ir_type(elem);
+                if ne != elem { ctx.intern_type(Ir::Array { elem: ne, len }) } else { ir }
+            }
+            _ => ir,
+        }
+    }
+
+    unsafe fn vm_load(&self, addr: usize, ir: IrType) -> Result<Value, String> {
+        let lowered = self.vm_ir_type(ir);
+        unsafe { memory::load(&self.built.module, &self.built.ctx, addr, lowered) }
+    }
+
+    unsafe fn vm_store(&self, addr: usize, ir: IrType, v: &Value) -> Result<(), String> {
+        let lowered = self.vm_ir_type(ir);
+        unsafe { memory::store(&self.built.module, &self.built.ctx, addr, lowered, v) }
     }
 }
 
@@ -1012,6 +1091,13 @@ fn pointer_and_length(v: &Value) -> Option<(i64, i64)> {
     match v {
         Value::Struct(fields) => match fields.as_slice() {
             [Value::Int(p), Value::Int(n)] => Some((*p, *n)),
+            // 1D memref descriptor: [alloc, aligned, offset, sizes: [size0], strides: [stride0]]
+            [Value::Int(_), Value::Int(aligned), Value::Int(_), Value::Struct(sizes), Value::Struct(_)] => {
+                match sizes.as_slice() {
+                    [Value::Int(n)] => Some((*aligned, *n)),
+                    _ => None,
+                }
+            }
             [inner] => pointer_and_length(inner),
             _ => None,
         },

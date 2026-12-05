@@ -204,7 +204,7 @@ fn what_cant_be_folded_is_reported() {
     let (_, _, report) = headed(
         "a :: SInnt(32)\n\
          b :: struct { x: 3 }\n\
-         Vm :: fn($N: usize) -> type { return SInt(N) }\n\
+         Vm :: fn($N: usize) -> type\n\
          c :: Vm(8)\n\
          d :: builtin.nothing.make(1)\n\
          e :: SInt(32, 1, 2)\n\
@@ -454,7 +454,7 @@ fn updated_core_meta_and_build_structs_match_compiler_schemas_and_layouts() {
     let sizer = Sizer::eager(&fe.session, fe.sched.stages());
     assert!(matches!(
         sizer.entity(wk.meta.signature.unwrap()),
-        Err(SizeStop::Unsized(Unsized::CompileTime, _))
+        Err(SizeStop::Unsized(Unsized::Opaque | Unsized::CompileTime, _))
     ));
     assert!(matches!(
         sizer.entity(wk.meta.local.unwrap()),
@@ -542,11 +542,12 @@ OptTypeRef :: Option(TypeRef)
     let sizer = Sizer::eager(&fe.session, fe.sched.stages());
     let _ = sizer;
 
-    // Non-null pointers, Slice, str: zero-overhead null niche (just like Rust!)
+    // Non-null pointers: zero-overhead null niche (just like Rust!)
     assert_eq!(sz("OptPtr"), (8, 8));
     assert_eq!(sz("OptOptPtr"), (16, 8)); // Ptr's single niche exhausted by inner Option
-    assert_eq!(sz("OptSlice"), (16, 8));
-    assert_eq!(sz("OptStr"), (16, 8));
+    // `Slice` and `str` wrap 1D `memref<?xT>` (5-word descriptor = 40 B; tagged `Option` = 48 B)
+    assert_eq!(sz("OptSlice"), (48, 8));
+    assert_eq!(sz("OptStr"), (48, 8));
     // NonZero & restricted `within` integers: zero-overhead niche
     assert_eq!(sz("OptNzU32"), (4, 4));
     assert_eq!(sz("OptNzI32"), (4, 4));

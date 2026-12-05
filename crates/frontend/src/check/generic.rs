@@ -54,6 +54,7 @@ impl<'a> Checker<'a> {
                 })
             }
             (Type::Ptr { pointee: p }, Type::Ptr { pointee: t }) => self.bind_structural(*p, *t, owner, binders),
+            (Type::MemRef { elem: p }, Type::MemRef { elem: t }) => self.bind_structural(*p, *t, owner, binders),
             (Type::Array { elem: p, len: a }, Type::Array { elem: t, len: b }) if a == b => {
                 self.bind_structural(*p, *t, owner, binders)
             }

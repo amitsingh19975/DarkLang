@@ -15,7 +15,9 @@
 //! ```
 
 use .base
+use.syntax .syntax
 use .compiler.{ InfoLevel }
+use .option.{ Option }
 use .syntax.{ Ident }     // only the name type: syntax.dk has its own `Mode`
 use .slice.{ Slice }
 
@@ -529,6 +531,29 @@ VTableHeader :: struct {
 /// Returns an immutable reference to the [`TypeInfo`] record for compile-time type `T`.
 @compiler(Type.info)
 typeInfo :: fn($T: type) -> in TypeInfo
+
+extend TypeInfo {
+    /// Returns the common [`Header`] embedded in every [`TypeInfo`] variant.
+    head :: fn(in self) -> in Header {
+        return match self {
+            .int(v)      => v.head,
+            .float(v)    => v.head,
+            .mask(v)     => v.head,
+            .pointer(v)  => v.head,
+            .array(v)    => v.head,
+            .record(v)   => v.head,
+            .variants(v) => v.head,
+            .function(v) => v.head,
+            .opaque(h)   => h,
+        }
+    }
+}
+
+/// Byte size of type [`T`] on the current target (from [`T.Info`]).
+sizeOf :: fn($T: type) -> usize = T.Info.head().size.to(usize)
+
+/// Byte alignment of type [`T`] on the current target (from [`T.Info`]).
+alignOf :: fn($T: type) -> usize = 1 << T.Info.head().alignLog2.to(usize)
 
 extend Member {
     /// Returns this field's interned compile-time [`Ident`] for `#insert(...)` splicing.

@@ -516,7 +516,7 @@ impl<'a> Checker<'a> {
             return self.problem(indices[0], Problem::IndexOutOfBounds { index: k, len }.help(help));
         }
         let elem = match (self.s.types.get(ty), self.pointee(ty)) {
-            (Type::Array { elem, .. }, _) => Some(*elem),
+            (Type::Array { elem, .. } | Type::MemRef { elem }, _) => Some(*elem),
             (_, Some(pointee)) => {
                 if !self.in_unsafe(n) {
                     let help = "`p[i]` reads memory the compiler can't check";

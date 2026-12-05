@@ -8,14 +8,12 @@ use core.str.{ str }
 use core.slice.{ Slice }
 use core.dyn.{ Dyn }
 use core.fmt.{ Writer, Format, Text, FromInterpolation }
-use .allocator.{ Align }
 use core.ptr.{ Ptr }
 use core.view.{ View }
+use .allocator.{ Align, Allocator }
+use .context.{ Context }
 
-
-/// Owned, growable UTF-8 string allocated through its provenance context (`self.ctx`).
-///
-/// The leading `{ ptr, len }` prefix matches [`str`] layout for zero-copy borrowing via [`String.view`].
+/// Owned, growable UTF-8 string allocated through its provenance [`Context`].
 ///
 /// # Examples
 ///
@@ -25,22 +23,19 @@ use core.view.{ View }
 /// assert(msg.view().len() == 12)
 /// ```
 String :: struct {
-    /// Non-null pointer to heap buffer (dangling non-null pointer when [`String.cap`] is `0`).
+    /// Backing capacity byte buffer (`self.buf.len()` is allocated capacity in bytes).
     @private(file)
-    ptr: Ptr(u8),
+    buf: []u8,
     /// Current string length in bytes.
     @private(file)
     len: usize,
-    /// Allocated buffer capacity in bytes.
+    /// Provenance allocator captured from [`Context`].
     @private(file)
-    cap: usize,
+    alloc: Dyn(Allocator),
 }
 
 extend String {
-    /// Creates an empty [`String`] without allocating memory.
-    ///
-    /// Its provenance is still bound to the caller's context, so the first write allocates
-    /// through `self.ctx`.
+    /// Creates an empty [`String`] using the default heap [`Context`] without allocating memory.
     ///
     /// # Examples
     ///
@@ -49,11 +44,14 @@ extend String {
     /// assert(buf.len() == 0)
     /// assert(buf.cap() == 0)
     /// ```
-    new :: fn() -> Self {
+    new :: fn() -> Self = Self.withContext(Context.default())
+
+    /// Creates an empty [`String`] bound to [`ctx`]'s allocator without allocating memory.
+    withContext :: fn(ctx: Context) -> Self {
         return .{
-            ptr = Ptr(u8).dangling(),
+            buf = Slice(u8).empty(),
             len = 0,
-            cap = 0,
+            alloc = ctx.allocator,
         }
     }
 
@@ -61,23 +59,23 @@ extend String {
     len :: fn(self) -> usize = self.len
 
     /// Returns the allocated buffer capacity of this string in bytes.
-    cap :: fn(self) -> usize = self.cap
+    cap :: fn(self) -> usize = self.buf.len()
 
     /// Returns `true` if this string has length `0`.
     isEmpty :: fn(self) -> bool = self.len == 0
 
     /// Returns the raw pointer to this string's backing byte buffer.
-    asPtr :: fn(self) -> Ptr(u8) = self.ptr
+    asPtr :: fn(self) -> Ptr(u8) = self.buf.asPtr()
 
     /// Borrows this string's contents as an immutable [`str`] view with zero copies.
     @compiler(String.view)
-    view :: fn(in self) -> str = unsafe { str.fromBytesUnchecked(Slice(u8).fromRaw(self.ptr, self.len)) }
+    view :: fn(in self) -> str = unsafe { str.fromBytesUnchecked(self.buf.slice(0, self.len)) }
 
-    /// Frees the backing buffer through `self.ctx.allocator` if any capacity was allocated.
+    /// Frees the backing buffer through this string's provenance allocator if any capacity was allocated.
     @drop
     drop :: fn(move self) {
-        if self.cap > 0 {
-            self.ctx.allocator.free(self.ptr, self.cap, Align.of(u8))
+        if self.buf.len() > 0 {
+            self.alloc.free(self.buf, Align.of(u8))
         }
     }
 }
@@ -98,7 +96,7 @@ extend String: FromInterpolation {
 InterpolationType :: String
 
 extend String: Writer {
-    /// Appends UTF-8 [`bytes`] directly to this string, growing through `self.ctx`.
+    /// Appends UTF-8 [`bytes`] directly to this string, growing through its allocator.
     ///
     /// # Examples
     ///
@@ -119,12 +117,6 @@ extend String {
 }
 
 extend String: View(str) {
-    /// Borrows this owned string as an immutable [`str`] slice.
+    /// Borrows this string as a read-only [`str`] slice.
     asView :: fn(in self) -> str = self.view()
-}
-
-/// Structural UTF-8 byte equality for [`String`] (`==` and `!=` come from [`core.cmp`]).
-extend String: PartialEq, Eq {
-    /// Returns `true` when `self` and [`other`] contain the exact same UTF-8 bytes.
-    eq :: fn(in self, other: in Self) -> bool = self.view().eq(other.view())
 }

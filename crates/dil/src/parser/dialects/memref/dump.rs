@@ -118,6 +118,7 @@ pub(super) fn dump(
                 w.write_uses(module, &op.operands[1..])?;
                 w.write_str(")")?;
             }
+            w.write_extra_attrs(ctx, module, op.attrs, &[], " ")?;
             w.write_str(" : ")?;
             w.write_type(ctx, module, ty_of(0))?;
             w.write_str(" to ")?;
@@ -267,6 +268,18 @@ pub(super) fn dump(
             w.write_type(ctx, module, ty_of(0))?;
             w.write_str(" to ")?;
             w.write_type(ctx, module, result_ty().unwrap_or(TypeId::POISON))
+        })(),
+        "memref.from_ptr" if n == 2 && op.results.len() == 1 => (|| {
+            w.write_str("memref.from_ptr ")?;
+            w.write_uses(module, &op.operands)?;
+            w.write_str(" : ")?;
+            w.write_type(ctx, module, result_ty().unwrap_or(TypeId::POISON))
+        })(),
+        "memref.as_ptr" if n == 1 && op.results.len() == 1 => (|| {
+            w.write_str("memref.as_ptr ")?;
+            w.write_uses(module, &op.operands)?;
+            w.write_str(" : ")?;
+            w.write_type(ctx, module, ty_of(0))
         })(),
         "memref.assume_alignment" if n == 1 && op.results.len() == 1 => (|| {
             let alignment = match ctx.get_attr(op.attrs) {

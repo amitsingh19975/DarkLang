@@ -444,6 +444,7 @@ impl<'a> FnCx<'a> {
                 None
             }
             Type::Ptr { pointee } => self.find_binder_index(owner, *pointee),
+            Type::MemRef { elem } => self.find_binder_index(owner, *elem),
             Type::Array { elem, .. } => self.find_binder_index(owner, *elem),
             Type::Tuple { elems, .. } => elems.iter().find_map(|&e| self.find_binder_index(owner, e)),
             _ => None,

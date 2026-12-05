@@ -260,9 +260,8 @@ use std.any.{ Any }
 T :: trait { f :: fn(self) -> i64 }
 
 bad :: fn(xs: Slice(i64), s: str, a: Align, rp: in RelPtr(i32), rs: in RelSlice(u8), d: Dyn(T), arr: FixedArray(i64, 2), st: String, any: in Any) {
-    _ = xs.ptr
-    _ = xs.len
-    _ = Slice(i64).{ ptr = xs.asPtr(), len = 0 }
+    _ = xs.raw
+    _ = Slice(i64).{ raw = xs.raw }
     _ = s.bytes
     _ = str.{ bytes = s.asBytes() }
     _ = a.log2
@@ -274,9 +273,9 @@ bad :: fn(xs: Slice(i64), s: str, a: Align, rp: in RelPtr(i32), rs: in RelSlice(
     _ = d.data
     _ = d.vtable
     _ = arr.raw
-    _ = st.ptr
+    _ = st.buf
     _ = st.len
-    _ = st.cap
+    _ = st.alloc
     _ = any.type
     _ = any.data
     _ = StepBy(Slice(i64)).{ base = xs, step = 0 }
@@ -507,9 +506,9 @@ main :: fn() -> i64 {
     // Vec's invariant-bearing fields remain locked down with E331 even when typed via `[..]T`.
     let bad_vec = "\
 bad :: fn(v: [..]i64) {
-    _ = v.ptr
+    _ = v.buf
     _ = v.len
-    _ = v.cap
+    _ = v.alloc
 }
 ";
     let report = check_packages(&[("app", &[("main.dk", bad_vec)])]);
@@ -581,27 +580,28 @@ main :: fn() -> i64 {
 ";
     assert_eq!(run_packages(&[("app", &[("main.dk", ok)])]), Ok(Value::Int(72)));
 
-    // 2. `a: [..]i64 = [1, 2, 3, 4]` and `m: [str: i64] = ["a": 1, "b": 2]` typecheck cleanly (desugaring to
-    //    `Vec.fromSlice` and `Dict.new` + `Dict.insert`), and non-empty `Vec.fromSlice` panics cleanly on VM
-    //    while waiting on Context allocator design.
+    // 2. `a: [..]i64 = [1, 2, 3, 4]` and `m: [str: i64] = ["a": 1, "b": 2]` typecheck and run end-to-end
+    //    via `Vec.fromSlice` / `Vec.push` and `Dict.new` + `Dict.insert` backed by `memref` + `Context.allocator`!
     let init_src = "\
-makeDict :: fn() -> [str: i64] {
-    m: [str: i64] = [\"a\": 1, \"b\": 2]
-    return m
-}
-
 main :: fn() -> i64 {
     a: [..]i64 = [1, 2, 3, 4]
-    return a.len().to(i64)
+    a.push(5)
+    a.push(6)
+    assert(a.len() == 6 && a.cap() >= 6)
+    sum: i64 = 0
+    for x in a.asSlice() {
+        sum += x
+    }
+    m: [str: i64] = [\"a\": 10, \"b\": 20]
+    _ = m.insert(\"c\", 30)
+    v := match m.get(\"b\") { .some(n) => n, .none => 0 }
+    // sum(1..=6) = 21, v = 20, m.len() = 3 => 44
+    return sum + v + m.len().to(i64)
 }
 ";
     let report = check_packages(&[("app", &[("main.dk", init_src)])]);
     assert!(report.is_empty(), "expected no type errors for [..]T and [K: V] literals, got:\n{report}");
-    let err = run_packages(&[("app", &[("main.dk", init_src)])]).expect_err("expected Vec.fromSlice panic");
-    assert!(
-        err.contains("Vec.fromSlice: waiting on Context allocator design"),
-        "expected Vec.fromSlice panic message, got:\n{err}"
-    );
+    assert_eq!(run_packages(&[("app", &[("main.dk", init_src)])]), Ok(Value::Int(44)));
 
     // 3. `Dict`'s invariant-bearing fields are locked down with E331 even when typed via `[K: V]`.
     let bad_dict = "\
@@ -609,7 +609,7 @@ bad :: fn(d: [str: i64]) {
     _ = d.keys
     _ = d.vals
     _ = d.len
-    _ = d.cap
+    _ = d.alloc
 }
 ";
     let report = check_packages(&[("app", &[("main.dk", bad_dict)])]);
@@ -753,4 +753,134 @@ badStringCall :: fn() {
     assert!(report.contains("ReadOnlyBuf") && report.contains("ViewMut"), "expected ReadOnlyBuf rejected for inout []i32 with ViewMut help, got:\n{report}");
     assert!(report.contains("E324"), "expected E324 for missing `&` on inout []i32, got:\n{report}");
     assert!(report.contains("String") && report.contains("ViewMut(str)"), "expected String rejected for inout str with ViewMut(str) help, got:\n{report}");
+}
+
+#[test]
+fn vec_push_custom_arena_context_and_memref_ir_end_to_end() {
+    let src = "\
+use core.loc.{ Loc }
+use std.allocator.{ Align, Allocator, HeapAllocator }
+use std.context.{ Context }
+
+// Pure Dark custom bump arena: zero `#ir`, zero `memref` in user code — just normal slices!
+Arena :: struct {
+    slab: []u8,
+    offset: usize,
+}
+
+extend Arena: Allocator {
+    alloc :: fn(inout self, size: usize, align: Align, at: Loc = #loc) -> move Option([]u8) {
+        _ = at
+        start := align.alignUp(self.offset)
+        end := start + size
+        if end > self.slab.len() {
+            return .none
+        }
+        self.offset = end
+        return .some(self.slab.slice(start, end))
+    }
+
+    resize :: fn(inout self, buf: move []u8, newSize: usize, align: Align, at: Loc = #loc) -> move ([]u8, bool) {
+        if self.alloc(newSize, align, at) is .some(dst) {
+            n := if buf.len() < newSize { buf.len() } else { newSize }
+            for i in 0..n {
+                unsafe { dst.writeUninit(i, buf[i]) }
+            }
+            return (dst, true)
+        }
+        return (buf, false)
+    }
+
+    free :: fn(inout self, buf: move []u8, align: Align) {
+        _ = (buf, align)
+    }
+}
+
+sumSlice :: fn(xs: []i64) -> i64 {
+    total: i64 = 0
+    for i in 0..xs.len() {
+        total += xs[i]
+    }
+    return total
+}
+
+main :: fn() -> i64 {
+    // 1. Default heap Vec: push across capacities 0 -> 4 -> 8 -> 16, pop, mutate, sub-slice
+    v: [..]i64 = Vec.new()
+    for i in 1..=10 {
+        v.push(i.to(i64))
+    }
+    assert(v.len() == 10 && v.cap() == 16)
+    last := match v.pop() { .some(x) => x, .none => -1 }
+    assert(last == 10 && v.len() == 9)
+    v[0] = 100
+    // v = [100, 2, 3, 4, 5, 6, 7, 8, 9]
+    // sub = v.asSlice().slice(2, 6) = [3, 4, 5, 6] => sum = 18
+    sub := v.asSlice().slice(2, 6)
+    assert(sub.len() == 4 && sub[0] == 3 && sub[3] == 6)
+    heapSum := sumSlice(v.asSlice()) + sumSlice(sub)
+
+    // 2. Custom Arena via Context.allocator: zero-IR bump allocation + grow/resize
+    h := HeapAllocator.{}
+    slab := match h.alloc(256, Align.of(i64), #loc) { .some(b) => b, .none => [] }
+    arena := Arena.{ slab = slab, offset = 0 }
+    localCtx := Context.{ allocator = arena.asDyn(Allocator) }
+    av := Vec(i64).withContext(localCtx)
+    for i in 1..=6 {
+        av.push(i.to(i64) * 10)
+    }
+    assert(av.len() == 6 && av.cap() == 8)
+    assert(arena.offset >= 96)
+    arenaSum := sumSlice(av.asSlice())
+
+    // heapSum = (100+2+3+4+5+6+7+8+9 = 144) + 18 = 162
+    // arenaSum = 10+20+30+40+50+60 = 210
+    // total = 372
+    return heapSum + arenaSum
+}
+";
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    let std_pkg = fe.add_package("std");
+    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .expect("core");
+    fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")))
+        .expect("std");
+    fe.set_workspace(Workspace::core(core));
+    let app = fe.add_package("app");
+    let main_file = fe.add_file(app, "main.dk", src);
+    let imp = fe.key(UnitId::File(main_file), FileStage::Imported);
+    assert!(matches!(fe.run(&[imp]), Outcome::Done));
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let ent = fe.session.entities.get(e);
+            ent.file == main_file
+                && matches!(ent.kind, EntityKind::Function(_))
+                && ent.name.is_some_and(|n| fe.session.stores.identifiers().get(n) == "main")
+        })
+        .expect("main");
+    let lowered = lower(&mut fe, &[main]).unwrap_or_else(|e| panic!("lower failed: {e}\n{}", consumer.take()));
+    let report = consumer.take();
+    assert!(report.is_empty(), "unexpected diagnostics:\n{report}");
+
+    let ir = lowered.built.text();
+    for needle in [
+        "memref<?xi64>",
+        "memref.load",
+        "memref.store",
+        "memref.dim",
+        "memref.subview",
+        "memref.view",
+        "memref.alloc",
+        "memref.realloc",
+    ] {
+        assert!(ir.contains(needle), "expected `{needle}` in lowered DIL IR:\n{ir}");
+    }
+
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&lowered.built).expect("VM load");
+    assert_eq!(vm.call(&lowered.roots[0].1, &[]), Ok(Value::Int(372)));
 }

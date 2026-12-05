@@ -1517,10 +1517,16 @@ impl<'a> Folder<'a> {
         // the compound builders hold their parts as they are: an extension's `Ptr($T)` is a pointer to its parameter
         if let &[ns, op] = path
             && op == c.make
-            && (ns == c.array || ns == c.ptr)
+            && (ns == c.array || ns == c.ptr || ns == c.memref)
         {
             if self.binders.is_none() {
                 self.generic_stop(args)?;
+            }
+            if ns == c.memref {
+                return match args {
+                    [CtValue::Type(t)] => Ok(CtValue::Type(self.s.types.intern(Type::MemRef { elem: *t }))),
+                    _ => self.bad(env, n, "memref.make(a type)"),
+                };
             }
             return match (ns == c.ptr, args) {
                 (true, [CtValue::Type(t)]) => Ok(CtValue::Type(self.s.types.intern(Type::Ptr { pointee: *t }))),

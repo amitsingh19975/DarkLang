@@ -39,6 +39,7 @@ impl<'a> Checker<'a> {
                 _ => false,
             }),
             Type::Ptr { pointee } => self.has_placeholder(*pointee),
+            Type::MemRef { elem } => self.has_placeholder(*elem),
             Type::Array { elem, len } => {
                 self.has_placeholder(*elem) || matches!(len, CtValue::Type(t) if self.has_placeholder(*t))
             }
@@ -81,6 +82,10 @@ impl<'a> Checker<'a> {
             (Type::Ptr { pointee: p }, Type::Ptr { pointee: a }) => {
                 let filled = self.fill_placeholders(p, a)?;
                 Some(types.intern(Type::Ptr { pointee: filled }))
+            }
+            (Type::MemRef { elem: p }, Type::MemRef { elem: a }) => {
+                let filled = self.fill_placeholders(p, a)?;
+                Some(types.intern(Type::MemRef { elem: filled }))
             }
             (Type::Array { elem: pe, len: pl }, Type::Array { elem: ae, len: al }) => {
                 let elem = self.fill_placeholders(pe, ae)?;
@@ -562,6 +567,10 @@ impl<'a> Checker<'a> {
             Type::Ptr { pointee } => {
                 let p = self.params_to_deferred(pointee, owner);
                 types.intern(Type::Ptr { pointee: p })
+            }
+            Type::MemRef { elem } => {
+                let e = self.params_to_deferred(elem, owner);
+                types.intern(Type::MemRef { elem: e })
             }
             Type::Array { elem, len } => {
                 let e = self.params_to_deferred(elem, owner);

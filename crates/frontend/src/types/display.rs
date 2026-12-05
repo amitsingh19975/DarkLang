@@ -84,6 +84,7 @@ pub fn name(s: &Session, t: TypeId) -> String {
             format!("array({}, {len})", name(s, *elem))
         }
         Type::Ptr { pointee } => format!("ptr({})", name(s, *pointee)),
+        Type::MemRef { elem } => format!("memref({})", name(s, *elem)),
         Type::Fn { params, result } => {
             let params: Vec<String> = params.iter().map(|&p| name(s, p)).collect();
             match s.types.get(*result) {

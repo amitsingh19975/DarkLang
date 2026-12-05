@@ -1174,6 +1174,17 @@ impl<'a> Checker<'a> {
                 Err(v) => v,
             },
             K::Unit => Visit::Done(self.unit()),
+            K::HashName
+                if self.tree.tokens(n).any(|tok| {
+                    self.tokens.get_kind(tok) == crate::syntax::Tok::Identifier
+                        && self.s.stores.identifiers().get(self.tokens.get_identifier(tok)) == "loc"
+                }) =>
+            {
+                match self.s.well_known.loc {
+                    Some(loc_e) => Visit::Done(self.s.entities.nominal_type(loc_e, &self.s.types)),
+                    None => Visit::Done(self.s.types.error()),
+                }
+            }
             K::Tuple => self.tuple(n),
             K::Array => self.array(n),
             K::Entry => Visit::Done(self.unit()),

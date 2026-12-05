@@ -2484,6 +2484,7 @@ fn mentions_type(s: &crate::session::Session, ty: TypeId, needle: TypeId) -> boo
     }
     match s.types.get(ty) {
         Type::Ptr { pointee } => mentions_type(s, *pointee, needle),
+        Type::MemRef { elem } => mentions_type(s, *elem, needle),
         Type::Array { elem, .. } => mentions_type(s, *elem, needle),
         Type::Tuple { elems, .. } => elems.iter().any(|&e| mentions_type(s, e, needle)),
         Type::Fn { params, result } | Type::SomeFn { params, result, .. } => {

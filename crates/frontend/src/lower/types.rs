@@ -506,6 +506,7 @@ pub(super) fn type_pass_by_ptr_with(s: &crate::session::Session, stages: &crate:
             | Type::Within { .. }
             | Type::Mask { .. }
             | Type::Ptr { .. }
+            | Type::MemRef { .. }
             | Type::Fn { .. }
             | Type::SomeFn { .. }
             | Type::Unit
@@ -514,6 +515,13 @@ pub(super) fn type_pass_by_ptr_with(s: &crate::session::Session, stages: &crate:
             | Type::Param { .. }
             | Type::Dependent { .. }
     ) {
+        return false;
+    }
+    // `Slice(T)` (`@repr(transparent)` over `memref<?xT>`) passes directly as SSA `memref<?xT>`
+    // so DIL's `mem_opt`/`licm`/`sroa` see the memref in function signatures without `!llvm.ptr` indirection.
+    if let Type::Nominal { entity, .. } = s.types.get(ty)
+        && Some(*entity) == s.well_known.slice
+    {
         return false;
     }
     crate::types::layout::Sizer::eager(s, stages)

@@ -90,6 +90,8 @@ pub(crate) const OPS: &[&str] = &[
     "memref.atomic_yield",
     "memref.extract_strided_metadata",
     "memref.extract_aligned_pointer_as_index",
+    "memref.from_ptr",
+    "memref.as_ptr",
 ];
 
 /// The ops of `memref` that MLIR has and can lower: all but the ones that are ours (the bridges to structs and descriptors) and the DMA ops.
@@ -207,9 +209,10 @@ impl IrDialect for MemrefDialect {
             "memref.dma_start" | "memref.dma_wait" => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
             "memref.generic_atomic_rmw" => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
             "memref.atomic_yield" => OpFlags::TERMINATOR | OpFlags::YIELD,
-            "memref.extract_strided_metadata" | "memref.extract_aligned_pointer_as_index" => {
-                OpFlags::PURE
-            }
+            "memref.extract_strided_metadata"
+            | "memref.extract_aligned_pointer_as_index"
+            | "memref.from_ptr"
+            | "memref.as_ptr" => OpFlags::PURE,
             "memref.copy" => OpFlags::MAY_LOAD | OpFlags::MAY_STORE,
             "memref.dim" | "memref.cast" | "memref.subview" | "memref.field" => OpFlags::PURE,
             _ => OpFlags::empty(),
@@ -338,6 +341,8 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for MemrefDialect {
             "memref.dma_wait" => "Waits on a `memref.dma_start` completion tag.",
             "memref.extract_strided_metadata" => "Decomposes a `memref` into base buffer, offset, sizes, and strides.",
             "memref.extract_aligned_pointer_as_index" => "Extracts the aligned base address of a `memref` as an `index`.",
+            "memref.from_ptr" => "Constructs a contiguous 1D `memref<?xT>` descriptor from a raw `!llvm.ptr` and element length.",
+            "memref.as_ptr" => "Extracts the aligned base pointer of a `memref` as `!llvm.ptr`.",
             _ => return None,
         };
         if op_name == "memref.atomic_rmw" {

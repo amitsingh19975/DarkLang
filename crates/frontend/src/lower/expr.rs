@@ -120,7 +120,10 @@ impl<'a> FnCx<'a> {
                     self.mark_ptr_root(*inner, &mut need_ptr);
                 }
                 Kind::ArrayIndex { base, .. } => {
-                    self.mark_ptr_root(*base, &mut need_ptr);
+                    let bty = self.concrete(self.core.node(*base).ty);
+                    if !matches!(self.s.types.get(bty), Type::MemRef { .. }) {
+                        self.mark_ptr_root(*base, &mut need_ptr);
+                    }
                 }
                 Kind::Return(Some(v)) if fn_returns_ptr => {
                     self.mark_ptr_root(*v, &mut need_ptr);
@@ -396,6 +399,28 @@ impl<'a> FnCx<'a> {
                 let Some(elem_ir) = self.ir(lw, at, ty)? else {
                     return Ok(None);
                 };
+                let bty = self.concrete(core.node(*base).ty);
+                if matches!(self.s.types.get(bty), Type::MemRef { .. }) {
+                    let memref_val = self
+                        .lower(lw, b, source, *base)?
+                        .ok_or_else(|| self.not_yet(at, "a memref of no run-time value"))?;
+                    let idx_val = self
+                        .lower(lw, b, source, *index)?
+                        .ok_or_else(|| self.not_yet(at, "an index of no run-time value"))?;
+                    let idx = if idx_val.ty() == b.index() {
+                        idx_val
+                    } else {
+                        b.index_castui(idx_val, b.index())
+                    };
+                    self.locate(b, source, at);
+                    let out = b
+                        .op("memref.load")
+                        .operand(memref_val)
+                        .operand(idx)
+                        .result(elem_ir)
+                        .build();
+                    return Ok(out.iter().next().copied());
+                }
                 // Zero-copy fast path: when `base` already lives in memory (`Slot::Ptr`, pointer param, etc.),
                 // GEP directly into it without loading or spilling the array.
                 if self.can_expr_ptr(*base) {
@@ -906,6 +931,21 @@ impl<'a> FnCx<'a> {
                     .attr("hi", Attr::int_of(v.ty(), hi_val))
                     .build();
                 Ok(res.iter().next().copied().or(Some(v)))
+            }
+            Kind::TypeInfoField { ty_node, field } => {
+                let target_ty = self.fold_type(*ty_node)?;
+                let layout = crate::types::layout::Sizer::eager(self.s, self.stages)
+                    .type_layout(target_ty)
+                    .map_err(|_| self.not_yet(at, "layout of an unsized type"))?;
+                let Some(ir) = self.ir(lw, at, ty)? else {
+                    return Ok(None);
+                };
+                let val = if *field == self.s.common.size {
+                    i128::from(layout.size)
+                } else {
+                    i128::from(layout.align.max(1).trailing_zeros())
+                };
+                Ok(Some(b.const_int(ir, val)))
             }
             Kind::Return(v) => {
                 if self.returns_ptr() {
@@ -1743,6 +1783,9 @@ impl<'a> FnCx<'a> {
             (Type::Ptr { pointee: p }, Type::Ptr { pointee: a }) => {
                 self.bind_param_types(*p, *a, owner, binders, const_binders)
             }
+            (Type::MemRef { elem: p }, Type::MemRef { elem: a }) => {
+                self.bind_param_types(*p, *a, owner, binders, const_binders)
+            }
             (Type::Array { elem: p, len: pl }, Type::Array { elem: a, len: al }) => {
                 let mut bound = self.bind_param_types(*p, *a, owner, binders, const_binders);
                 if let CtValue::Param { owner: o, index } = pl
@@ -1812,8 +1855,11 @@ impl<'a> FnCx<'a> {
             Kind::Deref(_) => true,
             Kind::Field { base, .. }
             | Kind::Element { base, .. }
-            | Kind::ArrayIndex { base, .. }
             | Kind::ArrayElem { base, .. } => self.can_expr_ptr(*base),
+            Kind::ArrayIndex { base, .. } => {
+                let bty = self.concrete(self.core.node(*base).ty);
+                matches!(self.s.types.get(bty), Type::MemRef { .. }) || self.can_expr_ptr(*base)
+            }
             Kind::Call { f, .. } => {
                 if let Some(Header::Function(h)) = self.s.entities.header(*f) {
                     let res_ty = self.concrete(node.ty);
@@ -1883,7 +1929,23 @@ impl<'a> FnCx<'a> {
                 self.gep_byte_offset(b, at, base_ptr, off)
             }
             Kind::ArrayIndex { base, index } => {
-                let base_ptr = self.expr_ptr(lw, b, source, *base)?;
+                let bty = self.concrete(core.node(*base).ty);
+                let base_ptr = if matches!(self.s.types.get(bty), Type::MemRef { .. }) {
+                    let memref_val = self
+                        .lower(lw, b, source, *base)?
+                        .ok_or_else(|| self.not_yet(at, "a memref of no run-time value"))?;
+                    let ptr_ty = b.ptr();
+                    b.op("memref.as_ptr")
+                        .operand(memref_val)
+                        .result(ptr_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .ok_or_else(|| self.not_yet(at, "memref base pointer"))?
+                } else {
+                    self.expr_ptr(lw, b, source, *base)?
+                };
                 let elem_ir = self
                     .ir(lw, at, node.ty)?
                     .ok_or_else(|| self.not_yet(at, "an array element of no run-time value"))?;

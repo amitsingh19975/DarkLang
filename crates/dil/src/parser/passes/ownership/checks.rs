@@ -861,8 +861,8 @@ impl Checks<'_> {
                         }
                     }
                     match module.get_string(d.name) {
-                        // static memory: shared, read and written, never freed or given away
-                        "memref.get_global" => {
+                        // static / external memory: shared, read and written, never freed or given away
+                        "memref.get_global" | "memref.from_ptr" => {
                             if let Some(&(r, _)) = d.results.first() {
                                 flow.kind(r, Kind::Alias, PassLoc::Op(op), rep::Origin::Global);
                             }

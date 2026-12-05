@@ -141,6 +141,8 @@ impl IrConverter for MemrefDialect {
             "memref.reshape" => reshape(cx, name, Kind::Memref),
             "memref.reinterpret_cast" => reinterpret_cast(cx, name),
             "memref.view" => view(cx, name),
+            "memref.from_ptr" => from_ptr(cx, name),
+            "memref.as_ptr" => as_ptr(cx, name),
             "memref.assume_alignment" => assume_alignment(cx, name),
             "memref.prefetch" => prefetch(cx, name),
             _ => return ConvertResult::Skip,
@@ -429,6 +431,7 @@ fn realloc(cx: &mut OpConv, name: &str) {
             ),
         );
     }
+    attrs(cx);
     cx.results(&[b.0]);
 }
 
@@ -841,4 +844,40 @@ fn prefetch(cx: &mut OpConv, name: &str) {
         }
     }
     cx.results(&[]);
+}
+
+/// `%m = memref.from_ptr %ptr, %len : memref<?xT>`: wraps a raw `!llvm.ptr` and element length as a contiguous 1D memref.
+fn from_ptr(cx: &mut OpConv, name: &str) {
+    let Some((ty, s)) = colon_shaped(cx, name, Kind::Memref) else {
+        return;
+    };
+    let ptr_ty = cx.intern_type(Type::Ptr);
+    let idx_ty = cx.intern_type(Type::Index);
+    let uses = op_uses(cx);
+    if let Some(&p) = uses.first() {
+        cx.operand(p, Some(ptr_ty));
+    }
+    if let Some(&len) = uses.get(1) {
+        cx.operand(len, Some(idx_ty));
+    }
+    if s.rank() != 1 || s.dynamic() != 1 {
+        let (at, found) = (cx.at(), cx.type_string(ty));
+        cx.error(
+            at,
+            TypeMismatch::diag("the result", name, &found, "a 1D dynamic memref (`memref<?xT>`)"),
+        );
+    }
+    cx.results(&[ty]);
+}
+
+/// `%p = memref.as_ptr %m : memref<?xT>`: extracts the aligned `!llvm.ptr` of a memref.
+fn as_ptr(cx: &mut OpConv, name: &str) {
+    let Some((ty, _)) = colon_shaped(cx, name, Kind::Memref) else {
+        return;
+    };
+    if let Some(&m) = op_uses(cx).first() {
+        cx.operand(m, Some(ty));
+    }
+    let ptr_ty = cx.intern_type(Type::Ptr);
+    cx.results(&[ptr_ty]);
 }
