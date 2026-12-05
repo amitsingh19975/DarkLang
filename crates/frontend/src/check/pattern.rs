@@ -79,11 +79,13 @@ impl<'a> Checker<'a> {
                 let fits = match t.kind(lit) {
                     K::Int => match self.int(lit)? {
                         Val::Int(i) => self.literal_fits(i, ty) == Some(true),
+                        Val::BigInt(b) => self.big_literal_fits(b, ty) == Some(true),
                         _ => false,
                     },
-                    K::Prefix => match self.negative_literal(lit) {
-                        Some(i) => self.literal_fits(i, ty) == Some(true),
-                        None => return Err(self.unchecked(p, "this pattern")),
+                    K::Prefix => match self.negative_literal_val(lit) {
+                        Some(Val::Int(i)) => self.literal_fits(i, ty) == Some(true),
+                        Some(Val::BigInt(b)) => self.big_literal_fits(b, ty) == Some(true),
+                        _ => return Err(self.unchecked(p, "this pattern")),
                     },
                     K::Bool => self.default_type(DefaultType::Bool)? == ty,
                     _ => return Err(self.unchecked(p, "this pattern")),
@@ -615,7 +617,7 @@ impl<'a> Checker<'a> {
             return Ok(self.unit());
         }
         // Within-expression sibling coalescing for soft branches:
-        let (settled, target) = if live.iter().all(|&(_, v)| matches!(v, Val::Int(_))) {
+        let (settled, target) = if live.iter().all(|&(_, v)| matches!(v, Val::Int(_) | Val::BigInt(_))) {
             (None, Some(self.default_type(DefaultType::Int)?))
         } else if live.iter().all(|&(_, v)| matches!(v, Val::Real(_))) {
             (None, Some(self.default_type(DefaultType::Float)?))
@@ -660,7 +662,7 @@ impl<'a> Checker<'a> {
         });
         let ty = match typed {
             Some(t) => t,
-            None if live.iter().all(|(_, v)| matches!(v, Some(Val::Int(_)))) => self.default_type(DefaultType::Int)?,
+            None if live.iter().all(|(_, v)| matches!(v, Some(Val::Int(_) | Val::BigInt(_)))) => self.default_type(DefaultType::Int)?,
             None => return Ok(self.unit()),
         };
         if !live.iter().all(|&(_, v)| self.fits(v.expect("a value"), ty)) {

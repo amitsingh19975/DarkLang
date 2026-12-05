@@ -303,6 +303,7 @@ impl<'a> FnCx<'a> {
         match &node.kind {
             Kind::Unit => Ok(None),
             Kind::Int(v) => Ok(self.ir(lw, at, ty)?.map(|t| b.const_int(t, *v))),
+            Kind::BigInt(n) => self.big_int(lw, b, *n, ty),
             Kind::Real(n) => self.real(lw, b, *n, ty),
             Kind::Bool(v) => Ok(Some(b.const_bool(*v))),
             Kind::Const(CtValue::Variant { index, .. }) => {
@@ -1083,6 +1084,26 @@ impl<'a> FnCx<'a> {
             .map_err(|e| self.not_yet(n, &format!("a float literal ({e})")))?;
         let ir = self.ir(lw, n, ty)?.ok_or_else(|| self.not_yet(n, "a float of no type"))?;
         Ok(Some(b.const_float(ir, value)))
+    }
+
+    fn big_int(&mut self, lw: &mut Lowerer, b: &mut Builder, n: NodeId, ty: TypeId) -> Result<Option<Value>, String> {
+        let (neg, at) = match self.tree.kind(n) {
+            K::Int => (false, self.tree.token(n).expect("a literal's token")),
+            K::Prefix => {
+                let operand = self.tree.nodes(n).next().expect("a negative literal's operand");
+                let int_node = if self.tree.kind(operand) == K::Suffixed {
+                    self.tree.child(operand, 0)
+                } else {
+                    operand
+                };
+                (true, self.tree.token(int_node).expect("a literal's token"))
+            }
+            _ => return Err(self.not_yet(n, "a wide integer literal")),
+        };
+        let mag = self.tokens.value_store.get_int(&self.tokens.get_int_literal(at));
+        Ok(self.ir(lw, n, ty)?.map(|t| {
+            if neg { b.const_int(t, -mag.clone()) } else { b.const_int(t, mag) }
+        }))
     }
 
     /// A call of `f` with `args` (in the parameters' order) evaluated as a value.
@@ -2052,7 +2073,7 @@ impl<'a> FnCx<'a> {
                 Kind::Compare { a, b, .. } => {
                     scan(core, *a, target, depth + 1) || scan(core, *b, target, depth + 1)
                 }
-                Kind::Int(_) | Kind::Real(_) | Kind::Bool(_) | Kind::Bytes(_) | Kind::Const(_) | Kind::Fold(_) | Kind::Unit => false,
+                Kind::Int(_) | Kind::BigInt(_) | Kind::Real(_) | Kind::Bool(_) | Kind::Bytes(_) | Kind::Const(_) | Kind::Fold(_) | Kind::Unit => false,
                 // Calls, derefs, loops, inline IR could read an escaping pointer or `inout` param.
                 _ => true,
             }
@@ -2965,6 +2986,17 @@ pub(super) fn ir_only(t: &crate::syntax::Tree, body: NodeId) -> bool {
             let stmts: SmallVec<[NodeId; 2]> = t.nodes(body).collect();
             match stmts.as_slice() {
                 [one] if t.kind(*one) == K::Return => ir(t.child(*one, 0)),
+                [one] if t.kind(*one) == K::Form && t.builtin_form(*one) == Some(BuiltinForm::CtIf) => {
+                    let mut saw_arm = false;
+                    let all_ir = t.nodes(*one).all(|c| match t.kind(c) {
+                        K::Block => {
+                            saw_arm = true;
+                            ir_only(t, c)
+                        }
+                        _ => true,
+                    });
+                    saw_arm && all_ir
+                }
                 [one] => ir(*one),
                 _ => false,
             }

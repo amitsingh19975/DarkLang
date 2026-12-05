@@ -211,6 +211,8 @@ pub enum Kind {
     /// `()`: no run-time value.
     Unit,
     Int(i128),
+    /// An arbitrary-precision integer literal outside `i128` (`u128::MAX`, 256/1024-bit literals).
+    BigInt(NodeId),
     /// A float literal, read at its concrete format (one rounding).
     Real(NodeId),
     Bool(bool),

@@ -212,6 +212,27 @@ impl TypeTable {
     }
 }
 
+/// Checks whether a non-negative arbitrary-precision integer magnitude (optionally negated by `neg`) fits
+/// in a scalar integer of `bits` bits (`bits >= 1`) with signedness `signed`.
+///
+/// `mag_bits` is `mag.significant_bits()` (0 iff `mag == 0`), and `is_pow2` is `mag.count_ones() == Some(1)`.
+#[inline]
+pub fn big_int_fits(mag_bits: u32, is_pow2: bool, neg: bool, bits: u32, signed: bool) -> bool {
+    if bits == 0 {
+        return false;
+    }
+    if mag_bits == 0 {
+        return true;
+    }
+    if !signed {
+        !neg && mag_bits <= bits
+    } else if !neg {
+        mag_bits < bits
+    } else {
+        mag_bits < bits || (mag_bits == bits && is_pow2)
+    }
+}
+
 /// Converts an unsigned `bits`-wide bit pattern (`0..=(2^bits - 1)`) into a canonical `i128`
 /// in `signed` or unsigned representation.
 #[inline]

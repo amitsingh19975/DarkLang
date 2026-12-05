@@ -491,10 +491,94 @@ impl<'a> Folder<'a> {
                 if name == s.common.type_kw {
                     return Ok(CtValue::Type(s.types.type_type()));
                 }
+                if let Some(v) = self.try_ident_resolver(env, n, name)? {
+                    return Ok(v);
+                }
                 let text = self.text(name).to_string();
                 self.fail(env, n, Problem::UnknownName { name: text, suggestion })
             }
         }
+    }
+
+    /// Tries every visible `fn.ident(...)` patterned identifier resolver in `env.file` against `name`.
+    ///
+    /// Returns `Ok(Some(value))` on the first matching resolver whose `where` clauses all hold,
+    /// `Ok(None)` if no resolver matches, or `Err(Stop::Wait(k))` if a resolver's declaration/header isn't ready.
+    pub fn try_ident_resolver(&mut self, env: &Env, n: NodeId, name: IdentifierId) -> Result<Option<CtValue>, Stop> {
+        let resolvers = match crate::names::scope::visible_ident_resolvers(
+            &self.s.sources,
+            &self.s.entities,
+            env.file,
+        ) {
+            Ok(r) => r,
+            Err(file) => return Err(self.wait_declared(file)),
+        };
+        if resolvers.is_empty() {
+            return Ok(None);
+        }
+        let text = self.text(name).to_owned();
+        for e in resolvers {
+            // Fast AST prefix pre-check before touching the resolver's header (avoids unnecessary waits and cycles).
+            let entity = *self.s.entities.get(e);
+            let et = self.tree(entity.file);
+            let fn_node = et.child(entity.node, 3);
+            let params_node = et.child(fn_node, 1);
+            if let Some(first) = et.nodes(params_node).next()
+                && et.kind(first) == K::Str
+                && let Some(tok) = et.token(first)
+                && self.tokens(entity.file).get_kind(tok) == Tok::StringLiteral
+            {
+                let prefix = self
+                    .s
+                    .stores
+                    .string_literals()
+                    .get(self.tokens(entity.file).get_string_literal(tok));
+                if !text.starts_with(prefix) {
+                    continue;
+                }
+            }
+            let Header::Function(h) = self.header(e)? else { continue };
+            if h.ident_pattern.is_empty() {
+                continue;
+            }
+            let Some(args) = match_ident_pattern(&text, &h.ident_pattern) else {
+                continue;
+            };
+            let param_names: SmallVec<[IdentifierId; 4]> = h.params.iter().map(|p| p.name).collect();
+            let wheres: SmallVec<[NodeId; 2]> = h.where_.iter().copied().collect();
+            if !wheres.is_empty() {
+                let mut w_env = Env::new(entity.file);
+                for (&p_name, arg) in param_names.iter().zip(&args) {
+                    w_env.bind(p_name, arg.clone());
+                }
+                let saved_problems = self.problems.len();
+                let mut ok = true;
+                for w in wheres {
+                    match self.fold(&w_env, w) {
+                        Ok(CtValue::Bool(true)) => {}
+                        Ok(CtValue::Bool(false)) => {
+                            ok = false;
+                            break;
+                        }
+                        Err(Stop::Wait(k)) => {
+                            self.problems.truncate(saved_problems);
+                            return Err(Stop::Wait(k));
+                        }
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                self.problems.truncate(saved_problems);
+                if !ok {
+                    continue;
+                }
+            }
+            let val = self.apply(env, n, e, &args)?;
+            return Ok(Some(val));
+        }
+        Ok(None)
     }
 
     /// What naming the entity `e` gives.
@@ -2057,4 +2141,36 @@ impl<'a> Folder<'a> {
     pub fn text(&self, name: IdentifierId) -> &'a str {
         self.s.stores.identifiers().get(name)
     }
+}
+
+/// Matches an identifier spelling against a `fn.ident(...)` pattern (`["i", $bits, "x", $lanes]`),
+/// returning the captured `CtValue::Int` arguments in parameter order on a full match.
+fn match_ident_pattern(text: &str, parts: &[crate::types::header::IdentPart]) -> Option<SmallVec<[CtValue; 4]>> {
+    use crate::types::header::IdentPart;
+    if parts.is_empty() {
+        return None;
+    }
+    let mut rem = text;
+    let mut args: SmallVec<[CtValue; 4]> = SmallVec::new();
+    for part in parts {
+        match part {
+            IdentPart::Literal(lit) => {
+                rem = rem.strip_prefix(lit.as_ref())?;
+            }
+            IdentPart::Int { .. } => {
+                let digits = rem.bytes().take_while(|b| b.is_ascii_digit()).count();
+                if digits == 0 {
+                    return None;
+                }
+                // Reject leading zeros on multi-digit captures (`i08`), while allowing single `"0"` so `where` decides.
+                if digits > 1 && rem.as_bytes()[0] == b'0' {
+                    return None;
+                }
+                let val: i128 = rem[..digits].parse().ok()?;
+                rem = &rem[digits..];
+                args.push(CtValue::Int(val));
+            }
+        }
+    }
+    rem.is_empty().then_some(args)
 }

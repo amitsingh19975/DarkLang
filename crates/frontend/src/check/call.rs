@@ -334,7 +334,7 @@ impl<'a> Checker<'a> {
                         && !crate::types::ty::i128_to_pattern(k, range.bits, signed).is_some_and(|p| range.holds(p))
                     {
                         let ty_str = self.ty_name(target_ty);
-                        let p = Problem::DoesntFit { value: k, ty: ty_str };
+                        let p = Problem::DoesntFit { value: k.to_string(), ty: ty_str };
                         let p = match self.range_help(target_ty) {
                             Some(h) => p.help(h),
                             None => p,

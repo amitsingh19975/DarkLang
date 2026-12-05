@@ -65,8 +65,8 @@ impl<'a> Checker<'a> {
                 if let Some((marker, _)) = self.arg_mode_marker(n) {
                     return self.report_mode_outside_call(n, marker);
                 }
-                if let Some(v) = self.negative_literal(n) {
-                    return Ok(Val::Int(v));
+                if let Some(v) = self.negative_literal_val(n) {
+                    return Ok(v);
                 }
                 match self.side.state(n) {
                     NodeState::Done => Ok(Val::Typed(self.side.ty(n).expect("a done node's type"))),
@@ -142,6 +142,9 @@ impl<'a> Checker<'a> {
             }
             Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
             Lookup::Missing { suggestion } => {
+                if let Some(val) = self.try_ident_resolver_value(n, id)? {
+                    return Ok(val);
+                }
                 let name = self.text(n);
                 self.problem(n, Problem::Fold(FoldProblem::UnknownName { name, suggestion }))
             }
@@ -324,7 +327,7 @@ impl<'a> Checker<'a> {
         let at = self.tree.token(n).expect("a literal's token");
         match self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_i128() {
             Some(i) => Ok(Val::Int(i)),
-            None => self.problem(n, Problem::DoesntFit { value: i128::MAX, ty: "128 bits".into() }),
+            None => Ok(Val::BigInt(n)),
         }
     }
 
@@ -356,7 +359,7 @@ impl<'a> Checker<'a> {
                 self.side.set(n, NodeState::Done, Some(expected));
                 Ok(())
             }
-            Val::Int(_) | Val::Real(_) if matches!(self.s.types.get(expected), Type::Param { .. }) => {
+            Val::Int(_) | Val::BigInt(_) | Val::Real(_) if matches!(self.s.types.get(expected), Type::Param { .. }) => {
                 self.side.set(n, NodeState::Done, Some(expected));
                 Ok(())
             }
@@ -467,7 +470,27 @@ impl<'a> Checker<'a> {
                 }
                 Some(false) => {
                     let ty = self.ty_name(expected);
-                    let p = Problem::DoesntFit { value: i, ty };
+                    let p = Problem::DoesntFit { value: i.to_string(), ty };
+                    let p = match self.range_help(expected) {
+                        Some(h) => p.help(h),
+                        None => p,
+                    };
+                    self.problem(n, p)
+                }
+                None => {
+                    let expected = self.ty_name(expected);
+                    self.problem(n, Problem::Mismatch { expected, found: "an integer literal".into() })
+                }
+            },
+            Val::BigInt(lit) => match self.big_literal_fits(lit, expected) {
+                Some(true) => {
+                    self.side.set(n, NodeState::Done, Some(expected));
+                    Ok(())
+                }
+                Some(false) => {
+                    let ty = self.ty_name(expected);
+                    let value = self.big_literal_text(lit);
+                    let p = Problem::DoesntFit { value, ty };
                     let p = match self.range_help(expected) {
                         Some(h) => p.help(h),
                         None => p,
@@ -508,10 +531,13 @@ impl<'a> Checker<'a> {
         match self.s.types.get(ty) {
             Type::Int { bits, lanes: 1, signed } => {
                 let bits = u32::from(*bits);
+                if bits >= 128 {
+                    return Some(*signed || i >= 0);
+                }
                 let (lo, hi) = if *signed {
-                    (-(1i128 << (bits - 1).min(127)), (1i128 << (bits - 1).min(127)) - 1)
+                    (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
                 } else {
-                    (0, if bits >= 127 { i128::MAX } else { (1i128 << bits) - 1 })
+                    (0, if bits == 127 { i128::MAX } else { (1i128 << bits) - 1 })
                 };
                 Some(lo <= i && i <= hi)
             }
@@ -532,6 +558,57 @@ impl<'a> Checker<'a> {
             Type::Error => Some(true),
             _ => None,
         }
+    }
+
+    /// Extracts `(is_negative, literal_token)` from a `K::Int` or negated `K::Prefix` `-K::Int` / `-K::Suffixed(K::Int, _)`.
+    fn big_literal_parts(&self, lit: NodeId) -> Option<(bool, dark_lang_common::lexer::token_buffer::TokenIndex)> {
+        let t = self.tree;
+        match t.kind(lit) {
+            K::Int => Some((false, t.token(lit)?)),
+            K::Prefix => {
+                let operand = t.nodes(lit).next()?;
+                let int_node = if t.kind(operand) == K::Suffixed { t.child(operand, 0) } else { operand };
+                (t.kind(int_node) == K::Int).then(|| (true, t.token(int_node))).and_then(|(neg, tok)| Some((neg, tok?)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether an arbitrary-precision integer literal (`> i128`) fits `ty`.
+    pub(super) fn big_literal_fits(&self, lit: NodeId, ty: TypeId) -> Option<bool> {
+        let (neg, at) = self.big_literal_parts(lit)?;
+        let mag = self.tokens.value_store.get_int(&self.tokens.get_int_literal(at));
+        let mag_bits = mag.significant_bits();
+        let is_pow2 = mag.count_ones() == Some(1);
+        match self.s.types.get(ty) {
+            Type::Int { bits, lanes: 1, signed } => {
+                Some(crate::types::ty::big_int_fits(mag_bits, is_pow2, neg, u32::from(*bits), *signed))
+            }
+            Type::Index { signed } => {
+                Some(crate::types::ty::big_int_fits(mag_bits, is_pow2, neg, self.s.rules.pointer_width, *signed))
+            }
+            Type::Within { .. } => match crate::types::ty::within_range(self.s, ty) {
+                Some((_, range, signed)) => {
+                    if !neg && !signed && range.bits == 128 && let Some(u) = mag.to_u128() {
+                        Some(range.holds(u))
+                    } else {
+                        Some(false)
+                    }
+                }
+                None => Some(true),
+            },
+            Type::Error => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Decimal text of a `Val::BigInt` literal (including leading `-` if negated) for diagnostics.
+    pub(super) fn big_literal_text(&self, lit: NodeId) -> String {
+        let Some((neg, at)) = self.big_literal_parts(lit) else {
+            return self.text(lit);
+        };
+        let mag = self.tokens.value_store.get_int(&self.tokens.get_int_literal(at));
+        if neg { format!("-{mag}") } else { mag.to_string() }
     }
 
     /// True when `found` is `Type::SomeFn` and `expected` is `Type::Fn` with matching signature
@@ -664,7 +741,7 @@ impl<'a> Checker<'a> {
                     || self.some_fn_coerces_to_fn(t, ty)
                     || self.dyn_coerces_candidate(t, ty)
             }
-            Val::Int(_) | Val::Real(_) if matches!(self.s.types.get(ty), Type::Param { .. }) => true,
+            Val::Int(_) | Val::BigInt(_) | Val::Real(_) if matches!(self.s.types.get(ty), Type::Param { .. }) => true,
             Val::Real(_) => matches!(self.s.types.get(ty), Type::Float { .. }),
             Val::Tuple(n) => self.tuple_shape_fits(n, ty),
             Val::Array(n) => {
@@ -676,6 +753,7 @@ impl<'a> Checker<'a> {
             Val::Interp(_) => self.interp_target(ty),
             Val::Opaque(_) => true,
             Val::Int(i) => self.literal_fits(i, ty) == Some(true),
+            Val::BigInt(lit) => self.big_literal_fits(lit, ty) == Some(true),
             Val::Member(name) => match self.s.types.get(ty) {
                 Type::Nominal { entity, .. } => matches!(
                     self.s.entities.header(*entity),
@@ -715,7 +793,7 @@ impl<'a> Checker<'a> {
     #[inline]
     pub(super) fn fits_ignoring_int_range(&self, v: Val, ty: TypeId) -> bool {
         match v {
-            Val::Int(_) => {
+            Val::Int(_) | Val::BigInt(_) => {
                 ty == self.s.types.deferred()
                     || matches!(self.s.types.get(ty), Type::Param { .. })
                     || self.literal_fits(0, ty).is_some()
@@ -733,7 +811,7 @@ impl<'a> Checker<'a> {
     pub(super) fn settle(&mut self, n: NodeId, v: Val) -> Result<TypeId, Visit> {
         match v {
             Val::Typed(t) => Ok(t),
-            Val::Int(_) => {
+            Val::Int(_) | Val::BigInt(_) => {
                 let t = self.default_type(DefaultType::Int)?;
                 self.fit(n, v, t)?;
                 Ok(t)
@@ -1296,9 +1374,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `-1`: a negative integer literal.
+    /// `-1`: a negative integer literal (fits `i128`, or `Val::BigInt` if wider).
     #[inline]
-    pub(super) fn negative_literal(&self, n: NodeId) -> Option<i128> {
+    pub(super) fn negative_literal_val(&self, n: NodeId) -> Option<Val> {
         let t = self.tree;
         let operand = t.nodes(n).next()?;
         if t.kind(operand) != K::Int {
@@ -1311,8 +1389,19 @@ impl<'a> Checker<'a> {
             return None;
         }
         let at = t.token(operand)?;
-        let v = self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_i128()?;
-        Some(-v)
+        match self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_i128().and_then(i128::checked_neg) {
+            Some(v) => Some(Val::Int(v)),
+            None => Some(Val::BigInt(n)),
+        }
+    }
+
+    /// `-1`: a negative integer literal fitting in `i128`.
+    #[inline]
+    pub(super) fn negative_literal(&self, n: NodeId) -> Option<i128> {
+        match self.negative_literal_val(n) {
+            Some(Val::Int(v)) => Some(v),
+            _ => None,
+        }
     }
 
     /// A type written in this body, folded.
@@ -1331,6 +1420,7 @@ impl<'a> Checker<'a> {
         }
         // Fast path for plain file-level type names (`Point`, `i32`, `Shape`, `type`, `_`) when not shadowed by a binder or `Self`:
         // avoids allocating `Env`, constructing `Folder`, uncached lookup, and `TypeTable::intern`.
+        let mut cache_ident: Option<IdentifierId> = None;
         if self.tree.kind(n) == K::Name
             && let Some(at) = self.tree.token(n)
         {
@@ -1347,6 +1437,7 @@ impl<'a> Checker<'a> {
                 if let Some(&ty) = self.caches.type_names.get(&(self.walk.file, id)) {
                     return Ok(ty);
                 }
+                cache_ident = Some(id);
                 let found_entity = if let Some(hit) = self.caches.lookups.get(&(self.walk.file, id)) {
                     (hit.len() == 1).then_some(hit[0])
                 } else {
@@ -1395,9 +1486,47 @@ impl<'a> Checker<'a> {
             self.walk.problems.push((p.at, Problem::Fold(p.problem)));
         }
         match folded {
-            Ok(t) => Ok(t),
+            Ok(t) => {
+                if let Some(id) = cache_ident
+                    && t != self.s.types.error()
+                {
+                    self.caches.type_names.insert((self.walk.file, id), t);
+                }
+                Ok(t)
+            }
             Err(Stop::Wait(k)) => Err(Visit::Wait(k)),
             Err(_) => Err(Visit::Error),
+        }
+    }
+
+    /// Tries resolving an unresolved identifier expression `n` via visible `fn.ident(...)` resolvers.
+    fn try_ident_resolver_value(&mut self, n: NodeId, id: IdentifierId) -> Result<Option<Val>, Visit> {
+        let env = self.env();
+        let res = {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            folder.try_ident_resolver(&env, n, id)
+        };
+        match res {
+            Ok(Some(CtValue::Type(_))) => Ok(Some(Val::Typed(self.s.types.type_type()))),
+            Ok(Some(CtValue::Int(i))) => Ok(Some(Val::Int(i))),
+            Ok(Some(CtValue::Bool(_))) => {
+                let ty = self.default_type(DefaultType::Bool)?;
+                self.side.set(n, NodeState::Done, Some(ty));
+                Ok(Some(Val::Typed(ty)))
+            }
+            Ok(Some(CtValue::Float(_))) => {
+                let ty = self.default_type(DefaultType::Float)?;
+                self.side.set(n, NodeState::Done, Some(ty));
+                Ok(Some(Val::Typed(ty)))
+            }
+            Ok(Some(CtValue::Bytes(_))) => {
+                let ty = self.default_type(DefaultType::String)?;
+                self.side.set(n, NodeState::Done, Some(ty));
+                Ok(Some(Val::Typed(ty)))
+            }
+            Ok(Some(_)) | Ok(None) => Ok(None),
+            Err(Stop::Wait(k)) => Err(Visit::Wait(k)),
+            Err(_) => Ok(None),
         }
     }
 
@@ -1481,18 +1610,39 @@ impl<'a> Checker<'a> {
             let wraps = if lo > hi { " (wrapping)" } else { "" };
             return Some(format!("`{}` holds {lo} to {hi}{wraps}", self.ty_name(ty)));
         }
-        let (lo, hi) = match self.s.types.get(ty) {
+        match self.s.types.get(ty) {
             Type::Int { bits, lanes: 1, signed } => {
-                let bits = u32::from(*bits).min(127);
-                if *signed {
+                let bits = u32::from(*bits);
+                if bits < 128 && (*signed || bits < 127) {
+                    let (lo, hi) = if *signed {
+                        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+                    } else {
+                        (0, (1i128 << bits) - 1)
+                    };
+                    Some(format!("`{}` holds {lo} to {hi}", self.ty_name(ty)))
+                } else if bits == 128 {
+                    if *signed {
+                        Some(format!("`{}` holds {} to {}", self.ty_name(ty), i128::MIN, i128::MAX))
+                    } else {
+                        Some(format!("`{}` holds 0 to {}", self.ty_name(ty), u128::MAX))
+                    }
+                } else if *signed {
+                    Some(format!("`{}` holds -2^{} to 2^{} - 1", self.ty_name(ty), bits - 1, bits - 1))
+                } else {
+                    Some(format!("`{}` holds 0 to 2^{bits} - 1", self.ty_name(ty)))
+                }
+            }
+            Type::Index { signed } => {
+                let bits = self.s.rules.pointer_width.min(127);
+                let (lo, hi) = if *signed {
                     (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
                 } else {
                     (0, (1i128 << bits) - 1)
-                }
+                };
+                Some(format!("`{}` holds {lo} to {hi}", self.ty_name(ty)))
             }
-            _ => return None,
-        };
-        Some(format!("`{}` holds {lo} to {hi}", self.ty_name(ty)))
+            _ => None,
+        }
     }
 
     /// Evaluates a compile-time known scalar integer expression (`5`, `-1`, `IDX :: 5`, `(1 + 2)`),

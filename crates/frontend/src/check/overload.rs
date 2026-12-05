@@ -547,7 +547,7 @@ impl<'a> Checker<'a> {
             .iter()
             .map(|&(_, v)| match v {
                 Val::Typed(t) => self.ty_name(t),
-                Val::Int(_) => "an integer literal".into(),
+                Val::Int(_) | Val::BigInt(_) => "an integer literal".into(),
                 Val::Member(m) => format!(".{}", self.s.stores.identifiers().get(m)),
                 Val::Struct(_) => "a struct literal".into(),
                 Val::KeyPath(_) => "a key path".into(),
@@ -700,7 +700,7 @@ impl<'a> Checker<'a> {
                         Some(b) if b != t => return Ok(None),
                         _ => binders[index] = Some(t),
                     },
-                    (Val::Int(_) | Val::Real(_) | Val::DeferredCall(_), true)
+                    (Val::Int(_) | Val::BigInt(_) | Val::Real(_) | Val::DeferredCall(_), true)
                         if binders[index].is_none() && !literal_only.contains(&index) =>
                     {
                         literal_only.push(index)
@@ -1382,7 +1382,7 @@ impl<'a> Checker<'a> {
                             Some(b) if b != t => return false,
                             _ => binders[idx] = Some(t),
                         },
-                        (Val::Int(_) | Val::Real(_) | Val::DeferredCall(_), true)
+                        (Val::Int(_) | Val::BigInt(_) | Val::Real(_) | Val::DeferredCall(_), true)
                             if binders[idx].is_none() && !literal_only.contains(&idx) =>
                         {
                             literal_only.push(idx);
@@ -2001,7 +2001,7 @@ impl<'a> Checker<'a> {
                 }
                 match v {
                     Val::Typed(t) => binders[idx] = Some(t),
-                    Val::Int(_) if binders[idx].is_none() => literal_only.push((idx, false)),
+                    Val::Int(_) | Val::BigInt(_) if binders[idx].is_none() => literal_only.push((idx, false)),
                     Val::Real(_) if binders[idx].is_none() => literal_only.push((idx, true)),
                     Val::DeferredCall(c) if binders[idx].is_none() => {
                         literal_only.push((idx, self.deferred_call_has_real(c)))
@@ -2346,7 +2346,7 @@ impl<'a> Checker<'a> {
                     if expected.is_none() {
                         for (p, &(_, v)) in h.params.iter().zip(arranged.as_slice()) {
                             let def_ty = match v {
-                                Val::Int(_) => Some(self.default_type(DefaultType::Int)?),
+                                Val::Int(_) | Val::BigInt(_) => Some(self.default_type(DefaultType::Int)?),
                                 Val::Real(_) => Some(self.default_type(DefaultType::Float)?),
                                 Val::DeferredCall(c) => Some(if self.deferred_call_has_real(c) {
                                     self.default_type(DefaultType::Float)?

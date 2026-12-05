@@ -147,6 +147,15 @@ pub struct FnCost {
     pub cycles: Option<i64>,
 }
 
+/// One segment of a `fn.ident(...)` pattern (`"i"`, `$bits: usize`, `"x"`, `$lanes: usize`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IdentPart {
+    /// Exact literal substring (`"i"`, `"u"`, `"x"`).
+    Literal(Box<str>),
+    /// Captures a decimal non-negative integer (no leading zeros except `"0"`) into parameter index `param`.
+    Int { param: u16 },
+}
+
 #[derive(Debug)]
 pub struct FnHeader {
     pub params: Vec<Param>,
@@ -181,6 +190,8 @@ pub struct FnHeader {
     pub returns_code: bool,
     /// Names of nested type binders (`$U` in `f: fn(T.Elem) -> $U`), indexed at `NESTED_BINDERS + k`.
     pub nested_binders: Vec<IdentifierId>,
+    /// Pattern segments for `fn.ident(...)` declarations; empty for all other functions.
+    pub ident_pattern: Box<[IdentPart]>,
 }
 
 impl FnHeader {
@@ -399,6 +410,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             has_code_params: false,
             returns_code: false,
             nested_binders: Vec::new(),
+            ident_pattern: Box::new([]),
         })),
         EntityKind::Trait => super::traits::sugar(f, e, &env, tree.child(n, 3)),
         EntityKind::Import(_) | EntityKind::Operator => Ok(Header::None),
@@ -419,11 +431,22 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     // the argument's type at each call (section 19)
     let mut nested: Vec<IdentifierId> = Vec::new();
     let mut seen_variadic = false;
+    let is_ident_fn = f.s.entities.get(e).kind == EntityKind::Function(Flavour::Ident);
+    let mut ident_parts: Vec<IdentPart> = Vec::new();
     // `fn.syntax`'s items are the forms table's, not parameters
     if tree.kind(list) == K::Params {
         for p in tree.nodes(list) {
             let index = params.len();
             match tree.kind(p) {
+                // `fn.ident("i", $bits: usize)`: literal substring segment of the identifier pattern
+                K::Str if is_ident_fn => {
+                    if let Some(tok) = tree.token(p)
+                        && tokens.get_kind(tok) == Tok::StringLiteral
+                    {
+                        let text = f.s.stores.string_literals().get(tokens.get_string_literal(tok));
+                        ident_parts.push(IdentPart::Literal(text.into()));
+                    }
+                }
                 // `ParamSplice`: `..pack: Schema` -> expands schema into real parameters and records a `ParamPack`.
                 K::ParamSplice => {
                     let (_, _, name_node, schema_node) = tree.children4(p);
@@ -654,6 +677,9 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         binder,
                         variadic,
                     });
+                    if is_ident_fn {
+                        ident_parts.push(IdentPart::Int { param: index as u16 });
+                    }
                 }
                 // `%name: [mode] T`
                 K::IrParam => {
@@ -800,6 +826,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         has_code_params,
         returns_code,
         nested_binders: nested,
+        ident_pattern: ident_parts.into_boxed_slice(),
     }))
 }
 
@@ -2023,6 +2050,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         has_code_params: g.has_code_params,
         returns_code: g.returns_code,
         nested_binders: Vec::new(),
+        ident_pattern: Box::new([]),
     }))
 }
 

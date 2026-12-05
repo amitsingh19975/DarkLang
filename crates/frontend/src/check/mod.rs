@@ -57,6 +57,8 @@ pub enum Visit {
 pub enum Val {
     Typed(TypeId),
     Int(i128),
+    /// An arbitrary-precision integer literal outside `i128` (`u128::MAX`, 256/1024-bit literals): its `Int` or `-Int` node.
+    BigInt(NodeId),
     /// `.red`: a variant of the enum it is given.
     Member(IdentifierId),
     /// `.{ x = 1 }`: a value of the struct it is given (the `ImplicitStruct` node).
@@ -206,6 +208,13 @@ pub(super) enum CalleeDesc {
     Literal(&'static str),
 }
 
+/// What a literal suffix (`5u8`, `5_u3`, `2ms`) resolves to.
+enum SuffixTarget {
+    Fn(EntityId),
+    Type(TypeId),
+    Unknown,
+}
+
 /// Well-known default literal type slots, avoiding string map hashing on every literal/branch.
 #[derive(Clone, Copy)]
 pub(super) enum DefaultType {
@@ -281,7 +290,7 @@ pub enum Problem {
     Mismatch { expected: String, found: String },
     NotCallable(String),
     NotCheckedYet(String),
-    DoesntFit { value: i128, ty: String },
+    DoesntFit { value: String, ty: String },
     IndexOutOfBounds { index: i128, len: u64 },
     NoDefault(&'static str),
     NotAValue(String),
@@ -1076,7 +1085,9 @@ impl<'a> Checker<'a> {
             K::Call => self.call(n),
             K::Binary => self.operator(n),
             // `-1` is a literal of its own: it takes the type it is given, as `1` does
-            K::Prefix if self.negative_literal(n).is_some() => Visit::Soft,
+            K::Prefix if self.negative_literal_val(n).is_some() => Visit::Soft,
+            // `-4i3`, `-128i8`, `-1i1024`: negated type-suffixed integer literal checked as a single signed literal
+            K::Prefix if self.is_neg_suffixed_int(n) => self.neg_suffixed_int(n),
             // `&x` and `inout x`/`out x`/`in x`/`move x` are call-site markers, never standalone values
             K::Prefix if t.token(n).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.amp) => {
                 Visit::Soft
@@ -1415,47 +1426,180 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `5u8`, `2.5ms`: the literal of the type the suffix names, or given to the `fn.suffix` it names (its one parameter's
-    /// type is what the literal takes; its result is the value's type).
+    /// Resolves a suffix name (supporting optional `_` separator like `5_u3` / `100_ms`) to either a `fn.suffix`
+    /// entity or a type.
+    fn resolve_suffix_target(&mut self, name_node: NodeId) -> Result<SuffixTarget, Visit> {
+        let raw_id = self.tokens.get_identifier(self.tree.token(name_node).expect("a suffix"));
+        let raw_str = self.s.stores.identifiers().get(raw_id).to_owned();
+        let stripped_id = raw_str
+            .strip_prefix('_')
+            .filter(|s| !s.is_empty())
+            .map(|s| self.s.stores.identifiers().intern(s));
+        let mut candidates: SmallVec<[IdentifierId; 2]> = SmallVec::new();
+        candidates.push(raw_id);
+        if let Some(sid) = stripped_id {
+            candidates.push(sid);
+        }
+        for id in &candidates {
+            let found = match self.lookup_module(*id, false) {
+                crate::names::scope::Lookup::Found(ids) if ids.len() == 1 => Some(ids[0]),
+                crate::names::scope::Lookup::Wait(f) => return Err(Visit::Wait(self.declared_key(f))),
+                _ => None,
+            };
+            if let Some(f) = found
+                && self.s.entities.get(f).kind
+                    == crate::units::entity::EntityKind::Function(crate::units::entity::Flavour::Suffix)
+            {
+                return Ok(SuffixTarget::Fn(f));
+            }
+        }
+        for id in candidates {
+            if let Some(&ty) = self.caches.type_names.get(&(self.walk.file, id)) {
+                return Ok(SuffixTarget::Type(ty));
+            }
+            let found = match self.lookup_module(id, false) {
+                crate::names::scope::Lookup::Found(ids) if ids.len() == 1 => Some(ids[0]),
+                crate::names::scope::Lookup::Wait(f) => return Err(Visit::Wait(self.declared_key(f))),
+                _ => None,
+            };
+            if let Some(e) = found {
+                match self.s.entities.get(e).kind {
+                    crate::units::entity::EntityKind::Struct
+                    | crate::units::entity::EntityKind::Enum
+                    | crate::units::entity::EntityKind::Union
+                    | crate::units::entity::EntityKind::Trait => {
+                        let ty = self.s.entities.nominal_type(e, &self.s.types);
+                        self.caches.type_names.insert((self.walk.file, id), ty);
+                        return Ok(SuffixTarget::Type(ty));
+                    }
+                    crate::units::entity::EntityKind::Constant => {
+                        if let Header::Constant(CtValue::Type(ty)) = self.header(e)? {
+                            let ty = *ty;
+                            self.caches.type_names.insert((self.walk.file, id), ty);
+                            return Ok(SuffixTarget::Type(ty));
+                        }
+                    }
+                    _ => {}
+                }
+            } else {
+                let env = self.env();
+                let res = {
+                    let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                    folder.try_ident_resolver(&env, name_node, id)
+                };
+                match res {
+                    Ok(Some(CtValue::Type(ty))) => {
+                        self.caches.type_names.insert((self.walk.file, id), ty);
+                        return Ok(SuffixTarget::Type(ty));
+                    }
+                    Err(crate::comptime::fold::Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                    _ => {}
+                }
+            }
+        }
+        Ok(SuffixTarget::Unknown)
+    }
+
+    /// True when `n` is a `K::Prefix("-")` wrapping a `K::Suffixed(K::Int, _)` whose child was deferred for negation.
+    fn is_neg_suffixed_int(&self, n: NodeId) -> bool {
+        let t = self.tree;
+        if t.kind(n) != K::Prefix {
+            return false;
+        }
+        let Some(op_tok) = t.token(n) else { return false };
+        if self.tokens.get_kind(op_tok) != crate::syntax::Tok::Operator
+            || self.tokens.get_identifier(op_tok) != self.s.common.minus
+        {
+            return false;
+        }
+        let Some(child) = t.nodes(n).next() else { return false };
+        t.kind(child) == K::Suffixed
+            && t.kind(t.child(child, 0)) == K::Int
+            && self.side.state(child) == NodeState::Soft
+    }
+
+    /// Checks `-4i3`, `-128i8`, `-1i1024`: negates the integer literal before fitting the suffix type.
+    fn neg_suffixed_int(&mut self, n: NodeId) -> Visit {
+        let suffixed = self.tree.child(n, 0);
+        let lit = self.tree.child(suffixed, 0);
+        let name = self.tree.child(suffixed, 1);
+        let at = self.tree.token(lit).expect("a literal's token");
+        let neg_val = match self
+            .tokens
+            .value_store
+            .get_int(&self.tokens.get_int_literal(at))
+            .to_i128()
+            .and_then(i128::checked_neg)
+        {
+            Some(v) => Val::Int(v),
+            None => Val::BigInt(n),
+        };
+        match self.resolve_suffix_target(name) {
+            Ok(SuffixTarget::Type(ty)) if ty != self.s.types.deferred() => match self.fit(n, neg_val, ty) {
+                Ok(()) => {
+                    self.side.set(lit, NodeState::Done, Some(ty));
+                    self.side.set(suffixed, NodeState::Done, Some(ty));
+                    Visit::Done(ty)
+                }
+                Err(v) => v,
+            },
+            Err(v) => v,
+            _ => {
+                let help = "a suffix is a type (`5u8`, `5_u3`, `2.5f32`) or a function declared `fn.suffix` (`ms :: fn.suffix(n: i64) -> Duration`, then `2ms`)";
+                self.report(name, Problem::NotASuffix(self.text(name)).help(help))
+            }
+        }
+    }
+
+    /// `5u8`, `5_u3`, `2.5ms`: the literal of the type the suffix names, or given to the `fn.suffix` it names (its one
+    /// parameter's type is what the literal takes; its result is the value's type).
     fn suffixed(&mut self, n: NodeId) -> Visit {
         let (lit, name) = (self.tree.child(n, 0), self.tree.child(n, 1));
         let v = match self.value(lit) {
             Ok(v) => v,
             Err(v) => return v,
         };
-        let id = self.tokens.get_identifier(self.tree.token(name).expect("a suffix"));
-        let found = match self.lookup_module(id, false) {
-            crate::names::scope::Lookup::Found(ids) if ids.len() == 1 => Some(ids[0]),
-            crate::names::scope::Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
-            _ => None,
+        let target = match self.resolve_suffix_target(name) {
+            Ok(t) => t,
+            Err(v) => return v,
         };
-        if let Some(f) = found
-            && self.s.entities.get(f).kind == crate::units::entity::EntityKind::Function(crate::units::entity::Flavour::Suffix)
-        {
-            let h = match self.header(f) {
-                Ok(Header::Function(h)) => h,
-                Ok(_) => return Visit::Error,
-                Err(v) => return v,
-            };
-            let [p] = h.params.as_slice() else {
-                let help = "a suffix function takes the literal as its one parameter: `ms :: fn.suffix(n: i64) -> Duration`";
-                return self.report(name, Problem::NotASuffix(self.text(name)).help(help));
-            };
-            if let Err(v) = self.fit(lit, v, p.ty) {
-                return v;
+        match target {
+            SuffixTarget::Fn(f) => {
+                let h = match self.header(f) {
+                    Ok(Header::Function(h)) => h,
+                    Ok(_) => return Visit::Error,
+                    Err(v) => return v,
+                };
+                let [p] = h.params.as_slice() else {
+                    let help = "a suffix function takes the literal as its one parameter: `ms :: fn.suffix(n: i64) -> Duration`";
+                    return self.report(name, Problem::NotASuffix(self.text(name)).help(help));
+                };
+                if let Err(v) = self.fit(lit, v, p.ty) {
+                    return v;
+                }
+                self.side.resolve(n, side::Resolution::Entity(f));
+                Visit::Done(h.result.unwrap_or(self.unit()))
             }
-            self.side.resolve(n, side::Resolution::Entity(f));
-            return Visit::Done(h.result.unwrap_or(self.unit()));
-        }
-        // a type: the literal is of it
-        match self.fold_type_quiet(name) {
-            Ok(Some(ty)) if ty != self.s.types.deferred() => match self.fit(lit, v, ty) {
-                Ok(()) => Visit::Done(ty),
-                Err(v) => v,
-            },
-            Err(v) => v,
+            SuffixTarget::Type(ty) if ty != self.s.types.deferred() => {
+                // If directly negated (`-4i3`, `-128i8`, `-1i1024`), defer fitting to the enclosing `K::Prefix("-")`
+                // so minimum signed values like `-4i3` / `-128i8` fit cleanly without failing on positive `4` / `128`.
+                if self.tree.kind(lit) == K::Int
+                    && let Some(parent) = self.parent(n)
+                    && self.tree.kind(parent) == K::Prefix
+                    && self.tree.token(parent).is_some_and(|op| {
+                        self.tokens.get_kind(op) == crate::syntax::Tok::Operator
+                            && self.tokens.get_identifier(op) == self.s.common.minus
+                    })
+                {
+                    return Visit::Soft;
+                }
+                match self.fit(lit, v, ty) {
+                    Ok(()) => Visit::Done(ty),
+                    Err(v) => v,
+                }
+            }
             _ => {
-                let help = "a suffix is a type (`5u8`, `2.5f32`) or a function declared `fn.suffix` (`ms :: fn.suffix(n: i64) -> Duration`, then `2ms`)";
+                let help = "a suffix is a type (`5u8`, `5_u3`, `2.5f32`) or a function declared `fn.suffix` (`ms :: fn.suffix(n: i64) -> Duration`, then `2ms`)";
                 self.report(name, Problem::NotASuffix(self.text(name)).help(help))
             }
         }

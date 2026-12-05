@@ -32,6 +32,10 @@ pub struct Scope {
     /// Modules referenced via item imports (`use m.{x}`) or module aliases (`c :: use m`), precomputed for O(|imports|)
     /// extension lookup without scanning all `names`.
     imported_modules: Vec<FileId>,
+    /// Explicit item imports (`use m.{x}`), used to discover imported `fn.ident` resolvers without scanning all names.
+    imported_items: SmallVec<[(FileId, IdentifierId); 4]>,
+    /// `fn.ident` patterned identifier resolvers declared directly in this module.
+    ident_resolvers: SmallVec<[EntityId; 4]>,
     /// Its extensions, each with its members by name: found through the type they extend, not by the module's names.
     extensions: Vec<(EntityId, SmallVec<[(IdentifierId, EntityId); 4]>)>,
     /// 64-bit Bloom mask over all member `IdentifierId`s across `extensions`, skipping modules without `name` in 1 op.
@@ -69,6 +73,16 @@ impl Scope {
     #[inline]
     pub fn imported_modules(&self) -> &[FileId] {
         &self.imported_modules
+    }
+
+    #[inline]
+    pub fn imported_items(&self) -> &[(FileId, IdentifierId)] {
+        &self.imported_items
+    }
+
+    #[inline]
+    pub fn ident_resolvers(&self) -> &[EntityId] {
+        &self.ident_resolvers
     }
 
     #[inline]
@@ -115,6 +129,18 @@ impl Scope {
         }
     }
 
+    pub(crate) fn add_imported_item(&mut self, module: FileId, item: IdentifierId) {
+        if !self.imported_items.contains(&(module, item)) {
+            self.imported_items.push((module, item));
+        }
+    }
+
+    pub(crate) fn add_ident_resolver(&mut self, entity: EntityId) {
+        if !self.ident_resolvers.contains(&entity) {
+            self.ident_resolvers.push(entity);
+        }
+    }
+
     pub(crate) fn mark_has_builtin(&mut self) {
         self.has_builtin = true;
     }
@@ -134,6 +160,9 @@ impl Scope {
             for (_, id) in members.iter_mut() {
                 *id = EntityId::new(id.value() + base);
             }
+        }
+        for id in &mut self.ident_resolvers {
+            *id = EntityId::new(id.value() + base);
         }
     }
 }
@@ -160,6 +189,73 @@ pub enum Offered {
     Private(Visibility),
     Missing { suggestion: Option<String> },
     Wait,
+}
+
+/// Every `fn.ident` patterned identifier resolver visible in `from`, in scope precedence order:
+/// `from`'s own declarations, explicit `use m.{x}` item imports, `use m` globs, and preludes (including their globs).
+pub fn visible_ident_resolvers(
+    sources: &Sources,
+    entities: &Entities,
+    from: FileId,
+) -> Result<SmallVec<[EntityId; 8]>, FileId> {
+    let Some(scope) = sources.get(from).scope.get() else {
+        return Err(from);
+    };
+    let mut out: SmallVec<[EntityId; 8]> = SmallVec::new();
+    let push_if_visible = |out: &mut SmallVec<[EntityId; 8]>, e: EntityId| {
+        if entities.get(e).kind == EntityKind::Function(crate::units::entity::Flavour::Ident)
+            && visible(sources, entities, e, from)
+            && !out.contains(&e)
+        {
+            out.push(e);
+        }
+    };
+    let push_item_imports = |sc: &Scope, out: &mut SmallVec<[EntityId; 8]>| -> Result<(), FileId> {
+        for &(module, item) in sc.imported_items() {
+            let Some(mscope) = sources.get(module).scope.get() else {
+                return Err(module);
+            };
+            if mscope.ident_resolvers().is_empty() {
+                continue;
+            }
+            for &e in mscope.get(item) {
+                push_if_visible(out, e);
+            }
+        }
+        Ok(())
+    };
+    for &e in scope.ident_resolvers() {
+        if !out.contains(&e) {
+            out.push(e);
+        }
+    }
+    push_item_imports(scope, &mut out)?;
+    for &module in scope.globs() {
+        let Some(mscope) = sources.get(module).scope.get() else {
+            return Err(module);
+        };
+        for &e in mscope.ident_resolvers() {
+            push_if_visible(&mut out, e);
+        }
+    }
+    for &prelude in scope.preludes() {
+        let Some(pscope) = sources.get(prelude).scope.get() else {
+            return Err(prelude);
+        };
+        for &e in pscope.ident_resolvers() {
+            push_if_visible(&mut out, e);
+        }
+        push_item_imports(pscope, &mut out)?;
+        for &module in pscope.globs() {
+            let Some(mscope) = sources.get(module).scope.get() else {
+                return Err(module);
+            };
+            for &e in mscope.ident_resolvers() {
+                push_if_visible(&mut out, e);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The name `name` in the module `from` (its own names, then its globs), computing a did-you-mean suggestion on miss.

@@ -136,11 +136,18 @@ impl<'a> Desugarer<'a> {
         match t.kind(n) {
             K::Int => {
                 let at = t.token(n).expect("a literal's token");
-                let v = self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_i128().unwrap_or(0);
-                Ok(self.node(Kind::Int(v), ty, n))
+                match self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_i128() {
+                    Some(v) => Ok(self.node(Kind::Int(v), ty, n)),
+                    None => Ok(self.node(Kind::BigInt(n), ty, n)),
+                }
             }
             K::Prefix => match self.negative(n) {
                 Some(v) => Ok(self.node(Kind::Int(v), ty, n)),
+                None if t.nodes(n).next().is_some_and(|op| t.kind(op) == K::Int)
+                    && t.token(n).is_some_and(|tok| self.tokens.get_identifier(tok) == self.s.common.minus) =>
+                {
+                    Ok(self.node(Kind::BigInt(n), ty, n))
+                }
                 None => Err(self.not_yet(n, "a pattern value that is no integer or `bool` literal")),
             },
             K::Bool => {

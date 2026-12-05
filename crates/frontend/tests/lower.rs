@@ -892,10 +892,11 @@ main :: fn() -> i64 {
     a := 5u8
     s := 3x
     d := 2ms
-    return a.to(i64) + s.by.to(i64) + d.ns
+    d2 := 2_ms
+    return a.to(i64) + s.by.to(i64) + d.ns + d2.ns
 }
 ";
-    assert_eq!(run(src, &[]), Ok(Value::Int(2_000_008)));
+    assert_eq!(run(src, &[]), Ok(Value::Int(4_000_008)));
     let (_, report) = lowered_reporting("main :: fn() -> i32 = 5q\n");
     assert!(report.contains("E311"), "{report}");
 }
@@ -2586,4 +2587,37 @@ main :: fn() -> i64 {
         + (123 + 1)
         + (50 + 43 + 1 + 204 + 305 + 5 + 1007);
     assert_eq!(run(src, &[]).unwrap(), Value::Int(expected));
+}
+
+#[test]
+fn arbitrary_width_int_types_u3_and_i1024_run_end_to_end() {
+    let src = r#"
+use core.base
+use core.ops
+
+main :: fn() -> i64 {
+    a := 1u3
+    b := 5_u3
+    c := a + b
+
+    x := -4i3
+    y := 3_i3
+    z := x + y
+
+    min8 := -128i8
+    hex8 := 0xff_u8
+
+    big1 := 1i1024
+    big2 := 0x1_0000_0000_0000_0000_0000_0000_0000_0000_i1024
+    sum := big1 + big2
+    diff := sum - big2
+
+    w3: usize = intSpec(u3).bits
+    w1024: usize = intSpec(i1024).bits
+
+    return c.to(i64) + z.to(i64) + min8.to(i64) + hex8.to(i64) + diff.to(i64) + w3.to(i64) + w1024.to(i64)
+}
+"#;
+    // c = 6, z = -1, min8 = -128, hex8 = 255, diff = 1, w3 = 3, w1024 = 1024 => 6 - 1 - 128 + 255 + 1 + 3 + 1024 = 1160
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(1160));
 }

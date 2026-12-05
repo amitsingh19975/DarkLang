@@ -97,7 +97,7 @@ fn checked_report<'e>(
         Problem::Mismatch { expected, found } => emitter.error(at, ValueTypeMismatch::diag(expected, found)),
         Problem::NotCallable(name) => emitter.error(at, NotCallable::diag(name)),
         Problem::NotCheckedYet(what) => emitter.error(at, NotCheckedYet::diag(what)),
-        Problem::DoesntFit { value, ty } => emitter.error(at, LiteralDoesntFit::diag(&value.to_string(), ty)),
+        Problem::DoesntFit { value, ty } => emitter.error(at, LiteralDoesntFit::diag(value, ty)),
         Problem::IndexOutOfBounds { index, len } => {
             emitter.error(at, IndexOutOfBounds::diag(&index.to_string(), *len))
         }

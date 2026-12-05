@@ -74,7 +74,7 @@ impl Parser<'_> {
         self.bump();
         // the parameters and the body: one scope
         self.open_scope();
-        let (mut ir, mut syntax) = (false, false);
+        let (mut ir, mut syntax, mut ident) = (false, false, false);
         if self.at(Tok::Dot) && self.glued(self.pos) {
             let vm = self.mark();
             let mut first = true;
@@ -82,6 +82,7 @@ impl Parser<'_> {
                 self.bump();
                 ir |= first && self.at_word(self.w.ir);
                 syntax |= first && self.at_word(self.w.syntax);
+                ident |= first && self.at_word(self.w.ident);
                 first = false;
                 self.name("a flavour name");
             }
@@ -93,6 +94,8 @@ impl Parser<'_> {
             self.ir_params();
         } else if syntax {
             self.syntax_items();
+        } else if ident {
+            self.ident_params();
         } else {
             self.params(false);
         }
@@ -175,6 +178,26 @@ impl Parser<'_> {
         self.bump();
         self.bump();
         self.finish(m, K::Ssa)
+    }
+
+    /// `fn.ident`'s pattern items: string literals (`"i"`, `"x"`) and capture parameters (`$bits: usize`).
+    fn ident_params(&mut self) {
+        let m = self.mark();
+        if !self.at(Tok::LParen) {
+            self.unexpected("`(` and the identifier pattern");
+            self.finish(m, K::Params);
+            return;
+        }
+        self.within(true, |p| {
+            p.list(|p| {
+                if p.at(Tok::StringLiteral) {
+                    p.leaf(K::Str);
+                } else {
+                    p.param(false);
+                }
+            })
+        });
+        self.finish(m, K::Params);
     }
 
     /// `fn.ir`'s parameters: `(%name: [mode] T, ...)` (section 7's `IrParam`).

@@ -334,8 +334,15 @@ impl Declarer<'_> {
         self.scope.add(name, id);
         match kind {
             EntityKind::Import(Import::Compiler) => self.scope.mark_has_builtin(),
-            EntityKind::Import(Import::Item { from, .. } | Import::Module(from)) => {
+            EntityKind::Import(Import::Item { from, item }) => {
                 self.scope.add_imported_module(from);
+                self.scope.add_imported_item(from, item);
+            }
+            EntityKind::Import(Import::Module(from)) => {
+                self.scope.add_imported_module(from);
+            }
+            EntityKind::Function(Flavour::Ident) => {
+                self.scope.add_ident_resolver(id);
             }
             _ => {}
         }
@@ -561,6 +568,8 @@ impl Declarer<'_> {
             Flavour::Suffix
         } else if id == self.common.prefix {
             Flavour::Prefix
+        } else if id == self.common.ident {
+            Flavour::Ident
         } else {
             Flavour::Plain
         }

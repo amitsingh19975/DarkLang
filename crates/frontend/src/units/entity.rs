@@ -63,6 +63,8 @@ pub enum Flavour {
     /// `fn.prefix`: a string prefix (`sql :: fn.prefix(text: str) -> Query`, written `sql"select 1"`): a plain function a
     /// string is given to.
     Prefix,
+    /// `fn.ident`: a patterned identifier resolver (`signedInt :: fn.ident("i", $bits: usize) -> type = SInt(bits)`).
+    Ident,
 }
 
 /// What an import names, as far as its path says without looking into the module.

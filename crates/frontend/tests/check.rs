@@ -2221,3 +2221,98 @@ badCases :: fn() {
         "expected arity mismatch for `$1`:\n{report}"
     );
 }
+
+#[test]
+fn arbitrary_width_int_types_resolve_and_check_ranges() {
+    // Define `i<X>`, `u<X>`, `i<X>x<L>`, and a custom value resolver right in Dark via `fn.ident`!
+    let prelude = r#"
+builtin :: use @compiler(builtin)
+Signedness :: enum {
+    @compiler(Integer.signed) signed,
+    @compiler(Integer.unsigned) unsigned,
+}
+usize :: builtin.index.make(.unsigned)
+SInt :: fn($N: usize, $Lanes: usize = 1) -> type = builtin.integer.make(N, Lanes, .signed)
+UInt :: fn($N: usize, $Lanes: usize = 1) -> type = builtin.integer.make(N, Lanes, .unsigned)
+signedInt :: fn.ident("i", $bits: usize) -> type where bits >= 1 && bits <= 65535 = SInt(bits)
+unsignedInt :: fn.ident("u", $bits: usize) -> type where bits >= 1 && bits <= 65535 = UInt(bits)
+signedVec :: fn.ident("i", $bits: usize, "x", $lanes: usize) -> type where bits >= 1 && bits <= 65535 && lanes >= 1 = SInt(bits, lanes)
+constTen :: fn.ident("TEN_", $k: usize) -> usize where k >= 1 = k * 10
+"#;
+    let ok = format!(
+        "{prelude}\n{}",
+        r#"
+Pair :: struct {
+    flags: u3,
+    wide: i1024,
+}
+
+takeWide :: fn(a: u3, b: i1024) -> u3 = a
+takeVec :: fn(v: i24x4) -> i24x4 = v
+
+f :: fn() -> i32 {
+    a: u3 = 1
+    b := 7u3
+    b2 := 5_u3
+    b3 := 0b101_u3
+    c: i3 = -4
+    c2 := -4i3
+    c3 := -4_i3
+    d: i3 = 3
+    e: u1 = 1
+    g: i1 = -1
+    g2 := -1i1
+    minI8 := -128i8
+    hexU8 := 0xff_u8
+    h: i24 = 8388607
+    maxU128: u128 = 340282366920938463463374607431768211455
+    big: i1024 = 1
+    huge := 0x1_0000_0000_0000_0000_0000_0000_0000_0000i1024
+    huge2 := 0x1_0000_0000_0000_0000_0000_0000_0000_0000_i1024
+    negHuge := -0x1_0000_0000_0000_0000_0000_0000_0000_0000i1024
+    forty: usize = TEN_4
+    p := Pair.{ flags = a, wide = huge }
+    _ = takeWide(p.flags, p.wide)
+    _ = (b, b2, b3, c, c2, c3, d, e, g, g2, minI8, hexU8, h, maxU128, big, huge2, negHuge, forty)
+    // Local variables shadow `fn.ident` resolvers cleanly.
+    i1: i32 = 5
+    u3: i32 = 9
+    _ = u3
+    return i1
+}
+"#
+    );
+    let (_, _, report) = checked(&ok);
+    assert!(report.is_empty(), "expected fn.ident arbitrary-width integer types to check cleanly, got:\n{report}");
+
+    let bad = format!(
+        "{prelude}\n{}",
+        r#"
+badRanges :: fn() {
+    a: u3 = 8
+    b: u3 = -1
+    c: i3 = 4
+    d: i3 = -5
+    e: i1 = 1
+    f: u128 = 0x1_0000_0000_0000_0000_0000_0000_0000_0000
+    g: u256 = -0x1_0000_0000_0000_0000_0000_0000_0000_0000
+    s1 := 8u3
+    s2 := -5i3
+    s3 := -1_u3
+    s4 := 128i8
+    _ = (a, b, c, d, e, f, g, s1, s2, s3, s4)
+}
+badNames :: fn(x: i0, y: u0, z: i08, w: i65536) {
+    _ = (x, y, z, w)
+}
+"#
+    );
+    let (_, _, report) = checked(&bad);
+    assert!(report.contains("`u3` holds 0 to 7"), "{report}");
+    assert!(report.contains("`i3` holds -4 to 3"), "{report}");
+    assert!(report.contains("`i1` holds -1 to 0"), "{report}");
+    assert!(report.contains("`i8` holds -128 to 127"), "{report}");
+    assert!(report.contains("`u128` holds 0 to 340282366920938463463374607431768211455"), "{report}");
+    assert!(report.contains("`u256` holds 0 to 2^256 - 1"), "{report}");
+    assert_eq!(report.matches("E259").count(), 4, "expected 4 E259 errors for i0/u0/i08/i65536:\n{report}");
+}

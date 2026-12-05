@@ -34,6 +34,7 @@ pub struct CommonIds {
     pub operator: IdentifierId,
     pub ir: IdentifierId,
     pub syntax: IdentifierId,
+    pub ident: IdentifierId,
     pub op: IdentifierId,
     pub trait_: IdentifierId,
     // Types, modes, repr words
@@ -155,6 +156,7 @@ impl CommonIds {
             operator: w("operator"),
             ir: w("ir"),
             syntax: w("syntax"),
+            ident: w("ident"),
             op: w("op"),
             trait_: w("trait"),
             self_: w("self"),

@@ -100,9 +100,11 @@ impl<'a> Desugarer<'a> {
             K::Insert => self.desugar_splice(n),
             K::Int => {
                 let at = t.token(n).expect("a literal's token");
-                let value = self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_i128().unwrap_or(0);
                 let ty = self.ty(n)?;
-                Ok(self.node(Kind::Int(value), ty, n))
+                match self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_i128() {
+                    Some(value) => Ok(self.node(Kind::Int(value), ty, n)),
+                    None => Ok(self.node(Kind::BigInt(n), ty, n)),
+                }
             }
             K::Within | K::ArrayType | K::SliceType | K::VecType => {
                 Ok(self.node(Kind::Fold(n), self.s.types.type_type(), n))
@@ -114,6 +116,32 @@ impl<'a> Desugarer<'a> {
                 if let Some(value) = self.negative(n) {
                     let ty = self.ty(n)?;
                     return Ok(self.node(Kind::Int(value), ty, n));
+                }
+                if let Some(operand) = t.nodes(n).next()
+                    && t.token(n).is_some_and(|tok| self.tokens.get_identifier(tok) == self.s.common.minus)
+                {
+                    if t.kind(operand) == K::Int {
+                        let ty = self.ty(n)?;
+                        return Ok(self.node(Kind::BigInt(n), ty, n));
+                    }
+                    // `-4i3`, `-128i8`, `-1i1024`: negated type-suffixed integer literal
+                    if t.kind(operand) == K::Suffixed
+                        && t.kind(t.child(operand, 0)) == K::Int
+                        && matches!(self.side.res(operand), Resolution::None)
+                    {
+                        let ty = self.ty(n)?;
+                        let at = t.token(t.child(operand, 0)).expect("a literal's token");
+                        return match self
+                            .tokens
+                            .value_store
+                            .get_int(&self.tokens.get_int_literal(at))
+                            .to_i128()
+                            .and_then(i128::checked_neg)
+                        {
+                            Some(value) => Ok(self.node(Kind::Int(value), ty, n)),
+                            None => Ok(self.node(Kind::BigInt(n), ty, n)),
+                        };
+                    }
                 }
                 let operands: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
                 self.call_resolved(n, n, &operands)
@@ -432,6 +460,9 @@ impl<'a> Desugarer<'a> {
                 _ => Err(self.not_yet(n, "a global, or a constant that isn't a value, read as a value")),
             },
             Resolution::None => {
+                if ty == self.s.types.type_type() {
+                    return Ok(self.node(Kind::Fold(n), ty, n));
+                }
                 if let Some(id) = self.ident(n) {
                     let is_binder = self.h.params.iter().any(|p| {
                         (p.name == id && matches!(p.kind, ParamKind::Const | ParamKind::Bake))
@@ -439,7 +470,10 @@ impl<'a> Desugarer<'a> {
                     }) || self.s.entities.get(self.me).owner.is_some_and(|ext| {
                         matches!(self.header(ext), Some(Header::Extension { binders, .. }) if binders.contains(&id))
                     });
-                    if is_binder {
+                    if is_binder
+                        || crate::names::scope::visible_ident_resolvers(&self.s.sources, &self.s.entities, self.file)
+                            .is_ok_and(|r| !r.is_empty())
+                    {
                         return Ok(self.node(Kind::Fold(n), ty, n));
                     }
                 }

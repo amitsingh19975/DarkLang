@@ -76,6 +76,7 @@ pub struct Words {
     pub(super) insert: IdentifierId,
     pub(super) ir: IdentifierId,
     pub(super) syntax: IdentifierId,
+    pub(super) ident: IdentifierId,
     pub(super) wildcard: IdentifierId,
     // operator spellings the grammar checks itself (an operator token's payload is its spelling's id)
     pub(super) bar: IdentifierId,
@@ -125,6 +126,7 @@ impl Words {
             insert: w("insert"),
             ir: w("ir"),
             syntax: w("syntax"),
+            ident: w("ident"),
             wildcard: w("_"),
             bar: w("|"),
             bar_bar: w("||"),

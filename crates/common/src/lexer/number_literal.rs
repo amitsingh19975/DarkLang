@@ -36,7 +36,7 @@ impl<'a> NumberLiteral<'a> {
         let mut exponent = None;
         let mut seen_radix_point = false;
         let mut seen_potential_exponent = false;
-        let mut radix_prefix_end = None; // position after 0x / 0b / 0o prefix
+        let mut is_hex = false;
 
         if input.is_empty() || !input.as_bytes()[0].is_ascii_digit() {
             return None;
@@ -48,9 +48,12 @@ impl<'a> NumberLiteral<'a> {
         // Detect 0x / 0b / 0o prefix
         if bytes[0] == b'0' && bytes.len() > 1 {
             match bytes[1] {
-                b'x' | b'X' | b'b' | b'B' | b'o' | b'O' => {
+                b'x' | b'X' => {
                     i = 2;
-                    radix_prefix_end = Some(2);
+                    is_hex = true;
+                }
+                b'b' | b'B' | b'o' | b'O' => {
+                    i = 2;
                 }
                 _ => {}
             }
@@ -60,6 +63,23 @@ impl<'a> NumberLiteral<'a> {
             let c = bytes[i];
 
             if c.is_ascii_alphanumeric() || c == b'_' {
+                // Stop before `_` when it introduces a suffix (`5_u3`, `0xff_u8`, `1_000_usize`, `100_ms`):
+                // `_` followed by an ASCII letter that is not a valid digit/exponent for the current radix.
+                if c == b'_' {
+                    if let Some(&next) = bytes.get(i + 1) {
+                        if next.is_ascii_alphabetic() {
+                            let next_is_hex_digit = is_hex
+                                && !seen_radix_point
+                                && matches!(next, b'a'..=b'f' | b'A'..=b'F');
+                            if !next_is_hex_digit {
+                                break;
+                            }
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
+
                 // Alphabetic that is not a valid digit or exponent marker
                 // = type suffix (i32, u64, f32, f64, i64, usize, …) → stop.
                 //
@@ -71,7 +91,7 @@ impl<'a> NumberLiteral<'a> {
 
                 if c.is_ascii_alphabetic() {
                     let is_hex_digit = matches!(c, b'a'..=b'f' | b'A'..=b'F')
-                        && radix_prefix_end.is_some()
+                        && is_hex
                         && !seen_radix_point;
 
                     let is_exponent_marker = matches!(c, b'e' | b'E' | b'p' | b'P')
