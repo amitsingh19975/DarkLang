@@ -2120,7 +2120,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         is_plain: !g.has_code_params && !g.returns_code,
         has_code_params: g.has_code_params,
         returns_code: g.returns_code,
-        nested_binders: Vec::new(),
+        nested_binders: g.nested_binders.clone(),
         ident_pattern: Box::new([]),
     }))
 }

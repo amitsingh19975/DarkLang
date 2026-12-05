@@ -168,6 +168,9 @@ impl<'a> Checker<'a> {
                 return Ok(Some(self.s.types.intern(Type::Index { signed: false })));
             }
         }
+        if self.header.nested_binders.contains(&id) {
+            return Ok(Some(type_ty));
+        }
         let Some(ext) = self.extension else { return Ok(None) };
         if id == self.s.common.self_type {
             return Ok(Some(type_ty));
@@ -1430,6 +1433,7 @@ impl<'a> Checker<'a> {
             }
             let shadowed = (self.extension.is_some() && id == self.s.common.self_type)
                 || self.header.has_generic_params && self.header.params.iter().any(|p| p.binder == Some(id) || p.name == id)
+                || self.header.nested_binders.contains(&id)
                 || self.extension.is_some_and(|ext| {
                     matches!(self.s.entities.header(ext), Some(Header::Extension { binders, .. }) if binders.contains(&id))
                 });
@@ -1575,6 +1579,18 @@ impl<'a> Checker<'a> {
                 }
                 _ => env.bind(p.name, CtValue::Param { owner: self.me, index: i as u16 }),
             }
+        }
+        for (k, &b) in self.header.nested_binders.iter().enumerate() {
+            let idx = crate::types::header::NESTED_BINDERS + k as u16;
+            let t = match self
+                .instance
+                .as_ref()
+                .and_then(|of| of.binders.get(idx as usize).copied().flatten())
+            {
+                Some(t) => t,
+                None => self.s.types.intern(Type::Param { owner: self.me, index: idx }),
+            };
+            env.bind(b, CtValue::Type(t));
         }
         env
     }

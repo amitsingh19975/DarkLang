@@ -488,6 +488,12 @@ impl<'a> FnCx<'a> {
                 }
             }
         }
+        for (k, &b) in self.h.nested_binders.iter().enumerate() {
+            let idx = (crate::types::header::NESTED_BINDERS + k as u16) as usize;
+            if let Some(Some(t)) = self.inst.binders.get(idx) {
+                env.bind(b, CtValue::Type(*t));
+            }
+        }
         env
     }
 }

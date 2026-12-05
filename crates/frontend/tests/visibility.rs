@@ -884,3 +884,115 @@ main :: fn() -> i64 {
     vm.add_built(&lowered.built).expect("VM load");
     assert_eq!(vm.call(&lowered.roots[0].1, &[]), Ok(Value::Int(372)));
 }
+
+#[test]
+fn allocator_typed_single_element_and_slice_helpers_end_to_end() {
+    let src = "\
+Node :: struct {
+    val: i64,
+    weight: i64,
+}
+
+Empty :: struct {}
+
+main :: fn() -> i64 {
+    ctx := Context.default()
+    total: i64 = 0
+
+    // 1. Single-element `create` + `destroy` via `Dyn(Allocator)` returns 1-word `*Node`
+    match ctx.allocator.create(Node) {
+        .some(p) => {
+            unsafe {
+                p.write(Node.{ val = 10, weight = 20 })
+                total += p.*.val + p.*.weight
+                ctx.allocator.destroy(p)
+            }
+        },
+        .none => {},
+    }
+
+    // 2. Single-element `new` + `destroy` via `Dyn(Allocator)`
+    match ctx.allocator.new(Node.{ val = 15, weight = 25 }) {
+        .some(p) => {
+            unsafe {
+                total += p.*.val + p.*.weight
+                ctx.allocator.destroy(p)
+            }
+        },
+        .none => {},
+    }
+
+    // 3. Slice `allocSlice` + `freeSlice` via `Dyn(Allocator)`
+    match ctx.allocator.allocSlice(i64, 3) {
+        .some(xs) => {
+            unsafe {
+                xs.writeUninit(0, 100)
+                xs.writeUninit(1, 200)
+                xs.writeUninit(2, 300)
+            }
+            total += xs[0] + xs[1] + xs[2]
+            unsafe { ctx.allocator.freeSlice(xs) }
+        },
+        .none => {},
+    }
+
+    // 4. Zero-sized types do not allocate or trap on destroy/freeSlice
+    match ctx.allocator.create(Empty) {
+        .some(ep) => { unsafe { ctx.allocator.destroy(ep) } },
+        .none => {},
+    }
+    match ctx.allocator.allocSlice(Empty, 5) {
+        .some(es) => {
+            total += es.len().to(i64)
+            unsafe { ctx.allocator.freeSlice(es) }
+        },
+        .none => {},
+    }
+
+    // 5. Concrete `HeapAllocator` directly via `extend $A where Allocator(A)`
+    h := HeapAllocator.{}
+    match h.new(Node.{ val = 7, weight = 8 }) {
+        .some(q) => {
+            unsafe {
+                n := q.read()
+                total += n.val + n.weight
+                h.destroy(q)
+            }
+        },
+        .none => {},
+    }
+
+    return total
+}
+";
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    let std_pkg = fe.add_package("std");
+    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core"))).unwrap();
+    fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std"))).unwrap();
+    fe.set_workspace(Workspace::core(core));
+    let app = fe.add_package("app");
+    let main_file = fe.add_file(app, "main.dk", src);
+    let imp = fe.key(UnitId::File(main_file), FileStage::Imported);
+    assert!(matches!(fe.run(&[imp]), Outcome::Done));
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let ent = fe.session.entities.get(e);
+            ent.file == main_file
+                && matches!(ent.kind, EntityKind::Function(_))
+                && ent.name.is_some_and(|n| fe.session.stores.identifiers().get(n) == "main")
+        })
+        .expect("main");
+    let lowered = lower(&mut fe, &[main]).unwrap_or_else(|e| panic!("{e}\n{}", consumer.take()));
+    let report = consumer.take();
+    assert!(report.is_empty(), "unexpected diagnostics:\n{report}");
+
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&lowered.built).expect("VM load");
+    // 10 + 20 + 15 + 25 + 100 + 200 + 300 + 5 + 7 + 8 = 690
+    assert_eq!(vm.call(&lowered.roots[0].1, &[]), Ok(Value::Int(690)));
+    assert!(vm.leak_report().is_clean(), "{}", vm.leak_report().render());
+}

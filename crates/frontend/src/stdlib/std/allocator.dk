@@ -7,7 +7,8 @@
 use core.base
 use core.loc.{ Loc }
 use core.option.{ Option }
-use core.reflection
+use core.ptr.{ Ptr }
+use core.reflection.{ sizeOf }
 use core.slice.{ Slice }
 use core.dyn.{ Dyn }
 
@@ -135,9 +136,72 @@ Allocator :: trait {
 }
 
 extend Dyn(Allocator) {
+    /// Allocates uninitialized space for a single value of type `T`, returning a 1-word `*T` (`Ptr(T)`).
+    ///
+    /// For zero-sized types (`sizeOf(T) == 0`), returns a dangling aligned pointer without invoking `alloc`.
+    create :: fn(inout self, $T: type, at: Loc = #loc) -> Option(Ptr(T)) {
+        sz := sizeOf(T)
+        if sz == 0 {
+            return .some(Ptr(T).dangling())
+        }
+        match self.alloc(sz, Align.of(T), at) {
+            .some(buf) => { return .some(buf.asPtr().cast(T)) },
+            .none => { return .none },
+        }
+    }
+
+    /// Allocates space for a single value of type `T` and initializes it with [`value`], returning `*T`.
+    new :: fn(inout self, value: $T, at: Loc = #loc) -> Option(Ptr(T)) {
+        match self.create(T, at) {
+            .some(p) => {
+                unsafe { p.write(value) }
+                return .some(p)
+            },
+            .none => { return .none },
+        }
+    }
+
+    /// Frees a single element pointer [`ptr`] previously allocated with [`create`] or [`new`].
+    ///
+    /// > [!SAFETY]
+    /// > [`ptr`] must have been allocated from this allocator with the same type `T` and not yet freed.
+    @unsafe
+    destroy :: fn(inout self, ptr: Ptr($T)) {
+        sz := sizeOf(T)
+        if sz == 0 {
+            return
+        }
+        buf := unsafe { Slice(u8).fromRaw(ptr.cast(u8), sz) }
+        self.free(buf, Align.of(T))
+    }
+
+    /// Allocates an uninitialized slice of [`n`] elements of type `T` (`[]T`), preserving `memref<?xT>` provenance.
+    allocSlice :: fn(inout self, $T: type, n: usize, at: Loc = #loc) -> move Option([]T) {
+        sz := sizeOf(T)
+        if n == 0 || sz == 0 {
+            return .some(unsafe { Slice(T).fromRaw(Ptr(T).dangling(), n) })
+        }
+        match self.alloc(n * sz, Align.of(T), at) {
+            .some(buf) => { return .some(buf.cast(T)) },
+            .none => { return .none },
+        }
+    }
+
+    /// Frees a slice [`buf`] previously allocated with [`allocSlice`].
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must have been allocated from this allocator with the same element type `T` and length.
+    @unsafe
+    freeSlice :: fn(inout self, buf: move Slice($T)) {
+        if buf.len() == 0 || sizeOf(T) == 0 {
+            return
+        }
+        self.free(buf.asBytes(), Align.of(T))
+    }
+
     /// Fallback resize helper for allocators without in-place growth: allocates, copies, and frees [`buf`].
     resizeByCopy :: fn(inout self, buf: move []u8, newSize: usize, align: Align, at: Loc) -> move ([]u8, bool) {
-        if self.alloc(newSize, align, at = at) is .some(dst) {
+        if self.alloc(newSize, align, at) is .some(dst) {
             n := if buf.len() < newSize { buf.len() } else { newSize }
             for i in 0..n {
                 unsafe { dst.writeUninit(i, buf[i]) }
@@ -146,6 +210,69 @@ extend Dyn(Allocator) {
             return (dst, true)
         }
         return (buf, false)
+    }
+}
+
+extend $A where Allocator(A) {
+    /// Allocates uninitialized space for a single value of type `T`, returning a 1-word `*T` (`Ptr(T)`).
+    create :: fn(inout self, $T: type, at: Loc = #loc) -> Option(Ptr(T)) {
+        sz := sizeOf(T)
+        if sz == 0 {
+            return .some(Ptr(T).dangling())
+        }
+        match self.alloc(sz, Align.of(T), at) {
+            .some(buf) => { return .some(buf.asPtr().cast(T)) },
+            .none => { return .none },
+        }
+    }
+
+    /// Allocates space for a single value of type `T` and initializes it with [`value`], returning `*T`.
+    new :: fn(inout self, value: $T, at: Loc = #loc) -> Option(Ptr(T)) {
+        match self.create(T, at) {
+            .some(p) => {
+                unsafe { p.write(value) }
+                return .some(p)
+            },
+            .none => { return .none },
+        }
+    }
+
+    /// Frees a single element pointer [`ptr`] previously allocated with [`create`] or [`new`].
+    ///
+    /// > [!SAFETY]
+    /// > [`ptr`] must have been allocated from this allocator with the same type `T` and not yet freed.
+    @unsafe
+    destroy :: fn(inout self, ptr: Ptr($T)) {
+        sz := sizeOf(T)
+        if sz == 0 {
+            return
+        }
+        buf := unsafe { Slice(u8).fromRaw(ptr.cast(u8), sz) }
+        self.free(buf, Align.of(T))
+    }
+
+    /// Allocates an uninitialized slice of [`n`] elements of type `T` (`[]T`), preserving `memref<?xT>` provenance.
+    allocSlice :: fn(inout self, $T: type, n: usize, at: Loc = #loc) -> move Option([]T) {
+        sz := sizeOf(T)
+        if n == 0 || sz == 0 {
+            return .some(unsafe { Slice(T).fromRaw(Ptr(T).dangling(), n) })
+        }
+        match self.alloc(n * sz, Align.of(T), at) {
+            .some(buf) => { return .some(buf.cast(T)) },
+            .none => { return .none },
+        }
+    }
+
+    /// Frees a slice [`buf`] previously allocated with [`allocSlice`].
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must have been allocated from this allocator with the same element type `T` and length.
+    @unsafe
+    freeSlice :: fn(inout self, buf: move Slice($T)) {
+        if buf.len() == 0 || sizeOf(T) == 0 {
+            return
+        }
+        self.free(buf.asBytes(), Align.of(T))
     }
 }
 
