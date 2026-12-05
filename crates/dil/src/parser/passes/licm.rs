@@ -465,15 +465,15 @@ fn loop_bounds(module: &Module, ctx: &Context, l: OpId, body: crate::parser::ir:
 /// What a loop-dependent `index` expression represents relative to the loop's induction variable `iv`.
 #[derive(Clone, Copy)]
 enum IvExpr {
-    /// `iv + offset` (`offset >= 0`).
-    PlusConst(i64),
+    /// `iv + base? + offset` (`offset >= 0`, `base` loop-invariant when present).
+    Plus { base: Option<ValueId>, offset: i64 },
     /// `(bound - 1) - iv` (reversed 1D indexing, e.g. `Rev` adapter).
     RevFrom(ValueId),
 }
 
 fn match_iv_expr(module: &Module, ctx: &Context, v: ValueId, iv: ValueId, l: OpId) -> Option<IvExpr> {
     if v == iv {
-        return Some(IvExpr::PlusConst(0));
+        return Some(IvExpr::Plus { base: None, offset: 0 });
     }
     let ValueDef::OpResult { op } = module.value(v).def else {
         return None;
@@ -489,21 +489,35 @@ fn match_iv_expr(module: &Module, ctx: &Context, v: ValueId, iv: ValueId, l: OpI
             let (a, b) = (d.operands[0].value, d.operands[1].value);
             if let Some(c) = m.const_int(b).and_then(|i| i64::try_from(i).ok())
                 && c >= 0
-                && let Some(IvExpr::PlusConst(prev)) = match_iv_expr(module, ctx, a, iv, l)
+                && let Some(IvExpr::Plus { base, offset }) = match_iv_expr(module, ctx, a, iv, l)
             {
-                return prev.checked_add(c).map(IvExpr::PlusConst);
+                return offset.checked_add(c).map(|o| IvExpr::Plus { base, offset: o });
             }
             if let Some(c) = m.const_int(a).and_then(|i| i64::try_from(i).ok())
                 && c >= 0
-                && let Some(IvExpr::PlusConst(prev)) = match_iv_expr(module, ctx, b, iv, l)
+                && let Some(IvExpr::Plus { base, offset }) = match_iv_expr(module, ctx, b, iv, l)
             {
-                return prev.checked_add(c).map(IvExpr::PlusConst);
+                return offset.checked_add(c).map(|o| IvExpr::Plus { base, offset: o });
+            }
+            // Loop-invariant dynamic base + iv (+ const): e.g. `row_offset + j` or `start + i + 1`
+            if !inside(module, b, l)
+                && let Some(IvExpr::Plus { base: None, offset }) = match_iv_expr(module, ctx, a, iv, l)
+            {
+                return Some(IvExpr::Plus { base: Some(b), offset });
+            }
+            if !inside(module, a, l)
+                && let Some(IvExpr::Plus { base: None, offset }) = match_iv_expr(module, ctx, b, iv, l)
+            {
+                return Some(IvExpr::Plus { base: Some(a), offset });
             }
             None
         }
         "arith.subi" if d.operands.len() == 2 => {
             let (a, b) = (d.operands[0].value, d.operands[1].value);
-            if matches!(match_iv_expr(module, ctx, b, iv, l), Some(IvExpr::PlusConst(0))) {
+            if matches!(
+                match_iv_expr(module, ctx, b, iv, l),
+                Some(IvExpr::Plus { base: None, offset: 0 })
+            ) {
                 // `((bound - 1) - iv)`
                 if let ValueDef::OpResult { op: a_op } = module.value(a).def {
                     let ad = module.op(a_op);
@@ -520,6 +534,107 @@ fn match_iv_expr(module: &Module, ctx: &Context, v: ValueId, iv: ValueId, l: OpI
         }
         _ => None,
     }
+}
+
+/// Extracts a single constant position index from `llvm.extractvalue %p[k]`.
+fn extractvalue_single_pos(module: &Module, ctx: &Context, op: OpId) -> Option<i64> {
+    use crate::parser::ir::attr::AttrValue;
+    let m = Matchers::new(module, ctx);
+    let pos = m.attr(op, "position")?;
+    let int_of = |a: &AttrValue| match a {
+        AttrValue::Int(id, _) => module.get_int(*id).and_then(|v| i64::try_from(v).ok()),
+        _ => None,
+    };
+    match pos {
+        AttrValue::DenseArray { values, .. } | AttrValue::List(values, _) if values.len() == 1 => {
+            int_of(&values[0])
+        }
+        other => int_of(other),
+    }
+}
+
+/// Matches `cond = !overflow(llvm.intr.uadd.with.overflow %iv_arg, %inv_arg)` for an unsigned
+/// addition of `bounds.iv` and a loop-invariant value `inv_arg`.
+/// Returns `(xori_op, extract_op, uadd_op, inv_arg, pair_val, pair_ty, elem_ty, iv_is_lhs)`.
+struct UaddOverflowMatch {
+    xori_op: OpId,
+    extract_op: OpId,
+    uadd_op: OpId,
+    inv_arg: ValueId,
+    pair_val: ValueId,
+    pair_ty: crate::parser::ir::ids::TypeId,
+    elem_ty: crate::parser::ir::ids::TypeId,
+    iv_val: ValueId,
+}
+
+fn match_uadd_overflow_ok(
+    module: &Module,
+    ctx: &Context,
+    cond: ValueId,
+    iv: ValueId,
+    l: OpId,
+) -> Option<UaddOverflowMatch> {
+    let ValueDef::OpResult { op: xori_op } = module.value(cond).def else {
+        return None;
+    };
+    let xd = module.op(xori_op);
+    if module.get_string(xd.name) != "arith.xori" || xd.operands.len() != 2 {
+        return None;
+    }
+    let m = Matchers::new(module, ctx);
+    let flag_val = if m.const_int(xd.operands[1].value) == Some(1) {
+        xd.operands[0].value
+    } else if m.const_int(xd.operands[0].value) == Some(1) {
+        xd.operands[1].value
+    } else {
+        return None;
+    };
+    let ValueDef::OpResult { op: extract_op } = module.value(flag_val).def else {
+        return None;
+    };
+    let ed = module.op(extract_op);
+    if module.get_string(ed.name) != "llvm.extractvalue"
+        || ed.operands.len() != 1
+        || extractvalue_single_pos(module, ctx, extract_op) != Some(1)
+    {
+        return None;
+    }
+    let pair_val = ed.operands[0].value;
+    let ValueDef::OpResult { op: uadd_op } = module.value(pair_val).def else {
+        return None;
+    };
+    let ud = module.op(uadd_op);
+    if module.get_string(ud.name) != "llvm.intr.uadd.with.overflow" || ud.operands.len() != 2 {
+        return None;
+    }
+    let (a, b) = (ud.operands[0].value, ud.operands[1].value);
+    let elem_ty = module.value(a).ty;
+    let pair_ty = module.value(pair_val).ty;
+    let (iv_val, inv_arg) = if matches!(
+        match_iv_expr(module, ctx, a, iv, l),
+        Some(IvExpr::Plus { base: None, offset: 0 })
+    ) && !inside(module, b, l)
+    {
+        (a, b)
+    } else if matches!(
+        match_iv_expr(module, ctx, b, iv, l),
+        Some(IvExpr::Plus { base: None, offset: 0 })
+    ) && !inside(module, a, l)
+    {
+        (b, a)
+    } else {
+        return None;
+    };
+    Some(UaddOverflowMatch {
+        xori_op,
+        extract_op,
+        uadd_op,
+        inv_arg,
+        pair_val,
+        pair_ty,
+        elem_ty,
+        iv_val,
+    })
 }
 
 /// True if an earlier op in `body` may perform an observable external side effect (such as I/O),
@@ -547,6 +662,15 @@ fn has_prior_observable_effect(
                     | "llvm.load"
                     | "llvm.store"
                     | "llvm.alloca"
+                    | "llvm.getelementptr"
+                    | "llvm.extractvalue"
+                    | "llvm.insertvalue"
+                    | "llvm.intr.uadd.with.overflow"
+                    | "llvm.intr.usub.with.overflow"
+                    | "llvm.intr.umul.with.overflow"
+                    | "llvm.intr.sadd.with.overflow"
+                    | "llvm.intr.ssub.with.overflow"
+                    | "llvm.intr.smul.with.overflow"
                     | "scf.yield"
                     | "affine.yield"
             )
@@ -717,7 +841,219 @@ fn hoist_bounds_asserts(
             }
         }
 
-        // Inspect `inner_cond = arith.cmpi ult, %lhs, %rhs`.
+        // Helper: computes the maximum induction value reached by `l` (assuming `lo slt ub`),
+        // exact for both `step == 1` (`ub - 1`) and `step > 1` (`lo + ((ub - 1 - lo) / step) * step`).
+        let compute_max_iv = |ed: &mut Editor<'_>, ty: TypeId| -> ValueId {
+            let ub_v = bound_value(ed, bounds.ub, ty);
+            let one_v = make_const(ed, 1, ty);
+            let ub_m1_op = ed.create_op_before(ctx, l, "arith.subi", &[ub_v, one_v], &[ty], &[]);
+            let ub_m1 = ed.module().op(ub_m1_op).results[0].0;
+            if bounds.step == 1 {
+                return ub_m1;
+            }
+            let lo_v = bound_value(ed, bounds.lb, ty);
+            let span_op = ed.create_op_before(ctx, l, "arith.subi", &[ub_m1, lo_v], &[ty], &[]);
+            let span = ed.module().op(span_op).results[0].0;
+            let step_v = make_const(ed, bounds.step, ty);
+            let trips_op = ed.create_op_before(ctx, l, "arith.divui", &[span, step_v], &[ty], &[]);
+            let trips = ed.module().op(trips_op).results[0].0;
+            let delta_op = ed.create_op_before(ctx, l, "arith.muli", &[trips, step_v], &[ty], &[]);
+            let delta = ed.module().op(delta_op).results[0].0;
+            let max_op = ed.create_op_before(ctx, l, "arith.addi", &[lo_v, delta], &[ty], &[]);
+            ed.module().op(max_op).results[0].0
+        };
+        let apply_no_wrap = |ed: &mut Editor<'_>, check: ValueId, ty: TypeId| -> ValueId {
+            if matches!(bounds.lb, LoopBound::Const(lo) if lo >= 0) {
+                return check;
+            }
+            let lo_v = bound_value(ed, bounds.lb, ty);
+            let ub_v = bound_value(ed, bounds.ub, ty);
+            let no_wrap = make_cmp(ed, "ult", lo_v, ub_v);
+            let both_op = ed.create_op_before(ctx, l, "arith.andi", &[no_wrap, check], &[i1_ty], &[]);
+            ed.module().op(both_op).results[0].0
+        };
+
+        // Case 1: Unsigned overflow assert on `iv + inv` (`!overflow(llvm.intr.uadd.with.overflow iv, inv)`).
+        if let Some(ov) = match_uadd_overflow_ok(ed.module(), ctx, inner_cond, bounds.iv, l) {
+            let elem_bits: Option<u32> = match ctx.get_type(ov.elem_ty.base()) {
+                Some(Type::Integer(b)) if (1..=64).contains(b) => Some(*b),
+                Some(Type::Index) => Some(ed.module().target.pointer_width()),
+                _ => None,
+            };
+            let inv_const = Matchers::new(ed.module(), ctx).const_int(ov.inv_arg);
+            let always_ok = match (bounds.lb, bounds.ub, inv_const, elem_bits) {
+                (LoopBound::Const(lo), LoopBound::Const(hi), Some(c), Some(bits))
+                    if lo >= 0 && c >= 0 =>
+                {
+                    if hi <= lo {
+                        true
+                    } else {
+                        let max_val: u128 = if bits == 64 { u64::MAX as u128 } else { (1u128 << bits) - 1 };
+                        let last = (hi - 1) as u128;
+                        last.saturating_add(c as u128) <= max_val
+                    }
+                }
+                _ => false,
+            };
+            if always_ok {
+                ed.erase_op(op);
+                if cond != inner_cond
+                    && let ValueDef::OpResult { op: or_op } = ed.module().value(cond).def
+                    && ed.module().ops.contains(or_op)
+                    && !ed.uses().has_uses(cond)
+                {
+                    ed.erase_op(or_op);
+                }
+                if ed.module().ops.contains(ov.xori_op) && !ed.uses().has_uses(inner_cond) {
+                    ed.erase_op(ov.xori_op);
+                }
+                if ed.module().ops.contains(ov.extract_op) {
+                    let fval = ed.module().op(ov.extract_op).results[0].0;
+                    if !ed.uses().has_uses(fval) {
+                        ed.erase_op(ov.extract_op);
+                    }
+                }
+                if ed.module().ops.contains(ov.uadd_op) && !ed.uses().has_uses(ov.pair_val) {
+                    ed.erase_op(ov.uadd_op);
+                }
+                moved += 1;
+                continue;
+            }
+            // Level 2: hoist `uadd.with.overflow(max_iv, inv)` before `l`.
+            let wrapped_val: Option<ValueId> = {
+                let m = ed.module();
+                m.op(op)
+                    .operands
+                    .iter()
+                    .skip(1)
+                    .map(|u| u.value)
+                    .find(|&v| {
+                        if let ValueDef::OpResult { op: dop } = m.value(v).def {
+                            let dd = m.op(dop);
+                            m.get_string(dd.name) == "llvm.extractvalue"
+                                && dd.operands.first().is_some_and(|u| u.value == ov.pair_val)
+                                && extractvalue_single_pos(m, ctx, dop) == Some(0)
+                        } else {
+                            false
+                        }
+                    })
+            };
+            let extras_hoistable = extras_invariant || {
+                let m = ed.module();
+                m.op(op).operands.iter().skip(1).all(|u| {
+                    !inside(m, u.value, l)
+                        || u.value == bounds.iv
+                        || u.value == ov.iv_val
+                        || wrapped_val == Some(u.value)
+                })
+            };
+            if extras_hoistable
+                && elem_bits.is_some()
+                && !has_prior_observable_effect(ed.module(), ctx, body, op, pure)
+            {
+                ed.set_loc(loc);
+                let max_iv = compute_max_iv(ed, ov.elem_ty);
+                let pair_op = ed.create_op_before(
+                    ctx,
+                    l,
+                    "llvm.intr.uadd.with.overflow",
+                    &[max_iv, ov.inv_arg],
+                    &[ov.pair_ty],
+                    &[],
+                );
+                let max_pair = ed.module().op(pair_op).results[0].0;
+                let pos1_id = ed.module().intern_int(1);
+                let pos1_attr = ctx.intern_attr(AttrValue::DenseArray {
+                    elem: ctx.intern_type(Type::Integer(64)),
+                    values: vec![AttrValue::Int(pos1_id, TokenSpanIndex::INVALID)],
+                    span: TokenSpanIndex::INVALID,
+                });
+                let flag_op = ed.create_op_before(
+                    ctx,
+                    l,
+                    "llvm.extractvalue",
+                    &[max_pair],
+                    &[i1_ty],
+                    &[("position", pos1_attr)],
+                );
+                let flag_v = ed.module().op(flag_op).results[0].0;
+                let one_i1 = make_const(ed, 1, i1_ty);
+                let ok_op = ed.create_op_before(ctx, l, "arith.xori", &[flag_v, one_i1], &[i1_ty], &[]);
+                let ok_v = ed.module().op(ok_op).results[0].0;
+                if let Some(wv) = wrapped_val {
+                    let pos0_id = ed.module().intern_int(0);
+                    let pos0_attr = ctx.intern_attr(AttrValue::DenseArray {
+                        elem: ctx.intern_type(Type::Integer(64)),
+                        values: vec![AttrValue::Int(pos0_id, TokenSpanIndex::INVALID)],
+                        span: TokenSpanIndex::INVALID,
+                    });
+                    let sum_op = ed.create_op_before(
+                        ctx,
+                        l,
+                        "llvm.extractvalue",
+                        &[max_pair],
+                        &[ov.elem_ty],
+                        &[("position", pos0_attr)],
+                    );
+                    let max_sum = ed.module().op(sum_op).results[0].0;
+                    let n_ops = ed.module().op(op).operands.len();
+                    for k in 1..n_ops {
+                        let v = ed.module().op(op).operands[k].value;
+                        if v == bounds.iv || v == ov.iv_val {
+                            ed.set_operand(op, k, max_iv);
+                        } else if v == wv {
+                            ed.set_operand(op, k, max_sum);
+                        }
+                    }
+                } else if !extras_invariant {
+                    let n_ops = ed.module().op(op).operands.len();
+                    for k in 1..n_ops {
+                        let v = ed.module().op(op).operands[k].value;
+                        if v == bounds.iv || v == ov.iv_val {
+                            ed.set_operand(op, k, max_iv);
+                        }
+                    }
+                }
+                let ok_no_wrap = apply_no_wrap(ed, ok_v, ov.elem_ty);
+                let mut hoisted_cond = guard_by_runs(ed, ok_no_wrap);
+                for g in or_guards.into_iter().rev() {
+                    let or_op = ed.create_op_before(ctx, l, "arith.ori", &[g, hoisted_cond], &[i1_ty], &[]);
+                    hoisted_cond = ed.module().op(or_op).results[0].0;
+                }
+                ed.set_operand(op, 0, hoisted_cond);
+                ed.move_before(op, l);
+                if cond != inner_cond
+                    && let ValueDef::OpResult { op: or_op } = ed.module().value(cond).def
+                    && ed.module().ops.contains(or_op)
+                    && !ed.uses().has_uses(cond)
+                {
+                    ed.erase_op(or_op);
+                }
+                if ed.module().ops.contains(ov.xori_op) && !ed.uses().has_uses(inner_cond) {
+                    ed.erase_op(ov.xori_op);
+                }
+                if ed.module().ops.contains(ov.extract_op) {
+                    let fval = ed.module().op(ov.extract_op).results[0].0;
+                    if !ed.uses().has_uses(fval) {
+                        ed.erase_op(ov.extract_op);
+                    }
+                }
+                if let Some(wv) = wrapped_val
+                    && let ValueDef::OpResult { op: wop } = ed.module().value(wv).def
+                    && ed.module().ops.contains(wop)
+                    && !ed.uses().has_uses(wv)
+                {
+                    ed.erase_op(wop);
+                }
+                if ed.module().ops.contains(ov.uadd_op) && !ed.uses().has_uses(ov.pair_val) {
+                    ed.erase_op(ov.uadd_op);
+                }
+                moved += 1;
+                continue;
+            }
+        }
+
+        // Case 2: Bounds check `inner_cond = arith.cmpi ult, %lhs, %rhs`.
         let cmp_info = {
             let module = ed.module();
             let ValueDef::OpResult { op: cmp_op } = module.value(inner_cond).def else {
@@ -750,31 +1086,26 @@ fn hoist_bounds_asserts(
             continue;
         };
 
-        // Only unsigned index bounds (`lb >= 0`, `step == 1` for hoisting; any `step > 0` for tautology).
-        let LoopBound::Const(lo) = bounds.lb else {
-            continue;
-        };
-        if lo < 0 {
-            continue;
-        }
-
         // Level 1: Tautology elimination (always 100% sound — check can NEVER fail!).
-        let always_true = match iv_expr {
-            IvExpr::PlusConst(0) => match (bounds.ub, rhs_const) {
-                (LoopBound::Value(ub_v), _) if ub_v == rhs => true,
-                (LoopBound::Const(hi), Some(r)) if hi <= r => true,
-                _ => false,
-            },
-            IvExpr::RevFrom(rev_bound) if lo == 0 && rev_bound == rhs => match (bounds.ub, rhs_const) {
-                (LoopBound::Value(ub_v), _) if ub_v == rhs => true,
-                (LoopBound::Const(hi), Some(r)) if hi <= r => true,
-                _ => false,
-            },
+        let always_true = match (bounds.lb, iv_expr) {
+            (LoopBound::Const(lo), IvExpr::Plus { base: None, offset: 0 }) if lo >= 0 => {
+                match (bounds.ub, rhs_const) {
+                    (LoopBound::Value(ub_v), _) if ub_v == rhs => true,
+                    (LoopBound::Const(hi), Some(r)) if hi <= r => true,
+                    _ => false,
+                }
+            }
+            (LoopBound::Const(0), IvExpr::RevFrom(rev_bound)) if rev_bound == rhs => {
+                match (bounds.ub, rhs_const) {
+                    (LoopBound::Value(ub_v), _) if ub_v == rhs => true,
+                    (LoopBound::Const(hi), Some(r)) if hi <= r => true,
+                    _ => false,
+                }
+            }
             _ => false,
         };
         if always_true {
             ed.erase_op(op);
-            // Clean up dead `arith.ori` / `arith.cmpi` ops if they were only feeding this `cf.assert`.
             if cond != inner_cond
                 && let ValueDef::OpResult { op: or_op } = ed.module().value(cond).def
                 && ed.module().ops.contains(or_op)
@@ -789,13 +1120,10 @@ fn hoist_bounds_asserts(
             continue;
         }
 
-        // Level 2: Hoist `iv + offset < rhs` (`step == 1`) before the loop!
-        let IvExpr::PlusConst(offset) = iv_expr else {
+        // Level 2: Hoist `iv + base? + offset < rhs` (`step >= 1`, constant or dynamic `lb`) before `l`!
+        let IvExpr::Plus { base, offset } = iv_expr else {
             continue;
         };
-        // Extra operands on `cf.assert` (e.g. power-assert message/label values) may reference
-        // loop-invariant values, `bounds.iv`, or `lhs` (`iv + offset`), which are rewritten to
-        // their last-iteration bound (`ub - 1` / `ub - 1 + offset`) when hoisted before the loop.
         let hoistable_extras = extras_invariant || {
             let m = ed.module();
             m.op(op)
@@ -804,26 +1132,36 @@ fn hoist_bounds_asserts(
                 .skip(1)
                 .all(|u| !inside(m, u.value, l) || u.value == bounds.iv || u.value == lhs)
         };
-        if bounds.step != 1
-            || !hoistable_extras
-            || has_prior_observable_effect(ed.module(), ctx, body, op, pure)
-        {
+        if !hoistable_extras || has_prior_observable_effect(ed.module(), ctx, body, op, pure) {
             continue;
         }
 
         ed.set_loc(loc);
-        let ub_v = bound_value(ed, bounds.ub, rhs_ty);
+        let fast_unit_zero_lo =
+            bounds.step == 1 && matches!(bounds.lb, LoopBound::Const(0)) && base.is_none();
+        let max_iv_for_extras = if !extras_invariant || !fast_unit_zero_lo {
+            Some(compute_max_iv(ed, rhs_ty))
+        } else {
+            None
+        };
         if !extras_invariant {
-            let one_idx = make_const(ed, 1, rhs_ty);
-            let max_iv_op = ed.create_op_before(ctx, l, "arith.subi", &[ub_v, one_idx], &[rhs_ty], &[]);
-            let max_iv = ed.module().op(max_iv_op).results[0].0;
-            let max_lhs = if offset == 0 {
-                max_iv
-            } else {
+            let max_iv = max_iv_for_extras.unwrap();
+            let mut max_lhs = max_iv;
+            if let Some(base_v) = base {
+                let b_cast = if ed.module().value(base_v).ty == rhs_ty {
+                    base_v
+                } else {
+                    let c = ed.create_op_before(ctx, l, "arith.index_castui", &[base_v], &[rhs_ty], &[]);
+                    ed.module().op(c).results[0].0
+                };
+                let add_op = ed.create_op_before(ctx, l, "arith.addi", &[max_lhs, b_cast], &[rhs_ty], &[]);
+                max_lhs = ed.module().op(add_op).results[0].0;
+            }
+            if offset != 0 {
                 let off_v = make_const(ed, offset, rhs_ty);
-                let add_op = ed.create_op_before(ctx, l, "arith.addi", &[max_iv, off_v], &[rhs_ty], &[]);
-                ed.module().op(add_op).results[0].0
-            };
+                let add_op = ed.create_op_before(ctx, l, "arith.addi", &[max_lhs, off_v], &[rhs_ty], &[]);
+                max_lhs = ed.module().op(add_op).results[0].0;
+            }
             let n_ops = ed.module().op(op).operands.len();
             for k in 1..n_ops {
                 let v = ed.module().op(op).operands[k].value;
@@ -834,16 +1172,12 @@ fn hoist_bounds_asserts(
                 }
             }
         }
-        let mut hoisted_cond = if offset == 0 {
-            let ub_le_rhs = make_cmp(ed, "ule", ub_v, rhs);
-            if lo == 0 {
-                // When `lo == 0`, if `ub == 0` (0 iterations), `0 <= rhs` (`ule`) is already true!
-                ub_le_rhs
-            } else {
-                guard_by_runs(ed, ub_le_rhs)
-            }
-        } else {
-            // Overflow-safe check for `(ub - 1) + offset < rhs` <=> `offset <= rhs && ub <= rhs - offset`:
+        let mut hoisted_cond = if fast_unit_zero_lo && offset == 0 {
+            let ub_v = bound_value(ed, bounds.ub, rhs_ty);
+            // When `lo == 0` and `step == 1`, `ub == 0` satisfies `0 <= rhs` (`ule`) automatically.
+            make_cmp(ed, "ule", ub_v, rhs)
+        } else if fast_unit_zero_lo {
+            let ub_v = bound_value(ed, bounds.ub, rhs_ty);
             let off_v = make_const(ed, offset, rhs_ty);
             let off_le_rhs = make_cmp(ed, "ule", off_v, rhs);
             let lim_op = ed.create_op_before(ctx, l, "arith.subi", &[rhs, off_v], &[rhs_ty], &[]);
@@ -852,6 +1186,44 @@ fn hoist_bounds_asserts(
             let both_op = ed.create_op_before(ctx, l, "arith.andi", &[off_le_rhs, ub_le_lim], &[i1_ty], &[]);
             let both = ed.module().op(both_op).results[0].0;
             guard_by_runs(ed, both)
+        } else {
+            // General overflow-safe unsigned check for `max_iv + base? + offset < rhs`:
+            // peel `offset` and `base` from `rhs` (`x <= lim`, `lim -= x`), then check `max_iv < lim`.
+            let max_iv = max_iv_for_extras.unwrap();
+            let mut lim = rhs;
+            let mut ok: Option<ValueId> = None;
+            let and_ok = |ed: &mut Editor<'_>, acc: Option<ValueId>, cond: ValueId| -> ValueId {
+                match acc {
+                    None => cond,
+                    Some(prev) => {
+                        let a = ed.create_op_before(ctx, l, "arith.andi", &[prev, cond], &[i1_ty], &[]);
+                        ed.module().op(a).results[0].0
+                    }
+                }
+            };
+            if offset != 0 {
+                let off_v = make_const(ed, offset, rhs_ty);
+                let off_le = make_cmp(ed, "ule", off_v, lim);
+                ok = Some(and_ok(ed, ok, off_le));
+                let sub = ed.create_op_before(ctx, l, "arith.subi", &[lim, off_v], &[rhs_ty], &[]);
+                lim = ed.module().op(sub).results[0].0;
+            }
+            if let Some(base_v) = base {
+                let b_cast = if ed.module().value(base_v).ty == rhs_ty {
+                    base_v
+                } else {
+                    let c = ed.create_op_before(ctx, l, "arith.index_castui", &[base_v], &[rhs_ty], &[]);
+                    ed.module().op(c).results[0].0
+                };
+                let base_le = make_cmp(ed, "ule", b_cast, lim);
+                ok = Some(and_ok(ed, ok, base_le));
+                let sub = ed.create_op_before(ctx, l, "arith.subi", &[lim, b_cast], &[rhs_ty], &[]);
+                lim = ed.module().op(sub).results[0].0;
+            }
+            let max_lt_lim = make_cmp(ed, "ult", max_iv, lim);
+            let combined = and_ok(ed, ok, max_lt_lim);
+            let no_wrap = apply_no_wrap(ed, combined, rhs_ty);
+            guard_by_runs(ed, no_wrap)
         };
         // Re-apply any peeled loop-invariant `arith.ori` guards (`G || hoisted_cond`).
         for g in or_guards.into_iter().rev() {
@@ -1425,5 +1797,69 @@ func.func @main(%n: index) -> i64 {
         assert!(vm_stencil.call("f", &[Value::Int(3), Value::Int(4)]).is_ok());
         assert!(vm_stencil.call("f", &[Value::Int(0), Value::Int(0)]).is_ok());
         assert!(vm_stencil.call("f", &[Value::Int(4), Value::Int(4)]).is_err());
+    }
+
+    #[test]
+    fn licm_hoists_dynamic_lb_strided_base_offset_and_uadd_overflow_asserts() {
+        use crate::vm::{Value, Vm};
+
+        // 1. Dynamic lower bound: `for %i = %lo to %hi { assert(%i < %len) }`
+        let dyn_lb = after(
+            "func.func @f(%lo: index, %hi: index, %len: index) {\n  %c1 = arith.constant 1 : index\n  scf.for %i = %lo to %hi step %c1 {\n    %ok = arith.cmpi ult, %i, %len : index\n    cf.assert %ok, \"oob\"\n  }\n  func.return\n}",
+        );
+        assert!(before_loop(&dyn_lb, "cf.assert"), "dynamic lb assert must hoist:\n{dyn_lb}");
+        assert_eq!(dyn_lb.matches("cf.assert").count(), 1, "{dyn_lb}");
+        let vm = Vm::new();
+        vm.add_source(&dyn_lb).unwrap();
+        assert!(vm.call("f", &[Value::Int(2), Value::Int(6), Value::Int(6)]).is_ok());
+        assert!(vm.call("f", &[Value::Int(5), Value::Int(2), Value::Int(1)]).is_ok()); // empty loop
+        assert!(vm.call("f", &[Value::Int(2), Value::Int(7), Value::Int(6)]).is_err());
+        assert!(vm.call("f", &[Value::Int(-2), Value::Int(2), Value::Int(100)]).is_err()); // wraps past -1
+
+        // 2. Non-unit step: `for %i = 0 to %n step 3 { assert(%i < %len) }`
+        let strided = after(
+            "func.func @f(%n: index, %len: index) {\n  %c0 = arith.constant 0 : index\n  %c3 = arith.constant 3 : index\n  scf.for %i = %c0 to %n step %c3 {\n    %ok = arith.cmpi ult, %i, %len : index\n    cf.assert %ok, \"oob\"\n  }\n  func.return\n}",
+        );
+        assert!(before_loop(&strided, "cf.assert"), "strided assert must hoist:\n{strided}");
+        assert_eq!(strided.matches("cf.assert").count(), 1, "{strided}");
+        let vm_s = Vm::new();
+        vm_s.add_source(&strided).unwrap();
+        // 0..6 step 3 visits {0, 3}: fits in len=4!
+        assert!(vm_s.call("f", &[Value::Int(6), Value::Int(4)]).is_ok());
+        // 0..7 step 3 visits {0, 3, 6}: traps on len=6!
+        assert!(vm_s.call("f", &[Value::Int(7), Value::Int(6)]).is_err());
+        assert!(vm_s.call("f", &[Value::Int(0), Value::Int(0)]).is_ok());
+
+        // 3. Dynamic loop-invariant base offset: `for %j = 0 to %cols { assert(%base + %j < %total) }`
+        let dyn_base = after(
+            "func.func @f(%base: index, %cols: index, %total: index) {\n  affine.for %j = 0 to %cols {\n    %idx = arith.addi %base, %j : index\n    %ok = arith.cmpi ult, %idx, %total : index\n    cf.assert %ok, \"oob\"\n  }\n  func.return\n}",
+        );
+        assert!(before_loop(&dyn_base, "cf.assert"), "dynamic base offset assert must hoist:\n{dyn_base}");
+        assert_eq!(dyn_base.matches("cf.assert").count(), 1, "{dyn_base}");
+        let vm_b = Vm::new();
+        vm_b.add_source(&dyn_base).unwrap();
+        assert!(vm_b.call("f", &[Value::Int(10), Value::Int(5), Value::Int(15)]).is_ok());
+        assert!(vm_b.call("f", &[Value::Int(10), Value::Int(6), Value::Int(15)]).is_err());
+        assert!(vm_b.call("f", &[Value::Int(-1), Value::Int(2), Value::Int(100)]).is_err()); // base wraps
+        assert!(vm_b.call("f", &[Value::Int(999), Value::Int(0), Value::Int(5)]).is_ok()); // empty loop
+
+        // 4. Unsigned overflow assert `llvm.intr.uadd.with.overflow` on `iv + c`:
+        // 4a. Constant bounds -> completely eliminated!
+        let ov_const = after(
+            "func.func @f() {\n  %c1 = arith.constant 1 : index\n  %t = arith.constant true\n  affine.for %i = 0 to 100 {\n    %p = llvm.intr.uadd.with.overflow %i, %c1 : index\n    %o = llvm.extractvalue %p[1] : tuple<index, i1>\n    %ok = arith.xori %o, %t : i1\n    cf.assert %ok, \"overflow\"\n  }\n  func.return\n}",
+        );
+        assert!(!ov_const.contains("cf.assert"), "constant-bound uadd overflow must be erased:\n{ov_const}");
+
+        // 4b. Dynamic bounds -> hoisted before loop & semantically verified!
+        let ov_dyn = after(
+            "func.func @f(%n: index, %off: index) {\n  %t = arith.constant true\n  affine.for %i = 0 to %n {\n    %p = llvm.intr.uadd.with.overflow %i, %off : index\n    %o = llvm.extractvalue %p[1] : tuple<index, i1>\n    %ok = arith.xori %o, %t : i1\n    cf.assert %ok, \"overflow\"\n  }\n  func.return\n}",
+        );
+        assert!(before_loop(&ov_dyn, "cf.assert"), "dynamic uadd overflow must hoist:\n{ov_dyn}");
+        assert_eq!(ov_dyn.matches("cf.assert").count(), 1, "{ov_dyn}");
+        let vm_ov = Vm::new();
+        vm_ov.add_source(&ov_dyn).unwrap();
+        assert!(vm_ov.call("f", &[Value::Int(10), Value::Int(5)]).is_ok());
+        assert!(vm_ov.call("f", &[Value::Int(0), Value::Int(-1)]).is_ok()); // empty loop
+        assert!(vm_ov.call("f", &[Value::Int(2), Value::Int(-1)]).is_err()); // 1 + u64::MAX overflows!
     }
 }

@@ -511,73 +511,7 @@ impl IrDialect for LlvmDialect {
         op: crate::parser::ir::ids::OpId,
         attrs: &mut crate::parser::ir::mlir::MlirAttrs,
     ) -> Result<(), String> {
-        use crate::parser::ir::mlir::MlirAttr;
-
-        let op_name = module.get_string(module.op(op).name);
-        let i64t = ctx.intern_type(Type::Integer(64));
-
-        // flags that only tell the optimizer what may be assumed (`nsw`, `fast`): MLIR's builder has no constructor for them, and the op means what it says without them
-        for hint in ["overflowFlags", "fastmathFlags"] {
-            let _ = attrs.take(hint);
-        }
-
-        // `volatile` -> MLIR's `volatile_` UnitAttr on LLVM memory/atomic ops.
-        if let Some(v) = attrs.take("volatile") {
-            if v.as_flag_bool().unwrap_or(true) {
-                attrs.set("volatile_", MlirAttr::Unit);
-            }
-        }
-        // `nontemporal` -> UnitAttr when enabled.
-        if let Some(v) = attrs.take("nontemporal") {
-            if v.as_flag_bool().unwrap_or(true) {
-                attrs.set("nontemporal", MlirAttr::Unit);
-            }
-        }
-        // `readonly` on `llvm.load` -> MLIR's `invariant` UnitAttr (`!invariant.load`).
-        if op_name == "llvm.load" {
-            if let Some(v) = attrs.take("readonly") {
-                if v.as_flag_bool().unwrap_or(true) {
-                    attrs.set("invariant", MlirAttr::Unit);
-                }
-            }
-        }
-        // `inbounds` on `llvm.getelementptr` -> UnitAttr when enabled.
-        if op_name == "llvm.getelementptr" {
-            if let Some(v) = attrs.take("inbounds") {
-                if v.as_flag_bool().unwrap_or(true) {
-                    attrs.set("inbounds", MlirAttr::Unit);
-                }
-            }
-        }
-        // `alignment` -> MLIR requires `i64` IntegerAttr on LLVM memory ops (the intrinsics, `masked.load` and its kind, take an `i32`: they keep what was written).
-        if let Some(a) = attrs.get("alignment").filter(|_| !op_name.starts_with("llvm.intr.")) {
-            if let Some(n) = a.as_int(ctx, module) {
-                attrs.set("alignment", MlirAttr::Int(n, Some(i64t)));
-            }
-        }
-        // `ordering` written by name (`acquire`, `release`, `seq_cst`, ...) -> MLIR `i64` enum code.
-        for key in ["ordering", "success_ordering", "failure_ordering"] {
-            if let Some(word) = attrs.get(key).and_then(|v| v.as_str(module)) {
-                let code = memory::ORDERINGS
-                    .iter()
-                    .find(|&&(name, _)| name == word)
-                    .map(|&(_, n)| n)
-                    .ok_or_else(|| format!("`{word}` is not a valid LLVM atomic ordering"))?;
-                attrs.set(key, MlirAttr::Int(code, Some(i64t)));
-            }
-        }
-
-        if op_name == "llvm.intr.assume" {
-            attrs.set(
-                "operandSegmentSizes",
-                MlirAttr::DenseI32(vec![1, 0]),
-            );
-            attrs.set(
-                "op_bundle_sizes",
-                MlirAttr::DenseI32(vec![]),
-            );
-        }
-        Ok(())
+        normalize_op_attrs(ctx, module, op, attrs)
     }
 
     fn init_store(&self, ctx: &Context) {
@@ -838,4 +772,67 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for LlvmDialect {
     ) -> Option<crate::parser::ir::dialect::lsp::LspSignature> {
         super::tables::LLVM_TABLE.signature_help(lsp, offset, line_prefix)
     }
+}
+
+/// Normalizes DIL `llvm` op attributes into the names and types MLIR's `llvm` dialect expects.
+/// Shared between [`LlvmDialect::mlir_op_attrs`] (ops that cross as-is) and [`memory::mlir_convert`]
+/// (ops rewritten to legalize `index` operands/results).
+pub(super) fn normalize_op_attrs(
+    ctx: &Context,
+    module: &Module,
+    op: crate::parser::ir::ids::OpId,
+    attrs: &mut crate::parser::ir::mlir::MlirAttrs,
+) -> Result<(), String> {
+    use crate::parser::ir::mlir::MlirAttr;
+
+    let op_name = module.get_string(module.op(op).name);
+    let i64t = ctx.intern_type(Type::Integer(64));
+
+    for hint in ["overflowFlags", "fastmathFlags"] {
+        let _ = attrs.take(hint);
+    }
+    if let Some(v) = attrs.take("volatile") {
+        if v.as_flag_bool().unwrap_or(true) {
+            attrs.set("volatile_", MlirAttr::Unit);
+        }
+    }
+    if let Some(v) = attrs.take("nontemporal") {
+        if v.as_flag_bool().unwrap_or(true) {
+            attrs.set("nontemporal", MlirAttr::Unit);
+        }
+    }
+    if op_name == "llvm.load" {
+        if let Some(v) = attrs.take("readonly") {
+            if v.as_flag_bool().unwrap_or(true) {
+                attrs.set("invariant", MlirAttr::Unit);
+            }
+        }
+    }
+    if op_name == "llvm.getelementptr" {
+        if let Some(v) = attrs.take("inbounds") {
+            if v.as_flag_bool().unwrap_or(true) {
+                attrs.set("inbounds", MlirAttr::Unit);
+            }
+        }
+    }
+    if let Some(a) = attrs.get("alignment").filter(|_| !op_name.starts_with("llvm.intr.")) {
+        if let Some(n) = a.as_int(ctx, module) {
+            attrs.set("alignment", MlirAttr::Int(n, Some(i64t)));
+        }
+    }
+    for key in ["ordering", "success_ordering", "failure_ordering"] {
+        if let Some(word) = attrs.get(key).and_then(|v| v.as_str(module)) {
+            let code = memory::ORDERINGS
+                .iter()
+                .find(|&&(name, _)| name == word)
+                .map(|&(_, n)| n)
+                .ok_or_else(|| format!("`{word}` is not a valid LLVM atomic ordering"))?;
+            attrs.set(key, MlirAttr::Int(code, Some(i64t)));
+        }
+    }
+    if op_name == "llvm.intr.assume" {
+        attrs.set("operandSegmentSizes", MlirAttr::DenseI32(vec![1, 0]));
+        attrs.set("op_bundle_sizes", MlirAttr::DenseI32(vec![]));
+    }
+    Ok(())
 }

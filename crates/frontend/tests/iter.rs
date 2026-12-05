@@ -466,6 +466,80 @@ main :: fn() -> i64 {
         "expected OPT to eliminate BOTH 2D bounds asserts in `for x in m`:\n{main_2d_ir}"
     );
     assert_eq!(run_built(&built_2d, &main_2d, &[]).unwrap(), Value::Int(21));
+
+    // 5. Dynamic lower+upper bound `for i in lo..hi { sum += arr[i] }`:
+    //    `OPT` hoists the bounds check BEFORE the loop even when `lo` is dynamic!
+    let src_range = "\
+use core.base
+use core.ops
+use core.array
+use core.range
+use core.index
+
+main :: fn(lo: usize, hi: usize) -> i64 {
+    arr: FixedArray(i64, 5) = [1, 2, 4, 8, 16]
+    sum: i64 = 0
+    for i in lo..hi {
+        sum = sum + arr[i]
+    }
+    return sum
+}
+";
+    let (built_rng, report_rng) = compile_with_config(src_range, BuildMode::Debug, true);
+    assert!(report_rng.is_empty(), "diagnostics:\n{report_rng}");
+    let (mut built_rng, main_rng) = built_rng.expect("lowered");
+    optimize(&mut built_rng);
+    let after_rng = built_rng.text();
+    let main_rng_ir = main_func_ir(&after_rng, &main_rng);
+    if let Some(pos) = main_rng_ir.find("affine.for").or_else(|| main_rng_ir.find("scf.for")) {
+        assert!(
+            !main_rng_ir[pos..].contains("index out of bounds"),
+            "expected dynamic `lo..hi` bounds check hoisted BEFORE loop:\n{main_rng_ir}"
+        );
+    }
+    assert_eq!(run_built(&built_rng, &main_rng, &[Value::Int(1), Value::Int(4)]).unwrap(), Value::Int(14));
+    assert_eq!(run_built(&built_rng, &main_rng, &[Value::Int(4), Value::Int(2)]).unwrap(), Value::Int(0));
+    assert!(run_built(&built_rng, &main_rng, &[Value::Int(1), Value::Int(6)]).is_err());
+
+    // 6. Stencil `for i in 0..n { sum += arr[i + 1] }` in debug mode (`safetyChecks = true`):
+    //    BOTH the `i + 1` overflow assert AND the bounds assert hoist BEFORE the loop!
+    let src_stencil = "\
+use core.base
+use core.ops
+use core.array
+use core.range
+use core.index
+
+main :: fn(n: usize) -> i64 {
+    arr: FixedArray(i64, 5) = [10, 20, 30, 40, 50]
+    sum: i64 = 0
+    for i in 0..n {
+        sum = sum + arr[i + 1]
+    }
+    return sum
+}
+";
+    let (built_st, report_st) = compile_with_config(src_stencil, BuildMode::Debug, true);
+    assert!(report_st.is_empty(), "diagnostics:\n{report_st}");
+    let (mut built_st, main_st) = built_st.expect("lowered");
+    optimize(&mut built_st);
+    let after_st = built_st.text();
+    let main_st_ir = main_func_ir(&after_st, &main_st);
+    if let Some(pos) = main_st_ir.find("affine.for").or_else(|| main_st_ir.find("scf.for")) {
+        assert!(
+            !main_st_ir[pos..].contains("index out of bounds")
+                && !main_st_ir[pos..].contains("uadd.with.overflow"),
+            "expected BOTH stencil bounds and `i + 1` uadd overflow asserts hoisted BEFORE loop:\n{main_st_ir}"
+        );
+        assert!(
+            main_st_ir[..pos].contains("index out of bounds")
+                && main_st_ir[..pos].contains("uadd.with.overflow"),
+            "expected BOTH hoisted stencil checks before loop:\n{main_st_ir}"
+        );
+    }
+    assert_eq!(run_built(&built_st, &main_st, &[Value::Int(4)]).unwrap(), Value::Int(140));
+    assert_eq!(run_built(&built_st, &main_st, &[Value::Int(0)]).unwrap(), Value::Int(0));
+    assert!(run_built(&built_st, &main_st, &[Value::Int(5)]).is_err());
 }
 
 #[test]

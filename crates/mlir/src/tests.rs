@@ -555,6 +555,26 @@ mod hints {
     }
 
     #[test]
+    fn llvm_load_store_extract_and_overflow_intrinsic_legalize_index_to_i64() {
+        let src = "\
+func.func @step(%p: !llvm.ptr, %n: index) -> index {
+  %c1 = arith.constant 1 : i64
+  %slot = llvm.alloca %c1 x index : (i64) -> !llvm.ptr
+  %elem = llvm.getelementptr %p[%c1] : (!llvm.ptr, i64) -> !llvm.ptr, index
+  %cur = llvm.load %elem : !llvm.ptr -> index
+  %pair = llvm.intr.uadd.with.overflow %cur, %n : index
+  %sum = llvm.extractvalue %pair[0] : tuple<index, i1>
+  llvm.store %sum, %slot : index, !llvm.ptr
+  %out = llvm.load %slot : !llvm.ptr -> index
+  func.return %out : index
+}";
+        let stages = crate::inspect::stages(src, 3).expect("compiles index llvm ops through MLIR to LLVM O3");
+        let opt = stages.iter().find(|s| s.name == "optimized").unwrap();
+        assert!(opt.text.contains("define ") && opt.text.contains("@step"), "{}", opt.text);
+        assert!(opt.text.contains("add i64"), "expected legalized i64 add in LLVM O3:\n{}", opt.text);
+    }
+
+    #[test]
     fn a_pure_function_has_no_effects_on_memory_but_what_it_reads() {
         let text = ir(
             "func.func @twice(%x: i64) -> i64 attributes {pure} {\n %y = arith.addi %x, %x : i64\n func.return %y : i64\n}\n\

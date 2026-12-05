@@ -1250,7 +1250,15 @@ pub(super) fn mlir_convert(
         ALLOCA => {
             let count = wide(ctx, module, emit, data.operands[0].value);
             let ty = result_type(module, op, 0).ok_or("no result")?;
-            let made = emit.op(ALLOCA, &[count], &[ty], as_refs(&own));
+            let mut keep = own.clone();
+            if let Some(AttrValue::Type(elem, _)) = attr(ctx, module, data, "elem_type")
+                && matches!(ctx.get_type(elem.base()), Some(Type::Index))
+            {
+                let w = ctx.intern_type(Type::Integer(module.target.pointer_width()));
+                keep.retain(|(k, _)| k != "elem_type");
+                keep.push(("elem_type".into(), MlirAttr::Type(w)));
+            }
+            let made = emit.op(ALLOCA, &[count], &[ty], as_refs(&keep));
             emit.replace_with(&made);
             Ok(true)
         }
@@ -1259,6 +1267,11 @@ pub(super) fn mlir_convert(
                 return Err("no element type".into());
             };
             let elem = *elem;
+            let elem_llvm = if matches!(ctx.get_type(elem.base()), Some(Type::Index)) {
+                ctx.intern_type(Type::Integer(module.target.pointer_width()))
+            } else {
+                elem
+            };
             let raw = attr(ctx, module, data, "rawConstantIndices")
                 .and_then(|a| raw_indices(ctx, module, a))
                 .ok_or("no indices")?;
@@ -1271,7 +1284,8 @@ pub(super) fn mlir_convert(
             let mut keep = own.clone();
             if raw.len() == 1 {
                 // however the indices were written (a dense array, or a plain list of integers), MLIR wants a dense `i32` array
-                keep.retain(|(k, _)| k != "rawConstantIndices");
+                keep.retain(|(k, _)| k != "rawConstantIndices" && k != "elem_type");
+                keep.push(("elem_type".into(), MlirAttr::Type(elem_llvm)));
                 keep.push((
                     "rawConstantIndices".into(),
                     MlirAttr::DenseI32(raw.iter().map(|r| r.map_or(i32::MIN, |n| n as i32)).collect()),
@@ -1293,7 +1307,7 @@ pub(super) fn mlir_convert(
             let mut at = base;
             if let Some(None) = raw.first() {
                 let mut attrs = keep.clone();
-                attrs.push(("elem_type".into(), MlirAttr::Type(elem)));
+                attrs.push(("elem_type".into(), MlirAttr::Type(elem_llvm)));
                 attrs.push(("rawConstantIndices".into(), MlirAttr::DenseI32(vec![i32::MIN])));
                 at = emit.op(GEP, &[at, dynamic[0]], &[ty], as_refs(&attrs))[0];
             } else if let Some(Some(n)) = raw.first() {
@@ -1330,6 +1344,100 @@ pub(super) fn mlir_convert(
             } else {
                 Ok(false)
             }
+        }
+        "llvm.load" => {
+            let ty = result_type(module, op, 0).ok_or("no result")?;
+            if matches!(ctx.get_type(ty.base()), Some(Type::Index)) {
+                let mut attrs = crate::parser::passes::to_mlir::own_attrs(ctx, module, op);
+                super::normalize_op_attrs(ctx, module, op, &mut attrs)?;
+                let norm = attrs.into_vec();
+                let w = ctx.intern_type(Type::Integer(module.target.pointer_width()));
+                let operands = operands_of(module, op);
+                let loaded = emit.op("llvm.load", &operands, &[w], as_refs(&norm));
+                let made = emit.op("arith.index_cast", &loaded, &[ty], vec![]);
+                emit.replace_with(&made);
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+        "llvm.store" => {
+            let val_id = data.operands.first().ok_or("no value")?.value;
+            if matches!(ctx.get_type(module.value(val_id).ty.base()), Some(Type::Index)) {
+                let mut attrs = crate::parser::passes::to_mlir::own_attrs(ctx, module, op);
+                super::normalize_op_attrs(ctx, module, op, &mut attrs)?;
+                let norm = attrs.into_vec();
+                let val = wide(ctx, module, emit, val_id);
+                let mut operands = vec![val];
+                operands.extend(data.operands[1..].iter().map(|u| MlirValue::Ir(u.value)));
+                emit.op("llvm.store", &operands, &[], as_refs(&norm));
+                emit.replace_with(&[]);
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+        EXTRACT => {
+            let ty = result_type(module, op, 0).ok_or("no result")?;
+            if matches!(ctx.get_type(ty.base()), Some(Type::Index)) {
+                let w = ctx.intern_type(Type::Integer(module.target.pointer_width()));
+                let operands = operands_of(module, op);
+                let extracted = emit.op(EXTRACT, &operands, &[w], as_refs(&own));
+                let made = emit.op("arith.index_cast", &extracted, &[ty], vec![]);
+                emit.replace_with(&made);
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+        INSERT => {
+            let val_id = data.operands.get(1).ok_or("no value")?.value;
+            if matches!(ctx.get_type(module.value(val_id).ty.base()), Some(Type::Index)) {
+                let ty = result_type(module, op, 0).ok_or("no result")?;
+                let container = MlirValue::Ir(data.operands[0].value);
+                let val = wide(ctx, module, emit, val_id);
+                let made = emit.op(INSERT, &[container, val], &[ty], as_refs(&own));
+                emit.replace_with(&made);
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+        _ if name.starts_with("llvm.intr.") || name == "llvm.icmp" => {
+            let is_idx = |ty: TypeId| matches!(ctx.get_type(ty.base()), Some(Type::Index));
+            let has_idx_op = data.operands.iter().any(|u| is_idx(module.value(u.value).ty));
+            let has_idx_res = data.results.iter().any(|&(v, _)| is_idx(module.value(v).ty));
+            if !has_idx_op && !has_idx_res {
+                return Ok(false);
+            }
+            let mut attrs = crate::parser::passes::to_mlir::own_attrs(ctx, module, op);
+            super::normalize_op_attrs(ctx, module, op, &mut attrs)?;
+            let norm = attrs.into_vec();
+            let w = ctx.intern_type(Type::Integer(module.target.pointer_width()));
+            let ops: Vec<MlirValue> = data.operands.iter().map(|u| wide(ctx, module, emit, u.value)).collect();
+            let res_tys: Vec<TypeId> = data
+                .results
+                .iter()
+                .map(|&(v, _)| {
+                    let t = module.value(v).ty;
+                    if is_idx(t) { w } else { t }
+                })
+                .collect();
+            let raw = emit.op(name, &ops, &res_tys, as_refs(&norm));
+            let final_res: Vec<MlirValue> = raw
+                .into_iter()
+                .zip(data.results.iter())
+                .map(|(rv, &(v, _))| {
+                    let orig = module.value(v).ty;
+                    if is_idx(orig) {
+                        emit.op("arith.index_cast", &[rv], &[orig], vec![])[0]
+                    } else {
+                        rv
+                    }
+                })
+                .collect();
+            emit.replace_with(&final_res);
+            Ok(true)
         }
         GLOBAL => {
             // the bytes live in the shared runtime (one copy, one address); the module only declares the symbol...
