@@ -53,6 +53,8 @@ pub struct Words {
     pub(super) union_: IdentifierId,
     pub(super) trait_: IdentifierId,
     pub(super) extend: IdentifierId,
+    pub(super) rewrite: IdentifierId,
+    pub(super) if_: IdentifierId,
     pub(super) use_: IdentifierId,
     pub(super) else_: IdentifierId,
     pub(super) in_: IdentifierId,
@@ -86,6 +88,7 @@ pub struct Words {
     pub(super) minus: IdentifierId,
     pub(super) ellipsis: IdentifierId,
     pub(super) dot_star: IdentifierId,
+    pub(super) iff: IdentifierId,
 }
 
 impl Words {
@@ -99,6 +102,8 @@ impl Words {
             union_: w("union"),
             trait_: w("trait"),
             extend: w("extend"),
+            rewrite: w("rewrite"),
+            if_: w("if"),
             use_: w("use"),
             else_: w("else"),
             in_: w("in"),
@@ -131,6 +136,7 @@ impl Words {
             minus: w("-"),
             ellipsis: w("..."),
             dot_star: w(".*"),
+            iff: w("<=>"),
         }
     }
 

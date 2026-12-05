@@ -276,6 +276,31 @@ dyn.call %data, %vt, "Writer"[2](%slice_ptr) : (!llvm.ptr) -> ()
   - `dead-fields` removes never-extracted fields and empty-struct tag fields from non-escaping compiler-laid-out (`reorder`, non-`packed`) structs across SSA values, CFG edges, `scf.*`, and `private` function signatures while pinning C-layout, packed, public/extern/address-taken ABI, nested, and pointer/memory-touched structs.
   - `elim-empty-structs` removes zero-field tag structs (`struct<>`, `struct<reorder>`, etc.) from `private` non-address-taken function parameters/results and their `func.call`s, CFG block arguments, `scf.for` `iter_args`, `scf.execute_region` results, `arith.select`, and unused `struct.make`/`ub.poison` ops (materializing a local `struct.make` on demand only if a remaining ABI boundary needs one).
 
+## `rewrite`
+
+High-level algebraic rewrite rules and e-class lattice facts (`dialects/rewrite.rs`), consumed by the Stage 1 e-graph pass (`hl-egraph`):
+
+```text
+"rewrite.fact"() {name = "Sorted", join = "or"} : () -> ()
+"rewrite.rule"() {fact = "Sorted", lhs = "(@sort ?xs)", value = "true"} : () -> ()
+"rewrite.rule"() {name = "sort_idem", lhs = "(@sort ?xs)", rhs = "?xs", guard = "(Sorted ?xs)"} : () -> ()
+"rewrite.rule"() {name = "rev_map", lhs = "(@rev (@map ?xs ?f))", rhs = "(@map (@rev ?xs) ?f)", dir = "<->"} : () -> ()
+"rewrite.rule"() {
+  name = "sincos_join",
+  lhs = ["(@sin ?x)", "(@cos ?x)"],
+  rhs = ["(struct.extract (@sincos ?x) 0)", "(struct.extract (@sincos ?x) 1)"]
+} : () -> ()
+```
+
+- `"rewrite.fact"() {name = "...", join = "or" | "and" | "agree" | "intersect"} : () -> ()` declares a lattice fact propagated over e-classes during `hl-egraph` saturation (`or` = boolean OR, `and` = boolean AND, `agree` = flat equality, `intersect` = integer interval intersection).
+- `"rewrite.rule"() { ... } : () -> ()` comes in three forms:
+  - **Fact propagation**: `{fact = "Name", lhs = "(...)", value = "true" | "false" | "(Name ?v)"}` attaches or copies a lattice fact whenever `lhs` matches.
+  - **Single-pattern algebraic rewrite**: `{name = "...", lhs = "(...)", rhs = "(...)", dir = "->" | "<->", guard = "(...)"}` applies directed (`->`) or bidirectional (`<->`) equality saturation subject to an optional `guard`.
+  - **Multi-pattern join**: `{name = "...", lhs = ["(...)", ...], rhs = ["(...)", ...], guard = "..."}` matches multiple co-occurring patterns sharing pattern variables (e.g. `sin(x)` + `cos(x)`) and rewrites them jointly into a shared DAG (`sincos(x)` + `struct.extract`).
+- **Built-in guard facts:** `Pure`, `Unique` (enforces strict linearity: at most 1 reference in the extracted DAG and 0 external SSA uses), `Const`, and `Range.lo` / `Range.hi` (seeded from `lo`/`hi`/`range` parameter & return attributes, constants, and identity wrappers).
+- **Cost model (`cost` on `func.func`, optional — auto-inferred only when omitted):** Functions may carry `attributes {cost = {alloc = 0, work = "logN", cycles = 18}}` (`work` in `const < logN < linear < nLogN < quad`). When `cost` is present on a function, it is used as-is with zero body analysis (avoiding compile-time cost). Only rewrite-referenced functions lacking `cost` (and their unannotated transitive callees) have `(alloc, work, cycles)` inferred from their IR bodies (heap allocation ops/allocators for `alloc`, loop nesting & halving-loop detection for `work`, and weighted op/callee latency for `cycles`). `hl-egraph` extracts the globally minimum DAG under lexicographic `(allocs, work, cycles)` cost with shared-node refinement.
+- **Execution and MLIR lowering:** Both `rewrite.rule` and `rewrite.fact` are top-level compile-time metadata (`OpFlags::empty()`, so `simplify` DCE preserves them across rounds). The VM ignores them at runtime, `RewriteDialect::mlir_convert` erases them cleanly (`emit.replace_with(&[])`), and `func/mlir.rs` strips `cost` attributes before MLIR translation. `hl-egraph` runs in `OPT`, `OPT_SPECULATE`, and `FOR_MLIR` (O(1) no-op when no `rewrite.rule` is present).
+
 ## `asm`
 
 `asm.block` converts to an op whose inputs are operands and outputs results, with a region of kind

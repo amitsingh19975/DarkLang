@@ -1,0 +1,40 @@
+//! Structs, `extend` methods, shorthand closures (`{ $0 * 2 }`), and zero-allocation typed key paths.
+//!
+//! Run:
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/closures_and_keypaths.dk --run main --arg 3 --arg 4
+
+use core.base
+use.syntax core.syntax
+
+Vec2 :: struct {
+    x: i64
+    y: i64
+}
+
+Box2 :: struct {
+    origin: Vec2
+    size: Vec2
+}
+
+extend Vec2 {
+    dot :: fn(self, other: Vec2) -> i64 {
+        return self.x * other.x + self.y * other.y
+    }
+}
+
+apply :: fn(v: i64, f: fn(i64) -> i64) -> i64 {
+    return f(v)
+}
+
+main :: fn(x: i64, y: i64) -> i64 {
+    v := Vec2.{ x = x, y = y }
+    b := Box2.{ origin = v, size = Vec2.{ x = 10, y = 20 } }
+
+    // Nested typed key path (`KeyPath(Box2, i64)`): zero heap allocation, compile-time offset.
+    sizeY := \Box2.size.y
+    origX := \Box2.origin.x
+
+    // Shorthand closure using positional `$0`.
+    doubled := apply(b[origX] + b[sizeY], { $0 * 2 })
+    return doubled + v.dot(Vec2.{ x = 1, y = 2 })
+}

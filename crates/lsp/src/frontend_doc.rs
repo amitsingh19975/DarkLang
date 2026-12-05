@@ -98,6 +98,15 @@ impl DkAnalysis {
 
         // 2. Cursor on an identifier in code?
         let (word, span) = word_at_offset(&self.text, offset)?;
+        if let Some(md) = builtin_dk_keyword_hover(&word) {
+            return Some(Hover {
+                contents: HoverContents::Markup(MarkupContent {
+                    kind: MarkupKind::Markdown,
+                    value: md.to_owned(),
+                }),
+                range: Some(self.line_index.range(&self.text, span)),
+            });
+        }
         let owner = self.enclosing_entity_at_offset(offset);
         let resolved = self
             .frontend
@@ -156,6 +165,19 @@ impl DkAnalysis {
                 kind: Some(kind),
                 detail,
                 documentation,
+                ..Default::default()
+            });
+        }
+        // Built-in rewrite / optimization language constructs (`rewrite`, `@fact`, `@cost`, built-in facts).
+        for &(label, kind, detail, doc) in BUILTIN_DK_COMPLETIONS {
+            items.push(CompletionItem {
+                label: label.to_owned(),
+                kind: Some(kind),
+                detail: Some(detail.to_owned()),
+                documentation: Some(Documentation::MarkupContent(MarkupContent {
+                    kind: MarkupKind::Markdown,
+                    value: doc.to_owned(),
+                })),
                 ..Default::default()
             });
         }
@@ -818,6 +840,78 @@ fn fn_signature_line(tokens: &Tokens, tree: &Tree, node: NodeId) -> String {
         }
     }
     node_text(tokens, tree, node)
+}
+
+const BUILTIN_DK_COMPLETIONS: &[(&str, CompletionItemKind, &str, &str)] = &[
+    (
+        "rewrite",
+        CompletionItemKind::KEYWORD,
+        "Algebraic rewrite block (`hl-egraph`)",
+        "Declares directed (`=>`), bidirectional (`<=>`), `@fact` propagation, or multi-pattern join rewrite rules optimized by Stage 1 `hl-egraph` with DAG-aware `@cost` extraction.",
+    ),
+    (
+        "@fact",
+        CompletionItemKind::PROPERTY,
+        "E-class lattice fact attribute",
+        "Marks a compile-time predicate function as a lattice fact (`@fact` or `@fact(join = .or | .and | .agree | .intersect)`) propagated across e-classes by `hl-egraph`.",
+    ),
+    (
+        "@cost",
+        CompletionItemKind::PROPERTY,
+        "Lexicographic cost model attribute",
+        "Annotates a function's `(alloc, work, cycles)` cost (`@cost(alloc = 0, work = .logN, cycles = 18)`) used by Stage 1 `hl-egraph` DAG extraction.",
+    ),
+    (
+        "Unique",
+        CompletionItemKind::FUNCTION,
+        "Built-in linearity fact (unique ownership)",
+        "Built-in `rewrite` guard fact: true when the matched value has a single linear use in the extracted DAG and zero external uses (enables safe in-place buffer donation).",
+    ),
+    (
+        "Pure",
+        CompletionItemKind::FUNCTION,
+        "Built-in purity fact",
+        "Built-in `rewrite` guard fact: true when the matched expression has no observable side effects.",
+    ),
+    (
+        "Const",
+        CompletionItemKind::FUNCTION,
+        "Built-in compile-time constant fact",
+        "Built-in `rewrite` guard fact: true when the matched e-class contains a compile-time integer or boolean constant.",
+    ),
+    (
+        "Range",
+        CompletionItemKind::FUNCTION,
+        "Built-in value range fact (`Range(x).lo` / `Range(x).hi`)",
+        "Built-in `rewrite` guard fact exposing inclusive `[lo, hi]` integer bounds inferred from `T within lo..=hi` types, constants, and return ranges.",
+    ),
+];
+
+fn builtin_dk_keyword_hover(word: &str) -> Option<&'static str> {
+    match word {
+        "rewrite" => Some(
+            "```dark\nrewrite(params) [where ...] {\n    lhs => rhs [if guard]\n    lhs <=> rhs\n    a := f(x), b := g(x) => { p := fg(x); a => p.0; b => p.1 }\n}\n```\n\nDeclares high-level algebraic rewrites, `@fact` propagation rules, and multi-pattern joins lowered to DIL `rewrite.rule` / `rewrite.fact` for the Stage 1 `hl-egraph` pass.",
+        ),
+        "fact" => Some(
+            "```dark\n@fact Sorted :: fn(xs: i64) -> bool\n@fact(join = .intersect) Bound :: fn(x: i64) -> bool\n```\n\nDeclares an e-class lattice fact (`join = .or | .and | .agree | .intersect`) propagated during `hl-egraph` saturation.",
+        ),
+        "cost" => Some(
+            "```dark\n@cost(alloc = 0, work = .logN, cycles = 18)\n```\n\nSets a function's lexicographic `(alloc, work, cycles)` cost for Stage 1 `hl-egraph` DAG extraction (`work`: `.const`, `.logN`, `.linear`, `.nLogN`, `.quad`).",
+        ),
+        "Unique" => Some(
+            "`Unique(x)` — built-in `rewrite` linearity guard. Holds only when `x` is consumed once in the extracted DAG and has zero external uses (enabling safe buffer donation such as `mapInPlace`).",
+        ),
+        "Pure" => Some(
+            "`Pure(x)` — built-in `rewrite` guard. Holds when `x` is pure (free of observable side effects).",
+        ),
+        "Const" => Some(
+            "`Const(x)` — built-in `rewrite` guard. Holds when `x` evaluates to a compile-time constant.",
+        ),
+        "Range" => Some(
+            "`Range(x).lo` / `Range(x).hi` — built-in `rewrite` interval fact exposing inclusive integer bounds seeded from `T within lo..=hi` types, constants, and function parameter/return range attributes.",
+        ),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

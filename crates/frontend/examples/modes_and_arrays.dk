@@ -1,0 +1,35 @@
+//! Parameter modes (`in`, `inout`, `out`), call-site `&` markers, `FixedArray`, and `for` loops.
+//!
+//! Run:
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/modes_and_arrays.dk --run main --arg 10
+
+use core.base
+use.syntax core.syntax
+use core.array.{ FixedArray }
+
+/// Initializes `dst` via `out` mode without requiring an initialized input.
+initScaled :: fn(base: i64, out dst: i64) {
+    dst = base * 3 + 1
+}
+
+/// Mutates `x` in place via `inout` mode (call site marks mutation with `&`).
+addTo :: fn(inout x: i64, delta: i64) {
+    x = x + delta
+}
+
+/// Sums all elements of a fixed-size array passed by read-only `in` mode.
+sum4 :: fn(in arr: FixedArray(i64, 4)) -> i64 {
+    total: i64 = 0
+    for i in 0..arr.len() {
+        total = total + arr[i]
+    }
+    return total
+}
+
+main :: fn(base: i64) -> i64 {
+    val: i64 = 0
+    initScaled(base, &val)
+    addTo(&val, 5)
+    nums: FixedArray(i64, 4) = [1, 2, 3, 4]
+    return val + sum4(nums)
+}

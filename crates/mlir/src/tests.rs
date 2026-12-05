@@ -5833,3 +5833,61 @@ fn an_affine_if_inside_an_affine_loop_runs_natively() {
     // 0..5 give 1 each, 5..8 give 10 each, and 100 once at 7
     assert_eq!(f(), 135);
 }
+
+/// Phase 3 (`hl-egraph`): `"rewrite.rule"`, `"rewrite.fact"`, and `cost` attributes drive high-level
+/// e-graph fusion in `FOR_MLIR`, strip cleanly before MLIR lowering, and execute natively via ORC JIT.
+#[test]
+fn hl_egraph_rewrites_and_facts_compile_to_native_llvm_and_run() {
+    let src = r#"
+"rewrite.fact"() {name = "Sorted", join = "or"} : () -> ()
+"rewrite.rule"() {fact = "Sorted", lhs = "(@sort ?xs)", value = "true"} : () -> ()
+"rewrite.rule"() {name = "sort_idem", lhs = "(@sort ?xs)", rhs = "?xs", guard = "(Sorted ?xs)"} : () -> ()
+"rewrite.rule"() {
+  name = "sincos_join",
+  lhs = ["(@my_sin ?x)", "(@my_cos ?x)"],
+  rhs = ["(struct.extract (@my_sincos ?x) 0)", "(struct.extract (@my_sincos ?x) 1)"]
+} : () -> ()
+func.func @sort(%x: i64) -> i64 attributes {pure, cost = {work = "nLogN"}} {
+  %c1 = arith.constant 1 : i64
+  %r = arith.addi %x, %c1 : i64
+  func.return %r : i64
+}
+func.func @my_sin(%x: i64) -> i64 attributes {pure, cost = {cycles = 14}} {
+  %c3 = arith.constant 3 : i64
+  %r = arith.muli %x, %c3 : i64
+  func.return %r : i64
+}
+func.func @my_cos(%x: i64) -> i64 attributes {pure, cost = {cycles = 14}} {
+  %c5 = arith.constant 5 : i64
+  %r = arith.muli %x, %c5 : i64
+  func.return %r : i64
+}
+func.func @my_sincos(%x: i64) -> struct<0: i64, 1: i64> attributes {pure, cost = {cycles = 18}} {
+  %c3 = arith.constant 3 : i64
+  %c5 = arith.constant 5 : i64
+  %s = arith.muli %x, %c3 : i64
+  %c = arith.muli %x, %c5 : i64
+  %p = struct.make %s, %c : struct<0: i64, 1: i64>
+  func.return %p : struct<0: i64, 1: i64>
+}
+func.func @entry(%x: i64) -> i64 {
+  %a = func.call @sort(%x) : (i64) -> i64
+  %b = func.call @sort(%a) : (i64) -> i64
+  %s = func.call @my_sin(%b) : (i64) -> i64
+  %c = func.call @my_cos(%b) : (i64) -> i64
+  %r = arith.addi %s, %c : i64
+  func.return %r : i64
+}
+"#;
+    let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
+    let ir = compiled.text();
+    let entry = &ir[ir.find("func.func @entry").expect("entry")..];
+    assert_eq!(entry.matches("func.call @sort").count(), 1, "redundant sort must be eliminated:\n{entry}");
+    assert_eq!(entry.matches("func.call @my_sincos").count(), 1, "sin+cos must fuse to 1 my_sincos:\n{entry}");
+    assert!(!entry.contains("func.call @my_sin(") && !entry.contains("func.call @my_cos("), "{entry}");
+
+    let orc = jitted(src);
+    let entry_fn: extern "C" fn(i64) -> i64 = function(&orc, "entry");
+    // b = x + 1 (second sort elided), my_sincos(b) = (3*b, 5*b), sum = 8 * (x + 1)
+    assert_eq!(entry_fn(9), 80);
+}

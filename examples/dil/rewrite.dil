@@ -1,0 +1,127 @@
+// High-level algebraic rewrites, `@fact` lattices, `Unique` linearity, multi-pattern joins,
+// and DAG-aware `@cost` extraction using the `rewrite` dialect (`hl-egraph`).
+//
+// Try:
+//   cargo run -p dark-lang-cli -- examples/dil/rewrite.dil --pipeline "hl-egraph" --dump-ir
+//   cargo run -p dark-lang-cli -- examples/dil/rewrite.dil --run main --arg 10 --arg 3 --no-jit
+//   cargo run -p dark-lang-cli -- examples/dil/rewrite.dil --run main --arg 10 --arg 3 --diff
+
+// 1. User-defined lattice fact (`Sorted`, boolean OR join).
+"rewrite.fact"() {name = "Sorted", join = "or"} : () -> ()
+"rewrite.rule"() {fact = "Sorted", lhs = "(@sort ?xs)", value = "true"} : () -> ()
+"rewrite.rule"() {fact = "Sorted", lhs = "(@filter ?xs ?p)", value = "(Sorted ?xs)"} : () -> ()
+
+// 2. Bidirectional commutation + involution: `rev(map(rev(xs), f))` -> `map(xs, f)`.
+"rewrite.rule"() {name = "rev_involution", lhs = "(@rev (@rev ?xs))", rhs = "?xs", dir = "->"} : () -> ()
+"rewrite.rule"() {name = "rev_map_commute", lhs = "(@rev (@map ?xs ?f))", rhs = "(@map (@rev ?xs) ?f)", dir = "<->"} : () -> ()
+
+// 3. Fact-guarded idempotence & algorithmic upgrade (`@cost(work = "logN")` < `"linear"`).
+"rewrite.rule"() {name = "sort_idempotent", lhs = "(@sort ?xs)", rhs = "?xs", guard = "(Sorted ?xs)"} : () -> ()
+"rewrite.rule"() {name = "contains_sorted", lhs = "(@contains ?xs ?k)", rhs = "(@binary_search ?xs ?k)", guard = "(Sorted ?xs)"} : () -> ()
+
+// 4. Multi-pattern join: fuse co-occurring `sin(x)` + `cos(x)` (14 + 14 = 28 cycles) into
+//    one shared `sincos(x)` (18 cycles) via DAG-aware extraction.
+"rewrite.rule"() {
+  name = "sincos_join",
+  lhs = ["(@my_sin ?x)", "(@my_cos ?x)"],
+  rhs = ["(struct.extract (@my_sincos ?x) 0)", "(struct.extract (@my_sincos ?x) 1)"]
+} : () -> ()
+
+// 5. Built-in `Range.lo` guard: elide `my_abs(x)` whenever `x >= 0`.
+"rewrite.rule"() {name = "abs_nonneg", lhs = "(@my_abs ?x)", rhs = "?x", guard = "(>= (Range.lo ?x) 0)"} : () -> ()
+
+func.func @rev(%xs: i64) -> i64 {
+  %z = arith.constant 0 : i64
+  %r = arith.subi %z, %xs : i64
+  func.return %r : i64
+}
+
+func.func @map(%xs: i64, %f: i64) -> i64 {
+  %r = arith.muli %xs, %f : i64
+  func.return %r : i64
+}
+
+func.func @sort(%xs: i64) -> i64 attributes {cost = {work = "nLogN"}} {
+  %c1 = arith.constant 1 : i64
+  %r = arith.addi %xs, %c1 : i64
+  func.return %r : i64
+}
+
+func.func @filter(%xs: i64, %p: i64) -> i64 attributes {cost = {work = "linear"}} {
+  %r = arith.addi %xs, %p : i64
+  func.return %r : i64
+}
+
+func.func @contains(%xs: i64, %k: i64) -> i64 attributes {cost = {work = "linear"}} {
+  %c10 = arith.constant 10 : i64
+  %m = arith.muli %xs, %c10 : i64
+  %r = arith.addi %m, %k : i64
+  func.return %r : i64
+}
+
+func.func @binary_search(%xs: i64, %k: i64) -> i64 attributes {cost = {work = "logN"}} {
+  %c10 = arith.constant 10 : i64
+  %m = arith.muli %xs, %c10 : i64
+  %r = arith.addi %m, %k : i64
+  func.return %r : i64
+}
+
+func.func @my_sin(%x: i64) -> i64 attributes {cost = {cycles = 14}} {
+  %c3 = arith.constant 3 : i64
+  %r = arith.muli %x, %c3 : i64
+  func.return %r : i64
+}
+
+func.func @my_cos(%x: i64) -> i64 attributes {cost = {cycles = 14}} {
+  %c5 = arith.constant 5 : i64
+  %r = arith.muli %x, %c5 : i64
+  func.return %r : i64
+}
+
+func.func @my_sincos(%x: i64) -> struct<0: i64, 1: i64> attributes {cost = {cycles = 18}} {
+  %c3 = arith.constant 3 : i64
+  %c5 = arith.constant 5 : i64
+  %s = arith.muli %x, %c3 : i64
+  %c = arith.muli %x, %c5 : i64
+  %p = struct.make %s, %c : struct<0: i64, 1: i64>
+  func.return %p : struct<0: i64, 1: i64>
+}
+
+func.func @my_abs(%x: i64) -> i64 {
+  %z = arith.constant 0 : i64
+  %neg = arith.subi %z, %x : i64
+  %lt = arith.cmpi slt, %x, %z : i64
+  %r = arith.select %lt, %neg, %x : i64
+  func.return %r : i64
+}
+
+func.func @nonneg_abs(%x: i64 {lo = 0, hi = 100}) -> i64 {
+  %a = func.call @my_abs(%x) : (i64) -> i64
+  func.return %a : i64
+}
+
+func.func @main(%xs: i64, %k: i64) -> i64 {
+  // Commutes & cancels both `@rev` calls -> `@map(%xs, %k)`.
+  %r1 = func.call @rev(%xs) : (i64) -> i64
+  %m1 = func.call @map(%r1, %k) : (i64, i64) -> i64
+  %v1 = func.call @rev(%m1) : (i64) -> i64
+
+  // Propagates `Sorted` through `@filter`, drops redundant outer `@sort`, upgrades `@contains` -> `@binary_search`.
+  %s1 = func.call @sort(%xs) : (i64) -> i64
+  %f1 = func.call @filter(%s1, %k) : (i64, i64) -> i64
+  %s2 = func.call @sort(%f1) : (i64) -> i64
+  %v2 = func.call @contains(%s2, %k) : (i64, i64) -> i64
+
+  // Fuses `@my_sin(%k)` + `@my_cos(%k)` into 1 shared `@my_sincos(%k)`.
+  %sin = func.call @my_sin(%k) : (i64) -> i64
+  %cos = func.call @my_cos(%k) : (i64) -> i64
+  %v3 = arith.addi %sin, %cos : i64
+
+  %c42 = arith.constant 42 : i64
+  %v4 = func.call @nonneg_abs(%c42) : (i64) -> i64
+
+  %t1 = arith.addi %v1, %v2 : i64
+  %t2 = arith.addi %t1, %v3 : i64
+  %res = arith.addi %t2, %v4 : i64
+  func.return %res : i64
+}

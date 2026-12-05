@@ -239,7 +239,7 @@ impl Parser<'_> {
 
     /// `(a: T, inout self, ...rest: T, $T: type, x: i32 = 1)`; in a function type (`in_type`) a parameter may be only
     /// its type: `fn(i32, Ptr(u8)) -> R`.
-    fn params(&mut self, in_type: bool) {
+    pub(super) fn params(&mut self, in_type: bool) {
         let m = self.mark();
         if !self.at(Tok::LParen) {
             self.unexpected("`(` and the parameters");

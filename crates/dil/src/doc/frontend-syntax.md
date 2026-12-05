@@ -4070,3 +4070,48 @@ wFn   := w.method(\.write)        // MemberPath(Writer, ...): exact erased metho
 - **`CasePath($Root: type, $Payload: type)`** (`core.keypath`): points to an enum variant (`\Option(i32).some`, `\Result(i32, str).ok`, `\.some`), providing `extract(root) -> Option(Payload)` and `embed(payload) -> Root` (for payload-less variants, `Payload = ()`).
 - **Visibility**: Key paths obey `@private` visibility on every step of the chain, so they never bypass encapsulation.
 - **Lowering**: A compile-time `KeyPath` folds to a `usize` constant (sum of physical field offsets from layout). `x[kp]` lowers to a direct `struct.extract` / field write when `kp` is statically known, or a byte-offset `GEP` load/store on `x`'s slot when `kp` is a run-time value.
+
+## 48. Algebraic rewrites, lattice facts, and cost models (`rewrite`, `@fact`, `@cost`)
+
+Dark provides a unified high-level optimization surface built on three constructs that lower directly to DIL's `rewrite` dialect and Stage 1 e-graph pass (`hl-egraph`):
+
+```text
+@fact Sorted :: fn(xs: i64) -> bool
+
+@cost(work = .nLogN)  sortVec      :: fn(xs: i64) -> i64 { ... }
+@cost(work = .linear) filterVec    :: fn(xs: i64, p: i64) -> i64 { ... }
+@cost(work = .linear) contains     :: fn(xs: i64, k: i64) -> i64 { ... }
+@cost(work = .logN)   binarySearch :: fn(xs: i64, k: i64) -> i64 { ... }
+
+seqLaws :: rewrite(xs: i64, p: i64, k: i64, f: i64) {
+    // Involution + bidirectional commutation (method syntax supported)
+    xs.rev().rev() => xs
+    xs.rev().map(f) <=> xs.map(f).rev()
+
+    // Lattice fact propagation & algorithmic upgrade
+    Sorted(sortVec(xs)) => true
+    Sorted(filterVec(xs, p)) => Sorted(xs)
+    sortVec(xs) => xs if Sorted(xs)
+    contains(xs, k) => binarySearch(xs, k) if Sorted(xs)
+
+    // Linear buffer donation (only when `xs` has a single use)
+    collectBuf(mapBuf(xs, f)) => mapInPlace(xs, f) if Unique(xs)
+
+    // Multi-pattern join (DAG-aware @cost(cycles = ...) fusion)
+    a := sin(x), b := cos(x) => {
+        p := sincos(x)
+        a => p.0
+        b => p.1
+    }
+
+    // Interval guard integrated with `T within lo..=hi`
+    myAbs(x) => x if Range(x).lo >= 0
+}
+```
+
+- **`rewrite(params) [where ...] { clauses... }`** (or named `name :: rewrite(...) { ... }`, or single-clause `rewrite(...) => lhs => rhs`):
+  - Clauses support directed (`=>`), bidirectional (`<=>`), pre-arrow (`lhs if guard => rhs`) or post-arrow (`lhs => rhs if guard`) guards, `@fact` propagation (`Fact(expr) => true | Fact(arg)`), and multi-pattern joins (`a := e1, b := e2 => { p := shared; a => p.0; b => p.1 }`).
+  - RHS target functions not called directly in user code (e.g., `binarySearch`, `mapInPlace`, `sincos`) are automatically demand-lowered when the corresponding LHS callees are live, and cleaned up by `symbol-dce` if unused.
+- **`@fact` / `@fact(join = .or | .and | .agree | .intersect)`**: declares a bodyless compile-time lattice predicate propagated across e-classes during saturation. Built-in facts are `Pure(x)`, `Unique(x)`, `Const(x)`, and `Range(x).lo` / `Range(x).hi`.
+- **`@cost(alloc = N, work = .const | .logN | .linear | .nLogN | .quad, cycles = N)`** *(optional)*: sets a function's lexicographic `(alloc, work, cycles)` cost tuple for Stage 1 `hl-egraph` DAG extraction (stripped cleanly before MLIR/LLVM lowering). When `@cost(...)` is present, its values are used directly with zero body analysis; only rewrite-referenced functions that omit `@cost` (and their unannotated callees) have `alloc`, `work`, and `cycles` inferred from their lowered IR bodies.
+

@@ -1,0 +1,30 @@
+//! Algebraic rewrites with bidirectional `<=>` commutation, involution, and `extend` method syntax.
+//!
+//! Run:
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/rewrite_algebra.dk --run main --arg 12 --arg 4 --release --dump-ir
+
+use core.base
+use.syntax core.syntax
+
+extend i64 {
+    /// Negates `self` (an involution: `x.myRev().myRev() == x`).
+    myRev :: fn(self) -> i64 {
+        return 0 - self
+    }
+
+    /// Scales `self` by `k` (commutes with `myRev`).
+    myScale :: fn(self, k: i64) -> i64 {
+        return self * k
+    }
+}
+
+/// Named rewrite block: Stage 1 `hl-egraph` commutes `myRev` across `myScale` using `<=>`
+/// and cancels the adjacent `myRev().myRev()` pair, turning 3 calls into 1 `myScale(xs, k)`.
+seqLaws :: rewrite(xs: i64, k: i64) {
+    xs.myRev().myRev() => xs
+    xs.myRev().myScale(k) <=> xs.myScale(k).myRev()
+}
+
+main :: fn(xs: i64, k: i64) -> i64 {
+    return xs.myRev().myScale(k).myRev()
+}

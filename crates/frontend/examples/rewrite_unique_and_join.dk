@@ -1,0 +1,77 @@
+//! Linear `Unique(x)` buffer donation, multi-pattern DAG joins (`sincos`), and `Range(x).lo >= 0`
+//! elision integrated with Dark's `T within lo..=hi` range types.
+//!
+//! Run:
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/rewrite_unique_and_join.dk --run main --arg 7 --arg 10 --arg 3 --arg 42 --release --dump-ir
+
+use core.base
+use.syntax core.syntax
+
+@cost(alloc = 0, work = .linear)
+mapBuf :: fn(xs: i64, f: i64) -> i64 {
+    return xs + f
+}
+
+@cost(alloc = 1, work = .linear)
+collectBuf :: fn(xs: i64) -> i64 {
+    return xs * 2
+}
+
+@cost(alloc = 0, work = .linear)
+mapInPlace :: fn(xs: i64, f: i64) -> i64 {
+    return (xs + f) * 2
+}
+
+@cost(cycles = 14)
+mySin :: fn(x: i64) -> i64 {
+    return x * 3 + 1
+}
+
+@cost(cycles = 14)
+myCos :: fn(x: i64) -> i64 {
+    return x * 5 + 2
+}
+
+@cost(cycles = 18)
+mySinCos :: fn(x: i64) -> (i64, i64) {
+    return (x * 3 + 1, x * 5 + 2)
+}
+
+myAbs :: fn(x: i64) -> i64 {
+    if x < 0 {
+        return 0 - x
+    }
+    return x
+}
+
+rewrite(xs: i64, f: i64, x: i64) {
+    // Buffer donation: only fires when `xs` has a single linear use (`Unique(xs)`).
+    collectBuf(mapBuf(xs, f)) => mapInPlace(xs, f) if Unique(xs)
+
+    // Multi-pattern join: replaces separate `mySin(x)` + `myCos(x)` (28 cycles) with 1 `mySinCos(x)` (18 cycles).
+    a := mySin(x), b := myCos(x) => {
+        p := mySinCos(x)
+        a => p.0
+        b => p.1
+    }
+
+    // Interval guard: elides `myAbs(x)` whenever `x >= 0` is statically known via `within`.
+    myAbs(x) => x if Range(x).lo >= 0
+}
+
+main :: fn(uniqueBuf: i64, sharedBuf: i64, k: i64, n: i64 within 0..=100) -> i64 {
+    // 1. `uniqueBuf` is only used here -> rewrites to `mapInPlace(uniqueBuf, k)` (0 allocs).
+    donated := collectBuf(mapBuf(uniqueBuf, k))
+
+    // 2. `sharedBuf` is also read below -> linearity rejects donation, keeping `collectBuf`.
+    copied := collectBuf(mapBuf(sharedBuf, k))
+
+    // 3. Separate `mySin(k)` + `myCos(k)` -> fused into 1 shared `mySinCos(k)`.
+    s := mySin(k)
+    c := myCos(k)
+
+    // 4. `n` has type `i64 within 0..=100` -> `Range(n.get()).lo == 0 >= 0` -> `myAbs` elided.
+    absVal := myAbs(n.get())
+
+    return donated + copied + sharedBuf + s + c + absVal
+}

@@ -214,6 +214,7 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
     // nothing stays on the parameters: MLIR takes only dialect attributes there, and the hints go to the LLVM function
     attrs.take("arg_attrs");
     attrs.take("res_attrs");
+    attrs.take("cost");
     if !pointer_hints.is_empty() {
         attrs.set("dark.pointer_hints", MlirAttr::Array(pointer_hints));
     }

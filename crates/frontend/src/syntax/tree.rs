@@ -280,6 +280,12 @@ node_kinds! {
     Suffixed,
     /// `where c`
     Where,
+    /// `[attrs] rewrite(params) [where c] { clauses... }` or `=> clause`:
+    /// (attrs | None, `Params` | None, `Where` | None, `RewriteClause`...).
+    Rewrite,
+    /// `pat [, pat...] [if guard] (=> | <=>) rhs`:
+    /// (`Tuple` of LHS patterns, guard | None, rhs). `data == 1` for `<=>`, `0` for `=>`.
+    RewriteClause,
 }
 
 /// The tree of one file (or one quote, or one piece of inserted code).

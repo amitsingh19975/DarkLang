@@ -617,6 +617,7 @@ const MLIR_LLVM_PASSTHROUGH_ATTRS: &[(&str, Option<&str>, &str)] = &[
     ("resultSegmentSizes", Some("resultSegmentSizes = array<i32: ${1:1, 0}>"), "MLIR variadic result segment sizes"),
     ("vtable_trait", Some("vtable_trait = \"${1:Trait}\""), "DIL `dyn` vtable global trait family tag for devirtualization and compaction"),
     ("relocs", Some("relocs = [{offset = ${1:0} : i64, symbol = @${2:fn}, addend = 0 : i64}]"), "DIL `llvm.mlir.global` runtime pointer relocations"),
+    ("cost", Some("cost = {alloc = ${1:0}, work = \"${2|const,logN,linear,nLogN,quad|}\", cycles = ${3:10}}"), "DIL `hl-egraph` cost model annotation on `func.func` (stripped before MLIR)"),
 ];
 
 fn complete_attr_hash(
@@ -736,6 +737,7 @@ fn known_attr_doc(key: &str) -> &'static str {
         "arch" => "target architecture name",
         "vtable_trait" => "trait family tag on a constant vtable global (`dyn` devirtualization & compaction)",
         "relocs" => "static pointer relocations on an `llvm.mlir.global`",
+        "cost" => "lexicographic `(alloc, work, cycles)` cost model for Stage 1 `hl-egraph` extraction (stripped before MLIR)",
         _ => "known DIL attribute",
     }
 }

@@ -1,0 +1,43 @@
+//! Traits, `extend` conformances, generic functions (`$T`), and compile-time `#if` specialization.
+//!
+//! Run:
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/traits_and_generics.dk --run main --arg 6
+
+use core.base
+use.syntax core.syntax
+
+Measurable :: trait {
+    measure :: fn(self) -> i64
+}
+
+Square :: struct {
+    side: i64
+}
+
+Rect :: struct {
+    w: i64
+    h: i64
+}
+
+extend Square: Measurable {
+    measure :: fn(self) -> i64 {
+        return self.side * self.side
+    }
+}
+
+extend Rect: Measurable {
+    measure :: fn(self) -> i64 {
+        return self.w * self.h
+    }
+}
+
+/// Monomorphized generic function constrained by the `Measurable` trait (`some Trait`).
+doubleMeasure :: fn(x: some Measurable) -> i64 {
+    return x.measure() * 2
+}
+
+main :: fn(n: i64) -> i64 {
+    s := Square.{ side = n }
+    r := Rect.{ w = n, h = n + 2 }
+    return doubleMeasure(s) + doubleMeasure(r)
+}

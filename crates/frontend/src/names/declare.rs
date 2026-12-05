@@ -129,6 +129,9 @@ impl Declarer<'_> {
         match t.kind(n) {
             // (attrs | None, name, type | None, value)
             K::Const => {
+                if t.kind(t.child(n, 3)) == K::Rewrite {
+                    return;
+                }
                 let kind = self.const_kind(n);
                 self.named(n, kind, make);
             }
@@ -145,7 +148,7 @@ impl Declarer<'_> {
                 // (target, trait | None, where | None, members...): each member an entity of its own, its type's
                 let mut members = SmallVec::new();
                 for m in self.tree.nodes(n).skip(3).filter(|&m| {
-                    self.tree.kind(m) == K::Const
+                    (self.tree.kind(m) == K::Const && self.tree.kind(self.tree.child(m, 3)) != K::Rewrite)
                         || (self.tree.kind(m) == K::Var
                             && self.tree.kind(self.tree.child(m, 2)) != K::None
                             && self.tree.kind(self.tree.child(m, 3)) == K::None)
@@ -244,7 +247,11 @@ impl Declarer<'_> {
             }
         }
         for attr in attrs {
-            if self.is_id(t.child(attr, 0), self.common.repr) {
+            let aname = t.child(attr, 0);
+            if self.is_id(aname, self.common.repr)
+                || self.is_id(aname, self.common.cost)
+                || self.is_id(aname, self.common.fact)
+            {
                 continue;
             }
             for arg in t.nodes(attr).skip(1).collect::<SmallVec<[NodeId; 4]>>() {

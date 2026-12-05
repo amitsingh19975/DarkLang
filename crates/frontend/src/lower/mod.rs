@@ -11,6 +11,7 @@ mod constant;
 mod control;
 mod dyn_;
 mod expr;
+mod rewrite;
 mod types;
 mod variant;
 
@@ -221,21 +222,11 @@ impl LowerSession {
             lw.queue.push_back(inst);
         }
         let mut missing = Vec::new();
-        while let Some(inst) = lw.queue.pop_front() {
-            // its body checked (an instance's with its arguments) and desugared: every node typed and resolved
-            let body = body_of(s, stages, &inst);
-            match reached(s, stages, body, EntityStage::Desugared, "its body didn't check") {
-                Ok(()) => {}
-                Err(LowerStop::Need(k)) => {
-                    push_unique(&mut missing, k);
-                    self.deferred.push_back(inst);
-                    continue;
-                }
-                Err(e) => return Err(e),
-            }
-            // a function of another library: its library's name too
-            if let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(inst.f) {
-                match reached(s, stages, ext.library, EntityStage::Header, "its library didn't check") {
+        loop {
+            while let Some(inst) = lw.queue.pop_front() {
+                // its body checked (an instance's with its arguments) and desugared: every node typed and resolved
+                let body = body_of(s, stages, &inst);
+                match reached(s, stages, body, EntityStage::Desugared, "its body didn't check") {
                     Ok(()) => {}
                     Err(LowerStop::Need(k)) => {
                         push_unique(&mut missing, k);
@@ -244,25 +235,41 @@ impl LowerSession {
                     }
                     Err(e) => return Err(e),
                 }
-            }
-            let name = lw.names[&inst].clone();
-            match lw.function(s, stages, b, &inst, body, &name) {
-                Ok(()) => {}
-                Err(FnFail::NeedBeforeEmit) => {
-                    push_unique(&mut missing, lw.need.drain(..));
-                    self.deferred.push_back(inst);
+                // a function of another library: its library's name too
+                if let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(inst.f) {
+                    match reached(s, stages, ext.library, EntityStage::Header, "its library didn't check") {
+                        Ok(()) => {}
+                        Err(LowerStop::Need(k)) => {
+                            push_unique(&mut missing, k);
+                            self.deferred.push_back(inst);
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
-                Err(FnFail::NeedDuringEmit) => {
-                    // Rare fallback (e.g. an `#ir` type binding waiting on a header): discard partial IR cleanly.
-                    push_unique(&mut missing, lw.need.drain(..));
-                    self.reset();
-                    return Err(LowerStop::Need(missing));
+                let name = lw.names[&inst].clone();
+                match lw.function(s, stages, b, &inst, body, &name) {
+                    Ok(()) => {}
+                    Err(FnFail::NeedBeforeEmit) => {
+                        push_unique(&mut missing, lw.need.drain(..));
+                        self.deferred.push_back(inst);
+                    }
+                    Err(FnFail::NeedDuringEmit) => {
+                        // Rare fallback (e.g. an `#ir` type binding waiting on a header): discard partial IR cleanly.
+                        push_unique(&mut missing, lw.need.drain(..));
+                        self.reset();
+                        return Err(LowerStop::Need(missing));
+                    }
+                    Err(FnFail::Fail(e)) => return Err(LowerStop::Fail(e)),
                 }
-                Err(FnFail::Fail(e)) => return Err(LowerStop::Fail(e)),
             }
-        }
-        if !missing.is_empty() {
-            return Err(LowerStop::Need(missing));
+            if !missing.is_empty() {
+                return Err(LowerStop::Need(missing));
+            }
+            // Demand-lower RHS target callees (e.g. `binarySearch`, `mapInPlace`, `sincos`) for active `rewrite` rules.
+            if !rewrite::demand_rhs_callees(s, lw)? {
+                break;
+            }
         }
         // the library symbols named before their library was known: check all headers before mutating `unchecked`
         for &e in &lw.unchecked {
@@ -296,6 +303,8 @@ impl LowerSession {
         for w in &lw.pending_c_wrappers {
             w.emit(&mut b);
         }
+        // High-level algebraic rewrite rules & `@fact` declarations for `hl-egraph`
+        rewrite::emit_rewrites(s, &lw, &mut b);
         // the string literals' bytes: read-only globals at the module's level
         let mut strings: Vec<(Vec<u8>, String)> = lw.strings.into_iter().collect();
         strings.sort_by(|a, b| a.1.cmp(&b.1));
@@ -1097,6 +1106,11 @@ impl Lowerer {
             f.attr("pure", Attr::unit());
         } else if h.noexit {
             f.attr("noexit", Attr::unit());
+        }
+        if let Some(cost) = &h.cost
+            && let Some(cattr) = rewrite::cost_attr(cost)
+        {
+            f.attr("cost", cattr);
         }
         // a body that is only IR (`= #ir { … }`, the library's operators) is that IR where it is called: always inlined
         // (except `cc = .naked`, which has no prologue/epilogue and must never be inlined)

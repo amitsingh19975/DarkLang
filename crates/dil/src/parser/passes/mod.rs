@@ -45,6 +45,7 @@ mod erase_generics;
 mod facts;
 mod flatten;
 mod gvn;
+pub mod hl_egraph;
 mod inline;
 mod licm;
 mod lower;
@@ -140,11 +141,11 @@ pub const LOWER: &str = "erase-generics, lower-gen, flatten-symbols, lower-contr
 /// Optimizing pipeline for devirtualization, hot-loop virtual specialization & inlining,
 /// vtable compaction & deduplication, dead struct field & empty tag struct elimination,
 /// loop-invariant hoisting, and dead-symbol elimination.
-pub const OPT: &str = "devirtualize, inline, simplify-cfg, sroa, mem2reg, simplify, devirtualize, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, inline, simplify-cfg, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
+pub const OPT: &str = "devirtualize, sroa, mem2reg, hl-egraph, inline, simplify-cfg, sroa, mem2reg, simplify, devirtualize, hl-egraph, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, inline, simplify-cfg, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
 
 /// Like [`OPT`], plus guarded polymorphic inline-cache devirtualization (`speculate-devirt`)
 /// across all call sites (not only hot loops) for closed-world traits with 2 live implementors.
-pub const OPT_SPECULATE: &str = "devirtualize, inline, simplify-cfg, sroa, mem2reg, simplify, devirtualize, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt, inline, simplify-cfg, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
+pub const OPT_SPECULATE: &str = "devirtualize, sroa, mem2reg, hl-egraph, inline, simplify-cfg, sroa, mem2reg, simplify, devirtualize, hl-egraph, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt, inline, simplify-cfg, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
 
 /// What the VM runs first: the checks and the passes the meaning of the program needs (tensors to buffers, generics to instances), and no
 /// optimization. The VM starts fast and the JIT, which takes the hot functions, has the optimizing passes (`STANDARD`, `LOWER`).
@@ -263,6 +264,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("sroa", SroaPass::default)
         .register("legalize-gpu-vectors", LegalizeGpuVectorsPass::default)
         .register("gvn", GvnPass::default)
+        .register("hl-egraph", hl_egraph::HlEGraphPass::default)
         .register("egraph", egraph::EGraphPass::default)
         .register("hoist-common", egraph::HoistPass::default)
         .register("float-egraph", egraph::FloatEGraphPass::default)

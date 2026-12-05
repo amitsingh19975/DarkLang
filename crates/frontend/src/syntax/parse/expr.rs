@@ -206,6 +206,11 @@ impl Parser<'_> {
                 if w == self.w.trait_ {
                     return self.trait_();
                 }
+                if w == self.w.rewrite {
+                    let m = self.mark();
+                    self.none();
+                    return self.rewrite_after_attrs(m);
+                }
                 if w == self.w.use_ {
                     return self.use_();
                 }
@@ -1015,6 +1020,10 @@ impl<'t> Grammar<Parser<'t>> for Expr {
                 }
             }
             Tok::Operator => {
+                // `<=>` is a bidirectional rewrite-clause arrow, not an expression operator.
+                if p.op_is(i, p.w.iff) {
+                    return None;
+                }
                 // `!is`
                 if p.op_is(i, p.w.bang) && p.word_at(i + 1) == Some(p.w.is) && p.glued(i + 1) {
                     return Some(Group::Comparison.infix(2).node(K::NotIs));

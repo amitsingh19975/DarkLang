@@ -1,0 +1,68 @@
+//! Automatic `@cost` inference for `rewrite` rules — zero `@cost(...)` annotations needed!
+//!
+//! `hl-egraph` automatically infers `(alloc, work, cycles)` from lowered IR bodies:
+//! - `linearScan` (`for` loop) -> `work = linear`, `binaryScan` (`while` halving loop) -> `work = logN`
+//! - `partA` + `partB` (duplicated `x * x` + 2 calls) vs shared `bothParts` (1 call, shared `x * x`)
+//!
+//! Run:
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/rewrite_inferred_cost.dk --run main --arg 8 --arg 3 --release --dump-ir
+
+use core.base
+use.syntax core.syntax
+
+@fact Sorted :: fn(xs: i64) -> bool
+
+sortN :: fn(xs: i64) -> i64 {
+    return xs
+}
+
+linearScan :: fn(n: i64, k: i64) -> i64 {
+    acc: i64 = 0
+    for i in 0..n {
+        acc = acc + k
+    }
+    return acc
+}
+
+binaryScan :: fn(n: i64, k: i64) -> i64 {
+    cur: i64 = n
+    steps: i64 = 0
+    while cur > 0 {
+        cur = cur / 2
+        steps = steps + k
+    }
+    return steps
+}
+
+partA :: fn(x: i64) -> i64 {
+    t := x * x
+    return t + 1
+}
+
+partB :: fn(x: i64) -> i64 {
+    t := x * x
+    return t + 2
+}
+
+bothParts :: fn(x: i64) -> (i64, i64) {
+    t := x * x
+    return (t + 1, t + 2)
+}
+
+rewrite(xs: i64, k: i64, x: i64) {
+    Sorted(sortN(xs)) => true
+    linearScan(xs, k) => binaryScan(xs, k) if Sorted(xs)
+    a := partA(x), b := partB(x) => {
+        p := bothParts(x)
+        a => p.0
+        b => p.1
+    }
+}
+
+main :: fn(n: i64, k: i64) -> i64 {
+    s := sortN(n)
+    found := linearScan(s, k)
+    a := partA(k)
+    b := partB(k)
+    return found + a + b
+}

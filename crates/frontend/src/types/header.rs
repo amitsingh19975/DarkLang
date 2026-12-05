@@ -138,6 +138,15 @@ pub struct Param {
     pub variadic: Option<Variadic>,
 }
 
+/// Optional high-level cost annotation from `@cost(alloc = ..., work = .logN, cycles = ...)`,
+/// lowered onto `func.func` attributes for the Stage 1 `hl-egraph` DAG cost extractor.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FnCost {
+    pub alloc: Option<i64>,
+    pub work: Option<String>,
+    pub cycles: Option<i64>,
+}
+
 #[derive(Debug)]
 pub struct FnHeader {
     pub params: Vec<Param>,
@@ -158,6 +167,10 @@ pub struct FnHeader {
     pub extern_: Option<Extern>,
     /// `@noexit` (or `fn.pure`, which is `noexit` by default): promises not to terminate the host process (`exit`/`abort`).
     pub noexit: bool,
+    /// Optional `@cost(alloc = ..., work = .linear, cycles = ...)` hint for `hl-egraph`.
+    pub cost: Option<FnCost>,
+    /// Present when declared with `@fact` / `@fact(join = .or | .and | .agree | .intersect)`.
+    pub fact_join: Option<String>,
     /// True if any parameter is compile-time, bounded, a binder, dependent, or holds a binder of this function.
     pub has_generic_params: bool,
     /// True if the signature has no generic parameters, no `where` clause, and no open result type (fast path in `call` / `try_candidate`).
@@ -379,6 +392,8 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             export: None,
             extern_: None,
             noexit: false,
+            cost: None,
+            fact_join: None,
             has_generic_params: false,
             is_plain: true,
             has_code_params: false,
@@ -741,6 +756,8 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let extern_ = if has_attrs { extern_(f, e, &env, func, &params, result)? } else { None };
     let noexit = f.s.entities.get(e).kind == EntityKind::Function(Flavour::Pure)
         || (has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.noexit).is_some());
+    let cost = if has_attrs { parse_fn_cost(f, env.file, attrs) } else { None };
+    let fact_join = if has_attrs { parse_fact_join(f, env.file, attrs) } else { None };
     let has_generic_params = params.iter().any(|p| {
         matches!(p.kind, ParamKind::Const | ParamKind::Bake)
             || matches!(p.variadic, Some(Variadic::Inferred { .. } | Variadic::Fixed { count: None, .. }))
@@ -776,12 +793,115 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         export,
         extern_,
         noexit,
+        cost,
+        fact_join,
         has_generic_params,
         is_plain,
         has_code_params,
         returns_code,
         nested_binders: nested,
     }))
+}
+
+/// Finds the `K::Attr` node named `name` inside a declaration's `K::Attrs` node.
+fn find_attr_node(tree: &crate::syntax::Tree, toks: &crate::syntax::Tokens, attrs: NodeId, name: IdentifierId) -> Option<NodeId> {
+    if tree.kind(attrs) != K::Attrs {
+        return None;
+    }
+    tree.nodes(attrs).filter(|&a| tree.kind(a) == K::Attr).find(|&a| {
+        tree.nodes(a).next().is_some_and(|p| {
+            tree.kind(p) == K::Name
+                && tree.token(p).is_some_and(|at| {
+                    toks.get_kind(at) == Tok::Identifier && toks.get_identifier(at) == name
+                })
+        })
+    })
+}
+
+/// Parses `@cost(alloc = 1, work = .linear, cycles = 20)` on a function declaration.
+fn parse_fn_cost(f: &Folder<'_>, file: FileId, attrs: NodeId) -> Option<FnCost> {
+    let tree = f.tree(file);
+    let toks = f.tokens(file);
+    let c = &f.s.common;
+    let attr_node = find_attr_node(tree, toks, attrs, c.cost)?;
+    let mut out = FnCost::default();
+    let int_of = |node: NodeId| -> Option<i64> {
+        let tok = tree.tokens(node).next()?;
+        if toks.get_kind(tok) == Tok::IntLiteral {
+            toks.value_store.get_int(&toks.get_int_literal(tok)).to_i128().and_then(|v| i64::try_from(v).ok())
+        } else {
+            None
+        }
+    };
+    let word_of = |node: NodeId| -> Option<String> {
+        let ids = f.s.stores.identifiers();
+        for tok in tree.tokens(node) {
+            match toks.get_kind(tok) {
+                Tok::Identifier => return Some(ids.get(toks.get_identifier(tok)).to_owned()),
+                Tok::StringLiteral => {
+                    return Some(f.s.stores.string_literals().get(toks.get_string_literal(tok)).to_owned());
+                }
+                _ => {}
+            }
+        }
+        None
+    };
+    for arg in tree.nodes(attr_node).skip(1) {
+        if tree.kind(arg) != K::NamedArg {
+            continue;
+        }
+        let name_node = tree.child(arg, 0);
+        let val_node = tree.child(arg, 1);
+        let Some(tok) = tree.tokens(name_node).next() else { continue };
+        if toks.get_kind(tok) != Tok::Identifier {
+            continue;
+        }
+        let key = toks.get_identifier(tok);
+        if key == c.alloc {
+            out.alloc = int_of(val_node);
+        } else if key == c.cycles {
+            out.cycles = int_of(val_node);
+        } else if key == c.work {
+            out.work = word_of(val_node);
+        }
+    }
+    Some(out)
+}
+
+/// Parses `@fact` or `@fact(join = .or | .and | .agree | .intersect)` on a fact function declaration.
+fn parse_fact_join(f: &Folder<'_>, file: FileId, attrs: NodeId) -> Option<String> {
+    let tree = f.tree(file);
+    let toks = f.tokens(file);
+    let c = &f.s.common;
+    let attr_node = find_attr_node(tree, toks, attrs, c.fact)?;
+    let ids = f.s.stores.identifiers();
+    for arg in tree.nodes(attr_node).skip(1) {
+        if tree.kind(arg) != K::NamedArg {
+            continue;
+        }
+        let name_node = tree.child(arg, 0);
+        let val_node = tree.child(arg, 1);
+        let Some(tok) = tree.tokens(name_node).next() else { continue };
+        if toks.get_kind(tok) == Tok::Identifier && toks.get_identifier(tok) == c.join {
+            for vt in tree.tokens(val_node) {
+                match toks.get_kind(vt) {
+                    Tok::Identifier => return Some(ids.get(toks.get_identifier(vt)).to_owned()),
+                    Tok::Operator => {
+                        let s = ids.get(toks.get_identifier(vt));
+                        return Some(match s {
+                            "&&" => "and".to_owned(),
+                            _ => "or".to_owned(),
+                        });
+                    }
+                    Tok::StringLiteral => {
+                        return Some(f.s.stores.string_literals().get(toks.get_string_literal(vt)).to_owned());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Some("or".to_owned())
 }
 
 /// `@export`, `@export("name")`, `@export("name", cc = .c)`, `@export(cc = .naked)` on the function `e`: its symbol
@@ -1896,6 +2016,8 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         export: None,
         extern_: None,
         noexit: g.noexit,
+        cost: g.cost.clone(),
+        fact_join: g.fact_join.clone(),
         has_generic_params: false,
         is_plain: !g.has_code_params && !g.returns_code,
         has_code_params: g.has_code_params,

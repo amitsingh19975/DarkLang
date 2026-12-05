@@ -16,6 +16,7 @@ pub mod linalg;
 pub mod llvm;
 pub mod math;
 pub mod memref;
+pub mod rewrite;
 pub mod scf;
 pub(crate) mod shaped;
 pub mod tables;

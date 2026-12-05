@@ -1506,3 +1506,108 @@ fn dyn_dialect_lsp_hover_completion_signature_help_and_inlay_hints() {
         "expected Bias target hint in {labels:?}"
     );
 }
+
+#[test]
+fn rewrite_dialect_lsp_hover_completion_signature_help_and_inlay_hints() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/dil/rewrite.dil");
+    let src = std::fs::read_to_string(&path).expect("examples/dil/rewrite.dil exists");
+    let ws = WorkspaceIndex::new();
+    let analysis = Analysis::analyze(test_uri("rewrite.dil"), &src, AnalysisConfig::default());
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "examples/dil/rewrite.dil should have 0 LSP diagnostics, got: {:?}",
+        analysis.diagnostics
+    );
+
+    // 1. Hover on `rewrite.fact` shows fact name and join lattice.
+    let fact_pos = find_pos(&src, "\"rewrite.fact\"() {name = \"Sorted\"");
+    let fh = handlers::hover::handle(&analysis, Position::new(fact_pos.line, fact_pos.character + 2))
+        .expect("hover on rewrite.fact");
+    let HoverContents::Markup(fm) = fh.contents else { panic!("markup") };
+    assert!(fm.value.contains("Fact: `Sorted`"), "got: {}", fm.value);
+    assert!(fm.value.contains("Join: `or`"), "got: {}", fm.value);
+
+    // 2. Hover on `rewrite.rule` shows rule name, direction, LHS, RHS, and guard.
+    let rule_pos = find_pos(&src, "\"rewrite.rule\"() {name = \"contains_sorted\"");
+    let rh = handlers::hover::handle(&analysis, Position::new(rule_pos.line, rule_pos.character + 2))
+        .expect("hover on rewrite.rule");
+    let HoverContents::Markup(rm) = rh.contents else { panic!("markup") };
+    assert!(rm.value.contains("Rule: `contains_sorted`"), "got: {}", rm.value);
+    assert!(rm.value.contains("Guard: `(Sorted ?xs)`"), "got: {}", rm.value);
+
+    // 3. `rewrite.` completion suggests `rewrite.fact` and `rewrite.rule`.
+    let rdot = handlers::completion::handle(
+        &analysis,
+        &ws,
+        Position::new(rule_pos.line, rule_pos.character + "\"rewrite.".len() as u32),
+    )
+    .expect("rewrite. completion");
+    let ritems = completion_items(rdot);
+    assert!(ritems.iter().any(|i| i.label == "rewrite.fact"), "{ritems:?}");
+    assert!(ritems.iter().any(|i| i.label == "rewrite.rule"), "{ritems:?}");
+
+    // 4. Signature help on `rewrite.rule`.
+    let sig = handlers::signature_help::handle(
+        &analysis,
+        Position::new(rule_pos.line, rule_pos.character + "\"rewrite.rule\"() {name = \"contains_sorted\", lhs = ".len() as u32),
+    )
+    .expect("signature help on rewrite.rule");
+    assert!(sig.signatures[0].label.contains("rewrite.rule"));
+    assert_eq!(sig.active_parameter, Some(1));
+
+    // 5. Inlay hints annotate lattice mode, fact rules, bidirectional rules, and multi-pattern joins.
+    let last_line = src.lines().count() as u32;
+    let hints = handlers::inlay_hints::handle(
+        &analysis,
+        Range::new(Position::new(0, 0), Position::new(last_line, 0)),
+    );
+    let labels: Vec<String> = hints
+        .iter()
+        .map(|h| match &h.label {
+            lsp_types::InlayHintLabel::String(s) => s.clone(),
+            lsp_types::InlayHintLabel::LabelParts(parts) => {
+                parts.iter().map(|p| p.value.as_str()).collect()
+            }
+        })
+        .collect();
+    assert!(labels.iter().any(|l| l.contains("/*lattice: or*/")), "got {labels:?}");
+    assert!(labels.iter().any(|l| l.contains("/*fact: Sorted*/")), "got {labels:?}");
+    assert!(labels.iter().any(|l| l.contains("/*<->*/")), "got {labels:?}");
+    assert!(labels.iter().any(|l| l.contains("/*join: 2 patterns*/")), "got {labels:?}");
+}
+
+#[test]
+fn dk_rewrite_examples_lsp_hover_and_completion() {
+    use dark_lang_lsp::frontend_doc::DkAnalysis;
+
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../frontend/examples/rewrite_unique_and_join.dk");
+    let src = std::fs::read_to_string(&path).expect("crates/frontend/examples/rewrite_unique_and_join.dk exists");
+    let dk = DkAnalysis::analyze(test_uri("rewrite_unique_and_join.dk"), &src);
+    assert!(
+        dk.diagnostics.is_empty(),
+        "crates/frontend/examples/rewrite_unique_and_join.dk should have 0 doc diagnostics, got: {:?}",
+        dk.diagnostics
+    );
+
+    // Hover on `rewrite`, `cost`, `Unique`, `Range`.
+    for (needle, expected) in [
+        ("rewrite(xs: i64", "hl-egraph"),
+        ("cost(alloc = 1", "lexicographic"),
+        ("Unique(xs)", "linearity"),
+        ("Range(x).lo", "within"),
+    ] {
+        let pos = find_pos(&src, needle);
+        let h = dk.hover(Position::new(pos.line, pos.character + 1)).unwrap_or_else(|| {
+            panic!("expected hover on `{needle}`")
+        });
+        let HoverContents::Markup(m) = h.contents else { panic!("markup") };
+        assert!(m.value.contains(expected), "hover for `{needle}` missing `{expected}`:\n{}", m.value);
+    }
+
+    // Completion includes `rewrite`, `@fact`, `@cost`, `Unique`, `Range`, and user functions.
+    let items = dk.completion(Position::new(0, 0));
+    for label in ["rewrite", "@fact", "@cost", "Unique", "Range", "mapInPlace", "mySinCos"] {
+        assert!(items.iter().any(|i| i.label == label), "missing completion `{label}`");
+    }
+}

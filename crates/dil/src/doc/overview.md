@@ -23,7 +23,7 @@ for the part you need:
 | [`builder`](self::builder) | procedural Rust builder (`dil::builder`) |
 | [`verify`](self::verify) | verification, ownership, purity, simplification, and lowering passes |
 | [`declarative`](self::declarative) | declarative op specs driving parser, converter, and printer |
-| [`stdlib`](self::stdlib) | built-in dialects (`arith`, `func`, `cf`, `scf`, `memref`, `tensor`, `dyn`, `llvm`, ...) |
+| [`stdlib`](self::stdlib) | built-in dialects (`arith`, `func`, `cf`, `scf`, `memref`, `tensor`, `dyn`, `rewrite`, `llvm`, ...) |
 | [`dialects`](self::dialects) | how to write a dialect: hooks and the parser helper catalog |
 | [`recovery`](self::recovery) | error recovery rules, limits, how loops stay safe |
 | [`grammar`](self::grammar) | the whole language in one grammar |
@@ -60,7 +60,7 @@ crates/dil/src/
   lexer/               fast byte-matched lexer + parallel chunking
   parser/cst/          grammar, op, asm, expr, recovery, diag, dialect hooks, builder
   parser/convert/      CST -> IR converter and parallel converter
-  parser/dialects/     builtin, arith, func, cf, scf, memref, tensor, affine, dyn, llvm, asm, gpu, ...
+  parser/dialects/     builtin, arith, func, cf, scf, memref, tensor, affine, dyn, rewrite, llvm, asm, gpu, ...
   parser/ir/           IR arenas, types, attrs, symbols, dumper, .dilm binary format
   parser/passes/       verify, ownership, simplify (+ e-graph), gvn, lowerings
   vm/                  core interpreter, compact bytecode VM, heap checker, OSR, deopt, GPU

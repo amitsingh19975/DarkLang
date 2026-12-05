@@ -1,0 +1,46 @@
+//! E-class lattice facts (`@fact`) and asymptotic `@cost(work = ...)` upgrades.
+//!
+//! Stage 1 `hl-egraph` propagates `Sorted` through `sortVec` and `filterVec`, eliminates the
+//! redundant outer `sortVec`, and upgrades `contains` (`O(n)`) to demand-lowered `binarySearch`
+//! (`O(log n)`).
+//!
+//! Run:
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/rewrite_facts_and_cost.dk --run main --arg 5 --arg 2 --arg 7 --release --dump-ir
+
+use core.base
+use.syntax core.syntax
+
+/// Compile-time e-class lattice fact (default `join = .or`: `false < true`).
+@fact Sorted :: fn(xs: i64) -> bool
+
+@cost(work = .nLogN)
+sortVec :: fn(xs: i64) -> i64 {
+    return xs + 1
+}
+
+@cost(work = .linear)
+filterVec :: fn(xs: i64, p: i64) -> i64 {
+    return xs + p
+}
+
+@cost(work = .linear)
+contains :: fn(xs: i64, k: i64) -> i64 {
+    return xs * 10 + k
+}
+
+/// Not called directly in `main` — automatically demand-lowered when `contains` is live.
+@cost(work = .logN)
+binarySearch :: fn(xs: i64, k: i64) -> i64 {
+    return xs * 10 + k
+}
+
+rewrite(xs: i64, p: i64, k: i64) {
+    Sorted(sortVec(xs)) => true
+    Sorted(filterVec(xs, p)) => Sorted(xs)
+    sortVec(xs) => xs if Sorted(xs)
+    contains(xs, k) => binarySearch(xs, k) if Sorted(xs)
+}
+
+main :: fn(xs: i64, p: i64, k: i64) -> i64 {
+    return contains(sortVec(filterVec(sortVec(xs), p)), k)
+}

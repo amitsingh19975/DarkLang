@@ -1,0 +1,44 @@
+//! Payload enums (with Rust-style niche layout), exhaustive `match`, `Option`, and `T within lo..=hi`.
+//!
+//! Run:
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/enums_and_within.dk --run main --arg 25
+
+use core.base
+use.syntax core.syntax
+use core.option.{ Option }
+
+Percent :: i64 within 0..=100
+
+Shape :: enum {
+    point
+    square(i64)
+    rect(i64, i64)
+}
+
+area :: fn(s: Shape) -> i64 {
+    return match s {
+        .point => 0,
+        .square(side) => side * side,
+        .rect(w, h) => w * h,
+    }
+}
+
+scaleByPercent :: fn(val: i64, pct: Percent) -> i64 {
+    return (val * pct.get()) / 100
+}
+
+unwrapOr :: fn(opt: Option(i64), fallback: i64) -> i64 {
+    return match opt {
+        .some(v) => v,
+        .none => fallback,
+    }
+}
+
+main :: fn(pct: Percent) -> i64 {
+    a := area(.rect(10, 20))
+    b := area(.square(5))
+    c := area(.point)
+    scaled := scaleByPercent(a + b + c, pct)
+    bonus := unwrapOr(.some(10), 0) + unwrapOr(.none, 3)
+    return scaled + bonus
+}

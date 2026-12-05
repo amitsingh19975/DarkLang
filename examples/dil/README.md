@@ -91,6 +91,14 @@ cargo run -p dark-lang-cli -- examples/dil/dyn.dil --pipeline "devirtualize, com
 cargo run -p dark-lang-cli -- examples/dil/dyn.dil --pipeline "devirtualize, compact-vtables, dedup-vtables, speculate-devirt, inline, simplify-cfg, simplify, symbol-dce" --dump-ir
 ```
 
+`rewrite.dil` demonstrates the `rewrite` dialect (`rewrite.fact`, `rewrite.rule`) and `cost` annotations driven by the Stage 1 high-level e-graph pass (`hl-egraph`): bidirectional commutation + involution (`rev(map(rev(xs), f))` -> `map(xs, f)`), `Sorted` lattice propagation upgrading `contains` -> `binary_search` while removing a redundant `sort`, multi-pattern `sin` + `cos` -> shared `sincos` DAG fusion, and `Range.lo >= 0` elision of `my_abs`:
+
+```sh
+cargo run -p dark-lang-cli -- examples/dil/rewrite.dil --pipeline "hl-egraph" --dump-ir
+cargo run -p dark-lang-cli -- examples/dil/rewrite.dil --run main --arg 10 --arg 3 --no-jit
+cargo run -p dark-lang-cli -- examples/dil/rewrite.dil --run main --arg 10 --arg 3 --diff
+```
+
 `imports/` is a program of two files: `main.dil` calls the library `shapes.dil` through `--import` (as source or as a `.dilm` file written by `--emit-dilm`); see `imports/README.md`.
 
 `jump_table.dil` is the dispatch loop of a small interpreter: a constant program of opcodes and a constant table of function pointers. Same three commands (`--run run --arg 3`, with `--no-jit`, plain and `--diff`); the JIT is told what the tables hold, so LLVM turns the loop into a few instructions of arithmetic.

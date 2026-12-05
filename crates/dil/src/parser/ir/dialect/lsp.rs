@@ -225,9 +225,14 @@ pub trait DialectLsp: Send + Sync {
 /// Strips an optional `%res = ` binding from `line_prefix` and returns `(op_name, rest_after_op)`.
 /// Supports both custom syntax (`dialect.op ...`) and generic syntax (`"dialect.op"(...)`).
 pub fn line_op_and_rest(line_prefix: &str) -> Option<(&str, &str)> {
-    let stmt = match line_prefix.find('=') {
-        Some(eq) => line_prefix[eq + 1..].trim_start(),
-        None => line_prefix.trim_start(),
+    let trimmed = line_prefix.trim_start();
+    let stmt = if trimmed.starts_with('%') {
+        match trimmed.find('=') {
+            Some(eq) => trimmed[eq + 1..].trim_start(),
+            None => trimmed,
+        }
+    } else {
+        trimmed
     };
     if let Some(quoted) = stmt.strip_prefix('"') {
         let end = quoted.find('"')?;

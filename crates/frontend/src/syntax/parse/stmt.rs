@@ -103,6 +103,12 @@ impl Parser<'_> {
             if w == self.w.extend {
                 return self.extend();
             }
+            if w == self.w.rewrite {
+                let m = self.mark();
+                self.none();
+                self.rewrite_after_attrs(m);
+                return;
+            }
             if w == self.w.defer {
                 let m = self.mark();
                 self.bump();
@@ -140,6 +146,10 @@ impl Parser<'_> {
         let count = self.attrs();
         if self.starts_declaration() {
             return self.declaration(m);
+        }
+        if self.at_word(self.w.rewrite) {
+            self.rewrite_after_attrs(m);
+            return;
         }
         if count == 1 && (self.at_end() || self.newline_before(self.pos) || self.at(Tok::Semi)) {
             self.finish(m, K::Directive);
@@ -379,5 +389,153 @@ impl Parser<'_> {
             return self.finish(m, K::Where);
         }
         self.none()
+    }
+
+    /// `rewrite(params) [where c] { clauses... }` or `rewrite(params) [where c] => clause`.
+    /// Called with `m` already opened and `attrs | None` already emitted.
+    pub(super) fn rewrite_after_attrs(&mut self, m: dark_lang_common::cst::Mark) -> NodeId {
+        self.bump(); // `rewrite`
+        self.open_scope();
+        if self.at(Tok::LParen) {
+            self.params(false);
+        } else {
+            self.none();
+        }
+        self.where_();
+        if self.eat(Tok::FatArrow) {
+            self.rewrite_clause();
+        } else if self.at(Tok::LBrace) {
+            self.within(false, |p| {
+                while !p.at_end() && !p.at(Tok::RBrace) {
+                    let before = p.pos;
+                    if p.eat(Tok::Semi) {
+                        continue;
+                    }
+                    p.rewrite_clause();
+                    let _ = p.eat(Tok::Semi);
+                    let _ = p.eat(Tok::Comma);
+                    if p.pos == before {
+                        p.bump();
+                    }
+                }
+            });
+        } else {
+            self.unexpected("`{` or `=>` after `rewrite` header");
+        }
+        self.close_scope();
+        self.finish(m, K::Rewrite)
+    }
+
+    /// One rewrite clause: `pat [, pat...] [if guard] (=> | <=>) rhs [if guard]`.
+    fn rewrite_clause(&mut self) -> NodeId {
+        let m = self.mark();
+        let pats_m = self.mark();
+        loop {
+            self.rewrite_lhs_pat();
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        self.finish(pats_m, K::Tuple);
+        // Optional pre-arrow `if guard`
+        let has_pre_guard = if self.at_word(self.w.if_) {
+            self.bump();
+            let saved = std::mem::replace(&mut self.no_brace, true);
+            pratt::expr_bp(self, &Expr, NO_ASSIGN);
+            self.no_brace = saved;
+            true
+        } else {
+            self.none();
+            false
+        };
+        // `=>` or `<=>`
+        let bidir = if self.eat(Tok::FatArrow) {
+            false
+        } else if self.op_is(self.pos, self.w.iff) {
+            self.bump();
+            true
+        } else {
+            self.unexpected("`=>` or `<=>` in rewrite clause");
+            false
+        };
+        if self.at(Tok::LBrace) {
+            self.rewrite_rhs_block();
+        } else {
+            self.expr();
+        }
+        // Optional trailing `if guard` on the same line (`lhs => rhs if cond`)
+        let has_post_guard = if !has_pre_guard && self.at_word(self.w.if_) && !self.newline_before(self.pos) {
+            self.bump();
+            let saved = std::mem::replace(&mut self.no_brace, true);
+            pratt::expr_bp(self, &Expr, NO_ASSIGN);
+            self.no_brace = saved;
+            true
+        } else {
+            false
+        };
+        let id = self.finish(m, K::RewriteClause);
+        let flags = (u32::from(bidir)) | (u32::from(has_post_guard) << 1);
+        if let Some(nz) = std::num::NonZeroU32::new(flags) {
+            self.b.set_data(id, nz);
+        }
+        id
+    }
+
+    /// One LHS pattern in a rewrite clause: either `name := expr` (bound pattern for multi-pattern joins) or `expr`.
+    fn rewrite_lhs_pat(&mut self) {
+        if matches!(self.kind(), Tok::Identifier | Tok::RawIdentifier)
+            && self.kind_at(self.pos + 1) == Tok::Colon
+            && self.kind_at(self.pos + 2) == Tok::Eq
+        {
+            let m = self.mark();
+            self.none(); // attrs
+            self.leaf(K::Name);
+            self.bump(); // `:`
+            self.none(); // type
+            self.bump(); // `=`
+            let saved = std::mem::replace(&mut self.no_brace, true);
+            pratt::expr_bp(self, &Expr, NO_ASSIGN);
+            self.no_brace = saved;
+            self.finish(m, K::Var);
+            return;
+        }
+        let saved = std::mem::replace(&mut self.no_brace, true);
+        pratt::expr_bp(self, &Expr, NO_ASSIGN);
+        self.no_brace = saved;
+    }
+
+    /// `{ stmt; ...; name => expr; ... }`: block on the RHS of a rewrite clause (supports bindings and `bind => expr` arms).
+    fn rewrite_rhs_block(&mut self) -> NodeId {
+        let m = self.mark();
+        self.open_scope();
+        self.within(false, |p| {
+            while !p.at_end() && !p.at(Tok::RBrace) {
+                let before = p.pos;
+                if p.eat(Tok::Semi) {
+                    continue;
+                }
+                // Check for `lhs => rhs` inside a multi-pattern RHS block:
+                if matches!(p.kind(), Tok::Identifier | Tok::RawIdentifier)
+                    && p.kind_at(p.pos + 1) == Tok::FatArrow
+                {
+                    let cm = p.mark();
+                    let pm = p.mark();
+                    p.leaf(K::Name);
+                    p.finish(pm, K::Tuple);
+                    p.none(); // no guard
+                    p.bump(); // `=>`
+                    p.expr();
+                    p.finish(cm, K::RewriteClause);
+                } else {
+                    p.statement();
+                }
+                let _ = p.eat(Tok::Semi);
+                if p.pos == before {
+                    p.bump();
+                }
+            }
+        });
+        self.close_scope();
+        self.finish(m, K::Block)
     }
 }
