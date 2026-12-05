@@ -1506,7 +1506,18 @@ impl<'a> Writer<'a> {
     }
 
     fn write_real(&mut self, module: &Module, id: RealId) -> fmt::Result {
-        write!(self.output, "{}", module.buf.value_store.get_real(&id))
+        let text = module.buf.value_store.get_real(&id).to_string();
+        if !text.contains('.')
+            && !text.contains('e')
+            && !text.contains('E')
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'-' || b == b'+')
+        {
+            write!(self.output, "{text}.0")
+        } else {
+            self.output.write_str(&text)
+        }
     }
 
     /// A generic parameter as it is written: `!gen.t<0: number>` (`!gen.t<0>` for `type`), `#gen.v<1>` (`#gen.v<1: i32>` for a value

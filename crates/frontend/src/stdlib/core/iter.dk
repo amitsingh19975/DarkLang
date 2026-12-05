@@ -8,7 +8,7 @@
 
 use .base
 use .ops
-use .assert.{ assert }
+use .assert.{ debugAssert }
 use .option.{ Option }
 use .array.{ FixedArray }
 use .index
@@ -140,7 +140,7 @@ Rev :: struct($S: type) {
 extend Rev($S): Shaped, IndexedIterator where IndexedIterator(S) && S.Rank == 1 {
     Rank :: 1
     shape :: fn(in self) -> FixedArray(usize, 1) = self.base.shape()
-    at :: fn(in self, i: usize) -> S.Elem = self.base.at(self.base.shape()[0] - 1 - i)
+    at :: fn(in self, i: usize) -> S.Elem = self.base.at(self.base.shape()[0] -% 1 -% i)
 }
 
 /// First `min(count, len)` elements of a 1D [`IndexedIterator`].
@@ -168,9 +168,9 @@ extend Skip($S): Shaped, IndexedIterator where IndexedIterator(S) && S.Rank == 1
     Rank :: 1
     shape :: fn(in self) -> FixedArray(usize, 1) {
         n: usize = self.base.shape()[0]
-        return [if self.offset < n { n - self.offset } else { 0 }]
+        return [if self.offset < n { n -% self.offset } else { 0 }]
     }
-    at :: fn(in self, i: usize) -> S.Elem = self.base.at(i + self.offset)
+    at :: fn(in self, i: usize) -> S.Elem = self.base.at(i +% self.offset)
 }
 
 /// Steps through a 1D [`IndexedIterator`] by stride `step` (`step > 0`).
@@ -186,9 +186,9 @@ extend StepBy($S): Shaped, IndexedIterator where IndexedIterator(S) && S.Rank ==
         if n == 0 {
             return [0]
         }
-        return [(n - 1) / self.step + 1]
+        return [(n -% 1) / self.step +% 1]
     }
-    at :: fn(in self, i: usize) -> S.Elem = self.base.at(i * self.step)
+    at :: fn(in self, i: usize) -> S.Elem = self.base.at(i *% self.step)
 }
 
 /// Concatenates two 1D [`IndexedIterator`]s of the same element type.
@@ -209,7 +209,7 @@ extend Chain($A, $B): Shaped, IndexedIterator where IndexedIterator(A) && Indexe
         if i < n {
             return self.first.at(i)
         }
-        return self.second.at(i - n)
+        return self.second.at(i -% n)
     }
 }
 
@@ -230,7 +230,7 @@ extend IndexedIter1D($S): Iterator where IndexedIterator(S) && S.Rank == 1 {
             return .none
         }
         v := self.base.at(self.pos)
-        self.pos = self.pos + 1
+        self.pos = self.pos +% 1
         return .some(v)
     }
 }
@@ -309,7 +309,7 @@ extend IterTake($S): Iterator where Iterator(S) {
         if self.remaining == 0 {
             return .none
         }
-        self.remaining = self.remaining - 1
+        self.remaining = self.remaining -% 1
         return self.base.next()
     }
 }
@@ -323,7 +323,7 @@ IterSkip :: struct($S: type) {
 extend IterSkip($S): Iterator where Iterator(S) {
     next :: fn(inout self) -> Option(S.Item) {
         while self.remaining > 0 {
-            self.remaining = self.remaining - 1
+            self.remaining = self.remaining -% 1
             match self.base.next() {
                 .some(_) => {},
                 .none => { return .none },
@@ -352,7 +352,7 @@ extend IterStepBy($S): Iterator where Iterator(S) {
                 .some(_) => {},
                 .none => { return .none },
             }
-            k = k + 1
+            k = k +% 1
         }
         return self.base.next()
     }
@@ -429,7 +429,7 @@ extend IterEnumerate($S): Iterator where Iterator(S) {
         match self.base.next() {
             .some(v) => {
                 i := self.idx
-                self.idx = i + 1
+                self.idx = i +% 1
                 return .some((i, v))
             },
             .none => { return .none },
@@ -492,7 +492,7 @@ extend $T where Shaped(T) {
         k: usize = 0
         while k < dims.len() {
             total = total * dims[k]
-            k = k + 1
+            k = k +% 1
         }
         return total
     }
@@ -513,8 +513,8 @@ extend $T where IndexedIterator(T) {
         b := other.shape()
         k: usize = 0
         while k < a.len() {
-            assert(a[k] == b[k], "zipped iterators must have matching shapes")
-            k = k + 1
+            debugAssert(a[k] == b[k], "zipped iterators must have matching shapes")
+            k = k +% 1
         }
         return .{ first = self, second = other }
     }
@@ -684,7 +684,7 @@ extend $T where IndexedIterator(T) && T.Rank == 1 {
 
     /// Returns a [`StepBy`] iterator stepping by [`step`] (`step > 0`).
     stepBy :: fn(in self, step: usize) -> StepBy(T) {
-        assert(step > 0, "stepBy step must be greater than zero")
+        debugAssert(step > 0, "stepBy step must be greater than zero")
         return .{ base = self, step = step }
     }
 
@@ -744,7 +744,7 @@ extend $T where Iterator(T) {
 
     /// Lazily yields every [`step`]-th item (`step > 0`).
     stepBy :: fn(in self, step: usize) -> IterStepBy(T) {
-        assert(step > 0, "stepBy step must be greater than zero")
+        debugAssert(step > 0, "stepBy step must be greater than zero")
         return .{ base = self, step = step, started = false }
     }
 

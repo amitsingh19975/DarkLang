@@ -181,6 +181,8 @@ pub struct MlirOp {
     /// Regions the op has that hold ops (one block each, without arguments): the initializer of a global. The ops use each other's results by their place in
     /// the list (`MlirValue::Emitted`), not the values of the IR.
     pub regions: Vec<Vec<MlirOp>>,
+    /// When `true`, insert this op at the top of the enclosing function's entry block (e.g. static `llvm.alloca` for cold `cf.panic` blocks so LLVM treats it as static and allows inlining).
+    pub in_entry: bool,
 }
 
 /// What a dialect converts one of its ops into (`IrDialect::mlir_convert`): ops for MLIR, and the values that stand for the results of the
@@ -226,10 +228,26 @@ impl MlirEmit {
             attrs: attrs.into_iter().map(|(n, a)| (n.to_owned(), a)).collect(),
             empty_regions: 0,
             regions: Vec::new(),
+            in_entry: false,
         });
         (0..results.len())
             .map(|result| MlirValue::Emitted { op: index, result })
             .collect()
+    }
+
+    /// Emits an op at the top of the enclosing function's entry block (falls back to the current block when outside a function).
+    pub fn entry_op(
+        &mut self,
+        name: &'static str,
+        operands: &[MlirValue],
+        results: &[TypeId],
+        attrs: Vec<(&str, MlirAttr)>,
+    ) -> Vec<MlirValue> {
+        let made = self.op(name, operands, results, attrs);
+        if let Some(last) = self.ops.last_mut() {
+            last.in_entry = true;
+        }
+        made
     }
 
     /// [`Self::op`] for an op that has `regions` regions and leaves them empty (a declaration of a symbol).

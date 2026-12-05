@@ -114,7 +114,7 @@ pub fn build_functions<'c>(
 /// What the runtime saw a function do: arguments that were the same value in every call so far (`args`: parameter position and value; integers and `index`).
 /// The function is then built three times: its code as written (`f$gen`), the same with those parameters replaced by the constants (`f$spec`), and `f`
 /// itself, which checks the arguments and calls one or the other. No deoptimization is needed: a call that does not fit takes the code as written.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Speculation {
     pub function: String,
     pub args: Vec<(usize, i64)>,
@@ -122,8 +122,103 @@ pub struct Speculation {
     pub dims: Vec<(usize, usize, i64)>,
     /// The floating point parameters that were the same bit for bit: parameter and the `f64` bits (an `f32` is its value as an `f64`).
     pub floats: Vec<(usize, u64)>,
+    /// The strides of memref parameters that were constant across profiled calls: `(param, dim, stride)` (e.g. `1` = contiguous).
+    pub strides: Vec<(usize, usize, i64)>,
+    /// Pairs of memref parameters whose backing memory ranges were disjoint across all profiled calls (`llvm.noalias` + `NoAlias` fact).
+    pub noalias_pairs: Vec<(usize, usize)>,
+    /// Struct/enum parameters whose field-0 tag was constant across profiled calls: `(param, tag)` (`HotVariant` fact + constant tag folding).
+    pub hot_tags: Vec<(usize, i64)>,
     /// The address of two counters (16 bytes the runtime owns, zeroed): how many calls fit the bet, and how many did not. 0 for none.
     pub counters: usize,
+}
+
+/// Builds a specialized DIL clone of `compiled.module` for `f$spec` whenever the speculation
+/// carries `noalias_pairs` (attaching `{noalias}` to `arg_attrs` so LLVM receives `noalias`) or
+/// runtime-proven facts (`Contiguous`, `NoAlias`, `ExactLen`, `HotVariant`) that can fire
+/// Stage 1 `rewrite` (`hl-egraph`) rules on `f$spec`.
+fn prepare_spec_module(
+    compiled: &Compiled,
+    speculation: &Speculation,
+) -> Option<(DilModule, OpId)> {
+    let has_rewrite_rules = compiled
+        .module
+        .block_ops(compiled.module.module_block())
+        .any(|o| compiled.module.get_string(compiled.module.op(o).name) == "rewrite.rule");
+    let has_facts = !speculation.dims.is_empty()
+        || !speculation.strides.is_empty()
+        || !speculation.noalias_pairs.is_empty()
+        || !speculation.hot_tags.is_empty();
+    if speculation.noalias_pairs.is_empty() && !(has_rewrite_rules && has_facts) {
+        return None;
+    }
+
+    let mut cloned = compiled.module.clone();
+    let func_op = cloned
+        .block_ops(cloned.module_block())
+        .find(|&o| {
+            let d = cloned.op(o);
+            d.sym_name.is_valid()
+                && cloned.get_ident(d.sym_name) == speculation.function
+                && d.regions.iter().any(|&r| !cloned.region(r).blocks.is_empty())
+        })?;
+
+    // Attach `{noalias}` to `arg_attrs` on `f$spec` and feed JIT-speculated facts into Stage 1
+    // `hl-egraph` so runtime-proven invariants (`Contiguous`, `NoAlias`, `ExactLen`, `HotVariant`)
+    // directly unlock `rewrite` rules and LLVM `noalias` hints!
+    let mut noalias_params: Vec<usize> = Vec::new();
+    for &(a, b) in &speculation.noalias_pairs {
+        if !noalias_params.contains(&a) {
+            noalias_params.push(a);
+        }
+        if !noalias_params.contains(&b) {
+            noalias_params.push(b);
+        }
+    }
+    let mut extra_facts: Vec<(usize, String, Option<i64>)> = Vec::new();
+    if has_rewrite_rules && has_facts {
+        for &(p, d, sz) in &speculation.dims {
+            if d == 0 {
+                extra_facts.push((p, "ExactLen".to_owned(), Some(sz)));
+            }
+        }
+        for &(p, _, st) in &speculation.strides {
+            if st == 1 {
+                extra_facts.push((p, "Contiguous".to_owned(), None));
+                extra_facts.push((p, "UnitStride".to_owned(), None));
+            }
+        }
+        for &(a, b) in &speculation.noalias_pairs {
+            extra_facts.push((a, "NoAlias".to_owned(), None));
+            extra_facts.push((b, "NoAlias".to_owned(), None));
+        }
+        for &(p, tag) in &speculation.hot_tags {
+            extra_facts.push((p, "HotVariant".to_owned(), Some(tag)));
+            if tag == 1 {
+                extra_facts.push((p, "IsSome".to_owned(), None));
+            }
+        }
+    }
+    dark_lang_dil::parser::passes::hl_egraph::run_on_function_with_facts(
+        &compiled.ctx,
+        &mut cloned,
+        &speculation.function,
+        &noalias_params,
+        &extra_facts,
+    );
+
+    Some((cloned, func_op))
+}
+
+fn collect_known_values(
+    ctx: &DilContext,
+    module: &DilModule,
+    op: OpId,
+    speculation: &Speculation,
+) -> Vec<(ValueId, i64)> {
+    let mut known = crate::speculate::known_sizes(ctx, module, op, &speculation.dims);
+    known.extend(crate::speculate::known_strides(ctx, module, op, &speculation.strides));
+    known.extend(crate::speculate::known_tags(ctx, module, op, &speculation.hot_tags));
+    known
 }
 
 /// [`build_functions`] with a speculation about one of the functions (see [`Speculation`]). The speculation is dropped, and the function built as
@@ -235,16 +330,26 @@ pub fn build_rebet<'c>(
     if !leftovers(&compiled.ctx, &compiled.module, op).is_empty() {
         return Err("a function with ops that need a lowering first".into());
     }
-    main.rename = Some(specialized.to_owned());
-    main.spec_args = Some(speculation.args.clone());
-    main.spec_floats = Some(speculation.floats.clone());
-    main.known = crate::speculate::known_sizes(&compiled.ctx, &compiled.module, op, &speculation.dims);
-    let placed = main.place(op, &body);
-    main.rename = None;
-    main.spec_args = None;
-    main.spec_floats = None;
-    main.known.clear();
-    placed?;
+    let spec_prep = prepare_spec_module(compiled, speculation);
+    if let Some((ref spec_mod, spec_op)) = spec_prep {
+        let mut spec_builder = Builder::new(context, spec_mod, &compiled.ctx);
+        spec_builder.rename = Some(specialized.to_owned());
+        spec_builder.spec_args = Some(speculation.args.clone());
+        spec_builder.spec_floats = Some(speculation.floats.clone());
+        spec_builder.known = collect_known_values(&compiled.ctx, spec_mod, spec_op, speculation);
+        spec_builder.place(spec_op, &body)?;
+    } else {
+        main.rename = Some(specialized.to_owned());
+        main.spec_args = Some(speculation.args.clone());
+        main.spec_floats = Some(speculation.floats.clone());
+        main.known = collect_known_values(&compiled.ctx, &compiled.module, op, speculation);
+        let placed = main.place(op, &body);
+        main.rename = None;
+        main.spec_args = None;
+        main.spec_floats = None;
+        main.known.clear();
+        placed?;
+    }
     main.reset();
     let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) =
         ir_attr(&compiled.ctx, &compiled.module, op, "function_type")
@@ -269,6 +374,9 @@ pub fn build_rebet<'c>(
         &speculation.args,
         &speculation.dims,
         &speculation.floats,
+        &speculation.strides,
+        &speculation.noalias_pairs,
+        &speculation.hot_tags,
         speculation.counters,
         false,
     )?;
@@ -496,7 +604,14 @@ fn build_impl_data<'c>(
             };
             let speculate = speculation
                 .filter(|s| {
-                    s.function == name && is_function(op) && !(s.args.is_empty() && s.dims.is_empty() && s.floats.is_empty())
+                    s.function == name
+                        && is_function(op)
+                        && !(s.args.is_empty()
+                            && s.dims.is_empty()
+                            && s.floats.is_empty()
+                            && s.strides.is_empty()
+                            && s.noalias_pairs.is_empty()
+                            && s.hot_tags.is_empty())
                 });
             if let Some(s) = speculate {
                 match speculate_function(context, compiled, &mut main, &body, op, s, name, false) {
@@ -653,19 +768,30 @@ fn speculate_function<'c>(
     main.rename = None;
     main.private_next = false;
     placed?;
-    main.reset();
-    main.rename = Some(specialized.clone());
-    main.private_next = private;
-    main.spec_args = Some(speculation.args.clone());
-    main.spec_floats = Some(speculation.floats.clone());
-    main.known = crate::speculate::known_sizes(&compiled.ctx, &compiled.module, op, &speculation.dims);
-    let placed = main.place(op, body);
-    main.rename = None;
-    main.private_next = false;
-    main.spec_args = None;
-    main.spec_floats = None;
-    main.known.clear();
-    placed?;
+    let spec_prep = prepare_spec_module(compiled, speculation);
+    if let Some((ref spec_mod, spec_op)) = spec_prep {
+        let mut spec_builder = Builder::new(context, spec_mod, &compiled.ctx);
+        spec_builder.rename = Some(specialized.clone());
+        spec_builder.private_next = private;
+        spec_builder.spec_args = Some(speculation.args.clone());
+        spec_builder.spec_floats = Some(speculation.floats.clone());
+        spec_builder.known = collect_known_values(&compiled.ctx, spec_mod, spec_op, speculation);
+        spec_builder.place(spec_op, body)?;
+    } else {
+        main.reset();
+        main.rename = Some(specialized.clone());
+        main.private_next = private;
+        main.spec_args = Some(speculation.args.clone());
+        main.spec_floats = Some(speculation.floats.clone());
+        main.known = collect_known_values(&compiled.ctx, &compiled.module, op, speculation);
+        let placed = main.place(op, body);
+        main.rename = None;
+        main.private_next = false;
+        main.spec_args = None;
+        main.spec_floats = None;
+        main.known.clear();
+        placed?;
+    }
     main.reset();
     let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) =
         ir_attr(&compiled.ctx, &compiled.module, op, "function_type")
@@ -697,6 +823,9 @@ fn speculate_function<'c>(
         &speculation.args,
         &speculation.dims,
         &speculation.floats,
+        &speculation.strides,
+        &speculation.noalias_pairs,
+        &speculation.hot_tags,
         speculation.counters,
         private,
     )
@@ -985,6 +1114,10 @@ struct Builder<'c, 'm> {
     /// Symbols targeted by `llvm.mlir.global` relocations: must stay externally visible in ORC JIT
     /// so `OrcJit::write_relocations` can resolve their addresses even if `private` in DIL.
     reloc_targets: FastSet<String>,
+    /// Entry block of the enclosing function being built (for hoisting static `llvm.alloca`s out of cold blocks).
+    func_entry: Option<MlirBlock>,
+    /// Next insertion index at the start of `func_entry` so consecutive `in_entry` ops stay in emission order.
+    func_entry_pos: usize,
 }
 
 type Fix<'c> = Vec<(String, Attribute<'c>)>;
@@ -1043,6 +1176,8 @@ impl<'c, 'm> Builder<'c, 'm> {
             aliases: FastMap::default(),
             private_next: false,
             reloc_targets,
+            func_entry: None,
+            func_entry_pos: 0,
         }
     }
 
@@ -1050,6 +1185,8 @@ impl<'c, 'm> Builder<'c, 'm> {
     fn reset(&mut self) {
         self.values.clear();
         self.blocks.clear();
+        self.func_entry = None;
+        self.func_entry_pos = 0;
     }
 
     fn dialect(
@@ -1828,7 +1965,17 @@ impl<'c, 'm> Builder<'c, 'm> {
             let operands: Vec<Value<'c, '_>> =
                 raw.iter().map(|r| unsafe { Value::from_raw(*r) }).collect();
             let built = self.build_emitted(mop, &operands).map_err(at)?;
-            let appended = block.append_operation(built);
+            let appended = if mop.in_entry
+                && let Some(entry_raw) = self.func_entry
+            {
+                // SAFETY: `entry_raw` is the entry block of the enclosing function region currently being built.
+                let entry_block = unsafe { BlockRef::from_raw(entry_raw) };
+                let pos = self.func_entry_pos;
+                self.func_entry_pos += 1;
+                entry_block.insert_operation(pos, built)
+            } else {
+                block.append_operation(built)
+            };
             made.push(
                 (0..mop.results.len())
                     .filter_map(|i| appended.result(i).ok().map(|r| Value::from(r).to_raw()))
@@ -1993,9 +2140,15 @@ impl<'c, 'm> Builder<'c, 'm> {
         let successor_refs: Vec<&Block<'c>> = successors.iter().map(|b| &**b).collect();
 
         let mut regions = Vec::new();
-        for &r in &op.regions {
+        let is_func = matches!(name.as_ref(), "func.func" | "llvm.func" | "gpu.func");
+        let saved_entry = (self.func_entry, self.func_entry_pos);
+        for (ri, &r) in op.regions.iter().enumerate() {
             if !self.declare_only {
-                regions.push(self.region(r)?);
+                let res = self.region_with(r, is_func && ri == 0);
+                if is_func {
+                    (self.func_entry, self.func_entry_pos) = saved_entry;
+                }
+                regions.push(res?);
             }
         }
         // (an op may want its last region first)
@@ -2248,7 +2401,7 @@ impl<'c, 'm> Builder<'c, 'm> {
         Ok((inputs, signature.outputs.to_vec()))
     }
 
-    fn region(&mut self, id: RegionId) -> Result<Region<'c>, String> {
+    fn region_with(&mut self, id: RegionId, is_func_body: bool) -> Result<Region<'c>, String> {
         let region = Region::new();
         let blocks = self.ours.region(id).blocks.to_vec();
         let mut refs: Vec<BlockRef<'c, '_>> = Vec::new();
@@ -2298,6 +2451,10 @@ impl<'c, 'm> Builder<'c, 'm> {
                 self.values.insert(*v, Value::from(argument).to_raw());
             }
             refs.push(appended);
+        }
+        if is_func_body {
+            self.func_entry = refs.first().map(|b| b.to_raw());
+            self.func_entry_pos = 0;
         }
         for (b, block) in blocks.iter().zip(&refs) {
             for op in self.ours.block_ops(*b).collect::<Vec<_>>() {

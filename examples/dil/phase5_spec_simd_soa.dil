@@ -1,0 +1,180 @@
+// Phase 5: Speculative Stride/Fact Guards, Niche-Aware SIMD, AoS->SoA & Shaped Autoscheduling
+//
+// Run with:
+//   cargo run -p dark-lang-cli -- examples/dil/phase5_spec_simd_soa.dil --pipeline "speculate-guards, hl-egraph, aos-to-soa, niche-simd, shaped-schedule" --dump-ir
+//   cargo run -p dark-lang-cli -- examples/dil/phase5_spec_simd_soa.dil --run main --arg 20 --arg 1 --diff
+//   cargo run -p dark-lang-cli -- examples/dil/phase5_spec_simd_soa.dil --run main --arg 20 --arg 2 --diff
+
+"rewrite.fact"() {name = "Contiguous", join = "or"} : () -> ()
+"rewrite.rule"() {
+  name = "sum_contig",
+  lhs = "(@sum_view_generic ?v)",
+  rhs = "(@sum_view_fast ?v)",
+  guard = "(Contiguous ?v)"
+} : () -> ()
+
+!View = struct<base: i64, len: i64, stride: i64>
+!Particle = struct<reorder, x: i64, y: i64, cold_tag: i64>
+
+// 1. Speculative `Contiguous` guard feeds fact into Stage 1 `rewrite` (`hl-egraph`):
+//    `sum_view_generic` is rewritten to `sum_view_fast` ONLY on the `stride == 1` fast path!
+func.func @sum_view_generic(%v: !View) -> i64
+    attributes {cost = {alloc = 0 : i64, work = "linear", cycles = 40 : i64}} {
+  %base = struct.extract %v, base : !View
+  %len = struct.extract %v, len : !View
+  %stride = struct.extract %v, stride : !View
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %n = arith.index_cast %len : i64 to index
+  %z = arith.constant 0 : i64
+  %s = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %z) -> (i64) {
+    %ii = arith.index_cast %i : index to i64
+    %off = arith.muli %ii, %stride : i64
+    %val = arith.addi %base, %off : i64
+    %next = arith.addi %acc, %val : i64
+    scf.yield %next : i64
+  }
+  func.return %s : i64
+}
+
+func.func @sum_view_fast(%v: !View) -> i64
+    attributes {cost = {alloc = 0 : i64, work = "const", cycles = 4 : i64}} {
+  // Arithmetic progression sum for stride == 1: len * base + len * (len - 1) / 2
+  %base = struct.extract %v, base : !View
+  %len = struct.extract %v, len : !View
+  %c1 = arith.constant 1 : i64
+  %c2 = arith.constant 2 : i64
+  %lm1 = arith.subi %len, %c1 : i64
+  %prod = arith.muli %len, %lm1 : i64
+  %tri = arith.divsi %prod, %c2 : i64
+  %lb = arith.muli %len, %base : i64
+  %res = arith.addi %lb, %tri : i64
+  func.return %res : i64
+}
+
+func.func @run_view(%base: i64, %len: i64, %stride: i64) -> i64 {
+  %v = struct.make %base, %len, %stride : !View
+  %r = func.call @sum_view_generic(%v) : (!View) -> i64
+  func.return %r : i64
+}
+
+// 2. Niche-aware SIMD: Option(NonZero(u32)) stored as `memref<?xi32>` with sentinel `0` = `.none`.
+//    Vectorizes to 8-wide branchless sentinel mask (`vector.load` -> `cmpi ne` -> `select` -> `vector.reduction <add>`).
+func.func @sum_opt_nonzero(%xs: memref<?xi32>, %n: index) -> i32 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %z = arith.constant 0 : i32
+  %k = arith.constant 3 : i32
+  %sum = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %z) -> (i32) {
+    %v = memref.load %xs[%i] : memref<?xi32>
+    %is_some = arith.cmpi ne, %v, %z : i32
+    %next = scf.execute_region -> i32 {
+      cf.cond_br %is_some, ^some, ^none
+    ^some:
+      %scaled = arith.muli %v, %k : i32
+      %s = arith.addi %acc, %scaled : i32
+      scf.yield %s : i32
+    ^none:
+      scf.yield %acc : i32
+    }
+    scf.yield %next : i32
+  }
+  func.return %sum : i32
+}
+
+// 3. Automatic AoS -> SoA + cold-field elimination on `struct<reorder, x, y, cold_tag>`:
+//    `cold_tag` is never read and dropped; `x` becomes a contiguous `memref<?xi64>`.
+func.func @particles_aos_to_soa(%n: index) -> i64 {
+  %buf = memref.alloc(%n) : memref<?x!Particle>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %z = arith.constant 0 : i64
+  %tag = arith.constant 999 : i64
+  scf.for %i = %c0 to %n step %c1 {
+    %v = arith.index_cast %i : index to i64
+    %y = arith.addi %v, %v : i64
+    %p = struct.make %v, %y, %tag : !Particle
+    memref.store %p, %buf[%i] : memref<?x!Particle>
+  }
+  %sum = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %z) -> (i64) {
+    %p = memref.load %buf[%i] : memref<?x!Particle>
+    %x = struct.extract %p, x : !Particle
+    %next = arith.addi %acc, %x : i64
+    scf.yield %next : i64
+  }
+  memref.dealloc %buf : memref<?x!Particle>
+  func.return %sum : i64
+}
+
+// 4. Rank-N `Shaped` producer-consumer autoscheduling (`shaped-schedule`):
+//    Fuses two `affine.for` stages, eliminates the intermediate `memref<16xi32>` allocation,
+//    and schedules a single 8-wide SIMD kernel (`vector.load` -> `addi`/`muli` -> `vector.store`).
+func.func @shaped_map_scale(%a: memref<16xi32>, %b: memref<16xi32>, %out: memref<16xi32> {mut}, %k: i32) {
+  %tmp = memref.alloc() : memref<16xi32>
+  affine.for %i = 0 to 16 {
+    %x = affine.load %a[%i] : memref<16xi32>
+    %y = affine.load %b[%i] : memref<16xi32>
+    %s = arith.addi %x, %y : i32
+    affine.store %s, %tmp[%i] : memref<16xi32>
+  }
+  affine.for %j = 0 to 16 {
+    %v = affine.load %tmp[%j] : memref<16xi32>
+    %r = arith.muli %v, %k : i32
+    affine.store %r, %out[%j] : memref<16xi32>
+  }
+  memref.dealloc %tmp : memref<16xi32>
+  func.return
+}
+
+func.func @main(%n: i64, %stride: i64) -> i64 {
+  %base = arith.constant 5 : i64
+  %r_view = func.call @run_view(%base, %n, %stride) : (i64, i64, i64) -> i64
+
+  // Build an array of niche-encoded Option(NonZero(u32)) values (0 = .none every 3rd lane)
+  %ni = arith.index_cast %n : i64 to index
+  %opts = memref.alloc(%ni) : memref<?xi32>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %z32 = arith.constant 0 : i32
+  %c3 = arith.constant 3 : i32
+  %one32 = arith.constant 1 : i32
+  scf.for %i = %c0 to %ni step %c1 {
+    %ii = arith.index_cast %i : index to i32
+    %rem = arith.remui %ii, %c3 : i32
+    %is_zero = arith.cmpi eq, %rem, %z32 : i32
+    %val = arith.addi %ii, %one32 : i32
+    %elem = arith.select %is_zero, %z32, %val : i32
+    memref.store %elem, %opts[%i] : memref<?xi32>
+  }
+  %r_simd32 = func.call @sum_opt_nonzero(%opts, %ni) : (memref<?xi32>, index) -> i32
+  memref.dealloc %opts : memref<?xi32>
+  %r_simd = arith.extsi %r_simd32 : i32 to i64
+
+  %r_soa = func.call @particles_aos_to_soa(%ni) : (index) -> i64
+
+  // Shaped producer-consumer kernel
+  %a = memref.alloc() : memref<16xi32>
+  %b = memref.alloc() : memref<16xi32>
+  %out = memref.alloc() : memref<16xi32>
+  %c16 = arith.constant 16 : index
+  %c2_32 = arith.constant 2 : i32
+  scf.for %i = %c0 to %c16 step %c1 {
+    %v = arith.index_cast %i : index to i32
+    memref.store %v, %a[%i] : memref<16xi32>
+    memref.store %one32, %b[%i] : memref<16xi32>
+  }
+  func.call @shaped_map_scale(%a, %b, %out, %c2_32) : (memref<16xi32>, memref<16xi32>, memref<16xi32>, i32) -> ()
+  %s0 = memref.load %out[%c0] : memref<16xi32>
+  %c15 = arith.constant 15 : index
+  %s15 = memref.load %out[%c15] : memref<16xi32>
+  memref.dealloc %a : memref<16xi32>
+  memref.dealloc %b : memref<16xi32>
+  memref.dealloc %out : memref<16xi32>
+  %shaped_sum32 = arith.addi %s0, %s15 : i32
+  %r_shaped = arith.extsi %shaped_sum32 : i32 to i64
+
+  %t1 = arith.addi %r_view, %r_simd : i64
+  %t2 = arith.addi %t1, %r_soa : i64
+  %total = arith.addi %t2, %r_shaped : i64
+  func.return %total : i64
+}

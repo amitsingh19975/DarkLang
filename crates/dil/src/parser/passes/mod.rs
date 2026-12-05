@@ -33,6 +33,7 @@
 //! The structure is checked first, because everything after it reads the IR assuming it holds.
 
 mod affine_opt;
+mod aos_to_soa;
 pub(crate) mod asm_to_llvm;
 pub mod assume;
 mod bufferize;
@@ -59,14 +60,17 @@ mod target_ops;
 mod mem2reg;
 mod mem_opt;
 mod memref_types;
+mod niche_simd;
 mod ownership;
 mod pea;
 mod promote;
 mod purity;
 mod rls;
+mod shaped_schedule;
 mod simplify;
 mod simplify_cfg;
 mod specialize;
+mod speculate_guards;
 mod packed;
 mod split_slots;
 mod sroa;
@@ -79,6 +83,7 @@ pub use affine_opt::{
     distribution, fusion, permutation, scalar_replacement, skewing, tiling, unrolling,
     unrolling_and_jamming,
 };
+pub use aos_to_soa::AosToSoaPass;
 pub use bufferize::BufferizePass;
 pub use cell_reuse::CellReusePass;
 pub use const_fold::{ArithFolder, fold_constants};
@@ -99,14 +104,17 @@ pub use lower_math::lower_math;
 pub use target_ops::VerifyTargetOpsPass;
 pub use mem2reg::Mem2RegPass;
 pub use memref_types::ConvertMemrefTypesPass;
+pub use niche_simd::NicheSimdPass;
 pub use ownership::{AuditOwnershipPass, OwnershipVerifyPass, StripOwnershipPass};
 pub use pea::PeaPass;
 pub use promote::PromoteAllocsPass;
 pub use purity::{PurityPass, PurityVerifyPass};
 pub use rls::RlsPass;
+pub use shaped_schedule::ShapedSchedulePass;
 pub use simplify::{simplify, simplify_instances, simplify_patterns};
 pub use simplify_cfg::SimplifyCfgPass;
 pub use specialize::{SpecializePass, defer_for_mlir, kept_for_mlir};
+pub use speculate_guards::SpeculateGuardsPass;
 pub use packed::LowerPackedPass;
 pub use split_slots::split_slots;
 pub use sroa::SroaPass;
@@ -147,11 +155,11 @@ pub const LOWER: &str = "erase-generics, lower-gen, flatten-symbols, lower-contr
 /// Optimizing pipeline for devirtualization, hot-loop virtual specialization & inlining,
 /// vtable compaction & deduplication, dead struct field & empty tag struct elimination,
 /// loop-invariant hoisting, and dead-symbol elimination.
-pub const OPT: &str = "devirtualize, sroa, mem2reg, hl-egraph, pea, cell-reuse, rls, inline, simplify-cfg, sroa, mem2reg, simplify, devirtualize, hl-egraph, pea, cell-reuse, rls, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, inline, simplify-cfg, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
+pub const OPT: &str = "devirtualize, sroa, mem2reg, speculate-guards, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, inline, simplify-cfg, sroa, mem2reg, simplify, devirtualize, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, inline, simplify-cfg, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
 
 /// Like [`OPT`], plus guarded polymorphic inline-cache devirtualization (`speculate-devirt`)
 /// across all call sites (not only hot loops) for closed-world traits with 2 live implementors.
-pub const OPT_SPECULATE: &str = "devirtualize, sroa, mem2reg, hl-egraph, pea, cell-reuse, rls, inline, simplify-cfg, sroa, mem2reg, simplify, devirtualize, hl-egraph, pea, cell-reuse, rls, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt, inline, simplify-cfg, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
+pub const OPT_SPECULATE: &str = "devirtualize, sroa, mem2reg, speculate-guards, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, inline, simplify-cfg, sroa, mem2reg, simplify, devirtualize, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt, inline, simplify-cfg, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
 
 /// What the VM runs first: the checks and the passes the meaning of the program needs (tensors to buffers, generics to instances), and no
 /// optimization. The VM starts fast and the JIT, which takes the hot functions, has the optimizing passes (`STANDARD`, `LOWER`).
@@ -271,9 +279,13 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("legalize-gpu-vectors", LegalizeGpuVectorsPass::default)
         .register("gvn", GvnPass::default)
         .register("hl-egraph", hl_egraph::HlEGraphPass::default)
+        .register("speculate-guards", SpeculateGuardsPass::default)
         .register("rls", RlsPass::default)
         .register("cell-reuse", CellReusePass::default)
         .register("pea", PeaPass::default)
+        .register("aos-to-soa", AosToSoaPass::default)
+        .register("niche-simd", NicheSimdPass::default)
+        .register("shaped-schedule", ShapedSchedulePass::default)
         .register("egraph", egraph::EGraphPass::default)
         .register("hoist-common", egraph::HoistPass::default)
         .register("float-egraph", egraph::FloatEGraphPass::default)

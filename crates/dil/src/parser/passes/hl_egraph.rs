@@ -1039,25 +1039,36 @@ fn parse_explicit_cost(ctx: &Context, module: &Module, op: OpId) -> Option<Cost>
     let AttrValue::Dict(citems, _) = ctx.get_attr(*cv)? else {
         return None;
     };
+    let get_u32 = |attr: &AttrValue| -> Option<u32> {
+        match attr {
+            AttrValue::Int(id, _) => module.get_int(*id).and_then(|x| u32::try_from(x).ok()),
+            AttrValue::Typed { value, .. } => match ctx.get_attr(*value)? {
+                AttrValue::Int(id, _) => module.get_int(*id).and_then(|x| u32::try_from(x).ok()),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
     let mut cost = Cost { allocs: 0, work: 0, cycles: 10 };
     for &(k, v) in citems {
         let kname = module.get_string(k);
-        match (kname, ctx.get_attr(v)) {
-            ("alloc" | "allocs", Some(AttrValue::Int(id, _))) => {
-                if let Some(n) = module.get_int(*id).and_then(|x| u32::try_from(x).ok()) {
+        let Some(av) = ctx.get_attr(v) else { continue };
+        match (kname, av) {
+            ("alloc" | "allocs", attr) => {
+                if let Some(n) = get_u32(attr) {
                     cost.allocs = n;
                 }
             }
-            ("cycles", Some(AttrValue::Int(id, _))) => {
-                if let Some(n) = module.get_int(*id).and_then(|x| u32::try_from(x).ok()) {
+            ("cycles", attr) => {
+                if let Some(n) = get_u32(attr) {
                     cost.cycles = n;
                 }
             }
-            ("work", Some(AttrValue::Str(s, _))) => {
+            ("work", AttrValue::Str(s, _)) => {
                 cost.work = work_rank(module.get_string(*s));
             }
-            ("work", Some(AttrValue::Int(id, _))) => {
-                if let Some(n) = module.get_int(*id).and_then(|x| u32::try_from(x).ok()) {
+            ("work", attr) => {
+                if let Some(n) = get_u32(attr) {
                     cost.work = n;
                 }
             }
@@ -1826,12 +1837,35 @@ fn extract_dag(
 // Block Optimization Driver
 // ============================================================================
 
+fn seed_facts_into_graph(
+    g: &mut HlEGraph,
+    val_to_id: &AHashMap<ValueId, Id>,
+    seeded: &[(ValueId, String, FactVal)],
+    seeded_ranges: &AHashMap<ValueId, (i64, i64)>,
+) {
+    for (v, fact, val) in seeded {
+        if let Some(&id) = val_to_id.get(v) {
+            g.set_fact(id, fact, *val);
+        }
+    }
+    for (v, &(lo, hi)) in seeded_ranges {
+        if let Some(&id) = val_to_id.get(v) {
+            let r = g.find(id);
+            g.classes[r as usize].range = Some(match g.classes[r as usize].range {
+                Some((a, b)) if a.max(lo) <= b.min(hi) => (a.max(lo), b.min(hi)),
+                _ => (lo, hi),
+            });
+        }
+    }
+}
+
 fn optimize_block(
     ed: &mut Editor<'_>,
     ctx: &Context,
     block: BlockId,
     mr: &ModuleRules,
     func_arg_ranges: &AHashMap<ValueId, (i64, i64)>,
+    func_seeded_facts: &[(ValueId, String, FactVal)],
 ) -> u64 {
     let ops: Vec<OpId> = ed.module().block_ops(block).collect();
     // Fast O(1) head-symbol pre-check for this block.
@@ -1995,6 +2029,14 @@ fn optimize_block(
     if root_uses.is_empty() {
         return 0;
     }
+
+    // Seed proven facts from function attributes (`{noalias}`, `spec_facts`) and enclosing
+    // `scf.if` runtime guards (e.g. `stride == 1` → `Contiguous`, pointer non-overlap → `NoAlias`,
+    // `tag == K` → `HotVariant`, `len == K` → `ExactLen`, or `is<Fact>(x)` guard predicates).
+    let (branch_facts, branch_ranges) =
+        collect_branch_seeded_facts(ctx, ed.module(), block, &mr.facts);
+    seed_facts_into_graph(&mut g, &val_to_id, func_seeded_facts, &AHashMap::new());
+    seed_facts_into_graph(&mut g, &val_to_id, &branch_facts, &branch_ranges);
 
     // Saturation loop with per-rule exponential backoff + `@fact` lattice propagation!
     let mut match_limits = vec![INITIAL_MATCH_LIMIT; mr.rules.len()];
@@ -2419,6 +2461,508 @@ fn collect_func_arg_ranges(ctx: &Context, module: &Module, func: OpId) -> AHashM
     out
 }
 
+/// Extracts a constant integer from an `arith.constant` op.
+fn const_i64_of_val(ctx: &Context, module: &Module, v: ValueId) -> Option<i64> {
+    let crate::parser::ir::value::ValueDef::OpResult { op } = module.value(v).def else {
+        return None;
+    };
+    if module.get_string(module.op(op).name) != "arith.constant" {
+        return None;
+    }
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else {
+        return None;
+    };
+    let vk = module.attr_key("value");
+    let (_, attr_id) = items.iter().find(|(k, _)| *k == vk)?;
+    match ctx.get_attr(*attr_id)? {
+        AttrValue::Int(id, _) => module.get_int(*id).and_then(|n| i64::try_from(n).ok()),
+        AttrValue::Typed { value, .. } => match ctx.get_attr(*value)? {
+            AttrValue::Int(id, _) => module.get_int(*id).and_then(|n| i64::try_from(n).ok()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Unwraps pointer-to-integer / memref-to-pointer extraction ops to recover the underlying
+/// memref or pointer SSA value for `NoAlias` fact seeding.
+fn underlying_buffer_val(module: &Module, mut v: ValueId) -> ValueId {
+    for _ in 0..4 {
+        let crate::parser::ir::value::ValueDef::OpResult { op } = module.value(v).def else {
+            break;
+        };
+        let name = module.get_string(module.op(op).name);
+        if matches!(
+            name,
+            "llvm.ptrtoint"
+                | "memref.extract_aligned_pointer_as_index"
+                | "arith.index_cast"
+                | "arith.index_castui"
+                | "arith.addi"
+                | "llvm.getelementptr"
+        ) && let Some(first) = module.op(op).operands.first()
+        {
+            v = first.value;
+        } else {
+            break;
+        }
+    }
+    v
+}
+
+/// Matches a guard predicate function name (e.g. `isContiguous`, `is_sorted`, `noAlias`) against
+/// declared `rewrite.fact` names case-insensitively.
+fn match_fact_pred<'a>(callee: &str, declared: &'a AHashMap<String, FactJoin>) -> Option<&'a str> {
+    let base = callee.rsplit("::").next().unwrap_or(callee);
+    let stripped = base
+        .strip_prefix("is_")
+        .or_else(|| base.strip_prefix("is"))
+        .unwrap_or(base);
+    for name in declared.keys() {
+        if name.eq_ignore_ascii_case(base) || name.eq_ignore_ascii_case(stripped) {
+            return Some(name.as_str());
+        }
+    }
+    None
+}
+
+/// Finds unique-predecessor `cf.cond_br` conditions that dominate `block` as the true branch
+/// (covering both plain CFG `if`/`match` blocks and `^fast` blocks inside `scf.execute_region`),
+/// and extracts proven `@fact`s and exact value ranges from their runtime guard conditions.
+fn collect_branch_seeded_facts(
+    ctx: &Context,
+    module: &Module,
+    block: BlockId,
+    declared_facts: &AHashMap<String, FactJoin>,
+) -> (Vec<(ValueId, String, FactVal)>, AHashMap<ValueId, (i64, i64)>) {
+    let mut facts: Vec<(ValueId, String, FactVal)> = Vec::new();
+    let mut ranges: AHashMap<ValueId, (i64, i64)> = AHashMap::new();
+
+    // Collect `cf.cond_br` conditions whose ONLY edge into `block` (or an enclosing region's block)
+    // is the true branch (successor 0).
+    let mut conds: Vec<ValueId> = Vec::new();
+    let mut cur_blk = block;
+    while cur_blk.is_valid() {
+        let reg = module.block(cur_blk).parent;
+        if !reg.is_valid() {
+            break;
+        }
+        // Scan blocks in the same region to count predecessors of `cur_blk`.
+        let mut pred_count = 0usize;
+        let mut true_cond: Option<ValueId> = None;
+        for &b in &module.region(reg).blocks {
+            if let Some(term) = module.block_ops(b).last() {
+                let td = module.op(term);
+                for (si, succ) in td.successors.iter().enumerate() {
+                    if succ.block == cur_blk {
+                        pred_count += 1;
+                        if module.get_string(td.name) == "cf.cond_br" && si == 0 {
+                            true_cond = td.operands.first().map(|u| u.value);
+                        }
+                    }
+                }
+            }
+        }
+        if pred_count == 1
+            && let Some(c) = true_cond
+        {
+            conds.push(c);
+        }
+        let owner = module.region(reg).parent;
+        if !owner.is_valid() {
+            break;
+        }
+        cur_blk = module.op(owner).parent;
+    }
+
+    // Flatten `arith.andi` conjunct trees into individual proven predicates.
+    let mut work = conds;
+    let mut atoms: Vec<ValueId> = Vec::new();
+    let mut visited: AHashSet<ValueId> = AHashSet::new();
+    while let Some(v) = work.pop() {
+        if !visited.insert(v) {
+            continue;
+        }
+        if let crate::parser::ir::value::ValueDef::OpResult { op } = module.value(v).def
+            && module.get_string(module.op(op).name) == "arith.andi"
+            && module.op(op).operands.len() == 2
+        {
+            work.push(module.op(op).operands[0].value);
+            work.push(module.op(op).operands[1].value);
+            continue;
+        }
+        atoms.push(v);
+    }
+
+    let push_bool = |facts: &mut Vec<(ValueId, String, FactVal)>, v: ValueId, fname: &str| {
+        if declared_facts.contains_key(fname) {
+            facts.push((v, fname.to_owned(), FactVal::Bool(true)));
+        }
+    };
+    let push_opt_int =
+        |facts: &mut Vec<(ValueId, String, FactVal)>, v: ValueId, fname: &str, k: i64| {
+            if declared_facts.contains_key(fname) {
+                facts.push((v, fname.to_owned(), FactVal::OptInt(Some(k))));
+            }
+        };
+
+    for atom in atoms {
+        let crate::parser::ir::value::ValueDef::OpResult { op } = module.value(atom).def else {
+            continue;
+        };
+        let d = module.op(op);
+        let oname = module.get_string(d.name);
+        match oname {
+            "func.call" => {
+                if let Some(cal_id) = callee_name(module, ctx, op) {
+                    let cal = module.get_ident(cal_id);
+                    if let Some(fname) = match_fact_pred(cal, declared_facts) {
+                        for u in &d.operands {
+                            facts.push((u.value, fname.to_owned(), FactVal::Bool(true)));
+                        }
+                    }
+                }
+            }
+            "arith.cmpi" if d.operands.len() == 2 => {
+                let pred = dict_str(ctx, module, op, "predicate").unwrap_or("");
+                let lhs = d.operands[0].value;
+                let rhs = d.operands[1].value;
+                if pred == "eq" {
+                    let pair = if let Some(k) = const_i64_of_val(ctx, module, rhs) {
+                        Some((lhs, k))
+                    } else if let Some(k) = const_i64_of_val(ctx, module, lhs) {
+                        Some((rhs, k))
+                    } else {
+                        None
+                    };
+                    if let Some((var, k)) = pair {
+                        ranges.insert(var, (k, k));
+                        if let crate::parser::ir::value::ValueDef::OpResult { op: def_op } =
+                            module.value(var).def
+                        {
+                            let def_name = module.get_string(module.op(def_op).name);
+                            if def_name == "struct.extract"
+                                && let Some(src) = module.op(def_op).operands.first()
+                                && let Some(field) = dict_str(ctx, module, def_op, "field")
+                            {
+                                match field {
+                                    "stride" if k == 1 => {
+                                        push_bool(&mut facts, src.value, "Contiguous");
+                                        push_bool(&mut facts, src.value, "UnitStride");
+                                    }
+                                    "len" => push_opt_int(&mut facts, src.value, "ExactLen", k),
+                                    "tag" => {
+                                        push_opt_int(&mut facts, src.value, "HotVariant", k);
+                                        if k == 1 {
+                                            push_bool(&mut facts, src.value, "IsSome");
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            } else if def_name == "llvm.load"
+                                && let Some(ptr_u) = module.op(def_op).operands.first()
+                            {
+                                // Recognize `llvm.load` from an `!llvm.ptr` struct alloca field
+                                // (e.g. Dark large structs passed by `!llvm.ptr` with a `"stride"`
+                                // / `"len"` / `"tag"` field).
+                                let (base_ptr, byte_off) = match module.value(ptr_u.value).def {
+                                    crate::parser::ir::value::ValueDef::OpResult { op: gep_op }
+                                        if module.get_string(module.op(gep_op).name)
+                                            == "llvm.getelementptr" =>
+                                    {
+                                        let base = module
+                                            .op(gep_op)
+                                            .operands
+                                            .first()
+                                            .map(|u| u.value)
+                                            .unwrap_or(ptr_u.value);
+                                        let off = if let Some(AttrValue::Dict(items, _)) =
+                                            ctx.get_attr(module.op(gep_op).attrs)
+                                            && let Some((_, av)) = items
+                                                .iter()
+                                                .find(|(kk, _)| *kk == module.attr_key("rawConstantIndices"))
+                                            && let Some(
+                                                AttrValue::DenseArray { values, .. }
+                                                | AttrValue::List(values, _),
+                                            ) = ctx.get_attr(*av)
+                                            && let Some(AttrValue::Int(iid, _)) = values.first()
+                                        {
+                                            module.get_int(*iid).and_then(|n| u64::try_from(n).ok())
+                                        } else if let Some(idx_u) =
+                                            module.op(gep_op).operands.get(1)
+                                        {
+                                            const_i64_of_val(ctx, module, idx_u.value)
+                                                .and_then(|n| u64::try_from(n).ok())
+                                        } else {
+                                            None
+                                        };
+                                        (base, off)
+                                    }
+                                    _ => (ptr_u.value, Some(0)),
+                                };
+                                if let Some(off) = byte_off
+                                    && let crate::parser::ir::value::ValueDef::OpResult { op: aop } =
+                                        module.value(base_ptr).def
+                                    && module.get_string(module.op(aop).name) == "llvm.alloca"
+                                    && let Some(AttrValue::Dict(items, _)) =
+                                        ctx.get_attr(module.op(aop).attrs)
+                                    && let Some((_, av)) = items
+                                        .iter()
+                                        .find(|(kk, _)| *kk == module.attr_key("elem_type"))
+                                    && let Some(AttrValue::Type(sty, _)) = ctx.get_attr(*av)
+                                    && let Some(Type::Struct { fields, .. }) =
+                                        ctx.get_type(sty.base())
+                                    && let Some(offsets) = crate::parser::ir::layout::field_offsets(
+                                        module,
+                                        ctx,
+                                        *sty,
+                                    )
+                                {
+                                    for (fi, f) in fields.iter().enumerate() {
+                                        if offsets.get(fi) == Some(&off) && f.name.is_valid() {
+                                            match module.get_string(f.name) {
+                                                "stride" if k == 1 => {
+                                                    push_bool(&mut facts, base_ptr, "Contiguous");
+                                                    push_bool(&mut facts, base_ptr, "UnitStride");
+                                                }
+                                                "len" => {
+                                                    push_opt_int(&mut facts, base_ptr, "ExactLen", k)
+                                                }
+                                                "tag" => {
+                                                    push_opt_int(&mut facts, base_ptr, "HotVariant", k);
+                                                    if k == 1 {
+                                                        push_bool(&mut facts, base_ptr, "IsSome");
+                                                    }
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if def_name == "memref.dim"
+                                && let Some(src) = module.op(def_op).operands.first()
+                            {
+                                push_opt_int(&mut facts, src.value, "ExactLen", k);
+                            } else if def_name == "func.call"
+                                && let Some(cal_id) = callee_name(module, ctx, def_op)
+                                && let Some(src) = module.op(def_op).operands.first()
+                            {
+                                let cal = module.get_ident(cal_id);
+                                let short = cal.rsplit("::").next().unwrap_or(cal);
+                                match short {
+                                    "stride" if k == 1 => {
+                                        push_bool(&mut facts, src.value, "Contiguous");
+                                        push_bool(&mut facts, src.value, "UnitStride");
+                                    }
+                                    "len" => push_opt_int(&mut facts, src.value, "ExactLen", k),
+                                    "tag" => {
+                                        push_opt_int(&mut facts, src.value, "HotVariant", k);
+                                        if k == 1 {
+                                            push_bool(&mut facts, src.value, "IsSome");
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                } else if pred == "ne" {
+                    // Pointer / buffer distinctness check (`%p1 != %p2`).
+                    let a = underlying_buffer_val(module, lhs);
+                    let b = underlying_buffer_val(module, rhs);
+                    if a != b {
+                        push_bool(&mut facts, a, "NoAlias");
+                        push_bool(&mut facts, b, "NoAlias");
+                    }
+                }
+            }
+            "arith.ori" if d.operands.len() == 2 => {
+                // Non-overlap range check: `(end_a <= base_b) || (end_b <= base_a)`.
+                let mut bases: SmallVec<[ValueId; 4]> = SmallVec::new();
+                for u in &d.operands {
+                    if let crate::parser::ir::value::ValueDef::OpResult { op: cmp_op } =
+                        module.value(u.value).def
+                        && module.get_string(module.op(cmp_op).name) == "arith.cmpi"
+                        && module.op(cmp_op).operands.len() == 2
+                    {
+                        let p = dict_str(ctx, module, cmp_op, "predicate").unwrap_or("");
+                        if matches!(p, "ule" | "sle" | "ult" | "slt" | "uge" | "sge" | "ugt" | "sgt") {
+                            let b0 = underlying_buffer_val(module, module.op(cmp_op).operands[0].value);
+                            let b1 = underlying_buffer_val(module, module.op(cmp_op).operands[1].value);
+                            if !bases.contains(&b0) {
+                                bases.push(b0);
+                            }
+                            if !bases.contains(&b1) {
+                                bases.push(b1);
+                            }
+                        }
+                    }
+                }
+                if bases.len() == 2 {
+                    push_bool(&mut facts, bases[0], "NoAlias");
+                    push_bool(&mut facts, bases[1], "NoAlias");
+                }
+            }
+            _ => {}
+        }
+    }
+    (facts, ranges)
+}
+
+/// Seeds facts on function entry parameters from `arg_attrs` (`{noalias}`) and optional
+/// `spec_facts = ["Contiguous:0", "NoAlias:1", "ExactLen:0=64", "HotVariant:0=1"]` attributes.
+fn collect_func_seeded_facts(
+    ctx: &Context,
+    module: &Module,
+    func: OpId,
+    declared_facts: &AHashMap<String, FactJoin>,
+) -> Vec<(ValueId, String, FactVal)> {
+    let mut out = Vec::new();
+    let Some(&reg) = module.op(func).regions.first() else { return out };
+    let Some(&entry) = module.region(reg).blocks.first() else { return out };
+    let args = &module.block(entry).args;
+    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(func).attrs) else {
+        return out;
+    };
+
+    // 1. `{noalias}` in `arg_attrs` → `NoAlias` fact.
+    let ak = module.attr_key("arg_attrs");
+    if let Some((_, av)) = items.iter().find(|(k, _)| *k == ak)
+        && let Some(AttrValue::List(entries, _)) = ctx.get_attr(*av)
+    {
+        let na_k = module.attr_key("noalias");
+        let llvm_na_k = module.attr_key("llvm.noalias");
+        for (&arg_v, entry_attr) in args.iter().zip(entries.iter()) {
+            if let AttrValue::Dict(ditems, _) = entry_attr
+                && ditems.iter().any(|(k, _)| *k == na_k || *k == llvm_na_k)
+                && declared_facts.contains_key("NoAlias")
+            {
+                out.push((arg_v, "NoAlias".to_owned(), FactVal::Bool(true)));
+            }
+        }
+    }
+
+    // 2. Explicit `spec_facts` strings from JIT speculation or `speculate-guards`.
+    if let Some(spec_list) = dict_str_list(ctx, module, func, "spec_facts") {
+        for spec in spec_list {
+            // Format: `FactName:argIdx` (bool true) or `FactName:argIdx=intVal` (OptInt).
+            let Some((fname, rest)) = spec.split_once(':') else { continue };
+            if !declared_facts.contains_key(fname) {
+                continue;
+            }
+            if let Some((idx_s, val_s)) = rest.split_once('=') {
+                if let (Ok(idx), Ok(val)) = (idx_s.parse::<usize>(), val_s.parse::<i64>())
+                    && let Some(&arg_v) = args.get(idx)
+                {
+                    out.push((arg_v, fname.to_owned(), FactVal::OptInt(Some(val))));
+                }
+            } else if let Ok(idx) = rest.parse::<usize>()
+                && let Some(&arg_v) = args.get(idx)
+            {
+                out.push((arg_v, fname.to_owned(), FactVal::Bool(true)));
+            }
+        }
+    }
+    out
+}
+
+/// Attaches `{noalias}` to `arg_attrs` on `func_name` for each parameter index in `noalias_params`,
+/// and optionally runs Stage 1 `hl-egraph` on `func_name` with additional JIT-speculated parameter
+/// facts `(param_idx, fact_name, opt_int_val)` injected before saturation. Used by the MLIR
+/// tiering JIT when building `f$spec` so runtime-proven invariants (`Contiguous`, `NoAlias`,
+/// `ExactLen`, `HotVariant`) directly unlock `rewrite` rules and LLVM `noalias` hints.
+pub fn run_on_function_with_facts(
+    ctx: &std::sync::Arc<Context>,
+    module: &mut Module,
+    func_name: &str,
+    noalias_params: &[usize],
+    extra_facts: &[(usize, String, Option<i64>)],
+) -> u64 {
+    let target = module.root;
+    let Some(&reg) = module.op(target).regions.first() else { return 0 };
+    let Some(&blk) = module.region(reg).blocks.first() else { return 0 };
+    let Some(func) = module.block_ops(blk).find(|&o| {
+        let d = module.op(o);
+        module.get_string(d.name) == "func.func"
+            && !d.regions.is_empty()
+            && d.sym_name.is_valid()
+            && module.get_ident(d.sym_name) == func_name
+    }) else {
+        return 0;
+    };
+
+    if !noalias_params.is_empty() {
+        let n_args = module
+            .op(func)
+            .regions
+            .first()
+            .and_then(|&r| module.region(r).blocks.first())
+            .map(|&b| module.block(b).args.len())
+            .unwrap_or(0);
+        let na_k = module.attr_key("noalias");
+        let unit = ctx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+        let mut entries: Vec<AttrValue> = if let Some(AttrValue::Dict(items, _)) =
+            ctx.get_attr(module.op(func).attrs)
+            && let Some((_, av)) = items.iter().find(|(k, _)| *k == module.attr_key("arg_attrs"))
+            && let Some(AttrValue::List(list, _)) = ctx.get_attr(*av)
+        {
+            list.clone()
+        } else {
+            (0..n_args)
+                .map(|_| AttrValue::Dict(Vec::new(), TokenSpanIndex::INVALID))
+                .collect()
+        };
+        if entries.len() < n_args {
+            entries.resize(n_args, AttrValue::Dict(Vec::new(), TokenSpanIndex::INVALID));
+        }
+        for &p in noalias_params {
+            if let Some(AttrValue::Dict(items, _)) = entries.get_mut(p)
+                && !items.iter().any(|(k, _)| *k == na_k)
+            {
+                items.push((na_k, unit));
+            }
+        }
+        let list_attr = ctx.intern_attr(AttrValue::List(entries, TokenSpanIndex::INVALID));
+        let mut log = crate::parser::pass::MutationLog::default();
+        let mut uses = crate::parser::pass::UseIndex::build(module, target);
+        let mut ed = Editor::new(module, &mut log, &mut uses);
+        ed.set_attr(ctx, func, "arg_attrs", list_attr);
+    }
+
+    let mr = collect_module_rules(ctx, module, target);
+    if mr.rules.is_empty() {
+        return 0;
+    }
+    let arg_ranges = collect_func_arg_ranges(ctx, module, func);
+    let mut seeded = collect_func_seeded_facts(ctx, module, func, &mr.facts);
+    if let Some(&freg) = module.op(func).regions.first()
+        && let Some(&entry) = module.region(freg).blocks.first()
+    {
+        let args = &module.block(entry).args;
+        for (idx, fname, val) in extra_facts {
+            if mr.facts.contains_key(fname)
+                && let Some(&arg_v) = args.get(*idx)
+            {
+                let fv = match val {
+                    Some(k) => FactVal::OptInt(Some(*k)),
+                    None => FactVal::Bool(true),
+                };
+                seeded.push((arg_v, fname.clone(), fv));
+            }
+        }
+    }
+    let mut blocks = Vec::new();
+    collect_blocks_under(module, func, &mut blocks);
+    let mut log = crate::parser::pass::MutationLog::default();
+    let mut uses = crate::parser::pass::UseIndex::build(module, target);
+    let mut ed = Editor::new(module, &mut log, &mut uses);
+    let mut total = 0u64;
+    for b in blocks {
+        total += optimize_block(&mut ed, ctx, b, &mr, &arg_ranges, &seeded);
+    }
+    total
+}
+
 fn collect_blocks_under(module: &Module, op: OpId, out: &mut Vec<BlockId>) {
     for &reg in &module.op(op).regions {
         for &blk in &module.region(reg).blocks {
@@ -2459,7 +3003,12 @@ impl Pass for HlEGraphPass {
             return Ok(());
         }
 
-        let funcs: Vec<(OpId, AHashMap<ValueId, (i64, i64)>, Vec<BlockId>)> = {
+        let funcs: Vec<(
+            OpId,
+            AHashMap<ValueId, (i64, i64)>,
+            Vec<(ValueId, String, FactVal)>,
+            Vec<BlockId>,
+        )> = {
             let m = cx.module();
             let Some(&reg) = m.op(target).regions.first() else { return Ok(()) };
             let Some(&blk) = m.region(reg).blocks.first() else { return Ok(()) };
@@ -2467,18 +3016,23 @@ impl Pass for HlEGraphPass {
                 .filter(|&o| m.get_string(m.op(o).name) == "func.func" && !m.op(o).regions.is_empty())
                 .map(|f| {
                     let arg_ranges = collect_func_arg_ranges(ctx, m, f);
+                    let seeded = collect_func_seeded_facts(ctx, m, f, &mr.facts);
                     let mut blocks = Vec::new();
                     collect_blocks_under(m, f, &mut blocks);
-                    (f, arg_ranges, blocks)
+                    (f, arg_ranges, seeded, blocks)
                 })
                 .collect()
         };
 
         let mut ed = cx.edit()?;
         let mut total_rewrites = 0u64;
-        for (_, arg_ranges, blocks) in funcs {
+        for (f, arg_ranges, seeded, blocks) in funcs {
             for blk in blocks {
-                total_rewrites += optimize_block(&mut ed, ctx, blk, &mr, &arg_ranges);
+                total_rewrites += optimize_block(&mut ed, ctx, blk, &mr, &arg_ranges, &seeded);
+            }
+            // Strip any temporary `spec_facts` attr so downstream MLIR lowering never sees it.
+            if ed.module().ops.contains(f) {
+                ed.remove_attr(ctx, f, "spec_facts");
             }
         }
         drop(ed);

@@ -610,6 +610,13 @@ no call names a function that was removed for the target.
 - **`cell-reuse`** (Perceus heap cell reuse): reuses freed same-size `memref.alloc` or `malloc`/`dark_alloc` cells in place when a `dealloc`/`free` is followed by a matching allocation on the same path, and elides redundant writes (and now-dead loads) of fields whose SSA values did not change.
 - **`pea`** (Partial Escape Analysis): virtualizes fixed-size `memref.alloc` and constant-size `malloc`/`dark_alloc` objects into SSA registers along non-escaping hot branches while sinking allocation + field materialization strictly onto cold escaping branch(es).
 
+## Speculative Guards, Niche SIMD, AoS->SoA & `Shaped` Autoscheduling (`speculate-guards`, `niche-simd`, `aos-to-soa`, `shaped-schedule`)
+
+- **`speculate-guards`**: emits a single preheader runtime guard (`scf.execute_region` + `cf.cond_br`) for dynamic invariants — unit stride (`stride == 1`) in strided loops, loop-invariant hot-variant branches inside `scf.for`, and `Contiguous` / `NoAlias` guards for gated `rewrite.rule` calls — specializing the fast path and keeping the generic fallback. When `hl-egraph` runs next (and when the MLIR tiering JIT builds `f$spec` with profiled `strides`, `noalias_pairs`, or `hot_tags`), proven runtime facts (`Contiguous`, `NoAlias`, `ExactLen`, `HotVariant`) are seeded directly into Stage 1 `rewrite` saturation and LLVM `llvm.noalias` attributes.
+- **`niche-simd`**: vectorizes unit-step `scf.for` loops over niche-encoded optional/enum arrays and slices (`Option(NonZero(u32/i32/i64))`, `Option(bool)`, `Option(Ptr(T))`, etc.) into branchless sentinel-masked SIMD (`vector.load`/`llvm.load` -> `arith.cmpi ne %vec, %sentinel` -> vectorized ops -> `arith.select` -> `vector.reduction` / `vector.store`) plus a scalar tail loop.
+- **`aos-to-soa`**: transposes non-escaping local `memref.alloc`/`memref.alloca` and stack `llvm.alloca` arrays of `struct<reorder, ...>` (never `@repr(c)` or `packed`) into parallel per-field contiguous SoA arrays, dropping write-only cold fields to eliminate wasted cache traffic and unlock contiguous SIMD loads.
+- **`shaped-schedule`**: fuses producer-consumer `affine.for` nests (`affine-loop-fusion`), promotes fused temporary buffers to registers (`affine-scalrep`) and deletes dead intermediate `memref.alloc`s, then selects a cost-driven schedule: 1D CPU SIMD vectorization (`vector.load`/`vector.store`), 2D+ CPU loop interchange + cache tiling (`step 32`), or `gpu.launch` kernel dispatch on GPU targets / `schedule = "gpu"` functions.
+
 ## Putting it together
 
 ```text

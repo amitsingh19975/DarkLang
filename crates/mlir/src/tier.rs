@@ -165,8 +165,15 @@ enum Seen {
 const MAX_RANK: usize = 4;
 type SizesOf = ([i64; MAX_RANK], u8);
 
-/// The sizes in a memref descriptor value, when it is one.
-fn sizes_of(arg: &dark_lang_dil::vm::Value) -> Option<SizesOf> {
+/// Extracted descriptor metadata from a VM memref value: `(aligned_ptr, sizes, strides, rank)`.
+struct MemrefMeta {
+    base_ptr: u64,
+    sizes: [i64; MAX_RANK],
+    strides: [i64; MAX_RANK],
+    rank: u8,
+}
+
+fn memref_meta(arg: &dark_lang_dil::vm::Value) -> Option<MemrefMeta> {
     let dark_lang_dil::vm::Value::Struct(fields) = arg else {
         return None;
     };
@@ -178,9 +185,50 @@ fn sizes_of(arg: &dark_lang_dil::vm::Value) -> Option<SizesOf> {
     if rank > MAX_RANK {
         return None;
     }
-    let mut out = [0; MAX_RANK];
-    out[..rank].copy_from_slice(&words[3..3 + rank]);
-    Some((out, rank as u8))
+    let mut sizes = [0; MAX_RANK];
+    let mut strides = [0; MAX_RANK];
+    sizes[..rank].copy_from_slice(&words[3..3 + rank]);
+    strides[..rank].copy_from_slice(&words[3 + rank..3 + 2 * rank]);
+    Some(MemrefMeta {
+        base_ptr: words[1] as u64,
+        sizes,
+        strides,
+        rank: rank as u8,
+    })
+}
+
+/// The sizes in a memref descriptor value, when it is one.
+fn sizes_of(arg: &dark_lang_dil::vm::Value) -> Option<SizesOf> {
+    let m = memref_meta(arg)?;
+    Some((m.sizes, m.rank))
+}
+
+/// The field-0 integer tag of a non-memref struct/enum value, when present.
+fn tag_of(arg: &dark_lang_dil::vm::Value) -> Option<i64> {
+    if memref_meta(arg).is_some() {
+        return None;
+    }
+    let dark_lang_dil::vm::Value::Struct(fields) = arg else {
+        return None;
+    };
+    match fields.first() {
+        Some(dark_lang_dil::vm::Value::Int(tag)) => Some(*tag),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SeenStrides {
+    Nothing,
+    Always(SizesOf),
+    Varied,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SeenTag {
+    Nothing,
+    Always(i64),
+    Varied,
 }
 
 /// How many calls of a function are looked at: the first ones say what the arguments usually are.
@@ -192,6 +240,10 @@ const MIN_SAMPLES: u32 = 8;
 struct Profile {
     calls: u32,
     args: Vec<Seen>,
+    strides: Vec<SeenStrides>,
+    tags: Vec<SeenTag>,
+    /// Pairs of 1D memref arg indices `(i, j)` (`i < j`) and whether they have remained disjoint.
+    disjoint: Vec<(usize, usize, bool)>,
 }
 
 /// The argument profiles, one slot per function.
@@ -218,9 +270,13 @@ impl Profiles {
         let mut profile = slot.lock().expect("not poisoned");
         if profile.args.len() < args.len() {
             profile.args.resize(args.len(), Seen::Nothing);
+            profile.strides.resize(args.len(), SeenStrides::Nothing);
+            profile.tags.resize(args.len(), SeenTag::Nothing);
         }
-        for (seen, arg) in profile.args.iter_mut().zip(args) {
-            *seen = match (*seen, arg) {
+        let mut mems: Vec<(usize, MemrefMeta)> = Vec::new();
+        for (idx, arg) in args.iter().enumerate() {
+            let meta = memref_meta(arg);
+            profile.args[idx] = match (profile.args[idx], arg) {
                 (Seen::Nothing, dark_lang_dil::vm::Value::Int(n)) => Seen::Always(*n),
                 (Seen::Always(before), dark_lang_dil::vm::Value::Int(n)) if before == *n => {
                     Seen::Always(before)
@@ -235,6 +291,47 @@ impl Profiles {
                 }
                 _ => Seen::Varied,
             };
+            profile.strides[idx] = match (profile.strides[idx], &meta) {
+                (SeenStrides::Nothing, Some(m)) => SeenStrides::Always((m.strides, m.rank)),
+                (SeenStrides::Always(before), Some(m)) if before == (m.strides, m.rank) => {
+                    SeenStrides::Always(before)
+                }
+                _ => SeenStrides::Varied,
+            };
+            profile.tags[idx] = match (profile.tags[idx], tag_of(arg)) {
+                (SeenTag::Nothing, Some(t)) => SeenTag::Always(t),
+                (SeenTag::Always(before), Some(t)) if before == t => SeenTag::Always(before),
+                _ => SeenTag::Varied,
+            };
+            if let Some(m) = meta
+                && m.rank == 1
+                && m.base_ptr != 0
+            {
+                mems.push((idx, m));
+            }
+        }
+        if mems.len() >= 2 {
+            for a in 0..mems.len() {
+                for b in (a + 1)..mems.len() {
+                    let (ia, ma) = (&mems[a].0, &mems[a].1);
+                    let (ib, mb) = (&mems[b].0, &mems[b].1);
+                    // Conservative 8-byte upper bound per element for VM disjointness sampling.
+                    let span_a = (ma.sizes[0].max(0) as u64).saturating_mul(8);
+                    let span_b = (mb.sizes[0].max(0) as u64).saturating_mul(8);
+                    let end_a = ma.base_ptr.saturating_add(span_a);
+                    let end_b = mb.base_ptr.saturating_add(span_b);
+                    let disjoint_now = end_a <= mb.base_ptr || end_b <= ma.base_ptr;
+                    if let Some(entry) = profile
+                        .disjoint
+                        .iter_mut()
+                        .find(|(x, y, _)| *x == *ia && *y == *ib)
+                    {
+                        entry.2 &= disjoint_now;
+                    } else if profile.calls == 0 {
+                        profile.disjoint.push((*ia, *ib, disjoint_now));
+                    }
+                }
+            }
         }
         profile.calls += 1;
         if profile.calls >= SAMPLES {
@@ -243,10 +340,18 @@ impl Profiles {
     }
 
     /// The parameters (position and value) that were the same in every call looked at, when enough were.
+    #[allow(clippy::type_complexity)]
     fn constants(
         &self,
         id: FuncId,
-    ) -> (Vec<(usize, i64)>, Vec<(usize, usize, i64)>, Vec<(usize, u64)>) {
+    ) -> (
+        Vec<(usize, i64)>,
+        Vec<(usize, usize, i64)>,
+        Vec<(usize, u64)>,
+        Vec<(usize, usize, i64)>,
+        Vec<(usize, usize)>,
+        Vec<(usize, i64)>,
+    ) {
         let Some((_, slot)) = self.slots.get(id.0 as usize) else {
             return Default::default();
         };
@@ -254,7 +359,8 @@ impl Profiles {
         if profile.calls < MIN_SAMPLES {
             return Default::default();
         }
-        let (mut values, mut dims, mut floats) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut values, mut dims, mut floats, mut strides, mut tags) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (i, s) in profile.args.iter().enumerate() {
             match s {
                 Seen::Always(n) => values.push((i, *n)),
@@ -265,7 +371,22 @@ impl Profiles {
                 _ => {}
             }
         }
-        (values, dims, floats)
+        for (i, st) in profile.strides.iter().enumerate() {
+            if let SeenStrides::Always((st_arr, rank)) = st {
+                strides.extend((0..*rank as usize).map(|k| (i, k, st_arr[k])));
+            }
+        }
+        let noalias: Vec<(usize, usize)> = profile
+            .disjoint
+            .iter()
+            .filter_map(|&(a, b, ok)| ok.then_some((a, b)))
+            .collect();
+        for (i, tg) in profile.tags.iter().enumerate() {
+            if let SeenTag::Always(t) = tg {
+                tags.push((i, *t));
+            }
+        }
+        (values, dims, floats, strides, noalias, tags)
     }
 }
 
@@ -383,9 +504,15 @@ impl Bet {
         }
     }
 
-    /// The values of the last call that did not fit, in the order of the checks (the parameters, then the sizes).
+    /// The values of the last call that did not fit, in the order of the checks (the parameters, then the sizes, floats, strides, noalias, hot tags).
     fn missed(&self) -> Vec<i64> {
-        let n = self.speculation.args.len() + self.speculation.dims.len() + self.speculation.floats.len();
+        let s = &self.speculation;
+        let n = s.args.len()
+            + s.dims.len()
+            + s.floats.len()
+            + s.strides.len()
+            + s.noalias_pairs.len()
+            + s.hot_tags.len();
         (0..n)
             .map(|i| {
                 // SAFETY: as above
@@ -954,7 +1081,10 @@ impl Native {
         let missed = bet.missed();
         let old = &bet.speculation;
         let (scalars, rest) = missed.split_at(old.args.len());
-        let (sizes, float_bits) = rest.split_at(old.dims.len());
+        let (sizes, rest) = rest.split_at(old.dims.len());
+        let (float_bits, rest) = rest.split_at(old.floats.len());
+        let (stride_vals, rest) = rest.split_at(old.strides.len());
+        let (na_flags, tag_vals) = rest.split_at(old.noalias_pairs.len());
         let args: Vec<(usize, i64)> = old.args.iter().zip(scalars).map(|(&(at, _), &v)| (at, v)).collect();
         let dims: Vec<(usize, usize, i64)> = old
             .dims
@@ -969,14 +1099,48 @@ impl Native {
             .zip(float_bits)
             .map(|(&(at, _), &bits)| (at, bits as u64))
             .collect();
-        if args == old.args && dims == old.dims && floats == old.floats {
+        let strides: Vec<(usize, usize, i64)> = old
+            .strides
+            .iter()
+            .zip(stride_vals)
+            .map(|(&(at, k, _), &v)| (at, k, v))
+            .collect();
+        // Keep only noalias pairs that still held on the missed call.
+        let noalias_pairs: Vec<(usize, usize)> = old
+            .noalias_pairs
+            .iter()
+            .zip(na_flags)
+            .filter_map(|(&pair, &ok)| (ok != 0).then_some(pair))
+            .collect();
+        let hot_tags: Vec<(usize, i64)> = old
+            .hot_tags
+            .iter()
+            .zip(tag_vals)
+            .map(|(&(at, _), &v)| (at, v))
+            .collect();
+        if args == old.args
+            && dims == old.dims
+            && floats == old.floats
+            && strides == old.strides
+            && noalias_pairs == old.noalias_pairs
+            && hot_tags == old.hot_tags
+        {
+            return None;
+        }
+        let total_checks = args.len()
+            + dims.len()
+            + floats.len()
+            + strides.len()
+            + noalias_pairs.len()
+            + hot_tags.len();
+        if total_checks == 0 {
             return None;
         }
         let n = bet.rebets + 1;
         let data = runtime
             .add_zeroed(
                 &format!("{}$bets{n}", bet.name),
-                crate::speculate::RECORDS + 8 * (args.len() + dims.len() + floats.len()),
+                crate::speculate::RECORDS + 8 * total_checks,
                 8,
             )
             .ok()?;
@@ -985,6 +1149,9 @@ impl Native {
             args,
             dims,
             floats,
+            strides,
+            noalias_pairs,
+            hot_tags,
             counters: runtime.data_address(data)?,
         };
         let (generic, specialized, guard) = (
@@ -1028,12 +1195,18 @@ impl Native {
         {
             None
         } else {
-            let (values, dims, floats) = profiles.constants(id);
-            self.speculation(name, &values, &dims, &floats)
+            let (values, dims, floats, strides, noalias, tags) = profiles.constants(id);
+            self.speculation(name, &values, &dims, &floats, &strides, &noalias, &tags)
         };
         let speculation = speculation.map(|mut s| {
             // (the counters are the runtime's memory: they stay valid as long as the native code does)
-            let size = crate::speculate::RECORDS + 8 * (s.args.len() + s.dims.len() + s.floats.len());
+            let checks = s.args.len()
+                + s.dims.len()
+                + s.floats.len()
+                + s.strides.len()
+                + s.noalias_pairs.len()
+                + s.hot_tags.len();
+            let size = crate::speculate::RECORDS + 8 * checks;
             if let Ok(data) = runtime.add_zeroed(&format!("{name}$bets"), size, 8) {
                 s.counters = runtime.data_address(data).unwrap_or(0);
             }
@@ -1057,16 +1230,28 @@ impl Native {
         self.compile_with(runtime, name, speculation.as_ref(), inlining)
     }
 
-    /// The bet to make about `name`: the parameters that are integers (or `index`) the VM saw as one value every time.
+    /// The bet to make about `name`: constant scalars/floats, memref dims/strides, disjoint
+    /// `noalias` buffer pairs, and constant hot enum/struct tags observed by Tier-0 profiling.
+    #[allow(clippy::too_many_arguments)]
     fn speculation(
         &self,
         name: &str,
         constants: &[(usize, i64)],
         sizes: &[(usize, usize, i64)],
         floats: &[(usize, u64)],
+        raw_strides: &[(usize, usize, i64)],
+        raw_noalias: &[(usize, usize)],
+        raw_tags: &[(usize, i64)],
     ) -> Option<build::Speculation> {
         use dark_lang_dil::parser::ir::{attr::AttrValue, types::Type};
-        if (constants.is_empty() && sizes.is_empty() && floats.is_empty()) || self.check {
+        if (constants.is_empty()
+            && sizes.is_empty()
+            && floats.is_empty()
+            && raw_strides.is_empty()
+            && raw_noalias.is_empty()
+            && raw_tags.is_empty())
+            || self.check
+        {
             return None;
         }
         let module = &self.compiled.module;
@@ -1122,11 +1307,82 @@ impl Native {
                 )
             })
             .collect();
-        (!(args.is_empty() && dims.is_empty() && floats.is_empty())).then(|| build::Speculation {
+
+        // Only speculate strides when the function reads strides via `extract_strided_metadata`
+        // or the module has `rewrite.rule`s that can consume a `Contiguous` fact.
+        let func_ops = dark_lang_dil::parser::ir::walk::ops_under(module, func);
+        let has_rewrite = module
+            .block_ops(module.module_block())
+            .any(|o| module.get_string(module.op(o).name) == "rewrite.rule");
+        let reads_strides = func_ops
+            .iter()
+            .any(|&o| module.get_string(module.op(o).name) == "memref.extract_strided_metadata");
+        let strides: Vec<(usize, usize, i64)> = if reads_strides || has_rewrite {
+            raw_strides
+                .iter()
+                .copied()
+                .filter(|&(i, k, _)| match sig.inputs.get(i).and_then(|t| ctx.get_type(t.base())) {
+                    Some(Type::Memref { dims, .. }) => k < dims.len(),
+                    _ => false,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        // Speculate `noalias_pairs` only on 1D memrefs that are not already statically `{noalias}`
+        // when the function writes to memory or the module has `rewrite.rule`s.
+        let writes_mem = func_ops.iter().any(|&o| {
+            matches!(
+                module.get_string(module.op(o).name),
+                "memref.store" | "affine.store" | "vector.store" | "vector.transfer_write"
+            )
+        });
+        let noalias_pairs: Vec<(usize, usize)> = if writes_mem || has_rewrite {
+            raw_noalias
+                .iter()
+                .copied()
+                .filter(|&(a, b)| {
+                    matches!(
+                        sig.inputs.get(a).and_then(|t| ctx.get_type(t.base())),
+                        Some(Type::Memref { dims, .. }) if dims.len() == 1
+                    ) && matches!(
+                        sig.inputs.get(b).and_then(|t| ctx.get_type(t.base())),
+                        Some(Type::Memref { dims, .. }) if dims.len() == 1
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        // Speculate `hot_tags` only on struct params whose field 0 is an integer.
+        let hot_tags: Vec<(usize, i64)> = raw_tags
+            .iter()
+            .copied()
+            .filter(|&(i, _)| {
+                matches!(
+                    sig.inputs.get(i).and_then(|t| ctx.get_type(t.base())),
+                    Some(Type::Struct { fields, .. })
+                        if fields.first().and_then(|f| ctx.get_type(f.ty.base())).is_some_and(|t| matches!(t, Type::Integer(_)))
+                )
+            })
+            .collect();
+
+        (!(args.is_empty()
+            && dims.is_empty()
+            && floats.is_empty()
+            && strides.is_empty()
+            && noalias_pairs.is_empty()
+            && hot_tags.is_empty()))
+        .then(|| build::Speculation {
             function: name.to_owned(),
             args,
             dims,
             floats,
+            strides,
+            noalias_pairs,
+            hot_tags,
             counters: 0,
         })
     }

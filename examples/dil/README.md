@@ -107,6 +107,14 @@ cargo run -p dark-lang-cli -- examples/dil/phase4_memory_opt.dil --run main --ar
 cargo run -p dark-lang-cli -- examples/dil/phase4_memory_opt.dil --run main --arg 30 --arg 12 --arg 1 --diff
 ```
 
+`phase5_spec_simd_soa.dil` demonstrates Phase 5 optimizations end-to-end: speculative `Contiguous` stride-1 guards feeding facts into Stage 1 `rewrite` (`hl-egraph`), branchless sentinel-masked niche-aware SIMD (`niche-simd`) over `Option(NonZero(u32))`, automatic AoS->SoA layout transposition with cold-field elimination (`aos-to-soa`), and rank-N `Shaped` producer-consumer fusion + temporary buffer elimination + CPU SIMD scheduling (`shaped-schedule`):
+
+```sh
+cargo run -p dark-lang-cli -- examples/dil/phase5_spec_simd_soa.dil --pipeline "speculate-guards, hl-egraph, aos-to-soa, niche-simd, shaped-schedule" --dump-ir
+cargo run -p dark-lang-cli -- examples/dil/phase5_spec_simd_soa.dil --run main --arg 20 --arg 1 --diff
+cargo run -p dark-lang-cli -- examples/dil/phase5_spec_simd_soa.dil --run main --arg 20 --arg 2 --diff
+```
+
 `imports/` is a program of two files: `main.dil` calls the library `shapes.dil` through `--import` (as source or as a `.dilm` file written by `--emit-dilm`); see `imports/README.md`.
 
 `jump_table.dil` is the dispatch loop of a small interpreter: a constant program of opcodes and a constant table of function pointers. Same three commands (`--run run --arg 3`, with `--no-jit`, plain and `--diff`); the JIT is told what the tables hold, so LLVM turns the loop into a few instructions of arithmetic.

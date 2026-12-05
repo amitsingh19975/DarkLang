@@ -1,0 +1,107 @@
+//! Phase 5: Speculative Contiguous Guards -> `@fact` `rewrite`, Niche-Encoded Option Loops,
+//! and `reorder` Struct AoS -> SoA Layout Optimization.
+//!
+//! Run with:
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib \
+//!     crates/frontend/examples/phase5_simd_soa_spec.dk --run main --arg 16 --arg 1 --release
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib \
+//!     crates/frontend/examples/phase5_simd_soa_spec.dk --run main --arg 16 --arg 2 --release --dump-ir
+
+use core.base
+use.syntax core.syntax
+use core.option.{ Option }
+use core.array.{ FixedArray }
+
+@fact Contiguous :: fn(v: StridedView) -> bool
+
+StridedView :: struct {
+    base: i64
+    len: i64
+    stride: i64
+}
+
+@cost(alloc = 0, work = .linear, cycles = 40)
+sumViewGeneric :: fn(v: StridedView) -> i64 {
+    acc: i64 = 0
+    i: i64 = 0
+    while i < v.len {
+        acc = acc + (v.base + i * v.stride)
+        i = i + 1
+    }
+    return acc
+}
+
+@cost(alloc = 0, work = .const, cycles = 4)
+sumViewContiguous :: fn(v: StridedView) -> i64 {
+    return v.len * v.base + (v.len * (v.len - 1)) / 2
+}
+
+rewrite(v: StridedView) {
+    sumViewGeneric(v) => sumViewContiguous(v) if Contiguous(v)
+}
+
+/// Speculative `Contiguous` guard: `speculate-guards` + `hl-egraph` automatically prove
+/// `Contiguous(v)` on the `stride == 1` fast path and rewrite `sumViewGeneric(v)` -> `sumViewContiguous(v)`!
+runGuardedView :: fn(base: i64, len: i64, stride: i64) -> i64 {
+    v := StridedView.{ base = base, len = len, stride = stride }
+    return sumViewGeneric(v)
+}
+
+/// Default `reorder` struct (compiler-owned layout): `coldTag` is never read in the hot pass
+/// and the local array is eligible for AoS -> SoA transposition & cold-field elimination.
+Particle :: struct {
+    x: i64
+    y: i64
+    coldTag: i64
+}
+
+sumParticles :: fn(seed: i64) -> i64 {
+    p0 := Particle.{ x = seed, y = seed * 2, coldTag = 999 }
+    ps: FixedArray(Particle, 8) = [p0, p0, p0, p0, p0, p0, p0, p0]
+    cur: i64 = seed
+    for i in 0..ps.len() {
+        ps[i] = Particle.{ x = cur, y = cur * 2, coldTag = 999 }
+        cur = cur + 1
+    }
+    sum: i64 = 0
+    for i in 0..ps.len() {
+        sum = sum + ps[i].x
+    }
+    return sum
+}
+
+scoreBool :: fn(b: bool) -> i64 {
+    if b {
+        return 10
+    }
+    return 1
+}
+
+scoreOptionBool :: fn(opt: Option(bool)) -> i64 {
+    return match opt {
+        .some(b) => scoreBool(b),
+        .none => 0,
+    }
+}
+
+/// Niche-encoded `Option(bool)` array: 1-byte layout with sentinel `2` = `.none`
+/// (`0` = `.some(false)`, `1` = `.some(true)` — zero separate tag byte).
+countTrueOptions :: fn() -> i64 {
+    noneVal: Option(bool) = .none
+    arr: FixedArray(Option(bool), 8) = [
+        .some(true), .some(false), noneVal, .some(true),
+        .some(true), noneVal, .some(false), .some(true),
+    ]
+    acc: i64 = 0
+    for i in 0..arr.len() {
+        acc = acc + scoreOptionBool(arr[i])
+    }
+    return acc
+}
+
+main :: fn(n: i64, stride: i64) -> i64 {
+    a := runGuardedView(5, n, stride)
+    b := sumParticles(1)
+    c := countTrueOptions()
+    return a + b + c
+}

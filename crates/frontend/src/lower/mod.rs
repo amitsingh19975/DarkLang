@@ -1112,9 +1112,9 @@ impl Lowerer {
         {
             f.attr("cost", cattr);
         }
-        // a body that is only IR (`= #ir { … }`, the library's operators) is that IR where it is called: always inlined
+        // `@inline`, or a body that is only IR (`= #ir { … }`, the library's operators): always marked `inline`
         // (except `cc = .naked`, which has no prologue/epilogue and must never be inlined)
-        if !comptime && !h.is_naked() && fx.is_ir_only(body) {
+        if !comptime && !h.is_naked() && (h.inline || fx.is_ir_only(body)) {
             f.attr("inline", Attr::unit());
         }
         f.define(|b, values| {

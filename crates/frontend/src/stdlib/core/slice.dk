@@ -71,7 +71,7 @@ extend Slice($T): Index {
     /// second :: fn(xs: Slice(i32)) -> i32 = xs[1]
     /// ```
     index :: fn(in self, i: usize) -> in T {
-        assert(i < self.len, "index out of bounds")
+        debugAssert(i < self.len, "index out of bounds")
         return unsafe { self.ptr.add(i).* }
     }
 }
@@ -79,7 +79,7 @@ extend Slice($T): Index {
 extend Slice($T): IndexMut {
     /// Returns a mutable reference to the element at index [`i`], trapping if out of bounds.
     indexMut :: fn(inout self, i: usize) -> inout T {
-        assert(i < self.len, "index out of bounds")
+        debugAssert(i < self.len, "index out of bounds")
         return unsafe { self.ptr.add(i).* }
     }
 }

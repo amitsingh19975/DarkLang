@@ -560,10 +560,16 @@ fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpI
                         && m.op(store_op).operands.len() == 2
                         && m.op(store_op).parent == m.op(call_op).parent
                     {
-                        // Check no intervening ops between `call_op` and `store_op` that touch `dst`.
+                        // Check intervening ops between `call_op` and `store_op`:
+                        // - Must not read/write `dst` (or values derived from it).
+                        // - If `dst` (or a base pointer it derives from) is defined *after* `call_op`,
+                        //   we must place the rewritten call at `store_op` instead of `call_op`,
+                        //   which is only sound if every intervening op is pure (no memory/side effects).
                         let dst = m.op(store_op).operands[1].value;
                         let mut between = false;
                         let mut clean = true;
+                        let mut dst_defined_after_call = false;
+                        let mut all_pure_between = true;
                         for bo in m.block_ops(m.op(call_op).parent) {
                             if bo == call_op {
                                 between = true;
@@ -573,14 +579,40 @@ fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpI
                                 break;
                             }
                             if between {
-                                // Only allow pure non-aliasing ops between call and store.
-                                if m.op(bo).operands.iter().any(|u| u.value == dst || is_derived_from(m, u.value, dst)) {
+                                let bname = m.get_string(m.op(bo).name);
+                                if !matches!(
+                                    bname,
+                                    "arith.constant"
+                                        | "llvm.alloca"
+                                        | "llvm.getelementptr"
+                                        | "llvm.mlir.zero"
+                                        | "llvm.mlir.undef"
+                                        | "struct.make"
+                                        | "array.make"
+                                ) {
+                                    all_pure_between = false;
+                                }
+                                if m.op(bo)
+                                    .results
+                                    .iter()
+                                    .any(|(v, _)| *v == dst || is_derived_from(m, dst, *v))
+                                {
+                                    dst_defined_after_call = true;
+                                }
+                                if m.op(bo)
+                                    .operands
+                                    .iter()
+                                    .any(|u| u.value == dst || is_derived_from(m, u.value, dst))
+                                {
                                     clean = false;
                                     break;
                                 }
                             }
                         }
-                        clean.then_some((store_op, dst))
+                        if dst_defined_after_call && !all_pure_between {
+                            clean = false;
+                        }
+                        clean.then_some((store_op, dst, dst_defined_after_call))
                     } else {
                         None
                     }
@@ -589,10 +621,11 @@ fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpI
                 }
             };
 
-            if let Some((store_op, dst)) = direct_store {
+            if let Some((store_op, dst, insert_at_store)) = direct_store {
                 let mut new_args = orig_args;
                 new_args.push(dst);
-                ed.create_op_before(ctx, call_op, "func.call", &new_args, &[], &attr_refs);
+                let anchor = if insert_at_store { store_op } else { call_op };
+                ed.create_op_before(ctx, anchor, "func.call", &new_args, &[], &attr_refs);
                 ed.erase_op(store_op);
                 ed.erase_op(call_op);
             } else {
@@ -759,5 +792,41 @@ func.func @init_out(%n: i64, %out: !llvm.ptr) {
         assert!(!out.contains("llvm.alloca"), "temp alloca must be eliminated:\n{out}");
         assert!(!out.contains("llvm.load"), "whole-struct load must be eliminated:\n{out}");
         assert!(!out.contains("llvm.store %v"), "whole-struct store must be eliminated:\n{out}");
+    }
+
+    #[test]
+    fn rls_direct_store_preserves_ssa_order_when_dst_alloca_follows_call() {
+        // Regression test: `%dst = llvm.alloca` sits between `func.call @make_big` and `llvm.store %r, %dst`.
+        // RLS must place the rewritten SRET call *after* `%dst = llvm.alloca`, never before it.
+        let src = r#"
+func.func @make_big(%n: i64) -> struct<a: i64, b: i64, c: i64, d: i64> {
+  %c1 = arith.constant 1 : i64
+  %tmp = llvm.alloca %c1 x struct<a: i64, b: i64, c: i64, d: i64> : (i64) -> !llvm.ptr
+  llvm.store %n, %tmp : i64, !llvm.ptr
+  %v = llvm.load %tmp : !llvm.ptr -> struct<a: i64, b: i64, c: i64, d: i64>
+  func.return %v : struct<a: i64, b: i64, c: i64, d: i64>
+}
+
+func.func @main(%n: i64) -> i64 {
+  %r = func.call @make_big(%n) : (i64) -> struct<a: i64, b: i64, c: i64, d: i64>
+  %c1 = arith.constant 1 : i64
+  %dst = llvm.alloca %c1 x struct<a: i64, b: i64, c: i64, d: i64> : (i64) -> !llvm.ptr
+  llvm.store %r, %dst : struct<a: i64, b: i64, c: i64, d: i64>, !llvm.ptr
+  %a = llvm.load %dst : !llvm.ptr -> i64
+  func.return %a : i64
+}
+"#;
+        let out = run_rls(src);
+        let main_s = out.find("func.func @main").unwrap();
+        let main_fn = &out[main_s..];
+        let alloca_pos = main_fn.find("llvm.alloca").expect("dst alloca must remain");
+        let call_pos = main_fn.find("func.call @make_big").expect("sret call must remain");
+        assert!(
+            alloca_pos < call_pos,
+            "SRET call must come after %dst alloca (no SSA use-before-def):\n{main_fn}"
+        );
+        let vm = Vm::new();
+        vm.add_source(&out).unwrap_or_else(|e| panic!("VM load failed:\n{e}\n{out}"));
+        assert_eq!(vm.call("main", &[Value::Int(42)]).unwrap(), Value::Int(42));
     }
 }

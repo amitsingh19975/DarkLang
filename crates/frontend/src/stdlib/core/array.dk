@@ -61,7 +61,7 @@ extend FixedArray($T, $N): Index {
     /// assert(values[1] == 10)
     /// ```
     index :: fn(in self, i: usize) -> in T {
-        assert(i < N, "index out of bounds")
+        debugAssert(i < N, "index out of bounds")
         return self.raw[i]
     }
 }
@@ -69,7 +69,7 @@ extend FixedArray($T, $N): Index {
 extend FixedArray($T, $N): IndexMut {
     /// Returns a mutable reference to the element at index [`i`], trapping if out of bounds.
     indexMut :: fn(inout self, i: usize) -> inout T {
-        assert(i < N, "index out of bounds")
+        debugAssert(i < N, "index out of bounds")
         return self.raw[i]
     }
 }

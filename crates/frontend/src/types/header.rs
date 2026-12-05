@@ -176,6 +176,8 @@ pub struct FnHeader {
     pub extern_: Option<Extern>,
     /// `@noexit` (or `fn.pure`, which is `noexit` by default): promises not to terminate the host process (`exit`/`abort`).
     pub noexit: bool,
+    /// `@inline`: hint to emit `inline` (`inlinehint`) on the lowered DIL/MLIR function.
+    pub inline: bool,
     /// Optional `@cost(alloc = ..., work = .linear, cycles = ...)` hint for `hl-egraph`.
     pub cost: Option<FnCost>,
     /// Present when declared with `@fact` / `@fact(join = .or | .and | .agree | .intersect)`.
@@ -403,6 +405,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             export: None,
             extern_: None,
             noexit: false,
+            inline: false,
             cost: None,
             fact_join: None,
             has_generic_params: false,
@@ -782,6 +785,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let extern_ = if has_attrs { extern_(f, e, &env, func, &params, result)? } else { None };
     let noexit = f.s.entities.get(e).kind == EntityKind::Function(Flavour::Pure)
         || (has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.noexit).is_some());
+    let inline = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.inline).is_some();
     let cost = if has_attrs { parse_fn_cost(f, env.file, attrs) } else { None };
     let fact_join = if has_attrs { parse_fact_join(f, env.file, attrs) } else { None };
     let has_generic_params = params.iter().any(|p| {
@@ -819,6 +823,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         export,
         extern_,
         noexit,
+        inline,
         cost,
         fact_join,
         has_generic_params,
@@ -2043,6 +2048,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         export: None,
         extern_: None,
         noexit: g.noexit,
+        inline: g.inline,
         cost: g.cost.clone(),
         fact_join: g.fact_join.clone(),
         has_generic_params: false,

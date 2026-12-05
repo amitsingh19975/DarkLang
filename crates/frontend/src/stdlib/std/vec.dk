@@ -3,7 +3,7 @@
 //! Type shorthand: `[..]T` desugars to `Vec(T)`.
 
 use core.base
-use core.assert.{ assert, panic }
+use core.assert.{ debugAssert, panic }
 use core.array.{ FixedArray }
 use core.index.{ Index, IndexMut }
 use core.iter.{ Shaped }
@@ -84,7 +84,7 @@ extend Vec($T) {
 extend Vec($T): Index {
     /// Returns a borrowed reference to element [`i`], trapping if out of bounds.
     index :: fn(in self, i: usize) -> in T {
-        assert(i < self.len, "Vec index out of bounds")
+        debugAssert(i < self.len, "Vec index out of bounds")
         return unsafe { self.ptr.add(i).* }
     }
 }
@@ -92,7 +92,7 @@ extend Vec($T): Index {
 extend Vec($T): IndexMut {
     /// Returns a mutable reference to element [`i`], trapping if out of bounds.
     indexMut :: fn(inout self, i: usize) -> inout T {
-        assert(i < self.len, "Vec index out of bounds")
+        debugAssert(i < self.len, "Vec index out of bounds")
         return unsafe { self.ptr.add(i).* }
     }
 }

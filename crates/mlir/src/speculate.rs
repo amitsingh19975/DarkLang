@@ -14,8 +14,8 @@ use melior::{
     Context,
     dialect::llvm::r#type as llvm_type,
     ir::{
-        Attribute, Block, BlockLike, BlockRef, Identifier, Location, Region, RegionLike, Type,
-        TypeLike, Value,
+        Attribute, Block, BlockLike, BlockRef, Identifier, Location, Region, RegionLike,
+        ShapedTypeLike, Type, TypeLike, Value,
         attribute::{DenseI32ArrayAttribute, FlatSymbolRefAttribute, IntegerAttribute},
         operation::OperationBuilder,
         r#type::{FunctionType, IntegerType},
@@ -23,6 +23,7 @@ use melior::{
 };
 
 /// Adds the guard `name` to the module body.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn add_guard<'c>(
     ctx: &'c Context,
     module_body: &BlockRef<'c, '_>,
@@ -35,6 +36,9 @@ pub(crate) fn add_guard<'c>(
     checks: &[(usize, i64)],
     dims: &[(usize, usize, i64)],
     floats: &[(usize, u64)],
+    strides: &[(usize, usize, i64)],
+    noalias_pairs: &[(usize, usize)],
+    hot_tags: &[(usize, i64)],
     counters: usize,
     private: bool,
 ) -> Result<(), String> {
@@ -157,6 +161,218 @@ pub(crate) fn add_guard<'c>(
             )],
         )?
         .ok_or("no comparison")?;
+        ok = Some(match ok {
+            None => same,
+            Some(before) => op(ctx, location, &entry, "arith.andi", &[before, same], &[bool_type], vec![])?
+                .ok_or("no and")?,
+        });
+    }
+    // Memref strides (`memref.extract_strided_metadata`): checks `stride[k] == wanted` (e.g. stride == 1).
+    for &(at, k, value) in strides {
+        let ty = *inputs.get(at).ok_or("a speculated memref parameter that is not there")?;
+        let memref_ty = melior::ir::r#type::MemRefType::try_from(ty)
+            .map_err(|_| "a stride speculation on a non-memref parameter".to_owned())?;
+        let rank = memref_ty.rank();
+        if k >= rank {
+            return Err(format!("stride dimension {k} out of range for rank {rank}"));
+        }
+        let base_ty: Type<'c> = melior::ir::r#type::MemRefType::new(
+            memref_ty.element(),
+            &[],
+            None,
+            memref_ty.memory_space(),
+        )
+        .into();
+        let mut res_tys = Vec::with_capacity(2 + 2 * rank);
+        res_tys.push(base_ty);
+        res_tys.push(index);
+        for _ in 0..(2 * rank) {
+            res_tys.push(index);
+        }
+        let built = OperationBuilder::new("memref.extract_strided_metadata", location)
+            .add_operands(&[args[at]])
+            .add_results(&res_tys)
+            .build()
+            .map_err(|e| format!("memref.extract_strided_metadata: {e}"))?;
+        let meta = entry.append_operation(built);
+        let stride_val: Value<'c, '_> = meta
+            .result(2 + rank + k)
+            .map_err(|e| e.to_string())?
+            .into();
+        seen.push(as_i64(ctx, location, &entry, stride_val, index)?);
+        let wanted = constant(ctx, location, &entry, index, value)?;
+        let same = op(
+            ctx,
+            location,
+            &entry,
+            "arith.cmpi",
+            &[stride_val, wanted],
+            &[bool_type],
+            vec![(
+                "predicate",
+                IntegerAttribute::new(IntegerType::new(ctx, 64).into(), 0).into(),
+            )],
+        )?
+        .ok_or("no comparison")?;
+        ok = Some(match ok {
+            None => same,
+            Some(before) => op(ctx, location, &entry, "arith.andi", &[before, same], &[bool_type], vec![])?
+                .ok_or("no and")?,
+        });
+    }
+    // Dynamic `noalias` guard for pairs of 1D memrefs: checks `(end_a <= base_b) || (end_b <= base_a)`.
+    for &(a_idx, b_idx) in noalias_pairs {
+        let ta = *inputs.get(a_idx).ok_or("a noalias parameter that is not there")?;
+        let tb = *inputs.get(b_idx).ok_or("a noalias parameter that is not there")?;
+        let ma = melior::ir::r#type::MemRefType::try_from(ta)
+            .map_err(|_| "noalias speculation requires memref parameters".to_owned())?;
+        let mb = melior::ir::r#type::MemRefType::try_from(tb)
+            .map_err(|_| "noalias speculation requires memref parameters".to_owned())?;
+        let pa = op(
+            ctx,
+            location,
+            &entry,
+            "memref.extract_aligned_pointer_as_index",
+            &[args[a_idx]],
+            &[index],
+            vec![],
+        )?
+        .ok_or("no base pointer a")?;
+        let pb = op(
+            ctx,
+            location,
+            &entry,
+            "memref.extract_aligned_pointer_as_index",
+            &[args[b_idx]],
+            &[index],
+            vec![],
+        )?
+        .ok_or("no base pointer b")?;
+        let c0 = constant(ctx, location, &entry, index, 0)?;
+        let la = op(ctx, location, &entry, "memref.dim", &[args[a_idx], c0], &[index], vec![])?
+            .ok_or("no dim a")?;
+        let lb = op(ctx, location, &entry, "memref.dim", &[args[b_idx], c0], &[index], vec![])?
+            .ok_or("no dim b")?;
+        let elem_bytes = |elem: Type<'c>| -> i64 {
+            if elem.is_f64() {
+                8
+            } else if elem.is_f32() {
+                4
+            } else if elem.is_f16() || elem.is_bf16() {
+                2
+            } else if let Ok(it) = IntegerType::try_from(elem) {
+                ((it.width() as i64) + 7) / 8
+            } else {
+                8
+            }
+            .max(1)
+        };
+        let ea = constant(ctx, location, &entry, index, elem_bytes(ma.element()))?;
+        let eb = constant(ctx, location, &entry, index, elem_bytes(mb.element()))?;
+        let bytes_a = op(ctx, location, &entry, "arith.muli", &[la, ea], &[index], vec![])?
+            .ok_or("no bytes a")?;
+        let bytes_b = op(ctx, location, &entry, "arith.muli", &[lb, eb], &[index], vec![])?
+            .ok_or("no bytes b")?;
+        let end_a = op(ctx, location, &entry, "arith.addi", &[pa, bytes_a], &[index], vec![])?
+            .ok_or("no end a")?;
+        let end_b = op(ctx, location, &entry, "arith.addi", &[pb, bytes_b], &[index], vec![])?
+            .ok_or("no end b")?;
+        // predicate 7 = `ule` in MLIR `arith::CmpIPredicate`
+        let a_before_b = op(
+            ctx,
+            location,
+            &entry,
+            "arith.cmpi",
+            &[end_a, pb],
+            &[bool_type],
+            vec![(
+                "predicate",
+                IntegerAttribute::new(IntegerType::new(ctx, 64).into(), 7).into(),
+            )],
+        )?
+        .ok_or("no ule a")?;
+        let b_before_a = op(
+            ctx,
+            location,
+            &entry,
+            "arith.cmpi",
+            &[end_b, pa],
+            &[bool_type],
+            vec![(
+                "predicate",
+                IntegerAttribute::new(IntegerType::new(ctx, 64).into(), 7).into(),
+            )],
+        )?
+        .ok_or("no ule b")?;
+        let disjoint = op(
+            ctx,
+            location,
+            &entry,
+            "arith.ori",
+            &[a_before_b, b_before_a],
+            &[bool_type],
+            vec![],
+        )?
+        .ok_or("no or")?;
+        seen.push(as_i64(ctx, location, &entry, disjoint, bool_type)?);
+        ok = Some(match ok {
+            None => disjoint,
+            Some(before) => op(ctx, location, &entry, "arith.andi", &[before, disjoint], &[bool_type], vec![])?
+                .ok_or("no and")?,
+        });
+    }
+    // Hot enum/struct tag guard: checks field 0 of an LLVM struct arg (`extractvalue %arg[0] == tag`).
+    for &(at, tag_val) in hot_tags {
+        let ty = *inputs.get(at).ok_or("a hot_tag parameter that is not there")?;
+        let i64t: Type<'c> = IntegerType::new(ctx, 64).into();
+        let (tag_v, tag_ty) = if IntegerType::try_from(ty).is_ok() || ty.is_index() {
+            (args[at], ty)
+        } else {
+            // Struct/enum tag in field 0: extract i8/i32/i64 via `llvm.extractvalue`.
+            // Use `i8` when tag fits in i8 if field 0 is i8, else fall back to i64.
+            // Extract the exact field-0 type from MLIR's struct type string when available.
+            let ty_str = ty.to_string();
+            let f0_ty: Type<'c> = if ty_str.contains("struct<(i8") {
+                IntegerType::new(ctx, 8).into()
+            } else if ty_str.contains("struct<(i32") {
+                IntegerType::new(ctx, 32).into()
+            } else if ty_str.contains("struct<(i16") {
+                IntegerType::new(ctx, 16).into()
+            } else if ty_str.contains("struct<(i1") {
+                IntegerType::new(ctx, 1).into()
+            } else {
+                i64t
+            };
+            let ext = op(
+                ctx,
+                location,
+                &entry,
+                "llvm.extractvalue",
+                &[args[at]],
+                &[f0_ty],
+                vec![(
+                    "position",
+                    melior::ir::attribute::DenseI64ArrayAttribute::new(ctx, &[0]).into(),
+                )],
+            )?
+            .ok_or("no extractvalue")?;
+            (ext, f0_ty)
+        };
+        seen.push(as_i64(ctx, location, &entry, tag_v, tag_ty)?);
+        let wanted = constant(ctx, location, &entry, tag_ty, tag_val)?;
+        let same = op(
+            ctx,
+            location,
+            &entry,
+            "arith.cmpi",
+            &[tag_v, wanted],
+            &[bool_type],
+            vec![(
+                "predicate",
+                IntegerAttribute::new(IntegerType::new(ctx, 64).into(), 0).into(),
+            )],
+        )?
+        .ok_or("no tag comparison")?;
         ok = Some(match ok {
             None => same,
             Some(before) => op(ctx, location, &entry, "arith.andi", &[before, same], &[bool_type], vec![])?
@@ -430,6 +646,140 @@ pub(crate) fn known_sizes(
                 if let Some((result, _)) = module.op(op).results.first() {
                     found.push((*result, size));
                 }
+            }
+        }
+    }
+    found
+}
+
+/// The stride results of `memref.extract_strided_metadata` on entry parameters whose stride was
+/// speculated as a constant `(parameter, dimension, stride)`.
+pub(crate) fn known_strides(
+    ctx: &dark_lang_dil::parser::ir::context::Context,
+    module: &dark_lang_dil::parser::ir::module::Module,
+    func: dark_lang_dil::parser::ir::ids::OpId,
+    strides: &[(usize, usize, i64)],
+) -> Vec<(dark_lang_dil::parser::ir::ids::ValueId, i64)> {
+    use dark_lang_dil::parser::ir::types::Type as DilType;
+    let mut found = Vec::new();
+    if strides.is_empty() {
+        return found;
+    }
+    let Some(&region) = module.op(func).regions.first() else {
+        return found;
+    };
+    let Some(&entry) = module.region(region).blocks.first() else {
+        return found;
+    };
+    let params = module.block(entry).args.to_vec();
+    for &block in &module.region(region).blocks {
+        for op in module.block_ops(block) {
+            if module.get_string(module.op(op).name) != "memref.extract_strided_metadata" {
+                continue;
+            }
+            let Some(base) = module.op(op).operands.first() else {
+                continue;
+            };
+            let Some(param) = params.iter().position(|p| *p == base.value) else {
+                continue;
+            };
+            let Some(DilType::Memref { dims, .. }) =
+                ctx.get_type(module.value(base.value).ty.base())
+            else {
+                continue;
+            };
+            let rank = dims.len();
+            for &(p, k, val) in strides {
+                if p == param
+                    && k < rank
+                    && let Some((res, _)) = module.op(op).results.get(2 + rank + k)
+                {
+                    found.push((*res, val));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Field-0 tag extracts (`struct.extract` of field 0 / `"tag"` or `llvm.extractvalue` at `[0]`)
+/// on entry parameters whose tag was speculated as a constant `(parameter, tag)`.
+pub(crate) fn known_tags(
+    ctx: &dark_lang_dil::parser::ir::context::Context,
+    module: &dark_lang_dil::parser::ir::module::Module,
+    func: dark_lang_dil::parser::ir::ids::OpId,
+    hot_tags: &[(usize, i64)],
+) -> Vec<(dark_lang_dil::parser::ir::ids::ValueId, i64)> {
+    use dark_lang_common::index::Index as _;
+    use dark_lang_dil::parser::ir::{attr::AttrValue, types::Type as DilType};
+    let mut found = Vec::new();
+    if hot_tags.is_empty() {
+        return found;
+    }
+    let Some(&region) = module.op(func).regions.first() else {
+        return found;
+    };
+    let Some(&entry) = module.region(region).blocks.first() else {
+        return found;
+    };
+    let params = module.block(entry).args.to_vec();
+    for &block in &module.region(region).blocks {
+        for op in module.block_ops(block) {
+            let name = module.get_string(module.op(op).name);
+            let Some(base) = module.op(op).operands.first() else {
+                continue;
+            };
+            let Some(param) = params.iter().position(|p| *p == base.value) else {
+                continue;
+            };
+            let Some(&(_, tag)) = hot_tags.iter().find(|(p, _)| *p == param) else {
+                continue;
+            };
+            let is_field0 = match name {
+                "struct.extract" => {
+                    if let Some(DilType::Struct { fields, .. }) =
+                        ctx.get_type(module.value(base.value).ty.base())
+                        && let Some(first) = fields.first()
+                    {
+                        let fk = module.attr_key("field");
+                        if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(op).attrs)
+                            && let Some((_, av)) = items.iter().find(|(k, _)| *k == fk)
+                        {
+                            match ctx.get_attr(*av) {
+                                Some(AttrValue::Str(s, _)) => {
+                                    let fname = module.get_string(*s);
+                                    (first.name.is_valid()
+                                        && module.get_string(first.name) == fname)
+                                        || fname == "tag"
+                                        || fname == "0"
+                                }
+                                Some(AttrValue::Int(id, _)) => module.get_int(*id) == Some(0),
+                                _ => false,
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                }
+                "llvm.extractvalue" => {
+                    let pk = module.attr_key("position");
+                    if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(op).attrs)
+                        && let Some((_, av)) = items.iter().find(|(k, _)| *k == pk)
+                        && let Some(AttrValue::List(list, _) | AttrValue::DenseArray { values: list, .. }) =
+                            ctx.get_attr(*av)
+                    {
+                        list.len() == 1
+                            && matches!(list[0], AttrValue::Int(id, _) if module.get_int(id) == Some(0))
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+            if is_field0 && let Some((res, _)) = module.op(op).results.first() {
+                found.push((*res, tag));
             }
         }
     }

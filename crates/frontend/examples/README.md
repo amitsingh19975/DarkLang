@@ -22,6 +22,7 @@ Pass `--release --dump-ir` to inspect the optimized DIL after `OPT` (including S
 | `modes_and_arrays.dk` | Parameter modes (`in`, `inout`, `out`), call-site `&` mutation markers, `FixedArray`, and `for` loops |
 | `traits_and_generics.dk` | Traits, `extend Type: Trait` conformances, and monomorphized generic functions (`some Trait`) |
 | `rls_copy_elision.dk` | Result Location Semantics (guaranteed copy elision), NRVO, and multi-hop SRET forwarding for large structs |
+| `phase5_simd_soa_spec.dk` | Speculative `Contiguous` stride-1 guard feeding `rewrite`, `reorder` struct AoS -> SoA cold-field splitting, and niche-encoded `Option(NonZero(u32))` loops |
 
 ## Quick Commands
 
@@ -35,4 +36,5 @@ cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/fronte
 cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/modes_and_arrays.dk --run main --arg 10
 cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/traits_and_generics.dk --run main --arg 6
 cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/rls_copy_elision.dk --run main --arg 10 --release --dump-ir
+cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/phase5_simd_soa_spec.dk --run main --arg 16 --arg 1 --release --dump-ir
 ```

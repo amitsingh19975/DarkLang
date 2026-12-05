@@ -210,20 +210,33 @@ pub(super) fn convert(
         },
     });
 
-    // the words go in an array on the stack, and one call passes it with the number of the site: no state between calls, and one call for LLVM to see
+    // the words go in a static array on the stack (hoisted to the function's entry block so LLVM treats it as a
+    // static alloca and can inline checked arithmetic helpers into hot loops; dead when the panic branch is folded away).
     let ptr = ctx.intern_type(Type::Ptr);
-    let count = emit.op(
-        "arith.constant",
-        &[],
-        &[i64t],
-        vec![("value", MlirAttr::Int(words.len() as i64, Some(i64t)))],
-    )[0];
-    let array = emit.op(
-        "llvm.alloca",
-        &[count],
-        &[ptr],
-        vec![("elem_type", MlirAttr::Type(i64t))],
-    )[0];
+    let (count, array) = if words.is_empty() {
+        let count = emit.op(
+            "arith.constant",
+            &[],
+            &[i64t],
+            vec![("value", MlirAttr::Int(0, Some(i64t)))],
+        )[0];
+        let array = emit.op("llvm.mlir.zero", &[], &[ptr], vec![])[0];
+        (count, array)
+    } else {
+        let count = emit.entry_op(
+            "arith.constant",
+            &[],
+            &[i64t],
+            vec![("value", MlirAttr::Int(words.len() as i64, Some(i64t)))],
+        )[0];
+        let array = emit.entry_op(
+            "llvm.alloca",
+            &[count],
+            &[ptr],
+            vec![("elem_type", MlirAttr::Type(i64t))],
+        )[0];
+        (count, array)
+    };
     for (at, word) in words.iter().enumerate() {
         let slot = if at == 0 {
             array

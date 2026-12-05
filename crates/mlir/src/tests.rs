@@ -4440,9 +4440,7 @@ fn a_speculation_builds_the_function_three_ways() {
         &Speculation {
             function: "scale".into(),
             args: vec![(1, 8)],
-            dims: vec![],
-            floats: vec![],
-            counters: 0,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -4483,10 +4481,8 @@ fn a_speculation_about_a_size_checks_it_and_the_specialized_function_does_not_re
         false,
         &Speculation {
             function: "total".into(),
-            args: vec![],
             dims: vec![(0, 0, 1024)],
-            floats: vec![],
-            counters: 0,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -4886,9 +4882,7 @@ fn the_private_copy_of_a_function_carries_the_bet_on_it() {
         speculation: Some(Speculation {
             function: "medium".into(),
             args: vec![(0, 5)],
-            dims: vec![],
-            floats: vec![],
-            counters: 0,
+            ..Default::default()
         }),
         public: false,
         generation: 0,
@@ -5967,4 +5961,238 @@ func.func @entry(%x: i64, %y: i64, %err: i1) -> i64 {
     assert_eq!(entry_fn(30, 12, false), 49);
     // cold (err=true): report_box -> 30 + 12 = 42
     assert_eq!(entry_fn(30, 12, true), 42);
+}
+
+/// Phase 5A: Speculative JIT guards for memref `strides` (`stride == 1`) + `noalias_pairs`
+/// attach `llvm.noalias` (`dark.pointer_hints`) on `f$spec` and feed proven runtime facts
+/// (`Contiguous`, `NoAlias`) directly into Stage 1 `hl-egraph` `rewrite` rules!
+#[test]
+fn phase5_jit_speculation_stride_noalias_feeds_facts_into_rewrite() {
+    use crate::build::{Speculation, build_speculative};
+    let src = r#"
+"rewrite.fact"() {name = "Contiguous", join = "or"} : () -> ()
+"rewrite.fact"() {name = "NoAlias", join = "or"} : () -> ()
+"rewrite.rule"() {
+  name = "fast_dot",
+  lhs = "(@dot_generic ?a ?b)",
+  rhs = "(@dot_fast ?a ?b)",
+  guard = "(and (Contiguous ?a) (NoAlias ?a))"
+} : () -> ()
+
+func.func @dot_generic(%a: memref<?xi64>, %b: memref<?xi64>) -> i64
+    attributes {cost = {alloc = 0 : i64, work = "linear", cycles = 40 : i64}} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %n = memref.dim %a, %c0 : memref<?xi64>
+  %z = arith.constant 0 : i64
+  %s = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %z) -> (i64) {
+    %x = memref.load %a[%i] : memref<?xi64>
+    %y = memref.load %b[%i] : memref<?xi64>
+    %p = arith.muli %x, %y : i64
+    %nxt = arith.addi %acc, %p : i64
+    scf.yield %nxt : i64
+  }
+  func.return %s : i64
+}
+
+func.func @dot_fast(%a: memref<?xi64>, %b: memref<?xi64>) -> i64
+    attributes {cost = {alloc = 0 : i64, work = "const", cycles = 5 : i64}} {
+  %c0 = arith.constant 0 : index
+  %x = memref.load %a[%c0] : memref<?xi64>
+  %y = memref.load %b[%c0] : memref<?xi64>
+  %r = arith.muli %x, %y : i64
+  func.return %r : i64
+}
+
+func.func @kernel(%a: memref<?xi64>, %b: memref<?xi64>) -> i64 {
+  %r = func.call @dot_generic(%a, %b) : (memref<?xi64>, memref<?xi64>) -> i64
+  func.return %r : i64
+}
+"#;
+    let compiled = crate::frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
+    let context = crate::jit::context();
+    let only: dark_lang_adt::map::FastSet<String> =
+        ["kernel".to_owned(), "dot_generic".to_owned(), "dot_fast".to_owned()]
+            .into_iter()
+            .collect();
+    let module = build_speculative(
+        &context,
+        &compiled,
+        None,
+        &only,
+        false,
+        &Speculation {
+            function: "kernel".into(),
+            strides: vec![(0, 0, 1)],
+            noalias_pairs: vec![(0, 1)],
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let text = module.as_operation().to_string();
+    let spec_start = text
+        .find("@kernel$spec")
+        .unwrap_or_else(|| panic!("missing @kernel$spec in:\n{text}"));
+    let guard_start = text
+        .find("func.func @kernel(")
+        .unwrap_or_else(|| panic!("missing func.func @kernel in:\n{text}"));
+    let spec_ir = &text[spec_start..guard_start];
+    let guard_ir = &text[guard_start..];
+    assert!(
+        spec_ir.contains("call @dot_fast"),
+        "expected JIT-speculated Contiguous+NoAlias facts to fire rewrite in @kernel$spec:\n{spec_ir}"
+    );
+    assert!(
+        spec_ir.contains("llvm.noalias"),
+        "expected llvm.noalias hint on @kernel$spec:\n{spec_ir}"
+    );
+    assert!(
+        guard_ir.contains("memref.extract_strided_metadata")
+            && guard_ir.contains("memref.extract_aligned_pointer_as_index"),
+        "expected stride + noalias runtime guard in @kernel:\n{guard_ir}"
+    );
+}
+
+/// Phase 5B/5C: Niche-aware SIMD (`niche-simd`), AoS->SoA (`aos-to-soa`), and `Shaped`
+/// producer-consumer autoscheduling (`shaped-schedule`) all compile through `FOR_MLIR` -> MLIR ->
+/// LLVM `-O2` -> native ORC JIT and execute with exact results.
+#[test]
+fn phase5_niche_simd_aos_to_soa_and_shaped_schedule_compile_to_native_llvm_and_run() {
+    let src = r#"
+!Particle = struct<reorder, x: i64, y: i64, cold_tag: i64>
+
+func.func @sum_opt_nz(%xs: memref<?xi32>, %n: index) -> i32 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %z = arith.constant 0 : i32
+  %k = arith.constant 3 : i32
+  %sum = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %z) -> (i32) {
+    %v = memref.load %xs[%i] : memref<?xi32>
+    %is_some = arith.cmpi ne, %v, %z : i32
+    %next = scf.execute_region -> i32 {
+      cf.cond_br %is_some, ^some, ^none
+    ^some:
+      %scaled = arith.muli %v, %k : i32
+      %s = arith.addi %acc, %scaled : i32
+      scf.yield %s : i32
+    ^none:
+      scf.yield %acc : i32
+    }
+    scf.yield %next : i32
+  }
+  func.return %sum : i32
+}
+
+func.func @particles_soa(%n: index) -> i64 {
+  %buf = memref.alloc(%n) : memref<?x!Particle>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %z = arith.constant 0 : i64
+  %tag = arith.constant 999 : i64
+  scf.for %i = %c0 to %n step %c1 {
+    %v = arith.index_cast %i : index to i64
+    %y = arith.addi %v, %v : i64
+    %p = struct.make %v, %y, %tag : !Particle
+    memref.store %p, %buf[%i] : memref<?x!Particle>
+  }
+  %sum = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %z) -> (i64) {
+    %p = memref.load %buf[%i] : memref<?x!Particle>
+    %x = struct.extract %p, x : !Particle
+    %next = arith.addi %acc, %x : i64
+    scf.yield %next : i64
+  }
+  memref.dealloc %buf : memref<?x!Particle>
+  func.return %sum : i64
+}
+
+func.func @shaped_fused(%a: memref<16xi32>, %b: memref<16xi32>, %out: memref<16xi32> {mut}, %k: i32) {
+  %tmp = memref.alloc() : memref<16xi32>
+  affine.for %i = 0 to 16 {
+    %x = affine.load %a[%i] : memref<16xi32>
+    %y = affine.load %b[%i] : memref<16xi32>
+    %s = arith.addi %x, %y : i32
+    affine.store %s, %tmp[%i] : memref<16xi32>
+  }
+  affine.for %j = 0 to 16 {
+    %v = affine.load %tmp[%j] : memref<16xi32>
+    %r = arith.muli %v, %k : i32
+    affine.store %r, %out[%j] : memref<16xi32>
+  }
+  memref.dealloc %tmp : memref<16xi32>
+  func.return
+}
+
+func.func @entry(%n: i64) -> i64 {
+  %ni = arith.index_cast %n : i64 to index
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %z32 = arith.constant 0 : i32
+  %one32 = arith.constant 1 : i32
+  %c3 = arith.constant 3 : i32
+
+  %opts = memref.alloc(%ni) : memref<?xi32>
+  scf.for %i = %c0 to %ni step %c1 {
+    %ii = arith.index_cast %i : index to i32
+    %rem = arith.remui %ii, %c3 : i32
+    %is_zero = arith.cmpi eq, %rem, %z32 : i32
+    %val = arith.addi %ii, %one32 : i32
+    %elem = arith.select %is_zero, %z32, %val : i32
+    memref.store %elem, %opts[%i] : memref<?xi32>
+  }
+  %s32 = func.call @sum_opt_nz(%opts, %ni) : (memref<?xi32>, index) -> i32
+  memref.dealloc %opts : memref<?xi32>
+  %r1 = arith.extsi %s32 : i32 to i64
+
+  %r2 = func.call @particles_soa(%ni) : (index) -> i64
+
+  %a = memref.alloc() : memref<16xi32>
+  %b = memref.alloc() : memref<16xi32>
+  %out = memref.alloc() : memref<16xi32>
+  %c16 = arith.constant 16 : index
+  %c2 = arith.constant 2 : i32
+  scf.for %i = %c0 to %c16 step %c1 {
+    %v = arith.index_cast %i : index to i32
+    memref.store %v, %a[%i] : memref<16xi32>
+    memref.store %one32, %b[%i] : memref<16xi32>
+  }
+  func.call @shaped_fused(%a, %b, %out, %c2) : (memref<16xi32>, memref<16xi32>, memref<16xi32>, i32) -> ()
+  %v0 = memref.load %out[%c0] : memref<16xi32>
+  %c15 = arith.constant 15 : index
+  %v15 = memref.load %out[%c15] : memref<16xi32>
+  memref.dealloc %a : memref<16xi32>
+  memref.dealloc %b : memref<16xi32>
+  memref.dealloc %out : memref<16xi32>
+  %r3 = arith.extsi %v0 : i32 to i64
+  %r4 = arith.extsi %v15 : i32 to i64
+
+  %t1 = arith.addi %r1, %r2 : i64
+  %t2 = arith.addi %t1, %r3 : i64
+  %total = arith.addi %t2, %r4 : i64
+  func.return %total : i64
+}
+"#;
+    let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
+    let ir = compiled.text();
+    let sum_ir = &ir[ir.find("func.func @sum_opt_nz").unwrap()..ir.find("func.func @particles_soa").unwrap()];
+    assert!(sum_ir.contains("vector<8xi32>") && sum_ir.contains("vector.reduction <add>"), "expected niche-simd:\n{sum_ir}");
+    let soa_ir = &ir[ir.find("func.func @particles_soa").unwrap()..ir.find("func.func @shaped_fused").unwrap()];
+    assert!(!soa_ir.contains("struct<reorder") && soa_ir.contains("memref<?xi64>"), "expected aos-to-soa:\n{soa_ir}");
+    let shaped_ir = &ir[ir.find("func.func @shaped_fused").unwrap()..ir.find("func.func @entry").unwrap()];
+    assert!(!shaped_ir.contains("memref.alloc") && shaped_ir.contains("vector<8xi32>"), "expected shaped-schedule:\n{shaped_ir}");
+
+    let orc = jitted(src);
+    let entry_fn: extern "C" fn(i64) -> i64 = function(&orc, "entry");
+    // For n = 20:
+    // - opts[i] = 0 when i%3==0 else (i+1), for i in 0..20:
+    //   sum of active (i+1) = sum(1..=20) - (1+4+7+10+13+16+19) = 210 - 70 = 140 -> *3 = 420
+    // - particles_soa(20) = sum(0..20) = 190
+    // - shaped_fused: out[0] = (0+1)*2 = 2, out[15] = (15+1)*2 = 32 -> 2 + 32 = 34
+    // Total = 420 + 190 + 34 = 644
+    assert_eq!(entry_fn(20), 644);
+    // Also test non-multiple-of-8 tail (n = 11):
+    // - active: sum(1..=11)=66 minus (1+4+7+10)=22 => 44 * 3 = 132
+    // - particles_soa(11) = 55
+    // - shaped_fused = 34
+    // Total = 132 + 55 + 34 = 221
+    assert_eq!(entry_fn(11), 221);
 }
