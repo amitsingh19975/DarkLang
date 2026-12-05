@@ -850,6 +850,24 @@ const BUILTIN_DK_COMPLETIONS: &[(&str, CompletionItemKind, &str, &str)] = &[
         "Declares directed (`=>`), bidirectional (`<=>`), `@fact` propagation, or multi-pattern join rewrite rules optimized by Stage 1 `hl-egraph` with DAG-aware `@cost` extraction.",
     ),
     (
+        "@inline",
+        CompletionItemKind::PROPERTY,
+        "Function inlining hint (`inlinehint`)",
+        "Hints the DIL/MLIR/LLVM inliner to prefer inlining this function (`@inline` / `@inline(hint)` → `inlinehint`). Use `@inline(always)` to force inlining (`alwaysinline`) or `@inline(never)` to forbid it (`noinline`).",
+    ),
+    (
+        "@inline(always)",
+        CompletionItemKind::PROPERTY,
+        "Force function inlining (`alwaysinline`)",
+        "Forces inlining of this function in DIL, MLIR tiering, and LLVM regardless of cost heuristics (`alwaysinline`).",
+    ),
+    (
+        "@inline(never)",
+        CompletionItemKind::PROPERTY,
+        "Forbid function inlining (`noinline`)",
+        "Prevents this function from being inlined in DIL, MLIR tiering, and LLVM (`noinline`).",
+    ),
+    (
         "@fact",
         CompletionItemKind::PROPERTY,
         "E-class lattice fact attribute",
@@ -891,6 +909,9 @@ fn builtin_dk_keyword_hover(word: &str) -> Option<&'static str> {
     match word {
         "rewrite" => Some(
             "```dark\nrewrite(params) [where ...] {\n    lhs => rhs [if guard]\n    lhs <=> rhs\n    a := f(x), b := g(x) => { p := fg(x); a => p.0; b => p.1 }\n}\n```\n\nDeclares high-level algebraic rewrites, `@fact` propagation rules, and multi-pattern joins lowered to DIL `rewrite.rule` / `rewrite.fact` for the Stage 1 `hl-egraph` pass.",
+        ),
+        "inline" => Some(
+            "```dark\n@inline         f :: fn(...) -> R   // inline hint (inlinehint)\n@inline(always) g :: fn(...) -> R   // force inlining (alwaysinline)\n@inline(never)  h :: fn(...) -> R   // forbid inlining (noinline)\n```\n\nControls DIL `inline`, MLIR tiering, and LLVM inlining (`inlinehint`, `alwaysinline`, `noinline`).",
         ),
         "fact" => Some(
             "```dark\n@fact Sorted :: fn(xs: i64) -> bool\n@fact(join = .intersect) Bound :: fn(x: i64) -> bool\n```\n\nDeclares an e-class lattice fact (`join = .or | .and | .agree | .intersect`) propagated during `hl-egraph` saturation.",

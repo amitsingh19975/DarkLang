@@ -156,6 +156,20 @@ pub enum IdentPart {
     Int { param: u16 },
 }
 
+/// Inlining policy parsed from `@inline`, `@inline(always)`, `@inline(never)`, or `@inline(hint)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InlineMode {
+    /// No `@inline` attribute: default inliner heuristics.
+    #[default]
+    Default,
+    /// `@inline` or `@inline(hint)`: inline hint (`inlinehint`).
+    Hint,
+    /// `@inline(always)`: force inlining regardless of cost (`alwaysinline`).
+    Always,
+    /// `@inline(never)`: forbid inlining (`noinline`).
+    Never,
+}
+
 #[derive(Debug)]
 pub struct FnHeader {
     pub params: Vec<Param>,
@@ -176,8 +190,8 @@ pub struct FnHeader {
     pub extern_: Option<Extern>,
     /// `@noexit` (or `fn.pure`, which is `noexit` by default): promises not to terminate the host process (`exit`/`abort`).
     pub noexit: bool,
-    /// `@inline`: hint to emit `inline` (`inlinehint`) on the lowered DIL/MLIR function.
-    pub inline: bool,
+    /// `@inline`, `@inline(always)`, `@inline(never)`, `@inline(hint)`: controls DIL/MLIR/LLVM inlining.
+    pub inline: InlineMode,
     /// Optional `@cost(alloc = ..., work = .linear, cycles = ...)` hint for `hl-egraph`.
     pub cost: Option<FnCost>,
     /// Present when declared with `@fact` / `@fact(join = .or | .and | .agree | .intersect)`.
@@ -405,7 +419,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             export: None,
             extern_: None,
             noexit: false,
-            inline: false,
+            inline: InlineMode::Default,
             cost: None,
             fact_join: None,
             has_generic_params: false,
@@ -785,7 +799,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let extern_ = if has_attrs { extern_(f, e, &env, func, &params, result)? } else { None };
     let noexit = f.s.entities.get(e).kind == EntityKind::Function(Flavour::Pure)
         || (has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.noexit).is_some());
-    let inline = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.inline).is_some();
+    let inline = if has_attrs { parse_inline_mode(f, env.file, attrs) } else { InlineMode::Default };
     let cost = if has_attrs { parse_fn_cost(f, env.file, attrs) } else { None };
     let fact_join = if has_attrs { parse_fact_join(f, env.file, attrs) } else { None };
     let has_generic_params = params.iter().any(|p| {
@@ -848,6 +862,56 @@ fn find_attr_node(tree: &crate::syntax::Tree, toks: &crate::syntax::Tokens, attr
                 })
         })
     })
+}
+
+/// Parses `@inline`, `@inline(always)`, `@inline(never)`, or `@inline(hint)` on a function declaration.
+fn parse_inline_mode(f: &mut Folder<'_>, file: FileId, attrs: NodeId) -> InlineMode {
+    let parsed = {
+        let tree = f.tree(file);
+        let toks = f.tokens(file);
+        let c = &f.s.common;
+        let Some(attr_node) = find_attr_node(tree, toks, attrs, c.inline) else {
+            return InlineMode::Default;
+        };
+        let args: SmallVec<[NodeId; 2]> = tree.nodes(attr_node).skip(1).collect();
+        if args.is_empty() {
+            Ok(InlineMode::Hint)
+        } else if args.len() > 1 {
+            Err(tree.span(args[1]).start_index())
+        } else {
+            let arg = args[0];
+            let ident = match tree.kind(arg) {
+                K::Name => tree
+                    .token(arg)
+                    .filter(|&t| toks.get_kind(t) == Tok::Identifier)
+                    .map(|t| toks.get_identifier(t)),
+                K::ImplicitMember => tree
+                    .tokens(arg)
+                    .find(|&t| toks.get_kind(t) == Tok::Identifier)
+                    .map(|t| toks.get_identifier(t)),
+                _ => None,
+            };
+            match ident {
+                Some(id) if id == c.always => Ok(InlineMode::Always),
+                Some(id) if id == c.never => Ok(InlineMode::Never),
+                Some(id) if id == c.hint => Ok(InlineMode::Hint),
+                _ => Err(tree.span(arg).start_index()),
+            }
+        }
+    };
+    match parsed {
+        Ok(mode) => mode,
+        Err(at) => {
+            f.problems.push(Located {
+                file,
+                at,
+                problem: Problem::BadArguments {
+                    what: "no arguments or one of `always`, `never`, or `hint` for `@inline`".into(),
+                },
+            });
+            InlineMode::Default
+        }
+    }
 }
 
 /// Parses `@cost(alloc = 1, work = .linear, cycles = 20)` on a function declaration.

@@ -428,7 +428,8 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for FuncDialect {
                     &[
                         ("noinline", "forbid inlining (maps to LLVM passthrough \"noinline\")"),
                         ("alwaysinline", "force inlining (maps to LLVM passthrough \"alwaysinline\")"),
-                        ("inline", "inline hint (maps to LLVM passthrough \"inlinehint\")"),
+                        ("inlinehint", "inline hint (raises inliner threshold; maps to LLVM passthrough \"inlinehint\")"),
+                        ("inline", "force DIL inlining / inline hint (maps to LLVM passthrough \"inlinehint\")"),
                         ("cold", "mark function cold (maps to LLVM passthrough \"cold\")"),
                         ("nounwind", "function never unwinds (maps to LLVM passthrough \"nounwind\")"),
                         ("noreturn", "function never returns (maps to LLVM passthrough \"noreturn\")"),

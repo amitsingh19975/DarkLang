@@ -1605,11 +1605,31 @@ fn dk_rewrite_examples_lsp_hover_and_completion() {
         assert!(m.value.contains(expected), "hover for `{needle}` missing `{expected}`:\n{}", m.value);
     }
 
-    // Completion includes `rewrite`, `@fact`, `@cost`, `Unique`, `Range`, and user functions.
+    // Completion includes `rewrite`, `@fact`, `@cost`, `@inline`, `@inline(always)`, `Unique`, `Range`, and user functions.
     let items = dk.completion(Position::new(0, 0));
-    for label in ["rewrite", "@fact", "@cost", "Unique", "Range", "mapInPlace", "mySinCos"] {
+    for label in [
+        "rewrite",
+        "@fact",
+        "@cost",
+        "@inline",
+        "@inline(always)",
+        "@inline(never)",
+        "Unique",
+        "Range",
+        "mapInPlace",
+        "mySinCos",
+    ] {
         assert!(items.iter().any(|i| i.label == label), "missing completion `{label}`");
     }
+
+    // Hover on `@inline` and `@inline(always)` in a `.dk` file.
+    let inline_src = "@inline\nf :: fn(x: i64) -> i64 = x\n@inline(always)\ng :: fn(x: i64) -> i64 = x\n";
+    let inline_dk = DkAnalysis::analyze(test_uri("inline_attr.dk"), inline_src);
+    assert!(inline_dk.diagnostics.is_empty(), "got: {:?}", inline_dk.diagnostics);
+    let pos = find_pos(inline_src, "inline(always)");
+    let h = inline_dk.hover(Position::new(pos.line, pos.character + 2)).expect("hover on @inline");
+    let HoverContents::Markup(m) = h.contents else { panic!("markup") };
+    assert!(m.value.contains("alwaysinline") && m.value.contains("inlinehint"), "got: {}", m.value);
 }
 
 #[test]

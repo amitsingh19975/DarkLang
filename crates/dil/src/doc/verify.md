@@ -91,7 +91,7 @@ with an index known only at run time is a chain of `arith.select`s over the size
 `E161`.
 
 `inline` (before `mem2reg`) replaces a call by the body of the function it names. A function marked
-`attributes {inline}` is always inlined (LLVM's `alwaysinline`: no heuristic is asked) and one marked
+`attributes {alwaysinline}` or `attributes {inline}` is always inlined (LLVM's `alwaysinline`: no heuristic is asked) and one marked
 `noinline` never is. For any other the cost model is LLVM's: each op costs 5 (constants, an
 unconditional branch, a return and the `memref` descriptor casts are free), a call 25 and 5 for each
 argument; the callee is inlined when that cost, less the bonuses, is under the threshold, which is 225

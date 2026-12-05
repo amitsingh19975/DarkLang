@@ -136,13 +136,17 @@ pub fn choose(
             {
                 continue;
             }
+            let Some(&callee_op) = functions.get(&callee) else { continue };
             let Some(ops) = size(&callee) else { continue };
+            let force = ir_attr(&compiled.ctx, module, callee_op, "alwaysinline").is_some()
+                || ir_attr(&compiled.ctx, module, callee_op, "inline").is_some();
+            let hint = ir_attr(&compiled.ctx, module, callee_op, "inlinehint").is_some();
             // a call in a loop, of a function called a lot, or in a function called a lot (a call in it runs about as often as it does)
             let hot = loop_depth(module, op, root) > 0
                 || calls(&callee) >= HOT_CALLS
                 || calls(caller) >= HOT_CALLS;
-            let wanted = ops <= ALWAYS || (hot && ops <= HOT);
-            if wanted && allowed(&callee) && spent + ops <= BUDGET {
+            let wanted = force || ops <= ALWAYS || ((hot || hint) && ops <= HOT);
+            if wanted && allowed(&callee) && (force || spent + ops <= BUDGET) {
                 spent += ops;
                 chosen.push(callee);
             }

@@ -249,6 +249,7 @@ impl Declarer<'_> {
         for attr in attrs {
             let aname = t.child(attr, 0);
             if self.is_id(aname, self.common.repr)
+                || self.is_id(aname, self.common.inline)
                 || self.is_id(aname, self.common.cost)
                 || self.is_id(aname, self.common.fact)
             {

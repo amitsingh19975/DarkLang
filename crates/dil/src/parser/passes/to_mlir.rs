@@ -603,6 +603,27 @@ mod tests {
         assert!(fn_attrs.get("cold").is_none());
         assert!(fn_attrs.get("readonly").is_none());
 
+        // 1b. `inlinehint` and `alwaysinline` map to LLVM `passthrough` and are stripped.
+        let hint_attrs = asked(
+            "func.func @h(%x: i64) -> i64 attributes {inlinehint} {\n func.return %x : i64\n}",
+            "func.func",
+        );
+        assert_eq!(
+            hint_attrs.get("passthrough"),
+            Some(&MlirAttr::Array(vec![MlirAttr::Str("inlinehint".into())]))
+        );
+        assert!(hint_attrs.get("inlinehint").is_none());
+
+        let always_attrs = asked(
+            "func.func @a(%x: i64) -> i64 attributes {alwaysinline} {\n func.return %x : i64\n}",
+            "func.func",
+        );
+        assert_eq!(
+            always_attrs.get("passthrough"),
+            Some(&MlirAttr::Array(vec![MlirAttr::Str("alwaysinline".into())]))
+        );
+        assert!(always_attrs.get("alwaysinline").is_none());
+
         // 2. `arith.cmpf` with `fastmath` converts BOTH `fastmath` AND `predicate`.
         let cmpf = asked(
             "func.func @f(%a: f32, %b: f32) -> i1 {\n %c = arith.cmpf olt, %a, %b {fastmath = \"nnan\"} : f32\n func.return %c : i1\n}",

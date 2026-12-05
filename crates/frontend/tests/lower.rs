@@ -156,6 +156,53 @@ fn a_function_of_only_ir_is_always_inlined() {
     assert!(!header("twice$").contains("inline"), "{text}");
 }
 
+/// `@inline`, `@inline(always)`, `@inline(never)` lower to `inlinehint`, `alwaysinline`, `noinline`
+/// (including through generic instantiation and DIL `inline` pass), and invalid args are rejected.
+#[test]
+fn inline_and_inline_always_lower_and_control_inlining() {
+    let src = "\
+@inline
+hinted :: fn(x: i64) -> i64 = x + 1
+
+@inline(always)
+forced :: fn(x: i64) -> i64 = x + 2
+
+@inline(.always)
+forcedGeneric :: fn($T: type, x: T) -> T = x
+
+@inline(never)
+blocked :: fn(x: i64) -> i64 = x + 3
+
+main :: fn(x: i64) -> i64 = hinted(x) + forced(x) + forcedGeneric(i64, x) + blocked(x)
+";
+    let (built, main_sym) = lowered(src).expect("lowers");
+    let text = built.text();
+    let header = |name: &str| {
+        text.lines()
+            .find(|l| l.starts_with(&format!("func.func @\"{name}")))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert!(header("hinted$").contains("inlinehint"), "expected inlinehint:\n{}", header("hinted$"));
+    assert!(header("forced$").contains("alwaysinline"), "expected alwaysinline:\n{}", header("forced$"));
+    assert!(
+        header("forcedGeneric$").contains("alwaysinline"),
+        "expected generic instance to inherit alwaysinline:\n{}",
+        header("forcedGeneric$")
+    );
+    assert!(header("blocked$").contains("noinline"), "expected noinline:\n{}", header("blocked$"));
+
+    // Verify end-to-end VM execution agrees.
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&built).expect("VM load");
+    assert_eq!(vm.call(&main_sym, &[Value::Int(10)]), Ok(Value::Int(46)));
+
+    // Verify invalid argument to `@inline(...)` is reported.
+    let (_, report) = lowered_reporting("@inline(bogus) f :: fn(x: i64) -> i64 = x\nmain :: fn() -> i64 = f(1)\n");
+    assert!(report.contains("always") && report.contains("never"), "unexpected diagnostic:\n{report}");
+}
+
 /// `@export` gives a function the symbol it is called by from outside: its own name, or the one written.
 #[test]
 fn export_names_the_symbol() {

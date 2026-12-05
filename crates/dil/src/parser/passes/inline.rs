@@ -8,8 +8,8 @@
 //!                                                            ^cont(%r: i32):  …
 //! ```
 //!
-//! Which calls: those to a function marked `inline` always (LLVM's `alwaysinline`: no heuristic is
-//! asked), those to one marked `noinline` never, and for the rest the cost model of LLVM's inliner:
+//! Which calls: those to a function marked `alwaysinline` or `inline` always (LLVM's `alwaysinline`:
+//! no heuristic is asked), those to one marked `noinline` never, and for the rest the cost model of LLVM's inliner:
 //!
 //! - each op of the callee costs 5 (`InstrCost`); constants, an unconditional branch, a return and the
 //!   casts between a `memref` and its descriptor are free; a call costs 25 (`CallPenalty`) and 5 for
@@ -124,7 +124,11 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
         return Vec::new();
     }
     let generics = module.keys.generics;
-    let (force, never) = (module.attr_key("inline"), module.attr_key("noinline"));
+    let (force, force_always, never) = (
+        module.attr_key("inline"),
+        module.attr_key("alwaysinline"),
+        module.attr_key("noinline"),
+    );
     // the functions that may be inlined: a body, not generic, not marked `noinline`
     let mut eligible: AHashMap<IdentifierId, OpId> = AHashMap::new();
     for (id, op) in module.ops.iter() {
@@ -217,6 +221,7 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
                 }
             };
             let wanted = has_key(module, ctx, callee, force)
+                || has_key(module, ctx, callee, force_always)
                 || worth_it(
                     module,
                     ctx,
@@ -809,6 +814,7 @@ mod tests {
     #[test]
     fn inline_forces_it_whatever_the_cost_and_inlinehint_raises_the_threshold() {
         assert!(inlined(&adds(100, "attributes {inline}", "", "", 2)));
+        assert!(inlined(&adds(100, "attributes {alwaysinline}", "", "", 2)));
         // 60 ops are 300: over 225, under the hint's 325
         assert!(!inlined(&adds(60, "", "", "", 2)));
         assert!(inlined(&adds(60, "attributes {inlinehint}", "", "", 2)));

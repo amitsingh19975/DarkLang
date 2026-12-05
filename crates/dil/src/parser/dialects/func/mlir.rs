@@ -287,6 +287,7 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
 
     let noinline = attrs.take("noinline").and_then(|a| a.as_flag_bool()).unwrap_or(false);
     let alwaysinline = attrs.take("alwaysinline").and_then(|a| a.as_flag_bool()).unwrap_or(false);
+    let inlinehint = attrs.take("inlinehint").and_then(|a| a.as_flag_bool()).unwrap_or(false);
     let inline = attrs.take("inline").and_then(|a| a.as_flag_bool()).unwrap_or(false);
     if is_naked {
         push_flag("naked");
@@ -295,7 +296,7 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
         push_flag("noinline");
     } else if alwaysinline {
         push_flag("alwaysinline");
-    } else if inline {
+    } else if inlinehint || inline {
         push_flag("inlinehint");
     }
     for (dil_key, llvm_flag) in [

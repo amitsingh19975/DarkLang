@@ -1112,10 +1112,30 @@ impl Lowerer {
         {
             f.attr("cost", cattr);
         }
-        // `@inline`, or a body that is only IR (`= #ir { … }`, the library's operators): always marked `inline`
-        // (except `cc = .naked`, which has no prologue/epilogue and must never be inlined)
-        if !comptime && !h.is_naked() && (h.inline || fx.is_ir_only(body)) {
-            f.attr("inline", Attr::unit());
+        // Inline attributes on the lowered DIL/MLIR function (never on `cc = .naked` or comptime wrappers):
+        // - `@inline(never)` -> `noinline`
+        // - `@inline(always)` or an IR-only body (`= #ir { ... }`) -> `alwaysinline`
+        // - `@inline` / `@inline(hint)` -> `inlinehint`
+        if !comptime && !h.is_naked() {
+            use crate::types::header::InlineMode;
+            match h.inline {
+                InlineMode::Never => {
+                    f.attr("noinline", Attr::unit());
+                }
+                InlineMode::Always => {
+                    f.attr("alwaysinline", Attr::unit());
+                }
+                InlineMode::Hint if fx.is_ir_only(body) => {
+                    f.attr("alwaysinline", Attr::unit());
+                }
+                InlineMode::Hint => {
+                    f.attr("inlinehint", Attr::unit());
+                }
+                InlineMode::Default if fx.is_ir_only(body) => {
+                    f.attr("alwaysinline", Attr::unit());
+                }
+                InlineMode::Default => {}
+            }
         }
         f.define(|b, values| {
             // each run-time parameter's value, by its place in the signature
