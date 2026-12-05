@@ -6,7 +6,7 @@
 
 use .syntax.{ Span }
 use .str.{ str }
-use .base.{ u32, NonZero }
+use .base.{ unsignedInt, NonZero }
 
 /// A compact, immortal runtime handle to a source location.
 ///

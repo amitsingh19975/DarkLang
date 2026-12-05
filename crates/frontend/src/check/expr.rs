@@ -561,7 +561,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Extracts `(is_negative, literal_token)` from a `K::Int` or negated `K::Prefix` `-K::Int` / `-K::Suffixed(K::Int, _)`.
-    fn big_literal_parts(&self, lit: NodeId) -> Option<(bool, dark_lang_common::lexer::token_buffer::TokenIndex)> {
+    pub(super) fn big_literal_parts(&self, lit: NodeId) -> Option<(bool, dark_lang_common::lexer::token_buffer::TokenIndex)> {
         let t = self.tree;
         match t.kind(lit) {
             K::Int => Some((false, t.token(lit)?)),
@@ -812,7 +812,7 @@ impl<'a> Checker<'a> {
         match v {
             Val::Typed(t) => Ok(t),
             Val::Int(_) | Val::BigInt(_) => {
-                let t = self.default_type(DefaultType::Int)?;
+                let t = self.default_int_for(v)?;
                 self.fit(n, v, t)?;
                 Ok(t)
             }

@@ -408,7 +408,10 @@ impl<'a> Checker<'a> {
         match val {
             CtValue::Bytes(_) => self.default_type(DefaultType::String),
             CtValue::Bool(_) => self.default_type(DefaultType::Bool),
-            CtValue::Int(_) => self.default_type(DefaultType::Int),
+            CtValue::Int(i) => {
+                let bits = crate::types::ty::int_required_bits_i128(*i, true);
+                self.default_int_type(bits, true)
+            }
             CtValue::Float(_) | CtValue::Float128(_) => self.default_type(DefaultType::Float),
             CtValue::Type(_) => Ok(self.s.types.type_type()),
             CtValue::Loc { .. } => Ok(self

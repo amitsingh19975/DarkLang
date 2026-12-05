@@ -296,11 +296,11 @@ main :: fn() -> i64 {
     }
 
     // Range & RangeInclusive
-    s2: i32 = 0
+    s2: isize = 0
     for i in 1..5 {
         s2 = s2 + i
     }
-    s3: i32 = 0
+    s3: isize = 0
     for i in 1..=5 {
         s3 = s3 + i
     }

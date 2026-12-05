@@ -233,6 +233,41 @@ pub fn big_int_fits(mag_bits: u32, is_pow2: bool, neg: bool, bits: u32, signed: 
     }
 }
 
+/// Minimum bit width (`>= 1`) needed to represent `v` as a `signed` (two's complement) or unsigned integer.
+#[inline]
+pub fn int_required_bits_i128(v: i128, signed: bool) -> u32 {
+    if signed {
+        if v >= 0 {
+            let mag_bits = 128 - (v as u128).leading_zeros();
+            (mag_bits + 1).max(1)
+        } else {
+            let inv = (!v) as u128;
+            let inv_bits = 128 - inv.leading_zeros();
+            (inv_bits + 1).max(1)
+        }
+    } else {
+        let mag_bits = 128 - (v as u128).leading_zeros();
+        mag_bits.max(1)
+    }
+}
+
+/// Minimum bit width (`>= 1`) needed to represent a non-negative `mag` (negated iff `neg`) in `signed`/unsigned form.
+#[inline]
+pub fn int_required_bits_big(mag_bits: u32, is_pow2: bool, neg: bool, signed: bool) -> u32 {
+    if mag_bits == 0 {
+        return 1;
+    }
+    if !signed {
+        mag_bits
+    } else if !neg {
+        mag_bits + 1
+    } else if is_pow2 {
+        mag_bits
+    } else {
+        mag_bits + 1
+    }
+}
+
 /// Converts an unsigned `bits`-wide bit pattern (`0..=(2^bits - 1)`) into a canonical `i128`
 /// in `signed` or unsigned representation.
 #[inline]

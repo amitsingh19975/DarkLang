@@ -135,6 +135,9 @@ pub struct Fit {
     pub(super) result: TypeId,
     /// False when a binder of the calling generic body decides whether it fits: it may, and the instance says.
     pub(super) sure: bool,
+    /// True when an unconstrained integer literal only fit by falling back to `defaultIntType(bits, false)` (unsigned).
+    /// Primary (signed) fits beat unsigned-fallback fits when resolving overloads like `3 < 4` or `1 + 2`.
+    pub(super) used_unsigned_fallback: bool,
     /// When the callee has a variadic parameter, its resolved element and container types.
     pub(super) variadic: Option<side::VariadicCall>,
 }
@@ -193,6 +196,8 @@ pub struct CheckCaches {
     pub(crate) satisfies: FastMap<(FileId, EntityId, TypeId), bool>,
     /// Cached top-level `K::Insert` splice nodes for each `#code { ... }` block (`(file, body)`).
     pub(crate) quote_inserts: FastMap<(FileId, NodeId), SmallVec<[NodeId; 4]>>,
+    /// Cached `@compiler(Literal.default.int)` results keyed by `(bits, signed)` for O(1) literal defaulting.
+    pub(crate) default_ints: FastMap<(u32, bool), TypeId>,
     /// Pooled `Walk` reused across `#code { ... }` quote expansions (avoids per-call `Walk` allocation).
     pub(crate) quote_walk: Option<Box<Walk>>,
 }
@@ -218,7 +223,6 @@ enum SuffixTarget {
 /// Well-known default literal type slots, avoiding string map hashing on every literal/branch.
 #[derive(Clone, Copy)]
 pub(super) enum DefaultType {
-    Int,
     Bool,
     String,
     Float,
@@ -229,7 +233,6 @@ impl DefaultType {
     #[inline(always)]
     const fn path(self) -> &'static str {
         match self {
-            DefaultType::Int => "Literal.default.int",
             DefaultType::Bool => "Literal.default.bool",
             DefaultType::String => "Literal.default.string",
             DefaultType::Float => "Literal.default.float",
@@ -1228,11 +1231,10 @@ impl<'a> Checker<'a> {
         res
     }
 
-    /// The type the library binds to a default literal path: a type alias with that `@compiler` binding.
+    /// The type the library binds to a default literal path.
     #[inline]
     pub(super) fn default_type(&mut self, which: DefaultType) -> Result<TypeId, Visit> {
         let entity = match which {
-            DefaultType::Int => self.s.well_known.default_int,
             DefaultType::Bool => self.s.well_known.default_bool,
             DefaultType::String => self.s.well_known.default_string,
             DefaultType::Float => self.s.well_known.default_float,
@@ -1247,6 +1249,97 @@ impl<'a> Checker<'a> {
             Header::Constant(CtValue::Type(t)) => Ok(*t),
             _ => Err(Visit::Error),
         }
+    }
+
+    /// Calls `@compiler(Literal.default.int)` (`defaultIntType($bits: usize, $signed: bool) -> type`) — or reads a
+    /// plain type alias when tests bind a constant directly — caching `(bits, signed) -> TypeId`.
+    pub(super) fn default_int_type(&mut self, bits: u32, signed: bool) -> Result<TypeId, Visit> {
+        let bits = bits.max(1);
+        if let Some(&ty) = self.caches.default_ints.get(&(bits, signed)) {
+            return Ok(ty);
+        }
+        let Some(e) = self.s.well_known.default_int else {
+            let at = self.tokens_at(NodeId::new(self.walk.cursor.saturating_sub(1) as i32));
+            self.walk.problems.push((at, Problem::NoDefault("Literal.default.int")));
+            return Err(Visit::Error);
+        };
+        let ty = match self.header(e)? {
+            Header::Constant(CtValue::Type(t)) => *t,
+            Header::Function(_) => {
+                let env = self.env();
+                let at_node = NodeId::new(self.walk.cursor.saturating_sub(1) as i32);
+                let args = [CtValue::Int(i128::from(bits)), CtValue::Bool(signed)];
+                let res = {
+                    let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                    folder.apply(&env, at_node, e, &args)
+                };
+                match res {
+                    Ok(CtValue::Type(t)) => t,
+                    Err(crate::comptime::fold::Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                    _ => return Err(Visit::Error),
+                }
+            }
+            _ => return Err(Visit::Error),
+        };
+        self.caches.default_ints.insert((bits, signed), ty);
+        Ok(ty)
+    }
+
+    /// Minimum bit width required to represent integer literal `v` in `signed` or unsigned form (`None` if not an int literal
+    /// or if negative when `signed == false`).
+    pub(super) fn int_val_bits(&self, v: Val, signed: bool) -> Option<u32> {
+        match v {
+            Val::Int(i) => {
+                if !signed && i < 0 {
+                    return None;
+                }
+                Some(crate::types::ty::int_required_bits_i128(i, signed))
+            }
+            Val::BigInt(lit) => {
+                let (neg, at) = self.big_literal_parts(lit)?;
+                if !signed && neg {
+                    return None;
+                }
+                let mag = self.tokens.value_store.get_int(&self.tokens.get_int_literal(at));
+                Some(crate::types::ty::int_required_bits_big(
+                    mag.significant_bits(),
+                    mag.count_ones() == Some(1),
+                    neg,
+                    signed,
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// Updates `(max_s, max_u)` with the signed/unsigned bit-widths needed by integer literals inside `v`
+    /// (recursing into nested deferred generic/operator calls like `1 + 0x8000_0000_0000_0000`).
+    pub(super) fn collect_int_bits(&self, v: Val, max_s: &mut u32, max_u: &mut Option<u32>) {
+        match v {
+            Val::Int(_) | Val::BigInt(_) => {
+                if let Some(sb) = self.int_val_bits(v, true) {
+                    *max_s = (*max_s).max(sb);
+                }
+                match (*max_u, self.int_val_bits(v, false)) {
+                    (Some(cur), Some(ub)) => *max_u = Some(cur.max(ub)),
+                    _ => *max_u = None,
+                }
+            }
+            Val::DeferredCall(c) => {
+                if let Some(pending) = self.walk.deferred_calls.get(&c) {
+                    for &(_, arg) in &pending.args {
+                        self.collect_int_bits(arg, max_s, max_u);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Default integer type for a single integer literal value (`Val::Int` / `Val::BigInt`).
+    pub(super) fn default_int_for(&mut self, v: Val) -> Result<TypeId, Visit> {
+        let bits = self.int_val_bits(v, true).unwrap_or(1);
+        self.default_int_type(bits, true)
     }
 
     #[inline(always)]

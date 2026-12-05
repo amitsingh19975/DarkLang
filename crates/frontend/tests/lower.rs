@@ -69,7 +69,7 @@ fn locals_calls_and_operators_run() {
     let got = run(
         "twice :: fn(x: i32) -> i32 = x + x
 main :: fn() -> i32 {
-    a := 40
+    a: i32 = 40
     b := twice(1)
     return a + b
 }
@@ -87,7 +87,7 @@ fn parameters_negation_and_methods() {
 }
 main :: fn(n: i32) -> i32 {
     m := 0 - n
-    k := -2
+    k: i32 = -2
     return m.triple() * k
 }
 ",
@@ -100,7 +100,7 @@ main :: fn(n: i32) -> i32 {
 fn inline_ir_in_the_program() {
     let got = run(
         "addThree :: fn(a: i32) -> i32 {
-    return #ir(%three = 3) -> i32 {
+    return #ir(%three = 3i32) -> i32 {
         %r = arith.addi %a, %three : i32
         scf.yield %r : i32
     }
@@ -128,11 +128,11 @@ fn generic_bodies_are_checked_per_instance() {
     // -1 as the VM gives an `i32`: its bits
     assert_eq!(run("main :: fn(n: i32) -> i32 = -n\n", &[Value::Int(1)]), Ok(Value::Int(0xFFFF_FFFF)));
     assert_eq!(run("main :: fn() -> i32 = 17 % 5\n", &[]), Ok(Value::Int(2)));
-    let range = "use core.range\nmain :: fn() -> i32 {\n r := 2..5\n total := 0\n for i in r { total += i }\n return total\n}\n";
+    let range = "use core.range\nmain :: fn() -> isize {\n r := 2..5\n total := 0\n for i in r { total += i }\n return total\n}\n";
     assert_eq!(run(range, &[]), Ok(Value::Int(9)));
     let twice = "twice :: fn(x: $T) -> T = x + x\nmain :: fn() -> i64 {\n one: i64 = 1\n return twice(20).to(i64) + twice(one)\n}\n";
     assert_eq!(run(twice, &[]), Ok(Value::Int(42)));
-    let pick = "pick :: fn(x: $T) -> i32 {\n if T == i32 { return 1 } else { return x.nothing() }\n}\nmain :: fn() -> i32 = pick(5)\n";
+    let pick = "pick :: fn(x: $T) -> i32 {\n if T == isize { return 1 } else { return x.nothing() }\n}\nmain :: fn() -> i32 = pick(5)\n";
     assert_eq!(run(pick, &[]), Ok(Value::Int(1)));
 }
 
@@ -563,7 +563,7 @@ fn and_or_skip_their_right_side() {
     let src = "both :: fn(x: u8) -> bool = x < 255 && x + 1 > 0
 either :: fn(x: u8) -> bool = x == 255 || x + 1 > 0
 main :: fn() -> i32 {
-    total := 0
+    total: i32 = 0
     if both(255) { total += 1 }
     if either(255) { total += 10 }
     if both(3) { total += 100 }
@@ -673,29 +673,29 @@ main :: fn() -> i32 {
 fn loops_take_the_strongest_form_they_can() {
     let src = "use core.range
 sum :: fn(n: i32) -> i32 {
-    total := 0
+    total: i32 = 0
     for i in 0..n {
         if i < 5 { total += i } else { total += 1 }
     }
     return total
 }
 tri :: fn() -> i32 {
-    total := 0
+    total: i32 = 0
     for i in 0..10 {
         for j in i..10 { total += 1 }
     }
     return total
 }
 upto :: fn(n: i32) -> i32 {
-    total := 0
+    total: i32 = 0
     for i in 1..=n { total += i }
-    k := 0
+    k: i32 = 0
     while k < 3 { k += 1 }
     return total + k
 }
 nested :: fn(n: i32) -> i32 {
-    total := 0
-    k := 0
+    total: i32 = 0
+    k: i32 = 0
     while k < 2 {
         for i in 0..n { total += 1 }
         k += 1
@@ -709,7 +709,7 @@ first :: fn(n: i32) -> i32 {
     return -1
 }
 skip :: fn(n: i32) -> i32 {
-    total := 0
+    total: i32 = 0
     outer@ for i in 0..n {
         for j in 0..3 {
             if i == 3 { continue@outer }
@@ -720,7 +720,7 @@ skip :: fn(n: i32) -> i32 {
     return total
 }
 top :: fn() -> i32 {
-    count := 0
+    count: i32 = 0
     lo: u8 = 250
     for i in lo..=255 {
         if count > 100 { break }
@@ -729,7 +729,7 @@ top :: fn() -> i32 {
     return count
 }
 conds :: fn() -> i32 {
-    total := 0
+    total: i32 = 0
     for i in 0..6 {
         for j in 0..6 {
             if i + 2 * j > 6 && i <= j { total += 1 }
@@ -828,7 +828,7 @@ labeled :: fn(n: i32) -> i32 {
     return v
 }
 loopval :: fn() -> i32 {
-    k := 0
+    k: i32 = 0
     r := for {
         k += 1
         if k == 7 { break k * 2 }
@@ -836,7 +836,7 @@ loopval :: fn() -> i32 {
     return r
 }
 deferred :: fn() -> i32 {
-    total := 0
+    total: i32 = 0
     for i in 0..3 {
         defer total += 10
         if i == 1 { continue }
@@ -845,12 +845,12 @@ deferred :: fn() -> i32 {
     return total
 }
 pairs :: fn() -> i32 {
-    count := 0
+    count: i32 = 0
     for i in 0..4, j in i..4 { count += 1 }
     return count
 }
 iterate :: fn() -> i32 {
-    total := 0
+    total: i32 = 0
     c := Counter.{ at = 2, end = 6 }
     for v in c { total += v }
     return total
@@ -873,7 +873,7 @@ main :: fn() -> i32 {
 fn ct_if_picks_its_arm_while_compiling() {
     let plain = "big :: false\nmain :: fn() -> i32 {\n    #if big { return nothing() } else { return 7 }\n}\n";
     assert_eq!(run(plain, &[]), Ok(Value::Int(7)));
-    let generic = "size :: fn(x: $T) -> i32 {\n    #if T == i32 { return 4 } else #if T == i64 { return 8 } else { return x.nothing() }\n}\nmain :: fn() -> i32 {\n    w: i64 = 1\n    return size(1) + size(w)\n}\n";
+    let generic = "size :: fn(x: $T) -> i32 {\n    #if T == isize { return 4 } else #if T == i64 { return 8 } else { return x.nothing() }\n}\nmain :: fn() -> i32 {\n    w: i64 = 1\n    return size(1) + size(w)\n}\n";
     assert_eq!(run(generic, &[]), Ok(Value::Int(12)));
     let unknown = "main :: fn(n: i32) -> i32 {\n    #if n > 0 { return 1 } else { return 2 }\n}\n";
     let (_, report) = lowered_reporting(unknown);
@@ -1675,7 +1675,7 @@ main :: fn() -> i64 {
 
     // 4. Tuple KeyPath read & write
     t := (11, 22)
-    tkp := \\(i32, i32).1
+    tkp := \\(isize, isize).1
     if t[tkp] != 22 { return 13 }
     t[tkp] = 33
     if t.0 != 11 || t.1 != 33 { return 14 }
@@ -2620,4 +2620,38 @@ main :: fn() -> i64 {
 "#;
     // c = 6, z = -1, min8 = -128, hex8 = 255, diff = 1, w3 = 3, w1024 = 1024 => 6 - 1 - 128 + 255 + 1 + 3 + 1024 = 1160
     assert_eq!(run(src, &[]).unwrap(), Value::Int(1160));
+}
+
+#[test]
+fn default_int_type_runs_end_to_end() {
+    let src = r#"
+use core.base
+use core.ops
+
+takesUnsigned :: fn(x: some Unsigned) -> x.Type = x
+
+main :: fn() -> i64 {
+    a := 10
+    b := -3
+    c := a + b
+
+    wide := 0x8000_0000_0000_0000
+    widePlus := wide + 5
+    wideDiff := widePlus - wide
+
+    huge := 0x1_0000_0000_0000_0000_0000_0000_0000_0000
+    hugeDiff := (huge + 2) - huge
+
+    arr := [1, 0x8000_0000_0000_0000]
+    arrElem := arr[0]
+
+    u := takesUnsigned(20)
+    ok := 3 < 4
+    bonus: i64 = if ok { 100 } else { 0 }
+
+    return c.to(i64) + wideDiff.to(i64) + hugeDiff.to(i64) + arrElem.to(i64) + u.to(i64) + bonus
+}
+"#;
+    // c = 7, wideDiff = 5, hugeDiff = 2, arrElem = 1, u = 20, bonus = 100 => 135
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(135));
 }

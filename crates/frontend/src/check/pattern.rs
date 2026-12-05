@@ -618,7 +618,12 @@ impl<'a> Checker<'a> {
         }
         // Within-expression sibling coalescing for soft branches:
         let (settled, target) = if live.iter().all(|&(_, v)| matches!(v, Val::Int(_) | Val::BigInt(_))) {
-            (None, Some(self.default_type(DefaultType::Int)?))
+            let max_bits = live
+                .iter()
+                .filter_map(|&(_, v)| self.int_val_bits(v, true))
+                .max()
+                .unwrap_or(1);
+            (None, Some(self.default_int_type(max_bits, true)?))
         } else if live.iter().all(|&(_, v)| matches!(v, Val::Real(_))) {
             (None, Some(self.default_type(DefaultType::Float)?))
         } else if let Some(&(tail, v)) = live.iter().find(|&&(_, v)| {
@@ -662,7 +667,14 @@ impl<'a> Checker<'a> {
         });
         let ty = match typed {
             Some(t) => t,
-            None if live.iter().all(|(_, v)| matches!(v, Some(Val::Int(_) | Val::BigInt(_)))) => self.default_type(DefaultType::Int)?,
+            None if live.iter().all(|(_, v)| matches!(v, Some(Val::Int(_) | Val::BigInt(_)))) => {
+                let max_bits = live
+                    .iter()
+                    .filter_map(|(_, v)| v.and_then(|val| self.int_val_bits(val, true)))
+                    .max()
+                    .unwrap_or(1);
+                self.default_int_type(max_bits, true)?
+            }
             None => return Ok(self.unit()),
         };
         if !live.iter().all(|&(_, v)| self.fits(v.expect("a value"), ty)) {

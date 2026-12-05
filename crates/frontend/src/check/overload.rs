@@ -463,6 +463,9 @@ impl<'a> Checker<'a> {
                 fits.push((f, fit, arranged));
             }
         }
+        if fits.len() > 1 && fits.iter().any(|(_, fit, _)| !fit.used_unsigned_fallback) {
+            fits.retain(|(_, fit, _)| !fit.used_unsigned_fallback);
+        }
         // in a generic body, what its binders decide and its bounds don't is the instance's (section 19)
         if fits.is_empty() && open {
             return Ok((self.s.types.deferred(), None));
@@ -644,6 +647,7 @@ impl<'a> Checker<'a> {
                 params,
                 result: h.result.unwrap_or_else(|| self.unit()),
                 sure: true,
+                used_unsigned_fallback: false,
                 variadic: None,
             }));
         }
@@ -762,18 +766,42 @@ impl<'a> Checker<'a> {
                 return Ok(None);
             }
         }
-        let default = if wants_float {
-            self.default_type(DefaultType::Float)?
+        let mut defaults: SmallVec<[(TypeId, bool); 2]> = SmallVec::new();
+        if wants_float {
+            defaults.push((self.default_type(DefaultType::Float)?, false));
         } else {
-            self.default_type(DefaultType::Int)?
-        };
-        if !tries.contains(&default) {
-            let mut b = binders;
-            for &i in &literal_only {
-                b[i] = Some(default);
+            let mut max_s: u32 = 1;
+            let mut max_u: Option<u32> = Some(1);
+            for &(_, v) in args {
+                self.collect_int_bits(v, &mut max_s, &mut max_u);
             }
-            if let Some(fit) = self.fit_with(f, h, args, b, inst_idx, any_open, ignore_int_range, sig_match)? {
-                return Ok(Some(fit));
+            defaults.push((self.default_int_type(max_s, true)?, false));
+            if let Some(ub) = max_u {
+                let u_ty = self.default_int_type(ub, false)?;
+                if !defaults.iter().any(|&(t, _)| t == u_ty) {
+                    defaults.push((u_ty, true));
+                }
+            }
+        }
+        for (default, is_u_fallback) in defaults {
+            if !tries.contains(&default) {
+                let mut b = binders.clone();
+                for &i in &literal_only {
+                    b[i] = Some(default);
+                }
+                if let Some(mut fit) = self.fit_with(
+                    f,
+                    h,
+                    args,
+                    b,
+                    inst_idx,
+                    any_open,
+                    ignore_int_range,
+                    sig_match.as_deref_mut(),
+                )? {
+                    fit.used_unsigned_fallback = is_u_fallback;
+                    return Ok(Some(fit));
+                }
             }
         }
         Ok(None)
@@ -1064,7 +1092,7 @@ impl<'a> Checker<'a> {
         if !clean {
             self.walk.foreign.append(&mut folder.problems);
         }
-        Ok((Some(Fit { params, result, sure, variadic: None }), clean))
+        Ok((Some(Fit { params, result, sure, used_unsigned_fallback: false, variadic: None }), clean))
     }
 
     /// Dispatches candidate matching for both ordinary and variadic arranged arguments.
@@ -1482,14 +1510,41 @@ impl<'a> Checker<'a> {
             let res_depends = h.result.is_some_and(|r| {
                 matches!(self.s.types.get(r), Type::Dependent { .. }) || self.holds_param_of(r, f)
             });
+            let mut u_fallback_ty: Option<TypeId> = None;
             if allow_default_literals || !res_depends || expected_ret.is_some() {
-                let def = if wants_float {
-                    self.default_type(DefaultType::Float)?
+                if wants_float {
+                    let def = self.default_type(DefaultType::Float)?;
+                    if !tries.contains(&def) {
+                        tries.push(def);
+                    }
                 } else {
-                    self.default_type(DefaultType::Int)?
-                };
-                if !tries.contains(&def) {
-                    tries.push(def);
+                    let mut max_s: u32 = 1;
+                    let mut max_u: Option<u32> = Some(1);
+                    for &(_, v) in pre.iter().chain(post.iter()) {
+                        self.collect_int_bits(v, &mut max_s, &mut max_u);
+                    }
+                    for item in &pack_items {
+                        match item {
+                            PackItem::Elem(v) => self.collect_int_bits(*v, &mut max_s, &mut max_u),
+                            PackItem::SoftArraySpread { elems } => {
+                                for &(_, v) in elems {
+                                    self.collect_int_bits(v, &mut max_s, &mut max_u);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let def = self.default_int_type(max_s, true)?;
+                    if !tries.contains(&def) {
+                        tries.push(def);
+                    }
+                    if let Some(ub) = max_u {
+                        let u_def = self.default_int_type(ub, false)?;
+                        if !tries.contains(&u_def) {
+                            tries.push(u_def);
+                            u_fallback_ty = Some(u_def);
+                        }
+                    }
                 }
             }
             for &t in &tries {
@@ -1497,7 +1552,7 @@ impl<'a> Checker<'a> {
                 for &idx in &literal_only {
                     try_binders[idx] = Some(t);
                 }
-                if let Some(fit) = self.fit_variadic_with(
+                if let Some(mut fit) = self.fit_variadic_with(
                     f,
                     h,
                     v_idx,
@@ -1512,6 +1567,9 @@ impl<'a> Checker<'a> {
                     any_open,
                     ignore_int_range,
                 )? {
+                    if u_fallback_ty == Some(t) {
+                        fit.used_unsigned_fallback = true;
+                    }
                     return Ok(Some(fit));
                 }
             }
@@ -1766,6 +1824,7 @@ impl<'a> Checker<'a> {
             params,
             result,
             sure,
+            used_unsigned_fallback: false,
             variadic: Some(VariadicCall {
                 elem_ty: resolved_elem,
                 container_ty: resolved_container,
@@ -1966,7 +2025,7 @@ impl<'a> Checker<'a> {
                 self.instances.iter().position(|(m, ..)| *m == f)
             };
             let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, args.len());
-            let mut literal_only: SmallVec<[(usize, bool); 2]> = SmallVec::new();
+            let mut literal_only: SmallVec<[(usize, bool, u32); 2]> = SmallVec::new();
             // Bind `$U: type`, structural `Val::Typed`, plain `Val::Typed`, and literal-only fallback
             for (i, (p, &(node, _))) in h.params.iter().zip(args).enumerate() {
                 if p.kind != ParamKind::Run && p.ty == type_ty {
@@ -2001,20 +2060,23 @@ impl<'a> Checker<'a> {
                 }
                 match v {
                     Val::Typed(t) => binders[idx] = Some(t),
-                    Val::Int(_) | Val::BigInt(_) if binders[idx].is_none() => literal_only.push((idx, false)),
-                    Val::Real(_) if binders[idx].is_none() => literal_only.push((idx, true)),
+                    Val::Int(_) | Val::BigInt(_) if binders[idx].is_none() => {
+                        let bits = self.int_val_bits(v, true).unwrap_or(1);
+                        literal_only.push((idx, false, bits));
+                    }
+                    Val::Real(_) if binders[idx].is_none() => literal_only.push((idx, true, 1)),
                     Val::DeferredCall(c) if binders[idx].is_none() => {
-                        literal_only.push((idx, self.deferred_call_has_real(c)))
+                        literal_only.push((idx, self.deferred_call_has_real(c), 1))
                     }
                     _ => {}
                 }
             }
-            for (idx, is_real) in literal_only {
+            for (idx, is_real, bits) in literal_only {
                 if binders[idx].is_none() {
                     let def = if is_real {
                         self.default_type(DefaultType::Float)?
                     } else {
-                        self.default_type(DefaultType::Int)?
+                        self.default_int_type(bits, true)?
                     };
                     binders[idx] = Some(def);
                 }
@@ -2346,12 +2408,15 @@ impl<'a> Checker<'a> {
                     if expected.is_none() {
                         for (p, &(_, v)) in h.params.iter().zip(arranged.as_slice()) {
                             let def_ty = match v {
-                                Val::Int(_) | Val::BigInt(_) => Some(self.default_type(DefaultType::Int)?),
+                                Val::Int(_) | Val::BigInt(_) => Some(self.default_int_for(v)?),
                                 Val::Real(_) => Some(self.default_type(DefaultType::Float)?),
                                 Val::DeferredCall(c) => Some(if self.deferred_call_has_real(c) {
                                     self.default_type(DefaultType::Float)?
                                 } else {
-                                    self.default_type(DefaultType::Int)?
+                                    let mut max_s = 1;
+                                    let mut max_u = Some(1);
+                                    self.collect_int_bits(v, &mut max_s, &mut max_u);
+                                    self.default_int_type(max_s, true)?
                                 }),
                                 _ => None,
                             };
@@ -2377,6 +2442,9 @@ impl<'a> Checker<'a> {
             {
                 matched.push((f, fit, arranged.into_owned()));
             }
+        }
+        if matched.len() > 1 && matched.iter().any(|(_, fit, _)| !fit.used_unsigned_fallback) {
+            matched.retain(|(_, fit, _)| !fit.used_unsigned_fallback);
         }
         Ok(matched)
     }

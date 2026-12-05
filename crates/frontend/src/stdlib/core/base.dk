@@ -57,28 +57,6 @@ bool :: Mask()
 /// Coerces implicitly to every type.
 never :: builtin.never.make()
 
-/// 8-bit signed integer (`-128..=127`).
-i8      :: SInt(8)
-/// 16-bit signed integer.
-i16     :: SInt(16)
-/// 32-bit signed integer (default integer literal type).
-i32     :: SInt(32)
-/// 64-bit signed integer.
-i64     :: SInt(64)
-/// 128-bit signed integer.
-i128    :: SInt(128)
-
-/// 8-bit unsigned integer (`0..=255`).
-u8      :: UInt(8)
-/// 16-bit unsigned integer.
-u16     :: UInt(16)
-/// 32-bit unsigned integer.
-u32     :: UInt(32)
-/// 64-bit unsigned integer.
-u64     :: UInt(64)
-/// 128-bit unsigned integer.
-u128    :: UInt(128)
-
 /// 16-bit IEEE 754 half-precision floating-point number.
 f16     :: Float(.f16)
 /// 16-bit brain floating-point number.
@@ -90,10 +68,6 @@ f64     :: Float(.f64)
 /// 128-bit IEEE 754 quadruple-precision floating-point number.
 f128    :: Float(.f128)
 
-/// 4-lane SIMD vector of 32-bit signed integers.
-i32x4   :: SInt(32, 4)
-/// 16-lane SIMD vector of 8-bit unsigned integers.
-u8x16   :: UInt(8, 16)
 /// 8-lane SIMD vector of 32-bit floats.
 f32x8   :: Float(.f32, 8)
 
@@ -106,10 +80,23 @@ signedVec :: fn.ident("i", $bits: usize, "x", $lanes: usize) -> type where bits 
 /// Arbitrary-width unsigned SIMD integer vector (`u8x16`, `u3x4`, `u16x8`, ...).
 unsignedVec :: fn.ident("u", $bits: usize, "x", $lanes: usize) -> type where bits >= 1 && bits <= 65535 && lanes >= 1 = UInt(bits, lanes)
 
-/// Default type chosen for an unconstrained integer literal (`x := 1`).
+/// Picks the default type for an unconstrained integer literal needing `bits` bits.
 @doc(hidden)
 @compiler(Literal.default.int)
-IntLiteralType :: i32
+defaultIntType :: fn($bits: usize, $signed: bool) -> type {
+    arch := intSpec(isize).bits
+    if signed {
+        if bits <= arch { return isize }
+        if bits <= 64 { return i64 }
+        if bits <= 128 { return i128 }
+        return SInt(bits)
+    } else {
+        if bits <= arch { return usize }
+        if bits <= 64 { return u64 }
+        if bits <= 128 { return u128 }
+        return UInt(bits)
+    }
+}
 
 /// Default type chosen for a boolean literal (`true` / `false`).
 @doc(hidden)

@@ -459,6 +459,14 @@ impl<'a> Checker<'a> {
             _ => None,
         }) {
             Some(t) => t,
+            None if values.iter().all(|(_, v)| matches!(v, Some(Val::Int(_) | Val::BigInt(_)))) => {
+                let max_bits = values
+                    .iter()
+                    .filter_map(|(_, v)| v.and_then(|val| self.int_val_bits(val, true)))
+                    .max()
+                    .unwrap_or(1);
+                self.default_int_type(max_bits, true)?
+            }
             None => {
                 let (e, v) = values[0];
                 self.settle(e, v.expect("a value"))?

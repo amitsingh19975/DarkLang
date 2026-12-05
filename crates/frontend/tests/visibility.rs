@@ -676,7 +676,7 @@ strLen :: fn(s: str) -> usize = s.len()
 
 main :: fn() -> i64 {
     // 1. FixedArray -> inout []i32 (mutates in place, like example1.dk)
-    t0 := [1, 2, 3]
+    t0: [3]i32 = [1, 2, 3]
     mapI32(&t0) { $0 * 2 }
     assert(t0[0] == 2 && t0[1] == 4 && t0[2] == 6)
 
@@ -739,7 +739,7 @@ badReadOnly :: fn() {
 }
 
 badMissingAmp :: fn() {
-    arr := [1, 2, 3]
+    arr: [3]i32 = [1, 2, 3]
     mapI32(arr) { $0 * 2 }
 }
 

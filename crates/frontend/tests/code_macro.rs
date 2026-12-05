@@ -613,7 +613,7 @@ inspectCode :: fn(expr: Code) -> Code {
     return #code { 0 }
 }
 
-main :: fn() -> i32 {
+main :: fn() -> isize {
     a := 1
     b := 2
     x := #insert(translateCpp())

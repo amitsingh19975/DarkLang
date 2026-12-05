@@ -94,11 +94,6 @@ TypeRef :: struct {
     index: u31,
 }
 
-/// 2-bit unsigned integer used in packed reflection bitfields.
-u2 :: UInt(2)
-/// 31-bit unsigned integer used by [`TypeRef`].
-u31 :: UInt(31)
-
 /// Parameter or return value passing mode.
 @copy
 ParamMode :: enum: u2 {

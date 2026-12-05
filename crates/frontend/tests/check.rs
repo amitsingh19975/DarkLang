@@ -1552,7 +1552,7 @@ ok :: fn(inout u: User, f: Flags) -> i32 {
     cr := \\Color.red
     // Tuple KeyPath
     t := (10, 20)
-    tkp := \\(i32, i32).1
+    tkp := \\(isize, isize).1
     t[tkp];
     // Direct static index into `@repr(packed)` is allowed
     f[\\Flags.b];
@@ -1742,7 +1742,7 @@ extend Option($T) {
 
 test :: fn() -> i64 {
     r1: i64 = apply(10i64, { |x| x + 1 })
-    r2: i32 = apply(5, { |x| x * 2 })
+    r2: isize = apply(5, { |x| x * 2 })
     opt := Option(i64).some(20)
     mapped: Option(i64) = opt.map({ |x| x + 1 }).map({ |y| y * 2 })
     folded: i64 = mapped.fold(0i64, { |acc, x| acc + x })
@@ -1818,7 +1818,7 @@ bad :: fn() {
 ";
     let report = check_with_core(&[("main.dk", bad_ops)]);
     assert!(
-        report.contains("E276") && report.contains("E270") && report.contains("expected bool, found i32") && !report.contains("E278"),
+        report.contains("E276") && report.contains("E270") && report.contains("expected bool, found isize") && !report.contains("E278"),
         "{report}"
     );
 
@@ -2315,4 +2315,58 @@ badNames :: fn(x: i0, y: u0, z: i08, w: i65536) {
     assert!(report.contains("`u128` holds 0 to 340282366920938463463374607431768211455"), "{report}");
     assert!(report.contains("`u256` holds 0 to 2^256 - 1"), "{report}");
     assert_eq!(report.matches("E259").count(), 4, "expected 4 E259 errors for i0/u0/i08/i65536:\n{report}");
+}
+
+#[test]
+fn default_int_type_widens_and_dispatches_signed_and_unsigned() {
+    let src = r#"
+use core.base
+use core.ops
+
+expectType :: fn($Expected: type, x: Expected) -> Expected = x
+takesUnsigned :: fn(x: some Unsigned) -> x.Type = x
+takesSigned :: fn(x: some Signed) -> x.Type = x
+
+checkDefaults :: fn(flag: bool) -> bool {
+    a := 1
+    b := -42
+    min64 := -9223372036854775808
+    wide128 := 0x8000_0000_0000_0000
+    huge130 := 0x1_0000_0000_0000_0000_0000_0000_0000_0000
+
+    _ = expectType(isize, a)
+    _ = expectType(isize, b)
+    _ = expectType(isize, min64)
+    _ = expectType(i128, wide128)
+    _ = expectType(i130, huge130)
+
+    arr := [1, 0x8000_0000_0000_0000]
+    _ = expectType([2]i128, arr)
+
+    br := if flag { 1 } else { 0x8000_0000_0000_0000 }
+    _ = expectType(i128, br)
+
+    expr := 1 + 0x8000_0000_0000_0000
+    _ = expectType(i128, expr)
+
+    u := takesUnsigned(42)
+    _ = expectType(usize, u)
+    uBig := takesUnsigned(0x1_0000_0000_0000_0000)
+    _ = expectType(u128, uBig)
+
+    s := takesSigned(42)
+    _ = expectType(isize, s)
+
+    #if defaultIntType(8, true) != isize { return bad_isize() }
+    #if defaultIntType(8, false) != usize { return bad_usize() }
+    #if defaultIntType(65, true) != i128 { return bad_i128() }
+    #if defaultIntType(65, false) != u128 { return bad_u128() }
+    #if defaultIntType(130, true) != i130 { return bad_i130() }
+    #if defaultIntType(130, false) != u130 { return bad_u130() }
+
+    return 3 < 4
+}
+"#;
+    let report = check_with_core(&[("main.dk", src)]);
+    assert!(report.is_empty(), "expected defaultIntType test to check cleanly, got:\n{report}");
 }

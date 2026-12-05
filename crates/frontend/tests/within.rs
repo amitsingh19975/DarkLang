@@ -155,7 +155,7 @@ fn fixed_array_comptime_constant_index_bounds_check() {
     let ok = check_src(
         "
         IDX :: 2
-        main :: fn() -> i32 {
+        main :: fn() -> isize {
             arr := [10, 20, 30]
             return arr[0] + arr[IDX] + arr[1 + 1]
         }
@@ -232,7 +232,7 @@ fn within_runtime_low_high_holds_new_and_fixed_array_index() {
             assert(lit_u.get() == 12)
             assert(lit_i.get() == -3)
 
-            arr := [100, 200, 300]
+            arr: [3]i32 = [100, 200, 300]
             idx: usize within 0..3 = 2
             return getAt(arr, idx)
         }
