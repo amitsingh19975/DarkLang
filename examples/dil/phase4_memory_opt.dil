@@ -1,0 +1,93 @@
+// Phase 4 memory & ABI optimizations:
+// - `rls`: Result Location Semantics (NRVO + multi-hop SRET copy elision)
+// - `cell-reuse`: Perceus in-place heap cell reuse + unchanged-field store elision
+// - `pea`: Partial Escape Analysis (virtualizes hot path, sinks alloc to cold escaping edge)
+//
+// Try:
+//   cargo run -p dark-lang-cli -- examples/dil/phase4_memory_opt.dil --pipeline "pea, cell-reuse, rls" --dump-ir
+//   cargo run -p dark-lang-cli -- examples/dil/phase4_memory_opt.dil --run main --arg 30 --arg 12 --arg 0 --diff
+//   cargo run -p dark-lang-cli -- examples/dil/phase4_memory_opt.dil --run main --arg 30 --arg 12 --arg 1 --diff
+
+func.func @inc_cell(%a0: i64, %a1: i64, %a2: i64) -> i64 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %one = arith.constant 1 : i64
+  %old = memref.alloc() : memref<3xi64>
+  memref.store %a0, %old[%c0] : memref<3xi64>
+  memref.store %a1, %old[%c1] : memref<3xi64>
+  memref.store %a2, %old[%c2] : memref<3xi64>
+  %f0 = memref.load %old[%c0] : memref<3xi64>
+  %f1 = memref.load %old[%c1] : memref<3xi64>
+  %f2 = memref.load %old[%c2] : memref<3xi64>
+  memref.dealloc %old : memref<3xi64>
+  %new = memref.alloc() : memref<3xi64>
+  %f0_inc = arith.addi %f0, %one : i64
+  memref.store %f0_inc, %new[%c0] : memref<3xi64>
+  memref.store %f1, %new[%c1] : memref<3xi64>
+  memref.store %f2, %new[%c2] : memref<3xi64>
+  %r0 = memref.load %new[%c0] : memref<3xi64>
+  %r1 = memref.load %new[%c1] : memref<3xi64>
+  %r2 = memref.load %new[%c2] : memref<3xi64>
+  memref.dealloc %new : memref<3xi64>
+  %s1 = arith.addi %r0, %r1 : i64
+  %s2 = arith.addi %s1, %r2 : i64
+  func.return %s2 : i64
+}
+
+func.func @report_box(%box: memref<2xi64>) -> i64 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %a = memref.load %box[%c0] : memref<2xi64>
+  %b = memref.load %box[%c1] : memref<2xi64>
+  %s = arith.addi %a, %b : i64
+  func.return %s : i64
+}
+
+func.func @make_big(%n: i64) -> struct<a: i64, b: i64, c: i64, d: i64> {
+  %c1 = arith.constant 1 : i64
+  %tmp = llvm.alloca %c1 x struct<a: i64, b: i64, c: i64, d: i64> : (i64) -> !llvm.ptr
+  %off24 = arith.constant 24 : i64
+  %n1 = arith.addi %n, %c1 : i64
+  %p3 = llvm.getelementptr %tmp[%off24] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  llvm.store %n, %tmp : i64, !llvm.ptr
+  llvm.store %n1, %p3 : i64, !llvm.ptr
+  %v = llvm.load %tmp : !llvm.ptr -> struct<a: i64, b: i64, c: i64, d: i64>
+  func.return %v : struct<a: i64, b: i64, c: i64, d: i64>
+}
+
+func.func @wrap_big(%n: i64) -> struct<a: i64, b: i64, c: i64, d: i64> {
+  %r = func.call @make_big(%n) : (i64) -> struct<a: i64, b: i64, c: i64, d: i64>
+  func.return %r : struct<a: i64, b: i64, c: i64, d: i64>
+}
+
+func.func @main(%x: i64, %y: i64, %err_i: i64) -> i64 {
+  %z = arith.constant 0 : i64
+  %err = arith.cmpi ne, %err_i, %z : i64
+  %box = memref.alloc() : memref<2xi64>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  memref.store %x, %box[%c0] : memref<2xi64>
+  memref.store %y, %box[%c1] : memref<2xi64>
+  cf.cond_br %err, ^cold, ^hot
+^cold:
+  %e = func.call @report_box(%box) : (memref<2xi64>) -> i64
+  memref.dealloc %box : memref<2xi64>
+  func.return %e : i64
+^hot:
+  %v0 = memref.load %box[%c0] : memref<2xi64>
+  %v1 = memref.load %box[%c1] : memref<2xi64>
+  memref.dealloc %box : memref<2xi64>
+  %d = arith.subi %v0, %v1 : i64
+  %cell_sum = func.call @inc_cell(%d, %x, %y) : (i64, i64, i64) -> i64
+
+  %one = arith.constant 1 : i64
+  %dst = llvm.alloca %one x struct<a: i64, b: i64, c: i64, d: i64> : (i64) -> !llvm.ptr
+  %big = func.call @wrap_big(%x) : (i64) -> struct<a: i64, b: i64, c: i64, d: i64>
+  llvm.store %big, %dst : struct<a: i64, b: i64, c: i64, d: i64>, !llvm.ptr
+  %off24 = arith.constant 24 : i64
+  %p3 = llvm.getelementptr %dst[%off24] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %bd = llvm.load %p3 : !llvm.ptr -> i64
+  %res = arith.addi %cell_sum, %bd : i64
+  func.return %res : i64
+}

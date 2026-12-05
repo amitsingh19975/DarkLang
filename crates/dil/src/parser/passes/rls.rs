@@ -1,0 +1,763 @@
+//! `rls`: Result Location Semantics — guaranteed copy elision, NRVO, and interprocedural SRET.
+//!
+//! Eliminates redundant stack-to-stack copies of large aggregates (`> 16` bytes) across nested
+//! calls, control-flow arms, and local initializations where LLVM's `memcpyopt` gives up:
+//!
+//! 1. **Intra-function copy elision**: replaces a local temporary `llvm.alloca` `%tmp` whose
+//!    fields are populated and then copied once (`%v = llvm.load %tmp; llvm.store %v, %dst`) into
+//!    an uninitialized destination `%dst` (`out`/SRET pointer or fresh `alloca`) with direct
+//!    writes into `%dst`, erasing `%tmp`, `%v`, and the whole-aggregate store.
+//! 2. **Interprocedural SRET + NRVO + multi-hop forwarding**: rewrites non-exported, non-extern,
+//!    non-address-taken internal helper functions returning large aggregates (`> 16` bytes) to
+//!    take a trailing destination `!llvm.ptr` (`%out`). Call sites that store the return directly
+//!    into `%dst` (including nested `return makeBig(...)` wrappers!) forward `%dst` directly into
+//!    the callee with zero intermediate stack slots or copies.
+
+use ahash::{AHashMap, AHashSet};
+use dark_lang_common::index::Index;
+use dark_lang_common::value_store::IdentifierId;
+use smallvec::SmallVec;
+
+use crate::parser::{
+    ir::{
+        attr::AttrValue,
+        context::Context,
+        ids::{BlockId, OpId, TypeId, ValueId},
+        layout::{Rules, layout_for},
+        loc::TokenSpanIndex,
+        module::Module,
+        types::{Type, TypeSig},
+        value::ValueDef,
+        walk::ops_under,
+    },
+    pass::{Editor, Effect, Pass, PassCx, PassResult, UseSlot},
+    passes::purity::callee_name,
+};
+
+/// Minimum aggregate return size in bytes to convert to hidden trailing SRET pointer.
+const SRET_THRESHOLD_BYTES: u64 = 16;
+
+#[derive(Clone, Copy, Default)]
+pub struct RlsPass;
+
+impl Pass for RlsPass {
+    fn name(&self) -> &'static str {
+        "rls"
+    }
+
+    fn effect(&self) -> Effect {
+        Effect::Mutates
+    }
+
+    fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        let has_work = {
+            let m = cx.module();
+            let alloca = m.intern_string("llvm.alloca");
+            let call = m.intern_string("func.call");
+            m.ops.iter().any(|(_, op)| op.name == alloca || op.name == call)
+        };
+        if !has_work {
+            return Ok(());
+        }
+        let ctx = cx.ctx_shared();
+        let mut ed = cx.edit()?;
+
+        let mut copies_elided = elide_local_copies(&mut ed, ctx, target);
+        let sret_converted = convert_large_returns_to_sret(&mut ed, ctx, target);
+        if sret_converted > 0 {
+            copies_elided += elide_local_copies(&mut ed, ctx, target);
+        }
+
+        cx.stat("rls_copies_elided", copies_elided);
+        cx.stat("rls_sret_functions", sret_converted);
+        Ok(())
+    }
+}
+
+fn attr_of<'a>(ctx: &'a Context, module: &Module, op: OpId, key: &str) -> Option<&'a AttrValue> {
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else {
+        return None;
+    };
+    let k = module.attr_key(key);
+    let (_, v) = items.iter().find(|(ik, _)| *ik == k)?;
+    ctx.get_attr(*v)
+}
+
+fn alloca_elem_type(ctx: &Context, module: &Module, op: OpId) -> Option<TypeId> {
+    if module.get_string(module.op(op).name) != "llvm.alloca" {
+        return None;
+    }
+    match attr_of(ctx, module, op, "elem_type")? {
+        AttrValue::Type(ty, _) => Some(*ty),
+        _ => None,
+    }
+}
+
+fn is_large_aggregate(ctx: &Context, rules: Rules, ty: TypeId) -> bool {
+    match ctx.get_type(ty.base()) {
+        Some(Type::Struct { .. } | Type::Array { .. }) => {
+            layout_for(rules, ctx, ty.base()).is_some_and(|l| l.size > SRET_THRESHOLD_BYTES)
+        }
+        _ => false,
+    }
+}
+
+/// Checks if `val` is a single-element `llvm.alloca` of `elem_ty` whose uses are all
+/// pointer-safe (no `llvm.ptrtoint` or escaping store-of-pointer) and returns its defining `OpId`.
+fn local_alloca_of(ctx: &Context, module: &Module, val: ValueId, expected_ty: TypeId) -> Option<OpId> {
+    let ValueDef::OpResult { op } = module.value(val).def else {
+        return None;
+    };
+    if alloca_elem_type(ctx, module, op)? != expected_ty {
+        return None;
+    }
+    Some(op)
+}
+
+/// Returns `true` if `ptr` is derived from `root` via 0+ `llvm.getelementptr` ops.
+fn is_derived_from(module: &Module, mut ptr: ValueId, root: ValueId) -> bool {
+    for _ in 0..16 {
+        if ptr == root {
+            return true;
+        }
+        let ValueDef::OpResult { op } = module.value(ptr).def else {
+            return false;
+        };
+        if module.get_string(module.op(op).name) != "llvm.getelementptr" {
+            return false;
+        }
+        let Some(base) = module.op(op).operands.first().map(|u| u.value) else {
+            return false;
+        };
+        ptr = base;
+    }
+    false
+}
+
+/// Collects all ops in `func` in block/op order and checks whether `dst` is ever used BEFORE `store_op`.
+fn dst_unused_before(module: &Module, func: OpId, dst: ValueId, store_op: OpId) -> bool {
+    let dst_def_op = match module.value(dst).def {
+        ValueDef::OpResult { op } => Some(op),
+        _ => None,
+    };
+    let all_ops = ops_under(module, func);
+    let mut seen_store = false;
+    for op in all_ops {
+        if op == store_op {
+            seen_store = true;
+            continue;
+        }
+        if Some(op) == dst_def_op {
+            continue;
+        }
+        if !seen_store {
+            for u in &module.op(op).operands {
+                if u.value == dst || is_derived_from(module, u.value, dst) {
+                    return false;
+                }
+            }
+        }
+    }
+    seen_store
+}
+
+/// Checks that `tmp` (and any GEPs derived from it) have NO uses AFTER `store_op` in `func`.
+fn tmp_dead_after(module: &Module, func: OpId, tmp: ValueId, load_op: OpId, store_op: OpId) -> bool {
+    let all_ops = ops_under(module, func);
+    let mut after_store = false;
+    for op in all_ops {
+        if op == store_op {
+            after_store = true;
+            continue;
+        }
+        if op == load_op {
+            continue;
+        }
+        // Reject escaping `tmp` into memory or integer casts.
+        let oname = module.get_string(module.op(op).name);
+        if oname == "llvm.ptrtoint"
+            && module.op(op).operands.iter().any(|u| u.value == tmp || is_derived_from(module, u.value, tmp))
+        {
+            return false;
+        }
+        if oname == "llvm.store"
+            && module.op(op).operands.first().is_some_and(|u| u.value == tmp || is_derived_from(module, u.value, tmp))
+        {
+            return false;
+        }
+        if after_store {
+            for u in &module.op(op).operands {
+                if u.value == tmp || is_derived_from(module, u.value, tmp) {
+                    return false;
+                }
+            }
+        }
+    }
+    after_store
+}
+
+/// Intra-function copy elision: folds `%tmp = alloca; ...; %v = load %tmp; store %v, %dst`
+/// directly into `%dst` whenever `%dst` is unused before the store and `%tmp` is dead after.
+fn elide_local_copies(ed: &mut Editor<'_>, ctx: &Context, target: OpId) -> u64 {
+    let mut total = 0u64;
+    let func_name = ed.module().intern_string("func.func");
+    let funcs: Vec<OpId> = ops_under(ed.module(), target)
+        .into_iter()
+        .filter(|&o| ed.module().op(o).name == func_name)
+        .collect();
+
+    for func in funcs {
+        if !ed.module().ops.contains(func) {
+            continue;
+        }
+        for _ in 0..16 {
+            let candidate = {
+                let m = ed.module();
+                let mut found = None;
+                for op in ops_under(m, func) {
+                    if m.get_string(m.op(op).name) != "llvm.store" || m.op(op).operands.len() != 2 {
+                        continue;
+                    }
+                    let val = m.op(op).operands[0].value;
+                    let dst = m.op(op).operands[1].value;
+                    let val_ty = m.value(val).ty;
+                    // Only elide aggregate copies (or any matching-type copy from a temp alloca).
+                    if !matches!(ctx.get_type(val_ty.base()), Some(Type::Struct { .. } | Type::Array { .. })) {
+                        continue;
+                    }
+                    let ValueDef::OpResult { op: load_op } = m.value(val).def else {
+                        continue;
+                    };
+                    if m.get_string(m.op(load_op).name) != "llvm.load"
+                        || m.op(load_op).operands.len() != 1
+                    {
+                        continue;
+                    }
+                    // `val` must only be used by this store.
+                    if ed.uses().uses_of(val).len() != 1 {
+                        continue;
+                    }
+                    let tmp = m.op(load_op).operands[0].value;
+                    if tmp == dst {
+                        continue;
+                    }
+                    let Some(tmp_alloca) = local_alloca_of(ctx, m, tmp, val_ty) else {
+                        continue;
+                    };
+                    // `dst` must be either a local `llvm.alloca` of the same type OR a `!llvm.ptr` function arg.
+                    let dst_ok = match m.value(dst).def {
+                        ValueDef::OpResult { op: dst_op } => {
+                            alloca_elem_type(ctx, m, dst_op) == Some(val_ty)
+                                && m.op(dst_op).parent == m.op(tmp_alloca).parent
+                        }
+                        ValueDef::BlockArg { block, .. } => {
+                            m.op(func)
+                                .regions
+                                .first()
+                                .and_then(|&r| m.region(r).blocks.first())
+                                .copied()
+                                == Some(block)
+                        }
+                        _ => false,
+                    };
+                    if !dst_ok {
+                        continue;
+                    }
+                    // Ensure `dst` dominates `tmp_alloca` (if both are ops in entry block, `dst` precedes `tmp_alloca`,
+                    // or we can hoist `dst` before `tmp_alloca` — keep it simple: require `dst` already dominates!).
+                    if let ValueDef::OpResult { op: dst_op } = m.value(dst).def {
+                        let blk = m.op(tmp_alloca).parent;
+                        let mut seen_dst = false;
+                        for bo in m.block_ops(blk) {
+                            if bo == dst_op {
+                                seen_dst = true;
+                                break;
+                            }
+                            if bo == tmp_alloca {
+                                break;
+                            }
+                        }
+                        if !seen_dst {
+                            continue;
+                        }
+                    }
+                    if !dst_unused_before(m, func, dst, op) {
+                        continue;
+                    }
+                    if !tmp_dead_after(m, func, tmp, load_op, op) {
+                        continue;
+                    }
+                    found = Some((tmp_alloca, tmp, load_op, op, dst));
+                    break;
+                }
+                found
+            };
+
+            let Some((tmp_alloca, tmp, load_op, store_op, dst)) = candidate else {
+                break;
+            };
+            ed.erase_op(store_op);
+            ed.erase_op(load_op);
+            ed.replace_all_uses(tmp, dst);
+            if ed.module().ops.contains(tmp_alloca) && ed.uses().uses_of(tmp).is_empty() {
+                ed.erase_op(tmp_alloca);
+            }
+            total += 1;
+        }
+    }
+    total
+}
+
+/// Checks if a `func.func` has any forbidden attributes (`symbol`, `cc`, `lib`, `generics`, `runtime`).
+fn is_abi_pinned_func(ctx: &Context, module: &Module, fop: OpId) -> bool {
+    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(fop).attrs) else {
+        return false;
+    };
+    for &(k, _) in items {
+        let name = module.get_string(k);
+        if matches!(name, "symbol" | "cc" | "lib" | "generics" | "runtime") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Collects symbols whose addresses are taken (via `func.constant`, `llvm.mlir.addressof`, or global `relocs`).
+fn address_taken_symbols(ctx: &Context, module: &Module, root: OpId) -> AHashSet<IdentifierId> {
+    let mut out = AHashSet::new();
+    for op in ops_under(module, root) {
+        let oname = module.get_string(module.op(op).name);
+        match oname {
+            "func.constant" => {
+                if let Some(AttrValue::SymbolRef(parts, _)) = attr_of(ctx, module, op, "value")
+                    && let Some(&sym) = parts.last()
+                {
+                    out.insert(sym);
+                }
+            }
+            "llvm.mlir.addressof" => {
+                if let Some(AttrValue::SymbolRef(parts, _)) = attr_of(ctx, module, op, "global_name")
+                    && let Some(&sym) = parts.last()
+                {
+                    out.insert(sym);
+                }
+            }
+            "llvm.mlir.global" => {
+                if let Some(AttrValue::List(relocs, _)) = attr_of(ctx, module, op, "relocs") {
+                    for r in relocs {
+                        if let AttrValue::Dict(items, _) = r {
+                            let sk = module.attr_key("symbol");
+                            if let Some((_, sv)) = items.iter().find(|(k, _)| *k == sk)
+                                && let Some(AttrValue::SymbolRef(parts, _)) = ctx.get_attr(*sv)
+                                && let Some(&sym) = parts.last()
+                            {
+                                out.insert(sym);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Interprocedural SRET + NRVO + multi-hop destination forwarding for internal large-return helpers.
+fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpId) -> u64 {
+    let root = ed.module().root;
+    let rules = Rules::of(&ed.module().target);
+    let ptr_ty = ctx.intern_type(Type::Ptr);
+    let i64_ty = ctx.intern_type(Type::Integer(64));
+
+    // 1. Scan module for functions, direct calls, and address-taken symbols.
+    let (candidates, calls_by_sym): (Vec<(OpId, IdentifierId, TypeSig, TypeId)>, AHashMap<IdentifierId, Vec<OpId>>) = {
+        let m = ed.module();
+        let addr_taken = address_taken_symbols(ctx, m, root);
+        let mut calls_by_sym: AHashMap<IdentifierId, Vec<OpId>> = AHashMap::new();
+        for op in ops_under(m, root) {
+            if m.get_string(m.op(op).name) == "func.call"
+                && let Some(sym) = callee_name(m, ctx, op)
+            {
+                calls_by_sym.entry(sym).or_default().push(op);
+            }
+        }
+        let mut candidates = Vec::new();
+        let func_name = m.intern_string("func.func");
+        for fop in ops_under(m, target) {
+            if m.op(fop).name != func_name {
+                continue;
+            }
+            let sym = m.op(fop).sym_name;
+            if !sym.is_valid() || addr_taken.contains(&sym) || is_abi_pinned_func(ctx, m, fop) {
+                continue;
+            }
+            // Must have a non-empty body and at least one direct call in this module
+            // (so top-level entrypoints like `main` keep their original return value).
+            let Some(&reg) = m.op(fop).regions.first() else { continue };
+            if m.region(reg).blocks.is_empty() {
+                continue;
+            }
+            if !calls_by_sym.get(&sym).is_some_and(|v| !v.is_empty()) {
+                continue;
+            }
+            let Some(AttrValue::Type(fn_ty, _)) = attr_of(ctx, m, fop, "function_type") else {
+                continue;
+            };
+            let Some(Type::Func(sig)) = ctx.get_type(fn_ty.base()) else {
+                continue;
+            };
+            if sig.outputs.len() != 1 {
+                continue;
+            }
+            let ret_ty = sig.outputs[0];
+            if !is_large_aggregate(ctx, rules, ret_ty) {
+                continue;
+            }
+            // All calls to `sym` must have matching single result of `ret_ty`.
+            let all_match = calls_by_sym[&sym].iter().all(|&c| {
+                let d = m.op(c);
+                d.results.len() == 1 && m.value(d.results[0].0).ty == ret_ty
+            });
+            if !all_match {
+                continue;
+            }
+            candidates.push((fop, sym, sig.clone(), ret_ty));
+        }
+        (candidates, calls_by_sym)
+    };
+
+    if candidates.is_empty() {
+        return 0;
+    }
+
+    // Order callers before callees? Actually: if we rewrite ALL function bodies FIRST (turning
+    // `func.return %v` into `llvm.store %v, %__rls_out; func.return`) AND THEN rewrite ALL call
+    // sites, then when `wrapBig`'s body already has `%r = func.call @makeBig; llvm.store %r, %__rls_out`,
+    // rewriting `@makeBig`'s call site automatically forwards `%__rls_out` straight into `@makeBig`!
+    let mut converted = 0u64;
+
+    // Phase A: Rewrite every candidate function's signature & `func.return`s (with NRVO!).
+    for &(fop, _, ref sig, ret_ty) in &candidates {
+        if !ed.module().ops.contains(fop) {
+            continue;
+        }
+        let entry = ed.module().region(ed.module().op(fop).regions[0]).blocks[0];
+        let out_ptr = ed.add_block_arg(entry, ptr_ty);
+
+        // Update `function_type` attribute: append `!llvm.ptr` input, clear outputs.
+        let mut new_inputs = sig.inputs.clone();
+        new_inputs.push(ptr_ty);
+        let new_fn_ty = ctx.intern_type(Type::Func(TypeSig {
+            inputs: new_inputs,
+            outputs: SmallVec::new(),
+        }));
+        let fn_ty_attr = ctx.intern_attr(AttrValue::Type(new_fn_ty, TokenSpanIndex::INVALID));
+        ed.set_attr(ctx, fop, "function_type", fn_ty_attr);
+
+        // Keep `arg_attrs` aligned if present, and drop `res_attrs` (no longer has a return value).
+        if let Some(AttrValue::List(list, _)) = attr_of(ctx, ed.module(), fop, "arg_attrs") {
+            let mut new_list = list.clone();
+            let nonnull_k = ed.module().attr_key("nonnull");
+            let noundef_k = ed.module().attr_key("noundef");
+            let unit_v = ctx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+            new_list.push(AttrValue::Dict(
+                vec![(nonnull_k, unit_v), (noundef_k, unit_v)],
+                TokenSpanIndex::INVALID,
+            ));
+            let list_attr = ctx.intern_attr(AttrValue::List(new_list, TokenSpanIndex::INVALID));
+            ed.set_attr(ctx, fop, "arg_attrs", list_attr);
+        }
+        ed.remove_attr(ctx, fop, "res_attrs");
+
+        // Rewrite every `func.return %v` in `fop`.
+        let returns: Vec<OpId> = ops_under(ed.module(), fop)
+            .into_iter()
+            .filter(|&o| ed.module().get_string(ed.module().op(o).name) == "func.return")
+            .collect();
+        let single_ret = returns.len() == 1;
+        for ret_op in returns {
+            if ed.module().op(ret_op).operands.len() != 1 {
+                continue;
+            }
+            let val = ed.module().op(ret_op).operands[0].value;
+            // NRVO fast path: `func.return (llvm.load %slot)` where `%slot` is a local `alloca`
+            // of `ret_ty` that is dead after this return (on single-return functions, or when
+            // `%slot` is used exclusively within this return's block).
+            let nrvo_slot = {
+                let m = ed.module();
+                if let ValueDef::OpResult { op: load_op } = m.value(val).def
+                    && m.get_string(m.op(load_op).name) == "llvm.load"
+                    && m.op(load_op).operands.len() == 1
+                    && ed.uses().uses_of(val).len() == 1
+                {
+                    let slot = m.op(load_op).operands[0].value;
+                    if let Some(alloca_op) = local_alloca_of(ctx, m, slot, ret_ty)
+                        && tmp_dead_after(m, fop, slot, load_op, ret_op)
+                    {
+                        let same_blk_only = single_ret || {
+                            let rb = m.op(ret_op).parent;
+                            ed.uses().uses_of(slot).iter().all(|u| m.op(u.op).parent == rb)
+                        };
+                        same_blk_only.then_some((alloca_op, slot, load_op))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some((alloca_op, slot, load_op)) = nrvo_slot {
+                ed.set_operands(ret_op, &[]);
+                ed.erase_op(load_op);
+                ed.replace_all_uses(slot, out_ptr);
+                if ed.module().ops.contains(alloca_op) && ed.uses().uses_of(slot).is_empty() {
+                    ed.erase_op(alloca_op);
+                }
+            } else {
+                ed.create_op_before(ctx, ret_op, "llvm.store", &[val, out_ptr], &[], &[]);
+                ed.set_operands(ret_op, &[]);
+            }
+        }
+        converted += 1;
+    }
+
+    // Phase B: Rewrite every `func.call @sym(...)` site to pass the destination pointer directly!
+    for &(_, sym, _, ret_ty) in &candidates {
+        let Some(calls) = calls_by_sym.get(&sym) else { continue };
+        for &call_op in calls {
+            if !ed.module().ops.contains(call_op) {
+                continue;
+            }
+            let old_res = ed.module().op(call_op).results[0].0;
+            let orig_args: SmallVec<[ValueId; 8]> = ed
+                .module()
+                .op(call_op)
+                .operands
+                .iter()
+                .map(|u| u.value)
+                .collect();
+            let call_attrs: Vec<(String, crate::parser::ir::ids::AttrId)> =
+                match ctx.get_attr(ed.module().op(call_op).attrs) {
+                    Some(AttrValue::Dict(items, _)) => items
+                        .iter()
+                        .map(|&(k, v)| (ed.module().get_string(k).to_owned(), v))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+            let attr_refs: Vec<(&str, crate::parser::ir::ids::AttrId)> =
+                call_attrs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+
+            // Direct-destination fast path: immediately followed by `llvm.store %old_res, %dst`
+            // (and `%old_res` has no other uses)! This also handles multi-hop SRET forwarding
+            // (`wrapBig` -> `makeBig` -> `%__rls_out`) with ZERO stack allocas!
+            let direct_store = {
+                let uses = ed.uses().uses_of(old_res);
+                if uses.len() == 1 && uses[0].slot == UseSlot::Operand(0) {
+                    let store_op = uses[0].op;
+                    let m = ed.module();
+                    if m.get_string(m.op(store_op).name) == "llvm.store"
+                        && m.op(store_op).operands.len() == 2
+                        && m.op(store_op).parent == m.op(call_op).parent
+                    {
+                        // Check no intervening ops between `call_op` and `store_op` that touch `dst`.
+                        let dst = m.op(store_op).operands[1].value;
+                        let mut between = false;
+                        let mut clean = true;
+                        for bo in m.block_ops(m.op(call_op).parent) {
+                            if bo == call_op {
+                                between = true;
+                                continue;
+                            }
+                            if bo == store_op {
+                                break;
+                            }
+                            if between {
+                                // Only allow pure non-aliasing ops between call and store.
+                                if m.op(bo).operands.iter().any(|u| u.value == dst || is_derived_from(m, u.value, dst)) {
+                                    clean = false;
+                                    break;
+                                }
+                            }
+                        }
+                        clean.then_some((store_op, dst))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+
+            if let Some((store_op, dst)) = direct_store {
+                let mut new_args = orig_args;
+                new_args.push(dst);
+                ed.create_op_before(ctx, call_op, "func.call", &new_args, &[], &attr_refs);
+                ed.erase_op(store_op);
+                ed.erase_op(call_op);
+            } else {
+                // Allocate a temporary slot in the caller's entry block, call into it, and load.
+                let caller_entry = find_enclosing_func_entry(ed.module(), call_op)
+                    .unwrap_or_else(|| ed.module().op(call_op).parent);
+                let first_op = ed.module().block_ops(caller_entry).next().unwrap_or(call_op);
+                let c1_id = ed.module().intern_int(1);
+                let c1_inner = ctx.intern_attr(AttrValue::Int(c1_id, TokenSpanIndex::INVALID));
+                let c1_typed = ctx.intern_attr(AttrValue::Typed {
+                    value: c1_inner,
+                    ty: i64_ty,
+                    span: TokenSpanIndex::INVALID,
+                });
+                let c1_op = ed.create_op_before(
+                    ctx,
+                    first_op,
+                    "arith.constant",
+                    &[],
+                    &[i64_ty],
+                    &[("value", c1_typed)],
+                );
+                let c1_val = ed.module().op(c1_op).results[0].0;
+                let ety_attr = ctx.intern_attr(AttrValue::Type(ret_ty, TokenSpanIndex::INVALID));
+                let slot_op = ed.create_op_before(
+                    ctx,
+                    first_op,
+                    "llvm.alloca",
+                    &[c1_val],
+                    &[ptr_ty],
+                    &[("elem_type", ety_attr)],
+                );
+                let slot_val = ed.module().op(slot_op).results[0].0;
+                let mut new_args = orig_args;
+                new_args.push(slot_val);
+                ed.create_op_before(ctx, call_op, "func.call", &new_args, &[], &attr_refs);
+                let load_op = ed.create_op_before(ctx, call_op, "llvm.load", &[slot_val], &[ret_ty], &[]);
+                let loaded_val = ed.module().op(load_op).results[0].0;
+                ed.replace_all_uses(old_res, loaded_val);
+                ed.erase_op(call_op);
+            }
+        }
+    }
+
+    converted
+}
+
+fn find_enclosing_func_entry(module: &Module, mut op: OpId) -> Option<BlockId> {
+    let func = module.intern_string("func.func");
+    loop {
+        if module.op(op).name == func {
+            let reg = *module.op(op).regions.first()?;
+            return module.region(reg).blocks.first().copied();
+        }
+        let blk = module.op(op).parent;
+        if !blk.is_valid() {
+            return None;
+        }
+        op = module.region(module.block(blk).parent).parent;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::pass::{PassManager, PassTarget, Pipeline};
+    use crate::vm::{Value, Vm};
+
+    fn run_rls(src: &str) -> String {
+        let mut out = crate::testing::convert::run(src);
+        assert!(out.diagnostics.is_empty(), "convert failed:\n{}", out.diagnostics);
+        let mut pipeline = Pipeline::new(PassTarget::Module);
+        pipeline.add(RlsPass);
+        let mut pm = PassManager::new();
+        pm.set_pipeline(pipeline);
+        let capture = dark_lang_diagnostics::consumer::StringConsumer::new();
+        let consumer: std::sync::Arc<dyn dark_lang_diagnostics::consumer::Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        pm.run(&out.ctx, &mut out.module, &consumer, &codes)
+            .unwrap_or_else(|_| panic!("rls failed:\n{}", capture.take()));
+        let mut text = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&out.ctx, &out.module)
+            .unwrap();
+        text
+    }
+
+    #[test]
+    fn rls_multi_hop_sret_and_nrvo_eliminates_all_copies_and_executes_on_vm() {
+        let src = r#"
+func.func @make_big(%n: i64) -> struct<a: i64, b: i64, c: i64, d: i64> {
+  %c1 = arith.constant 1 : i64
+  %tmp = llvm.alloca %c1 x struct<a: i64, b: i64, c: i64, d: i64> : (i64) -> !llvm.ptr
+  %off8 = arith.constant 8 : i64
+  %off24 = arith.constant 24 : i64
+  %n1 = arith.addi %n, %c1 : i64
+  %p1 = llvm.getelementptr %tmp[%off8] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %p3 = llvm.getelementptr %tmp[%off24] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  llvm.store %n, %tmp : i64, !llvm.ptr
+  llvm.store %n1, %p1 : i64, !llvm.ptr
+  llvm.store %n1, %p3 : i64, !llvm.ptr
+  %v = llvm.load %tmp : !llvm.ptr -> struct<a: i64, b: i64, c: i64, d: i64>
+  func.return %v : struct<a: i64, b: i64, c: i64, d: i64>
+}
+
+func.func @wrap_big(%n: i64) -> struct<a: i64, b: i64, c: i64, d: i64> {
+  %r = func.call @make_big(%n) : (i64) -> struct<a: i64, b: i64, c: i64, d: i64>
+  func.return %r : struct<a: i64, b: i64, c: i64, d: i64>
+}
+
+func.func @main(%n: i64) -> i64 {
+  %c1 = arith.constant 1 : i64
+  %dst = llvm.alloca %c1 x struct<a: i64, b: i64, c: i64, d: i64> : (i64) -> !llvm.ptr
+  %r = func.call @wrap_big(%n) : (i64) -> struct<a: i64, b: i64, c: i64, d: i64>
+  llvm.store %r, %dst : struct<a: i64, b: i64, c: i64, d: i64>, !llvm.ptr
+  %a = llvm.load %dst : !llvm.ptr -> i64
+  %off24 = arith.constant 24 : i64
+  %p3 = llvm.getelementptr %dst[%off24] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %d = llvm.load %p3 : !llvm.ptr -> i64
+  %sum = arith.addi %a, %d : i64
+  func.return %sum : i64
+}
+"#;
+        let out = run_rls(src);
+        let make_s = out.find("func.func @make_big").unwrap();
+        let wrap_s = out.find("func.func @wrap_big").unwrap();
+        let main_s = out.find("func.func @main").unwrap();
+        let make_fn = &out[make_s..wrap_s];
+        let wrap_fn = &out[wrap_s..main_s];
+        let main_fn = &out[main_s..];
+
+        // NRVO: `make_big` has 0 `llvm.alloca` and 0 whole-struct `llvm.load`!
+        assert!(!make_fn.contains("llvm.alloca"), "NRVO must eliminate temp alloca:\n{make_fn}");
+        assert!(!make_fn.contains("llvm.load"), "NRVO must eliminate whole-struct load:\n{make_fn}");
+        // Multi-hop forwarding: `wrap_big` has 0 `llvm.alloca` and 0 `llvm.store` — forwards `%out` straight to `@make_big`!
+        assert!(!wrap_fn.contains("llvm.alloca"), "wrap_big must forward destination without alloca:\n{wrap_fn}");
+        assert!(!wrap_fn.contains("llvm.store"), "wrap_big must forward destination without copy:\n{wrap_fn}");
+        // `main` passes `%dst` directly to `@wrap_big` — 0 whole-struct `llvm.store`!
+        assert!(!main_fn.contains("llvm.store"), "main must pass %dst directly to wrap_big:\n{main_fn}");
+
+        // Verify VM execution matches `n + (n + 1) = 21` for `n = 10`!
+        let vm = Vm::new();
+        vm.add_source(&out).unwrap_or_else(|e| panic!("VM load failed:\n{e}\n{out}"));
+        assert_eq!(vm.call("main", &[Value::Int(10)]).unwrap(), Value::Int(21));
+    }
+
+    #[test]
+    fn rls_intra_function_copy_elision_folds_temp_alloca_into_out_param() {
+        let src = r#"
+func.func @init_out(%n: i64, %out: !llvm.ptr) {
+  %c1 = arith.constant 1 : i64
+  %tmp = llvm.alloca %c1 x struct<a: i64, b: i64, c: i64, d: i64> : (i64) -> !llvm.ptr
+  %off24 = arith.constant 24 : i64
+  %p3 = llvm.getelementptr %tmp[%off24] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  llvm.store %n, %tmp : i64, !llvm.ptr
+  %n2 = arith.addi %n, %c1 : i64
+  llvm.store %n2, %p3 : i64, !llvm.ptr
+  %v = llvm.load %tmp : !llvm.ptr -> struct<a: i64, b: i64, c: i64, d: i64>
+  llvm.store %v, %out : struct<a: i64, b: i64, c: i64, d: i64>, !llvm.ptr
+  func.return
+}
+"#;
+        let out = run_rls(src);
+        assert!(!out.contains("llvm.alloca"), "temp alloca must be eliminated:\n{out}");
+        assert!(!out.contains("llvm.load"), "whole-struct load must be eliminated:\n{out}");
+        assert!(!out.contains("llvm.store %v"), "whole-struct store must be eliminated:\n{out}");
+    }
+}

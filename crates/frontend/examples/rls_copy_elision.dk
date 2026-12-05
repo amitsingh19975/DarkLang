@@ -1,0 +1,45 @@
+//! Result Location Semantics (guaranteed copy elision), NRVO, and multi-hop SRET forwarding.
+//!
+//! Large structs (> 16 bytes) are initialized directly into the caller's destination slot across
+//! `if`/`else` branches, `out` parameters, and nested helper calls (`main` -> `wrapBig` -> `makeBig`)
+//! with zero `struct.make` ops and zero stack-to-stack copies.
+//!
+//! Run:
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/rls_copy_elision.dk --run main --arg 10 --release --dump-ir
+
+use core.base
+use.syntax core.syntax
+
+Big :: struct {
+    a: i64
+    b: i64
+    c: i64
+    d: i64
+}
+
+/// NRVO: local `x` is constructed directly into the hidden SRET destination pointer.
+makeBig :: fn(n: i64) -> Big {
+    x := Big.{ a = n, b = n + 1, c = n + 2, d = n + 3 }
+    return x
+}
+
+/// Multi-hop SRET forwarding: forwards the caller's destination pointer straight into `makeBig`.
+wrapBig :: fn(n: i64) -> Big {
+    return makeBig(n)
+}
+
+/// Direct branch initialization into an `out` parameter via frontend RLS (`lower_into`).
+initOut :: fn(n: i64, out dst: Big) {
+    dst = if n > 0 {
+        Big.{ a = n, b = n * 2, c = n * 3, d = n * 4 }
+    } else {
+        Big.{ a = 0, b = 0, c = 0, d = 0 }
+    }
+}
+
+main :: fn(n: i64) -> i64 {
+    res := wrapBig(n)
+    alt: Big = Big.{ a = 0, b = 0, c = 0, d = 0 }
+    initOut(n, &alt)
+    return res.a + res.d + alt.d
+}

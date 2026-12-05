@@ -570,9 +570,19 @@ impl<'a> FnCx<'a> {
             Kind::Let { local, value } => {
                 let local_ty = self.concrete(core.locals[local.0 as usize].ty);
                 let val_ty = self.concrete(core.node(*value).ty);
-                let v = if matches!(self.s.types.get(val_ty), Type::SomeFn { .. })
-                    && matches!(self.s.types.get(local_ty), Type::Fn { .. })
+                let is_some_fn_coerce = matches!(self.s.types.get(val_ty), Type::SomeFn { .. })
+                    && matches!(self.s.types.get(local_ty), Type::Fn { .. });
+                // Result Location Semantics (RLS): initialize pointer-backed locals in place,
+                // avoiding whole-aggregate `struct.make`/`array.make` + `llvm.store` copies.
+                if !is_some_fn_coerce
+                    && local_ty == val_ty
+                    && let Slot::Ptr(p, _) = self.slots[local.0 as usize]
+                    && self.can_lower_into(*value)
                 {
+                    self.lower_into(lw, b, source, *value, p)?;
+                    return Ok(None);
+                }
+                let v = if is_some_fn_coerce {
                     Some(self.coerce_some_fn_to_fn(lw, b, source, at, *value, val_ty, local_ty)?)
                 } else {
                     self.lower(lw, b, source, *value)?
@@ -590,9 +600,22 @@ impl<'a> FnCx<'a> {
             Kind::Assign { place, value } => {
                 let place_ty = self.concrete(place.ty);
                 let val_ty = self.concrete(core.node(*value).ty);
-                let v = if matches!(self.s.types.get(val_ty), Type::SomeFn { .. })
-                    && matches!(self.s.types.get(place_ty), Type::Fn { .. })
+                let is_some_fn_coerce = matches!(self.s.types.get(val_ty), Type::SomeFn { .. })
+                    && matches!(self.s.types.get(place_ty), Type::Fn { .. });
+                // Result Location Semantics (RLS): write aggregates directly into non-aliasing
+                // `out`/`inout`/`Slot::Ptr` places (zero temporary aggregate & copy).
+                if !is_some_fn_coerce
+                    && place.fields.is_empty()
+                    && place_ty == val_ty
+                    && self.place_is_ptr(place)
+                    && self.can_lower_into(*value)
+                    && !self.assign_may_alias(place, *value)
                 {
+                    let target_ptr = self.place_ptr(lw, b, source, at, place)?;
+                    self.lower_into(lw, b, source, *value, target_ptr)?;
+                    return Ok(None);
+                }
+                let v = if is_some_fn_coerce {
                     Some(self.coerce_some_fn_to_fn(lw, b, source, at, *value, val_ty, place_ty)?)
                 } else {
                     self.lower(lw, b, source, *value)?
@@ -1906,6 +1929,7 @@ impl<'a> FnCx<'a> {
     }
 
     /// Evaluates `id` as a `!llvm.ptr`: zero-copy via [`expr_ptr`] if it already lives in memory,
+    /// direct in-place initialization via RLS [`lower_into`] for aggregate literals/branches,
     /// otherwise spills the lowered rvalue once into a stack slot.
     pub(super) fn lower_as_ptr(
         &mut self,
@@ -1917,6 +1941,25 @@ impl<'a> FnCx<'a> {
     ) -> Result<Value, String> {
         if self.can_expr_ptr(id) {
             return self.expr_ptr(lw, b, source, id);
+        }
+        let ty = self.concrete(self.core.node(id).ty);
+        if self.can_lower_into(id)
+            && let Some(ir_ty) = self.ir(lw, at, ty)?
+        {
+            let one = b.const_int(b.i64(), 1);
+            let ptr_ty = b.ptr();
+            let slot = b
+                .op("llvm.alloca")
+                .operand(one)
+                .attr("elem_type", Attr::ty(ir_ty))
+                .result(ptr_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "temporary by-pointer argument slot"))?;
+            self.lower_into(lw, b, source, id, slot)?;
+            return Ok(slot);
         }
         let val = self
             .lower(lw, b, source, id)?
@@ -1935,6 +1978,241 @@ impl<'a> FnCx<'a> {
             .ok_or_else(|| self.not_yet(at, "temporary by-pointer argument slot"))?;
         b.op("llvm.store").operand(val).operand(slot).build();
         Ok(slot)
+    }
+
+    /// Returns `true` when `id` benefits from direct Result Location Semantics (`lower_into`),
+    /// constructing fields/elements/branches straight into a caller-supplied `!llvm.ptr`.
+    pub(super) fn can_lower_into(&self, id: CoreId) -> bool {
+        let node = self.core.node(id);
+        let ty = self.concrete(node.ty);
+        match &node.kind {
+            Kind::Struct(fields) => {
+                if fields.is_empty() {
+                    return false;
+                }
+                let Some((_, h, _)) = self.record(ty) else { return false };
+                !self.transparent(h) && !h.repr.contains(&self.s.common.packed)
+            }
+            Kind::Tuple(elems) => !elems.is_empty(),
+            Kind::Array(elems) => {
+                !elems.is_empty()
+                    && crate::types::layout::Sizer::eager(self.s, self.stages)
+                        .type_layout(ty)
+                        .is_ok_and(|l| l.size > 0)
+            }
+            Kind::Block { value: Some(v), .. } => self.can_lower_into(*v),
+            Kind::If { then, otherwise: Some(els), .. } => {
+                self.affine_depth == 0 && (self.can_lower_into(*then) || self.can_lower_into(*els))
+            }
+            _ => false,
+        }
+    }
+
+    /// Conservative alias check for `Assign { place, value }`: returns `true` if `value` might
+    /// read from `place.root` (so initializing fields in place could clobber a later field read).
+    fn assign_may_alias(&self, place: &Place, value: CoreId) -> bool {
+        // An `out` parameter is uninitialized on entry and cannot be read before initialization.
+        if let Root::Param(i) = place.root
+            && self.h.params.get(i as usize).is_some_and(|p| p.mode == crate::types::header::Mode::Out)
+        {
+            return false;
+        }
+        let target = match place.root {
+            Root::Local(l) => (Some(l), None),
+            Root::Param(i) => (None, Some(i)),
+            Root::Expr(_) => return true,
+        };
+        fn scan(core: &crate::desugar::core::Body, id: CoreId, target: (Option<LocalId>, Option<u16>), depth: u8) -> bool {
+            if depth > 32 {
+                return true;
+            }
+            match &core.node(id).kind {
+                Kind::Local(l) => target.0 == Some(*l),
+                Kind::Param(i) => target.1 == Some(*i),
+                Kind::Struct(items) | Kind::Tuple(items) | Kind::Array(items) | Kind::Variant { payload: items, .. } => {
+                    core.items(*items).iter().any(|&c| scan(core, c, target, depth + 1))
+                }
+                Kind::Block { stmts, value } => {
+                    core.items(*stmts).iter().any(|&c| scan(core, c, target, depth + 1))
+                        || value.is_some_and(|v| scan(core, v, target, depth + 1))
+                }
+                Kind::If { cond, then, otherwise } => {
+                    scan(core, *cond, target, depth + 1)
+                        || scan(core, *then, target, depth + 1)
+                        || otherwise.is_some_and(|o| scan(core, o, target, depth + 1))
+                }
+                Kind::Field { base, .. }
+                | Kind::Element { base, .. }
+                | Kind::ArrayElem { base, .. }
+                | Kind::Not(base)
+                | Kind::AddrOf(base) => scan(core, *base, target, depth + 1),
+                Kind::ArrayIndex { base, index } => {
+                    scan(core, *base, target, depth + 1) || scan(core, *index, target, depth + 1)
+                }
+                Kind::Compare { a, b, .. } => {
+                    scan(core, *a, target, depth + 1) || scan(core, *b, target, depth + 1)
+                }
+                Kind::Int(_) | Kind::Real(_) | Kind::Bool(_) | Kind::Bytes(_) | Kind::Const(_) | Kind::Fold(_) | Kind::Unit => false,
+                // Calls, derefs, loops, inline IR could read an escaping pointer or `inout` param.
+                _ => true,
+            }
+        }
+        scan(self.core, value, target, 0)
+    }
+
+    /// Result Location Semantics (RLS): lowers `id` directly into caller-provided memory `dst_ptr`,
+    /// recursively initializing struct/tuple/array fields and `if`/`else` arms in place with zero
+    /// intermediate whole-aggregate `struct.make`/`array.make` or stack-to-stack copies.
+    pub(super) fn lower_into(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        id: CoreId,
+        dst_ptr: Value,
+    ) -> Result<(), String> {
+        let core = self.core;
+        let node = core.node(id);
+        let at = node.at;
+        let ty = self.concrete(node.ty);
+        match &node.kind {
+            Kind::Struct(fields) => {
+                let (entity, h, args) = self
+                    .record(ty)
+                    .ok_or_else(|| self.not_yet(at, "a value of a type that is no struct"))?;
+                if self.transparent(h) || h.repr.contains(&self.s.common.packed) {
+                    if let Some(v) = self.lower(lw, b, source, id)? {
+                        b.op("llvm.store").operand(v).operand(dst_ptr).build();
+                    }
+                    return Ok(());
+                }
+                let rec_fields = self
+                    .s
+                    .resolve_record_fields_cached(self.stages, entity, args, h)
+                    .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
+                for (&f_id, fl) in core.items(*fields).iter().zip(rec_fields.iter().filter(|f| !f.compile_time)) {
+                    let fty = crate::types::subst::subst(self.s, fl.ty, entity, args);
+                    if self.ir(lw, at, fty)?.is_none() || self.is_zst_marker(fty) {
+                        let _ = self.lower(lw, b, source, f_id)?;
+                        continue;
+                    }
+                    let field_ptr = self.gep_field_offset(b, at, dst_ptr, ty, &[fl.name])?;
+                    if self.can_lower_into(f_id) {
+                        self.lower_into(lw, b, source, f_id, field_ptr)?;
+                    } else {
+                        let fv = self.field_value(lw, b, source, f_id)?;
+                        self.locate(b, source, at);
+                        b.op("llvm.store").operand(fv).operand(field_ptr).build();
+                    }
+                }
+                Ok(())
+            }
+            Kind::Tuple(elems) => {
+                let sizer = crate::types::layout::Sizer::eager(self.s, self.stages);
+                for (i, &e_id) in core.items(*elems).iter().enumerate() {
+                    let ety = self.concrete(core.node(e_id).ty);
+                    if self.ir(lw, at, ety)?.is_none() {
+                        let _ = self.lower(lw, b, source, e_id)?;
+                        continue;
+                    }
+                    let off = sizer
+                        .keypath_byte_offset(ty, &[crate::comptime::value::KeyPathStep::TupleIndex(i as u32)])
+                        .map_err(|_| self.not_yet(at, "tuple element byte offset for RLS"))?;
+                    let elem_ptr = self.gep_byte_offset(b, at, dst_ptr, off)?;
+                    if self.can_lower_into(e_id) {
+                        self.lower_into(lw, b, source, e_id, elem_ptr)?;
+                    } else {
+                        let ev = self.field_value(lw, b, source, e_id)?;
+                        self.locate(b, source, at);
+                        b.op("llvm.store").operand(ev).operand(elem_ptr).build();
+                    }
+                }
+                Ok(())
+            }
+            Kind::Array(elems) => {
+                let items = core.items(*elems);
+                if items.is_empty() {
+                    return Ok(());
+                }
+                let elem_ty = self.concrete(core.node(items[0]).ty);
+                let elem_stride = crate::types::layout::Sizer::eager(self.s, self.stages)
+                    .type_layout(elem_ty)
+                    .map_err(|_| self.not_yet(at, "array element stride for RLS"))?
+                    .size;
+                for (i, &e_id) in items.iter().enumerate() {
+                    let elem_ptr = self.gep_byte_offset(b, at, dst_ptr, i as u64 * elem_stride)?;
+                    if self.can_lower_into(e_id) {
+                        self.lower_into(lw, b, source, e_id, elem_ptr)?;
+                    } else {
+                        let ev = self.field_value(lw, b, source, e_id)?;
+                        self.locate(b, source, at);
+                        b.op("llvm.store").operand(ev).operand(elem_ptr).build();
+                    }
+                }
+                Ok(())
+            }
+            Kind::Block { stmts, value } => {
+                for &st in core.items(*stmts) {
+                    if b.is_terminated() {
+                        return Ok(());
+                    }
+                    self.lower(lw, b, source, st)?;
+                }
+                if let Some(v) = value
+                    && !b.is_terminated()
+                {
+                    self.lower_into(lw, b, source, *v, dst_ptr)?;
+                }
+                Ok(())
+            }
+            Kind::If { cond, then, otherwise: Some(els) } if self.affine_depth == 0 => {
+                let mut run_branches = |this: &mut Self, b: &mut Builder| -> Result<(), String> {
+                    let c = this
+                        .lower(lw, b, source, *cond)?
+                        .ok_or_else(|| this.not_yet(at, "a condition of no value"))?;
+                    let then_block = b.block(&[]);
+                    let else_block = b.block(&[]);
+                    let mut join = None;
+                    b.cond_br(c, (then_block, &[]), (else_block, &[]));
+                    for (block, arm) in [(then_block, *then), (else_block, *els)] {
+                        b.at(block);
+                        this.lower_into(lw, b, source, arm, dst_ptr)?;
+                        if !b.is_terminated() {
+                            let target = *join.get_or_insert_with(|| b.block(&[]));
+                            b.br(target, &[]);
+                        }
+                    }
+                    if let Some(j) = join {
+                        b.at(j);
+                    }
+                    Ok(())
+                };
+                if !self.single_block {
+                    run_branches(self, b)
+                } else {
+                    let mut failed = None;
+                    let saved = (self.single_block, self.top);
+                    (self.single_block, self.top) = (false, false);
+                    b.execute_region(&[], |b| {
+                        if let Err(e) = run_branches(self, b) {
+                            failed = Some(e);
+                        }
+                        Values::new()
+                    });
+                    (self.single_block, self.top) = saved;
+                    match failed {
+                        Some(e) => Err(e),
+                        None => Ok(()),
+                    }
+                }
+            }
+            _ => {
+                if let Some(v) = self.lower(lw, b, source, id)? {
+                    b.op("llvm.store").operand(v).operand(dst_ptr).build();
+                }
+                Ok(())
+            }
+        }
     }
 
     /// GEPs `base_ptr` by a static byte offset `off` (no-op when `off == 0`).

@@ -99,6 +99,14 @@ cargo run -p dark-lang-cli -- examples/dil/rewrite.dil --run main --arg 10 --arg
 cargo run -p dark-lang-cli -- examples/dil/rewrite.dil --run main --arg 10 --arg 3 --diff
 ```
 
+`phase4_memory_opt.dil` demonstrates Result Location Semantics (`rls`: NRVO + multi-hop SRET forwarding), Perceus in-place heap cell reuse with unchanged-field store elision (`cell-reuse`), and Partial Escape Analysis (`pea`: scalar-replacing the hot path while sinking `memref.alloc` onto the cold escaping branch):
+
+```sh
+cargo run -p dark-lang-cli -- examples/dil/phase4_memory_opt.dil --pipeline "pea, cell-reuse, rls" --dump-ir
+cargo run -p dark-lang-cli -- examples/dil/phase4_memory_opt.dil --run main --arg 30 --arg 12 --arg 0 --diff
+cargo run -p dark-lang-cli -- examples/dil/phase4_memory_opt.dil --run main --arg 30 --arg 12 --arg 1 --diff
+```
+
 `imports/` is a program of two files: `main.dil` calls the library `shapes.dil` through `--import` (as source or as a `.dilm` file written by `--emit-dilm`); see `imports/README.md`.
 
 `jump_table.dil` is the dispatch loop of a small interpreter: a constant program of opcodes and a constant table of function pointers. Same three commands (`--run run --arg 3`, with `--no-jit`, plain and `--diff`); the JIT is told what the tables hold, so LLVM turns the loop into a few instructions of arithmetic.

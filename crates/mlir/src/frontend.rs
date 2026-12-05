@@ -23,7 +23,7 @@ use dark_lang_dil::{
 /// `asm.block` is `llvm.inline_asm`, and `ptr` and `struct` are the `llvm` dialect. Nothing else is lowered or optimized
 /// here: MLIR does that. A generic function MLIR can hold generically stays generic (`specialize-for-mlir` made instances of the
 /// others), and MLIR's `gen-specialize` makes its instances once MLIR's passes have optimized it.
-pub const FOR_MLIR: &str = "flatten-symbols, flatten-modules, export-facts, strip-ownership, lower-packed, erase-generics, devirtualize, hl-egraph, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, dead-fields, elim-empty-structs, symbol-dce, check-mlir";
+pub const FOR_MLIR: &str = "flatten-symbols, flatten-modules, export-facts, strip-ownership, lower-packed, erase-generics, devirtualize, hl-egraph, pea, cell-reuse, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, dead-fields, elim-empty-structs, symbol-dce, check-mlir";
 
 /// A module that went through the passes.
 pub struct Compiled {

@@ -21,6 +21,7 @@ Pass `--release --dump-ir` to inspect the optimized DIL after `OPT` (including S
 | `closures_and_keypaths.dk` | Structs, `extend` methods, shorthand closures (`{ $0 * 2 }`), and zero-allocation typed key paths (`\Box2.size.y`, `b[kp]`) |
 | `modes_and_arrays.dk` | Parameter modes (`in`, `inout`, `out`), call-site `&` mutation markers, `FixedArray`, and `for` loops |
 | `traits_and_generics.dk` | Traits, `extend Type: Trait` conformances, and monomorphized generic functions (`some Trait`) |
+| `rls_copy_elision.dk` | Result Location Semantics (guaranteed copy elision), NRVO, and multi-hop SRET forwarding for large structs |
 
 ## Quick Commands
 
@@ -33,4 +34,5 @@ cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/fronte
 cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/closures_and_keypaths.dk --run main --arg 3 --arg 4
 cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/modes_and_arrays.dk --run main --arg 10
 cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/traits_and_generics.dk --run main --arg 6
+cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/rls_copy_elision.dk --run main --arg 10 --release --dump-ir
 ```

@@ -5891,3 +5891,80 @@ func.func @entry(%x: i64) -> i64 {
     // b = x + 1 (second sort elided), my_sincos(b) = (3*b, 5*b), sum = 8 * (x + 1)
     assert_eq!(entry_fn(9), 80);
 }
+
+/// Phase 4 (`pea` + `cell-reuse`): partial escape analysis sinks `memref.alloc` onto the cold
+/// escaping branch while keeping the hot path allocation-free, and Perceus `cell-reuse` reuses
+/// freed cells in place with unchanged-field store elision — all compiling cleanly to native LLVM.
+#[test]
+fn phase4_pea_and_cell_reuse_compile_to_native_llvm_and_run() {
+    let src = r#"
+func.func @inc_cell(%old: memref<3xi64> {own}) -> memref<3xi64> attributes {res_attrs = [{own}]} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %one = arith.constant 1 : i64
+  %f0 = memref.load %old[%c0] : memref<3xi64>
+  %f1 = memref.load %old[%c1] : memref<3xi64>
+  %f2 = memref.load %old[%c2] : memref<3xi64>
+  memref.dealloc %old : memref<3xi64>
+  %new = memref.alloc() : memref<3xi64>
+  %f0_inc = arith.addi %f0, %one : i64
+  memref.store %f0_inc, %new[%c0] : memref<3xi64>
+  memref.store %f1, %new[%c1] : memref<3xi64>
+  memref.store %f2, %new[%c2] : memref<3xi64>
+  func.return %new : memref<3xi64>
+}
+
+func.func @report_box(%box: memref<2xi64> {own}) -> i64 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %a = memref.load %box[%c0] : memref<2xi64>
+  %b = memref.load %box[%c1] : memref<2xi64>
+  memref.dealloc %box : memref<2xi64>
+  %s = arith.addi %a, %b : i64
+  func.return %s : i64
+}
+
+func.func @entry(%x: i64, %y: i64, %err: i1) -> i64 {
+  %box = memref.alloc() : memref<2xi64>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  memref.store %x, %box[%c0] : memref<2xi64>
+  memref.store %y, %box[%c1] : memref<2xi64>
+  cf.cond_br %err, ^cold, ^hot
+^cold:
+  %e = func.call @report_box(%box) : (memref<2xi64>) -> i64
+  func.return %e : i64
+^hot:
+  %v0 = memref.load %box[%c0] : memref<2xi64>
+  %v1 = memref.load %box[%c1] : memref<2xi64>
+  memref.dealloc %box : memref<2xi64>
+  %d = arith.subi %v0, %v1 : i64
+  %m = memref.alloc() : memref<3xi64>
+  %c2 = arith.constant 2 : index
+  memref.store %d, %m[%c0] : memref<3xi64>
+  memref.store %x, %m[%c1] : memref<3xi64>
+  memref.store %y, %m[%c2] : memref<3xi64>
+  %m2 = func.call @inc_cell(%m) : (memref<3xi64>) -> memref<3xi64>
+  %r0 = memref.load %m2[%c0] : memref<3xi64>
+  %r1 = memref.load %m2[%c1] : memref<3xi64>
+  memref.dealloc %m2 : memref<3xi64>
+  %res = arith.addi %r0, %r1 : i64
+  func.return %res : i64
+}
+"#;
+    let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
+    let ir = compiled.text();
+    let inc = &ir[ir.find("func.func @inc_cell").expect("inc_cell")..ir.find("func.func @report_box").expect("report_box")];
+    assert!(!inc.contains("memref.alloc") && !inc.contains("memref.dealloc"), "cell-reuse must fire in FOR_MLIR:\n{inc}");
+    let entry = &ir[ir.find("func.func @entry").expect("entry")..];
+    let cold_s = entry.find("^cold:").expect("cold");
+    assert!(!entry[..cold_s].contains("memref.alloc"), "PEA must sink alloc out of entry block:\n{entry}");
+
+    let orc = jitted(src);
+    let entry_fn: extern "C" fn(i64, i64, bool) -> i64 = function(&orc, "entry");
+    // hot (err=false): d = 30 - 12 = 18; inc_cell -> (19, 30, 12); r0 + r1 = 49
+    assert_eq!(entry_fn(30, 12, false), 49);
+    // cold (err=true): report_box -> 30 + 12 = 42
+    assert_eq!(entry_fn(30, 12, true), 42);
+}

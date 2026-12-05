@@ -604,6 +604,12 @@ bindings (see [`asm`](crate::doc::asm)); a block whose architecture is not the t
 reported with how to guard it. `func` checks the `target` attribute of its functions and that
 no call names a function that was removed for the target.
 
+## Memory, Copy-Elision & Partial Escape Passes (`rls`, `cell-reuse`, `pea`)
+
+- **`rls`** (Result Location Semantics): elides intra-function temporary aggregate `llvm.alloca` + `llvm.load` + `llvm.store` copies into destination slots, and rewrites non-exported, non-address-taken internal helper functions returning large aggregates (`> 16` bytes) to a hidden trailing SRET destination `!llvm.ptr` with NRVO and multi-hop call forwarding.
+- **`cell-reuse`** (Perceus heap cell reuse): reuses freed same-size `memref.alloc` or `malloc`/`dark_alloc` cells in place when a `dealloc`/`free` is followed by a matching allocation on the same path, and elides redundant writes (and now-dead loads) of fields whose SSA values did not change.
+- **`pea`** (Partial Escape Analysis): virtualizes fixed-size `memref.alloc` and constant-size `malloc`/`dark_alloc` objects into SSA registers along non-escaping hot branches while sinking allocation + field materialization strictly onto cold escaping branch(es).
+
 ## Putting it together
 
 ```text
