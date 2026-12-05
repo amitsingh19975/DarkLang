@@ -238,13 +238,13 @@ fn within_runtime_low_high_holds_new_and_fixed_array_index() {
         }
     ";
     let (prog, ir) = lower_and_ir(src, BuildMode::Debug, true).expect("lowers cleanly");
-    // Verify parameter range metadata (`{lo = 0 : index, hi = 2 : index}`) and `res_attrs` on `Type::Within` functions
+    // Verify parameter range metadata (`{lo = 0 : index, hi = 2 : index, noundef}`) and `res_attrs` on `Type::Within` functions
     assert!(
-        ir.contains("{lo = 0 : index, hi = 2 : index}"),
+        ir.contains("{lo = 0 : index, hi = 2 : index, noundef}"),
         "expected inline parameter range metadata for `usize within 0..3`:\n{ir}"
     );
     assert!(
-        ir.contains("res_attrs = [{lo = 1 : i32, hi = -1 : i32}]"),
+        ir.contains("res_attrs = [{lo = 1 : i32, hi = -1 : i32, noundef}]"),
         "expected res_attrs range metadata for `NonZero(u32)`:\n{ir}"
     );
     let vm = Vm::new();

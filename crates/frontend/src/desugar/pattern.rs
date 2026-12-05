@@ -202,12 +202,25 @@ impl<'a> Desugarer<'a> {
         let ty = self.side.ty(n).unwrap_or(self.unit());
         let mut stmts = Vec::new();
         let (subject, subject_ty) = self.subject(captures[0], &mut stmts)?;
+        let is_open_enum = matches!(
+            *self.s.types.get(subject_ty),
+            Type::Nominal { entity, .. }
+                if self.s.entities.get(entity).kind == crate::units::entity::EntityKind::Enum
+                    && matches!(
+                        self.s.entities.header(entity),
+                        Some(crate::types::header::Header::Enum(h)) if h.repr.contains(&self.s.common.open)
+                    )
+        );
         let id = self.enter(false, false);
         let result = (|| {
             let mut arms = SmallVec::<[CoreId; 8]>::new();
-            for arm in t.nodes(captures[1]).collect::<SmallVec<[NodeId; 4]>>() {
+            let arm_nodes: SmallVec<[NodeId; 4]> = t.nodes(captures[1]).collect();
+            let mut unconditional_last = false;
+            for (idx, &arm) in arm_nodes.iter().enumerate() {
                 let parts: SmallVec<[NodeId; 3]> = t.nodes(arm).collect();
                 let (p, guard, body) = (parts[0], parts[1], parts[2]);
+                let is_last = idx + 1 == arm_nodes.len();
+                let unguarded = t.kind(guard) == K::None;
                 let mut tests = Tests::default();
                 self.pattern(p, subject, subject_ty, &mut tests)?;
                 let mut inner = SmallVec::<[CoreId; 4]>::new();
@@ -222,7 +235,7 @@ impl<'a> Desugarer<'a> {
                     let pair = self.push_items(&[value, done]);
                     self.node(Kind::Block { stmts: pair, value: None }, self.unit(), arm)
                 };
-                let leave = if t.kind(guard) != K::None {
+                let leave = if !unguarded {
                     let g = self.expr(guard)?;
                     self.node(Kind::If { cond: g, then: leave, otherwise: None }, self.unit(), arm)
                 } else {
@@ -231,7 +244,18 @@ impl<'a> Desugarer<'a> {
                 inner.push(leave);
                 let inner_stmts = self.push_items(&inner);
                 let inner = self.node(Kind::Block { stmts: inner_stmts, value: None }, self.unit(), arm);
-                let arm_node = if tests.conds.is_empty() {
+                // The checker already proved `match` exhaustive: if execution reaches the final
+                // unguarded arm (on a closed type), its pattern is guaranteed to hold, so skip the
+                // redundant branch + `llvm.unreachable` (which otherwise turns into `@llvm.assume`).
+                let skip_test = tests.conds.is_empty()
+                    || (is_last
+                        && unguarded
+                        && !is_open_enum
+                        && !matches!(*self.s.types.get(subject_ty), Type::Error | Type::Deferred));
+                let arm_node = if skip_test {
+                    if is_last && unguarded {
+                        unconditional_last = true;
+                    }
                     inner
                 } else {
                     let cond = self.all(&tests.conds, arm);
@@ -239,8 +263,10 @@ impl<'a> Desugarer<'a> {
                 };
                 arms.push(arm_node);
             }
-            // every case is an arm's (the checker said it is exhaustive)
-            arms.push(self.node(Kind::Unreachable, self.unit(), n));
+            if !unconditional_last {
+                // every case is an arm's (the checker said it is exhaustive)
+                arms.push(self.node(Kind::Unreachable, self.unit(), n));
+            }
             let arms_stmts = self.push_items(&arms);
             Ok::<_, String>(self.node(Kind::Block { stmts: arms_stmts, value: None }, self.unit(), n))
         })();

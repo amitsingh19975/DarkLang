@@ -9,7 +9,7 @@
 //! - `TaggedFlat` (per-variant `tag`-at-0 flattened structs packed into union storage)
 
 use dark_lang_dil::builder::prelude::*;
-use dark_lang_dil::parser::ir::types::{Dim, StructLayout, Type as Ir, VecDim};
+use dark_lang_dil::parser::ir::types::{StructLayout, Type as Ir};
 use smallvec::SmallVec;
 
 use super::expr::tuple_field_name;
@@ -250,7 +250,7 @@ impl FnCx<'_> {
                         _ => SmallVec::new(),
                     };
                     for fty in field_tys {
-                        fields.push(self.zero_value(b, fty));
+                        fields.push(self.poison_value(b, fty));
                     }
                 }
                 Ok(Some(b.struct_make(enum_ty, &fields)))
@@ -268,7 +268,7 @@ impl FnCx<'_> {
                         };
                         self.pun(b, p, storage)
                     }
-                    None => self.zero_value(b, storage),
+                    None => self.poison_value(b, storage),
                 };
                 Ok(Some(b.struct_make(enum_ty, &[tag, stored])))
             }
@@ -476,7 +476,7 @@ impl FnCx<'_> {
         b.struct_make(payload_ty, &rebuilt)
     }
 
-    /// Builds a unit-variant value of `cur_ty` placing `leaf` at `path` and deterministic zeros in sibling fields.
+    /// Builds a unit-variant value of `cur_ty` placing `leaf` at `path` and `ub.poison` in unused sibling fields.
     fn build_niche_struct(&self, b: &mut Builder, cur_ty: Ty, path: &[NicheStep], leaf: Value) -> Value {
         let Some((first, rest)) = path.split_first() else {
             return leaf;
@@ -490,72 +490,21 @@ impl FnCx<'_> {
             if i == first.index {
                 vals.push(self.build_niche_struct(b, fty, rest, leaf));
             } else {
-                vals.push(self.zero_value(b, fty));
+                vals.push(self.poison_value(b, fty));
             }
         }
         b.struct_make(cur_ty, &vals)
     }
 
-    /// Builds a deterministic zero SSA value of any concrete DIL type `ty` (for uninitialized sibling fields of unit variants).
-    pub(super) fn zero_value(&self, b: &mut Builder, ty: Ty) -> Value {
-        let ir_ty = match self.s.vm.context().get_type(ty.ir()).cloned() {
-            Some(t) => t,
-            None => return Value::POISON,
-        };
-        match ir_ty {
-            Ir::Integer(_) | Ir::Signed(_) | Ir::Unsigned(_) | Ir::Index => b.const_int(ty, 0),
-            Ir::Float(_) => b.const_float(ty, 0.0),
-            Ir::Ptr => b
-                .op("llvm.mlir.zero")
-                .result(ty)
-                .build()
-                .iter()
-                .next()
-                .copied()
-                .unwrap_or(Value::POISON),
-            Ir::Struct { fields, .. } => {
-                let vals: SmallVec<[Value; 4]> = fields.iter().map(|f| self.zero_value(b, Ty::from_ir(f.ty))).collect();
-                b.struct_make(ty, &vals)
-            }
-            Ir::Array { elem, len: Dim::Fixed(n) } => {
-                let elem_z = self.zero_value(b, Ty::from_ir(elem));
-                let vals: Vec<Value> = std::iter::repeat_n(elem_z, n as usize).collect();
-                b.op("array.make")
-                    .operands(&vals)
-                    .result(ty)
-                    .build()
-                    .iter()
-                    .next()
-                    .copied()
-                    .unwrap_or(Value::POISON)
-            }
-            Ir::Vector { elem, dims } => {
-                let mut lanes = 1usize;
-                for d in dims {
-                    if let VecDim::Fixed(k) = d {
-                        lanes = lanes.saturating_mul(k as usize);
-                    }
-                }
-                let elem_z = self.zero_value(b, Ty::from_ir(elem));
-                let vals: Vec<Value> = std::iter::repeat_n(elem_z, lanes).collect();
-                b.op("vector.from_elements")
-                    .operands(&vals)
-                    .result(ty)
-                    .build()
-                    .iter()
-                    .next()
-                    .copied()
-                    .unwrap_or(Value::POISON)
-            }
-            _ => b
-                .op("llvm.mlir.zero")
-                .result(ty)
-                .build()
-                .iter()
-                .next()
-                .copied()
-                .unwrap_or(Value::POISON),
-        }
+    /// Emits `ub.poison : ty` for inactive payload fields of unit enum variants so LLVM leaves dead payload registers untouched.
+    pub(super) fn poison_value(&self, b: &mut Builder, ty: Ty) -> Value {
+        b.op("ub.poison")
+            .result(ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .unwrap_or(Value::POISON)
     }
 
     /// `v` read as `to` (the same bytes): through the scratch slot of the larger of the two.

@@ -1090,6 +1090,109 @@ impl<'a> Sizer<'a> {
         }
         Ok(total)
     }
+
+    /// Computes LLVM scalar metadata (`range`, `nonnull`, `noundef`) for a by-value parameter or return of frontend type `ty`
+    /// lowered to DIL type `ir_ty`.
+    ///
+    /// Never sets `noundef` on aggregate structs/arrays or `TaggedFlat` enums that may carry `ub.poison` dead payload bytes.
+    pub fn scalar_hints(&self, ty: TypeId, ir_ty: IrType) -> ScalarHints {
+        let ir_kind = self.ctx.get_type(ir_ty).cloned();
+        let ir_bits = match ir_kind {
+            Some(Ir::Integer(b)) => b,
+            Some(Ir::Index) => self.rules.pointer_width,
+            _ => 0,
+        };
+        let niche_range = |n: &Niche| -> Option<(u128, u128, u32)> {
+            if !n.path.is_empty() || n.is_ptr || n.count == 0 || n.storage_bits != ir_bits || !(1..=64).contains(&ir_bits) {
+                return None;
+            }
+            let mask = if ir_bits == 64 { u64::MAX as u128 } else { (1u128 << ir_bits) - 1 };
+            let lo = n.start.wrapping_add(n.count) & mask;
+            let hi = n.start.wrapping_sub(1) & mask;
+            Some((lo, hi, ir_bits))
+        };
+        match self.s.types.get(ty).clone() {
+            Type::Within { .. } => {
+                let range = crate::types::ty::within_range(self.s, ty)
+                    .and_then(|(_, r, _)| (!r.is_full() && r.bits == ir_bits && (1..=64).contains(&r.bits)).then_some((r.lo, r.hi, r.bits)));
+                ScalarHints { range, nonnull: false, noundef: ir_bits > 0 }
+            }
+            Type::Ptr { .. } => {
+                let is_ptr = matches!(ir_kind, Some(Ir::Ptr));
+                ScalarHints { range: None, nonnull: is_ptr, noundef: is_ptr }
+            }
+            Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Mask { lanes: 1 } => {
+                ScalarHints { range: None, nonnull: false, noundef: ir_bits > 0 }
+            }
+            Type::Float { lanes: 1, .. } => {
+                ScalarHints { range: None, nonnull: false, noundef: matches!(ir_kind, Some(Ir::Float(_))) }
+            }
+            Type::Nominal { entity, args } => {
+                let kind = self.s.entities.get(entity).kind;
+                let Some(header) = self.s.entities.header(entity) else {
+                    return ScalarHints::default();
+                };
+                match (kind, header) {
+                    (EntityKind::Enum, Header::Enum(_)) => {
+                        let Ok(el) = self.enum_layout(entity, &args) else {
+                            return ScalarHints::default();
+                        };
+                        match el {
+                            EnumLayout::UnitTag { .. } => {
+                                let range = self.niche_of(ty).ok().flatten().and_then(|n| niche_range(&n));
+                                ScalarHints { range, nonnull: false, noundef: ir_bits > 0 }
+                            }
+                            EnumLayout::Niche { niche, .. } if niche.path.is_empty() => {
+                                if niche.is_ptr {
+                                    ScalarHints {
+                                        range: None,
+                                        nonnull: false,
+                                        noundef: matches!(ir_kind, Some(Ir::Ptr)),
+                                    }
+                                } else {
+                                    let range = self.niche_of(ty).ok().flatten().and_then(|n| niche_range(&n));
+                                    ScalarHints { range, nonnull: false, noundef: ir_bits > 0 }
+                                }
+                            }
+                            EnumLayout::SingleVariant { payload_tys, .. } if payload_tys.len() == 1 => {
+                                self.scalar_hints(payload_tys[0], ir_ty)
+                            }
+                            _ => ScalarHints::default(),
+                        }
+                    }
+                    (EntityKind::Struct, Header::Record(h)) if h.repr.contains(&self.s.common.transparent) => {
+                        let Ok(resolved) = self.s.resolve_record_fields_cached(self.stages, entity, &args, h) else {
+                            return ScalarHints::default();
+                        };
+                        let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, &args);
+                        for f in resolved.iter().filter(|f| !f.compile_time) {
+                            let fty = sub(f.ty);
+                            if let Ok(fir) = self.ir(fty)
+                                && let Some(fl) = layout_for(self.rules, self.ctx, fir)
+                                && !(fl.size == 0 && fl.align == 1)
+                            {
+                                return self.scalar_hints(fty, ir_ty);
+                            }
+                        }
+                        ScalarHints::default()
+                    }
+                    _ => ScalarHints::default(),
+                }
+            }
+            _ => ScalarHints::default(),
+        }
+    }
+}
+
+/// LLVM scalar parameter/return metadata derived from a frontend type's layout and niches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScalarHints {
+    /// Tightest cyclic unsigned bit-pattern range `(lo, hi, bits)` when strictly narrower than `2^bits`.
+    pub range: Option<(u128, u128, u32)>,
+    /// True when the scalar value is a non-null pointer (`Ptr(T)` or transparent/single-variant wrapper).
+    pub nonnull: bool,
+    /// True when every bit of the scalar value is always defined (never `ub.poison` padding/dead payload).
+    pub noundef: bool,
 }
 
 /// Why a key path's runtime byte offset couldn't be computed.

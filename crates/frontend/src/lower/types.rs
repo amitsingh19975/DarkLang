@@ -247,12 +247,16 @@ impl<'a> FnCx<'a> {
 
     /// Per-parameter LLVM optimization attributes (`arg_attrs`) for pointer-passed Dark parameters:
     /// - `in` / `Default` (`!llvm.ptr`): `{readonly, nocapture}` (omitting `nocapture` if the function returns a pointer projection)
-    /// - `inout` / `out` (`!llvm.ptr`): `{noalias, nocapture}` (omitting `nocapture` if the function returns a pointer projection)
-    /// - `move` (`!llvm.ptr`): `{noalias, nocapture}`
+    /// - `in` / default (`!llvm.ptr`): `{readonly, nocapture, nonnull, noundef}` (omitting `nocapture` if returning a pointer)
+    /// - `inout` / `out` (`!llvm.ptr`): `{noalias, nocapture, nonnull, noundef}`
+    /// - `move` (`!llvm.ptr`): `{noalias, nocapture, nonnull, noundef}`
+    /// - by-value scalars: `{lo, hi}` range metadata (for `Within`, closed `UnitTag` enums, scalar `Niche` enums),
+    ///   `nonnull` (for non-null `Ptr(T)`), and `noundef` (for always-defined scalars, never aggregates with `ub.poison` payloads).
     pub(super) fn param_arg_attrs(&self, params: &[Option<Ty>]) -> Option<dark_lang_dil::builder::prelude::Attr> {
         use crate::types::header::Mode;
         use dark_lang_dil::builder::prelude::Attr;
         let returns_ptr = self.returns_ptr();
+        let sizer = Sizer::eager(self.s, self.stages);
         let mut entries: Vec<Attr> = Vec::new();
         let mut any = false;
         for (i, (p, t)) in self.h.params.iter().zip(params.iter()).enumerate() {
@@ -261,7 +265,7 @@ impl<'a> FnCx<'a> {
             };
             if self.param_by_ptr(i as u16) {
                 any = true;
-                let attrs = match p.mode {
+                let mut attrs = match p.mode {
                     Mode::Default | Mode::In => {
                         if returns_ptr {
                             vec![("readonly", Attr::Unit)]
@@ -278,18 +282,28 @@ impl<'a> FnCx<'a> {
                     }
                     Mode::Move => vec![("noalias", Attr::Unit), ("nocapture", Attr::Unit)],
                 };
+                attrs.push(("nonnull", Attr::Unit));
+                attrs.push(("noundef", Attr::Unit));
                 entries.push(Attr::dict(attrs));
-            } else if let Ok(pty) = self.solve(p.ty, i)
-                && let Some((_, range, _)) = crate::types::ty::within_range(self.s, pty)
-                && !range.is_full()
-            {
-                any = true;
-                let lo = crate::types::ty::pattern_to_i128(range.lo, range.bits, true);
-                let hi = crate::types::ty::pattern_to_i128(range.hi, range.bits, true);
-                entries.push(Attr::dict(vec![
-                    ("lo", Attr::int_of(ir_ty, lo)),
-                    ("hi", Attr::int_of(ir_ty, hi)),
-                ]));
+            } else if let Ok(pty) = self.solve(p.ty, i) {
+                let hints = sizer.scalar_hints(pty, ir_ty.ir());
+                let mut attrs: Vec<(&str, Attr)> = Vec::new();
+                if let Some((lo_u, hi_u, bits)) = hints.range {
+                    let lo = crate::types::ty::pattern_to_i128(lo_u, bits, true);
+                    let hi = crate::types::ty::pattern_to_i128(hi_u, bits, true);
+                    attrs.push(("lo", Attr::int_of(ir_ty, lo)));
+                    attrs.push(("hi", Attr::int_of(ir_ty, hi)));
+                }
+                if hints.nonnull {
+                    attrs.push(("nonnull", Attr::Unit));
+                }
+                if hints.noundef {
+                    attrs.push(("noundef", Attr::Unit));
+                }
+                if !attrs.is_empty() {
+                    any = true;
+                }
+                entries.push(Attr::dict(attrs));
             } else {
                 entries.push(Attr::dict(Vec::<(&str, Attr)>::new()));
             }
@@ -297,24 +311,33 @@ impl<'a> FnCx<'a> {
         any.then_some(Attr::List(entries))
     }
 
-    /// Return-value range metadata (`res_attrs`) when a function returns a scalar `Type::Within` by value.
+    /// Return-value metadata (`res_attrs`): range (`lo`/`hi`), `nonnull`, and `noundef` for scalar returns (and `nonnull`/`noundef` for reference returns).
     pub(super) fn result_res_attrs(&self, result: Option<Ty>) -> Option<dark_lang_dil::builder::prelude::Attr> {
         use dark_lang_dil::builder::prelude::Attr;
-        if self.returns_ptr() {
-            return None;
-        }
         let ir_ty = result?;
-        let rty = self.solve(self.h.result?, self.h.params.len()).ok()?;
-        let (_, range, _) = crate::types::ty::within_range(self.s, rty)?;
-        if range.is_full() {
-            return None;
+        if self.returns_ptr() {
+            return Some(Attr::List(vec![Attr::dict(vec![
+                ("nonnull", Attr::Unit),
+                ("noundef", Attr::Unit),
+            ])]));
         }
-        let lo = crate::types::ty::pattern_to_i128(range.lo, range.bits, true);
-        let hi = crate::types::ty::pattern_to_i128(range.hi, range.bits, true);
-        Some(Attr::List(vec![Attr::dict(vec![
-            ("lo", Attr::int_of(ir_ty, lo)),
-            ("hi", Attr::int_of(ir_ty, hi)),
-        ])]))
+        let rty = self.solve(self.h.result?, self.h.params.len()).ok()?;
+        let sizer = Sizer::eager(self.s, self.stages);
+        let hints = sizer.scalar_hints(rty, ir_ty.ir());
+        let mut attrs: Vec<(&str, Attr)> = Vec::new();
+        if let Some((lo_u, hi_u, bits)) = hints.range {
+            let lo = crate::types::ty::pattern_to_i128(lo_u, bits, true);
+            let hi = crate::types::ty::pattern_to_i128(hi_u, bits, true);
+            attrs.push(("lo", Attr::int_of(ir_ty, lo)));
+            attrs.push(("hi", Attr::int_of(ir_ty, hi)));
+        }
+        if hints.nonnull {
+            attrs.push(("nonnull", Attr::Unit));
+        }
+        if hints.noundef {
+            attrs.push(("noundef", Attr::Unit));
+        }
+        (!attrs.is_empty()).then_some(Attr::List(vec![Attr::dict(attrs)]))
     }
 
     /// Parameter `i`'s type: a binder's, a dependent type folded with the parameters before it, or as written.

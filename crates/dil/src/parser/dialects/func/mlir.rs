@@ -132,28 +132,42 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
         _ => Vec::new(),
     };
     let mut pointer_hints: Vec<MlirAttr> = Vec::new();
+    let mut value_hints: Vec<MlirAttr> = Vec::new();
     if let Some(MlirAttr::Ir(AttrValue::List(entries, _))) = attrs.get("arg_attrs").cloned() {
         let mut start = 0usize;
         for (i, entry) in entries.iter().enumerate() {
             let (width, accessed) = inputs
                 .get(i)
                 .map_or((1, None), |t| expansion(ctx, module, *t));
-            if let (AttrValue::Dict(items, _), Some(at)) = (entry, accessed) {
-                let hints: Vec<MlirAttr> = items
-                    .iter()
-                    .filter(|(k, _)| HINTS.contains(&module.get_string(*k)))
-                    .map(|(k, _)| MlirAttr::Str(format!("llvm.{}", module.get_string(*k))))
-                    .collect();
-                if !hints.is_empty() {
-                    let mut entry = vec![MlirAttr::Int((start + at) as i64, None)];
-                    entry.extend(hints);
-                    pointer_hints.push(MlirAttr::Array(entry));
+            if let AttrValue::Dict(items, _) = entry {
+                if let Some(at) = accessed {
+                    let hints: Vec<MlirAttr> = items
+                        .iter()
+                        .filter(|(k, _)| HINTS.contains(&module.get_string(*k)))
+                        .map(|(k, _)| MlirAttr::Str(format!("llvm.{}", module.get_string(*k))))
+                        .collect();
+                    if !hints.is_empty() {
+                        let mut entry = vec![MlirAttr::Int((start + at) as i64, None)];
+                        entry.extend(hints);
+                        pointer_hints.push(MlirAttr::Array(entry));
+                    }
+                } else if width == 1 {
+                    let hints: Vec<MlirAttr> = items
+                        .iter()
+                        .filter(|(k, _)| module.get_string(*k) == "noundef")
+                        .map(|(k, _)| MlirAttr::Str(format!("llvm.{}", module.get_string(*k))))
+                        .collect();
+                    if !hints.is_empty() {
+                        let mut entry = vec![MlirAttr::Int((start + 1) as i64, None)];
+                        entry.extend(hints);
+                        value_hints.push(MlirAttr::Array(entry));
+                    }
                 }
             }
             start += width;
         }
     }
-    // a range on a parameter or on the result, for LLVM
+    // a range (and return value hints) on a parameter or on the result, for LLVM
     let outputs = match attrs.get("function_type") {
         Some(MlirAttr::Ir(AttrValue::Type(ty, _))) => match ctx.get_type(ty.base()) {
             Some(Type::Func(sig)) => sig.outputs.to_vec(),
@@ -174,6 +188,24 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
     if let Some(MlirAttr::Ir(AttrValue::List(entries, _))) = attrs.get("res_attrs").cloned() {
         if let ([entry], [ty]) = (&entries[..], &outputs[..]) {
             range_hints.extend(range_hint(ctx, module, entry, *ty, 0));
+            let (width, accessed) = expansion(ctx, module, *ty);
+            if width == 1
+                && let AttrValue::Dict(items, _) = entry
+            {
+                let hints: Vec<MlirAttr> = items
+                    .iter()
+                    .filter(|(k, _)| {
+                        let name = module.get_string(*k);
+                        name == "noundef" || (accessed.is_some() && name == "nonnull")
+                    })
+                    .map(|(k, _)| MlirAttr::Str(format!("llvm.{}", module.get_string(*k))))
+                    .collect();
+                if !hints.is_empty() {
+                    let mut out = vec![MlirAttr::Int(0, None)];
+                    out.extend(hints);
+                    value_hints.push(MlirAttr::Array(out));
+                }
+            }
         }
     }
     if !range_hints.is_empty() {
@@ -184,6 +216,9 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
     attrs.take("res_attrs");
     if !pointer_hints.is_empty() {
         attrs.set("dark.pointer_hints", MlirAttr::Array(pointer_hints));
+    }
+    if !value_hints.is_empty() {
+        attrs.set("dark.value_hints", MlirAttr::Array(value_hints));
     }
     // purity: what the function does to memory
     let mut has_memory = false;

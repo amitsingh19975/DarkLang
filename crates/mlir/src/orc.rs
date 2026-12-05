@@ -57,6 +57,8 @@ struct Facts {
     name: String,
     /// `(argument, hints)`: the position in LLVM's argument list and the hints (`llvm.noalias`, ...) of the pointer there.
     pointers: Vec<(u32, Vec<String>)>,
+    /// `(index, hints)`: LLVM attribute index (`0` = return value, `1..` = parameters) and value hints (`llvm.noundef`, `llvm.nonnull`).
+    values: Vec<(u32, Vec<String>)>,
     /// `memory(...)`: `0` none, `1` reads through its arguments.
     memory: Option<u64>,
     /// `(index, bits, lower, upper)`: the `range` of the result (index 0) or of a parameter (1 and up).
@@ -128,6 +130,40 @@ fn facts_of(module: &Module) -> Vec<Facts> {
                 pointers.push((argument, hints));
             }
         }
+        let mut values = Vec::new();
+        if let Some(list) = f
+            .attribute("dark.value_hints")
+            .ok()
+            .and_then(|a| ArrayAttribute::try_from(a).ok())
+        {
+            for i in 0..list.len() {
+                let Some(entry) = list
+                    .element(i)
+                    .ok()
+                    .and_then(|e| ArrayAttribute::try_from(e).ok())
+                else {
+                    continue;
+                };
+                let Some(index) = entry
+                    .element(0)
+                    .ok()
+                    .and_then(|e| IntegerAttribute::try_from(e).ok())
+                    .and_then(|a| u32::try_from(a.value()).ok())
+                else {
+                    continue;
+                };
+                let hints = (1..entry.len())
+                    .filter_map(|j| {
+                        entry
+                            .element(j)
+                            .ok()
+                            .and_then(|e| StringAttribute::try_from(e).ok())
+                            .map(|s| s.value().to_owned())
+                    })
+                    .collect();
+                values.push((index, hints));
+            }
+        }
         let mut ranges = Vec::new();
         if let Some(list) = f.attribute("dark.range_hints").ok().and_then(|a| ArrayAttribute::try_from(a).ok()) {
             for i in 0..list.len() {
@@ -150,10 +186,11 @@ fn facts_of(module: &Module) -> Vec<Facts> {
             .ok()
             .and_then(|a| StringAttribute::try_from(a).ok())
             .is_some_and(|s| s.value() == "private");
-        if memory.is_some() || !pointers.is_empty() || !ranges.is_empty() || cc.is_some() || private {
+        if memory.is_some() || !pointers.is_empty() || !values.is_empty() || !ranges.is_empty() || cc.is_some() || private {
             out.push(Facts {
                 name,
                 pointers,
+                values,
                 memory,
                 ranges,
                 cc,
@@ -209,6 +246,18 @@ unsafe fn apply_facts(context: LLVMContextRef, ir: LLVMModuleRef, facts: &[Facts
                 };
                 if let Some(attribute) = attribute {
                     unsafe { LLVMAddAttributeAtIndex(function, argument + 1, attribute) };
+                }
+            }
+        }
+        for (index, hints) in &fact.values {
+            for hint in hints {
+                let attribute = match hint.as_str() {
+                    "llvm.nonnull" => enumeration("nonnull", 0),
+                    "llvm.noundef" => enumeration("noundef", 0),
+                    _ => None,
+                };
+                if let Some(attribute) = attribute {
+                    unsafe { LLVMAddAttributeAtIndex(function, *index, attribute) };
                 }
             }
         }

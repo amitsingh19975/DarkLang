@@ -234,14 +234,22 @@ mod tests {
     }
 }
 
-/// The zero of a type, for a value that has none to give (`ub.poison`): an integer, a float, a pointer, or a struct or a vector of those.
+/// The zero of a type, for a value that has none to give (`ub.poison`): an integer, a float, a pointer, or a struct, array, or vector of those.
 pub fn zero_value(ctx: &Context, ty: TypeId, index_bits: u32) -> Result<Value, String> {
-    use crate::parser::ir::types::{Type, VecDim};
+    use crate::parser::ir::types::{Dim, Type, VecDim};
     use std::sync::Arc;
     let base = ty.base();
     match ctx.get_type(base).cloned() {
-        Some(Type::Integer(bits)) if bits > 64 => Ok(Value::Wide(Arc::new(Integer::new()))),
-        Some(Type::Integer(_) | Type::Index | Type::Ptr) => {
+        Some(Type::Integer(bits) | Type::Signed(bits) | Type::Unsigned(bits)) if bits > 64 => {
+            Ok(Value::Wide(Arc::new(Integer::new())))
+        }
+        Some(
+            Type::Integer(_)
+            | Type::Signed(_)
+            | Type::Unsigned(_)
+            | Type::Index
+            | Type::Ptr,
+        ) => {
             let _ = index_bits;
             Ok(Value::Int(0))
         }
@@ -261,6 +269,13 @@ pub fn zero_value(ctx: &Context, ty: TypeId, index_bits: u32) -> Result<Value, S
                 .map(|f| zero_value(ctx, f.ty, index_bits))
                 .collect::<Result<Vec<_>, _>>()?,
         ))),
+        Some(Type::Array {
+            elem,
+            len: Dim::Fixed(n),
+        }) => {
+            let item = zero_value(ctx, elem, index_bits)?;
+            Ok(Value::Struct(Arc::new(vec![item; n as usize])))
+        }
         Some(Type::Vector { elem, dims }) => match dims[..] {
             [VecDim::Fixed(n)] => {
                 let lane = zero_value(ctx, elem, index_bits)?;

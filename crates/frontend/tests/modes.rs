@@ -135,23 +135,23 @@ main :: fn() -> i64 {
         .find(|l| l.starts_with("func.func") && l.contains("readBig$"))
         .expect("readBig in IR");
     assert!(
-        read_big_line.contains("%b: !llvm.ptr {readonly, nocapture}"),
-        "expected `readBig` (32 B) to pass by `!llvm.ptr {{readonly, nocapture}}`, got:\n{read_big_line}"
+        read_big_line.contains("%b: !llvm.ptr {readonly, nocapture, nonnull, noundef}"),
+        "expected `readBig` (32 B) to pass by `!llvm.ptr {{readonly, nocapture, nonnull, noundef}}`, got:\n{read_big_line}"
     );
     let take_big_line = ir
         .lines()
         .find(|l| l.starts_with("func.func") && l.contains("takeBig$"))
         .expect("takeBig in IR");
     assert!(
-        take_big_line.contains("%b: !llvm.ptr {noalias, nocapture}"),
-        "expected `takeBig` (32 B) to pass by `!llvm.ptr {{noalias, nocapture}}`, got:\n{take_big_line}"
+        take_big_line.contains("%b: !llvm.ptr {noalias, nocapture, nonnull, noundef}"),
+        "expected `takeBig` (32 B) to pass by `!llvm.ptr {{noalias, nocapture, nonnull, noundef}}`, got:\n{take_big_line}"
     );
 
-    // 3. Monomorphized `firstField`: one instance takes SSA struct (Small), one takes `!llvm.ptr {readonly, nocapture}` (Big).
+    // 3. Monomorphized `firstField`: one instance takes SSA struct (Small), one takes `!llvm.ptr {readonly, nocapture, nonnull, noundef}` (Big).
     let ff_lines: Vec<&str> = ir.lines().filter(|l| l.starts_with("func.func") && l.contains("firstField$")).collect();
     assert_eq!(ff_lines.len(), 2, "expected 2 monomorphized instances of firstField, got:\n{ff_lines:?}");
     assert!(ff_lines.iter().any(|l| l.contains("struct<") && !l.contains("!llvm.ptr")));
-    assert!(ff_lines.iter().any(|l| l.contains("!llvm.ptr {readonly, nocapture}")));
+    assert!(ff_lines.iter().any(|l| l.contains("!llvm.ptr {readonly, nocapture, nonnull, noundef}")));
 }
 
 #[test]
@@ -205,16 +205,16 @@ main :: fn() -> i64 {
         .find(|l| l.starts_with("func.func") && l.contains("initScalar$"))
         .expect("initScalar in IR");
     assert!(
-        init_scalar_line.contains("%dst: !llvm.ptr {noalias, nocapture}"),
-        "expected `out` param to lower to `!llvm.ptr {{noalias, nocapture}}`, got:\n{init_scalar_line}"
+        init_scalar_line.contains("%dst: !llvm.ptr {noalias, nocapture, nonnull, noundef}"),
+        "expected `out` param to lower to `!llvm.ptr {{noalias, nocapture, nonnull, noundef}}`, got:\n{init_scalar_line}"
     );
     let init_big_line = ir
         .lines()
         .find(|l| l.starts_with("func.func") && l.contains("initBig$"))
         .expect("initBig in IR");
     assert!(
-        init_big_line.contains("%dst: !llvm.ptr {noalias, nocapture}"),
-        "expected large `out` param to lower to `!llvm.ptr {{noalias, nocapture}}`, got:\n{init_big_line}"
+        init_big_line.contains("%dst: !llvm.ptr {noalias, nocapture, nonnull, noundef}"),
+        "expected large `out` param to lower to `!llvm.ptr {{noalias, nocapture, nonnull, noundef}}`, got:\n{init_big_line}"
     );
 }
 
@@ -334,8 +334,8 @@ main :: fn() -> i64 {
         .find(|l| l.starts_with("func.func") && l.contains("index$") && l.contains("-> !llvm.ptr"))
         .expect("expected large `-> in Big` projection returning `!llvm.ptr`");
     assert!(
-        big_idx.contains("{readonly}") && !big_idx.contains("nocapture"),
-        "expected `-> in Big` projection to mark `%self` `{{readonly}}` without `nocapture`, got:\n{big_idx}"
+        big_idx.contains("{readonly, nonnull, noundef}") && !big_idx.contains("nocapture"),
+        "expected `-> in Big` projection to mark `%self` `{{readonly, nonnull, noundef}}` without `nocapture`, got:\n{big_idx}"
     );
 }
 

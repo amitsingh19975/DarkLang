@@ -544,6 +544,17 @@ mod hints {
     }
 
     #[test]
+    fn scalar_noundef_and_return_nonnull_hints_reach_llvm() {
+        let text = ir(
+            "func.func @f(%x: i8 {lo = 0, hi = 4, noundef}, %p: !llvm.ptr {nonnull, noundef}) -> !llvm.ptr attributes {res_attrs = [{nonnull, noundef}]} {\n func.return %p : !llvm.ptr\n}",
+        );
+        let f = line(&text, "f");
+        assert!(f.contains("noundef nonnull ptr @f("), "{f}");
+        assert!(f.contains("noundef range(i8 0, 5) %0"), "{f}");
+        assert!(f.contains("ptr nonnull noundef %1") || f.contains("ptr noundef nonnull %1"), "{f}");
+    }
+
+    #[test]
     fn a_pure_function_has_no_effects_on_memory_but_what_it_reads() {
         let text = ir(
             "func.func @twice(%x: i64) -> i64 attributes {pure} {\n %y = arith.addi %x, %x : i64\n func.return %y : i64\n}\n\

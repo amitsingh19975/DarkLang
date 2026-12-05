@@ -152,7 +152,7 @@ fn a_function_of_only_ir_is_always_inlined() {
     let (built, _) = lowered("twice :: fn(x: i32) -> i32 = x + x\nmain :: fn() -> i32 = twice(21)\n").expect("lowers");
     let text = built.text();
     let header = |name: &str| text.lines().find(|l| l.starts_with(&format!("func.func @\"{name}"))).unwrap_or_default().to_owned();
-    assert!(header("_$").contains("attributes {inline}"), "{text}");
+    assert!(header("_$").contains("inline}") || header("_$").contains("inline,"), "{text}");
     assert!(!header("twice$").contains("inline"), "{text}");
 }
 
@@ -229,7 +229,7 @@ main :: fn() -> i32 = helper()
     )
     .expect("lowers naked with frontend code");
     let text = built.text();
-    assert!(text.contains("func.func @\"__start_call\"() -> i32 attributes {cc = \"naked\"}"), "{text}");
+    assert!(text.contains("func.func @\"__start_call\"() -> i32 attributes {") && text.contains("cc = \"naked\""), "{text}");
     let vm = Vm::new();
     vm.set_leak_report(false);
     vm.add_built(&built).expect("loads naked frontend fn into VM");
@@ -246,8 +246,8 @@ main :: fn() -> i32 = f1() + f2()
     )
     .expect("lowers CallingConvention enum forms");
     let text = built.text();
-    assert!(text.contains("func.func @c_qual() -> i32 attributes {cc = \"c\"}"), "{text}");
-    assert!(text.contains("func.func @c_ct() -> i32 attributes {cc = \"c\"}"), "{text}");
+    assert!(text.contains("func.func @c_qual() -> i32 attributes {") && text.contains("cc = \"c\""), "{text}");
+    assert!(text.contains("func.func @c_ct() -> i32 attributes {") && text.contains("cc = \"c\""), "{text}");
     let vm = Vm::new();
     vm.set_leak_report(false);
     vm.add_built(&built).expect("loads");
@@ -347,7 +347,7 @@ main :: fn() -> i32 = safe(-42)
     .expect("lowers @noexit");
     let text = built.text();
     assert!(text.contains("symbol = \"abs\", noexit}"), "{text}");
-    assert!(text.contains("func.func @safe_fn") && text.contains("attributes {noexit}"), "{text}");
+    assert!(text.contains("func.func @safe_fn") && (text.contains("noexit}") || text.contains("noexit,")), "{text}");
     assert!(!dark_lang_dil::vm::isolate::needs_subprocess_module(&built.ctx, &built.module));
 
     let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
@@ -424,7 +424,7 @@ fn a_compile_time_type_argument_makes_an_instance() {
     let text = built.text();
     let tos = text.lines().filter(|l| l.starts_with("func.func @\"to$")).count();
     assert_eq!(tos, 2, "{text}");
-    assert!(text.contains("(%self: i32) -> i64"), "{text}");
+    assert!(text.contains("(%self: i32 {noundef}) -> i64"), "{text}");
     assert_eq!(run("main :: fn(x: i32) -> i64 = x.to(i64) + x.wrapTo(u8).to(i64)\n", &[Value::Int(300)]), Ok(Value::Int(300 + 44)));
 }
 
@@ -2260,7 +2260,7 @@ main :: fn() -> i64 {
     assert_eq!(sizer.entity(pinned_ent).unwrap().size, 0, "Pinned must be 0 bytes");
     let ir_text = built.text();
     assert!(
-        ir_text.contains("calleeRelRead") && ir_text.contains("(%r: !llvm.ptr {readonly, nocapture}) -> i32"),
+        ir_text.contains("calleeRelRead") && ir_text.contains("(%r: !llvm.ptr {readonly, nocapture, nonnull, noundef}) -> i32"),
         "expected `calleeRelRead` to take `!llvm.ptr` for 4-byte `RelPtr(i32)`, got:\n{ir_text}"
     );
     assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
