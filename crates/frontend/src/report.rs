@@ -6,7 +6,7 @@ use dark_lang_diagnostics::basic::{DiagnosticBuilder, Fix};
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
     AmbiguousName, BadArguments, ExportArguments, ExportGeneric, ExportName, ExternArguments, ExternBody, ExternLibrary, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
-    PinnedCopyConflict, SomeNeedsBound, TooDeep, TraitParamNeedsSome, UnknownBuilder, UnknownName,
+    PinnedCopyConflict, SomeNeedsBound, TooDeep, TraitParamNeedsSome, UnexpectedTraitMember, UnknownBuilder, UnknownName,
 };
 use dark_lang_diagnostics::span::Span;
 
@@ -162,5 +162,8 @@ pub fn fold_report<'e>(
                 .fix(fix)
         }
         FoldProblem::SomeNeedsBound { ty } => emitter.error(at, SomeNeedsBound::diag(ty)),
+        FoldProblem::UnexpectedTraitMember { detail, help } => {
+            emitter.error(at, UnexpectedTraitMember::diag(detail)).help(help.clone())
+        }
     }
 }

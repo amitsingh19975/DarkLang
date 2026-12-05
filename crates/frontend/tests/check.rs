@@ -1300,6 +1300,172 @@ extend V: Owned { }
     assert!(report.contains("`Wide`") && report.contains("a `@drop` function"), "{report}");
 }
 
+/// Trait conformance `extend T: Tr { ... }` blocks are strictly constrained to the methods, functions,
+/// associated types, associated values, operators, and `@drop` hooks declared by `Tr` (and its supertraits):
+/// extra methods, functions, associated types, associated values, variables, operators, duplicates, or kind
+/// mismatches are rejected with `E335`, while inherent `extend T { ... }` blocks remain unconstrained.
+#[test]
+fn trait_extend_rejects_extra_methods_assoc_types_and_values() {
+    let valid = r#"
+Show :: trait {
+    Elem: type
+    Rank: usize
+    show :: fn(self) -> i32
+    describe :: fn(self) -> i32 { return self.show() }
+}
+Eq :: trait {
+    eq :: fn(self, other: Self) -> bool
+}
+Hash :: trait {
+    hash :: fn(self) -> i32
+}
+Ord :: trait: Eq, Hash {
+    less :: fn(self, other: Self) -> bool
+}
+Marker :: trait {}
+Owned :: fn.trait(r: Requires($T)) {
+    r.hasDrop()
+}
+
+Good :: struct { x: i32 }
+extend Good {
+    helper :: fn(self) -> i32 = self.x
+    ExtraAssoc :: i32
+    EXTRA_VAL :: 7
+}
+extend Good: Show {
+    Elem :: i32
+    Rank :: 1
+    show :: fn(self) -> i32 = self.x
+    describe :: fn(self) -> i32 = self.x
+}
+extend Good: Ord {
+    eq :: fn(self, other: Self) -> bool = true
+    hash :: fn(self) -> i32 = self.x
+    less :: fn(self, other: Self) -> bool = false
+}
+extend Good: Marker {}
+
+Multi :: struct { x: i32 }
+extend Multi: Eq, Hash {
+    eq :: fn(self, other: Self) -> bool = true
+    hash :: fn(self) -> i32 = self.x
+}
+
+OwnedVal :: struct { x: i32 }
+extend OwnedVal: Owned {
+    @drop free :: fn(move self) {}
+}
+
+Box :: struct($T: type) { v: T }
+extend Box($T): Show {
+    Elem :: T
+    Rank :: 1
+    show :: fn(self) -> i32 = 1
+}
+"#;
+    let (_, _, report) = headers(valid);
+    assert!(report.is_empty(), "valid trait conformances should pass cleanly, got:\n{report}");
+
+    // 1. Extra method, static function, associated type, associated value, vars, operator, and marker member.
+    let extras = r#"
+Show :: trait {
+    Elem: type
+    Rank: usize
+    show :: fn(self) -> i32
+}
+Marker :: trait {}
+
+Bad :: struct { x: i32 }
+extend Bad: Show {
+    Elem :: i32
+    Rank :: 1
+    show :: fn(self) -> i32 = self.x
+    extraMethod :: fn(self) -> i32 = self.x
+    extraFn :: fn() -> i32 = 2
+    ExtraType :: bool
+    EXTRA_VAL :: 99
+    extraVar := 10
+    typedVar: i32 = 20
+    + :: fn.op(a: Bad, b: Bad) -> Bad = a
+}
+extend Bad: Marker {
+    sneaky :: fn(self) -> i32 = self.x
+}
+"#;
+    let (_, _, report) = headers(extras);
+    assert_eq!(codes(&report), ["E335"; 8], "expected 8 E335 errors for extra members, got:\n{report}");
+    assert!(report.contains("method `extraMethod` is not a member of `Show`"), "{report}");
+    assert!(report.contains("function `extraFn` is not a member of `Show`"), "{report}");
+    assert!(report.contains("`ExtraType` is not a member of `Show`"), "{report}");
+    assert!(report.contains("associated value `EXTRA_VAL` is not a member of `Show`"), "{report}");
+    assert!(report.contains("`extraVar`"), "{report}");
+    assert!(report.contains("`typedVar`"), "{report}");
+    assert!(report.contains("operator `+` is not a member of `Show`"), "{report}");
+    assert!(report.contains("method `sneaky` is not a member of `Marker`"), "{report}");
+
+    // 2. Generic extension and multi-trait extension also reject extra members.
+    let generic_and_multi = r#"
+Show :: trait {
+    Elem: type
+    show :: fn(self) -> i32
+}
+Eq :: trait { eq :: fn(self, other: Self) -> bool }
+Hash :: trait { hash :: fn(self) -> i32 }
+
+Wrap :: struct($T: type) { v: T }
+extend Wrap($T): Show {
+    Elem :: T
+    show :: fn(self) -> i32 = 1
+    helper :: fn(self) -> T = self.v
+    BonusType :: T
+    BONUS :: 42
+}
+
+Pair :: struct { x: i32 }
+extend Pair: Eq, Hash {
+    eq :: fn(self, other: Self) -> bool = true
+    hash :: fn(self) -> i32 = self.x
+    extra :: fn(self) -> i32 = self.x
+}
+"#;
+    let (_, _, report) = headers(generic_and_multi);
+    assert_eq!(codes(&report), ["E335"; 4], "expected 4 E335 errors on generic/multi trait extends, got:\n{report}");
+    assert!(report.contains("`helper` is not a member of `Show`"), "{report}");
+    assert!(report.contains("`BonusType` is not a member of `Show`"), "{report}");
+    assert!(report.contains("`BONUS` is not a member of `Show`"), "{report}");
+    assert!(report.contains("`extra` is not a member of `Eq` or `Hash`"), "{report}");
+
+    // 3. Duplicate overload and kind mismatches inside trait extend blocks.
+    let dup_and_kind = r#"
+Show :: trait {
+    Elem: type
+    Rank: usize
+    show :: fn(self) -> i32
+}
+Dup :: struct { x: i32 }
+extend Dup: Show {
+    Elem :: i32
+    Rank :: 1
+    show :: fn(self) -> i32 = self.x
+    show :: fn(self, y: i32) -> i32 = y
+}
+WrongKinds :: struct { x: i32 }
+extend WrongKinds: Show {
+    Elem :: fn(self) -> i32 = self.x
+    Rank: usize = 1
+    show :: 42
+}
+"#;
+    let (_, _, report) = headers(dup_and_kind);
+    let e335_count = report.matches("E335").count();
+    assert_eq!(e335_count, 4, "expected 4 E335 errors for duplicate + kind mismatches, got:\n{report}");
+    assert!(report.contains("duplicate member `show`"), "{report}");
+    assert!(report.contains("cannot implement an associated type or value"), "{report}");
+    assert!(report.contains("cannot implement a method or function"), "{report}");
+    assert!(report.contains("with `::` (`Rank :: ...`)"), "{report}");
+}
+
 fn check_with_core(files_src: &[(&str, &str)]) -> String {
     use dark_lang_frontend::workspace::Workspace;
     let consumer = StringConsumer::new();

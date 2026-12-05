@@ -1867,8 +1867,9 @@ pub fn lacks(
     Ok(out)
 }
 
-/// `extend T: A, B { members }` (checked once every header can be read): what `T` lacks of each trait, wherever its
-/// members are written, is reported at the block (E310) with the declarations to write.
+/// `extend T: A, B { members }` (checked once every header can be read): every item written in the block must be
+/// required or provided by one of the traits (E335), and what `T` lacks of each trait, wherever its members are
+/// written, is reported at the block (E310) with the declarations to write.
 pub fn conforms(f: &mut Folder<'_>, ext: EntityId) -> Result<(), Stop> {
     let s = f.s;
     let entity = *s.entities.get(ext);
@@ -1879,7 +1880,13 @@ pub fn conforms(f: &mut Folder<'_>, ext: EntityId) -> Result<(), Stop> {
     let ext_traits = ext_traits.clone();
     let mut env = Env::new(entity.file);
     super::header::extension_env(f, &mut env, ext, target, &binders);
+    let before_supers = f.problems.len();
     let traits = supers(f, &env, tree.child(entity.node, 1))?;
+    let had_bad_trait = f.problems.len() > before_supers;
+    // Constrain trait `extend` blocks to only members required/provided by the listed traits (even on generic targets).
+    if !traits.is_empty() && !had_bad_trait {
+        check_trait_extension_members(f, ext, target, &traits)?;
+    }
     // Generic extensions (`extend Dyn($Tr): FromDyn(Tr)`) are checked on concrete types; avoid spurious mismatches on open params.
     if s.types.is_open(target) {
         return Ok(());
@@ -1927,6 +1934,380 @@ pub fn conforms(f: &mut Folder<'_>, ext: EntityId) -> Result<(), Stop> {
         });
     }
     Ok(())
+}
+
+/// Checks that every item written inside a trait conformance block (`extend T: A, B { ... }`) is
+/// required or provided by at least one of the listed traits (or their supertraits).
+///
+/// Inherent extensions (`extend T { ... }`) are unconstrained. Trait extensions cannot mix in extra
+/// methods, functions, operators, associated types, associated values, variables, or rewrites that
+/// none of the listed traits declare (E335).
+fn check_trait_extension_members(
+    f: &mut Folder<'_>,
+    ext: EntityId,
+    target: TypeId,
+    traits: &[EntityId],
+) -> Result<(), Stop> {
+    if traits.is_empty() {
+        return Ok(());
+    }
+    let s = f.s;
+    let entity = *s.entities.get(ext);
+    let tree = s.sources.tree(entity.file);
+    let lexed = s.sources.lexed(entity.file);
+    let ids = s.stores.identifiers();
+
+    let mut required: smallvec::SmallVec<[Requirement; 8]> = smallvec::SmallVec::new();
+    let mut provided: smallvec::SmallVec<[IdentifierId; 4]> = smallvec::SmallVec::new();
+    let mut ops: smallvec::SmallVec<[IdentifierId; 4]> = smallvec::SmallVec::new();
+    let mut has_drop = false;
+
+    for &tr in traits {
+        let Header::Trait(h) = f.header(tr)? else { continue };
+        if !h.complete {
+            return Ok(());
+        }
+        for &r in &h.required {
+            if !required.iter().any(|q| q.name == r.name && q.of == r.of) {
+                required.push(r);
+            }
+        }
+        for &p in &h.provided {
+            if !provided.contains(&p) {
+                provided.push(p);
+            }
+        }
+        for &op in &h.ops {
+            if !ops.contains(&op) {
+                ops.push(op);
+            }
+        }
+        has_drop |= h.has_drop;
+    }
+
+    let fmt_traits = || -> String {
+        let names: Vec<String> = traits
+            .iter()
+            .map(|&tr| {
+                let n = s.entities.get(tr).name.map(|id| ids.get(id)).unwrap_or("<trait>");
+                format!("`{n}`")
+            })
+            .collect();
+        match names.len() {
+            0 => String::new(),
+            1 => names[0].clone(),
+            n => format!("{} or {}", names[..n - 1].join(", "), names[n - 1]),
+        }
+    };
+    let target_text = || -> String {
+        let span = tree.span(tree.child(entity.node, 0));
+        let src = crate::report::source_text(lexed, span.start_index(), span.end_index()).trim().to_owned();
+        if src.is_empty() { crate::types::display::name(s, target) } else { src }
+    };
+
+    let ext_members = s
+        .sources
+        .get(entity.file)
+        .scope
+        .get()
+        .and_then(|sc| sc.extensions().iter().find(|(e, _)| *e == ext).map(|(_, ms)| ms.as_slice()))
+        .unwrap_or(&[]);
+
+    let mut seen_counts: smallvec::SmallVec<[(IdentifierId, usize); 8]> = smallvec::SmallVec::new();
+    let mut seen_drop = false;
+
+    for m in tree.nodes(entity.node).skip(3) {
+        match tree.kind(m) {
+            K::Error | K::None => continue,
+            K::Const => {
+                let attrs = tree.child(m, 0);
+                let name_node = tree.child(m, 1);
+                let val_node = tree.child(m, 3);
+                let at = tree.token(name_node).unwrap_or_else(|| tree.span(m).start_index());
+                let name_id = tree.token(name_node).and_then(|tok| {
+                    matches!(
+                        lexed.get_kind(tok),
+                        crate::syntax::Tok::Identifier
+                            | crate::syntax::Tok::RawIdentifier
+                            | crate::syntax::Tok::Operator
+                    )
+                    .then(|| lexed.get_identifier(tok))
+                });
+                let name_str = match name_id {
+                    Some(id) => ids.get(id).to_owned(),
+                    None => {
+                        let sp = tree.span(name_node);
+                        crate::report::source_text(lexed, sp.start_index(), sp.end_index()).trim().to_owned()
+                    }
+                };
+
+                if tree.kind(val_node) == K::Rewrite {
+                    let trs = fmt_traits();
+                    let tgt = target_text();
+                    f.problems.push(Located {
+                        file: entity.file,
+                        at,
+                        problem: Problem::UnexpectedTraitMember {
+                            detail: format!("rewrite `{name_str}` is not a member of {trs}"),
+                            help: format!(
+                                "trait `extend` blocks may only implement what the trait requires or provides; move `{name_str}` to a separate `extend {tgt} {{ ... }}` block"
+                            ),
+                        },
+                    });
+                    continue;
+                }
+
+                let is_drop = has_drop && tree.attr(lexed, attrs, s.common.drop).is_some();
+                if is_drop {
+                    if seen_drop {
+                        let trs = fmt_traits();
+                        let tgt = target_text();
+                        f.problems.push(Located {
+                            file: entity.file,
+                            at,
+                            problem: Problem::UnexpectedTraitMember {
+                                detail: format!("duplicate `@drop` member `{name_str}` in conformance to {trs}"),
+                                help: format!(
+                                    "keep a single `@drop` implementation for {trs}, and move extra helpers to a separate `extend {tgt} {{ ... }}` block"
+                                ),
+                            },
+                        });
+                    } else {
+                        seen_drop = true;
+                    }
+                    continue;
+                }
+
+                let Some(name_id) = name_id.filter(|&id| id != s.common.wildcard) else {
+                    let trs = fmt_traits();
+                    let tgt = target_text();
+                    f.problems.push(Located {
+                        file: entity.file,
+                        at,
+                        problem: Problem::UnexpectedTraitMember {
+                            detail: format!("member `{name_str}` is not a member of {trs}"),
+                            help: format!(
+                                "trait `extend` blocks may only implement what the trait requires or provides; move it to a separate `extend {tgt} {{ ... }}` block"
+                            ),
+                        },
+                    });
+                    continue;
+                };
+
+                let is_op = ops.contains(&name_id);
+                let is_provided = provided.contains(&name_id);
+                let matching_reqs: smallvec::SmallVec<[ReqKind; 4]> =
+                    required.iter().filter(|r| r.name == name_id).map(|r| r.kind).collect();
+
+                if !is_op && !is_provided && matching_reqs.is_empty() {
+                    let kind = classify_const_member(s, tree, lexed, m, val_node, ext_members);
+                    let trs = fmt_traits();
+                    let tgt = target_text();
+                    f.problems.push(Located {
+                        file: entity.file,
+                        at,
+                        problem: Problem::UnexpectedTraitMember {
+                            detail: format!("{kind} `{name_str}` is not a member of {trs}"),
+                            help: format!(
+                                "trait `extend` blocks may only implement what the trait requires or provides; move `{name_str}` to a separate `extend {tgt} {{ ... }}` block"
+                            ),
+                        },
+                    });
+                    continue;
+                }
+
+                // Kind compatibility check when matched solely against `required` (not `ops` or `provided`).
+                if !is_op && !is_provided {
+                    let allows_fn = matching_reqs.iter().any(|k| matches!(k, ReqKind::Method | ReqKind::Function));
+                    let allows_assoc = matching_reqs.iter().any(|k| *k == ReqKind::AssocType);
+                    let is_fn_node = tree.kind(val_node) == K::Fn;
+                    let is_fn_with_body = is_fn_node && tree.kind(tree.child(val_node, 4)) != K::None;
+                    if is_fn_with_body && !allows_fn {
+                        let trs = fmt_traits();
+                        let kind = classify_const_member(s, tree, lexed, m, val_node, ext_members);
+                        f.problems.push(Located {
+                            file: entity.file,
+                            at,
+                            problem: Problem::UnexpectedTraitMember {
+                                detail: format!(
+                                    "{kind} `{name_str}` cannot implement an associated type or value of {trs}"
+                                ),
+                                help: format!(
+                                    "`{name_str}` is declared as an associated type or value in {trs}; write `{name_str} :: <TypeOrValue>` instead of a function"
+                                ),
+                            },
+                        });
+                        continue;
+                    }
+                    if !is_fn_node && !allows_assoc {
+                        let trs = fmt_traits();
+                        let kind = classify_const_member(s, tree, lexed, m, val_node, ext_members);
+                        f.problems.push(Located {
+                            file: entity.file,
+                            at,
+                            problem: Problem::UnexpectedTraitMember {
+                                detail: format!("{kind} `{name_str}` cannot implement a method or function of {trs}"),
+                                help: format!(
+                                    "`{name_str}` is declared as a method or function in {trs}; write `{name_str} :: fn(...) ...`"
+                                ),
+                            },
+                        });
+                        continue;
+                    }
+                }
+
+                // Duplicate / extra overload check inside the same trait conformance block.
+                if !is_op {
+                    let max_allowed = matching_reqs.len() + usize::from(is_provided);
+                    let count = if let Some((_, c)) = seen_counts.iter_mut().find(|(id, _)| *id == name_id) {
+                        *c += 1;
+                        *c
+                    } else {
+                        seen_counts.push((name_id, 1));
+                        1
+                    };
+                    if count > max_allowed {
+                        let trs = fmt_traits();
+                        let tgt = target_text();
+                        f.problems.push(Located {
+                            file: entity.file,
+                            at,
+                            problem: Problem::UnexpectedTraitMember {
+                                detail: format!("duplicate member `{name_str}` in conformance to {trs}"),
+                                help: format!(
+                                    "implement `{name_str}` once here, and move any extra overloads or helpers to a separate `extend {tgt} {{ ... }}` block"
+                                ),
+                            },
+                        });
+                    }
+                }
+            }
+            K::Var => {
+                let name_node = tree.child(m, 1);
+                let at = tree.token(name_node).unwrap_or_else(|| tree.span(m).start_index());
+                let name_id = tree.token(name_node).and_then(|tok| {
+                    matches!(
+                        lexed.get_kind(tok),
+                        crate::syntax::Tok::Identifier | crate::syntax::Tok::RawIdentifier
+                    )
+                    .then(|| lexed.get_identifier(tok))
+                });
+                let name_str = match name_id {
+                    Some(id) => ids.get(id).to_owned(),
+                    None => {
+                        let sp = tree.span(name_node);
+                        crate::report::source_text(lexed, sp.start_index(), sp.end_index()).trim().to_owned()
+                    }
+                };
+                let trs = fmt_traits();
+                let tgt = target_text();
+                let is_trait_assoc = name_id.is_some_and(|id| {
+                    provided.contains(&id) || required.iter().any(|r| r.name == id && r.kind == ReqKind::AssocType)
+                });
+                let help = if is_trait_assoc {
+                    format!(
+                        "implement associated member `{name_str}` with `::` (`{name_str} :: ...`), not `:` or `:=`"
+                    )
+                } else {
+                    format!(
+                        "trait `extend` blocks may only implement what the trait requires or provides; move `{name_str}` to a separate `extend {tgt} {{ ... }}` block"
+                    )
+                };
+                f.problems.push(Located {
+                    file: entity.file,
+                    at,
+                    problem: Problem::UnexpectedTraitMember {
+                        detail: format!("associated value `{name_str}` is not allowed in conformance to {trs}"),
+                        help,
+                    },
+                });
+            }
+            K::Rewrite => {
+                let at = tree.span(m).start_index();
+                let trs = fmt_traits();
+                let tgt = target_text();
+                f.problems.push(Located {
+                    file: entity.file,
+                    at,
+                    problem: Problem::UnexpectedTraitMember {
+                        detail: format!("rewrite rule is not allowed in conformance to {trs}"),
+                        help: format!("move rewrite rules to a separate `extend {tgt} {{ ... }}` block"),
+                    },
+                });
+            }
+            _ => {
+                let at = tree.span(m).start_index();
+                let trs = fmt_traits();
+                let tgt = target_text();
+                f.problems.push(Located {
+                    file: entity.file,
+                    at,
+                    problem: Problem::UnexpectedTraitMember {
+                        detail: format!("unexpected declaration in conformance to {trs}"),
+                        help: format!(
+                            "trait `extend` blocks may only implement what the trait requires or provides; move extra items to a separate `extend {tgt} {{ ... }}` block"
+                        ),
+                    },
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Human-readable kind label for a `K::Const` member inside an `extend` block (for E335 diagnostics).
+fn classify_const_member(
+    s: &crate::session::Session,
+    tree: &crate::syntax::Tree,
+    lexed: &crate::syntax::Tokens,
+    m: NodeId,
+    val_node: NodeId,
+    ext_members: &[(IdentifierId, EntityId)],
+) -> &'static str {
+    let member_entity = ext_members.iter().find(|&&(_, e)| s.entities.get(e).node == m).map(|&(_, e)| e);
+    match tree.kind(val_node) {
+        K::Fn => {
+            if let Some(me) = member_entity
+                && matches!(s.entities.get(me).kind, EntityKind::Function(Flavour::Op))
+            {
+                return "operator";
+            }
+            let has_self = tree.nodes(tree.child(val_node, 1)).next().is_some_and(|p| {
+                tree.kind(p) == K::Param
+                    && tree.token(tree.child(p, 2)).is_some_and(|t| {
+                        matches!(
+                            lexed.get_kind(t),
+                            crate::syntax::Tok::Identifier | crate::syntax::Tok::RawIdentifier
+                        ) && lexed.get_identifier(t) == s.common.self_
+                    })
+            });
+            if has_self { "method" } else { "function" }
+        }
+        K::Struct | K::Enum | K::Union | K::Trait => "associated type",
+        _ => {
+            if let Some(me) = member_entity {
+                if let Some(Header::Constant(CtValue::Type(_))) = s.entities.header(me) {
+                    return "associated type";
+                }
+                if let Some(Header::Constant(_)) = s.entities.header(me) {
+                    return "associated value";
+                }
+            }
+            match tree.kind(val_node) {
+                K::Int
+                | K::Real
+                | K::Str
+                | K::Char
+                | K::Bool
+                | K::Array
+                | K::Dict
+                | K::StructLit
+                | K::ImplicitStruct
+                | K::Tuple => "associated value",
+                _ => "associated member",
+            }
+        }
+    }
 }
 
 // MARK: VTable layout & extensible Dyn container resolution

@@ -80,6 +80,8 @@ pub enum Problem {
     TraitParamNeedsSome { name: String, is_trait: bool },
     /// `some T` where `T` is a concrete type or `$T` binder rather than a trait or type predicate.
     SomeNeedsBound { ty: String },
+    /// An extra or disallowed member/statement inside a trait conformance `extend T: Tr { ... }` block.
+    UnexpectedTraitMember { detail: String, help: String },
 }
 
 /// A problem and where it is.

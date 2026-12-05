@@ -1142,6 +1142,10 @@ pub mod diganostic_error {
             msg: ["index " code(index) " is out of bounds for length " expected(len)]
             , class: User
         };
+        UnexpectedTraitMember("E335", detail: &str) {
+            msg: [val(detail)]
+            , class: User
+        };
         ExternBody("E301", name: &str) {
             msg: [code(name) " is " code("@extern") ", so it has no body here: its body is in the library"]
             , class: User
