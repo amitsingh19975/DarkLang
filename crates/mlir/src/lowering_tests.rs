@@ -15,7 +15,7 @@ fn lowers(source: &str) -> Result<(), String> {
     jit::lower(&context, &mut module).map_err(|e| format!("MLIR's lowering: {e}"))?;
     let orc = OrcJit::new()?;
     orc.add_module(&module, 0)
-        .map_err(|e| format!("compiling: {e}"))
+        .map_err(|e| format!("compiling: {e}\n{}", module.as_operation()))
 }
 
 /// Puts every case through [`lowers`]: all the failures at once, each with its op.
@@ -426,7 +426,7 @@ fn memref_cases() -> Vec<(String, String)> {
         raw("memref.leak", "func.func @f() {\n %m = memref.alloc() : memref<4xi64>\n %l = memref.leak %m : memref<4xi64>\n func.return\n}"),
         raw("memref.rank", "func.func @f(%m: memref<?x4xf32>) -> index {\n %r = memref.rank %m : memref<?x4xf32>\n func.return %r : index\n}"),
         raw("memref.atomic_rmw", "func.func @f(%m: memref<8xi64>, %i: index, %v: i64) -> i64 {\n %o = memref.atomic_rmw addi %v, %m[%i] : (i64, memref<8xi64>) -> i64\n func.return %o : i64\n}"),
-        raw("memref.realloc", "func.func @f(%n: index) {\n %m = memref.alloc(%n) : memref<?xi64>\n %big = arith.constant 64 : index\n %r = memref.realloc %m(%big) : memref<?xi64> to memref<?xi64>\n memref.dealloc %r : memref<?xi64>\n func.return\n}"),
+        raw("memref.realloc", "func.func @f(%n: index, %m2: index) -> i64 {\n %m = memref.alloc(%n) : memref<?xi64>\n %r = memref.realloc %m(%m2) {unchecked} : memref<?xi64> to memref<?xi64>\n %c0 = arith.constant 0 : index\n %v = memref.load %r[%c0] : memref<?xi64>\n memref.dealloc %r {unchecked} : memref<?xi64>\n func.return %v : i64\n}"),
         raw("memref.global", "memref.global @g : memref<2xf32> = dense<[1.0, 2.0]> : tensor<2xf32>\nfunc.func @f() -> f32 {\n %m = memref.get_global @g : memref<2xf32>\n %i = arith.constant 1 : index\n %v = memref.load %m[%i] : memref<2xf32>\n func.return %v : f32\n}"),
         raw("memref.get_global", "memref.global @g : memref<2xf32> = dense<[1.0, 2.0]> : tensor<2xf32>\nfunc.func @f() -> memref<2xf32> {\n %m = memref.get_global @g : memref<2xf32>\n func.return %m : memref<2xf32>\n}"),
         raw("memref.collapse_shape", "func.func @f(%c: memref<2x3x4xf32>) -> memref<6x4xf32> {\n %r = memref.collapse_shape %c [[0, 1], [2]] : memref<2x3x4xf32> into memref<6x4xf32>\n func.return %r : memref<6x4xf32>\n}"),
@@ -443,6 +443,8 @@ fn memref_cases() -> Vec<(String, String)> {
         raw("memref.dma_start", "func.func @f(%a: memref<8xf32>, %b: memref<8xf32>, %tag: memref<1xi32>, %n: index) {\n %z = arith.constant 0 : index\n memref.dma_start %a[%z], %b[%z], %n, %tag[%z] : memref<8xf32>, memref<8xf32>, memref<1xi32>\n memref.dma_wait %tag[%z], %n : memref<1xi32>\n func.return\n}"),
         raw("memref.dma_wait", "func.func @f(%a: memref<8xf32>, %b: memref<8xf32>, %tag: memref<1xi32>, %n: index) {\n %z = arith.constant 0 : index\n memref.dma_start %a[%z], %b[%z], %n, %tag[%z] : memref<8xf32>, memref<8xf32>, memref<1xi32>\n memref.dma_wait %tag[%z], %n : memref<1xi32>\n func.return\n}"),
         raw("memref.extract_aligned_pointer_as_index", "func.func @f(%m: memref<?x4xf32>) -> index {\n %p = memref.extract_aligned_pointer_as_index %m : memref<?x4xf32>\n func.return %p : index\n}"),
+        raw("memref.from_ptr", "func.func @f(%p: !llvm.ptr, %n: index) -> memref<?xi64> {\n %m = memref.from_ptr %p, %n : memref<?xi64>\n func.return %m : memref<?xi64>\n}"),
+        raw("memref.as_ptr", "func.func @f(%m: memref<?xi64>) -> !llvm.ptr {\n %p = memref.as_ptr %m : memref<?xi64>\n func.return %p : !llvm.ptr\n}"),
     ]
 }
 
@@ -747,7 +749,11 @@ fn the_ops_lowered_for_mlir_agree_with_the_vm() {
         func.func @t_strided(%a: f32, %b: f32) -> f32 {\n %v = vector.from_elements %a, %b, %a, %b : vector<4xf32>\n %s = vector.extract_strided_slice %v {offsets = [1], sizes = [2], strides = [1]} : vector<4xf32> to vector<2xf32>\n %z = vector.splat %a : vector<4xf32>\n %w = vector.insert_strided_slice %s, %z {offsets = [2], strides = [1]} : vector<2xf32> into vector<4xf32>\n %i = arith.constant 3 : index\n %x = vector.extractelement %w[%i] : vector<4xf32>\n func.return %x : f32\n}\n\
         func.func @t_maskload(%i: index) -> f32 {\n %m = memref.alloca() : memref<8xf32>\n affine.for %k = 0 to 8 {\n %kk = arith.index_cast %k : index to i64\n %f = arith.sitofp %kk : i64 to f32\n affine.store %f, %m, #affine.map<(d0) -> (d0)>(%k) : memref<8xf32>\n }\n %mask = vector.constant_mask [3] : vector<4xi1>\n %z = arith.constant -1.0 : f32\n %pass = vector.splat %z : vector<4xf32>\n %zero = arith.constant 2 : index\n %v = vector.maskedload %m[%zero], %mask, %pass : memref<8xf32>, vector<4xi1>, vector<4xf32> into vector<4xf32>\n %x = vector.extractelement %v[%i] : vector<4xf32>\n func.return %x : f32\n}\n\
         func.func @t_interleaved(%a: i64, %b: i64) -> i64 {\n %x = vector.from_elements %a, %b : vector<2xi64>\n %y = vector.from_elements %b, %a : vector<2xi64>\n %i = vector.interleave %x, %y : vector<2xi64> -> vector<4xi64>\n %e, %o = vector.deinterleave %i : vector<4xi64> -> vector<2xi64>\n %k = arith.constant 1 : index\n %r = vector.extractelement %o[%k] : vector<2xi64>\n func.return %r : i64\n}\n\
-        func.func @t_sumpar(%n: index) -> f32 {\n %m = memref.alloca() : memref<8xf32>\n %z = arith.constant 0.0 : f32\n %one = arith.constant 1.0 : f32\n affine.for %k = 0 to 8 {\n affine.store %z, %m, #affine.map<(d0) -> (d0)>(%k) : memref<8xf32>\n }\n affine.parallel (%p) = (0) to (8) {\n affine.store %one, %m, #affine.map<(d0) -> (d0)>(%p) : memref<8xf32>\n }\n %c = arith.constant 3 : index\n %v = memref.load %m[%c] : memref<8xf32>\n func.return %v : f32\n}";
+        func.func @t_sumpar(%n: index) -> f32 {\n %m = memref.alloca() : memref<8xf32>\n %z = arith.constant 0.0 : f32\n %one = arith.constant 1.0 : f32\n affine.for %k = 0 to 8 {\n affine.store %z, %m, #affine.map<(d0) -> (d0)>(%k) : memref<8xf32>\n }\n affine.parallel (%p) = (0) to (8) {\n affine.store %one, %m, #affine.map<(d0) -> (d0)>(%p) : memref<8xf32>\n }\n %c = arith.constant 3 : index\n %v = memref.load %m[%c] : memref<8xf32>\n func.return %v : f32\n}\n\
+        func.func @t_from_as_ptr(%i: index) -> i64 {\n %n = arith.constant 4 : index\n %p = llvm.alloca %n x i64 : (index) -> !llvm.ptr\n %m = memref.from_ptr %p, %n : memref<?xi64>\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n %c2 = arith.constant 2 : index\n %v0 = arith.constant 11 : i64\n %v1 = arith.constant 22 : i64\n %v2 = arith.constant 33 : i64\n memref.store %v0, %m[%c0] : memref<?xi64>\n memref.store %v1, %m[%c1] : memref<?xi64>\n memref.store %v2, %m[%c2] : memref<?xi64>\n %len = memref.dim %m, %c0 : memref<?xi64>\n %raw = memref.as_ptr %m : memref<?xi64>\n %q = llvm.getelementptr %raw[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %el = llvm.load %q : !llvm.ptr -> i64\n %len64 = arith.index_cast %len : index to i64\n %r = arith.addi %el, %len64 : i64\n func.return %r : i64\n}\n\
+        func.func @t_slice_subview(%start: index, %i: index) -> i64 {\n %n = arith.constant 4 : index\n %p = llvm.alloca %n x i64 : (index) -> !llvm.ptr\n %m = memref.from_ptr %p, %n : memref<?xi64>\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n %c2 = arith.constant 2 : index\n %c3 = arith.constant 3 : index\n %v0 = arith.constant 10 : i64\n %v1 = arith.constant 20 : i64\n %v2 = arith.constant 30 : i64\n %v3 = arith.constant 40 : i64\n memref.store %v0, %m[%c0] : memref<?xi64>\n memref.store %v1, %m[%c1] : memref<?xi64>\n memref.store %v2, %m[%c2] : memref<?xi64>\n memref.store %v3, %m[%c3] : memref<?xi64>\n %sub = memref.subview %m[%start][%c2][1] : memref<?xi64> to memref<?xi64>\n %v = memref.load %sub[%i] : memref<?xi64>\n func.return %v : i64\n}\n\
+        func.func @t_view_bytes(%i: index) -> i64 {\n %n = arith.constant 2 : index\n %p = llvm.alloca %n x i64 : (index) -> !llvm.ptr\n %m = memref.from_ptr %p, %n : memref<?xi64>\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n %c16 = arith.constant 16 : index\n %v0 = arith.constant 42 : i64\n %v1 = arith.constant 99 : i64\n memref.store %v0, %m[%c0] : memref<?xi64>\n memref.store %v1, %m[%c1] : memref<?xi64>\n %bytes = memref.view %m[%c0][%c16] : memref<?xi64> to memref<?xi8>\n %back = memref.view %bytes[%c0][%n] : memref<?xi8> to memref<?xi64>\n %out = memref.load %back[%i] : memref<?xi64>\n func.return %out : i64\n}\n\
+        func.func @t_realloc_unchecked() -> i64 {\n %c2 = arith.constant 2 : index\n %c4 = arith.constant 4 : index\n %c0 = arith.constant 0 : index\n %c3 = arith.constant 3 : index\n %v0 = arith.constant 7 : i64\n %v3 = arith.constant 35 : i64\n %m = memref.alloc(%c2) : memref<?xi64>\n memref.store %v0, %m[%c0] : memref<?xi64>\n %r = memref.realloc %m(%c4) {unchecked} : memref<?xi64> to memref<?xi64>\n memref.store %v3, %r[%c3] : memref<?xi64>\n %a = memref.load %r[%c0] : memref<?xi64>\n %b = memref.load %r[%c3] : memref<?xi64>\n %sum = arith.addi %a, %b : i64\n memref.dealloc %r {unchecked} : memref<?xi64>\n func.return %sum : i64\n}";
     let only = std::env::var("ONLY").ok();
     let filtered;
     let source = match &only {
@@ -803,6 +809,10 @@ fn the_ops_lowered_for_mlir_agree_with_the_vm() {
         ("t_maskload", vec![int(1)]),
         ("t_maskload", vec![int(3)]),
         ("t_interleaved", vec![int(4), int(9)]),
+        ("t_from_as_ptr", vec![int(1)]),
+        ("t_slice_subview", vec![int(1), int(1)]),
+        ("t_view_bytes", vec![int(1)]),
+        ("t_realloc_unchecked", vec![]),
     ];
     let calls: Vec<_> = calls
         .into_iter()

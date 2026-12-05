@@ -137,3 +137,23 @@ branches, a loop with an induction variable, a region).
 
 
 `llvm.load`, `llvm.store` and the atomics (`llvm.atomicrmw`, `llvm.cmpxchg`) take `{alignment = N}`: the address is a multiple of N bytes (a power of two, 1 for any address). Without it the address is aligned as its type is; an atomic access cannot be less aligned (`E186`). `memref.load` and `memref.store` pass it on when they lower.
+
+## Checklist when adding an op to a dialect
+
+Every new dialect op must be wired end-to-end across all five layers:
+
+1. **Dialect & Syntax (`crates/dil/src/parser/dialects/<d>/`)**:
+   - Register the op name in `OPS` (`valid_ops`) and set its `op_flags`.
+   - Implement parsing (`cst_parser.rs`, plus `op_syntax` for syntax-error boxes), conversion & verification (`convert.rs`), pretty-printing (`dump.rs`), and builder helpers (`crates/dil/src/builder/dialects/`) if the dialect exposes a Rust builder trait.
+   - Add round-trip parse/convert/dump + negative validation tests in `crates/dil/src/testing/convert.rs`.
+2. **VM Execution (`crates/dil`)**:
+   - Add a lowering pattern in `lowering_patterns("llvm", ...)` (or direct VM execution hook) and ownership classification in `parser/passes/ownership/` if the op produces/consumes handles.
+   - Add a runtime VM test in `crates/dil/src/vm/tests.rs`.
+3. **MLIR Lowering & JIT (`crates/dil` + `crates/mlir`)**:
+   - Either list the op in `MLIR_OPS` (handling any attribute rewrites/stripping in `mlir_op_attrs`) or convert it directly in `mlir_convert` / `mlir_patterns` so `check-mlir` reports no fallback warning (`E190`).
+   - Add a lowering test in `crates/mlir/src/lowering_tests.rs` (enforced by `<dialect>_ops_lower` and `every_op_has_a_case`) and an execution agreement case in `the_ops_lowered_for_mlir_agree_with_the_vm`.
+4. **LSP Support (`DialectLsp` + `crates/lsp`)**:
+   - Add hover documentation in `DialectLsp::hover_op`, any keyword/attribute completions in `DialectLsp::completions`, and parameter hints in `DialectLsp::signature_help`.
+   - Add integration assertions (hover, completions, signature help, diagnostics) in `crates/lsp/tests/lsp_integration.rs`.
+5. **Documentation (`crates/dil/src/doc/`)**:
+   - Update the dialect's `mod.rs` syntax summary and the relevant reference docs (`stdlib.md`, `verify.md`, etc.).

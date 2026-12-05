@@ -1611,3 +1611,79 @@ fn dk_rewrite_examples_lsp_hover_and_completion() {
         assert!(items.iter().any(|i| i.label == label), "missing completion `{label}`");
     }
 }
+
+#[test]
+fn memref_from_ptr_as_ptr_and_realloc_lsp_support() {
+    let ws = WorkspaceIndex::new();
+    let src = "\
+func.func @slice_bridge(%p: !llvm.ptr, %n: index) -> !llvm.ptr {
+  %m = memref.from_ptr %p, %n : memref<?xi64>
+  %q = memref.as_ptr %m : memref<?xi64>
+  %a = memref.alloc(%n) : memref<?xi64>
+  %r = memref.realloc %a(%n) {unchecked} : memref<?xi64> to memref<?xi64>
+  memref.dealloc %r {unchecked} : memref<?xi64>
+  func.return %q : !llvm.ptr
+}
+";
+    let analysis = Analysis::analyze(test_uri("slice_bridge.dil"), src, AnalysisConfig::default());
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "expected 0 diagnostics, got: {:?}",
+        analysis.diagnostics
+    );
+
+    // Hover on `memref.from_ptr` and `memref.as_ptr`.
+    let fp_pos = find_pos(src, "memref.from_ptr");
+    let fp_hover = handlers::hover::handle(&analysis, Position::new(fp_pos.line, fp_pos.character + 8))
+        .expect("hover on memref.from_ptr");
+    let HoverContents::Markup(fp_md) = fp_hover.contents else { panic!("markup") };
+    assert!(fp_md.value.contains("memref<?xT>"), "got: {}", fp_md.value);
+
+    let ap_pos = find_pos(src, "memref.as_ptr");
+    let ap_hover = handlers::hover::handle(&analysis, Position::new(ap_pos.line, ap_pos.character + 8))
+        .expect("hover on memref.as_ptr");
+    let HoverContents::Markup(ap_md) = ap_hover.contents else { panic!("markup") };
+    assert!(ap_md.value.contains("!llvm.ptr"), "got: {}", ap_md.value);
+
+    // Signature help for `memref.from_ptr` (second parameter after comma) and `memref.as_ptr`.
+    let len_arg = find_pos(src, "%n : memref<?xi64>");
+    let fp_sig = handlers::signature_help::handle(&analysis, len_arg).expect("sig help for memref.from_ptr");
+    assert!(fp_sig.signatures[0].label.contains("memref.from_ptr"), "got: {:?}", fp_sig.signatures);
+    assert_eq!(fp_sig.active_parameter, Some(1));
+
+    let ap_arg = find_pos(src, "%m : memref<?xi64>");
+    let ap_sig = handlers::signature_help::handle(&analysis, ap_arg).expect("sig help for memref.as_ptr");
+    assert!(ap_sig.signatures[0].label.contains("memref.as_ptr"), "got: {:?}", ap_sig.signatures);
+    assert_eq!(ap_sig.active_parameter, Some(0));
+
+    // Dialect op completion (`memref.`) lists `memref.from_ptr` and `memref.as_ptr`.
+    let dot_src = "func.func @c() {\n  %0 = memref.\n}\n";
+    let dot_analysis = Analysis::analyze(test_uri("dot.dil"), dot_src, AnalysisConfig::default());
+    let dot_pos = find_pos(dot_src, "memref.");
+    let dot_items = completion_items(
+        handlers::completion::handle(
+            &dot_analysis,
+            &ws,
+            Position::new(dot_pos.line, dot_pos.character + "memref.".len() as u32),
+        )
+        .expect("memref. completion"),
+    );
+    assert!(dot_items.iter().any(|i| i.label == "memref.from_ptr"));
+    assert!(dot_items.iter().any(|i| i.label == "memref.as_ptr"));
+
+    // `{...}` attribute completion on `memref.realloc` and `memref.dealloc` suggests `unchecked`.
+    let attr_src = "func.func @u(%m: memref<?xi64>, %n: index) {\n  %r = memref.realloc %m(%n) {un\n  memref.dealloc %m {un\n}\n";
+    let attr_analysis = Analysis::analyze(test_uri("attr.dil"), attr_src, AnalysisConfig::default());
+    for needle in ["memref.realloc %m(%n) {un", "memref.dealloc %m {un"] {
+        let p = find_pos(attr_src, needle);
+        let items = completion_items(
+            handlers::completion::handle(
+                &attr_analysis,
+                &ws,
+                Position::new(p.line, p.character + needle.len() as u32),
+            )
+            .expect("attr completion"),
+        );
+        assert!(items.iter().any(|i| i.label == "unchecked"), "missing `unchecked` for `{needle}`");
+    }
+}

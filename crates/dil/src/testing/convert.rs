@@ -2382,6 +2382,32 @@ mod memref {
     }
 
     #[test]
+    fn from_ptr_as_ptr_and_realloc_attrs_round_trip() {
+        let t = round_trip(
+            "func.func @f(%p: !llvm.ptr, %n: index) -> !llvm.ptr {\n \
+             %m = memref.from_ptr %p, %n : memref<?xi64>\n \
+             %q = memref.as_ptr %m : memref<?xi64>\n \
+             %a = memref.alloc(%n) : memref<?xi64>\n \
+             %r = memref.realloc %a(%n) {unchecked} : memref<?xi64> to memref<?xi64>\n \
+             memref.dealloc %r {unchecked} : memref<?xi64>\n \
+             func.return %q : !llvm.ptr\n}",
+        );
+        for needle in [
+            "%m = memref.from_ptr %p, %n : memref<?xi64>",
+            "%q = memref.as_ptr %m : memref<?xi64>",
+            "%r = memref.realloc %a(%n) {unchecked} : memref<?xi64> to memref<?xi64>",
+            "memref.dealloc %r {unchecked} : memref<?xi64>",
+        ] {
+            assert!(t.contains(needle), "{needle}: {t}");
+        }
+        // `from_ptr` requires a 1D memref result type and `as_ptr` requires a memref operand.
+        let bad_rank = run("func.func @f(%p: !llvm.ptr, %n: index) {\n %m = memref.from_ptr %p, %n : memref<?x4xi64>\n}");
+        assert!(bad_rank.has_error, "{}", bad_rank.diagnostics);
+        let bad_as_ptr = run("func.func @f(%x: i64) -> !llvm.ptr {\n %p = memref.as_ptr %x : i64\n func.return %p : !llvm.ptr\n}");
+        assert!(bad_as_ptr.has_error, "{}", bad_as_ptr.diagnostics);
+    }
+
+    #[test]
     fn reshapes_must_regroup_the_dimensions_as_written() {
         // the groups do not multiply out
         let c = run(&memory(

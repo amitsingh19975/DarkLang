@@ -1299,6 +1299,38 @@ fn a_call_to_the_vms_allocator_needs_no_declaration_in_the_text() {
 }
 
 #[test]
+fn memref_from_ptr_and_as_ptr_run_on_vm() {
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_source_named(
+        "func.func @roundtrip(%i: index) -> i64 {\n \
+         %n = arith.constant 4 : index\n \
+         %p = llvm.alloca %n x i64 : (index) -> !llvm.ptr\n \
+         %m = memref.from_ptr %p, %n : memref<?xi64>\n \
+         %c0 = arith.constant 0 : index\n \
+         %c1 = arith.constant 1 : index\n \
+         %c2 = arith.constant 2 : index\n \
+         %v0 = arith.constant 10 : i64\n \
+         %v1 = arith.constant 20 : i64\n \
+         %v2 = arith.constant 30 : i64\n \
+         memref.store %v0, %m[%c0] : memref<?xi64>\n \
+         memref.store %v1, %m[%c1] : memref<?xi64>\n \
+         memref.store %v2, %m[%c2] : memref<?xi64>\n \
+         %raw = memref.as_ptr %m : memref<?xi64>\n \
+         %q = llvm.getelementptr %raw[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n \
+         %el = llvm.load %q : !llvm.ptr -> i64\n \
+         %len = memref.dim %m, %c0 : memref<?xi64>\n \
+         %len64 = arith.index_cast %len : index to i64\n \
+         %sum = arith.addi %el, %len64 : i64\n \
+         func.return %sum : i64\n}",
+        "memref_ptr.dil",
+    )
+    .unwrap();
+    assert_eq!(vm.call("roundtrip", &[Value::Int(0)]), Ok(Value::Int(14)));
+    assert_eq!(vm.call("roundtrip", &[Value::Int(2)]), Ok(Value::Int(34)));
+}
+
+#[test]
 fn a_call_of_the_vms_function_is_checked_against_its_signature() {
     let call = |body: &str| {
         let vm = Vm::new();

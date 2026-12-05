@@ -74,6 +74,8 @@ The address type is `!llvm.ptr` and the memory ops are those of MLIR's `llvm` di
 %s = llvm.alloca %n x i32 : (index) -> !llvm.ptr                              stack memory, freed when the function returns
 %a = memref.extract_aligned_pointer_as_index %m : memref<4xi32>               a buffer's first address, as an index
 %p = llvm.inttoptr %a : index to !llvm.ptr
+%q = memref.as_ptr %m : memref<?xi64>                                          direct aligned base `!llvm.ptr` of a buffer
+%v = memref.from_ptr %q, %n : memref<?xi64>                                    wrap a `!llvm.ptr` and `index` length as a contiguous 1D `memref`
 ```
 
 An address says where, not what, so the type an op reads, writes or steps over is written on the op: `llvm.load` and `llvm.store` take it from the value, `llvm.getelementptr`
@@ -82,10 +84,9 @@ address width when the op goes to MLIR). Arithmetic and comparisons on an addres
 `llvm.atomicrmw` and `llvm.cmpxchg` are the atomics (`llvm.atomicrmw add %p, %v seq_cst : !llvm.ptr, i32`), and `llvm.mlir.global` with `llvm.mlir.addressof` is static data (see `asm`). `E162` is a
 type an address cannot lead to (a function type).
 
-`llvm.alloca` is what `memref.alloca` lowers to, but a program may write it. Heap memory is made and freed by `memref` (`alloc`, `dealloc`), and an
-address of a buffer comes from `memref.extract_aligned_pointer_as_index`; a byte count is a `memref<?xi8>`. There is no way back from an address to a `memref` (MLIR has none either). The `lower` pass does the
-lowering of a `memref` to `!llvm.ptr` plus index arithmetic (see `verify.md`; `alloc`, `dealloc` and `copy` call
-the program's `@malloc`, `@free` and `@memcpy`).
+`llvm.alloca` is what `memref.alloca` lowers to, but a program may write it. Heap memory is made, resized, and freed by `memref` (`alloc`, `realloc`, `dealloc`), and a buffer's aligned base address comes from `memref.as_ptr` (directly as `!llvm.ptr`) or `memref.extract_aligned_pointer_as_index` (as `index`); a byte buffer is `memref<?xi8>`. `memref.from_ptr %ptr, %len : memref<?xT>` bridges a raw `!llvm.ptr` and element count back into a contiguous 1D `memref<?xT>` view (treated as a non-owning `Alias` by the ownership pass, lowered to a 5-word descriptor for the VM and to an `!llvm.struct` + `builtin.unrealized_conversion_cast` for MLIR). The `lower` pass does the
+lowering of a `memref` to `!llvm.ptr` plus index arithmetic (see `verify.md`; `alloc`, `realloc`, `dealloc` and `copy` call
+the program's `@malloc`, `@realloc`, `@free` and `@memcpy`).
 
 ## Values that carry their type
 
@@ -169,6 +170,8 @@ the op produces (`E087`, `E088`); results need an `else` (`E104`).
 %m = memref.alloc(%n) : memref<?x4xf32>      memref.dealloc %m : memref<?x4xf32>
 %v = memref.load %m[%i, %j] : memref<?x4xf32>  memref.store %v, %m[%i, %j] : memref<?x4xf32>
 %d = memref.dim %m, %c0 : memref<?x4xf32>    memref.cast / memref.copy : S to D
+%m = memref.from_ptr %p, %n : memref<?xi64>  %p = memref.as_ptr %m : memref<?xi64>
+%r = memref.realloc %m(%n) {unchecked} : memref<?xi64> to memref<?xi64>
 %t = tensor.empty(%n) : tensor<?xf32>        tensor.extract / insert / splat / from_elements / dim / cast
 ```
 

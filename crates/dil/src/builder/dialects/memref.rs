@@ -45,6 +45,10 @@ pub trait MemrefOps {
     fn realloc(&mut self, m: Value, size: Option<Value>, to: Ty) -> Value;
     /// `memref.atomic_rmw kind %v, %m[idx]`: the old value comes back.
     fn atomic_rmw(&mut self, kind: &str, v: Value, m: Value, indices: &[Value]) -> Value;
+    /// `memref.from_ptr %ptr, %len : memref<?xT>`: wraps a raw pointer and element count as a contiguous 1D memref.
+    fn from_ptr(&mut self, ptr: Value, len: Value, to: Ty) -> Value;
+    /// `memref.as_ptr %m : memref<...>`: extracts the aligned base pointer as `!llvm.ptr`.
+    fn as_ptr(&mut self, m: Value) -> Value;
 }
 
 impl Builder {
@@ -361,6 +365,63 @@ impl MemrefOps for Builder {
             .operands(indices)
             .attr("kind", Attr::str(kind))
             .result(v.ty)
+            .build()
+            .one()
+    }
+
+    #[track_caller]
+    fn from_ptr(&mut self, ptr: Value, len: Value, to: Ty) -> Value {
+        let at = Location::caller();
+        if ptr.is_poison() || len.is_poison() {
+            return Value::POISON;
+        }
+        if !self.is_index(len.ty) {
+            let found = self.type_string(len.ty);
+            self.fail(
+                Some("memref.from_ptr"),
+                format!("the length must be an `index`, found {found}"),
+                at,
+            );
+            return Value::POISON;
+        }
+        let Some(shape) = self.shape_of(to, true) else {
+            let found = self.type_string(to);
+            self.fail(
+                Some("memref.from_ptr"),
+                format!("expected a 1D memref type, found {found}"),
+                at,
+            );
+            return Value::POISON;
+        };
+        if shape.rank() != 1 {
+            self.fail(
+                Some("memref.from_ptr"),
+                format!("expected a 1D memref type, found rank {}", shape.rank()),
+                at,
+            );
+            return Value::POISON;
+        }
+        OpBuilder::start(self, "memref.from_ptr", at)
+            .operand(ptr)
+            .operand(len)
+            .result(to)
+            .build()
+            .one()
+    }
+
+    #[track_caller]
+    fn as_ptr(&mut self, m: Value) -> Value {
+        let at = Location::caller();
+        if m.is_poison() {
+            return Value::POISON;
+        }
+        if self.expect_shaped("memref.as_ptr", m, true, at).is_none() {
+            return Value::POISON;
+        }
+        let ptr = self.ptr();
+        OpBuilder::start(self, "memref.as_ptr", at)
+            .operand(m)
+            .result(ptr)
             .build()
             .one()
     }

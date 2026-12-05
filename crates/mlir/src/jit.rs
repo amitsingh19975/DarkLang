@@ -14,6 +14,7 @@ struct DialectFlags {
     vector: bool,
     math: bool,
     memref: bool,
+    memref_realloc: bool,
     scf: bool,
 }
 
@@ -47,7 +48,7 @@ pub fn lower_with(context: &Context, module: &mut Module, canonicalize: bool) ->
     // generic functions first: instances with concrete types, so nothing after this sees a type parameter
     crate::gen_dialect::specialize(module)?;
     let has = dialects_in(module);
-    let scf = has.scf || has.affine || has.vector;
+    let scf = has.scf || has.affine || has.vector || has.memref_realloc;
     let manager = PassManager::new(context);
     if canonicalize {
         manager.add_pass(pass::transform::create_canonicalizer());
@@ -57,6 +58,11 @@ pub fn lower_with(context: &Context, module: &mut Module, canonicalize: bool) ->
     }
     if has.vector {
         manager.add_pass(pass::conversion::create_vector_to_scf());
+    }
+    if has.memref_realloc {
+        manager
+            .nested_under("func.func")
+            .add_pass(pass::memref::create_expand_realloc_pass());
     }
     if scf {
         manager.add_pass(pass::scf::create_scf_forall_to_parallel_loop());
@@ -103,7 +109,12 @@ fn dialects_in(module: &Module) -> DialectFlags {
                 "affine" => out.affine = true,
                 "vector" => out.vector = true,
                 "math" => out.math = true,
-                "memref" => out.memref = true,
+                "memref" => {
+                    out.memref = true;
+                    if name == "memref.realloc" {
+                        out.memref_realloc = true;
+                    }
+                }
                 "scf" => out.scf = true,
                 _ => {}
             }

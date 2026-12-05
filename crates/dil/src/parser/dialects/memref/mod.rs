@@ -22,6 +22,8 @@
 //! %a = memref.assume_alignment %m, 16 : memref<?xf32>        memref.prefetch %m[%i], read, locality<3>, data : memref<?xf32>
 //! memref.leak %b : memref<?xi32>                   gives up the lifetime of an owned buffer: it is never freed
 //! %s = memref.leak %b : memref<?xi32>              the same, and a view of it that is never freed either
+//! %m = memref.from_ptr %ptr, %len : memref<?xi64>  wraps a raw `!llvm.ptr` and `index` length as a contiguous 1D `memref`
+//! %p = memref.as_ptr %m : memref<?xi64>            extracts the aligned base `!llvm.ptr` of a `memref`
 //! ```
 //!
 //! Indices are `index`; there is one per dimension. An allocation is given one size per `?`.
@@ -341,8 +343,8 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for MemrefDialect {
             "memref.dma_wait" => "Waits on a `memref.dma_start` completion tag.",
             "memref.extract_strided_metadata" => "Decomposes a `memref` into base buffer, offset, sizes, and strides.",
             "memref.extract_aligned_pointer_as_index" => "Extracts the aligned base address of a `memref` as an `index`.",
-            "memref.from_ptr" => "Constructs a contiguous 1D `memref<?xT>` descriptor from a raw `!llvm.ptr` and element length.",
-            "memref.as_ptr" => "Extracts the aligned base pointer of a `memref` as `!llvm.ptr`.",
+            "memref.from_ptr" => "Constructs a contiguous 1D `memref<?xT>` descriptor from a raw `!llvm.ptr` and `index` element count.\n\nSyntax: `%m = memref.from_ptr %ptr, %len : memref<?xT>`",
+            "memref.as_ptr" => "Extracts the aligned base pointer of a `memref` directly as `!llvm.ptr`.\n\nSyntax: `%p = memref.as_ptr %m : memref<...>`",
             _ => return None,
         };
         if op_name == "memref.atomic_rmw" {
@@ -389,6 +391,14 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for MemrefDialect {
                 } else if line_prefix.contains("memref.global") {
                     push_matching_items(
                         &[("constant", "immutable global buffer")],
+                        LspCompletionKind::Attribute,
+                        token,
+                        out,
+                    );
+                    return;
+                } else if line_prefix.contains("memref.dealloc") || line_prefix.contains("memref.realloc") {
+                    push_matching_items(
+                        &[("unchecked", "bypass DIL ownership-pass dealloc/realloc check (stripped when lowering to MLIR)")],
                         LspCompletionKind::Attribute,
                         token,
                         out,
@@ -449,6 +459,12 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for MemrefDialect {
             "memref.atomic_rmw" => ("memref.atomic_rmw <kind> %val, %mem[%i] : (T, memref<...>) -> T", &["<kind> %val", "%mem[indices]"]),
             "memref.copy" => ("memref.copy %src, %dst : src_ty to dst_ty", &["%src", "%dst"]),
             "memref.field" => ("memref.field %mem, field : memref<struct<...>> to memref<T>", &["%mem", "field"]),
+            "memref.from_ptr" => ("memref.from_ptr %ptr, %len : memref<?xT>", &["%ptr", "%len"]),
+            "memref.as_ptr" => ("memref.as_ptr %mem : memref<...>", &["%mem"]),
+            "memref.dim" => ("memref.dim %mem, %idx : memref<...>", &["%mem", "%idx"]),
+            "memref.realloc" => ("memref.realloc %mem(%new_size) {unchecked?} : src to dst", &["%mem(%new_size)"]),
+            "memref.dealloc" => ("memref.dealloc %mem {unchecked?} : memref<...>", &["%mem"]),
+            "memref.view" => ("memref.view %src[%byte_shift][%sizes...] : src to dst", &["%src[%byte_shift][%sizes...]"]),
             _ => return None,
         };
         let active = active_comma_index(rest).min(params.len().saturating_sub(1) as u32);

@@ -234,6 +234,8 @@ impl IrCstParser for MemrefDialect {
             "memref.load" => Some(load_syntax),
             "memref.store" => Some(store_syntax),
             "memref.alloc" | "memref.alloca" => Some(alloc_syntax),
+            "memref.from_ptr" => Some(from_ptr_syntax),
+            "memref.as_ptr" => Some(as_ptr_syntax),
             _ => None,
         }
     }
@@ -299,5 +301,35 @@ fn alloc_syntax() -> AnnotatedString {
                 .ty("memref<…>")
         })
         .plain("\n  one size per `?` dimension")
+        .build()
+}
+
+fn from_ptr_syntax() -> AnnotatedString {
+    AnnotatedString::builder()
+        .plain("syntax: ")
+        .syntax(|s| {
+            s.keyword("memref.from_ptr")
+                .plain(" ")
+                .value("%ptr")
+                .plain(", ")
+                .value("%len")
+                .plain(" : ")
+                .ty("memref<?xT>")
+        })
+        .plain("\n  `%ptr` is `!llvm.ptr`, `%len` is `index`, result is a contiguous 1D `memref`")
+        .build()
+}
+
+fn as_ptr_syntax() -> AnnotatedString {
+    AnnotatedString::builder()
+        .plain("syntax: ")
+        .syntax(|s| {
+            s.keyword("memref.as_ptr")
+                .plain(" ")
+                .value("%m")
+                .plain(" : ")
+                .ty("memref<…>")
+        })
+        .plain("\n  returns the aligned base pointer as `!llvm.ptr`")
         .build()
 }

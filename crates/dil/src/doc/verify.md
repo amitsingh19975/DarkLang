@@ -68,8 +68,13 @@ read or make a memref work on the fields: `memref.load` and `store` become `stru
 aligned address and the strides (a static stride is a constant), then an `llvm.getelementptr` and an `llvm.load` /
 `llvm.store` of the element; `alloc` is `func.call @malloc(bytes) : (index) -> !llvm.ptr` and a `struct.make`; `alloca`
 is an `llvm.alloca` and a `struct.make`; `dealloc` calls `@free` with the `alloc` field; `copy` calls
-`@memcpy`; `dim` is a constant or the size field; `memref.extract_aligned_pointer_as_index` reads
-the descriptor. The program declares `@malloc`, `@free` and `@memcpy` (`func.func private`):
+`@memcpy`; `dim` is a constant or the size field; `memref.extract_aligned_pointer_as_index` and
+`memref.as_ptr` read the `aligned` field of the descriptor (`as_ptr` returns `!llvm.ptr` directly
+and converts to `extract_aligned_pointer_as_index` + `inttoptr` for MLIR); `memref.from_ptr %p, %n`
+constructs a contiguous 1D descriptor (classified as a non-owning `Alias` by the ownership pass,
+and converted via `llvm.insertvalue` + `builtin.unrealized_conversion_cast` for MLIR); `memref.realloc`
+and `memref.dealloc` accept `{unchecked}` to bypass ownership checks (stripped before MLIR, where
+dynamic `memref.realloc` is expanded by `memref-expand-realloc`). The program declares `@malloc`, `@free` and `@memcpy` (`func.func private`):
 which allocator backs a memref is its choice, not the IR's. `builtin.unrealized_conversion_cast`
 (MLIR's) joins the old and new sides while the ops are
 rewritten; `convert-memref-types` then retypes every `memref` value, argument, signature and type
