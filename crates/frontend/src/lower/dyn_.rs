@@ -264,15 +264,48 @@ impl<'a> FnCx<'a> {
         }
     }
 
-    /// Finds the concrete method implementing trait method `method_name` on `concrete`.
+    /// Checks whether candidate `(f, ext_args)` has the exact non-generic runtime signature of `method`.
+    fn matches_vtable_method(
+        &self,
+        lw: &mut Lowerer,
+        f: EntityId,
+        ext_args: &[CtValue],
+        method: &VTableMethod,
+    ) -> Result<bool, String> {
+        let Some(Header::Function(h)) = self.s.entities.header(f) else {
+            let k = self.stages.key(crate::units::UnitId::Entity(f), crate::units::EntityStage::Header);
+            if !lw.need.contains(&k) {
+                lw.need.push(k);
+            }
+            return Err(format!("waits on {k:?}"));
+        };
+        if h.has_generic_params || h.params.len() != 1 + method.params.len() {
+            return Ok(false);
+        }
+        let owner = self.s.entities.get(f).owner;
+        let subst_ty = |ty: TypeId| match owner {
+            Some(ext) if !ext_args.is_empty() => crate::types::subst::subst(self.s, ty, ext, ext_args),
+            _ => ty,
+        };
+        for (hp, &mty) in h.params.iter().skip(1).zip(method.params.iter()) {
+            if !matches!(hp.kind, ParamKind::Run | ParamKind::Pack) || subst_ty(hp.ty) != mty {
+                return Ok(false);
+            }
+        }
+        let res = h.result.map_or_else(|| self.s.types.unit(), subst_ty);
+        Ok(res == method.result)
+    }
+
+    /// Finds the concrete method implementing trait method `method` on `concrete`.
     fn find_concrete_method(
         &self,
         lw: &mut Lowerer,
         at: NodeId,
         concrete: TypeId,
         trait_entity: EntityId,
-        method_name: IdentifierId,
+        method: &VTableMethod,
     ) -> Result<(EntityId, Vec<CtValue>), String> {
+        let method_name = method.name;
         let trait_file = self.s.entities.get(trait_entity).file;
         let mut search_files: SmallVec<[FileId; 4]> = SmallVec::new();
         search_files.push(self.file);
@@ -288,8 +321,13 @@ impl<'a> FnCx<'a> {
         for &from in &search_files {
             let mut folder = Folder::new(self.s, self.stages);
             match members_of(&mut folder, from, concrete, Some(method_name)) {
-                Ok(found) if !found.is_empty() => return Ok(found.into_iter().next().unwrap()),
-                Ok(_) => {}
+                Ok(found) => {
+                    for (cand, ext_args) in found {
+                        if self.matches_vtable_method(lw, cand, &ext_args, method)? {
+                            return Ok((cand, ext_args));
+                        }
+                    }
+                }
                 Err(Stop::Wait(k)) => {
                     if !lw.need.contains(&k) {
                         lw.need.push(k);
@@ -307,8 +345,13 @@ impl<'a> FnCx<'a> {
             }
             let mut folder = Folder::new(self.s, self.stages);
             match members_of(&mut folder, file_id, concrete, Some(method_name)) {
-                Ok(found) if !found.is_empty() => return Ok(found.into_iter().next().unwrap()),
-                Ok(_) => {}
+                Ok(found) => {
+                    for (cand, ext_args) in found {
+                        if self.matches_vtable_method(lw, cand, &ext_args, method)? {
+                            return Ok((cand, ext_args));
+                        }
+                    }
+                }
                 Err(Stop::Wait(k)) => {
                     if !lw.need.contains(&k) {
                         lw.need.push(k);
@@ -336,7 +379,7 @@ impl<'a> FnCx<'a> {
         if let Some(sym) = lw.dyn_thunks.get(&key) {
             return Ok(sym.clone());
         }
-        let (target_f, ext_args) = self.find_concrete_method(lw, at, concrete, trait_entity, method.name)?;
+        let (target_f, ext_args) = self.find_concrete_method(lw, at, concrete, trait_entity, method)?;
         // Ensure target method's header is ready
         let Some(Header::Function(target_h)) = self.s.entities.header(target_f) else {
             let k = self.stages.key(crate::units::UnitId::Entity(target_f), crate::units::EntityStage::Header);

@@ -781,7 +781,8 @@ extend Arena: Allocator {
     }
 
     resize :: fn(inout self, buf: move []u8, newSize: usize, align: Align, at: Loc = #loc) -> move ([]u8, bool) {
-        if self.alloc(newSize, align, at) is .some(dst) {
+        dstOpt: Option([]u8) = self.alloc(newSize, align, at)
+        if dstOpt is .some(dst) {
             n := if buf.len() < newSize { buf.len() } else { newSize }
             for i in 0..n {
                 unsafe { dst.writeUninit(i, buf[i]) }
@@ -822,7 +823,8 @@ main :: fn() -> i64 {
 
     // 2. Custom Arena via Context.allocator: zero-IR bump allocation + grow/resize
     h := HeapAllocator.{}
-    slab := match h.alloc(256, Align.of(i64), #loc) { .some(b) => b, .none => [] }
+    slabOpt: Option([]u8) = h.alloc(256, Align.of(i64))
+    slab := match slabOpt { .some(b) => b, .none => [] }
     arena := Arena.{ slab = slab, offset = 0 }
     localCtx := Context.{ allocator = arena.asDyn(Allocator) }
     av := Vec(i64).withContext(localCtx)
@@ -956,8 +958,86 @@ main :: fn() -> i64 {
             unsafe {
                 n := q.read()
                 total += n.val + n.weight
-                h.destroy(q)
+                h.free(q)
             }
+        },
+        .none => {},
+    }
+
+    // 6. Return-type overloading on `alloc(size, align)` -> `Option(*u8)` vs `Option([]u8)` on `Dyn(Allocator)`
+    dynPtrOpt: Option(*u8) = ctx.allocator.alloc(8, Align.of(i64))
+    match dynPtrOpt {
+        .some(raw) => {
+            unsafe {
+                ip := raw.cast(i64)
+                ip.write(11)
+                total += ip.read()
+                ctx.allocator.free(raw, 8, Align.of(i64))
+            }
+        },
+        .none => {},
+    }
+    dynBufOpt: Option([]u8) = ctx.allocator.alloc(8, Align.of(i64))
+    match dynBufOpt {
+        .some(raw) => {
+            total += raw.len().to(i64)
+            ctx.allocator.free(raw, Align.of(i64))
+        },
+        .none => {},
+    }
+
+    // 7. Overloaded `alloc(T)` -> `*T` and `alloc(T, n)` -> `[]T` with unified `free(p)` / `free(xs)`
+    match ctx.allocator.alloc(Node) {
+        .some(p) => {
+            unsafe {
+                p.write(Node.{ val = 3, weight = 4 })
+                total += p.*.val + p.*.weight
+                ctx.allocator.free(p)
+            }
+        },
+        .none => {},
+    }
+    match ctx.allocator.alloc(i64, 2) {
+        .some(xs) => {
+            unsafe {
+                xs.writeUninit(0, 5)
+                xs.writeUninit(1, 6)
+            }
+            total += xs[0] + xs[1]
+            unsafe { ctx.allocator.free(xs) }
+        },
+        .none => {},
+    }
+
+    // 8. Return-type overloading + unified `free` on concrete `HeapAllocator`
+    hpOpt: Option(*u8) = h.alloc(8, Align.of(i64))
+    match hpOpt {
+        .some(raw) => {
+            unsafe {
+                ip := raw.cast(i64)
+                ip.write(13)
+                total += ip.read()
+                h.free(raw, 8, Align.of(i64))
+            }
+        },
+        .none => {},
+    }
+    hbOpt: Option([]u8) = h.alloc(8, Align.of(i64))
+    match hbOpt {
+        .some(raw) => {
+            total += raw.len().to(i64)
+            h.free(raw, Align.of(i64))
+        },
+        .none => {},
+    }
+    match h.alloc(i64, 2) {
+        .some(xs) => {
+            unsafe {
+                xs.writeUninit(0, 1)
+                xs.writeUninit(1, 2)
+            }
+            total += xs[0] + xs[1]
+            unsafe { h.free(xs) }
         },
         .none => {},
     }
@@ -992,7 +1072,7 @@ main :: fn() -> i64 {
     let vm = Vm::new();
     vm.set_leak_report(false);
     vm.add_built(&lowered.built).expect("VM load");
-    // 10 + 20 + 15 + 25 + 100 + 200 + 300 + 5 + 7 + 8 = 690
-    assert_eq!(vm.call(&lowered.roots[0].1, &[]), Ok(Value::Int(690)));
+    // 690 + 11 + 8 + 3 + 4 + 5 + 6 + 13 + 8 + 1 + 2 = 751
+    assert_eq!(vm.call(&lowered.roots[0].1, &[]), Ok(Value::Int(751)));
     assert!(vm.leak_report().is_clean(), "{}", vm.leak_report().render());
 }

@@ -498,6 +498,29 @@ impl<'a> Checker<'a> {
             args.push(a);
         }
         if !methods.is_empty() {
+            // Explicit `extend` methods take precedence when one fits `args`; if none fits on a
+            // `DynDispatch(Tr)` receiver (e.g. `extend Dyn(Allocator)` adds typed `alloc`/`free`
+            // overloads alongside `Allocator`'s vtable methods), fall through to virtual dispatch.
+            if let Some(recv) = receiver {
+                let is_dyn = match crate::types::traits::dyn_container_info(self.s, self.stages, self.walk.file, recv) {
+                    Ok(Some(i)) => i.dyn_data.is_some() && i.dyn_vtable.is_some(),
+                    Ok(None) => false,
+                    Err(k) => return Visit::Wait(k),
+                };
+                if is_dyn {
+                    match self.any_method_fits(n, &methods, &args) {
+                        Ok(false) => {
+                            match self.dyn_method_call(n, base, recv, field, name, &args[1..]) {
+                                Ok(Some(ret_ty)) => return Visit::Done(ret_ty),
+                                Ok(None) => {}
+                                Err(v) => return v,
+                            }
+                        }
+                        Ok(true) => {}
+                        Err(v) => return v,
+                    }
+                }
+            }
             return self.overload_methods(n, CalleeDesc::Method(name), &methods, &args);
         }
         // Virtual dispatch through `DynDispatch(Tr)` when no explicit method on the container matched

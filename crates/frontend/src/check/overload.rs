@@ -88,6 +88,51 @@ impl<'a> Checker<'a> {
         visit
     }
 
+    /// Read-only check: whether any candidate in `methods` can accept `args` (with no diagnostics recorded).
+    /// Used on `DynDispatch(Tr)` receivers so `extend Dyn(Tr)` overloads coexist with `Tr`'s vtable methods.
+    pub(super) fn any_method_fits(
+        &mut self,
+        n: NodeId,
+        methods: &[Method],
+        args: &[NodeId],
+    ) -> Result<bool, Visit> {
+        let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
+        for &a in args {
+            vals.push((a, self.arg_value(a)?));
+        }
+        let has_named = vals.iter().any(|&(a, _)| self.tree.kind(a) == K::NamedArg);
+        let any_open = vals.iter().any(|&(_, v)| matches!(v, Val::Typed(t) if self.is_open(t)));
+        let has_inst = methods.iter().any(|m| m.inst.is_some());
+        if has_inst {
+            self.instances.clear();
+            self.instances.extend(
+                methods
+                    .iter()
+                    .filter_map(|m| m.inst.as_ref().map(|(ext, a)| (m.f, *ext, a.clone()))),
+            );
+        }
+        let mut found = false;
+        for m in methods {
+            if let Some((arranged, h)) = self.arrange(m.f, n, &vals, has_named)? {
+                let res = self.try_arranged(m.f, h, &arranged, any_open, None, true, false, None);
+                if matches!(res, Ok(Some(_))) {
+                    found = true;
+                    break;
+                }
+                if let Err(v @ (Visit::Wait(_) | Visit::Blocked)) = res {
+                    if has_inst {
+                        self.instances.clear();
+                    }
+                    return Err(v);
+                }
+            }
+        }
+        if has_inst {
+            self.instances.clear();
+        }
+        Ok(found)
+    }
+
     /// Resolves extension methods for values already known (a receiver that is no node of its own: an iterator, or an operator).
     pub(super) fn resolve_methods(
         &mut self,
