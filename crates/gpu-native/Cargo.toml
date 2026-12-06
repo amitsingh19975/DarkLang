@@ -8,4 +8,5 @@ dark-lang-dil = { path = "../dil/" }
 dark-lang-features = { path = "../features/" }
 llvm-sys.workspace = true
 libc.workspace = true
+libloading.workspace = true
 dark-lang-adt = { path = "../adt/" }

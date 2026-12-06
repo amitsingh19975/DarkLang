@@ -5,21 +5,35 @@
 //! the checks) is not set on them, and a body that allocates would get nothing. The JIT finds this function first (it is exported as a symbol of the runtime),
 //! and it calls the real one with a microtask of its own that sets the heap on the thread and then runs the program's microtask with the program's arguments.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
+use std::sync::OnceLock;
 
 use libffi::middle::{Cif, CodePtr, Type, arg};
 
 use super::heap;
+use super::library::Library;
 
-unsafe extern "C" {
-    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+/// Resolves and caches the real OpenMP `__kmpc_fork_call` entry point across platforms.
+/// Keeping the [`Library`] in a static `OnceLock` keeps the loaded runtime alive for the process.
+fn real_fork_call() -> Option<*mut c_void> {
+    static OMP: OnceLock<Option<(Library, usize)>> = OnceLock::new();
+    let entry = OMP.get_or_init(|| {
+        let candidates: &[&str] = if cfg!(target_os = "windows") {
+            &["process", "libomp", "libiomp5md", "omp"]
+        } else {
+            &["process", "omp", "iomp5", "gomp"]
+        };
+        for &lib_name in candidates {
+            if let Ok(lib) = Library::open(lib_name)
+                && let Ok(addr) = lib.symbol("__kmpc_fork_call")
+            {
+                return Some((lib, addr));
+            }
+        }
+        None
+    });
+    entry.as_ref().map(|(_, addr)| *addr as *mut c_void)
 }
-
-/// `RTLD_DEFAULT`: look in everything the process has loaded.
-#[cfg(target_os = "macos")]
-const DEFAULT: *mut c_void = -2isize as *mut c_void;
-#[cfg(not(target_os = "macos"))]
-const DEFAULT: *mut c_void = std::ptr::null_mut();
 
 /// The most arguments of a microtask (the pointers it captures) this supports.
 const MOST: usize = 10;
@@ -70,10 +84,12 @@ pub(super) unsafe extern "C" fn fork_call(
         // SAFETY: the caller passed `argc` pointers
         captured.push(unsafe { args.next_arg::<*mut c_void>() });
     }
-    // SAFETY: a lookup of a symbol by name
-    let real = unsafe { dlsym(DEFAULT, c"__kmpc_fork_call".as_ptr()) };
-    if real.is_null() || count > MOST {
-        // no OpenMP runtime to call, or a microtask with more arguments than this passes on: nothing to do but stop
+    let Some(real) = real_fork_call() else {
+        // no OpenMP runtime to call: nothing to do but stop
+        std::process::abort();
+    };
+    if count > MOST {
+        // a microtask with more arguments than this passes on: nothing to do but stop
         std::process::abort();
     }
     // the microtask is given as many arguments as it has places for: the ones the program gave, then nothing

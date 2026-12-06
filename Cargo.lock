@@ -553,6 +553,7 @@ dependencies = [
  "insta",
  "libc",
  "libffi",
+ "libloading",
  "libmimalloc-sys",
  "memchr",
  "parking_lot",
@@ -618,6 +619,7 @@ dependencies = [
  "dark-lang-dil",
  "dark-lang-features",
  "libc",
+ "libloading",
  "llvm-sys",
 ]
 

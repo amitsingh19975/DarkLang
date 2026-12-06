@@ -1,4 +1,4 @@
-//! Dynamic libraries: opened by the VM itself (`dlopen`), so an external function is patched to the address `dlsym` gives.
+//! Dynamic libraries: opened cross-platform by the VM via [`libloading`], so an external function is patched to the address its symbol resolves to.
 //!
 //! ```text
 //! func.func private @strlen(!llvm.ptr) -> i64 attributes {lib = "c", cc = "c"}
@@ -21,38 +21,33 @@
 //! this: native code does not make such a call (LLVM does not follow the C ABI for an aggregate, and a remainder came back wrong), so the JIT refuses the
 //! program (`E191`) and the VM runs it. A struct by value is not in a boxed entry, a callback or an exported function.
 
-use std::ffi::{CStr, CString, c_void};
+use std::ffi::c_void;
 use std::sync::Arc;
 
 use dark_lang_adt::map::ConcurrentMap;
 
-/// An open library. Never closed while the VM lives: the addresses patched into entry cells point into it.
+/// An open dynamic library. Kept alive in [`Libraries`] for as long as the VM lives so addresses
+/// patched into entry cells remain valid.
 pub struct Library {
-    handle: *mut c_void,
-}
-
-// SAFETY: a `dlopen` handle is a process-wide token; `dlsym` on it is thread safe.
-unsafe impl Send for Library {}
-unsafe impl Sync for Library {}
-
-fn last_error() -> String {
-    // SAFETY: `dlerror` returns null or a NUL-terminated message owned by libc
-    unsafe {
-        let e = libc::dlerror();
-        if e.is_null() {
-            "unknown error".into()
-        } else {
-            CStr::from_ptr(e).to_string_lossy().into_owned()
-        }
-    }
+    inner: libloading::Library,
 }
 
 /// The file names to try for a library name, most likely first.
 fn candidates(name: &str) -> Vec<String> {
-    if name.contains('/') || name.contains('.') {
+    if name.contains('/') || name.contains('\\') || name.contains('.') {
         return vec![name.to_owned()];
     }
     let bare = name.strip_prefix("lib").unwrap_or(name);
+    if cfg!(target_os = "windows") {
+        let mut out = Vec::new();
+        if bare == "c" || bare == "m" {
+            out.push("ucrtbase.dll".to_owned());
+            out.push("msvcrt.dll".to_owned());
+        }
+        out.push(format!("{bare}.dll"));
+        out.push(format!("lib{bare}.dll"));
+        return out;
+    }
     let (extension, versioned): (&str, &[&str]) = if cfg!(target_os = "macos") {
         ("dylib", &[])
     } else {
@@ -78,39 +73,52 @@ fn candidates(name: &str) -> Vec<String> {
     out
 }
 
+/// Opens the running executable itself (`"process"`).
+fn open_process() -> Result<libloading::Library, String> {
+    #[cfg(unix)]
+    {
+        Ok(libloading::Library::from(libloading::os::unix::Library::this()))
+    }
+    #[cfg(windows)]
+    {
+        libloading::os::windows::Library::this()
+            .map(libloading::Library::from)
+            .map_err(|e| e.to_string())
+    }
+}
+
 impl Library {
     pub fn open(name: &str) -> Result<Library, String> {
+        if name.contains('\0') {
+            return Err("a library name with a NUL".to_owned());
+        }
         if name == "process" {
-            // SAFETY: a null path asks for the running program
-            let handle = unsafe { libc::dlopen(std::ptr::null(), libc::RTLD_NOW) };
-            return if handle.is_null() {
-                Err(last_error())
-            } else {
-                Ok(Library { handle })
-            };
+            return Ok(Library { inner: open_process()? });
         }
         let mut why = String::new();
         for file in candidates(name) {
-            let path =
-                CString::new(file.as_str()).map_err(|_| "a library name with a NUL".to_owned())?;
-            // SAFETY: a valid C string; the handle is kept for the life of the VM
-            let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-            if !handle.is_null() {
-                return Ok(Library { handle });
+            // SAFETY: loading a dynamic library may execute its init routines; kept open for the life of the VM.
+            match unsafe { libloading::Library::new(&file) } {
+                Ok(inner) => return Ok(Library { inner }),
+                Err(e) => why = e.to_string(),
             }
-            why = last_error();
         }
         Err(format!("cannot open library `{name}`: {why}"))
     }
 
     pub fn symbol(&self, name: &str) -> Result<usize, String> {
-        let c = CString::new(name).map_err(|_| "a symbol with a NUL".to_owned())?;
-        // SAFETY: a valid handle and C string
-        let address = unsafe { libc::dlsym(self.handle, c.as_ptr()) };
-        if address.is_null() {
-            Err(format!("no symbol `{name}`: {}", last_error()))
+        if name.contains('\0') {
+            return Err("a symbol with a NUL".to_owned());
+        }
+        // SAFETY: `self.inner` stays alive in `Libraries` for the lifetime of the VM.
+        let sym: libloading::Symbol<'_, *mut c_void> = unsafe { self.inner.get(name.as_bytes()) }
+            .map_err(|e| format!("no symbol `{name}`: {e}"))?;
+        let ptr = unsafe { sym.try_as_raw_ptr() }
+            .ok_or_else(|| format!("no symbol `{name}`: null address"))?;
+        if ptr.is_null() {
+            Err(format!("no symbol `{name}`: null address"))
         } else {
-            Ok(address as usize)
+            Ok(ptr as usize)
         }
     }
 }

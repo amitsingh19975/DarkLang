@@ -18,30 +18,24 @@ use dark_lang_features::target::TargetSpec;
 use crate::{Arg, Compiled};
 
 /// A dynamic library and the functions looked up in it.
-struct Lib(*mut c_void);
-
-// SAFETY: a handle from dlopen, only read
-unsafe impl Send for Lib {}
-unsafe impl Sync for Lib {}
+struct Lib(libloading::Library);
 
 impl Lib {
     fn open(names: &[&str]) -> Option<Lib> {
         for n in names {
-            let c = CString::new(*n).ok()?;
-            // SAFETY: a NUL-terminated name
-            let h = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-            if !h.is_null() {
-                return Some(Lib(h));
+            // SAFETY: loading the GPU driver library; kept alive for the lifetime of the static driver handle.
+            if let Ok(lib) = unsafe { libloading::Library::new(n) } {
+                return Some(Lib(lib));
             }
         }
         None
     }
 
     fn sym(&self, name: &str) -> Option<*mut c_void> {
-        let c = CString::new(name).ok()?;
-        // SAFETY: a handle and a NUL-terminated name
-        let p = unsafe { libc::dlsym(self.0, c.as_ptr()) };
-        (!p.is_null()).then_some(p)
+        // SAFETY: `self.0` stays alive inside the static driver `OnceLock`.
+        let sym: libloading::Symbol<'_, *mut c_void> = unsafe { self.0.get(name.as_bytes()).ok()? };
+        let ptr = unsafe { sym.try_as_raw_ptr()? };
+        (!ptr.is_null()).then_some(ptr)
     }
 }
 
@@ -64,7 +58,7 @@ fn scalar_bytes(kernel: &Kernel<'_>, v: dark_lang_dil::parser::ir::ids::ValueId)
 
 /// What the driver API of either vendor does, under the names each gives it.
 struct Api {
-    _lib: Lib,
+    _lib: Option<Lib>,
     alloc: unsafe extern "C" fn(*mut u64, usize) -> c_int,
     free: unsafe extern "C" fn(u64) -> c_int,
     h2d: unsafe extern "C" fn(u64, *const c_void, usize) -> c_int,
@@ -222,7 +216,7 @@ fn probe_cuda() -> Option<Probed> {
             sync: sym!(lib, "cuCtxSynchronize"),
             // SAFETY: a context made above
             bind: Box::new(move || unsafe { set_current(context as *mut c_void) }),
-            _lib: lib,
+            _lib: Some(lib),
             modules: Mutex::new(HashMap::new()),
         };
         Some(Probed { api, target })
@@ -294,7 +288,7 @@ fn probe_hip() -> Option<Probed> {
         sync: sym!(lib, "hipDeviceSynchronize"),
         // SAFETY: device 0 exists (counted above)
         bind: Box::new(move || unsafe { set_device(0) }),
-        _lib: lib,
+        _lib: Some(lib),
         modules: Mutex::new(HashMap::new()),
     };
     Some(Probed { api, target })
@@ -422,7 +416,7 @@ mod tests {
 
         fn run(&self, kernel: &Kernel<'_>) -> Result<bool, String> {
             let api = Api {
-                _lib: Lib(std::ptr::null_mut()),
+                _lib: None,
                 alloc,
                 free,
                 h2d,
