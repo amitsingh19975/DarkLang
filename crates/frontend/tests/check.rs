@@ -2587,6 +2587,7 @@ p1 :: fn() -> P {
 }
 
 C3 :: p1()
+C3_BAD :: while false { }
 C4 :: .b(42i32)
 REC :: S.{ first = E.a, second = P.a }
 
@@ -2595,6 +2596,7 @@ ov :: fn(x: i64) -> i64 = x
 
 useBad :: fn() {
     _ = C3
+    _ = C3_BAD
     _ = C4
     _ = m
     _ = REC

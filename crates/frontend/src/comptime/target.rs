@@ -8,8 +8,6 @@ use std::str::FromStr;
 
 use dark_lang_common::value_store::IdentifierId;
 use dark_lang_features::abi::Abi;
-use dark_lang_features::cpu::CpuArch;
-use dark_lang_features::os::OperatingSystem;
 use dark_lang_features::target::TargetSpec;
 
 use crate::comptime::fold::Stop;
@@ -56,7 +54,6 @@ fn nominal_entity(s: &Session, ty: TypeId) -> Option<EntityId> {
 
 /// Resolved `Target` struct entity and its field names / enum types.
 struct TargetSchema {
-    entity: EntityId,
     arch: (IdentifierId, EntityId),
     os: (IdentifierId, EntityId),
     env: (IdentifierId, EntityId),
@@ -108,7 +105,6 @@ fn target_schema(s: &Session, stages: &Stages) -> Result<TargetSchema, Stop> {
         return Err(Stop::Failed);
     };
     Ok(TargetSchema {
-        entity,
         arch: find_enum_field(s, stages, rh, "arch")?,
         os: find_enum_field(s, stages, rh, "os")?,
         env: find_enum_field(s, stages, rh, "env")?,
@@ -142,16 +138,6 @@ fn build_info_schema(s: &Session, stages: &Stages) -> Result<BuildInfoSchema, St
         link_libc: find_field(s, rh, "linkLibc")?.0,
         safety_checks: find_field(s, rh, "safetyChecks")?.0,
     })
-}
-
-/// Looks up `OsFamily` in `core.build` (the same file as `Target`).
-fn os_family_entity(s: &Session, stages: &Stages, target_entity: EntityId) -> Result<EntityId, Stop> {
-    let file = s.entities.get(target_entity).file;
-    let scope = s.sources.get(file).scope.get().ok_or(Stop::Failed)?;
-    let id = s.stores.identifiers().intern("OsFamily");
-    let e = scope.get(id).first().copied().ok_or(Stop::Failed)?;
-    let _ = header_of(s, stages, e)?;
-    Ok(e)
 }
 
 /// Builds a compile-time `Target` record value from `spec`.
@@ -345,230 +331,6 @@ pub fn eval_target_binding(
         }
         return Err(Stop::Failed);
     }
-    Ok(None)
-}
-
-/// `OsFamily` variant index matching `core.build.Os.family`.
-fn os_family_index(os_index: u32) -> u32 {
-    const UNIX: u32 = 0;
-    const WINDOWS: u32 = 1;
-    const WASM: u32 = 2;
-    const GPU: u32 = 3;
-    const BARE_METAL: u32 = 4;
-    const UNKNOWN: u32 = 5;
-    if os_index == OperatingSystem::Linux.target_id()
-        || os_index == OperatingSystem::MacOS.target_id()
-        || os_index == OperatingSystem::Darwin.target_id()
-        || os_index == OperatingSystem::IOS.target_id()
-        || os_index == OperatingSystem::TvOS.target_id()
-        || os_index == OperatingSystem::WatchOS.target_id()
-        || os_index == OperatingSystem::VisionOS.target_id()
-        || os_index == OperatingSystem::Android.target_id()
-        || os_index == OperatingSystem::FreeBSD.target_id()
-        || os_index == OperatingSystem::OpenBSD.target_id()
-        || os_index == OperatingSystem::NetBSD.target_id()
-        || os_index == OperatingSystem::DragonFly.target_id()
-        || os_index == OperatingSystem::Solaris.target_id()
-        || os_index == OperatingSystem::Illumos.target_id()
-        || os_index == OperatingSystem::Haiku.target_id()
-        || os_index == OperatingSystem::Redox.target_id()
-    {
-        UNIX
-    } else if os_index == OperatingSystem::Windows.target_id() {
-        WINDOWS
-    } else if os_index == OperatingSystem::Wasi.target_id()
-        || os_index == OperatingSystem::Emscripten.target_id()
-    {
-        WASM
-    } else if os_index == OperatingSystem::Cuda.target_id()
-        || os_index == OperatingSystem::AmdHsa.target_id()
-        || os_index == OperatingSystem::Vulkan.target_id()
-        || os_index == OperatingSystem::OpenCl.target_id()
-    {
-        GPU
-    } else if os_index == OperatingSystem::None.target_id()
-        || os_index == OperatingSystem::Uefi.target_id()
-        || os_index == OperatingSystem::Hermit.target_id()
-        || os_index == OperatingSystem::Rtems.target_id()
-    {
-        BARE_METAL
-    } else {
-        UNKNOWN
-    }
-}
-
-fn target_family_index(arch_index: u32, os_index: u32) -> u32 {
-    if arch_index == CpuArch::Wasm32 as u32 || arch_index == CpuArch::Wasm64 as u32 {
-        return 2; // OsFamily.wasm
-    }
-    os_family_index(os_index)
-}
-
-fn record_variant_index(fields: &[(IdentifierId, CtValue)], field: IdentifierId, expected_ty: EntityId) -> Option<u32> {
-    fields.iter().find_map(|(k, v)| match v {
-        CtValue::Variant { ty, index } if *k == field && *ty == expected_ty => Some(*index),
-        _ => None,
-    })
-}
-
-/// Evaluates pure helper methods on `Target`, `BuildInfo`, `Os`, and `Option` values inside [`Folder`]
-/// so expressions like `target().isUnix()`, `target().hasFeature("avx2")`, `target().simdLanes(f32)`,
-/// `info().isDebug()`, `target().os.family()`, and `define(str, "X").unwrapOr("dev")` fold directly in `#if`
-/// and constants without invoking the VM.
-pub fn eval_build_method(
-    s: &Session,
-    stages: &Stages,
-    base: &CtValue,
-    method: IdentifierId,
-    args: &[CtValue],
-) -> Result<Option<CtValue>, Stop> {
-    let mname = s.stores.identifiers().get(method);
-
-    // 1. Option methods (`isSome`, `isNone`, `unwrapOr`) on `define(...)` results
-    if let Some(opt) = s.well_known.option {
-        match base {
-            CtValue::Variant { ty, index } if *ty == opt => {
-                let Header::Enum(h) = header_of(s, stages, opt)? else {
-                    return Err(Stop::Failed);
-                };
-                let (none_idx, some_idx) = option_variants(s, h)?;
-                return match (mname, args) {
-                    ("isSome", []) => Ok(Some(CtValue::Bool(*index == some_idx))),
-                    ("isNone", []) => Ok(Some(CtValue::Bool(*index == none_idx))),
-                    ("unwrapOr", [default]) if *index == none_idx => Ok(Some(default.clone())),
-                    _ => Ok(None),
-                };
-            }
-            CtValue::VariantOf { ty, index, payload } if *ty == opt => {
-                let Header::Enum(h) = header_of(s, stages, opt)? else {
-                    return Err(Stop::Failed);
-                };
-                let (none_idx, some_idx) = option_variants(s, h)?;
-                return match (mname, args) {
-                    ("isSome", []) => Ok(Some(CtValue::Bool(*index == some_idx))),
-                    ("isNone", []) => Ok(Some(CtValue::Bool(*index == none_idx))),
-                    ("unwrapOr", [_]) if *index == some_idx => Ok(payload.first().cloned()),
-                    ("unwrapOr", [default]) if *index == none_idx => Ok(Some(default.clone())),
-                    _ => Ok(None),
-                };
-            }
-            _ => {}
-        }
-    }
-
-    // 2. `Os.family()`
-    if let CtValue::Variant { ty, index } = base
-        && mname == "family"
-        && args.is_empty()
-        && s.well_known.target_current.is_some()
-    {
-        let schema = target_schema(s, stages)?;
-        if *ty == schema.os.1 {
-            let fam_ty = os_family_entity(s, stages, schema.entity)?;
-            return Ok(Some(CtValue::Variant {
-                ty: fam_ty,
-                index: os_family_index(*index),
-            }));
-        }
-    }
-
-    // 3. `Target` and `BuildInfo` record methods
-    let CtValue::Record(fields) = base else {
-        return Ok(None);
-    };
-
-    if s.well_known.target_current.is_some()
-        && matches!(
-            mname,
-            "family"
-                | "isUnix"
-                | "isApple"
-                | "isBsd"
-                | "isWindows"
-                | "isWasm"
-                | "isGpu"
-                | "requiresLibc"
-                | "isLittleEndian"
-                | "hasFeature"
-                | "simdLanes"
-        )
-    {
-        let schema = target_schema(s, stages)?;
-        if let (Some(arch_idx), Some(os_idx), Some(endian_idx)) = (
-            record_variant_index(fields, schema.arch.0, schema.arch.1),
-            record_variant_index(fields, schema.os.0, schema.os.1),
-            record_variant_index(fields, schema.endian.0, schema.endian.1),
-        ) {
-            return match (mname, args) {
-                ("family", []) => {
-                    let fam_ty = os_family_entity(s, stages, schema.entity)?;
-                    Ok(Some(CtValue::Variant {
-                        ty: fam_ty,
-                        index: target_family_index(arch_idx, os_idx),
-                    }))
-                }
-                ("isUnix", []) => Ok(Some(CtValue::Bool(target_family_index(arch_idx, os_idx) == 0))),
-                ("isApple", []) => Ok(Some(CtValue::Bool(
-                    os_idx == OperatingSystem::MacOS.target_id()
-                        || os_idx == OperatingSystem::Darwin.target_id()
-                        || os_idx == OperatingSystem::IOS.target_id()
-                        || os_idx == OperatingSystem::TvOS.target_id()
-                        || os_idx == OperatingSystem::WatchOS.target_id()
-                        || os_idx == OperatingSystem::VisionOS.target_id(),
-                ))),
-                ("isBsd", []) => Ok(Some(CtValue::Bool(
-                    os_idx == OperatingSystem::FreeBSD.target_id()
-                        || os_idx == OperatingSystem::OpenBSD.target_id()
-                        || os_idx == OperatingSystem::NetBSD.target_id()
-                        || os_idx == OperatingSystem::DragonFly.target_id(),
-                ))),
-                ("isWindows", []) => Ok(Some(CtValue::Bool(os_idx == OperatingSystem::Windows.target_id()))),
-                ("isWasm", []) => Ok(Some(CtValue::Bool(
-                    arch_idx == CpuArch::Wasm32 as u32 || arch_idx == CpuArch::Wasm64 as u32,
-                ))),
-                ("isGpu", []) => Ok(Some(CtValue::Bool(target_family_index(arch_idx, os_idx) == 3))),
-                ("requiresLibc", []) => Ok(Some(CtValue::Bool(
-                    os_idx == OperatingSystem::MacOS.target_id()
-                        || os_idx == OperatingSystem::Darwin.target_id()
-                        || os_idx == OperatingSystem::IOS.target_id()
-                        || os_idx == OperatingSystem::TvOS.target_id()
-                        || os_idx == OperatingSystem::WatchOS.target_id()
-                        || os_idx == OperatingSystem::VisionOS.target_id()
-                        || os_idx == OperatingSystem::OpenBSD.target_id()
-                        || os_idx == OperatingSystem::Android.target_id(),
-                ))),
-                ("isLittleEndian", []) => Ok(Some(CtValue::Bool(endian_idx == 0))),
-                ("hasFeature", [CtValue::Bytes(name)]) => {
-                    let Ok(name) = std::str::from_utf8(name) else {
-                        return Err(Stop::Failed);
-                    };
-                    let spec = spec_from_target_record(s, fields);
-                    Ok(Some(CtValue::Bool(spec.has_feature(name))))
-                }
-                ("simdLanes", [CtValue::Type(elem_ty)]) => {
-                    let spec = spec_from_target_record(s, fields);
-                    Ok(Some(CtValue::Int(i128::from(simd_lanes(s, &spec, *elem_ty)))))
-                }
-                _ => Ok(None),
-            };
-        }
-    }
-
-    if s.well_known.target_build_info.is_some()
-        && matches!(mname, "isDebug" | "isRelease" | "isProfile" | "isTest")
-    {
-        let schema = build_info_schema(s, stages)?;
-        if let Some(mode_idx) = record_variant_index(fields, schema.mode.0, schema.mode.1) {
-            return match (mname, args) {
-                ("isDebug", []) => Ok(Some(CtValue::Bool(mode_idx == 0))),
-                ("isRelease", []) => Ok(Some(CtValue::Bool(mode_idx == 1))),
-                ("isProfile", []) => Ok(Some(CtValue::Bool(mode_idx == 2))),
-                ("isTest", []) => Ok(Some(CtValue::Bool(mode_idx == 3))),
-                _ => Ok(None),
-            };
-        }
-    }
-
     Ok(None)
 }
 

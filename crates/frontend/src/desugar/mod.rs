@@ -83,6 +83,8 @@ fn run(
         fields: Vec::new(),
         exp_locs: Vec::new(),
         closures: Vec::new(),
+        ct_quotes: Vec::new(),
+        ct_interps: Vec::new(),
         local_consts: Vec::new(),
         closure_state: None,
         local_of: SmallVec::new(),
@@ -126,6 +128,8 @@ fn run(
         fields: d.fields,
         exp_locs: d.exp_locs,
         closures: d.closures,
+        ct_quotes: d.ct_quotes,
+        ct_interps: d.ct_interps,
         local_consts: d.local_consts.into_boxed_slice(),
         root,
     })
@@ -213,6 +217,10 @@ pub(super) struct Desugarer<'a> {
     pub(super) exp_locs: Vec<(CoreId, ExpansionRange)>,
     /// Lambda-lifted closures defined inside this body.
     pub(super) closures: Vec<ClosureBody>,
+    /// Compile-time `#code { ... }` quotes defined inside this body.
+    pub(super) ct_quotes: Vec<core::CtQuoteData>,
+    /// Compile-time interpolated strings `f"..."` defined inside this body.
+    pub(super) ct_interps: Vec<core::CtInterpData>,
     /// Local compile-time constants declared in this body: `(name, value_node, ty)`.
     pub(super) local_consts: Vec<(IdentifierId, NodeId, TypeId)>,
     /// Active closure capture & parameter context (present only while desugaring a closure body).

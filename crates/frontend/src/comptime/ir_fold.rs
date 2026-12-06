@@ -202,23 +202,20 @@ impl<'a> Folder<'a> {
             type_tys: type_binds.iter().copied().collect(),
             ret_ty: ret_ir,
         };
-        let cached = self.s.vm.loaded().ir_folds.get(&key).cloned();
+        let cached = self.s.vm.loaded().ir_folds.get(&key).map(|e| e.clone());
         let (sym, built) = match cached {
             Some(pair) => pair,
             None => {
                 let Some(cst) = tree.ir_section(body_node) else {
                     return self.fail(env, n, Problem::NeedsVm);
                 };
-                let (sym, source_id) = {
-                    let mut loaded = self.s.vm.loaded();
-                    loaded.ir_fold_counter += 1;
-                    let sym = format!("__fold_ir${}", loaded.ir_fold_counter);
-                    let source_id = *loaded.ir_fold_sources.entry(env.file).or_insert_with(|| {
-                        let tokens_arc = self.s.sources.lexed_arc(env.file).clone();
-                        self.s.vm.context().extension::<SourceRegistry>().add(tokens_arc)
-                    });
-                    (sym, source_id)
-                };
+                let loaded = self.s.vm.loaded();
+                let fold_id = loaded.ir_fold_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                let sym = format!("__fold_ir${fold_id}");
+                let source_id = *loaded.ir_fold_sources.entry(env.file).or_insert_with(|| {
+                    let tokens_arc = self.s.sources.lexed_arc(env.file).clone();
+                    self.s.vm.context().extension::<SourceRegistry>().add(tokens_arc)
+                });
 
                 let ctx = self.s.vm.context().clone();
                 let mut b = Builder::with_context(ctx);
@@ -262,16 +259,16 @@ impl<'a> Folder<'a> {
                     return self.fail(env, n, Problem::NeedsVm);
                 }
 
-                // Compile & load the pure 1-function DIL module OUTSIDE the global `Mutex<Loaded>`
-                // so parallel header/body workers never serialize while lowering `#ir` snippets!
+                // Compile & load the pure 1-function DIL module concurrently without global locking.
                 let vm = self.s.vm.vm();
                 vm.set_leak_report(false);
                 let built_arc = Arc::new(built);
                 if vm.add_pure_ir(built_arc.ctx.clone(), built_arc.module.clone(), &sym).is_err() {
                     return self.fail(env, n, Problem::NeedsVm);
                 }
-                let mut loaded = self.s.vm.loaded();
-                loaded
+                self.s
+                    .vm
+                    .loaded()
                     .ir_folds
                     .entry(key)
                     .or_insert_with(|| (sym, built_arc))

@@ -12,24 +12,26 @@
 use std::sync::Arc;
 
 use dark_lang_adt::map::{FastMap, FastSet};
+use dark_lang_common::index::Index;
 use dark_lang_dil::builder::Built;
 use dark_lang_dil::parser::ir::attr::AttrValue;
 use dark_lang_dil::parser::ir::ids::{OpId, RegionId, TypeId as IrType};
 use dark_lang_dil::parser::ir::layout::{field_offsets, layout_of};
 use dark_lang_dil::parser::ir::module::Module;
 use dark_lang_dil::parser::ir::types::Type as Ir;
-use dark_lang_dil::vm::boxed::to_raw;
+use dark_lang_dil::vm::boxed::{RawValue, from_raw, to_raw};
 use dark_lang_dil::vm::ffi::Kind as FfiKind;
 use dark_lang_dil::vm::{Value, Vm, memory};
 
 use crate::comptime::value::{ConstArena, CtPtr, CtValue};
 use crate::ids::{EntityId, TypeId};
 use crate::session::Session;
-use crate::types::header::Header;
+use crate::types::header::{FnHeader, Header, ParamKind};
 use crate::types::layout::Sizer;
 use crate::types::ty::{FloatFormat, Type};
 use crate::units::Stages;
 use crate::units::entity::EntityKind;
+use crate::vm::FnEntry;
 
 /// Maximum snapshotted compile-time arena size (64 MiB) to guard against malformed huge lengths.
 const MAX_ARENA_BYTES: usize = 64 * 1024 * 1024;
@@ -52,16 +54,113 @@ pub fn run(s: &Session, stages: &Stages, e: EntityId, built: &Built, name: &str)
     let vm = s.vm.vm();
     vm.set_leak_report(false);
     // what this module defines, and whether each is pure, before the VM lowers it
-    let pure = {
-        let mut loaded = s.vm.loaded();
-        purity(built, name, &mut loaded.impure)
-    };
+    let pure = purity(built, name, &s.vm.loaded().impure);
     vm.add_built_named(built, name).map_err(|e| e.to_string())?;
-    let value = vm.call(name, &[])?;
+    let value = {
+        let _host = super::host::HostCxGuard::enter(s, stages, entity.file, dark_lang_common::lexer::token_buffer::TokenIndex::INVALID);
+        vm.call(name, &[])?
+    };
     // read now: pointers, `str`, and slices reference VM memory, which a later run may free and reuse
-    let reader = Reader::new(s, stages, vm, built);
+    let reader = Reader::new(s, stages, vm, built, false);
     let value = reader.read_root(ty, &value)?;
     Ok(Ran { value, pure })
+}
+
+/// Loads a lowered function or concrete generic instance `e` (`name` in `built`) into the session's VM using the
+/// fast comptime loader and records its [`FnEntry`] for direct concurrent invocation from `Folder`.
+pub fn load_fn(s: &Session, e: EntityId, built: Arc<Built>, name: String) -> Result<FnEntry, String> {
+    let vm = s.vm.vm();
+    vm.set_leak_report(false);
+    let pure = purity(&built, &name, &s.vm.loaded().impure);
+    vm.add_comptime_built(&built, &name)?;
+    let entry = FnEntry { name, built, pure };
+    s.vm.loaded().fn_entries.insert(e, entry.clone());
+    Ok(entry)
+}
+
+/// Error from invoking a VM-loaded function at compile time.
+pub enum CallError {
+    /// Argument or return value could not be marshaled between `CtValue` and DIL VM representation.
+    Marshal(String),
+    /// A VM host intrinsic needs an unreached scheduler stage before it can continue.
+    Wait(crate::units::Key),
+    /// The function trapped/panicked while executing on the DIL VM.
+    VmTrap(String),
+}
+
+/// Calls a previously loaded function/instance `entry` on the session's DIL VM with concrete compile-time arguments
+/// `arg_vals` (indexed by `h.params`, with concrete parameter types in `param_tys`) and reads the return value back
+/// as `ret_ty`. Safe to call concurrently from parallel worker threads without holding `CompileVm::loaded()`.
+#[allow(clippy::too_many_arguments)]
+pub fn call_loaded_fn(
+    s: &Session,
+    stages: &Stages,
+    f: EntityId,
+    h: &FnHeader,
+    entry: &FnEntry,
+    param_tys: &[Option<TypeId>],
+    arg_vals: &[CtValue],
+    ret_ty: TypeId,
+    call_file: crate::ids::FileId,
+    call_at: dark_lang_common::lexer::token_buffer::TokenIndex,
+) -> Result<(CtValue, Vec<super::diag::EmittedDiag>), CallError> {
+    let vm = s.vm.vm();
+    let mut writer = Writer::new(s, stages, vm, &entry.built, true);
+    let mut vm_args: Vec<Value> = Vec::with_capacity(h.params.len());
+    for (i, p) in h.params.iter().enumerate() {
+        if !matches!(p.kind, ParamKind::Run) {
+            continue;
+        }
+        let pty = param_tys
+            .get(i)
+            .copied()
+            .flatten()
+            .ok_or_else(|| CallError::Marshal(format!("parameter `{}` has no concrete type", s.stores.identifiers().get(p.name))))?;
+        if matches!(s.types.get(pty), Type::Unit | Type::Never) || crate::lower::types::is_erased_zst(s, pty) {
+            continue;
+        }
+        let arg = arg_vals
+            .get(i)
+            .ok_or_else(|| CallError::Marshal(format!("missing argument for `{}`", s.stores.identifiers().get(p.name))))?;
+        let by_ptr = (i == 0 && s.is_view_receiver_by_ptr(f))
+            || crate::lower::types::param_mode_by_ptr(s, stages, h, p.mode, pty, true);
+        vm_args.push(writer.write_arg(pty, arg, by_ptr).map_err(CallError::Marshal)?);
+    }
+    let _host = super::host::HostCxGuard::enter(s, stages, call_file, call_at);
+    let raw_out = match vm.call(&entry.name, &vm_args) {
+        Ok(v) => v,
+        Err(msg) => {
+            if let Some(key) = super::host::take_wait_key() {
+                return Err(CallError::Wait(key));
+            }
+            return Err(CallError::VmTrap(msg));
+        }
+    };
+    let emitted = super::host::take_emitted_diags();
+    if matches!(s.types.get(ret_ty), Type::Unit | Type::Never) {
+        return Ok((CtValue::Tuple(Box::new([])), emitted));
+    }
+    if crate::lower::types::is_erased_zst(s, ret_ty) {
+        return Ok((CtValue::Record(Box::new([])), emitted));
+    }
+    let out_val = if crate::lower::types::result_mode_by_ptr(s, stages, h, ret_ty, true) {
+        let Value::Int(addr) = raw_out else {
+            return Err(CallError::Marshal("expected pointer return value from VM".into()));
+        };
+        let ir = writer.ir_type(ret_ty).map_err(CallError::Marshal)?;
+        let (size, _) = writer.ir_layout(ir).map_err(CallError::Marshal)?;
+        let addr = addr as u64 as usize;
+        if size > 0 {
+            vm.validate_read(addr, size).map_err(CallError::VmTrap)?;
+        }
+        // SAFETY: `vm.validate_read` verified `[addr, addr + size)` is live VM memory.
+        unsafe { writer.vm_load(addr, ir).map_err(CallError::Marshal)? }
+    } else {
+        raw_out
+    };
+    // Read BEFORE dropping `_host` and `writer` so any returned slices/strings stay valid in VM heap!
+    let val = read_value_comptime(s, stages, vm, &entry.built, ret_ty, &out_val).map_err(CallError::Marshal)?;
+    Ok((val, emitted))
 }
 
 /// Reads a VM return value of frontend type `ty` into a self-contained [`CtValue`].
@@ -73,6 +172,82 @@ pub(crate) fn read_value(
     ty: TypeId,
     v: &Value,
 ) -> Result<CtValue, String> {
+    read_value_mode(s, stages, vm, built, ty, v, false, false)
+}
+
+/// Reads a comptime VM value (including opaque `i64` handles and comptime structs/enums) into a [`CtValue`].
+pub(crate) fn read_value_comptime(
+    s: &Session,
+    stages: &Stages,
+    vm: &Vm,
+    built: &Built,
+    ty: TypeId,
+    v: &Value,
+) -> Result<CtValue, String> {
+    read_value_mode(s, stages, vm, built, ty, v, true, true)
+}
+
+/// Reads a by-pointer (`!llvm.ptr`) VM host parameter of frontend type `ty` from VM memory into a [`CtValue`].
+pub(crate) fn read_value_at_ptr_comptime(
+    s: &Session,
+    stages: &Stages,
+    vm: &Vm,
+    built: &Built,
+    ty: TypeId,
+    ptr_val: &Value,
+) -> Result<CtValue, String> {
+    let Value::Int(addr) = ptr_val else {
+        return Err("expected pointer for by-ptr host parameter".into());
+    };
+    let addr = *addr as u64 as usize;
+    let mut reader = Reader::new(s, stages, vm, built, true);
+    reader.allow_stack = true;
+    let ir = reader.ir_type(ty)?;
+    let (size, _) = reader.ir_layout(ir)?;
+    if size > 0 && addr == 0 {
+        return Err("null pointer for by-ptr host parameter".into());
+    }
+    // SAFETY: during a synchronous VM host call, caller-passed `!llvm.ptr` arguments point to live stack/heap storage of `ty`.
+    let loaded = unsafe { reader.vm_load(addr, ir)? };
+    reader.read_root(ty, &loaded)
+}
+
+/// Writes a [`CtValue`] of frontend type `ty` into a comptime VM [`Value`], registering any temporary VM heap
+/// buffers on the active [`HostCxGuard`] so they stay alive until the top-level VM call completes.
+pub(crate) fn write_value_for_host(
+    s: &Session,
+    stages: &Stages,
+    ty: TypeId,
+    v: &CtValue,
+) -> Result<Value, String> {
+    let vm = s.vm.vm();
+    let built = s.vm.host_built();
+    let mut writer = Writer::new(s, stages, vm, built, true);
+    let out = writer.write(ty, v)?;
+    writer.transfer_allocs_to_host();
+    Ok(out)
+}
+
+fn read_value_mode(
+    s: &Session,
+    stages: &Stages,
+    vm: &Vm,
+    built: &Built,
+    ty: TypeId,
+    v: &Value,
+    comptime_vm: bool,
+    allow_stack: bool,
+) -> Result<CtValue, String> {
+    if comptime_vm && crate::types::layout::is_ct_handle_type(s, ty) {
+        let Value::Int(handle) = v else {
+            return Err("expected opaque comptime handle".into());
+        };
+        return s
+            .vm
+            .handles()
+            .get(*handle)
+            .ok_or_else(|| format!("invalid comptime handle {handle}"));
+    }
     // Zero-allocation fast path for primitive scalars (covers >95% of `#ir` folds and scalar `#run`s).
     let mut cur = ty;
     loop {
@@ -89,19 +264,27 @@ pub(crate) fn read_value(
             }
             (Type::Within { base, .. }, _) => cur = *base,
             (Type::Unit, _) => return Ok(CtValue::Tuple(Box::new([]))),
+            (Type::Type, Value::Int(raw)) => return Ok(CtValue::Type(TypeId::new(*raw as i32))),
             _ => break,
         }
     }
-    Reader::new(s, stages, vm, built).read_root(ty, v)
+    let mut reader = Reader::new(s, stages, vm, built, comptime_vm);
+    reader.allow_stack = allow_stack;
+    reader.read_root(ty, v)
 }
 
 /// Adds to `impure` what `built` defines that a pure function doesn't reach (other libraries' functions, mutable globals,
 /// the functions that reach either, directly or through what they call), and says whether `root` is pure. What the module
 /// declares and an earlier one defined is in `impure` already when it isn't pure.
-fn purity(built: &Built, root: &str, impure: &mut FastSet<String>) -> bool {
+fn purity(built: &Built, root: &str, impure: &dark_lang_adt::map::ConcurrentSet<String>) -> bool {
     let module = &built.module;
     let ctx = &built.ctx;
-    let (lib, constant, pure) = (module.attr_key("lib"), module.attr_key("constant"), module.attr_key("pure"));
+    let (lib, constant, pure, ct_impure) = (
+        module.attr_key("lib"),
+        module.attr_key("constant"),
+        module.attr_key("pure"),
+        module.attr_key("ct_impure"),
+    );
     let mut reaches: FastMap<String, FastSet<String>> = FastMap::default();
     for op in module.block_ops(module.module_block()) {
         let data = module.op(op);
@@ -118,8 +301,10 @@ fn purity(built: &Built, root: &str, impure: &mut FastSet<String>) -> bool {
             }
             reaches.insert(symbol, refs);
         } else if kind == "func.func" {
-            // another library's function, unless it is said to be `@pure`
-            if ctx.get_attr_key(data.attrs, &lib).is_some() && ctx.get_attr_key(data.attrs, &pure).is_none() {
+            // another library's function (unless `@pure`), or an impure compile-time host binding (e.g. `Diag.emit`)
+            if ctx.get_attr_key(data.attrs, &ct_impure).is_some()
+                || (ctx.get_attr_key(data.attrs, &lib).is_some() && ctx.get_attr_key(data.attrs, &pure).is_none())
+            {
                 impure.insert(symbol);
             }
         } else if kind.ends_with(".global") && ctx.get_attr_key(data.attrs, &constant).is_none() {
@@ -130,13 +315,15 @@ fn purity(built: &Built, root: &str, impure: &mut FastSet<String>) -> bool {
     loop {
         let found: Vec<String> = reaches
             .iter()
-            .filter(|(f, refs)| !impure.contains(*f) && refs.iter().any(|r| impure.contains(r)))
+            .filter(|(f, refs)| !impure.contains(f.as_str()) && refs.iter().any(|r| impure.contains(r.as_str())))
             .map(|(f, _)| f.clone())
             .collect();
         if found.is_empty() {
             break;
         }
-        impure.extend(found);
+        for f in found {
+            impure.insert(f);
+        }
     }
     !impure.contains(root)
 }
@@ -238,6 +425,9 @@ struct Reader<'a> {
     stages: &'a Stages,
     vm: &'a Vm,
     built: &'a Built,
+    comptime_vm: bool,
+    /// True only while reading arguments synchronously inside a VM host callback where caller stack allocas are live.
+    allow_stack: bool,
     arena: ArenaBuilder,
     placeholder: Option<Arc<ConstArena>>,
     ir_types: std::cell::RefCell<FastMap<TypeId, IrType>>,
@@ -245,16 +435,26 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(s: &'a Session, stages: &'a Stages, vm: &'a Vm, built: &'a Built) -> Self {
+    fn new(s: &'a Session, stages: &'a Stages, vm: &'a Vm, built: &'a Built, comptime_vm: bool) -> Self {
         Reader {
             s,
             stages,
             vm,
             built,
+            comptime_vm,
+            allow_stack: false,
             arena: ArenaBuilder::new(),
             placeholder: None,
             ir_types: std::cell::RefCell::new(FastMap::default()),
             vm_ir_types: std::cell::RefCell::new(FastMap::default()),
+        }
+    }
+
+    fn sizer(&self) -> Sizer<'a> {
+        if self.comptime_vm {
+            Sizer::eager_comptime(self.s, self.stages)
+        } else {
+            Sizer::eager(self.s, self.stages)
         }
     }
 
@@ -274,7 +474,8 @@ impl<'a> Reader<'a> {
         if let Some(&ir) = self.ir_types.borrow().get(&ty) {
             return Ok(ir);
         }
-        let ir = Sizer::eager(self.s, self.stages)
+        let ir = self
+            .sizer()
             .ir(ty)
             .map_err(|_| format!("`{}` has no run-time memory layout", crate::types::display::name(self.s, ty)))?;
         self.ir_types.borrow_mut().insert(ty, ir);
@@ -300,6 +501,17 @@ impl<'a> Reader<'a> {
 
     /// Reads VM value `v` of frontend type `ty` into a self-contained [`CtValue`].
     fn read(&mut self, ty: TypeId, v: &Value) -> Result<CtValue, String> {
+        if self.comptime_vm && crate::types::layout::is_ct_handle_type(self.s, ty) {
+            let Value::Int(handle) = v else {
+                return Err("expected opaque comptime handle".into());
+            };
+            return self
+                .s
+                .vm
+                .handles()
+                .get(*handle)
+                .ok_or_else(|| format!("invalid comptime handle {handle}"));
+        }
         let cant = |why: &str| format!("its value is a `{}`, {why}", crate::types::display::name(self.s, ty));
         match (self.s.types.get(ty).clone(), v) {
             (Type::Int { bits, lanes: 1, signed, scalable: false }, Value::Int(i)) => {
@@ -348,6 +560,7 @@ impl<'a> Reader<'a> {
                 Ok(CtValue::Vector(out))
             }
             (Type::Unit, _) => Ok(CtValue::Tuple(Box::new([]))),
+            (Type::Type, Value::Int(raw)) => Ok(CtValue::Type(TypeId::new(*raw as i32))),
             (Type::Tuple { elems, .. }, Value::Struct(fields)) if elems.len() == fields.len() => {
                 let out = elems
                     .iter()
@@ -386,7 +599,7 @@ impl<'a> Reader<'a> {
             }
             (Type::Nominal { entity, args }, _) => {
                 // a `str` is its UTF-8 bytes
-                if Some(ty) == default_string(self.s) {
+                if is_str_type(self.s, ty, entity) {
                     let (ptr, len) = pointer_and_length(v).ok_or_else(|| cant("not a pointer and a length"))?;
                     let bytes = self.read_bytes_checked(ptr, len)?;
                     return Ok(CtValue::Bytes(bytes.into()));
@@ -421,7 +634,8 @@ impl<'a> Reader<'a> {
                         Ok(CtValue::Record(out.into()))
                     }
                     (EntityKind::Enum, Some(Header::Enum(h))) => {
-                        let el = Sizer::eager(self.s, self.stages)
+                        let el = self
+                            .sizer()
                             .enum_layout(entity, &args)
                             .map_err(|_| cant("whose enum layout isn't ready"))?;
                         match el {
@@ -535,7 +749,13 @@ impl<'a> Reader<'a> {
             return Ok(Vec::new());
         }
         let addr = ptr as u64 as usize;
-        self.vm.validate_read(addr, len)?;
+        if self.allow_stack {
+            if addr == 0 {
+                return Err("cannot dereference null compile-time slice".into());
+            }
+        } else {
+            self.vm.validate_read(addr, len)?;
+        }
         // SAFETY: `vm.validate_read` verified `[addr, addr + len)` is inside a live VM allocation or runtime global.
         Ok(unsafe { std::slice::from_raw_parts(addr as *const u8, len) }.to_vec())
     }
@@ -563,7 +783,13 @@ impl<'a> Reader<'a> {
             ));
         }
         let base = ptr as u64 as usize;
-        self.vm.validate_read(base, total_bytes)?;
+        if self.allow_stack {
+            if base == 0 {
+                return Err("cannot dereference null compile-time slice".into());
+            }
+        } else {
+            self.vm.validate_read(base, total_bytes)?;
+        }
         let mut out = Vec::with_capacity(len_usize);
         for i in 0..len_usize {
             let elem_addr = base + i * elem_size;
@@ -1162,6 +1388,20 @@ fn default_string(s: &Session) -> Option<TypeId> {
     }
 }
 
+/// Whether `ty` (nominal `entity`) is the core `str` type, even before `Literal.default.string`'s constant header is built.
+fn is_str_type(s: &Session, ty: TypeId, entity: EntityId) -> bool {
+    if Some(ty) == default_string(s) {
+        return true;
+    }
+    let Some(wk) = s.well_known.default_string else {
+        return false;
+    };
+    let e = s.entities.get(entity);
+    e.kind == EntityKind::Struct
+        && e.file == s.entities.get(wk).file
+        && e.name.is_some_and(|n| s.stores.identifiers().get(n) == "str")
+}
+
 /// A slice's pointer and length (a `str` is one field holding one): the first pair of integers the value holds.
 fn pointer_and_length(v: &Value) -> Option<(i64, i64)> {
     match v {
@@ -1179,4 +1419,583 @@ fn pointer_and_length(v: &Value) -> Option<(i64, i64)> {
         },
         _ => None,
     }
+}
+
+/// Marshals compile-time [`CtValue`] arguments into DIL VM [`Value`]s, allocating temporary VM heap buffers
+/// for `str` / `Slice(T)` / by-pointer aggregate parameters and freeing them cleanly on drop.
+struct Writer<'a> {
+    s: &'a Session,
+    stages: &'a Stages,
+    vm: &'a Vm,
+    built: &'a Built,
+    comptime_vm: bool,
+    ir_types: std::cell::RefCell<FastMap<TypeId, IrType>>,
+    vm_ir_types: std::cell::RefCell<FastMap<IrType, IrType>>,
+    allocs: Vec<*mut std::ffi::c_void>,
+}
+
+impl Drop for Writer<'_> {
+    fn drop(&mut self) {
+        let heap = self.vm.heap();
+        for p in self.allocs.drain(..) {
+            // SAFETY: every pointer in `self.allocs` was allocated from `self.vm.heap()` in this `Writer`.
+            unsafe { heap.free(p) };
+        }
+    }
+}
+
+impl<'a> Writer<'a> {
+    fn new(s: &'a Session, stages: &'a Stages, vm: &'a Vm, built: &'a Built, comptime_vm: bool) -> Self {
+        Writer {
+            s,
+            stages,
+            vm,
+            built,
+            comptime_vm,
+            ir_types: std::cell::RefCell::new(FastMap::default()),
+            vm_ir_types: std::cell::RefCell::new(FastMap::default()),
+            allocs: Vec::new(),
+        }
+    }
+
+    fn sizer(&self) -> Sizer<'a> {
+        if self.comptime_vm {
+            Sizer::eager_comptime(self.s, self.stages)
+        } else {
+            Sizer::eager(self.s, self.stages)
+        }
+    }
+
+    /// Moves ownership of all VM heap allocations created by this `Writer` onto the active [`HostCxGuard`]
+    /// so returned slices/strings stay live until the enclosing VM call finishes.
+    fn transfer_allocs_to_host(&mut self) {
+        super::host::register_temp_allocs(self.allocs.drain(..));
+    }
+
+    fn alloc_aligned(&mut self, size: usize, align: usize) -> Result<usize, String> {
+        let align = align.max(1).next_power_of_two();
+        let size = size.max(1);
+        let p = self.vm.heap().aligned_alloc(align, size);
+        if p.is_null() {
+            return Err("compile-time VM argument allocation failed".into());
+        }
+        // SAFETY: `p` is a freshly allocated writable block of `size` bytes.
+        unsafe { std::ptr::write_bytes(p as *mut u8, 0, size) };
+        self.allocs.push(p);
+        Ok(p as usize)
+    }
+
+    fn ir_type(&self, ty: TypeId) -> Result<IrType, String> {
+        if let Some(&ir) = self.ir_types.borrow().get(&ty) {
+            return Ok(ir);
+        }
+        let ir = self
+            .sizer()
+            .ir(ty)
+            .map_err(|_| format!("`{}` has no run-time memory layout", crate::types::display::name(self.s, ty)))?;
+        self.ir_types.borrow_mut().insert(ty, ir);
+        Ok(ir)
+    }
+
+    fn ir_layout(&self, ir: IrType) -> Result<(usize, usize), String> {
+        let l = layout_of(&self.built.module, &self.built.ctx, ir)
+            .ok_or_else(|| "a type with no layout in compile-time VM memory".to_owned())?;
+        Ok((l.size as usize, l.align as usize))
+    }
+
+    fn vm_ir_type(&self, ir: IrType) -> IrType {
+        if let Some(&cached) = self.vm_ir_types.borrow().get(&ir) {
+            return cached;
+        }
+        use dark_lang_dil::parser::ir::types::{Dim, Field, StructLayout};
+        let ctx = &self.built.ctx;
+        let module = &self.built.module;
+        let Some(ty) = ctx.get_type(ir).cloned() else {
+            return ir;
+        };
+        let out = match ty {
+            Ir::Memref { dims, .. } => {
+                let ptr = ctx.intern_type(Ir::Ptr);
+                let index = ctx.intern_type(Ir::Index);
+                let field = |name: &str, ty| Field { name: module.intern_string(name), ty };
+                let mut fields = smallvec::smallvec![field("alloc", ptr), field("aligned", ptr), field("offset", index)];
+                if !dims.is_empty() {
+                    let array = ctx.intern_type(Ir::Array { elem: index, len: Dim::Fixed(dims.len() as u64) });
+                    fields.push(field("sizes", array));
+                    fields.push(field("strides", array));
+                }
+                ctx.intern_type(Ir::Struct { fields, layout: StructLayout::empty() })
+            }
+            Ir::Struct { fields, layout } => {
+                let mut changed = false;
+                let mut next = smallvec::SmallVec::with_capacity(fields.len());
+                for f in fields {
+                    let ft = self.vm_ir_type(f.ty);
+                    changed |= ft != f.ty;
+                    next.push(Field { name: f.name, ty: ft });
+                }
+                if changed { ctx.intern_type(Ir::Struct { fields: next, layout }) } else { ir }
+            }
+            Ir::Array { elem, len } => {
+                let ne = self.vm_ir_type(elem);
+                if ne != elem { ctx.intern_type(Ir::Array { elem: ne, len }) } else { ir }
+            }
+            _ => ir,
+        };
+        self.vm_ir_types.borrow_mut().insert(ir, out);
+        out
+    }
+
+    unsafe fn vm_load(&self, addr: usize, ir: IrType) -> Result<Value, String> {
+        let lowered = self.vm_ir_type(ir);
+        unsafe { memory::load(&self.built.module, &self.built.ctx, addr, lowered) }
+    }
+
+    unsafe fn vm_store(&self, addr: usize, ir: IrType, v: &Value) -> Result<(), String> {
+        let lowered = self.vm_ir_type(ir);
+        unsafe { memory::store(&self.built.module, &self.built.ctx, addr, lowered, v) }
+    }
+
+    fn zero_value(&self, ir: IrType) -> Result<Value, String> {
+        let (size, _) = self.ir_layout(ir)?;
+        let buf = vec![0u8; size.max(1)];
+        // SAFETY: `buf` is a valid zero-initialized local buffer of at least `size` bytes.
+        unsafe { self.vm_load(buf.as_ptr() as usize, ir) }
+    }
+
+    fn write_arg(&mut self, ty: TypeId, v: &CtValue, by_ptr: bool) -> Result<Value, String> {
+        let val = self.write(ty, v)?;
+        if !by_ptr {
+            return Ok(val);
+        }
+        let ir = self.ir_type(ty)?;
+        let (size, align) = self.ir_layout(ir)?;
+        let addr = self.alloc_aligned(size, align)?;
+        // SAFETY: `addr` is an aligned writable allocation of at least `size` bytes in the VM heap.
+        unsafe { self.vm_store(addr, ir, &val)? };
+        Ok(Value::Int(addr as i64))
+    }
+
+    fn make_memref_1d(ptr: usize, len: usize) -> Value {
+        Value::Struct(Arc::new(vec![
+            Value::Int(ptr as i64),
+            Value::Int(ptr as i64),
+            Value::Int(0),
+            Value::Struct(Arc::new(vec![Value::Int(len as i64)])),
+            Value::Struct(Arc::new(vec![Value::Int(1)])),
+        ]))
+    }
+
+    fn write_bytes_memref(&mut self, bytes: &[u8]) -> Result<Value, String> {
+        let addr = if bytes.is_empty() {
+            1usize
+        } else {
+            let p = self.alloc_aligned(bytes.len(), 1)?;
+            // SAFETY: `p` is a freshly allocated writable block of `bytes.len()` bytes.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), p as *mut u8, bytes.len()) };
+            p
+        };
+        Ok(Self::make_memref_1d(addr, bytes.len()))
+    }
+
+    fn write(&mut self, ty: TypeId, v: &CtValue) -> Result<Value, String> {
+        if self.comptime_vm && crate::types::layout::is_ct_handle_type(self.s, ty) {
+            return Ok(Value::Int(self.s.vm.handles().intern(v.clone())));
+        }
+        let cant = |why: &str| format!("cannot pass `{}` to compile-time VM: {why}", crate::types::display::name(self.s, ty));
+        match (self.s.types.get(ty).clone(), v) {
+            (Type::Within { base, .. }, _) => self.write(base, v),
+            (Type::Int { bits, lanes: 1, signed, scalable: false }, CtValue::Int(i)) => {
+                int_to_vm(*i, u32::from(bits), signed).ok_or_else(|| cant("invalid integer width"))
+            }
+            (Type::Index { signed }, CtValue::Int(i)) => {
+                int_to_vm(*i, self.s.rules.pointer_width, signed).ok_or_else(|| cant("invalid index width"))
+            }
+            (Type::Mask { lanes: 1, scalable: false }, CtValue::Bool(b)) => Ok(Value::Int(i64::from(*b))),
+            (Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false }, CtValue::Float128(bits)) => {
+                let raw = RawValue { lo: *bits as u64, hi: (*bits >> 64) as u64 };
+                // SAFETY: `FfiKind::F128` decodes purely from `raw.lo`/`raw.hi`.
+                Ok(unsafe { from_raw(FfiKind::F128, raw) })
+            }
+            (Type::Float { lanes: 1, scalable: false, .. }, CtValue::Float(bits)) => {
+                Ok(Value::Float(f64::from_bits(*bits)))
+            }
+            (Type::Float { lanes: 1, scalable: false, .. }, CtValue::Int(i)) => Ok(Value::Float(*i as f64)),
+            (Type::Int { bits, lanes, signed, scalable: false }, CtValue::Vector(vals))
+                if lanes > 1 && vals.len() == lanes as usize =>
+            {
+                let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false });
+                let items = vals.iter().map(|x| self.write(elem_ty, x)).collect::<Result<Vec<_>, _>>()?;
+                Ok(Value::Vector(Arc::new(items)))
+            }
+            (Type::Float { format, lanes, scalable: false }, CtValue::Vector(vals))
+                if lanes > 1 && vals.len() == lanes as usize =>
+            {
+                let elem_ty = self.s.types.intern(Type::Float { format, lanes: 1, scalable: false });
+                let items = vals.iter().map(|x| self.write(elem_ty, x)).collect::<Result<Vec<_>, _>>()?;
+                Ok(Value::Vector(Arc::new(items)))
+            }
+            (Type::Mask { lanes, scalable: false }, CtValue::Vector(vals))
+                if lanes > 1 && vals.len() == lanes as usize =>
+            {
+                let elem_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
+                let items = vals.iter().map(|x| self.write(elem_ty, x)).collect::<Result<Vec<_>, _>>()?;
+                Ok(Value::Vector(Arc::new(items)))
+            }
+            (Type::Unit, _) => Ok(Value::Struct(Arc::new(Vec::new()))),
+            (Type::Type, CtValue::Type(t)) => Ok(Value::Int(i64::from(t.value()))),
+            (Type::Tuple { elems, .. }, CtValue::Tuple(vals)) if elems.len() == vals.len() => {
+                let fields = elems
+                    .iter()
+                    .zip(vals.iter())
+                    .map(|(&t, x)| self.write(t, x))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Value::Struct(Arc::new(fields)))
+            }
+            (Type::Array { elem, .. }, CtValue::Bytes(bs)) if is_byte(self.s, elem) => {
+                let items = bs.iter().map(|&b| Value::Int(i64::from(b))).collect();
+                Ok(Value::Struct(Arc::new(items)))
+            }
+            (Type::Array { elem, .. }, CtValue::Array(items)) => {
+                let vals = items.iter().map(|x| self.write(elem, x)).collect::<Result<Vec<_>, _>>()?;
+                Ok(Value::Struct(Arc::new(vals)))
+            }
+            (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Null)) => Ok(Value::Int(0)),
+            (Type::Nominal { entity, args }, _) => {
+                if is_str_type(self.s, ty, entity)
+                    && let CtValue::Bytes(bs) = v
+                {
+                    let desc = self.write_bytes_memref(bs)?;
+                    let ir = self.ir_type(ty)?;
+                    return match self.built.ctx.get_type(ir.base()) {
+                        Some(Ir::Memref { .. }) => Ok(desc),
+                        _ => Ok(Value::Struct(Arc::new(vec![desc]))),
+                    };
+                }
+                if Some(entity) == self.s.well_known.slice {
+                    let elem = match args.first() {
+                        Some(CtValue::Type(t)) => *t,
+                        _ => return Err(cant("slice missing element type")),
+                    };
+                    let desc = match v {
+                        CtValue::Bytes(bs) if is_byte(self.s, elem) => self.write_bytes_memref(bs)?,
+                        CtValue::Array(items) => {
+                            let eir = self.ir_type(elem)?;
+                            let (esize, ealign) = self.ir_layout(eir)?;
+                            if items.is_empty() {
+                                Self::make_memref_1d(ealign.max(1), 0)
+                            } else {
+                                let total = items
+                                    .len()
+                                    .checked_mul(esize)
+                                    .ok_or_else(|| cant("slice byte size overflow"))?;
+                                let base = self.alloc_aligned(total, ealign)?;
+                                for (i, item) in items.iter().enumerate() {
+                                    let ev = self.write(elem, item)?;
+                                    // SAFETY: `base + i * esize` is within the aligned `total`-byte VM allocation.
+                                    unsafe { self.vm_store(base + i * esize, eir, &ev)? };
+                                }
+                                Self::make_memref_1d(base, items.len())
+                            }
+                        }
+                        _ => return Err(cant("expected slice bytes or array")),
+                    };
+                    let ir = self.ir_type(ty)?;
+                    return match self.built.ctx.get_type(ir.base()) {
+                        Some(Ir::Memref { .. }) => Ok(desc),
+                        _ => Ok(Value::Struct(Arc::new(vec![desc]))),
+                    };
+                }
+                match (self.s.entities.get(entity).kind, self.s.entities.header(entity)) {
+                    (EntityKind::Struct, Some(Header::Record(h))) => {
+                        let fields: smallvec::SmallVec<[_; 4]> =
+                            h.fields.iter().filter(|f| !f.compile_time).collect();
+                        if h.repr.contains(&self.s.common.transparent) {
+                            let [only] = fields.as_slice() else {
+                                return Err(cant("transparent struct without exactly one field"));
+                            };
+                            let fty = crate::types::subst::subst(self.s, only.ty, entity, &args);
+                            let fv = match v {
+                                CtValue::Record(vals) => vals
+                                    .iter()
+                                    .find(|(n, _)| *n == only.name)
+                                    .map(|(_, x)| x)
+                                    .or_else(|| vals.first().map(|(_, x)| x))
+                                    .ok_or_else(|| cant("missing transparent field"))?,
+                                other => other,
+                            };
+                            return self.write(fty, fv);
+                        }
+                        let CtValue::Record(vals) = v else {
+                            return Err(cant("expected record value"));
+                        };
+                        let mut out = Vec::with_capacity(fields.len());
+                        for (idx, f) in fields.iter().enumerate() {
+                            let fv = vals
+                                .iter()
+                                .find(|(n, _)| *n == f.name)
+                                .map(|(_, x)| x)
+                                .or_else(|| vals.get(idx).map(|(_, x)| x))
+                                .ok_or_else(|| cant("missing struct field"))?;
+                            let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
+                            out.push(self.write(fty, fv)?);
+                        }
+                        Ok(Value::Struct(Arc::new(out)))
+                    }
+                    (EntityKind::Enum, Some(Header::Enum(h))) => {
+                        let (index, payload): (u32, &[CtValue]) = match v {
+                            CtValue::Variant { index, .. } => (*index, &[]),
+                            CtValue::VariantOf { index, payload, .. } => (*index, payload),
+                            CtValue::Member(name) => {
+                                let idx = h
+                                    .variants
+                                    .iter()
+                                    .position(|var| var.name == *name)
+                                    .ok_or_else(|| cant("unknown enum variant"))?;
+                                (idx as u32, &[])
+                            }
+                            _ => return Err(cant("expected enum variant")),
+                        };
+                        let tag = variant_tag(h, index).ok_or_else(|| cant("invalid variant index"))?;
+                        let el = self
+                            .sizer()
+                            .enum_layout(entity, &args)
+                            .map_err(|_| cant("enum layout not ready"))?;
+                        match el {
+                            crate::types::layout::EnumLayout::Empty { .. } => Ok(Value::Struct(Arc::new(Vec::new()))),
+                            crate::types::layout::EnumLayout::SingleVariant { payload_tys, .. } => {
+                                self.write_enum_payload(&payload_tys, payload, &cant)
+                            }
+                            crate::types::layout::EnumLayout::UnitTag { tag_bits, .. } => {
+                                int_to_vm(tag, tag_bits, false).ok_or_else(|| cant("invalid tag width"))
+                            }
+                            crate::types::layout::EnumLayout::Niche {
+                                ir,
+                                data_variant,
+                                payload_tys,
+                                niche,
+                                unit_niches,
+                                ..
+                            } => {
+                                if index == data_variant {
+                                    self.write_enum_payload(&payload_tys, payload, &cant)
+                                } else {
+                                    let &(_, nv) = unit_niches
+                                        .iter()
+                                        .find(|&&(vi, _)| vi == index)
+                                        .ok_or_else(|| cant("missing niche value for unit variant"))?;
+                                    let mut val = self.zero_value(ir)?;
+                                    vm_patch_niche_bits(&mut val, &niche, nv)
+                                        .ok_or_else(|| cant("could not patch niche value"))?;
+                                    Ok(val)
+                                }
+                            }
+                            crate::types::layout::EnumLayout::SingleDataTagged {
+                                tag_bits,
+                                data_variant,
+                                payload_tys,
+                                ..
+                            } => {
+                                let mut parts = Vec::with_capacity(1 + payload_tys.len());
+                                parts.push(int_to_vm(tag, tag_bits, false).ok_or_else(|| cant("invalid tag width"))?);
+                                if index == data_variant {
+                                    if payload.len() != payload_tys.len() {
+                                        return Err(cant("enum payload arity mismatch"));
+                                    }
+                                    for (&pt, pv) in payload_tys.iter().zip(payload.iter()) {
+                                        parts.push(self.write(pt, pv)?);
+                                    }
+                                } else {
+                                    for &pt in &payload_tys {
+                                        let pir = self.ir_type(pt)?;
+                                        parts.push(self.zero_value(pir)?);
+                                    }
+                                }
+                                Ok(Value::Struct(Arc::new(parts)))
+                            }
+                            crate::types::layout::EnumLayout::Tagged { tag_bits, storage_ir, .. } => {
+                                let tag_val =
+                                    int_to_vm(tag, tag_bits, false).ok_or_else(|| cant("invalid tag width"))?;
+                                let var = h.variants.get(index as usize).ok_or_else(|| cant("invalid variant"))?;
+                                let storage_val = if var.payload.is_empty() {
+                                    self.zero_value(storage_ir)?
+                                } else {
+                                    let payload_tys: smallvec::SmallVec<[TypeId; 3]> = var
+                                        .payload
+                                        .iter()
+                                        .map(|&p| crate::types::subst::subst(self.s, p, entity, &args))
+                                        .collect();
+                                    self.pack_enum_payload(storage_ir, &payload_tys, payload, &cant)?
+                                };
+                                Ok(Value::Struct(Arc::new(vec![tag_val, storage_val])))
+                            }
+                            crate::types::layout::EnumLayout::TaggedFlat { ir, tag_ir, tag_bits, variants } => {
+                                let (size, _) = self.ir_layout(ir)?;
+                                let mut buf = vec![0u8; size.max(1)];
+                                let tag_val =
+                                    int_to_vm(tag, tag_bits, false).ok_or_else(|| cant("invalid tag width"))?;
+                                if let Some(Some(fv)) = variants.get(index as usize) {
+                                    if payload.len() != fv.payload_tys.len() {
+                                        return Err(cant("flattened enum payload arity mismatch"));
+                                    }
+                                    let mut logical = Vec::with_capacity(fv.payload_tys.len());
+                                    for (&pt, pv) in fv.payload_tys.iter().zip(payload.iter()) {
+                                        logical.push(self.write(pt, pv)?);
+                                    }
+                                    let mut phys = Vec::with_capacity(1 + fv.field_order.len());
+                                    phys.push(tag_val);
+                                    for &fi in &fv.field_order {
+                                        phys.push(logical[fi].clone());
+                                    }
+                                    let sv = Value::Struct(Arc::new(phys));
+                                    // SAFETY: `buf` is a local writable buffer of at least `size` bytes.
+                                    unsafe { self.vm_store(buf.as_mut_ptr() as usize, fv.struct_ir, &sv)? };
+                                } else {
+                                    // SAFETY: `buf` is a local writable buffer of at least `size` bytes.
+                                    unsafe { self.vm_store(buf.as_mut_ptr() as usize, tag_ir, &tag_val)? };
+                                }
+                                // SAFETY: `buf` is a local readable buffer of at least `size` bytes.
+                                unsafe { self.vm_load(buf.as_ptr() as usize, ir) }
+                            }
+                        }
+                    }
+                    _ => Err(cant("unsupported nominal type")),
+                }
+            }
+            _ => Err(cant("unsupported compile-time value")),
+        }
+    }
+
+    fn write_enum_payload(
+        &mut self,
+        payload_tys: &[TypeId],
+        payload: &[CtValue],
+        cant: &impl Fn(&str) -> String,
+    ) -> Result<Value, String> {
+        if payload_tys.len() != payload.len() {
+            return Err(cant("enum payload arity mismatch"));
+        }
+        if payload_tys.len() == 1 {
+            self.write(payload_tys[0], &payload[0])
+        } else {
+            let mut out = Vec::with_capacity(payload_tys.len());
+            for (&pt, pv) in payload_tys.iter().zip(payload.iter()) {
+                out.push(self.write(pt, pv)?);
+            }
+            Ok(Value::Struct(Arc::new(out)))
+        }
+    }
+
+    fn pack_enum_payload(
+        &mut self,
+        storage_ir: IrType,
+        payload_tys: &[TypeId],
+        payload: &[CtValue],
+        cant: &impl Fn(&str) -> String,
+    ) -> Result<Value, String> {
+        let pv = self.write_enum_payload(payload_tys, payload, cant)?;
+        let payload_ir = match payload_tys {
+            [one] => self.ir_type(*one)?,
+            many => {
+                let tuple = self.s.types.intern(Type::Tuple {
+                    elems: many.iter().copied().collect(),
+                    names: Box::new([]),
+                });
+                self.ir_type(tuple)?
+            }
+        };
+        let (storage_size, _) = self.ir_layout(storage_ir)?;
+        let (payload_size, _) = self.ir_layout(payload_ir)?;
+        let mut buf = vec![0u8; storage_size.max(payload_size).max(1)];
+        // SAFETY: `buf` is a valid local buffer of `>= max(storage_size, payload_size)` bytes.
+        unsafe {
+            self.vm_store(buf.as_mut_ptr() as usize, payload_ir, &pv)?;
+            self.vm_load(buf.as_ptr() as usize, storage_ir)
+        }
+    }
+}
+
+fn variant_tag(h: &crate::types::header::EnumHeader, index: u32) -> Option<i128> {
+    let mut next = 0i128;
+    for (i, var) in h.variants.iter().enumerate() {
+        let value = var.value.unwrap_or(next);
+        if i == index as usize {
+            return Some(value);
+        }
+        next = value + 1;
+    }
+    None
+}
+
+fn int_to_vm(i: i128, bits: u32, signed: bool) -> Option<Value> {
+    if bits == 0 {
+        return None;
+    }
+    if bits <= 64 {
+        let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+        Some(Value::Int(((i as u64) & mask) as i64))
+    } else if bits <= 128 {
+        let u = i as u128;
+        let raw = RawValue { lo: u as u64, hi: (u >> 64) as u64 };
+        // SAFETY: `bits <= 128` reads only `raw.lo` and `raw.hi`.
+        Some(unsafe { from_raw(FfiKind::Int { bits, signed }, raw) })
+    } else {
+        let n_words = (bits as usize).div_ceil(64);
+        let fill = if signed && i < 0 { u64::MAX } else { 0 };
+        let u = i as u128;
+        let mut words = vec![fill; n_words];
+        words[0] = u as u64;
+        if n_words > 1 {
+            words[1] = (u >> 64) as u64;
+        }
+        let raw = RawValue { lo: words.as_ptr() as u64, hi: 0 };
+        // SAFETY: `words` stays alive for `from_raw`.
+        Some(unsafe { from_raw(FfiKind::Int { bits, signed }, raw) })
+    }
+}
+
+/// Patches the unsigned bit pattern `nv` at `niche.path` inside a zero-initialized VM [`Value`].
+fn vm_patch_niche_bits(mut v: &mut Value, niche: &crate::types::layout::Niche, nv: u128) -> Option<()> {
+    for step in &niche.path {
+        match step {
+            crate::types::layout::NicheStep::Field { index, .. } => {
+                let Value::Struct(fields) = v else { return None };
+                v = Arc::make_mut(fields).get_mut(*index)?;
+            }
+            crate::types::layout::NicheStep::ArrayElem0 => {
+                let Value::Struct(items) = v else { return None };
+                v = Arc::make_mut(items).first_mut()?;
+            }
+            crate::types::layout::NicheStep::FlatTag { .. } => {
+                match v {
+                    Value::Int(_) => {}
+                    Value::Struct(items) => {
+                        let bytes = nv.to_le_bytes();
+                        let nbytes = (niche.storage_bits as usize).div_ceil(8);
+                        let slice = Arc::make_mut(items);
+                        if slice.len() < nbytes {
+                            return None;
+                        }
+                        for i in 0..nbytes {
+                            slice[i] = Value::Int(i64::from(bytes[i]));
+                        }
+                        return Some(());
+                    }
+                    _ => return None,
+                }
+            }
+        }
+    }
+    if niche.is_memref {
+        let Value::Struct(fields) = v else { return None };
+        let fields = Arc::make_mut(fields);
+        if fields.len() >= 2 {
+            fields[0] = Value::Int(nv as i64);
+            fields[1] = Value::Int(nv as i64);
+            return Some(());
+        }
+        return None;
+    }
+    *v = int_to_vm(nv as i128, niche.storage_bits, false)?;
+    Some(())
 }

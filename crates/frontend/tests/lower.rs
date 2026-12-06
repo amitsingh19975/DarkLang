@@ -3081,6 +3081,10 @@ use core.reflection.{ sizeOf }
 
 Big :: struct { a: i64, b: i64, c: i64 }
 
+extend Big {
+    total :: fn(self) -> i64 = self.a + self.b + self.c
+}
+
 Color :: enum { red, green, blue }
 
 // TaggedFlat enum: tag (1 B) + u8/u16 payload vs i64 payload -> fits in 16 B (same as Option(Flat))!
@@ -3745,6 +3749,224 @@ main :: fn() -> i64 {
     if matchWrapOr(.x(.b)) + matchWrapOr(.y) != 15 { return 16 }
     if matchOptBool(.some(true)) + matchOptBool(.some(false)) + matchOptBool(.none) != 6 { return 17 }
     if matchPair((true, .b)) + matchPair((false, .a)) != 5 { return 18 }
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn comptime_calls_execute_loops_mutation_aggregates_and_generics_on_vm() {
+    let src = "\
+use core.base
+use core.ops
+use core.option.{ Option }
+use core.range
+use core.str
+
+// 1. Loops + mutable locals at compile time (impossible in the old AST folder!)
+fib :: fn(n: i64) -> i64 {
+    a: i64 = 0
+    b: i64 = 1
+    for _ in 0..n {
+        next := a + b
+        a = b
+        b = next
+    }
+    return a
+}
+
+// 2. Recursion at compile time
+fact :: fn(n: i64) -> i64 {
+    if n <= 1 { return 1 }
+    return n * fact(n - 1)
+}
+
+// 3. Large (> 16 B, by-ptr ABI) struct passed to and returned from comptime VM
+Big :: struct { a: i64, b: i64, c: i64 }
+
+extend Big {
+    total :: fn(self) -> i64 = self.a + self.b + self.c
+}
+
+makeBig :: fn(base: i64) -> Big {
+    return Big.{ a = base, b = base * 2, c = base * 3 }
+}
+
+sumBig :: fn(x: Big) -> i64 {
+    return x.a + x.b + x.c
+}
+
+// 4. Payload & niche enums passed to and returned from comptime VM
+Val :: enum {
+    none,
+    small(u8),
+    pair(i64, i64),
+}
+
+evalVal :: fn(v: Val) -> i64 {
+    return match v {
+        .none => 0,
+        .small(x) => x.to(i64),
+        .pair(a, b) => a * 10 + b,
+    }
+}
+
+makeVal :: fn(n: i64) -> Val {
+    if n == 0 { return .none }
+    if n < 10 { return .small(n.to(u8)) }
+    return .pair(n, n + 1)
+}
+
+// 5. Strings at compile time (including scalable Simd(u8) findByte inside str!)
+strWeight :: fn(s: str) -> i64 {
+    bs := s.asBytes()
+    acc: i64 = 0
+    for i in 0usize..bs.len() {
+        acc += bs[i].to(i64)
+    }
+    return acc
+}
+
+findInStr :: fn(s: str, b: u8) -> i64 {
+    return match s.findByte(b) {
+        .some(idx) => idx.to(i64),
+        .none => -1,
+    }
+}
+
+// 6. Generic function with a loop executed at compile time
+repeatAdd :: fn($T: type, start: T, step: T, n: i64) -> T {
+    acc := start
+    for _ in 0..n {
+        acc = acc + step
+    }
+    return acc
+}
+
+// All of these are evaluated at compile time as constants (including array length)!
+FIB10 :: fib(10)
+FACT6 :: fact(6)
+BIG_VAL :: makeBig(7)
+BIG_SUM :: sumBig(BIG_VAL)
+VAL_A :: evalVal(makeVal(0))
+VAL_B :: evalVal(makeVal(5))
+VAL_C :: evalVal(makeVal(12))
+STR_W :: strWeight(\"ABC\")
+STR_POS :: findInStr(\"hello_dark_simd_world\", 100u8) // 'd' at index 6
+STR_LEN :: \"hello\".len()
+BIG_TOT :: BIG_VAL.total()
+GEN_I :: repeatAdd(i64, 10, 3, 5)
+ARR_LEN :: fib(6) // 8
+
+main :: fn() -> i64 {
+    if FIB10 != 55 { return 1 }
+    if FACT6 != 720 { return 2 }
+    if BIG_SUM != 42 || BIG_TOT != 42 { return 3 }
+    if VAL_A != 0 || VAL_B != 5 || VAL_C != 133 { return 4 }
+    if STR_W != 65 + 66 + 67 { return 5 }
+    if STR_POS != 6 || STR_LEN != 5usize { return 8 }
+    if GEN_I != 25 { return 6 }
+    arr: [ARR_LEN]i64 = [1, 2, 3, 4, 5, 6, 7, 8]
+    if arr[7] != 8 { return 7 }
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn comptime_type_functions_and_host_intrinsics_run_on_vm() {
+    let src = "\
+use core.base
+use core.float
+use core.int
+use core.ops
+use core.range
+
+// 1. Plain `-> type` function with runtime-style loop computing bit width!
+nextPow2Int :: fn(minBits: usize, signed: bool) -> type {
+    bits: usize = 8
+    while bits < minBits {
+        bits = bits * 2
+    }
+    if signed {
+        if bits <= 8 { return i8 }
+        if bits <= 16 { return i16 }
+        if bits <= 32 { return i32 }
+        return i64
+    }
+    if bits <= 8 { return u8 }
+    if bits <= 16 { return u16 }
+    if bits <= 32 { return u32 }
+    return u64
+}
+
+// 2. Plain `(T: type) -> type` function with zero monomorphization (lowers `type` to `i64`!)
+widenInt :: fn(T: type) -> type {
+    if !Integer(T) {
+        return T
+    }
+    spec := intSpec(T)
+    return nextPow2Int(spec.bits * 2, spec.signed)
+}
+
+// 3. `type == type` and `type != type` executed on the DIL VM as `i64` comparison
+isFloatOrBool :: fn(T: type) -> bool {
+    if T == bool { return true }
+    if Floating(T) && T != f16 { return true }
+    return false
+}
+
+// 4. `floatSpec`, `maskLanes`, and `builtin.array.make` on the DIL VM
+typeScore :: fn(T: type) -> i64 {
+    if Integer(T) {
+        s := intSpec(T)
+        return s.bits.to(i64)
+    }
+    if Floating(T) {
+        fs := floatSpec(T)
+        return match fs.format {
+            .f16 => 16,
+            .bf16 => 17,
+            .f32 => 32,
+            .f64 => 64,
+            .f128 => 128,
+        }
+    }
+    if MaskType(T) {
+        return maskLanes(T).to(i64)
+    }
+    return -1
+}
+
+T20 :: nextPow2Int(20, true)   // i32
+U10 :: nextPow2Int(10, false)  // u16
+W_I16 :: widenInt(i16)         // i32
+W_U8 :: widenInt(u8)           // u16
+W_F32 :: widenInt(f32)         // f32 (unchanged)
+OK_B :: isFloatOrBool(bool)
+OK_F :: isFloatOrBool(f64)
+NO_F16 :: isFloatOrBool(f16)
+NO_I32 :: isFloatOrBool(i32)
+S_I32 :: typeScore(i32)
+S_F64 :: typeScore(f64)
+S_BF16 :: typeScore(bf16)
+S_MASK :: typeScore(boolx8)
+
+main :: fn() -> i64 {
+    a: T20 = -100000
+    b: U10 = 60000
+    c: W_I16 = 42
+    d: W_U8 = 300
+    e: W_F32 = 1.5
+    if a != -100000i32 { return 1 }
+    if b != 60000u16 { return 2 }
+    if c != 42i32 { return 3 }
+    if d != 300u16 { return 4 }
+    if e < 1.0f || e > 2.0f { return 5 }
+    if !OK_B || !OK_F || NO_F16 || NO_I32 { return 6 }
+    if S_I32 != 32 || S_F64 != 64 || S_BF16 != 17 || S_MASK != 8 { return 7 }
     return 0
 }
 ";

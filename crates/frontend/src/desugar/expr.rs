@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use dark_lang_common::index::Index;
 use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
@@ -115,6 +116,61 @@ impl<'a> Desugarer<'a> {
             }
             K::Within | K::ArrayType | K::SliceType | K::VecType => {
                 Ok(self.node(Kind::Fold(n), self.s.types.type_type(), n))
+            }
+            K::Quote => {
+                let ty = self.ty(n)?;
+                let body = t.child(n, 0);
+                let mut splices: Vec<(NodeId, CoreId, TypeId)> = Vec::new();
+                if t.kind(body) == K::Block && t.nodes(body).next().is_some() {
+                    let bstart = crate::check::first(t, body).index();
+                    let mut insert_nodes: SmallVec<[NodeId; 4]> = SmallVec::new();
+                    let mut k = body.index();
+                    while k > bstart {
+                        k -= 1;
+                        let cur = NodeId::new(k as i32);
+                        match t.kind(cur) {
+                            K::Quote => k = crate::check::first(t, cur).index(),
+                            K::Insert => {
+                                insert_nodes.push(cur);
+                                k = crate::check::first(t, cur).index();
+                            }
+                            _ => {}
+                        }
+                    }
+                    insert_nodes.reverse();
+                    for ins in insert_nodes {
+                        let expr_node = t.child(ins, 0);
+                        let expr_core = self.expr(expr_node)?;
+                        let expr_ty = self.nodes[expr_core.0 as usize].ty;
+                        splices.push((ins, expr_core, expr_ty));
+                    }
+                }
+                let idx = self.ct_quotes.len() as u32;
+                self.ct_quotes.push(super::core::CtQuoteData {
+                    file: self.file,
+                    body,
+                    splices: splices.into_boxed_slice(),
+                });
+                Ok(self.node(Kind::CtQuote(idx), ty, n))
+            }
+            K::Interp => {
+                let ty = self.ty(n)?;
+                let mut args: Vec<(CoreId, TypeId)> = Vec::new();
+                for c in t.nodes(n) {
+                    if t.kind(c) == K::Placeholder {
+                        let expr_node = t.child(c, 0);
+                        let expr_core = self.expr(expr_node)?;
+                        let expr_ty = self.nodes[expr_core.0 as usize].ty;
+                        args.push((expr_core, expr_ty));
+                    }
+                }
+                let idx = self.ct_interps.len() as u32;
+                self.ct_interps.push(super::core::CtInterpData {
+                    file: self.file,
+                    node: n,
+                    args: args.into_boxed_slice(),
+                });
+                Ok(self.node(Kind::CtInterp(idx), ty, n))
             }
             K::HashName => {
                 let ty = self.ty(n)?;
@@ -477,6 +533,15 @@ impl<'a> Desugarer<'a> {
                 Some(Header::Constant(v @ CtValue::Type(_))) if ty == self.s.types.type_type() => {
                     Ok(self.node(Kind::Const(v.clone()), ty, n))
                 }
+                _ if ty == self.s.types.type_type()
+                    && matches!(
+                        self.s.entities.get(e).kind,
+                        EntityKind::Struct | EntityKind::Enum | EntityKind::Union | EntityKind::Trait
+                    ) =>
+                {
+                    let nom = self.s.entities.nominal_type(e, &self.s.types);
+                    Ok(self.node(Kind::Const(CtValue::Type(nom)), ty, n))
+                }
                 Some(Header::Constant(v)) if !matches!(v, CtValue::Type(_) | CtValue::Function(_) | CtValue::Module(_)) => {
                     Ok(self.node(Kind::Const(v.clone()), ty, n))
                 }
@@ -527,11 +592,15 @@ impl<'a> Desugarer<'a> {
         if self.ty(n).ok() == Some(self.s.types.type_type()) {
             return Ok(self.node(Kind::Fold(n), self.s.types.type_type(), n));
         }
-        // `T == i32`: types compared, folded per instance
+        // `T == i32`: types compared (`Kind::TypeCmp` lowers to `i64` cmp in comptime VM mode, or folds per instance)
         if (id == Some(c.eq_eq) || id == Some(c.not_eq))
+            && operands.len() == 2
             && operands.iter().all(|&o| self.ty(o).ok() == Some(self.s.types.type_type()))
         {
             let ty = self.ty(n)?;
+            if let (Ok(lhs), Ok(rhs)) = (self.expr(operands[0]), self.expr(operands[1])) {
+                return Ok(self.node(Kind::TypeCmp { lhs, rhs, eq: id == Some(c.eq_eq) }, ty, n));
+            }
             return Ok(self.node(Kind::Fold(n), ty, n));
         }
         // Payload-less enum equality (`target().os == .linux`, `a != b`): compared directly by tag.
@@ -717,7 +786,7 @@ impl<'a> Desugarer<'a> {
                 }
             }
         }
-        // `builtin.integer.{assume, baseValue, holds, low, high}` -> restricted integer ops / comptime folds.
+        // `builtin.integer.{assume, baseValue, holds, low, high}` and comptime type ops `builtin.{integer,float,mask,index,array,ptr,memref,never}.*`.
         if t.kind(callee) == K::Member {
             let parent = t.child(callee, 0);
             if t.kind(parent) == K::Member
@@ -729,36 +798,145 @@ impl<'a> Desugarer<'a> {
                 && self.s.entities.get(ids[0]).kind
                     == EntityKind::Import(crate::units::entity::Import::Compiler)
                 && let Some(ns_id) = self.ident(t.child(parent, 1))
-                && ns_id == self.s.common.integer
                 && let Some(op_id) = self.ident(t.child(callee, 1))
             {
                 let c = &self.s.common;
                 let ty = self.ty(n)?;
-                let positional: SmallVec<[NodeId; 3]> =
+                let positional: SmallVec<[NodeId; 4]> =
                     t.nodes(n).skip(1).filter(|&a| t.kind(a) != K::NamedArg).collect();
-                if op_id == c.low || op_id == c.high {
+                if ns_id == c.integer {
+                    if op_id == c.low || op_id == c.high {
+                        return Ok(self.node(Kind::Fold(n), ty, n));
+                    }
+                    if op_id == c.assume {
+                        let &[_, val_node] = positional.as_slice() else {
+                            return Err(self.not_yet(n, "`builtin.integer.assume` expects (T, x)"));
+                        };
+                        let val = self.expr(val_node)?;
+                        return Ok(self.node(Kind::IntAssume(val), ty, n));
+                    }
+                    if op_id == c.base_value {
+                        let &[val_node] = positional.as_slice() else {
+                            return Err(self.not_yet(n, "`builtin.integer.baseValue` expects (x)"));
+                        };
+                        let val = self.expr(val_node)?;
+                        return Ok(self.node(Kind::IntBase(val), ty, n));
+                    }
+                    if op_id == c.holds {
+                        let &[ty_node, val_node] = positional.as_slice() else {
+                            return Err(self.not_yet(n, "`builtin.integer.holds` expects (T, x)"));
+                        };
+                        let val = self.expr(val_node)?;
+                        return Ok(self.node(Kind::IntHolds { ty_node, val }, ty, n));
+                    }
+                }
+                let ct_op = if ns_id == c.integer {
+                    if op_id == c.is {
+                        Some(super::core::CtBuiltinOp::IntIs)
+                    } else if op_id == c.base {
+                        Some(super::core::CtBuiltinOp::IntBase)
+                    } else if op_id == c.spec {
+                        Some(super::core::CtBuiltinOp::IntSpec)
+                    } else if op_id == c.make {
+                        Some(super::core::CtBuiltinOp::IntMake)
+                    } else {
+                        None
+                    }
+                } else if ns_id == c.float {
+                    if op_id == c.is {
+                        Some(super::core::CtBuiltinOp::FloatIs)
+                    } else if op_id == c.spec {
+                        Some(super::core::CtBuiltinOp::FloatSpec)
+                    } else if op_id == c.make {
+                        Some(super::core::CtBuiltinOp::FloatMake)
+                    } else {
+                        None
+                    }
+                } else if ns_id == c.mask {
+                    if op_id == c.is {
+                        Some(super::core::CtBuiltinOp::MaskIs)
+                    } else if op_id == c.lanes {
+                        Some(super::core::CtBuiltinOp::MaskLanes)
+                    } else if op_id == c.scalable {
+                        Some(super::core::CtBuiltinOp::MaskScalable)
+                    } else if op_id == c.make {
+                        Some(super::core::CtBuiltinOp::MaskMake)
+                    } else {
+                        None
+                    }
+                } else if ns_id == c.index && op_id == c.make {
+                    Some(super::core::CtBuiltinOp::IndexMake)
+                } else if ns_id == c.array && op_id == c.make {
+                    Some(super::core::CtBuiltinOp::ArrayMake)
+                } else if ns_id == c.ptr && op_id == c.make {
+                    Some(super::core::CtBuiltinOp::PtrMake)
+                } else if ns_id == c.memref && op_id == c.make {
+                    Some(super::core::CtBuiltinOp::MemrefMake)
+                } else if ns_id == c.never && op_id == c.make {
+                    Some(super::core::CtBuiltinOp::NeverMake)
+                } else {
+                    None
+                };
+                if let Some(op) = ct_op {
+                    let bool_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
+                    let i8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false, scalable: false });
+                    let mut desugared: SmallVec<[CoreId; 4]> = SmallVec::with_capacity(positional.len());
+                    let mut ok = true;
+                    for &a in &positional {
+                        if t.kind(a) == K::ImplicitMember
+                            && let Some(tok) = t.tokens(a).find(|&at| self.tokens.get_kind(at) == Tok::Identifier)
+                        {
+                            let word = self.s.stores.identifiers().get(self.tokens.get_identifier(tok));
+                            let node = match word {
+                                "signed" => Some(self.node(Kind::Bool(true), bool_ty, a)),
+                                "unsigned" => Some(self.node(Kind::Bool(false), bool_ty, a)),
+                                "f16" => Some(self.node(Kind::Int(0), i8_ty, a)),
+                                "bf16" => Some(self.node(Kind::Int(1), i8_ty, a)),
+                                "f32" => Some(self.node(Kind::Int(2), i8_ty, a)),
+                                "f64" => Some(self.node(Kind::Int(3), i8_ty, a)),
+                                "f128" => Some(self.node(Kind::Int(4), i8_ty, a)),
+                                _ => None,
+                            };
+                            if let Some(cid) = node {
+                                desugared.push(cid);
+                                continue;
+                            }
+                            ok = false;
+                            break;
+                        }
+                        match self.expr(a) {
+                            Ok(cid) => desugared.push(cid),
+                            Err(_) => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok {
+                        // For `IntMake`, `FloatMake`, and `IndexMake`, if the sign/format argument is a user/core enum
+                        // value (rather than an already-canonicalized `.signed`/`.f32` implicit member), pass its enum
+                        // `EntityId` so the host intrinsic resolves the variant by name/binding regardless of tag order.
+                        let i64_ty = self.s.types.intern(Type::Int { bits: 64, lanes: 1, signed: true, scalable: false });
+                        let enum_arg_idx = match op {
+                            super::core::CtBuiltinOp::IntMake => Some((2usize, 4usize)),
+                            super::core::CtBuiltinOp::FloatMake => Some((0usize, 3usize)),
+                            super::core::CtBuiltinOp::IndexMake => Some((0usize, 1usize)),
+                            _ => None,
+                        };
+                        if let Some((eidx, pad_to)) = enum_arg_idx
+                            && let Some(&cid) = desugared.get(eidx)
+                            && let Type::Nominal { entity, .. } = *self.s.types.get(self.ty_of(cid))
+                            && self.s.entities.get(entity).kind == EntityKind::Enum
+                        {
+                            while desugared.len() < pad_to {
+                                desugared.push(self.node(Kind::Bool(false), bool_ty, n));
+                            }
+                            desugared.push(self.node(Kind::Int(i128::from(entity.value())), i64_ty, n));
+                        }
+                        let args = self.push_items(&desugared);
+                        return Ok(self.node(Kind::CtBuiltin { op, args }, ty, n));
+                    }
                     return Ok(self.node(Kind::Fold(n), ty, n));
-                }
-                if op_id == c.assume {
-                    let &[_, val_node] = positional.as_slice() else {
-                        return Err(self.not_yet(n, "`builtin.integer.assume` expects (T, x)"));
-                    };
-                    let val = self.expr(val_node)?;
-                    return Ok(self.node(Kind::IntAssume(val), ty, n));
-                }
-                if op_id == c.base_value {
-                    let &[val_node] = positional.as_slice() else {
-                        return Err(self.not_yet(n, "`builtin.integer.baseValue` expects (x)"));
-                    };
-                    let val = self.expr(val_node)?;
-                    return Ok(self.node(Kind::IntBase(val), ty, n));
-                }
-                if op_id == c.holds {
-                    let &[ty_node, val_node] = positional.as_slice() else {
-                        return Err(self.not_yet(n, "`builtin.integer.holds` expects (T, x)"));
-                    };
-                    let val = self.expr(val_node)?;
-                    return Ok(self.node(Kind::IntHolds { ty_node, val }, ty, n));
                 }
             }
         }
@@ -1056,10 +1234,13 @@ impl<'a> Desugarer<'a> {
         if !matches!(self.s.entities.get(f).kind, EntityKind::Function(_)) {
             return Err(self.not_yet(n, "a call of a type"));
         }
-        // a call given a type as a value (`intSpec(a.Type)`): a type has no run-time value, so it is computed at compile
-        // time, per instance
+        // a call given a type as a value (`intSpec(a.Type)`): in a runtime function, a type has no run-time value so
+        // it is folded per instance; inside a comptime `type`-value function (taking/returning `type`), keep the real
+        // `Kind::Call` so it runs directly on the comptime DIL VM with `type` lowered to `i64(TypeId)`.
         let type_ty = self.s.types.type_type();
-        if h.params.iter().any(|p| p.kind == ParamKind::Run && p.ty == type_ty) {
+        let in_ct_type_fn = self.h.result == Some(type_ty)
+            || self.h.params.iter().any(|p| p.kind == ParamKind::Run && p.ty == type_ty);
+        if !in_ct_type_fn && h.params.iter().any(|p| p.kind == ParamKind::Run && p.ty == type_ty) {
             let ty = self.ty(n)?;
             return Ok(self.node(Kind::Fold(n), ty, n));
         }
@@ -1840,8 +2021,13 @@ impl<'a> Desugarer<'a> {
         // Compile-time foldable default (`8080`, `"localhost"`, `true`, `1 + 2`, `.b(42)`, etc.)
         let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
         let env = crate::comptime::fold::Env::new(def_file);
-        if let Ok(val) = folder.fold_expected(&env, def_node, Some(target_ty)) {
-            return Ok(Some(self.desugar_ct_default_val(at, &val, target_ty)?));
+        match folder.fold_expected(&env, def_node, Some(target_ty)) {
+            Ok(val) => return Ok(Some(self.desugar_ct_default_val(at, &val, target_ty)?)),
+            Err(crate::comptime::fold::Stop::Wait(k)) => {
+                self.need.borrow_mut().push(k);
+                return Err("waiting on comptime default".to_owned());
+            }
+            Err(_) => {}
         }
         // Empty slice default (`labels: Slice(T) = []`)
         if def_tree.kind(def_node) == K::Array
@@ -2412,6 +2598,8 @@ impl<'a> Desugarer<'a> {
             fields: Vec::new(),
             exp_locs: Vec::new(),
             closures: Vec::new(),
+            ct_quotes: Vec::new(),
+            ct_interps: Vec::new(),
             local_consts: Vec::new(),
             closure_state: Some(super::ClosureState {
                 is_move,
@@ -2663,6 +2851,8 @@ impl<'a> Desugarer<'a> {
             fields: child.fields,
             exp_locs: child.exp_locs,
             closures: child.closures,
+            ct_quotes: child.ct_quotes,
+            ct_interps: child.ct_interps,
             local_consts: child.local_consts.into_boxed_slice(),
             root,
         };

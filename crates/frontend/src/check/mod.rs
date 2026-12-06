@@ -832,13 +832,40 @@ impl Walk {
                         structural_blocks.insert(blk);
                     }
                 }
-                // a quote is code, not values: what it holds is checked where it is inserted
+                // a quote is code, not values: what it holds is checked where it is inserted,
+                // EXCEPT top-level `#insert(expr)` splice expressions which evaluate in the enclosing scope!
                 K::Quote => {
                     let lo = first(tree, n).index();
-                    for j in lo..i {
-                        side.set(NodeId::new(j as i32), NodeState::Skipped, None);
+                    let body = tree.child(n, 0);
+                    let mut splice_ranges: SmallVec<[(usize, usize); 4]> = SmallVec::new();
+                    if tree.kind(body) == K::Block {
+                        let bstart = first(tree, body).index();
+                        let mut k = body.index();
+                        while k > bstart {
+                            k -= 1;
+                            let cur = NodeId::new(k as i32);
+                            match tree.kind(cur) {
+                                K::Quote => k = first(tree, cur).index(),
+                                K::Insert => {
+                                    let expr = tree.child(cur, 0);
+                                    if expr.is_valid() && tree.kind(expr) != K::None {
+                                        let elo = first(tree, expr).index();
+                                        splice_ranges.push((elo, expr.index()));
+                                    }
+                                    k = first(tree, cur).index();
+                                }
+                                _ => {}
+                            }
+                        }
                     }
-                    i = lo;
+                    for j in lo..i {
+                        if !splice_ranges.iter().any(|&(s, e)| j >= s && j <= e) {
+                            side.set(NodeId::new(j as i32), NodeState::Skipped, None);
+                        }
+                    }
+                    if splice_ranges.is_empty() {
+                        i = lo;
+                    }
                 }
                 // `#insert(expr)`: evaluated at compile time, so only the `Insert` node itself is visited
                 K::Insert => {
@@ -1415,10 +1442,38 @@ impl<'a> Checker<'a> {
             K::Ssa => Visit::Done(self.unit()),
             K::Run => self.run(n),
             K::Insert => self.insert_expr(n),
-            K::Quote => match self.s.well_known.code {
-                Some(e) => Visit::Done(self.s.types.intern(crate::types::ty::Type::Nominal { entity: e, args: Box::new([]) })),
-                None => Visit::Done(self.unit()),
-            },
+            K::Quote => {
+                let body = self.tree.child(n, 0);
+                if self.tree.kind(body) == K::Block {
+                    let bstart = first(self.tree, body).index();
+                    let mut exprs: SmallVec<[NodeId; 4]> = SmallVec::new();
+                    let mut k = body.index();
+                    while k > bstart {
+                        k -= 1;
+                        let cur = NodeId::new(k as i32);
+                        match self.tree.kind(cur) {
+                            K::Quote => k = first(self.tree, cur).index(),
+                            K::Insert => {
+                                let expr = self.tree.child(cur, 0);
+                                if expr.is_valid() && self.tree.kind(expr) != K::None {
+                                    exprs.push(expr);
+                                }
+                                k = first(self.tree, cur).index();
+                            }
+                            _ => {}
+                        }
+                    }
+                    for expr in exprs.into_iter().rev() {
+                        if let Err(v) = self.value(expr).and_then(|v| self.settle(expr, v)) {
+                            return v;
+                        }
+                    }
+                }
+                match self.s.well_known.code {
+                    Some(e) => Visit::Done(self.s.types.intern(crate::types::ty::Type::Nominal { entity: e, args: Box::new([]) })),
+                    None => Visit::Done(self.unit()),
+                }
+            }
             kind => self.unchecked(n, kind.name()),
         }
     }

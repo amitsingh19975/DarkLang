@@ -167,6 +167,10 @@ pub struct WellKnownBindings {
     pub code_text: Option<EntityId>,
     pub code_kind: Option<EntityId>,
     pub code_tokens: Option<EntityId>,
+    pub code_parse: Option<EntityId>,
+    pub code_statements: Option<EntityId>,
+    pub code_nodes: Option<EntityId>,
+    pub code_form: Option<EntityId>,
     pub token_stream: TokenStreamBindings,
     pub diag: DiagBindings,
     pub span: Option<EntityId>,
@@ -358,6 +362,8 @@ pub struct Session {
     pub comptime_cache: FastMap<crate::comptime::run::CallKey, crate::comptime::value::CtValue>,
     /// How many compile-time runs the VM made (a cached call makes none).
     pub comptime_runs: u64,
+    /// Monotonic counter incremented whenever any module is loaded into the session VM (invalidates `LowerSession` reuse).
+    pub vm_epoch: u64,
     /// The trusted packages' compiler bindings (`@compiler(Literal.default.int)`), by path.
     pub bindings: FastMap<String, EntityId>,
     /// Fast direct slots for the most-queried compiler bindings.
@@ -416,6 +422,7 @@ impl Session {
             comptime: FastMap::default(),
             comptime_cache: FastMap::default(),
             comptime_runs: 0,
+            vm_epoch: 0,
             docs: crate::doc::DocCache::default(),
             expansions: crate::comptime::expansion::ExpansionFile::default(),
             record_splices: dark_lang_adt::map::ConcurrentMap::default(),
@@ -832,6 +839,10 @@ impl Session {
             "Code.text" => self.well_known.code_text = Some(id),
             "Code.kind" => self.well_known.code_kind = Some(id),
             "Code.tokens" => self.well_known.code_tokens = Some(id),
+            "Code.parse" => self.well_known.code_parse = Some(id),
+            "Code.statements" => self.well_known.code_statements = Some(id),
+            "Code.nodes" => self.well_known.code_nodes = Some(id),
+            "Code.form" => self.well_known.code_form = Some(id),
             "Token" => self.well_known.token_stream.token = Some(id),
             "Token.new" => {
                 self.well_known.token_stream.token_new = Some(id);
@@ -981,8 +992,16 @@ impl Driver for Session {
             UnitId::Entity(e) if key.stage() == EntityStage::Desugared as u8 => {
                 Some(Key::entity(e, EntityStage::Desugared, generation))
             }
-            // a computed argument run (section 3): lowered and run by one task
-            UnitId::Entity(e) if self.entities.get(e).kind == crate::units::entity::EntityKind::Comptime => {
+            // a computed argument run (section 3), or a function / concrete generic instance loaded on demand for comptime VM calls
+            UnitId::Entity(e)
+                if key.stage() == EntityStage::Runnable as u8
+                    && matches!(
+                        self.entities.get(e).kind,
+                        crate::units::entity::EntityKind::Comptime
+                            | crate::units::entity::EntityKind::Function(_)
+                            | crate::units::entity::EntityKind::Instance
+                    ) =>
+            {
                 Some(Key::entity(e, EntityStage::Runnable, generation))
             }
             _ => None,
@@ -1027,8 +1046,20 @@ impl Driver for Session {
     fn quiesce(&mut self, cx: &mut Cx<'_>, _waited: &[Key], cycles: &[Vec<(TaskId, Key)>]) -> bool {
         let mut broke = false;
         for cycle in cycles {
-            let Some(&(_, key)) = cycle.first() else { continue };
+            let key = cycle
+                .iter()
+                .map(|&(_, k)| k)
+                .find(|k| k.stage() == EntityStage::Header as u8 || k.stage() == EntityStage::Sized as u8)
+                .or_else(|| cycle.iter().map(|&(_, k)| k).find(|k| k.stage() == EntityStage::Runnable as u8))
+                .or_else(|| cycle.first().map(|&(_, k)| k));
+            let Some(key) = key else { continue };
             let UnitId::Entity(e) = key.unit() else { continue };
+            if key.stage() == EntityStage::Runnable as u8 {
+                if cx.fail(key) {
+                    broke = true;
+                }
+                continue;
+            }
             let header = key.stage() == EntityStage::Header as u8;
             if !(header || key.stage() == EntityStage::Sized as u8) || !cx.fail(key) {
                 continue;

@@ -10,7 +10,7 @@
 //! %x = llvm.extractvalue %s[0] : !llvm.struct<(i64, i64)>
 //! ```
 
-use std::sync::RwLock;
+use dark_lang_adt::map::{AppendVec, ConcurrentMap};
 
 pub mod build;
 mod intrinsics;
@@ -40,22 +40,21 @@ pub struct LlvmDialect;
 /// The field lists of the struct types made so far; the payload of a `!llvm.struct` is an index into it.
 #[derive(Default)]
 pub struct LlvmTypes {
-    structs: RwLock<Vec<Vec<TypeId>>>,
-    arrays: RwLock<Vec<(TypeId, u32)>>,
+    structs: AppendVec<Vec<TypeId>>,
+    struct_ids: ConcurrentMap<Vec<TypeId>, usize>,
+    arrays: AppendVec<(TypeId, u32)>,
+    array_ids: ConcurrentMap<(TypeId, u32), usize>,
 }
 
 impl LlvmTypes {
     /// `!llvm.struct<(fields…)>`.
     pub fn struct_of(&self, ctx: &Context, module: &Module, fields: &[TypeId]) -> TypeId {
-        let index = {
-            let mut all = self.structs.write().expect("not poisoned");
-            match all.iter().position(|f| f == fields) {
-                Some(i) => i,
-                None => {
-                    all.push(fields.to_vec());
-                    all.len() - 1
-                }
-            }
+        let index = match self.struct_ids.get(fields) {
+            Some(i) => *i,
+            None => *self
+                .struct_ids
+                .entry(fields.to_vec())
+                .or_insert_with(|| self.structs.push(fields.to_vec())),
         };
         let dialect = ctx
             .registry
@@ -70,15 +69,13 @@ impl LlvmTypes {
 
     /// `!llvm.array<len x elem>`.
     pub fn array_of(&self, ctx: &Context, module: &Module, elem: TypeId, len: u32) -> TypeId {
-        let index = {
-            let mut all = self.arrays.write().expect("not poisoned");
-            match all.iter().position(|a| *a == (elem, len)) {
-                Some(i) => i,
-                None => {
-                    all.push((elem, len));
-                    all.len() - 1
-                }
-            }
+        let key = (elem, len);
+        let index = match self.array_ids.get(&key) {
+            Some(i) => *i,
+            None => *self
+                .array_ids
+                .entry(key)
+                .or_insert_with(|| self.arrays.push(key)),
         };
         let dialect = ctx
             .registry
@@ -93,7 +90,7 @@ impl LlvmTypes {
 
     /// The element type and length of the array type whose payload holds `index`.
     pub fn array(&self, index: usize) -> Option<(TypeId, u32)> {
-        self.arrays.read().ok()?.get(index).copied()
+        self.arrays.get(index).copied()
     }
 
     /// `!llvm.ptr`.
@@ -108,7 +105,7 @@ impl LlvmTypes {
 
     /// The fields of the struct type whose payload holds `index`.
     pub fn fields(&self, index: usize) -> Option<Vec<TypeId>> {
-        self.structs.read().ok()?.get(index).cloned()
+        self.structs.get(index).cloned()
     }
 }
 

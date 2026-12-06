@@ -339,3 +339,44 @@ badSplice :: fn(b: Big) -> User {
         "expected error for unknown spliced field `extra`, got:\n{report}"
     );
 }
+
+#[test]
+fn schema_transforms_execute_in_loops_on_dil_vm() {
+    let src = r#"
+use core.base
+use core.schema.{ Schema, FieldSpec, fieldsOf }
+
+User :: struct {
+    id: i64,
+    @private
+    secret: i64,
+    score: i64,
+}
+
+buildPublicSchema :: fn(tag: i64) -> Schema(()) {
+    src_fields := fieldsOf(User).fields()
+    acc := Schema(()).empty()
+    n := src_fields.len()
+    i := 0usize
+    while i < n {
+        f := src_fields[i]
+        if f.isPublic() {
+            acc = acc.append(f)
+        }
+        i = i + 1usize
+    }
+    return acc.field("version", i64, default = tag)
+}
+
+PublicUser :: struct {
+    ..buildPublicSchema(7i64),
+}
+
+main :: fn() -> i64 {
+    u := PublicUser.{ id = 10, score = 25 }
+    return u.id + u.score + u.version
+}
+"#;
+    let (val, _ir) = run(src, &[]);
+    assert_eq!(val, Value::Int(42));
+}

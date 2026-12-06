@@ -18,7 +18,7 @@ use crate::desugar::core::CoreId;
 use crate::ids::TypeId;
 use crate::syntax::NodeId;
 use crate::types::header::Header;
-use crate::types::layout::{EnumLayout, NicheStep, SizeStop, Sizer};
+use crate::types::layout::{EnumLayout, NicheStep, SizeStop};
 use crate::types::ty::Type;
 
 impl FnCx<'_> {
@@ -27,7 +27,7 @@ impl FnCx<'_> {
         if let Some(el) = lw.enum_layouts.get(&ty) {
             return Ok(el.clone());
         }
-        match Sizer::eager(self.s, self.stages).enum_layout_of(ty) {
+        match self.sizer(lw).enum_layout_of(ty) {
             Ok(el) => {
                 lw.enum_layouts.insert(ty, el.clone());
                 Ok(el)

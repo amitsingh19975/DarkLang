@@ -15,7 +15,7 @@ use crate::desugar::core::{Arg, CoreId, DynSource, Root};
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::syntax::NodeId;
 use crate::types::header::{Header, ParamKind};
-use crate::types::layout::{SizeStop, Sizer};
+use crate::types::layout::SizeStop;
 use crate::types::traits::{VTableLayout, VTableMethod, dyn_container_info, members_of, vtable_layout};
 use crate::types::ty::Type;
 
@@ -394,7 +394,7 @@ impl<'a> FnCx<'a> {
             return Err(format!("waits on {k:?}"));
         };
         let receiver_mode = target_h.params.first().map_or(method.receiver_mode, |p| p.mode);
-        let receiver_by_ptr = super::types::param_mode_by_ptr(self.s, self.stages, target_h, receiver_mode, concrete);
+        let receiver_by_ptr = super::types::param_mode_by_ptr(self.s, self.stages, target_h, receiver_mode, concrete, self.comptime_vm);
         let target_inst = Instance { f: target_f, binders: Box::new([]), const_binders: Box::new([]), ext: ext_args.into_boxed_slice() };
         let target_symbol = lw.name(self.s, target_inst)?;
         lw.private_fns.insert(target_symbol.clone());
@@ -405,7 +405,7 @@ impl<'a> FnCx<'a> {
         for (&pty, hp) in method.params.iter().zip(extra_hdr_params) {
             if let Some(ir) = self.ir(lw, at, pty)? {
                 let thunk_by_ptr = !is_thunk_scalar(ctx, ir);
-                let target_by_ptr = super::types::param_mode_by_ptr(self.s, self.stages, target_h, hp.mode, pty);
+                let target_by_ptr = super::types::param_mode_by_ptr(self.s, self.stages, target_h, hp.mode, pty, self.comptime_vm);
                 arg_tys.push((ir, thunk_by_ptr, target_by_ptr));
             }
         }
@@ -418,7 +418,7 @@ impl<'a> FnCx<'a> {
             && arg_tys.iter().all(|&(_, thunk_ptr, target_ptr)| thunk_ptr == target_ptr)
             && ret_ty.is_none_or(|(_, ret_by_ptr)| !ret_by_ptr)
             && !FnCx::uses_c_abi(target_h)
-            && !super::types::result_mode_by_ptr(self.s, self.stages, target_h, method.result);
+            && !super::types::result_mode_by_ptr(self.s, self.stages, target_h, method.result, self.comptime_vm);
         if is_identity_thunk {
             lw.dyn_thunks.insert(key, target_symbol.clone());
             return Ok(target_symbol);
@@ -449,7 +449,7 @@ impl<'a> FnCx<'a> {
             return Ok(sym.clone());
         }
         let layout = self.get_vtable_layout(lw, at, trait_entity)?;
-        let sizer = Sizer::eager(self.s, self.stages);
+        let sizer = self.sizer_self();
         let obj_layout = match sizer.type_layout(concrete) {
             Ok(l) => l,
             Err(SizeStop::Wait(k)) => {
@@ -574,7 +574,7 @@ impl<'a> FnCx<'a> {
                 self.s.entities.header(from_fn),
                 Some(Header::Function(fh))
                     if fh.params.iter().find(|p| matches!(p.kind, ParamKind::Run | ParamKind::Pack))
-                        .is_some_and(|p| super::types::param_mode_by_ptr(self.s, self.stages, fh, p.mode, concrete))
+                        .is_some_and(|p| super::types::param_mode_by_ptr(self.s, self.stages, fh, p.mode, concrete, self.comptime_vm))
             );
             if owned_by_ptr {
                 let data_ptr = self.dyn_source_ptr(lw, b, source, at, dyn_source, concrete)?;
@@ -688,7 +688,7 @@ impl<'a> FnCx<'a> {
                 let root_ty = self.concrete(place.ty);
                 let steps: SmallVec<[KeyPathStep; 4]> =
                     self.core.fields(place.fields).iter().map(|&f| KeyPathStep::Field(f)).collect();
-                let off = Sizer::eager(self.s, self.stages)
+                let off = self.sizer_self()
                     .keypath_byte_offset(root_ty, &steps)
                     .map_err(|_| self.not_yet(at, "field offset for `Dyn`"))?;
                 if off == 0 {
@@ -1210,7 +1210,7 @@ impl<'a> FnCx<'a> {
         name: IdentifierId,
     ) -> Result<Option<Value>, String> {
         let concrete = self.concrete(concrete);
-        let off = Sizer::eager(self.s, self.stages)
+        let off = self.sizer_self()
             .keypath_byte_offset(concrete, &[KeyPathStep::Field(name)])
             .map_err(|_| self.not_yet(at, "`Witness.fieldOffset`"))?;
         Ok(Some(b.const_int(b.index(), i128::from(off))))
@@ -1226,7 +1226,7 @@ impl<'a> FnCx<'a> {
         align: bool,
     ) -> Result<Option<Value>, String> {
         let concrete = self.concrete(concrete);
-        let layout = match Sizer::eager(self.s, self.stages).type_layout(concrete) {
+        let layout = match self.sizer_self().type_layout(concrete) {
             Ok(l) => l,
             Err(SizeStop::Wait(k)) => {
                 if !lw.need.contains(&k) {

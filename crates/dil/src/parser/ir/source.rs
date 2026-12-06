@@ -10,7 +10,9 @@
 //! builder.loc(Loc::Source { source, first: 12, last: 14 });                // for the ops that follow
 //! ```
 
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock};
+
+use dark_lang_adt::map::{AppendVec, ConcurrentMap};
 
 use dark_lang_common::{
     index::Index,
@@ -144,38 +146,32 @@ impl<K: TokenKind + Send + Sync> TokenSource for TokenizedBuffer<K> {
 /// The front-end sources of a context: a `Loc::Source` names one by its index.
 #[derive(Default)]
 pub struct SourceRegistry {
-    sources: RwLock<Vec<Arc<dyn TokenSource>>>,
+    sources: AppendVec<Arc<dyn TokenSource>>,
 }
 
 impl SourceRegistry {
     pub fn add(&self, source: Arc<dyn TokenSource>) -> u32 {
-        let mut sources = self.sources.write().expect("sources are not poisoned");
-        sources.push(source);
-        (sources.len() - 1) as u32
+        self.sources.push(source) as u32
     }
 
     pub fn get(&self, index: u32) -> Option<Arc<dyn TokenSource>> {
-        self.sources
-            .read()
-            .expect("sources are not poisoned")
-            .get(index as usize)
-            .cloned()
+        self.sources.get(index as usize).cloned()
     }
 }
 
 /// The lines of a text file, kept after the first read (a report names the same file for each of its spans).
 fn file_lines(file: &str) -> Option<std::sync::Arc<Vec<String>>> {
-    static FILES: std::sync::Mutex<
-        Option<std::collections::HashMap<String, Option<std::sync::Arc<Vec<String>>>>>,
-    > = std::sync::Mutex::new(None);
-    let mut files = FILES.lock().ok()?;
+    static FILES: OnceLock<ConcurrentMap<String, Option<Arc<Vec<String>>>>> = OnceLock::new();
+    let files = FILES.get_or_init(ConcurrentMap::default);
+    if let Some(cached) = files.get(file) {
+        return cached.clone();
+    }
     files
-        .get_or_insert_with(Default::default)
         .entry(file.to_owned())
         .or_insert_with(|| {
             std::fs::read_to_string(file)
                 .ok()
-                .map(|text| std::sync::Arc::new(text.lines().map(str::to_owned).collect()))
+                .map(|text| Arc::new(text.lines().map(str::to_owned).collect()))
         })
         .clone()
 }

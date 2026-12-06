@@ -284,7 +284,33 @@ impl<'a> Checker<'a> {
             return;
         }
         match t.kind(n) {
-            K::None | K::Int | K::Real | K::Bool | K::Str | K::Unit | K::Quote | K::KeyPath | K::ImplicitMember | K::Hole | K::Rest => {}
+            K::None | K::Int | K::Real | K::Bool | K::Str | K::Unit | K::KeyPath | K::ImplicitMember | K::Hole | K::Rest => {}
+            K::Quote => {
+                let body = t.child(n, 0);
+                if t.kind(body) == K::Block {
+                    let bstart = super::first(t, body).index();
+                    let mut k = body.index();
+                    let mut exprs: SmallVec<[NodeId; 4]> = SmallVec::new();
+                    while k > bstart {
+                        k -= 1;
+                        let cur = NodeId::new(k as i32);
+                        match t.kind(cur) {
+                            K::Quote => k = super::first(t, cur).index(),
+                            K::Insert => {
+                                let expr = t.child(cur, 0);
+                                if expr.is_valid() && t.kind(expr) != K::None {
+                                    exprs.push(expr);
+                                }
+                                k = super::first(t, cur).index();
+                            }
+                            _ => {}
+                        }
+                    }
+                    for expr in exprs.into_iter().rev() {
+                        self.mode_node(expr, state, closures);
+                    }
+                }
+            }
             K::Run | K::Const => {}
             K::Closure | K::MoveClosure => {
                 self.analyze_closure(n, state, closures);
@@ -1054,7 +1080,44 @@ impl<'a> Checker<'a> {
             return;
         }
         match t.kind(n) {
-            K::None | K::Int | K::Real | K::Bool | K::Str | K::Unit | K::Quote | K::KeyPath | K::ImplicitMember | K::Hole | K::Rest => {}
+            K::None | K::Int | K::Real | K::Bool | K::Str | K::Unit | K::KeyPath | K::ImplicitMember | K::Hole | K::Rest => {}
+            K::Quote => {
+                let body = t.child(n, 0);
+                if t.kind(body) == K::Block {
+                    let bstart = super::first(t, body).index();
+                    let mut k = body.index();
+                    let mut exprs: SmallVec<[NodeId; 4]> = SmallVec::new();
+                    while k > bstart {
+                        k -= 1;
+                        let cur = NodeId::new(k as i32);
+                        match t.kind(cur) {
+                            K::Quote => k = super::first(t, cur).index(),
+                            K::Insert => {
+                                let expr = t.child(cur, 0);
+                                if expr.is_valid() && t.kind(expr) != K::None {
+                                    exprs.push(expr);
+                                }
+                                k = super::first(t, cur).index();
+                            }
+                            _ => {}
+                        }
+                    }
+                    for expr in exprs.into_iter().rev() {
+                        self.scan_closure_body(
+                            expr,
+                            lo,
+                            hi,
+                            is_move,
+                            closed_list,
+                            explicit_items,
+                            recorded_outer,
+                            summary,
+                            outer_state,
+                            closures,
+                        );
+                    }
+                }
+            }
             K::Closure | K::MoveClosure => {
                 // Analyze nested closure first, then propagate any outer captures that belong outside `[lo..=hi]`.
                 self.analyze_closure(n, outer_state, closures);

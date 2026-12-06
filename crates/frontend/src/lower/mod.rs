@@ -12,7 +12,7 @@ mod control;
 mod dyn_;
 mod expr;
 mod rewrite;
-mod types;
+pub(crate) mod types;
 mod variant;
 
 use std::collections::VecDeque;
@@ -146,7 +146,7 @@ impl LowerSession {
 
     /// Advances lowering until complete, failed, or waiting on a batch of unreached stages.
     pub fn step(&mut self, s: &Session, stages: &Stages) -> Result<Program, LowerStop> {
-        if self.started && self.reuse && self.vm_epoch != s.comptime_runs {
+        if self.started && self.reuse && self.vm_epoch != s.vm_epoch {
             self.reset();
         }
         if !self.started {
@@ -163,11 +163,7 @@ impl LowerSession {
             }
             let ctx = s.vm.context().clone();
             let b = Builder::with_context(ctx);
-            let module = {
-                let mut loaded = s.vm.loaded();
-                loaded.modules += 1;
-                loaded.modules
-            };
+            let module = s.vm.loaded().modules.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let mut lw = Lowerer {
                 reuse: self.reuse,
                 module,
@@ -185,6 +181,8 @@ impl LowerSession {
                 pending_fn_wrappers: Vec::new(),
                 c_wrappers: FastMap::default(),
                 pending_c_wrappers: Vec::new(),
+                ct_host_decls: FastSet::default(),
+                pending_ct_hosts: Vec::new(),
                 private_fns: FastSet::default(),
                 root_entities: self.roots.iter().copied().collect(),
                 queue: VecDeque::new(),
@@ -199,7 +197,18 @@ impl LowerSession {
             };
             let mut named_roots = Vec::with_capacity(self.roots.len());
             for &r in &self.roots {
-                let inst = Instance { f: r, binders: Box::new([]), const_binders: Box::new([]), ext: Box::new([]) };
+                let inst = if s.entities.get(r).kind == EntityKind::Instance
+                    && let Some(of) = s.entities.instance_of(r)
+                {
+                    Instance {
+                        f: of.f,
+                        binders: of.binders.clone(),
+                        const_binders: of.const_binders.clone(),
+                        ext: of.ext.clone(),
+                    }
+                } else {
+                    Instance { f: r, binders: Box::new([]), const_binders: Box::new([]), ext: Box::new([]) }
+                };
                 let name = if s.entities.get(r).kind == EntityKind::Comptime {
                     let name = format!("comptime${}", r.index());
                     lw.names.insert(inst.clone(), name.clone());
@@ -213,7 +222,7 @@ impl LowerSession {
             self.named_roots = named_roots;
             self.builder = Some(b);
             self.lw = Some(lw);
-            self.vm_epoch = s.comptime_runs;
+            self.vm_epoch = s.vm_epoch;
             self.started = true;
         }
 
@@ -304,6 +313,16 @@ impl LowerSession {
         // Thin C (`cc = "c"`) callback trampolines with no `%env` argument
         for w in &lw.pending_c_wrappers {
             w.emit(&mut b);
+        }
+        // Zero-FFI compile-time VM host intrinsic declarations (`@__ct_*`)
+        for (sym, inputs, ret) in &lw.pending_ct_hosts {
+            let names: smallvec::SmallVec<[String; 4]> = (0..inputs.len()).map(|i| format!("a{i}")).collect();
+            let args: smallvec::SmallVec<[(&str, Ty); 4]> =
+                names.iter().zip(inputs.iter()).map(|(n, &t)| (n.as_str(), t)).collect();
+            let rets: smallvec::SmallVec<[Ty; 1]> = (*ret).into_iter().collect();
+            let mut f = b.func(sym.as_ref());
+            f.private().args(&args).returns(&rets);
+            f.declare();
         }
         // High-level algebraic rewrite rules & `@fact` declarations for `hl-egraph`
         rewrite::emit_rewrites(s, &lw, &mut b);
@@ -458,14 +477,7 @@ fn body_of(s: &Session, stages: &Stages, inst: &Instance) -> EntityId {
         const_binders: inst.const_binders.clone(),
         ext: inst.ext.clone(),
     };
-    if let Some(e) = s.entities.instance(&of) {
-        return e;
-    }
-    let id = stages.add_entity();
-    s.entities.push(id, crate::units::entity::Entity { kind: EntityKind::Instance, ..entity });
-    s.entities.add_instance(id, of);
-    stages.advance(stages.key(UnitId::Entity(id), EntityStage::Declared));
-    id
+    s.entities.get_or_create_instance(stages, of, entity)
 }
 
 /// `file:line:col` of a token.
@@ -641,6 +653,10 @@ pub(super) struct Lowerer {
     pub(super) c_wrappers: FastMap<(String, bool), String>,
     /// Thin C callback wrappers queued for module-level emission.
     pub(in crate::lower) pending_c_wrappers: Vec<FnCWrapper>,
+    /// Compile-time VM host intrinsic symbols (`@__ct_*`) already declared in this module.
+    pub(super) ct_host_decls: FastSet<std::borrow::Cow<'static, str>>,
+    /// Queued `@__ct_*` host intrinsic declarations emitted at module level before `b.finish()`.
+    pub(super) pending_ct_hosts: Vec<(std::borrow::Cow<'static, str>, smallvec::SmallVec<[Ty; 4]>, Option<Ty>)>,
     /// Symbol names of non-root concrete vtable methods that can be emitted `private` so
     /// `compact-vtables` + `symbol-dce` can eliminate unused trait method implementations.
     pub(super) private_fns: FastSet<String>,
@@ -952,10 +968,12 @@ impl Lowerer {
         let generic = !inst.binders.is_empty() || !inst.const_binders.is_empty() || !inst.ext.is_empty();
         let name = if generic {
             // numbered for the session: the same name in every module is the same instance
-            let mut loaded = s.vm.loaded();
-            let next = loaded.instances.len() as u32;
+            let loaded = s.vm.loaded();
             let key = (inst.f, inst.binders.clone(), inst.const_binders.clone(), inst.ext.clone());
-            let n = *loaded.instances.entry(key).or_insert(next);
+            let n = *loaded
+                .instances
+                .entry(key)
+                .or_insert_with(|| loaded.instance_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
             format!("{base}${}${n}", inst.f.index())
         } else {
             format!("{base}${}", inst.f.index())
@@ -990,8 +1008,12 @@ impl Lowerer {
         };
         let core = match s.cores.get(&body_entity) {
             Some(Ok(core)) => &**core,
-            // what isn't desugared yet, unless it needs no body (a declaration from a library, the VM's)
-            Some(Err(e)) if h.extern_.is_none() && !(self.reuse && s.vm.made().is_some_and(|vm| vm.has_function(name))) => {
+            // what isn't desugared yet, unless it needs no body (a declaration from a library, the VM's, or a VM host compiler binding)
+            Some(Err(e))
+                if h.extern_.is_none()
+                    && !(self.reuse && crate::comptime::host::is_vm_compiler_binding(s, inst.f))
+                    && !(self.reuse && s.vm.made().is_some_and(|vm| vm.has_function(name))) =>
+            {
                 return Err(FnFail::Fail(e.clone()));
             }
             _ => &EMPTY,
@@ -1008,6 +1030,7 @@ impl Lowerer {
             ext: entity.owner,
             sym_name: name,
             is_closure: false,
+            comptime_vm: self.reuse,
             closure_param_by_ptr: None,
             core,
             params: Vec::new(),
@@ -1057,6 +1080,9 @@ impl Lowerer {
             if let Some(res_attrs) = fx.result_res_attrs(result) {
                 f.attr("res_attrs", res_attrs);
             }
+            if crate::comptime::host::is_impure_compiler_binding(s, inst.f) {
+                f.attr("ct_impure", Attr::unit());
+            }
             f.declare();
             return Ok(());
         }
@@ -1092,6 +1118,41 @@ impl Lowerer {
             return Ok(());
         }
         if !comptime && !matches!(tree.kind(body), K::Block | K::ExprBody) {
+            // In comptime VM mode, bodyless `@compiler(...)` bindings (Diag.*, TokenStream.*, Token.*, Code.*,
+            // Schema.*, Target.*, Loc.of) declare and register as zero-FFI DIL VM host functions on demand!
+            if self.reuse && crate::comptime::host::is_vm_compiler_binding(s, inst.f) {
+                let ids = s.stores.identifiers();
+                let args: smallvec::SmallVec<[(&str, Ty); 8]> = h
+                    .params
+                    .iter()
+                    .zip(&params)
+                    .filter_map(|(p, &t)| Some((ids.get(p.name), t?)))
+                    .collect();
+                let returns: smallvec::SmallVec<[Ty; 1]> = result.into_iter().collect();
+                let mut f = b.func(name);
+                f.private().args(&args).returns(&returns);
+                if crate::comptime::host::is_impure_compiler_binding(s, inst.f) {
+                    f.attr("ct_impure", Attr::unit());
+                }
+                f.declare();
+                let dark_params: Box<[(TypeId, bool)]> = h
+                    .params
+                    .iter()
+                    .enumerate()
+                    .zip(&params)
+                    .filter_map(|((i, p), t)| t.map(|_| (fx.concrete(p.ty), fx.param_by_ptr(i as u16))))
+                    .collect();
+                let dark_ret = h.result.map(|t| fx.concrete(t)).unwrap_or_else(|| s.types.unit());
+                crate::comptime::host::ensure_compiler_binding_registered(
+                    s,
+                    name,
+                    inst.f,
+                    dark_params,
+                    inst.binders.clone(),
+                    dark_ret,
+                );
+                return Ok(());
+            }
             // a declaration (a compiler binding, `fn.ir`): called, not lowered here
             return Err(FnFail::Fail(fx.not_yet(func, "a function with no body (a compiler binding or `fn.ir`)")));
         }
@@ -1251,6 +1312,7 @@ impl Lowerer {
                 ext,
                 sym_name: &cl_sym,
                 is_closure: true,
+                comptime_vm: self.reuse,
                 closure_param_by_ptr: None,
                 core: &cl.body,
                 params: Vec::new(),
@@ -1344,7 +1406,7 @@ impl Lowerer {
             // Emit `arg_attrs` for the closure (`nocapture` + `noundef` on `%env`, plus scalar hints on user params)
             // and `res_attrs` on the return so DIL's `vrp`/`mem_opt`/`pea` and LLVM optimize closure calls cleanly.
             {
-                let sizer = crate::types::layout::Sizer::eager(s, stages);
+                let sizer = fx.sizer_self();
                 let mut entries: Vec<Attr> = Vec::with_capacity(sig_args.len());
                 let mut any = false;
                 for (pi, opt_ty) in param_ir_tys.iter().enumerate() {
@@ -1484,6 +1546,8 @@ static EMPTY: std::sync::LazyLock<crate::desugar::core::Body> = std::sync::LazyL
     fields: Vec::new(),
     exp_locs: Vec::new(),
     closures: Vec::new(),
+    ct_quotes: Vec::new(),
+    ct_interps: Vec::new(),
     local_consts: Box::new([]),
     root: crate::desugar::core::CoreId(0),
 });
@@ -1503,6 +1567,8 @@ pub(super) struct FnCx<'a> {
     pub(super) sym_name: &'a str,
     /// True while lowering a lambda-lifted [`ClosureBody`].
     pub(super) is_closure: bool,
+    /// True when lowering for the comptime DIL VM (`Lowerer::reuse == true`).
+    pub(super) comptime_vm: bool,
     /// Per-parameter by-ptr flags when lowering a [`ClosureBody`] (`param 0 = %env` is `false`).
     pub(super) closure_param_by_ptr: Option<smallvec::SmallVec<[bool; 4]>>,
     /// The body without its sugar: what is lowered.

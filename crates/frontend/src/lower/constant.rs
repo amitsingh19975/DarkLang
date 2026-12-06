@@ -4,6 +4,7 @@
 //! and payload-bearing enums, `str` / `Slice(T)` (as read-only relocatable globals), and pointers (`Ptr(T)` into
 //! relocatable [`ConstArena`] globals).
 
+use dark_lang_common::index::Index;
 use dark_lang_dil::builder::prelude::*;
 use dark_lang_dil::parser::ir::ids::TypeId as IrType;
 use dark_lang_dil::parser::ir::layout::{layout_for, physical_order_for};
@@ -23,6 +24,10 @@ impl<'a> FnCx<'a> {
     /// The compile-time value `v` of type `ty`, as IR constants; none for a type of no run-time value (`()`).
     pub(super) fn constant(&mut self, lw: &mut Lowerer, b: &mut Builder, n: NodeId, ty: TypeId, v: &CtValue) -> Result<Option<Value>, String> {
         let Some(ir) = self.ir(lw, n, ty)? else { return Ok(None) };
+        if lw.reuse && crate::types::layout::is_ct_handle_type(self.s, ty) {
+            let handle = self.s.vm.handles().intern(v.clone());
+            return Ok(Some(b.const_int(ir, i128::from(handle))));
+        }
         let cant = |fx: &Self| fx.not_yet(n, &format!("a compile-time `{}` written into code", crate::types::display::name(fx.s, ty)));
         match (self.s.types.get(ty).clone(), v) {
             (Type::Int { lanes: 1, scalable: false, .. } | Type::Index { .. } | Type::Within { .. }, CtValue::Int(i)) => {
@@ -33,6 +38,7 @@ impl<'a> FnCx<'a> {
                 self.const_vector(lw, b, n, ir, elem_ty, vals)
             }
             (Type::Mask { lanes: 1, scalable: false }, CtValue::Bool(x)) => Ok(Some(b.const_bool(*x))),
+            (Type::Type, CtValue::Type(t)) => Ok(Some(b.const_int(ir, i64::from(t.value())))),
             (Type::Mask { lanes, scalable: false }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
                 let elem_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
                 self.const_vector(lw, b, n, ir, elem_ty, vals)
@@ -60,7 +66,7 @@ impl<'a> FnCx<'a> {
                         continue;
                     }
                     let Some(pt) = self.ir(lw, n, p.ty)? else { continue };
-                    let pt = if super::types::param_mode_by_ptr(self.s, self.stages, fh, p.mode, p.ty) {
+                    let pt = if super::types::param_mode_by_ptr(self.s, self.stages, fh, p.mode, p.ty, self.comptime_vm) {
                         b.ptr()
                     } else {
                         pt
@@ -69,7 +75,7 @@ impl<'a> FnCx<'a> {
                 }
                 let ret_tys: SmallVec<[Ty; 1]> = match fh.result {
                     Some(r) => match self.ir(lw, n, r)? {
-                        Some(_) if super::types::result_mode_by_ptr(self.s, self.stages, fh, r) => {
+                        Some(_) if super::types::result_mode_by_ptr(self.s, self.stages, fh, r, self.comptime_vm) => {
                             smallvec::smallvec![b.ptr()]
                         }
                         Some(ir) => smallvec::smallvec![ir],
@@ -209,7 +215,7 @@ impl<'a> FnCx<'a> {
                     {
                         match kp.as_ref() {
                             crate::comptime::value::CtKeyPath::Field { root, steps, .. } => {
-                                let off = crate::types::layout::Sizer::eager(self.s, self.stages)
+                                let off = self.sizer_self()
                                     .keypath_byte_offset(self.concrete(*root), steps)
                                     .map_err(|_| cant(self))?;
                                 Ok(Some(b.const_int(b.index(), i128::from(off))))

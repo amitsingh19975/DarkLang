@@ -929,10 +929,11 @@ fn into_global(rw: &mut Rw, op: OpId, ty: TypeId, value: Option<&AttrValue>, con
 
 /// A name that lives as long as the program (the names of ops and attributes a pattern builds from what it reads).
 fn interned(text: &str) -> &'static str {
-    static NAMES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<&'static str>>> = std::sync::OnceLock::new();
-    let mut names = NAMES.get_or_init(Default::default).lock().expect("not poisoned");
-    if let Some(&n) = names.get(text) {
-        return n;
+    static NAMES: std::sync::OnceLock<dark_lang_adt::map::ConcurrentSet<&'static str>> =
+        std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(Default::default);
+    if let Some(n) = names.get(text) {
+        return *n;
     }
     let leaked: &'static str = Box::leak(text.to_owned().into_boxed_str());
     names.insert(leaked);

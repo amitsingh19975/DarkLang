@@ -10,6 +10,7 @@ use std::{
 };
 
 use dark_lang_adt::arena::ArenaKey;
+use dark_lang_adt::map::AppendVec;
 
 use crate::instrument::hooks::{AnalysisEvent, Instrumentation, PassEvent, PhaseEvent, Verdict};
 
@@ -31,7 +32,7 @@ enum Destination {
 pub struct ChromeTraceHook {
     /// Time zero of the trace: when the hook was made.
     epoch: Instant,
-    spans: Mutex<Vec<Span>>,
+    spans: AppendVec<Span>,
     to: Destination,
 }
 
@@ -40,7 +41,7 @@ impl ChromeTraceHook {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             epoch: Instant::now(),
-            spans: Mutex::new(Vec::new()),
+            spans: AppendVec::new(),
             to: Destination::File(path.into()),
         }
     }
@@ -48,7 +49,7 @@ impl ChromeTraceHook {
     pub fn with_writer(out: impl Write + Send + 'static) -> Self {
         Self {
             epoch: Instant::now(),
-            spans: Mutex::new(Vec::new()),
+            spans: AppendVec::new(),
             to: Destination::Writer(Mutex::new(Box::new(out))),
         }
     }
@@ -63,7 +64,7 @@ impl ChromeTraceHook {
         args: Vec<(&'static str, String)>,
     ) {
         let start = self.epoch.elapsed().saturating_sub(duration);
-        self.spans.lock().expect("trace spans").push(Span {
+        self.spans.push(Span {
             name: name.to_owned(),
             category,
             start,
@@ -75,11 +76,10 @@ impl ChromeTraceHook {
 
     /// The trace as JSON text.
     pub fn render(&self) -> String {
-        let spans = self.spans.lock().expect("trace spans");
         let mut events: Vec<String> = Vec::new();
 
         // name the lanes: thread 0 is the caller, the others its workers
-        let mut threads: Vec<usize> = spans.iter().map(|s| s.thread).collect();
+        let mut threads: Vec<usize> = self.spans.iter().map(|(_, s)| s.thread).collect();
         threads.sort_unstable();
         threads.dedup();
         for t in threads {
@@ -93,7 +93,7 @@ impl ChromeTraceHook {
                 json_string(&name)
             ));
         }
-        for s in spans.iter() {
+        for (_, s) in self.spans.iter() {
             let args: Vec<String> = s
                 .args
                 .iter()

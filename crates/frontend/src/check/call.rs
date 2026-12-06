@@ -606,8 +606,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Checks `builtin.integer.{assume, baseValue, holds}` so their runtime arguments are visited and resolved
-    /// in the side table for desugaring. Returns `None` for other `builtin.*` calls.
+    /// Checks `builtin.integer.{assume, baseValue, holds}` and compile-time `builtin.{integer,float,mask,index,array,ptr,memref,never}.*`
+    /// calls so their arguments are visited and resolved in the side table for desugaring and VM lowering.
     fn check_builtin_integer(&mut self, n: NodeId, callee: NodeId) -> Option<Visit> {
         let t = self.tree;
         if t.kind(callee) != K::Member {
@@ -619,36 +619,66 @@ impl<'a> Checker<'a> {
         }
         let c = &self.s.common;
         let ns = self.tokens.get_identifier(t.token(t.child(parent, 1))?);
-        if ns != c.integer {
+        let op = self.tokens.get_identifier(t.token(t.child(callee, 1))?);
+        let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();
+        if ns == c.integer {
+            if op == c.assume || op == c.holds {
+                let &[_, val_node] = args.as_slice() else {
+                    return Some(Visit::Soft);
+                };
+                if let Err(v) = self.value(val_node) {
+                    return Some(v);
+                }
+                if op == c.holds {
+                    return Some(match self.default_type(super::DefaultType::Bool) {
+                        Ok(b) => Visit::Done(b),
+                        Err(v) => v,
+                    });
+                }
+                return Some(Visit::Soft);
+            }
+            if op == c.base_value {
+                let &[val_node] = args.as_slice() else {
+                    return Some(Visit::Soft);
+                };
+                if let Err(v) = self.value(val_node) {
+                    return Some(v);
+                }
+                return Some(Visit::Soft);
+            }
+        }
+        let is_type_builtin = (ns == c.integer && (op == c.is || op == c.base || op == c.spec || op == c.make))
+            || (ns == c.float && (op == c.is || op == c.spec || op == c.make))
+            || (ns == c.mask && (op == c.is || op == c.lanes || op == c.scalable || op == c.make))
+            || (ns == c.index && op == c.make)
+            || ((ns == c.array || ns == c.ptr || ns == c.memref || ns == c.never) && op == c.make);
+        if !is_type_builtin {
             return None;
         }
-        let op = self.tokens.get_identifier(t.token(t.child(callee, 1))?);
-        let args: SmallVec<[NodeId; 3]> = t.nodes(n).skip(1).collect();
-        if op == c.assume || op == c.holds {
-            let &[_, val_node] = args.as_slice() else {
-                return Some(Visit::Soft);
-            };
-            if let Err(v) = self.value(val_node) {
+        let usize_ty = self.s.types.intern(Type::Index { signed: false });
+        let bool_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
+        for &a in &args {
+            if t.kind(a) == K::ImplicitMember {
+                continue;
+            }
+            if t.kind(a) == K::Int {
+                if let Err(v) = self.expect(a, usize_ty) {
+                    return Some(v);
+                }
+            } else if let Err(v) = self.value(a) {
                 return Some(v);
             }
-            if op == c.holds {
-                return Some(match self.default_type(super::DefaultType::Bool) {
-                    Ok(b) => Visit::Done(b),
-                    Err(v) => v,
-                });
-            }
-            return Some(Visit::Soft);
         }
-        if op == c.base_value {
-            let &[val_node] = args.as_slice() else {
-                return Some(Visit::Soft);
-            };
-            if let Err(v) = self.value(val_node) {
-                return Some(v);
-            }
-            return Some(Visit::Soft);
+        if op == c.is || (ns == c.mask && op == c.scalable) {
+            return Some(Visit::Done(bool_ty));
         }
-        None
+        if ns == c.mask && op == c.lanes {
+            return Some(Visit::Done(usize_ty));
+        }
+        if op == c.make || (ns == c.integer && op == c.base) {
+            return Some(Visit::Done(self.s.types.type_type()));
+        }
+        Some(Visit::Soft)
     }
 
     /// Checks `builtin.assert(cond, msg?, ...)` (returns `()`) and `builtin.panic(msg?, ...)` (returns `never`).

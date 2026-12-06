@@ -13,15 +13,40 @@
 //! function or a mutable global (directly or through what it calls) reads or writes the world outside its arguments, and
 //! its value can't be cached by them.
 
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, OnceLock};
 
-use dark_lang_adt::map::{FastMap, FastSet};
+use dark_lang_adt::map::{AppendVec, ConcurrentMap, ConcurrentSet};
 
 use dark_lang_common::value_store::{IdentifierId, SharedValueStores};
 use dark_lang_dil::builder::Built;
 use dark_lang_dil::parser::ir::context::Context;
 use dark_lang_dil::parser::ir::ids::TypeId as IrType;
 use dark_lang_dil::vm::Vm;
+
+use crate::comptime::value::CtValue;
+
+/// Lock-free append-only handle arena for opaque compile-time objects (`Diag`, `Code`, `TokenStream`,
+/// `Token`, `Span`, `Loc`, `Schema`, `CtVal`, etc.) passed as non-zero `i64` handles inside the DIL VM.
+#[derive(Default)]
+pub struct CtHandles {
+    items: AppendVec<CtValue>,
+}
+
+impl CtHandles {
+    /// Interns `val` and returns its 1-based non-zero `i64` handle ID.
+    pub fn intern(&self, val: CtValue) -> i64 {
+        (self.items.push(val) + 1) as i64
+    }
+
+    /// Looks up the [`CtValue`] for a 1-based handle ID.
+    pub fn get(&self, handle: i64) -> Option<CtValue> {
+        if handle <= 0 {
+            return None;
+        }
+        self.items.get((handle - 1) as usize).cloned()
+    }
+}
 
 /// Cache key for a compile-time folded `#ir` snippet: its CST node plus the concrete DIL types of its bound values,
 /// bound type aliases, and result.
@@ -40,28 +65,42 @@ pub struct CompileVm {
     stores: Arc<SharedValueStores>,
     vm: Arc<OnceLock<Vm>>,
     ir: Arc<OnceLock<Arc<Context>>>,
-    loaded: Arc<Mutex<Loaded>>,
+    loaded: Arc<Loaded>,
+    handles: Arc<CtHandles>,
+    empty_built: Arc<OnceLock<Arc<Built>>>,
+}
+
+/// A lowered and VM-loaded function or concrete generic instance ready for direct compile-time invocation.
+#[derive(Clone)]
+pub struct FnEntry {
+    pub name: String,
+    pub built: Arc<Built>,
+    pub pure: bool,
 }
 
 /// What the session's VM holds, and what lowering numbered.
 #[derive(Default)]
 pub struct Loaded {
     /// Each generic instance's number (`f$<entity>$<n>`), session-wide: one name is one instance in every module.
-    pub instances: FastMap<crate::lower::InstanceKey, u32>,
+    pub instances: ConcurrentMap<crate::lower::InstanceKey, u32>,
+    /// Monotonic counter for unique generic instance numbers.
+    pub instance_counter: AtomicU32,
     /// The loaded symbols a pure function doesn't reach: other libraries' functions, mutable globals, and the
     /// functions that reach one of those.
-    pub impure: FastSet<String>,
+    pub impure: ConcurrentSet<String>,
     /// Each `@extern` symbol's first declaration in the session: every other declaration of it must agree (its library,
     /// `@pure`), in this module or another.
-    pub externs: FastMap<String, crate::ids::EntityId>,
+    pub externs: ConcurrentMap<String, crate::ids::EntityId>,
     /// How many modules were lowered (their string globals' prefix).
-    pub modules: u32,
+    pub modules: AtomicU32,
     /// Pure `#ir` snippets built and loaded for compile-time folding (`Folder::fold_ir`): `(symbol_name, built)`.
-    pub ir_folds: FastMap<IrFoldKey, (String, Arc<Built>)>,
+    pub ir_folds: ConcurrentMap<IrFoldKey, (String, Arc<Built>)>,
     /// Monotonic counter for unique `__fold_ir$N` symbol names in the session VM.
-    pub ir_fold_counter: u32,
+    pub ir_fold_counter: AtomicU32,
     /// Per-file source IDs registered in the session IR context's `SourceRegistry` for `#ir` folding.
-    pub ir_fold_sources: FastMap<crate::ids::FileId, u32>,
+    pub ir_fold_sources: ConcurrentMap<crate::ids::FileId, u32>,
+    /// Functions and concrete generic instances lowered and loaded into the session VM for direct comptime calls.
+    pub fn_entries: ConcurrentMap<crate::ids::EntityId, FnEntry>,
 }
 
 impl CompileVm {
@@ -72,12 +111,32 @@ impl CompileVm {
             vm: Arc::default(),
             ir: Arc::default(),
             loaded: Arc::default(),
+            handles: Arc::default(),
+            empty_built: Arc::default(),
         }
     }
 
-    /// The VM, made on the first call.
+    /// Handle arena for opaque compile-time objects passed across the DIL VM boundary as `i64`.
+    pub fn handles(&self) -> &CtHandles {
+        &self.handles
+    }
+
+    /// Minimal empty `Built` sharing the session's IR context, used by VM host callbacks to read/write
+    /// structured VM values (`str`, `Slice`, structs, enums) without allocating per call.
+    pub fn host_built(&self) -> &Arc<Built> {
+        self.empty_built.get_or_init(|| {
+            let b = dark_lang_dil::builder::Builder::with_context(self.context().clone());
+            Arc::new(b.finish().expect("empty module finishes"))
+        })
+    }
+
+    /// The VM, made on the first call (with compile-time `type` host intrinsics registered once).
     pub fn vm(&self) -> &Vm {
-        self.vm.get_or_init(Vm::new)
+        self.vm.get_or_init(|| {
+            let vm = Vm::new();
+            crate::comptime::host::register_host_fns(&vm);
+            vm
+        })
     }
 
     /// The VM when it was made: none before the first compile-time run.
@@ -86,8 +145,8 @@ impl CompileVm {
     }
 
     /// What is loaded and numbered.
-    pub fn loaded(&self) -> MutexGuard<'_, Loaded> {
-        self.loaded.lock().unwrap_or_else(|e| e.into_inner())
+    pub fn loaded(&self) -> &Loaded {
+        &self.loaded
     }
 
     /// The IR context, made on the first call: its dialects parse IR text, and its value store is the session's.

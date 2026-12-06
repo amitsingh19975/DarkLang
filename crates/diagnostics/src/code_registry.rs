@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, sync::RwLock};
+use dark_lang_adt::map::ConcurrentSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodeRegistryError {
@@ -20,13 +20,13 @@ impl std::fmt::Display for CodeRegistryError {
 impl std::error::Error for CodeRegistryError {}
 
 pub struct DiagnosticCodeRegistry {
-    codes: RwLock<BTreeSet<String>>,
+    codes: ConcurrentSet<String>,
 }
 
 impl DiagnosticCodeRegistry {
     pub fn new() -> Self {
         Self {
-            codes: RwLock::new(BTreeSet::new()),
+            codes: ConcurrentSet::default(),
         }
     }
 
@@ -39,22 +39,14 @@ impl DiagnosticCodeRegistry {
         {
             return Err(CodeRegistryError::Invalid(code));
         }
-        if !self
-            .codes
-            .write()
-            .expect("diagnostic code registry")
-            .insert(code.clone())
-        {
+        if !self.codes.insert(code.clone()) {
             return Err(CodeRegistryError::Duplicate(code));
         }
         Ok(())
     }
 
     pub fn contains(&self, code: &str) -> bool {
-        self.codes
-            .read()
-            .expect("diagnostic code registry")
-            .contains(code)
+        self.codes.contains(code)
     }
 
     pub fn require(&self, code: &str) -> Result<(), CodeRegistryError> {
@@ -66,12 +58,9 @@ impl DiagnosticCodeRegistry {
     }
 
     pub fn codes(&self) -> Vec<String> {
-        self.codes
-            .read()
-            .expect("diagnostic code registry")
-            .iter()
-            .cloned()
-            .collect()
+        let mut out: Vec<String> = self.codes.iter().map(|c| c.clone()).collect();
+        out.sort();
+        out
     }
 }
 

@@ -1,6 +1,8 @@
 //! Native calls: a function's signature, and calling an address with it through libffi.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
+
+use dark_lang_adt::map::{AppendVec, ConcurrentMap};
 
 use libffi::middle::{Arg, Cif, CodePtr, Ret, Type as FfiType, arg};
 
@@ -14,7 +16,7 @@ use crate::{
 };
 
 /// What a parameter or result is to the C ABI.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Int {
         bits: u32,
@@ -48,7 +50,7 @@ pub enum Kind {
 }
 
 /// A struct by value, as C lays it out. Interned, so a [`Kind`] stays `Copy`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct StructInfo {
     pub members: Vec<Member>,
     pub size: usize,
@@ -56,7 +58,7 @@ pub struct StructInfo {
 }
 
 /// One field of a [`StructInfo`], in the order it is declared, at its byte offset.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Member {
     pub kind: Kind,
     pub offset: usize,
@@ -66,14 +68,20 @@ pub struct Member {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct StructId(u32);
 
-fn table() -> &'static Mutex<Vec<Arc<StructInfo>>> {
-    static TABLE: OnceLock<Mutex<Vec<Arc<StructInfo>>>> = OnceLock::new();
-    TABLE.get_or_init(Mutex::default)
+#[derive(Default)]
+struct StructTable {
+    items: AppendVec<Arc<StructInfo>>,
+    by_info: ConcurrentMap<Arc<StructInfo>, StructId>,
+}
+
+fn table() -> &'static StructTable {
+    static TABLE: OnceLock<StructTable> = OnceLock::new();
+    TABLE.get_or_init(StructTable::default)
 }
 
 impl StructId {
     pub fn info(self) -> Arc<StructInfo> {
-        table().lock().expect("not poisoned")[self.0 as usize].clone()
+        table().items[self.0 as usize].clone()
     }
 
     /// The struct whose fields are `kinds`, laid out as C does: each at a multiple of its alignment, the whole padded to the largest.
@@ -90,13 +98,16 @@ impl StructId {
         if members.is_empty() {
             return Err("a struct with no fields has no C form".into());
         }
-        let info = StructInfo { members, size: at.div_ceil(align) * align, align };
-        let mut all = table().lock().expect("not poisoned");
-        if let Some(i) = all.iter().position(|known| **known == info) {
-            return Ok(StructId(i as u32));
+        let info = Arc::new(StructInfo { members, size: at.div_ceil(align) * align, align });
+        let t = table();
+        if let Some(id) = t.by_info.get(&info) {
+            return Ok(*id);
         }
-        all.push(Arc::new(info));
-        Ok(StructId((all.len() - 1) as u32))
+        let id = *t.by_info.entry(info.clone()).or_insert_with(|| {
+            let idx = t.items.push(info);
+            StructId(idx as u32)
+        });
+        Ok(id)
     }
 }
 
@@ -320,7 +331,7 @@ fn c_bits(bits: u32) -> u32 {
 }
 
 /// The element of a vector kind: a scalar that has a size in memory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Scalar {
     Int { bits: u32, signed: bool },
     F16,

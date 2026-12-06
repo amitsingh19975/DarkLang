@@ -7,7 +7,9 @@
 //!
 //! `Declare` (entity ID assignment) and `Run` (shared mutable compile-time VM) stay sequential.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use dark_lang_adt::atomic_stack::AtomicStack;
 
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
@@ -38,18 +40,17 @@ use crate::units::{EntityStage, FileStage, Key, Stages, UnitId};
 
 /// Captures diagnostics emitted during a parallel `Lex` or `Parse` task for deterministic replay at commit time.
 #[derive(Default)]
-struct BufferConsumer(Mutex<Vec<Diagnostic>>);
+struct BufferConsumer(AtomicStack<Diagnostic>);
 
 impl BufferConsumer {
     fn take(&self) -> Vec<Diagnostic> {
-        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut *g)
+        self.0.take_all()
     }
 }
 
 impl Consumer for BufferConsumer {
     fn consume(&self, d: Diagnostic) -> std::io::Result<()> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(d);
+        self.0.push(d);
         Ok(())
     }
 }

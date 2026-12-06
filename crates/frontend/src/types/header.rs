@@ -543,9 +543,14 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
                 Err(Stop::Failed) => CtValue::Type(f.s.types.error()),
                 other => other?,
             };
-            if matches!(value, CtValue::Float(_) | CtValue::Float128(_))
-                && let Some(ty) = const_ty
-                && matches!(f.s.types.get(ty), Type::Float { .. })
+            if let Some(ty) = const_ty
+                && match (&value, f.s.types.get(ty)) {
+                    (CtValue::Float(_) | CtValue::Float128(_), Type::Float { .. })
+                    | (CtValue::Record(_), Type::Nominal { .. })
+                    | (CtValue::Tuple(_), Type::Tuple { .. })
+                    | (CtValue::Array(_), Type::Array { .. }) => true,
+                    _ => false,
+                }
             {
                 f.s.entities.set_const_type(e, ty);
             }

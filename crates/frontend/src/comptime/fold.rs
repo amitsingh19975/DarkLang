@@ -849,7 +849,13 @@ impl<'a> Folder<'a> {
         let entity = self.s.entities.get(e);
         match entity.kind {
             EntityKind::Constant => match self.header(e)? {
-                Header::Constant(v) => Ok(v.clone()),
+                Header::Constant(v) => {
+                    let v = v.clone();
+                    if let Some(ty) = self.s.entities.const_type(e) {
+                        self.last_expr_ty = Some(ty);
+                    }
+                    Ok(v)
+                }
                 _ => Err(Stop::Failed),
             },
             EntityKind::Struct | EntityKind::Enum | EntityKind::Union | EntityKind::Trait => {
@@ -1147,29 +1153,8 @@ impl<'a> Folder<'a> {
                 }
                 return self.fail(env, n, Problem::NeedsVm);
             }
-            if let CtValue::TokenStream(ts) = &base {
-                if let Some(v) = self.eval_token_stream_method(env, n, ts, method_name, &args)? {
-                    return Ok(v);
-                }
-                return self.fail(env, n, Problem::NeedsVm);
-            }
-            if let CtValue::Diag(diag) = &base {
-                if let Some(v) = self.eval_diag_method(env, n, diag, method_name, &args)? {
-                    return Ok(v);
-                }
-                return self.fail(env, n, Problem::NeedsVm);
-            }
             if let CtValue::Type(t) = base {
                 if let Some(v) = self.eval_schema_type_method(env, n, t, method_name, &args)? {
-                    return Ok(v);
-                }
-                if let Some(v) = self.eval_token_type_method(env, n, t, method_name, &args)? {
-                    return Ok(v);
-                }
-                if let Some(v) = self.eval_token_stream_type_method(env, n, t, method_name, &args)? {
-                    return Ok(v);
-                }
-                if let Some(v) = self.eval_diag_type_method(env, n, t, method_name, &args)? {
                     return Ok(v);
                 }
                 if let Some(v) = self.eval_ext_static_method(env, n, t, method_name, &args)? {
@@ -1207,13 +1192,25 @@ impl<'a> Folder<'a> {
                 if let Some(v) = self.eval_value_method(env, n, &base, method_name, &values)? {
                     return Ok(v);
                 }
-                if let Some(v) = crate::comptime::target::eval_build_method(
-                    self.s,
-                    self.stages,
-                    &base,
-                    method_name,
-                    &values,
-                )? {
+                let ext_ty = match recv_ty {
+                    Some(t) => Some(t),
+                    None => match &base {
+                        CtValue::Bytes(_) => match self.s.well_known.default_string {
+                            Some(wk) => match self.header(wk)? {
+                                Header::Constant(CtValue::Type(t)) => Some(*t),
+                                _ => None,
+                            },
+                            None => None,
+                        },
+                        CtValue::Variant { ty, .. } | CtValue::VariantOf { ty, .. } => {
+                            Some(self.s.entities.nominal_type(*ty, &self.s.types))
+                        }
+                        _ => None,
+                    },
+                };
+                if let Some(ty) = ext_ty
+                    && let Some(v) = self.eval_ext_instance_method(env, n, base, ty, method_name, &args)?
+                {
                     return Ok(v);
                 }
                 return self.fail(env, n, Problem::NeedsVm);
@@ -1457,12 +1454,6 @@ impl<'a> Folder<'a> {
     ) -> Result<CtValue, Stop> {
         if recv.is_none() {
             if let Some(v) = self.eval_schema_fn(env, n, f, args)? {
-                return Ok(v);
-            }
-            if let Some(v) = self.eval_token_stream_fn(env, n, f, args)? {
-                return Ok(v);
-            }
-            if let Some(v) = self.eval_diag_fn(env, n, f, args)? {
                 return Ok(v);
             }
         }
@@ -1992,19 +1983,38 @@ impl<'a> Folder<'a> {
                 return self.fail(env, n, Problem::TooDeep);
             }
             let mut inner = Env::new(fn_entity.file);
+            let mut param_tys: SmallVec<[Option<TypeId>; 4]> = SmallVec::with_capacity(h.params.len());
             for (p, v) in h.params.iter().zip(args) {
-                if !matches!(self.s.types.get(p.ty), Type::Param { .. } | Type::Dependent { .. })
-                    && p.ty != self.s.types.type_type()
-                {
-                    inner.bind_typed(p.name, v.clone(), p.ty);
-                } else {
+                let pty = if p.ty == self.s.types.type_type() {
                     inner.bind(p.name, v.clone());
-                }
+                    Some(p.ty)
+                } else {
+                    let pty = self.resolve_sig_type(&inner, f, None, &[], args, p.ty)?;
+                    if let Some(ty) = pty {
+                        inner.bind_typed(p.name, v.clone(), ty);
+                    } else {
+                        inner.bind(p.name, v.clone());
+                    }
+                    pty
+                };
+                param_tys.push(pty);
             }
             if let Some(raw_ret) = h.result
                 && let Some(ret_ty) = self.resolve_sig_type(&inner, f, None, &[], args, raw_ret)?
             {
                 inner.expected_ret_ty = Some(ret_ty);
+            }
+            if let Some(ret_ty) = inner.expected_ret_ty
+                && let Some((v, pure)) = self.try_run_on_vm(env, n, f, h, &param_tys, args, &[], ret_ty)?
+            {
+                self.last_expr_ty = Some(ret_ty);
+                if memoize && pure {
+                    self.s.memo.results.insert(key.clone(), v.clone());
+                    if let Some(caches) = self.caches.as_deref_mut() {
+                        caches.memo.insert(key, v.clone());
+                    }
+                }
+                return Ok(v);
             }
             let prev_diags = self.emitted_diags.len();
             self.depth += 1;
@@ -2111,6 +2121,7 @@ impl<'a> Folder<'a> {
             memo_vals.push(val.clone());
         }
         let mut values: SmallVec<[CtValue; 4]> = SmallVec::with_capacity(h.params.len());
+        let mut param_tys: SmallVec<[Option<TypeId>; 4]> = SmallVec::with_capacity(h.params.len());
         for (idx, (p, value)) in h.params.iter().zip(given).enumerate() {
             let value = match (value, p.default) {
                 (Some(v), _) => v.clone(),
@@ -2129,18 +2140,21 @@ impl<'a> Folder<'a> {
                 }
             };
             let resolved_ty = if p.ty == self.s.types.type_type() {
-                None
+                inner.bind(p.name, value.clone());
+                Some(p.ty)
             } else {
-                match self.resolve_sig_type(&inner, f, ext_owner, ext_args, &values, p.ty)? {
+                let resolved_ty = match self.resolve_sig_type(&inner, f, ext_owner, ext_args, &values, p.ty)? {
                     Some(t) => Some(t),
                     None => given_tys.get(idx).copied().flatten(),
+                };
+                if let Some(ty) = resolved_ty {
+                    inner.bind_typed(p.name, value.clone(), ty);
+                } else {
+                    inner.bind(p.name, value.clone());
                 }
+                resolved_ty
             };
-            if let Some(ty) = resolved_ty {
-                inner.bind_typed(p.name, value.clone(), ty);
-            } else {
-                inner.bind(p.name, value.clone());
-            }
+            param_tys.push(resolved_ty);
             memo_vals.push(value.clone());
             values.push(value);
         }
@@ -2218,6 +2232,18 @@ impl<'a> Folder<'a> {
         if self.depth >= MAX_DEPTH {
             return self.fail(env, n, Problem::TooDeep);
         }
+        if let Some(ret_ty) = inner.expected_ret_ty
+            && let Some((v, pure)) = self.try_run_on_vm(env, n, f, h, &param_tys, &values, ext_args, ret_ty)?
+        {
+            self.last_expr_ty = Some(ret_ty);
+            if memoize && pure {
+                self.s.memo.results.insert(key.clone(), v.clone());
+                if let Some(caches) = self.caches.as_deref_mut() {
+                    caches.memo.insert(key, v.clone());
+                }
+            }
+            return Ok(v);
+        }
         let prev_diags = self.emitted_diags.len();
         self.depth += 1;
         let result = if let Some(body) = h.body {
@@ -2241,6 +2267,291 @@ impl<'a> Folder<'a> {
             }
         }
         Ok(v)
+    }
+
+    /// Attempts to execute a concrete runtime-typed function call directly on the session DIL VM instead of
+    /// interpreting its AST in `Folder`.
+    #[allow(clippy::too_many_arguments)]
+    fn try_run_on_vm(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        f: EntityId,
+        h: &crate::types::header::FnHeader,
+        param_tys: &[Option<TypeId>],
+        values: &[CtValue],
+        ext_args: &[CtValue],
+        ret_ty: TypeId,
+    ) -> Result<Option<(CtValue, bool)>, Stop> {
+        use crate::types::header::{Mode, ParamKind};
+        use crate::units::entity::{Flavour, InstanceOf};
+
+        let fn_entity = *self.s.entities.get(f);
+        if !matches!(
+            fn_entity.kind,
+            EntityKind::Function(Flavour::Plain | Flavour::Op | Flavour::Suffix | Flavour::Prefix)
+        ) {
+            return Ok(None);
+        }
+        if h.extern_.is_some()
+            || !h.nested_binders.is_empty()
+            || matches!(h.result_mode, Mode::Inout)
+        {
+            return Ok(None);
+        }
+        // Keep core's tiny 1-line bootstrap type primitives (`SInt`, `UInt`, `Float`, `Mask`, `Integer`, `Signed`,
+        // `Unsigned`, `Base`, `Floating`, `MaskType`, `intSpec`, `floatSpec`, `maskLanes`, `maskScalable`) on the
+        // zero-lowering bootstrap path so core headers check in ~0.14s without bootstrap cycles.
+        if self.is_bootstrap_type_fn(f, h) {
+            return Ok(None);
+        }
+        let type_ty = self.s.types.type_type();
+        let has_run_param = h.params.iter().any(|p| p.kind == ParamKind::Run);
+        let has_type_param = h
+            .params
+            .iter()
+            .any(|p| matches!(p.kind, ParamKind::Const | ParamKind::Bake) && p.ty == type_ty);
+        // Keep zero-runtime-arg `$T: type` (generic binder) predicates (e.g. `LosslessFloat($Src: type, $Dst: type)`)
+        // on the non-monomorphizing path unless they take plain `T: type` (`ParamKind::Run`) parameters.
+        if !has_run_param && (has_type_param || !ext_args.is_empty()) {
+            return Ok(None);
+        }
+        if !self.is_vm_runtime_type(ret_ty, 0)? {
+            return Ok(None);
+        }
+        let mut has_type_binder = false;
+        let mut binders: Vec<Option<TypeId>> = Vec::with_capacity(h.params.len());
+        let mut const_binders: Vec<(u16, CtValue)> = Vec::new();
+        for (i, p) in h.params.iter().enumerate() {
+            let Some(val) = values.get(i) else { return Ok(None) };
+            match p.kind {
+                ParamKind::Run => {
+                    if p.variadic.is_some() || matches!(p.mode, Mode::Inout | Mode::Out) {
+                        return Ok(None);
+                    }
+                    let Some(pty) = param_tys.get(i).copied().flatten() else {
+                        return Ok(None);
+                    };
+                    if !self.is_vm_runtime_type(pty, 0)? {
+                        return Ok(None);
+                    }
+                    binders.push(None);
+                }
+                ParamKind::Const | ParamKind::Bake => {
+                    if p.ty == type_ty {
+                        let CtValue::Type(t) = *val else {
+                            return Ok(None);
+                        };
+                        if self.s.types.is_open(t) {
+                            return Ok(None);
+                        }
+                        has_type_binder = true;
+                        binders.push(Some(t));
+                    } else {
+                        if matches!(val, CtValue::Param { .. }) {
+                            return Ok(None);
+                        }
+                        binders.push(None);
+                        const_binders.push((i as u16, val.clone()));
+                    }
+                }
+                ParamKind::Pack => return Ok(None),
+            }
+        }
+        let binders_box: Box<[Option<TypeId>]> = if has_type_binder {
+            binders.into_boxed_slice()
+        } else {
+            Box::new([])
+        };
+        let const_binders_box: Box<[(u16, CtValue)]> = const_binders.into_boxed_slice();
+        let ext_box: Box<[CtValue]> = ext_args.into();
+        let target = if binders_box.is_empty() && const_binders_box.is_empty() && ext_box.is_empty() {
+            f
+        } else {
+            let of = InstanceOf {
+                f,
+                binders: binders_box,
+                const_binders: const_binders_box,
+                ext: ext_box,
+            };
+            self.s.entities.get_or_create_instance(self.stages, of, fn_entity)
+        };
+        match self.stages.check_stage(UnitId::Entity(target), EntityStage::Runnable) {
+            Ok(()) => {}
+            Err(Some(key)) => return Err(Stop::Wait(key)),
+            Err(None) => return Ok(None),
+        }
+        let entry = self.s.vm.loaded().fn_entries.get(&target).map(|e| e.clone());
+        let Some(entry) = entry else {
+            return Ok(None);
+        };
+        let call_at = self.tree(env.file).span(n).start_index();
+        match crate::comptime::run::call_loaded_fn(
+            self.s,
+            self.stages,
+            f,
+            h,
+            &entry,
+            param_tys,
+            values,
+            ret_ty,
+            env.file,
+            call_at,
+        ) {
+            Ok((v, emitted)) => {
+                let no_diags = emitted.is_empty();
+                self.emitted_diags.extend(emitted);
+                Ok(Some((v, entry.pure && no_diags)))
+            }
+            Err(crate::comptime::run::CallError::Wait(key)) => Err(Stop::Wait(key)),
+            Err(crate::comptime::run::CallError::VmTrap(msg)) => {
+                self.fail(env, n, Problem::ComptimeFailed(msg))?;
+                unreachable!()
+            }
+            Err(crate::comptime::run::CallError::Marshal(_)) => Ok(None),
+        }
+    }
+
+    /// Tiny bootstrap fast path for `core`'s primitive 1-line type constructors and queries (`SInt`, `UInt`, `Float`,
+    /// `Mask`, `Integer`, `Signed`, `Unsigned`, `Base`, `Floating`, `MaskType`, `intSpec`, `floatSpec`, `maskLanes`,
+    /// `maskScalable`) so `core` headers fold with zero bootstrap cycles and zero lowering overhead.
+    fn is_bootstrap_type_fn(&self, f: EntityId, h: &crate::types::header::FnHeader) -> bool {
+        if h.body.is_none() {
+            return false;
+        }
+        let ent = self.s.entities.get(f);
+        let pkg = self.s.sources.get(ent.file).package;
+        if self.s.workspace.core != Some(pkg) {
+            return false;
+        }
+        let Some(name_id) = ent.name else {
+            return false;
+        };
+        matches!(
+            self.text(name_id),
+            "SInt"
+                | "UInt"
+                | "Float"
+                | "Mask"
+                | "Integer"
+                | "Signed"
+                | "Unsigned"
+                | "Base"
+                | "Floating"
+                | "MaskType"
+                | "intSpec"
+                | "floatSpec"
+                | "maskLanes"
+                | "maskScalable"
+                | "SimdType"
+                | "ScalableSimd"
+                | "FixedSimd"
+                | "SimdMaskType"
+                | "FixedMask"
+                | "NonZero"
+                | "isIndexInt"
+                | "defaultIntType"
+        )
+    }
+
+    /// Whether `ty` is a concrete runtime-representable type that can be marshaled across the DIL VM boundary.
+    fn is_vm_runtime_type(&mut self, ty: TypeId, depth: u8) -> Result<bool, Stop> {
+        if depth >= 12 {
+            return Ok(false);
+        }
+        match self.s.types.get(ty).clone() {
+            Type::Int { scalable: false, .. }
+            | Type::Index { .. }
+            | Type::Mask { scalable: false, .. }
+            | Type::Float { scalable: false, .. }
+            | Type::Type
+            | Type::Unit => Ok(true),
+            Type::Within { base, .. } => self.is_vm_runtime_type(base, depth + 1),
+            Type::Tuple { elems, .. } => {
+                for &e in elems.iter() {
+                    if !self.is_vm_runtime_type(e, depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            Type::Array { elem, len } => {
+                Ok(matches!(len, CtValue::Int(_)) && self.is_vm_runtime_type(elem, depth + 1)?)
+            }
+            Type::Ptr { pointee } => self.is_vm_runtime_type(pointee, depth + 1),
+            Type::Nominal { entity, args } => {
+                if self.s.types.has_param(ty) {
+                    return Ok(false);
+                }
+                if let Some(wk) = self.s.well_known.default_string
+                    && let Some(Header::Constant(CtValue::Type(str_ty))) = self.s.entities.header(wk)
+                    && *str_ty == ty
+                {
+                    return Ok(true);
+                }
+                if Some(entity) == self.s.well_known.slice {
+                    return match args.first() {
+                        Some(CtValue::Type(elem)) => self.is_vm_runtime_type(*elem, depth + 1),
+                        _ => Ok(false),
+                    };
+                }
+                if Some(entity) == self.s.well_known.diag.diag
+                    || Some(entity) == self.s.well_known.span
+                    || Some(entity) == self.s.well_known.code
+                    || Some(entity) == self.s.well_known.loc
+                    || Some(entity) == self.s.well_known.token_stream.stream
+                    || Some(entity) == self.s.well_known.token_stream.token
+                    || Some(entity) == self.s.well_known.schema.schema
+                    || Some(entity) == self.s.well_known.schema.ct_val
+                {
+                    return Ok(true);
+                }
+                let kind = self.s.entities.get(entity).kind;
+                if !matches!(kind, EntityKind::Struct | EntityKind::Enum) {
+                    return Ok(false);
+                }
+                let header = match self.header(entity) {
+                    Ok(h) => h,
+                    Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                    Err(_) => return Ok(false),
+                };
+                match (kind, header) {
+                    (EntityKind::Struct, Header::Record(h)) => {
+                        if !h.splices.is_empty() {
+                            return Ok(false);
+                        }
+                        let field_tys: SmallVec<[TypeId; 4]> = h
+                            .fields
+                            .iter()
+                            .filter(|f| !f.compile_time)
+                            .map(|f| crate::types::subst::subst(self.s, f.ty, entity, &args))
+                            .collect();
+                        for fty in field_tys {
+                            if !self.is_vm_runtime_type(fty, depth + 1)? {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(true)
+                    }
+                    (EntityKind::Enum, Header::Enum(h)) => {
+                        let payload_tys: SmallVec<[TypeId; 4]> = h
+                            .variants
+                            .iter()
+                            .flat_map(|v| v.payload.iter().copied())
+                            .map(|p| crate::types::subst::subst(self.s, p, entity, &args))
+                            .collect();
+                        for pty in payload_tys {
+                            if !self.is_vm_runtime_type(pty, depth + 1)? {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(true)
+                    }
+                    _ => Ok(false),
+                }
+            }
+            _ => Ok(false),
+        }
     }
 
     /// Resolves a signature parameter or return `TypeId` against bound extension and call arguments, folding

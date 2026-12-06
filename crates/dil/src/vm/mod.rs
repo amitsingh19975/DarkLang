@@ -37,7 +37,7 @@ use std::cell::Cell;
 use std::sync::{Arc, RwLock};
 
 use dark_lang_adt::arena::ArenaKey;
-use dark_lang_adt::map::{ConcurrentEntry, ConcurrentMap};
+use dark_lang_adt::map::{AppendVec, ConcurrentEntry, ConcurrentMap};
 
 use ffi::Signature;
 use library::{Libraries, ObjectLoader};
@@ -756,15 +756,15 @@ struct Inner {
     arg_hook: RwLock<Option<ArgHook>>,
     profiling: std::sync::atomic::AtomicBool,
     libraries: Libraries,
-    stubs: std::sync::Mutex<Vec<Stub>>,
+    stubs: AppendVec<Stub>,
     /// The C function pointers made for IR functions (`func.constant`), by name.
     c_pointers: ConcurrentMap<String, usize>,
     /// VM-internal unique handles for IR functions whose signatures include non-C aggregates (structs/tuples/arrays).
     ir_fn_pointers: ConcurrentMap<String, usize>,
     /// Reverse lookup from function pointer address (C trampoline or VM-internal handle) to VM function name.
     fn_by_pointer: ConcurrentMap<usize, String>,
-    /// Backing 1-byte sentinel allocations for `ir_fn_pointers` (kept alive for the VM's lifetime).
-    ir_fn_tags: std::sync::Mutex<Vec<Box<u8>>>,
+    /// Backing 1-byte sentinel slots for `ir_fn_pointers` (`AppendVec` gives stable element addresses for the VM's lifetime).
+    ir_fn_tags: AppendVec<u8>,
     /// The code of the regions of parallel loops (see `parallel`), by the module they are in, the op that holds them and the index of the region.
     regions: ConcurrentMap<(usize, OpId, usize), Arc<code::FuncCode>>,
     loader: RwLock<Option<Arc<dyn ObjectLoader>>>,
@@ -1387,6 +1387,123 @@ impl Vm {
         self.add_module(built.ctx.clone(), built.module.clone(), name)
     }
 
+    /// Fast path for loading frontend-lowered comptime functions into the session VM: skips `O(M^2)` symbol
+    /// export, redundant frontend-verified `VM_CHECKS`, and libffi C trampoline stub allocation (closures and
+    /// vtables still resolve lazily via [`Self::fn_pointer`]).
+    pub fn add_comptime_built(
+        &self,
+        built: &crate::builder::Built,
+        name: &str,
+    ) -> Result<Vec<String>, String> {
+        let ctx = built.ctx.clone();
+        let mut module = built.module.clone();
+        module.target = host_target().clone();
+        let externs = self.externs(&ctx, &module)?;
+        if self.inner.heap.checking() {
+            run_passes(&ctx, &mut module, "check-indices")?;
+        }
+        lower(&ctx, &mut module)?;
+        let unit = Arc::new(Unit {
+            ctx,
+            module,
+            name: name.to_owned(),
+        });
+        for op in unit.module.block_ops(unit.module.module_block()) {
+            if let Some(dialect) = unit
+                .module
+                .resolve_dialect(&unit.ctx, unit.module.op(op).dialect)
+            {
+                dialect.vm_define(&unit.ctx, &unit.module, op, &self.inner.runtime)?;
+            }
+        }
+        let mut found = Vec::new();
+        for op in unit.module.block_ops(unit.module.module_block()) {
+            let data = unit.module.op(op);
+            let defined = unit.module.get_string(data.name) == "func.func"
+                && data
+                    .regions
+                    .iter()
+                    .any(|&r| !unit.module.region(r).blocks.is_empty());
+            if defined {
+                found.push((unit.module.get_ident(data.sym_name).to_owned(), op));
+            }
+        }
+        let mut names: Vec<String> = Vec::new();
+        let undo = |names: &[String]| {
+            for added in names {
+                self.inner.functions.remove(added);
+            }
+        };
+        for (name, address, sig, direct) in externs {
+            if self.inner.functions.contains_key(&name) {
+                continue;
+            }
+            let id = self.inner.runtime.declare_function(&name)?;
+            let stub = self.make_stub(&name, &sig)?;
+            match self.inner.functions.entry(name.clone()) {
+                ConcurrentEntry::Occupied(_) => continue,
+                ConcurrentEntry::Vacant(slot) => {
+                    slot.insert(Arc::new(Callable::Extern {
+                        address,
+                        sig,
+                        direct,
+                    }));
+                }
+            }
+            self.inner.runtime.set_entry(id, stub, Tier::Native);
+            names.push(name);
+        }
+        for (name, op) in found {
+            let id = self.inner.runtime.declare_function(&name)?;
+            match self.inner.functions.entry(name.clone()) {
+                ConcurrentEntry::Occupied(_) => {
+                    undo(&names);
+                    return Err(format!("`{name}` is already defined"));
+                }
+                ConcurrentEntry::Vacant(slot) => {
+                    slot.insert(Arc::new(Callable::Ir {
+                        unit: unit.clone(),
+                        op,
+                        id,
+                        sig: None,
+                        stub: 0,
+                        code: Default::default(),
+                        owns_result: None,
+                    }));
+                }
+            }
+            if self.inner.runtime.entry(id) == 0 {
+                self.inner.runtime.set_entry(id, IN_VM, Tier::Vm);
+            }
+            names.push(name);
+        }
+        let mut relocated = Ok(());
+        for op in unit.module.block_ops(unit.module.module_block()) {
+            let Some(dialect) = unit
+                .module
+                .resolve_dialect(&unit.ctx, unit.module.op(op).dialect)
+            else {
+                continue;
+            };
+            relocated = dialect.vm_relocate(
+                &unit.ctx,
+                &unit.module,
+                op,
+                &self.inner.runtime,
+                &mut |name| self.symbol_address(name),
+            );
+            if relocated.is_err() {
+                break;
+            }
+        }
+        let relocated = relocated.and_then(|()| self.write_pending_relocations());
+        if let Err(error) = relocated {
+            undo(&names);
+            return Err(error);
+        }
+        Ok(names)
+    }
+
     /// Fast path for a proven-pure, self-contained 1-function `#ir` fold module (no calls, globals,
     /// externs, memory, or generic ops): skips `O(M^2)` symbol export, memory/ownership passes, and
     /// libffi stub allocation.
@@ -1749,11 +1866,7 @@ impl Vm {
         .map_err(|e| format!("{name}: {e:?}"))?;
         // SAFETY: the code pointer of a closure is a function with the prototype the cif describes
         let address = unsafe { *closure.instantiate_code_ptr::<usize>() };
-        self.inner
-            .stubs
-            .lock()
-            .expect("not poisoned")
-            .push(Stub { _closure: closure });
+        self.inner.stubs.push(Stub { _closure: closure });
         Ok(address)
     }
 
@@ -1835,11 +1948,7 @@ impl Vm {
             .map_err(|e| format!("{name}: {e:?}"))?;
         // SAFETY: the code pointer of a closure is a function with the prototype the cif describes
         let address = unsafe { *closure.instantiate_code_ptr::<usize>() };
-        self.inner
-            .stubs
-            .lock()
-            .expect("not poisoned")
-            .push(Stub { _closure: closure });
+        self.inner.stubs.push(Stub { _closure: closure });
         self.inner.c_pointers.insert(name.to_owned(), address);
         self.inner.fn_by_pointer.insert(address, name.to_owned());
         Ok(address)
@@ -1858,15 +1967,16 @@ impl Vm {
         if !self.inner.functions.contains_key(name) {
             return Err(format!("no function `{name}`"));
         }
-        let mut tags = self.inner.ir_fn_tags.lock().expect("not poisoned");
-        if let Some(done) = self.inner.ir_fn_pointers.get(name) {
-            return Ok(*done);
-        }
-        let tag = Box::new(0u8);
-        let address = (&*tag as *const u8) as usize;
-        tags.push(tag);
-        self.inner.ir_fn_pointers.insert(name.to_owned(), address);
-        self.inner.fn_by_pointer.insert(address, name.to_owned());
+        let address = *self
+            .inner
+            .ir_fn_pointers
+            .entry(name.to_owned())
+            .or_insert_with(|| {
+                let idx = self.inner.ir_fn_tags.push(0u8);
+                let addr = (&self.inner.ir_fn_tags[idx] as *const u8) as usize;
+                self.inner.fn_by_pointer.insert(addr, name.to_owned());
+                addr
+            });
         Ok(address)
     }
 

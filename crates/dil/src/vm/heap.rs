@@ -138,23 +138,22 @@ impl CheckTable {
     }
 }
 
-static SITES: parking_lot::Mutex<Vec<CheckSite>> = parking_lot::Mutex::new(Vec::new());
+static SITES: std::sync::OnceLock<dark_lang_adt::map::AppendVec<CheckSite>> =
+    std::sync::OnceLock::new();
 
 /// Makes a number for a check site (what the pass puts in the call).
 pub fn register_site(function: &str, line: usize, col: usize, table: Option<CheckTable>) -> usize {
-    let mut sites = SITES.lock();
-    sites.push(CheckSite {
+    SITES.get_or_init(Default::default).push(CheckSite {
         function: function.to_owned(),
         line,
         col,
         table: table.map(std::sync::Arc::new),
-    });
-    sites.len() - 1
+    })
 }
 
 /// The check site with this number.
 pub fn check_site(id: i64) -> Option<CheckSite> {
-    SITES.lock().get(usize::try_from(id).ok()?).cloned()
+    SITES.get()?.get(usize::try_from(id).ok()?).cloned()
 }
 
 /// Installs the way to stop native code from inside (once; the JIT does it when checks are asked for).

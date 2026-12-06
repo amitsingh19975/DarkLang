@@ -1,0 +1,1809 @@
+//! Compile-time DIL VM host intrinsics for `type` values and compiler type builders/queries.
+//!
+//! In comptime VM mode (`Lowerer::reuse == true`), `Type::Type` lowers to `i64` holding `TypeId::value() as i64`.
+//! Compiler type operations (`builtin.integer.*`, `builtin.float.*`, `builtin.mask.*`, `builtin.index.make`,
+//! `builtin.array.make`, `builtin.ptr.make`, `builtin.memref.make`, `builtin.never.make`) lower to direct
+//! zero-FFI `func.call @__ct_*` calls into the Rust host closures registered here.
+//!
+//! Host closures access the active `(&Session, &Stages)` via a thread-local scoped guard ([`HostCxGuard`])
+//! installed around each synchronous `vm.call(...)`, making concurrent execution from parallel worker threads
+//! completely lock-free and safe without creating `Arc` cycles between `Session` and `Vm`.
+
+use std::cell::{Cell, RefCell};
+use std::sync::Arc;
+
+use dark_lang_common::index::Index;
+use dark_lang_common::lexer::token_buffer::TokenIndex;
+use dark_lang_dil::vm::{Value, Vm};
+
+use crate::comptime::diag::EmittedDiag;
+use crate::comptime::value::{CtDiagLevel, CtTokenSpan, CtValue};
+use crate::ids::{EntityId, FileId, TypeId};
+use crate::session::Session;
+use crate::types::layout::{SizeStop, Sizer};
+use crate::types::ty::{FloatFormat, Type};
+use crate::units::{Key, Stages};
+
+/// Sentinel error string returned by a host function when it needs an unreached scheduler `Key`.
+pub(crate) const WAIT_SENTINEL: &str = "__ct_host_wait__";
+
+struct HostPtrs {
+    s: *const Session,
+    stages: *const Stages,
+    call_file: FileId,
+    call_at: TokenIndex,
+}
+
+thread_local! {
+    static HOST_CX: RefCell<Option<HostPtrs>> = const { RefCell::new(None) };
+    static WAIT_KEY: Cell<Option<Key>> = const { Cell::new(None) };
+    static EMITTED_DIAGS: RefCell<Vec<EmittedDiag>> = const { RefCell::new(Vec::new()) };
+    static TEMP_ALLOCS: RefCell<Vec<*mut std::ffi::c_void>> = const { RefCell::new(Vec::new()) };
+}
+
+/// RAII guard installing `(&Session, &Stages)` and call-site metadata for the duration of a synchronous `vm.call(...)`.
+pub(crate) struct HostCxGuard {
+    prev: Option<HostPtrs>,
+    prev_allocs: Vec<*mut std::ffi::c_void>,
+    prev_diags: Vec<EmittedDiag>,
+}
+
+impl HostCxGuard {
+    pub(crate) fn enter(s: &Session, stages: &Stages, call_file: FileId, call_at: TokenIndex) -> Self {
+        WAIT_KEY.with(|w| w.set(None));
+        let prev = HOST_CX.with(|cell| {
+            cell.borrow_mut().replace(HostPtrs {
+                s: s as *const Session,
+                stages: stages as *const Stages,
+                call_file,
+                call_at,
+            })
+        });
+        let prev_allocs = TEMP_ALLOCS.with(|a| std::mem::take(&mut *a.borrow_mut()));
+        let prev_diags = EMITTED_DIAGS.with(|d| std::mem::take(&mut *d.borrow_mut()));
+        HostCxGuard { prev, prev_allocs, prev_diags }
+    }
+}
+
+impl Drop for HostCxGuard {
+    fn drop(&mut self) {
+        let allocs = TEMP_ALLOCS.with(|a| std::mem::replace(&mut *a.borrow_mut(), std::mem::take(&mut self.prev_allocs)));
+        if !allocs.is_empty() {
+            HOST_CX.with(|cell| {
+                if let Some(ptrs) = cell.borrow().as_ref() {
+                    // SAFETY: `HostCxGuard` is still inside the live `Session` scope.
+                    let s = unsafe { &*ptrs.s };
+                    if let Some(vm) = s.vm.made() {
+                        let heap = vm.heap();
+                        for p in allocs {
+                            // SAFETY: every pointer in `allocs` came from `vm.heap()` via `Writer::transfer_allocs_to_host`.
+                            unsafe { heap.free(p) };
+                        }
+                    }
+                }
+            });
+        }
+        EMITTED_DIAGS.with(|d| *d.borrow_mut() = std::mem::take(&mut self.prev_diags));
+        HOST_CX.with(|cell| {
+            *cell.borrow_mut() = self.prev.take();
+        });
+    }
+}
+
+/// Takes any scheduler `Key` recorded by a host function that returned [`WAIT_SENTINEL`].
+pub(crate) fn take_wait_key() -> Option<Key> {
+    WAIT_KEY.with(|w| w.take())
+}
+
+/// Drains all compile-time [`EmittedDiag`]s recorded by `Diag.emit` / `Meta.report` during the active VM call.
+pub(crate) fn take_emitted_diags() -> Vec<EmittedDiag> {
+    EMITTED_DIAGS.with(|d| std::mem::take(&mut *d.borrow_mut()))
+}
+
+/// Registers VM heap allocations owned by host callback return values (freed when [`HostCxGuard`] drops).
+pub(crate) fn register_temp_allocs(iter: impl IntoIterator<Item = *mut std::ffi::c_void>) {
+    TEMP_ALLOCS.with(|a| a.borrow_mut().extend(iter));
+}
+
+fn with_cx_site<R>(f: impl FnOnce(&Session, &Stages, FileId, TokenIndex) -> Result<R, String>) -> Result<R, String> {
+    HOST_CX.with(|cell| {
+        let guard = cell.borrow();
+        let Some(ptrs) = guard.as_ref() else {
+            return Err("compile-time VM host intrinsic called outside active session".to_owned());
+        };
+        // SAFETY: `HostCxGuard` is stack-scoped inside `call_loaded_fn` while `&Session` and `&Stages` are live.
+        let s = unsafe { &*ptrs.s };
+        let stages = unsafe { &*ptrs.stages };
+        f(s, stages, ptrs.call_file, ptrs.call_at)
+    })
+}
+
+fn with_cx<R>(f: impl FnOnce(&Session, &Stages) -> Result<R, String>) -> Result<R, String> {
+    with_cx_site(|s, stages, _, _| f(s, stages))
+}
+
+#[inline]
+fn arg_type(args: &[Value], idx: usize) -> Result<TypeId, String> {
+    match args.get(idx) {
+        Some(Value::Int(raw)) => Ok(TypeId::new(*raw as i32)),
+        _ => Err(format!("expected `type` handle at arg {idx}")),
+    }
+}
+
+#[inline]
+fn arg_int(args: &[Value], idx: usize) -> Result<i64, String> {
+    match args.get(idx) {
+        Some(Value::Int(v)) => Ok(*v),
+        _ => Err(format!("expected integer at arg {idx}")),
+    }
+}
+
+#[inline]
+fn arg_bool(args: &[Value], idx: usize) -> Result<bool, String> {
+    match args.get(idx) {
+        Some(Value::Int(v)) => Ok(*v != 0),
+        _ => Err(format!("expected bool at arg {idx}")),
+    }
+}
+
+#[inline]
+fn type_val(ty: TypeId) -> Value {
+    Value::Int(i64::from(ty.value()))
+}
+
+fn enum_variant_word(s: &Session, enum_entity: crate::ids::EntityId, tag: i128) -> Option<&str> {
+    let crate::types::header::Header::Enum(h) = s.entities.header(enum_entity)? else {
+        return None;
+    };
+    let mut next = 0i128;
+    for v in &h.variants {
+        let value = v.value.unwrap_or(next);
+        if value == tag {
+            return Some(match &v.binding {
+                Some(b) => b.rsplit('.').next().unwrap_or(b),
+                None => s.stores.identifiers().get(v.name),
+            });
+        }
+        next = value + 1;
+    }
+    None
+}
+
+/// Registers all compile-time `type` host intrinsics on `vm` (called once on `CompileVm` initialization).
+pub(crate) fn register_host_fns(vm: &Vm) {
+    let _ = vm.add_host_function("__ct_int_is", |args| {
+        with_cx(|s, _| {
+            let ty = arg_type(args, 0)?;
+            let is = matches!(s.types.get(ty), Type::Int { .. } | Type::Index { .. } | Type::Within { .. });
+            Ok(Value::Int(i64::from(is)))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_int_base", |args| {
+        with_cx(|s, _| {
+            let ty = arg_type(args, 0)?;
+            match s.types.get(ty) {
+                Type::Int { .. } | Type::Index { .. } => Ok(type_val(ty)),
+                Type::Within { base, .. } => Ok(type_val(*base)),
+                _ => Err("integer.base expects an integer type".to_owned()),
+            }
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_int_spec", |args| {
+        with_cx(|s, _| {
+            let ty = arg_type(args, 0)?;
+            let unwrapped = match s.types.get(ty) {
+                Type::Within { base, .. } => s.types.get(*base),
+                other => other,
+            };
+            let (signed, bits, lanes, scalable) = match unwrapped {
+                Type::Int { bits, lanes, signed, scalable } => (*signed, u64::from(*bits), u64::from(*lanes), *scalable),
+                Type::Index { signed } => (*signed, u64::from(s.rules.pointer_width), 1, false),
+                _ => return Err("integer.spec expects an integer type".to_owned()),
+            };
+            // Matches `IntSpec` field order: `(signed: bool, bits: usize, lanes: usize, scalable: bool)`
+            Ok(Value::Struct(Arc::new(vec![
+                Value::Int(i64::from(signed)),
+                Value::Int(bits as i64),
+                Value::Int(lanes as i64),
+                Value::Int(i64::from(scalable)),
+            ])))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_int_make", |args| {
+        with_cx(|s, _| {
+            let bits = arg_int(args, 0)?;
+            let lanes = arg_int(args, 1)?;
+            let sign_raw = arg_int(args, 2)?;
+            let (scalable, sign_enum) = match args.len() {
+                3 => (false, -1i64),
+                4 => (arg_bool(args, 3)?, -1i64),
+                _ => (arg_bool(args, 3)?, arg_int(args, 4)?),
+            };
+            let signed = if sign_enum >= 0 {
+                match enum_variant_word(s, crate::ids::EntityId::new(sign_enum as i32), i128::from(sign_raw)) {
+                    Some("signed") => true,
+                    Some("unsigned") => false,
+                    _ => return Err(format!("invalid integer sign variant tag {sign_raw}")),
+                }
+            } else {
+                sign_raw != 0
+            };
+            let (Ok(bits @ 1..), Ok(lanes @ 1..)) = (u16::try_from(bits), u32::try_from(lanes)) else {
+                return Err("integer.make requires at least 1 bit and 1 lane".to_owned());
+            };
+            let ty = s.types.intern(Type::Int { bits, lanes, signed, scalable });
+            Ok(type_val(ty))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_int_within", |args| {
+        with_cx(|s, _| {
+            let base = arg_type(args, 0)?;
+            let lo = i128::from(arg_int(args, 1)?);
+            let hi = i128::from(arg_int(args, 2)?);
+            let ty = crate::types::ty::make_within(s, base, lo, hi, false).map_err(|e| e.to_string())?;
+            Ok(type_val(ty))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_float_is", |args| {
+        with_cx(|s, _| {
+            let ty = arg_type(args, 0)?;
+            Ok(Value::Int(i64::from(matches!(s.types.get(ty), Type::Float { .. }))))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_float_spec", |args| {
+        with_cx(|s, _| {
+            let ty = arg_type(args, 0)?;
+            let Type::Float { format, lanes, scalable } = *s.types.get(ty) else {
+                return Err("float.spec expects a float type".to_owned());
+            };
+            let fmt_tag: i64 = match format {
+                FloatFormat::F16 => 0,
+                FloatFormat::BF16 => 1,
+                FloatFormat::F32 => 2,
+                FloatFormat::F64 => 3,
+                FloatFormat::F128 => 4,
+            };
+            // Matches `FloatSpec` field order: `(format: FloatFormat, lanes: usize, scalable: bool)`
+            Ok(Value::Struct(Arc::new(vec![
+                Value::Int(fmt_tag),
+                Value::Int(i64::from(lanes)),
+                Value::Int(i64::from(scalable)),
+            ])))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_float_make", |args| {
+        with_cx(|s, _| {
+            let fmt_tag = arg_int(args, 0)?;
+            let lanes = arg_int(args, 1)?;
+            let (scalable, fmt_enum) = match args.len() {
+                2 => (false, -1i64),
+                3 => (arg_bool(args, 2)?, -1i64),
+                _ => (arg_bool(args, 2)?, arg_int(args, 3)?),
+            };
+            let format = if fmt_enum >= 0 {
+                match enum_variant_word(s, crate::ids::EntityId::new(fmt_enum as i32), i128::from(fmt_tag)) {
+                    Some("f16") => FloatFormat::F16,
+                    Some("bf16") => FloatFormat::BF16,
+                    Some("f32") => FloatFormat::F32,
+                    Some("f64") => FloatFormat::F64,
+                    Some("f128") => FloatFormat::F128,
+                    _ => return Err(format!("invalid FloatFormat variant tag {fmt_tag}")),
+                }
+            } else {
+                match fmt_tag {
+                    0 => FloatFormat::F16,
+                    1 => FloatFormat::BF16,
+                    2 => FloatFormat::F32,
+                    3 => FloatFormat::F64,
+                    4 => FloatFormat::F128,
+                    _ => return Err(format!("invalid FloatFormat tag {fmt_tag}")),
+                }
+            };
+            let Ok(lanes @ 1..) = u32::try_from(lanes) else {
+                return Err("float.make requires at least 1 lane".to_owned());
+            };
+            let ty = s.types.intern(Type::Float { format, lanes, scalable });
+            Ok(type_val(ty))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_mask_is", |args| {
+        with_cx(|s, _| {
+            let ty = arg_type(args, 0)?;
+            Ok(Value::Int(i64::from(matches!(s.types.get(ty), Type::Mask { .. }))))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_mask_lanes", |args| {
+        with_cx(|s, _| {
+            let ty = arg_type(args, 0)?;
+            let Type::Mask { lanes, .. } = *s.types.get(ty) else {
+                return Err("mask.lanes expects a mask type".to_owned());
+            };
+            Ok(Value::Int(i64::from(lanes)))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_mask_scalable", |args| {
+        with_cx(|s, _| {
+            let ty = arg_type(args, 0)?;
+            let Type::Mask { scalable, .. } = *s.types.get(ty) else {
+                return Err("mask.scalable expects a mask type".to_owned());
+            };
+            Ok(Value::Int(i64::from(scalable)))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_mask_make", |args| {
+        with_cx(|s, _| {
+            let lanes = arg_int(args, 0)?;
+            let scalable = if args.len() >= 2 { arg_bool(args, 1)? } else { false };
+            let Ok(lanes @ 1..) = u32::try_from(lanes) else {
+                return Err("mask.make requires at least 1 lane".to_owned());
+            };
+            let ty = s.types.intern(Type::Mask { lanes, scalable });
+            Ok(type_val(ty))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_index_make", |args| {
+        with_cx(|s, _| {
+            let sign_raw = arg_int(args, 0)?;
+            let sign_enum = if args.len() >= 2 { arg_int(args, 1)? } else { -1 };
+            let signed = if sign_enum >= 0 {
+                match enum_variant_word(s, crate::ids::EntityId::new(sign_enum as i32), i128::from(sign_raw)) {
+                    Some("signed") => true,
+                    Some("unsigned") => false,
+                    _ => return Err(format!("invalid index sign variant tag {sign_raw}")),
+                }
+            } else {
+                sign_raw != 0
+            };
+            let ty = s.types.intern(Type::Index { signed });
+            Ok(type_val(ty))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_array_make", |args| {
+        with_cx(|s, _| {
+            let elem = arg_type(args, 0)?;
+            let len = arg_int(args, 1)?;
+            if len < 0 {
+                return Err("array.make requires a non-negative length".to_owned());
+            }
+            if crate::types::layout::type_contains_scalable(s, elem) {
+                return Err("scalable SIMD vectors cannot be stored in an array".to_owned());
+            }
+            let ty = s.types.intern(Type::Array { elem, len: CtValue::Int(i128::from(len)) });
+            Ok(type_val(ty))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_ptr_make", |args| {
+        with_cx(|s, _| {
+            let pointee = arg_type(args, 0)?;
+            let ty = s.types.intern(Type::Ptr { pointee });
+            Ok(type_val(ty))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_memref_make", |args| {
+        with_cx(|s, _| {
+            let elem = arg_type(args, 0)?;
+            if crate::types::layout::type_contains_scalable(s, elem) {
+                return Err("scalable SIMD vectors cannot be stored in a Slice".to_owned());
+            }
+            let ty = s.types.intern(Type::MemRef { elem });
+            Ok(type_val(ty))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_never_make", |_args| {
+        with_cx(|s, _| Ok(type_val(s.types.never())))
+    });
+
+    let _ = vm.add_host_function("__ct_type_size_of", |args| {
+        with_cx(|s, stages| {
+            let ty = arg_type(args, 0)?;
+            match Sizer::eager(s, stages).type_layout(ty) {
+                Ok(l) => Ok(Value::Int(l.size as i64)),
+                Err(SizeStop::Wait(k)) => {
+                    WAIT_KEY.with(|w| w.set(Some(k)));
+                    Err(WAIT_SENTINEL.to_owned())
+                }
+                Err(_) => Err(format!("`{}` has no compile-time size", crate::types::display::name(s, ty))),
+            }
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_type_align_of", |args| {
+        with_cx(|s, stages| {
+            let ty = arg_type(args, 0)?;
+            match Sizer::eager(s, stages).type_layout(ty) {
+                Ok(l) => Ok(Value::Int(l.align as i64)),
+                Err(SizeStop::Wait(k)) => {
+                    WAIT_KEY.with(|w| w.set(Some(k)));
+                    Err(WAIT_SENTINEL.to_owned())
+                }
+                Err(_) => Err(format!("`{}` has no compile-time alignment", crate::types::display::name(s, ty))),
+            }
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_span_file", |args| {
+        with_cx(|s, stages| {
+            let Some(Value::Int(h)) = args.first() else {
+                return Err("__ct_span_file: expected Span handle".into());
+            };
+            let v = s.vm.handles().get(*h).ok_or("invalid Span handle")?;
+            let path = match &v {
+                CtValue::Span { file, .. } | CtValue::Loc { file, .. } => s.sources.get(*file).text.id(),
+                CtValue::ByteSpan { file, .. } => file.map(|f| s.sources.get(f).text.id()).unwrap_or(""),
+                _ => return Err("__ct_span_file: handle is not a Span".into()),
+            };
+            let str_ty = s
+                .well_known
+                .default_string
+                .and_then(|e| s.entities.header(e))
+                .and_then(|h| match h {
+                    crate::types::header::Header::Constant(CtValue::Type(t)) => Some(*t),
+                    _ => None,
+                })
+                .ok_or("missing default str type")?;
+            super::run::write_value_for_host(s, stages, str_ty, &CtValue::Bytes(Arc::from(path.as_bytes())))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_span_line", |args| {
+        with_cx(|s, _| {
+            let Some(Value::Int(h)) = args.first() else {
+                return Err("__ct_span_line: expected Span handle".into());
+            };
+            let v = s.vm.handles().get(*h).ok_or("invalid Span handle")?;
+            let line = match &v {
+                CtValue::Span { file, start, .. } | CtValue::Loc { file, start, .. } => {
+                    s.sources.lexed(*file).get_line_number_from_token_index(*start) as i64 + 1
+                }
+                CtValue::ByteSpan { line, .. } => i64::from(*line),
+                _ => return Err("__ct_span_line: handle is not a Span".into()),
+            };
+            Ok(Value::Int(line))
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_span_col", |args| {
+        with_cx(|s, _| {
+            let Some(Value::Int(h)) = args.first() else {
+                return Err("__ct_span_col: expected Span handle".into());
+            };
+            let v = s.vm.handles().get(*h).ok_or("invalid Span handle")?;
+            let col = match &v {
+                CtValue::Span { file, start, .. } | CtValue::Loc { file, start, .. } => {
+                    s.sources.lexed(*file).get_column_number(*start) as i64
+                }
+                CtValue::ByteSpan { col, .. } => i64::from(*col),
+                _ => return Err("__ct_span_col: handle is not a Span".into()),
+            };
+            Ok(Value::Int(col))
+        })
+    });
+}
+
+/// Lazily registers a zero-FFI host closure constructing a `#code { ... }` quote (`CtCode::Empty` or `CtCode::Quote`)
+/// from lowered splice arguments, returning its non-zero `i64` handle in `CompileVm::handles()`.
+pub(crate) fn ensure_quote_host_registered(
+    s: &Session,
+    sym: &str,
+    file: FileId,
+    body: crate::syntax::NodeId,
+    splice_specs: Box<[(crate::syntax::NodeId, TypeId, bool)]>,
+) {
+    let vm = s.vm.vm();
+    if vm.has_function(sym) {
+        return;
+    }
+    let _ = vm.add_host_function(sym, move |vm_args| {
+        with_cx(|s, stages| {
+            let tree = s.sources.tree(file);
+            if tree.kind(body) != crate::syntax::NodeKind::Block || tree.nodes(body).next().is_none() {
+                let h = s.vm.handles().intern(CtValue::Code(Box::new(super::value::CtCode::Empty)));
+                return Ok(Value::Int(h));
+            }
+            let vm = s.vm.vm();
+            let built = s.vm.host_built();
+            let mut splices: Vec<(crate::syntax::NodeId, CtValue, Option<TypeId>)> =
+                Vec::with_capacity(splice_specs.len());
+            for (&(ins_node, ty, by_ptr), v) in splice_specs.iter().zip(vm_args.iter()) {
+                let ct = if by_ptr {
+                    super::run::read_value_at_ptr_comptime(s, stages, vm, built, ty, v)?
+                } else {
+                    super::run::read_value_comptime(s, stages, vm, built, ty, v)?
+                };
+                splices.push((ins_node, ct, Some(ty)));
+            }
+            let code = super::value::CtCode::Quote {
+                file,
+                body,
+                splices: splices.into_boxed_slice(),
+            };
+            let h = s.vm.handles().intern(CtValue::Code(Box::new(code)));
+            Ok(Value::Int(h))
+        })
+    });
+}
+
+/// Lazily registers a zero-FFI host closure formatting an interpolated string `f"..."` at compile time on the DIL VM.
+pub(crate) fn ensure_interp_host_registered(
+    s: &Session,
+    sym: &str,
+    file: FileId,
+    node: crate::syntax::NodeId,
+    arg_specs: Box<[(TypeId, bool)]>,
+    ret_ty: TypeId,
+) {
+    let vm = s.vm.vm();
+    if vm.has_function(sym) {
+        return;
+    }
+    let _ = vm.add_host_function(sym, move |vm_args| {
+        with_cx(|s, stages| {
+            let vm = s.vm.vm();
+            let built = s.vm.host_built();
+            let tree = s.sources.tree(file);
+            let tokens = s.sources.lexed(file);
+            let mut out = String::with_capacity(64);
+            let mut arg_idx = 0usize;
+            for c in tree.nodes(node) {
+                match tree.kind(c) {
+                    crate::syntax::NodeKind::InterpText => {
+                        if let Some(at) = tree.token(c)
+                            && tokens.get_kind(at) == crate::syntax::Tok::FormatText
+                        {
+                            let lit = dark_lang_common::value_store::StringLiteralId::new(
+                                tokens.get_token_info(at).payload,
+                            );
+                            out.push_str(s.stores.string_literals().get(lit));
+                        }
+                    }
+                    crate::syntax::NodeKind::Placeholder => {
+                        if let Some(&(ty, by_ptr)) = arg_specs.get(arg_idx)
+                            && let Some(v) = vm_args.get(arg_idx)
+                        {
+                            let ct = if by_ptr {
+                                super::run::read_value_at_ptr_comptime(s, stages, vm, built, ty, v)?
+                            } else {
+                                super::run::read_value_comptime(s, stages, vm, built, ty, v)?
+                            };
+                            super::code::format_ct_value_in(s, &mut out, &ct);
+                        }
+                        arg_idx += 1;
+                    }
+                    _ => {}
+                }
+            }
+            super::run::write_value_for_host(s, stages, ret_ty, &CtValue::Bytes(out.into_bytes().into()))
+        })
+    });
+}
+
+/// Returns `true` when bodyless `@compiler(...)` function `f` is dispatched dynamically via a zero-FFI DIL VM host
+/// binding in comptime VM mode (`Lowerer::reuse == true`).
+pub(crate) fn is_vm_compiler_binding(s: &Session, f: EntityId) -> bool {
+    let wk = &s.well_known;
+    let d = &wk.diag;
+    let ts = &wk.token_stream;
+    let sk = &wk.schema;
+    let some = Some(f);
+    some == d.new
+        || some == d.at
+        || some == d.code
+        || some == d.label
+        || some == d.note
+        || some == d.help
+        || some == d.fix
+        || some == d.emit
+        || some == d.meta_report
+        || some == wk.code_kind
+        || some == wk.code_text
+        || some == wk.code_span
+        || some == wk.code_statements
+        || some == wk.code_nodes
+        || some == wk.code_tokens
+        || some == wk.code_form
+        || some == wk.loc_of
+        || some == sk.default_of
+        || some == sk.empty
+        || some == sk.from
+        || some == sk.from_pairs
+        || some == sk.from_triples
+        || some == sk.field
+        || some == sk.field_default
+        || some == sk.field_default_code
+        || some == sk.concat
+        || some == sk.append
+        || some == sk.public_only
+        || some == sk.partial
+        || some == sk.required
+        || some == sk.len
+        || some == sk.fields
+        || some == sk.fields_of
+        || some == ts.token_new
+        || some == ts.token_text
+        || some == ts.token_kind
+        || some == ts.token_spacing
+        || some == ts.token_span
+        || some == ts.token_semantic
+        || some == ts.token_modifier
+        || some == ts.token_with_semantic
+        || some == ts.token_with_modifier
+        || some == ts.token_with_span
+        || some == ts.empty
+        || some == ts.lex
+        || some == ts.from_code
+        || some == ts.from_trees
+        || some == ts.trees
+        || some == ts.at
+        || some == ts.len
+        || some == ts.push
+        || some == ts.append
+        || some == ts.slice
+        || some == ts.span
+        || some == ts.comments
+        || some == ts.all_tokens
+        || some == ts.semantic_tokens
+        || some == ts.text
+        || super::target::is_target_binding(s, f)
+}
+
+/// Returns `true` when compiler binding `f` has compile-time side effects (e.g. emitting diagnostics) and therefore
+/// must NOT be memoized across calls.
+pub(crate) fn is_impure_compiler_binding(s: &Session, f: EntityId) -> bool {
+    let d = &s.well_known.diag;
+    let some = Some(f);
+    some == d.emit || some == d.meta_report
+}
+
+/// Lazily registers a zero-FFI `Callable::Host` closure on `s.vm.vm()` for bodyless `@compiler(...)` function `f`
+/// under its lowered DIL symbol `sym`.
+pub(crate) fn ensure_compiler_binding_registered(
+    s: &Session,
+    sym: &str,
+    f: EntityId,
+    param_specs: Box<[(TypeId, bool)]>,
+    inst_binders: Box<[Option<TypeId>]>,
+    ret_ty: TypeId,
+) {
+    let vm = s.vm.vm();
+    if vm.has_function(sym) {
+        return;
+    }
+    let _ = vm.add_host_function(sym, move |vm_args| {
+        with_cx_site(|s, stages, call_file, call_at| {
+            let vm = s.vm.vm();
+            let built = s.vm.host_built();
+            let mut ct_args: Vec<CtValue> = Vec::with_capacity(param_specs.len());
+            for (&(pty, by_ptr), v) in param_specs.iter().zip(vm_args.iter()) {
+                let ct = if by_ptr {
+                    super::run::read_value_at_ptr_comptime(s, stages, vm, built, pty, v)?
+                } else {
+                    super::run::read_value_comptime(s, stages, vm, built, pty, v)?
+                };
+                ct_args.push(ct);
+            }
+            let ct_ret = dispatch_compiler_binding(s, stages, f, &ct_args, &inst_binders, call_file, call_at)?;
+            if matches!(s.types.get(ret_ty), Type::Unit | Type::Never) {
+                return Ok(Value::Int(0));
+            }
+            super::run::write_value_for_host(s, stages, ret_ty, &ct_ret)
+        })
+    });
+}
+
+fn decode_level(val: &CtValue) -> Option<CtDiagLevel> {
+    match val {
+        CtValue::Variant { index, .. } => match index {
+            0 => Some(CtDiagLevel::Error),
+            1 => Some(CtDiagLevel::Warning),
+            2 => Some(CtDiagLevel::Note),
+            3 => Some(CtDiagLevel::Help),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn decode_opt_span(val: &CtValue) -> Option<CtTokenSpan> {
+    match val {
+        CtValue::VariantOf { payload, .. } if payload.len() == 1 => super::diag::decode_ct_span(&payload[0]),
+        other => super::diag::decode_ct_span(other),
+    }
+}
+
+fn dispatch_compiler_binding(
+    s: &Session,
+    stages: &Stages,
+    f: EntityId,
+    args: &[CtValue],
+    inst_binders: &[Option<TypeId>],
+    call_file: FileId,
+    call_at: TokenIndex,
+) -> Result<CtValue, String> {
+    let d = &s.well_known.diag;
+    let some = Some(f);
+
+    if some == d.new {
+        let [lv, mv] = args else {
+            return Err("Diag.new expects (level, msg)".into());
+        };
+        let level = decode_level(lv).ok_or("Diag.new: invalid Level")?;
+        let msg = mv.text().ok_or("Diag.new: expected str message")?;
+        return Ok(CtValue::Diag(Box::new(super::diag::new_ct_diag(level, msg))));
+    }
+    if some == d.at {
+        let [CtValue::Diag(diag), sv] = args else {
+            return Err("Diag.at expects (self, span)".into());
+        };
+        let sp = super::diag::decode_ct_span(sv).ok_or("Diag.at: expected Span")?;
+        let mut next = (**diag).clone();
+        next.primary = Some(sp);
+        return Ok(CtValue::Diag(Box::new(next)));
+    }
+    if some == d.code {
+        let [CtValue::Diag(diag), cv] = args else {
+            return Err("Diag.code expects (self, code)".into());
+        };
+        let code = cv.text().ok_or("Diag.code: expected str")?;
+        let mut next = (**diag).clone();
+        next.code = Some(Arc::from(code));
+        return Ok(CtValue::Diag(Box::new(next)));
+    }
+    if some == d.label {
+        let [CtValue::Diag(diag), sv, tv] = args else {
+            return Err("Diag.label expects (self, span, text)".into());
+        };
+        let sp = super::diag::decode_ct_span(sv).ok_or("Diag.label: expected Span")?;
+        let text = tv.text().ok_or("Diag.label: expected str")?;
+        let mut next = (**diag).clone();
+        next.labels.push((sp, Arc::from(text)));
+        return Ok(CtValue::Diag(Box::new(next)));
+    }
+    if some == d.note {
+        let [CtValue::Diag(diag), tv] = args else {
+            return Err("Diag.note expects (self, text)".into());
+        };
+        let text = tv.text().ok_or("Diag.note: expected str")?;
+        let mut next = (**diag).clone();
+        next.notes.push(Arc::from(text));
+        return Ok(CtValue::Diag(Box::new(next)));
+    }
+    if some == d.help {
+        let [CtValue::Diag(diag), tv] = args else {
+            return Err("Diag.help expects (self, text)".into());
+        };
+        let text = tv.text().ok_or("Diag.help: expected str")?;
+        let mut next = (**diag).clone();
+        next.helps.push(Arc::from(text));
+        return Ok(CtValue::Diag(Box::new(next)));
+    }
+    if some == d.fix {
+        let [CtValue::Diag(diag), sv, rv, mv] = args else {
+            return Err("Diag.fix expects (self, span, replacement, message)".into());
+        };
+        let sp = super::diag::decode_ct_span(sv).ok_or("Diag.fix: expected Span")?;
+        let rep = rv.text().ok_or("Diag.fix: expected str replacement")?;
+        let msg = mv.text().ok_or("Diag.fix: expected str message")?;
+        let mut next = (**diag).clone();
+        next.fixes.push((sp, Arc::from(rep), Arc::from(msg)));
+        return Ok(CtValue::Diag(Box::new(next)));
+    }
+    if some == d.emit {
+        let [CtValue::Diag(diag)] = args else {
+            return Err("Diag.emit expects (self)".into());
+        };
+        EMITTED_DIAGS.with(|buf| {
+            buf.borrow_mut().push(EmittedDiag {
+                fallback_file: call_file,
+                fallback_at: call_at,
+                diag: (**diag).clone(),
+            });
+        });
+        return Ok(CtValue::Tuple(Box::new([])));
+    }
+    if some == d.meta_report {
+        if args.len() < 2 {
+            return Err("Meta.report expects at least (level, msg)".into());
+        }
+        let level = decode_level(&args[0]).ok_or("Meta.report: invalid Level")?;
+        let msg = args[1].text().ok_or("Meta.report: expected str message")?;
+        let mut diag = super::diag::new_ct_diag(level, msg);
+        if let Some(av) = args.get(2)
+            && let Some(sp) = decode_opt_span(av)
+        {
+            diag.primary = Some(sp);
+        }
+        EMITTED_DIAGS.with(|buf| {
+            buf.borrow_mut().push(EmittedDiag {
+                fallback_file: call_file,
+                fallback_at: call_at,
+                diag,
+            });
+        });
+        return Ok(CtValue::Tuple(Box::new([])));
+    }
+    if super::target::is_target_binding(s, f) {
+        return match super::target::eval_target_binding(s, stages, f, args, true) {
+            Ok(Some(v)) => Ok(v),
+            Ok(None) => Err("target binding returned None".into()),
+            Err(super::fold::Stop::Wait(k)) => {
+                WAIT_KEY.with(|w| w.set(Some(k)));
+                Err(WAIT_SENTINEL.to_owned())
+            }
+            Err(_) => Err("target binding evaluation failed".into()),
+        };
+    }
+
+    if let Some(res) = dispatch_token_stream_binding(s, f, args) {
+        return res;
+    }
+    if let Some(res) = dispatch_schema_binding(s, stages, f, args, inst_binders, call_file) {
+        return res;
+    }
+
+    let wk = &s.well_known;
+    if some == wk.loc_of {
+        return match args {
+            [CtValue::Span { file, start, end }] => Ok(CtValue::Loc { file: *file, start: *start, end: *end }),
+            [_] => Ok(CtValue::Loc { file: call_file, start: call_at, end: call_at }),
+            _ => Err("Loc.of expects (span)".into()),
+        };
+    }
+    if some == wk.code_span {
+        return match args {
+            [CtValue::Code(code)] => {
+                let (file, start, end) = super::code::code_span_tokens_in(s, call_file, call_at, code);
+                Ok(CtValue::Span { file, start, end })
+            }
+            _ => Err("Code.span expects (self)".into()),
+        };
+    }
+    if some == wk.code_text {
+        return match args {
+            [CtValue::Code(code)] => {
+                let text = super::code::code_source_text_in(s, code);
+                Ok(CtValue::Bytes(text.into_bytes().into()))
+            }
+            _ => Err("Code.text expects (self)".into()),
+        };
+    }
+    if some == wk.code_kind {
+        return match args {
+            [CtValue::Code(code)] => Ok(super::code::code_kind_in(s, code)),
+            _ => Err("Code.kind expects (self)".into()),
+        };
+    }
+    if some == wk.code_nodes || some == wk.code_statements {
+        return match args {
+            [CtValue::Code(code)] => Ok(super::code::code_nodes_in(s, code)),
+            _ => Err("Code.nodes/statements expects (self)".into()),
+        };
+    }
+    if some == wk.code_tokens {
+        return match args {
+            [CtValue::Code(code)] => Ok(super::token_stream::code_to_tokens_in(s, code)),
+            _ => Err("Code.tokens expects (self)".into()),
+        };
+    }
+    if some == wk.code_form {
+        return match args {
+            [CtValue::Code(code)] => Ok(super::code::code_form_in(s, code)),
+            _ => Err("Code.form expects (self)".into()),
+        };
+    }
+
+    Err(format!("unsupported VM compiler binding entity {:?}", f))
+}
+
+fn option_none(s: &Session) -> CtValue {
+    CtValue::Variant { ty: s.well_known.option.unwrap_or(EntityId::INVALID), index: 0 }
+}
+
+fn option_some(s: &Session, inner: CtValue) -> CtValue {
+    CtValue::VariantOf {
+        ty: s.well_known.option.unwrap_or(EntityId::INVALID),
+        index: 1,
+        payload: Box::new([inner]),
+    }
+}
+
+fn token_kind_index(k: super::value::CtTokenKind) -> u32 {
+    use super::value::CtTokenKind as K;
+    match k {
+        K::Ident => 0,
+        K::Keyword => 1,
+        K::Number => 2,
+        K::String => 3,
+        K::Char => 4,
+        K::Punct => 5,
+        K::Delim => 6,
+        K::Comment => 7,
+        K::Whitespace => 8,
+        K::Other => 9,
+    }
+}
+
+fn decode_token_kind(v: &CtValue) -> Option<super::value::CtTokenKind> {
+    use super::value::CtTokenKind as K;
+    let CtValue::Variant { index, .. } = v else { return None };
+    match index {
+        0 => Some(K::Ident),
+        1 => Some(K::Keyword),
+        2 => Some(K::Number),
+        3 => Some(K::String),
+        4 => Some(K::Char),
+        5 => Some(K::Punct),
+        6 => Some(K::Delim),
+        7 => Some(K::Comment),
+        8 => Some(K::Whitespace),
+        9 => Some(K::Other),
+        _ => None,
+    }
+}
+
+fn spacing_index(sp: super::value::CtSpacing) -> u32 {
+    match sp {
+        super::value::CtSpacing::Alone => 0,
+        super::value::CtSpacing::Joint => 1,
+    }
+}
+
+fn decode_spacing(v: &CtValue) -> Option<super::value::CtSpacing> {
+    let CtValue::Variant { index, .. } = v else { return None };
+    match index {
+        0 => Some(super::value::CtSpacing::Alone),
+        1 => Some(super::value::CtSpacing::Joint),
+        _ => None,
+    }
+}
+
+fn delimiter_index(d: super::value::CtDelimiter) -> u32 {
+    match d {
+        super::value::CtDelimiter::Parenthesis => 0,
+        super::value::CtDelimiter::Bracket => 1,
+        super::value::CtDelimiter::Brace => 2,
+        super::value::CtDelimiter::None => 3,
+    }
+}
+
+fn decode_delimiter(v: &CtValue) -> Option<super::value::CtDelimiter> {
+    let CtValue::Variant { index, .. } = v else { return None };
+    match index {
+        0 => Some(super::value::CtDelimiter::Parenthesis),
+        1 => Some(super::value::CtDelimiter::Bracket),
+        2 => Some(super::value::CtDelimiter::Brace),
+        3 => Some(super::value::CtDelimiter::None),
+        _ => None,
+    }
+}
+
+fn semantic_kind_index(k: super::value::CtSemanticKind) -> u32 {
+    use super::value::CtSemanticKind as K;
+    match k {
+        K::Comment => 0,
+        K::Keyword => 1,
+        K::Namespace => 2,
+        K::Function => 3,
+        K::Variable => 4,
+        K::Type => 5,
+        K::Label => 6,
+        K::Decorator => 7,
+        K::Number => 8,
+        K::String => 9,
+        K::Operator => 10,
+        K::Macro => 11,
+        K::Parameter => 12,
+        K::Property => 13,
+        K::EnumMember => 14,
+    }
+}
+
+fn decode_semantic_kind(v: &CtValue) -> Option<super::value::CtSemanticKind> {
+    use super::value::CtSemanticKind as K;
+    let CtValue::Variant { index, .. } = v else { return None };
+    match index {
+        0 => Some(K::Comment),
+        1 => Some(K::Keyword),
+        2 => Some(K::Namespace),
+        3 => Some(K::Function),
+        4 => Some(K::Variable),
+        5 => Some(K::Type),
+        6 => Some(K::Label),
+        7 => Some(K::Decorator),
+        8 => Some(K::Number),
+        9 => Some(K::String),
+        10 => Some(K::Operator),
+        11 => Some(K::Macro),
+        12 => Some(K::Parameter),
+        13 => Some(K::Property),
+        14 => Some(K::EnumMember),
+        _ => None,
+    }
+}
+
+fn semantic_modifier_index(m: super::value::CtSemanticModifier) -> u32 {
+    use super::value::CtSemanticModifier as M;
+    match m {
+        M::Declaration => 0,
+        M::Readonly => 1,
+        M::Static => 2,
+        M::DefaultLibrary => 3,
+    }
+}
+
+fn decode_semantic_modifier(v: &CtValue) -> Option<super::value::CtSemanticModifier> {
+    use super::value::CtSemanticModifier as M;
+    let CtValue::Variant { index, .. } = v else { return None };
+    match index {
+        0 => Some(M::Declaration),
+        1 => Some(M::Readonly),
+        2 => Some(M::Static),
+        3 => Some(M::DefaultLibrary),
+        _ => None,
+    }
+}
+
+fn token_tree_to_ct(tt: &super::value::CtTokenTree) -> CtValue {
+    match tt {
+        super::value::CtTokenTree::Group { delim, stream } => CtValue::VariantOf {
+            ty: EntityId::INVALID,
+            index: 0,
+            payload: Box::new([
+                CtValue::Variant { ty: EntityId::INVALID, index: delimiter_index(*delim) },
+                CtValue::TokenStream(Box::new(stream.clone())),
+            ]),
+        },
+        super::value::CtTokenTree::Ident(tok) => CtValue::VariantOf {
+            ty: EntityId::INVALID,
+            index: 1,
+            payload: Box::new([CtValue::Token(Box::new(tok.clone()))]),
+        },
+        super::value::CtTokenTree::Punct(tok) => CtValue::VariantOf {
+            ty: EntityId::INVALID,
+            index: 2,
+            payload: Box::new([CtValue::Token(Box::new(tok.clone()))]),
+        },
+        super::value::CtTokenTree::Literal(tok) => CtValue::VariantOf {
+            ty: EntityId::INVALID,
+            index: 3,
+            payload: Box::new([CtValue::Token(Box::new(tok.clone()))]),
+        },
+    }
+}
+
+fn ct_to_token_tree(val: &CtValue) -> Result<super::value::CtTokenTree, String> {
+    let CtValue::VariantOf { index, payload, .. } = val else {
+        return Err("expected `TokenTree`".into());
+    };
+    match (*index, payload.as_ref()) {
+        (0, [delim_v, CtValue::TokenStream(inner)]) => {
+            let delim = decode_delimiter(delim_v).ok_or("invalid `Delimiter`")?;
+            Ok(super::value::CtTokenTree::Group { delim, stream: (**inner).clone() })
+        }
+        (1, [CtValue::Token(tok)]) => Ok(super::value::CtTokenTree::Ident((**tok).clone())),
+        (2, [CtValue::Token(tok)]) => Ok(super::value::CtTokenTree::Punct((**tok).clone())),
+        (3, [CtValue::Token(tok)]) => Ok(super::value::CtTokenTree::Literal((**tok).clone())),
+        _ => Err("invalid `TokenTree` variant".into()),
+    }
+}
+
+fn dispatch_token_stream_binding(
+    s: &Session,
+    f: EntityId,
+    args: &[CtValue],
+) -> Option<Result<CtValue, String>> {
+    use super::token_stream::{
+        code_to_token_stream_in, collect_all_tokens, ct_value_of_token_span, default_semantic_for_kind,
+        lex_token_stream, render_token_stream,
+    };
+    use super::value::{CtSpacing, CtToken, CtTokenStream};
+
+    let ts = &s.well_known.token_stream;
+    let some = Some(f);
+
+    if some == ts.token_new {
+        return Some((|| {
+            if args.len() < 2 {
+                return Err("Token.new expects (kind, text, [spacing])".into());
+            }
+            let kind = decode_token_kind(&args[0]).ok_or("Token.new: invalid TokenKind")?;
+            let text = args[1].text().ok_or("Token.new: expected str text")?;
+            let spacing = match args.get(2) {
+                Some(sv) => decode_spacing(sv).ok_or("Token.new: invalid Spacing")?,
+                None => CtSpacing::Alone,
+            };
+            Ok(CtValue::Token(Box::new(CtToken {
+                kind,
+                text: Arc::from(text),
+                spacing,
+                span: CtTokenSpan::Synthetic,
+                semantic: None,
+                modifier: None,
+            })))
+        })());
+    }
+    if some == ts.token_text {
+        return Some(match args {
+            [CtValue::Token(tok)] => Ok(CtValue::Bytes(Arc::from(tok.text.as_bytes()))),
+            _ => Err("Token.text expects (self)".into()),
+        });
+    }
+    if some == ts.token_kind {
+        return Some(match args {
+            [CtValue::Token(tok)] => Ok(CtValue::Variant {
+                ty: EntityId::INVALID,
+                index: token_kind_index(tok.kind),
+            }),
+            _ => Err("Token.kind expects (self)".into()),
+        });
+    }
+    if some == ts.token_spacing {
+        return Some(match args {
+            [CtValue::Token(tok)] => Ok(CtValue::Variant {
+                ty: EntityId::INVALID,
+                index: spacing_index(tok.spacing),
+            }),
+            _ => Err("Token.spacing expects (self)".into()),
+        });
+    }
+    if some == ts.token_span {
+        return Some(match args {
+            [CtValue::Token(tok)] => Ok(ct_value_of_token_span(tok.span)),
+            _ => Err("Token.span expects (self)".into()),
+        });
+    }
+    if some == ts.token_semantic {
+        return Some(match args {
+            [CtValue::Token(tok)] => Ok(match tok.semantic {
+                Some(role) => option_some(
+                    s,
+                    CtValue::Variant { ty: EntityId::INVALID, index: semantic_kind_index(role) },
+                ),
+                None => option_none(s),
+            }),
+            _ => Err("Token.semantic expects (self)".into()),
+        });
+    }
+    if some == ts.token_modifier {
+        return Some(match args {
+            [CtValue::Token(tok)] => Ok(match tok.modifier {
+                Some(md) => option_some(
+                    s,
+                    CtValue::Variant { ty: EntityId::INVALID, index: semantic_modifier_index(md) },
+                ),
+                None => option_none(s),
+            }),
+            _ => Err("Token.modifier expects (self)".into()),
+        });
+    }
+    if some == ts.token_with_semantic {
+        return Some((|| match args {
+            [CtValue::Token(tok), rv] => {
+                let role = decode_semantic_kind(rv).ok_or("Token.withSemantic: invalid SemanticKind")?;
+                let mut next = (**tok).clone();
+                next.semantic = Some(role);
+                Ok(CtValue::Token(Box::new(next)))
+            }
+            _ => Err("Token.withSemantic expects (self, role)".into()),
+        })());
+    }
+    if some == ts.token_with_modifier {
+        return Some((|| match args {
+            [CtValue::Token(tok), mv] => {
+                let md = decode_semantic_modifier(mv).ok_or("Token.withModifier: invalid SemanticModifier")?;
+                let mut next = (**tok).clone();
+                next.modifier = Some(md);
+                Ok(CtValue::Token(Box::new(next)))
+            }
+            _ => Err("Token.withModifier expects (self, mod)".into()),
+        })());
+    }
+    if some == ts.token_with_span {
+        return Some((|| match args {
+            [CtValue::Token(tok), sv] => {
+                let sp = super::diag::decode_ct_span(sv).ok_or("Token.withSpan: expected Span")?;
+                let mut next = (**tok).clone();
+                next.span = sp;
+                Ok(CtValue::Token(Box::new(next)))
+            }
+            _ => Err("Token.withSpan expects (self, span)".into()),
+        })());
+    }
+    if some == ts.empty {
+        return Some(Ok(CtValue::TokenStream(Box::default())));
+    }
+    if some == ts.lex {
+        return Some((|| match args {
+            [sv] => {
+                let src = sv.text().ok_or("TokenStream.lex: expected str")?;
+                Ok(CtValue::TokenStream(Box::new(lex_token_stream(&src))))
+            }
+            _ => Err("TokenStream.lex expects (src)".into()),
+        })());
+    }
+    if some == ts.from_code {
+        return Some(match args {
+            [CtValue::Code(code)] => Ok(CtValue::TokenStream(Box::new(code_to_token_stream_in(s, code)))),
+            _ => Err("TokenStream.fromCode expects (code)".into()),
+        });
+    }
+    if some == ts.from_trees {
+        return Some((|| {
+            let [CtValue::Array(items)] = args else {
+                return Err("TokenStream.fromTrees expects (Slice(TokenTree))".into());
+            };
+            let mut out = Vec::with_capacity(items.len());
+            for item in items.iter() {
+                out.push(ct_to_token_tree(item)?);
+            }
+            Ok(CtValue::TokenStream(Box::new(CtTokenStream {
+                trees: Arc::from(out),
+                trivia: Arc::from([]),
+                span: CtTokenSpan::Synthetic,
+            })))
+        })());
+    }
+    if some == ts.trees {
+        return Some(match args {
+            [CtValue::TokenStream(stream)] => {
+                let out: Box<[CtValue]> = stream.trees.iter().map(token_tree_to_ct).collect();
+                Ok(CtValue::Array(out))
+            }
+            _ => Err("TokenStream.trees expects (self)".into()),
+        });
+    }
+    if some == ts.at {
+        return Some(match args {
+            [CtValue::TokenStream(stream), CtValue::Int(idx)] => {
+                if *idx >= 0 && (*idx as usize) < stream.trees.len() {
+                    Ok(option_some(s, token_tree_to_ct(&stream.trees[*idx as usize])))
+                } else {
+                    Ok(option_none(s))
+                }
+            }
+            _ => Err("TokenStream.at expects (self, index)".into()),
+        });
+    }
+    if some == ts.len {
+        return Some(match args {
+            [CtValue::TokenStream(stream)] => Ok(CtValue::Int(stream.trees.len() as i128)),
+            _ => Err("TokenStream.len expects (self)".into()),
+        });
+    }
+    if some == ts.push {
+        return Some((|| {
+            let [CtValue::TokenStream(stream), tt_v] = args else {
+                return Err("TokenStream.push expects (self, tree)".into());
+            };
+            let tt = ct_to_token_tree(tt_v)?;
+            let mut items = Vec::with_capacity(stream.trees.len() + 1);
+            items.extend(stream.trees.iter().cloned());
+            items.push(tt);
+            Ok(CtValue::TokenStream(Box::new(CtTokenStream {
+                trees: Arc::from(items),
+                trivia: stream.trivia.clone(),
+                span: stream.span,
+            })))
+        })());
+    }
+    if some == ts.append {
+        return Some(match args {
+            [CtValue::TokenStream(stream), CtValue::TokenStream(other)] => {
+                let mut items = Vec::with_capacity(stream.trees.len() + other.trees.len());
+                items.extend(stream.trees.iter().cloned());
+                items.extend(other.trees.iter().cloned());
+                let mut trivia = Vec::with_capacity(stream.trivia.len() + other.trivia.len());
+                trivia.extend(stream.trivia.iter().cloned());
+                trivia.extend(other.trivia.iter().cloned());
+                Ok(CtValue::TokenStream(Box::new(CtTokenStream {
+                    trees: Arc::from(items),
+                    trivia: Arc::from(trivia),
+                    span: stream.span,
+                })))
+            }
+            _ => Err("TokenStream.append expects (self, other)".into()),
+        });
+    }
+    if some == ts.slice {
+        return Some(match args {
+            [CtValue::TokenStream(stream), CtValue::Int(lo), CtValue::Int(hi)] => {
+                let len = stream.trees.len();
+                let start = ((*lo).max(0) as usize).min(len);
+                let end = ((*hi).max(0) as usize).min(len).max(start);
+                Ok(CtValue::TokenStream(Box::new(CtTokenStream {
+                    trees: Arc::from(&stream.trees[start..end]),
+                    trivia: Arc::from([]),
+                    span: stream.span,
+                })))
+            }
+            _ => Err("TokenStream.slice expects (self, start, end)".into()),
+        });
+    }
+    if some == ts.span {
+        return Some(match args {
+            [CtValue::TokenStream(stream)] => Ok(ct_value_of_token_span(stream.span)),
+            _ => Err("TokenStream.span expects (self)".into()),
+        });
+    }
+    if some == ts.comments {
+        return Some(match args {
+            [CtValue::TokenStream(stream)] => {
+                let out: Box<[CtValue]> = stream.trivia.iter().map(|t| CtValue::Token(Box::new(t.clone()))).collect();
+                Ok(CtValue::Array(out))
+            }
+            _ => Err("TokenStream.comments expects (self)".into()),
+        });
+    }
+    if some == ts.all_tokens {
+        return Some(match args {
+            [CtValue::TokenStream(stream)] => {
+                let out: Box<[CtValue]> =
+                    collect_all_tokens(stream).into_iter().map(|t| CtValue::Token(Box::new(t))).collect();
+                Ok(CtValue::Array(out))
+            }
+            _ => Err("TokenStream.allTokens expects (self)".into()),
+        });
+    }
+    if some == ts.semantic_tokens {
+        return Some(match args {
+            [CtValue::TokenStream(stream)] => {
+                let span_id = s.stores.identifiers().intern("span");
+                let kind_id = s.stores.identifiers().intern("kind");
+                let mod_id = s.stores.identifiers().intern("modifier");
+                let mut out = Vec::new();
+                for tok in collect_all_tokens(stream) {
+                    let Some(role) = tok.semantic.or_else(|| default_semantic_for_kind(tok.kind)) else {
+                        continue;
+                    };
+                    let kind_val = CtValue::Variant {
+                        ty: EntityId::INVALID,
+                        index: semantic_kind_index(role),
+                    };
+                    let mod_val = match tok.modifier {
+                        Some(md) => option_some(
+                            s,
+                            CtValue::Variant {
+                                ty: EntityId::INVALID,
+                                index: semantic_modifier_index(md),
+                            },
+                        ),
+                        None => option_none(s),
+                    };
+                    out.push(CtValue::Record(Box::new([
+                        (span_id, ct_value_of_token_span(tok.span)),
+                        (kind_id, kind_val),
+                        (mod_id, mod_val),
+                    ])));
+                }
+                Ok(CtValue::Array(out.into_boxed_slice()))
+            }
+            _ => Err("TokenStream.semanticTokens expects (self)".into()),
+        });
+    }
+    if some == ts.text {
+        return Some(match args {
+            [CtValue::TokenStream(stream)] => Ok(CtValue::Bytes(Arc::from(render_token_stream(stream).as_bytes()))),
+            _ => Err("TokenStream.text expects (self)".into()),
+        });
+    }
+
+    None
+}
+
+fn default_to_ct_variant(def: &super::value::CtDefault) -> CtValue {
+    match def {
+        super::value::CtDefault::None => CtValue::Variant { ty: EntityId::INVALID, index: 0 },
+        super::value::CtDefault::Value(v) => CtValue::VariantOf {
+            ty: EntityId::INVALID,
+            index: 1,
+            payload: Box::new([(**v).clone()]),
+        },
+        super::value::CtDefault::Code(c) => CtValue::VariantOf {
+            ty: EntityId::INVALID,
+            index: 2,
+            payload: Box::new([CtValue::Code(c.clone())]),
+        },
+        super::value::CtDefault::Node { file, node } => CtValue::VariantOf {
+            ty: EntityId::INVALID,
+            index: 2,
+            payload: Box::new([CtValue::Code(Box::new(super::value::CtCode::Node {
+                file: *file,
+                node: *node,
+            }))]),
+        },
+    }
+}
+
+fn ct_variant_to_default(val: &CtValue) -> super::value::CtDefault {
+    match val {
+        CtValue::Default(d) => (**d).clone(),
+        CtValue::Variant { index: 0, .. } => super::value::CtDefault::None,
+        CtValue::VariantOf { index: 1, payload, .. } if payload.len() == 1 => {
+            super::value::CtDefault::Value(Box::new(payload[0].clone()))
+        }
+        CtValue::VariantOf { index: 2, payload, .. } if payload.len() == 1 => match &payload[0] {
+            CtValue::Code(c) => super::value::CtDefault::Code(c.clone()),
+            _ => super::value::CtDefault::None,
+        },
+        _ => super::value::CtDefault::None,
+    }
+}
+
+fn field_spec_to_ct_record(s: &Session, fs: &super::value::CtFieldSpec) -> CtValue {
+    let ids = s.stores.identifiers();
+    let vis_idx = match fs.visibility {
+        super::value::CtVisibility::Public => 0,
+        super::value::CtVisibility::Package => 1,
+        super::value::CtVisibility::File => 2,
+    };
+    CtValue::Record(Box::new([
+        (ids.intern("name"), CtValue::Bytes(Arc::from(ids.get(fs.name).as_bytes()))),
+        (ids.intern("type"), CtValue::Type(fs.ty)),
+        (ids.intern("mode"), CtValue::Variant { ty: EntityId::INVALID, index: u32::from(fs.mode) }),
+        (ids.intern("visibility"), CtValue::Variant { ty: EntityId::INVALID, index: vis_idx }),
+        (ids.intern("default"), default_to_ct_variant(&fs.default)),
+    ]))
+}
+
+fn ct_record_to_field_spec(s: &Session, val: &CtValue) -> Result<super::value::CtFieldSpec, String> {
+    if let CtValue::FieldSpec(fs) = val {
+        return Ok((**fs).clone());
+    }
+    let CtValue::Record(fields) = val else {
+        return Err("expected `FieldSpec` record".into());
+    };
+    let ids = s.stores.identifiers();
+    let find = |k: &str| {
+        let id = ids.intern(k);
+        fields.iter().find(|(n, _)| *n == id).map(|(_, v)| v)
+    };
+    let name_str = find("name")
+        .and_then(|v| v.text())
+        .ok_or("FieldSpec missing `name: str`")?;
+    let Some(CtValue::Type(ty)) = find("type") else {
+        return Err("FieldSpec missing `type: type`".into());
+    };
+    let mode = match find("mode") {
+        Some(CtValue::Variant { index, .. }) => *index as u8,
+        _ => 0,
+    };
+    let visibility = match find("visibility") {
+        Some(CtValue::Variant { index: 1, .. }) => super::value::CtVisibility::Package,
+        Some(CtValue::Variant { index: 2, .. }) => super::value::CtVisibility::File,
+        _ => super::value::CtVisibility::Public,
+    };
+    let default = find("default").map(ct_variant_to_default).unwrap_or(super::value::CtDefault::None);
+    Ok(super::value::CtFieldSpec {
+        name: ids.intern(&name_str),
+        ty: *ty,
+        mode,
+        visibility,
+        default,
+    })
+}
+
+fn decode_param_mode(val: &CtValue) -> u8 {
+    match val {
+        CtValue::Variant { index, .. } => *index as u8,
+        _ => 0,
+    }
+}
+
+fn dispatch_schema_binding(
+    s: &Session,
+    stages: &Stages,
+    f: EntityId,
+    args: &[CtValue],
+    inst_binders: &[Option<TypeId>],
+    call_file: FileId,
+) -> Option<Result<CtValue, String>> {
+    use super::value::{CtDefault, CtFieldSpec, CtSchema, CtVisibility};
+
+    let sk = &s.well_known.schema;
+    let some = Some(f);
+
+    if some == sk.default_of {
+        return Some(match args {
+            [v] => Ok(CtValue::VariantOf {
+                ty: EntityId::INVALID,
+                index: 1,
+                payload: Box::new([v.clone()]),
+            }),
+            _ => Err("Default.of expects (val)".into()),
+        });
+    }
+    if some == sk.empty {
+        return Some(Ok(CtValue::Schema(Box::new(CtSchema {
+            root: None,
+            fields: Arc::from([]),
+        }))));
+    }
+    if some == sk.from {
+        return Some((|| {
+            let [CtValue::Array(items)] = args else {
+                return Err("Schema.from expects (Slice(FieldSpec))".into());
+            };
+            let mut fields = Vec::with_capacity(items.len());
+            for item in items.iter() {
+                fields.push(ct_record_to_field_spec(s, item)?);
+            }
+            Ok(CtValue::Schema(Box::new(CtSchema { root: None, fields: Arc::from(fields) })))
+        })());
+    }
+    if some == sk.from_pairs {
+        return Some((|| {
+            let [CtValue::Array(items)] = args else {
+                return Err("Schema.fromPairs expects (Slice((str, type)))".into());
+            };
+            let ids = s.stores.identifiers();
+            let mut fields = Vec::with_capacity(items.len());
+            for item in items.iter() {
+                let CtValue::Tuple(parts) = item else {
+                    return Err("Schema.fromPairs expects (str, type) tuples".into());
+                };
+                if parts.len() != 2 {
+                    return Err("Schema.fromPairs expects 2-tuples".into());
+                }
+                let name = parts[0].text().ok_or("Schema.fromPairs: expected str name")?;
+                let CtValue::Type(fty) = parts[1] else {
+                    return Err("Schema.fromPairs: expected type".into());
+                };
+                fields.push(CtFieldSpec {
+                    name: ids.intern(&name),
+                    ty: fty,
+                    mode: 0,
+                    visibility: CtVisibility::Public,
+                    default: CtDefault::None,
+                });
+            }
+            Ok(CtValue::Schema(Box::new(CtSchema { root: None, fields: Arc::from(fields) })))
+        })());
+    }
+    if some == sk.from_triples {
+        return Some((|| {
+            let [CtValue::Array(items)] = args else {
+                return Err("Schema.fromTriples expects (Slice((str, type, V)))".into());
+            };
+            let ids = s.stores.identifiers();
+            let mut fields = Vec::with_capacity(items.len());
+            for item in items.iter() {
+                let CtValue::Tuple(parts) = item else {
+                    return Err("Schema.fromTriples expects 3-tuples".into());
+                };
+                if parts.len() != 3 {
+                    return Err("Schema.fromTriples expects 3-tuples".into());
+                }
+                let name = parts[0].text().ok_or("Schema.fromTriples: expected str name")?;
+                let CtValue::Type(fty) = parts[1] else {
+                    return Err("Schema.fromTriples: expected type".into());
+                };
+                let default = match &parts[2] {
+                    CtValue::Code(c) => CtDefault::Code(c.clone()),
+                    CtValue::Default(d) => (**d).clone(),
+                    other => CtDefault::Value(Box::new(other.clone())),
+                };
+                fields.push(CtFieldSpec {
+                    name: ids.intern(&name),
+                    ty: fty,
+                    mode: 0,
+                    visibility: CtVisibility::Public,
+                    default,
+                });
+            }
+            Ok(CtValue::Schema(Box::new(CtSchema { root: None, fields: Arc::from(fields) })))
+        })());
+    }
+    if some == sk.field {
+        return Some((|| {
+            if args.len() < 2 {
+                return Err("Schema.field expects (self, name, [mode])".into());
+            }
+            let CtValue::Schema(recv) = &args[0] else {
+                return Err("Schema.field: expected Schema self".into());
+            };
+            let name = args[1].text().ok_or("Schema.field: expected str name")?;
+            let fty = inst_binders
+                .iter()
+                .flatten()
+                .next()
+                .copied()
+                .ok_or("Schema.field: missing $T binder")?;
+            let mode = args.get(2).map(decode_param_mode).unwrap_or(0);
+            let mut fields = recv.fields.to_vec();
+            fields.push(CtFieldSpec {
+                name: s.stores.identifiers().intern(&name),
+                ty: fty,
+                mode,
+                visibility: CtVisibility::Public,
+                default: CtDefault::None,
+            });
+            Ok(CtValue::Schema(Box::new(CtSchema { root: None, fields: Arc::from(fields) })))
+        })());
+    }
+    if some == sk.field_default {
+        return Some((|| {
+            if args.len() < 3 {
+                return Err("Schema.fieldDefault expects (self, name, default, [mode])".into());
+            }
+            let CtValue::Schema(recv) = &args[0] else {
+                return Err("Schema.fieldDefault: expected Schema self".into());
+            };
+            let name = args[1].text().ok_or("Schema.fieldDefault: expected str name")?;
+            let fty = inst_binders
+                .iter()
+                .flatten()
+                .next()
+                .copied()
+                .ok_or("Schema.fieldDefault: missing $T binder")?;
+            let default = CtDefault::Value(Box::new(args[2].clone()));
+            let mode = args.get(3).map(decode_param_mode).unwrap_or(0);
+            let mut fields = recv.fields.to_vec();
+            fields.push(CtFieldSpec {
+                name: s.stores.identifiers().intern(&name),
+                ty: fty,
+                mode,
+                visibility: CtVisibility::Public,
+                default,
+            });
+            Ok(CtValue::Schema(Box::new(CtSchema { root: None, fields: Arc::from(fields) })))
+        })());
+    }
+    if some == sk.field_default_code {
+        return Some((|| {
+            if args.len() < 3 {
+                return Err("Schema.fieldDefaultCode expects (self, name, defaultCode, [mode])".into());
+            }
+            let CtValue::Schema(recv) = &args[0] else {
+                return Err("Schema.fieldDefaultCode: expected Schema self".into());
+            };
+            let name = args[1].text().ok_or("Schema.fieldDefaultCode: expected str name")?;
+            let fty = inst_binders
+                .iter()
+                .flatten()
+                .next()
+                .copied()
+                .ok_or("Schema.fieldDefaultCode: missing $T binder")?;
+            let CtValue::Code(code) = &args[2] else {
+                return Err("Schema.fieldDefaultCode: expected Code".into());
+            };
+            let mode = args.get(3).map(decode_param_mode).unwrap_or(0);
+            let mut fields = recv.fields.to_vec();
+            fields.push(CtFieldSpec {
+                name: s.stores.identifiers().intern(&name),
+                ty: fty,
+                mode,
+                visibility: CtVisibility::Public,
+                default: CtDefault::Code(code.clone()),
+            });
+            Ok(CtValue::Schema(Box::new(CtSchema { root: None, fields: Arc::from(fields) })))
+        })());
+    }
+    if some == sk.concat {
+        return Some(match args {
+            [CtValue::Schema(a), CtValue::Schema(b)] => {
+                let mut fields = a.fields.to_vec();
+                fields.extend(b.fields.iter().cloned());
+                Ok(CtValue::Schema(Box::new(CtSchema { root: None, fields: Arc::from(fields) })))
+            }
+            _ => Err("Schema.concat expects (self, other)".into()),
+        });
+    }
+    if some == sk.append {
+        return Some((|| {
+            let [CtValue::Schema(recv), spec_v] = args else {
+                return Err("Schema.append expects (self, spec)".into());
+            };
+            let spec = ct_record_to_field_spec(s, spec_v)?;
+            let mut fields = recv.fields.to_vec();
+            fields.push(spec);
+            Ok(CtValue::Schema(Box::new(CtSchema { root: None, fields: Arc::from(fields) })))
+        })());
+    }
+    if some == sk.public_only {
+        return Some(match args {
+            [CtValue::Schema(recv)] => {
+                let fields: Vec<CtFieldSpec> = recv
+                    .fields
+                    .iter()
+                    .filter(|fs| fs.visibility == CtVisibility::Public)
+                    .cloned()
+                    .collect();
+                Ok(CtValue::Schema(Box::new(CtSchema { root: recv.root, fields: Arc::from(fields) })))
+            }
+            _ => Err("Schema.publicOnly expects (self)".into()),
+        });
+    }
+    if some == sk.partial {
+        return Some((|| {
+            let [CtValue::Schema(recv)] = args else {
+                return Err("Schema.partial expects (self)".into());
+            };
+            let opt_ent = s.well_known.option.ok_or("missing `Option` type for Schema.partial")?;
+            let fields: Vec<CtFieldSpec> = recv
+                .fields
+                .iter()
+                .map(|fs| {
+                    let mut c = fs.clone();
+                    c.ty = s.types.intern(Type::Nominal {
+                        entity: opt_ent,
+                        args: Box::new([CtValue::Type(fs.ty)]),
+                    });
+                    c.default = CtDefault::Value(Box::new(CtValue::Variant { ty: opt_ent, index: 0 }));
+                    c
+                })
+                .collect();
+            Ok(CtValue::Schema(Box::new(CtSchema { root: recv.root, fields: Arc::from(fields) })))
+        })());
+    }
+    if some == sk.required {
+        return Some(match args {
+            [CtValue::Schema(recv)] => {
+                let fields: Vec<CtFieldSpec> = recv
+                    .fields
+                    .iter()
+                    .map(|fs| {
+                        let mut c = fs.clone();
+                        c.default = CtDefault::None;
+                        c
+                    })
+                    .collect();
+                Ok(CtValue::Schema(Box::new(CtSchema { root: recv.root, fields: Arc::from(fields) })))
+            }
+            _ => Err("Schema.required expects (self)".into()),
+        });
+    }
+    if some == sk.len {
+        return Some(match args {
+            [CtValue::Schema(recv)] => Ok(CtValue::Int(recv.fields.len() as i128)),
+            _ => Err("Schema.len expects (self)".into()),
+        });
+    }
+    if some == sk.fields {
+        return Some(match args {
+            [CtValue::Schema(recv)] => {
+                let out: Box<[CtValue]> = recv.fields.iter().map(|fs| field_spec_to_ct_record(s, fs)).collect();
+                Ok(CtValue::Array(out))
+            }
+            _ => Err("Schema.fields expects (self)".into()),
+        });
+    }
+    if some == sk.fields_of {
+        return Some((|| {
+            let ty = inst_binders
+                .first()
+                .copied()
+                .flatten()
+                .ok_or("fieldsOf: missing $T binder")?;
+            let mut folder = super::fold::Folder::new(s, stages);
+            let env = super::fold::Env::new(call_file);
+            match folder.schema_from_type(&env, crate::syntax::NodeId::INVALID, ty) {
+                Ok(sc) => Ok(CtValue::Schema(Box::new(sc))),
+                Err(super::fold::Stop::Wait(k)) => {
+                    WAIT_KEY.with(|w| w.set(Some(k)));
+                    Err(WAIT_SENTINEL.to_owned())
+                }
+                Err(_) => Err(format!(
+                    "fieldsOf: `{}` is not a struct or named tuple",
+                    crate::types::display::name(s, ty)
+                )),
+            }
+        })());
+    }
+
+    None
+}

@@ -1,6 +1,6 @@
 //! Emitting checker diagnostics in source order, once per location.
 
-use std::sync::Mutex;
+use dark_lang_adt::atomic_stack::AtomicStack;
 
 use dark_lang_common::lexer::token_buffer::{
     SourceBufferDiagnosticConverter, TokenDiagnosticConverter, TokenIndex,
@@ -112,17 +112,17 @@ impl LocationConverter for CheckLocConverter<'_> {
 /// Captures diagnostics emitted via `Emitter<'_, CheckLoc>` during a `Checker` pass so quote
 /// expansion wrapping, mode-check gating, and per-location generic deduplication keep working.
 #[derive(Default)]
-pub(super) struct CaptureConsumer(Mutex<Vec<Diagnostic>>);
+pub(super) struct CaptureConsumer(AtomicStack<Diagnostic>);
 
 impl CaptureConsumer {
     pub(super) fn take(&self) -> Vec<Diagnostic> {
-        std::mem::take(&mut *self.0.lock().expect("capture consumer lock"))
+        self.0.take_all()
     }
 }
 
 impl Consumer for CaptureConsumer {
     fn consume(&self, d: Diagnostic) -> std::io::Result<()> {
-        self.0.lock().expect("capture consumer lock").push(d);
+        self.0.push(d);
         Ok(())
     }
 }

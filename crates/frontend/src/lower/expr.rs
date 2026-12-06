@@ -332,6 +332,197 @@ impl<'a> FnCx<'a> {
                 let v = self.fold_value_or_wait(lw, *n)?;
                 self.constant(lw, b, at, ty, &v)
             }
+            Kind::TypeCmp { lhs, rhs, eq } => {
+                if !lw.reuse {
+                    let ty = self.concrete(ty);
+                    let v = self.fold_value_or_wait(lw, at)?;
+                    return self.constant(lw, b, at, ty, &v);
+                }
+                let Some(lv) = self.lower(lw, b, source, *lhs)? else {
+                    return Err(self.not_yet(at, "type comparison missing lhs"));
+                };
+                let Some(rv) = self.lower(lw, b, source, *rhs)? else {
+                    return Err(self.not_yet(at, "type comparison missing rhs"));
+                };
+                let pred = if *eq { IntPredicate::Eq } else { IntPredicate::Ne };
+                Ok(Some(b.cmpi(pred, lv, rv)))
+            }
+            Kind::CtBuiltin { op, args } => {
+                if !lw.reuse {
+                    let ty = self.concrete(ty);
+                    let v = self.fold_value_or_wait(lw, at)?;
+                    return self.constant(lw, b, at, ty, &v);
+                }
+                let arg_ids: SmallVec<[CoreId; 4]> = core.items(*args).iter().copied().collect();
+                let mut arg_vals: SmallVec<[Value; 4]> = SmallVec::with_capacity(arg_ids.len());
+                let mut arg_tys: SmallVec<[Ty; 4]> = SmallVec::with_capacity(arg_ids.len());
+                for aid in arg_ids {
+                    let aty = self.core.node(aid).ty;
+                    let Some(ir_t) = self.ir(lw, self.core.node(aid).at, aty)? else {
+                        return Err(self.not_yet(at, "comptime builtin arg has no IR type"));
+                    };
+                    let Some(v) = self.lower(lw, b, source, aid)? else {
+                        return Err(self.not_yet(at, "comptime builtin arg produced no value"));
+                    };
+                    arg_vals.push(v);
+                    arg_tys.push(ir_t);
+                }
+                let ret_ty = self.ir(lw, at, ty)?;
+                let sym = op.host_symbol();
+                if lw.ct_host_decls.insert(std::borrow::Cow::Borrowed(sym)) {
+                    lw.pending_ct_hosts.push((std::borrow::Cow::Borrowed(sym), arg_tys, ret_ty));
+                }
+                let rets: SmallVec<[Ty; 1]> = ret_ty.into_iter().collect();
+                let res = b
+                    .op("func.call")
+                    .attr("callee", Attr::sym(sym))
+                    .operands(&arg_vals)
+                    .results(&rets)
+                    .build();
+                Ok(res.iter().next().copied())
+            }
+            Kind::CtQuote(qidx) => {
+                if !lw.reuse {
+                    return Err(self.not_yet(at, "a `#code { ... }` quote at runtime"));
+                }
+                let q = &self.core.ct_quotes[*qidx as usize];
+                let q_file = q.file;
+                let q_body = q.body;
+                let splice_items: SmallVec<[(NodeId, CoreId, TypeId); 4]> = q.splices.iter().copied().collect();
+                let mut arg_vals: SmallVec<[Value; 4]> = SmallVec::with_capacity(splice_items.len());
+                let mut arg_tys: SmallVec<[Ty; 4]> = SmallVec::with_capacity(splice_items.len());
+                let mut splice_specs: Vec<(NodeId, TypeId, bool)> = Vec::with_capacity(splice_items.len());
+                for (ins_node, expr_core, raw_ty) in splice_items {
+                    let cty = self.concrete(raw_ty);
+                    let Some(ir_t) = self.ir(lw, self.core.node(expr_core).at, cty)? else {
+                        return Err(self.not_yet(at, "quote splice has no IR type"));
+                    };
+                    let by_ptr = self.type_pass_by_ptr(cty);
+                    let (val, sig_ty) = if by_ptr {
+                        if self.can_expr_ptr(expr_core) {
+                            (self.expr_ptr(lw, b, source, expr_core)?, b.ptr())
+                        } else {
+                            let v = self
+                                .lower(lw, b, source, expr_core)?
+                                .ok_or_else(|| self.not_yet(at, "quote splice produced no value"))?;
+                            let ptr_ty = b.ptr();
+                            let one = b.const_int(b.i64(), 1);
+                            let slot = b
+                                .op("llvm.alloca")
+                                .operand(one)
+                                .attr("elem_type", Attr::ty(ir_t))
+                                .result(ptr_ty)
+                                .build()
+                                .iter()
+                                .next()
+                                .copied()
+                                .unwrap_or(Value::POISON);
+                            b.op("llvm.store").operand(v).operand(slot).build();
+                            (slot, b.ptr())
+                        }
+                    } else {
+                        let v = self
+                            .lower(lw, b, source, expr_core)?
+                            .ok_or_else(|| self.not_yet(at, "quote splice produced no value"))?;
+                        (v, ir_t)
+                    };
+                    arg_vals.push(val);
+                    arg_tys.push(sig_ty);
+                    splice_specs.push((ins_node, cty, by_ptr));
+                }
+                let ret_ty = self.ir(lw, at, ty)?;
+                let sym = format!("__ct_quote${}${}", q_file.index(), q_body.index());
+                crate::comptime::host::ensure_quote_host_registered(
+                    self.s,
+                    &sym,
+                    q_file,
+                    q_body,
+                    splice_specs.into_boxed_slice(),
+                );
+                if lw.ct_host_decls.insert(std::borrow::Cow::Owned(sym.clone())) {
+                    lw.pending_ct_hosts.push((std::borrow::Cow::Owned(sym.clone()), arg_tys, ret_ty));
+                }
+                let rets: SmallVec<[Ty; 1]> = ret_ty.into_iter().collect();
+                let res = b
+                    .op("func.call")
+                    .attr("callee", Attr::sym(&sym))
+                    .operands(&arg_vals)
+                    .results(&rets)
+                    .build();
+                Ok(res.iter().next().copied())
+            }
+            Kind::CtInterp(iidx) => {
+                if !lw.reuse {
+                    return Err(self.not_yet(at, "an interpolated string at runtime"));
+                }
+                let interp = &self.core.ct_interps[*iidx as usize];
+                let i_file = interp.file;
+                let i_node = interp.node;
+                let arg_items: SmallVec<[(CoreId, TypeId); 4]> = interp.args.iter().copied().collect();
+                let mut arg_vals: SmallVec<[Value; 4]> = SmallVec::with_capacity(arg_items.len());
+                let mut arg_tys: SmallVec<[Ty; 4]> = SmallVec::with_capacity(arg_items.len());
+                let mut arg_specs: Vec<(TypeId, bool)> = Vec::with_capacity(arg_items.len());
+                for (expr_core, raw_ty) in arg_items {
+                    let cty = self.concrete(raw_ty);
+                    let Some(ir_t) = self.ir(lw, self.core.node(expr_core).at, cty)? else {
+                        return Err(self.not_yet(at, "interpolated string arg has no IR type"));
+                    };
+                    let by_ptr = self.type_pass_by_ptr(cty);
+                    let (val, sig_ty) = if by_ptr {
+                        if self.can_expr_ptr(expr_core) {
+                            (self.expr_ptr(lw, b, source, expr_core)?, b.ptr())
+                        } else {
+                            let v = self
+                                .lower(lw, b, source, expr_core)?
+                                .ok_or_else(|| self.not_yet(at, "interpolated string arg produced no value"))?;
+                            let ptr_ty = b.ptr();
+                            let one = b.const_int(b.i64(), 1);
+                            let slot = b
+                                .op("llvm.alloca")
+                                .operand(one)
+                                .attr("elem_type", Attr::ty(ir_t))
+                                .result(ptr_ty)
+                                .build()
+                                .iter()
+                                .next()
+                                .copied()
+                                .unwrap_or(Value::POISON);
+                            b.op("llvm.store").operand(v).operand(slot).build();
+                            (slot, b.ptr())
+                        }
+                    } else {
+                        let v = self
+                            .lower(lw, b, source, expr_core)?
+                            .ok_or_else(|| self.not_yet(at, "interpolated string arg produced no value"))?;
+                        (v, ir_t)
+                    };
+                    arg_vals.push(val);
+                    arg_tys.push(sig_ty);
+                    arg_specs.push((cty, by_ptr));
+                }
+                let concrete_ret = self.concrete(ty);
+                let ret_ty = self.ir(lw, at, concrete_ret)?;
+                let sym = format!("__ct_interp${}${}", i_file.index(), i_node.index());
+                crate::comptime::host::ensure_interp_host_registered(
+                    self.s,
+                    &sym,
+                    i_file,
+                    i_node,
+                    arg_specs.into_boxed_slice(),
+                    concrete_ret,
+                );
+                if lw.ct_host_decls.insert(std::borrow::Cow::Owned(sym.clone())) {
+                    lw.pending_ct_hosts.push((std::borrow::Cow::Owned(sym.clone()), arg_tys, ret_ty));
+                }
+                let rets: SmallVec<[Ty; 1]> = ret_ty.into_iter().collect();
+                let res = b
+                    .op("func.call")
+                    .attr("callee", Attr::sym(&sym))
+                    .operands(&arg_vals)
+                    .results(&rets)
+                    .build();
+                Ok(res.iter().next().copied())
+            }
             Kind::Bytes(bytes) => self.bytes(lw, b, at, bytes).map(Some),
             Kind::Local(l) => Ok(self.read(b, *l)),
             Kind::Param(i) => {
@@ -528,7 +719,7 @@ impl<'a> FnCx<'a> {
                         slot
                     }
                     _ => {
-                        let align = crate::types::layout::Sizer::eager(self.s, self.stages)
+                        let align = self.sizer_self()
                             .type_layout(elem_ty)
                             .map(|l| l.align.max(1) as i64)
                             .unwrap_or(1);
@@ -548,6 +739,36 @@ impl<'a> FnCx<'a> {
             }
             Kind::Field { base, name } => {
                 let bty = self.concrete(core.node(*base).ty);
+                // In comptime VM mode, `Span` is an opaque `i64` handle: read `.file`/`.line`/`.col` via host intrinsics.
+                if lw.reuse
+                    && matches!(self.s.types.get(bty), Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.span)
+                {
+                    let Some(field_ir) = self.ir(lw, at, ty)? else {
+                        let _ = self.lower(lw, b, source, *base)?;
+                        return Ok(None);
+                    };
+                    let handle_val = self
+                        .lower(lw, b, source, *base)?
+                        .ok_or_else(|| self.not_yet(at, "Span base produced no handle"))?;
+                    let sym = match self.s.stores.identifiers().get(*name) {
+                        "file" => "__ct_span_file",
+                        "line" => "__ct_span_line",
+                        "col" => "__ct_span_col",
+                        _ => return Err(self.not_yet(at, "unknown Span field")),
+                    };
+                    let mut arg_tys: SmallVec<[Ty; 4]> = SmallVec::new();
+                    arg_tys.push(handle_val.ty());
+                    if lw.ct_host_decls.insert(std::borrow::Cow::Borrowed(sym)) {
+                        lw.pending_ct_hosts.push((std::borrow::Cow::Borrowed(sym), arg_tys, Some(field_ir)));
+                    }
+                    let res = b
+                        .op("func.call")
+                        .attr("callee", Attr::sym(sym))
+                        .operands(&[handle_val])
+                        .results(&[field_ir])
+                        .build();
+                    return Ok(res.iter().next().copied());
+                }
                 let (entity, h, args) = self.record(bty).ok_or_else(|| self.not_yet(at, "a member of a value that is no struct"))?;
                 // a `()` field: no run-time value to read
                 let Some(field_ir) = self.ir(lw, at, ty)? else {
@@ -699,7 +920,7 @@ impl<'a> FnCx<'a> {
                 };
                 if self.can_expr_ptr(*base) {
                     let bty = self.concrete(core.node(*base).ty);
-                    if let Ok(off) = crate::types::layout::Sizer::eager(self.s, self.stages)
+                    if let Ok(off) = self.sizer_self()
                         .keypath_byte_offset(bty, &[crate::comptime::value::KeyPathStep::TupleIndex(*index)])
                     {
                         let base_ptr = self.expr_ptr(lw, b, source, *base)?;
@@ -1101,7 +1322,7 @@ impl<'a> FnCx<'a> {
             }
             Kind::TypeInfoField { ty_node, field } => {
                 let target_ty = self.fold_type(*ty_node)?;
-                let layout = crate::types::layout::Sizer::eager(self.s, self.stages)
+                let layout = self.sizer_self()
                     .type_layout(target_ty)
                     .map_err(|e| match e {
                         crate::types::layout::SizeStop::Unsized(crate::types::layout::Unsized::Scalable, _) => {
@@ -1584,7 +1805,7 @@ impl<'a> FnCx<'a> {
                         });
                         values.push(self.coerce_some_fn_to_fn(lw, b, source, at, *v, target_ty, fn_ty)?);
                     } else if (arg_idx == 0 && self.s.is_view_receiver_by_ptr(f))
-                        || super::types::param_mode_by_ptr(self.s, self.stages, h, p_hdr.mode, target_ty)
+                        || super::types::param_mode_by_ptr(self.s, self.stages, h, p_hdr.mode, target_ty, self.comptime_vm)
                     {
                         if self.ir(lw, at, target_ty)?.is_none() {
                             continue;
@@ -1613,7 +1834,7 @@ impl<'a> FnCx<'a> {
         self.locate_core(b, source, id, at);
         let res_ty = self.concrete(core.node(id).ty);
         let res_ir = self.ir(lw, at, res_ty)?;
-        let returns_ptr = res_ir.is_some() && super::types::result_mode_by_ptr(self.s, self.stages, h, res_ty);
+        let returns_ptr = res_ir.is_some() && super::types::result_mode_by_ptr(self.s, self.stages, h, res_ty, self.comptime_vm);
         let result: SmallVec<[Ty; 1]> = if returns_ptr {
             smallvec::smallvec![b.ptr()]
         } else {
@@ -1932,7 +2153,7 @@ impl<'a> FnCx<'a> {
         if let Some(ty) = lw.empty_ty {
             return Ok(ty);
         }
-        let ty = crate::types::layout::Sizer::eager(self.s, self.stages)
+        let ty = self.sizer_self()
             .ir(self.s.types.unit())
             .map(Ty::from_ir)
             .map_err(|_| self.not_yet(n, "a `()` field"))?;
@@ -2184,7 +2405,7 @@ impl<'a> FnCx<'a> {
             Kind::Call { f, .. } => {
                 if let Some(Header::Function(h)) = self.s.entities.header(*f) {
                     let res_ty = self.concrete(node.ty);
-                    super::types::result_mode_by_ptr(self.s, self.stages, h, res_ty)
+                    super::types::result_mode_by_ptr(self.s, self.stages, h, res_ty, self.comptime_vm)
                 } else {
                     false
                 }
@@ -2244,7 +2465,7 @@ impl<'a> FnCx<'a> {
             Kind::Element { base, index } => {
                 let bty = self.concrete(core.node(*base).ty);
                 let base_ptr = self.expr_ptr(lw, b, source, *base)?;
-                let off = crate::types::layout::Sizer::eager(self.s, self.stages)
+                let off = self.sizer_self()
                     .keypath_byte_offset(bty, &[crate::comptime::value::KeyPathStep::TupleIndex(*index)])
                     .map_err(|_| self.not_yet(at, "tuple element offset"))?;
                 self.gep_byte_offset(b, at, base_ptr, off)
@@ -2414,7 +2635,7 @@ impl<'a> FnCx<'a> {
             Kind::Tuple(elems) => !elems.is_empty(),
             Kind::Array(elems) => {
                 !elems.is_empty()
-                    && crate::types::layout::Sizer::eager(self.s, self.stages)
+                    && self.sizer_self()
                         .type_layout(ty)
                         .is_ok_and(|l| l.size > 0)
             }
@@ -2473,6 +2694,12 @@ impl<'a> FnCx<'a> {
                     scan(core, *a, target, depth + 1) || scan(core, *b, target, depth + 1)
                 }
                 Kind::Int(_) | Kind::BigInt(_) | Kind::Real(_) | Kind::Bool(_) | Kind::Bytes(_) | Kind::Const(_) | Kind::Fold(_) | Kind::Unit => false,
+                Kind::TypeCmp { lhs, rhs, .. } => {
+                    scan(core, *lhs, target, depth + 1) || scan(core, *rhs, target, depth + 1)
+                }
+                Kind::CtBuiltin { args, .. } => {
+                    core.items(*args).iter().any(|&a| scan(core, a, target, depth + 1))
+                }
                 // Calls, derefs, loops, inline IR could read an escaping pointer or `inout` param.
                 _ => true,
             }
@@ -2528,7 +2755,7 @@ impl<'a> FnCx<'a> {
                 Ok(())
             }
             Kind::Tuple(elems) => {
-                let sizer = crate::types::layout::Sizer::eager(self.s, self.stages);
+                let sizer = self.sizer_self();
                 for (i, &e_id) in core.items(*elems).iter().enumerate() {
                     let ety = self.concrete(core.node(e_id).ty);
                     if self.ir(lw, at, ety)?.is_none() {
@@ -2555,7 +2782,7 @@ impl<'a> FnCx<'a> {
                     return Ok(());
                 }
                 let elem_ty = self.concrete(core.node(items[0]).ty);
-                let elem_layout = crate::types::layout::Sizer::eager(self.s, self.stages)
+                let elem_layout = self.sizer_self()
                     .type_layout(elem_ty)
                     .map_err(|_| self.not_yet(at, "array element stride for RLS"))?;
                 let elem_stride = elem_layout.size;
@@ -2728,7 +2955,7 @@ impl<'a> FnCx<'a> {
         }
         let steps: SmallVec<[crate::comptime::value::KeyPathStep; 4]> =
             fields.iter().map(|&f| crate::comptime::value::KeyPathStep::Field(f)).collect();
-        let off = crate::types::layout::Sizer::eager(self.s, self.stages)
+        let off = self.sizer_self()
             .keypath_byte_offset(root_ty, &steps)
             .map_err(|_| self.not_yet(at, "field offset for memory place"))?;
         self.gep_byte_offset(b, at, base_ptr, off)
@@ -3440,7 +3667,7 @@ impl<'a> FnCx<'a> {
         ) {
             return v;
         }
-        let sizer = crate::types::layout::Sizer::eager(self.s, self.stages);
+        let sizer = self.sizer_self();
         let hints = sizer.scalar_hints(ty, ir);
         let Some((lo_u, hi_u, bits)) = hints.range else {
             return v;

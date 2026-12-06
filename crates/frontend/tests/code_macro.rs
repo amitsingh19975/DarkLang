@@ -717,3 +717,124 @@ main :: fn(x: i32) -> i32 {
         Value::Int(42)
     );
 }
+
+#[test]
+fn diag_and_meta_report_execute_in_loops_on_dil_vm() {
+    let src = r#"
+use core.diag.{ Diag }
+use core.meta.{ report }
+
+emitLoop :: fn(n: i64) -> i64 {
+    d := Diag.warning("loop-built warning")
+        .code("VM001")
+    total := 0i64
+    i := 0i64
+    while i < n {
+        total = total + i
+        d = d.note("step note")
+        i = i + 1i64
+    }
+    d.emit()
+    report(.note, "vm meta note")
+    return total
+}
+
+VAL :: emitLoop(4i64)
+main :: fn() -> i64 {
+    return VAL
+}
+"#;
+    let (mut fe, consumer, file) = setup_with_mode(src, BuildMode::Debug);
+    assert!(matches!(
+        fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]),
+        Outcome::Done
+    ));
+    let main_entity: EntityId = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let ent = fe.session.entities.get(e);
+            ent.file == file
+                && matches!(ent.kind, EntityKind::Function(_))
+                && ent
+                    .name
+                    .is_some_and(|n| fe.session.stores.identifiers().get(n) == "main")
+        })
+        .expect("`main` function");
+    let prog = lower(&mut fe, &[main_entity]).expect("loop diag program must lower");
+    let report = consumer.take();
+    assert!(
+        report.contains("warning[VM001]: loop-built warning")
+            && report.matches("step note").count() == 4
+            && report.contains("note: vm meta note"),
+        "expected loop-built VM diagnostics with 4 loop notes, got:\n{report}"
+    );
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&prog.built).expect("vm load");
+    assert_eq!(vm.call(&prog.roots[0].1, &[]).expect("run"), Value::Int(6));
+}
+
+#[test]
+fn token_stream_and_token_execute_in_loops_on_dil_vm() {
+    let src = r#"
+use core.syntax.{ Token, TokenStream, TokenTree }
+
+countIdents :: fn(src: str) -> usize {
+    ts := TokenStream.lex(src)
+    trees := ts.trees()
+    acc := TokenStream.empty()
+    n := trees.len()
+    i := 0usize
+    idents := 0usize
+    while i < n {
+        match trees[i] {
+            .ident(t) => {
+                idents = idents + 1usize
+                acc = acc.push(.ident(t.withSemantic(.function)))
+            }
+            .group(.brace, body) => {
+                idents = idents + body.len()
+            }
+            _ => {}
+        }
+        i = i + 1usize
+    }
+    sems := acc.semanticTokens()
+    return idents + sems.len() + ts.comments().len()
+}
+
+TOTAL :: countIdents("// cmt\nfoo + bar { x y }")
+main :: fn() -> usize {
+    return TOTAL
+}
+"#;
+    // foo (ident) + bar (ident) + { x y } (2 trees) => idents = 4; sems = 2 (foo, bar); comments = 1 => 7
+    assert_eq!(
+        run_mode(src, BuildMode::Debug, &[]).expect("TokenStream VM loop must run"),
+        Value::Int(7)
+    );
+}
+
+#[test]
+fn code_macro_with_while_loop_and_quote_chaining_runs_on_dil_vm() {
+    let src = r#"
+repeatAdd :: fn(expr: Code, times: i64) -> Code {
+    acc := #code { 0i64 }
+    i := 0i64
+    while i < times {
+        acc = #code { (#insert(acc)) + (#insert(expr)) }
+        i = i + 1i64
+    }
+    return acc
+}
+
+main :: fn(x: i64) -> i64 {
+    return repeatAdd(x + 1i64, 4i64)
+}
+"#;
+    // (10 + 1) repeated 4 times = 44
+    assert_eq!(
+        run_mode(src, BuildMode::Debug, &[Value::Int(10)]).expect("Code macro VM loop must run"),
+        Value::Int(44)
+    );
+}

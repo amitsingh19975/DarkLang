@@ -143,6 +143,8 @@ pub struct Entities {
     /// Each instance's generic function and arguments, and each made instance by them.
     instances: dark_lang_adt::map::ConcurrentMap<EntityId, std::sync::Arc<InstanceOf>>,
     instance_by: dark_lang_adt::map::ConcurrentMap<InstanceOf, EntityId>,
+    /// Serializes `stages.add_entity()` + `self.push()` so parallel workers can create generic instances safely.
+    create_lock: std::sync::Mutex<()>,
 }
 
 /// What an instance is: its generic function, the binders' types (one per parameter, none for one no binder takes),
@@ -211,6 +213,28 @@ impl Entities {
         self.instance_by.insert(of.clone(), e);
         self.instances.insert(e, std::sync::Arc::new(of));
         self.has_instances.store(true, Ordering::Release);
+    }
+
+    /// Looks up or atomically creates a concrete generic `EntityKind::Instance` entity for `of`.
+    /// Safe to call concurrently from parallel worker threads.
+    pub(crate) fn get_or_create_instance(
+        &self,
+        stages: &crate::units::Stages,
+        of: InstanceOf,
+        template: Entity,
+    ) -> EntityId {
+        if let Some(e) = self.instance(&of) {
+            return e;
+        }
+        let _guard = self.create_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = self.instance(&of) {
+            return e;
+        }
+        let id = stages.add_entity();
+        self.push(id, Entity { kind: EntityKind::Instance, ..template });
+        self.add_instance(id, of);
+        stages.advance(stages.key(crate::units::UnitId::Entity(id), crate::units::EntityStage::Declared));
+        id
     }
 
     /// Whether any `Comptime` (`#run` / computed attribute arg) entity has been declared in this session.

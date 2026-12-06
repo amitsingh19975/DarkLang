@@ -286,10 +286,18 @@ impl<'a> Checker<'a> {
         let entity = self.s.entities.get(e);
         match entity.kind {
             // a type, as a value of `type` (`typeInfo(Point)`, `sizeOf(u8)`)
-            EntityKind::Struct | EntityKind::Enum | EntityKind::Union | EntityKind::Trait => Ok(Val::Typed(self.s.types.type_type())),
+            EntityKind::Struct | EntityKind::Enum | EntityKind::Union | EntityKind::Trait => {
+                let ty = self.s.types.type_type();
+                self.side.set(n, NodeState::Done, Some(ty));
+                Ok(Val::Typed(ty))
+            }
             EntityKind::Constant | EntityKind::Variable => match self.header(e)? {
                 Header::Constant(CtValue::Int(i)) => Ok(Val::Int(*i)),
-                Header::Constant(CtValue::Type(_)) => Ok(Val::Typed(self.s.types.type_type())),
+                Header::Constant(CtValue::Type(_)) => {
+                    let ty = self.s.types.type_type();
+                    self.side.set(n, NodeState::Done, Some(ty));
+                    Ok(Val::Typed(ty))
+                }
                 Header::Constant(CtValue::Bool(_)) => {
                     let ty = self.default_type(DefaultType::Bool)?;
                     self.side.set(n, NodeState::Done, Some(ty));
@@ -2103,7 +2111,11 @@ impl<'a> Checker<'a> {
             folder.try_ident_resolver(&env, n, id)
         };
         match res {
-            Ok(Some(CtValue::Type(_))) => Ok(Some(Val::Typed(self.s.types.type_type()))),
+            Ok(Some(CtValue::Type(_))) => {
+                let ty = self.s.types.type_type();
+                self.side.set(n, NodeState::Done, Some(ty));
+                Ok(Some(Val::Typed(ty)))
+            }
             Ok(Some(CtValue::Int(i))) => Ok(Some(Val::Int(i))),
             Ok(Some(CtValue::Bool(_))) => {
                 let ty = self.default_type(DefaultType::Bool)?;

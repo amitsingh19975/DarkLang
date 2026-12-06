@@ -45,21 +45,26 @@ impl<'a> FnCx<'a> {
 
     /// True when `ty` is a non-pinned, non-C-repr all-compile-time zero-sized struct erased at runtime.
     fn is_erased_zst(&self, ty: TypeId) -> bool {
-        let Type::Nominal { entity, .. } = self.s.types.get(ty) else {
-            return false;
-        };
-        if self.s.entities.get(*entity).kind != EntityKind::Struct
-            || crate::types::header::is_pinned(self.s, ty)
-        {
-            return false;
+        is_erased_zst(self.s, ty)
+    }
+
+    /// Sizer for this lowering session (`Sizer::eager_comptime` in comptime VM mode so `type` and opaque handles size as `i64`).
+    #[inline]
+    pub(super) fn sizer(&self, lw: &Lowerer) -> Sizer<'a> {
+        if lw.reuse {
+            Sizer::eager_comptime(self.s, self.stages)
+        } else {
+            Sizer::eager(self.s, self.stages)
         }
-        matches!(
-            self.s.entities.header(*entity),
-            Some(Header::Record(h))
-                if h.repr.is_empty()
-                    && h.splices.is_empty()
-                    && h.fields.iter().all(|f| f.compile_time)
-        )
+    }
+
+    #[inline]
+    pub(super) fn sizer_self(&self) -> Sizer<'a> {
+        if self.comptime_vm {
+            Sizer::eager_comptime(self.s, self.stages)
+        } else {
+            Sizer::eager(self.s, self.stages)
+        }
     }
 
     /// The IR type of `ty` in this instance; none for `()` and `never` (no value). Cached in `lw.ir_types`.
@@ -76,6 +81,13 @@ impl<'a> FnCx<'a> {
                 lw.ir_types.insert(ty, None);
                 return Ok(None);
             }
+            Type::Type if lw.reuse => {
+                let res = Some(Ty::from_ir(
+                    self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Integer(64)),
+                ));
+                lw.ir_types.insert(ty, res);
+                return Ok(res);
+            }
             Type::SomeFn { .. } => {
                 let sf = lw.resolve_some_fn(self.s, self.stages, ty)?;
                 return Ok(sf.env_ty);
@@ -89,7 +101,7 @@ impl<'a> FnCx<'a> {
             }
             _ => {}
         }
-        let sizer = Sizer::eager(self.s, self.stages);
+        let sizer = self.sizer(lw);
         match sizer.ir(ty) {
             Ok(ir) => {
                 let res = Some(Ty::from_ir(ir));
@@ -126,6 +138,12 @@ impl<'a> FnCx<'a> {
                 Type::Unit | Type::Never => {
                     lw.ir_types.insert(ty, None);
                 }
+                Type::Type if lw.reuse => {
+                    let res = Some(Ty::from_ir(
+                        self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Integer(64)),
+                    ));
+                    lw.ir_types.insert(ty, res);
+                }
                 Type::SomeFn { .. } => {
                     let _ = lw.resolve_some_fn(self.s, self.stages, ty);
                 }
@@ -133,7 +151,7 @@ impl<'a> FnCx<'a> {
                     lw.ir_types.insert(ty, None);
                 }
                 Type::Deferred | Type::Param { .. } | Type::Dependent { .. } => {}
-                _ => match Sizer::eager(self.s, self.stages).ir(ty) {
+                _ => match self.sizer(lw).ir(ty) {
                     Ok(ir) => {
                         lw.ir_types.insert(ty, Some(Ty::from_ir(ir)));
                     }
@@ -191,7 +209,7 @@ impl<'a> FnCx<'a> {
     /// `@pinned` types ALWAYS pass by pointer; scalars, SIMD vectors, pointers, and aggregates `<= 16 B` pass by SSA value;
     /// aggregates `> 16 B` pass by `!llvm.ptr`.
     pub(super) fn type_pass_by_ptr(&self, ty: TypeId) -> bool {
-        type_pass_by_ptr_with(self.s, self.stages, ty)
+        type_pass_by_ptr_with(self.s, self.stages, ty, self.comptime_vm)
     }
 
     /// Whether parameter `i` of `self.h` is passed by `!llvm.ptr`:
@@ -210,7 +228,7 @@ impl<'a> FnCx<'a> {
             return true;
         }
         let Ok(ty) = self.solve(p.ty, i as usize) else { return false };
-        param_mode_by_ptr(self.s, self.stages, self.h, p.mode, ty)
+        param_mode_by_ptr(self.s, self.stages, self.h, p.mode, ty, self.comptime_vm)
     }
 
     /// Whether this function returns a borrowed `!llvm.ptr` projection (`-> inout T`, or `-> in T` when `T` passes by pointer).
@@ -220,7 +238,7 @@ impl<'a> FnCx<'a> {
         }
         let Some(r) = self.h.result else { return false };
         let Ok(ty) = self.solve(r, self.h.params.len()) else { return false };
-        result_mode_by_ptr(self.s, self.stages, self.h, ty)
+        result_mode_by_ptr(self.s, self.stages, self.h, ty, self.comptime_vm)
     }
 
     /// Builds a positional `struct<reorder, 0: T0, 1: T1, ...>` DIL type (used for closure env structs and fat fn pairs).
@@ -269,7 +287,7 @@ impl<'a> FnCx<'a> {
         use crate::types::header::Mode;
         use dark_lang_dil::builder::prelude::Attr;
         let returns_ptr = self.returns_ptr();
-        let sizer = Sizer::eager(self.s, self.stages);
+        let sizer = self.sizer_self();
         let mut entries: Vec<Attr> = Vec::new();
         let mut any = false;
         for (i, (p, t)) in self.h.params.iter().zip(params.iter()).enumerate() {
@@ -389,7 +407,7 @@ impl<'a> FnCx<'a> {
             let mut attrs = vec![("nonnull", Attr::Unit), ("noundef", Attr::Unit)];
             if let Some(res_raw) = self.h.result
                 && let Ok(rty) = self.solve(res_raw, self.h.params.len())
-                && let Ok(layout) = Sizer::eager(self.s, self.stages).type_layout(rty)
+                && let Ok(layout) = self.sizer_self().type_layout(rty)
             {
                 let i64_ty = Ty::from_ir(self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Integer(64)));
                 if layout.size > 0 {
@@ -402,7 +420,7 @@ impl<'a> FnCx<'a> {
             return Some(Attr::List(vec![Attr::dict(attrs)]));
         }
         let rty = self.solve(self.h.result?, self.h.params.len()).ok()?;
-        let sizer = Sizer::eager(self.s, self.stages);
+        let sizer = self.sizer_self();
         let hints = sizer.scalar_hints(rty, ir_ty.ir());
         let mut attrs: Vec<(&str, Attr)> = Vec::new();
         if let Some((lo_u, hi_u, bits)) = hints.range {
@@ -494,7 +512,7 @@ impl<'a> FnCx<'a> {
             Some(r) => {
                 let ty = self.solve(r, self.h.params.len())?;
                 let ir = self.ir(lw, at, ty)?;
-                if ir.is_some() && result_mode_by_ptr(self.s, self.stages, self.h, ty) {
+                if ir.is_some() && result_mode_by_ptr(self.s, self.stages, self.h, ty, self.comptime_vm) {
                     let ctx = self.s.vm.context();
                     return Ok(Some(Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Ptr))));
                 }
@@ -622,7 +640,12 @@ impl<'a> FnCx<'a> {
 }
 
 /// Free helper: whether a concrete value of type `ty` uses pass-by-`!llvm.ptr` ABI for `in` / `move` / `-> in`.
-pub(super) fn type_pass_by_ptr_with(s: &crate::session::Session, stages: &crate::units::Stages, ty: TypeId) -> bool {
+pub(super) fn type_pass_by_ptr_with(
+    s: &crate::session::Session,
+    stages: &crate::units::Stages,
+    ty: TypeId,
+    comptime_vm: bool,
+) -> bool {
     if crate::types::header::is_pinned(s, ty) {
         return true;
     }
@@ -640,16 +663,25 @@ pub(super) fn type_pass_by_ptr_with(s: &crate::session::Session, stages: &crate:
             | Type::SomeFn { .. }
             | Type::Unit
             | Type::Never
+            | Type::Type
             | Type::Error
             | Type::Param { .. }
             | Type::Dependent { .. }
     ) {
         return false;
     }
+    // Opaque comptime handles (`Diag`, `Code`, `TokenStream`, `Token`, `Span`, `Loc`, `Schema`, `CtVal`) are 8-byte `i64`s in VM mode.
+    if comptime_vm && crate::types::layout::is_ct_handle_type(s, ty) {
+        return false;
+    }
     // `Slice(T)`, `str`, and any `@repr(transparent)` wrapper around `memref<?xT>` pass directly as
     // SSA `memref<?xT>` so DIL's `mem_opt`/`licm`/`sroa` see the memref in function signatures
     // without `!llvm.ptr` indirection or 40-byte stack spills.
-    let sizer = crate::types::layout::Sizer::eager(s, stages);
+    let sizer = if comptime_vm {
+        crate::types::layout::Sizer::eager_comptime(s, stages)
+    } else {
+        crate::types::layout::Sizer::eager(s, stages)
+    };
     if let Ok(ir) = sizer.ir(ty)
         && matches!(
             s.vm.context().get_type(ir.base()),
@@ -663,13 +695,34 @@ pub(super) fn type_pass_by_ptr_with(s: &crate::session::Session, stages: &crate:
         .is_ok_and(|l| l.size > FnCx::BY_PTR_THRESHOLD)
 }
 
+/// True when `ty` is a non-pinned, non-C-repr all-compile-time zero-sized struct erased at runtime.
+pub(crate) fn is_erased_zst(s: &crate::session::Session, ty: TypeId) -> bool {
+    let Type::Nominal { entity, .. } = s.types.get(ty) else {
+        return false;
+    };
+    if s.entities.get(*entity).kind != EntityKind::Struct
+        || crate::types::header::is_pinned(s, ty)
+    {
+        return false;
+    }
+    matches!(
+        s.entities.header(*entity),
+        Some(Header::Record(h))
+            if h.variant.is_none()
+                && h.repr.is_empty()
+                && h.splices.is_empty()
+                && h.fields.iter().all(|f| f.compile_time)
+    )
+}
+
 /// Free helper: whether a parameter with `mode` and concrete type `ty` on function `h` passes by `!llvm.ptr`.
-pub(super) fn param_mode_by_ptr(
+pub(crate) fn param_mode_by_ptr(
     s: &crate::session::Session,
     stages: &crate::units::Stages,
     h: &crate::types::header::FnHeader,
     mode: crate::types::header::Mode,
     ty: TypeId,
+    comptime_vm: bool,
 ) -> bool {
     use crate::types::header::Mode;
     match mode {
@@ -680,19 +733,20 @@ pub(super) fn param_mode_by_ptr(
             } else if FnCx::uses_c_abi(h) {
                 false
             } else {
-                type_pass_by_ptr_with(s, stages, ty)
+                type_pass_by_ptr_with(s, stages, ty, comptime_vm)
             }
         }
-        Mode::Move => !FnCx::uses_c_abi(h) && type_pass_by_ptr_with(s, stages, ty),
+        Mode::Move => !FnCx::uses_c_abi(h) && type_pass_by_ptr_with(s, stages, ty, comptime_vm),
     }
 }
 
 /// Free helper: whether function `h` with concrete return type `ty` returns a borrowed `!llvm.ptr` projection.
-pub(super) fn result_mode_by_ptr(
+pub(crate) fn result_mode_by_ptr(
     s: &crate::session::Session,
     stages: &crate::units::Stages,
     h: &crate::types::header::FnHeader,
     ty: TypeId,
+    comptime_vm: bool,
 ) -> bool {
     use crate::types::header::Mode;
     if FnCx::uses_c_abi(h) {
@@ -700,7 +754,7 @@ pub(super) fn result_mode_by_ptr(
     }
     match h.result_mode {
         Mode::Inout => true,
-        Mode::In => type_pass_by_ptr_with(s, stages, ty),
+        Mode::In => type_pass_by_ptr_with(s, stages, ty, comptime_vm),
         _ => false,
     }
 }

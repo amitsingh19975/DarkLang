@@ -498,14 +498,14 @@ impl PanicSite {
     }
 }
 
-static SITES: parking_lot::Mutex<Vec<std::sync::Arc<PanicSite>>> =
-    parking_lot::Mutex::new(Vec::new());
+static SITES: std::sync::OnceLock<dark_lang_adt::map::AppendVec<std::sync::Arc<PanicSite>>> =
+    std::sync::OnceLock::new();
 
 /// Keeps a site and returns the number the compiled code passes for it.
 pub fn register_panic(site: PanicSite) -> usize {
-    let mut sites = SITES.lock();
-    sites.push(std::sync::Arc::new(site));
-    sites.len() - 1
+    SITES
+        .get_or_init(Default::default)
+        .push(std::sync::Arc::new(site))
 }
 
 /// `__internal_dark_panic(site, words, count)`: native code reached a `cf.panic`. `words` is an array of `count` 64-bit words on its stack: the bits of the
@@ -517,7 +517,7 @@ pub unsafe extern "C" fn native_panic(site: u64, words: *const u64, count: u64) 
     } else {
         unsafe { std::slice::from_raw_parts(words, count as usize) }.to_vec()
     };
-    let found = SITES.lock().get(site as usize).cloned();
+    let found = SITES.get().and_then(|s| s.get(site as usize)).cloned();
     let Some(found) = found else {
         super::heap::trap("cf.panic reached", -1)
     };

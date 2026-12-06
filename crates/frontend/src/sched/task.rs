@@ -846,6 +846,32 @@ impl RunTask {
 
     fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
         let e = self.entity;
+        let entity = *s.entities.get(e);
+        // On-demand lowering and VM loading for plain functions and concrete generic instances called at comptime.
+        if matches!(entity.kind, EntityKind::Function(_) | EntityKind::Instance) {
+            let desugared = cx.stages().key(UnitId::Entity(e), EntityStage::Desugared);
+            match cx.need(desugared) {
+                Need::Ready => {}
+                Need::Wait => return Step::wait(desugared),
+                Need::Failed => return Step::Fail,
+            }
+            let lower = self.lower.get_or_insert_with(|| Box::new(crate::lower::LowerSession::new(&[e], true)));
+            let program = match lower.step(s, cx.stages()) {
+                Ok(p) => p,
+                Err(crate::lower::LowerStop::Need(keys)) => return Step::Wait(keys.into_iter().collect()),
+                Err(crate::lower::LowerStop::Fail(_)) => return Step::Fail,
+            };
+            self.lower = None;
+            let name = program.roots[0].1.clone();
+            s.vm_epoch += 1;
+            match crate::comptime::run::load_fn(s, e, std::sync::Arc::new(program.built), name) {
+                Ok(_) => {
+                    cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Runnable));
+                    return Step::Done;
+                }
+                Err(_) => return Step::Fail,
+            }
+        }
         let body = cx.stages().key(UnitId::Entity(e), EntityStage::Body);
         match cx.need(body) {
             Need::Ready => {}
@@ -853,7 +879,6 @@ impl RunTask {
             Need::Failed => return Step::Fail,
         }
         // its expression didn't check: that is reported, and there is nothing to run
-        let entity = *s.entities.get(e);
         if s.sides.get(&entity.file).is_none_or(|side| side.state(entity.node) != crate::check::side::NodeState::Done) {
             return Step::Fail;
         }
@@ -877,6 +902,7 @@ impl RunTask {
         self.lower = None;
         let name = program.roots[0].1.clone();
         s.comptime_runs += 1;
+        s.vm_epoch += 1;
         match crate::comptime::run::run(s, cx.stages(), e, &program.built, &name) {
             Ok(ran) => {
                 if let Some(k) = key

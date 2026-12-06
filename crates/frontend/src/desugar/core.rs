@@ -69,6 +69,22 @@ pub struct ClosureBody {
     pub body: Body,
 }
 
+/// Desugared `#code { ... #insert(expr) ... }` quote for comptime DIL VM execution.
+pub struct CtQuoteData {
+    pub file: FileId,
+    pub body: NodeId,
+    /// Top-level `#insert(expr)` splices: `(insert_cst_node, expr_core_id, expr_ty)`.
+    pub splices: Box<[(NodeId, CoreId, TypeId)]>,
+}
+
+/// Desugared interpolated string `f"prefix {expr} suffix"` for comptime DIL VM execution.
+pub struct CtInterpData {
+    pub file: FileId,
+    pub node: NodeId,
+    /// Desugared placeholder expressions in order: `(expr_core_id, expr_ty)`.
+    pub args: Box<[(CoreId, TypeId)]>,
+}
+
 /// A function's core body.
 pub struct Body {
     pub file: FileId,
@@ -84,6 +100,10 @@ pub struct Body {
     pub exp_locs: Vec<(CoreId, ExpansionRange)>,
     /// Lambda-lifted closures defined inside this body, indexed by [`Kind::MakeClosure`].
     pub closures: Vec<ClosureBody>,
+    /// Compile-time `#code { ... }` quotes, indexed by [`Kind::CtQuote`].
+    pub ct_quotes: Vec<CtQuoteData>,
+    /// Compile-time interpolated strings `f"..."`, indexed by [`Kind::CtInterp`].
+    pub ct_interps: Vec<CtInterpData>,
     /// Local compile-time constants declared in this body: `(name, value_node, ty)`.
     pub local_consts: Box<[(IdentifierId, NodeId, TypeId)]>,
     /// The body: a `Block` that returns with `Return`, or a `Return` of the value (an expression body, a computed one).
@@ -212,6 +232,50 @@ pub enum AssertLabel {
     Text { loc: CtSpanLoc, text: Arc<str> },
 }
 
+/// Compile-time `type` builtin operation lowered to a zero-FFI DIL VM host call (`@__ct_*`) in comptime VM mode.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CtBuiltinOp {
+    IntIs,
+    IntBase,
+    IntSpec,
+    IntMake,
+    FloatIs,
+    FloatSpec,
+    FloatMake,
+    MaskIs,
+    MaskLanes,
+    MaskScalable,
+    MaskMake,
+    IndexMake,
+    ArrayMake,
+    PtrMake,
+    MemrefMake,
+    NeverMake,
+}
+
+impl CtBuiltinOp {
+    pub const fn host_symbol(self) -> &'static str {
+        match self {
+            CtBuiltinOp::IntIs => "__ct_int_is",
+            CtBuiltinOp::IntBase => "__ct_int_base",
+            CtBuiltinOp::IntSpec => "__ct_int_spec",
+            CtBuiltinOp::IntMake => "__ct_int_make",
+            CtBuiltinOp::FloatIs => "__ct_float_is",
+            CtBuiltinOp::FloatSpec => "__ct_float_spec",
+            CtBuiltinOp::FloatMake => "__ct_float_make",
+            CtBuiltinOp::MaskIs => "__ct_mask_is",
+            CtBuiltinOp::MaskLanes => "__ct_mask_lanes",
+            CtBuiltinOp::MaskScalable => "__ct_mask_scalable",
+            CtBuiltinOp::MaskMake => "__ct_mask_make",
+            CtBuiltinOp::IndexMake => "__ct_index_make",
+            CtBuiltinOp::ArrayMake => "__ct_array_make",
+            CtBuiltinOp::PtrMake => "__ct_ptr_make",
+            CtBuiltinOp::MemrefMake => "__ct_memref_make",
+            CtBuiltinOp::NeverMake => "__ct_never_make",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Kind {
     /// `()`: no run-time value.
@@ -226,6 +290,14 @@ pub enum Kind {
     Const(CtValue),
     /// An expression known at compile time per instance (`intSpec(a.Type).bits`): folded with the instance's bindings.
     Fold(NodeId),
+    /// Compile-time `type == type` or `type != type` comparison (lowers to `arith.cmpi` on `i64` in comptime VM mode).
+    TypeCmp { lhs: CoreId, rhs: CoreId, eq: bool },
+    /// Compile-time `builtin.{integer,float,mask,index,array,ptr,memref,never}.*` call lowered to `@__ct_*` host call.
+    CtBuiltin { op: CtBuiltinOp, args: CoreRange },
+    /// Compile-time `#code { ... }` quote (`Body.ct_quotes[idx]`) lowered to a zero-FFI host call in comptime VM mode.
+    CtQuote(u32),
+    /// Compile-time interpolated string `f"..."` (`Body.ct_interps[idx]`) lowered to a zero-FFI host call in comptime VM mode.
+    CtInterp(u32),
     /// Bytes as a `Slice(u8)`: a read-only global.
     Bytes(Arc<[u8]>),
     Local(LocalId),

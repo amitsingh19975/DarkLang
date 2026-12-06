@@ -235,7 +235,48 @@ pub struct Sizer<'a> {
     /// Lowering's: a declaration not `Sized` yet is laid out from its header here instead of waited for (every type
     /// lowering meets is checked), as deep as `depth` allows (a struct that holds itself never ends).
     eager: bool,
+    /// Comptime VM lowering mode (`Lowerer::reuse == true`): `Type::Type` and opaque comptime handle types
+    /// (`Diag`, `Code`, `TokenStream`, `Token`, `Span`, `Loc`, `Schema`, `CtVal`, fieldless `struct.comptime`/`.opaque`)
+    /// lay out as 8-byte `i64` handles, and field-bearing `struct.comptime` / `enum.comptime` are sized normally.
+    comptime_vm: bool,
     depth: std::cell::Cell<u32>,
+}
+
+/// Returns `true` when nominal entity `e` is represented as an opaque `i64` handle inside the comptime DIL VM.
+pub fn is_ct_handle_entity(s: &Session, e: EntityId) -> bool {
+    let wk = &s.well_known;
+    if [
+        wk.code,
+        wk.diag.diag,
+        wk.token_stream.stream,
+        wk.token_stream.token,
+        wk.span,
+        wk.loc,
+        wk.schema.schema,
+        wk.schema.ct_val,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|id| id == e)
+    {
+        return true;
+    }
+    if s.entities.get(e).kind != EntityKind::Struct {
+        return false;
+    }
+    let c = &s.common;
+    matches!(
+        s.entities.header(e),
+        Some(Header::Record(h))
+            if h.fields.is_empty()
+                && h.splices.is_empty()
+                && (h.variant == Some(c.comptime) || h.variant == Some(c.opaque))
+    )
+}
+
+/// Returns `true` when `ty` is represented as an opaque `i64` handle inside the comptime DIL VM.
+pub fn is_ct_handle_type(s: &Session, ty: TypeId) -> bool {
+    matches!(s.types.get(ty), Type::Nominal { entity, .. } if is_ct_handle_entity(s, *entity))
 }
 
 impl<'a> Sizer<'a> {
@@ -246,6 +287,7 @@ impl<'a> Sizer<'a> {
             ctx: s.vm.context(),
             rules: s.rules,
             eager: false,
+            comptime_vm: false,
             depth: std::cell::Cell::new(0),
         }
     }
@@ -253,6 +295,11 @@ impl<'a> Sizer<'a> {
     /// A sizer that lays out what isn't `Sized` yet from its header (lowering's, see `eager`).
     pub fn eager(s: &'a Session, stages: &'a Stages) -> Self {
         Sizer { eager: true, ..Sizer::new(s, stages) }
+    }
+
+    /// Eager sizer for comptime DIL VM lowering (`Type::Type` and opaque comptime handle types -> `i64`).
+    pub fn eager_comptime(s: &'a Session, stages: &'a Stages) -> Self {
+        Sizer { eager: true, comptime_vm: true, ..Sizer::new(s, stages) }
     }
 
     /// Builds the DIL IR type of declared entity `e` instantiated with `args`, allowing register-only
@@ -293,10 +340,13 @@ impl<'a> Sizer<'a> {
                     return Err(SizeStop::Unsized(Unsized::Generic, None));
                 }
                 let has = |w: IdentifierId| h.repr.contains(&w);
-                if h.variant == Some(c.comptime) {
+                if self.comptime_vm && is_ct_handle_entity(self.s, e) {
+                    return Ok(self.ctx.intern_type(Ir::Integer(64)));
+                }
+                if h.variant == Some(c.comptime) && !self.comptime_vm {
                     return Err(SizeStop::Unsized(Unsized::CompileTime, None));
                 }
-                if h.variant == Some(c.opaque) {
+                if h.variant == Some(c.opaque) && !self.comptime_vm {
                     return Err(SizeStop::Unsized(Unsized::Opaque, None));
                 }
                 let resolved_fields = match self.s.resolve_record_fields_cached(self.stages, e, args, h) {
@@ -409,10 +459,14 @@ impl<'a> Sizer<'a> {
                     return Err(SizeStop::Unsized(Unsized::Generic, None));
                 }
                 let has = |w: IdentifierId| h.repr.contains(&w);
-                if h.variant == Some(c.comptime) {
+                if self.comptime_vm && is_ct_handle_entity(self.s, e) {
+                    let i64_ir = self.ctx.intern_type(Ir::Integer(64));
+                    return self.of(i64_ir, None);
+                }
+                if h.variant == Some(c.comptime) && !self.comptime_vm {
                     return Err(SizeStop::Unsized(Unsized::CompileTime, None));
                 }
-                if h.variant == Some(c.opaque) {
+                if h.variant == Some(c.opaque) && !self.comptime_vm {
                     return Err(SizeStop::Unsized(Unsized::Opaque, None));
                 }
                 let resolved_fields = match self.s.resolve_record_fields_cached(self.stages, e, args, h) {
@@ -564,6 +618,17 @@ impl<'a> Sizer<'a> {
                 ctx.intern_type(Ir::Array { elem, len: Dim::Fixed(len) })
             }
             Type::Nominal { entity, args } if args.is_empty() => {
+                if self.comptime_vm {
+                    if is_ct_handle_entity(self.s, *entity) {
+                        return Ok(self.ctx.intern_type(Ir::Integer(64)));
+                    }
+                    let key = self.stages.key(UnitId::Entity(*entity), EntityStage::Header);
+                    return match self.stages.status(key) {
+                        (true, _) => self.ir_instance(*entity, &[]),
+                        (false, true) => Err(SizeStop::Unsized(Unsized::Error, None)),
+                        (false, false) => Err(SizeStop::Wait(key)),
+                    };
+                }
                 let key = self.stages.key(UnitId::Entity(*entity), EntityStage::Sized);
                 match self.stages.status(key) {
                     (true, _) => match self.s.entities.layout(*entity) {
@@ -578,6 +643,9 @@ impl<'a> Sizer<'a> {
             }
             // an instance (`Slice(u8)`, `Option(Simd(f32))`): its declaration's IR type with the arguments put in
             Type::Nominal { entity, args } => {
+                if self.comptime_vm && is_ct_handle_entity(self.s, *entity) {
+                    return Ok(self.ctx.intern_type(Ir::Integer(64)));
+                }
                 let key = self.stages.key(UnitId::Entity(*entity), EntityStage::Header);
                 match self.stages.status(key) {
                     (true, _) => self.ir_instance(*entity, args)?,
@@ -588,6 +656,7 @@ impl<'a> Sizer<'a> {
             Type::Param { .. } | Type::Dependent { .. } | Type::Deferred => {
                 return Err(SizeStop::Unsized(Unsized::Generic, None));
             }
+            Type::Type if self.comptime_vm => self.ctx.intern_type(Ir::Integer(64)),
             Type::Type => return Err(SizeStop::Unsized(Unsized::CompileTime, None)),
             Type::Error => return Err(SizeStop::Unsized(Unsized::Error, None)),
         };
@@ -1182,6 +1251,9 @@ impl<'a> Sizer<'a> {
                 }))
             }
             Type::Nominal { entity, args } => {
+                if self.comptime_vm && is_ct_handle_entity(self.s, entity) {
+                    return Ok(None);
+                }
                 let kind = self.s.entities.get(entity).kind;
                 let header = match self.s.entities.header(entity) {
                     Some(h) => h,
@@ -1525,6 +1597,9 @@ impl<'a> Sizer<'a> {
                 ScalarHints { range: None, nonnull: false, noundef: matches!(ir_kind, Some(Ir::Float(_))) }
             }
             Type::Nominal { entity, args } => {
+                if self.comptime_vm && is_ct_handle_entity(self.s, entity) {
+                    return ScalarHints::default();
+                }
                 let kind = self.s.entities.get(entity).kind;
                 let Some(header) = self.s.entities.header(entity) else {
                     return ScalarHints::default();

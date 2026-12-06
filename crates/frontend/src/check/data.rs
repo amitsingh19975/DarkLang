@@ -797,6 +797,14 @@ impl<'a> Checker<'a> {
         {
             return true;
         }
+        if self.header.is_code_fn()
+            && matches!(
+                wk.default_string.and_then(|e| self.s.entities.header(e)),
+                Some(Header::Constant(crate::comptime::value::CtValue::Type(t))) if *t == ty
+            )
+        {
+            return true;
+        }
         matches!(
             wk.default_interp.and_then(|e| self.s.entities.header(e)),
             Some(Header::Constant(crate::comptime::value::CtValue::Type(t))) if *t == ty
