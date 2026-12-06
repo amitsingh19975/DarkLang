@@ -20,6 +20,7 @@ const CORE_FILES: &[&str] = &[
     "syntax.dk",
     "base.dk",
     "int.dk",
+    "float.dk",
     "ops.dk",
     "index.dk",
     "ptr.dk",

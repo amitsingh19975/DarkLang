@@ -306,7 +306,10 @@ impl<'a> FnCx<'a> {
         self.locate_core(b, source, id, at);
         match &node.kind {
             Kind::Unit => Ok(None),
-            Kind::Int(v) => Ok(self.ir(lw, at, ty)?.map(|t| b.const_int(t, *v))),
+            Kind::Int(v) => Ok(self.ir(lw, at, ty)?.map(|t| match self.s.types.get(self.concrete(ty)) {
+                Type::Float { .. } => b.const_float(t, *v as f64),
+                _ => b.const_int(t, *v),
+            })),
             Kind::BigInt(n) => self.big_int(lw, b, *n, ty),
             Kind::Real(n) => self.real(lw, b, *n, ty),
             Kind::Bool(v) => Ok(Some(b.const_bool(*v))),
@@ -1290,8 +1293,15 @@ impl<'a> FnCx<'a> {
             _ => return Err(self.not_yet(n, "a wide integer literal")),
         };
         let mag = self.tokens.value_store.get_int(&self.tokens.get_int_literal(at));
-        Ok(self.ir(lw, n, ty)?.map(|t| {
-            if neg { b.const_int(t, -mag.clone()) } else { b.const_int(t, mag) }
+        let concrete_ty = self.concrete(ty);
+        Ok(self.ir(lw, n, ty)?.map(|t| match self.s.types.get(concrete_ty) {
+            Type::Float { .. } => {
+                let v = mag.to_f64();
+                b.const_float(t, if neg { -v } else { v })
+            }
+            _ => {
+                if neg { b.const_int(t, -mag.clone()) } else { b.const_int(t, mag) }
+            }
         }))
     }
 

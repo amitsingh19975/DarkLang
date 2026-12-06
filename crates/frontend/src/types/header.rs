@@ -536,12 +536,19 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
                 f.generic = true;
             }
             let folded = f.fold(&env, tree.child(n, 3));
+            let const_ty = f.last_expr_ty;
             f.generic = prev_generic;
             let value = match folded {
                 Err(Stop::Generic) => CtValue::Type(f.s.types.deferred()),
                 Err(Stop::Failed) => CtValue::Type(f.s.types.error()),
                 other => other?,
             };
+            if matches!(value, CtValue::Float(_) | CtValue::Float128(_))
+                && let Some(ty) = const_ty
+                && matches!(f.s.types.get(ty), Type::Float { .. })
+            {
+                f.s.entities.set_const_type(e, ty);
+            }
             Ok(Header::Constant(value))
         }
         EntityKind::Variable => {

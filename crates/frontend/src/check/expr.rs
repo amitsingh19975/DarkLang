@@ -285,8 +285,11 @@ impl<'a> Checker<'a> {
                     self.side.set(n, NodeState::Done, Some(ty));
                     Ok(Val::Typed(ty))
                 }
-                Header::Constant(CtValue::Float(_)) => {
-                    let ty = self.default_type(DefaultType::Float)?;
+                Header::Constant(CtValue::Float(_) | CtValue::Float128(_)) => {
+                    let ty = match self.s.entities.const_type(e) {
+                        Some(t) => t,
+                        None => self.default_type(DefaultType::Float)?,
+                    };
                     self.side.set(n, NodeState::Done, Some(ty));
                     Ok(Val::Typed(ty))
                 }

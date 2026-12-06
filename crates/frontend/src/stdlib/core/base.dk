@@ -1,33 +1,17 @@
-//! Fundamental primitive types (`bool`, `never`, `Mask`, `Pinned`, floats, SIMD vectors,
-//! and calling conventions), boolean/mask/float operators, and re-exported integer primitives.
+//! Fundamental primitive types (`bool`, `never`, `Mask`, `Pinned`, and calling conventions),
+//! boolean/mask operators, and re-exported integer and floating-point primitives.
 //!
-//! Integer types, ranges, conversions, bit ops, and integer arithmetic live in [`core.int`]
-//! and are re-exported here via `use.export .int`.
+//! Integer primitives live in [`core.int`] (`use.export .int`) and floating-point primitives
+//! live in [`core.float`] (`use.export .float`).
 
 builtin :: use @compiler(builtin)
 use.export .int
+use.export .float
 use .ops
 use.syntax .syntax
 
-/// IEEE 754 / bfloat16 floating-point binary encoding format.
-FloatFormat :: enum {
-    /// IEEE 754 binary16 half-precision float.
-    @compiler(Float.f16)    f16,
-    /// Brain floating-point 16-bit format (8-bit exponent, 7-bit mantissa).
-    @compiler(Float.bf16)   bf16,
-    /// IEEE 754 binary32 single-precision float.
-    @compiler(Float.f32)    f32,
-    /// IEEE 754 binary64 double-precision float.
-    @compiler(Float.f64)    f64,
-    /// IEEE 754 binary128 quadruple-precision float.
-    @compiler(Float.f128)   f128,
-}
-
 /// Builds a boolean mask type with `Lanes` 1-bit lanes (`Mask(1)` is [`bool`]).
 Mask :: fn($Lanes: usize = 1) -> type = builtin.mask.make(Lanes)
-
-/// Builds a floating-point scalar or SIMD vector type with [`FloatFormat`] `F` and `Lanes` lanes.
-Float :: fn($F: FloatFormat, $Lanes: usize = 1) -> type = builtin.float.make(F, Lanes)
 
 /// Scalar boolean type (`Mask(1)`).
 bool :: Mask()
@@ -37,29 +21,10 @@ bool :: Mask()
 /// Coerces implicitly to every type.
 never :: builtin.never.make()
 
-/// 16-bit IEEE 754 half-precision floating-point number.
-f16     :: Float(.f16)
-/// 16-bit brain floating-point number.
-bf16    :: Float(.bf16)
-/// 32-bit IEEE 754 single-precision floating-point number.
-f32     :: Float(.f32)
-/// 64-bit IEEE 754 double-precision floating-point number (default float literal type).
-f64     :: Float(.f64)
-/// 128-bit IEEE 754 quadruple-precision floating-point number.
-f128    :: Float(.f128)
-
-/// 8-lane SIMD vector of 32-bit floats.
-f32x8   :: Float(.f32, 8)
-
 /// Default type chosen for a boolean literal (`true` / `false`).
 @doc(hidden)
 @compiler(Literal.default.bool)
 BoolLiteralType :: bool
-
-/// Default type chosen for an unconstrained floating-point literal (`x := 1.5`).
-@doc(hidden)
-@compiler(Literal.default.float)
-FloatLiteralType :: f64
 
 /// Zero-sized address-pinning marker type (like Rust's `PhantomPinned`).
 ///
@@ -70,33 +35,8 @@ FloatLiteralType :: f64
 @compiler(Pinned)
 Pinned :: struct {}
 
-/// Compile-time descriptor returned by [`floatSpec`] for a floating-point type.
-FloatSpec :: struct {
-    /// Binary floating-point [`FloatFormat`].
-    @compiler(FloatSpec.format) format: FloatFormat,
-    /// Number of SIMD lanes (`1` for scalars).
-    @compiler(FloatSpec.lanes)  lanes: usize,
-}
-
-/// Returns the compile-time [`FloatSpec`] describing floating-point type [`T`].
-floatSpec :: fn(T: type) -> FloatSpec = builtin.float.spec(T)
-
-/// Compile-time predicate returning `true` iff [`T`] is a floating-point (scalar or vector) type.
-Floating :: fn(T: type) -> bool = builtin.float.is(T)
-
 /// Compile-time predicate returning `true` iff [`T`] is a [`Mask`] (or [`bool`]) type.
 MaskType :: fn(T: type) -> bool = builtin.mask.is(T)
-
-extend $T where Floating(T) {
-    /// Fused multiply-add (`self * mul + add`) computed with a single IEEE 754 rounding.
-    @inline
-    fma :: fn(self, mul: T, add: T) -> T {
-        return #ir(!F = T) {
-            %r = math.fma %self, %mul, %add : F
-            scf.yield %r : F
-        }
-    }
-}
 
 // ---- masks and bool ----
 
@@ -158,172 +98,6 @@ extend $T where Floating(T) {
     return #ir(%t = true) {
         %r = arith.select %a, %t, %b : i1
         scf.yield %r : i1
-    }
-}
-
-// ---- floats: strict IEEE, no fast-math flags ----
-
-/// Strict IEEE 754 floating-point addition.
-@inline
-+ :: fn.op(a: some Floating, b: a.Type) -> a.Type {
-    return #ir(!T = a.Type) {
-        %r = arith.addf %a, %b : T
-        scf.yield %r : T
-    }
-}
-
-/// Strict IEEE 754 floating-point subtraction.
-@inline
-- :: fn.op(a: some Floating, b: a.Type) -> a.Type {
-    return #ir(!T = a.Type) {
-        %r = arith.subf %a, %b : T
-        scf.yield %r : T
-    }
-}
-
-/// Strict IEEE 754 floating-point multiplication.
-@inline
-* :: fn.op(a: some Floating, b: a.Type) -> a.Type {
-    return #ir(!T = a.Type) {
-        %r = arith.mulf %a, %b : T
-        scf.yield %r : T
-    }
-}
-
-/// Strict IEEE 754 floating-point division.
-@inline
-/ :: fn.op(a: some Floating, b: a.Type) -> a.Type {
-    return #ir(!T = a.Type) {
-        %r = arith.divf %a, %b : T
-        scf.yield %r : T
-    }
-}
-
-/// Strict IEEE 754 floating-point remainder.
-@inline
-% :: fn.op(a: some Floating, b: a.Type) -> a.Type {
-    return #ir(!T = a.Type) {
-        %r = arith.remf %a, %b : T
-        scf.yield %r : T
-    }
-}
-
-/// Strict IEEE 754 floating-point negation.
-@inline
-- :: fn.op.prefix(a: some Floating) -> a.Type {
-    return #ir(!T = a.Type) {
-        %r = arith.negf %a : T
-        scf.yield %r : T
-    }
-}
-
-/// Scalar IEEE 754 ordered equality comparison (`oeq`).
-@inline
-== :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
-    return #ir(!T = a.Type) {
-        %r = arith.cmpf oeq, %a, %b : T
-        scf.yield %r : i1
-    }
-}
-
-/// Scalar IEEE 754 unordered inequality comparison (`une`).
-@inline
-!= :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
-    return #ir(!T = a.Type) {
-        %r = arith.cmpf une, %a, %b : T
-        scf.yield %r : i1
-    }
-}
-
-/// Scalar IEEE 754 ordered less-than comparison (`olt`).
-@inline
-< :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
-    return #ir(!T = a.Type) {
-        %r = arith.cmpf olt, %a, %b : T
-        scf.yield %r : i1
-    }
-}
-
-/// Scalar IEEE 754 ordered less-than-or-equal comparison (`ole`).
-@inline
-<= :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
-    return #ir(!T = a.Type) {
-        %r = arith.cmpf ole, %a, %b : T
-        scf.yield %r : i1
-    }
-}
-
-/// Scalar IEEE 754 ordered greater-than comparison (`ogt`).
-@inline
-> :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
-    return #ir(!T = a.Type) {
-        %r = arith.cmpf ogt, %a, %b : T
-        scf.yield %r : i1
-    }
-}
-
-/// Scalar IEEE 754 ordered greater-than-or-equal comparison (`oge`).
-@inline
->= :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
-    return #ir(!T = a.Type) {
-        %r = arith.cmpf oge, %a, %b : T
-        scf.yield %r : i1
-    }
-}
-
-// ---- float comparisons: lane-wise, result is a mask with one bit per lane ----
-
-/// Lane-wise IEEE 754 ordered equality comparison returning a `Mask`.
-@inline
-.== :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
-        %r = arith.cmpf oeq, %a, %b : T
-        scf.yield %r : M
-    }
-}
-
-/// Lane-wise IEEE 754 unordered inequality comparison returning a `Mask`.
-@inline
-.!= :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
-        %r = arith.cmpf une, %a, %b : T
-        scf.yield %r : M
-    }
-}
-
-/// Lane-wise IEEE 754 ordered less-than comparison returning a `Mask`.
-@inline
-.< :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
-        %r = arith.cmpf olt, %a, %b : T
-        scf.yield %r : M
-    }
-}
-
-/// Lane-wise IEEE 754 ordered less-than-or-equal comparison returning a `Mask`.
-@inline
-.<= :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
-        %r = arith.cmpf ole, %a, %b : T
-        scf.yield %r : M
-    }
-}
-
-/// Lane-wise IEEE 754 ordered greater-than comparison returning a `Mask`.
-@inline
-.> :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
-        %r = arith.cmpf ogt, %a, %b : T
-        scf.yield %r : M
-    }
-}
-
-/// Lane-wise IEEE 754 ordered greater-than-or-equal comparison returning a `Mask`.
-@inline
-.>= :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
-        %r = arith.cmpf oge, %a, %b : T
-        scf.yield %r : M
     }
 }
 

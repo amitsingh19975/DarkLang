@@ -136,6 +136,8 @@ pub struct Entities {
     /// Cached parameterless `Type::Nominal { entity, args: [] }` per `EntityId` (`-1` until first interned),
     /// eliminating repeated `TypeTable::intern` / `DashMap` locks across header folding and body checking.
     nominal_types: AppendVec<AtomicI32>,
+    /// Explicit float type of a `Header::Constant` (e.g. `CA :: 1.5f` → `f32`), `-1` if untyped.
+    const_types: AppendVec<AtomicI32>,
     /// Fast guard avoiding `DashMap` shard lock acquisition when no generic instances exist.
     has_instances: AtomicBool,
     /// Each instance's generic function and arguments, and each made instance by them.
@@ -163,6 +165,7 @@ impl Entities {
         self.headers.push(OnceLock::new());
         self.layouts.push(OnceLock::new());
         self.nominal_types.push(AtomicI32::new(-1));
+        self.const_types.push(AtomicI32::new(-1));
         assert_eq!(
             index,
             id.index(),
@@ -252,6 +255,18 @@ impl Entities {
         let slot = self.layouts.get(id.index()).expect("an entity");
         if slot.set(layout).is_err() {
             unreachable!("{id} sized twice");
+        }
+    }
+
+    /// Explicit constant type recorded during header folding (e.g. `CA :: 1.5f` → `f32`).
+    pub fn const_type(&self, id: EntityId) -> Option<TypeId> {
+        let raw = self.const_types.get(id.index())?.load(Ordering::Acquire);
+        (raw >= 0).then(|| TypeId::new(raw))
+    }
+
+    pub(crate) fn set_const_type(&self, id: EntityId, ty: TypeId) {
+        if let Some(slot) = self.const_types.get(id.index()) {
+            slot.store(ty.value(), Ordering::Release);
         }
     }
 

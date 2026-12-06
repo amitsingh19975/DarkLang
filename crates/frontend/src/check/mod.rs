@@ -38,6 +38,7 @@ use crate::session::Session;
 use crate::syntax::forms::BuiltinForm;
 use crate::syntax::{NodeId, NodeKind as K, Tokens, Tree};
 use crate::types::header::{FnHeader, Header};
+use crate::types::ty::Type;
 use crate::units::{EntityStage, FileStage, Key, Stages, UnitId};
 
 /// What visiting a node gives.
@@ -223,9 +224,9 @@ pub(super) enum CalleeDesc {
     Literal(&'static str),
 }
 
-/// What a literal suffix (`5u8`, `5_u3`, `2ms`) resolves to.
+/// What a literal suffix (`5u8`, `5_u3`, `2ms`, `1.5f`) resolves to.
 enum SuffixTarget {
-    Fn(EntityId),
+    Fns(SmallVec<[EntityId; 4]>),
     Type(TypeId),
     Unknown,
 }
@@ -1656,13 +1657,20 @@ impl<'a> Checker<'a> {
         use crate::units::entity::{EntityKind, Flavour};
         let (name, text) = (self.tree.child(n, 0), self.tree.child(n, 1));
         let id = self.tokens.get_identifier(self.tree.token(name).expect("a prefix"));
-        let found = match self.lookup_module(id, false) {
-            crate::names::scope::Lookup::Found(ids) if ids.len() == 1 => Some(ids[0]),
+        let found = match crate::names::scope::lookup_overloads(
+            &self.s.sources,
+            &self.s.entities,
+            self.walk.file,
+            id,
+        ) {
+            crate::names::scope::Lookup::Found(ids) => ids
+                .into_iter()
+                .find(|&e| self.s.entities.get(e).kind == EntityKind::Function(Flavour::Prefix)),
             crate::names::scope::Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
             _ => None,
         };
         let (target, f) = match found {
-            Some(f) if self.s.entities.get(f).kind == EntityKind::Function(Flavour::Prefix) => {
+            Some(f) => {
                 let h = match self.header(f) {
                     Ok(Header::Function(h)) => h,
                     Ok(_) => return Visit::Error,
@@ -1732,16 +1740,26 @@ impl<'a> Checker<'a> {
             candidates.push(sid);
         }
         for id in &candidates {
-            let found = match self.lookup_module(*id, false) {
-                crate::names::scope::Lookup::Found(ids) if ids.len() == 1 => Some(ids[0]),
+            let fns: SmallVec<[EntityId; 4]> = match crate::names::scope::lookup_overloads(
+                &self.s.sources,
+                &self.s.entities,
+                self.walk.file,
+                *id,
+            ) {
+                crate::names::scope::Lookup::Found(ids) => ids
+                    .into_iter()
+                    .filter(|&e| {
+                        self.s.entities.get(e).kind
+                            == crate::units::entity::EntityKind::Function(
+                                crate::units::entity::Flavour::Suffix,
+                            )
+                    })
+                    .collect(),
                 crate::names::scope::Lookup::Wait(f) => return Err(Visit::Wait(self.declared_key(f))),
-                _ => None,
+                _ => SmallVec::new(),
             };
-            if let Some(f) = found
-                && self.s.entities.get(f).kind
-                    == crate::units::entity::EntityKind::Function(crate::units::entity::Flavour::Suffix)
-            {
-                return Ok(SuffixTarget::Fn(f));
+            if !fns.is_empty() {
+                return Ok(SuffixTarget::Fns(fns));
             }
         }
         for id in candidates {
@@ -1826,14 +1844,21 @@ impl<'a> Checker<'a> {
             None => Val::BigInt(n),
         };
         match self.resolve_suffix_target(name) {
-            Ok(SuffixTarget::Type(ty)) if ty != self.s.types.deferred() => match self.fit(n, neg_val, ty) {
-                Ok(()) => {
+            Ok(SuffixTarget::Type(ty)) if ty != self.s.types.deferred() => {
+                if matches!(self.s.types.get(ty), Type::Float { lanes: 1, .. }) {
                     self.side.set(lit, NodeState::Done, Some(ty));
                     self.side.set(suffixed, NodeState::Done, Some(ty));
-                    Visit::Done(ty)
+                    return Visit::Done(ty);
                 }
-                Err(v) => v,
-            },
+                match self.fit(n, neg_val, ty) {
+                    Ok(()) => {
+                        self.side.set(lit, NodeState::Done, Some(ty));
+                        self.side.set(suffixed, NodeState::Done, Some(ty));
+                        Visit::Done(ty)
+                    }
+                    Err(v) => v,
+                }
+            }
             Err(v) => v,
             _ => {
                 let help = "a suffix is a type (`5u8`, `5_u3`, `2.5f32`) or a function declared `fn.suffix` (`ms :: fn.suffix(n: i64) -> Duration`, then `2ms`)";
@@ -1842,8 +1867,20 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `5u8`, `5_u3`, `2.5ms`: the literal of the type the suffix names, or given to the `fn.suffix` it names (its one
-    /// parameter's type is what the literal takes; its result is the value's type).
+    /// Fits a literal `lit` to an explicit suffix target type (`2f32`, `2f`, `5u8`, `2.5ms`),
+    /// allowing integer literals (`2f`, `2f32`) to construct scalar floats when explicitly suffixed.
+    fn fit_suffix_lit(&mut self, lit: NodeId, v: Val, target: TypeId) -> Result<(), Visit> {
+        if matches!(v, Val::Int(_) | Val::BigInt(_))
+            && matches!(self.s.types.get(target), Type::Float { lanes: 1, .. })
+        {
+            self.side.set(lit, NodeState::Done, Some(target));
+            return Ok(());
+        }
+        self.fit(lit, v, target)
+    }
+
+    /// `5u8`, `5_u3`, `2.5f`, `2f`, `2.5ms`: the literal of the type the suffix names, or given to the `fn.suffix` it
+    /// names (its one parameter's type is what the literal takes; its result is the value's type).
     fn suffixed(&mut self, n: NodeId) -> Visit {
         let (lit, name) = (self.tree.child(n, 0), self.tree.child(n, 1));
         let v = match self.value(lit) {
@@ -1855,24 +1892,52 @@ impl<'a> Checker<'a> {
             Err(v) => return v,
         };
         match target {
-            SuffixTarget::Fn(f) => {
-                let h = match self.header(f) {
-                    Ok(Header::Function(h)) => h,
-                    Ok(_) => return Visit::Error,
-                    Err(v) => return v,
-                };
-                let [p] = h.params.as_slice() else {
+            SuffixTarget::Fns(fns) => {
+                let mut picked: Option<(EntityId, TypeId, TypeId)> = None;
+                let mut fallback: Option<(EntityId, TypeId, TypeId)> = None;
+                for &f in &fns {
+                    let h = match self.header(f) {
+                        Ok(Header::Function(h)) => h,
+                        Ok(_) => continue,
+                        Err(v) => return v,
+                    };
+                    let [p] = h.params.as_slice() else { continue };
+                    let res = h.result.unwrap_or(self.unit());
+                    if fns.len() == 1 {
+                        picked = Some((f, p.ty, res));
+                        break;
+                    }
+                    let exact = match v {
+                        Val::Real(_) => matches!(self.s.types.get(p.ty), Type::Float { lanes: 1, .. }),
+                        Val::Int(_) | Val::BigInt(_) => matches!(
+                            self.s.types.get(p.ty),
+                            Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }
+                        ),
+                        _ => false,
+                    };
+                    if exact {
+                        picked = Some((f, p.ty, res));
+                        break;
+                    }
+                    if fallback.is_none()
+                        && matches!(v, Val::Int(_) | Val::BigInt(_))
+                        && matches!(self.s.types.get(p.ty), Type::Float { lanes: 1, .. })
+                    {
+                        fallback = Some((f, p.ty, res));
+                    }
+                }
+                let Some((f, param_ty, result_ty)) = picked.or(fallback) else {
                     let help = "a suffix function takes the literal as its one parameter: `ms :: fn.suffix(n: i64) -> Duration`";
                     return self.report(name, Problem::NotASuffix(self.text(name)).help(help));
                 };
-                if let Err(v) = self.fit(lit, v, p.ty) {
+                if let Err(v) = self.fit_suffix_lit(lit, v, param_ty) {
                     return v;
                 }
                 self.side.resolve(n, side::Resolution::Entity(f));
-                Visit::Done(h.result.unwrap_or(self.unit()))
+                Visit::Done(result_ty)
             }
             SuffixTarget::Type(ty) if ty != self.s.types.deferred() => {
-                // If directly negated (`-4i3`, `-128i8`, `-1i1024`), defer fitting to the enclosing `K::Prefix("-")`
+                // If directly negated (`-4i3`, `-128i8`, `-1i1024`, `-2f32`), defer fitting to the enclosing `K::Prefix("-")`
                 // so minimum signed values like `-4i3` / `-128i8` fit cleanly without failing on positive `4` / `128`.
                 if self.tree.kind(lit) == K::Int
                     && let Some(parent) = self.parent(n)
@@ -1884,7 +1949,7 @@ impl<'a> Checker<'a> {
                 {
                     return Visit::Soft;
                 }
-                match self.fit(lit, v, ty) {
+                match self.fit_suffix_lit(lit, v, ty) {
                     Ok(()) => Visit::Done(ty),
                     Err(v) => v,
                 }

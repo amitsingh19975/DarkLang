@@ -444,17 +444,44 @@ pub(crate) fn lookup_fast(sources: &Sources, entities: &Entities, from: FileId, 
     lookup_inner(sources, entities, from, name, false)
 }
 
+#[inline]
+fn is_affix(entities: &Entities, e: EntityId) -> bool {
+    matches!(
+        entities.get(e).kind,
+        EntityKind::Function(
+            crate::units::entity::Flavour::Suffix | crate::units::entity::Flavour::Prefix
+        )
+    )
+}
+
 /// Every declaration of `name` `from` sees: its own and each imported module's together, not the nearest hiding the rest.
-/// What an operator's overloads are: a file that adds a `+` for its type keeps the library's `+` for integers.
+/// What an operator's (or suffix/prefix's) overloads are: a file that adds a `+` for its type keeps the library's `+` for integers.
 pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: FileId, name: IdentifierId) -> Lookup {
     let Some(scope) = sources.get(from).scope.get() else {
         return Lookup::Wait(from);
     };
     let mut found: SmallVec<[EntityId; 4]> = SmallVec::new();
-    match lookup_inner(sources, entities, from, name, false) {
-        Lookup::Found(ids) => found.extend(ids),
-        Lookup::Wait(f) => return Lookup::Wait(f),
-        _ => {}
+    for &e in scope.get(name) {
+        match entities.get(e).kind {
+            EntityKind::Import(Import::Item { from: module, item }) => {
+                match offered_inner(sources, entities, module, item, from, false) {
+                    Offered::Found(ids) => {
+                        for id in ids {
+                            if !found.contains(&id) {
+                                found.push(id);
+                            }
+                        }
+                    }
+                    Offered::Wait(w) => return Lookup::Wait(w),
+                    Offered::Private(_) | Offered::Missing { .. } => {}
+                }
+            }
+            _ => {
+                if !found.contains(&e) {
+                    found.push(e);
+                }
+            }
+        }
     }
     for &module in scope.globs() {
         match offered_inner(sources, entities, module, name, from, false) {
@@ -548,12 +575,14 @@ fn lookup_in_prelude(
             match entities.get(e).kind {
                 EntityKind::Import(Import::Item { from: module, item }) => {
                     match offered_inner(sources, entities, module, item, from, false) {
-                        Offered::Found(targets) => found.extend(targets),
+                        Offered::Found(targets) => {
+                            found.extend(targets.into_iter().filter(|&id| !is_affix(entities, id)));
+                        }
                         Offered::Wait(w) => return Lookup::Wait(w),
                         Offered::Private(_) | Offered::Missing { .. } => {}
                     }
                 }
-                _ if visible(sources, entities, e, from) => found.push(e),
+                _ if visible(sources, entities, e, from) && !is_affix(entities, e) => found.push(e),
                 _ => {}
             }
         }
@@ -565,12 +594,19 @@ fn lookup_in_prelude(
     let mut others: SmallVec<[FileId; 2]> = SmallVec::new();
     for &module in pscope.globs() {
         match offered_inner(sources, entities, module, name, from, false) {
-            Offered::Found(ids) => match &mut hit {
-                None => hit = Some((module, ids)),
-                Some((_, prev)) if ids.iter().all(|id| prev.contains(id)) => {}
-                Some((_, prev)) if prev.iter().all(|id| ids.contains(id)) => *prev = ids,
-                Some(_) => others.push(module),
-            },
+            Offered::Found(ids) => {
+                let ids: SmallVec<[EntityId; 1]> =
+                    ids.into_iter().filter(|&id| !is_affix(entities, id)).collect();
+                if ids.is_empty() {
+                    continue;
+                }
+                match &mut hit {
+                    None => hit = Some((module, ids)),
+                    Some((_, prev)) if ids.iter().all(|id| prev.contains(id)) => {}
+                    Some((_, prev)) if prev.iter().all(|id| ids.contains(id)) => *prev = ids,
+                    Some(_) => others.push(module),
+                }
+            }
             Offered::Wait(w) => return Lookup::Wait(w),
             Offered::Private(_) | Offered::Missing { .. } => {}
         }
@@ -602,16 +638,21 @@ fn lookup_inner(
             match entities.get(e).kind {
                 EntityKind::Import(Import::Item { from: module, item }) => {
                     match offered_inner(sources, entities, module, item, from, false) {
-                        Offered::Found(targets) => found.extend(targets),
+                        Offered::Found(targets) => {
+                            found.extend(targets.into_iter().filter(|&id| !is_affix(entities, id)));
+                        }
                         Offered::Wait(w) => return Lookup::Wait(w),
                         // reported where the import is
                         Offered::Private(_) | Offered::Missing { .. } => {}
                     }
                 }
-                _ => found.push(e),
+                _ if !is_affix(entities, e) => found.push(e),
+                _ => {}
             }
         }
-        return Lookup::Found(found);
+        if !found.is_empty() {
+            return Lookup::Found(found);
+        }
     }
     let mut hit: Option<(FileId, SmallVec<[EntityId; 1]>)> = None;
     let mut others: SmallVec<[FileId; 2]> = SmallVec::new();
@@ -619,13 +660,20 @@ fn lookup_inner(
         // Never compute per-glob edit-distance suggestions here: a miss in one glob is normal when
         // another glob declares the name.
         match offered_inner(sources, entities, module, name, from, false) {
-            Offered::Found(ids) => match &mut hit {
-                None => hit = Some((module, ids)),
-                // Diamond re-export (e.g. `use .facade` + `use .sub`): identical/subset entity set is not ambiguous.
-                Some((_, prev)) if ids.iter().all(|id| prev.contains(id)) => {}
-                Some((_, prev)) if prev.iter().all(|id| ids.contains(id)) => *prev = ids,
-                Some(_) => others.push(module),
-            },
+            Offered::Found(ids) => {
+                let ids: SmallVec<[EntityId; 1]> =
+                    ids.into_iter().filter(|&id| !is_affix(entities, id)).collect();
+                if ids.is_empty() {
+                    continue;
+                }
+                match &mut hit {
+                    None => hit = Some((module, ids)),
+                    // Diamond re-export (e.g. `use .facade` + `use .sub`): identical/subset entity set is not ambiguous.
+                    Some((_, prev)) if ids.iter().all(|id| prev.contains(id)) => {}
+                    Some((_, prev)) if prev.iter().all(|id| ids.contains(id)) => *prev = ids,
+                    Some(_) => others.push(module),
+                }
+            }
             Offered::Wait(w) => return Lookup::Wait(w),
             Offered::Private(_) | Offered::Missing { .. } => {}
         }
@@ -685,7 +733,7 @@ fn lookup_inner(
                         names.extend(glob.names().filter(|&n| {
                             glob.get(n)
                                 .iter()
-                                .any(|&e| visible(sources, entities, e, from))
+                                .any(|&e| visible(sources, entities, e, from) && !is_affix(entities, e))
                         }));
                     }
                 }

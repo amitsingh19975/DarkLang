@@ -417,8 +417,45 @@ impl<'a> Folder<'a> {
             K::Prefix => self.prefix(env, n),
             K::Paren => self.fold(env, tree.child(n, 0)),
             K::Suffixed => {
-                let val = self.fold(env, tree.child(n, 0))?;
+                let lit = tree.child(n, 0);
                 let suffix = tree.child(n, 1);
+                let (raw_id, _) = self.ident(env.file, suffix);
+                let raw_str = self.s.stores.identifiers().get(raw_id).to_owned();
+                let stripped_id = raw_str
+                    .strip_prefix('_')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| self.s.stores.identifiers().intern(s));
+                let mut suffix_fn = None;
+                for id in std::iter::once(raw_id).chain(stripped_id) {
+                    match crate::names::scope::lookup_overloads(&self.s.sources, &self.s.entities, env.file, id) {
+                        Lookup::Found(ids) => {
+                            if let Some(f) = ids.into_iter().find(|&e| {
+                                self.s.entities.get(e).kind
+                                    == EntityKind::Function(crate::units::entity::Flavour::Suffix)
+                            }) {
+                                suffix_fn = Some(f);
+                                break;
+                            }
+                        }
+                        Lookup::Wait(f) => return Err(self.wait_declared(f)),
+                        _ => {}
+                    }
+                }
+                if let Some(f) = suffix_fn {
+                    let mut res = self.call_fn(env, n, f, &[lit])?;
+                    let ret_ty = match self.header(f)? {
+                        Header::Function(h) => h.result,
+                        _ => None,
+                    };
+                    if let (Some(rt), CtValue::Int(i)) = (ret_ty, &res)
+                        && matches!(self.s.types.get(rt), Type::Float { lanes: 1, .. })
+                    {
+                        res = CtValue::float(*i as f64);
+                    }
+                    self.last_expr_ty = ret_ty;
+                    return Ok(res);
+                }
+                let mut val = self.fold(env, lit)?;
                 let saved_problems = self.problems.len();
                 let suffix_ty = match self.fold(env, suffix) {
                     Ok(CtValue::Type(t)) => Some(t),
@@ -428,6 +465,11 @@ impl<'a> Folder<'a> {
                         None
                     }
                 };
+                if let (Some(ty), CtValue::Int(i)) = (suffix_ty, &val)
+                    && matches!(self.s.types.get(ty), Type::Float { lanes: 1, .. })
+                {
+                    val = CtValue::float(*i as f64);
+                }
                 self.last_expr_ty = suffix_ty;
                 Ok(val)
             }

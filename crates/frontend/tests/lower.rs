@@ -967,6 +967,63 @@ main :: fn() -> i64 {
     assert!(report.contains("E311"), "{report}");
 }
 
+/// `core.float` defines `f :: fn.suffix(v: f32) -> f32 = v` for both float and integer literals (`1.5f`, `2f`,
+/// `1.5_f`, `-2.5f`, `-2f`), explicit float type suffixes also accept integer literals (`2f32`, `2f64`, `-2f32`),
+/// `fn.suffix` is isolated from normal calls/values (so user `f :: fn(...)` never clashes), and comptime folds them.
+#[test]
+fn float_suffix_via_fn_suffix() {
+    let src = "\
+CA :: 1.5f
+CB :: 2f
+CC :: 3f32
+CD :: -4f
+
+f :: fn(n: i32) -> i32 = n + 10
+
+isF32 :: fn(x: f32) -> f32 = x
+isF64 :: fn(x: f64) -> f64 = x
+
+deg :: fn.suffix(v: f32) -> f32 = v * 2.0f
+deg :: fn.suffix(v: i32) -> i32 = v * 3
+
+main :: fn() -> i64 {
+    a := isF32(1.5f)
+    b := isF32(2f)
+    c := isF32(1.5_f)
+    d := isF32(2_f)
+    e := isF32(-2.5f)
+    g := isF32(-2f)
+    h := isF32(1.0e1f)
+    k := isF32(2f32)
+    l := isF32(-2f32)
+    m := isF64(4f64)
+    ct := isF32(CA + CB + CC + CD)
+    df := isF32(1.5deg)
+    di := 4deg
+    sum := a + b + c + d + e + g + h + k + l + ct + df
+    if sum == 18.0f && m == 4.0 && di == 12 && f(5) == 15 {
+        return 1
+    }
+    return 0
+}
+";
+    assert_eq!(run(src, &[]), Ok(Value::Int(1)));
+
+    // `fn.suffix` `f` cannot be called as a regular function when no plain `f` is declared.
+    let (_, report_call) = lowered_reporting("main :: fn() -> f32 = f(1.5f32)\n");
+    assert!(
+        report_call.contains("E259"),
+        "expected unknown-name error (E259) when calling suffix `f` as a regular function, got:\n{report_call}"
+    );
+
+    // Unsuffixed integer literals still cannot silently coerce to `f32`.
+    let (_, report_unsuffixed) = lowered_reporting("main :: fn() -> f32 = 2\n");
+    assert!(
+        report_unsuffixed.contains("E270"),
+        "expected type mismatch for unsuffixed int in f32 position, got:\n{report_unsuffixed}"
+    );
+}
+
 /// A trait in a parameter's place is a bound satisfied structurally (Rust-like traits with no `impl`): `+ :: fn.op(a: Add,
 /// b: a.Type)` is one `+` for every type with an `add`, and adds to the library's `+` rather than hiding it. `Add.add(a, b)`
 /// calls the member the trait names, of `a`'s type. A type without `add` gets no `+` (E276).
