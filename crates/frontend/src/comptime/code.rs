@@ -414,16 +414,27 @@ impl<'a> Folder<'a> {
             for &stmt in &stmts {
                 match tree.kind(stmt) {
                     K::Var | K::Const => {
-                        let rhs = tree.child(stmt, 3);
-                        let val = if tree.kind(rhs) == K::None {
-                            CtValue::Tuple(Box::new([]))
+                        let ty_node = tree.child(stmt, 2);
+                        let ann_ty = if tree.kind(ty_node) != K::None {
+                            Some(self.ty(env, ty_node)?)
                         } else {
-                            self.fold(env, rhs)?
+                            None
+                        };
+                        let rhs = tree.child(stmt, 3);
+                        let (val, rhs_ty) = if tree.kind(rhs) == K::None {
+                            (CtValue::Tuple(Box::new([])), None)
+                        } else {
+                            let v = self.fold(env, rhs)?;
+                            (v, self.last_expr_ty)
                         };
                         let name_node = tree.child(stmt, 1);
                         if tree.kind(name_node) == K::Name {
                             let (name, _) = self.ident(env.file, name_node);
-                            env.bind(name, val);
+                            if let Some(ty) = ann_ty.or(rhs_ty) {
+                                env.bind_typed(name, val, ty);
+                            } else {
+                                env.bind(name, val);
+                            }
                         }
                         last_val = CtValue::Tuple(Box::new([]));
                     }

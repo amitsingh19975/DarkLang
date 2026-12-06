@@ -64,6 +64,18 @@ pub fn run(s: &Session, stages: &Stages, e: EntityId, built: &Built, name: &str)
     Ok(Ran { value, pure })
 }
 
+/// Reads a VM return value of frontend type `ty` into a self-contained [`CtValue`].
+pub(crate) fn read_value(
+    s: &Session,
+    stages: &Stages,
+    vm: &Vm,
+    built: &Built,
+    ty: TypeId,
+    v: &Value,
+) -> Result<CtValue, String> {
+    Reader::new(s, stages, vm, built).read_root(ty, v)
+}
+
 /// Adds to `impure` what `built` defines that a pure function doesn't reach (other libraries' functions, mutable globals,
 /// the functions that reach either, directly or through what they call), and says whether `root` is pure. What the module
 /// declares and an earlier one defined is in `impure` already when it isn't pure.

@@ -5,7 +5,7 @@ use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex
 use dark_lang_diagnostics::basic::{DiagnosticBuilder, Fix};
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousName, BadArguments, ExportArguments, ExportGeneric, ExportName, ExternArguments, ExternBody, ExternLibrary, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
+    AmbiguousName, BadArguments, ComptimeFailed, ExportArguments, ExportGeneric, ExportName, ExternArguments, ExternBody, ExternLibrary, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
     PinnedCopyConflict, SomeNeedsBound, TooDeep, TraitParamNeedsSome, UnexpectedTraitMember, UnknownBuilder, UnknownName,
 };
 use dark_lang_diagnostics::span::Span;
@@ -136,6 +136,7 @@ pub fn fold_report<'e>(
         FoldProblem::NotCompileTime { name } => emitter.error(at, NotCompileTime::diag(name)),
         FoldProblem::NotAType => emitter.error(at, NotAType::diag()),
         FoldProblem::NeedsVm => emitter.error(at, NeedsVm::diag()),
+        FoldProblem::ComptimeFailed(why) => emitter.error(at, ComptimeFailed::diag(why)),
         FoldProblem::UnknownBuilder { path } => emitter.error(at, UnknownBuilder::diag(path)),
         FoldProblem::BadArguments { what } => emitter.error(at, BadArguments::diag(what)),
         FoldProblem::TooDeep => emitter.error(at, TooDeep::diag()),

@@ -50,6 +50,8 @@ pub enum Problem {
     NotCompileTime { name: String },
     NotAType,
     NeedsVm,
+    /// A compile-time `#ir` snippet trapped during VM evaluation (e.g. `cf.assert` failure).
+    ComptimeFailed(String),
     UnknownBuilder { path: String },
     BadArguments { what: String },
     TooDeep,
@@ -103,6 +105,8 @@ pub struct Env {
     pub(crate) var_types: SmallVec<[(IdentifierId, TypeId); 4]>,
     /// Positional shorthand closure arguments (`$0`, `$1`, ...) when folding comptime closures (`Schema.filter`/`map`).
     pub(crate) pos_args: SmallVec<[CtValue; 2]>,
+    /// Concrete return type of the enclosing compile-time function/method, used by `#ir` without an explicit `-> R`.
+    pub(crate) expected_ret_ty: Option<TypeId>,
 }
 
 impl Env {
@@ -113,6 +117,7 @@ impl Env {
             vars: SmallVec::new(),
             var_types: SmallVec::new(),
             pos_args: SmallVec::new(),
+            expected_ret_ty: None,
         }
     }
 
@@ -147,7 +152,7 @@ pub struct CallMemo {
 
 pub struct Folder<'a> {
     pub s: &'a Session,
-    stages: &'a Stages,
+    pub(super) stages: &'a Stages,
     /// Optional mutable handle to `Session::check_caches` (supplied by `HeaderTask`), so repeated lookups and plain
     /// type names (`i32`, `Point`, `Shape`) are cached and shared with `CheckTask`.
     pub(crate) caches: Option<&'a mut crate::check::CheckCaches>,
@@ -168,6 +173,8 @@ pub struct Folder<'a> {
     pub(crate) checking_exts: SmallVec<[(EntityId, TypeId); 4]>,
     /// Temporary `(ty, name, value)` bindings active while folding trait requirement signatures against inferred assocs.
     pub(crate) assoc_overrides: SmallVec<[(TypeId, IdentifierId, CtValue); 4]>,
+    /// Concrete `TypeId` produced by the most recent `fold` call (from suffixes, ascriptions, typed bindings, `#ir`, or typed calls).
+    pub(crate) last_expr_ty: Option<TypeId>,
 }
 
 impl<'a> Folder<'a> {
@@ -187,6 +194,7 @@ impl<'a> Folder<'a> {
             inferring_assocs: SmallVec::new(),
             checking_exts: SmallVec::new(),
             assoc_overrides: SmallVec::new(),
+            last_expr_ty: None,
         }
     }
 
@@ -206,6 +214,7 @@ impl<'a> Folder<'a> {
             inferring_assocs: SmallVec::new(),
             checking_exts: SmallVec::new(),
             assoc_overrides: SmallVec::new(),
+            last_expr_ty: None,
         }
     }
 
@@ -317,6 +326,7 @@ impl<'a> Folder<'a> {
     }
 
     pub fn fold(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        self.last_expr_ty = None;
         let tree = self.tree(env.file);
         // a computed argument (section 3): what it came to when it ran at compile time
         if let Some(e) = self.s.entities.computed(env.file, n) {
@@ -336,14 +346,20 @@ impl<'a> Folder<'a> {
                 Ok(CtValue::Bytes(text.into_bytes().into()))
             }
             K::Int => self.int(env, n),
+            K::Real => self.real(env, n),
             K::Bool => {
                 let at = tree.token(n).expect("a literal's token");
+                self.last_expr_ty = Some(self.s.types.intern(Type::Mask { lanes: 1 }));
                 Ok(CtValue::Bool(self.tokens(env.file).get_kind(at) == Tok::TrueLiteral))
             }
             K::Hole if self.allow_infer => Ok(CtValue::Type(self.s.types.deferred())),
             K::Name => {
                 let (name, _) = self.ident(env.file, n);
-                self.name(env, n, name)
+                let val = self.name(env, n, name)?;
+                if let Some(ty) = env.get_type(name) {
+                    self.last_expr_ty = Some(ty);
+                }
+                Ok(val)
             }
             K::ImplicitMember => {
                 let at = tree
@@ -392,7 +408,28 @@ impl<'a> Folder<'a> {
             K::Dict => self.fold_dict_type(env, n),
             K::Binary => self.binary(env, n),
             K::Prefix => self.prefix(env, n),
-            K::Paren | K::Suffixed => self.fold(env, tree.child(n, 0)),
+            K::Paren => self.fold(env, tree.child(n, 0)),
+            K::Suffixed => {
+                let val = self.fold(env, tree.child(n, 0))?;
+                let suffix = tree.child(n, 1);
+                let saved_problems = self.problems.len();
+                let suffix_ty = match self.fold(env, suffix) {
+                    Ok(CtValue::Type(t)) => Some(t),
+                    Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                    _ => {
+                        self.problems.truncate(saved_problems);
+                        None
+                    }
+                };
+                self.last_expr_ty = suffix_ty;
+                Ok(val)
+            }
+            K::Ascribe => {
+                let val = self.fold(env, tree.child(n, 0))?;
+                let ty = self.ty(env, tree.child(n, 1))?;
+                self.last_expr_ty = Some(ty);
+                Ok(val)
+            }
             // `#run e`: `e`'s value, computed at compile time (its entity: `computed` above)
             K::Run => self.fold(env, tree.child(n, 0)),
             K::Unit => Ok(CtValue::Type(self.s.types.unit())),
@@ -436,6 +473,7 @@ impl<'a> Folder<'a> {
                     BlockFlow::Value(v) | BlockFlow::Return(v) => Ok(v),
                 }
             }
+            K::Form if tree.builtin_form(n) == Some(BuiltinForm::IrSnippet) => self.fold_ir(env, n),
             _ => self.fail(env, n, Problem::NeedsVm),
         }
     }
@@ -745,6 +783,7 @@ impl<'a> Folder<'a> {
         let args: SmallVec<[NodeId; 4]> = tree.nodes(n).skip(1).collect();
         if tree.kind(callee_node) == K::Member {
             let base = self.fold(env, tree.child(callee_node, 0))?;
+            let recv_ty = self.last_expr_ty;
             let (method_name, _) = self.ident(env.file, tree.child(callee_node, 1));
             if let CtValue::Schema(sc) = &base {
                 if let Some(v) = self.eval_schema_method(env, n, sc, method_name, &args)? {
@@ -831,6 +870,15 @@ impl<'a> Folder<'a> {
                     method_name,
                     &values,
                 )? {
+                    return Ok(v);
+                }
+                return self.fail(env, n, Problem::NeedsVm);
+            }
+            if matches!(base, CtValue::Int(_) | CtValue::Float(_) | CtValue::Float128(_) | CtValue::Bool(_)) {
+                let Some(ty) = recv_ty.or_else(|| self.default_scalar_ty(&base)) else {
+                    return self.fail(env, n, Problem::NeedsVm);
+                };
+                if let Some(v) = self.eval_ext_instance_method(env, n, base, ty, method_name, &args)? {
                     return Ok(v);
                 }
                 return self.fail(env, n, Problem::NeedsVm);
@@ -1008,25 +1056,31 @@ impl<'a> Folder<'a> {
     /// A call of the function `f`: its arguments bound to its parameters by position, then by name (the rest take
     /// their defaults), and its one-expression body folded with them.
     fn call_fn(&mut self, env: &Env, n: NodeId, f: EntityId, args: &[NodeId]) -> Result<CtValue, Stop> {
-        self.call_fn_with_ext(env, n, f, args, &[])
+        self.call_fn_with_ext(env, n, f, args, None, &[], &[], None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn call_fn_with_ext(
         &mut self,
         env: &Env,
         n: NodeId,
         f: EntityId,
         args: &[NodeId],
+        recv: Option<(CtValue, TypeId)>,
         ext_bindings: &[(IdentifierId, CtValue)],
+        ext_args: &[CtValue],
+        ext_owner: Option<EntityId>,
     ) -> Result<CtValue, Stop> {
-        if let Some(v) = self.eval_schema_fn(env, n, f, args)? {
-            return Ok(v);
-        }
-        if let Some(v) = self.eval_token_stream_fn(env, n, f, args)? {
-            return Ok(v);
-        }
-        if let Some(v) = self.eval_diag_fn(env, n, f, args)? {
-            return Ok(v);
+        if recv.is_none() {
+            if let Some(v) = self.eval_schema_fn(env, n, f, args)? {
+                return Ok(v);
+            }
+            if let Some(v) = self.eval_token_stream_fn(env, n, f, args)? {
+                return Ok(v);
+            }
+            if let Some(v) = self.eval_diag_fn(env, n, f, args)? {
+                return Ok(v);
+            }
         }
         let Header::Function(h) = self.header(f)? else {
             return Err(Stop::Failed);
@@ -1041,21 +1095,28 @@ impl<'a> Folder<'a> {
                 positional.push(a);
             }
         }
-        if positional.len() > h.params.len() {
-            let what = format!("at most {} argument(s), not {}", h.params.len(), positional.len());
+        let self_offset = usize::from(recv.is_some());
+        if self_offset + positional.len() > h.params.len() {
+            let what = format!("at most {} argument(s), not {}", h.params.len() - self_offset, positional.len());
             return self.fail(env, n, Problem::BadArguments { what });
         }
-        if let Some(&(name, _)) = named.iter().find(|(name, _)| !h.params.iter().any(|p| p.name == *name)) {
+        if let Some(&(name, _)) = named.iter().find(|(name, _)| !h.params[self_offset..].iter().any(|p| p.name == *name)) {
             let what = format!("no parameter `{}`", self.text(name));
             return self.fail(env, n, Problem::BadArguments { what });
         }
         let mut given: SmallVec<[Option<CtValue>; 4]> = SmallVec::with_capacity(h.params.len());
-        for (i, p) in h.params.iter().enumerate() {
+        let mut given_tys: SmallVec<[Option<TypeId>; 4]> = SmallVec::with_capacity(h.params.len());
+        if let Some((base, recv_ty)) = recv {
+            given.push(Some(base));
+            given_tys.push(Some(recv_ty));
+        }
+        for (i, p) in h.params.iter().enumerate().skip(self_offset) {
+            let pos_idx = i - self_offset;
             let node = positional
-                .get(i)
+                .get(pos_idx)
                 .copied()
                 .or_else(|| named.iter().find(|(name, _)| *name == p.name).map(|&(_, a)| a));
-            let value = match node {
+            let (value, arg_ty) = match node {
                 Some(a) if self.is_code_type(p.ty) => {
                     let v = match tree.kind(a) {
                         K::Quote => self.fold_quote(env, a)?,
@@ -1075,7 +1136,7 @@ impl<'a> Folder<'a> {
                         }
                         _ => CtValue::Code(Box::new(CtCode::Node { file: env.file, node: a })),
                     };
-                    Some(v)
+                    (Some(v), None)
                 }
                 Some(a)
                     if tree.kind(a) == K::Call
@@ -1095,13 +1156,17 @@ impl<'a> Folder<'a> {
                         && let Some(variant @ CtValue::Variant { .. }) = self.variant(env, a, entity, mname)?
                     {
                         let call_args: SmallVec<[NodeId; 4]> = tree.nodes(a).skip(1).collect();
-                        Some(self.call_callee(env, a, variant, &call_args)?)
+                        (Some(self.call_callee(env, a, variant, &call_args)?), Some(p.ty))
                     } else {
-                        Some(self.fold(env, a)?)
+                        let v = self.fold(env, a)?;
+                        (Some(v), self.last_expr_ty)
                     }
                 }
-                Some(a) => Some(self.fold(env, a)?),
-                None => None,
+                Some(a) => {
+                    let v = self.fold(env, a)?;
+                    (Some(v), self.last_expr_ty)
+                }
+                None => (None, None),
             };
             // `.signed` for a parameter of an enum type is that enum's variant
             let value = match (value, self.s.types.get(p.ty)) {
@@ -1112,8 +1177,9 @@ impl<'a> Folder<'a> {
                 (v, _) => v,
             };
             given.push(value);
+            given_tys.push(arg_ty);
         }
-        self.run_with_ext(env, n, f, &given, ext_bindings)
+        self.run_with_ext_full(env, n, f, &given, &given_tys, ext_bindings, ext_owner, ext_args)
     }
 
     /// Evaluates an associated constant on a generic extension (`extend $T where ... { MIN :: lowOf(Self) }`)
@@ -1188,12 +1254,53 @@ impl<'a> Folder<'a> {
             return Ok(None);
         }
         let (m, ext_args) = candidates.pop().expect("one");
-        let ext_bindings = if let Some(ext) = self.s.entities.get(m).owner {
+        let ext_owner = self.s.entities.get(m).owner;
+        let ext_bindings = if let Some(ext) = ext_owner {
             self.ext_bindings_for(ext, t, &ext_args)?
         } else {
             SmallVec::new()
         };
-        let v = self.call_fn_with_ext(env, n, m, args, &ext_bindings)?;
+        let v = self.call_fn_with_ext(env, n, m, args, None, &ext_bindings, &ext_args, ext_owner)?;
+        Ok(Some(v))
+    }
+
+    /// Evaluates an instance extension method call on a scalar compile-time value (e.g. `(0x1234u16).byteSwap()`,
+    /// `(255u32).countOnes()`, `(-42i32).to(i64)`, `2.0.fma(3.0, 4.0)`) with `Self`, extension binders, and typed `self`.
+    fn eval_ext_instance_method(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        base: CtValue,
+        recv_ty: TypeId,
+        method_name: IdentifierId,
+        args: &[NodeId],
+    ) -> Result<Option<CtValue>, Stop> {
+        self.generic_stop(&[CtValue::Type(recv_ty), base.clone()])?;
+        let members = crate::types::traits::members_of(self, env.file, recv_ty, Some(method_name))?;
+        let mut candidates: SmallVec<[(EntityId, Vec<CtValue>); 2]> = SmallVec::new();
+        for (m, ext_args) in members {
+            if !matches!(self.s.entities.get(m).kind, EntityKind::Function(_)) {
+                continue;
+            }
+            let Header::Function(h) = self.header(m)? else { continue };
+            if !h.params.first().is_some_and(|p| p.name == self.s.common.self_) {
+                continue;
+            }
+            if 1 + args.len() <= h.params.len() {
+                candidates.push((m, ext_args));
+            }
+        }
+        if candidates.len() != 1 {
+            return Ok(None);
+        }
+        let (m, ext_args) = candidates.pop().expect("one");
+        let ext_owner = self.s.entities.get(m).owner;
+        let ext_bindings = if let Some(ext) = ext_owner {
+            self.ext_bindings_for(ext, recv_ty, &ext_args)?
+        } else {
+            SmallVec::new()
+        };
+        let v = self.call_fn_with_ext(env, n, m, args, Some((base, recv_ty)), &ext_bindings, &ext_args, ext_owner)?;
         Ok(Some(v))
     }
 
@@ -1511,6 +1618,11 @@ impl<'a> Folder<'a> {
                     inner.bind(p.name, v.clone());
                 }
             }
+            if let Some(raw_ret) = h.result
+                && let Some(ret_ty) = self.resolve_sig_type(&inner, f, None, &[], args, raw_ret)?
+            {
+                inner.expected_ret_ty = Some(ret_ty);
+            }
             let prev_diags = self.emitted_diags.len();
             self.depth += 1;
             let result = if let Some(body) = h.body {
@@ -1523,6 +1635,9 @@ impl<'a> Folder<'a> {
             };
             self.depth -= 1;
             let v = result?;
+            if let Some(ret_ty) = inner.expected_ret_ty {
+                self.last_expr_ty = Some(ret_ty);
+            }
             if memoize && self.emitted_diags.len() == prev_diags {
                 self.s.memo.results.insert(key.clone(), v.clone());
                 if let Some(caches) = self.caches.as_deref_mut() {
@@ -1546,16 +1661,21 @@ impl<'a> Folder<'a> {
     }
 
     fn run(&mut self, env: &Env, n: NodeId, f: EntityId, given: &[Option<CtValue>]) -> Result<CtValue, Stop> {
-        self.run_with_ext(env, n, f, given, &[])
+        let empty_tys: SmallVec<[Option<TypeId>; 4]> = smallvec::smallvec![None; given.len()];
+        self.run_with_ext_full(env, n, f, given, &empty_tys, &[], None, &[])
     }
 
-    fn run_with_ext(
+    #[allow(clippy::too_many_arguments)]
+    fn run_with_ext_full(
         &mut self,
         env: &Env,
         n: NodeId,
         f: EntityId,
         given: &[Option<CtValue>],
+        given_tys: &[Option<TypeId>],
         ext_bindings: &[(IdentifierId, CtValue)],
+        ext_owner: Option<EntityId>,
+        ext_args: &[CtValue],
     ) -> Result<CtValue, Stop> {
         let Header::Function(h) = self.header(f)? else {
             return Err(Stop::Failed);
@@ -1568,7 +1688,7 @@ impl<'a> Folder<'a> {
             memo_vals.push(val.clone());
         }
         let mut values: SmallVec<[CtValue; 4]> = SmallVec::with_capacity(h.params.len());
-        for (p, value) in h.params.iter().zip(given) {
+        for (idx, (p, value)) in h.params.iter().zip(given).enumerate() {
             let value = match (value, p.default) {
                 (Some(v), _) => v.clone(),
                 (None, Some(d)) => self.fold(&inner, d)?,
@@ -1577,10 +1697,16 @@ impl<'a> Folder<'a> {
                     return self.fail(env, n, Problem::BadArguments { what });
                 }
             };
-            if !matches!(self.s.types.get(p.ty), Type::Param { .. } | Type::Dependent { .. })
-                && p.ty != self.s.types.type_type()
-            {
-                inner.bind_typed(p.name, value.clone(), p.ty);
+            let resolved_ty = if p.ty == self.s.types.type_type() {
+                None
+            } else {
+                match self.resolve_sig_type(&inner, f, ext_owner, ext_args, &values, p.ty)? {
+                    Some(t) => Some(t),
+                    None => given_tys.get(idx).copied().flatten(),
+                }
+            };
+            if let Some(ty) = resolved_ty {
+                inner.bind_typed(p.name, value.clone(), ty);
             } else {
                 inner.bind(p.name, value.clone());
             }
@@ -1589,12 +1715,41 @@ impl<'a> Folder<'a> {
         }
         // a generic signature computes it at each call, whatever the body
         self.generic_stop(&memo_vals)?;
+        // Enforce any `where` constraints on the function / extension method once all binders are bound.
+        for &w in &h.where_ {
+            let saved_problems = self.problems.len();
+            match self.fold(&inner, w) {
+                Ok(CtValue::Bool(true)) => {}
+                Ok(CtValue::Bool(false)) => {
+                    return self.fail(
+                        env,
+                        n,
+                        Problem::BadArguments {
+                            what: "the call does not satisfy its `where` constraint".to_string(),
+                        },
+                    );
+                }
+                Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                Err(Stop::Generic) => return Err(Stop::Generic),
+                _ => {
+                    self.problems.truncate(saved_problems);
+                }
+            }
+        }
+        if let Some(raw_ret) = h.result
+            && let Some(ret_ty) = self.resolve_sig_type(&inner, f, ext_owner, ext_args, &values, raw_ret)?
+        {
+            inner.expected_ret_ty = Some(ret_ty);
+        }
         if Some(f) == self.s.well_known.loc_of {
             return self.eval_loc_of(env, n, &values);
         }
         if crate::comptime::target::is_target_binding(self.s, f)
             && let Some(v) = crate::comptime::target::eval_target_binding(self.s, self.stages, f, &values, true)?
         {
+            if let Some(ret_ty) = inner.expected_ret_ty {
+                self.last_expr_ty = Some(ret_ty);
+            }
             return Ok(v);
         }
         let block_body = if h.body.is_none() && matches!(fn_entity.kind, EntityKind::Function(_)) {
@@ -1613,12 +1768,18 @@ impl<'a> Folder<'a> {
             if let Some(caches) = self.caches.as_deref()
                 && let Some(v) = caches.memo.get(&key)
             {
+                if let Some(ret_ty) = inner.expected_ret_ty {
+                    self.last_expr_ty = Some(ret_ty);
+                }
                 return Ok(v.clone());
             }
             if let Some(v) = self.s.memo.results.get(&key) {
                 let v = v.clone();
                 if let Some(caches) = self.caches.as_deref_mut() {
                     caches.memo.insert(key, v.clone());
+                }
+                if let Some(ret_ty) = inner.expected_ret_ty {
+                    self.last_expr_ty = Some(ret_ty);
                 }
                 return Ok(v);
             }
@@ -1638,6 +1799,9 @@ impl<'a> Folder<'a> {
         };
         self.depth -= 1;
         let v = result?;
+        if let Some(ret_ty) = inner.expected_ret_ty {
+            self.last_expr_ty = Some(ret_ty);
+        }
         if memoize && self.emitted_diags.len() == prev_diags {
             self.s.memo.results.insert(key.clone(), v.clone());
             if let Some(caches) = self.caches.as_deref_mut() {
@@ -1645,6 +1809,56 @@ impl<'a> Folder<'a> {
             }
         }
         Ok(v)
+    }
+
+    /// Resolves a signature parameter or return `TypeId` against bound extension and call arguments, folding
+    /// `Type::Dependent` nodes in `inner` and substituting `Type::Param` references. Returns `Ok(None)` when the type
+    /// remains non-concrete (e.g. an open generic parameter or non-runtime type).
+    fn resolve_sig_type(
+        &mut self,
+        inner: &Env,
+        f: EntityId,
+        ext_owner: Option<EntityId>,
+        ext_args: &[CtValue],
+        values: &[CtValue],
+        raw_ty: TypeId,
+    ) -> Result<Option<TypeId>, Stop> {
+        let resolved = match self.s.types.get(raw_ty) {
+            Type::Dependent { node, .. } => {
+                let node = *node;
+                let saved_problems = self.problems.len();
+                match self.fold(inner, node) {
+                    Ok(CtValue::Type(t)) => t,
+                    Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                    Err(Stop::Generic) => return Err(Stop::Generic),
+                    _ => {
+                        self.problems.truncate(saved_problems);
+                        return Ok(None);
+                    }
+                }
+            }
+            _ => {
+                let mut t = raw_ty;
+                if !values.is_empty() {
+                    t = crate::types::subst::subst(self.s, t, f, values);
+                }
+                if let Some(ext) = ext_owner
+                    && !ext_args.is_empty()
+                {
+                    t = crate::types::subst::subst(self.s, t, ext, ext_args);
+                }
+                t
+            }
+        };
+        if matches!(
+            self.s.types.get(resolved),
+            Type::Param { .. } | Type::Dependent { .. } | Type::Deferred | Type::Error
+        ) || self.s.types.has_param(resolved)
+        {
+            Ok(None)
+        } else {
+            Ok(Some(resolved))
+        }
     }
 
     /// The compiler's type builders: `builtin.integer.make(bits, lanes, sign)`, `builtin.index.make(sign)`,
@@ -1865,25 +2079,34 @@ impl<'a> Folder<'a> {
             })));
         }
         let a = self.fold(env, tree.child(n, 0))?;
+        let a_ty = self.last_expr_ty;
         self.generic_stop(std::slice::from_ref(&a))?;
         // `&&` and `||` look at their right side only when they must
         match (op.as_ref(), &a) {
-            ("&&", CtValue::Bool(false)) => return Ok(a),
-            ("||", CtValue::Bool(true)) => return Ok(a),
+            ("&&", CtValue::Bool(false)) => {
+                self.last_expr_ty = Some(self.s.types.intern(Type::Mask { lanes: 1 }));
+                return Ok(a);
+            }
+            ("||", CtValue::Bool(true)) => {
+                self.last_expr_ty = Some(self.s.types.intern(Type::Mask { lanes: 1 }));
+                return Ok(a);
+            }
             _ => {}
         }
         let b = self.fold(env, tree.child(n, 1))?;
+        let b_ty = self.last_expr_ty;
         self.generic_stop(std::slice::from_ref(&b))?;
-        let v = match (op.as_ref(), a, b) {
-            ("&&" | "||", _, CtValue::Bool(b)) => CtValue::Bool(b),
+        let bool_ty = || Some(self.s.types.intern(Type::Mask { lanes: 1 }));
+        let (v, res_ty) = match (op.as_ref(), a, b) {
+            ("&&" | "||", _, CtValue::Bool(b)) => (CtValue::Bool(b), bool_ty()),
             ("==" | "!=", CtValue::Variant { ty, index }, CtValue::Member(name))
             | ("==" | "!=", CtValue::Member(name), CtValue::Variant { ty, index }) => {
                 let resolved = self.variant(env, n, ty, name)?;
                 let eq = resolved == Some(CtValue::Variant { ty, index });
-                CtValue::Bool(if op.as_ref() == "==" { eq } else { !eq })
+                (CtValue::Bool(if op.as_ref() == "==" { eq } else { !eq }), bool_ty())
             }
-            ("==", a, b) => CtValue::Bool(a == b),
-            ("!=", a, b) => CtValue::Bool(a != b),
+            ("==", a, b) => (CtValue::Bool(a == b), bool_ty()),
+            ("!=", a, b) => (CtValue::Bool(a != b), bool_ty()),
             (op, CtValue::Int(a), CtValue::Int(b)) => {
                 let arith = match op {
                     "+" => Some(a.checked_add(b)),
@@ -1891,20 +2114,24 @@ impl<'a> Folder<'a> {
                     "*" => Some(a.checked_mul(b)),
                     "/" => Some(a.checked_div(b)),
                     "%" => Some(a.checked_rem(b)),
+                    "&" => Some(Some(a & b)),
+                    "|" => Some(Some(a | b)),
+                    "^" => Some(Some(a ^ b)),
                     _ => None,
                 };
                 match (arith, op) {
-                    (Some(Some(v)), _) => CtValue::Int(v),
+                    (Some(Some(v)), _) => (CtValue::Int(v), a_ty.or(b_ty)),
                     (Some(None), _) => return self.bad(env, n, "a result that fits in 128 bits (or a divisor that isn't 0)"),
-                    (None, "<") => CtValue::Bool(a < b),
-                    (None, "<=") => CtValue::Bool(a <= b),
-                    (None, ">") => CtValue::Bool(a > b),
-                    (None, ">=") => CtValue::Bool(a >= b),
+                    (None, "<") => (CtValue::Bool(a < b), bool_ty()),
+                    (None, "<=") => (CtValue::Bool(a <= b), bool_ty()),
+                    (None, ">") => (CtValue::Bool(a > b), bool_ty()),
+                    (None, ">=") => (CtValue::Bool(a >= b), bool_ty()),
                     _ => return self.fail(env, n, Problem::NeedsVm),
                 }
             }
             _ => return self.fail(env, n, Problem::NeedsVm),
         };
+        self.last_expr_ty = res_ty;
         Ok(v)
     }
 
@@ -2185,13 +2412,17 @@ impl<'a> Folder<'a> {
             return Ok(CtValue::Type(ty));
         }
         let v = self.fold(env, tree.child(n, 0))?;
+        let op_ty = self.last_expr_ty;
         self.generic_stop(std::slice::from_ref(&v))?;
-        match (op.as_ref(), v) {
-            ("!", CtValue::Bool(b)) => Ok(CtValue::Bool(!b)),
-            ("-", CtValue::Int(i)) => Ok(CtValue::Int(-i)),
-            ("~", CtValue::Int(i)) => Ok(CtValue::Int(!i)),
-            _ => self.fail(env, n, Problem::NeedsVm),
-        }
+        let out = match (op.as_ref(), v) {
+            ("!", CtValue::Bool(b)) => CtValue::Bool(!b),
+            ("-", CtValue::Int(i)) => CtValue::Int(-i),
+            ("-", CtValue::Float(bits)) => CtValue::float(-f64::from_bits(bits)),
+            ("~", CtValue::Int(i)) => CtValue::Int(!i),
+            _ => return self.fail(env, n, Problem::NeedsVm),
+        };
+        self.last_expr_ty = op_ty;
+        Ok(out)
     }
 
     fn int(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
@@ -2201,6 +2432,26 @@ impl<'a> Folder<'a> {
         match value {
             Some(i) => Ok(CtValue::Int(i)),
             None => self.bad(env, n, "an integer that fits in 128 bits"),
+        }
+    }
+
+    fn real(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        let tokens = self.tokens(env.file);
+        let at = self.tree(env.file).token(n).expect("a literal's token");
+        let r = tokens.value_store.get_real(&tokens.get_real_literal(at));
+        match dark_lang_dil::vm::num::literal(
+            dark_lang_dil::parser::ir::types::FloatKind::F64,
+            &r.mantissa,
+            &r.exponent,
+            r.is_decimal,
+        )
+        .and_then(|v| v.float())
+        {
+            Ok(f) => {
+                self.last_expr_ty = Some(self.s.types.intern(Type::Float { format: FloatFormat::F64, lanes: 1 }));
+                Ok(CtValue::float(f))
+            }
+            Err(_) => self.bad(env, n, "a finite floating-point literal"),
         }
     }
 

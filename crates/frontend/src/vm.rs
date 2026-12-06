@@ -17,9 +17,22 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use dark_lang_adt::map::{FastMap, FastSet};
 
-use dark_lang_common::value_store::SharedValueStores;
+use dark_lang_common::value_store::{IdentifierId, SharedValueStores};
+use dark_lang_dil::builder::Built;
 use dark_lang_dil::parser::ir::context::Context;
+use dark_lang_dil::parser::ir::ids::TypeId as IrType;
 use dark_lang_dil::vm::Vm;
+
+/// Cache key for a compile-time folded `#ir` snippet: its CST node plus the concrete DIL types of its bound values,
+/// bound type aliases, and result.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct IrFoldKey {
+    pub file: crate::ids::FileId,
+    pub node: crate::syntax::NodeId,
+    pub val_tys: Box<[(IdentifierId, IrType)]>,
+    pub type_tys: Box<[(IdentifierId, IrType)]>,
+    pub ret_ty: Option<IrType>,
+}
 
 /// A handle to the session's compile-time VM and IR context. Cloning shares them.
 #[derive(Clone)]
@@ -43,6 +56,12 @@ pub struct Loaded {
     pub externs: FastMap<String, crate::ids::EntityId>,
     /// How many modules were lowered (their string globals' prefix).
     pub modules: u32,
+    /// Pure `#ir` snippets built and loaded for compile-time folding (`Folder::fold_ir`): `(symbol_name, built)`.
+    pub ir_folds: FastMap<IrFoldKey, (String, Arc<Built>)>,
+    /// Monotonic counter for unique `__fold_ir$N` symbol names in the session VM.
+    pub ir_fold_counter: u32,
+    /// Per-file source IDs registered in the session IR context's `SourceRegistry` for `#ir` folding.
+    pub ir_fold_sources: FastMap<crate::ids::FileId, u32>,
 }
 
 impl CompileVm {

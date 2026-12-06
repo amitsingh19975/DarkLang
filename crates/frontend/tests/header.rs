@@ -597,10 +597,19 @@ extend $T where Integer(T) {
     MIN_C :: lowOf(Self)
     MAX_C :: highOf(Self)
     BITS_C :: intSpec(T).bits
-    nonConst :: fn() -> Base(T) {
+    pureIr :: fn() -> Base(T) {
         return #ir(!U = Base(T)) {
-            %z = arith.constant 0 : U
+            %z = arith.constant 42 : U
             scf.yield %z : U
+        }
+    }
+
+    impureIr :: fn() -> Base(T) {
+        return #ir(!U = Base(T)) {
+            %one = arith.constant 1 : i64
+            %p = llvm.alloca %one x U : (i64) -> !llvm.ptr
+            %v = llvm.load %p : !llvm.ptr -> U
+            scf.yield %v : U
         }
     }
 }
@@ -610,6 +619,7 @@ I8_MAX :: i8.maxVal()
 U8_MAX :: u8.maxVal()
 I32_BITS :: i32.bitWidth()
 U16_BYTES :: u16.byteWidth()
+I32_PURE_IR :: i32.pureIr()
 C_I8_MIN :: i8.MIN_C
 C_U8_MAX :: u8.MAX_C
 C_I64_BITS :: i64.BITS_C
@@ -617,7 +627,7 @@ Buf :: [i32.byteWidth()]u8
 ";
     let file = fe.add_file(app, "main.dk", src);
     assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
-    let consts: Vec<_> = ["I8_MIN", "I8_MAX", "U8_MAX", "I32_BITS", "U16_BYTES", "C_I8_MIN", "C_U8_MAX", "C_I64_BITS", "Buf"]
+    let consts: Vec<_> = ["I8_MIN", "I8_MAX", "U8_MAX", "I32_BITS", "U16_BYTES", "I32_PURE_IR", "C_I8_MIN", "C_U8_MAX", "C_I64_BITS", "Buf"]
         .iter()
         .map(|name| fe.key(UnitId::Entity(entity(&fe, file, name)), EntityStage::Header))
         .collect();
@@ -634,6 +644,7 @@ Buf :: [i32.byteWidth()]u8
     assert_eq!(val_of("U8_MAX"), CtValue::Int(255));
     assert_eq!(val_of("I32_BITS"), CtValue::Int(32));
     assert_eq!(val_of("U16_BYTES"), CtValue::Int(2));
+    assert_eq!(val_of("I32_PURE_IR"), CtValue::Int(42));
     assert_eq!(val_of("C_I8_MIN"), CtValue::Int(-128));
     assert_eq!(val_of("C_U8_MAX"), CtValue::Int(255));
     assert_eq!(val_of("C_I64_BITS"), CtValue::Int(64));
@@ -644,11 +655,128 @@ Buf :: [i32.byteWidth()]u8
         ty(&fe, buf_ty)
     );
 
-    // Non-comptime static extension method (`#ir` body) must fail with `E261` (`NeedsVm`).
-    let bad_file = fe.add_file(app, "bad.dk", "use .main\nBAD :: i32.nonConst()\n");
+    // Impure `#ir` static extension method (`llvm.alloca` / `llvm.load`) must fail with `E261` (`NeedsVm`).
+    let bad_file = fe.add_file(app, "bad.dk", "use .main\nBAD :: i32.impureIr()\n");
     assert!(matches!(fe.run(&[fe.key(UnitId::File(bad_file), FileStage::Imported)]), Outcome::Done));
     let bad_key = fe.key(UnitId::Entity(entity(&fe, bad_file, "BAD")), EntityStage::Header);
     assert!(matches!(fe.run(&[bad_key]), Outcome::Done));
     let bad_report = consumer.take();
-    assert!(bad_report.contains("E261"), "expected E261 NeedsVm for #ir static method, got:\n{bad_report}");
+    assert!(bad_report.contains("E261"), "expected E261 NeedsVm for impure #ir static method, got:\n{bad_report}");
+}
+
+#[test]
+fn pure_ir_and_scalar_extension_methods_fold_at_comptime() {
+    use dark_lang_frontend::workspace::Workspace;
+
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    fe.set_workspace(Workspace::core(core));
+    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .expect("core");
+    let app = fe.add_package("app");
+    let src = r#"
+SWAP_U16 :: (0x1234u16).byteSwap()
+SWAP_ASC :: 0x1234.(u16).byteSwap()
+ONES_U32 :: (255u32).countOnes()
+TZ_U32 :: (16u32).trailingZeros()
+LZ_U8 :: (1u8).leadingZeros()
+LZ_U128 :: (1u128).leadingZeros()
+WRAP_U8 :: (300u32).wrapTo(u8)
+WIDEN_I64 :: (-42i32).to(i64)
+WIDEN_U32 :: (200u8).to(u32)
+CHAINED :: (0x1234u16).byteSwap().countOnes()
+FMA_F64 :: (2.0).fma(3.0, 4.0)
+DIRECT_IR :: #ir(%x = 0x1234u16, !U = u16) -> u16 {
+    %r = math.bswap %x : U
+    scf.yield %r : U
+}
+Buf :: [(16u32).trailingZeros()]u8
+
+helper :: fn(x: u16) -> u16 {
+    y: u16 = x.byteSwap()
+    return y.countOnes()
+}
+FROM_FN :: helper(0x1234u16)
+"#;
+    let file = fe.add_file(app, "main.dk", src);
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
+    let names = [
+        "SWAP_U16",
+        "SWAP_ASC",
+        "ONES_U32",
+        "TZ_U32",
+        "LZ_U8",
+        "LZ_U128",
+        "WRAP_U8",
+        "WIDEN_I64",
+        "WIDEN_U32",
+        "CHAINED",
+        "FMA_F64",
+        "DIRECT_IR",
+        "Buf",
+        "FROM_FN",
+    ];
+    let keys: Vec<_> = names
+        .iter()
+        .map(|name| fe.key(UnitId::Entity(entity(&fe, file, name)), EntityStage::Header))
+        .collect();
+    assert!(matches!(fe.run(&keys), Outcome::Done));
+    let report = consumer.take();
+    assert!(report.is_empty(), "expected clean fold for pure #ir & scalar methods, got:\n{report}");
+
+    let val_of = |name: &str| match fe.session.entities.header(entity(&fe, file, name)) {
+        Some(Header::Constant(v)) => v.clone(),
+        other => panic!("expected constant for {name}, got {other:?}"),
+    };
+    assert_eq!(val_of("SWAP_U16"), CtValue::Int(0x3412));
+    assert_eq!(val_of("SWAP_ASC"), CtValue::Int(0x3412));
+    assert_eq!(val_of("ONES_U32"), CtValue::Int(8));
+    assert_eq!(val_of("TZ_U32"), CtValue::Int(4));
+    assert_eq!(val_of("LZ_U8"), CtValue::Int(7));
+    assert_eq!(val_of("LZ_U128"), CtValue::Int(127));
+    assert_eq!(val_of("WRAP_U8"), CtValue::Int(44));
+    assert_eq!(val_of("WIDEN_I64"), CtValue::Int(-42));
+    assert_eq!(val_of("WIDEN_U32"), CtValue::Int(200));
+    assert_eq!(val_of("CHAINED"), CtValue::Int(5));
+    assert_eq!(val_of("FMA_F64"), CtValue::float(10.0));
+    assert_eq!(val_of("DIRECT_IR"), CtValue::Int(0x3412));
+    assert_eq!(val_of("FROM_FN"), CtValue::Int(5));
+    let buf_ty = alias(&fe, file, "Buf");
+    assert!(
+        matches!(ty(&fe, buf_ty), Type::Nominal { args, .. } if args.get(1) == Some(&CtValue::Int(4))),
+        "expected [4]u8, got {:?}",
+        ty(&fe, buf_ty)
+    );
+
+    // `cf.assert` trap inside `#ir` must fail cleanly with `E305` (`ComptimeFailed`).
+    let trap_src = r#"
+TRAP :: #ir(%ok = false) -> i32 {
+    cf.assert %ok, "boom at comptime"
+    %z = arith.constant 0 : i32
+    scf.yield %z : i32
+}
+"#;
+    let trap_file = fe.add_file(app, "trap.dk", trap_src);
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(trap_file), FileStage::Imported)]), Outcome::Done));
+    let trap_key = fe.key(UnitId::Entity(entity(&fe, trap_file, "TRAP")), EntityStage::Header);
+    assert!(matches!(fe.run(&[trap_key]), Outcome::Done));
+    let trap_report = consumer.take();
+    assert!(
+        trap_report.contains("E305")
+            && trap_report.contains("boom at comptime")
+            && !trap_report.contains("__fold_ir$"),
+        "expected clean E305 with assertion message for trapped #ir, got:\n{trap_report}"
+    );
+
+    // Method `where` constraint violation (`u7` bits % 8 != 0) must fail cleanly.
+    let where_file = fe.add_file(app, "bad_where.dk", "BAD_SWAP :: (5u7).byteSwap()\n");
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(where_file), FileStage::Imported)]), Outcome::Done));
+    let where_key = fe.key(UnitId::Entity(entity(&fe, where_file, "BAD_SWAP")), EntityStage::Header);
+    assert!(matches!(fe.run(&[where_key]), Outcome::Done));
+    let where_report = consumer.take();
+    assert!(
+        !where_report.is_empty(),
+        "expected error for (5u7).byteSwap() violating where constraint"
+    );
 }
