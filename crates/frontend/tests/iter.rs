@@ -906,3 +906,65 @@ main :: fn() -> i64 {
     }
     assert_eq!(run_built(&built, &main, &[]).unwrap(), Value::Int(134));
 }
+
+#[test]
+fn opt_fuses_iter_take_and_iter_zip_on_indexed_iter_1d_to_affine_for() {
+    let src = "\
+use core.base
+use core.ops
+use core.array
+use core.iter
+use core.slice
+
+@export
+take_pull_sum :: fn(xs: Slice(i64), n: usize) -> i64 {
+    return xs.toIter().take(n).sum()
+}
+
+@export
+zip_pull_dot :: fn(xs: Slice(i64), ys: Slice(i64)) -> i64 {
+    return xs.toIter().zip(ys.toIter()).map { |(a, b)| a * b }.sum()
+}
+
+main :: fn() -> i64 {
+    a: FixedArray(i64, 5) = [1, 2, 3, 4, 5]
+    b: FixedArray(i64, 3) = [10, 20, 30]
+    // take(3) of [1,2,3,4,5] = 6; take(10) = 15
+    t1 := take_pull_sum(a.asView(), 3)
+    t2 := take_pull_sum(a.asView(), 10)
+    // zip([1,2,3,4,5], [10,20,30]) -> 1*10 + 2*20 + 3*30 = 140
+    z := zip_pull_dot(a.asView(), b.asView())
+    return t1 + t2 + z
+}
+";
+    let (built, report) = compile_with_config(src, BuildMode::Release, false);
+    assert!(report.is_empty(), "diagnostics:\n{report}");
+    let (mut built, main) = built.expect("lowered");
+    optimize(&mut built);
+    let after_ir = built.text();
+    for fname in ["take_pull_sum", "zip_pull_dot"] {
+        let marker = format!("func.func @{fname}(");
+        let start = after_ir
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing {marker} in IR:\n{after_ir}"));
+        let rest = &after_ir[start..];
+        let end = rest[1..]
+            .find("\nfunc.func ")
+            .map(|i| i + 1)
+            .unwrap_or(rest.len());
+        let body = &rest[..end];
+        assert!(
+            !body.contains("func.call_indirect"),
+            "expected zero `func.call_indirect` in `{fname}`:\n{body}"
+        );
+        assert!(
+            !body.contains("llvm.alloca"),
+            "expected zero `llvm.alloca` in `{fname}`:\n{body}"
+        );
+        assert!(
+            body.contains("affine.for"),
+            "expected counted `affine.for` loop in `{fname}`:\n{body}"
+        );
+    }
+    assert_eq!(run_built(&built, &main, &[]).unwrap(), Value::Int(6 + 15 + 140));
+}

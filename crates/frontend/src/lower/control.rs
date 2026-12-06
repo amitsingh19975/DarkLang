@@ -397,6 +397,14 @@ impl<'a> FnCx<'a> {
                             let one = b.const_index(1);
                             Bound::Value(b.addi(v, one))
                         })
+                    } else if affine && !self.top {
+                        // `v` is an enclosing `affine.for` IV (a valid dimension): compute `v + 1`
+                        // with `affine.apply` so it remains a legal affine bound inside the nest.
+                        let plus_one = b.affine_map(1, 0, |e| {
+                            let (d, one) = (e.d(0), e.c(1));
+                            vec![e.add(d, one)]
+                        });
+                        Bound::Value(b.affine_apply(plus_one, &[v], &[]))
                     } else {
                         let one = b.const_index(1);
                         Bound::Value(b.addi(v, one))
@@ -451,15 +459,18 @@ impl<'a> FnCx<'a> {
                 !self.param_by_ptr(*p)
             }
             Kind::Local(l) => self.top_locals.contains(l),
-            Kind::ArrayElem { base, .. } => self.is_top_invariant(*base),
+            Kind::ArrayElem { base, .. }
+            | Kind::Field { base, .. }
+            | Kind::Element { base, .. } => self.is_top_invariant(*base),
             _ => false,
         }
     }
 
     /// Whether a bound can be an `affine.for` operand. At the function's top level any value can: it is read there, before
     /// the loop, so it is a valid symbol. Inside an affine loop: a constant, any top-level invariant expression (hoisted
-    /// into `affine_preheader` as a valid symbol), or an enclosing affine loop's counter (a valid dimension) when it needs no `+ 1`.
-    fn affine_operand(&self, id: CoreId, plus_one: bool) -> bool {
+    /// into `affine_preheader` as a valid symbol), or an enclosing affine loop's counter (a valid dimension, using
+    /// `affine.apply (d0) -> (d0 + 1)` when inclusive).
+    fn affine_operand(&self, id: CoreId, _plus_one: bool) -> bool {
         if self.top {
             return true;
         }
@@ -469,7 +480,7 @@ impl<'a> FnCx<'a> {
         match &self.core.node(id).kind {
             Kind::Int(_) | Kind::Const(CtValue::Int(_)) => true,
             Kind::Fold(n) => matches!(self.fold_value(*n), Ok(CtValue::Int(_))),
-            Kind::Local(l) => !plus_one && self.affine_ivs.contains(l),
+            Kind::Local(l) => self.affine_ivs.contains(l),
             _ => false,
         }
     }

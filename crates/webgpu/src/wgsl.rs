@@ -199,7 +199,9 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         decls: String::new(),
     };
     if e.multi {
-        e.machine(&blocks)?;
+        if !e.try_structured_cfg(&blocks)? {
+            e.machine(&blocks)?;
+        }
     } else {
         e.block(blocks[0])?;
     }
@@ -423,6 +425,273 @@ impl Emitter<'_> {
             self.op(op)?;
         }
         Ok(())
+    }
+
+    /// Assigns the block arguments for successor `i` of `op` without touching `pc`.
+    fn assign_args(&mut self, op: OpId, i: usize, pad: &str) -> Result<String, String> {
+        let target = self
+            .module
+            .op(op)
+            .successors
+            .get(i)
+            .ok_or("a branch with no target")?
+            .clone();
+        let params: Vec<ValueId> = self.module.block(target.block).args.to_vec();
+        if params.len() != target.args.len() {
+            return Err("a branch with the wrong number of arguments".into());
+        }
+        let mut out = String::new();
+        let mut temps = Vec::new();
+        for (u, p) in target.args.iter().zip(&params) {
+            let Val::Scalar(from, _) = self.val(u.value)? else {
+                return Err("a pointer passed to a block".into());
+            };
+            let Some(Val::Scalar(to, _)) = self.values.get(p).cloned() else {
+                return Err("a block argument that is not a number".into());
+            };
+            let t = self.fresh();
+            let _ = writeln!(out, "{pad}let {t} = {from};");
+            temps.push((to, t));
+        }
+        for (to, t) in temps {
+            let _ = writeln!(out, "{pad}{to} = {t};");
+        }
+        Ok(out)
+    }
+
+    /// Emits all non-terminator ops of `b` into `self.body` and returns the terminator op.
+    fn emit_block_body(&mut self, b: BlockId) -> Result<OpId, String> {
+        let ops: Vec<OpId> = self.module.block_ops(b).collect();
+        let term = *ops.last().ok_or("empty block")?;
+        for &op in &ops[..ops.len() - 1] {
+            self.op(op)?;
+        }
+        Ok(term)
+    }
+
+    /// Emits native structured WGSL `loop { ... if (...) { break; } ... }` for canonical 4-block
+    /// natural loops and native `if (...) { ... } else { ... }` for 3-/4-block diamonds instead of
+    /// the `switch pc` state machine (avoiding branch overhead and unlocking WGSL uniformity).
+    fn try_structured_cfg(&mut self, blocks: &[BlockId]) -> Result<bool, String> {
+        let term_of = |b: BlockId| -> Option<(OpId, &str)> {
+            let t = self.module.block_ops(b).last()?;
+            Some((t, self.module.get_string(self.module.op(t).name)))
+        };
+        let entry = blocks[0];
+        let Some((entry_t, entry_tn)) = term_of(entry) else {
+            return Ok(false);
+        };
+
+        // Case 1a: Canonical 3-block do-while loop (`entry -> loop_b; loop_b -> cond_br(loop_b, exit); exit -> terminator`).
+        if blocks.len() == 3 && entry_tn == "cf.br" {
+            let loop_b = self.module.op(entry_t).successors[0].block;
+            if loop_b != entry
+                && let Some((loop_t, "cf.cond_br")) = term_of(loop_b)
+                && self.module.op(loop_t).successors.len() == 2
+            {
+                let s0 = self.module.op(loop_t).successors[0].block;
+                let s1 = self.module.op(loop_t).successors[1].block;
+                let matched = if s0 == loop_b && s1 != entry && s1 != loop_b && matches!(term_of(s1), Some((_, "gpu.terminator"))) {
+                    Some((s1, true))
+                } else if s1 == loop_b && s0 != entry && s0 != loop_b && matches!(term_of(s0), Some((_, "gpu.terminator"))) {
+                    Some((s0, false))
+                } else {
+                    None
+                };
+                if let Some((exit_b, true_continues)) = matched {
+                    for &b in blocks {
+                        for a in self.module.block(b).args.to_vec() {
+                            let ty = self.scalar_ty(self.module.value(a).ty)?;
+                            let name = self.fresh();
+                            let _ = writeln!(self.decls, "    var {name}: {};", ty.wgsl());
+                            self.values.insert(a, Val::Scalar(name, ty));
+                        }
+                    }
+                    let mut out = String::new();
+                    self.body.clear();
+                    let et = self.emit_block_body(entry)?;
+                    out.push_str(&self.body);
+                    out.push_str(&self.assign_args(et, 0, "    ")?);
+                    out.push_str("    loop {\n");
+                    self.body.clear();
+                    let lt = self.emit_block_body(loop_b)?;
+                    out.push_str(&self.body);
+                    let (cond, cty) = self.scalar(lt, 0)?;
+                    if cty != Ty::Bool {
+                        return Err("cf.cond_br on something that is not a bool".into());
+                    }
+                    if true_continues {
+                        let exit_assign = self.assign_args(lt, 1, "            ")?;
+                        let cont_assign = self.assign_args(lt, 0, "        ")?;
+                        let _ = write!(out, "        if (!({cond})) {{\n{exit_assign}            break;\n        }}\n{cont_assign}");
+                    } else {
+                        let exit_assign = self.assign_args(lt, 0, "            ")?;
+                        let cont_assign = self.assign_args(lt, 1, "        ")?;
+                        let _ = write!(out, "        if ({cond}) {{\n{exit_assign}            break;\n        }}\n{cont_assign}");
+                    }
+                    out.push_str("    }\n");
+                    self.body.clear();
+                    let _ = self.emit_block_body(exit_b)?;
+                    out.push_str(&self.body);
+                    out.push_str("    return;\n");
+                    self.body = out;
+                    return Ok(true);
+                }
+            }
+        }
+
+        // Case 1b: Canonical 4-block natural loop (`entry -> header -> (body | exit); body -> header; exit -> terminator`).
+        if blocks.len() == 4 && entry_tn == "cf.br" {
+            let header = self.module.op(entry_t).successors[0].block;
+            if header != entry
+                && let Some((hdr_t, "cf.cond_br")) = term_of(header)
+                && self.module.op(hdr_t).successors.len() == 2
+            {
+                let s0 = self.module.op(hdr_t).successors[0].block;
+                let s1 = self.module.op(hdr_t).successors[1].block;
+                let check = |cand_body: BlockId, cand_exit: BlockId| -> bool {
+                    cand_body != entry
+                        && cand_body != header
+                        && cand_exit != entry
+                        && cand_exit != header
+                        && cand_body != cand_exit
+                        && blocks.contains(&header)
+                        && blocks.contains(&cand_body)
+                        && blocks.contains(&cand_exit)
+                        && matches!(term_of(cand_body), Some((bt, "cf.br")) if self.module.op(bt).successors.first().is_some_and(|s| s.block == header))
+                        && matches!(term_of(cand_exit), Some((_, "gpu.terminator")))
+                };
+                let matched = if check(s0, s1) {
+                    Some((s0, s1, true))
+                } else if check(s1, s0) {
+                    Some((s1, s0, false))
+                } else {
+                    None
+                };
+                if let Some((body_b, exit_b, true_is_body)) = matched {
+                    for &b in blocks {
+                        for a in self.module.block(b).args.to_vec() {
+                            let ty = self.scalar_ty(self.module.value(a).ty)?;
+                            let name = self.fresh();
+                            let _ = writeln!(self.decls, "    var {name}: {};", ty.wgsl());
+                            self.values.insert(a, Val::Scalar(name, ty));
+                        }
+                    }
+                    let mut out = String::new();
+                    self.body.clear();
+                    let et = self.emit_block_body(entry)?;
+                    out.push_str(&self.body);
+                    out.push_str(&self.assign_args(et, 0, "    ")?);
+                    out.push_str("    loop {\n");
+                    self.body.clear();
+                    let ht = self.emit_block_body(header)?;
+                    out.push_str(&self.body);
+                    let (cond, cty) = self.scalar(ht, 0)?;
+                    if cty != Ty::Bool {
+                        return Err("cf.cond_br on something that is not a bool".into());
+                    }
+                    if true_is_body {
+                        let exit_assign = self.assign_args(ht, 1, "            ")?;
+                        let body_assign = self.assign_args(ht, 0, "        ")?;
+                        let _ = write!(out, "        if (!({cond})) {{\n{exit_assign}            break;\n        }}\n{body_assign}");
+                    } else {
+                        let exit_assign = self.assign_args(ht, 0, "            ")?;
+                        let body_assign = self.assign_args(ht, 1, "        ")?;
+                        let _ = write!(out, "        if ({cond}) {{\n{exit_assign}            break;\n        }}\n{body_assign}");
+                    }
+                    self.body.clear();
+                    let bt = self.emit_block_body(body_b)?;
+                    out.push_str(&self.body);
+                    out.push_str(&self.assign_args(bt, 0, "        ")?);
+                    out.push_str("    }\n");
+                    self.body.clear();
+                    let _ = self.emit_block_body(exit_b)?;
+                    out.push_str(&self.body);
+                    out.push_str("    return;\n");
+                    self.body = out;
+                    return Ok(true);
+                }
+            }
+        }
+
+        // Case 2: Canonical 3- or 4-block `if / else` diamond (`entry -> (then | else) [-> merge]`).
+        if (blocks.len() == 3 || blocks.len() == 4)
+            && entry_tn == "cf.cond_br"
+            && self.module.op(entry_t).successors.len() == 2
+        {
+            let then_b = self.module.op(entry_t).successors[0].block;
+            let else_b = self.module.op(entry_t).successors[1].block;
+            if then_b != entry && else_b != entry && then_b != else_b {
+                let merge_opt = if blocks.len() == 3
+                    && matches!(term_of(then_b), Some((_, "gpu.terminator")))
+                    && matches!(term_of(else_b), Some((_, "gpu.terminator")))
+                {
+                    Some(None)
+                } else if blocks.len() == 4
+                    && let Some((tt, "cf.br")) = term_of(then_b)
+                    && let Some((et, "cf.br")) = term_of(else_b)
+                    && let Some(m0) = self.module.op(tt).successors.first().map(|s| s.block)
+                    && let Some(m1) = self.module.op(et).successors.first().map(|s| s.block)
+                    && m0 == m1
+                    && m0 != entry
+                    && m0 != then_b
+                    && m0 != else_b
+                    && matches!(term_of(m0), Some((_, "gpu.terminator")))
+                {
+                    Some(Some(m0))
+                } else {
+                    None
+                };
+                if let Some(merge_b) = merge_opt {
+                    for &b in blocks {
+                        for a in self.module.block(b).args.to_vec() {
+                            let ty = self.scalar_ty(self.module.value(a).ty)?;
+                            let name = self.fresh();
+                            let _ = writeln!(self.decls, "    var {name}: {};", ty.wgsl());
+                            self.values.insert(a, Val::Scalar(name, ty));
+                        }
+                    }
+                    let mut out = String::new();
+                    self.body.clear();
+                    let et = self.emit_block_body(entry)?;
+                    out.push_str(&self.body);
+                    let (cond, cty) = self.scalar(et, 0)?;
+                    if cty != Ty::Bool {
+                        return Err("cf.cond_br on something that is not a bool".into());
+                    }
+                    let then_assign = self.assign_args(et, 0, "        ")?;
+                    let else_assign = self.assign_args(et, 1, "        ")?;
+                    let _ = write!(out, "    if ({cond}) {{\n{then_assign}");
+                    self.body.clear();
+                    let tt = self.emit_block_body(then_b)?;
+                    out.push_str(&self.body);
+                    if merge_b.is_some() {
+                        out.push_str(&self.assign_args(tt, 0, "        ")?);
+                    } else {
+                        out.push_str("        return;\n");
+                    }
+                    let _ = write!(out, "    }} else {{\n{else_assign}");
+                    self.body.clear();
+                    let ft = self.emit_block_body(else_b)?;
+                    out.push_str(&self.body);
+                    if merge_b.is_some() {
+                        out.push_str(&self.assign_args(ft, 0, "        ")?);
+                    } else {
+                        out.push_str("        return;\n");
+                    }
+                    out.push_str("    }\n");
+                    if let Some(mb) = merge_b {
+                        self.body.clear();
+                        let _ = self.emit_block_body(mb)?;
+                        out.push_str(&self.body);
+                        out.push_str("    return;\n");
+                    }
+                    self.body = out;
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// The blocks as a loop over a `switch` on the one to run: `pc` names it, a jump sets it and goes round.
@@ -1331,5 +1600,105 @@ impl Emitter<'_> {
             AttrValue::Typed { value, .. } => self.real_of(self.ctx.get_attr(*value)?),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use dark_lang_dil::vm::{Vm, gpu::Device};
+
+    struct Recorder {
+        out: Arc<Mutex<Vec<Result<String, String>>>>,
+    }
+
+    impl Device for Recorder {
+        fn target(&self) -> Option<TargetSpec> {
+            "air64-apple-macosx".parse().ok()
+        }
+
+        fn run(&self, kernel: &Kernel<'_>) -> Result<bool, String> {
+            let target: TargetSpec = "air64-apple-macosx".parse().unwrap();
+            self.out.lock().unwrap().push(emit(kernel, &target).map(|s| s.source));
+            Ok(true)
+        }
+    }
+
+    fn emit_from_src(src: &str) -> String {
+        let vm = Vm::new();
+        let out = Arc::new(Mutex::new(Vec::new()));
+        vm.add_gpu_device(Arc::new(Recorder { out: out.clone() }));
+        vm.add_source(src).expect("add_source");
+        vm.call("run", &[]).expect("vm call");
+        out.lock().unwrap().pop().expect("emitted").expect("wgsl emit")
+    }
+
+    #[test]
+    fn structured_loop_and_diamond_emit_native_wgsl_without_switch_pc() {
+        let loop_src = r#"
+func.func @run() -> i32 {
+  %bytes = arith.constant 32 : index
+  %buf = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
+  %c1 = arith.constant 1 : index
+  %c8 = arith.constant 8 : index
+  gpu.launch blocks(%c1, %c1, %c1) threads(%c8, %c1, %c1) buffers(%buf[%bytes]) {
+    %g = gpu.global_id {dim = "x"}
+    %z = arith.constant 0 : i32
+    %n = arith.constant 4 : i32
+    %one = arith.constant 1 : i32
+    cf.br ^hdr(%z, %z : i32, i32)
+  ^hdr(%i: i32, %acc: i32):
+    %lt = arith.cmpi slt, %i, %n : i32
+    cf.cond_br %lt, ^body(%i, %acc : i32, i32), ^exit(%acc : i32)
+  ^body(%bi: i32, %bacc: i32):
+    %nacc = arith.addi %bacc, %bi : i32
+    %ni = arith.addi %bi, %one : i32
+    cf.br ^hdr(%ni, %nacc : i32, i32)
+  ^exit(%res: i32):
+    %at = llvm.getelementptr %buf[%g] : (!llvm.ptr, index) -> !llvm.ptr, i32
+    llvm.store %res, %at : i32, !llvm.ptr
+    gpu.terminator
+  } attributes {target = "air64-apple-macosx"}
+  %r = arith.constant 0 : i32
+  func.return %r : i32
+}
+"#;
+        let loop_wgsl = emit_from_src(loop_src);
+        assert!(loop_wgsl.contains("loop {"), "expected native WGSL loop:\n{loop_wgsl}");
+        assert!(loop_wgsl.contains("break;"), "expected native WGSL break:\n{loop_wgsl}");
+        assert!(!loop_wgsl.contains("switch pc"), "must not emit switch pc state machine:\n{loop_wgsl}");
+
+        let if_src = r#"
+func.func @run() -> i32 {
+  %bytes = arith.constant 32 : index
+  %buf = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
+  %c1 = arith.constant 1 : index
+  %c8 = arith.constant 8 : index
+  gpu.launch blocks(%c1, %c1, %c1) threads(%c8, %c1, %c1) buffers(%buf[%bytes]) {
+    %g = gpu.global_id {dim = "x"}
+    %gi = arith.index_cast %g : index to i32
+    %c4 = arith.constant 4 : i32
+    %lt = arith.cmpi slt, %gi, %c4 : i32
+    cf.cond_br %lt, ^then, ^else
+  ^then:
+    %a = arith.constant 10 : i32
+    cf.br ^merge(%a : i32)
+  ^else:
+    %b = arith.constant 20 : i32
+    cf.br ^merge(%b : i32)
+  ^merge(%v: i32):
+    %at = llvm.getelementptr %buf[%g] : (!llvm.ptr, index) -> !llvm.ptr, i32
+    llvm.store %v, %at : i32, !llvm.ptr
+    gpu.terminator
+  } attributes {target = "air64-apple-macosx"}
+  %r = arith.constant 0 : i32
+  func.return %r : i32
+}
+"#;
+        let if_wgsl = emit_from_src(if_src);
+        assert!(if_wgsl.contains("if (") && if_wgsl.contains("} else {"), "expected native WGSL if/else:\n{if_wgsl}");
+        assert!(!if_wgsl.contains("switch pc"), "must not emit switch pc state machine:\n{if_wgsl}");
     }
 }

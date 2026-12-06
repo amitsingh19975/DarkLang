@@ -1026,8 +1026,26 @@ impl<'a> Reader<'a> {
 /// Extracts the unsigned bit pattern at `niche.path` from a VM [`Value`].
 fn vm_extract_niche_bits(mut v: &Value, niche: &crate::types::layout::Niche) -> Option<u128> {
     for step in &niche.path {
-        let Value::Struct(fields) = v else { return None };
-        v = fields.get(step.index)?;
+        match step {
+            crate::types::layout::NicheStep::Field { index, .. } => {
+                let Value::Struct(fields) = v else { return None };
+                v = fields.get(*index)?;
+            }
+            crate::types::layout::NicheStep::ArrayElem0 => {
+                let Value::Struct(items) = v else { return None };
+                v = items.first()?;
+            }
+            crate::types::layout::NicheStep::FlatTag { .. } => {
+                // `TaggedFlat` storage is either a scalar integer (offset 0 = low bits) or a byte array `Value::Struct`.
+                match v {
+                    Value::Int(_) => {}
+                    Value::Struct(items) => {
+                        v = items.first()?;
+                    }
+                    _ => return None,
+                }
+            }
+        }
     }
     let mask = if niche.storage_bits >= 128 {
         u128::MAX

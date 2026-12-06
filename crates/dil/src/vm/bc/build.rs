@@ -265,9 +265,7 @@ impl Vm {
         id: FuncId,
         fc: Arc<code::FuncCode>,
     ) -> Option<Arc<Bc>> {
-        if fc.uses_stack {
-            return None;
-        }
+        let uses_stack = fc.uses_stack;
         let module = &unit.module;
         let ctx = &unit.ctx;
         let own_name: Arc<str> = crate::vm::name_of(unit, func).into();
@@ -419,7 +417,7 @@ impl Vm {
                         ii += 1;
                         continue;
                     }
-                    let made = match Self::extra_op(unit, instr.op, &fc, &hi, &wconsts) {
+                    let made = match Self::extra_op(unit, instr.op, &fc, &hi, &consts, &wconsts) {
                         Some(op) => op,
                         None => slow_op(&fc, module, instr, bi, ii, &mut slow)?,
                     };
@@ -1269,15 +1267,17 @@ impl Vm {
             unit: unit.clone(),
             func,
             code: fc,
+            uses_stack,
         }))
     }
 
-    /// Lowers wide (`i65..=i128`) integer and `f16`/`bf16` operations into [`ExtraOp`].
+    /// Lowers wide (`i65..=i128`), `f16`/`bf16`, and stack `llvm.alloca` operations into [`ExtraOp`].
     fn extra_op(
         unit: &Arc<Unit>,
         op: OpId,
         fc: &code::FuncCode,
         hi: &[u32],
+        consts: &[Option<i64>],
         wconsts: &FastMap<usize, u128>,
     ) -> Option<ExtraOp> {
         use crate::parser::ir::ids::ValueId;
@@ -1441,6 +1441,36 @@ impl Vm {
                     bits,
                     kind: kind_of(r)?,
                 })
+            }
+            "llvm.alloca" => {
+                use crate::parser::ir::attr::AttrValue;
+                let r = result?;
+                let [count_v] = operands[..] else { return None };
+                let count_s = slot(count_v)?;
+                let elem_key = module.attr_key("elem_type");
+                let AttrValue::Dict(items, _) = ctx.get_attr(data.attrs)? else {
+                    return None;
+                };
+                let (_, av) = items.iter().find(|(k, _)| *k == elem_key)?;
+                let AttrValue::Type(elem, _) = ctx.get_attr(*av)? else {
+                    return None;
+                };
+                let each = crate::vm::memory::size_of(module, ctx, *elem).ok()?;
+                let each_u32 = u32::try_from(each).ok()?;
+                let d = slot(r)? as u16;
+                if let Some(Some(n)) = consts.get(count_s)
+                    && *n >= 0
+                    && let Some(bytes) = (*n as u64).checked_mul(u64::from(each_u32))
+                    && let Ok(bytes_u32) = u32::try_from(bytes)
+                {
+                    Some(ExtraOp::AllocaConst { d, bytes: bytes_u32 })
+                } else {
+                    Some(ExtraOp::Alloca {
+                        d,
+                        count: count_s as u16,
+                        each: each_u32,
+                    })
+                }
             }
             _ => None,
         }

@@ -248,6 +248,10 @@ enum ExtraOp {
     FloatK { op: FBin, d: u16, a: u16, b: u16, kind: FloatKind },
     FRound { d: u16, s: u16, kind: FloatKind },
     IToF { signed: bool, d: u16, s: u16, bits: u32, kind: FloatKind },
+    /// Constant-size stack frame allocation (`llvm.alloca %const x T`): zeroed, 16-byte aligned.
+    AllocaConst { d: u16, bytes: u32 },
+    /// Dynamic-count stack frame allocation (`llvm.alloca %count x T`): zeroed, 16-byte aligned.
+    Alloca { d: u16, count: u16, each: u32 },
 }
 
 /// An op delegated to its dialect.
@@ -295,6 +299,7 @@ pub(super) struct Bc {
     unit: Arc<Unit>,
     func: OpId,
     code: Arc<code::FuncCode>,
+    uses_stack: bool,
 }
 
 /// One activation frame on the bytecode stack.
@@ -307,6 +312,31 @@ struct Frame {
     ret_hi: u16,
     back: Option<Box<[u32]>>,
     hot: bool,
+    /// Releases this frame's `llvm.alloca` bump checkpoint on drop (LIFO via [`FrameStack`]).
+    _allocas: Option<crate::vm::Frame>,
+}
+
+/// LIFO stack of bytecode activation frames so stack-arena checkpoints always unwind in reverse
+/// order even on early returns or runtime traps.
+struct FrameStack(Vec<Frame>);
+
+impl std::ops::Deref for FrameStack {
+    type Target = Vec<Frame>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for FrameStack {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for FrameStack {
+    fn drop(&mut self) {
+        while self.0.pop().is_some() {}
+    }
 }
 
 struct Tentative {

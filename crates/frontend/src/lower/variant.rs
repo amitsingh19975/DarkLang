@@ -393,10 +393,28 @@ impl FnCx<'_> {
         }
     }
 
-    /// Follows `path` through nested `struct.extract`s to read the scalar niche leaf.
-    fn extract_niche_leaf(&self, b: &mut Builder, mut v: Value, path: &[NicheStep]) -> Value {
+    /// Follows `path` through nested structs, fixed arrays (elem 0), and flattened enum offset-0 tags to read the scalar niche leaf.
+    fn extract_niche_leaf(&mut self, b: &mut Builder, mut v: Value, path: &[NicheStep]) -> Value {
         for step in path {
-            v = b.struct_extract(v, &step.name);
+            v = match step {
+                NicheStep::Field { name, .. } => b.struct_extract(v, name),
+                NicheStep::ArrayElem0 => {
+                    let elem_ty = match self.s.vm.context().get_type(v.ty().ir()) {
+                        Some(Ir::Array { elem, .. }) => Ty::from_ir(*elem),
+                        _ => return v,
+                    };
+                    b.op("array.extract")
+                        .operand(v)
+                        .attr("field", dark_lang_dil::builder::prelude::Attr::str("0"))
+                        .result(elem_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON)
+                }
+                NicheStep::FlatTag { tag_ir } => self.pun(b, v, Ty::from_ir(*tag_ir)),
+            };
         }
         v
     }
@@ -431,6 +449,9 @@ impl FnCx<'_> {
                 .copied()
                 .unwrap_or(Value::POISON);
         };
+        let NicheStep::Field { index: field_index, .. } = first else {
+            return v;
+        };
         let (src_fields, dst_fields): (SmallVec<[(String, Ty); 4]>, SmallVec<[Ty; 4]>) = {
             let ctx = self.s.vm.context();
             let strs = self.s.stores.string_literals();
@@ -450,7 +471,7 @@ impl FnCx<'_> {
         let mut rebuilt = SmallVec::<[Value; 4]>::with_capacity(src_fields.len());
         for (i, ((fname, _), &dty)) in src_fields.iter().zip(dst_fields.iter()).enumerate() {
             let fv = b.struct_extract(v, fname);
-            if i == first.index {
+            if i == *field_index {
                 rebuilt.push(self.widen_niche_value(b, fv, dty, rest));
             } else {
                 rebuilt.push(fv);
@@ -493,6 +514,9 @@ impl FnCx<'_> {
             }
             return narrowed;
         };
+        let NicheStep::Field { index: field_index, .. } = first else {
+            return v;
+        };
         let (src_fields, dst_fields): (SmallVec<[(String, Ty); 4]>, SmallVec<[Ty; 4]>) = {
             let ctx = self.s.vm.context();
             let strs = self.s.stores.string_literals();
@@ -512,7 +536,7 @@ impl FnCx<'_> {
         let mut rebuilt = SmallVec::<[Value; 4]>::with_capacity(src_fields.len());
         for (i, ((fname, _), &dty)) in src_fields.iter().zip(dst_fields.iter()).enumerate() {
             let fv = b.struct_extract(v, fname);
-            if i == first.index {
+            if i == *field_index {
                 rebuilt.push(self.narrow_niche_value(b, fv, dty, rest));
             } else {
                 rebuilt.push(fv);
@@ -521,24 +545,54 @@ impl FnCx<'_> {
         b.struct_make(payload_ty, &rebuilt)
     }
 
-    /// Builds a unit-variant value of `cur_ty` placing `leaf` at `path` and `ub.poison` in unused sibling fields.
-    fn build_niche_struct(&self, b: &mut Builder, cur_ty: Ty, path: &[NicheStep], leaf: Value) -> Value {
+    /// Builds a unit-variant value of `cur_ty` placing `leaf` at `path` and `ub.poison` in unused sibling fields/elements.
+    fn build_niche_struct(&mut self, b: &mut Builder, cur_ty: Ty, path: &[NicheStep], leaf: Value) -> Value {
         let Some((first, rest)) = path.split_first() else {
             return leaf;
         };
-        let field_tys: SmallVec<[Ty; 4]> = match self.s.vm.context().get_type(cur_ty.ir()) {
-            Some(Ir::Struct { fields, .. }) => fields.iter().map(|f| Ty::from_ir(f.ty)).collect(),
-            _ => return leaf,
-        };
-        let mut vals = SmallVec::<[Value; 4]>::with_capacity(field_tys.len());
-        for (i, &fty) in field_tys.iter().enumerate() {
-            if i == first.index {
-                vals.push(self.build_niche_struct(b, fty, rest, leaf));
-            } else {
-                vals.push(self.poison_value(b, fty));
+        match first {
+            NicheStep::Field { index, .. } => {
+                let field_tys: SmallVec<[Ty; 4]> = match self.s.vm.context().get_type(cur_ty.ir()) {
+                    Some(Ir::Struct { fields, .. }) => fields.iter().map(|f| Ty::from_ir(f.ty)).collect(),
+                    _ => return leaf,
+                };
+                let mut vals = SmallVec::<[Value; 4]>::with_capacity(field_tys.len());
+                for (i, &fty) in field_tys.iter().enumerate() {
+                    if i == *index {
+                        vals.push(self.build_niche_struct(b, fty, rest, leaf));
+                    } else {
+                        vals.push(self.poison_value(b, fty));
+                    }
+                }
+                b.struct_make(cur_ty, &vals)
+            }
+            NicheStep::ArrayElem0 => {
+                let (elem_ty, len) = match self.s.vm.context().get_type(cur_ty.ir()) {
+                    Some(Ir::Array { elem, len: dark_lang_dil::parser::ir::types::Dim::Fixed(n) }) => {
+                        (Ty::from_ir(*elem), *n as usize)
+                    }
+                    _ => return leaf,
+                };
+                let elem0 = self.build_niche_struct(b, elem_ty, rest, leaf);
+                let mut elems = SmallVec::<[Value; 16]>::with_capacity(len);
+                elems.push(elem0);
+                for _ in 1..len {
+                    elems.push(self.poison_value(b, elem_ty));
+                }
+                b.op("array.make")
+                    .operands(&elems)
+                    .result(cur_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON)
+            }
+            NicheStep::FlatTag { tag_ir } => {
+                let inner = self.build_niche_struct(b, Ty::from_ir(*tag_ir), rest, leaf);
+                self.pun(b, inner, cur_ty)
             }
         }
-        b.struct_make(cur_ty, &vals)
     }
 
     /// Emits `ub.poison : ty` for inactive payload fields of unit enum variants so LLVM leaves dead payload registers untouched.
@@ -552,16 +606,30 @@ impl FnCx<'_> {
             .unwrap_or(Value::POISON)
     }
 
-    /// Walks `path` through nested `Ir::Struct`s to recover the leaf IR type.
+    /// Walks `path` through nested `Ir::Struct`s, `Ir::Array`s, and `TaggedFlat` tags to recover the leaf IR type.
     fn niche_leaf_ty(&self, mut cur_ty: Ty, path: &[NicheStep]) -> Ty {
         let ctx = self.s.vm.context();
         for step in path {
-            if let Some(Ir::Struct { fields, .. }) = ctx.get_type(cur_ty.ir())
-                && let Some(f) = fields.get(step.index)
-            {
-                cur_ty = Ty::from_ir(f.ty);
-            } else {
-                break;
+            match step {
+                NicheStep::Field { index, .. } => {
+                    if let Some(Ir::Struct { fields, .. }) = ctx.get_type(cur_ty.ir())
+                        && let Some(f) = fields.get(*index)
+                    {
+                        cur_ty = Ty::from_ir(f.ty);
+                    } else {
+                        break;
+                    }
+                }
+                NicheStep::ArrayElem0 => {
+                    if let Some(Ir::Array { elem, .. }) = ctx.get_type(cur_ty.ir()) {
+                        cur_ty = Ty::from_ir(*elem);
+                    } else {
+                        break;
+                    }
+                }
+                NicheStep::FlatTag { tag_ir } => {
+                    cur_ty = Ty::from_ir(*tag_ir);
+                }
             }
         }
         cur_ty

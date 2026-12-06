@@ -54,6 +54,19 @@ fn expansion(
     }
 }
 
+/// Extracts a positive integer value from an attribute dict item (`key = N` or `key = N : i64`).
+fn int_attr_u64(ctx: &Context, module: &Module, v: crate::parser::ir::ids::AttrId) -> Option<u64> {
+    let n = match ctx.get_attr(v)? {
+        AttrValue::Int(id, _) => module.get_int(*id)?,
+        AttrValue::Typed { value, .. } => match ctx.get_attr(*value)? {
+            AttrValue::Int(id, _) => module.get_int(*id)?,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    u64::try_from(n).ok().filter(|&x| x > 0)
+}
+
 /// `{lo, hi}` of a parameter or result entry as `[position, bits, lower, upper]` (the range LLVM spells: `lower` up to, not including, `upper`), for an integer of up to
 /// 64 bits whose range is not all of the width.
 fn range_hint(ctx: &Context, module: &Module, entry: &AttrValue, ty: crate::parser::ir::ids::TypeId, position: usize) -> Option<MlirAttr> {
@@ -141,11 +154,26 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
                 .map_or((1, None), |t| expansion(ctx, module, *t));
             if let AttrValue::Dict(items, _) = entry {
                 if let Some(at) = accessed {
-                    let hints: Vec<MlirAttr> = items
+                    let mut hints: Vec<MlirAttr> = items
                         .iter()
                         .filter(|(k, _)| HINTS.contains(&module.get_string(*k)))
                         .map(|(k, _)| MlirAttr::Str(format!("llvm.{}", module.get_string(*k))))
                         .collect();
+                    for &(k, v) in items {
+                        match module.get_string(k) {
+                            "dereferenceable" => {
+                                if let Some(n) = int_attr_u64(ctx, module, v) {
+                                    hints.push(MlirAttr::Str(format!("llvm.dereferenceable={n}")));
+                                }
+                            }
+                            "align" => {
+                                if let Some(a) = int_attr_u64(ctx, module, v).filter(|a| a.is_power_of_two()) {
+                                    hints.push(MlirAttr::Str(format!("llvm.align={a}")));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     if !hints.is_empty() {
                         let mut entry = vec![MlirAttr::Int((start + at) as i64, None)];
                         entry.extend(hints);
@@ -192,7 +220,7 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
             if width == 1
                 && let AttrValue::Dict(items, _) = entry
             {
-                let hints: Vec<MlirAttr> = items
+                let mut hints: Vec<MlirAttr> = items
                     .iter()
                     .filter(|(k, _)| {
                         let name = module.get_string(*k);
@@ -201,6 +229,23 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
                     })
                     .map(|(k, _)| MlirAttr::Str(format!("llvm.{}", module.get_string(*k))))
                     .collect();
+                if accessed.is_some() {
+                    for &(k, v) in items {
+                        match module.get_string(k) {
+                            "dereferenceable" => {
+                                if let Some(n) = int_attr_u64(ctx, module, v) {
+                                    hints.push(MlirAttr::Str(format!("llvm.dereferenceable={n}")));
+                                }
+                            }
+                            "align" => {
+                                if let Some(a) = int_attr_u64(ctx, module, v).filter(|a| a.is_power_of_two()) {
+                                    hints.push(MlirAttr::Str(format!("llvm.align={a}")));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 if !hints.is_empty() {
                     let mut out = vec![MlirAttr::Int(0, None)];
                     out.extend(hints);
@@ -222,7 +267,8 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
     if !value_hints.is_empty() {
         attrs.set("dark.value_hints", MlirAttr::Array(value_hints));
     }
-    // purity: what the function does to memory
+    // purity & effect lattice: what the function does to memory
+    // LLVM `MemoryEffectsBase` bitmask (ArgMem is bits 0..2: 0=none, 1=read, 2=write, 3=readwrite).
     let mut has_memory = false;
     if let Some(effect) = attrs.take("memory") {
         match effect.as_str(module) {
@@ -232,6 +278,29 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
             }
             Some("read") => {
                 attrs.set("dark.memory", MlirAttr::Int(1, None));
+                has_memory = true;
+            }
+            Some("argmem_write") => {
+                attrs.set("dark.memory", MlirAttr::Int(2, None));
+                has_memory = true;
+            }
+            Some("argmem_readwrite") => {
+                attrs.set("dark.memory", MlirAttr::Int(3, None));
+                has_memory = true;
+            }
+            _ => {}
+        }
+    }
+    if let Some(argmem) = attrs.take("argmem_effect")
+        && !has_memory
+    {
+        match argmem.as_str(module) {
+            Some("write") => {
+                attrs.set("dark.memory", MlirAttr::Int(2, None));
+                has_memory = true;
+            }
+            Some("readwrite") => {
+                attrs.set("dark.memory", MlirAttr::Int(3, None));
                 has_memory = true;
             }
             _ => {}

@@ -39,11 +39,12 @@ pub struct Layout {
     pub packed: bool,
 }
 
-/// One step down into an aggregate IR struct/tuple to reach a niche-bearing scalar leaf.
+/// One step down into an aggregate IR struct, tuple, fixed array, or flattened enum to reach a niche-bearing scalar leaf.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NicheStep {
-    pub name: String,
-    pub index: usize,
+pub enum NicheStep {
+    Field { name: String, index: usize },
+    ArrayElem0,
+    FlatTag { tag_ir: IrType },
 }
 
 /// A contiguous (wrapping mod `2^storage_bits`) range of invalid bit patterns inside a scalar leaf of a type `T`
@@ -753,7 +754,7 @@ impl<'a> Sizer<'a> {
                 count: 1,
             })),
             Type::Fn { .. } => Ok(Some(Niche {
-                path: smallvec![NicheStep { name: "0".to_owned(), index: 0 }],
+                path: smallvec![NicheStep::Field { name: "0".to_owned(), index: 0 }],
                 is_ptr: true,
                 is_memref: false,
                 value_bits: self.rules.pointer_width,
@@ -843,7 +844,7 @@ impl<'a> Sizer<'a> {
                 self.depth.set(self.depth.get() + 1);
                 for (i, &e) in elems.iter().enumerate() {
                     if let Some(mut n) = self.niche_of(e)? {
-                        n.path.insert(0, NicheStep { name: i.to_string(), index: i });
+                        n.path.insert(0, NicheStep::Field { name: i.to_string(), index: i });
                         if best.as_ref().is_none_or(|b| n.count > b.count) {
                             best = Some(n);
                         }
@@ -851,6 +852,21 @@ impl<'a> Sizer<'a> {
                 }
                 self.depth.set(self.depth.get() - 1);
                 Ok(best)
+            }
+            Type::Array { elem, len: CtValue::Int(n) } if (1..=16).contains(&n) => {
+                self.depth.set(self.depth.get() + 1);
+                let inner = self.niche_of(elem);
+                self.depth.set(self.depth.get() - 1);
+                Ok(inner?.and_then(|mut n| {
+                    // Only borrow an array element-0 niche when no storage widening is needed
+                    // (widening `elem` would change every element's layout in the array).
+                    if n.is_ptr || n.is_memref || n.value_bits == n.storage_bits {
+                        n.path.insert(0, NicheStep::ArrayElem0);
+                        Some(n)
+                    } else {
+                        None
+                    }
+                }))
             }
             Type::Nominal { entity, args } => {
                 let kind = self.s.entities.get(entity).kind;
@@ -923,7 +939,7 @@ impl<'a> Sizer<'a> {
                         for (i, f) in rfields.iter().enumerate() {
                             let fty = sub(f.ty);
                             if let Some(mut n) = self.niche_of(fty)? {
-                                n.path.insert(0, NicheStep { name: ids.get(f.name).to_owned(), index: i });
+                                n.path.insert(0, NicheStep::Field { name: ids.get(f.name).to_owned(), index: i });
                                 if best.as_ref().is_none_or(|b| n.count > b.count) {
                                     best = Some(n);
                                 }
@@ -941,7 +957,23 @@ impl<'a> Sizer<'a> {
                         self.depth.set(self.depth.get() - 1);
                         let el = el?;
                         match el {
-                            EnumLayout::Empty { .. } | EnumLayout::TaggedFlat { .. } => Ok(None),
+                            EnumLayout::Empty { .. } => Ok(None),
+                            EnumLayout::TaggedFlat { tag_ir, tag_bits, .. } => {
+                                let used = enum_tag_values_unsigned(h, tag_bits);
+                                let storage_bits = tag_bits.div_ceil(8).next_power_of_two() * 8;
+                                if tag_bits != storage_bits {
+                                    return Ok(None);
+                                }
+                                Ok(largest_unused_gap(&used, storage_bits).map(|(start, count)| Niche {
+                                    path: smallvec![NicheStep::FlatTag { tag_ir }],
+                                    is_ptr: false,
+                                    is_memref: false,
+                                    value_bits: tag_bits,
+                                    storage_bits,
+                                    start,
+                                    count,
+                                }))
+                            }
                             EnumLayout::SingleVariant { payload_tys, .. } => {
                                 let pty = match payload_tys.as_slice() {
                                     [one] => *one,
@@ -973,7 +1005,7 @@ impl<'a> Sizer<'a> {
                                 let used = enum_tag_values_unsigned(h, tag_bits);
                                 let storage_bits = tag_bits.div_ceil(8).next_power_of_two() * 8;
                                 Ok(largest_unused_gap(&used, storage_bits).map(|(start, count)| Niche {
-                                    path: smallvec![NicheStep { name: "tag".to_owned(), index: 0 }],
+                                    path: smallvec![NicheStep::Field { name: "tag".to_owned(), index: 0 }],
                                     is_ptr: false,
                                     is_memref: false,
                                     value_bits: tag_bits,
@@ -1018,13 +1050,28 @@ impl<'a> Sizer<'a> {
         let Some((first, rest)) = path.split_first() else {
             return Some(replacement);
         };
-        let Ir::Struct { fields, layout } = self.ctx.get_type(ir)?.clone() else {
-            return None;
-        };
-        let mut new_fields = fields;
-        let child = new_fields.get(first.index)?.ty;
-        new_fields[first.index].ty = self.replace_niche_leaf(child, rest, replacement)?;
-        Some(self.ctx.intern_type(Ir::Struct { fields: new_fields, layout }))
+        match first {
+            NicheStep::Field { index, .. } => {
+                let Ir::Struct { fields, layout } = self.ctx.get_type(ir)?.clone() else {
+                    return None;
+                };
+                let mut new_fields = fields;
+                let child = new_fields.get(*index)?.ty;
+                new_fields[*index].ty = self.replace_niche_leaf(child, rest, replacement)?;
+                Some(self.ctx.intern_type(Ir::Struct { fields: new_fields, layout }))
+            }
+            NicheStep::ArrayElem0 => {
+                let Ir::Array { elem, .. } = self.ctx.get_type(ir)?.clone() else {
+                    return None;
+                };
+                let new_elem = self.replace_niche_leaf(elem, rest, replacement)?;
+                (new_elem == elem).then_some(ir)
+            }
+            NicheStep::FlatTag { tag_ir } => {
+                let new_tag = self.replace_niche_leaf(*tag_ir, rest, replacement)?;
+                (new_tag == *tag_ir).then_some(ir)
+            }
+        }
     }
 
     /// Orders a variant's payload fields after a `tag` of `tag_size` bytes at offset 0 so small fields fill alignment

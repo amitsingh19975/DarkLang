@@ -8,6 +8,7 @@
 //! and materializes the lowest-DAG-cost equivalent SSA subgraph back into DIL.
 
 use ahash::{AHashMap, AHashSet};
+use dark_lang_adt::dom_tree::KeyedDomTree;
 use dark_lang_common::index::Index as _;
 use smallvec::SmallVec;
 
@@ -16,9 +17,10 @@ use crate::parser::{
     ir::{
         attr::AttrValue,
         context::Context,
-        ids::{BlockId, OpId, TypeId, ValueId},
+        ids::{BlockId, OpId, RegionId, TypeId, ValueId},
         loc::TokenSpanIndex,
         module::Module,
+        flags::OpFlags,
         types::Type,
     },
     pass::{Editor, Effect, Pass, PassCx, PassResult},
@@ -1859,6 +1861,253 @@ fn seed_facts_into_graph(
     }
 }
 
+/// Builds a dominator tree for `reg` rooted at its entry block.
+fn region_dom_tree(module: &Module, reg: RegionId) -> Option<KeyedDomTree<BlockId>> {
+    let &entry = module.region(reg).blocks.first()?;
+    Some(KeyedDomTree::build(entry, |b, out| {
+        let tail = module.block(b).tail;
+        if tail.is_valid() {
+            for s in &module.op(tail).successors {
+                out.push(s.block);
+            }
+        }
+    }))
+}
+
+/// Computes the strict dominator ancestor chain of `block` in top-down order (outermost
+/// dominating block first, immediate dominator last), along with whether `block` lies
+/// inside any enclosing structured or CFG loop (used to prevent unsound `Unique(x)` claims
+/// on loop-invariant values defined outside the loop).
+///
+/// Each entry `(anc_blk, stop_before)` means ops in `anc_blk` (up to, but excluding,
+/// `stop_before` when `Some`) strictly dominate `block`.
+fn dominator_ancestors(module: &Module, block: BlockId) -> (Vec<(BlockId, Option<OpId>)>, bool) {
+    let mut rev_chain: Vec<(BlockId, Option<OpId>)> = Vec::new();
+    let mut in_loop = false;
+    let mut cur_blk = block;
+
+    while cur_blk.is_valid() {
+        let reg = module.block(cur_blk).parent;
+        if !reg.is_valid() {
+            break;
+        }
+        if let Some(dom) = region_dom_tree(module, reg) {
+            if !in_loop {
+                for (_, to) in dom.back_edges() {
+                    if dom.dominates(to, cur_blk) {
+                        in_loop = true;
+                        break;
+                    }
+                }
+            }
+            let mut walk = cur_blk;
+            while let Some(idom) = dom.idom(walk) {
+                rev_chain.push((idom, None));
+                walk = idom;
+            }
+        }
+        let owner = module.region(reg).parent;
+        if !owner.is_valid() || module.op(owner).flags.contains(OpFlags::ISOLATED_FROM_ABOVE) {
+            break;
+        }
+        let oname = module.get_string(module.op(owner).name);
+        if matches!(oname, "scf.for" | "scf.while" | "affine.for" | "affine.parallel" | "scf.forall") {
+            in_loop = true;
+        }
+        let parent_blk = module.op(owner).parent;
+        if !parent_blk.is_valid() {
+            break;
+        }
+        rev_chain.push((parent_blk, Some(owner)));
+        cur_blk = parent_blk;
+    }
+
+    rev_chain.reverse();
+    (rev_chain, in_loop)
+}
+
+/// Ingests one op into `g`. When `as_ancestor` is true, only pure/read-only ops are ingested and
+/// the resulting e-class is unified with `ENode::Leaf(res_v)` (`Cost::ZERO`) so dominated blocks
+/// reuse the already-computed dominating value for free while inheriting its algebraic structure
+/// and `@fact` lattice properties.
+#[allow(clippy::too_many_arguments)]
+fn ingest_op_into_egraph(
+    ctx: &Context,
+    m: &Module,
+    op: OpId,
+    mr: &ModuleRules,
+    func_arg_ranges: &AHashMap<ValueId, (i64, i64)>,
+    as_ancestor: bool,
+    g: &mut HlEGraph,
+    val_to_id: &mut AHashMap<ValueId, Id>,
+    op_in_block: &mut AHashSet<OpId>,
+) {
+    let d = m.op(op);
+    if d.results.len() != 1 || !d.regions.is_empty() {
+        return;
+    }
+    let res_v = d.results[0].0;
+    let res_ty = m.value(res_v).ty;
+    let oname = m.get_string(d.name);
+
+    let get_or_leaf = |g: &mut HlEGraph, val_to_id: &mut AHashMap<ValueId, Id>, v: ValueId| -> Id {
+        if let Some(&id) = val_to_id.get(&v) {
+            return g.find_mut(id);
+        }
+        let ty = m.value(v).ty;
+        let id = g.add(
+            ENode::Leaf(v),
+            ty,
+            NodeMeta { requires_unique: SmallVec::new(), orig_op: None },
+            Some(v),
+        );
+        if let Some(&r) = func_arg_ranges.get(&v) {
+            g.classes[id as usize].range = Some(r);
+        } else if let crate::parser::ir::value::ValueDef::OpResult { op: def_op } = m.value(v).def
+            && m.get_string(m.op(def_op).name) == "func.call"
+            && let Some(cal_id) = callee_name(m, ctx, def_op)
+            && let Some(fi) = mr.fn_sigs.get(m.get_ident(cal_id))
+            && let Some(r) = fi.ret_range
+        {
+            g.classes[id as usize].range = Some(r);
+        }
+        val_to_id.insert(v, id);
+        id
+    };
+
+    if oname == "arith.assume_range" && d.operands.len() == 1 {
+        let src_id = get_or_leaf(g, val_to_id, d.operands[0].value);
+        let leaf_id = g.add(
+            ENode::Leaf(res_v),
+            res_ty,
+            NodeMeta { requires_unique: SmallVec::new(), orig_op: None },
+            Some(res_v),
+        );
+        g.union(src_id, leaf_id);
+        let root = g.find(src_id);
+        if let Some((lo, hi)) = assume_range_bounds(ctx, m, op) {
+            let cur = g.classes[root as usize].range;
+            let merged = match cur {
+                Some((a, b)) => (a.max(lo), b.min(hi)),
+                None => (lo, hi),
+            };
+            if merged.0 <= merged.1 {
+                g.classes[root as usize].range = Some(merged);
+            }
+        }
+        val_to_id.insert(res_v, root);
+        return;
+    }
+
+    let enode = match oname {
+        "func.call" => {
+            let Some(cal_id) = callee_name(m, ctx, op) else { return };
+            let callee = m.get_ident(cal_id).to_owned();
+            if as_ancestor {
+                if !mr.pure_fns.contains(&callee) {
+                    return;
+                }
+            } else if !mr.pure_fns.contains(&callee) && !mr.head_symbols.contains(&callee) {
+                return;
+            }
+            let args: SmallVec<[Id; 4]> = d
+                .operands
+                .iter()
+                .map(|u| get_or_leaf(g, val_to_id, u.value))
+                .collect();
+            ENode::Call { callee, args }
+        }
+        "arith.constant" => {
+            if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(d.attrs) {
+                let vk = m.attr_key("value");
+                let val_attr = items.iter().find(|(k, _)| *k == vk).and_then(|(_, v)| ctx.get_attr(*v));
+                match val_attr {
+                    Some(AttrValue::Bool(b, _)) => ENode::ConstBool(*b),
+                    Some(AttrValue::Int(id, _)) => {
+                        let Some(n) = m.get_int(*id) else { return };
+                        ENode::ConstInt(n, res_ty)
+                    }
+                    Some(AttrValue::Typed { value, .. }) => match ctx.get_attr(*value) {
+                        Some(AttrValue::Int(id, _)) => {
+                            let Some(n) = m.get_int(*id) else { return };
+                            ENode::ConstInt(n, res_ty)
+                        }
+                        Some(AttrValue::Bool(b, _)) => ENode::ConstBool(*b),
+                        _ => return,
+                    },
+                    _ => return,
+                }
+            } else {
+                return;
+            }
+        }
+        "struct.extract" if d.operands.len() == 1 => {
+            let Some(field) = dict_str(ctx, m, op, "field") else { return };
+            let src = get_or_leaf(g, val_to_id, d.operands[0].value);
+            ENode::StructExtract { src, field: field.to_owned() }
+        }
+        "arith.addi" | "arith.subi" | "arith.muli" | "arith.divui" | "arith.remui"
+        | "arith.andi" | "arith.ori" | "arith.xori" => {
+            let args: SmallVec<[Id; 4]> = d
+                .operands
+                .iter()
+                .map(|u| get_or_leaf(g, val_to_id, u.value))
+                .collect();
+            ENode::Op { name: oname.to_owned(), args }
+        }
+        _ => return,
+    };
+
+    let id = g.add(
+        enode,
+        res_ty,
+        NodeMeta { requires_unique: SmallVec::new(), orig_op: Some(op) },
+        Some(res_v),
+    );
+    if as_ancestor {
+        let leaf_id = g.add(
+            ENode::Leaf(res_v),
+            res_ty,
+            NodeMeta { requires_unique: SmallVec::new(), orig_op: None },
+            Some(res_v),
+        );
+        g.union(id, leaf_id);
+    }
+    let root = g.find(id);
+    if oname == "func.call"
+        && let Some(cal_id) = callee_name(m, ctx, op)
+        && let Some(fi) = mr.fn_sigs.get(m.get_ident(cal_id))
+        && let Some(rng) = fi.ret_range
+    {
+        g.classes[root as usize].range = Some(rng);
+    }
+    val_to_id.insert(res_v, root);
+    if !as_ancestor {
+        op_in_block.insert(op);
+    }
+}
+
+fn assume_range_bounds(ctx: &Context, module: &Module, op: OpId) -> Option<(i64, i64)> {
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else {
+        return None;
+    };
+    let get_i64 = |key: &str| -> Option<i64> {
+        let k = module.attr_key(key);
+        let (_, av) = items.iter().find(|(ik, _)| *ik == k)?;
+        match ctx.get_attr(*av)? {
+            AttrValue::Int(id, _) => module.get_int(*id).and_then(|n| i64::try_from(n).ok()),
+            AttrValue::Typed { value, .. } => match ctx.get_attr(*value)? {
+                AttrValue::Int(id, _) => module.get_int(*id).and_then(|n| i64::try_from(n).ok()),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    let lo = get_i64("lo")?;
+    let hi = get_i64("hi")?;
+    (lo <= hi).then_some((lo, hi))
+}
+
 fn optimize_block(
     ed: &mut Editor<'_>,
     ctx: &Context,
@@ -1888,120 +2137,51 @@ fn optimize_block(
         return 0;
     }
 
-    // Build e-graph for rewriteable ops in this block.
+    // Build dominator-scoped e-graph: ingest pure ops from strictly dominating blocks first
+    // (as read-only zero-cost `Leaf` + structured `ENode` context), then this block's own ops.
+    let (ancestors, in_loop) = dominator_ancestors(ed.module(), block);
     let mut g = HlEGraph::new(mr.facts.clone());
     let mut val_to_id: AHashMap<ValueId, Id> = AHashMap::new();
     let mut op_in_graph: AHashSet<OpId> = AHashSet::new();
 
-    let get_or_leaf = |g: &mut HlEGraph,
-                       val_to_id: &mut AHashMap<ValueId, Id>,
-                       m: &Module,
-                       v: ValueId|
-     -> Id {
-        if let Some(&id) = val_to_id.get(&v) {
-            return g.find_mut(id);
-        }
-        let ty = m.value(v).ty;
-        let id = g.add(
-            ENode::Leaf(v),
-            ty,
-            NodeMeta { requires_unique: SmallVec::new(), orig_op: None },
-            Some(v),
-        );
-        if let Some(&r) = func_arg_ranges.get(&v) {
-            g.classes[id as usize].range = Some(r);
-        } else if let crate::parser::ir::value::ValueDef::OpResult { op: def_op } = m.value(v).def
-            && m.get_string(m.op(def_op).name) == "func.call"
-            && let Some(cal_id) = callee_name(m, ctx, def_op)
-            && let Some(fi) = mr.fn_sigs.get(m.get_ident(cal_id))
-            && let Some(r) = fi.ret_range
-        {
-            g.classes[id as usize].range = Some(r);
-        }
-        val_to_id.insert(v, id);
-        id
-    };
-
-    for &op in &ops {
+    {
         let m = ed.module();
-        let d = m.op(op);
-        if d.results.len() != 1 || !d.regions.is_empty() {
-            continue;
-        }
-        let res_v = d.results[0].0;
-        let res_ty = m.value(res_v).ty;
-        let oname = m.get_string(d.name);
-        let enode = match oname {
-            "func.call" => {
-                let Some(cal_id) = callee_name(m, ctx, op) else { continue };
-                let callee = m.get_ident(cal_id).to_owned();
-                if !mr.pure_fns.contains(&callee) && !mr.head_symbols.contains(&callee) {
-                    continue;
+        for &(anc_blk, stop_before) in &ancestors {
+            for op in m.block_ops(anc_blk) {
+                if Some(op) == stop_before {
+                    break;
                 }
-                let args: SmallVec<[Id; 4]> = d
-                    .operands
-                    .iter()
-                    .map(|u| get_or_leaf(&mut g, &mut val_to_id, m, u.value))
-                    .collect();
-                ENode::Call { callee, args }
-            }
-            "arith.constant" => {
-                if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(d.attrs) {
-                    let vk = m.attr_key("value");
-                    let val_attr = items.iter().find(|(k, _)| *k == vk).and_then(|(_, v)| ctx.get_attr(*v));
-                    match val_attr {
-                        Some(AttrValue::Bool(b, _)) => ENode::ConstBool(*b),
-                        Some(AttrValue::Int(id, _)) => {
-                            let Some(n) = m.get_int(*id) else { continue };
-                            ENode::ConstInt(n, res_ty)
-                        }
-                        Some(AttrValue::Typed { value, .. }) => match ctx.get_attr(*value) {
-                            Some(AttrValue::Int(id, _)) => {
-                                let Some(n) = m.get_int(*id) else { continue };
-                                ENode::ConstInt(n, res_ty)
-                            }
-                            Some(AttrValue::Bool(b, _)) => ENode::ConstBool(*b),
-                            _ => continue,
-                        },
-                        _ => continue,
-                    }
-                } else {
-                    continue;
+                if g.node_count >= MAX_NODES / 2 {
+                    break;
                 }
+                ingest_op_into_egraph(
+                    ctx,
+                    m,
+                    op,
+                    mr,
+                    func_arg_ranges,
+                    true,
+                    &mut g,
+                    &mut val_to_id,
+                    &mut op_in_graph,
+                );
             }
-            "struct.extract" if d.operands.len() == 1 => {
-                let Some(field) = dict_str(ctx, m, op, "field") else { continue };
-                let src = get_or_leaf(&mut g, &mut val_to_id, m, d.operands[0].value);
-                ENode::StructExtract { src, field: field.to_owned() }
-            }
-            "arith.addi" | "arith.subi" | "arith.muli" | "arith.divui" | "arith.remui"
-            | "arith.andi" | "arith.ori" | "arith.xori" => {
-                let args: SmallVec<[Id; 4]> = d
-                    .operands
-                    .iter()
-                    .map(|u| get_or_leaf(&mut g, &mut val_to_id, m, u.value))
-                    .collect();
-                ENode::Op { name: oname.to_owned(), args }
-            }
-            _ => continue,
-        };
-        let id = g.add(
-            enode,
-            res_ty,
-            NodeMeta { requires_unique: SmallVec::new(), orig_op: Some(op) },
-            Some(res_v),
-        );
-        if oname == "func.call"
-            && let Some(cal_id) = callee_name(m, ctx, op)
-            && let Some(fi) = mr.fn_sigs.get(m.get_ident(cal_id))
-            && let Some(rng) = fi.ret_range
-        {
-            let r = g.find(id);
-            g.classes[r as usize].range = Some(rng);
         }
-        val_to_id.insert(res_v, id);
-        op_in_graph.insert(op);
+        for &op in &ops {
+            ingest_op_into_egraph(
+                ctx,
+                m,
+                op,
+                mr,
+                func_arg_ranges,
+                false,
+                &mut g,
+                &mut val_to_id,
+                &mut op_in_graph,
+            );
+        }
     }
+    g.rebuild();
 
     // Identify root operands (uses of e-graph values by non-graph ops in this block or outside this block)
     // and count external uses for `Unique(x)` soundness!
@@ -2012,6 +2192,18 @@ fn optimize_block(
         let m = ed.module();
         let uses = ed.uses();
         for (&v, &id) in &val_to_id {
+            // If `block` executes inside a loop and `v` was defined outside `block`, mark `v`
+            // as externally referenced so `Unique(v)` is never falsely granted across iterations.
+            if in_loop {
+                let def_in_block = match m.value(v).def {
+                    crate::parser::ir::value::ValueDef::OpResult { op } => m.op(op).parent == block,
+                    crate::parser::ir::value::ValueDef::BlockArg { block: b, .. } => b == block,
+                    _ => false,
+                };
+                if !def_in_block {
+                    *external_uses.entry(v).or_insert(0) += 1;
+                }
+            }
             for u in uses.uses_of(v) {
                 if !op_in_graph.contains(&u.op) {
                     if m.op(u.op).parent == block
@@ -2030,11 +2222,10 @@ fn optimize_block(
         return 0;
     }
 
-    // Seed proven facts from function attributes (`{noalias}`, `spec_facts`) and enclosing
-    // `scf.if` runtime guards (e.g. `stride == 1` → `Contiguous`, pointer non-overlap → `NoAlias`,
-    // `tag == K` → `HotVariant`, `len == K` → `ExactLen`, or `is<Fact>(x)` guard predicates).
+    // Seed proven facts from function attributes (`{noalias}`, `spec_facts`), dominating
+    // `cf.cond_br` true/false guards along the entire dominator chain, and `arith.assume_range`.
     let (branch_facts, branch_ranges) =
-        collect_branch_seeded_facts(ctx, ed.module(), block, &mr.facts);
+        collect_branch_seeded_facts(ctx, ed.module(), block, &ancestors, &mr.facts);
     seed_facts_into_graph(&mut g, &val_to_id, func_seeded_facts, &AHashMap::new());
     seed_facts_into_graph(&mut g, &val_to_id, &branch_facts, &branch_ranges);
 
@@ -2526,72 +2717,108 @@ fn match_fact_pred<'a>(callee: &str, declared: &'a AHashMap<String, FactJoin>) -
     None
 }
 
-/// Finds unique-predecessor `cf.cond_br` conditions that dominate `block` as the true branch
-/// (covering both plain CFG `if`/`match` blocks and `^fast` blocks inside `scf.execute_region`),
-/// and extracts proven `@fact`s and exact value ranges from their runtime guard conditions.
+/// Walks the entire dominator chain of `block` (`ancestors` + `block`) to collect:
+/// - unique-predecessor `cf.cond_br` true AND false guard conditions along every dominating edge,
+/// - `arith.assume_range` intervals on values in dominating blocks and `block`,
+/// and extracts proven `@fact`s and exact value ranges from them.
 fn collect_branch_seeded_facts(
     ctx: &Context,
     module: &Module,
     block: BlockId,
+    ancestors: &[(BlockId, Option<OpId>)],
     declared_facts: &AHashMap<String, FactJoin>,
 ) -> (Vec<(ValueId, String, FactVal)>, AHashMap<ValueId, (i64, i64)>) {
     let mut facts: Vec<(ValueId, String, FactVal)> = Vec::new();
     let mut ranges: AHashMap<ValueId, (i64, i64)> = AHashMap::new();
 
-    // Collect `cf.cond_br` conditions whose ONLY edge into `block` (or an enclosing region's block)
-    // is the true branch (successor 0).
-    let mut conds: Vec<ValueId> = Vec::new();
-    let mut cur_blk = block;
-    while cur_blk.is_valid() {
-        let reg = module.block(cur_blk).parent;
-        if !reg.is_valid() {
-            break;
+    let intersect_range = |ranges: &mut AHashMap<ValueId, (i64, i64)>, v: ValueId, lo: i64, hi: i64| {
+        if lo > hi {
+            return;
         }
-        // Scan blocks in the same region to count predecessors of `cur_blk`.
-        let mut pred_count = 0usize;
-        let mut true_cond: Option<ValueId> = None;
-        for &b in &module.region(reg).blocks {
-            if let Some(term) = module.block_ops(b).last() {
-                let td = module.op(term);
-                for (si, succ) in td.successors.iter().enumerate() {
-                    if succ.block == cur_blk {
-                        pred_count += 1;
-                        if module.get_string(td.name) == "cf.cond_br" && si == 0 {
-                            true_cond = td.operands.first().map(|u| u.value);
+        ranges
+            .entry(v)
+            .and_modify(|(a, b)| {
+                let nl = (*a).max(lo);
+                let nh = (*b).min(hi);
+                if nl <= nh {
+                    *a = nl;
+                    *b = nh;
+                }
+            })
+            .or_insert((lo, hi));
+    };
+
+    // 1. Collect `cf.cond_br` conditions whose ONLY edge into any block along the dominator chain
+    //    is the true branch (`is_true = true`) or false branch (`is_true = false`), plus
+    //    `arith.assume_range` facts in dominating blocks.
+    let mut conds: Vec<(ValueId, bool)> = Vec::new();
+    let chain_iter = ancestors.iter().copied().chain(std::iter::once((block, None)));
+    for (cur_blk, stop_before) in chain_iter {
+        let reg = module.block(cur_blk).parent;
+        if reg.is_valid() {
+            let mut pred_count = 0usize;
+            let mut edge_cond: Option<(ValueId, bool)> = None;
+            for &b in &module.region(reg).blocks {
+                if let Some(term) = module.block_ops(b).last() {
+                    let td = module.op(term);
+                    let is_cond_br = module.get_string(td.name) == "cf.cond_br" && td.successors.len() == 2;
+                    for (si, succ) in td.successors.iter().enumerate() {
+                        if succ.block == cur_blk {
+                            pred_count += 1;
+                            if is_cond_br && td.successors[0].block != td.successors[1].block {
+                                if let Some(u) = td.operands.first() {
+                                    edge_cond = Some((u.value, si == 0));
+                                }
+                            }
                         }
                     }
                 }
             }
+            if pred_count == 1
+                && let Some(ec) = edge_cond
+            {
+                conds.push(ec);
+            }
         }
-        if pred_count == 1
-            && let Some(c) = true_cond
-        {
-            conds.push(c);
+        // Scan `arith.assume_range` in this dominating block (up to `stop_before`).
+        for op in module.block_ops(cur_blk) {
+            if Some(op) == stop_before {
+                break;
+            }
+            let d = module.op(op);
+            if module.get_string(d.name) == "arith.assume_range"
+                && d.operands.len() == 1
+                && d.results.len() == 1
+                && let Some((lo, hi)) = assume_range_bounds(ctx, module, op)
+            {
+                intersect_range(&mut ranges, d.operands[0].value, lo, hi);
+                intersect_range(&mut ranges, d.results[0].0, lo, hi);
+            }
         }
-        let owner = module.region(reg).parent;
-        if !owner.is_valid() {
-            break;
-        }
-        cur_blk = module.op(owner).parent;
     }
 
-    // Flatten `arith.andi` conjunct trees into individual proven predicates.
+    // 2. Flatten true `arith.andi` and false `arith.ori` conjunct trees into individual proven atoms.
     let mut work = conds;
-    let mut atoms: Vec<ValueId> = Vec::new();
-    let mut visited: AHashSet<ValueId> = AHashSet::new();
-    while let Some(v) = work.pop() {
-        if !visited.insert(v) {
+    let mut atoms: Vec<(ValueId, bool)> = Vec::new();
+    let mut visited: AHashSet<(ValueId, bool)> = AHashSet::new();
+    while let Some((v, is_true)) = work.pop() {
+        if !visited.insert((v, is_true)) {
             continue;
         }
-        if let crate::parser::ir::value::ValueDef::OpResult { op } = module.value(v).def
-            && module.get_string(module.op(op).name) == "arith.andi"
-            && module.op(op).operands.len() == 2
-        {
-            work.push(module.op(op).operands[0].value);
-            work.push(module.op(op).operands[1].value);
-            continue;
+        if let crate::parser::ir::value::ValueDef::OpResult { op } = module.value(v).def {
+            let oname = module.get_string(module.op(op).name);
+            if is_true && oname == "arith.andi" && module.op(op).operands.len() == 2 {
+                work.push((module.op(op).operands[0].value, true));
+                work.push((module.op(op).operands[1].value, true));
+                continue;
+            }
+            if !is_true && oname == "arith.ori" && module.op(op).operands.len() == 2 {
+                work.push((module.op(op).operands[0].value, false));
+                work.push((module.op(op).operands[1].value, false));
+                continue;
+            }
         }
-        atoms.push(v);
+        atoms.push((v, is_true));
     }
 
     let push_bool = |facts: &mut Vec<(ValueId, String, FactVal)>, v: ValueId, fname: &str| {
@@ -2606,14 +2833,14 @@ fn collect_branch_seeded_facts(
             }
         };
 
-    for atom in atoms {
+    for (atom, is_true) in atoms {
         let crate::parser::ir::value::ValueDef::OpResult { op } = module.value(atom).def else {
             continue;
         };
         let d = module.op(op);
         let oname = module.get_string(d.name);
         match oname {
-            "func.call" => {
+            "func.call" if is_true => {
                 if let Some(cal_id) = callee_name(module, ctx, op) {
                     let cal = module.get_ident(cal_id);
                     if let Some(fname) = match_fact_pred(cal, declared_facts) {
@@ -2624,7 +2851,24 @@ fn collect_branch_seeded_facts(
                 }
             }
             "arith.cmpi" if d.operands.len() == 2 => {
-                let pred = dict_str(ctx, module, op, "predicate").unwrap_or("");
+                let raw_pred = dict_str(ctx, module, op, "predicate").unwrap_or("");
+                let pred = if is_true {
+                    raw_pred
+                } else {
+                    match raw_pred {
+                        "eq" => "ne",
+                        "ne" => "eq",
+                        "slt" => "sge",
+                        "sle" => "sgt",
+                        "sgt" => "sle",
+                        "sge" => "slt",
+                        "ult" => "uge",
+                        "ule" => "ugt",
+                        "ugt" => "ule",
+                        "uge" => "ult",
+                        _ => "",
+                    }
+                };
                 let lhs = d.operands[0].value;
                 let rhs = d.operands[1].value;
                 if pred == "eq" {
@@ -2636,7 +2880,7 @@ fn collect_branch_seeded_facts(
                         None
                     };
                     if let Some((var, k)) = pair {
-                        ranges.insert(var, (k, k));
+                        intersect_range(&mut ranges, var, k, k);
                         if let crate::parser::ir::value::ValueDef::OpResult { op: def_op } =
                             module.value(var).def
                         {
@@ -2774,9 +3018,33 @@ fn collect_branch_seeded_facts(
                         push_bool(&mut facts, a, "NoAlias");
                         push_bool(&mut facts, b, "NoAlias");
                     }
+                } else if let Some(k) = const_i64_of_val(ctx, module, rhs) {
+                    match pred {
+                        "slt" if k > i64::MIN => intersect_range(&mut ranges, lhs, i64::MIN, k - 1),
+                        "sle" => intersect_range(&mut ranges, lhs, i64::MIN, k),
+                        "sgt" if k < i64::MAX => intersect_range(&mut ranges, lhs, k + 1, i64::MAX),
+                        "sge" => intersect_range(&mut ranges, lhs, k, i64::MAX),
+                        "ult" if k > 0 => intersect_range(&mut ranges, lhs, 0, k - 1),
+                        "ule" if k >= 0 => intersect_range(&mut ranges, lhs, 0, k),
+                        "ugt" if k >= 0 && k < i64::MAX => intersect_range(&mut ranges, lhs, k + 1, i64::MAX),
+                        "uge" if k >= 0 => intersect_range(&mut ranges, lhs, k, i64::MAX),
+                        _ => {}
+                    }
+                } else if let Some(k) = const_i64_of_val(ctx, module, lhs) {
+                    match pred {
+                        "slt" if k < i64::MAX => intersect_range(&mut ranges, rhs, k + 1, i64::MAX),
+                        "sle" => intersect_range(&mut ranges, rhs, k, i64::MAX),
+                        "sgt" if k > i64::MIN => intersect_range(&mut ranges, rhs, i64::MIN, k - 1),
+                        "sge" => intersect_range(&mut ranges, rhs, i64::MIN, k),
+                        "ult" if k >= 0 && k < i64::MAX => intersect_range(&mut ranges, rhs, k + 1, i64::MAX),
+                        "ule" if k >= 0 => intersect_range(&mut ranges, rhs, k, i64::MAX),
+                        "ugt" if k > 0 => intersect_range(&mut ranges, rhs, 0, k - 1),
+                        "uge" if k >= 0 => intersect_range(&mut ranges, rhs, 0, k),
+                        _ => {}
+                    }
                 }
             }
-            "arith.ori" if d.operands.len() == 2 => {
+            "arith.ori" if is_true && d.operands.len() == 2 => {
                 // Non-overlap range check: `(end_a <= base_b) || (end_b <= base_a)`.
                 let mut bases: SmallVec<[ValueId; 4]> = SmallVec::new();
                 for u in &d.operands {
@@ -2963,9 +3231,65 @@ pub fn run_on_function_with_facts(
     total
 }
 
+/// Returns `true` when `func_name` in `module` contains loops or `dyn.*` dispatch sites that can
+/// benefit from re-running `devirtualize`, `niche-simd`, and `shaped-schedule` after JIT speculation.
+pub fn func_has_spec_opportunity(module: &Module, func_name: &str) -> bool {
+    let Some(fop) = module.block_ops(module.module_block()).find(|&o| {
+        let d = module.op(o);
+        d.sym_name.is_valid()
+            && module.get_ident(d.sym_name) == func_name
+            && d.regions.iter().any(|&r| !module.region(r).blocks.is_empty())
+    }) else {
+        return false;
+    };
+    crate::parser::ir::walk::ops_under(module, fop)
+        .into_iter()
+        .any(|o| {
+            matches!(
+                module.get_string(module.op(o).name),
+                "scf.for" | "affine.for" | "dyn.call" | "dyn.slot_word"
+            )
+        })
+}
+
+/// Runs `devirtualize`, `niche-simd`, and `shaped-schedule` on a JIT-speculated module clone
+/// after speculated `{noalias}` and `@fact` invariants have been attached.
+pub fn run_speculated_opt_passes(ctx: &std::sync::Arc<Context>, module: &mut Module) {
+    use dark_lang_diagnostics::consumer::StringConsumer;
+    use crate::parser::{
+        pass::{PassManager, PassRegistry, Pipeline},
+        passes::register_standard,
+    };
+    let mut reg = PassRegistry::new();
+    register_standard(&mut reg);
+    if let Ok(pipeline) = Pipeline::parse("devirtualize, niche-simd, shaped-schedule", &reg) {
+        let mut pm = PassManager::new();
+        pm.set_pipeline(pipeline);
+        let sink: std::sync::Arc<dyn dark_lang_diagnostics::consumer::Consumer> =
+            StringConsumer::new();
+        let codes = dark_lang_diagnostics::code_registry();
+        let _ = pm.run(ctx, module, &sink, &codes);
+    }
+}
+
 fn collect_blocks_under(module: &Module, op: OpId, out: &mut Vec<BlockId>) {
     for &reg in &module.op(op).regions {
-        for &blk in &module.region(reg).blocks {
+        let ordered: Vec<BlockId> = if let Some(dom) = region_dom_tree(module, reg) {
+            let mut seen: AHashSet<BlockId> = AHashSet::new();
+            let mut v: Vec<BlockId> = dom.preorder().collect();
+            for &b in &v {
+                seen.insert(b);
+            }
+            for &b in &module.region(reg).blocks {
+                if seen.insert(b) {
+                    v.push(b);
+                }
+            }
+            v
+        } else {
+            module.region(reg).blocks.to_vec()
+        };
+        for blk in ordered {
             out.push(blk);
             for child in module.block_ops(blk) {
                 if !module.op(child).regions.is_empty() {
@@ -3315,5 +3639,112 @@ func.func @main(%xs: i64, %u: i64, %k: i64) -> i64 {
         assert!(!main.contains("func.call @alloc_copy"), "{main}");
         assert_eq!(main.matches("func.call @both_parts").count(), 1, "expected inferred cycles DAG fusion:\n{main}");
         assert!(!main.contains("func.call @part_a") && !main.contains("func.call @part_b"), "{main}");
+    }
+
+    #[test]
+    fn hl_egraph_dominator_scoped_fact_and_algebraic_fusion_across_blocks() {
+        let src = r#"
+"rewrite.fact"() {name = "Sorted", join = "or"} : () -> ()
+"rewrite.rule"() {fact = "Sorted", lhs = "(@sort ?xs)", value = "true"} : () -> ()
+"rewrite.rule"() {name = "sorted_contains", lhs = "(@contains ?xs ?k)", rhs = "(@binary_search ?xs ?k)", guard = "(Sorted ?xs)"} : () -> ()
+"rewrite.rule"() {name = "rev_inv", lhs = "(@rev (@rev ?xs))", rhs = "?xs"} : () -> ()
+func.func @sort(%xs: i64) -> i64 attributes {pure, cost = {work = "nlogn"}} { func.return %xs : i64 }
+func.func @rev(%xs: i64) -> i64 attributes {pure, cost = {work = "linear"}} { func.return %xs : i64 }
+func.func @contains(%xs: i64, %k: i64) -> i64 attributes {pure, cost = {work = "linear"}} { func.return %k : i64 }
+func.func @binary_search(%xs: i64, %k: i64) -> i64 attributes {pure, cost = {work = "logN"}} { func.return %k : i64 }
+
+func.func @cross_block(%xs: i64, %k: i64, %flag: i1) -> i64 {
+  %s = func.call @sort(%xs) : (i64) -> i64
+  %r = func.call @rev(%xs) : (i64) -> i64
+  cf.cond_br %flag, ^then, ^else
+^then:
+  %dup_s = func.call @sort(%xs) : (i64) -> i64
+  %found = func.call @contains(%dup_s, %k) : (i64, i64) -> i64
+  func.return %found : i64
+^else:
+  %orig = func.call @rev(%r) : (i64) -> i64
+  func.return %orig : i64
+}
+"#;
+        let out = run_hl(src);
+        let f = &out[out.find("func.func @cross_block").unwrap()..];
+        let then_s = f.find("^then:").unwrap();
+        let else_s = f.find("^else:").unwrap();
+        let then_part = &f[then_s..else_s];
+        let else_part = &f[else_s..];
+
+        assert!(then_part.contains("func.call @binary_search("), "Sorted fact from entry must flow into ^then:\n{f}");
+        assert!(!then_part.contains("func.call @contains"), "contains must upgrade to binary_search:\n{f}");
+        assert!(!then_part.contains("func.call @sort"), "duplicate sort in ^then must be GVN-eliminated:\n{f}");
+        assert!(!else_part.contains("func.call @rev"), "rev(rev(%xs)) across entry->^else must fold to %xs:\n{f}");
+        assert!(else_part.contains("func.return %xs"), "^else must return %xs directly:\n{f}");
+    }
+
+    #[test]
+    fn hl_egraph_dominator_chain_branch_facts_and_assume_range() {
+        let src = r#"
+"rewrite.fact"() {name = "Sorted", join = "or"} : () -> ()
+"rewrite.rule"() {name = "sorted_contains", lhs = "(@contains ?xs ?k)", rhs = "(@binary_search ?xs ?k)", guard = "(Sorted ?xs)"} : () -> ()
+"rewrite.rule"() {name = "small_fast", lhs = "(@slow ?x)", rhs = "(@fast ?x)", guard = "(and (>= (Range.lo ?x) 0) (<= (Range.hi ?x) 10))"} : () -> ()
+func.func @is_sorted(%xs: i64) -> i1 attributes {pure} { %t = arith.constant true
+  func.return %t : i1 }
+func.func @contains(%xs: i64, %k: i64) -> i64 attributes {pure, cost = {work = "linear"}} { func.return %k : i64 }
+func.func @binary_search(%xs: i64, %k: i64) -> i64 attributes {pure, cost = {work = "logN"}} { func.return %k : i64 }
+func.func @slow(%x: i64) -> i64 attributes {pure, cost = {cycles = 100}} { func.return %x : i64 }
+func.func @fast(%x: i64) -> i64 attributes {pure, cost = {cycles = 2}} { func.return %x : i64 }
+
+func.func @deep(%xs: i64, %k: i64, %n: i64) -> i64 {
+  %ok = func.call @is_sorted(%xs) : (i64) -> i1
+  %n_bounded = arith.assume_range %n {lo = 0 : i64, hi = 8 : i64} : i64
+  cf.cond_br %ok, ^mid, ^bail
+^mid:
+  cf.br ^leaf
+^leaf:
+  %a = func.call @contains(%xs, %k) : (i64, i64) -> i64
+  %b = func.call @slow(%n_bounded) : (i64) -> i64
+  %s = arith.addi %a, %b : i64
+  func.return %s : i64
+^bail:
+  func.return %k : i64
+}
+"#;
+        let out = run_hl(src);
+        let f = &out[out.find("func.func @deep").unwrap()..];
+        let leaf_s = f.find("^leaf:").unwrap();
+        let bail_s = f.find("^bail:").unwrap();
+        let leaf = &f[leaf_s..bail_s];
+        assert!(leaf.contains("func.call @binary_search"), "multi-hop dominator branch fact must reach ^leaf:\n{f}");
+        assert!(leaf.contains("func.call @fast"), "dominating assume_range must reach ^leaf:\n{f}");
+        assert!(!leaf.contains("func.call @slow") && !leaf.contains("func.call @contains"), "{f}");
+    }
+
+    #[test]
+    fn hl_egraph_unique_respects_loop_boundary() {
+        let src = r#"
+"rewrite.rule"() {name = "vec_reuse", lhs = "(@collect (@map ?xs ?f))", rhs = "(@map_in_place ?xs ?f)", guard = "(Unique ?xs)"} : () -> ()
+func.func @map(%xs: i64, %f: i64) -> i64 attributes {pure, cost = {alloc = 0, cycles = 5}} { func.return %xs : i64 }
+func.func @collect(%xs: i64) -> i64 attributes {pure, cost = {alloc = 1, work = "linear", cycles = 20}} { func.return %xs : i64 }
+func.func @map_in_place(%xs: i64, %f: i64) -> i64 attributes {pure, cost = {alloc = 0, work = "linear", cycles = 15}} { func.return %xs : i64 }
+
+func.func @in_loop(%xs: i64, %f: i64, %n: index) -> i64 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %init = arith.constant 0 : i64
+  %r = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %init) -> (i64) {
+    %m = func.call @map(%xs, %f) : (i64, i64) -> i64
+    %c = func.call @collect(%m) : (i64) -> i64
+    %next = arith.addi %acc, %c : i64
+    scf.yield %next : i64
+  }
+  func.return %r : i64
+}
+"#;
+        let out = run_hl(src);
+        let f = &out[out.find("func.func @in_loop").unwrap()..];
+        assert!(
+            !f.contains("func.call @map_in_place"),
+            "must NOT claim Unique(%xs) inside scf.for when %xs is defined outside the loop:\n{f}"
+        );
+        assert!(f.contains("func.call @collect"), "{f}");
     }
 }

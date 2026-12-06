@@ -98,7 +98,7 @@ impl Pass for ExportFactsPass {
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let ctx = cx.ctx_shared();
-        let (functions, modes, pure) = {
+        let (functions, modes, pure, effects) = {
             let module = cx.module();
             let func = module.intern_string("func.func");
             let functions: Vec<OpId> = ops_under(module, target)
@@ -111,7 +111,12 @@ impl Pass for ExportFactsPass {
                     .filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid())
                     .filter_map(|o| Some((module.op(o).sym_name, parameter_modes(module, ctx, o)?)))
                     .collect();
-            (functions, modes, pure_functions(module, ctx, module.root))
+            (
+                functions,
+                modes,
+                pure_functions(module, ctx, module.root),
+                super::purity::infer_effects(module, ctx, module.root),
+            )
         };
         let mut ed = cx.edit()?;
         let (mut hinted, mut readonly) = (0u64, 0u64);
@@ -167,6 +172,18 @@ impl Pass for ExportFactsPass {
                     .intern_string(if takes_address { "read" } else { "none" });
                 let value = ctx.intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID));
                 ed.set_attr(ctx, f, "memory", value);
+                hinted += 1;
+            } else if sym.is_valid()
+                && !has_attr(ed.module(), ctx, f, "memory")
+                && !has_attr(ed.module(), ctx, f, "argmem_effect")
+                && let Some(&eff) = effects.get(&sym)
+                && eff.is_argmem_only()
+                && eff.writes_argmem
+            {
+                let label = if eff.reads_argmem { "readwrite" } else { "write" };
+                let id = ed.module().intern_string(label);
+                let value = ctx.intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID));
+                ed.set_attr(ctx, f, "argmem_effect", value);
                 hinted += 1;
             }
             // loads from what only the caller may write

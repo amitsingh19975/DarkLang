@@ -3996,3 +3996,60 @@ fn a_later_module_calls_a_function_an_earlier_one_loaded() {
     vm.add_source_named("func.func private @twice(i64) -> i64\nfunc.func @main() -> i64 {\n %c = arith.constant 21 : i64\n %r = func.call @twice(%c) : (i64) -> i64\n func.return %r : i64\n}", "b").unwrap();
     assert_eq!(vm.call("main", &[]).unwrap().int().unwrap(), 42);
 }
+
+#[test]
+fn bytecode_runs_stack_allocas_and_releases_frame_lifo() {
+    let vm = Vm::new();
+    let src = "\
+func.func @leaf(%v: i64) -> i64 {
+  %c2 = arith.constant 2 : i64
+  %buf = llvm.alloca %c2 x i64 : (i64) -> !llvm.ptr
+  %i0 = arith.constant 0 : index
+  %i1 = arith.constant 1 : index
+  %p0 = llvm.getelementptr %buf[%i0] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %p1 = llvm.getelementptr %buf[%i1] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  llvm.store %v, %p0 : i64, !llvm.ptr
+  %v2 = arith.addi %v, %v : i64
+  llvm.store %v2, %p1 : i64, !llvm.ptr
+  %a = llvm.load %p0 : !llvm.ptr -> i64
+  %b = llvm.load %p1 : !llvm.ptr -> i64
+  %s = arith.addi %a, %b : i64
+  func.return %s : i64
+}
+func.func @sum_stack_array(%n: index) -> i64 {
+  %buf = llvm.alloca %n x i64 : (index) -> !llvm.ptr
+  %z = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  cf.br ^loop(%z, %z : index, index)
+^loop(%i: index, %dummy: index):
+  %done = arith.cmpi sge, %i, %n : index
+  cf.cond_br %done, ^read(%z, %z : index, index), ^body(%i : index)
+^body(%j: index):
+  %p = llvm.getelementptr %buf[%j] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %ji = arith.index_cast %j : index to i64
+  %lv = func.call @leaf(%ji) : (i64) -> i64
+  llvm.store %lv, %p : i64, !llvm.ptr
+  %next = arith.addi %j, %one : index
+  cf.br ^loop(%next, %z : index, index)
+^read(%k: index, %acc_idx: index):
+  %rdone = arith.cmpi sge, %k, %n : index
+  cf.cond_br %rdone, ^exit(%acc_idx : index), ^rbody(%k, %acc_idx : index, index)
+^rbody(%rk: index, %racc: index):
+  %q = llvm.getelementptr %buf[%rk] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %v = llvm.load %q : !llvm.ptr -> i64
+  %vi = arith.index_cast %v : i64 to index
+  %nacc = arith.addi %racc, %vi : index
+  %nk = arith.addi %rk, %one : index
+  cf.br ^read(%nk, %nacc : index, index)
+^exit(%out: index):
+  %res = arith.index_cast %out : index to i64
+  func.return %res : i64
+}";
+    vm.add_source(src).unwrap();
+    assert!(vm.runs_on_bytecode("leaf"), "constant-size alloca must run on bytecode");
+    assert!(vm.runs_on_bytecode("sum_stack_array"), "dynamic-size alloca must run on bytecode");
+    let before = stack_stats().used;
+    // sum_{j=0..10} 3*j = 3 * 45 = 135
+    assert_eq!(vm.call("sum_stack_array", &[Value::Int(10)]).unwrap(), Value::Int(135));
+    assert_eq!(stack_stats().used, before, "nested bytecode allocas must unwind cleanly in LIFO order");
+}

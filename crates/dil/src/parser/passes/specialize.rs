@@ -688,7 +688,7 @@ pub(super) fn copy_detached(
     Some(new)
 }
 
-fn clone_instance(
+pub(super) fn clone_instance(
     ed: &mut crate::parser::pass::Editor<'_>,
     ctx: &Context,
     callee: OpId,

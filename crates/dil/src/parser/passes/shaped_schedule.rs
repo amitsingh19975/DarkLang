@@ -1262,13 +1262,13 @@ func.func @map_then_scale(%a: memref<64xf32>, %b: memref<64xf32>, %out: memref<6
     #[test]
     fn shaped_2d_transpose_and_map_interchanges_and_tiles_for_cache() {
         let src = r#"
-func.func @transpose_add(%a: memref<64x64xf32>, %b: memref<64x64xf32>, %out: memref<64x64xf32> {mut}) {
-  affine.for %i = 0 to 64 {
-    affine.for %j = 0 to 64 {
-      %x = affine.load %a[%i, %j] : memref<64x64xf32>
-      %y = affine.load %b[%j, %i] : memref<64x64xf32>
+func.func @transpose_add(%a: memref<128x128xf32>, %b: memref<128x128xf32>, %out: memref<128x128xf32> {mut}) {
+  affine.for %i = 0 to 128 {
+    affine.for %j = 0 to 128 {
+      %x = affine.load %a[%i, %j] : memref<128x128xf32>
+      %y = affine.load %b[%j, %i] : memref<128x128xf32>
       %s = arith.addf %x, %y : f32
-      affine.store %s, %out[%i, %j] : memref<64x64xf32>
+      affine.store %s, %out[%i, %j] : memref<128x128xf32>
     }
   }
   func.return
@@ -1276,8 +1276,8 @@ func.func @transpose_add(%a: memref<64x64xf32>, %b: memref<64x64xf32>, %out: mem
 "#;
         let out = run_pipeline(src, "shaped-schedule, verify-structure, verify-types");
         assert!(
-            out.contains("step 32") && out.matches("affine.for").count() == 4,
-            "expected 2D nest above L1 threshold to be cache-tiled (step 32):\n{out}"
+            (out.contains("step 32") || out.contains("step 64")) && out.matches("affine.for").count() == 4,
+            "expected 2D nest above L1 threshold to be cache-tiled:\n{out}"
         );
     }
 

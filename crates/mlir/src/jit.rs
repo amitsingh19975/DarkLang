@@ -51,7 +51,18 @@ pub fn lower_with(context: &Context, module: &mut Module, canonicalize: bool) ->
     let scf = has.scf || has.affine || has.vector || has.memref_realloc;
     let manager = PassManager::new(context);
     if canonicalize {
+        if has.memref {
+            manager
+                .nested_under("func.func")
+                .add_pass(pass::memref::create_fold_mem_ref_alias_ops_pass());
+        }
+        if has.affine {
+            let f = manager.nested_under("func.func");
+            f.add_pass(pass::affine::create_affine_scalar_replacement());
+            f.add_pass(pass::affine::create_affine_loop_invariant_code_motion());
+        }
         manager.add_pass(pass::transform::create_canonicalizer());
+        manager.add_pass(pass::transform::create_cse());
     }
     if has.affine {
         manager.add_pass(pass::conversion::create_lower_affine());
@@ -65,6 +76,13 @@ pub fn lower_with(context: &Context, module: &mut Module, canonicalize: bool) ->
             .add_pass(pass::memref::create_expand_realloc_pass());
     }
     if scf {
+        if canonicalize {
+            let f = manager.nested_under("func.func");
+            f.add_pass(pass::transform::create_loop_invariant_code_motion());
+            f.add_pass(pass::scf::create_scf_for_loop_peeling());
+            // `scf-for-loop-peeling` introduces `affine.min`/`affine.apply` for peeled bounds.
+            manager.add_pass(pass::conversion::create_lower_affine());
+        }
         manager.add_pass(pass::scf::create_scf_forall_to_parallel_loop());
         #[cfg(dark_omp)]
         {

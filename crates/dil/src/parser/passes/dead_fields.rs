@@ -305,6 +305,112 @@ fn is_safe_value_op(name: &str) -> bool {
     )
 }
 
+/// Collects candidate `struct<reorder, !packed>` types (recursing into nested `reorder` struct
+/// fields) while pinning any structs nested inside non-reorder/packed structs or non-struct
+/// compound types (arrays, memrefs, tensors, vectors, functions, etc.).
+fn collect_candidates_or_pin(
+    ctx: &Context,
+    ty: TypeId,
+    candidates: &mut AHashMap<TypeId, (SmallVec<[Field; 3]>, StructLayout)>,
+    pinned: &mut AHashSet<TypeId>,
+) {
+    if ty != ty.base() {
+        pin_nested(ctx, ty, pinned, true);
+        return;
+    }
+    if let Some(Type::Struct { fields, layout }) = ctx.get_type(ty).cloned() {
+        if layout.contains(StructLayout::REORDER)
+            && !layout.contains(StructLayout::PACKED)
+            && !fields.is_empty()
+        {
+            if candidates.contains_key(&ty) {
+                return;
+            }
+            candidates.insert(ty, (fields.clone(), layout));
+            for f in &fields {
+                collect_candidates_or_pin(ctx, f.ty, candidates, pinned);
+            }
+        } else {
+            pin_nested(ctx, ty, pinned, true);
+        }
+    } else {
+        pin_nested(ctx, ty, pinned, false);
+    }
+}
+
+/// Recursively remaps an unpinned `struct<reorder, !packed>` candidate, dropping dead/empty
+/// fields and propagating inner struct type shrinks into enclosing `reorder` structs.
+#[allow(clippy::too_many_arguments)]
+fn remap_candidate(
+    ctx: &Context,
+    ty: TypeId,
+    candidates: &AHashMap<TypeId, (SmallVec<[Field; 3]>, StructLayout)>,
+    pinned: &AHashSet<TypeId>,
+    live_fields: &AHashMap<TypeId, AHashSet<StringLiteralId>>,
+    type_remap: &mut AHashMap<TypeId, TypeId>,
+    kept_map: &mut AHashMap<TypeId, Vec<usize>>,
+    dead_field_names: &mut AHashMap<TypeId, AHashSet<StringLiteralId>>,
+    visiting: &mut AHashSet<TypeId>,
+    removed_fields: &mut u64,
+) -> TypeId {
+    if let Some(&mapped) = type_remap.get(&ty) {
+        return mapped;
+    }
+    if pinned.contains(&ty) || !visiting.insert(ty) {
+        return ty;
+    }
+    let Some((fields, layout)) = candidates.get(&ty) else {
+        visiting.remove(&ty);
+        return ty;
+    };
+    let live = live_fields.get(&ty);
+    let mut kept_indices = Vec::new();
+    let mut kept_fields: SmallVec<[Field; 3]> = SmallVec::new();
+    let mut dead_names = AHashSet::new();
+    let mut any_field_retyped = false;
+    for (i, f) in fields.iter().enumerate() {
+        let is_live = live.is_some_and(|set| set.contains(&f.name)) && !is_empty_struct(ctx, f.ty);
+        if is_live {
+            let new_fty = remap_candidate(
+                ctx,
+                f.ty,
+                candidates,
+                pinned,
+                live_fields,
+                type_remap,
+                kept_map,
+                dead_field_names,
+                visiting,
+                removed_fields,
+            );
+            if new_fty != f.ty {
+                any_field_retyped = true;
+            }
+            let mut nf = *f;
+            nf.ty = new_fty;
+            kept_indices.push(i);
+            kept_fields.push(nf);
+        } else {
+            dead_names.insert(f.name);
+        }
+    }
+    visiting.remove(&ty);
+    if dead_names.is_empty() && !any_field_retyped {
+        return ty;
+    }
+    let new_ty = ctx.intern_type(Type::Struct {
+        fields: kept_fields,
+        layout: *layout,
+    });
+    *removed_fields += dead_names.len() as u64;
+    type_remap.insert(ty, new_ty);
+    if !dead_names.is_empty() {
+        kept_map.insert(ty, kept_indices);
+        dead_field_names.insert(ty, dead_names);
+    }
+    new_ty
+}
+
 fn plan_dead_fields(module: &Module, ctx: &Context) -> DeadFieldsPlan {
     let empty = DeadFieldsPlan {
         type_remap: AHashMap::new(),
@@ -315,29 +421,13 @@ fn plan_dead_fields(module: &Module, ctx: &Context) -> DeadFieldsPlan {
         removed_fields: 0,
     };
 
-    // 1. Discover candidate `struct<reorder, ...>` types with >= 1 field.
+    // 1. Discover candidate `struct<reorder, ...>` types with >= 1 field (including structs nested
+    //    inside other non-escaping `struct<reorder, !packed>` structs).
     let mut candidates: AHashMap<TypeId, (SmallVec<[Field; 3]>, StructLayout)> = AHashMap::new();
     let mut pinned: AHashSet<TypeId> = AHashSet::new();
 
     for (_, val) in module.values.iter() {
-        let ty = val.ty;
-        if ty != ty.base() {
-            pin_nested(ctx, ty, &mut pinned, true);
-            continue;
-        }
-        if let Some(Type::Struct { fields, layout }) = ctx.get_type(ty) {
-            if layout.contains(StructLayout::REORDER)
-                && !layout.contains(StructLayout::PACKED)
-                && !fields.is_empty()
-            {
-                candidates.entry(ty).or_insert_with(|| (fields.clone(), *layout));
-            }
-            // Any struct nested inside this struct's fields is pinned.
-            pin_nested(ctx, ty, &mut pinned, false);
-        } else {
-            // Any struct nested inside arrays/memrefs/tensors/funcs/tuples is pinned.
-            pin_nested(ctx, ty, &mut pinned, false);
-        }
+        collect_candidates_or_pin(ctx, val.ty, &mut candidates, &mut pinned);
     }
 
     if candidates.is_empty() {
@@ -395,9 +485,10 @@ fn plan_dead_fields(module: &Module, ctx: &Context) -> DeadFieldsPlan {
                     pin_nested(ctx, t, &mut pinned, true);
                 }
             } else {
-                // Even on a private function, pin any struct nested inside another type.
+                // On a private function, allow nested `struct<reorder, !packed>` types while
+                // pinning anything nested inside non-reorder structs or non-struct compounds.
                 for &t in sig.inputs.iter().chain(sig.outputs.iter()) {
-                    pin_nested(ctx, t, &mut pinned, false);
+                    collect_candidates_or_pin(ctx, t, &mut candidates, &mut pinned);
                 }
                 private_funcs_with_body.push((op_id, sig));
             }
@@ -439,41 +530,34 @@ fn plan_dead_fields(module: &Module, ctx: &Context) -> DeadFieldsPlan {
         }
     }
 
-    // 3. Build shrunk struct types for every unpinned candidate with >= 1 dead field.
-    //    Fields whose own type is an empty struct (`struct<>`, `struct<reorder>`) are always dead.
+    // Propagate pinning downwards: any struct transitively nested inside a pinned struct is also pinned.
+    let initial_pinned: Vec<TypeId> = pinned.iter().copied().collect();
+    for p in initial_pinned {
+        pin_nested(ctx, p, &mut pinned, false);
+    }
+
+    // 3. Build shrunk struct types bottom-up for every unpinned candidate with >= 1 dead field
+    //    or a nested field whose struct type shrank.
     let mut type_remap: AHashMap<TypeId, TypeId> = AHashMap::new();
     let mut kept_map: AHashMap<TypeId, Vec<usize>> = AHashMap::new();
     let mut dead_field_names: AHashMap<TypeId, AHashSet<StringLiteralId>> = AHashMap::new();
+    let mut visiting: AHashSet<TypeId> = AHashSet::new();
     let mut removed_fields = 0u64;
 
-    for (sty, (fields, layout)) in candidates {
-        if pinned.contains(&sty) {
-            continue;
-        }
-        let live = live_fields.get(&sty);
-        let mut kept_indices = Vec::new();
-        let mut kept_fields: SmallVec<[Field; 3]> = SmallVec::new();
-        let mut dead_names = AHashSet::new();
-        for (i, f) in fields.iter().enumerate() {
-            let is_live = live.is_some_and(|set| set.contains(&f.name)) && !is_empty_struct(ctx, f.ty);
-            if is_live {
-                kept_indices.push(i);
-                kept_fields.push(*f);
-            } else {
-                dead_names.insert(f.name);
-            }
-        }
-        if dead_names.is_empty() {
-            continue;
-        }
-        let new_ty = ctx.intern_type(Type::Struct {
-            fields: kept_fields,
-            layout,
-        });
-        removed_fields += dead_names.len() as u64;
-        type_remap.insert(sty, new_ty);
-        kept_map.insert(sty, kept_indices);
-        dead_field_names.insert(sty, dead_names);
+    let candidate_types: Vec<TypeId> = candidates.keys().copied().collect();
+    for sty in candidate_types {
+        remap_candidate(
+            ctx,
+            sty,
+            &candidates,
+            &pinned,
+            &live_fields,
+            &mut type_remap,
+            &mut kept_map,
+            &mut dead_field_names,
+            &mut visiting,
+            &mut removed_fields,
+        );
     }
 
     if type_remap.is_empty() {
@@ -1401,5 +1485,54 @@ func.func @main(%x: i64) -> i64 {
         let vm = Vm::new();
         vm.add_source(&out).unwrap();
         assert_eq!(vm.call("main", &[Value::Int(77)]).unwrap(), Value::Int(77));
+    }
+
+    #[test]
+    fn nested_reorder_struct_dead_fields_are_eliminated_while_c_outer_pins_inner() {
+        // Non-escaping nested `struct<reorder>` inside `struct<reorder>`: both inner and outer
+        // drop dead fields and retype the enclosing field cleanly.
+        let src = "\
+func.func private @read_nested(%o: struct<reorder, inner: struct<reorder, live: i64, dead_in: i64>, y: i64, dead_out: i32>) -> i64 {
+  %in = struct.extract %o, inner : struct<reorder, inner: struct<reorder, live: i64, dead_in: i64>, y: i64, dead_out: i32>
+  %a = struct.extract %in, live : struct<reorder, live: i64, dead_in: i64>
+  %b = struct.extract %o, y : struct<reorder, inner: struct<reorder, live: i64, dead_in: i64>, y: i64, dead_out: i32>
+  %sum = arith.addi %a, %b : i64
+  func.return %sum : i64
+}
+func.func @main(%a: i64, %b: i64, %c: i64, %d: i32) -> i64 {
+  %in = struct.make %a, %b : struct<reorder, live: i64, dead_in: i64>
+  %o = struct.make %in, %c, %d : struct<reorder, inner: struct<reorder, live: i64, dead_in: i64>, y: i64, dead_out: i32>
+  %r = func.call @read_nested(%o) : (struct<reorder, inner: struct<reorder, live: i64, dead_in: i64>, y: i64, dead_out: i32>) -> i64
+  func.return %r : i64
+}";
+        let out = run_passes(src, "dead-fields, verify-structure, verify-types");
+        assert!(!out.contains("dead_in"), "nested dead inner field removed:\n{out}");
+        assert!(!out.contains("dead_out"), "outer dead field removed:\n{out}");
+        assert!(
+            out.contains("struct<reorder, inner: struct<reorder, live: i64>, y: i64>"),
+            "outer struct retyped with shrunk inner struct:\n{out}"
+        );
+        let vm = Vm::new();
+        vm.add_source(&out).unwrap();
+        assert_eq!(
+            vm.call("main", &[Value::Int(10), Value::Int(999), Value::Int(32), Value::Int(7)]).unwrap(),
+            Value::Int(42)
+        );
+
+        // When the outer struct is C-layout (non-reorder), the inner `reorder` struct MUST stay pinned!
+        let c_outer = "\
+func.func private @read_c_outer(%o: struct<inner: struct<reorder, live: i64, dead_in: i64>, y: i64>) -> i64 {
+  %in = struct.extract %o, inner : struct<inner: struct<reorder, live: i64, dead_in: i64>, y: i64>
+  %a = struct.extract %in, live : struct<reorder, live: i64, dead_in: i64>
+  func.return %a : i64
+}
+func.func @main(%a: i64, %b: i64, %c: i64) -> i64 {
+  %in = struct.make %a, %b : struct<reorder, live: i64, dead_in: i64>
+  %o = struct.make %in, %c : struct<inner: struct<reorder, live: i64, dead_in: i64>, y: i64>
+  %r = func.call @read_c_outer(%o) : (struct<inner: struct<reorder, live: i64, dead_in: i64>, y: i64>) -> i64
+  func.return %r : i64
+}";
+        let c_out = run_passes(c_outer, "dead-fields, verify-structure, verify-types");
+        assert!(c_out.contains("dead_in"), "C-layout outer struct must pin inner struct:\n{c_out}");
     }
 }

@@ -17,6 +17,7 @@ use dark_lang_adt::{
 use super::{Unit, ffi::Signature};
 use crate::parser::ir::{
     context::Context,
+    flags::OpFlags,
     ids::{BlockId, OpId, ValueId},
     module::Module,
 };
@@ -50,13 +51,58 @@ pub fn native_plan(module: &Module, func: OpId, header_index: usize) -> Option<P
     defs_dominate_uses(module, &plan.blocks, plan.header, &defined).then_some(plan)
 }
 
+/// Collects every value used by `op` directly (operands and successor arguments) or captured
+/// from outside `op` by ops inside `op`'s nested regions (excluding values defined inside those
+/// nested regions).
+fn collect_op_free_uses(module: &Module, op: OpId, out: &mut Vec<ValueId>) {
+    let data = module.op(op);
+    for u in data
+        .operands
+        .iter()
+        .chain(data.successors.iter().flat_map(|s| s.args.iter()))
+    {
+        out.push(u.value);
+    }
+    if data.regions.is_empty() || data.flags.contains(OpFlags::ISOLATED_FROM_ABOVE) {
+        return;
+    }
+    let mut inner_defined: FastSet<ValueId> = FastSet::default();
+    let mut inner_ops: Vec<OpId> = Vec::new();
+    let mut region_stack: Vec<_> = data.regions.iter().copied().collect();
+    while let Some(reg) = region_stack.pop() {
+        for &b in &module.region(reg).blocks {
+            inner_defined.extend(module.block(b).args.iter().copied());
+            for child in module.block_ops(b) {
+                let cd = module.op(child);
+                inner_defined.extend(cd.results.iter().map(|&(r, _)| r));
+                inner_ops.push(child);
+                if !cd.regions.is_empty() && !cd.flags.contains(OpFlags::ISOLATED_FROM_ABOVE) {
+                    region_stack.extend(cd.regions.iter().copied());
+                }
+            }
+        }
+    }
+    for child in inner_ops {
+        let cd = module.op(child);
+        for u in cd
+            .operands
+            .iter()
+            .chain(cd.successors.iter().flat_map(|s| s.args.iter()))
+        {
+            if !inner_defined.contains(&u.value) {
+                out.push(u.value);
+            }
+        }
+    }
+}
+
 /// The plan for continuing `func` from its block number `header_index` (the position in the function's region), or `None` when that cannot be
-/// done (an op with regions of its own, a value used that nothing defines).
+/// done (a value used that nothing defines in the function's outer region).
 pub fn plan(module: &Module, func: OpId, header_index: usize) -> Option<Plan> {
     let &region = module.op(func).regions.first()?;
     let all: Vec<BlockId> = module.region(region).blocks.to_vec();
     let header = *all.get(header_index)?;
-    // where each value is defined, in function order
+    // where each top-level value is defined, in function order
     let mut ordinal: std::collections::HashMap<ValueId, usize> = std::collections::HashMap::new();
     for &b in &all {
         for &a in &module.block(b).args {
@@ -64,9 +110,6 @@ pub fn plan(module: &Module, func: OpId, header_index: usize) -> Option<Plan> {
             ordinal.insert(a, n);
         }
         for op in module.block_ops(b) {
-            if !module.op(op).regions.is_empty() {
-                return None;
-            }
             for &(r, _) in module.op(op).results.iter() {
                 let n = ordinal.len();
                 ordinal.insert(r, n);
@@ -88,7 +131,7 @@ pub fn plan(module: &Module, func: OpId, header_index: usize) -> Option<Plan> {
         }
     }
     let blocks: Vec<BlockId> = all.iter().copied().filter(|b| seen.contains(b)).collect();
-    // what they define, and what they use that is defined elsewhere
+    // what they define, and what they use (directly or captured inside nested regions) that is defined elsewhere
     let mut defined = std::collections::HashSet::new();
     for &b in &blocks {
         defined.extend(module.block(b).args.iter().copied());
@@ -97,16 +140,14 @@ pub fn plan(module: &Module, func: OpId, header_index: usize) -> Option<Plan> {
         }
     }
     let mut live_in: Vec<ValueId> = Vec::new();
+    let mut op_uses: Vec<ValueId> = Vec::new();
     for &b in &blocks {
         for op in module.block_ops(b) {
-            let data = module.op(op);
-            for u in data
-                .operands
-                .iter()
-                .chain(data.successors.iter().flat_map(|s| s.args.iter()))
-            {
-                if !defined.contains(&u.value) && !live_in.contains(&u.value) {
-                    live_in.push(u.value);
+            op_uses.clear();
+            collect_op_free_uses(module, op, &mut op_uses);
+            for &v in &op_uses {
+                if !defined.contains(&v) && !live_in.contains(&v) {
+                    live_in.push(v);
                 }
             }
         }
@@ -155,16 +196,14 @@ fn defs_dominate_uses(
             }
         }
     }
+    let mut op_uses: Vec<ValueId> = Vec::new();
     for &b in blocks {
         for op in module.block_ops(b) {
-            let data = module.op(op);
-            for u in data
-                .operands
-                .iter()
-                .chain(data.successors.iter().flat_map(|s| s.args.iter()))
-            {
-                if defined.contains(&u.value) {
-                    if let Some(&def) = def_block.get(&u.value) {
+            op_uses.clear();
+            collect_op_free_uses(module, op, &mut op_uses);
+            for &v in &op_uses {
+                if defined.contains(&v) {
+                    if let Some(&def) = def_block.get(&v) {
                         if !dom.dominates(def, b) {
                             return false;
                         }

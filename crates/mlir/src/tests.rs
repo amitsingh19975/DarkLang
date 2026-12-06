@@ -583,9 +583,10 @@ func.func @step(%p: !llvm.ptr, %n: index) -> index {
         );
         assert!(text.contains("memory(none)"), "{text}");
         assert!(text.contains("memory(argmem: read)"), "{text}");
-        // the function that writes says nothing about memory
+        // the function that writes only through its memref arg gets `memory(argmem: write)`
+        assert!(text.contains("memory(argmem: write)"), "{text}");
         let impure = line(&text, "impure");
-        assert!(!impure.contains('#'), "{impure}");
+        assert!(impure.contains('#'), "{impure}");
     }
 
     #[test]
@@ -891,6 +892,45 @@ mod shared {
         assert!(
             ir.contains("nounwind") && ir.contains("willreturn"),
             "pure functions should carry nounwind willreturn:\n{ir}"
+        );
+    }
+
+    #[test]
+    fn tier1_llvm_dereferenceable_align_unnamed_addr_and_tail_call() {
+        let src = "\
+            llvm.mlir.global internal constant @tbl(dense<[1, 2, 3, 4]> : vector<4xi8>) : !llvm.array<4 x i8>
+            func.func private @leaf(%p: !llvm.ptr {dereferenceable = 16 : i64, align = 8 : i64, nonnull}) -> !llvm.ptr
+                attributes {res_attrs = [{dereferenceable = 8 : i64, align = 8 : i64, nonnull}]} {
+              func.return %p : !llvm.ptr
+            }
+            func.func @\"dyn_thunk$0\"(%p: !llvm.ptr {dereferenceable = 16 : i64, align = 8 : i64}) -> !llvm.ptr {
+              %r = func.call @leaf(%p) : (!llvm.ptr) -> !llvm.ptr
+              func.return %r : !llvm.ptr
+            }
+            func.func @table_ptr() -> !llvm.ptr {
+              %g = llvm.mlir.addressof @tbl : !llvm.ptr
+              func.return %g : !llvm.ptr
+            }";
+        let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
+        let context = jit::context();
+        let mut module = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        jit::lower(&context, &mut module).expect("lowers");
+        let ir = crate::orc::llvm_ir(&module).expect("translates");
+        assert!(
+            ir.contains("dereferenceable(16)") && ir.contains("align 8"),
+            "expected dereferenceable(16) and align 8 on pointer param:\n{ir}"
+        );
+        assert!(
+            ir.contains("dereferenceable(8)"),
+            "expected dereferenceable(8) on pointer return:\n{ir}"
+        );
+        assert!(
+            ir.contains("unnamed_addr constant"),
+            "expected constant internal global to carry unnamed_addr:\n{ir}"
+        );
+        assert!(
+            ir.contains("tail call"),
+            "expected forwarding thunk call to be marked tail call:\n{ir}"
         );
     }
 }
@@ -3104,6 +3144,51 @@ fn osr_works_with_memory_and_calls() {
     assert!(
         (0..8).any(|h| tiering.osr_outcome("fill", h) == Some(Ok(()))),
         "a loop of fill was continued natively"
+    );
+}
+
+#[test]
+fn osr_works_with_nested_regions_before_and_inside_loop() {
+    use dark_lang_dil::vm::Value;
+    // Both an `scf.execute_region` BEFORE the loop (defining a live-in value) and a nested
+    // `scf.for` + `scf.execute_region` INSIDE the hot CFG loop body must OSR cleanly.
+    let source = r#"
+func.func @nested_regions(%n: i64, %seed: i64) -> i64 {
+  %zero = arith.constant 0 : i64
+  %one = arith.constant 1 : i64
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %bias = scf.execute_region -> i64 {
+    %t = arith.addi %seed, %one : i64
+    scf.yield %t : i64
+  }
+  cf.br ^loop(%zero, %zero : i64, i64)
+^loop(%i: i64, %acc: i64):
+  %more = arith.cmpi slt, %i, %n : i64
+  cf.cond_br %more, ^body, ^done
+^body:
+  %step = scf.execute_region -> i64 {
+    %s = arith.addi %i, %bias : i64
+    scf.yield %s : i64
+  }
+  %inner = scf.for %k = %c0 to %c4 step %c1 iter_args(%a = %acc) -> (i64) {
+    %na = arith.addi %a, %step : i64
+    scf.yield %na : i64
+  }
+  %i2 = arith.addi %i, %one : i64
+  cf.br ^loop(%i2, %inner : i64, i64)
+^done:
+  func.return %acc : i64
+}
+"#;
+    let (tiering, result) = osr_agrees(source, "nested_regions", &[Value::Int(200), Value::Int(5)]);
+    let expected: i64 = (0..200i64).map(|i| 4 * (i + 6)).sum();
+    assert_eq!(result, Ok(Value::Int(expected)));
+    assert!(
+        (0..4).any(|h| tiering.osr_outcome("nested_regions", h) == Some(Ok(()))),
+        "expected OSR to compile loop inside function with nested regions, outcomes: {:?}",
+        (0..4).map(|h| tiering.osr_outcome("nested_regions", h)).collect::<Vec<_>>()
     );
 }
 
@@ -6247,4 +6332,61 @@ func.func @entry(%n: i64) -> i64 {
     // - shaped_fused = 34
     // Total = 132 + 55 + 34 = 221
     assert_eq!(entry_fn(11), 221);
+}
+
+#[test]
+fn lto_thin_and_full_pipelines_optimize_and_emit_valid_objects() {
+    let src = r#"
+func.func private @helper(%x: i64) -> i64 {
+  %c2 = arith.constant 2 : i64
+  %y = arith.muli %x, %c2 : i64
+  func.return %y : i64
+}
+func.func @entry(%x: i64) -> i64 {
+  %r = func.call @helper(%x) : (i64) -> i64
+  func.return %r : i64
+}
+"#;
+    let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
+    let ctx = jit::context();
+    let mut module = crate::build::build(&ctx, &compiled).unwrap_or_else(|e| panic!("{e}"));
+    jit::lower(&ctx, &mut module).expect("lower to llvm");
+    let orc = OrcJit::new().expect("orc");
+    for mode in [crate::orc::LtoMode::Thin, crate::orc::LtoMode::Full] {
+        let text = orc.native_text_with_lto(&module, 3, mode).expect("lto native_text");
+        assert!(text.optimized.contains("@entry"), "{mode:?}:\n{}", text.optimized);
+        assert!(!text.asm.is_empty(), "{mode:?} produced empty asm");
+        let obj = orc.emit_object_with_lto(&module, 3, mode).expect("lto emit_object");
+        assert!(!obj.is_empty(), "{mode:?} produced empty object");
+    }
+}
+
+#[test]
+fn effect_lattice_exports_llvm_argmem_write_and_readwrite_memory_attrs() {
+    let src = r#"
+func.func @zero_out(%p: !llvm.ptr, %v: i64) {
+  llvm.store %v, %p : i64, !llvm.ptr
+  func.return
+}
+func.func @add_inplace(%dst: !llvm.ptr, %src: !llvm.ptr) {
+  %a = llvm.load %dst : !llvm.ptr -> i64
+  %b = llvm.load %src : !llvm.ptr -> i64
+  %s = arith.addi %a, %b : i64
+  llvm.store %s, %dst : i64, !llvm.ptr
+  func.return
+}
+"#;
+    let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
+    let ctx = jit::context();
+    let mut module = crate::build::build(&ctx, &compiled).unwrap_or_else(|e| panic!("{e}"));
+    jit::lower(&ctx, &mut module).expect("lower to llvm");
+    let ir = crate::orc::llvm_ir(&module).expect("llvm_ir");
+    assert!(
+        ir.contains("memory(argmem: write)"),
+        "expected `memory(argmem: write)` for @zero_out:\n{ir}"
+    );
+    assert!(
+        ir.contains("memory(argmem: readwrite)"),
+        "expected `memory(argmem: readwrite)` for @add_inplace:\n{ir}"
+    );
 }

@@ -280,6 +280,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
             max_targets: 3,
             loops_only: false,
         })
+        .register("speculate-devirt-4", SpeculateDevirtPass::defunc)
         .register("defunc-dyn", SpeculateDevirtPass::defunc)
         .register("dead-fields", DeadFieldsPass::default)
         .register("elim-empty-structs", ElimEmptyStructsPass::default)

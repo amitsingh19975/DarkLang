@@ -420,14 +420,14 @@ impl<'a> FnCx<'a> {
                         .operand(idx)
                         .result(elem_ir)
                         .build();
-                    return Ok(out.iter().next().copied());
+                    return Ok(out.iter().next().copied().map(|v| self.emit_range_hint(b, ty, v)));
                 }
                 // Zero-copy fast path: when `base` already lives in memory (`Slot::Ptr`, pointer param, etc.),
                 // GEP directly into it without loading or spilling the array.
                 if self.can_expr_ptr(*base) {
                     let elem_ptr = self.expr_ptr(lw, b, source, id)?;
                     let out = b.op("llvm.load").operand(elem_ptr).result(elem_ir).build();
-                    return Ok(out.iter().next().copied());
+                    return Ok(out.iter().next().copied().map(|v| self.emit_range_hint(b, ty, v)));
                 }
                 let arr_ty = core.node(*base).ty;
                 let arr_ir = self
@@ -555,7 +555,15 @@ impl<'a> FnCx<'a> {
                     return Ok(None);
                 };
                 self.locate(b, source, at);
-                Ok(b.op("llvm.load").operand(ptr).result(elem_ir).build().iter().next().copied())
+                Ok(b
+                    .op("llvm.load")
+                    .operand(ptr)
+                    .result(elem_ir)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .map(|v| self.emit_range_hint(b, ty, v)))
             }
             Kind::AddrOf(inner) => {
                 let ptr = self.expr_ptr(lw, b, source, *inner)?;
@@ -686,11 +694,11 @@ impl<'a> FnCx<'a> {
                 if self.can_expr_ptr(*value) {
                     let ptr = self.expr_ptr(lw, b, source, *value)?;
                     if let Some(loaded) = self.payload_from_ptr(lw, b, at, ety, ptr, *index, *field, ty)? {
-                        return Ok(Some(loaded));
+                        return Ok(Some(self.emit_range_hint(b, ty, loaded)));
                     }
                 }
                 let v = self.lower(lw, b, source, *value)?.ok_or_else(|| self.not_yet(at, "an enum of no run-time value"))?;
-                self.payload(lw, b, at, ety, v, *index, *field, ty)
+                Ok(self.payload(lw, b, at, ety, v, *index, *field, ty)?.map(|pv| self.emit_range_hint(b, ty, pv)))
             }
             Kind::Compare { op, a, b: rhs } => {
                 // Constant string pattern equality (`s == "literal"` / `s is "literal"`):
@@ -2350,10 +2358,47 @@ impl<'a> FnCx<'a> {
                     return Ok(());
                 }
                 let elem_ty = self.concrete(core.node(items[0]).ty);
-                let elem_stride = crate::types::layout::Sizer::eager(self.s, self.stages)
+                let elem_layout = crate::types::layout::Sizer::eager(self.s, self.stages)
                     .type_layout(elem_ty)
-                    .map_err(|_| self.not_yet(at, "array element stride for RLS"))?
-                    .size;
+                    .map_err(|_| self.not_yet(at, "array element stride for RLS"))?;
+                let elem_stride = elem_layout.size;
+                let total_bytes = items.len() as u64 * elem_stride;
+                if items.len() >= 8 && total_bytes >= 32 {
+                    if let Some(byte) = self.const_array_splat_byte(items, elem_ty, elem_stride) {
+                        self.locate(b, source, at);
+                        let byte_val = b.const_int(b.i8(), i128::from(byte));
+                        let len_val = b.const_int(b.i64(), i128::from(total_bytes));
+                        b.op("llvm.intr.memset")
+                            .operand(dst_ptr)
+                            .operand(byte_val)
+                            .operand(len_val)
+                            .attr("isVolatile", Attr::Bool(false))
+                            .build();
+                        return Ok(());
+                    }
+                    if let Some(bytes) = self.const_array_rodata_bytes(items, elem_ty, elem_stride) {
+                        self.locate(b, source, at);
+                        let sym = lw.add_global(bytes, elem_layout.align.max(1) as u32, Vec::new());
+                        let ptr_ty = b.ptr();
+                        let src_ptr = b
+                            .op("llvm.mlir.addressof")
+                            .attr("global_name", Attr::sym(&sym))
+                            .result(ptr_ty)
+                            .build()
+                            .iter()
+                            .next()
+                            .copied()
+                            .ok_or_else(|| self.not_yet(at, "rodata array address"))?;
+                        let len_val = b.const_int(b.i64(), i128::from(total_bytes));
+                        b.op("llvm.intr.memcpy")
+                            .operand(dst_ptr)
+                            .operand(src_ptr)
+                            .operand(len_val)
+                            .attr("isVolatile", Attr::Bool(false))
+                            .build();
+                        return Ok(());
+                    }
+                }
                 for (i, &e_id) in items.iter().enumerate() {
                     let elem_ptr = self.gep_byte_offset(b, at, dst_ptr, i as u64 * elem_stride)?;
                     if self.can_lower_into(e_id) {
@@ -2874,6 +2919,10 @@ impl<'a> FnCx<'a> {
                     .next()
                     .copied()
                     .ok_or_else(|| self.not_yet(at, "closure empty env"))?
+            } else if cl.captures.len() == 1 && cl.captures[0].by_ref && env_vals.len() == 1 {
+                // Single `by_ref` capture: pass the captured variable's pointer directly as `%env`
+                // with zero env-struct `llvm.alloca` and zero store/reload indirection.
+                env_vals[0]
             } else {
                 let env_struct_ty = self.tuple_ir_type(&env_tys);
                 let env_val = b.struct_make(env_struct_ty, &env_vals);
@@ -3164,6 +3213,93 @@ impl<'a> FnCx<'a> {
             let diff = b.subi(v, clo);
             b.cmpi(IntPredicate::Ule, diff, span)
         }
+    }
+
+    /// Emits `arith.assume_range` on a loaded/unpacked scalar whose Dark type carries a non-trivial
+    /// range (`Type::Within`, `NonZero`, or fieldless `Enum`), feeding VRP, `hl-egraph`, and LLVM.
+    fn emit_range_hint(&self, b: &mut Builder, ty: TypeId, v: Value) -> Value {
+        let ir = v.ty().ir();
+        if !matches!(
+            self.s.vm.context().get_type(ir.base()),
+            Some(dark_lang_dil::parser::ir::types::Type::Integer(w)) if *w > 1
+        ) {
+            return v;
+        }
+        let sizer = crate::types::layout::Sizer::eager(self.s, self.stages);
+        let hints = sizer.scalar_hints(ty, ir);
+        let Some((lo_u, hi_u, bits)) = hints.range else {
+            return v;
+        };
+        let lo = crate::types::ty::pattern_to_i128(lo_u, bits, true);
+        let hi = crate::types::ty::pattern_to_i128(hi_u, bits, true);
+        b.op("arith.assume_range")
+            .operand(v)
+            .result(v.ty())
+            .attr("lo", Attr::int_of(v.ty(), lo))
+            .attr("hi", Attr::int_of(v.ty(), hi))
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .unwrap_or(v)
+    }
+
+    /// If every element in `items` has the exact same repeated byte value across its full
+    /// representation (`0`, `-1`, uniform `u8`/`i8`/`bool`), returns that byte for `llvm.intr.memset`.
+    fn const_array_splat_byte(&self, items: &[CoreId], elem_ty: TypeId, elem_size: u64) -> Option<u8> {
+        if elem_size == 0 || elem_size > 16 {
+            return None;
+        }
+        let mut expected: Option<u8> = None;
+        let ty = self.s.types.get(elem_ty);
+        for &e_id in items {
+            let byte = match (ty, &self.core.node(e_id).kind) {
+                (Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }, Kind::Int(v)) => {
+                    let raw = *v as u128;
+                    let b0 = (raw & 0xFF) as u8;
+                    let ok = (0..elem_size as usize).all(|k| ((raw >> (k * 8)) & 0xFF) as u8 == b0);
+                    if !ok {
+                        return None;
+                    }
+                    b0
+                }
+                (Type::Mask { lanes: 1 }, Kind::Bool(v)) if elem_size == 1 => u8::from(*v),
+                _ => return None,
+            };
+            match expected {
+                None => expected = Some(byte),
+                Some(prev) if prev == byte => {}
+                Some(_) => return None,
+            }
+        }
+        expected
+    }
+
+    /// If every element in `items` is a scalar integer/bool constant, packs all elements into a
+    /// target-endian byte buffer for `.rodata` interning + `llvm.intr.memcpy`.
+    fn const_array_rodata_bytes(&self, items: &[CoreId], elem_ty: TypeId, elem_size: u64) -> Option<Vec<u8>> {
+        if elem_size == 0 || elem_size > 16 {
+            return None;
+        }
+        let size = elem_size as usize;
+        let little = self.s.build.target.is_little_endian();
+        let ty = self.s.types.get(elem_ty);
+        let mut out = vec![0u8; items.len().checked_mul(size)?];
+        for (i, &e_id) in items.iter().enumerate() {
+            let raw: u128 = match (ty, &self.core.node(e_id).kind) {
+                (Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }, Kind::Int(v)) => {
+                    *v as u128
+                }
+                (Type::Mask { lanes: 1 }, Kind::Bool(v)) if size == 1 => u128::from(*v),
+                _ => return None,
+            };
+            let dst = &mut out[i * size..(i + 1) * size];
+            for (k, slot) in dst.iter_mut().enumerate() {
+                let shift = if little { k * 8 } else { (size - 1 - k) * 8 };
+                *slot = ((raw >> shift) & 0xFF) as u8;
+            }
+        }
+        Some(out)
     }
 }
 

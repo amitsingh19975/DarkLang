@@ -68,6 +68,7 @@ impl Pass for SimplifyCfgPass {
         for region in regions {
             for _ in 0..MAX_ROUNDS {
                 let did = fold_branches(&mut ed, ctx, region)
+                    | thread_jumps(&mut ed, ctx, region)
                     | remove_unreachable(&mut ed, region)
                     | skip_forwarding(&mut ed, region)
                     | merge_chains(&mut ed, region);
@@ -163,6 +164,237 @@ fn fold_branches(ed: &mut Editor<'_>, ctx: &Context, region: RegionId) -> bool {
         );
         ed.erase_op(tail);
         did = true;
+    }
+    did
+}
+
+/// Evaluates an `arith.cmpi` predicate on two known integer constants.
+fn eval_cmpi_const(pred: &str, a: i128, b: i128) -> Option<bool> {
+    Some(match pred {
+        "eq" => a == b,
+        "ne" => a != b,
+        "slt" => a < b,
+        "sle" => a <= b,
+        "sgt" => a > b,
+        "sge" => a >= b,
+        "ult" => (a as u128) < (b as u128),
+        "ule" => (a as u128) <= (b as u128),
+        "ugt" => (a as u128) > (b as u128),
+        "uge" => (a as u128) >= (b as u128),
+        _ => return None,
+    })
+}
+
+/// Jump-threading of constant / variant-tag PHIs: when a non-entry block only branches on one
+/// of its block arguments (`cf.cond_br %arg`, `arith.cmpi %arg, const; cf.cond_br`, or
+/// `cf.switch %arg`), any predecessor passing a constant for that argument is retargeted
+/// directly to the taken successor (substituting block arguments along the edge).
+fn thread_jumps(ed: &mut Editor<'_>, ctx: &Context, region: RegionId) -> bool {
+    enum BranchKind {
+        CondArg { arg_idx: usize },
+        CmpConst { arg_idx: usize, pred: String, rhs: i128, swapped: bool },
+        SwitchArg { arg_idx: usize, cases: Vec<i128> },
+    }
+
+    let blocks: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
+    if blocks.len() <= 1 {
+        return false;
+    }
+
+    let preds = predecessors(ed.module(), region);
+    let mut did = false;
+
+    for &join in blocks.iter().skip(1) {
+        let Some(incoming) = preds.get(&join) else {
+            continue;
+        };
+        if incoming.is_empty() {
+            continue;
+        }
+        let plan = {
+            let m = ed.module();
+            let join_args = &m.block(join).args;
+            if join_args.is_empty() {
+                continue;
+            }
+            let ops: Vec<OpId> = m.block_ops(join).collect();
+            let Some(&tail) = ops.last() else { continue };
+            let tname = name(m, tail);
+            let matchers = Matchers::new(m, ctx);
+
+            let kind = if ops.len() == 1 && tname == "cf.cond_br" {
+                let d = m.op(tail);
+                if d.operands.len() != 1 || d.successors.len() != 2 {
+                    continue;
+                }
+                let cond = d.operands[0].value;
+                let Some(arg_idx) = join_args.iter().position(|&a| a == cond) else {
+                    continue;
+                };
+                BranchKind::CondArg { arg_idx }
+            } else if ops.len() == 2 && tname == "cf.cond_br" && name(m, ops[0]) == "arith.cmpi" {
+                let cmp = ops[0];
+                let cd = m.op(cmp);
+                let td = m.op(tail);
+                if cd.operands.len() != 2
+                    || cd.results.len() != 1
+                    || td.operands.len() != 1
+                    || td.successors.len() != 2
+                    || td.operands[0].value != cd.results[0].0
+                {
+                    continue;
+                }
+                let Some(pred) = (match matchers.attr(cmp, "predicate") {
+                    Some(crate::parser::ir::attr::AttrValue::Str(s, _)) => Some(m.get_string(*s)),
+                    _ => None,
+                }) else {
+                    continue;
+                };
+                let (lhs, rhs) = (cd.operands[0].value, cd.operands[1].value);
+                if let Some(arg_idx) = join_args.iter().position(|&a| a == lhs)
+                    && let Some(c) = matchers.const_int(rhs)
+                {
+                    BranchKind::CmpConst { arg_idx, pred: pred.to_owned(), rhs: c, swapped: false }
+                } else if let Some(arg_idx) = join_args.iter().position(|&a| a == rhs)
+                    && let Some(c) = matchers.const_int(lhs)
+                {
+                    BranchKind::CmpConst { arg_idx, pred: pred.to_owned(), rhs: c, swapped: true }
+                } else {
+                    continue;
+                }
+            } else if ops.len() == 1 && tname == "cf.switch" {
+                let d = m.op(tail);
+                if d.operands.len() != 1 || d.successors.len() < 2 {
+                    continue;
+                }
+                let flag = d.operands[0].value;
+                let Some(arg_idx) = join_args.iter().position(|&a| a == flag) else {
+                    continue;
+                };
+                let cases: Option<Vec<i128>> = match matchers.attr(tail, "case_values") {
+                    Some(
+                        crate::parser::ir::attr::AttrValue::List(vs, _)
+                        | crate::parser::ir::attr::AttrValue::DenseArray { values: vs, .. },
+                    ) => vs
+                        .iter()
+                        .map(|v| match v {
+                            crate::parser::ir::attr::AttrValue::Int(id, _) => m.get_int(*id),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => None,
+                };
+                let Some(cases) = cases else { continue };
+                if cases.len() + 1 != d.successors.len() {
+                    continue;
+                }
+                BranchKind::SwitchArg { arg_idx, cases }
+            } else {
+                continue;
+            };
+
+            // Jump-threading bypasses `join`, so `join` may no longer dominate `dest_blk`.
+            // Require that EVERY use of every block argument of `join` lives strictly inside `join`
+            // (never referenced directly by ops in `dest_blk` or other downstream blocks, e.g. loop bodies).
+            let args_local_to_join = join_args
+                .iter()
+                .all(|&a| ed.uses().uses_of(a).iter().all(|u| m.op(u.op).parent == join));
+            if !args_local_to_join {
+                continue;
+            }
+            // Every successor argument of `tail` must be either one of `join`'s block arguments
+            // or defined strictly outside `join` (never `ops[0]`).
+            let succs: Vec<(BlockId, Vec<ValueId>)> = m
+                .op(tail)
+                .successors
+                .iter()
+                .map(|s| (s.block, s.args.iter().map(|u| u.value).collect()))
+                .collect();
+            let ops_set: AHashSet<OpId> = ops.iter().copied().collect();
+            let valid_args = succs.iter().all(|(_, args)| {
+                args.iter().all(|&v| {
+                    join_args.contains(&v)
+                        || !matches!(
+                            m.value(v).def,
+                            crate::parser::ir::value::ValueDef::OpResult { op } if ops_set.contains(&op)
+                        )
+                })
+            });
+            if !valid_args {
+                continue;
+            }
+            (kind, join_args.to_vec(), succs)
+        };
+
+        let (kind, join_args, succs) = plan;
+        for &(pred_term, succ_idx) in incoming {
+            if !ed.module().ops.contains(pred_term) {
+                continue;
+            }
+            // Skip self-edges from `join` itself.
+            if ed.module().op(pred_term).parent == join {
+                continue;
+            }
+            let pred_args = {
+                let m = ed.module();
+                if succ_idx >= m.op(pred_term).successors.len()
+                    || m.op(pred_term).successors[succ_idx].block != join
+                {
+                    continue;
+                }
+                args_of(m, pred_term, succ_idx)
+            };
+            let chosen_succ: Option<usize> = {
+                let m = ed.module();
+                let matchers = Matchers::new(m, ctx);
+                match &kind {
+                    BranchKind::CondArg { arg_idx } => pred_args
+                        .get(*arg_idx)
+                        .and_then(|&v| matchers.const_bool(v))
+                        .map(|b| if b { 0 } else { 1 }),
+                    BranchKind::CmpConst { arg_idx, pred, rhs, swapped } => pred_args
+                        .get(*arg_idx)
+                        .and_then(|&v| matchers.const_int(v))
+                        .and_then(|lhs| {
+                            let (a, b) = if *swapped { (*rhs, lhs) } else { (lhs, *rhs) };
+                            eval_cmpi_const(pred, a, b)
+                        })
+                        .map(|b| if b { 0 } else { 1 }),
+                    BranchKind::SwitchArg { arg_idx, cases } => pred_args
+                        .get(*arg_idx)
+                        .and_then(|&v| matchers.const_int(v))
+                        .map(|val| {
+                            cases
+                                .iter()
+                                .position(|&c| c == val)
+                                .map_or(0, |i| i + 1)
+                        }),
+                }
+            };
+            let Some(chosen) = chosen_succ else { continue };
+            let (dest_blk, ref dest_args) = succs[chosen];
+            if dest_blk == join {
+                continue;
+            }
+            let mut mapped_args = Vec::with_capacity(dest_args.len());
+            let mut ok = true;
+            for &v in dest_args {
+                if let Some(pos) = join_args.iter().position(|&a| a == v) {
+                    if let Some(&pv) = pred_args.get(pos) {
+                        mapped_args.push(pv);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                } else {
+                    mapped_args.push(v);
+                }
+            }
+            if ok {
+                ed.retarget_successor(pred_term, succ_idx, dest_blk, &mapped_args);
+                did = true;
+            }
+        }
     }
     did
 }
@@ -422,5 +654,34 @@ mod tests {
             !main.contains("cf.br") && !main.contains("func.call"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn variant_tag_phi_threads_directly_to_matching_arm() {
+        let src = "\
+func.func @dispatch(%flag: i1, %a: i64, %b: i64) -> i64 {
+  %t0 = arith.constant 0 : i8
+  %t1 = arith.constant 1 : i8
+  cf.cond_br %flag, ^make_some, ^make_none
+^make_some:
+  cf.br ^join(%t1, %a : i8, i64)
+^make_none:
+  cf.br ^join(%t0, %b : i8, i64)
+^join(%tag: i8, %v: i64):
+  %is_some = arith.cmpi eq, %tag, %t1 : i8
+  cf.cond_br %is_some, ^on_some(%v : i64), ^on_none
+^on_some(%x: i64):
+  %r = arith.addi %x, %x : i64
+  func.return %r : i64
+^on_none:
+  %z = arith.constant 0 : i64
+  func.return %z : i64
+}";
+        let text = after(src, CHECKED);
+        assert!(
+            !text.contains("^join") && !text.contains("arith.cmpi"),
+            "variant tag PHI should jump-thread and eliminate ^join:\n{text}"
+        );
+        assert_eq!(text.matches("cf.cond_br").count(), 1, "{text}");
     }
 }

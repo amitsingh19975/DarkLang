@@ -74,16 +74,17 @@ impl Pass for LicmPass {
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let ctx = cx.ctx_shared();
-        let (for_, affine) = (
+        let (for_, affine, while_) = (
             cx.module().intern_string("scf.for"),
             cx.module().intern_string("affine.for"),
+            cx.module().intern_string("scf.while"),
         );
         // most programs have no loop: one look at the arena
         if !cx
             .module()
             .ops
             .iter()
-            .any(|(_, op)| op.name == for_ || op.name == affine)
+            .any(|(_, op)| op.name == for_ || op.name == affine || op.name == while_)
         {
             return Ok(());
         }
@@ -94,7 +95,10 @@ impl Pass for LicmPass {
             // innermost first: what an inner loop gives up may be moved again by the one around it
             let mut loops: Vec<OpId> = ops_under(module, target)
                 .into_iter()
-                .filter(|&o| module.op(o).name == for_ || module.op(o).name == affine)
+                .filter(|&o| {
+                    let n = module.op(o).name;
+                    n == for_ || n == affine || n == while_
+                })
                 .collect();
             loops.reverse();
             let func = module.intern_string("func.func");
@@ -382,6 +386,10 @@ fn hoist(
     pure: &ahash::AHashSet<IdentifierId>,
     hoist_dyn_calls: bool,
 ) -> u64 {
+    let is_while = ed.module().get_string(ed.module().op(l).name) == "scf.while";
+    if is_while {
+        return hoist_while(ed, ctx, l, modes, pure, hoist_dyn_calls);
+    }
     let Some(&region) = ed.module().op(l).regions.first() else {
         return 0;
     };
@@ -419,6 +427,7 @@ fn hoist(
         }
     }
     moved
+        + sink_stores(ed, ctx, l, body, certain, &roots)
         + hoist_buffers(ed, ctx, l, body, &roots, modes)
         + if hoist_dyn_calls {
             hoist_dyn_lookups(ed, ctx, l, body)
@@ -426,6 +435,61 @@ fn hoist(
             0
         }
         + hoist_bounds_asserts(ed, ctx, l, body, pure)
+}
+
+/// Hoists loop-invariant ops, safe loads, and vtable lookups out of both the `before`
+/// (always runs at least once -> `certain = true`) and `after` (`certain = false`) regions
+/// of an `scf.while` loop.
+fn hoist_while(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    l: OpId,
+    modes: &AHashMap<IdentifierId, Vec<Option<&'static str>>>,
+    pure: &ahash::AHashSet<IdentifierId>,
+    hoist_dyn_calls: bool,
+) -> u64 {
+    let regions: Vec<_> = ed.module().op(l).regions.to_vec();
+    if regions.len() != 2 {
+        return 0;
+    }
+    let Some(func) = function_of(ed.module(), l) else {
+        return 0;
+    };
+    let Some(&fregion) = ed.module().op(func).regions.first() else {
+        return 0;
+    };
+    let roots = roots_of(ed, ctx, func, fregion, modes);
+    let mut moved = 0u64;
+    for (ri, reg) in regions.into_iter().enumerate() {
+        if ed.module().region(reg).blocks.len() != 1 {
+            continue;
+        }
+        let body = ed.module().region(reg).blocks[0];
+        let certain = ri == 0; // `before` condition region always runs at least once
+        moved += flatten_single_block_exec_regions(ed, body);
+        moved += forward_local_array_loads(ed, ctx, body);
+        loop {
+            let mut again = false;
+            let ops: Vec<OpId> = ed.module().block_ops(body).collect();
+            for op in ops {
+                if !ed.module().ops.contains(op) || ed.module().op(op).parent != body {
+                    continue;
+                }
+                if movable(ed, ctx, l, op, certain, &roots, pure) {
+                    ed.move_before(op, l);
+                    moved += 1;
+                    again = true;
+                }
+            }
+            if !again {
+                break;
+            }
+        }
+        if hoist_dyn_calls {
+            moved += hoist_dyn_lookups(ed, ctx, l, body);
+        }
+    }
+    moved
 }
 
 #[derive(Clone, Copy)]
@@ -1401,6 +1465,209 @@ fn hoist_dyn_lookups(
 }
 
 /// Whether `op` of the body can move before the loop.
+/// Strips `llvm.getelementptr` chains to find the base pointer value.
+fn ptr_base(module: &Module, mut v: ValueId) -> ValueId {
+    for _ in 0..8 {
+        let ValueDef::OpResult { op } = module.value(v).def else {
+            break;
+        };
+        let d = module.op(op);
+        if module.get_string(d.name) == "llvm.getelementptr" && !d.operands.is_empty() {
+            v = d.operands[0].value;
+        } else {
+            break;
+        }
+    }
+    v
+}
+
+/// True when `v` is derived from a local `llvm.alloca` that never escapes (only GEP/load/store).
+fn is_local_alloca_ptr(ed: &Editor<'_>, ptr: ValueId) -> Option<ValueId> {
+    let m = ed.module();
+    let base = ptr_base(m, ptr);
+    let ValueDef::OpResult { op } = m.value(base).def else {
+        return None;
+    };
+    if m.get_string(m.op(op).name) != "llvm.alloca" {
+        return None;
+    }
+    let mut work = vec![base];
+    let mut seen = ahash::AHashSet::new();
+    while let Some(v) = work.pop() {
+        if !seen.insert(v) {
+            continue;
+        }
+        for u in ed.uses().uses_of(v) {
+            let d = m.op(u.op);
+            match m.get_string(d.name) {
+                "llvm.load" if u.slot == crate::parser::pass::UseSlot::Operand(0) => {}
+                "llvm.store" if u.slot == crate::parser::pass::UseSlot::Operand(1) => {}
+                "llvm.getelementptr" if u.slot == crate::parser::pass::UseSlot::Operand(0) => {
+                    if let Some(&(r, _)) = d.results.first() {
+                        work.push(r);
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some(base)
+}
+
+/// Whether any op in `l` may write to raw pointer `ptr` (using local `llvm.alloca` disjointness).
+fn ptr_written_in(ed: &Editor<'_>, l: OpId, _ptr: ValueId, local_alloca: Option<ValueId>) -> bool {
+    let m = ed.module();
+    for op in ops_under(m, l) {
+        if op == l {
+            continue;
+        }
+        let d = m.op(op);
+        match m.get_string(d.name) {
+            "llvm.load" | "memref.load" | "memref.dim" => {}
+            "llvm.store" if d.operands.len() == 2 => {
+                let st_base = ptr_base(m, d.operands[1].value);
+                if let Some(la) = local_alloca {
+                    if st_base == la {
+                        return true;
+                    }
+                    // Disjoint local alloca cannot alias any other pointer!
+                    continue;
+                }
+                return true;
+            }
+            "memref.store" | "memref.copy" | "memref.dealloc" => {
+                if local_alloca.is_some() {
+                    // A non-escaping local `llvm.alloca` cannot alias any `memref`.
+                    continue;
+                }
+                return true;
+            }
+            "func.call" => {
+                if local_alloca.is_some() {
+                    // Non-escaping alloca was never passed to any call.
+                    continue;
+                }
+                return true;
+            }
+            _ => {
+                let flags = d.flags;
+                let structure = !d.regions.is_empty()
+                    || flags.intersects(OpFlags::TERMINATOR | OpFlags::BRANCH);
+                if !structure && (flags.may_access_memory() || flags.has_side_effects()) {
+                    if local_alloca.is_some() && !d.operands.iter().any(|u| ptr_base(m, u.value) == local_alloca.unwrap()) {
+                        // Conservative: still bail on unknown intrinsics unless pure.
+                        return true;
+                    }
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Sinks loop-invariant `memref.store %val, %buf[%idx...]` out of a loop that certainly runs
+/// (`certain == true`) when nothing else in the loop reads or writes a place that may alias it.
+fn sink_stores(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    l: OpId,
+    body: crate::parser::ir::ids::BlockId,
+    certain: bool,
+    roots: &AHashMap<ValueId, crate::parser::passes::mem_opt::Root>,
+) -> u64 {
+    if !certain {
+        return 0;
+    }
+    let after = ed.module().op(l).next;
+    if !after.is_valid() {
+        return 0;
+    }
+    let candidates: Vec<OpId> = {
+        let m = ed.module();
+        let matchers = Matchers::new(m, ctx);
+        let alias = Alias { module: m, roots };
+        let mut out = Vec::new();
+        for op in m.block_ops(body) {
+            let d = m.op(op);
+            if m.get_string(d.name) != "memref.store"
+                || d.operands.len() < 2
+                || matchers.attr(op, "volatile").is_some()
+                || d.operands.iter().any(|u| inside(m, u.value, l))
+            {
+                continue;
+            }
+            let operands: Vec<ValueId> = d.operands.iter().map(|u| u.value).collect();
+            let key = key_of(&matchers, operands[1], &operands[2..]);
+            // Ensure NO other op in `l` reads or writes a place that may alias `key`.
+            let mut safe = true;
+            for other in ops_under(m, l) {
+                if other == l || other == op {
+                    continue;
+                }
+                let od = m.op(other);
+                let o_ops: Vec<ValueId> = od.operands.iter().map(|u| u.value).collect();
+                match m.get_string(od.name) {
+                    "memref.load" if !o_ops.is_empty() => {
+                        if alias.may_alias(&key_of(&matchers, o_ops[0], &o_ops[1..]), &key) {
+                            safe = false;
+                            break;
+                        }
+                    }
+                    "memref.store" if o_ops.len() >= 2 => {
+                        if alias.may_alias(&key_of(&matchers, o_ops[1], &o_ops[2..]), &key) {
+                            safe = false;
+                            break;
+                        }
+                    }
+                    "memref.copy" if o_ops.len() == 2 => {
+                        if alias.may_alias_buffer(&key, &Key(o_ops[0], Vec::new()))
+                            || alias.may_alias_buffer(&key, &Key(o_ops[1], Vec::new()))
+                        {
+                            safe = false;
+                            break;
+                        }
+                    }
+                    "memref.dealloc" if o_ops.len() == 1 => {
+                        if alias.may_alias_buffer(&key, &Key(o_ops[0], Vec::new())) {
+                            safe = false;
+                            break;
+                        }
+                    }
+                    "memref.dim" => {}
+                    "func.call" => {
+                        if !alias.survives_call(alias.root(key.0), &o_ops) {
+                            safe = false;
+                            break;
+                        }
+                    }
+                    _ => {
+                        let f = od.flags;
+                        let structure = !od.regions.is_empty()
+                            || f.intersects(OpFlags::TERMINATOR | OpFlags::BRANCH);
+                        if !structure && (f.may_access_memory() || f.has_side_effects()) {
+                            safe = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if safe {
+                out.push(op);
+            }
+        }
+        out
+    };
+    let mut sunk = 0u64;
+    for st in candidates {
+        if ed.module().ops.contains(st) && ed.module().op(st).parent == body {
+            ed.move_before(st, after);
+            sunk += 1;
+        }
+    }
+    sunk
+}
+
 fn movable(
     ed: &Editor<'_>,
     ctx: &Context,
@@ -1423,7 +1690,10 @@ fn movable(
         return false;
     }
     let traps = flags.contains(OpFlags::MAY_TRAP);
-    if traps && !certain {
+    let is_local_llvm_load = module.get_string(data.name) == "llvm.load"
+        && data.operands.len() == 1
+        && is_local_alloca_ptr(ed, data.operands[0].value).is_some();
+    if traps && !certain && !is_local_llvm_load {
         return false;
     }
     if flags.contains(OpFlags::PURE) {
@@ -1464,6 +1734,22 @@ fn movable(
         let alias = Alias { module, roots };
         return !written_in(module, &m, &alias, l, &key);
     }
+    // a non-volatile `llvm.load` from a loop-invariant pointer nothing in the loop may write
+    if module.get_string(data.name) == "llvm.load"
+        && data.operands.len() == 1
+        && data.results.len() == 1
+    {
+        let m = Matchers::new(module, ctx);
+        if m.attr(op, "volatile").is_some() {
+            return false;
+        }
+        let ptr = data.operands[0].value;
+        let local_alloca = is_local_alloca_ptr(ed, ptr);
+        if !certain && local_alloca.is_none() {
+            return false;
+        }
+        return !ptr_written_in(ed, l, ptr, local_alloca);
+    }
     false
 }
 
@@ -1476,7 +1762,7 @@ fn written_in(module: &Module, m: &Matchers<'_>, alias: &Alias<'_>, l: OpId, key
         let data = module.op(op);
         let operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
         match module.get_string(data.name) {
-            "memref.load" | "memref.dim" => {}
+            "memref.load" | "memref.dim" | "llvm.load" => {}
             "memref.store" if operands.len() >= 2 => {
                 if alias.may_alias(&key_of(m, operands[1], &operands[2..]), key) {
                     return true;
@@ -1891,5 +2177,56 @@ func.func @main(%n: index) -> i64 {
         assert!(vm_ov.call("f", &[Value::Int(10), Value::Int(5)]).is_ok());
         assert!(vm_ov.call("f", &[Value::Int(0), Value::Int(-1)]).is_ok()); // empty loop
         assert!(vm_ov.call("f", &[Value::Int(2), Value::Int(-1)]).is_err()); // 1 + u64::MAX overflows!
+    }
+
+    #[test]
+    fn licm_hoists_from_scf_while_hoists_llvm_load_and_sinks_invariant_store() {
+        // 1. `scf.while`: invariant arithmetic in `before` and `after` hoists above `scf.while`.
+        let while_out = after(
+            "func.func @w(%n: i64, %a: i64, %b: i64) -> i64 {\n\
+              %c0 = arith.constant 0 : i64\n\
+              %c1 = arith.constant 1 : i64\n\
+              %r = scf.while (%i = %c0) : (i64) -> (i64) {\n\
+                %lim = arith.addi %n, %a : i64\n\
+                %go = arith.cmpi slt, %i, %lim : i64\n\
+                scf.condition(%go) %i : i64\n\
+              } do {\n\
+              ^bb0(%cur: i64):\n\
+                %k = arith.muli %a, %b : i64\n\
+                %next = arith.addi %cur, %c1 : i64\n\
+                %sum = arith.addi %next, %k : i64\n\
+                scf.yield %sum : i64\n\
+              }\n\
+              func.return %r : i64\n\
+            }",
+        );
+        let while_pos = while_out.find("scf.while").unwrap();
+        assert!(while_out[..while_pos].contains("arith.addi %n, %a"), "before-region invariant must hoist:\n{while_out}");
+        assert!(while_out[..while_pos].contains("arith.muli %a, %b"), "after-region invariant must hoist:\n{while_out}");
+
+        // 2. `llvm.load` from non-escaping local alloca hoists out of loop even with dynamic bounds;
+        //    loop-invariant `memref.store` sinks after a loop that certainly runs.
+        let mem_out = after(
+            "func.func @load_and_sink(%out: memref<4xi64> {mut}, %x: i64) -> i64 {\n\
+              %c1 = arith.constant 1 : i64\n\
+              %slot = llvm.alloca %c1 x i64 : (i64) -> !llvm.ptr\n\
+              llvm.store %x, %slot : i64, !llvm.ptr\n\
+              %c0 = arith.constant 0 : index\n\
+              %c4 = arith.constant 4 : index\n\
+              %s1 = arith.constant 1 : index\n\
+              %z = arith.constant 0 : i64\n\
+              %res = scf.for %i = %c0 to %c4 step %s1 iter_args(%acc = %z) -> (i64) {\n\
+                %v = llvm.load %slot : !llvm.ptr -> i64\n\
+                memref.store %x, %out[%c0] : memref<4xi64>\n\
+                %n = arith.addi %acc, %v : i64\n\
+                scf.yield %n : i64\n\
+              }\n\
+              func.return %res : i64\n\
+            }",
+        );
+        let for_pos = mem_out.find("scf.for").unwrap();
+        let after_for = mem_out.rfind("scf.yield").unwrap();
+        assert!(mem_out[..for_pos].contains("llvm.load %slot"), "local alloca llvm.load must hoist:\n{mem_out}");
+        assert!(mem_out[after_for..].contains("memref.store %x, %out"), "invariant store must sink after loop:\n{mem_out}");
     }
 }

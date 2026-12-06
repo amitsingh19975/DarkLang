@@ -1208,7 +1208,7 @@ impl Lowerer {
             None => {}
         }
         if !core.closures.is_empty() {
-            self.lower_closures(s, stages, b, inst, file, tree, h, entity.owner, source, name, &core.closures)?;
+            self.lower_closures(s, stages, b, inst, file, tree, h, entity.owner, source, name, &core.nodes, &core.closures)?;
         }
         Ok(())
     }
@@ -1227,6 +1227,7 @@ impl Lowerer {
         ext: Option<EntityId>,
         source: u32,
         parent_sym: &str,
+        parent_nodes: &[crate::desugar::core::Node],
         closures: &[crate::desugar::core::ClosureBody],
     ) -> Result<(), FnFail> {
         let ptr_ty = b.ptr();
@@ -1320,6 +1321,16 @@ impl Lowerer {
                 }
             }
 
+            // Direct single-`by_ref` env optimization: when a borrowed `Type::Fn` closure has
+            // exactly one capture and it is `by_ref`, the caller passes the captured variable's
+            // pointer directly in `%env` (skipping env-struct alloca, store, and reload).
+            let used_as_some_fn = parent_nodes.iter().any(|nd| {
+                matches!(nd.kind, crate::desugar::core::Kind::MakeClosure { closure, .. } if closure == idx as u32)
+                    && matches!(s.types.get(fx.concrete(nd.ty)), crate::types::ty::Type::SomeFn { .. })
+            });
+            let direct_single_ref_env =
+                !used_as_some_fn && cl.captures.len() == 1 && cl.captures[0].by_ref;
+
             fx.locate(b, source, cl.at);
             let mut failed = None;
             let mut f = b.func(&cl_sym);
@@ -1333,7 +1344,11 @@ impl Lowerer {
                 let out = fx.slots(self, b).and_then(|()| {
                     // Unpack captured outer bindings lazily per field from `%env` into their closure locals
                     // (avoids loading the entire env struct when only a subset of fields are read or mutated).
-                    if let (Some(_), Some(env_ptr)) = (env_struct_ty, fx.params[0]) {
+                    if direct_single_ref_env
+                        && let Some(env_ptr) = fx.params[0]
+                    {
+                        fx.store_local_slot(b, cl.captures[0].local, env_ptr);
+                    } else if let (Some(_), Some(env_ptr)) = (env_struct_ty, fx.params[0]) {
                         let mut field_idx = 0usize;
                         for &(ci, info) in &cap_ir_tys {
                             let Some(ft) = info else { continue };
@@ -1382,7 +1397,7 @@ impl Lowerer {
                 None => {}
             }
             if !cl.body.closures.is_empty() {
-                self.lower_closures(s, stages, b, inst, file, tree, h, ext, source, &cl_sym, &cl.body.closures)?;
+                self.lower_closures(s, stages, b, inst, file, tree, h, ext, source, &cl_sym, &cl.body.nodes, &cl.body.closures)?;
             }
         }
         Ok(())

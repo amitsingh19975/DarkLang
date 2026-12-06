@@ -24,7 +24,7 @@
 //! not write it, two equal pure calls with no write between are one, and a pure call does not end
 //! what is known about memory.
 
-use ahash::AHashSet;
+use ahash::{AHashMap, AHashSet};
 use dark_lang_common::{index::Index, value_store::IdentifierId};
 use dark_lang_diagnostics::errors::diganostic_error::PureFunctionEffect;
 
@@ -211,6 +211,292 @@ fn is_provably_terminating(module: &Module, ctx: &Context, func_op: OpId) -> boo
         }
     }
     true
+}
+
+/// Fine-grained interprocedural effect summary inferred bottom-up across the call graph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FnEffects {
+    /// Reads through pointer/memref arguments (never reads mutable globals).
+    pub reads_argmem: bool,
+    /// Writes through pointer/memref arguments (never writes mutable globals).
+    pub writes_argmem: bool,
+    /// Accesses memory outside function arguments and local stack slots (globals, escaped ptrs).
+    pub touches_other_mem: bool,
+    /// Allocates or frees heap memory (`memref.alloc`, `memref.dealloc`).
+    pub allocates: bool,
+    /// Performs I/O, traps, atomics, opaque inline asm, or calls unknown externs.
+    pub io_or_traps: bool,
+    /// Takes a `Context` / `swiftself` parameter.
+    pub uses_context: bool,
+}
+
+impl FnEffects {
+    /// True when the function's only observable memory effects are through its pointer/memref
+    /// arguments (no globals, no heap allocation, no I/O, no traps).
+    pub fn is_argmem_only(&self) -> bool {
+        !self.touches_other_mem && !self.allocates && !self.io_or_traps
+    }
+
+    fn join(&mut self, other: Self) {
+        self.reads_argmem |= other.reads_argmem;
+        self.writes_argmem |= other.writes_argmem;
+        self.touches_other_mem |= other.touches_other_mem;
+        self.allocates |= other.allocates;
+        self.io_or_traps |= other.io_or_traps;
+        self.uses_context |= other.uses_context;
+    }
+
+    fn top() -> Self {
+        Self {
+            reads_argmem: true,
+            writes_argmem: true,
+            touches_other_mem: true,
+            allocates: true,
+            io_or_traps: true,
+            uses_context: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MemOrigin {
+    LocalStack,
+    Arg,
+    Other,
+}
+
+fn mem_origin(
+    module: &Module,
+    entry_blk: crate::parser::ir::ids::BlockId,
+    mut v: ValueId,
+) -> MemOrigin {
+    for _ in 0..16 {
+        match module.value(v).def {
+            ValueDef::BlockArg { block, .. } => {
+                return if block == entry_blk {
+                    MemOrigin::Arg
+                } else {
+                    MemOrigin::Other
+                };
+            }
+            ValueDef::FuncParam { .. } => return MemOrigin::Arg,
+            ValueDef::Undefined => return MemOrigin::Other,
+            ValueDef::OpResult { op } => {
+                let d = module.op(op);
+                match (module.get_string(d.name), d.operands.first()) {
+                    ("llvm.alloca" | "memref.alloca", _) => return MemOrigin::LocalStack,
+                    (
+                        "llvm.getelementptr" | "memref.cast" | "memref.subview" | "memref.as_ptr"
+                        | "struct.extract",
+                        Some(src),
+                    ) => v = src.value,
+                    _ => return MemOrigin::Other,
+                }
+            }
+        }
+    }
+    MemOrigin::Other
+}
+
+fn func_uses_context(module: &Module, ctx: &Context, func: OpId) -> bool {
+    let arg_attrs_key = module.attr_key("arg_attrs");
+    let swiftself_key = module.attr_key("swiftself");
+    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(func).attrs) else {
+        return false;
+    };
+    let Some((_, av)) = items.iter().find(|(k, _)| *k == arg_attrs_key) else {
+        return false;
+    };
+    let Some(AttrValue::List(list, _)) = ctx.get_attr(*av) else {
+        return false;
+    };
+    list.iter().any(|entry| {
+        matches!(entry, AttrValue::Dict(d, _) if d.iter().any(|(k, _)| *k == swiftself_key))
+    })
+}
+
+/// Infers fine-grained [`FnEffects`] (`argMemOnly`, `reads_argmem`, `writes_argmem`, `allocates`,
+/// `io_or_traps`, `uses_context`) across all defined functions in `root` via a monotone fixed point.
+pub fn infer_effects(
+    module: &Module,
+    ctx: &Context,
+    root: OpId,
+) -> AHashMap<IdentifierId, FnEffects> {
+    let declared_pure = declared_pure_functions(module, ctx, root);
+    let mut_globals = mutable_globals(module, ctx, root);
+    let func_str = module.intern_string("func.func");
+
+    let mut defs: Vec<(OpId, IdentifierId, crate::parser::ir::ids::BlockId)> = Vec::new();
+    let mut map: AHashMap<IdentifierId, FnEffects> = AHashMap::new();
+
+    for o in ops_under(module, root) {
+        let d = module.op(o);
+        if d.name != func_str || !d.sym_name.is_valid() {
+            continue;
+        }
+        let Some(&reg) = d.regions.first() else {
+            continue;
+        };
+        let Some(&entry_blk) = module.region(reg).blocks.first() else {
+            continue;
+        };
+        defs.push((o, d.sym_name, entry_blk));
+        map.insert(
+            d.sym_name,
+            FnEffects {
+                uses_context: func_uses_context(module, ctx, o),
+                ..FnEffects::default()
+            },
+        );
+    }
+
+    for _round in 0..8 {
+        let mut changed = false;
+        for &(fop, sym, entry_blk) in &defs {
+            let mut eff = FnEffects {
+                uses_context: func_uses_context(module, ctx, fop),
+                ..FnEffects::default()
+            };
+            for op in ops_under(module, fop) {
+                if op == fop {
+                    continue;
+                }
+                let d = module.op(op);
+                let name = module.get_string(d.name);
+                match name {
+                    "llvm.load" => {
+                        if is_volatile(module, ctx, op) {
+                            eff.io_or_traps = true;
+                            eff.touches_other_mem = true;
+                        } else if let Some(u) = d.operands.first() {
+                            match mem_origin(module, entry_blk, u.value) {
+                                MemOrigin::LocalStack => {}
+                                MemOrigin::Arg => eff.reads_argmem = true,
+                                MemOrigin::Other => eff.touches_other_mem = true,
+                            }
+                        } else {
+                            eff.touches_other_mem = true;
+                        }
+                    }
+                    "memref.load" | "affine.load" => {
+                        if let Some(u) = d.operands.first() {
+                            match mem_origin(module, entry_blk, u.value) {
+                                MemOrigin::LocalStack => {}
+                                MemOrigin::Arg => eff.reads_argmem = true,
+                                MemOrigin::Other => eff.touches_other_mem = true,
+                            }
+                        } else {
+                            eff.touches_other_mem = true;
+                        }
+                    }
+                    "llvm.store" => {
+                        if is_volatile(module, ctx, op) {
+                            eff.io_or_traps = true;
+                            eff.touches_other_mem = true;
+                        } else if let Some(u) = d.operands.get(1) {
+                            match mem_origin(module, entry_blk, u.value) {
+                                MemOrigin::LocalStack => {}
+                                MemOrigin::Arg => eff.writes_argmem = true,
+                                MemOrigin::Other => eff.touches_other_mem = true,
+                            }
+                        } else {
+                            eff.touches_other_mem = true;
+                        }
+                    }
+                    "memref.store" | "affine.store" => {
+                        if let Some(u) = d.operands.get(1) {
+                            match mem_origin(module, entry_blk, u.value) {
+                                MemOrigin::LocalStack => {}
+                                MemOrigin::Arg => eff.writes_argmem = true,
+                                MemOrigin::Other => eff.touches_other_mem = true,
+                            }
+                        } else {
+                            eff.touches_other_mem = true;
+                        }
+                    }
+                    "memref.alloc" | "memref.dealloc" => {
+                        eff.allocates = true;
+                    }
+                    "llvm.alloca" | "memref.alloca" | "memref.dim" | "memref.cast"
+                    | "memref.subview" | "memref.from_ptr" | "memref.as_ptr"
+                    | "llvm.getelementptr" => {}
+                    "llvm.mlir.addressof" => {
+                        if symbol_attr(module, ctx, op, "global_name")
+                            .is_some_and(|s| mut_globals.contains(&s))
+                        {
+                            eff.touches_other_mem = true;
+                        }
+                    }
+                    "memref.get_global" => {
+                        if symbol_attr(module, ctx, op, "name")
+                            .is_some_and(|s| mut_globals.contains(&s))
+                        {
+                            eff.touches_other_mem = true;
+                        }
+                    }
+                    "func.call" => {
+                        if let Some(callee) = callee_name(module, ctx, op) {
+                            if let Some(&ceff) = map.get(&callee) {
+                                eff.join(ceff);
+                                if ceff.reads_argmem || ceff.writes_argmem {
+                                    for u in &d.operands {
+                                        if points_at_memory(module, ctx, u.value)
+                                            && mem_origin(module, entry_blk, u.value)
+                                                == MemOrigin::Other
+                                        {
+                                            eff.touches_other_mem = true;
+                                        }
+                                    }
+                                }
+                            } else if declared_pure.contains(&callee) {
+                                let has_mem = d
+                                    .operands
+                                    .iter()
+                                    .any(|u| points_at_memory(module, ctx, u.value));
+                                if has_mem {
+                                    for u in &d.operands {
+                                        if points_at_memory(module, ctx, u.value) {
+                                            match mem_origin(module, entry_blk, u.value) {
+                                                MemOrigin::LocalStack => {}
+                                                MemOrigin::Arg => eff.reads_argmem = true,
+                                                MemOrigin::Other => eff.touches_other_mem = true,
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                eff.join(FnEffects::top());
+                            }
+                        } else {
+                            eff.join(FnEffects::top());
+                        }
+                    }
+                    _ => {
+                        let flags = d.flags;
+                        if flags.contains(OpFlags::MAY_TRAP) {
+                            eff.io_or_traps = true;
+                        } else if flags.intersects(
+                            OpFlags::PURE | OpFlags::IS_CONST | OpFlags::TERMINATOR | OpFlags::BRANCH,
+                        ) || !d.regions.is_empty()
+                        {
+                            // Pure / control / structured region ops: children are visited by ops_under.
+                        } else {
+                            eff.io_or_traps = true;
+                            eff.touches_other_mem = true;
+                        }
+                    }
+                }
+            }
+            if map.get(&sym).copied() != Some(eff) {
+                map.insert(sym, eff);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    map
 }
 
 /// The names of all pure functions in `root`: both explicitly marked `pure` (including declarations)

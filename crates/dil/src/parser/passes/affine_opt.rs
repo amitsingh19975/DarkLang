@@ -372,6 +372,17 @@ enum Comp {
 }
 
 /// The distance of each of the `n` loops of the nest from an iteration of `a` to one of `b` that touch one place, or `None`
+fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
+    a = a.abs();
+    b = b.abs();
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
 /// when they never touch one. `trips` bounds the distances that can be.
 fn distance(
     a: &Access,
@@ -385,6 +396,20 @@ fn distance(
         // a value computed in the body, or symbols that differ: nothing is learnt
         if la.free || lb.free || la.symbols != lb.symbols {
             continue;
+        }
+        // GCD dependence test: if `g = gcd(|c_a * step_k|, |c_b * step_k|)` does not divide
+        // `c_b - c_a`, the Diophantine equation has no integer solution -> zero dependence!
+        let mut g: i64 = 0;
+        for (&k, &c) in &la.nest {
+            let step = steps.get(k).copied().unwrap_or(1).max(1);
+            g = gcd_i64(g, c.saturating_mul(step));
+        }
+        for (&k, &c) in &lb.nest {
+            let step = steps.get(k).copied().unwrap_or(1).max(1);
+            g = gcd_i64(g, c.saturating_mul(step));
+        }
+        if g > 1 && (la.constant - lb.constant).rem_euclid(g) != 0 {
+            return None;
         }
         let involved: Vec<usize> = la
             .nest
@@ -2157,5 +2182,27 @@ mod tests {
             "affine-loop-skew, affine-loop-tile, lower-control, verify-structure, verify-types",
         );
         assert!(!lowered.contains("affine."), "{lowered}");
+    }
+
+    #[test]
+    fn gcd_dependence_test_fuses_disjoint_even_odd_strided_loops() {
+        let gcd_src = "func.func @interleaved(%a: memref<16xf32> {mut}, %x: f32) {\n \
+            affine.for %i = 0 to 8 {\n \
+              %r = affine.load %a[%i * 2] : memref<16xf32>\n \
+              %s = arith.addf %r, %x : f32\n \
+              affine.store %s, %a[%i * 2] : memref<16xf32>\n \
+            }\n \
+            affine.for %j = 0 to 8 {\n \
+              %im = affine.load %a[%j * 2 + 1] : memref<16xf32>\n \
+              %t = arith.mulf %im, %x : f32\n \
+              affine.store %t, %a[%j * 2 + 1] : memref<16xf32>\n \
+            }\n \
+            func.return\n}";
+        let gcd_fused = after(gcd_src, "affine-loop-fusion, verify-structure, verify-types");
+        assert_eq!(
+            loops(&gcd_fused),
+            1,
+            "GCD test should prove a[2*i] and a[2*j+1] disjoint and fuse loops:\n{gcd_fused}"
+        );
     }
 }

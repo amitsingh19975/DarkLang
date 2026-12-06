@@ -236,9 +236,38 @@ fn ub_matches_buf(module: &Module, ctx: &Context, ub: ValueId, buf: ValueId) -> 
     None
 }
 
+/// Returns `(is_zero_or_i8_byte, elem_byte_size)` if storing `val` into a 1D contiguous memref
+/// of `elem_ty` can be lowered to `llvm.intr.memset`.
+fn memset_fill_info(
+    module: &Module,
+    ctx: &Context,
+    val: ValueId,
+    elem_ty: crate::parser::ir::ids::TypeId,
+) -> Option<(Option<ValueId>, i128)> {
+    let m = Matchers::new(module, ctx);
+    match ctx.get_type(elem_ty.base())? {
+        Type::Integer(8) => Some((Some(val), 1)),
+        Type::Integer(bits) if matches!(bits, 16 | 32 | 64) => {
+            (m.const_int(val) == Some(0)).then_some((None, (*bits / 8) as i128))
+        }
+        Type::Float(kind) => {
+            let bytes = match kind {
+                crate::parser::ir::types::FloatKind::F32 => 4,
+                crate::parser::ir::types::FloatKind::F64 => 8,
+                _ => return None,
+            };
+            let is_pos_zero = m.const_float(val).is_some_and(|f| f.to_bits() == 0);
+            is_pos_zero.then_some((None, bytes))
+        }
+        _ => None,
+    }
+}
+
 /// Loop idiom recognition: converts canonical 1D elementwise copy loops
 /// `scf.for %i = 0 to %n step 1 { %v = memref.load %src[%i]; memref.store %v, %dst[%i]; scf.yield }`
-/// into `memref.copy %src, %dst` (or erases them when `%src == %dst`).
+/// into `memref.copy %src, %dst` (or erases them when `%src == %dst`), AND canonical 1D byte/zero
+/// fill loops `scf.for %i = 0 to %n step 1 { memref.store %val, %dst[%i]; scf.yield }` into
+/// `llvm.intr.memset`.
 fn recognize_copy_loops(
     ed: &mut Editor<'_>,
     ctx: &Context,
@@ -248,6 +277,13 @@ fn recognize_copy_loops(
     enum Action {
         EraseNoop(OpId),
         ReplaceWithCopy(OpId, ValueId, ValueId),
+        ReplaceWithMemset {
+            op: OpId,
+            dst: ValueId,
+            ub: ValueId,
+            byte_val: Option<ValueId>,
+            elem_bytes: i128,
+        },
     }
 
     let actions: Vec<Action> = {
@@ -278,6 +314,44 @@ fn recognize_copy_loops(
             }
             let iv = m.block(body_blk).args[0];
             let body_ops: Vec<OpId> = m.block_ops(body_blk).collect();
+            if body_ops.len() == 2 {
+                // Canonical 1D fill loop: `memref.store %val, %dst[%i]; scf.yield` -> `llvm.intr.memset`
+                let (store_op, yield_op) = (body_ops[0], body_ops[1]);
+                let (st, yd) = (m.op(store_op), m.op(yield_op));
+                if m.get_string(st.name) != "memref.store"
+                    || m.get_string(yd.name) != "scf.yield"
+                    || !yd.operands.is_empty()
+                    || matchers.attr(store_op, "volatile").is_some()
+                    || st.operands.len() != 3
+                    || st.operands[2].value != iv
+                {
+                    continue;
+                }
+                let fill_val = st.operands[0].value;
+                let dst = st.operands[1].value;
+                // `fill_val` and `dst` must be loop-invariant (defined outside `body_blk`).
+                let defined_in_body = |v: ValueId| match m.value(v).def {
+                    ValueDef::OpResult { op: dop } => m.op(dop).parent == body_blk,
+                    ValueDef::BlockArg { block, .. } => block == body_blk,
+                    _ => false,
+                };
+                if defined_in_body(fill_val) || defined_in_body(dst) {
+                    continue;
+                }
+                let Some(dst_elem) = ub_matches_buf(m, ctx, ub, dst) else {
+                    continue;
+                };
+                if let Some((byte_val, elem_bytes)) = memset_fill_info(m, ctx, fill_val, dst_elem) {
+                    out.push(Action::ReplaceWithMemset {
+                        op,
+                        dst,
+                        ub,
+                        byte_val,
+                        elem_bytes,
+                    });
+                }
+                continue;
+            }
             if body_ops.len() != 3 {
                 continue;
             }
@@ -349,6 +423,92 @@ fn recognize_copy_loops(
                     ed.erase_op(op);
                     count += 1;
                 }
+            }
+            Action::ReplaceWithMemset { op, dst, ub, byte_val, elem_bytes } => {
+                if !ed.module().ops.contains(op) {
+                    continue;
+                }
+                let ptr_ty = ctx.intern_type(Type::Ptr);
+                let i8_ty = ctx.intern_type(Type::Integer(8));
+                let i64_ty = ctx.intern_type(Type::Integer(64));
+                let ptr_op = ed.create_op_before(ctx, op, "memref.as_ptr", &[dst], &[ptr_ty], &[]);
+                let ptr = ed.module().op(ptr_op).results[0].0;
+                let byte = match byte_val {
+                    Some(v) => v,
+                    None => {
+                        let z_id = ed.module().intern_int(0);
+                        let inner = ctx.intern_attr(AttrValue::Int(
+                            z_id,
+                            crate::parser::ir::loc::TokenSpanIndex::INVALID,
+                        ));
+                        let typed = ctx.intern_attr(AttrValue::Typed {
+                            value: inner,
+                            ty: i8_ty,
+                            span: crate::parser::ir::loc::TokenSpanIndex::INVALID,
+                        });
+                        let z_op = ed.create_op_before(
+                            ctx,
+                            op,
+                            "arith.constant",
+                            &[],
+                            &[i8_ty],
+                            &[("value", typed)],
+                        );
+                        ed.module().op(z_op).results[0].0
+                    }
+                };
+                let count_i64 = if ed.module().value(ub).ty == i64_ty {
+                    ub
+                } else {
+                    let c_op = ed.create_op_before(ctx, op, "arith.index_castui", &[ub], &[i64_ty], &[]);
+                    ed.module().op(c_op).results[0].0
+                };
+                let total_bytes = if elem_bytes == 1 {
+                    count_i64
+                } else {
+                    let s_id = ed.module().intern_int(elem_bytes);
+                    let inner = ctx.intern_attr(AttrValue::Int(
+                        s_id,
+                        crate::parser::ir::loc::TokenSpanIndex::INVALID,
+                    ));
+                    let typed = ctx.intern_attr(AttrValue::Typed {
+                        value: inner,
+                        ty: i64_ty,
+                        span: crate::parser::ir::loc::TokenSpanIndex::INVALID,
+                    });
+                    let s_op = ed.create_op_before(
+                        ctx,
+                        op,
+                        "arith.constant",
+                        &[],
+                        &[i64_ty],
+                        &[("value", typed)],
+                    );
+                    let stride = ed.module().op(s_op).results[0].0;
+                    let m_op = ed.create_op_before(
+                        ctx,
+                        op,
+                        "arith.muli",
+                        &[count_i64, stride],
+                        &[i64_ty],
+                        &[],
+                    );
+                    ed.module().op(m_op).results[0].0
+                };
+                let false_attr = ctx.intern_attr(AttrValue::Bool(
+                    false,
+                    crate::parser::ir::loc::TokenSpanIndex::INVALID,
+                ));
+                ed.create_op_before(
+                    ctx,
+                    op,
+                    "llvm.intr.memset",
+                    &[ptr, byte, total_bytes],
+                    &[],
+                    &[("isVolatile", false_attr)],
+                );
+                ed.erase_op(op);
+                count += 1;
             }
         }
     }
@@ -1325,6 +1485,35 @@ mod tests {
             }",
         );
         assert!(text.contains("memref.copy %src, %dst"), "{text}");
+        assert!(!text.contains("scf.for"), "{text}");
+    }
+
+    #[test]
+    fn fill_loop_idiom_becomes_llvm_memset() {
+        let text = after(
+            "func.func @zero_i64(%dst: memref<16xi64> {mut}) {\n\
+             %c0 = arith.constant 0 : index\n\
+             %c16 = arith.constant 16 : index\n\
+             %c1 = arith.constant 1 : index\n\
+             %z = arith.constant 0 : i64\n\
+             scf.for %i = %c0 to %c16 step %c1 {\n\
+               memref.store %z, %dst[%i] : memref<16xi64>\n\
+               scf.yield\n\
+             }\n\
+             func.return\n\
+            }\n\
+            func.func @fill_bytes(%dst: memref<32xi8> {mut}, %b: i8) {\n\
+             %c0 = arith.constant 0 : index\n\
+             %c32 = arith.constant 32 : index\n\
+             %c1 = arith.constant 1 : index\n\
+             scf.for %i = %c0 to %c32 step %c1 {\n\
+               memref.store %b, %dst[%i] : memref<32xi8>\n\
+               scf.yield\n\
+             }\n\
+             func.return\n\
+            }",
+        );
+        assert_eq!(count(&text, "llvm.intr.memset"), 2, "{text}");
         assert!(!text.contains("scf.for"), "{text}");
     }
 }

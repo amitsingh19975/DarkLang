@@ -491,6 +491,14 @@ impl Vm {
                 };
                 wr!(*d, crate::vm::num::round(*kind, v).to_bits() as i64);
             }
+            ExtraOp::AllocaConst { d, bytes } => {
+                wr!(*d, crate::vm::bump_alloc(*bytes as usize) as i64);
+            }
+            ExtraOp::Alloca { d, count, each } => {
+                let bytes = rd!(*count).wrapping_mul(i64::from(*each));
+                let n = usize::try_from(bytes).map_err(|_| "a negative size".to_owned())?;
+                wr!(*d, crate::vm::bump_alloc(n) as i64);
+            }
         }
         Ok(())
     }
@@ -532,7 +540,7 @@ impl Vm {
             top.write(p.lo as usize, v.clone(), regs.as_mut_ptr(), &mut bregs);
         }
         let mut bbase = 0usize;
-        let mut frames: Vec<Frame> = Vec::with_capacity(16);
+        let mut frames = FrameStack(Vec::with_capacity(16));
         frames.push(Frame {
             bc: Arc::as_ptr(top),
             pc: 0,
@@ -542,6 +550,7 @@ impl Vm {
             ret_hi: NONE16,
             back: None,
             hot: false,
+            _allocas: top.uses_stack.then(crate::vm::Frame::enter),
         });
 
         let mut bc: &Bc = unsafe { &*frames[0].bc };
@@ -1063,6 +1072,7 @@ impl Vm {
                             ret_hi: c.ret_hi,
                             back: None,
                             hot: false,
+                            _allocas: callee.uses_stack.then(crate::vm::Frame::enter),
                         });
                         bc = callee;
                         ops_ptr = bc.ops.as_ptr();

@@ -149,7 +149,15 @@ fn prepare_spec_module(
         || !speculation.strides.is_empty()
         || !speculation.noalias_pairs.is_empty()
         || !speculation.hot_tags.is_empty();
-    if speculation.noalias_pairs.is_empty() && !(has_rewrite_rules && has_facts) {
+    let target_has_spec_opportunity = has_facts
+        && dark_lang_dil::parser::passes::hl_egraph::func_has_spec_opportunity(
+            &compiled.module,
+            &speculation.function,
+        );
+    if speculation.noalias_pairs.is_empty()
+        && !(has_rewrite_rules && has_facts)
+        && !target_has_spec_opportunity
+    {
         return None;
     }
 
@@ -164,8 +172,9 @@ fn prepare_spec_module(
         })?;
 
     // Attach `{noalias}` to `arg_attrs` on `f$spec` and feed JIT-speculated facts into Stage 1
-    // `hl-egraph` so runtime-proven invariants (`Contiguous`, `NoAlias`, `ExactLen`, `HotVariant`)
-    // directly unlock `rewrite` rules and LLVM `noalias` hints!
+    // `hl-egraph`, `devirtualize`, `niche-simd`, and `shaped-schedule` so runtime-proven invariants
+    // (`Contiguous`, `NoAlias`, `ExactLen`, `HotVariant`) directly unlock rewrites, vectorization,
+    // and loop scheduling on `f$spec`!
     let mut noalias_params: Vec<usize> = Vec::new();
     for &(a, b) in &speculation.noalias_pairs {
         if !noalias_params.contains(&a) {
@@ -206,6 +215,13 @@ fn prepare_spec_module(
         &noalias_params,
         &extra_facts,
     );
+
+    if target_has_spec_opportunity {
+        dark_lang_dil::parser::passes::hl_egraph::run_speculated_opt_passes(
+            &compiled.ctx,
+            &mut cloned,
+        );
+    }
 
     Some((cloned, func_op))
 }
@@ -2246,6 +2262,9 @@ impl<'c, 'm> Builder<'c, 'm> {
             .map(|t| Ok((self.ty(*t)?, self.location())))
             .collect::<Result<Vec<_>, String>>()?;
         let entry = region.append_block(Block::new(&typed));
+        let saved_entry = (self.func_entry, self.func_entry_pos);
+        self.func_entry = Some(entry.to_raw());
+        self.func_entry_pos = 0;
         let mut refs: Vec<BlockRef<'c, '_>> = Vec::new();
         // the blocks that never ran are left to the interpreter, when every value it needs is there: the blocks native code runs are those reached from the
         // header without going on past one of them
@@ -2331,9 +2350,35 @@ impl<'c, 'm> Builder<'c, 'm> {
         } else {
             polls
         };
+        // Place blocks in dominator preorder rooted at `plan.header` so every dominating
+        // op result is populated in `self.values` before any dominated block or nested region uses it.
+        let in_emitted: FastSet<BlockId> = emitted.iter().copied().collect();
+        let dom = dark_lang_adt::dom_tree::KeyedDomTree::build(plan.header, |b, out| {
+            let tail = self.ours.block(b).tail;
+            if tail.is_valid() {
+                for s in self.ours.op(tail).successors.iter() {
+                    if in_emitted.contains(&s.block) {
+                        out.push(s.block);
+                    }
+                }
+            }
+        });
+        let block_idx: FastMap<BlockId, usize> =
+            emitted.iter().enumerate().map(|(i, &b)| (b, i)).collect();
+        let mut place_order: Vec<usize> = dom
+            .preorder()
+            .filter_map(|b| block_idx.get(&b).copied())
+            .collect();
+        for i in 0..emitted.len() {
+            if !place_order.contains(&i) {
+                place_order.push(i);
+            }
+        }
         let mut polled: Vec<(&OsrPoll, BlockRef<'c, '_>, BlockRef<'c, '_>, BlockRef<'c, '_>)> =
             Vec::new();
-        for (b, block) in emitted.iter().zip(&refs) {
+        for idx in place_order {
+            let b = &emitted[idx];
+            let block = &refs[idx];
             if !rare.contains(b) {
                 let target = if let Some(poll) = polls.iter().find(|p| p.block == *b) {
                     let cont = region.append_block(Block::new(&[]));
@@ -2344,7 +2389,10 @@ impl<'c, 'm> Builder<'c, 'm> {
                     *block
                 };
                 for op in self.ours.block_ops(*b).collect::<Vec<_>>() {
-                    self.place(op, &target)?;
+                    if let Err(e) = self.place(op, &target) {
+                        (self.func_entry, self.func_entry_pos) = saved_entry;
+                        return Err(e);
+                    }
                 }
             }
         }
@@ -2415,6 +2463,7 @@ impl<'c, 'm> Builder<'c, 'm> {
         let branch = crate::boxed::branch(self.location(), &passed, &refs[at])?;
         entry.append_operation(branch);
         drop(refs);
+        (self.func_entry, self.func_entry_pos) = saved_entry;
         let input_types = inputs
             .iter()
             .map(|t| self.ty(*t))

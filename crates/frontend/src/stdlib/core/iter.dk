@@ -273,10 +273,9 @@ extend IndexedIter1D($S): Iterator, FastIterator where IndexedIterator(S) && S.R
                 acc = f(acc, x)
             }
         } else {
-            i := self.pos
-            while i < self.end {
-                acc = f(acc, self.base.at(i))
-                i = i +% 1
+            avail := if self.end > self.pos { self.end -% self.pos } else { 0usize }
+            for c in Indices(1).{ dims = [avail] } {
+                acc = f(acc, self.base.at(self.pos +% c[0]))
             }
         }
         return acc
@@ -389,6 +388,19 @@ extend IterTake($S): Iterator where Iterator(S) {
         }
         self.remaining = self.remaining -% 1
         return self.base.next()
+    }
+}
+
+extend IterTake(IndexedIter1D($S)): FastIterator where IndexedIterator(S) && S.Rank == 1 {
+    @inline(.always)
+    internalFold :: fn(in self, init: $Acc, f: fn(Acc, S.Elem) -> Acc) -> Acc {
+        avail := if self.base.end > self.base.pos { self.base.end -% self.base.pos } else { 0usize }
+        count := if self.remaining < avail { self.remaining } else { avail }
+        acc := init
+        for c in Indices(1).{ dims = [count] } {
+            acc = f(acc, self.base.base.at(self.base.pos +% c[0]))
+        }
+        return acc
     }
 }
 
@@ -596,6 +608,21 @@ extend IterZip($A, $B): Iterator where Iterator(A) && Iterator(B) {
             },
             .none => { return .none },
         }
+    }
+}
+
+extend IterZip(IndexedIter1D($A), IndexedIter1D($B)): FastIterator where IndexedIterator(A) && A.Rank == 1 && IndexedIterator(B) && B.Rank == 1 {
+    @inline(.always)
+    internalFold :: fn(in self, init: $Acc, f: fn(Acc, (A.Elem, B.Elem)) -> Acc) -> Acc {
+        availA := if self.first.end > self.first.pos { self.first.end -% self.first.pos } else { 0usize }
+        availB := if self.second.end > self.second.pos { self.second.end -% self.second.pos } else { 0usize }
+        count := if availA < availB { availA } else { availB }
+        acc := init
+        for c in Indices(1).{ dims = [count] } {
+            k := c[0]
+            acc = f(acc, (self.first.base.at(self.first.pos +% k), self.second.base.at(self.second.pos +% k)))
+        }
+        return acc
     }
 }
 
@@ -1202,10 +1229,12 @@ extend $T where Iterator(T) && Floating(T.Item) {
 }
 
 /// Type-polymorphic iterator algebraic identities specialized per concrete monomorphization by `hl-egraph`.
-iterLaws :: rewrite(xs: $S, ys: $U, f: fn($In) -> $Out) {
+iterLaws :: rewrite(xs: $S, ys: $U, f: fn($In) -> $Out, pred: fn($In) -> bool) {
     xs.rev().count() => xs.count()
     xs.rev().min() => xs.min()
     xs.rev().max() => xs.max()
+    xs.rev().any(pred) => xs.any(pred) if Pure(pred)
+    xs.rev().all(pred) => xs.all(pred) if Pure(pred)
     xs.map(f).count() => xs.count() if Pure(f)
     xs.chain(ys).count() => xs.count() + ys.count()
 }

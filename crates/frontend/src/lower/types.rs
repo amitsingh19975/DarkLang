@@ -304,11 +304,21 @@ impl<'a> FnCx<'a> {
                 };
                 attrs.push(("nonnull", Attr::Unit));
                 attrs.push(("noundef", Attr::Unit));
+                if let Ok(pty) = self.solve(p.ty, i)
+                    && let Ok(layout) = sizer.type_layout(pty)
+                {
+                    let i64_ty = Ty::from_ir(self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Integer(64)));
+                    if layout.size > 0 {
+                        attrs.push(("dereferenceable", Attr::int_of(i64_ty, layout.size as i128)));
+                    }
+                    if layout.align > 1 && layout.align.is_power_of_two() {
+                        attrs.push(("align", Attr::int_of(i64_ty, layout.align as i128)));
+                    }
+                }
                 entries.push(Attr::dict(attrs));
-            } else if matches!(
-                self.s.vm.context().get_type(ir_ty.ir().base()),
-                Some(dark_lang_dil::parser::ir::types::Type::Memref { .. })
-            ) {
+            } else if let Some(dark_lang_dil::parser::ir::types::Type::Memref { elem, .. }) =
+                self.s.vm.context().get_type(ir_ty.ir().base()).cloned()
+            {
                 // `Slice(T)` (`memref<?xT>`) passes by SSA descriptor value; `func/mlir.rs` forwards
                 // these pointer hints onto the unpacked aligned-pointer argument in LLVM!
                 any = true;
@@ -337,6 +347,13 @@ impl<'a> FnCx<'a> {
                     Mode::Move => vec![("noalias", Attr::Unit), ("nocapture", Attr::Unit)],
                 };
                 attrs.push(("nonnull", Attr::Unit));
+                if let Some(elem_l) = dark_lang_dil::parser::ir::layout::layout_for(self.s.rules, self.s.vm.context(), elem)
+                    && elem_l.align > 1
+                    && elem_l.align.is_power_of_two()
+                {
+                    let i64_ty = Ty::from_ir(self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Integer(64)));
+                    attrs.push(("align", Attr::int_of(i64_ty, elem_l.align as i128)));
+                }
                 entries.push(Attr::dict(attrs));
             } else if let Ok(pty) = self.solve(p.ty, i) {
                 let hints = sizer.scalar_hints(pty, ir_ty.ir());
@@ -369,10 +386,20 @@ impl<'a> FnCx<'a> {
         use dark_lang_dil::builder::prelude::Attr;
         let ir_ty = result?;
         if self.returns_ptr() {
-            return Some(Attr::List(vec![Attr::dict(vec![
-                ("nonnull", Attr::Unit),
-                ("noundef", Attr::Unit),
-            ])]));
+            let mut attrs = vec![("nonnull", Attr::Unit), ("noundef", Attr::Unit)];
+            if let Some(res_raw) = self.h.result
+                && let Ok(rty) = self.solve(res_raw, self.h.params.len())
+                && let Ok(layout) = Sizer::eager(self.s, self.stages).type_layout(rty)
+            {
+                let i64_ty = Ty::from_ir(self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Integer(64)));
+                if layout.size > 0 {
+                    attrs.push(("dereferenceable", Attr::int_of(i64_ty, layout.size as i128)));
+                }
+                if layout.align > 1 && layout.align.is_power_of_two() {
+                    attrs.push(("align", Attr::int_of(i64_ty, layout.align as i128)));
+                }
+            }
+            return Some(Attr::List(vec![Attr::dict(attrs)]));
         }
         let rty = self.solve(self.h.result?, self.h.params.len()).ok()?;
         let sizer = Sizer::eager(self.s, self.stages);

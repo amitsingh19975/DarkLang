@@ -940,6 +940,44 @@ fn memref_elem_byte_size(ctx: &Context, module: &Module, ty: TypeId) -> Option<(
     Some((elem_sz.max(1), static_len))
 }
 
+/// True when `v` is provably non-aliasing with any other buffer (fresh local allocation or
+/// parameter carrying ownership/noalias mode `{own}`, `{mut}`, `{out}`, `{noalias}`).
+fn is_provably_noalias(ctx: &Context, m: &Module, v: ValueId) -> bool {
+    match m.value(v).def {
+        ValueDef::OpResult { op } => matches!(
+            m.get_string(m.op(op).name),
+            "memref.alloc" | "memref.alloca" | "llvm.alloca"
+        ),
+        ValueDef::BlockArg { block, index } => {
+            let reg = m.block(block).parent;
+            if !reg.is_valid() {
+                return false;
+            }
+            let func = m.region(reg).parent;
+            if !func.is_valid() || m.get_string(m.op(func).name) != "func.func" {
+                return false;
+            }
+            let key = m.attr_key("arg_attrs");
+            let Some(AttrValue::Dict(items, _)) = ctx.get_attr(m.op(func).attrs) else {
+                return false;
+            };
+            let Some((_, aid)) = items.iter().find(|(k, _)| *k == key) else {
+                return false;
+            };
+            let Some(AttrValue::List(list, _)) = ctx.get_attr(*aid) else {
+                return false;
+            };
+            let Some(AttrValue::Dict(param_attrs, _)) = list.get(index as usize) else {
+                return false;
+            };
+            param_attrs.iter().any(|&(k, _)| {
+                matches!(m.get_string(k), "noalias" | "own" | "mut" | "out")
+            })
+        }
+        _ => false,
+    }
+}
+
 fn guard_rewrite_calls(
     ed: &mut Editor<'_>,
     ctx: &Context,
@@ -986,7 +1024,11 @@ fn guard_rewrite_calls(
                                                         .is_some()
                                                 })
                                                 .collect();
-                                            if mems.len() >= 2 && mems[0] != mems[1] {
+                                            if mems.len() >= 2
+                                                && mems[0] != mems[1]
+                                                && !is_provably_noalias(ctx, m, mems[0])
+                                                && !is_provably_noalias(ctx, m, mems[1])
+                                            {
                                                 out.push((
                                                     op,
                                                     NeededFact::NoAlias,
@@ -1338,5 +1380,25 @@ func.func @sum_mode(%m: memref<?xi64>, %n: index, %double: i1) -> i64 {
         assert_eq!(out.matches("scf.for").count(), 2, "expected two specialized loops:\n{out}");
         // Only the outer guard has `cf.cond_br`; both inner loops are now branchless!
         assert_eq!(out.matches("cf.cond_br").count(), 1, "expected inner loops branchless:\n{out}");
+    }
+
+    #[test]
+    fn noalias_guard_is_skipped_when_ownership_mode_already_proves_disjointness() {
+        let src = r#"
+"rewrite.fact"() {name = "NoAlias", join = "or"} : () -> ()
+"rewrite.rule"() {name = "fast_copy", lhs = "(@copy_buf ?a ?b)", rhs = "(@fast_copy_buf ?a ?b)", guard = "(NoAlias ?a)"} : () -> ()
+func.func @copy_buf(%a: memref<?xi64>, %b: memref<?xi64>) attributes {cost = {cycles = 20}} { func.return }
+func.func @fast_copy_buf(%a: memref<?xi64>, %b: memref<?xi64>) attributes {cost = {cycles = 4}} { func.return }
+func.func @owned_caller(%a: memref<?xi64> {own}, %b: memref<?xi64>) {
+  func.call @copy_buf(%a, %b) : (memref<?xi64>, memref<?xi64>) -> ()
+  func.return
+}
+"#;
+        let out = run_pipeline(src, "speculate-guards, verify-structure, verify-types");
+        let caller = &out[out.find("func.func @owned_caller").unwrap()..];
+        assert!(
+            !caller.contains("scf.execute_region"),
+            "ownership-proven {{own}} parameter must NOT emit redundant runtime NoAlias guard:\n{caller}"
+        );
     }
 }

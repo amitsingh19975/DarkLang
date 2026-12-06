@@ -273,9 +273,10 @@ enum NicheLoopPlan {
         width: u32,
         source: LoadSource,
         loaded_val: ValueId,
-        sentinel: ValueId,
-        /// `arith.cmpi` predicate for `vloaded <pred> sent_vec` selecting `.some` lanes
-        /// (supports `ne`, `eq`, and range niches `ult`/`ule`/`ugt`/`uge`/`slt`/`sle`/`sgt`/`sge`).
+        sentinel: Option<ValueId>,
+        is_float_cmp: bool,
+        /// `arith.cmpi` / `arith.cmpf` predicate selecting `.some` lanes
+        /// (supports integer `ne`/`eq`/range niches AND float `oeq`/`ord`/`uno`/`une`/ordered niches).
         active_pred: &'static str,
         /// Pure elementwise ops computing `contrib_val`s from `loaded_val` and loop-invariant values.
         pure_ops: Vec<OpId>,
@@ -289,7 +290,8 @@ enum NicheLoopPlan {
         source: LoadSource,
         dest: LoadSource,
         loaded_val: ValueId,
-        sentinel: ValueId,
+        sentinel: Option<ValueId>,
+        is_float_cmp: bool,
         active_pred: &'static str,
         /// Value written on `.none`: `Some(v)` if explicit store (e.g. sentinel), `None` if in-place keep `%v`.
         none_val: Option<ValueId>,
@@ -314,6 +316,26 @@ fn canonical_cmp_pred(pred: &str) -> Option<&'static str> {
     }
 }
 
+fn canonical_cmpf_pred(pred: &str) -> Option<&'static str> {
+    match pred {
+        "oeq" => Some("oeq"),
+        "une" => Some("une"),
+        "ord" => Some("ord"),
+        "uno" => Some("uno"),
+        "olt" => Some("olt"),
+        "ole" => Some("ole"),
+        "ogt" => Some("ogt"),
+        "oge" => Some("oge"),
+        "ueq" => Some("ueq"),
+        "one" => Some("one"),
+        "ult" => Some("ult"),
+        "ule" => Some("ule"),
+        "ugt" => Some("ugt"),
+        "uge" => Some("uge"),
+        _ => None,
+    }
+}
+
 fn swap_cmp_pred(pred: &'static str) -> &'static str {
     match pred {
         "ne" => "ne",
@@ -326,6 +348,10 @@ fn swap_cmp_pred(pred: &'static str) -> &'static str {
         "sle" => "sge",
         "sgt" => "slt",
         "sge" => "sle",
+        "olt" => "ogt",
+        "ole" => "oge",
+        "ogt" => "olt",
+        "oge" => "ole",
         other => other,
     }
 }
@@ -342,6 +368,16 @@ fn invert_cmp_pred(pred: &'static str) -> &'static str {
         "sle" => "sgt",
         "sgt" => "sle",
         "sge" => "slt",
+        "oeq" => "une",
+        "une" => "oeq",
+        "ord" => "uno",
+        "uno" => "ord",
+        "olt" => "uge",
+        "ole" => "ugt",
+        "ogt" => "ule",
+        "oge" => "ult",
+        "ueq" => "one",
+        "one" => "ueq",
         other => other,
     }
 }
@@ -716,7 +752,7 @@ fn analyze_niche_loop(ctx: &Context, module: &Module, for_op: OpId) -> Option<Ni
     // Track optional `arith.index_cast %iv : index to i64` for `!llvm.ptr` GEP indexing.
     let mut iv_i64: Option<ValueId> = None;
     let mut load_info: Option<(OpId, LoadSource, ValueId, TypeId)> = None;
-    let mut cmp_info: Option<(OpId, ValueId, ValueId, &'static str)> = None; // (op, cond, sentinel, pred on `lv <pred> sent`)
+    let mut cmp_info: Option<(OpId, ValueId, Option<ValueId>, bool, &'static str)> = None; // (op, cond, sentinel, is_float, pred)
     let mut exec_reg_op: Option<OpId> = None;
 
     for &op in &bops[..bops.len() - 1] {
@@ -757,7 +793,35 @@ fn analyze_niche_loop(ctx: &Context, module: &Module, for_op: OpId) -> Option<Ni
                     None
                 };
                 if let Some((sent, norm_pred)) = matched {
-                    cmp_info = Some((op, od.results[0].0, sent, norm_pred));
+                    cmp_info = Some((op, od.results[0].0, Some(sent), false, norm_pred));
+                    continue;
+                }
+            }
+        }
+        if let Some((_, _, lv, _)) = load_info
+            && cmp_info.is_none()
+            && name == "arith.cmpf"
+            && od.operands.len() == 2
+            && od.results.len() == 1
+        {
+            let pred = dict_str(ctx, module, op, "predicate").and_then(canonical_cmpf_pred);
+            if let Some(pred) = pred {
+                let a = od.operands[0].value;
+                let b = od.operands[1].value;
+                if a == lv && b == lv && matches!(pred, "oeq" | "ord" | "uno" | "une") {
+                    // Self-compare NaN niche (`v == v` / `ord(v, v)` / `uno(v, v)` / `v != v`).
+                    cmp_info = Some((op, od.results[0].0, None, true, pred));
+                    continue;
+                }
+                let matched = if a == lv && !is_defined_inside(module, b, for_op) {
+                    Some((b, pred))
+                } else if b == lv && !is_defined_inside(module, a, for_op) {
+                    Some((a, swap_cmp_pred(pred)))
+                } else {
+                    None
+                };
+                if let Some((sent, norm_pred)) = matched {
+                    cmp_info = Some((op, od.results[0].0, Some(sent), true, norm_pred));
                     continue;
                 }
             }
@@ -770,7 +834,7 @@ fn analyze_niche_loop(ctx: &Context, module: &Module, for_op: OpId) -> Option<Ni
     }
 
     let (_, source, loaded_val, elem_ty) = load_info?;
-    let (_, cmp_cond, sentinel, cmp_pred) = cmp_info?;
+    let (_, cmp_cond, sentinel, is_float_cmp, cmp_pred) = cmp_info?;
     let width = preferred_width(ctx, module, elem_ty)?;
     if let (Some(lbc), Some(ubc)) = (const_i64(ctx, module, lb), const_i64(ctx, module, ub))
         && ubc - lbc < i64::from(width)
@@ -884,6 +948,7 @@ fn analyze_niche_loop(ctx: &Context, module: &Module, for_op: OpId) -> Option<Ni
             source,
             loaded_val,
             sentinel,
+            is_float_cmp,
             active_pred,
             pure_ops,
         });
@@ -939,6 +1004,7 @@ fn analyze_niche_loop(ctx: &Context, module: &Module, for_op: OpId) -> Option<Ni
             dest,
             loaded_val,
             sentinel,
+            is_float_cmp,
             active_pred,
             none_val,
             pure_ops,
@@ -1237,6 +1303,7 @@ fn vectorize_niche_loops_in_func(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
                 source,
                 loaded_val,
                 sentinel,
+                is_float_cmp,
                 active_pred,
                 pure_ops,
             } => {
@@ -1258,15 +1325,17 @@ fn vectorize_niche_loops_in_func(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
 
                 let (vec_end, cw) = emit_vec_end(ed, ctx, for_op, lb, ub, width);
 
-                // Materialize sentinel scalar (hoist if defined inside loop as constant).
-                let sentinel_hoisted = if is_defined_inside(ed.module(), sentinel, for_op) {
-                    let c = const_i64(ctx, ed.module(), sentinel).unwrap_or(0);
-                    emit_int_const_before(ed, ctx, for_op, elem_ty, i128::from(c))
-                } else {
-                    sentinel
-                };
-                let sv_op = ed.create_op_before(ctx, for_op, "vector.splat", &[sentinel_hoisted], &[vec_elem_ty], &[]);
-                let sent_vec = ed.module().op(sv_op).results[0].0;
+                // Materialize sentinel scalar (hoist if defined inside loop as constant), if not self-compare.
+                let sent_vec_opt = sentinel.map(|sent| {
+                    let sentinel_hoisted = if is_defined_inside(ed.module(), sent, for_op) {
+                        let c = const_i64(ctx, ed.module(), sent).unwrap_or(0);
+                        emit_int_const_before(ed, ctx, for_op, elem_ty, i128::from(c))
+                    } else {
+                        sent
+                    };
+                    let sv_op = ed.create_op_before(ctx, for_op, "vector.splat", &[sentinel_hoisted], &[vec_elem_ty], &[]);
+                    ed.module().op(sv_op).results[0].0
+                });
 
                 // Neutral element vectors for each accumulator.
                 let mut vec_acc_tys: Vec<TypeId> = Vec::with_capacity(accs.len());
@@ -1315,14 +1384,16 @@ fn vectorize_niche_loops_in_func(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
                 // 1. Load `vector<W x elem_T>`.
                 let vloaded = emit_vector_load(ed, ctx, vblk, source, viv, vec_elem_ty);
 
-                // 2. Branchless niche sentinel / range mask.
+                // 2. Branchless niche sentinel / range / NaN mask.
                 let p_id = ed.module().intern_string(active_pred);
                 let pattr = ctx.intern_attr(AttrValue::Str(p_id, TokenSpanIndex::INVALID));
+                let cmp_op_name = if is_float_cmp { "arith.cmpf" } else { "arith.cmpi" };
+                let cmp_rhs = sent_vec_opt.unwrap_or(vloaded);
                 let mask_op = ed.create_op_at(
                     ctx,
                     Place::End(vblk),
-                    "arith.cmpi",
-                    &[vloaded, sent_vec],
+                    cmp_op_name,
+                    &[vloaded, cmp_rhs],
                     &[vec_i1_ty],
                     &[("predicate", pattr)],
                     &[],
@@ -1411,6 +1482,7 @@ fn vectorize_niche_loops_in_func(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
                 dest,
                 loaded_val,
                 sentinel,
+                is_float_cmp,
                 active_pred,
                 none_val,
                 pure_ops,
@@ -1434,14 +1506,16 @@ fn vectorize_niche_loops_in_func(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
 
                 let (vec_end, cw) = emit_vec_end(ed, ctx, for_op, lb, ub, width);
 
-                let sentinel_hoisted = if is_defined_inside(ed.module(), sentinel, for_op) {
-                    let c = const_i64(ctx, ed.module(), sentinel).unwrap_or(0);
-                    emit_int_const_before(ed, ctx, for_op, elem_ty, i128::from(c))
-                } else {
-                    sentinel
-                };
-                let sv_op = ed.create_op_before(ctx, for_op, "vector.splat", &[sentinel_hoisted], &[vec_elem_ty], &[]);
-                let sent_vec = ed.module().op(sv_op).results[0].0;
+                let sent_vec_opt = sentinel.map(|sent| {
+                    let sentinel_hoisted = if is_defined_inside(ed.module(), sent, for_op) {
+                        let c = const_i64(ctx, ed.module(), sent).unwrap_or(0);
+                        emit_int_const_before(ed, ctx, for_op, elem_ty, i128::from(c))
+                    } else {
+                        sent
+                    };
+                    let sv_op = ed.create_op_before(ctx, for_op, "vector.splat", &[sentinel_hoisted], &[vec_elem_ty], &[]);
+                    ed.module().op(sv_op).results[0].0
+                });
 
                 let none_vec_opt = none_val.map(|nv| {
                     let op = ed.create_op_before(ctx, for_op, "vector.splat", &[nv], &[vec_elem_ty], &[]);
@@ -1456,11 +1530,13 @@ fn vectorize_niche_loops_in_func(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
                 let vloaded = emit_vector_load(ed, ctx, vblk, source, viv, vec_elem_ty);
                 let p_id = ed.module().intern_string(active_pred);
                 let pattr = ctx.intern_attr(AttrValue::Str(p_id, TokenSpanIndex::INVALID));
+                let cmp_op_name = if is_float_cmp { "arith.cmpf" } else { "arith.cmpi" };
+                let cmp_rhs = sent_vec_opt.unwrap_or(vloaded);
                 let mask_op = ed.create_op_at(
                     ctx,
                     Place::End(vblk),
-                    "arith.cmpi",
-                    &[vloaded, sent_vec],
+                    cmp_op_name,
+                    &[vloaded, cmp_rhs],
                     &[vec_i1_ty],
                     &[("predicate", pattr)],
                     &[],
@@ -1616,5 +1692,32 @@ func.func @sum_and_count_range(%xs: memref<?xi32>, %n: index) -> (i32, i32) {
         assert!(out.contains("vector.load"), "{out}");
         assert!(out.contains("arith.cmpi ule"), "{out}");
         assert_eq!(out.matches("vector.reduction <add>").count(), 2, "expected 2 horizontal reductions:\n{out}");
+    }
+
+    #[test]
+    fn niche_nan_float_reduction_vectorizes_branchlessly() {
+        // Option(NonNaN(f32)): `.some` is `v == v` (`arith.cmpf oeq, %v, %v`) -> SIMD `arith.cmpf oeq` + `vector.reduction <add>`!
+        let src = r#"
+func.func @sum_non_nan(%xs: memref<?xf32>, %n: index) -> f32 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %z = arith.constant 0.0 : f32
+  %sum = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %z) -> (f32) {
+    %v = memref.load %xs[%i] : memref<?xf32>
+    %is_some = arith.cmpf oeq, %v, %v : f32
+    cf.cond_br %is_some, ^some, ^none
+  ^some:
+    %s2 = arith.addf %acc, %v : f32
+    scf.yield %s2 : f32
+  ^none:
+    scf.yield %acc : f32
+  }
+  func.return %sum : f32
+}
+"#;
+        let out = run_pipeline(src, "niche-simd, verify-structure, verify-types");
+        assert!(out.contains("vector<8xf32>"), "expected 8-wide f32 SIMD:\n{out}");
+        assert!(out.contains("arith.cmpf oeq"), "expected vector cmpf oeq NaN mask:\n{out}");
+        assert!(out.contains("vector.reduction <add>"), "expected horizontal f32 add reduction:\n{out}");
     }
 }

@@ -607,12 +607,25 @@ impl<'a> FnCx<'a> {
                     let mut cur_ir = ir;
                     let mut niche_off = 0usize;
                     for step in &niche.path {
-                        let offsets = self.struct_field_offsets(cur_ir)?;
-                        niche_off += offsets[step.index] as usize;
-                        cur_ir = match ctx.get_type(cur_ir) {
-                            Some(Ir::Struct { fields, .. }) => fields[step.index].ty,
-                            _ => return Err("niche path step on non-struct".into()),
-                        };
+                        match step {
+                            crate::types::layout::NicheStep::Field { index, .. } => {
+                                let offsets = self.struct_field_offsets(cur_ir)?;
+                                niche_off += offsets[*index] as usize;
+                                cur_ir = match ctx.get_type(cur_ir) {
+                                    Some(Ir::Struct { fields, .. }) => fields[*index].ty,
+                                    _ => return Err("niche path step on non-struct".into()),
+                                };
+                            }
+                            crate::types::layout::NicheStep::ArrayElem0 => {
+                                cur_ir = match ctx.get_type(cur_ir) {
+                                    Some(Ir::Array { elem, .. }) => *elem,
+                                    _ => return Err("array niche path step on non-array".into()),
+                                };
+                            }
+                            crate::types::layout::NicheStep::FlatTag { tag_ir } => {
+                                cur_ir = *tag_ir;
+                            }
+                        }
                     }
                     if niche.is_memref {
                         // A null 1D memref descriptor is all zeros (aligned = 0), which `bytes` already holds.

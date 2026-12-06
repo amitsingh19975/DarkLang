@@ -242,6 +242,20 @@ unsafe fn apply_facts(context: LLVMContextRef, ir: LLVMModuleRef, facts: &[Facts
                     // targets without `swiftcc` keep `%ctx` as an ordinary pointer argument so LLVM's
                     // `DeadArgElim` and target lowering handle it cleanly.
                     "llvm.swiftself" if is_swift => enumeration("swiftself", 0),
+                    s if let Some(n) = s
+                        .strip_prefix("llvm.dereferenceable=")
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .filter(|&n| n > 0) =>
+                    {
+                        enumeration("dereferenceable", n)
+                    }
+                    s if let Some(a) = s
+                        .strip_prefix("llvm.align=")
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .filter(|&a| a.is_power_of_two()) =>
+                    {
+                        enumeration("align", a)
+                    }
                     _ => None,
                 };
                 if let Some(attribute) = attribute {
@@ -255,6 +269,20 @@ unsafe fn apply_facts(context: LLVMContextRef, ir: LLVMModuleRef, facts: &[Facts
                     "llvm.nonnull" => enumeration("nonnull", 0),
                     "llvm.noundef" => enumeration("noundef", 0),
                     "llvm.noalias" => enumeration("noalias", 0),
+                    s if let Some(n) = s
+                        .strip_prefix("llvm.dereferenceable=")
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .filter(|&n| n > 0) =>
+                    {
+                        enumeration("dereferenceable", n)
+                    }
+                    s if let Some(a) = s
+                        .strip_prefix("llvm.align=")
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .filter(|&a| a.is_power_of_two()) =>
+                    {
+                        enumeration("align", a)
+                    }
                     _ => None,
                 };
                 if let Some(attribute) = attribute {
@@ -663,8 +691,103 @@ fn translate(module: &Module) -> Result<(LLVMContextRef, LLVMModuleRef), String>
         set_dark_function_conventions(ir, &facts);
         apply_facts(context, ir, &facts);
         propagate_call_conventions(context, ir);
+        mark_unnamed_addr_and_tail_calls(ir);
         mark_streaming(context, ir);
         Ok((context, ir))
+    }
+}
+
+/// Marks immutable initialized globals with `unnamed_addr` (so LLVM ConstantMerge / ICF can fold
+/// identical string/table/vtable constants) and marks forwarding `call; ret` pairs in alloca-free
+/// functions as `tail` calls so LLVM performs sibling-call elimination on thunks and wrappers.
+unsafe fn mark_unnamed_addr_and_tail_calls(ir: LLVMModuleRef) {
+    use llvm_sys::{
+        LLVMLinkage, LLVMOpcode, LLVMUnnamedAddr,
+        core::{
+            LLVMGetBasicBlockTerminator, LLVMGetCalledValue, LLVMGetFirstBasicBlock,
+            LLVMGetFirstFunction, LLVMGetFirstGlobal, LLVMGetFirstInstruction,
+            LLVMGetInitializer, LLVMGetInstructionOpcode, LLVMGetLinkage,
+            LLVMGetNextBasicBlock, LLVMGetNextFunction, LLVMGetNextGlobal,
+            LLVMGetNextInstruction, LLVMGetNumOperands, LLVMGetOperand,
+            LLVMGetPreviousInstruction, LLVMGetUnnamedAddress, LLVMIsAAllocaInst,
+            LLVMIsACallInst, LLVMIsAInlineAsm, LLVMIsGlobalConstant, LLVMIsTailCall,
+            LLVMSetTailCall, LLVMSetUnnamedAddress,
+        },
+    };
+    unsafe {
+        let mut g = LLVMGetFirstGlobal(ir);
+        while !g.is_null() {
+            if LLVMIsGlobalConstant(g) != 0
+                && !LLVMGetInitializer(g).is_null()
+                && LLVMGetUnnamedAddress(g) == LLVMUnnamedAddr::LLVMNoUnnamedAddr
+            {
+                let ua = match LLVMGetLinkage(g) {
+                    LLVMLinkage::LLVMInternalLinkage | LLVMLinkage::LLVMPrivateLinkage => {
+                        LLVMUnnamedAddr::LLVMGlobalUnnamedAddr
+                    }
+                    _ => LLVMUnnamedAddr::LLVMLocalUnnamedAddr,
+                };
+                LLVMSetUnnamedAddress(g, ua);
+            }
+            g = LLVMGetNextGlobal(g);
+        }
+
+        let mut func = LLVMGetFirstFunction(ir);
+        while !func.is_null() {
+            // Only mark compiler-generated forwarding thunks as `tail` so user functions keep
+            // complete call frames for panic and heap-leak backtraces.
+            let mut name_len = 0usize;
+            let name_ptr = llvm_sys::core::LLVMGetValueName2(func, &mut name_len);
+            let is_thunk = if !name_ptr.is_null() && name_len > 0 {
+                let slice = std::slice::from_raw_parts(name_ptr as *const u8, name_len);
+                std::str::from_utf8(slice).is_ok_and(|n| {
+                    n.starts_with("dyn_thunk$")
+                        || n.starts_with("fnwrap$")
+                        || n.starts_with("fncwrap$")
+                        || n.contains("$thunk")
+                })
+            } else {
+                false
+            };
+            if !is_thunk {
+                func = LLVMGetNextFunction(func);
+                continue;
+            }
+            let mut has_alloca = false;
+            let mut bb = LLVMGetFirstBasicBlock(func);
+            while !bb.is_null() && !has_alloca {
+                let mut inst = LLVMGetFirstInstruction(bb);
+                while !inst.is_null() {
+                    if !LLVMIsAAllocaInst(inst).is_null() {
+                        has_alloca = true;
+                        break;
+                    }
+                    inst = LLVMGetNextInstruction(inst);
+                }
+                bb = LLVMGetNextBasicBlock(bb);
+            }
+            if !has_alloca {
+                let mut bb = LLVMGetFirstBasicBlock(func);
+                while !bb.is_null() {
+                    let term = LLVMGetBasicBlockTerminator(bb);
+                    if !term.is_null() && LLVMGetInstructionOpcode(term) == LLVMOpcode::LLVMRet {
+                        let prev = LLVMGetPreviousInstruction(term);
+                        if !prev.is_null()
+                            && !LLVMIsACallInst(prev).is_null()
+                            && LLVMIsTailCall(prev) == 0
+                            && LLVMIsAInlineAsm(LLVMGetCalledValue(prev)).is_null()
+                        {
+                            let nops = LLVMGetNumOperands(term);
+                            if nops == 0 || (nops == 1 && LLVMGetOperand(term, 0) == prev) {
+                                LLVMSetTailCall(prev, 1);
+                            }
+                        }
+                    }
+                    bb = LLVMGetNextBasicBlock(bb);
+                }
+            }
+            func = LLVMGetNextFunction(func);
+        }
     }
 }
 
@@ -746,16 +869,54 @@ fn cached_builtins_path() -> Option<&'static str> {
     PATH.get_or_init(find_builtins).as_deref()
 }
 
-/// LLVM New Pass Manager pipeline string for optimization level `level` (0..=3).
-/// At O3 (`--release`), runs `mergefunc` after `default<O3>` to deduplicate identical monomorphized
-/// generic instantiations, vtable thunks, and closure wrappers.
-fn llvm_pass_pipeline(level: u8) -> CString {
-    let clamped = level.min(3);
-    if clamped >= 3 {
-        CString::new(format!("default<O{clamped}>,mergefunc")).expect("no nul")
-    } else {
-        CString::new(format!("default<O{clamped}>")).expect("no nul")
+/// Link-Time Optimization pipeline mode for LLVM's New Pass Manager.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LtoMode {
+    /// Standard per-module optimization pipeline (`default<O{level}>`).
+    #[default]
+    None,
+    /// ThinLTO optimization pipeline (`thinlto<O{level}>`).
+    Thin,
+    /// Full whole-program LTO optimization pipeline (`lto<O{level}>`).
+    Full,
+}
+
+impl LtoMode {
+    /// Reads `DARK_LTO` (`thin` or `full`, case-insensitive); defaults to [`LtoMode::None`].
+    pub fn from_env() -> Self {
+        match std::env::var("DARK_LTO")
+            .ok()
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("thin") => LtoMode::Thin,
+            Some("full") | Some("lto") => LtoMode::Full,
+            _ => LtoMode::None,
+        }
     }
+}
+
+/// LLVM New Pass Manager pipeline string for optimization level `level` (0..=3) and [`LtoMode`].
+/// At O3 (`--release`), runs `mergefunc` after the main pipeline to deduplicate identical
+/// monomorphized generic instantiations, vtable thunks, and closure wrappers.
+pub fn llvm_pass_pipeline_with_lto(level: u8, lto: LtoMode) -> CString {
+    let clamped = level.min(3);
+    let base = match (lto, clamped) {
+        (LtoMode::None, _) | (_, 0) => format!("default<O{clamped}>"),
+        (LtoMode::Thin, _) => format!("thinlto<O{clamped}>"),
+        (LtoMode::Full, _) => format!("lto<O{clamped}>"),
+    };
+    if clamped >= 3 {
+        CString::new(format!("{base},mergefunc")).expect("no nul")
+    } else {
+        CString::new(base).expect("no nul")
+    }
+}
+
+/// LLVM New Pass Manager pipeline string for optimization level `level` (0..=3), honoring `DARK_LTO`.
+fn llvm_pass_pipeline(level: u8) -> CString {
+    llvm_pass_pipeline_with_lto(level, LtoMode::from_env())
 }
 
 /// An ORCv2 `LLJIT` for the host.
@@ -1097,6 +1258,11 @@ impl OrcJit {
     /// Translates `module` (in the `llvm` dialect) like [`OrcJit::add_module`], optimizes it with `default<O{level}>` and returns the object file for this
     /// host that LLVM's code generator makes of it (what [`OrcJit::add_object`] takes). Nothing is added to the JIT.
     pub fn emit_object(&self, module: &Module, level: u8) -> Result<Vec<u8>, String> {
+        self.emit_object_with_lto(module, level, LtoMode::from_env())
+    }
+
+    /// Like [`OrcJit::emit_object`], with an explicit [`LtoMode`] (`None`, `Thin`, or `Full`).
+    pub fn emit_object_with_lto(&self, module: &Module, level: u8, lto: LtoMode) -> Result<Vec<u8>, String> {
         use llvm_sys::target_machine::LLVMCodeGenFileType;
         unsafe {
             let (context, ir) = translate(module)?;
@@ -1133,7 +1299,7 @@ impl OrcJit {
                 LLVMRelocMode::LLVMRelocDefault,
                 LLVMCodeModel::LLVMCodeModelJITDefault,
             );
-            let passes = llvm_pass_pipeline(level);
+            let passes = llvm_pass_pipeline_with_lto(level, lto);
             let options = LLVMCreatePassBuilderOptions();
             let error = LLVMRunPasses(ir, passes.as_ptr(), machine, options);
             LLVMDisposePassBuilderOptions(options);
@@ -1185,6 +1351,11 @@ impl OrcJit {
     /// What this JIT would compile `module` (in the `llvm` dialect) to, as text: the LLVM IR as translated, the LLVM IR after the `default<O{level}>`
     /// pipeline, and the machine code (assembly) of the host. Nothing is added to the JIT.
     pub fn native_text(&self, module: &Module, level: u8) -> Result<NativeText, String> {
+        self.native_text_with_lto(module, level, LtoMode::from_env())
+    }
+
+    /// Like [`OrcJit::native_text`], with an explicit [`LtoMode`] (`None`, `Thin`, or `Full`).
+    pub fn native_text_with_lto(&self, module: &Module, level: u8, lto: LtoMode) -> Result<NativeText, String> {
         unsafe {
             let (context, ir) = translate(module)?;
             keep_frame_pointers(context, ir);
@@ -1197,7 +1368,7 @@ impl OrcJit {
                 out
             };
             let unoptimized = print(ir);
-            let passes = llvm_pass_pipeline(level);
+            let passes = llvm_pass_pipeline_with_lto(level, lto);
             let options = LLVMCreatePassBuilderOptions();
             let error = LLVMRunPasses(ir, passes.as_ptr(), self.machine, options);
             LLVMDisposePassBuilderOptions(options);

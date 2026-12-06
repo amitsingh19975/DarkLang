@@ -20,7 +20,7 @@
 //!   pointer store, or unknown op.
 
 use ahash::{AHashMap, AHashSet};
-use dark_lang_common::index::Index as _;
+use dark_lang_common::{index::Index as _, value_store::IdentifierId};
 use smallvec::SmallVec;
 
 use crate::parser::{
@@ -31,7 +31,7 @@ use crate::parser::{
         layout::field_offsets,
         loc::TokenSpanIndex,
         module::Module,
-        types::{Field, StructLayout, Type},
+        types::{Field, StructLayout, Type, TypeSig},
         value::ValueDef,
     },
     pass::{Editor, Effect, Pass, PassCx, PassResult, UseSlot},
@@ -69,9 +69,10 @@ impl Pass for AosToSoaPass {
         };
 
         let mut ed = cx.edit()?;
-        let mut memrefs_split = 0u64;
+        let (ip_split, ip_dropped) = transform_interprocedural_memref_aos(&mut ed, ctx, &funcs);
+        let mut memrefs_split = ip_split;
         let mut allocas_split = 0u64;
-        let mut cold_fields_dropped = 0u64;
+        let mut cold_fields_dropped = ip_dropped;
 
         for func in funcs {
             let (ms, cd1) = transform_memref_aos(&mut ed, ctx, func);
@@ -465,6 +466,665 @@ fn transform_memref_aos(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> (u64,
 
         dropped_fields += (plan.fields.len() - plan.live_fields.len()) as u64;
         transformed += 1;
+    }
+
+    (transformed, dropped_fields)
+}
+
+/// Rewrites all loads, stores, dims, and deallocs of a single AoS memref value into its
+/// split per-field SoA buffers, cleaning up any dead `struct.make` ops.
+#[allow(clippy::too_many_arguments)]
+fn rewrite_memref_uses(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    fields: &[Field],
+    live_fields: &[usize],
+    field_bufs: &AHashMap<usize, (ValueId, TypeId)>,
+    dim_ops: &[OpId],
+    loads: &[(OpId, Vec<(OpId, usize)>)],
+    stores: &[OpId],
+    deallocs: &[OpId],
+) {
+    if let Some(&first_f) = live_fields.first()
+        && let Some(&(first_buf, _)) = field_bufs.get(&first_f)
+    {
+        for dim_op in dim_ops {
+            if ed.module().ops.contains(*dim_op) {
+                ed.set_operand(*dim_op, 0, first_buf);
+            }
+        }
+    }
+
+    for (load_op, extracts) in loads {
+        if !ed.module().ops.contains(*load_op) {
+            continue;
+        }
+        let (load_loc, load_name, indices, load_attrs) = {
+            let m = ed.module();
+            let d = m.op(*load_op);
+            let mut attrs = Vec::new();
+            if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(d.attrs) {
+                for &(ak, av) in items {
+                    attrs.push((m.get_string(ak).to_owned(), av));
+                }
+            }
+            (
+                d.loc,
+                m.get_string(d.name).to_owned(),
+                d.operands[1..].iter().map(|u| u.value).collect::<Vec<_>>(),
+                attrs,
+            )
+        };
+        let attr_refs: Vec<(&str, AttrId)> =
+            load_attrs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        let mut per_field_loaded: AHashMap<usize, ValueId> = AHashMap::new();
+        for &(ext_op, fidx) in extracts {
+            if !ed.module().ops.contains(ext_op) {
+                continue;
+            }
+            let loaded_f = if let Some(&cached) = per_field_loaded.get(&fidx) {
+                cached
+            } else {
+                let &(fbuf, fty) = field_bufs.get(&fidx).expect("live field buffer");
+                ed.set_loc(load_loc);
+                let mut ops = Vec::with_capacity(1 + indices.len());
+                ops.push(fbuf);
+                ops.extend_from_slice(&indices);
+                let fld = ed.create_op_before(ctx, *load_op, &load_name, &ops, &[fty], &attr_refs);
+                let fv = ed.module().op(fld).results[0].0;
+                per_field_loaded.insert(fidx, fv);
+                fv
+            };
+            let orig_ext_res = ed.module().op(ext_op).results[0].0;
+            ed.replace_all_uses(orig_ext_res, loaded_f);
+            ed.erase_op(ext_op);
+        }
+        ed.erase_op(*load_op);
+    }
+
+    let mut maybe_dead_makes: Vec<OpId> = Vec::new();
+    for &store_op in stores {
+        if !ed.module().ops.contains(store_op) {
+            continue;
+        }
+        let (store_loc, store_name, val, indices, store_attrs, make_operands) = {
+            let m = ed.module();
+            let d = m.op(store_op);
+            let val = d.operands[0].value;
+            let indices: Vec<ValueId> = d.operands[2..].iter().map(|u| u.value).collect();
+            let mut attrs = Vec::new();
+            if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(d.attrs) {
+                for &(ak, av) in items {
+                    attrs.push((m.get_string(ak).to_owned(), av));
+                }
+            }
+            let make_ops = match m.value(val).def {
+                ValueDef::OpResult { op: def_op }
+                    if m.get_string(m.op(def_op).name) == "struct.make"
+                        && m.op(def_op).operands.len() == fields.len() =>
+                {
+                    Some((
+                        def_op,
+                        m.op(def_op).operands.iter().map(|u| u.value).collect::<Vec<_>>(),
+                    ))
+                }
+                _ => None,
+            };
+            (d.loc, m.get_string(d.name).to_owned(), val, indices, attrs, make_ops)
+        };
+        let attr_refs: Vec<(&str, AttrId)> =
+            store_attrs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        ed.set_loc(store_loc);
+        for &fidx in live_fields {
+            let &(fbuf, fty) = field_bufs.get(&fidx).expect("live field buffer");
+            let fval = if let Some((_, ref mops)) = make_operands {
+                mops[fidx]
+            } else {
+                let fattr = if fields[fidx].name.is_valid() {
+                    let sid = fields[fidx].name;
+                    ctx.intern_attr(AttrValue::Str(sid, TokenSpanIndex::INVALID))
+                } else {
+                    let iid = ed.module().intern_int(fidx as i128);
+                    ctx.intern_attr(AttrValue::Int(iid, TokenSpanIndex::INVALID))
+                };
+                let ext = ed.create_op_before(
+                    ctx,
+                    store_op,
+                    "struct.extract",
+                    &[val],
+                    &[fty],
+                    &[("field", fattr)],
+                );
+                ed.module().op(ext).results[0].0
+            };
+            let mut sops = Vec::with_capacity(2 + indices.len());
+            sops.push(fval);
+            sops.push(fbuf);
+            sops.extend_from_slice(&indices);
+            ed.create_op_before(ctx, store_op, &store_name, &sops, &[], &attr_refs);
+        }
+        if let Some((make_op, _)) = make_operands {
+            maybe_dead_makes.push(make_op);
+        }
+        ed.erase_op(store_op);
+    }
+
+    for &dealloc_op in deallocs {
+        if !ed.module().ops.contains(dealloc_op) {
+            continue;
+        }
+        let dloc = ed.module().op(dealloc_op).loc;
+        ed.set_loc(dloc);
+        for &fidx in live_fields {
+            let &(fbuf, _) = field_bufs.get(&fidx).expect("live field buffer");
+            ed.create_op_before(ctx, dealloc_op, "memref.dealloc", &[fbuf], &[], &[]);
+        }
+        ed.erase_op(dealloc_op);
+    }
+
+    for make_op in maybe_dead_makes {
+        if ed.module().ops.contains(make_op) {
+            let res = ed.module().op(make_op).results[0].0;
+            if ed.uses().uses_of(res).is_empty() {
+                ed.erase_op(make_op);
+            }
+        }
+    }
+}
+
+fn attr_of<'c>(ctx: &'c Context, m: &Module, op: OpId, name: &str) -> Option<&'c AttrValue> {
+    let key = m.attr_key(name);
+    let AttrValue::Dict(items, _) = ctx.get_attr(m.op(op).attrs)? else {
+        return None;
+    };
+    let (_, val) = items.iter().find(|(k, _)| *k == key)?;
+    ctx.get_attr(*val)
+}
+
+fn collect_symbol_refs_in_attr(ctx: &Context, attr: &AttrValue, out: &mut AHashSet<IdentifierId>) {
+    match attr {
+        AttrValue::SymbolRef(path, _) => {
+            if let Some(&sym) = path.last() {
+                out.insert(sym);
+            }
+        }
+        AttrValue::List(items, _) | AttrValue::DenseArray { values: items, .. } => {
+            for item in items {
+                collect_symbol_refs_in_attr(ctx, item, out);
+            }
+        }
+        AttrValue::Dict(entries, _) => {
+            for (_, v) in entries {
+                if let Some(inner) = ctx.get_attr(*v) {
+                    collect_symbol_refs_in_attr(ctx, inner, out);
+                }
+            }
+        }
+        AttrValue::Typed { value, .. } => {
+            if let Some(inner) = ctx.get_attr(*value) {
+                collect_symbol_refs_in_attr(ctx, inner, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Interprocedural AoS -> SoA across `private`, non-address-taken functions: when every call site
+/// to `@callee` passes a local `memref.alloc`/`memref.alloca` of `memref<dims x struct<reorder, ...>>`
+/// for parameter `param_idx`, and both caller(s) and callee only use the buffer via SoA-safe ops,
+/// transpose BOTH the caller allocations AND `@callee`'s parameter into parallel per-field SoA buffers.
+fn transform_interprocedural_memref_aos(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    funcs: &[OpId],
+) -> (u64, u64) {
+    let (addr_taken, calls_by_sym) = {
+        let m = ed.module();
+        let callee_key = m.attr_key("callee");
+        let mut taken: AHashSet<IdentifierId> = AHashSet::new();
+        let mut calls: AHashMap<IdentifierId, Vec<OpId>> = AHashMap::new();
+        for (op_id, op) in m.ops.iter() {
+            if !op.parent.is_valid() && op_id != m.root {
+                continue;
+            }
+            let oname = m.get_string(op.name);
+            let Some(attrs) = ctx.get_attr(op.attrs) else {
+                continue;
+            };
+            if oname == "func.call" {
+                if let AttrValue::Dict(entries, _) = attrs {
+                    for &(k, v) in entries {
+                        if let Some(inner) = ctx.get_attr(v) {
+                            if k == callee_key {
+                                if let AttrValue::SymbolRef(path, _) = inner
+                                    && let Some(&sym) = path.last()
+                                {
+                                    calls.entry(sym).or_default().push(op_id);
+                                }
+                            } else {
+                                collect_symbol_refs_in_attr(ctx, inner, &mut taken);
+                            }
+                        }
+                    }
+                }
+            } else {
+                collect_symbol_refs_in_attr(ctx, attrs, &mut taken);
+            }
+        }
+        (taken, calls)
+    };
+
+    let mut transformed = 0u64;
+    let mut dropped_fields = 0u64;
+
+    for &callee_op in funcs {
+        if !ed.module().ops.contains(callee_op) {
+            continue;
+        }
+        let (callee_sym, reg, entry_blk, sig, param_count) = {
+            let m = ed.module();
+            let d = m.op(callee_op);
+            if !d.sym_name.is_valid() || addr_taken.contains(&d.sym_name) {
+                continue;
+            }
+            let is_private = matches!(
+                attr_of(ctx, m, callee_op, "sym_visibility"),
+                Some(AttrValue::Str(s, _)) if m.get_string(*s) == "private"
+            );
+            let is_generic = matches!(
+                ctx.get_attr(d.attrs),
+                Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == m.keys.generics)
+            );
+            if !is_private || is_generic {
+                continue;
+            }
+            let Some(AttrValue::Type(fn_ty, _)) = attr_of(ctx, m, callee_op, "function_type")
+            else {
+                continue;
+            };
+            let Some(Type::Func(sig)) = ctx.get_type(fn_ty.base()).cloned() else {
+                continue;
+            };
+            let Some(&reg) = d.regions.first() else {
+                continue;
+            };
+            let Some(&entry_blk) = m.region(reg).blocks.first() else {
+                continue;
+            };
+            let pc = m.block(entry_blk).args.len();
+            if pc != sig.inputs.len() {
+                continue;
+            }
+            (d.sym_name, reg, entry_blk, sig, pc)
+        };
+
+        let Some(call_sites) = calls_by_sym.get(&callee_sym) else {
+            continue;
+        };
+        if call_sites.is_empty() {
+            continue;
+        }
+
+        for param_idx in (0..param_count).rev() {
+            let param_val = match ed.module().block(entry_blk).args.get(param_idx).copied() {
+                Some(v) => v,
+                None => continue,
+            };
+            let Some(Type::Memref { elem, dims, attrs }) =
+                ctx.get_type(ed.module().value(param_val).ty.base()).cloned()
+            else {
+                continue;
+            };
+            if attrs.is_valid() {
+                continue;
+            }
+            let Some(fields) = reorder_struct_fields(ctx, elem) else {
+                continue;
+            };
+
+            let mut callee_loads: Vec<(OpId, Vec<(OpId, usize)>)> = Vec::new();
+            let mut callee_stores: Vec<OpId> = Vec::new();
+            let mut callee_dims: Vec<OpId> = Vec::new();
+            let mut read_fields: AHashSet<usize> = AHashSet::new();
+            let mut callee_ok = true;
+            {
+                let m = ed.module();
+                for u in ed.uses().uses_of(param_val) {
+                    let uop = u.op;
+                    let ud = m.op(uop);
+                    match m.get_string(ud.name) {
+                        "memref.load" | "affine.load"
+                            if u.slot == UseSlot::Operand(0) && ud.results.len() == 1 =>
+                        {
+                            let loaded_v = ud.results[0].0;
+                            let mut extracts = Vec::new();
+                            for lu in ed.uses().uses_of(loaded_v) {
+                                let ld = m.op(lu.op);
+                                if m.get_string(ld.name) != "struct.extract"
+                                    || lu.slot != UseSlot::Operand(0)
+                                    || ld.results.len() != 1
+                                {
+                                    callee_ok = false;
+                                    break;
+                                }
+                                let Some(fidx) = resolve_struct_extract_field(ctx, m, lu.op, &fields)
+                                else {
+                                    callee_ok = false;
+                                    break;
+                                };
+                                read_fields.insert(fidx);
+                                extracts.push((lu.op, fidx));
+                            }
+                            if !callee_ok {
+                                break;
+                            }
+                            callee_loads.push((uop, extracts));
+                        }
+                        "memref.store" | "affine.store" if u.slot == UseSlot::Operand(1) => {
+                            callee_stores.push(uop);
+                        }
+                        "memref.dim" if u.slot == UseSlot::Operand(0) => {
+                            callee_dims.push(uop);
+                        }
+                        _ => {
+                            callee_ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !callee_ok || (callee_loads.is_empty() && callee_stores.is_empty()) {
+                continue;
+            }
+
+            let mut active_calls: Vec<OpId> = Vec::new();
+            let mut caller_allocs: Vec<OpId> = Vec::new();
+            let mut caller_alloc_set: AHashSet<OpId> = AHashSet::new();
+            let mut calls_ok = true;
+            {
+                let m = ed.module();
+                for &cop in call_sites {
+                    if !m.ops.contains(cop) {
+                        continue;
+                    }
+                    let cd = m.op(cop);
+                    let Some(arg_u) = cd.operands.get(param_idx) else {
+                        calls_ok = false;
+                        break;
+                    };
+                    let arg_v = arg_u.value;
+                    if m.value(arg_v).ty.base() != m.value(param_val).ty.base() {
+                        calls_ok = false;
+                        break;
+                    }
+                    let ValueDef::OpResult { op: def_op } = m.value(arg_v).def else {
+                        calls_ok = false;
+                        break;
+                    };
+                    let def_name = m.get_string(m.op(def_op).name);
+                    if def_name != "memref.alloc" && def_name != "memref.alloca" {
+                        calls_ok = false;
+                        break;
+                    }
+                    active_calls.push(cop);
+                    if caller_alloc_set.insert(def_op) {
+                        caller_allocs.push(def_op);
+                    }
+                }
+            }
+            if !calls_ok || active_calls.is_empty() {
+                continue;
+            }
+            let active_call_set: AHashSet<OpId> = active_calls.iter().copied().collect();
+
+            struct CallerAllocInfo {
+                alloc_op: OpId,
+                alloc_name: String,
+                loads: Vec<(OpId, Vec<(OpId, usize)>)>,
+                stores: Vec<OpId>,
+                deallocs: Vec<OpId>,
+                dims: Vec<OpId>,
+            }
+            let mut caller_infos: Vec<CallerAllocInfo> = Vec::new();
+            let mut callers_ok = true;
+            {
+                let m = ed.module();
+                for &alloc_op in &caller_allocs {
+                    let ad = m.op(alloc_op);
+                    let buf_v = ad.results[0].0;
+                    let mut loads = Vec::new();
+                    let mut stores = Vec::new();
+                    let mut deallocs = Vec::new();
+                    let mut cdims = Vec::new();
+                    for u in ed.uses().uses_of(buf_v) {
+                        if active_call_set.contains(&u.op) && u.slot == UseSlot::Operand(param_idx as u32) {
+                            continue;
+                        }
+                        let ud = m.op(u.op);
+                        match m.get_string(ud.name) {
+                            "memref.load" | "affine.load"
+                                if u.slot == UseSlot::Operand(0) && ud.results.len() == 1 =>
+                            {
+                                let loaded_v = ud.results[0].0;
+                                let mut extracts = Vec::new();
+                                for lu in ed.uses().uses_of(loaded_v) {
+                                    let ld = m.op(lu.op);
+                                    if m.get_string(ld.name) != "struct.extract"
+                                        || lu.slot != UseSlot::Operand(0)
+                                        || ld.results.len() != 1
+                                    {
+                                        callers_ok = false;
+                                        break;
+                                    }
+                                    let Some(fidx) =
+                                        resolve_struct_extract_field(ctx, m, lu.op, &fields)
+                                    else {
+                                        callers_ok = false;
+                                        break;
+                                    };
+                                    read_fields.insert(fidx);
+                                    extracts.push((lu.op, fidx));
+                                }
+                                if !callers_ok {
+                                    break;
+                                }
+                                loads.push((u.op, extracts));
+                            }
+                            "memref.store" | "affine.store" if u.slot == UseSlot::Operand(1) => {
+                                stores.push(u.op);
+                            }
+                            "memref.dealloc" if u.slot == UseSlot::Operand(0) => {
+                                deallocs.push(u.op);
+                            }
+                            "memref.dim" if u.slot == UseSlot::Operand(0) => {
+                                cdims.push(u.op);
+                            }
+                            _ => {
+                                callers_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !callers_ok {
+                        break;
+                    }
+                    caller_infos.push(CallerAllocInfo {
+                        alloc_op,
+                        alloc_name: m.get_string(ad.name).to_owned(),
+                        loads,
+                        stores,
+                        deallocs,
+                        dims: cdims,
+                    });
+                }
+            }
+            if !callers_ok {
+                continue;
+            }
+
+            let mut live_fields: Vec<usize> = read_fields.into_iter().collect();
+            live_fields.sort_unstable();
+            if live_fields.is_empty()
+                && (!callee_dims.is_empty() || caller_infos.iter().any(|c| !c.dims.is_empty()))
+            {
+                live_fields.push(0);
+            }
+            if live_fields.is_empty() {
+                continue;
+            }
+
+            let mut callee_field_bufs: AHashMap<usize, (ValueId, TypeId)> = AHashMap::new();
+            let mut new_field_mem_tys: Vec<TypeId> = Vec::with_capacity(live_fields.len());
+            for &fidx in &live_fields {
+                let fty = fields[fidx].ty;
+                let mem_ty = ctx.intern_type(Type::Memref {
+                    elem: fty,
+                    dims: dims.clone(),
+                    attrs: AttrId::INVALID,
+                });
+                let new_arg = ed.add_block_arg(entry_blk, mem_ty);
+                callee_field_bufs.insert(fidx, (new_arg, fty));
+                new_field_mem_tys.push(mem_ty);
+            }
+            rewrite_memref_uses(
+                ed,
+                ctx,
+                &fields,
+                &live_fields,
+                &callee_field_bufs,
+                &callee_dims,
+                &callee_loads,
+                &callee_stores,
+                &[],
+            );
+            ed.remove_block_arg(entry_blk, param_idx, &[]);
+
+            let old_params = ed.module().region(reg).params.clone();
+            if old_params.len() == sig.inputs.len() {
+                let template_attrs = old_params[param_idx].attrs;
+                let mut new_params: Vec<crate::parser::ir::op::Param> = old_params
+                    .into_iter()
+                    .enumerate()
+                    .filter(|&(i, _)| i != param_idx)
+                    .map(|(_, p)| p)
+                    .collect();
+                for (&fidx, &mem_ty) in live_fields.iter().zip(new_field_mem_tys.iter()) {
+                    let new_arg = callee_field_bufs[&fidx].0;
+                    new_params.push(crate::parser::ir::op::Param {
+                        value: new_arg,
+                        value_span: TokenSpanIndex::INVALID,
+                        ty: mem_ty,
+                        ty_span: TokenSpanIndex::INVALID,
+                        attrs: template_attrs,
+                    });
+                }
+                ed.set_region_params(reg, new_params);
+            }
+            let mut new_inputs: SmallVec<[TypeId; 1]> = sig
+                .inputs
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != param_idx)
+                .map(|(_, &t)| t)
+                .collect();
+            new_inputs.extend(new_field_mem_tys.iter().copied());
+            let new_fn_ty = ctx.intern_type(Type::Func(TypeSig {
+                inputs: new_inputs,
+                outputs: sig.outputs.clone(),
+            }));
+            let fn_ty_attr = ctx.intern_attr(AttrValue::Type(new_fn_ty, TokenSpanIndex::INVALID));
+            ed.set_attr(ctx, callee_op, "function_type", fn_ty_attr);
+            if let Some(AttrValue::List(list, _)) =
+                attr_of(ctx, ed.module(), callee_op, "arg_attrs").cloned()
+                && list.len() == sig.inputs.len()
+            {
+                let param_attr = list[param_idx].clone();
+                let mut new_list: Vec<AttrValue> = list
+                    .into_iter()
+                    .enumerate()
+                    .filter(|&(i, _)| i != param_idx)
+                    .map(|(_, a)| a)
+                    .collect();
+                for _ in 0..live_fields.len() {
+                    new_list.push(param_attr.clone());
+                }
+                let list_attr = ctx.intern_attr(AttrValue::List(new_list, TokenSpanIndex::INVALID));
+                ed.set_attr(ctx, callee_op, "arg_attrs", list_attr);
+            }
+
+            let mut alloc_to_field_bufs: AHashMap<ValueId, Vec<ValueId>> = AHashMap::new();
+            for info in &caller_infos {
+                let (alloc_loc, dyn_dims, old_buf_v) = {
+                    let m = ed.module();
+                    let d = m.op(info.alloc_op);
+                    (
+                        d.loc,
+                        d.operands.iter().map(|u| u.value).collect::<Vec<_>>(),
+                        d.results[0].0,
+                    )
+                };
+                ed.set_loc(alloc_loc);
+                let mut field_bufs: AHashMap<usize, (ValueId, TypeId)> = AHashMap::new();
+                let mut ordered_bufs: Vec<ValueId> = Vec::with_capacity(live_fields.len());
+                for (&fidx, &mem_ty) in live_fields.iter().zip(new_field_mem_tys.iter()) {
+                    let new_alloc = ed.create_op_before(
+                        ctx,
+                        info.alloc_op,
+                        &info.alloc_name,
+                        &dyn_dims,
+                        &[mem_ty],
+                        &[],
+                    );
+                    let new_buf = ed.module().op(new_alloc).results[0].0;
+                    field_bufs.insert(fidx, (new_buf, fields[fidx].ty));
+                    ordered_bufs.push(new_buf);
+                }
+                alloc_to_field_bufs.insert(old_buf_v, ordered_bufs);
+                rewrite_memref_uses(
+                    ed,
+                    ctx,
+                    &fields,
+                    &live_fields,
+                    &field_bufs,
+                    &info.dims,
+                    &info.loads,
+                    &info.stores,
+                    &info.deallocs,
+                );
+            }
+
+            for &cop in &active_calls {
+                if !ed.module().ops.contains(cop) {
+                    continue;
+                }
+                let (old_buf_v, mut new_ops): (ValueId, SmallVec<[ValueId; 8]>) = {
+                    let m = ed.module();
+                    let cd = m.op(cop);
+                    let ob = cd.operands[param_idx].value;
+                    let ops = cd
+                        .operands
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, _)| i != param_idx)
+                        .map(|(_, u)| u.value)
+                        .collect();
+                    (ob, ops)
+                };
+                if let Some(split_bufs) = alloc_to_field_bufs.get(&old_buf_v) {
+                    new_ops.extend_from_slice(split_bufs);
+                    ed.set_operands(cop, &new_ops);
+                }
+            }
+
+            for info in &caller_infos {
+                if ed.module().ops.contains(info.alloc_op) {
+                    ed.erase_op(info.alloc_op);
+                }
+                transformed += 1;
+                dropped_fields += (fields.len() - live_fields.len()) as u64;
+            }
+            break;
+        }
     }
 
     (transformed, dropped_fields)
@@ -986,5 +1646,52 @@ func.func @affine_sum_x(%out: memref<16xf32> {mut}) {
         let out = run_pipeline(src, "aos-to-soa, verify-structure, verify-types");
         assert!(!out.contains("struct<reorder"), "expected affine AoS transposed to SoA:\n{out}");
         assert!(out.contains("memref<16xf32>"), "{out}");
+    }
+
+    #[test]
+    fn interprocedural_private_param_memref_aos_splits_to_soa() {
+        use crate::vm::{Value, Vm};
+        let src = r#"
+!Particle = struct<reorder, x: i64, y: i64, cold_tag: i64>
+func.func private @sum_x(%ps: memref<?x!Particle>, %n: index) -> i64 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %z = arith.constant 0 : i64
+  %sum = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %z) -> (i64) {
+    %p = memref.load %ps[%i] : memref<?x!Particle>
+    %x = struct.extract %p, x : !Particle
+    %next = arith.addi %acc, %x : i64
+    scf.yield %next : i64
+  }
+  func.return %sum : i64
+}
+func.func @main(%n: index) -> i64 {
+  %buf = memref.alloc(%n) : memref<?x!Particle>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %tag = arith.constant 777 : i64
+  scf.for %i = %c0 to %n step %c1 {
+    %v = arith.index_cast %i : index to i64
+    %y = arith.addi %v, %v : i64
+    %p = struct.make %v, %y, %tag : !Particle
+    memref.store %p, %buf[%i] : memref<?x!Particle>
+  }
+  %r = func.call @sum_x(%buf, %n) : (memref<?x!Particle>, index) -> i64
+  memref.dealloc %buf : memref<?x!Particle>
+  func.return %r : i64
+}
+"#;
+        let out = run_pipeline(src, "aos-to-soa, verify-structure, verify-types");
+        assert!(
+            !out.contains("struct<reorder"),
+            "expected interprocedural AoS param + alloc to split into SoA:\n{out}"
+        );
+        assert!(
+            out.contains("memref<?xi64>"),
+            "expected contiguous SoA memref<?xi64> across private call boundary:\n{out}"
+        );
+        let vm = Vm::new();
+        vm.add_source(&out).unwrap();
+        assert_eq!(vm.call("main", &[Value::Int(10)]).unwrap(), Value::Int(45));
     }
 }

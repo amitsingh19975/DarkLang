@@ -2327,7 +2327,8 @@ main :: fn() -> i64 {
     assert_eq!(sizer.entity(pinned_ent).unwrap().size, 0, "Pinned must be 0 bytes");
     let ir_text = built.text();
     assert!(
-        ir_text.contains("calleeRelRead") && ir_text.contains("(%r: !llvm.ptr {readonly, nocapture, nonnull, noundef}) -> i32"),
+        ir_text.contains("calleeRelRead")
+            && ir_text.contains("(%r: !llvm.ptr {readonly, nocapture, nonnull, noundef, dereferenceable = 4 : i64, align = 4 : i64}) -> i32"),
         "expected `calleeRelRead` to take `!llvm.ptr` for 4-byte `RelPtr(i32)`, got:\n{ir_text}"
     );
     assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
@@ -2943,4 +2944,209 @@ main :: fn() -> i64 {
     );
     let expected = 1 + 20 + 300 + 4000 + 50000 + 600000 + 7000000 + 990000000 + 9900000000;
     assert_eq!(run(src, &[]).unwrap(), Value::Int(expected));
+}
+
+#[test]
+fn nested_dynamic_struct_and_inclusive_loops_stay_affine() {
+    let src = "\
+use core.base
+use core.ops
+use core.range
+
+Dims :: struct { rows: i64, cols: i64 }
+
+gridSum :: fn(d: Dims) -> i64 {
+    acc: i64 = 0
+    for i in 0..d.rows {
+        for j in 0..d.cols {
+            acc += i * 10 + j
+        }
+    }
+    return acc
+}
+
+triInclusive :: fn(n: i64) -> i64 {
+    acc: i64 = 0
+    for i in 0..n {
+        for j in 0..=i {
+            acc += i + j
+        }
+    }
+    return acc
+}
+
+main :: fn() -> i64 {
+    d := Dims.{ rows = 4, cols = 5 }
+    return gridSum(d) + triInclusive(4)
+}
+";
+    let (built, _) = lowered(src).unwrap();
+    let ir = built.text();
+    let body = |name: &str| {
+        let start = ir
+            .find(&format!("func.func private @\"{name}$"))
+            .or_else(|| ir.find(&format!("func.func @\"{name}$")))
+            .unwrap_or_else(|| panic!("{name} not found in:\n{ir}"));
+        let rest = &ir[start..];
+        rest[..rest[1..].find("\nfunc.func").map_or(rest.len(), |e| e + 1)].to_string()
+    };
+    let gs = body("gridSum");
+    assert_eq!(gs.matches("affine.for").count(), 2, "gridSum should keep nested affine.for:\n{gs}");
+    assert!(!gs.contains("scf.for"), "gridSum should not degrade to scf.for:\n{gs}");
+    let ti = body("triInclusive");
+    assert_eq!(ti.matches("affine.for").count(), 2, "triInclusive should keep nested affine.for:\n{ti}");
+    assert!(ti.contains("affine.apply"), "triInclusive inclusive inner bound should use affine.apply:\n{ti}");
+    assert!(!ti.contains("scf.for"), "triInclusive should not degrade to scf.for:\n{ti}");
+
+    let mut expected_grid = 0i64;
+    for i in 0..4 {
+        for j in 0..5 {
+            expected_grid += i * 10 + j;
+        }
+    }
+    let mut expected_tri = 0i64;
+    for i in 0..4 {
+        for j in 0..=i {
+            expected_tri += i + j;
+        }
+    }
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(expected_grid + expected_tri));
+}
+
+#[test]
+fn array_and_tagged_flat_niches_and_dereferenceable_align_attrs() {
+    let src = "\
+use core.base
+use core.ops
+use core.option
+use core.str
+use core.reflection.{ sizeOf }
+
+Big :: struct { a: i64, b: i64, c: i64 }
+
+Color :: enum { red, green, blue }
+
+// TaggedFlat enum: tag (1 B) + u8/u16 payload vs i64 payload -> fits in 16 B (same as Option(Flat))!
+Flat :: enum {
+    a(u8, i64),
+    b(u16, i64),
+    c,
+}
+
+readBig :: fn(in x: Big) -> i64 = x.a + x.b + x.c
+peekBig :: fn(in x: Big) -> in Big = x
+
+checkNiches :: fn() -> i64 {
+    s_arr := sizeOf([2]Color)
+    s_opt_arr := sizeOf(Option([2]Color))
+    s_flat := sizeOf(Flat)
+    s_opt_flat := sizeOf(Option(Flat))
+
+    oa: Option([2]Color) = .some([.red, .blue])
+    na: Option([2]Color) = .none
+    v1: i64 = match oa {
+        .some(a) => if a[0] == .red && a[1] == .blue { 4 } else { -1 },
+        .none => -1,
+    }
+    v2: i64 = match na {
+        .some(_) => -1,
+        .none => 10,
+    }
+
+    of: Option(Flat) = .some(.a(7, 100))
+    nf: Option(Flat) = .none
+    v3: i64 = match of {
+        .some(.a(k, m)) => if k == 7 { m + 7 } else { -1 },
+        _ => -1,
+    }
+    v4: i64 = match nf {
+        .none => 20,
+        _ => -1,
+    }
+
+    same_arr: i64 = if s_arr == s_opt_arr { 1000 } else { 0 }
+    same_flat: i64 = if s_flat == s_opt_flat { 2000 } else { 0 }
+    return same_arr + same_flat + v1 + v2 + v3 + v4
+}
+
+main :: fn() -> i64 {
+    b := Big.{ a = 1, b = 2, c = 3 }
+    return readBig(peekBig(b)) + checkNiches()
+}
+";
+    let (built, _) = lowered(src).unwrap();
+    let ir = built.text();
+    assert!(
+        ir.contains("dereferenceable = 24") && ir.contains("align = 8"),
+        "expected dereferenceable(24) and align(8) on Big pointer param/return:\n{ir}"
+    );
+    let expected = (1 + 2 + 3) + 1000 + 2000 + 4 + 10 + 107 + 20;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(expected));
+}
+
+#[test]
+fn single_ref_closure_env_array_memset_rodata_and_load_range_hints() {
+    let src = "\
+use core.base
+use core.ops
+use core.array
+use core.option
+
+apply :: fn(f: inout fn(i64) -> ()) {
+    f(10)
+    f(32)
+}
+
+testSingleRefClosure :: fn() -> i64 {
+    acc: i64 = 0
+    apply({ |x: i64| acc = acc + x })
+    return acc
+}
+
+testLargeConstArrays :: fn() -> i64 {
+    // 8 x i64 = 64 bytes uniform zero splat -> llvm.intr.memset
+    zeros: [8]i64 = [0, 0, 0, 0, 0, 0, 0, 0]
+    // 8 x i64 = 64 bytes non-uniform constant table -> .rodata + llvm.intr.memcpy
+    tbl: [8]i64 = [1, 2, 3, 4, 5, 6, 7, 8]
+    return zeros[0] + zeros[7] + tbl[0] + tbl[7]
+}
+
+testPayloadRangeHint :: fn(o: Option(NonZero(u64))) -> u64 {
+    return match o {
+        .some(nz) => nz.get(),
+        .none => 0,
+    }
+}
+
+main :: fn() -> i64 {
+    a := testSingleRefClosure()
+    b := testLargeConstArrays()
+    c := testPayloadRangeHint(.some(unsafe { NonZero(u64).newUnchecked(5) })).wrapTo(i64)
+    return a + b + c
+}
+";
+    let (built, _) = lowered(src).unwrap();
+    let ir = built.text();
+    assert!(
+        ir.contains("llvm.intr.memset"),
+        "expected large uniform zero array to lower to llvm.intr.memset:\n{ir}"
+    );
+    assert!(
+        ir.contains("llvm.intr.memcpy"),
+        "expected large non-uniform constant array to lower to .rodata + llvm.intr.memcpy:\n{ir}"
+    );
+    assert!(
+        ir.contains("arith.assume_range"),
+        "expected Payload unpack of NonZero(u64) to emit arith.assume_range:\n{ir}"
+    );
+    // In `testSingleRefClosure`, the single `by_ref` capture (`&acc`) is passed directly as `%env`
+    // without allocating a wrapper env struct `struct<reorder, 0: !llvm.ptr>`.
+    let cl_start = ir.find("testSingleRefClosure$").expect("closure fn");
+    let cl_end = ir[cl_start..].find("\n  }\n").map(|i| cl_start + i).unwrap_or(ir.len());
+    let cl_ir = &ir[cl_start..cl_end];
+    assert!(
+        !cl_ir.contains("struct<reorder, 0: !llvm.ptr>"),
+        "single by_ref closure should pass captured ptr directly in %env:\n{cl_ir}"
+    );
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(42 + 9 + 5));
 }
