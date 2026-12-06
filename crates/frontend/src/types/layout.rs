@@ -1532,7 +1532,7 @@ impl<'a> Sizer<'a> {
                         return Err(KeyPathOffsetErr::Invalid);
                     };
                     let field_ty = crate::types::subst::subst(self.s, resolved_fields[idx].ty, entity, &args);
-                    if h.repr.contains(&c.transparent) {
+                    if h.repr.contains(&c.transparent) || self.s.entities.get(entity).kind == EntityKind::Union {
                         cur = field_ty;
                         continue;
                     }

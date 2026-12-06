@@ -411,6 +411,7 @@ impl<'a> Checker<'a> {
     fn ct_value_type(&mut self, val: &CtValue) -> Result<TypeId, Visit> {
         match val {
             CtValue::Bytes(_) => self.default_type(DefaultType::String),
+            CtValue::Union { ty, .. } => Ok(*ty),
             CtValue::Bool(_) => self.default_type(DefaultType::Bool),
             CtValue::Int(i) => {
                 let bits = crate::types::ty::int_required_bits_i128(*i, true);

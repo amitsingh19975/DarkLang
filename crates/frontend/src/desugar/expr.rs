@@ -1780,10 +1780,24 @@ impl<'a> Desugarer<'a> {
             Type::Nominal { entity, args } => (*entity, args),
             _ => return Err(self.not_yet(n, "a value of a type that is no struct")),
         };
+        let kind = self.s.entities.get(entity).kind;
         let h = match self.header(entity) {
-            Some(Header::Record(h)) if self.s.entities.get(entity).kind == EntityKind::Struct => h,
+            Some(Header::Record(h)) if matches!(kind, EntityKind::Struct | EntityKind::Union) => h,
             _ => return Err(self.not_yet(n, "a value of a type that is no struct")),
         };
+        if kind == EntityKind::Union {
+            let init = t
+                .nodes(n)
+                .find(|&c| t.kind(c) == K::FieldInit)
+                .ok_or_else(|| self.not_yet(n, "union literal without field initializer"))?;
+            let fname_node = t.child(init, 0);
+            let field = self
+                .ident(fname_node)
+                .ok_or_else(|| self.not_yet(init, "union field initializer without name"))?;
+            let val_node = t.child(init, 1);
+            let value = self.expr(if t.kind(val_node) == K::None { fname_node } else { val_node })?;
+            return Ok(self.node(Kind::Union { field, value }, ty, n));
+        }
         let rec_fields = self
             .s
             .resolve_record_fields_cached(self.stages, entity, args, h)
@@ -2108,7 +2122,9 @@ impl<'a> Desugarer<'a> {
         }
         let rec_info = match self.s.types.get(bty) {
             Type::Nominal { entity, args } => match self.header(*entity) {
-                Some(Header::Record(h)) if self.s.entities.get(*entity).kind == EntityKind::Struct => {
+                Some(Header::Record(h))
+                    if matches!(self.s.entities.get(*entity).kind, EntityKind::Struct | EntityKind::Union) =>
+                {
                     Some((*entity, args.clone(), h))
                 }
                 _ => None,

@@ -613,11 +613,15 @@ pub(crate) fn is_vm_compiler_binding(s: &Session, f: EntityId) -> bool {
         || some == wk.code_kind
         || some == wk.code_text
         || some == wk.code_span
+        || some == wk.code_parse
         || some == wk.code_statements
         || some == wk.code_nodes
         || some == wk.code_tokens
         || some == wk.code_form
         || some == wk.loc_of
+        || some == wk.loc_file
+        || some == wk.loc_line
+        || some == wk.loc_col
         || some == sk.default_of
         || some == sk.empty
         || some == sk.from
@@ -626,6 +630,14 @@ pub(crate) fn is_vm_compiler_binding(s: &Session, f: EntityId) -> bool {
         || some == sk.field
         || some == sk.field_default
         || some == sk.field_default_code
+        || some == sk.omit
+        || some == sk.pick
+        || some == sk.omit_named
+        || some == sk.pick_named
+        || some == sk.rename
+        || some == sk.update
+        || some == sk.filter
+        || some == sk.map
         || some == sk.concat
         || some == sk.append
         || some == sk.public_only
@@ -634,6 +646,7 @@ pub(crate) fn is_vm_compiler_binding(s: &Session, f: EntityId) -> bool {
         || some == sk.len
         || some == sk.fields
         || some == sk.fields_of
+        || some == sk.params_of
         || some == ts.token_new
         || some == ts.token_text
         || some == ts.token_kind
@@ -678,6 +691,7 @@ pub(crate) fn ensure_compiler_binding_registered(
     f: EntityId,
     param_specs: Box<[(TypeId, bool)]>,
     inst_binders: Box<[Option<TypeId>]>,
+    inst_const_binders: Box<[(u16, CtValue)]>,
     ret_ty: TypeId,
 ) {
     let vm = s.vm.vm();
@@ -697,7 +711,16 @@ pub(crate) fn ensure_compiler_binding_registered(
                 };
                 ct_args.push(ct);
             }
-            let ct_ret = dispatch_compiler_binding(s, stages, f, &ct_args, &inst_binders, call_file, call_at)?;
+            let ct_ret = dispatch_compiler_binding(
+                s,
+                stages,
+                f,
+                &ct_args,
+                &inst_binders,
+                &inst_const_binders,
+                call_file,
+                call_at,
+            )?;
             if matches!(s.types.get(ret_ty), Type::Unit | Type::Never) {
                 return Ok(Value::Int(0));
             }
@@ -732,6 +755,7 @@ fn dispatch_compiler_binding(
     f: EntityId,
     args: &[CtValue],
     inst_binders: &[Option<TypeId>],
+    inst_const_binders: &[(u16, CtValue)],
     call_file: FileId,
     call_at: TokenIndex,
 ) -> Result<CtValue, String> {
@@ -852,7 +876,7 @@ fn dispatch_compiler_binding(
     if let Some(res) = dispatch_token_stream_binding(s, f, args) {
         return res;
     }
-    if let Some(res) = dispatch_schema_binding(s, stages, f, args, inst_binders, call_file) {
+    if let Some(res) = dispatch_schema_binding(s, stages, f, args, inst_binders, inst_const_binders, call_file) {
         return res;
     }
 
@@ -863,6 +887,119 @@ fn dispatch_compiler_binding(
             [_] => Ok(CtValue::Loc { file: call_file, start: call_at, end: call_at }),
             _ => Err("Loc.of expects (span)".into()),
         };
+    }
+    if some == wk.loc_file {
+        return match args {
+            [CtValue::Loc { file, .. } | CtValue::Span { file, .. }] => {
+                let path = s.sources.get(*file).text.id();
+                Ok(CtValue::Bytes(Arc::from(path.as_bytes())))
+            }
+            [CtValue::ByteSpan { file, .. }] => {
+                let path = file.map(|f| s.sources.get(f).text.id()).unwrap_or("");
+                Ok(CtValue::Bytes(Arc::from(path.as_bytes())))
+            }
+            _ => Err("Loc.file expects (self)".into()),
+        };
+    }
+    if some == wk.loc_line {
+        return match args {
+            [CtValue::Loc { file, start, .. } | CtValue::Span { file, start, .. }] => {
+                let line = s.sources.lexed(*file).get_line_number_from_token_index(*start) as i128 + 1;
+                Ok(CtValue::Int(line))
+            }
+            [CtValue::ByteSpan { line, .. }] => Ok(CtValue::Int(i128::from((*line).max(1)))),
+            _ => Err("Loc.line expects (self)".into()),
+        };
+    }
+    if some == wk.loc_col {
+        return match args {
+            [CtValue::Loc { file, start, .. } | CtValue::Span { file, start, .. }] => {
+                let col = (s.sources.lexed(*file).get_column_number(*start) as i128).max(1);
+                Ok(CtValue::Int(col))
+            }
+            [CtValue::ByteSpan { col, .. }] => Ok(CtValue::Int(i128::from((*col).max(1)))),
+            _ => Err("Loc.col expects (self)".into()),
+        };
+    }
+    if some == wk.code_parse {
+        let [sv] = args else {
+            return Err("Code.parse expects (Slice(u8))".into());
+        };
+        let src = sv.text().ok_or("Code.parse: expected UTF-8 bytes")?;
+        if src.trim().is_empty() {
+            return Ok(CtValue::Code(Box::new(super::value::CtCode::Empty)));
+        }
+        if let Some((syn_file, body)) = s.sources.cached_synthetic_code(call_file, &src) {
+            return Ok(CtValue::Code(Box::new(super::value::CtCode::Quote {
+                file: syn_file,
+                body,
+                splices: Box::new([]),
+            })));
+        }
+        let imported_key = stages.key(crate::units::UnitId::File(call_file), crate::units::FileStage::Imported);
+        let Some(call_scope) = stages
+            .reached(imported_key)
+            .then(|| s.sources.get(call_file).scope.get())
+            .flatten()
+        else {
+            WAIT_KEY.with(|w| w.set(Some(imported_key)));
+            return Err(WAIT_SENTINEL.to_owned());
+        };
+        let wrapped = format!("_ :: #code {{\n{src}\n}}");
+        let text = Arc::new(dark_lang_common::lexer::source_manager::SourceManager::from_string(
+            "<code_parse>".to_owned(),
+            wrapped,
+        ));
+        let silent: Arc<dyn dark_lang_diagnostics::consumer::Consumer> = Arc::new(SilentHostConsumer);
+        let lexed = Arc::new(crate::syntax::lex::lex(
+            s.stores.clone(),
+            &text,
+            silent.clone(),
+            s.codes.clone(),
+        ));
+        let forms = s.sources.tree(call_file).forms.clone();
+        let (tree, had_err) = crate::syntax::parse(
+            &lexed,
+            crate::syntax::ParseCx {
+                ops: &s.ops,
+                words: &s.words,
+                forms: &forms,
+                vm: &s.vm,
+                consumer: silent,
+                codes: s.codes.clone(),
+            },
+        );
+        if had_err {
+            return Err(format!("Code.parse: syntax error in `{src}`"));
+        }
+        let mut quote_body = None;
+        for idx in (0..tree.len()).rev() {
+            let nid = crate::syntax::NodeId::new(idx as i32);
+            if tree.kind(nid) == crate::syntax::NodeKind::Quote {
+                quote_body = Some(tree.child(nid, 0));
+                break;
+            }
+        }
+        let Some(body) = quote_body else {
+            return Err("Code.parse: failed to extract parsed quote block".into());
+        };
+        let pkg = s.sources.get(call_file).package;
+        let (syn_file, body) = s.sources.add_synthetic_parsed(
+            stages,
+            call_file,
+            src,
+            body,
+            pkg,
+            text,
+            lexed,
+            tree,
+            call_scope.clone(),
+        );
+        return Ok(CtValue::Code(Box::new(super::value::CtCode::Quote {
+            file: syn_file,
+            body,
+            splices: Box::new([]),
+        })));
     }
     if some == wk.code_span {
         return match args {
@@ -1510,6 +1647,7 @@ fn dispatch_schema_binding(
     f: EntityId,
     args: &[CtValue],
     inst_binders: &[Option<TypeId>],
+    inst_const_binders: &[(u16, CtValue)],
     call_file: FileId,
 ) -> Option<Result<CtValue, String>> {
     use super::value::{CtDefault, CtFieldSpec, CtSchema, CtVisibility};
@@ -1782,6 +1920,159 @@ fn dispatch_schema_binding(
             _ => Err("Schema.fields expects (self)".into()),
         });
     }
+    if some == sk.omit_named || some == sk.pick_named {
+        let is_omit = some == sk.omit_named;
+        return Some((|| {
+            let [CtValue::Schema(recv), CtValue::Array(names)] = args else {
+                return Err("Schema.omitNamed/pickNamed expects (self, ...names)".into());
+            };
+            let ids = s.stores.identifiers();
+            let mut keys = Vec::with_capacity(names.len());
+            for nv in names.iter() {
+                let text = nv.text().ok_or("Schema.omitNamed/pickNamed: expected str name")?;
+                keys.push(ids.intern(&text));
+            }
+            let fields: Vec<CtFieldSpec> = recv
+                .fields
+                .iter()
+                .filter(|fs| keys.contains(&fs.name) != is_omit)
+                .cloned()
+                .collect();
+            Ok(CtValue::Schema(Box::new(CtSchema { root: None, fields: Arc::from(fields) })))
+        })());
+    }
+    if some == sk.omit || some == sk.pick {
+        let is_omit = some == sk.omit;
+        return Some((|| {
+            let [CtValue::Schema(recv)] = args else {
+                return Err("Schema.omit/pick expects (self)".into());
+            };
+            let mut keys = Vec::new();
+            for (_, v) in inst_const_binders {
+                extract_keypath_field_names(v, &mut keys);
+            }
+            let fields: Vec<CtFieldSpec> = recv
+                .fields
+                .iter()
+                .filter(|fs| keys.contains(&fs.name) != is_omit)
+                .cloned()
+                .collect();
+            Ok(CtValue::Schema(Box::new(CtSchema { root: recv.root, fields: Arc::from(fields) })))
+        })());
+    }
+    if some == sk.rename {
+        return Some((|| {
+            let [CtValue::Schema(recv), to_v] = args else {
+                return Err("Schema.rename expects (self, to)".into());
+            };
+            let mut keys = Vec::new();
+            for (_, v) in inst_const_binders {
+                extract_keypath_field_names(v, &mut keys);
+            }
+            let target = *keys.first().ok_or("Schema.rename: missing $key binder")?;
+            let to_str = to_v.text().ok_or("Schema.rename: expected str name")?;
+            let to_id = s.stores.identifiers().intern(&to_str);
+            let fields: Vec<CtFieldSpec> = recv
+                .fields
+                .iter()
+                .map(|fs| {
+                    let mut c = fs.clone();
+                    if c.name == target {
+                        c.name = to_id;
+                    }
+                    c
+                })
+                .collect();
+            Ok(CtValue::Schema(Box::new(CtSchema { root: None, fields: Arc::from(fields) })))
+        })());
+    }
+    if some == sk.filter {
+        return Some((|| {
+            let [CtValue::Schema(recv), CtValue::VmFn { fn_ptr, env_ptr }] = args else {
+                return Err("Schema.filter expects (self, pred)".into());
+            };
+            let fs_ent = sk.field_spec.ok_or("missing FieldSpec entity")?;
+            let fs_ty = s.entities.nominal_type(fs_ent, &s.types);
+            let bool_ty = s.types.intern(Type::Mask { lanes: 1, scalable: false });
+            let mut fields = Vec::with_capacity(recv.fields.len());
+            for fs in recv.fields.iter() {
+                let rec = field_spec_to_ct_record(s, fs);
+                let res = super::run::call_vm_closure_1(s, stages, *fn_ptr, *env_ptr, fs_ty, &rec, bool_ty)?;
+                if matches!(res, CtValue::Bool(true)) {
+                    fields.push(fs.clone());
+                }
+            }
+            Ok(CtValue::Schema(Box::new(CtSchema { root: recv.root, fields: Arc::from(fields) })))
+        })());
+    }
+    if some == sk.map {
+        return Some((|| {
+            let [CtValue::Schema(recv), CtValue::VmFn { fn_ptr, env_ptr }] = args else {
+                return Err("Schema.map expects (self, f)".into());
+            };
+            let fs_ent = sk.field_spec.ok_or("missing FieldSpec entity")?;
+            let fs_ty = s.entities.nominal_type(fs_ent, &s.types);
+            let mut fields = Vec::with_capacity(recv.fields.len());
+            let mut names_same = true;
+            for fs in recv.fields.iter() {
+                let rec = field_spec_to_ct_record(s, fs);
+                let res = super::run::call_vm_closure_1(s, stages, *fn_ptr, *env_ptr, fs_ty, &rec, fs_ty)?;
+                let next_fs = ct_record_to_field_spec(s, &res)?;
+                if next_fs.name != fs.name {
+                    names_same = false;
+                }
+                fields.push(next_fs);
+            }
+            let root = if names_same { recv.root } else { None };
+            Ok(CtValue::Schema(Box::new(CtSchema { root, fields: Arc::from(fields) })))
+        })());
+    }
+    if some == sk.update {
+        return Some((|| {
+            let [CtValue::Schema(recv), CtValue::VmFn { fn_ptr, env_ptr }] = args else {
+                return Err("Schema.update expects (self, f)".into());
+            };
+            let mut keys = Vec::new();
+            for (_, v) in inst_const_binders {
+                extract_keypath_field_names(v, &mut keys);
+            }
+            let target = *keys.first().ok_or("Schema.update: missing $key binder")?;
+            let fs_ent = sk.field_spec.ok_or("missing FieldSpec entity")?;
+            let fs_ty = s.entities.nominal_type(fs_ent, &s.types);
+            let mut fields = Vec::with_capacity(recv.fields.len());
+            for fs in recv.fields.iter() {
+                if fs.name == target {
+                    let rec = field_spec_to_ct_record(s, fs);
+                    let res = super::run::call_vm_closure_1(s, stages, *fn_ptr, *env_ptr, fs_ty, &rec, fs_ty)?;
+                    fields.push(ct_record_to_field_spec(s, &res)?);
+                } else {
+                    fields.push(fs.clone());
+                }
+            }
+            Ok(CtValue::Schema(Box::new(CtSchema { root: recv.root, fields: Arc::from(fields) })))
+        })());
+    }
+    if some == sk.params_of {
+        return Some((|| {
+            let target = inst_const_binders
+                .iter()
+                .find_map(|(_, v)| match v {
+                    CtValue::Function(id) => Some(*id),
+                    _ => None,
+                })
+                .ok_or("paramsOf: missing $f binder")?;
+            let mut folder = super::fold::Folder::new(s, stages);
+            let env = super::fold::Env::new(call_file);
+            match folder.schema_from_fn(&env, crate::syntax::NodeId::INVALID, target) {
+                Ok(sc) => Ok(CtValue::Schema(Box::new(sc))),
+                Err(super::fold::Stop::Wait(k)) => {
+                    WAIT_KEY.with(|w| w.set(Some(k)));
+                    Err(WAIT_SENTINEL.to_owned())
+                }
+                Err(_) => Err("paramsOf: target is not a function".into()),
+            }
+        })());
+    }
     if some == sk.fields_of {
         return Some((|| {
             let ty = inst_binders
@@ -1806,4 +2097,30 @@ fn dispatch_schema_binding(
     }
 
     None
+}
+
+fn extract_keypath_field_names(v: &CtValue, out: &mut Vec<dark_lang_common::value_store::IdentifierId>) {
+    match v {
+        CtValue::KeyPath(kp) => {
+            if let super::value::CtKeyPath::Field { steps, .. } = kp.as_ref()
+                && let Some(super::value::KeyPathStep::Field(id)) = steps.last()
+            {
+                out.push(*id);
+            }
+        }
+        CtValue::Array(items) => {
+            for item in items.iter() {
+                extract_keypath_field_names(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+struct SilentHostConsumer;
+
+impl dark_lang_diagnostics::consumer::Consumer for SilentHostConsumer {
+    fn consume(&self, _: dark_lang_diagnostics::basic::Diagnostic) -> std::io::Result<()> {
+        Ok(())
+    }
 }

@@ -176,6 +176,9 @@ pub struct WellKnownBindings {
     pub span: Option<EntityId>,
     pub loc: Option<EntityId>,
     pub loc_of: Option<EntityId>,
+    pub loc_file: Option<EntityId>,
+    pub loc_line: Option<EntityId>,
+    pub loc_col: Option<EntityId>,
     pub label_value: Option<EntityId>,
     pub slice: Option<EntityId>,
     pub slice_from_raw: Option<EntityId>,
@@ -901,6 +904,9 @@ impl Session {
                     self.well_known.loc = self.extend_target_entity(id);
                 }
             }
+            "Loc.file" => self.well_known.loc_file = Some(id),
+            "Loc.line" => self.well_known.loc_line = Some(id),
+            "Loc.col" => self.well_known.loc_col = Some(id),
             "Label.value" => self.well_known.label_value = Some(id),
             "Slice" => self.well_known.slice = Some(id),
             "Slice.fromRaw" => {

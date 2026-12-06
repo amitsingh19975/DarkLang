@@ -906,7 +906,11 @@ impl Lowerer {
         if let Some(existing) = self.fn_wrappers.get(target_sym) {
             return existing.clone();
         }
-        let wrap_sym = format!("fnwrap${target_sym}");
+        let wrap_sym = if self.reuse {
+            format!("fnwrap${}${target_sym}", self.module)
+        } else {
+            format!("fnwrap${target_sym}")
+        };
         self.fn_wrappers.insert(target_sym.to_owned(), wrap_sym.clone());
         self.pending_fn_wrappers.push(FnEnvWrapper {
             wrap_sym: wrap_sym.clone(),
@@ -1149,6 +1153,7 @@ impl Lowerer {
                     inst.f,
                     dark_params,
                     inst.binders.clone(),
+                    inst.const_binders.clone(),
                     dark_ret,
                 );
                 return Ok(());

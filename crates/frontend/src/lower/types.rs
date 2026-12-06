@@ -640,7 +640,7 @@ impl<'a> FnCx<'a> {
 }
 
 /// Free helper: whether a concrete value of type `ty` uses pass-by-`!llvm.ptr` ABI for `in` / `move` / `-> in`.
-pub(super) fn type_pass_by_ptr_with(
+pub(crate) fn type_pass_by_ptr_with(
     s: &crate::session::Session,
     stages: &crate::units::Stages,
     ty: TypeId,

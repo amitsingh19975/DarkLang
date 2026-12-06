@@ -316,6 +316,10 @@ impl<'a> Checker<'a> {
                     self.side.set(n, NodeState::Done, Some(ty));
                     Ok(Val::Typed(ty))
                 }
+                Header::Constant(CtValue::Union { ty, .. }) => {
+                    self.side.set(n, NodeState::Done, Some(*ty));
+                    Ok(Val::Typed(*ty))
+                }
                 Header::Constant(CtValue::Variant { ty, .. } | CtValue::VariantOf { ty, .. }) => {
                     let enum_entity = *ty;
                     let has_params = match self.header(enum_entity)? {
@@ -2129,6 +2133,10 @@ impl<'a> Checker<'a> {
             }
             Ok(Some(CtValue::Bytes(_))) => {
                 let ty = self.default_type(DefaultType::String)?;
+                self.side.set(n, NodeState::Done, Some(ty));
+                Ok(Some(Val::Typed(ty)))
+            }
+            Ok(Some(CtValue::Union { ty, .. })) => {
                 self.side.set(n, NodeState::Done, Some(ty));
                 Ok(Some(Val::Typed(ty)))
             }

@@ -568,6 +568,30 @@ impl<'a> FnCx<'a> {
                 let raw: SmallVec<[Value; 4]> = values.into_iter().map(|(_, _, v)| v).collect();
                 Ok(Some(b.struct_make(ir, &raw)))
             }
+            Kind::Union { value, .. } => {
+                let ty = self.concrete(ty);
+                let field_val = self.lower(lw, b, source, *value)?;
+                let Some(union_ir) = self.ir(lw, at, ty)? else {
+                    return Ok(None);
+                };
+                self.locate(b, source, at);
+                let slot = self.alloc_local_ptr(b, union_ir)?;
+                let u_size = self.sizer_self().type_layout(ty).map_or(0, |l| l.size);
+                if u_size > 0 {
+                    let zero = b.const_int(b.i8(), 0);
+                    let len = b.const_int(b.i64(), i128::from(u_size));
+                    b.op("llvm.intr.memset")
+                        .operand(slot)
+                        .operand(zero)
+                        .operand(len)
+                        .attr("isVolatile", Attr::Bool(false))
+                        .build();
+                }
+                if let Some(v) = field_val {
+                    b.op("llvm.store").operand(v).operand(slot).build();
+                }
+                Ok(b.op("llvm.load").operand(slot).result(union_ir).build().iter().next().copied())
+            }
             Kind::Tuple(elems) => {
                 let ir = self.ir(lw, at, ty)?.ok_or_else(|| self.not_yet(at, "a tuple of no run-time value"))?;
                 let mut values = SmallVec::<[Value; 4]>::new();
@@ -768,6 +792,36 @@ impl<'a> FnCx<'a> {
                         .results(&[field_ir])
                         .build();
                     return Ok(res.iter().next().copied());
+                }
+                // Union field projection: every field aliases byte offset 0 of the union's storage.
+                if let Type::Nominal { entity, .. } = self.s.types.get(bty)
+                    && self.s.entities.get(*entity).kind == EntityKind::Union
+                {
+                    let Some(field_ir) = self.ir(lw, at, ty)? else {
+                        let _ = self.lower(lw, b, source, *base)?;
+                        return Ok(None);
+                    };
+                    if self.can_expr_ptr(*base) {
+                        let ptr = self.expr_ptr(lw, b, source, *base)?;
+                        self.locate(b, source, at);
+                        let Some(loaded) = b.op("llvm.load").operand(ptr).result(field_ir).build().iter().next().copied() else {
+                            return Ok(None);
+                        };
+                        return Ok(Some(self.emit_range_hint(b, ty, loaded)));
+                    }
+                    let uval = self
+                        .lower(lw, b, source, *base)?
+                        .ok_or_else(|| self.not_yet(at, "a union of no run-time value"))?;
+                    let union_ir = self
+                        .ir(lw, at, bty)?
+                        .ok_or_else(|| self.not_yet(at, "a union of no run-time value"))?;
+                    self.locate(b, source, at);
+                    let slot = self.alloc_local_ptr(b, union_ir)?;
+                    b.op("llvm.store").operand(uval).operand(slot).build();
+                    let Some(loaded) = b.op("llvm.load").operand(slot).result(field_ir).build().iter().next().copied() else {
+                        return Ok(None);
+                    };
+                    return Ok(Some(self.emit_range_hint(b, ty, loaded)));
                 }
                 let (entity, h, args) = self.record(bty).ok_or_else(|| self.not_yet(at, "a member of a value that is no struct"))?;
                 // a `()` field: no run-time value to read
@@ -2455,6 +2509,9 @@ impl<'a> FnCx<'a> {
             Kind::Field { base, name } => {
                 let bty = self.concrete(core.node(*base).ty);
                 let base_ptr = self.expr_ptr(lw, b, source, *base)?;
+                if matches!(self.s.types.get(bty), Type::Nominal { entity, .. } if self.s.entities.get(*entity).kind == EntityKind::Union) {
+                    return Ok(base_ptr);
+                }
                 if let Some((_, h, _)) = self.record(bty)
                     && self.transparent(h)
                 {
@@ -2673,6 +2730,7 @@ impl<'a> FnCx<'a> {
                 Kind::Struct(items) | Kind::Tuple(items) | Kind::Array(items) | Kind::Variant { payload: items, .. } => {
                     core.items(*items).iter().any(|&c| scan(core, c, target, depth + 1))
                 }
+                Kind::Union { value, .. } => scan(core, *value, target, depth + 1),
                 Kind::Block { stmts, value } => {
                     core.items(*stmts).iter().any(|&c| scan(core, c, target, depth + 1))
                         || value.is_some_and(|v| scan(core, v, target, depth + 1))

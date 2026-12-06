@@ -144,6 +144,11 @@ pub struct Sources {
     packages: AppendVec<PackageEntry>,
     /// Package name -> first package with that name (O(1) lookup).
     package_by_name: ConcurrentMap<String, PackageId>,
+    /// Cache for `Code.parse` synthetic fragments keyed by `(call_file, source_text)` so retries and loops
+    /// reuse the same `FileId` + quote body `NodeId`.
+    synthetic_code_cache: ConcurrentMap<(FileId, String), (FileId, crate::syntax::NodeId)>,
+    /// Serializes `stages.add_file()` + `self.files.push(...)` for synthetic files (e.g. `Code.parse`).
+    create_lock: std::sync::Mutex<()>,
 }
 
 impl Sources {
@@ -196,6 +201,53 @@ impl Sources {
             .unwrap_or_else(|| panic!("{package} was never added"));
         pkg.files.push(id);
         pkg.modules.entry(module).or_insert(id);
+    }
+
+    /// Looks up a previously parsed `Code.parse` synthetic fragment for `(call_file, src)`.
+    pub(crate) fn cached_synthetic_code(&self, call_file: FileId, src: &str) -> Option<(FileId, crate::syntax::NodeId)> {
+        self.synthetic_code_cache.get(&(call_file, src.to_owned())).map(|v| *v)
+    }
+
+    /// Atomically adds a pre-lexed, pre-parsed, pre-scoped synthetic source file (used by `Code.parse` at compile time).
+    /// Safe to call concurrently from parallel worker threads without touching package module tables.
+    pub(crate) fn add_synthetic_parsed(
+        &self,
+        stages: &crate::units::Stages,
+        call_file: FileId,
+        src_key: String,
+        body: crate::syntax::NodeId,
+        package: PackageId,
+        text: Arc<SourceManager>,
+        lexed: Arc<Tokens>,
+        tree: Tree,
+        scope: Scope,
+    ) -> (FileId, crate::syntax::NodeId) {
+        let _guard = self.create_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = self.synthetic_code_cache.get(&(call_file, src_key.clone())) {
+            return *existing;
+        }
+        let id = stages.add_file();
+        let lexed_cell = OnceLock::new();
+        let _ = lexed_cell.set(lexed);
+        let tree_cell = OnceLock::new();
+        let _ = tree_cell.set(tree);
+        let scope_cell = OnceLock::new();
+        let _ = scope_cell.set(scope);
+        let index = self.files.push(SourceFile {
+            package,
+            module: format!("<code_parse_{}>", id.index()),
+            text,
+            lexed: lexed_cell,
+            tree: tree_cell,
+            scope: scope_cell,
+            visible_modules_cache: OnceLock::new(),
+            exported_forms_g1: OnceLock::new(),
+            scan: OnceLock::new(),
+        });
+        assert_eq!(index, id.index(), "synthetic files and their units are added together");
+        stages.advance(stages.key(crate::units::UnitId::File(id), crate::units::FileStage::Imported));
+        self.synthetic_code_cache.insert((call_file, src_key), (id, body));
+        (id, body)
     }
 
     #[inline]

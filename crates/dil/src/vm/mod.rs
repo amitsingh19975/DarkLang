@@ -1398,6 +1398,24 @@ impl Vm {
         let ctx = built.ctx.clone();
         let mut module = built.module.clone();
         module.target = host_target().clone();
+        // Export built-in VM runtime symbols (malloc, realloc, free, memcpy, etc.) in O(1) so
+        // `memref-to-llvm` and heap-allocating stdlib containers (`Vec`, `Dict`, `String`) lower cleanly
+        // without the O(M^2) cost of exporting every previously loaded IR function.
+        let runtime_exports: Vec<(&str, Option<ffi::Signature>)> = runtime_table()
+            .into_iter()
+            .map(|(n, _, params, ret)| {
+                (
+                    n,
+                    Some(Signature {
+                        params,
+                        ret,
+                        variadic: false,
+                        abi: None,
+                    }),
+                )
+            })
+            .collect();
+        module.export_symbols(runtime_exports.iter().map(|(n, s)| (*n, s.clone())));
         let externs = self.externs(&ctx, &module)?;
         if self.inner.heap.checking() {
             run_passes(&ctx, &mut module, "check-indices")?;

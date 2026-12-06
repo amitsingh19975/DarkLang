@@ -20,7 +20,7 @@ fn name_bloom_bit(id: IdentifierId) -> u64 {
     1u64 << ((x >> 26) & 63)
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct Scope {
     /// Each name's entities in declaration order: one, or an overload set (functions only).
     names: FastMap<IdentifierId, SmallVec<[EntityId; 1]>>,

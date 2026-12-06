@@ -3972,3 +3972,371 @@ main :: fn() -> i64 {
 ";
     assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
 }
+
+/// Helper like `run` that also loads the `std` package (for `std.vec`, `std.dict`, `std.string`).
+fn run_with_std(src: &str, args: &[Value]) -> Result<Value, String> {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    let std_pkg = fe.add_package("std");
+    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .expect("the core library");
+    fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")))
+        .expect("the std library");
+    fe.set_workspace(Workspace::core(core));
+    let app = fe.add_package("app");
+    let file = fe.add_file(app, "main.dk", format!("use core.base\n{src}"));
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == file
+                && matches!(entity.kind, EntityKind::Function(_))
+                && entity.name.is_some_and(|n| fe.session.stores.identifiers().get(n) == "main")
+        })
+        .expect("a main");
+    let lowered = lower(&mut fe, &[main]);
+    let report = consumer.take();
+    let lowered = match lowered {
+        Ok(p) => p,
+        Err(e) => return Err(format!("{e}\n{report}")),
+    };
+    if !report.is_empty() {
+        return Err(report);
+    }
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&lowered.built).map_err(|e| format!("loads: {e}"))?;
+    vm.call(&lowered.roots[0].1, args)
+}
+
+#[test]
+fn all_dk_constructs_lower_and_run_at_comptime_on_dil_vm() {
+    let src = "\
+use core.ops
+use core.range
+use core.iter
+use core.option.{ Option }
+use core.slice.{ Slice }
+use core.str.{ str }
+use core.simd
+use core.dyn.{ Dyn }
+use core.ptr.{ Ptr }
+use core.reflection.{ sizeOf, alignOf }
+use core.syntax.{ Code, TokenStream }
+use core.loc.{ Loc }
+use core.schema.{ Schema, FieldSpec, fieldsOf, paramsOf }
+use std.vec.{ Vec }
+use std.dict.{ Dict }
+
+// 1. Control flow: while, for .., for ..=, labeled break with value, continue, match w/ guards & or-patterns, is, defer
+Shape :: enum {
+    empty,
+    circle(i64),
+    rect(i64, i64),
+}
+
+evalControlFlow :: fn() -> i64 {
+    acc := 0i64
+    // for .. and ..=
+    for i in 0i64..5 {
+        if i == 2 { continue }
+        acc += i
+    } // 0+1+3+4 = 8
+    for i in 1i64..=3 {
+        acc += i
+    } // +6 = 14
+
+    // labeled block break with value
+    found := outer@ {
+        j := 0i64
+        while j < 10 {
+            if j == 7 { break@outer j * 2 }
+            j += 1
+        }
+        break@outer 0
+    }
+    acc += found // +14 = 28
+
+    // match with payload enums, or-patterns, guards, `is`
+    shapes: [3]Shape = [.empty, .circle(5), .rect(3, 4)]
+    for idx in 0usize..3 {
+        s := shapes[idx]
+        if s is .empty {
+            acc += 1
+        }
+        v := match s {
+            .circle(r) if r > 3 => r * 2,
+            .rect(w, h) => w * h,
+            .empty | .circle(_) => 0,
+        }
+        acc += v
+    } // +1 + 10 + 12 = +23 => 51
+
+    // defer executes on return
+    acc += withDefer(4) // 4 + 10 = 14 => 65
+    return acc
+}
+
+withDefer :: fn(start: i64) -> i64 {
+    x := start
+    bumpDeferred(&x)
+    return x
+}
+
+bumpDeferred :: fn(x: inout i64) {
+    defer { x += 10 }
+}
+
+// 2. Types: union punning, arbitrary-width ints, Within, floats, SIMD, pointers, tuples, arrays
+Bits :: union {
+    u: u32,
+    f: f32,
+}
+
+makeUnion :: fn(bits: u32) -> Bits = Bits.{ u = bits }
+
+Small :: u32 within 1..=10
+
+evalTypesAndSimd :: fn() -> i64 {
+    // Union marshaling across comptime boundary + unsafe field read
+    u := makeUnion(0x3f80_0000u32) // 1.0f32
+    fval := unsafe { u.f }
+    total := 0i64
+    if fval > 0.5f && fval < 1.5f { total += 10 }
+
+    // Arbitrary-width ints & Within
+    tiny: i3 = 3
+    w: Small = 7
+    if tiny == 3i3 { total += 5 }
+    total += w.to(i64) // +7 => 22
+
+    // SIMD vector + mask reduction
+    v := i32x4.fromArray([10, 20, 30, 40])
+    m := v .> i32x4.splat(15)
+    if m.countOnes() == 3 { total += v.reduceAdd().to(i64) } // +100 => 122
+
+    // Unsafe pointer read & pointer arithmetic
+    buf: [2]i64 = [11, 9]
+    bufSlice: Slice(i64) = buf
+    unsafe {
+        p := bufSlice.asPtr()
+        total += p.read() + p.add(1).read()
+    } // +20 => 142
+
+    // Tuple + fixed array + slice
+    pair := (3i64, true)
+    if pair.1 { total += pair.0 } // +3 => 145
+    return total
+}
+
+// 3. Closures, generics, Dyn(Tr), extension methods, default/named args, #if, Vec & Dict at comptime!
+Adder :: trait {
+    add :: fn(inout self, n: i64)
+    val :: fn(self) -> i64
+}
+
+Boxed :: struct { v: i64 }
+extend Boxed: Adder {
+    add :: fn(inout self, n: i64) { self.v += n }
+    val :: fn(self) -> i64 = self.v
+}
+
+bumpDyn :: fn(a: inout Dyn(Adder), delta: i64 = 5) {
+    a.add(delta)
+}
+
+applyTwice :: fn(x: i64, f: fn(i64) -> i64) -> i64 = f(f(x))
+
+evalPolyAndStd :: fn() -> i64 {
+    // Closure capturing local
+    offset := 3i64
+    res := applyTwice(10, { $0 + offset }) // 16
+
+    // Dyn(Adder) with inout self + default & named arg
+    b := Boxed.{ v = 1 }
+    bumpDyn(&b)
+    bumpDyn(&b, delta = 4)
+    res += b.val() // +10 => 26
+
+    // #if conditional compilation
+    #if true {
+        res += 4 // => 30
+    } else {
+        res += 999
+    }
+
+    // std.vec.Vec at comptime (heap alloc + growth + indexing + drop!)
+    vec := Vec(i64).new()
+    for i in 1i64..=5 {
+        vec.push(i * 10)
+    }
+    for i in 0usize..vec.len() {
+        res += vec[i]
+    } // +150 => 180
+
+    // std.dict.Dict at comptime (hash table alloc + insert + get!)
+    map := Dict(i64, i64).new()
+    map.insert(1, 100)
+    map.insert(2, 200)
+    if match map.get(2) { .some(v) => v == 200, .none => false } {
+        res += 20 // => 200
+    }
+    return res
+}
+
+// 4. Metaprogramming on DIL VM: Code.parse, #code, Loc.{of,file,line,col}, TokenStream, Schema closures!
+Record :: struct {
+    a: i64,
+    drop_me: i64,
+    @private(file) secret: i64,
+}
+
+// Schema with closure callbacks (.filter, .map, .update) + .omitNamed + .rename running on DIL VM!
+Transformed :: struct {
+    ..fieldsOf(Record)
+        .filter({ $0.isPublic() })
+        .rename(\\.a, \"alpha\")
+        .omitNamed(\"drop_me\")
+        .map({ $0.withDefault(42i64) })
+}
+
+helperFn :: fn(first: i64, second: i64 = 7) -> i64 = first + second
+PARAM_COUNT :: paramsOf(helperFn).len()
+
+// Code.parse + #insert
+parseAdd :: fn.code() -> Code = Code.parse(\"19 + 23\")
+
+// TokenStream.lex + Loc.{of,file,line,col}
+evalSyntaxAndLoc :: fn() -> i64 {
+    ts := TokenStream.lex(\"x := 1 + 2\")
+    toks := ts.semanticTokens()
+    if toks.len() < 4 { return -1 }
+    sp := toks[0].span
+    loc := Loc.of(sp)
+    score := toks.len().to(i64)
+    if loc.line().to(u32) >= 1u32 && loc.col().to(u32) >= 1u32 && loc.file().len() > 0 {
+        score += 100
+    }
+    return score
+}
+
+CT_FLOW :: evalControlFlow()
+CT_TYPES :: evalTypesAndSimd()
+CT_UNION :: makeUnion(0x4000_0000u32) // 2.0f32 marshaled directly as top-level union const!
+CT_POLY :: evalPolyAndStd()
+CT_SYNTAX :: evalSyntaxAndLoc()
+
+main :: fn() -> i64 {
+    if CT_FLOW != 65 { return 1 }
+    if CT_TYPES != 145 { return 2 }
+    if unsafe { CT_UNION.u } != 0x4000_0000u32 { return 3 }
+    if CT_POLY != 200 { return 4 }
+    if CT_SYNTAX < 104 { return 5 }
+    if PARAM_COUNT != 2usize { return 6 }
+    // Spliced Transformed struct has single field `alpha: i64 = 42`
+    t := Transformed.{}
+    if t.alpha != 42 { return 7 }
+    // Code.parse spliced via #insert
+    parsed := #insert(parseAdd())
+    if parsed != 42 { return 8 }
+    if evalPolyAndStd() != 200 { return 10 }
+    if sizeOf(Transformed) != 8usize || alignOf(Transformed) != 8usize { return 9 }
+    return 0
+}
+";
+    assert_eq!(run_with_std(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn comptime_vm_performance_heavy_loops_and_macros() {
+    let src = "\
+use core.ops
+use core.range
+use core.str.{ str }
+use core.syntax.{ Code, TokenStream }
+use core.schema.{ Schema, FieldSpec, fieldsOf }
+
+// 1. Heavy numeric comptime loop: count primes up to 4000 (~550 primes)
+countPrimes :: fn(limit: i64) -> i64 {
+    count := 0i64
+    n := 2i64
+    while n <= limit {
+        isPrime := true
+        d := 2i64
+        while d * d <= n {
+            if n % d == 0 {
+                isPrime = false
+                break
+            }
+            d += 1
+        }
+        if isPrime { count += 1 }
+        n += 1
+    }
+    return count
+}
+
+// 2. Repeated TokenStream.lex loop on DIL VM
+lexLoop :: fn(iters: i64) -> i64 {
+    total := 0i64
+    i := 0i64
+    while i < iters {
+        ts := TokenStream.lex(\"alpha := beta * 2 + gamma - 1\")
+        total += ts.semanticTokens().len().to(i64)
+        i += 1
+    }
+    return total
+}
+
+// 3. Repeated Schema transforms with VM closure callbacks in a loop
+Row :: struct {
+    id: i64,
+    a: i64,
+    b: i64,
+    @private(file) hidden: i64,
+}
+
+schemaLoop :: fn(iters: i64) -> i64 {
+    total := 0i64
+    i := 0i64
+    while i < iters {
+        s := fieldsOf(Row)
+            .filter({ $0.isPublic() })
+            .omitNamed(\"id\")
+            .map({ $0.withDefault(i) })
+        total += s.len().to(i64)
+        i += 1
+    }
+    return total
+}
+
+// 4. Dynamic Code.parse macro
+makeExpr :: fn.code() -> Code = Code.parse(\"100 + 200 + 300\")
+
+PRIMES :: countPrimes(4000)
+LEX_TOKS :: lexLoop(100)
+SCHEMA_FIELDS :: schemaLoop(50)
+
+main :: fn() -> i64 {
+    if PRIMES != 550 { return 1 }
+    if LEX_TOKS < 500 { return 2 }
+    if SCHEMA_FIELDS != 100 { return 3 }
+    if #insert(makeExpr()) != 600 { return 4 }
+    return 0
+}
+";
+    let start = std::time::Instant::now();
+    let val = run(src, &[]).unwrap();
+    let elapsed = start.elapsed();
+    eprintln!(
+        "[perf] comptime_vm_performance_heavy_loops_and_macros: {:.2} ms",
+        elapsed.as_secs_f64() * 1000.0
+    );
+    assert_eq!(val, Value::Int(0));
+    assert!(
+        elapsed.as_secs() < 15,
+        "comptime VM heavy workload took too long: {elapsed:?}"
+    );
+}

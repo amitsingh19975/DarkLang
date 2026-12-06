@@ -193,6 +193,25 @@ impl<'a> FnCx<'a> {
                         let vals: SmallVec<[Value; 4]> = fields.into_iter().map(|(_, v)| v).collect();
                         Ok(Some(b.struct_make(ir, &vals)))
                     }
+                    (EntityKind::Union, Some(Header::Record(_)), CtValue::Union { bytes: raw, .. }) => {
+                        let layout = layout_for(self.s.rules, self.s.vm.context(), ir.ir())
+                            .ok_or_else(|| cant(self))?;
+                        let mut bytes = vec![0u8; layout.size as usize];
+                        let ncopy = bytes.len().min(raw.len());
+                        bytes[..ncopy].copy_from_slice(&raw[..ncopy]);
+                        let sym = lw.add_global(bytes, (layout.align as u32).clamp(1, 16), Vec::new());
+                        let ptr_ty = b.ptr();
+                        let ptr = b
+                            .op("llvm.mlir.addressof")
+                            .attr("global_name", Attr::sym(sym))
+                            .result(ptr_ty)
+                            .build()
+                            .iter()
+                            .next()
+                            .copied()
+                            .ok_or_else(|| cant(self))?;
+                        Ok(b.op("llvm.load").operand(ptr).result(ir).build().iter().next().copied())
+                    }
                     // an enum variant (payload-less or payload-bearing, such as `Option(T)`)
                     (EntityKind::Enum, Some(Header::Enum(_)), CtValue::Variant { ty: e, index }) if *e == entity => {
                         self.const_variant(lw, b, n, ty, *index, &[])
@@ -518,6 +537,11 @@ impl<'a> FnCx<'a> {
                             };
                             self.serialize_ct_into_bytes(lw, n, bytes, relocs, at + off as usize, fty, fv)?;
                         }
+                        Ok(())
+                    }
+                    (EntityKind::Union, Some(Header::Record(_)), CtValue::Union { bytes: raw, .. }) => {
+                        let ncopy = (layout.size as usize).min(raw.len());
+                        bytes[at..at + ncopy].copy_from_slice(&raw[..ncopy]);
                         Ok(())
                     }
                     (EntityKind::Enum, Some(Header::Enum(_)), CtValue::Variant { ty: e, index }) if *e == entity => {

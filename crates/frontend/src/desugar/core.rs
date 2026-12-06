@@ -306,6 +306,8 @@ pub enum Kind {
     Call { f: EntityId, args: CoreRange },
     /// A struct of its fields in declaration order (a `()` field is a `Unit`).
     Struct(CoreRange),
+    /// A union initialized via a single field `field = value` (stored at byte offset 0 of the union storage).
+    Union { field: IdentifierId, value: CoreId },
     Tuple(CoreRange),
     Array(CoreRange),
     /// Extracts element `index` from a `FixedArray(T, N)` (e.g. unpacking a `...arr` spread).

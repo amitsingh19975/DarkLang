@@ -228,6 +228,29 @@ pub(crate) fn write_value_for_host(
     Ok(out)
 }
 
+/// Calls a 1-argument DIL VM fat closure `(fn_ptr, env_ptr)` synchronously from inside a comptime host callback
+/// (used by `Schema.filter`, `Schema.map`, `Schema.update`).
+pub(crate) fn call_vm_closure_1(
+    s: &Session,
+    stages: &Stages,
+    fn_ptr: usize,
+    env_ptr: usize,
+    arg_ty: TypeId,
+    arg_val: &CtValue,
+    ret_ty: TypeId,
+) -> Result<CtValue, String> {
+    let vm = s.vm.vm();
+    let built = s.vm.host_built();
+    let sym = vm
+        .fn_name_at(fn_ptr)
+        .ok_or_else(|| format!("unknown comptime closure pointer {fn_ptr:#x}"))?;
+    let by_ptr = crate::lower::types::type_pass_by_ptr_with(s, stages, arg_ty, true);
+    let mut writer = Writer::new(s, stages, vm, built, true);
+    let vm_arg = writer.write_arg(arg_ty, arg_val, by_ptr)?;
+    let vm_out = vm.call(&sym, &[Value::Int(env_ptr as i64), vm_arg])?;
+    read_value_comptime(s, stages, vm, built, ret_ty, &vm_out)
+}
+
 fn read_value_mode(
     s: &Session,
     stages: &Stages,
@@ -597,6 +620,19 @@ impl<'a> Reader<'a> {
                     offset,
                 }))
             }
+            (Type::MemRef { elem }, _) => {
+                let (ptr, len) = pointer_and_length(v).ok_or_else(|| cant("not a memref descriptor"))?;
+                self.read_slice(elem, ptr, len)
+            }
+            (Type::Fn { .. }, Value::Struct(fields)) if fields.len() == 2 => {
+                let (Value::Int(fp), Value::Int(ep)) = (&fields[0], &fields[1]) else {
+                    return Err(cant("malformed function value"));
+                };
+                Ok(CtValue::VmFn { fn_ptr: *fp as u64 as usize, env_ptr: *ep as u64 as usize })
+            }
+            (Type::Fn { .. }, Value::Int(fp)) => {
+                Ok(CtValue::VmFn { fn_ptr: *fp as u64 as usize, env_ptr: 0 })
+            }
             (Type::Nominal { entity, args }, _) => {
                 // a `str` is its UTF-8 bytes
                 if is_str_type(self.s, ty, entity) {
@@ -731,6 +767,16 @@ impl<'a> Reader<'a> {
                                 Ok(CtValue::VariantOf { ty: entity, index, payload: ct_payload.into() })
                             }
                         }
+                    }
+                    (EntityKind::Union, Some(Header::Record(_))) => {
+                        let ir = self.ir_type(ty)?;
+                        let (size, _) = self.ir_layout(ir)?;
+                        let mut buf = vec![0u8; size];
+                        if size > 0 {
+                            // SAFETY: `buf` is a freshly allocated writable buffer of `size` bytes matching `ir`.
+                            unsafe { self.vm_store(buf.as_mut_ptr() as usize, ir, v)? };
+                        }
+                        Ok(CtValue::Union { ty, bytes: buf.into() })
                     }
                     _ => Err(cant("which can't come back from compile time yet")),
                 }
@@ -1661,6 +1707,32 @@ impl<'a> Writer<'a> {
                 Ok(Value::Struct(Arc::new(vals)))
             }
             (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Null)) => Ok(Value::Int(0)),
+            (Type::MemRef { elem }, _) => match v {
+                CtValue::Bytes(bs) if is_byte(self.s, elem) => self.write_bytes_memref(bs),
+                CtValue::Array(items) => {
+                    let eir = self.ir_type(elem)?;
+                    let (esize, ealign) = self.ir_layout(eir)?;
+                    if items.is_empty() {
+                        Ok(Self::make_memref_1d(ealign.max(1), 0))
+                    } else {
+                        let total = items
+                            .len()
+                            .checked_mul(esize)
+                            .ok_or_else(|| cant("memref byte size overflow"))?;
+                        let base = self.alloc_aligned(total, ealign)?;
+                        for (i, item) in items.iter().enumerate() {
+                            let ev = self.write(elem, item)?;
+                            // SAFETY: `base + i * esize` is within the aligned `total`-byte VM allocation.
+                            unsafe { self.vm_store(base + i * esize, eir, &ev)? };
+                        }
+                        Ok(Self::make_memref_1d(base, items.len()))
+                    }
+                }
+                _ => Err(cant("expected memref bytes or array")),
+            },
+            (Type::Fn { .. }, CtValue::VmFn { fn_ptr, env_ptr }) => {
+                Ok(Value::Struct(Arc::new(vec![Value::Int(*fn_ptr as i64), Value::Int(*env_ptr as i64)])))
+            }
             (Type::Nominal { entity, args }, _) => {
                 if is_str_type(self.s, ty, entity)
                     && let CtValue::Bytes(bs) = v
@@ -1858,6 +1930,18 @@ impl<'a> Writer<'a> {
                                 unsafe { self.vm_load(buf.as_ptr() as usize, ir) }
                             }
                         }
+                    }
+                    (EntityKind::Union, Some(Header::Record(_))) => {
+                        let CtValue::Union { bytes, .. } = v else {
+                            return Err(cant("expected union raw bytes"));
+                        };
+                        let ir = self.ir_type(ty)?;
+                        let (size, _) = self.ir_layout(ir)?;
+                        let mut buf = vec![0u8; size.max(1)];
+                        let copy_len = bytes.len().min(size);
+                        buf[..copy_len].copy_from_slice(&bytes[..copy_len]);
+                        // SAFETY: `buf` has at least `size` bytes matching `ir`.
+                        unsafe { self.vm_load(buf.as_ptr() as usize, ir) }
                     }
                     _ => Err(cant("unsupported nominal type")),
                 }

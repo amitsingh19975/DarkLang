@@ -485,6 +485,7 @@ impl<'a> Checker<'a> {
                             CtValue::Float(_) | CtValue::Float128(_) => self.default_type(super::DefaultType::Float),
                             CtValue::Int(_) => Ok(self.s.types.intern(Type::Int { bits: 64, lanes: 1, signed: true, scalable: false })),
                             CtValue::Bytes(_) => self.default_type(super::DefaultType::String),
+                            CtValue::Union { ty, .. } => Ok(ty),
                             _ => Ok(self.s.types.deferred()),
                         };
                         return match inferred {
@@ -796,7 +797,12 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        if !same_type_base {
+        if self.s.entities.get(owner).kind == EntityKind::Union {
+            if !same_type_base && given.len() != 1 {
+                self.report(n, Problem::Arguments("a union literal must initialize exactly one field".into()));
+                failed = true;
+            }
+        } else if !same_type_base {
             for f in rec_fields.iter() {
                 if f.compile_time || !self.field_visible(owner, f.visibility) {
                     continue;
