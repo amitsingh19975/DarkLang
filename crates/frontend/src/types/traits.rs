@@ -630,12 +630,7 @@ fn matching_extensions<'a>(
     h: &TraitHeader,
 ) -> Result<smallvec::SmallVec<[(smallvec::SmallVec<[CtValue; 2]>, &'a [(IdentifierId, EntityId)]); 4]>, Stop> {
     let s = f.s;
-    let mut files: smallvec::SmallVec<[crate::ids::FileId; 8]> = smallvec::smallvec![from];
-    if let Some(scope) = s.sources.get(from).scope.get() {
-        files.extend(scope.globs().iter().copied());
-        files.extend(scope.imported_modules().iter().copied());
-    }
-    files.extend(crate::names::scope::prelude_modules(&s.sources, from));
+    let mut files = crate::names::scope::visible_modules(&s.sources, from);
     if let Type::Nominal { entity, .. } = s.types.get(ty) {
         files.push(s.entities.get(*entity).file);
     }
@@ -689,12 +684,7 @@ fn matching_extensions<'a>(
 /// finds, read through a folder (waiting on headers).
 pub fn members_of(f: &mut Folder<'_>, from: crate::ids::FileId, ty: TypeId, name: Option<IdentifierId>) -> Result<Vec<(EntityId, Vec<CtValue>)>, Stop> {
     let s = f.s;
-    let mut files: smallvec::SmallVec<[crate::ids::FileId; 8]> = smallvec::smallvec![from];
-    if let Some(scope) = s.sources.get(from).scope.get() {
-        files.extend(scope.globs().iter().copied());
-        files.extend(scope.imported_modules().iter().copied());
-    }
-    files.extend(crate::names::scope::prelude_modules(&s.sources, from));
+    let mut files = crate::names::scope::visible_modules(&s.sources, from);
     if let Type::Nominal { entity, .. } = s.types.get(ty) {
         files.push(s.entities.get(*entity).file);
     }
@@ -1081,12 +1071,7 @@ pub fn view_coercions_of(
     }
     let want_method = if mutable { s.common.as_view_mut } else { s.common.as_view };
 
-    let mut files: smallvec::SmallVec<[crate::ids::FileId; 8]> = smallvec::smallvec![from];
-    if let Some(scope) = s.sources.get(from).scope.get() {
-        files.extend(scope.globs().iter().copied());
-        files.extend(scope.imported_modules().iter().copied());
-    }
-    files.extend(crate::names::scope::prelude_modules(&s.sources, from));
+    let mut files = crate::names::scope::visible_modules(&s.sources, from);
     if let Type::Nominal { entity, .. } = s.types.get(ty) {
         files.push(s.entities.get(*entity).file);
     }
@@ -1169,12 +1154,7 @@ pub fn inferred_assoc_of(
     }
     f.inferring_assocs.push((ty, name));
     let result = (|| -> Result<Option<CtValue>, Stop> {
-        let mut files: smallvec::SmallVec<[crate::ids::FileId; 8]> = smallvec::smallvec![from];
-        if let Some(scope) = s.sources.get(from).scope.get() {
-            files.extend(scope.globs().iter().copied());
-            files.extend(scope.imported_modules().iter().copied());
-        }
-        files.extend(crate::names::scope::prelude_modules(&s.sources, from));
+        let mut files = crate::names::scope::visible_modules(&s.sources, from);
         if let Type::Nominal { entity, .. } = s.types.get(ty) {
             files.push(s.entities.get(*entity).file);
         }
@@ -1310,6 +1290,9 @@ fn required_sig_inner(
                     }
                     let ty = tree.child(p, 3);
                     let ty = if tree.kind(ty) == K::WithMode { tree.child(ty, 0) } else { ty };
+                    if matches!(tree.kind(ty), K::Binder | K::Wildcard) {
+                        return Ok(None);
+                    }
                     match fold(f, ty)? {
                         Some(t) => params.push(t),
                         None => return Ok(None),
@@ -2528,24 +2511,7 @@ pub fn dyn_container_info(
         return Ok(None);
     };
     let (ty_entity, ty_args) = (*ty_entity, ty_args.clone());
-    let mut files: smallvec::SmallVec<[crate::ids::FileId; 4]> = smallvec::smallvec![from_file];
-    if let Some(scope) = s.sources.get(from_file).scope.get() {
-        for &g in scope.globs() {
-            if !files.contains(&g) {
-                files.push(g);
-            }
-        }
-        for &m in scope.imported_modules() {
-            if !files.contains(&m) {
-                files.push(m);
-            }
-        }
-    }
-    for m in crate::names::scope::prelude_modules(&s.sources, from_file) {
-        if !files.contains(&m) {
-            files.push(m);
-        }
-    }
+    let mut files = crate::names::scope::visible_modules(&s.sources, from_file);
     let def_file = s.entities.get(ty_entity).file;
     if !files.contains(&def_file) {
         files.push(def_file);

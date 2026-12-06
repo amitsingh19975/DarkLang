@@ -863,7 +863,7 @@ pub mod diganostic_error {
         };
         UnknownImport("E257", name: &str, module: &str) {
             msg: ["module " code(module) " has no name " code(name) " to import"]
-            , help: ["an import names something the module declares (its imports are its own: there is no re-export)"]
+            , help: ["an import names something the module declares or re-exports with " code("use.export")]
             , class: User
         };
         PrivateImport("E258", name: &str, module: &str, to: &str) {

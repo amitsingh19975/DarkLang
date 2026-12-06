@@ -151,6 +151,16 @@ impl Parser<'_> {
             self.rewrite_after_attrs(m);
             return;
         }
+        if self.at_word(self.w.use_)
+            && self.kind_at(self.pos + 1) == Tok::Dot
+            && self.glued(self.pos + 1)
+            && self.word_at(self.pos + 2) == Some(self.w.export)
+            && self.glued(self.pos + 2)
+        {
+            self.bump(); // `use`
+            self.use_export_tail(m);
+            return;
+        }
         if count == 1 && (self.at_end() || self.newline_before(self.pos) || self.at(Tok::Semi)) {
             self.finish(m, K::Directive);
             return;
@@ -262,11 +272,33 @@ impl Parser<'_> {
         {
             return self.use_syntax(m, at);
         }
+        if self.at(Tok::Dot)
+            && self.glued(self.pos)
+            && self.word_at(self.pos + 1) == Some(self.w.export)
+            && self.glued(self.pos + 1)
+        {
+            self.none();
+            return self.use_export_tail(m);
+        }
         if self.at(Tok::At) {
             self.value_attrs();
             self.none();
             return self.finish(m, K::Use);
         }
+        self.use_path_and_list();
+        self.finish(m, K::Use)
+    }
+
+    /// `[@private] use.export a.b`, `use.export .x.{ y, z }`: re-exports names (and extensions / `fn.ident` for globs).
+    fn use_export_tail(&mut self, m: Mark) -> NodeId {
+        self.bump(); // `.`
+        self.bump(); // `export`
+        self.use_path_and_list();
+        self.finish(m, K::UseExport)
+    }
+
+    /// Parses the target module/item path and optional `.{ a, b }` list shared by `use` and `use.export`.
+    fn use_path_and_list(&mut self) {
         let pm = self.mark();
         let mut list = false;
         if self.at(Tok::Dot) {
@@ -301,7 +333,6 @@ impl Parser<'_> {
         } else {
             self.none();
         }
-        self.finish(m, K::Use)
     }
 
     /// `use.syntax .syntax`, `use.syntax pkg.module` (section 6): the module's forms are active from here to the end of

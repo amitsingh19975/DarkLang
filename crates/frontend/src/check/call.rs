@@ -664,13 +664,7 @@ impl<'a> Checker<'a> {
         name: IdentifierId,
     ) -> Result<SmallVec<[(EntityId, EntityId, TypeId, usize); 2]>, Visit> {
         let s = self.s;
-        let mut files: SmallVec<[FileId; 4]> = SmallVec::new();
-        files.push(self.walk.file);
-        if let Some(scope) = s.sources.get(self.walk.file).scope.get() {
-            files.extend(scope.globs().iter().copied());
-            files.extend(scope.imported_modules().iter().copied());
-        }
-        files.extend(crate::names::scope::prelude_modules(&s.sources, self.walk.file));
+        let mut files = crate::names::scope::visible_modules(&s.sources, self.walk.file);
         files.push(s.entities.get(ty_entity).file);
         let mut out = SmallVec::new();
         let mut seen: SmallVec<[FileId; 4]> = SmallVec::new();
@@ -716,14 +710,7 @@ impl<'a> Checker<'a> {
             return Ok(hit.clone());
         }
         let s = self.s;
-        let mut files: SmallVec<[FileId; 4]> = SmallVec::new();
-        files.push(self.walk.file);
-        if let Some(scope) = s.sources.get(self.walk.file).scope.get() {
-            files.extend(scope.globs().iter().copied());
-            // a module imported by its items (`use core.fmt.{ Writer }`) or by name brings its extensions too
-            files.extend(scope.imported_modules().iter().copied());
-        }
-        files.extend(crate::names::scope::prelude_modules(&s.sources, self.walk.file));
+        let mut files = crate::names::scope::visible_modules(&s.sources, self.walk.file);
         if let Type::Nominal { entity, .. } = s.types.get(ty) {
             files.push(s.entities.get(*entity).file);
         }

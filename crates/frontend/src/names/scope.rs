@@ -1,6 +1,8 @@
-//! A module's scope (frontend-arch.md section 9, frontend-syntax.md section 6): its own names, and the modules whose
-//! names it sees through `use m` (a glob). A module is a file. Lookup reads the file's own names first, then its globs;
-//! what a module imports is its own (there is no re-export), so a glob sees only the other module's declarations.
+//! A module's scope (frontend-arch.md section 9, frontend-syntax.md section 6): its own names, the modules whose
+//! names it sees through `use m` (a glob), and the modules/items it re-exports via `[@private] use.export`.
+//! Lookup reads the file's own names first, then its globs, then automatic preludes; plain `use` imports stay
+//! file-private while `use.export` (public by default, or package-private with `@private`) forwards declarations,
+//! overload sets, extensions, and `fn.ident` resolvers transitively.
 
 use dark_lang_adt::map::FastMap;
 use dark_lang_common::index::Index;
@@ -26,6 +28,10 @@ pub struct Scope {
     name_bloom: u64,
     /// The modules of its `use m` lines, in order.
     globs: Vec<FileId>,
+    /// Modules re-exported via `[@private] use.export m`, with the re-export's visibility.
+    reexport_globs: Vec<(FileId, Visibility)>,
+    /// Selective items re-exported via `[@private] use.export m.{x}`, used for `fn.ident` forwarding.
+    reexported_items: SmallVec<[(FileId, IdentifierId, Visibility); 4]>,
     /// Automatic prelude files (`core.prelude`, `std.prelude`), searched only after the file's
     /// own declarations and explicit `use` globs (so local/explicit names always shadow preludes).
     preludes: Vec<FileId>,
@@ -63,6 +69,16 @@ impl Scope {
     #[inline]
     pub fn globs(&self) -> &[FileId] {
         &self.globs
+    }
+
+    #[inline]
+    pub fn reexport_globs(&self) -> &[(FileId, Visibility)] {
+        &self.reexport_globs
+    }
+
+    #[inline]
+    pub fn reexported_items(&self) -> &[(FileId, IdentifierId, Visibility)] {
+        &self.reexported_items
     }
 
     #[inline]
@@ -114,6 +130,31 @@ impl Scope {
     pub(crate) fn add_glob(&mut self, module: FileId) {
         if !self.globs.contains(&module) {
             self.globs.push(module);
+        }
+    }
+
+    pub(crate) fn add_reexport_glob(&mut self, module: FileId, vis: Visibility) {
+        if let Some((_, existing)) = self.reexport_globs.iter_mut().find(|(m, _)| *m == module) {
+            // Keep the wider visibility if re-exported twice (`Public` > `Package` > `File`).
+            if vis == Visibility::Public || *existing == Visibility::File {
+                *existing = vis;
+            }
+        } else {
+            self.reexport_globs.push((module, vis));
+        }
+    }
+
+    pub(crate) fn add_reexported_item(&mut self, module: FileId, item: IdentifierId, vis: Visibility) {
+        if let Some((_, _, existing)) = self
+            .reexported_items
+            .iter_mut()
+            .find(|(m, it, _)| *m == module && *it == item)
+        {
+            if vis == Visibility::Public || *existing == Visibility::File {
+                *existing = vis;
+            }
+        } else {
+            self.reexported_items.push((module, item, vis));
         }
     }
 
@@ -181,7 +222,7 @@ pub enum Lookup {
     Wait(FileId),
 }
 
-/// What a module offers under a name to another module: its declarations, never its imports.
+/// What a module offers under a name to another module: its declarations and its `use.export` re-exports.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Offered {
     Found(SmallVec<[EntityId; 1]>),
@@ -191,8 +232,85 @@ pub enum Offered {
     Wait,
 }
 
+#[inline]
+fn vis_allows(vis: Visibility, same_pkg: bool) -> bool {
+    match vis {
+        Visibility::Public => true,
+        Visibility::Package => same_pkg,
+        Visibility::File => false,
+    }
+}
+
+/// Expands `module` and every module it transitively re-exports (visible to `viewer`) into `out`,
+/// deduplicating with cycle safety.
+pub fn expand_reexports(
+    sources: &Sources,
+    module: FileId,
+    viewer: FileId,
+    out: &mut SmallVec<[FileId; 16]>,
+) {
+    if out.contains(&module) {
+        return;
+    }
+    out.push(module);
+    let Some(scope) = sources.get(module).scope.get() else {
+        return;
+    };
+    let same_pkg = sources.get(module).package == sources.get(viewer).package;
+    for &(target, vis) in scope.reexport_globs() {
+        if vis_allows(vis, same_pkg) {
+            expand_reexports(sources, target, viewer, out);
+        }
+    }
+}
+
+fn try_expand_reexports(
+    sources: &Sources,
+    module: FileId,
+    viewer: FileId,
+    out: &mut SmallVec<[FileId; 16]>,
+) -> Result<(), FileId> {
+    if out.contains(&module) {
+        return Ok(());
+    }
+    let Some(scope) = sources.get(module).scope.get() else {
+        return Err(module);
+    };
+    out.push(module);
+    let same_pkg = sources.get(module).package == sources.get(viewer).package;
+    for &(target, vis) in scope.reexport_globs() {
+        if vis_allows(vis, same_pkg) {
+            try_expand_reexports(sources, target, viewer, out)?;
+        }
+    }
+    Ok(())
+}
+
+/// All modules visible from `from` for extension, trait, coercion, and method discovery:
+/// `from` itself, its direct globs and imported modules (each expanded transitively through `use.export`),
+/// and its automatic preludes (expanded transitively through `use.export`).
+pub fn visible_modules(sources: &Sources, from: FileId) -> SmallVec<[FileId; 16]> {
+    let mut out = SmallVec::new();
+    out.push(from);
+    if let Some(scope) = sources.get(from).scope.get() {
+        for &g in scope.globs() {
+            expand_reexports(sources, g, from, &mut out);
+        }
+        for &m in scope.imported_modules() {
+            expand_reexports(sources, m, from, &mut out);
+        }
+    }
+    for m in prelude_modules(sources, from) {
+        if !out.contains(&m) {
+            out.push(m);
+        }
+    }
+    out
+}
+
 /// Every `fn.ident` patterned identifier resolver visible in `from`, in scope precedence order:
-/// `from`'s own declarations, explicit `use m.{x}` item imports, `use m` globs, and preludes (including their globs).
+/// `from`'s own declarations, explicit `use m.{x}` item imports, `use m` globs (including transitive `use.export`),
+/// and preludes (including their globs and transitive `use.export`).
 pub fn visible_ident_resolvers(
     sources: &Sources,
     entities: &Entities,
@@ -212,14 +330,42 @@ pub fn visible_ident_resolvers(
     };
     let push_item_imports = |sc: &Scope, out: &mut SmallVec<[EntityId; 8]>| -> Result<(), FileId> {
         for &(module, item) in sc.imported_items() {
-            let Some(mscope) = sources.get(module).scope.get() else {
-                return Err(module);
-            };
-            if mscope.ident_resolvers().is_empty() {
-                continue;
+            match offered_inner(sources, entities, module, item, from, false) {
+                Offered::Found(ids) => {
+                    for e in ids {
+                        push_if_visible(out, e);
+                    }
+                }
+                Offered::Wait => return Err(module),
+                Offered::Private(_) | Offered::Missing { .. } => {}
             }
-            for &e in mscope.get(item) {
+        }
+        Ok(())
+    };
+    let push_module_tree = |root: FileId, out: &mut SmallVec<[EntityId; 8]>| -> Result<(), FileId> {
+        let mut expanded: SmallVec<[FileId; 16]> = SmallVec::new();
+        try_expand_reexports(sources, root, from, &mut expanded)?;
+        for m in expanded {
+            let Some(mscope) = sources.get(m).scope.get() else {
+                return Err(m);
+            };
+            for &e in mscope.ident_resolvers() {
                 push_if_visible(out, e);
+            }
+            let same_pkg = sources.get(m).package == sources.get(from).package;
+            for &(target_mod, item, vis) in mscope.reexported_items() {
+                if !vis_allows(vis, same_pkg) {
+                    continue;
+                }
+                match offered_inner(sources, entities, target_mod, item, from, false) {
+                    Offered::Found(ids) => {
+                        for e in ids {
+                            push_if_visible(out, e);
+                        }
+                    }
+                    Offered::Wait => return Err(target_mod),
+                    Offered::Private(_) | Offered::Missing { .. } => {}
+                }
             }
         }
         Ok(())
@@ -231,12 +377,7 @@ pub fn visible_ident_resolvers(
     }
     push_item_imports(scope, &mut out)?;
     for &module in scope.globs() {
-        let Some(mscope) = sources.get(module).scope.get() else {
-            return Err(module);
-        };
-        for &e in mscope.ident_resolvers() {
-            push_if_visible(&mut out, e);
-        }
+        push_module_tree(module, &mut out)?;
     }
     for &prelude in scope.preludes() {
         let Some(pscope) = sources.get(prelude).scope.get() else {
@@ -247,12 +388,7 @@ pub fn visible_ident_resolvers(
         }
         push_item_imports(pscope, &mut out)?;
         for &module in pscope.globs() {
-            let Some(mscope) = sources.get(module).scope.get() else {
-                return Err(module);
-            };
-            for &e in mscope.ident_resolvers() {
-                push_if_visible(&mut out, e);
-            }
+            push_module_tree(module, &mut out)?;
         }
     }
     Ok(out)
@@ -339,21 +475,17 @@ pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: Fil
     Lookup::Found(found.into_iter().collect())
 }
 
-/// Expands a file's automatic preludes into the underlying modules they import (for extension/operator lookup).
+/// Expands a file's automatic preludes into the underlying modules they import (and transitively re-export).
 pub fn prelude_modules(sources: &Sources, from: FileId) -> SmallVec<[FileId; 16]> {
     let mut out = SmallVec::new();
     let Some(scope) = sources.get(from).scope.get() else {
         return out;
     };
     for &prelude in scope.preludes() {
-        if !out.contains(&prelude) {
-            out.push(prelude);
-        }
+        expand_reexports(sources, prelude, from, &mut out);
         if let Some(pscope) = sources.get(prelude).scope.get() {
             for &m in pscope.globs().iter().chain(pscope.imported_modules().iter()) {
-                if !out.contains(&m) {
-                    out.push(m);
-                }
+                expand_reexports(sources, m, from, &mut out);
             }
         }
     }
@@ -394,8 +526,10 @@ fn lookup_in_prelude(
     let mut others: SmallVec<[FileId; 2]> = SmallVec::new();
     for &module in pscope.globs() {
         match offered_inner(sources, entities, module, name, from, false) {
-            Offered::Found(ids) => match &hit {
+            Offered::Found(ids) => match &mut hit {
                 None => hit = Some((module, ids)),
+                Some((_, prev)) if ids.iter().all(|id| prev.contains(id)) => {}
+                Some((_, prev)) if prev.iter().all(|id| ids.contains(id)) => *prev = ids,
                 Some(_) => others.push(module),
             },
             Offered::Wait => return Lookup::Wait(module),
@@ -446,8 +580,11 @@ fn lookup_inner(
         // Never compute per-glob edit-distance suggestions here: a miss in one glob is normal when
         // another glob declares the name.
         match offered_inner(sources, entities, module, name, from, false) {
-            Offered::Found(ids) => match &hit {
+            Offered::Found(ids) => match &mut hit {
                 None => hit = Some((module, ids)),
+                // Diamond re-export (e.g. `use .facade` + `use .sub`): identical/subset entity set is not ambiguous.
+                Some((_, prev)) if ids.iter().all(|id| prev.contains(id)) => {}
+                Some((_, prev)) if prev.iter().all(|id| ids.contains(id)) => *prev = ids,
                 Some(_) => others.push(module),
             },
             Offered::Wait => return Lookup::Wait(module),
@@ -492,27 +629,25 @@ fn lookup_inner(
             let suggestion = if want_suggestion {
                 let ids = sources.lexed(from).value_store.identifiers();
                 let mut names: Vec<IdentifierId> = scope.names().collect();
+                let mut seen_mods: SmallVec<[FileId; 16]> = SmallVec::new();
                 for &module in scope.globs() {
+                    expand_reexports(sources, module, from, &mut seen_mods);
+                }
+                for &prelude in scope.preludes() {
+                    if let Some(pscope) = sources.get(prelude).scope.get() {
+                        names.extend(pscope.names());
+                        for &module in pscope.globs() {
+                            expand_reexports(sources, module, from, &mut seen_mods);
+                        }
+                    }
+                }
+                for module in seen_mods {
                     if let Some(glob) = sources.get(module).scope.get() {
                         names.extend(glob.names().filter(|&n| {
                             glob.get(n)
                                 .iter()
                                 .any(|&e| visible(sources, entities, e, from))
                         }));
-                    }
-                }
-                for &prelude in scope.preludes() {
-                    if let Some(pscope) = sources.get(prelude).scope.get() {
-                        names.extend(pscope.names());
-                        for &module in pscope.globs() {
-                            if let Some(glob) = sources.get(module).scope.get() {
-                                names.extend(glob.names().filter(|&n| {
-                                    glob.get(n)
-                                        .iter()
-                                        .any(|&e| visible(sources, entities, e, from))
-                                }));
-                            }
-                        }
                     }
                 }
                 suggest(ids.get(name), names.iter().map(|&n| ids.get(n)))
@@ -554,36 +689,126 @@ fn offered_inner(
     to: FileId,
     want_suggestion: bool,
 ) -> Offered {
+    let mut visited: SmallVec<[FileId; 8]> = SmallVec::new();
+    offered_visited(sources, entities, module, name, to, want_suggestion, &mut visited)
+}
+
+fn offered_visited(
+    sources: &Sources,
+    entities: &Entities,
+    module: FileId,
+    name: IdentifierId,
+    to: FileId,
+    want_suggestion: bool,
+    visited: &mut SmallVec<[FileId; 8]>,
+) -> Offered {
+    if visited.contains(&module) {
+        return Offered::Missing { suggestion: None };
+    }
+    visited.push(module);
     let Some(scope) = sources.get(module).scope.get() else {
         return Offered::Wait;
     };
+    let same_pkg = sources.get(module).package == sources.get(to).package;
+    let mut saw_private: Option<Visibility> = None;
+
+    // 1. Declarations and selective `use.export` / public alias items in `module`.
     let all = scope.get(name);
     if !all.is_empty() {
-        let same_pkg = sources.get(module).package == sources.get(to).package;
-        let found: SmallVec<[EntityId; 1]> = all
-            .iter()
-            .copied()
-            .filter(|&e| entities.get(e).visible_from(same_pkg))
-            .collect();
+        let mut found: SmallVec<[EntityId; 1]> = SmallVec::new();
+        for &e in all {
+            let ent = entities.get(e);
+            if !ent.visible_from(same_pkg) {
+                if !matches!(ent.kind, EntityKind::Import(_)) || ent.visibility == Visibility::Package {
+                    saw_private.get_or_insert(ent.visibility);
+                }
+                continue;
+            }
+            match ent.kind {
+                EntityKind::Import(Import::Item { from: target_mod, item: target_item }) => {
+                    match offered_visited(sources, entities, target_mod, target_item, to, false, visited) {
+                        Offered::Found(targets) => {
+                            for t in targets {
+                                if !found.contains(&t) {
+                                    found.push(t);
+                                }
+                            }
+                        }
+                        Offered::Wait => return Offered::Wait,
+                        Offered::Private(v) => {
+                            saw_private.get_or_insert(v);
+                        }
+                        Offered::Missing { .. } => {}
+                    }
+                }
+                _ => {
+                    if !found.contains(&e) {
+                        found.push(e);
+                    }
+                }
+            }
+        }
         if !found.is_empty() {
             return Offered::Found(found);
         }
-        if let Some(&e) = all
-            .iter()
-            .find(|&&e| !matches!(entities.get(e).kind, EntityKind::Import(_)))
-        {
-            return Offered::Private(entities.get(e).visibility);
+    }
+
+    // 2. Glob re-exports (`[@private] use.export other_mod`), merging overloadable items across modules.
+    if !scope.reexport_globs().is_empty() {
+        let mut re_found: SmallVec<[EntityId; 1]> = SmallVec::new();
+        for &(target_mod, vis) in scope.reexport_globs() {
+            if !vis_allows(vis, same_pkg) {
+                if vis == Visibility::Package {
+                    let mut probe_visited = visited.clone();
+                    if matches!(
+                        offered_visited(sources, entities, target_mod, name, module, false, &mut probe_visited),
+                        Offered::Found(_)
+                    ) {
+                        saw_private.get_or_insert(Visibility::Package);
+                    }
+                }
+                continue;
+            }
+            match offered_visited(sources, entities, target_mod, name, to, false, visited) {
+                Offered::Found(targets) => {
+                    for t in targets {
+                        if !re_found.contains(&t) {
+                            re_found.push(t);
+                        }
+                    }
+                }
+                Offered::Wait => return Offered::Wait,
+                Offered::Private(v) => {
+                    saw_private.get_or_insert(v);
+                }
+                Offered::Missing { .. } => {}
+            }
+        }
+        if !re_found.is_empty() {
+            return Offered::Found(re_found);
         }
     }
+
+    if let Some(vis) = saw_private {
+        return Offered::Private(vis);
+    }
+
     let suggestion = if want_suggestion {
         let ids = sources.lexed(module).value_store.identifiers();
-        let names = scope.names().filter(|&n| {
-            scope
-                .get(n)
-                .iter()
-                .any(|&e| visible(sources, entities, e, to))
-        });
-        suggest(ids.get(name), names.map(|n| ids.get(n)))
+        let mut mods: SmallVec<[FileId; 16]> = SmallVec::new();
+        expand_reexports(sources, module, to, &mut mods);
+        let mut cand_names: Vec<IdentifierId> = Vec::new();
+        for m in mods {
+            if let Some(mscope) = sources.get(m).scope.get() {
+                let m_same_pkg = sources.get(m).package == sources.get(to).package;
+                for n in mscope.names() {
+                    if mscope.get(n).iter().any(|&e| entities.get(e).visible_from(m_same_pkg)) {
+                        cand_names.push(n);
+                    }
+                }
+            }
+        }
+        suggest(ids.get(name), cand_names.iter().map(|&n| ids.get(n)))
     } else {
         None
     };

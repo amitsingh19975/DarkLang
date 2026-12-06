@@ -1076,3 +1076,82 @@ main :: fn() -> i64 {
     assert_eq!(vm.call(&lowered.roots[0].1, &[]), Ok(Value::Int(751)));
     assert!(vm.leak_report().is_clean(), "{}", vm.leak_report().render());
 }
+
+#[test]
+fn use_export_forwards_types_extensions_operators_and_ident_resolvers_end_to_end() {
+    let lib_types = "\
+Point :: struct { x: i64, y: i64 }
+";
+    let lib_ext = "\
+use .types.{ Point }
+
+extend Point {
+    sum :: fn(self) -> i64 = self.x + self.y
+}
+
++ :: fn.op(a: Point, b: Point) -> Point = Point.{ x = a.x + b.x, y = a.y + b.y }
+
+scaledInt :: fn.ident(\"k\", $n: usize) -> type where n >= 1 && n <= 64 = SInt(n)
+";
+    let lib_internal = "\
+secretFactor :: fn() -> i64 = 7
+";
+    let lib_facade = "\
+use.export .types
+use.export .ext
+@private use.export .internal
+";
+    let lib_peer = "\
+use .facade
+
+peerBonus :: fn() -> i64 = secretFactor()
+";
+    let app_main = "\
+use mylib.facade
+use mylib.peer.{ peerBonus }
+
+main :: fn() -> i64 {
+    p1 := Point.{ x = 10, y = 20 }
+    p2 := Point.{ x = 3, y = 4 }
+    p3 := p1 + p2
+    v: k32 = 5
+    return p3.sum() + v.to(i64) + peerBonus()
+}
+";
+    assert_eq!(
+        run_packages(&[
+            (
+                "mylib",
+                &[
+                    ("types.dk", lib_types),
+                    ("ext.dk", lib_ext),
+                    ("internal.dk", lib_internal),
+                    ("facade.dk", lib_facade),
+                    ("peer.dk", lib_peer),
+                ],
+            ),
+            ("app", &[("main.dk", app_main)]),
+        ]),
+        Ok(Value::Int(49)) // (13 + 24) + 5 + 7 = 49
+    );
+
+    // External package cannot call `secretFactor()` re-exported via `@private use.export .internal`.
+    let bad_app = "\
+use mylib.facade
+
+main :: fn() -> i64 = secretFactor()
+";
+    let rep = check_packages(&[
+        (
+            "mylib",
+            &[
+                ("types.dk", lib_types),
+                ("ext.dk", lib_ext),
+                ("internal.dk", lib_internal),
+                ("facade.dk", lib_facade),
+            ],
+        ),
+        ("app", &[("main.dk", bad_app)]),
+    ]);
+    assert!(rep.contains("E259"), "expected E259 for @private use.export from external package:\n{rep}");
+}

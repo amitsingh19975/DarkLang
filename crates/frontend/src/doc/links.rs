@@ -218,11 +218,13 @@ fn filter_overloads(
 
 fn follow_import(session: &Session, mut e: EntityId) -> Option<EntityId> {
     for _ in 0..8 {
-        match session.entities.get(e).kind {
+        let ent = session.entities.get(e);
+        match ent.kind {
             EntityKind::Import(Import::Item { from, item }) => {
-                let scope = session.sources.get(from).scope.get()?;
-                let list = scope.get(item);
-                e = *list.first()?;
+                match crate::names::scope::offered(&session.sources, &session.entities, from, item, ent.file) {
+                    crate::names::scope::Offered::Found(list) => e = *list.first()?,
+                    _ => return None,
+                }
             }
             EntityKind::Import(Import::Unresolved) => return None,
             _ => return Some(e),
@@ -652,28 +654,11 @@ fn is_known_form(session: &Session, file: FileId, word: &str) -> bool {
 }
 
 fn visible_files(session: &Session, from: FileId, extra: Option<FileId>) -> Vec<FileId> {
-    let mut out = vec![from];
+    let mut out: Vec<FileId> = crate::names::scope::visible_modules(&session.sources, from).into_iter().collect();
     if let Some(e) = extra
         && !out.contains(&e)
     {
         out.push(e);
-    }
-    if let Some(scope) = session.sources.get(from).scope.get() {
-        for &g in scope.globs() {
-            if !out.contains(&g) {
-                out.push(g);
-            }
-        }
-        for &m in scope.imported_modules() {
-            if !out.contains(&m) {
-                out.push(m);
-            }
-        }
-    }
-    for m in crate::names::scope::prelude_modules(&session.sources, from) {
-        if !out.contains(&m) {
-            out.push(m);
-        }
     }
     out
 }

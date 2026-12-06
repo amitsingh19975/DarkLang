@@ -429,7 +429,7 @@ impl<'a> Checker<'a> {
         }
         let Some(last) = t.nodes(n).last() else { return Ok(None) };
         match t.kind(last) {
-            K::Discard | K::Var | K::Const | K::Assign | K::Use | K::UseSyntax | K::Extend => Ok(None),
+            K::Discard | K::Var | K::Const | K::Assign | K::Use | K::UseSyntax | K::UseExport | K::Extend => Ok(None),
             _ => self.value(last).map(Some),
         }
     }
@@ -542,7 +542,7 @@ impl<'a> Checker<'a> {
         for b in bodies {
             let tail = if self.tree.kind(b) == K::Block {
                 match self.tree.nodes(b).last() {
-                    Some(last) if !matches!(self.tree.kind(last), K::Discard | K::Var | K::Const | K::Assign | K::Use | K::UseSyntax | K::Extend) => last,
+                    Some(last) if !matches!(self.tree.kind(last), K::Discard | K::Var | K::Const | K::Assign | K::Use | K::UseSyntax | K::UseExport | K::Extend) => last,
                     _ => return ty == self.unit(),
                 }
             } else {

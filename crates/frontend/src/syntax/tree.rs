@@ -224,6 +224,8 @@ node_kinds! {
     UseList,
     /// `use.syntax .syntax`, `use.syntax pkg.module`: (path). Activates the module's forms; binds no names.
     UseSyntax,
+    /// `[@private] use.export a.b`, `use.export .x.{ y, z }`: (attrs | None, path, `UseList` | None).
+    UseExport,
     /// `fn(...) -> R where c { body }`: (variant | None, `Params`, result | None, where | None, body | None).
     Fn,
     Params,

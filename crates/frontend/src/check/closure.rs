@@ -769,7 +769,7 @@ impl<'a> Checker<'a> {
         };
         if matches!(
             self.tree.kind(last),
-            K::Discard | K::Var | K::Const | K::Assign | K::Use | K::UseSyntax | K::Extend
+            K::Discard | K::Var | K::Const | K::Assign | K::Use | K::UseSyntax | K::UseExport | K::Extend
         ) {
             return ty == self.unit() || ty == self.s.types.error();
         }

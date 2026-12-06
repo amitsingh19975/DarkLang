@@ -262,6 +262,80 @@ fn an_import_clashing_with_a_declaration_is_declared_twice() {
     assert_eq!(codes(&report), ["E255"], "{report}");
 }
 
+#[test]
+fn use_export_glob_selective_transitive_diamond_and_cycle() {
+    let (fe, files, report) = declared(&[
+        (
+            "lib",
+            &[
+                ("leaf.dk", "Leaf :: struct { }\nright :: 1\n@private pkgOnly :: 2\n@private(file) fileOnly :: 3\n"),
+                ("mid.dk", "use.export .leaf\nMid :: struct { }\n"),
+                ("sel.dk", "use.export .leaf.{ Leaf }\nuse.export .mid.Mid\n"),
+                ("facade.dk", "use.export .mid\n@private use.export .internal\n"),
+                ("internal.dk", "Internal :: struct { }\n"),
+                ("sibling.dk", "use .facade\n"),
+                ("cyc_a.dk", "use.export .cyc_b\nfromA :: 1\n"),
+                ("cyc_b.dk", "use.export .cyc_a\nfromB :: 2\n"),
+            ],
+        ),
+        (
+            "app",
+            &[
+                // Diamond import: both `lib.facade` and `lib.leaf` expose `Leaf` (same entity -> not ambiguous)
+                ("main.dk", "use lib.facade\nuse lib.leaf\nuse lib.sel.{ Leaf, Mid }\nuse lib.cyc_a\n"),
+            ],
+        ),
+    ]);
+    assert!(report.is_empty(), "{report}");
+    let leaf = files[0][0];
+    let mid = files[0][1];
+    let internal = files[0][4];
+    let sibling = files[0][5];
+    let cyc_a = files[0][6];
+    let cyc_b = files[0][7];
+    let app_main = files[1][0];
+
+    // Transitive glob + diamond re-export resolves cleanly to the original entity.
+    assert_eq!(fe.session.entities.get(one(&fe, app_main, "Leaf")).file, leaf);
+    assert_eq!(fe.session.entities.get(one(&fe, app_main, "Mid")).file, mid);
+    assert_eq!(fe.session.entities.get(one(&fe, app_main, "right")).file, leaf);
+
+    // `@private use.export` is visible inside the same package (`sibling`), hidden across packages (`app_main`).
+    assert_eq!(fe.session.entities.get(one(&fe, sibling, "Internal")).file, internal);
+    assert!(matches!(find(&fe, app_main, "Internal"), Lookup::Missing { .. }));
+    // `@private` and `@private(file)` items in `leaf` never leak through public `use.export` to `app`.
+    assert!(matches!(find(&fe, app_main, "pkgOnly"), Lookup::Missing { .. }));
+    assert!(matches!(find(&fe, app_main, "fileOnly"), Lookup::Missing { .. }));
+    // Mutual `use.export` cycle terminates and exposes both sides.
+    assert_eq!(fe.session.entities.get(one(&fe, app_main, "fromA")).file, cyc_a);
+    assert_eq!(fe.session.entities.get(one(&fe, app_main, "fromB")).file, cyc_b);
+}
+
+#[test]
+fn use_export_visibility_and_suggestions() {
+    let (_, _, report) = declared(&[
+        (
+            "lib",
+            &[
+                ("secret.dk", "@private hidden :: 1\nopen :: 2\n"),
+                // Publicly re-exporting a `@private` item must fail with E258 + `@private use.export` fix-it.
+                ("bad.dk", "use.export .secret.{ hidden }\n"),
+                ("good.dk", "@private use.export .secret.{ hidden }\nuse.export .secret.{ open }\n"),
+            ],
+        ),
+        (
+            "app",
+            &[
+                // External package cannot import a `@private use.export` item, and typo suggests re-exported `open`.
+                ("main.dk", "use lib.good.{ hidden, opne }\n"),
+            ],
+        ),
+    ]);
+    assert_eq!(codes(&report), ["E258", "E258", "E257"], "{report}");
+    assert!(report.contains("@private use.export"), "expected @private use.export help:\n{report}");
+    assert!(report.contains("did you mean `open`?"), "expected suggestion through re-export:\n{report}");
+}
+
 // MARK: Libraries
 
 #[test]

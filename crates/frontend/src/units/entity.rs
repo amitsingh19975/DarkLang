@@ -106,14 +106,20 @@ pub struct Entity {
 
 impl Entity {
     /// Whether another module may name it (`use`, a glob), `same_package` saying whether that module is in its
-    /// package: an import never, since there is no re-export.
+    /// package: `Import::Item` is visible when re-exported (`use.export` or public alias), while plain `use`
+    /// imports (`Visibility::File`), compiler bindings, and module aliases stay private.
     pub fn visible_from(&self, same_package: bool) -> bool {
-        !matches!(self.kind, EntityKind::Import(_))
-            && match self.visibility {
-                Visibility::Public => true,
-                Visibility::Package => same_package,
-                Visibility::File => false,
-            }
+        if matches!(
+            self.kind,
+            EntityKind::Import(Import::Compiler | Import::Module(_) | Import::Unresolved)
+        ) {
+            return false;
+        }
+        match self.visibility {
+            Visibility::Public => true,
+            Visibility::Package => same_package,
+            Visibility::File => false,
+        }
     }
 }
 

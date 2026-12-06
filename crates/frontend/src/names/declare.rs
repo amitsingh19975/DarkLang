@@ -25,12 +25,13 @@ use crate::source::Sources;
 use crate::syntax::{NodeId, NodeKind as K, Tok, Tokens, Tree};
 use crate::units::entity::{Entity, EntityKind, Flavour, Import, Visibility};
 
-/// An item import to check once its module is declared: the entity, the item's name token, and the module's path as
-/// written (for messages).
+/// An item import to check once its module is declared: the entity, the item's name token, the module's path as
+/// written (for messages), and the `use.export` statement start token when this item is a re-export.
 pub struct ImportCheck {
     pub entity: EntityId,
     pub at: TokenIndex,
     pub module: String,
+    pub reexport_at: Option<TokenIndex>,
 }
 
 /// What declaring a file gives: its scope, the item imports to check, and its declarations' compiler bindings
@@ -179,6 +180,7 @@ impl Declarer<'_> {
                 self.scope.add_extension(ext, members);
             }
             K::Use => self.use_line(n, make),
+            K::UseExport => self.use_export_line(n, make),
             _ => {}
         }
     }
@@ -227,7 +229,9 @@ impl Declarer<'_> {
         if let EntityKind::Import(Import::Item { .. }) = kind
             && let Some((at, module)) = self.item_of(self.tree.child(n, 3))
         {
-            self.checks.push(ImportCheck { entity: id, at, module });
+            let reexport_at = (visibility == Visibility::Public)
+                .then(|| self.tree.span(n).start_index());
+            self.checks.push(ImportCheck { entity: id, at, module, reexport_at });
         }
     }
 
@@ -351,24 +355,48 @@ impl Declarer<'_> {
 
     /// `use m` (a glob), `use m.x` and `use m.{x, y}` (items).
     fn use_line(&mut self, n: NodeId, make: &mut impl FnMut(Entity) -> EntityId) {
-        let Some(path) = self.path(self.tree.child(n, 0)) else {
+        let path_node = self.tree.child(n, 0);
+        let list = self.tree.child(n, 1);
+        self.use_resolved(path_node, list, Visibility::File, None, make);
+    }
+
+    /// `[@private] use.export m`, `use.export m.x`, and `use.export m.{x, y}`: imports locally and re-exports.
+    fn use_export_line(&mut self, n: NodeId, make: &mut impl FnMut(Entity) -> EntityId) {
+        let (attrs, path_node, list) = self.tree.children3(n);
+        let vis = self.visibility(attrs);
+        let reexport_at = (vis != Visibility::File).then(|| self.tree.span(n).start_index());
+        self.use_resolved(path_node, list, vis, reexport_at, make);
+    }
+
+    fn use_resolved(
+        &mut self,
+        path_node: NodeId,
+        list: NodeId,
+        vis: Visibility,
+        reexport_at: Option<TokenIndex>,
+        make: &mut impl FnMut(Entity) -> EntityId,
+    ) {
+        let Some(path) = self.path(path_node) else {
             return;
         };
-        let list = self.tree.child(n, 1);
         let (target, module) = self.resolve(&path, self.tree.kind(list) == K::UseList);
         match target {
             Target::Unresolved => {}
             Target::Module(m) if self.tree.kind(list) == K::UseList => {
                 for item in self.tree.nodes(list) {
                     if let Some((name, at)) = self.ident(item) {
-                        self.import_item(item, m, name, at, &module, make);
+                        self.import_item(item, m, name, at, &module, vis, reexport_at, make);
                     }
                 }
             }
-            Target::Module(m) => self.scope.add_glob(m),
+            Target::Module(m) => {
+                self.scope.add_glob(m);
+                if vis != Visibility::File {
+                    self.scope.add_reexport_glob(m, vis);
+                }
+            }
             Target::Item(m, name, at) => {
-                let node = self.tree.child(n, 0);
-                self.import_item(node, m, name, at, &module, make);
+                self.import_item(path_node, m, name, at, &module, vis, reexport_at, make);
             }
         }
     }
@@ -380,6 +408,8 @@ impl Declarer<'_> {
         item: IdentifierId,
         at: TokenIndex,
         module: &str,
+        vis: Visibility,
+        reexport_at: Option<TokenIndex>,
         make: &mut impl FnMut(Entity) -> EntityId,
     ) {
         let kind = EntityKind::Import(Import::Item { from, item });
@@ -388,14 +418,18 @@ impl Declarer<'_> {
             name: Some(item),
             file: self.file,
             node,
-            visibility: Visibility::File,
+            visibility: vis,
             owner: None,
         });
         self.bind(item, at, id, kind);
+        if vis != Visibility::File {
+            self.scope.add_reexported_item(from, item, vis);
+        }
         self.checks.push(ImportCheck {
             entity: id,
             at,
             module: module.to_string(),
+            reexport_at,
         });
     }
 

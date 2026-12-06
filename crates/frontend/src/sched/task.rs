@@ -259,15 +259,30 @@ impl DeclareTask {
 
         let checks = self.checks.as_deref().expect("declared");
         let mut wait: SmallVec<[Key; 4]> = SmallVec::new();
+        let mut queue: SmallVec<[FileId; 16]> = SmallVec::new();
+        let mut seen: SmallVec<[FileId; 16]> = SmallVec::new();
+        seen.push(self.file);
         for check in checks {
-            if let EntityKind::Import(Import::Item { from, .. }) = s.entities.get(check.entity).kind {
-                let key = cx.stages().key(UnitId::File(from), FileStage::Declared);
-                if cx.need(key) == Need::Wait && !wait.contains(&key) {
-                    wait.push(key);
-                }
+            if let EntityKind::Import(Import::Item { from, .. }) = s.entities.get(check.entity).kind
+                && !seen.contains(&from)
+            {
+                seen.push(from);
+                queue.push(from);
             }
         }
         if let Some(scope) = s.sources.get(self.file).scope.get() {
+            for &g in scope.globs() {
+                if !seen.contains(&g) {
+                    seen.push(g);
+                    queue.push(g);
+                }
+            }
+            for &(m, _) in scope.reexport_globs() {
+                if !seen.contains(&m) {
+                    seen.push(m);
+                    queue.push(m);
+                }
+            }
             for &prelude in scope.preludes() {
                 let pkey = cx.stages().key(UnitId::File(prelude), FileStage::Declared);
                 if cx.need(pkey) == Need::Wait {
@@ -278,10 +293,36 @@ impl DeclareTask {
                 }
                 if let Some(pscope) = s.sources.get(prelude).scope.get() {
                     for &m in pscope.globs().iter().chain(pscope.imported_modules().iter()) {
-                        let mkey = cx.stages().key(UnitId::File(m), FileStage::Declared);
-                        if cx.need(mkey) == Need::Wait && !wait.contains(&mkey) {
-                            wait.push(mkey);
+                        if !seen.contains(&m) {
+                            seen.push(m);
+                            queue.push(m);
                         }
+                    }
+                }
+            }
+        }
+        let mut qi = 0;
+        while qi < queue.len() {
+            let f = queue[qi];
+            qi += 1;
+            let fkey = cx.stages().key(UnitId::File(f), FileStage::Declared);
+            if cx.need(fkey) == Need::Wait {
+                if !wait.contains(&fkey) {
+                    wait.push(fkey);
+                }
+                continue;
+            }
+            if let Some(fscope) = s.sources.get(f).scope.get() {
+                for &(rm, _) in fscope.reexport_globs() {
+                    if !seen.contains(&rm) {
+                        seen.push(rm);
+                        queue.push(rm);
+                    }
+                }
+                for &(rm, _, _) in fscope.reexported_items() {
+                    if !seen.contains(&rm) {
+                        seen.push(rm);
+                        queue.push(rm);
                     }
                 }
             }
@@ -312,8 +353,37 @@ impl DeclareTask {
                 continue;
             };
             let name = tokens.get_token_text(check.at);
+            let import_vis = s.entities.get(check.entity).visibility;
             let report = match offered(&s.sources, &s.entities, from, item, self.file) {
-                Offered::Found(_) | Offered::Wait => continue,
+                Offered::Found(targets) => {
+                    // Reject publicly re-exporting a package-private (`@private`) item.
+                    if import_vis == Visibility::Public
+                        && check.reexport_at.is_some()
+                        && targets.iter().all(|&t| s.entities.get(t).visibility != Visibility::Public)
+                    {
+                        let mut b = emitter
+                            .error(check.at, PrivateImport::diag(&name, &check.module, "package"))
+                            .help(format!(
+                                "cannot publicly re-export `@private` item `{name}`; use `@private use.export` to keep it package-private, or make `{name}` public"
+                            ));
+                        if let Some(use_tok) = check.reexport_at {
+                            b = b.fix(
+                                crate::report::insert_before(
+                                    tokens,
+                                    use_tok,
+                                    "@private ",
+                                    "restrict re-export to this package".into(),
+                                )
+                                .with_applicability(dark_lang_diagnostics::basic::Applicability::MaybeIncorrect)
+                                .with_confidence(dark_lang_diagnostics::basic::Confidence::Medium),
+                            );
+                        }
+                        b
+                    } else {
+                        continue;
+                    }
+                }
+                Offered::Wait => continue,
                 Offered::Private(to) => {
                     let to = if to == Visibility::File { "file" } else { "package" };
                     emitter.error(check.at, PrivateImport::diag(&name, &check.module, to))
