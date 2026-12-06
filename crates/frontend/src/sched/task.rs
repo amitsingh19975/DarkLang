@@ -136,6 +136,28 @@ impl ParseTask {
             return Err(Step::Wait(wait));
         }
 
+        // Fast path: single non-namespaced syntax import with no implicit trusted forms (e.g. every `core/*.dk`
+        // file with `use.syntax .syntax`): compile the syntax file's forms once per session and reuse them.
+        if implicit.is_empty()
+            && imports.len() == 1
+            && !imports[0].namespaced
+            && let [Some(target_file)] = &targets[..]
+        {
+            let target_sf = s.sources.get(*target_file);
+            let mut forms = target_sf
+                .exported_forms_g1
+                .get_or_init(|| {
+                    let mut f = Forms::default();
+                    if let (Some(tree), Some(tokens)) = (target_sf.tree.get(), target_sf.lexed.get()) {
+                        f.add_file(tree, tokens, 1, false);
+                    }
+                    f
+                })
+                .clone();
+            forms.set_imports(vec![(imports[0].at, Some(1))]);
+            return Ok((Arc::new(forms), false));
+        }
+
         let mut forms = Forms::default();
         let add = |forms: &mut Forms, f: FileId, group: u8, namespaced: bool| {
             let source = s.sources.get(f);

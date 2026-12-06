@@ -22,6 +22,9 @@ pub struct SourceFile {
     pub scope: OnceLock<Scope>,
     /// Cached transitive `visible_modules` closure once this file and all reachable scopes are declared.
     pub(crate) visible_modules_cache: OnceLock<Box<[FileId]>>,
+    /// Cached compiled `Forms` exported by this file for `(group=1, namespaced=false)` (reused by all files importing
+    /// this syntax module via `use.syntax .syntax`, e.g. 15 `core/*.dk` files importing `core/syntax.dk`).
+    pub(crate) exported_forms_g1: OnceLock<crate::syntax::forms::Forms>,
     /// What a scan of its tokens found, once they are lexed: whether it exports syntax, and its syntax imports.
     scan: OnceLock<Scan>,
 }
@@ -178,6 +181,7 @@ impl Sources {
             tree: OnceLock::new(),
             scope: OnceLock::new(),
             visible_modules_cache: OnceLock::new(),
+            exported_forms_g1: OnceLock::new(),
             scan: OnceLock::new(),
         });
 

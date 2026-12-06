@@ -28,16 +28,34 @@ pub type Tokens = TokenizedBuffer<Tok>;
 struct LexTemplate {
     source: Arc<SourceManager>,
     tokens: Tokens,
+    string_tokens: Vec<u32>,
+    int_tokens: Vec<u32>,
+    real_tokens: Vec<u32>,
 }
 
-#[inline]
-pub(crate) fn content_hash(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
+impl LexTemplate {
+    fn new(source: Arc<SourceManager>, tokens: Tokens) -> Self {
+        let mut string_tokens = Vec::new();
+        let mut int_tokens = Vec::new();
+        let mut real_tokens = Vec::new();
+        for (i, t) in tokens.token_infos.iter().enumerate() {
+            let k = t.kind;
+            if k.is_identifier() || k.is_string_literal() || k.is_format_text() {
+                string_tokens.push(i as u32);
+            } else if k.is_integer_literal() {
+                int_tokens.push(i as u32);
+            } else if k.is_real_literal() {
+                real_tokens.push(i as u32);
+            }
+        }
+        Self {
+            source,
+            tokens,
+            string_tokens,
+            int_tokens,
+            real_tokens,
+        }
     }
-    h
 }
 
 struct CountingConsumer {
@@ -52,29 +70,30 @@ impl Consumer for CountingConsumer {
     }
 }
 
-fn remap_tokens(tpl: &Tokens, stores: Arc<SharedValueStores>, source: Arc<SourceManager>) -> Tokens {
-    let map = stores.absorb(&tpl.value_store);
-    let mut token_infos = Vec::with_capacity(tpl.token_infos.len());
-    for &(mut t) in &tpl.token_infos {
-        let k = t.kind;
-        if k.is_identifier() || k.is_string_literal() || k.is_format_text() {
-            t.payload = map.strings[t.payload as usize];
-        } else if k.is_integer_literal() {
-            t.payload = map.ints[t.payload as usize];
-        } else if k.is_real_literal() {
-            t.payload = map.reals[t.payload as usize];
-        }
-        token_infos.push(t);
+fn remap_tokens(tpl: &LexTemplate, stores: Arc<SharedValueStores>, source: Arc<SourceManager>) -> Tokens {
+    let map = stores.absorb(&tpl.tokens.value_store);
+    let mut token_infos = tpl.tokens.token_infos.clone();
+    for &idx in &tpl.string_tokens {
+        let t = &mut token_infos[idx as usize];
+        t.payload = map.strings[t.payload as usize];
+    }
+    for &idx in &tpl.int_tokens {
+        let t = &mut token_infos[idx as usize];
+        t.payload = map.ints[t.payload as usize];
+    }
+    for &idx in &tpl.real_tokens {
+        let t = &mut token_infos[idx as usize];
+        t.payload = map.reals[t.payload as usize];
     }
     Tokens {
         value_store: stores,
         source,
         token_infos,
-        line_infos: tpl.line_infos.clone(),
-        expected_parse_tree_size: tpl.expected_parse_tree_size,
+        line_infos: tpl.tokens.line_infos.clone(),
+        expected_parse_tree_size: tpl.tokens.expected_parse_tree_size,
         has_errors: false,
         recovery_tokens: BitVector::new(),
-        comments: tpl.comments.clone(),
+        comments: tpl.tokens.comments.clone(),
     }
 }
 
@@ -88,13 +107,13 @@ pub fn lex(
     let text = source.source();
     let use_cache = text.len() >= 128;
     let key = if use_cache {
-        let key = (text.len(), content_hash(text.as_bytes()));
+        let key = (text.len(), source.content_hash());
         let cache = LEX_CACHE.get_or_init(ConcurrentMap::default);
         if let Some(entry) = cache.get(&key) {
             let tpl = entry.value().clone();
             drop(entry);
             if Arc::ptr_eq(&tpl.source, source) || tpl.source.source() == text {
-                return remap_tokens(&tpl.tokens, stores, source.clone());
+                return remap_tokens(&tpl, stores, source.clone());
             }
         }
         Some((cache, key))
@@ -118,15 +137,10 @@ pub fn lex(
             engine::lex::<Dark>(local_stores, source.clone(), counter.clone(), codes)
         };
         let clean = !local_tokens.has_errors && counter.count.load(Ordering::Relaxed) == 0;
-        let out = remap_tokens(&local_tokens, stores, source.clone());
+        let tpl = LexTemplate::new(source.clone(), local_tokens);
+        let out = remap_tokens(&tpl, stores, source.clone());
         if clean {
-            cache.insert(
-                key,
-                Arc::new(LexTemplate {
-                    source: source.clone(),
-                    tokens: local_tokens,
-                }),
-            );
+            cache.insert(key, Arc::new(tpl));
         }
         return out;
     }

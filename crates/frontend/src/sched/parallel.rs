@@ -210,8 +210,8 @@ impl ParallelDriver for Session {
     #[inline]
     fn min_chunk(&self, task: &AnyTask) -> usize {
         match task {
-            AnyTask::Lex(_) | AnyTask::Parse(_) | AnyTask::Declare(_) => 4,
-            AnyTask::Check(_) | AnyTask::Header(_) | AnyTask::Size(_) | AnyTask::Desugar(_) => 8,
+            AnyTask::Lex(_) | AnyTask::Parse(_) | AnyTask::Declare(_) => 16,
+            AnyTask::Check(_) | AnyTask::Header(_) | AnyTask::Size(_) | AnyTask::Desugar(_) => 16,
             AnyTask::Run(_) => 1,
         }
     }
@@ -219,8 +219,8 @@ impl ParallelDriver for Session {
     #[inline]
     fn work_grain(&self, task: &AnyTask) -> usize {
         match task {
-            AnyTask::Lex(_) | AnyTask::Parse(_) | AnyTask::Declare(_) => 1,
-            AnyTask::Check(_) => 4,
+            AnyTask::Lex(_) | AnyTask::Parse(_) | AnyTask::Declare(_) => 4,
+            AnyTask::Check(_) => 8,
             AnyTask::Header(_) | AnyTask::Size(_) | AnyTask::Desugar(_) => 8,
             AnyTask::Run(_) => 1,
         }

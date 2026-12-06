@@ -24,12 +24,29 @@ fn push_children(module: &Module, op: OpId, stack: &mut Vec<OpId>) {
     stack[start..].reverse();
 }
 
+/// Walks every op inside `op`'s regions recursively in program order without allocating a scratch stack
+/// or pushing/popping leaf ops (~95% of ops have no regions).
+#[inline]
+fn walk_children<A>(module: &Module, op: OpId, acc: &mut A, visit: &impl Fn(&mut A, OpId)) {
+    for &region in &module.op(op).regions {
+        for &block in &module.region(region).blocks {
+            for child in module.block_ops(block) {
+                visit(acc, child);
+                if !module.op(child).regions.is_empty() {
+                    walk_children(module, child, acc, visit);
+                }
+            }
+        }
+    }
+}
+
 /// Walks `tops` and everything under each, each op before what is under it.
 fn walk<A>(module: &Module, tops: &[OpId], acc: &mut A, visit: &impl Fn(&mut A, OpId)) {
-    let mut stack: Vec<OpId> = tops.iter().rev().copied().collect();
-    while let Some(op) = stack.pop() {
+    for &op in tops {
         visit(acc, op);
-        push_children(module, op, &mut stack);
+        if !module.op(op).regions.is_empty() {
+            walk_children(module, op, acc, visit);
+        }
     }
 }
 
@@ -48,15 +65,27 @@ pub fn fold<A: Send>(
     if include_root {
         visit(&mut first, root);
     }
-    let mut direct = Vec::new();
+    if module.op(root).regions.is_empty() {
+        return vec![first];
+    }
+    // Fast sequential path when root has fewer than PAR_MIN direct children: walk directly without
+    // allocating `direct` or reversing slices.
+    let direct_count: usize = module
+        .op(root)
+        .regions
+        .iter()
+        .flat_map(|&r| &module.region(r).blocks)
+        .map(|&b| module.block_ops(b).count())
+        .sum();
+    if direct_count < PAR_MIN {
+        walk_children(module, root, &mut first, &visit);
+        return vec![first];
+    }
+    let mut direct = Vec::with_capacity(direct_count);
     push_children(module, root, &mut direct);
     // `push_children` leaves them reversed for popping: program order again
     direct.reverse();
 
-    if direct.len() < PAR_MIN {
-        walk(module, &direct, &mut first, &visit);
-        return vec![first];
-    }
     let chunk = direct
         .len()
         .div_ceil(rayon::current_num_threads() * 4)
@@ -81,9 +110,12 @@ pub fn collect<T: Send>(
     include_root: bool,
     visit: impl Fn(OpId, &mut Vec<T>) + Sync,
 ) -> Vec<T> {
-    let parts = fold(module, root, include_root, Vec::new, |out, op| {
+    let mut parts = fold(module, root, include_root, Vec::new, |out, op| {
         visit(op, out)
     });
+    if parts.len() == 1 {
+        return parts.pop().unwrap();
+    }
     let mut out = Vec::with_capacity(parts.iter().map(Vec::len).sum());
     for part in parts {
         out.extend(part);

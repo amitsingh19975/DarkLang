@@ -153,13 +153,13 @@ impl Words {
 /// Process-wide content + [`Forms`]-keyed parsed CST template (error/warning-free files only).
 struct ParsedTemplate {
     source: Arc<dark_lang_common::lexer::source_manager::SourceManager>,
-    cst: dark_lang_common::cst::Cst<K>,
+    cst: Arc<dark_lang_common::cst::Cst<K>>,
     scopes: Vec<Scope>,
     decls: Vec<LocalDecl>,
-    decl_names: Vec<Box<str>>,
-    prev_in_scope: Vec<u32>,
+    decl_names: Vec<Arc<str>>,
+    prev_in_scope: Arc<[u32]>,
     ir: Vec<(NodeId, dark_lang_dil::parser::cst::Cst)>,
-    ir_op_names: Vec<Vec<Box<str>>>,
+    ir_op_names: Vec<Vec<Arc<str>>>,
     has_run: bool,
 }
 
@@ -184,14 +184,14 @@ fn instantiate_parsed(tpl: &ParsedTemplate, tokens: &Tokens, forms: Arc<Forms>) 
     }
     let mut decls = tpl.decls.clone();
     for (d, name) in decls.iter_mut().zip(&tpl.decl_names) {
-        let id = ids.intern(name.as_ref());
+        let id = ids.intern_arc(name);
         d.name = id;
         scopes[d.scope as usize].bloom |= scope_bloom_bit(id);
     }
     let mut ir = tpl.ir.clone();
     for ((_, ir_cst), op_names) in ir.iter_mut().zip(&tpl.ir_op_names) {
         for (info, op_name) in ir_cst.extra.iter_mut().zip(op_names) {
-            let id = strs.intern(op_name.as_ref());
+            let id = strs.intern_arc(op_name);
             match &mut info.kind {
                 dark_lang_dil::parser::cst::node::OpKind::Known { name, .. }
                 | dark_lang_dil::parser::cst::node::OpKind::Unknown(name) => *name = id,
@@ -199,11 +199,11 @@ fn instantiate_parsed(tpl: &ParsedTemplate, tokens: &Tokens, forms: Arc<Forms>) 
         }
     }
     Tree {
-        cst: tpl.cst.clone(),
+        cst: Arc::clone(&tpl.cst),
         forms,
         scopes,
         decls,
-        prev_in_scope: tpl.prev_in_scope.clone(),
+        prev_in_scope: Arc::clone(&tpl.prev_in_scope),
         ir,
         has_run: tpl.has_run,
     }
@@ -221,7 +221,7 @@ pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
     let cache_key = if text.len() >= 128 {
         let key = (
             text.len(),
-            super::lex::content_hash(text.as_bytes()),
+            tokens.source.content_hash(),
             forms.fingerprint(),
         );
         let cache = PARSE_CACHE.get_or_init(dark_lang_adt::map::ConcurrentMap::default);
@@ -252,11 +252,11 @@ pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
     debug_assert!(p.open_scopes.is_empty(), "every scope opened closes");
     let had_errors = p.consumer.seen_error();
     let tree = Tree {
-        cst: p.b.finish_tree(),
+        cst: Arc::new(p.b.finish_tree()),
         forms,
         scopes: p.scopes,
         decls: p.decls,
-        prev_in_scope: p.prev_in_scope,
+        prev_in_scope: Arc::from(p.prev_in_scope),
         ir: p.ir,
         has_run: p.has_run,
     };
@@ -274,19 +274,19 @@ pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
     {
         let ids = tokens.value_store.identifiers();
         let strs = tokens.value_store.string_literals();
-        let decl_names: Vec<Box<str>> = tree
+        let decl_names: Vec<Arc<str>> = tree
             .decls
             .iter()
-            .map(|d| Box::from(ids.get(d.name)))
+            .map(|d| ids.get_arc(d.name))
             .collect();
-        let ir_op_names: Vec<Vec<Box<str>>> = tree
+        let ir_op_names: Vec<Vec<Arc<str>>> = tree
             .ir
             .iter()
             .map(|(_, ir_cst)| {
                 ir_cst
                     .extra
                     .iter()
-                    .map(|info| Box::from(strs.get(info.kind.name())))
+                    .map(|info| strs.get_arc(info.kind.name()))
                     .collect()
             })
             .collect();
@@ -294,11 +294,11 @@ pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
             key,
             Arc::new(ParsedTemplate {
                 source: tokens.source.clone(),
-                cst: tree.cst.clone(),
+                cst: Arc::clone(&tree.cst),
                 scopes: tree.scopes.clone(),
                 decls: tree.decls.clone(),
                 decl_names,
-                prev_in_scope: tree.prev_in_scope.clone(),
+                prev_in_scope: Arc::clone(&tree.prev_in_scope),
                 ir: tree.ir.clone(),
                 ir_op_names,
                 has_run: tree.has_run,

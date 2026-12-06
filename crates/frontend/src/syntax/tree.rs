@@ -292,7 +292,7 @@ node_kinds! {
 
 /// The tree of one file (or one quote, or one piece of inserted code).
 pub struct Tree {
-    pub cst: Cst<NodeKind>,
+    pub cst: Arc<Cst<NodeKind>>,
     /// The forms its `Form` nodes are of.
     pub forms: Arc<Forms>,
     /// Its bodies' scopes, decided by the parser: a function, a block, a closure, an entry form each open one, linked
@@ -301,7 +301,7 @@ pub struct Tree {
     /// The local declarations, in node order: a local (`x := ...`), a parameter, a pattern's binding, a local constant.
     pub decls: Vec<LocalDecl>,
     /// Parallel to `decls`: index of the previous declaration in the same scope (`u32::MAX` = none).
-    pub(crate) prev_in_scope: Vec<u32>,
+    pub(crate) prev_in_scope: Arc<[u32]>,
     /// Each `IrBody` (an `#ir` snippet, an `fn.ir` body) with its IR, parsed by DIL's parser where the file was parsed
     /// (in node order): lowering converts it into the function it builds.
     pub ir: Vec<(NodeId, dark_lang_dil::parser::cst::Cst)>,

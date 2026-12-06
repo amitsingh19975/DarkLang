@@ -2,7 +2,7 @@ use std::{
     fs::File,
     ops::Deref,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use dark_lang_diagnostics::{
@@ -27,6 +27,30 @@ enum Inner {
 #[derive(Debug)]
 pub struct SourceManager {
     inner: Inner,
+    content_hash: OnceLock<u64>,
+}
+
+/// Fast deterministic 64-bit word-at-a-time hash of source bytes (computed lazily once per `SourceManager`).
+#[inline]
+fn hash_bytes_64(bytes: &[u8]) -> u64 {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let mut h: u64 = (bytes.len() as u64).wrapping_mul(K) ^ 0x9e37_79b9_7f4a_7c15;
+    let chunks = bytes.chunks_exact(8);
+    let rem = chunks.remainder();
+    for c in chunks {
+        let w = u64::from_le_bytes(c.try_into().unwrap());
+        h = (h.rotate_left(5) ^ w).wrapping_mul(K);
+    }
+    if !rem.is_empty() {
+        let mut tail = [0u8; 8];
+        tail[..rem.len()].copy_from_slice(rem);
+        let w = u64::from_le_bytes(tail);
+        h = (h.rotate_left(5) ^ w).wrapping_mul(K);
+    }
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h
 }
 
 impl SourceManager {
@@ -41,6 +65,7 @@ impl SourceManager {
                 data,
                 is_regular,
             },
+            content_hash: OnceLock::new(),
         })
     }
 
@@ -51,6 +76,7 @@ impl SourceManager {
                 id: id.into(),
                 data: content.into_boxed_slice(),
             },
+            content_hash: OnceLock::new(),
         })
     }
 
@@ -97,7 +123,14 @@ impl SourceManager {
                 id: id.into(),
                 data: content.into_bytes().into_boxed_slice(),
             },
+            content_hash: OnceLock::new(),
         }
+    }
+
+    /// Cached 64-bit content hash of this source buffer (O(1) after first call).
+    #[inline]
+    pub fn content_hash(&self) -> u64 {
+        *self.content_hash.get_or_init(|| hash_bytes_64(self.as_bytes()))
     }
 
     pub fn source(&self) -> &str {

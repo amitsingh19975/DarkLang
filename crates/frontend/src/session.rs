@@ -1164,10 +1164,9 @@ impl Frontend {
         static DIR_CACHE: OnceLock<ConcurrentMap<PathBuf, Arc<CachedDir>>> = OnceLock::new();
         let cache = DIR_CACHE.get_or_init(ConcurrentMap::default);
 
-        let dir_key = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let dir_mtime = fs::metadata(&dir_key).ok().and_then(|m| m.modified().ok());
-
-        if let Some(entry) = cache.get(&dir_key) {
+        // Lookup by raw `dir` first to avoid 6-10 `fs::canonicalize` lstat syscalls on every hit.
+        let dir_mtime = fs::metadata(dir).ok().and_then(|m| m.modified().ok());
+        if let Some(entry) = cache.get(dir) {
             let cached = entry.value().clone();
             drop(entry);
             if cached.dir_mtime == dir_mtime {
@@ -1184,7 +1183,7 @@ impl Frontend {
             }
         }
 
-        let mut paths: Vec<PathBuf> = fs::read_dir(&dir_key)?
+        let mut paths: Vec<PathBuf> = fs::read_dir(dir)?
             .map(|e| e.map(|e| e.path()))
             .collect::<io::Result<_>>()?;
         paths.retain(|p| p.extension().is_some_and(|e| e == "dk"));
@@ -1202,7 +1201,7 @@ impl Frontend {
             cached_files.push((name, p, mtime, len, source));
         }
         if cache.len() < 128 {
-            cache.insert(dir_key, Arc::new(CachedDir { dir_mtime, files: cached_files }));
+            cache.insert(dir.to_path_buf(), Arc::new(CachedDir { dir_mtime, files: cached_files }));
         }
         Ok(ids)
     }

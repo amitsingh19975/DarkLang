@@ -292,10 +292,140 @@ impl ConcurrentStringStore {
         (id, key)
     }
 
+    /// Interns an already-allocated `Arc<str>` with zero extra heap allocation on cache miss
+    /// (used by [`SharedValueStores::absorb`] and cached AST/token template instantiation).
+    pub fn intern_arc(&self, arc: &Arc<str>) -> StringId {
+        let value: &str = arc.as_ref();
+        let cached = RECENT.with(|r| {
+            let r = r.borrow();
+            if let Some((uid, map)) = r.last() {
+                if *uid == self.uid {
+                    return map.get(value).copied();
+                }
+            }
+            r.iter()
+                .rev()
+                .skip(1)
+                .find(|(uid, _)| *uid == self.uid)
+                .and_then(|(_, map)| map.get(value).copied())
+        });
+        if let Some(raw) = cached {
+            return StringId::new(raw as i32);
+        }
+        let (id, stored) = if let Some(id) = self.index.get(value) {
+            let id = *id;
+            let s = Arc::clone(self.storage.get(id.value() as usize).expect("string id is live"));
+            (id, s)
+        } else {
+            let id = *self
+                .index
+                .entry(Arc::clone(arc))
+                .or_insert_with(|| {
+                    StringId::new(crate::index::checked_index(
+                        self.storage.push(Arc::clone(arc)),
+                    ))
+                });
+            (id, Arc::clone(arc))
+        };
+        RECENT.with(|r| {
+            let mut r = r.borrow_mut();
+            let slot = match r.iter().rposition(|(uid, _)| *uid == self.uid) {
+                Some(i) => i,
+                None => {
+                    if r.len() >= 8 {
+                        r.rotate_left(1);
+                        let last = r.last_mut().expect("non-empty");
+                        last.0 = self.uid;
+                        last.1.clear();
+                        r.len() - 1
+                    } else {
+                        r.push((self.uid, FastMap::default()));
+                        r.len() - 1
+                    }
+                }
+            };
+            let last = r.len() - 1;
+            if slot != last {
+                r.swap(slot, last);
+            }
+            let map = &mut r[last].1;
+            if map.len() >= RECENT_LIMIT {
+                map.clear();
+            }
+            map.insert(stored, id.value() as u32);
+        });
+        id
+    }
+
+    /// Batch-interns every string from `local` into `self` under a single TLS `RECENT` borrow,
+    /// returning the remapped `StringId` raw values in `local`'s index order.
+    pub fn intern_arc_batch(&self, local: &ConcurrentStringStore) -> Vec<i32> {
+        let len = local.len();
+        if len == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(len);
+        RECENT.with(|r| {
+            let mut r = r.borrow_mut();
+            let slot = match r.iter().rposition(|(uid, _)| *uid == self.uid) {
+                Some(i) => i,
+                None => {
+                    if r.len() >= 8 {
+                        r.rotate_left(1);
+                        let last = r.last_mut().expect("non-empty");
+                        last.0 = self.uid;
+                        last.1.clear();
+                        r.len() - 1
+                    } else {
+                        r.push((self.uid, FastMap::default()));
+                        r.len() - 1
+                    }
+                }
+            };
+            let last = r.len() - 1;
+            if slot != last {
+                r.swap(slot, last);
+            }
+            let map = &mut r[last].1;
+            for i in 0..len {
+                let arc = local.storage.get(i).expect("string id is live");
+                let value: &str = arc.as_ref();
+                if let Some(&raw) = map.get(value) {
+                    out.push(raw as i32);
+                    continue;
+                }
+                let (id, stored) = if let Some(id) = self.index.get(value) {
+                    let id = *id;
+                    let s = Arc::clone(self.storage.get(id.value() as usize).expect("string id is live"));
+                    (id, s)
+                } else {
+                    let id = *self.index.entry(Arc::clone(arc)).or_insert_with(|| {
+                        StringId::new(crate::index::checked_index(self.storage.push(Arc::clone(arc))))
+                    });
+                    (id, Arc::clone(arc))
+                };
+                if map.len() >= RECENT_LIMIT {
+                    map.clear();
+                }
+                map.insert(stored, id.value() as u32);
+                out.push(id.value());
+            }
+        });
+        out
+    }
+
     pub fn get(&self, id: StringId) -> &str {
         self.storage
             .get(id.value() as usize)
             .expect("string id is not live")
+    }
+
+    pub fn get_arc(&self, id: StringId) -> Arc<str> {
+        Arc::clone(
+            self.storage
+                .get(id.value() as usize)
+                .expect("string id is not live"),
+        )
     }
 
     pub fn try_get(&self, id: StringId) -> Option<&str> {
@@ -387,6 +517,14 @@ impl<'a, I: Index> StringStoreView<'a, I> {
         I::from_raw(self.store.intern(value.as_ref()).value())
     }
 
+    pub fn intern_arc(&self, value: &Arc<str>) -> I {
+        I::from_raw(self.store.intern_arc(value).value())
+    }
+
+    pub fn get_arc(&self, id: I) -> Arc<str> {
+        self.store.get_arc(StringId::new(id.value()))
+    }
+
     pub fn get(&self, id: I) -> &'static str {
         let s = self.store.get(StringId::new(id.value()));
         // SAFETY: strings are stored as `Arc<str>` in an append-only store and
@@ -459,25 +597,31 @@ impl SharedValueStores {
     /// ids one store filled by the whole file would have: ids are given in order of first
     /// occurrence, and so is the replay.
     pub fn absorb(&self, local: &SharedValueStores) -> IdMap {
-        let strings = (0..local.strings.len())
-            .map(|i| {
-                self.strings
-                    .intern(local.strings.get(StringId::new(i as i32)))
-                    .value()
-            })
-            .collect();
-        let ints = (0..local.ints.len())
-            .map(|i| {
-                self.intern_int(local.ints.get(&IntId::new(i as i32)).clone())
-                    .value()
-            })
-            .collect();
-        let reals = (0..local.reals.len())
-            .map(|i| {
-                self.intern_real(local.reals.get(&RealId::new(i as i32)).clone())
-                    .value()
-            })
-            .collect();
+        let strings = self.strings.intern_arc_batch(&local.strings);
+        let ints = if local.ints.is_empty() {
+            Vec::new()
+        } else {
+            (0..local.ints.len())
+                .map(|i| {
+                    let v = local.ints.get(&IntId::new(i as i32));
+                    if let Some(small) = v.to_i64() {
+                        self.intern_int_i64(small).value()
+                    } else {
+                        self.intern_int(v.clone()).value()
+                    }
+                })
+                .collect()
+        };
+        let reals = if local.reals.is_empty() {
+            Vec::new()
+        } else {
+            (0..local.reals.len())
+                .map(|i| {
+                    self.intern_real(local.reals.get(&RealId::new(i as i32)).clone())
+                        .value()
+                })
+                .collect()
+        };
         IdMap {
             strings,
             ints,
