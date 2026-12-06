@@ -497,6 +497,30 @@ impl IrDialect for LlvmDialect {
         }
         match name {
             "llvm.unreachable" => OpFlags::TERMINATOR | OpFlags::NORETURN,
+            "llvm.intr.uadd.sat"
+            | "llvm.intr.sadd.sat"
+            | "llvm.intr.uadd.with.overflow"
+            | "llvm.intr.sadd.with.overflow"
+            | "llvm.intr.umul.with.overflow"
+            | "llvm.intr.smul.with.overflow"
+            | "llvm.intr.smax"
+            | "llvm.intr.smin"
+            | "llvm.intr.umax"
+            | "llvm.intr.umin" => OpFlags::PURE | OpFlags::COMMUTATIVE,
+            "llvm.intr.usub.sat"
+            | "llvm.intr.ssub.sat"
+            | "llvm.intr.ushl.sat"
+            | "llvm.intr.sshl.sat"
+            | "llvm.intr.usub.with.overflow"
+            | "llvm.intr.ssub.with.overflow"
+            | "llvm.intr.abs"
+            | "llvm.intr.bitreverse"
+            | "llvm.intr.bswap"
+            | "llvm.intr.ctpop"
+            | "llvm.intr.ctlz"
+            | "llvm.intr.cttz"
+            | "llvm.intr.fshl"
+            | "llvm.intr.fshr" => OpFlags::PURE,
             _ => super::tables::LLVM_TABLE.op_flags(name),
         }
     }
@@ -809,10 +833,26 @@ pub(super) fn normalize_op_attrs(
         }
     }
     if op_name == "llvm.getelementptr" {
+        let mut flags = 0i64;
+        // LLVM 22 `GEPNoWrapFlags`: inboundsFlag = 1, nusw = 2, nuw = 4, inbounds = 3 (inboundsFlag | nusw).
         if let Some(v) = attrs.take("inbounds") {
             if v.as_flag_bool().unwrap_or(true) {
-                attrs.set("inbounds", MlirAttr::Unit);
+                flags |= 3;
             }
+        }
+        if let Some(v) = attrs.take("nusw") {
+            if v.as_flag_bool().unwrap_or(true) {
+                flags |= 2;
+            }
+        }
+        if let Some(v) = attrs.take("nuw") {
+            if v.as_flag_bool().unwrap_or(true) {
+                flags |= 4;
+            }
+        }
+        if flags != 0 {
+            let i32t = ctx.intern_type(Type::Integer(32));
+            attrs.set("noWrapFlags", MlirAttr::Int(flags, Some(i32t)));
         }
     }
     if let Some(a) = attrs.get("alignment").filter(|_| !op_name.starts_with("llvm.intr.")) {

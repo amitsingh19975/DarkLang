@@ -7,6 +7,7 @@ use .base
 use.syntax .syntax
 use .cmp
 use .literal.{ FromStringLiteral }
+use .option.{ Option }
 use .range
 use .slice.{ Slice }
 
@@ -18,6 +19,7 @@ use .slice.{ Slice }
 /// greeting: str = "hello"
 /// assert(greeting.len() == 5)
 /// ```
+@repr(transparent)
 str :: struct {
     /// Underlying read-only byte slice.
     @private(file)
@@ -33,20 +35,53 @@ extend str {
     /// assert("dark".len() == 4)
     /// assert("".len() == 0)
     /// ```
+    @inline
     len :: fn(self) -> usize = self.bytes.len()
 
     /// Returns `true` if this string view has length `0`.
+    @inline
     isEmpty :: fn(self) -> bool = self.bytes.isEmpty()
 
     /// Returns the underlying read-only byte slice of this string view.
+    @inline
     asBytes :: fn(self) -> Slice(u8) = self.bytes
 
     /// Wraps raw [`bytes`] as a [`str`] without validating UTF-8 encoding.
     ///
     /// > [!SAFETY]
     /// > [`bytes`] must contain valid UTF-8 data for the lifetime of the returned view.
+    @inline
     @unsafe
     fromBytesUnchecked :: fn(bytes: Slice(u8)) -> Self = .{ bytes = bytes }
+
+    /// Finds the byte offset of the first occurrence of [`needle`] using 16-byte SIMD probing.
+    findByte :: fn(self, needle: u8) -> Option(usize) {
+        n := self.bytes.len()
+        i: usize = 0
+        while i +% 16 <= n {
+            mask: u32 = #ir(%b = self.bytes, %pos = i, %t = needle) {
+                %chunk = vector.load %b[%pos] : memref<?xi8>, vector<16xi8>
+                %splat = vector.splat %t : vector<16xi8>
+                %eq = arith.cmpi eq, %chunk, %splat : vector<16xi8>
+                %bits = arith.constant dense<[1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]> : vector<16xi32>
+                %z = arith.constant dense<0> : vector<16xi32>
+                %sel = arith.select %eq, %bits, %z : vector<16xi32>
+                %m = vector.reduction <or>, %sel : vector<16xi32> into i32
+                scf.yield %m : i32
+            }
+            if mask != 0 {
+                return .some(i +% mask.trailingZeros().to(usize))
+            }
+            i = i +% 16
+        }
+        while i < n {
+            if unsafe { self.bytes.getUnchecked(i) } == needle {
+                return .some(i)
+            }
+            i = i +% 1
+        }
+        return .none
+    }
 }
 
 /// Structural UTF-8 byte equality for [`str`] (`==` and `!=` come from [`core.cmp`]).
@@ -60,13 +95,34 @@ extend str: PartialEq, Eq {
     /// assert("dark" != "rust")
     /// ```
     eq :: fn(in self, other: in Self) -> bool {
-        if self.bytes.len() != other.bytes.len() {
+        n := self.bytes.len()
+        if n != other.bytes.len() {
             return false
         }
-        for i in 0..self.bytes.len() {
-            if self.bytes[i] != other.bytes[i] {
+        if n == 0 || self.bytes.asPtr().addr() == other.bytes.asPtr().addr() {
+            return true
+        }
+        i: usize = 0
+        while i +% 16 <= n {
+            differ: bool = #ir(%a = self.bytes, %b = other.bytes, %pos = i) {
+                %va = vector.load %a[%pos] : memref<?xi8>, vector<16xi8>
+                %vb = vector.load %b[%pos] : memref<?xi8>, vector<16xi8>
+                %diff = arith.xori %va, %vb : vector<16xi8>
+                %any = vector.reduction <or>, %diff : vector<16xi8> into i8
+                %z = arith.constant 0 : i8
+                %ne = arith.cmpi ne, %any, %z : i8
+                scf.yield %ne : i1
+            }
+            if differ {
                 return false
             }
+            i = i +% 16
+        }
+        while i < n {
+            if unsafe { self.bytes.getUnchecked(i) } != unsafe { other.bytes.getUnchecked(i) } {
+                return false
+            }
+            i = i +% 1
         }
         return true
     }
@@ -75,6 +131,7 @@ extend str: PartialEq, Eq {
 /// Constructs a [`str`] directly from immortal read-only literal bytes with zero copies.
 extend str: FromStringLiteral {
     /// Wraps literal [`bytes`] as a [`str`].
+    @inline
     fromString :: fn(bytes: Slice(u8)) -> Self = .{ bytes }
 }
 

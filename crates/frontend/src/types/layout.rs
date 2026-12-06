@@ -54,6 +54,8 @@ pub struct Niche {
     pub path: SmallVec<[NicheStep; 4]>,
     /// True when the leaf is a non-null `!llvm.ptr` (invalid value is `0`, `count == 1`).
     pub is_ptr: bool,
+    /// True when the leaf is a 1D `memref<?xT>` whose aligned pointer is non-null (`count == 1`).
+    pub is_memref: bool,
     /// Logical valid bit width of the leaf (`1` for `bool`, `31` for `u31`/`TypeRef`, `8`/`16`/`32`/`64` for byte-sized ints).
     pub value_bits: u32,
     /// Byte-aligned storage integer width in bits (`8`, `16`, `32`, `64`, `128`).
@@ -735,6 +737,25 @@ impl<'a> Sizer<'a> {
             Type::Ptr { .. } => Ok(Some(Niche {
                 path: SmallVec::new(),
                 is_ptr: true,
+                is_memref: false,
+                value_bits: self.rules.pointer_width,
+                storage_bits: self.rules.pointer_width,
+                start: 0,
+                count: 1,
+            })),
+            Type::MemRef { .. } => Ok(Some(Niche {
+                path: SmallVec::new(),
+                is_ptr: true,
+                is_memref: true,
+                value_bits: self.rules.pointer_width,
+                storage_bits: self.rules.pointer_width,
+                start: 0,
+                count: 1,
+            })),
+            Type::Fn { .. } => Ok(Some(Niche {
+                path: smallvec![NicheStep { name: "0".to_owned(), index: 0 }],
+                is_ptr: true,
+                is_memref: false,
                 value_bits: self.rules.pointer_width,
                 storage_bits: self.rules.pointer_width,
                 start: 0,
@@ -743,6 +764,7 @@ impl<'a> Sizer<'a> {
             Type::Mask { lanes: 1 } => Ok(Some(Niche {
                 path: SmallVec::new(),
                 is_ptr: false,
+                is_memref: false,
                 value_bits: 1,
                 storage_bits: 8,
                 start: 2,
@@ -762,6 +784,7 @@ impl<'a> Sizer<'a> {
                     Ok(Some(Niche {
                         path: SmallVec::new(),
                         is_ptr: false,
+                        is_memref: false,
                         value_bits: bits,
                         storage_bits,
                         start: valid,
@@ -808,6 +831,7 @@ impl<'a> Sizer<'a> {
                 Ok(Some(Niche {
                     path: SmallVec::new(),
                     is_ptr: false,
+                    is_memref: false,
                     value_bits: bits,
                     storage_bits,
                     start,
@@ -937,6 +961,7 @@ impl<'a> Sizer<'a> {
                                 Ok(largest_unused_gap(&used, storage_bits).map(|(start, count)| Niche {
                                     path: SmallVec::new(),
                                     is_ptr: false,
+                                    is_memref: false,
                                     value_bits: tag_bits,
                                     storage_bits,
                                     start,
@@ -950,6 +975,7 @@ impl<'a> Sizer<'a> {
                                 Ok(largest_unused_gap(&used, storage_bits).map(|(start, count)| Niche {
                                     path: smallvec![NicheStep { name: "tag".to_owned(), index: 0 }],
                                     is_ptr: false,
+                                    is_memref: false,
                                     value_bits: tag_bits,
                                     storage_bits,
                                     start,
@@ -971,6 +997,7 @@ impl<'a> Sizer<'a> {
                                 Ok(Some(Niche {
                                     path: niche.path,
                                     is_ptr: niche.is_ptr,
+                                    is_memref: niche.is_memref,
                                     value_bits: niche.storage_bits,
                                     storage_bits: niche.storage_bits,
                                     start: new_start,

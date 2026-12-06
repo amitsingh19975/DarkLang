@@ -154,7 +154,12 @@ impl<'a> Desugarer<'a> {
                 let at = t.token(n).expect("a literal's token");
                 Ok(self.node(Kind::Bool(self.tokens.get_kind(at) == Tok::TrueLiteral), ty, n))
             }
-            _ => Err(self.not_yet(n, "a pattern value that is no integer or `bool` literal")),
+            K::Str => {
+                let at = t.token(n).expect("a literal's token");
+                let text = self.s.stores.string_literals().get(self.tokens.get_string_literal(at));
+                Ok(self.node(Kind::Bytes(std::sync::Arc::from(text.as_bytes())), ty, n))
+            }
+            _ => Err(self.not_yet(n, "a pattern value that is no integer, `bool`, or `str` literal")),
         }
     }
 

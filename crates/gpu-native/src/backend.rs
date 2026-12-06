@@ -7,6 +7,7 @@ use llvm_sys::{
     ir_reader::LLVMParseIRInContext2,
     target::{LLVM_InitializeAllAsmPrinters, LLVM_InitializeAllTargetInfos, LLVM_InitializeAllTargetMCs, LLVM_InitializeAllTargets},
     target_machine::*,
+    transforms::pass_builder::{LLVMCreatePassBuilderOptions, LLVMDisposePassBuilderOptions, LLVMRunPasses},
 };
 
 pub fn assemble(ir: &str, triple: &str, cpu: &str) -> Result<String, String> {
@@ -78,6 +79,20 @@ fn emit(ir: &str, triple: &str, cpu: &str, object: bool) -> Result<Vec<u8>, Stri
         LLVMSetDataLayout(module, text);
         LLVMDisposeMessage(text);
         llvm_sys::target::LLVMDisposeTargetData(layout);
+        // Optimize GPU kernel LLVM IR (`default<O2>`) before PTX/AMDGCN emission for LICM,
+        // GVN, instcombine, loop unrolling, and coalesced vector load/store selection.
+        let pb_opts = LLVMCreatePassBuilderOptions();
+        let pass_err = LLVMRunPasses(module, c"default<O2>".as_ptr(), machine, pb_opts);
+        LLVMDisposePassBuilderOptions(pb_opts);
+        if !pass_err.is_null() {
+            let msg = llvm_sys::error::LLVMGetErrorMessage(pass_err);
+            let why = CStr::from_ptr(msg).to_string_lossy().into_owned();
+            llvm_sys::error::LLVMDisposeErrorMessage(msg);
+            LLVMDisposeTargetMachine(machine);
+            LLVMDisposeModule(module);
+            LLVMContextDispose(context);
+            return Err(format!("the optimizer for {triple} ({cpu}) refused the kernel: {why}"));
+        }
         let mut out = std::ptr::null_mut();
         let mut error: *mut std::ffi::c_char = std::ptr::null_mut();
         let failed = LLVMTargetMachineEmitToMemoryBuffer(machine, module, if object { LLVMCodeGenFileType::LLVMObjectFile } else { LLVMCodeGenFileType::LLVMAssemblyFile }, &mut error, &mut out) != 0;

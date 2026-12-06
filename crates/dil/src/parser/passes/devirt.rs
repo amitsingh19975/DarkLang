@@ -1663,8 +1663,16 @@ impl Default for SpeculateDevirtPass {
 impl SpeculateDevirtPass {
     pub fn loops_only() -> Self {
         Self {
-            max_targets: 2,
+            max_targets: 4,
             loops_only: true,
+        }
+    }
+
+    /// Closed-world defunctionalization for traits with up to 4 live implementors across all sites.
+    pub fn defunc() -> Self {
+        Self {
+            max_targets: 4,
+            loops_only: false,
         }
     }
 }

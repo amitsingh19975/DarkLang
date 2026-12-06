@@ -247,8 +247,9 @@ fn emit_cmpi(
 }
 
 /// Clones `src_op` (including nested regions and CFG successors) into `dst_block`, mapping
-/// operands through `remap` and optionally folding one inner guarded `scf.execute_region`
-/// (`fold_region = Some((exec_op, take_then))`).
+/// operands through `remap` and optionally folding either:
+/// - one inner guarded `scf.execute_region` (`fold_region = Some((exec_op, take_then))`), OR
+/// - one inner `cf.cond_br` (`fold_region = Some((cond_br_op, take_then))` -> unconditional `cf.br`).
 fn clone_op_into(
     ed: &mut Editor<'_>,
     ctx: &Context,
@@ -258,9 +259,34 @@ fn clone_op_into(
     block_remap: &AHashMap<BlockId, BlockId>,
     fold_region: Option<(OpId, bool)>,
 ) -> Option<OpId> {
-    if let Some((target_exec, take_then)) = fold_region
-        && src_op == target_exec
+    if let Some((target_op, take_then)) = fold_region
+        && src_op == target_op
     {
+        if ed.module().get_string(ed.module().op(src_op).name) == "cf.cond_br" {
+            let (loc, chosen_blk, chosen_args) = {
+                let m = ed.module();
+                let d = m.op(src_op);
+                let succ = d.successors.get(if take_then { 0 } else { 1 })?;
+                let nb = block_remap.get(&succ.block).copied().unwrap_or(succ.block);
+                let nargs: Vec<ValueId> = succ
+                    .args
+                    .iter()
+                    .map(|u| remap.get(&u.value).copied().unwrap_or(u.value))
+                    .collect();
+                (d.loc, nb, nargs)
+            };
+            ed.set_loc(loc);
+            let br = ed.create_op_at(
+                ctx,
+                Place::End(dst_block),
+                "cf.br",
+                &[],
+                &[],
+                &[],
+                &[(chosen_blk, chosen_args.as_slice())],
+            );
+            return Some(br);
+        }
         let (branch_ops, yield_op, orig_results) = {
             let m = ed.module();
             let reg = *m.op(src_op).regions.first()?;
@@ -432,6 +458,64 @@ fn simplify_unit_stride_muls(ed: &mut Editor<'_>, ctx: &Context, loop_op: OpId, 
 // 1. Strided Loop Specialization (`stride == 1` preheader guard)
 // ============================================================================
 
+/// Returns true if `v` is any compile-time integer constant (`arith.constant`).
+fn is_any_const_int(module: &Module, v: ValueId) -> bool {
+    let ValueDef::OpResult { op } = module.value(v).def else {
+        return false;
+    };
+    module.get_string(module.op(op).name) == "arith.constant"
+}
+
+/// Returns true if `root` (transitively through index arithmetic/casts in `body`) feeds
+/// a memory access index/pointer (`memref.load`/`store`, `affine.load`/`store`, `llvm.getelementptr`,
+/// `vector.load`/`store`).
+fn feeds_memory_access(module: &Module, body: BlockId, root: ValueId) -> bool {
+    let mut tracked: AHashSet<ValueId> = AHashSet::new();
+    tracked.insert(root);
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for op in module.block_ops(body) {
+            let d = module.op(op);
+            if !d.operands.iter().any(|u| tracked.contains(&u.value)) {
+                continue;
+            }
+            let name = module.get_string(d.name);
+            if matches!(
+                name,
+                "memref.load"
+                    | "memref.store"
+                    | "affine.load"
+                    | "affine.store"
+                    | "vector.load"
+                    | "vector.store"
+                    | "llvm.getelementptr"
+            ) {
+                return true;
+            }
+            if matches!(
+                name,
+                "arith.addi"
+                    | "arith.subi"
+                    | "arith.muli"
+                    | "arith.index_cast"
+                    | "arith.index_castui"
+                    | "arith.extsi"
+                    | "arith.extui"
+                    | "arith.trunci"
+                    | "affine.apply"
+            ) {
+                for &(r, _) in &d.results {
+                    if tracked.insert(r) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 fn find_loop_stride(ctx: &Context, module: &Module, for_op: OpId) -> Option<ValueId> {
     if inside_guard_region(module, for_op) {
         return None;
@@ -456,12 +540,16 @@ fn find_loop_stride(ctx: &Context, module: &Module, for_op: OpId) -> Option<Valu
         } else {
             continue;
         };
-        if is_const_int(ctx, module, stride, 1) {
+        // Never speculate `stride == 1` on any compile-time constant (`1`, `2`, `4`, ...).
+        if is_any_const_int(module, stride) {
             continue;
         }
         // Only speculate on index/int strides that actually feed a memory access.
         let ty = module.value(stride).ty;
         if !matches!(ctx.get_type(ty.base()), Some(Type::Index | Type::Integer(_))) {
+            continue;
+        }
+        if !feeds_memory_access(module, body, d.results[0].0) {
             continue;
         }
         return Some(stride);
@@ -554,45 +642,69 @@ fn find_hoistable_invariant_if(module: &Module, for_op: OpId) -> Option<(OpId, V
         return None;
     }
     let reg = *module.op(for_op).regions.first()?;
-    if module.region(reg).blocks.len() != 1 {
+    let blocks = &module.region(reg).blocks;
+    if blocks.is_empty() {
         return None;
     }
-    let body = module.region(reg).blocks[0];
     // Keep code-size growth bounded: only unswitch compact hot loops.
-    if module.block_ops(body).count() > 48 {
+    let total_ops: usize = blocks.iter().map(|&b| module.block_ops(b).count()).sum();
+    if total_ops > 48 {
         return None;
     }
-    for op in module.block_ops(body) {
-        let d = module.op(op);
-        if module.get_string(d.name) != "scf.execute_region" || d.regions.len() != 1 {
+    // Case A: single-block loop containing an `scf.execute_region` with invariant `cf.cond_br`.
+    if blocks.len() == 1 {
+        let body = blocks[0];
+        for op in module.block_ops(body) {
+            let d = module.op(op);
+            if module.get_string(d.name) != "scf.execute_region" || d.regions.len() != 1 {
+                continue;
+            }
+            let ereg = d.regions[0];
+            let eblks = &module.region(ereg).blocks;
+            if eblks.len() != 3 {
+                continue;
+            }
+            let entry_ops: Vec<OpId> = module.block_ops(eblks[0]).collect();
+            if entry_ops.len() != 1 {
+                continue;
+            }
+            let term = entry_ops[0];
+            if module.get_string(module.op(term).name) != "cf.cond_br"
+                || module.op(term).successors.len() != 2
+            {
+                continue;
+            }
+            let cond = module.op(term).operands.first()?.value;
+            if is_defined_inside(module, cond, for_op) || is_any_const_int(module, cond) {
+                continue;
+            }
+            let b_then = module.op(term).successors[0].block;
+            let b_else = module.op(term).successors[1].block;
+            if b_then != b_else
+                && module.block_ops(b_then).last().is_some_and(|o| module.get_string(module.op(o).name) == "scf.yield")
+                && module.block_ops(b_else).last().is_some_and(|o| module.get_string(module.op(o).name) == "scf.yield")
+            {
+                return Some((op, cond));
+            }
+        }
+        return None;
+    }
+    // Case B: multi-block `scf.for` / `affine.for` with a direct loop-invariant `cf.cond_br`.
+    for &b in blocks {
+        let tail = module.block_tail(b);
+        if !tail.is_valid() {
             continue;
         }
-        let ereg = d.regions[0];
-        let eblks = &module.region(ereg).blocks;
-        if eblks.len() != 3 {
+        let d = module.op(tail);
+        if module.get_string(d.name) != "cf.cond_br" || d.successors.len() != 2 {
             continue;
         }
-        let entry_ops: Vec<OpId> = module.block_ops(eblks[0]).collect();
-        if entry_ops.len() != 1 {
+        let cond = d.operands.first()?.value;
+        if is_defined_inside(module, cond, for_op) || is_any_const_int(module, cond) {
             continue;
         }
-        let term = entry_ops[0];
-        if module.get_string(module.op(term).name) != "cf.cond_br"
-            || module.op(term).successors.len() != 2
-        {
-            continue;
-        }
-        let cond = module.op(term).operands.first()?.value;
-        if is_defined_inside(module, cond, for_op) {
-            continue;
-        }
-        let b_then = module.op(term).successors[0].block;
-        let b_else = module.op(term).successors[1].block;
-        if b_then != b_else
-            && module.block_ops(b_then).last().is_some_and(|o| module.get_string(module.op(o).name) == "scf.yield")
-            && module.block_ops(b_else).last().is_some_and(|o| module.get_string(module.op(o).name) == "scf.yield")
-        {
-            return Some((op, cond));
+        if d.successors[0].block != d.successors[1].block {
+            return Some((tail, cond));
         }
     }
     None
@@ -607,7 +719,7 @@ fn hoist_loop_invariant_if(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> u6
             for &reg in &m.op(cur).regions {
                 for &blk in &m.region(reg).blocks {
                     for op in m.block_ops(blk) {
-                        if m.get_string(m.op(op).name) == "scf.for"
+                        if matches!(m.get_string(m.op(op).name), "scf.for" | "affine.for")
                             && let Some((inner_if, cond)) = find_hoistable_invariant_if(m, op)
                         {
                             out.push((op, inner_if, cond));
@@ -1198,5 +1310,33 @@ func.func @scaled(%m: memref<?xi64>, %n: index, %is_hot: i1) -> i64 {
         let out = run_pipeline(src, "speculate-guards, verify-structure, verify-types");
         assert_eq!(out.matches("scf.execute_region").count(), 1, "expected single hoisted guard:\n{out}");
         assert_eq!(out.matches("scf.for").count(), 2, "expected two branchless specialized loops:\n{out}");
+    }
+
+    #[test]
+    fn loop_unswitches_direct_invariant_cond_br_inside_scf_for() {
+        let src = r#"
+func.func @sum_mode(%m: memref<?xi64>, %n: index, %double: i1) -> i64 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %z = arith.constant 0 : i64
+  %res = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %z) -> (i64) {
+    %v = memref.load %m[%i] : memref<?xi64>
+    cf.cond_br %double, ^yes, ^no
+  ^yes:
+    %d = arith.addi %v, %v : i64
+    %n1 = arith.addi %acc, %d : i64
+    scf.yield %n1 : i64
+  ^no:
+    %n2 = arith.addi %acc, %v : i64
+    scf.yield %n2 : i64
+  }
+  func.return %res : i64
+}
+"#;
+        let out = run_pipeline(src, "speculate-guards, simplify-cfg, verify-structure, verify-types");
+        assert_eq!(out.matches("scf.execute_region").count(), 1, "expected outer unswitched guard:\n{out}");
+        assert_eq!(out.matches("scf.for").count(), 2, "expected two specialized loops:\n{out}");
+        // Only the outer guard has `cf.cond_br`; both inner loops are now branchless!
+        assert_eq!(out.matches("cf.cond_br").count(), 1, "expected inner loops branchless:\n{out}");
     }
 }

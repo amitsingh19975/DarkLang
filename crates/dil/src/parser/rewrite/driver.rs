@@ -250,6 +250,15 @@ fn seed(
     };
     let dead = |op: OpId| {
         let data = module.op(op);
+        if data.parent.is_valid() {
+            let reg = module.block(data.parent).parent;
+            if module.region(reg).kind == crate::parser::ir::op::RegionKind::Asm {
+                return false;
+            }
+        }
+        if data.results.is_empty() && module.get_string(data.name) == "asm.block" {
+            return false;
+        }
         !data.flags.has_side_effects()
             && !data.flags.intersects(
                 crate::parser::ir::flags::OpFlags::TERMINATOR

@@ -23,7 +23,12 @@ use dark_lang_dil::{
 /// `asm.block` is `llvm.inline_asm`, and `ptr` and `struct` are the `llvm` dialect. Nothing else is lowered or optimized
 /// here: MLIR does that. A generic function MLIR can hold generically stays generic (`specialize-for-mlir` made instances of the
 /// others), and MLIR's `gen-specialize` makes its instances once MLIR's passes have optimized it.
-pub const FOR_MLIR: &str = "flatten-symbols, flatten-modules, export-facts, strip-ownership, lower-packed, erase-generics, devirtualize, speculate-guards, hl-egraph, pea, cell-reuse, aos-to-soa, niche-simd, shaped-schedule, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, dead-fields, elim-empty-structs, symbol-dce, check-mlir";
+pub const FOR_MLIR: &str = "flatten-symbols, flatten-modules, lower-packed, erase-generics, promote-allocs, licm-early, devirtualize, speculate-guards, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, export-facts, strip-ownership, lower-asserts, assume-ranges, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, dead-fields, elim-empty-structs, licm, symbol-dce, check-mlir";
+
+/// Open-world library variant of [`FOR_MLIR`]: preserves generic templates MLIR can hold and avoids
+/// closed-world assumptions (`compact-vtables`, `dedup-vtables`, `speculate-devirt-loops`, and
+/// global `devirtualize`).
+pub const FOR_MLIR_LIBRARY: &str = "flatten-symbols, flatten-modules, lower-packed, erase-generics-for-library, promote-allocs, licm-early, devirtualize-local, speculate-guards, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, export-facts, strip-ownership, lower-asserts, assume-ranges, dead-fields, elim-empty-structs, licm, symbol-dce, check-mlir";
 
 /// A module that went through the passes.
 pub struct Compiled {
@@ -237,19 +242,14 @@ fn run_pipeline_with(
     // the standard checks, with only the specialization MLIR cannot do itself
     // (a library keeps the generic functions MLIR holds, for the programs that import it)
     let for_mlir = if keep_generics {
-        FOR_MLIR
-            .replace("erase-generics, ", "erase-generics-for-library, ")
-            .replace(
-                "devirtualize, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, ",
-                "devirtualize-local, ",
-            )
+        FOR_MLIR_LIBRARY
     } else {
-        FOR_MLIR.to_owned()
+        FOR_MLIR
     };
     let spec = if check {
-        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, check-accesses, lower-asserts, assume-ranges, {for_mlir}")
+        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, check-accesses, {for_mlir}")
     } else {
-        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, lower-asserts, assume-ranges, {for_mlir}")
+        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, {for_mlir}")
     };
     run_passes(&ctx, &mut module, &spec)?;
     Ok(Compiled { ctx, module })

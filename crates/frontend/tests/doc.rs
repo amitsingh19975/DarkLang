@@ -399,8 +399,9 @@ extend Point: Eq {
     eq :: fn(self, other: Point) -> bool = self.x == other.x
 }
 
+@pure
 @export(\"fast_add\", cc = .c)
-add :: fn.pure(a: i32, b: i32) -> i32 = a + b
+add :: fn(a: i32, b: i32) -> i32 = a + b
 
 /// Safe raw write.
 ///

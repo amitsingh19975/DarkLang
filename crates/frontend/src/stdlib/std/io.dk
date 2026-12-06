@@ -1,5 +1,6 @@
 //! Standard output streaming ([`Stdout`], [`stdout`], and [`print`]).
 
+use core.base
 use core.slice.{ Slice }
 use core.fmt.{ Writer, Text }
 
@@ -12,6 +13,48 @@ extend Stdout: Writer {
     write :: fn(inout self, bytes: Slice(u8))
 }
 
+/// Stack-buffered [`Writer`] coalescing small fragments into a single [`Stdout`] write syscall.
+@private(file)
+StackStdout :: struct {
+    @private(file)
+    buf: Slice(u8),
+    @private(file)
+    len: usize,
+}
+
+extend StackStdout {
+    @private(file)
+    @inline
+    flush :: fn(inout self) {
+        if self.len > 0 {
+            out := stdout()
+            out.write(unsafe { self.buf.sliceUnchecked(0, self.len) })
+            self.len = 0
+        }
+    }
+}
+
+extend StackStdout: Writer {
+    write :: fn(inout self, bytes: Slice(u8)) {
+        n := bytes.len()
+        if n == 0 {
+            return
+        }
+        cap := self.buf.len()
+        if self.len + n > cap {
+            self.flush()
+            if n >= cap {
+                out := stdout()
+                out.write(bytes)
+                return
+            }
+        }
+        dst := unsafe { self.buf.sliceUnchecked(self.len, self.len +% n) }
+        dst.copyFrom(bytes)
+        self.len = self.len +% n
+    }
+}
+
 /// Returns a [`Stdout`] writer targeting standard output (or the build log at compile time).
 ///
 /// # Examples
@@ -20,9 +63,10 @@ extend Stdout: Writer {
 /// w := stdout()
 /// "ready\n".writeTo(&w)
 /// ```
+@inline
 stdout :: fn() -> Stdout = .{}
 
-/// Streams interpolated [`Text`] [`t`] directly to [`stdout`] without allocating.
+/// Streams interpolated [`Text`] [`t`] through a 512-byte stack buffer to [`stdout`] without heap allocation.
 ///
 /// # Examples
 ///
@@ -31,6 +75,12 @@ stdout :: fn() -> Stdout = .{}
 /// print(f"loaded {count} modules\n")
 /// ```
 print :: fn(t: Text) {
-    w := stdout()
-    t.writeTo(&w)
+    storage: Slice(u8) = #ir() {
+        %a = memref.alloca() : memref<512xi8>
+        %s = memref.cast %a : memref<512xi8> to memref<?xi8>
+        scf.yield %s : memref<?xi8>
+    }
+    buf := StackStdout.{ buf = storage, len = 0 }
+    t.writeTo(&buf)
+    buf.flush()
 }

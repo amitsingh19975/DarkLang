@@ -52,6 +52,13 @@ impl<'a> Desugarer<'a> {
     }
 
     pub(super) fn expr(&mut self, n: NodeId) -> Result<CoreId, String> {
+        if self.expanding_curried != Some(n) && self.side.curried_body(n).is_some() {
+            return self.desugar_closure(n);
+        }
+        if let Some(idx) = self.side.hole_index(n) {
+            let ty = self.ty(n)?;
+            return Ok(self.node(Kind::Param(1 + idx), ty, n));
+        }
         if let Some(&DynInfo::Coerce { concrete, trait_entity, target_ty, owned }) = self.side.dyn_op(n) {
             // `x.asDyn(Tr)`: receiver `x` is the concrete source; otherwise `n` itself is.
             let src = if self.tree.kind(n) == K::Call && self.tree.kind(self.tree.child(n, 0)) == K::Member {
@@ -578,6 +585,12 @@ impl<'a> Desugarer<'a> {
     fn call(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         let callee = t.child(n, 0);
+        // Partial-application call (`f(1, _)`, `f(_, a, ..)`, `f(a, .., b = 4)`, `obj.m(1, ..)`, `fn_val(1, ..)`).
+        if self.expanding_curried == Some(n)
+            && let Some(plan) = self.side.partial_call(n).cloned()
+        {
+            return self.desugar_partial_call(n, callee, &plan);
+        }
         // Virtual dispatch call through `DynDispatch(Tr)` (`d.area()`, `d.add(5)`)
         if let Some(&DynInfo::Call { trait_entity, slot, result, .. }) = self.side.dyn_op(n) {
             let base = t.child(callee, 0);
@@ -788,6 +801,177 @@ impl<'a> Desugarer<'a> {
         args.extend(t.nodes(n).skip(1));
         let res_at = if matches!(self.side.res(n), Resolution::Entity(_)) { n } else { callee };
         self.call_resolved(n, res_at, &args)
+    }
+
+    /// Lowers a resolved partial-application call (`f(1, _)`, `f(_, a, ..)`, `f(a, .., b = 4)`, `obj.m(1, ..)`,
+    /// `fn_val(1, ..)`) inside its synthesized closure body.
+    fn desugar_partial_call(
+        &mut self,
+        n: NodeId,
+        callee: NodeId,
+        plan: &crate::check::side::PartialCallPlan,
+    ) -> Result<CoreId, String> {
+        use crate::check::side::PartialSlot;
+        let t = self.tree;
+        let amp = self.s.common.amp;
+        let mut out = SmallVec::<[Arg; 6]>::new();
+        let mut prelude = SmallVec::<[CoreId; 2]>::new();
+
+        if let Some(f) = plan.callee {
+            let Some(Header::Function(h)) = self.header(f) else {
+                return Err(self.not_yet(n, "a partial call of something that is no function"));
+            };
+            let push_expr_arg = |this: &mut Self,
+                                 out: &mut SmallVec<[Arg; 6]>,
+                                 prelude: &mut SmallVec<[CoreId; 2]>,
+                                 param_idx: usize,
+                                 a: NodeId|
+             -> Result<(), String> {
+                let p = &h.params[param_idx];
+                let inner = strip_ref(t, this.tokens, amp, a);
+                let arg_ty = this.ty(inner).ok();
+                let pinned_by_ref = (param_idx == 0 && this.s.is_view_receiver_by_ptr(f))
+                    || (matches!(p.mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)
+                        && (crate::types::header::is_pinned(this.s, p.ty)
+                            || arg_ty.is_some_and(|at| crate::types::header::is_pinned(this.s, at))));
+                if pinned_by_ref {
+                    if let Some(place) = this.place_for_view(inner) {
+                        out.push(Arg::Place(place));
+                    } else {
+                        let aty = arg_ty.unwrap_or(p.ty);
+                        let val = this.expr(inner)?;
+                        let tmp = this.hidden(a, aty, true);
+                        prelude.push(this.node(Kind::Let { local: tmp, value: val }, this.unit(), a));
+                        out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: aty }));
+                    }
+                } else if matches!(p.mode, Mode::Inout | Mode::Out) {
+                    if p.mode == Mode::Inout
+                        && let Some(&vc) = this.side.view_coerce(a).or_else(|| this.side.view_coerce(inner))
+                    {
+                        let src_place = this.place(inner)?;
+                        let view_args = this.push_args(&[Arg::Place(src_place)]);
+                        let view_val = this.node(Kind::Call { f: vc.method, args: view_args }, vc.target_ty, a);
+                        let tmp = this.hidden(a, vc.target_ty, true);
+                        prelude.push(this.node(Kind::Let { local: tmp, value: view_val }, this.unit(), a));
+                        out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: vc.target_ty }));
+                    } else {
+                        out.push(Arg::Place(this.place(inner)?));
+                    }
+                } else {
+                    let val = if let Some(&vc) = this.side.view_coerce(a).or_else(|| this.side.view_coerce(inner)) {
+                        let src_place = if let Some(p) = this.place_for_view(inner) {
+                            p
+                        } else {
+                            let aty = arg_ty.unwrap_or(p.ty);
+                            let v = this.expr(inner)?;
+                            let tmp = this.hidden(a, aty, true);
+                            prelude.push(this.node(Kind::Let { local: tmp, value: v }, this.unit(), a));
+                            Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: aty }
+                        };
+                        let view_args = this.push_args(&[Arg::Place(src_place)]);
+                        this.node(Kind::Call { f: vc.method, args: view_args }, vc.target_ty, a)
+                    } else {
+                        this.expr(inner)?
+                    };
+                    out.push(Arg::Value(val));
+                }
+                Ok(())
+            };
+
+            let skip = usize::from(plan.receiver.is_some());
+            if let Some(recv) = plan.receiver {
+                push_expr_arg(self, &mut out, &mut prelude, 0, recv)?;
+            }
+            for (si, &slot) in plan.slots.iter().enumerate() {
+                let pi = si + skip;
+                match slot {
+                    PartialSlot::Expr(arg_node) => {
+                        push_expr_arg(self, &mut out, &mut prelude, pi, arg_node)?;
+                    }
+                    PartialSlot::Param(idx, ty) => {
+                        let p = &h.params[pi];
+                        let pinned_by_ref = (pi == 0 && self.s.is_view_receiver_by_ptr(f))
+                            || (matches!(p.mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)
+                                && (crate::types::header::is_pinned(self.s, p.ty)
+                                    || crate::types::header::is_pinned(self.s, ty)));
+                        if pinned_by_ref || matches!(p.mode, Mode::Inout | Mode::Out) {
+                            out.push(Arg::Place(Place {
+                                root: Root::Param(1 + idx),
+                                fields: CoreRange::EMPTY,
+                                ty,
+                            }));
+                        } else {
+                            out.push(Arg::Value(self.node(Kind::Param(1 + idx), ty, n)));
+                        }
+                    }
+                    PartialSlot::Default(orig_idx) => {
+                        let dp = &h.params[orig_idx as usize];
+                        let Some(def_core) = self.desugar_default_value(
+                            n,
+                            dp.default,
+                            dp.default_file.unwrap_or_else(|| self.s.entities.get(f).file),
+                            dp.default_val.as_ref(),
+                            dp.ty,
+                        )? else {
+                            return Err(self.not_yet(n, "a partial call leaving a parameter to an unsupported default"));
+                        };
+                        out.push(Arg::Value(def_core));
+                    }
+                }
+            }
+            let args = self.push_args(&out);
+            let call = self.node(Kind::Call { f, args }, plan.body_ty, n);
+            if prelude.is_empty() {
+                return Ok(call);
+            }
+            let stmts = self.push_items(&prelude);
+            return Ok(self.node(Kind::Block { stmts, value: Some(call) }, plan.body_ty, n));
+        }
+
+        // Indirect partial call through a function-typed value (`fn_val(1, ..)`).
+        let callee_val = self.expr(callee)?;
+        for &slot in &plan.slots {
+            match slot {
+                PartialSlot::Expr(arg_node) => {
+                    let inner = strip_ref(t, self.tokens, amp, arg_node);
+                    let arg_ty = self.ty(inner).ok();
+                    if arg_ty.is_some_and(|at| crate::types::header::is_pinned(self.s, at)) {
+                        if let Some(place) = self.place_for_pinned(inner) {
+                            out.push(Arg::Place(place));
+                        } else {
+                            let aty = arg_ty.unwrap_or_else(|| self.unit());
+                            let val = self.expr(inner)?;
+                            let tmp = self.hidden(arg_node, aty, true);
+                            prelude.push(self.node(Kind::Let { local: tmp, value: val }, self.unit(), arg_node));
+                            out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: aty }));
+                        }
+                    } else {
+                        out.push(Arg::Value(self.expr(inner)?));
+                    }
+                }
+                PartialSlot::Param(idx, ty) => {
+                    if crate::types::header::is_pinned(self.s, ty) {
+                        out.push(Arg::Place(Place {
+                            root: Root::Param(1 + idx),
+                            fields: CoreRange::EMPTY,
+                            ty,
+                        }));
+                    } else {
+                        out.push(Arg::Value(self.node(Kind::Param(1 + idx), ty, n)));
+                    }
+                }
+                PartialSlot::Default(_) => {
+                    return Err(self.not_yet(n, "a default argument in an indirect partial call"));
+                }
+            }
+        }
+        let args = self.push_args(&out);
+        let call = self.node(Kind::IndirectCall { callee: callee_val, args }, plan.body_ty, n);
+        if prelude.is_empty() {
+            return Ok(call);
+        }
+        let stmts = self.push_items(&prelude);
+        Ok(self.node(Kind::Block { stmts, value: Some(call) }, plan.body_ty, n))
     }
 
     /// A call of the function the checker resolved at `res_at`, with `args` (by position, then by name).
@@ -2159,6 +2343,7 @@ impl<'a> Desugarer<'a> {
             defers: SmallVec::new(),
             bool_ty: self.bool_ty,
             slice_u8_ty: self.slice_u8_ty,
+            expanding_curried: None,
             stages: self.stages,
             need: self.need,
         };
@@ -2291,6 +2476,10 @@ impl<'a> Desugarer<'a> {
             K::Block => {
                 // Shorthand `{ $0 + 1 }` or 0-arg `{ work() }`: params accessed via `K::PositionalParam`.
             }
+            _ if self.side.curried_body(inner).is_some() => {
+                // Curried placeholder expression (`_ > 0`, `_ * 2 + 1`, `add(1, _)`, `_.len()`):
+                // params accessed via `K::Hole` / wildcard `K::Name` with recorded hole index.
+            }
             _ => return Err(self.not_yet(inner, "this closure form")),
         }
 
@@ -2330,6 +2519,18 @@ impl<'a> Desugarer<'a> {
             }
             K::Block => {
                 let v = child.block(inner)?;
+                if result == unit {
+                    let ret = child.node(Kind::Return(None), unit, inner);
+                    let stmts = child.push_items(&[v, ret]);
+                    child.node(Kind::Block { stmts, value: None }, unit, inner)
+                } else {
+                    child.node(Kind::Return(Some(v)), unit, inner)
+                }
+            }
+            _ if self.side.curried_body(inner).is_some() => {
+                child.expanding_curried = Some(inner);
+                let v = child.expr(inner)?;
+                child.expanding_curried = None;
                 if result == unit {
                     let ret = child.node(Kind::Return(None), unit, inner);
                     let stmts = child.push_items(&[v, ret]);

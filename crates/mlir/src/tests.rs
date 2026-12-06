@@ -833,12 +833,64 @@ mod shared {
         }
         assert_eq!(
             ir.lines()
-                .filter(
-                    |l| l.starts_with("attributes #") && l.ends_with("= { memory(argmem: read) }")
-                )
+                .filter(|l| {
+                    l.starts_with("attributes #")
+                        && l.contains("memory(argmem: read)")
+                        && l.contains("willreturn")
+                        && l.contains("nounwind")
+                })
                 .count(),
             1,
             "one attribute group, shared by both:\n{ir}"
+        );
+    }
+
+    #[test]
+    fn tier1_llvm_metadata_provenance_and_vtable_invariants() {
+        let src = "\
+            func.func private @alloc_buf(%n: index) -> memref<?xi64> attributes {res_attrs = [{own}]} {
+              %m = memref.alloc(%n) : memref<?xi64>
+              func.return %m : memref<?xi64>
+            }
+            func.func @read_ptr(%m: memref<?xi64> {borrow}) -> !llvm.ptr attributes {pure} {
+              %p = memref.as_ptr %m : memref<?xi64>
+              func.return %p : !llvm.ptr
+            }
+            func.func @slot_read(%vt: !llvm.ptr) -> index {
+              %w = dyn.slot_word %vt, \"T\"[1] : index
+              func.return %w : index
+            }";
+        let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
+        let context = jit::context();
+        let mut module = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        jit::lower(&context, &mut module).expect("lowers");
+        let ir = crate::orc::llvm_ir(&module).expect("translates");
+        let read_ptr = ir
+            .split("define swiftcc ptr @read_ptr(")
+            .nth(1)
+            .unwrap_or("")
+            .split("\n}\n")
+            .next()
+            .unwrap_or("");
+        assert!(
+            !read_ptr.contains("inttoptr"),
+            "memref.as_ptr should preserve pointer provenance without inttoptr:\n{read_ptr}"
+        );
+        let slot_read = ir
+            .split("define swiftcc i64 @slot_read(")
+            .nth(1)
+            .unwrap_or("")
+            .split("\n}\n")
+            .next()
+            .unwrap_or("");
+        assert!(
+            slot_read.contains("getelementptr inbounds")
+                && slot_read.contains("invariant.load"),
+            "vtable slot lookup should emit inbounds GEP and invariant.load:\n{slot_read}"
+        );
+        assert!(
+            ir.contains("nounwind") && ir.contains("willreturn"),
+            "pure functions should carry nounwind willreturn:\n{ir}"
         );
     }
 }

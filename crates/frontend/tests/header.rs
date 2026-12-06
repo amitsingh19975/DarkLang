@@ -545,9 +545,9 @@ OptTypeRef :: Option(TypeRef)
     // Non-null pointers: zero-overhead null niche (just like Rust!)
     assert_eq!(sz("OptPtr"), (8, 8));
     assert_eq!(sz("OptOptPtr"), (16, 8)); // Ptr's single niche exhausted by inner Option
-    // `Slice` and `str` wrap 1D `memref<?xT>` (5-word descriptor = 40 B; tagged `Option` = 48 B)
-    assert_eq!(sz("OptSlice"), (48, 8));
-    assert_eq!(sz("OptStr"), (48, 8));
+    // `Slice` and `str` wrap 1D `memref<?xT>` (5-word descriptor = 40 B; null aligned-ptr niche -> `Option` stays 40 B!)
+    assert_eq!(sz("OptSlice"), (40, 8));
+    assert_eq!(sz("OptStr"), (40, 8));
     // NonZero & restricted `within` integers: zero-overhead niche
     assert_eq!(sz("OptNzU32"), (4, 4));
     assert_eq!(sz("OptNzI32"), (4, 4));

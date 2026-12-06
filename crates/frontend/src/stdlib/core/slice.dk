@@ -40,6 +40,7 @@ Slice :: struct($T: type) {
 
 extend Slice($T) {
     /// Returns an empty slice of length `0` without allocating memory.
+    @inline
     empty :: fn() -> Self = unsafe { Self.fromRaw(Ptr(T).dangling(), 0) }
 
     /// Returns the number of elements in this slice (used by counted `for` loops).
@@ -49,6 +50,7 @@ extend Slice($T) {
     /// ```dark check
     /// is_empty :: fn(xs: Slice(i32)) -> bool = xs.len() == 0
     /// ```
+    @inline
     @compiler(Slice.len)
     len :: fn(self) -> usize {
         return #ir(!M = Self, %m = self.raw) {
@@ -59,9 +61,11 @@ extend Slice($T) {
     }
 
     /// Returns `true` if this slice contains zero elements.
+    @inline
     isEmpty :: fn(self) -> bool = self.len() == 0
 
     /// Returns the raw pointer to the first element of this slice.
+    @inline
     @compiler(Slice.asPtr)
     asPtr :: fn(self) -> Ptr(T) {
         return #ir(!M = Self, %m = self.raw) {
@@ -75,6 +79,7 @@ extend Slice($T) {
     /// > [!SAFETY]
     /// > [`ptr`] must be non-null, properly aligned for `T`, and valid for reads of [`len`]
     /// > contiguous initialized elements for the entire lifetime of the returned slice.
+    @inline
     @compiler(Slice.fromRaw)
     @unsafe
     fromRaw :: fn(ptr: Ptr(T), len: usize) -> Self {
@@ -85,8 +90,19 @@ extend Slice($T) {
     }
 
     /// Returns a contiguous sub-slice spanning elements `start..end`, trapping if out of bounds.
+    @inline
     slice :: fn(in self, start: usize, end: usize) -> Self {
         assert(start <= end && end <= self.len(), "slice range out of bounds")
+        return unsafe { self.sliceUnchecked(start, end) }
+    }
+
+    /// Returns a contiguous sub-slice spanning elements `start..end` without bounds checking.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `start <= end && end <= self.len()`.
+    @inline
+    @unsafe
+    sliceUnchecked :: fn(in self, start: usize, end: usize) -> Self {
         count := end - start
         return #ir(!M = Self, %m = self.raw, %off = start, %n = count) {
             %v = memref.subview %m[%off][%n][1] : M to M
@@ -94,16 +110,73 @@ extend Slice($T) {
         }
     }
 
+    /// Returns a borrowed reference to element [`i`] without bounds checking.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `i < self.len()`.
+    @inline
+    @unsafe
+    getUnchecked :: fn(in self, i: usize) -> in T = self.raw[i]
+
+    /// Returns a mutable reference to element [`i`] without bounds checking.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `i < self.len()`.
+    @inline
+    @unsafe
+    getMutUnchecked :: fn(inout self, i: usize) -> inout T = self.raw[i]
+
     /// Writes [`value`] directly into slot [`i`] without running a destructor on the previous contents.
     ///
     /// > [!SAFETY]
     /// > [`i`] must be `< self.len()`, and the caller must ensure any previously initialized
     /// > value at slot [`i`] does not leak.
+    @inline
     @unsafe
     writeUninit :: fn(inout self, i: usize, value: T) {
         assert(i < self.len(), "index out of bounds")
+        unsafe { self.writeUninitUnchecked(i, value) }
+    }
+
+    /// Writes [`value`] directly into slot [`i`] without bounds checking or dropping prior contents.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `i < self.len()` and that any prior value at slot [`i`] does not leak.
+    @inline
+    @unsafe
+    writeUninitUnchecked :: fn(inout self, i: usize, value: T) {
         #ir(!M = Self, %m = self.raw, %idx = i, %v = value) -> () {
             memref.store %v, %m[%idx] : M
+        }
+    }
+
+    /// Copies all elements from non-overlapping slice [`src`] into `self` in bulk (`memref.copy`).
+    ///
+    /// Traps if `self.len() != src.len()`.
+    @inline
+    copyFrom :: fn(inout self, src: Slice(T)) {
+        assert(self.len() == src.len(), "slice copy length mismatch")
+        if sizeOf(T) == 0 || self.len() == 0 {
+            return
+        }
+        srcBytes := unsafe { src.asBytes() }
+        dstBytes := unsafe { self.asBytes() }
+        #ir(%s = srcBytes.raw, %d = dstBytes.raw) -> () {
+            memref.copy %s, %d : memref<?xi8> to memref<?xi8>
+        }
+    }
+
+    /// Fills every element of `self` with [`value`].
+    @inline
+    fill :: fn(inout self, value: T) {
+        if sizeOf(T) == 0 {
+            return
+        }
+        n := self.len()
+        i: usize = 0
+        while i < n {
+            unsafe { self.writeUninitUnchecked(i, value) }
+            i = i +% 1
         }
     }
 
@@ -111,9 +184,10 @@ extend Slice($T) {
     ///
     /// > [!SAFETY]
     /// > Caller must ensure reading or freeing the underlying bytes respects `T`'s layout and ownership.
+    @inline
     @unsafe
     asBytes :: fn(in self) -> Slice(u8) {
-        total := self.len() * sizeOf(T)
+        total := if sizeOf(T) == 1 { self.len() } else { self.len() * sizeOf(T) }
         return #ir(!M = Self, %m = self.raw, %n = total) {
             %c0 = arith.constant 0 : index
             %b = memref.view %m[%c0][%n] : M to memref<?xi8>
@@ -125,11 +199,18 @@ extend Slice($T) {
     ///
     /// > [!SAFETY]
     /// > The backing memory must be properly aligned for [`U`] and valid for `count` elements of [`U`].
+    @inline
     @unsafe
     cast :: fn(in self, $U: type) -> Slice(U) {
-        total := self.len() * sizeOf(T)
-        elemSize := sizeOf(U)
-        count := if elemSize == 0 { 0 } else { total / elemSize }
+        srcSize := sizeOf(T)
+        dstSize := sizeOf(U)
+        count := if srcSize == dstSize {
+            self.len()
+        } else if dstSize == 0 {
+            0
+        } else {
+            (self.len() * srcSize) / dstSize
+        }
         return #ir(!M = Self, !Out = Slice(U), %m = self.raw, %n = count) {
             %c0 = arith.constant 0 : index
             %v = memref.view %m[%c0][%n] : M to Out
@@ -146,6 +227,7 @@ extend Slice($T): Index {
     /// ```dark check
     /// second :: fn(xs: Slice(i32)) -> i32 = xs[1]
     /// ```
+    @inline
     index :: fn(in self, i: usize) -> in T {
         assert(i < self.len(), "index out of bounds")
         return self.raw[i]
@@ -154,6 +236,7 @@ extend Slice($T): Index {
 
 extend Slice($T): IndexMut {
     /// Returns a mutable reference to the element at index [`i`], trapping if out of bounds.
+    @inline
     indexMut :: fn(inout self, i: usize) -> inout T {
         assert(i < self.len(), "index out of bounds")
         return self.raw[i]

@@ -376,7 +376,7 @@ main :: fn() -> i64 {
     );
     // Verify `makeAdder` packs captures inline by value with zero stack `llvm.alloca`!
     let adder_ir = ir
-        .split("func.func @\"makeAdder$")
+        .split("func.func private @\"makeAdder$")
         .nth(1)
         .unwrap_or_else(|| panic!("makeAdder function not found in IR:\n{ir}"));
     let adder_body = adder_ir.split("\nfunc.func").next().unwrap_or(adder_ir);
@@ -432,5 +432,98 @@ main :: fn() -> i64 {
     assert!(
         ir.contains("$c_cb"),
         "expected thin `$c_cb` C callback trampoline in IR:\n{ir}"
+    );
+}
+
+#[test]
+fn placeholder_currying_and_rest_partial_application_end_to_end() {
+    let src = "\
+use core.base
+use core.ops
+use core.range
+
+Point :: struct {
+    x: i64,
+    y: i64,
+}
+
+extend Point {
+    scaled :: fn(in self, a: i64, b: i64, c: i64) -> i64 = self.x * a + self.y * b + c
+}
+
+add :: fn(a: i64, b: i64) -> i64 = a + b
+combine :: fn(a: i64, b: i64, c: i64, d: i64) -> i64 = a * 1000 + b * 100 + c * 10 + d
+withDefault :: fn(a: i64, b: i64 = 7) -> i64 = a * 10 + b
+apply1 :: fn(x: i64, f: fn(i64) -> i64) -> i64 = f(x)
+apply2 :: fn(x: i64, y: i64, f: fn(i64, i64) -> i64) -> i64 = f(x, y)
+applyPred :: fn(x: i64, f: fn(i64) -> bool) -> i64 = if f(x) { 1 } else { 0 }
+applyBool :: fn(b: bool, f: fn(bool) -> bool) -> i64 = if f(b) { 1 } else { 0 }
+applyPt :: fn(p: Point, f: fn(Point) -> i64) -> i64 = f(p)
+sumRange :: fn(r: Range(i64)) -> i64 {
+    acc := 0i64
+    for v in r {
+        acc = acc + v
+    }
+    return acc
+}
+
+main :: fn(k: i64) -> i64 {
+    // 1. Expression currying (`_ > 0`, `_ > k`, `k + _`, `_ * k + 1`, `_ + _`, `-_`, `!_`, `(_ + 1) * 2`, `_.x + 1`)
+    e1 := applyPred(5, _ > 0)                  // 1
+    e2 := applyPred(5, _ > k)                  // k=2 => 1
+    e3 := apply1(10, k + _)                    // 12
+    e4 := apply1(4, _ * k + 1)                 // 9
+    e5 := apply2(3, 7, _ + _)                  // 10
+    e6 := apply1(6, -_)                        // -6
+    e7 := applyBool(false, !_)                 // 1
+    e8 := apply1(3, (_ + 1) * 2)               // 8
+    e9 := applyPt(Point.{ x = 9, y = 4 }, _.x + 1) // 10
+
+    // 2. Single-hole & named-hole partial application (standalone + contextual + defaults)
+    p1 := add(k, _)
+    p2 := add(_, 5)
+    p3 := combine(d = _, b = 2, a = _, c = 3)
+    p4 := withDefault(_)
+    r1 := p1(8) + p2(3) + p3(4, 1) + p4(5)     // 10 + 8 + 1234 + 57 = 1309
+
+    // 3. Rest `..` partial application (`f(_, a, ..)`, `f(a, .., b = 4)`, `f(a = _, .., _)`, `f(1, .., 4)`, 0-arg thunk)
+    c1 := combine(_, k, ..)                    // fn(a, c, d) -> combine(a, k, c, d)
+    c2 := combine(k, .., d = 4)                // fn(b, c) -> combine(k, b, c, 4)
+    c3 := combine(a = _, .., _)                // fn(a, b, c, d) -> combine(a, b, c, d)
+    c4 := combine(1, .., 4)                    // fn(b, c) -> combine(1, b, c, 4)
+    c5 := combine(1, 2, 3, 4, ..)              // fn() -> 1234
+    r2 := c1(1, 3, 4) + c2(2, 3) + c3(1, 2, 3, 4) + c4(2, 3) + c5()
+    // 1234 + 2234 + 1234 + 1234 + 1234 = 7170
+
+    // 4. Method & function-value partial application with `_` and `..`
+    pt := Point.{ x = 10, y = 2 }
+    m1 := pt.scaled(_, .., c = 5)              // fn(a, b) -> 10*a + 2*b + 5
+    fnVal: fn(i64, i64, i64) -> i64 = c1
+    v1 := fnVal(1, ..)                         // fn(c, d) -> combine(1, k, c, d)
+    r3 := m1(3, 4) + v1(3, 4)                  // (30+8+5=43) + 1234 = 1277
+
+    // 5. Range `0..n` inside a call is NOT confused with `..` partial application!
+    rng := sumRange(0i64..5i64)               // 0+1+2+3+4 = 10
+
+    // Total: (1+1+12+9+10-6+1+8+10 = 46) + 1309 + 7170 + 1277 + 10 = 9812
+    return e1 + e2 + e3 + e4 + e5 + e6 + e7 + e8 + e9 + r1 + r2 + r3 + rng
+}
+";
+    let (val, _ir) = run(src, &[Value::Int(2)]);
+    assert_eq!(val, Value::Int(9812));
+
+    // Reject duplicate `..` in a single partial application call cleanly.
+    let bad = "\
+use core.base
+combine :: fn(a: i64, b: i64, c: i64) -> i64 = a + b + c
+bad :: fn() -> i64 {
+    f := combine(.., ..)
+    return 0
+}
+";
+    let report = check_only(bad);
+    assert!(
+        report.contains("at most one `..`"),
+        "expected duplicate `..` diagnostic, got:\n{report}"
     );
 }

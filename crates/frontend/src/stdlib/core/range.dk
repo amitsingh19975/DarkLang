@@ -4,7 +4,7 @@
 //! for `for i in 0..n` and `for i in 0..=n` loops.
 
 use .base
-use .iter.{ Iterator }
+use .iter.{ Iterator, FastIterator }
 use .option
 use.syntax .syntax
 
@@ -73,7 +73,7 @@ RangeInclusive :: struct($T: type) {
 /// ```
 ..= :: fn.op(a: some Integer, b: Base(a.Type)) -> RangeInclusive(Base(a.Type)) = .{ start = a, end = b, done = false }
 
-extend Range($T): Iterator where Integer(T) {
+extend Range($T): Iterator, FastIterator where Integer(T) {
     /// Yields the next value in the range, or `.none` once [`Range.start`] reaches [`Range.end`].
     ///
     /// # Examples
@@ -84,6 +84,7 @@ extend Range($T): Iterator where Integer(T) {
     /// assert(r.next().unwrapOr(0) == 2)
     /// assert(r.next().isNone())
     /// ```
+    @inline(.always)
     next :: fn(inout self) -> Option(T) {
         if self.start < self.end {
             v := self.start
@@ -92,9 +93,22 @@ extend Range($T): Iterator where Integer(T) {
         }
         return .none
     }
+
+    /// Reduces every value in `self.start..self.end` in a single branchless loop.
+    @inline(.always)
+    internalFold :: fn(in self, init: $Acc, f: fn(Acc, T) -> Acc) -> Acc {
+        acc := init
+        i := self.start
+        end := self.end
+        while i < end {
+            acc = f(acc, i)
+            i = i +% 1
+        }
+        return acc
+    }
 }
 
-extend RangeInclusive($T): Iterator where Integer(T) {
+extend RangeInclusive($T): Iterator, FastIterator where Integer(T) {
     /// Yields the next value in the inclusive range, or `.none` once exhausted.
     ///
     /// # Examples
@@ -105,6 +119,7 @@ extend RangeInclusive($T): Iterator where Integer(T) {
     /// assert(r.next().unwrapOr(0) == 2)
     /// assert(r.next().isNone())
     /// ```
+    @inline(.always)
     next :: fn(inout self) -> Option(T) {
         if self.done || self.start > self.end {
             return .none
@@ -116,5 +131,24 @@ extend RangeInclusive($T): Iterator where Integer(T) {
             self.start = self.start + 1
         }
         return .some(v)
+    }
+
+    /// Reduces every value in `self.start..=self.end` in a single overflow-safe loop.
+    @inline(.always)
+    internalFold :: fn(in self, init: $Acc, f: fn(Acc, T) -> Acc) -> Acc {
+        if self.done || self.start > self.end {
+            return init
+        }
+        acc := init
+        i := self.start
+        end := self.end
+        while true {
+            acc = f(acc, i)
+            if i == end {
+                break
+            }
+            i = i +% 1
+        }
+        return acc
     }
 }

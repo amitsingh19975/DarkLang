@@ -347,6 +347,26 @@ fn plan_dead_fields(module: &Module, ctx: &Context) -> DeadFieldsPlan {
     let addr_taken = address_taken_funcs(module, ctx);
     let generics_key = module.keys.generics;
 
+    // Collect symbols of generic functions so concrete `func.call` sites targeting them pin
+    // their instantiated operand/result struct layouts (otherwise concrete callers would shrink a
+    // struct that MLIR's `gen-specialize` later materializes with all fields intact).
+    let mut generic_funcs: AHashSet<IdentifierId> = AHashSet::new();
+    for (op_id, op) in module.ops.iter() {
+        if (!op.parent.is_valid() && op_id != module.root)
+            || module.get_string(op.name) != "func.func"
+            || !op.sym_name.is_valid()
+        {
+            continue;
+        }
+        let is_generic = matches!(
+            ctx.get_attr(op.attrs),
+            Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == generics_key)
+        );
+        if is_generic {
+            generic_funcs.insert(op.sym_name);
+        }
+    }
+
     // 2. Walk every op in the module to pin structs that touch unsafe ops, public/extern/address-taken ABIs,
     //    or type attributes, and collect live fields read by `struct.extract`.
     let mut live_fields: AHashMap<TypeId, AHashSet<StringLiteralId>> = AHashMap::new();
@@ -380,6 +400,19 @@ fn plan_dead_fields(module: &Module, ctx: &Context) -> DeadFieldsPlan {
                     pin_nested(ctx, t, &mut pinned, false);
                 }
                 private_funcs_with_body.push((op_id, sig));
+            }
+            continue;
+        }
+
+        if name == "func.call"
+            && let Some(AttrValue::SymbolRef(path, _)) = attr_of(ctx, module, op_id, "callee")
+            && path.last().is_some_and(|s| generic_funcs.contains(s))
+        {
+            for u in &op.operands {
+                pin_nested(ctx, module.value(u.value).ty, &mut pinned, true);
+            }
+            for &(r, _) in &op.results {
+                pin_nested(ctx, module.value(r).ty, &mut pinned, true);
             }
             continue;
         }

@@ -518,4 +518,47 @@ main :: fn(n: i64, k: i64) -> i64 {
     assert_eq!(eval_vm(&prog, &main_sym, &[Value::Int(8), Value::Int(3)]), Value::Int(33));
 }
 
+#[test]
+fn rewrite_generic_stdlib_iter_rev_sum_and_chain_count_end_to_end() {
+    let src = r#"
+use core.iter
+use core.slice.{ Slice }
+
+revSum :: fn(xs: Slice(i64)) -> i64 {
+    return xs.rev().sum()
+}
+
+revCount :: fn(xs: Slice(i64)) -> usize {
+    return xs.rev().count()
+}
+
+main :: fn() -> i64 {
+    a := [10i64, 20, 30, 40]
+    s: Slice(i64) = a
+    return revSum(s) + revCount(s).wrapTo(i64)
+}
+"#;
+    let mut prog = lower_roots(src, &["main", "revSum", "revCount"], BuildMode::Release).expect("lower");
+    let main_sym = prog.roots[0].1.clone();
+    let rev_sum_sym = prog.roots[1].1.clone();
+    let rev_count_sym = prog.roots[2].1.clone();
+    let before = prog.built.text();
+    assert_eq!(eval_vm(&prog, &main_sym, &[]), Value::Int(104));
+    assert!(before.contains("\"rewrite.rule\""), "expected generic stdlib rewrite.rule in DIL:\n{before}");
+    assert_eq!(count_calls(fn_section(&before, &rev_sum_sym), "rev"), 1, "{before}");
+    assert_eq!(count_calls(fn_section(&before, &rev_count_sym), "rev"), 1, "{before}");
+
+    run_pipeline(&mut prog, "hl-egraph").expect("hl-egraph");
+    let after = prog.built.text();
+    let rs_after = fn_section(&after, &rev_sum_sym);
+    let rc_after = fn_section(&after, &rev_count_sym);
+    assert_eq!(count_calls(rs_after, "rev"), 0, "expected xs.rev().sum() => xs.sum():\n{rs_after}");
+    assert_eq!(count_calls(rc_after, "rev"), 0, "expected xs.rev().count() => xs.count():\n{rc_after}");
+    assert_eq!(eval_vm(&prog, &main_sym, &[]), Value::Int(104));
+
+    run_pipeline(&mut prog, dark_lang_dil::parser::passes::OPT).expect("OPT");
+    run_pipeline(&mut prog, "check-mlir").expect("check-mlir");
+    assert_eq!(eval_vm(&prog, &main_sym, &[]), Value::Int(104));
+}
+
 

@@ -850,6 +850,12 @@ const BUILTIN_DK_COMPLETIONS: &[(&str, CompletionItemKind, &str, &str)] = &[
         "Declares directed (`=>`), bidirectional (`<=>`), `@fact` propagation, or multi-pattern join rewrite rules optimized by Stage 1 `hl-egraph` with DAG-aware `@cost` extraction.",
     ),
     (
+        "@pure",
+        CompletionItemKind::KEYWORD,
+        "Mark function or operator as pure (`pure` in IR)",
+        "Promises the function or operator (`fn`, `fn.op.*`, `@extern`) has no observable external side effects. Verified on bodies by `verify-purity` and implies `@noexit`.",
+    ),
+    (
         "@inline",
         CompletionItemKind::PROPERTY,
         "Function inlining hint (`inlinehint`)",
@@ -910,6 +916,9 @@ fn builtin_dk_keyword_hover(word: &str) -> Option<&'static str> {
         "rewrite" => Some(
             "```dark\nrewrite(params) [where ...] {\n    lhs => rhs [if guard]\n    lhs <=> rhs\n    a := f(x), b := g(x) => { p := fg(x); a => p.0; b => p.1 }\n}\n```\n\nDeclares high-level algebraic rewrites, `@fact` propagation rules, and multi-pattern joins lowered to DIL `rewrite.rule` / `rewrite.fact` for the Stage 1 `hl-egraph` pass.",
         ),
+        "pure" => Some(
+            "```dark\n@pure f :: fn(x: i64) -> i64 = x * 2\n@pure + :: fn.op(a: Vec2, b: Vec2) -> Vec2 = ...\n@pure @extern(libm, cc = .c) sqrt :: fn(x: f64) -> f64\n```\n\nMarks a function, operator, or `@extern` declaration as pure (`pure` in DIL). Verified on bodies (forbids mutating external state, trapping, or calling impure functions), enables CSE/LICM/comptime caching, and implies `@noexit`.",
+        ),
         "inline" => Some(
             "```dark\n@inline         f :: fn(...) -> R   // inline hint (inlinehint)\n@inline(always) g :: fn(...) -> R   // force inlining (alwaysinline)\n@inline(never)  h :: fn(...) -> R   // forbid inlining (noinline)\n```\n\nControls DIL `inline`, MLIR tiering, and LLVM inlining (`inlinehint`, `alwaysinline`, `noinline`).",
         ),
@@ -950,7 +959,8 @@ mod tests {
     fn hover_signature_help_goto_rename_and_diagnostics_work_for_dk() {
         let src = "\
 /// Copies bytes from [`src`] to [`dst`].
-copy :: fn.pure(
+@pure
+copy :: fn(
     /// Destination buffer.
     dst: i64,
     /// Source buffer.
@@ -997,7 +1007,7 @@ main :: fn() -> i64 {
         let GotoDefinitionResponse::Scalar(loc) = def else {
             panic!("expected scalar location");
         };
-        assert_eq!(loc.range.start.line, 3);
+        assert_eq!(loc.range.start.line, 4);
 
         // 4. Rename `dst` updates parameter, body use, AND `[`dst`]` in the doc comment!
         let param_off = src.find("dst: i64").unwrap();

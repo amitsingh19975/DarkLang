@@ -183,6 +183,7 @@ debugAssert :: fn(
 ///     .none => panic("called unwrap on .none", at = at),
 /// }
 /// ```
+@cold
 panic :: fn(
     /// Message displayed in the panic report.
     msg: str,

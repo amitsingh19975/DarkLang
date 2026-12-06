@@ -1,15 +1,22 @@
 //! Lowers Dark `rewrite(...) { ... }`, `@fact`, and `@cost` declarations into DIL `"rewrite.fact"`
 //! and `"rewrite.rule"` metadata ops for the Stage 1 high-level e-graph pass (`hl-egraph`).
+//!
+//! Supports both concrete monomorphic rules and generic / `extend` rules: each rewrite clause is
+//! specialized via type-directed unification against all lowered concrete function instances in
+//! `lw.fn_sigs`, ensuring LHS and RHS have identical concrete Dark & DIL types and demand-lowering
+//! missing concrete RHS specializations (plain or generic `extend` methods).
 
 use std::collections::{HashMap, HashSet};
 
 use dark_lang_dil::builder::prelude::*;
 
-use super::{Instance, Lowerer};
-use crate::ids::{EntityId, FileId};
+use super::{FnSigInfo, Instance, Lowerer};
+use crate::comptime::value::CtValue;
+use crate::ids::{EntityId, FileId, TypeId};
 use crate::session::Session;
-use crate::syntax::{NodeId, NodeKind as K, Tok, Tree};
+use crate::syntax::{NodeId, NodeKind as K, Tok};
 use crate::types::header::{FnCost, Header};
+use crate::types::ty::Type;
 use crate::units::entity::EntityKind;
 
 /// Converts a function's [`FnCost`] annotation into a DIL `cost = { ... }` dict attribute.
@@ -40,25 +47,40 @@ fn touched_files(s: &Session, lw: &Lowerer) -> Vec<FileId> {
     files
 }
 
+/// A `K::Rewrite` node plus optional enclosing `K::Extend` restriction (e.g., integer-only laws).
+struct FileRewrite {
+    node: NodeId,
+    /// When `true`, only specialize clauses whose outer result type is an integer type (used for
+    /// integer-associative reductions inside `extend $T where ... Integer(...)`).
+    require_int_ret: bool,
+}
+
 /// Collects all `K::Rewrite` nodes in `file` (top-level, `name :: rewrite(...)`, and inside `extend`).
-fn file_rewrites(tree: &Tree) -> Vec<NodeId> {
+fn file_rewrites(s: &Session, file: FileId) -> Vec<FileRewrite> {
+    let tree = s.sources.tree(file);
+    let toks = s.sources.lexed(file);
+    let ids = s.stores.identifiers();
     let mut out = Vec::new();
     let root = tree.root();
     for item in tree.nodes(root) {
         match tree.kind(item) {
-            K::Rewrite => out.push(item),
+            K::Rewrite => out.push(FileRewrite { node: item, require_int_ret: false }),
             K::Const => {
                 let val = tree.child(item, 3);
                 if tree.kind(val) == K::Rewrite {
-                    out.push(val);
+                    out.push(FileRewrite { node: val, require_int_ret: false });
                 }
             }
             K::Extend => {
+                let where_node = tree.child(item, 2);
+                let require_int_ret = tree.tokens(where_node).any(|t| {
+                    toks.get_kind(t) == Tok::Identifier && ids.get(toks.get_identifier(t)) == "Integer"
+                });
                 for m in tree.nodes(item).skip(3) {
                     match tree.kind(m) {
-                        K::Rewrite => out.push(m),
+                        K::Rewrite => out.push(FileRewrite { node: m, require_int_ret }),
                         K::Const if tree.kind(tree.child(m, 3)) == K::Rewrite => {
-                            out.push(tree.child(m, 3));
+                            out.push(FileRewrite { node: tree.child(m, 3), require_int_ret });
                         }
                         _ => {}
                     }
@@ -145,11 +167,18 @@ fn collect_facts(s: &Session, files: &[FileId]) -> HashMap<String, String> {
     facts
 }
 
-/// Maps plain function/method names to their lowered DIL symbol names, and to declared plain `EntityId`s.
+#[derive(Clone, Debug)]
+struct LoweredFn {
+    inst: Instance,
+    sym: String,
+    sig: Option<FnSigInfo>,
+}
+
+/// Maps bare function/method names to all their lowered concrete instances, declared plain functions, and `@fact`s.
 struct SymbolMap {
-    /// Lowered DIL symbol name for a plain function name (e.g. `"sort"` -> `"sort$12"`).
-    lowered: HashMap<String, String>,
-    /// All non-generic declared functions in touched files (for demand-lowering RHS callees like `binarySearch`).
+    /// All lowered concrete instances grouped by bare function/method name (sorted by symbol for determinism).
+    by_name: HashMap<String, Vec<LoweredFn>>,
+    /// All non-generic declared functions in touched files (for demand-lowering plain RHS callees like `binarySearch`).
     declared_plain: HashMap<String, EntityId>,
     /// Declared `@fact` names in touched files.
     facts: HashMap<String, String>,
@@ -159,11 +188,21 @@ impl SymbolMap {
     fn build(s: &Session, lw: &Lowerer, files: &[FileId]) -> Self {
         let ids = s.stores.identifiers();
         let file_set: HashSet<FileId> = files.iter().copied().collect();
-        let mut lowered = HashMap::new();
+        let mut by_name: HashMap<String, Vec<LoweredFn>> = HashMap::new();
         for (inst, sym) in &lw.names {
             if let Some(name) = s.entities.get(inst.f).name {
-                lowered.entry(ids.get(name).to_owned()).or_insert_with(|| sym.clone());
+                by_name
+                    .entry(ids.get(name).to_owned())
+                    .or_default()
+                    .push(LoweredFn {
+                        inst: inst.clone(),
+                        sym: sym.clone(),
+                        sig: lw.fn_sigs.get(inst).cloned(),
+                    });
             }
+        }
+        for list in by_name.values_mut() {
+            list.sort_by(|a, b| a.sym.cmp(&b.sym));
         }
         let mut declared_plain = HashMap::new();
         for i in 0..s.entities.len() {
@@ -180,11 +219,66 @@ impl SymbolMap {
                     continue;
                 }
             }
+            if ent.owner.is_some_and(|o| matches!(s.entities.header(o), Some(Header::Extension { binders, .. }) if !binders.is_empty())) {
+                continue;
+            }
             declared_plain.entry(name_str).or_insert(e);
         }
         let facts = collect_facts(s, files);
-        Self { lowered, declared_plain, facts }
+        Self { by_name, declared_plain, facts }
     }
+
+    fn matches_sig(&self, f: &LoweredFn, arity: usize, want_ty: Option<ValTy>) -> bool {
+        let Some(sig) = &f.sig else {
+            return true;
+        };
+        if sig.dark_params.len() != arity {
+            return false;
+        }
+        if let Some(w) = want_ty {
+            if let Some(wd) = w.dark
+                && sig.dark_ret != wd
+            {
+                return false;
+            }
+            if let Some(wi) = w.dil
+                && sig.dil_ret != Some(wi)
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Concrete Dark + DIL type pair tracked during type-directed pattern unification.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct ValTy {
+    dark: Option<TypeId>,
+    dil: Option<Ty>,
+}
+
+impl ValTy {
+    fn merge(self, other: Self) -> Option<Self> {
+        let dark = match (self.dark, other.dark) {
+            (Some(a), Some(b)) if a != b => return None,
+            (Some(a), _) | (_, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+        let dil = match (self.dil, other.dil) {
+            (Some(a), Some(b)) if a != b => return None,
+            (Some(a), _) | (_, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+        Some(Self { dark, dil })
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ExprMatch {
+    sexpr: String,
+    ty: ValTy,
+    var_tys: HashMap<String, ValTy>,
 }
 
 /// Extracts parameter names from a `K::Rewrite`'s `Params` child (`child(rw, 1)`).
@@ -236,138 +330,248 @@ fn node_op(s: &Session, file: FileId, n: NodeId) -> Option<String> {
     None
 }
 
-/// Collects all called function/method names in an expression subtree (for head-symbol indexing & RHS demand lowering).
-fn collect_callees(s: &Session, file: FileId, n: NodeId, out: &mut Vec<String>) {
+fn is_dark_int(s: &Session, ty: TypeId) -> bool {
+    matches!(
+        s.types.get(ty),
+        Type::Int { .. } | Type::Index { .. } | Type::Within { .. }
+    )
+}
+
+fn is_dark_float(s: &Session, ty: TypeId) -> bool {
+    matches!(s.types.get(ty), Type::Float { .. })
+}
+
+fn dil_binop(s: &Session, op: &str, operand_ty: ValTy) -> Option<&'static str> {
+    let is_float = operand_ty.dark.is_some_and(|t| is_dark_float(s, t));
+    match (op, is_float) {
+        ("+", false) => Some("arith.addi"),
+        ("-", false) => Some("arith.subi"),
+        ("*", false) => Some("arith.muli"),
+        ("+", true) => Some("arith.addf"),
+        ("-", true) => Some("arith.subf"),
+        ("*", true) => Some("arith.mulf"),
+        ("&", false) => Some("arith.andi"),
+        ("|", false) => Some("arith.ori"),
+        ("^", false) => Some("arith.xori"),
+        _ => None,
+    }
+}
+
+/// Decomposes a `K::Call` into `(callee_name, arg_nodes)` (putting receiver first for method syntax `x.f(a)`).
+fn call_parts(s: &Session, file: FileId, n: NodeId) -> Option<(String, Vec<NodeId>)> {
     let tree = s.sources.tree(file);
-    match tree.kind(n) {
-        K::Call => {
-            let callee = tree.child(n, 0);
-            match tree.kind(callee) {
-                K::Name => {
-                    if let Some(name) = node_ident(s, file, callee) {
-                        out.push(name);
-                    }
-                }
-                K::Member => {
-                    collect_callees(s, file, tree.child(callee, 0), out);
-                    if let Some(mname) = node_ident(s, file, tree.child(callee, 1)) {
-                        out.push(mname);
-                    }
-                }
-                _ => collect_callees(s, file, callee, out),
-            }
-            for arg in tree.nodes(n).skip(1) {
-                collect_callees(s, file, arg, out);
-            }
+    let callee = tree.child(n, 0);
+    let mut args = Vec::new();
+    let fn_name = match tree.kind(callee) {
+        K::Name => node_ident(s, file, callee)?,
+        K::Member => {
+            args.push(tree.child(callee, 0));
+            node_ident(s, file, tree.child(callee, 1))?
         }
-        K::Var => {
-            collect_callees(s, file, tree.child(n, 3), out);
-        }
-        K::RewriteClause => {
-            collect_callees(s, file, tree.child(n, 0), out);
-            collect_callees(s, file, tree.child(n, 2), out);
-        }
-        _ => {
-            for ch in tree.nodes(n) {
-                collect_callees(s, file, ch, out);
-            }
-        }
-    }
+        _ => return None,
+    };
+    args.extend(tree.nodes(n).skip(1));
+    Some((fn_name, args))
 }
 
-/// Demand-enqueues RHS target callees (such as `binarySearch`, `mapInPlace`, `sincos`) into `lw.queue`
-/// whenever an active rewrite rule's LHS callees are already lowered in `lw.names`.
-/// Returns `true` if any new function was enqueued.
-pub(super) fn demand_rhs_callees(s: &Session, lw: &mut Lowerer) -> Result<bool, String> {
-    let files = touched_files(s, lw);
-    if files.is_empty() {
-        return Ok(false);
-    }
-    let syms = SymbolMap::build(s, lw, &files);
-    let mut enqueued = false;
-
-    for &file in &files {
-        let tree = s.sources.tree(file);
-        let rws = file_rewrites(tree);
-        for rw in rws {
-            let clauses: Vec<NodeId> = tree.nodes(rw).skip(3).collect();
-            for cl in clauses {
-                if tree.kind(cl) != K::RewriteClause {
-                    continue;
-                }
-                let lhs = tree.child(cl, 0);
-                let rhs = tree.child(cl, 2);
-                let mut lhs_calls = Vec::new();
-                collect_callees(s, file, lhs, &mut lhs_calls);
-                // Active if at least one non-fact LHS callee is lowered and all non-fact LHS callees exist.
-                let non_fact_lhs: Vec<&String> =
-                    lhs_calls.iter().filter(|c| !syms.facts.contains_key(c.as_str())).collect();
-                if non_fact_lhs.is_empty()
-                    || !non_fact_lhs.iter().all(|c| syms.lowered.contains_key(c.as_str()))
-                {
-                    continue;
-                }
-                let mut rhs_calls = Vec::new();
-                collect_callees(s, file, rhs, &mut rhs_calls);
-                for rc in rhs_calls {
-                    if syms.facts.contains_key(&rc) || syms.lowered.contains_key(&rc) {
-                        continue;
-                    }
-                    if let Some(&ent) = syms.declared_plain.get(&rc) {
-                        let inst = Instance {
-                            f: ent,
-                            binders: Box::new([]),
-                            const_binders: Box::new([]),
-                            ext: Box::new([]),
-                        };
-                        if !lw.names.contains_key(&inst) {
-                            let _ = lw.name(s, inst)?;
-                            enqueued = true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Ok(enqueued)
-}
-
-/// Serializes a Dark expression AST node in a `rewrite` pattern or RHS into an `hl-egraph` S-expression.
-fn expr_to_sexpr(
+/// Matches a pattern expression `n` against all consistent lowered concrete specializations in `syms`.
+fn match_lhs_expr(
     s: &Session,
     file: FileId,
     n: NodeId,
     vars: &HashSet<String>,
-    locals: &HashMap<String, String>,
     syms: &SymbolMap,
-) -> Option<String> {
+    want_ty: Option<ValTy>,
+    env: &HashMap<String, ValTy>,
+) -> Vec<ExprMatch> {
     let tree = s.sources.tree(file);
     let toks = s.sources.lexed(file);
     match tree.kind(n) {
-        K::Paren => expr_to_sexpr(s, file, tree.child(n, 0), vars, locals, syms),
+        K::Paren => match_lhs_expr(s, file, tree.child(n, 0), vars, syms, want_ty, env),
+        K::Name => {
+            let Some(name) = node_ident(s, file, n) else { return Vec::new() };
+            if vars.contains(&name) {
+                let existing = env.get(&name).copied().unwrap_or_default();
+                let merged = match want_ty {
+                    Some(w) => match existing.merge(w) {
+                        Some(m) => m,
+                        None => return Vec::new(),
+                    },
+                    None => existing,
+                };
+                let mut out_env = env.clone();
+                out_env.insert(name.clone(), merged);
+                return vec![ExprMatch {
+                    sexpr: format!("?{name}"),
+                    ty: merged,
+                    var_tys: out_env,
+                }];
+            }
+            if let Some(list) = syms.by_name.get(&name) {
+                return list
+                    .iter()
+                    .take(1)
+                    .map(|f| ExprMatch {
+                        sexpr: format!("@\"{}\"", f.sym),
+                        ty: ValTy::default(),
+                        var_tys: env.clone(),
+                    })
+                    .collect();
+            }
+            Vec::new()
+        }
+        K::Int => {
+            let Some(tok) = tree.tokens(n).next() else { return Vec::new() };
+            let Some(v) = toks.value_store.get_int(&toks.get_int_literal(tok)).to_i128() else {
+                return Vec::new();
+            };
+            vec![ExprMatch {
+                sexpr: v.to_string(),
+                ty: want_ty.unwrap_or_default(),
+                var_tys: env.clone(),
+            }]
+        }
+        K::Bool => {
+            let Some(tok) = tree.tokens(n).next() else { return Vec::new() };
+            let lit = if toks.get_kind(tok) == Tok::TrueLiteral { "true" } else { "false" };
+            vec![ExprMatch {
+                sexpr: lit.to_owned(),
+                ty: want_ty.unwrap_or_default(),
+                var_tys: env.clone(),
+            }]
+        }
+        K::Call => {
+            let Some((fn_name, arg_nodes)) = call_parts(s, file, n) else { return Vec::new() };
+            if syms.facts.contains_key(&fn_name) {
+                let mut states = vec![(Vec::<String>::new(), env.clone())];
+                for &an in &arg_nodes {
+                    let mut next = Vec::new();
+                    for (acc_args, cur_env) in states {
+                        for m in match_lhs_expr(s, file, an, vars, syms, None, &cur_env) {
+                            let mut a = acc_args.clone();
+                            a.push(m.sexpr);
+                            next.push((a, m.var_tys));
+                        }
+                    }
+                    states = next;
+                }
+                return states
+                    .into_iter()
+                    .map(|(a, e)| ExprMatch {
+                        sexpr: format!("({fn_name} {})", a.join(" ")),
+                        ty: ValTy::default(),
+                        var_tys: e,
+                    })
+                    .collect();
+            }
+            let Some(cands) = syms.by_name.get(&fn_name) else { return Vec::new() };
+            let mut out = Vec::new();
+            for cand in cands {
+                if !syms.matches_sig(cand, arg_nodes.len(), want_ty) {
+                    continue;
+                }
+                let mut states = vec![(Vec::<String>::new(), env.clone())];
+                for (i, &an) in arg_nodes.iter().enumerate() {
+                    let arg_want = cand.sig.as_ref().map(|sig| ValTy {
+                        dark: sig.dark_params.get(i).copied(),
+                        dil: sig.dil_params.get(i).copied(),
+                    });
+                    let mut next = Vec::new();
+                    for (acc_args, cur_env) in states {
+                        for m in match_lhs_expr(s, file, an, vars, syms, arg_want, &cur_env) {
+                            let mut a = acc_args.clone();
+                            a.push(m.sexpr);
+                            next.push((a, m.var_tys));
+                        }
+                    }
+                    states = next;
+                    if states.is_empty() {
+                        break;
+                    }
+                }
+                let ret_ty = cand.sig.as_ref().map_or_else(ValTy::default, |sig| ValTy {
+                    dark: Some(sig.dark_ret),
+                    dil: sig.dil_ret,
+                });
+                for (a, e) in states {
+                    let sexpr = if a.is_empty() {
+                        format!("(@\"{}\")", cand.sym)
+                    } else {
+                        format!("(@\"{}\" {})", cand.sym, a.join(" "))
+                    };
+                    out.push(ExprMatch { sexpr, ty: ret_ty, var_tys: e });
+                }
+            }
+            out
+        }
+        K::Binary => {
+            let Some(op) = node_op(s, file, n) else { return Vec::new() };
+            let mut out = Vec::new();
+            for am in match_lhs_expr(s, file, tree.child(n, 0), vars, syms, want_ty, env) {
+                let b_want = want_ty.or(Some(am.ty));
+                for bm in match_lhs_expr(s, file, tree.child(n, 1), vars, syms, b_want, &am.var_tys) {
+                    let Some(ty) = am.ty.merge(bm.ty) else { continue };
+                    let Some(dil_op) = dil_binop(s, &op, ty) else { continue };
+                    out.push(ExprMatch {
+                        sexpr: format!("({dil_op} {} {})", am.sexpr, bm.sexpr),
+                        ty,
+                        var_tys: bm.var_tys,
+                    });
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Resolves an RHS expression using concrete types bound in `var_tys` and expected result type `want_ty`.
+fn resolve_rhs_expr(
+    s: &Session,
+    file: FileId,
+    n: NodeId,
+    vars: &HashSet<String>,
+    var_tys: &HashMap<String, ValTy>,
+    locals: &HashMap<String, (String, ValTy)>,
+    syms: &SymbolMap,
+    want_ty: Option<ValTy>,
+) -> Option<(String, ValTy)> {
+    let tree = s.sources.tree(file);
+    let toks = s.sources.lexed(file);
+    match tree.kind(n) {
+        K::Paren => resolve_rhs_expr(s, file, tree.child(n, 0), vars, var_tys, locals, syms, want_ty),
         K::Name => {
             let name = node_ident(s, file, n)?;
-            if let Some(subst) = locals.get(&name) {
-                return Some(subst.clone());
+            if let Some((subst, ty)) = locals.get(&name) {
+                let merged = match want_ty {
+                    Some(w) => ty.merge(w)?,
+                    None => *ty,
+                };
+                return Some((subst.clone(), merged));
             }
             if vars.contains(&name) {
-                return Some(format!("?{name}"));
+                let ty = var_tys.get(&name).copied().unwrap_or_default();
+                let merged = match want_ty {
+                    Some(w) => ty.merge(w)?,
+                    None => ty,
+                };
+                return Some((format!("?{name}"), merged));
             }
-            if let Some(sym) = syms.lowered.get(&name) {
-                return Some(format!("@\"{sym}\""));
-            }
-            None
+            let cand = syms.by_name.get(&name)?.first()?;
+            Some((format!("@\"{}\"", cand.sym), ValTy::default()))
         }
         K::Int => {
             let tok = tree.tokens(n).next()?;
-            toks.value_store.get_int(&toks.get_int_literal(tok)).to_i128().map(|v| v.to_string())
+            let v = toks.value_store.get_int(&toks.get_int_literal(tok)).to_i128()?;
+            Some((v.to_string(), want_ty.unwrap_or_default()))
         }
         K::Bool => {
             let tok = tree.tokens(n).next()?;
-            Some(if toks.get_kind(tok) == Tok::TrueLiteral { "true" } else { "false" }.to_owned())
+            let lit = if toks.get_kind(tok) == Tok::TrueLiteral { "true" } else { "false" };
+            Some((lit.to_owned(), want_ty.unwrap_or_default()))
         }
         K::Member => {
-            let base = expr_to_sexpr(s, file, tree.child(n, 0), vars, locals, syms)?;
+            let (base, _) = resolve_rhs_expr(s, file, tree.child(n, 0), vars, var_tys, locals, syms, None)?;
             let field_node = tree.child(n, 1);
             let field = if let Some(ident) = node_ident(s, file, field_node) {
                 ident
@@ -379,50 +583,251 @@ fn expr_to_sexpr(
                     return None;
                 }
             };
-            Some(format!("(struct.extract {base} {field})"))
+            Some((format!("(struct.extract {base} {field})"), want_ty.unwrap_or_default()))
         }
         K::Call => {
-            let callee = tree.child(n, 0);
-            let mut arg_strs: Vec<String> = Vec::new();
-            let fn_name = match tree.kind(callee) {
-                K::Name => node_ident(s, file, callee)?,
-                K::Member => {
-                    let recv = expr_to_sexpr(s, file, tree.child(callee, 0), vars, locals, syms)?;
-                    arg_strs.push(recv);
-                    node_ident(s, file, tree.child(callee, 1))?
-                }
-                _ => return None,
-            };
-            for arg in tree.nodes(n).skip(1) {
-                arg_strs.push(expr_to_sexpr(s, file, arg, vars, locals, syms)?);
+            let (fn_name, arg_nodes) = call_parts(s, file, n)?;
+            let mut resolved_args: Vec<(String, ValTy)> = Vec::with_capacity(arg_nodes.len());
+            for &an in &arg_nodes {
+                resolved_args.push(resolve_rhs_expr(s, file, an, vars, var_tys, locals, syms, None)?);
             }
             if syms.facts.contains_key(&fn_name) {
-                return Some(format!("({fn_name} {})", arg_strs.join(" ")));
+                let arg_strs: Vec<&str> = resolved_args.iter().map(|(x, _)| x.as_str()).collect();
+                return Some((format!("({fn_name} {})", arg_strs.join(" ")), ValTy::default()));
             }
-            let sym = syms.lowered.get(&fn_name)?;
-            if arg_strs.is_empty() {
-                Some(format!("(@\"{sym}\")"))
+            let cands = syms.by_name.get(&fn_name)?;
+            let chosen = cands.iter().find(|cand| {
+                if !syms.matches_sig(cand, resolved_args.len(), want_ty) {
+                    return false;
+                }
+                let Some(sig) = &cand.sig else { return true };
+                resolved_args.iter().enumerate().all(|(i, (_, aty))| {
+                    let pty = ValTy {
+                        dark: sig.dark_params.get(i).copied(),
+                        dil: sig.dil_params.get(i).copied(),
+                    };
+                    aty.merge(pty).is_some()
+                })
+            })?;
+            let ret_ty = chosen.sig.as_ref().map_or_else(ValTy::default, |sig| ValTy {
+                dark: Some(sig.dark_ret),
+                dil: sig.dil_ret,
+            });
+            let arg_strs: Vec<&str> = resolved_args.iter().map(|(x, _)| x.as_str()).collect();
+            let sexpr = if arg_strs.is_empty() {
+                format!("(@\"{}\")", chosen.sym)
             } else {
-                Some(format!("(@\"{sym}\" {})", arg_strs.join(" ")))
-            }
+                format!("(@\"{}\" {})", chosen.sym, arg_strs.join(" "))
+            };
+            Some((sexpr, ret_ty))
         }
         K::Binary => {
             let op = node_op(s, file, n)?;
-            let a = expr_to_sexpr(s, file, tree.child(n, 0), vars, locals, syms)?;
-            let b = expr_to_sexpr(s, file, tree.child(n, 1), vars, locals, syms)?;
-            let dil_op = match op.as_str() {
-                "+" => "arith.addi",
-                "-" => "arith.subi",
-                "*" => "arith.muli",
-                "&" => "arith.andi",
-                "|" => "arith.ori",
-                "^" => "arith.xori",
-                _ => return None,
-            };
-            Some(format!("({dil_op} {a} {b})"))
+            let (a_s, a_ty) = resolve_rhs_expr(s, file, tree.child(n, 0), vars, var_tys, locals, syms, want_ty)?;
+            let (b_s, b_ty) = resolve_rhs_expr(s, file, tree.child(n, 1), vars, var_tys, locals, syms, want_ty.or(Some(a_ty)))?;
+            let ty = a_ty.merge(b_ty)?;
+            let dil_op = dil_binop(s, &op, ty)?;
+            Some((format!("({dil_op} {a_s} {b_s})"), ty))
         }
         _ => None,
     }
+}
+
+/// Collects missing concrete RHS call targets `(fn_name, arg_tys)` from an RHS subtree so
+/// `demand_rhs_callees` can instantiate both plain functions and generic 1-binder `extend` methods.
+fn collect_rhs_demand(
+    s: &Session,
+    file: FileId,
+    n: NodeId,
+    vars: &HashSet<String>,
+    var_tys: &HashMap<String, ValTy>,
+    syms: &SymbolMap,
+    out: &mut Vec<(String, Vec<ValTy>)>,
+) -> Option<ValTy> {
+    let tree = s.sources.tree(file);
+    match tree.kind(n) {
+        K::Paren => collect_rhs_demand(s, file, tree.child(n, 0), vars, var_tys, syms, out),
+        K::Name => {
+            let name = node_ident(s, file, n)?;
+            vars.contains(&name).then(|| var_tys.get(&name).copied().unwrap_or_default())
+        }
+        K::Call => {
+            let (fn_name, arg_nodes) = call_parts(s, file, n)?;
+            let mut arg_tys = Vec::with_capacity(arg_nodes.len());
+            for &an in &arg_nodes {
+                arg_tys.push(
+                    collect_rhs_demand(s, file, an, vars, var_tys, syms, out).unwrap_or_default(),
+                );
+            }
+            if syms.facts.contains_key(&fn_name) {
+                return Some(ValTy::default());
+            }
+            if let Some(cands) = syms.by_name.get(&fn_name) {
+                if let Some(existing) = cands.iter().find(|cand| {
+                    let Some(sig) = &cand.sig else { return true };
+                    sig.dark_params.len() == arg_tys.len()
+                        && arg_tys.iter().enumerate().all(|(i, aty)| {
+                            let pty = ValTy {
+                                dark: sig.dark_params.get(i).copied(),
+                                dil: sig.dil_params.get(i).copied(),
+                            };
+                            aty.merge(pty).is_some()
+                        })
+                }) {
+                    return Some(existing.sig.as_ref().map_or_else(ValTy::default, |sig| ValTy {
+                        dark: Some(sig.dark_ret),
+                        dil: sig.dil_ret,
+                    }));
+                }
+            }
+            out.push((fn_name, arg_tys));
+            None
+        }
+        K::Binary => {
+            let a = collect_rhs_demand(s, file, tree.child(n, 0), vars, var_tys, syms, out);
+            let b = collect_rhs_demand(s, file, tree.child(n, 1), vars, var_tys, syms, out);
+            a.or(b)
+        }
+        K::Block => {
+            for stmt in tree.nodes(n) {
+                match tree.kind(stmt) {
+                    K::Var => {
+                        let _ = collect_rhs_demand(s, file, tree.child(stmt, 3), vars, var_tys, syms, out);
+                    }
+                    K::RewriteClause => {
+                        let _ = collect_rhs_demand(s, file, tree.child(stmt, 2), vars, var_tys, syms, out);
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Demand-enqueues RHS target callees (plain functions such as `binarySearch`/`mapInPlace`/`sincos`,
+/// AND generic 1-binder `extend` specializations such as `xs.sum()` from `xs.rev().sum()`) into
+/// `lw.queue` whenever an active rewrite rule's LHS matches lowered instances.
+pub(super) fn demand_rhs_callees(s: &Session, lw: &mut Lowerer) -> Result<bool, String> {
+    let files = touched_files(s, lw);
+    if files.is_empty() {
+        return Ok(false);
+    }
+    let syms = SymbolMap::build(s, lw, &files);
+    let mut enqueued = false;
+
+    for &file in &files {
+        let tree = s.sources.tree(file);
+        for frw in file_rewrites(s, file) {
+            let vars = rewrite_params(s, file, frw.node);
+            let clauses: Vec<NodeId> = tree.nodes(frw.node).skip(3).collect();
+            for cl in clauses {
+                if tree.kind(cl) != K::RewriteClause {
+                    continue;
+                }
+                let lhs_tuple = tree.child(cl, 0);
+                let rhs = tree.child(cl, 2);
+                let lhs_pats: Vec<NodeId> = tree.nodes(lhs_tuple).collect();
+                if lhs_pats.is_empty() {
+                    continue;
+                }
+                let empty_env = HashMap::new();
+                // Match LHS patterns to get concrete `var_tys` environments.
+                let mut envs: Vec<HashMap<String, ValTy>> = Vec::new();
+                if lhs_pats.len() == 1 {
+                    let pat = lhs_pats[0];
+                    let target_pat = if tree.kind(pat) == K::Call
+                        && node_ident(s, file, tree.child(pat, 0))
+                            .is_some_and(|fn_name| syms.facts.contains_key(&fn_name))
+                    {
+                        match tree.nodes(pat).nth(1) {
+                            Some(a) => a,
+                            None => continue,
+                        }
+                    } else {
+                        pat
+                    };
+                    for m in match_lhs_expr(s, file, target_pat, &vars, &syms, None, &empty_env) {
+                        if frw.require_int_ret && !m.ty.dark.is_some_and(|t| is_dark_int(s, t)) {
+                            continue;
+                        }
+                        envs.push(m.var_tys);
+                    }
+                } else {
+                    let mut states = vec![empty_env];
+                    for &pat in &lhs_pats {
+                        if tree.kind(pat) != K::Var {
+                            states.clear();
+                            break;
+                        }
+                        let expr = tree.child(pat, 3);
+                        let mut next = Vec::new();
+                        for cur_env in states {
+                            for m in match_lhs_expr(s, file, expr, &vars, &syms, None, &cur_env) {
+                                next.push(m.var_tys);
+                            }
+                        }
+                        states = next;
+                    }
+                    envs = states;
+                }
+
+                for var_tys in envs {
+                    let mut missing = Vec::new();
+                    let _ = collect_rhs_demand(s, file, rhs, &vars, &var_tys, &syms, &mut missing);
+                    for (rc, arg_tys) in missing {
+                        // 1. Plain non-generic RHS function (e.g., `binarySearch`, `mapInPlace`, `mySinCos`).
+                        if let Some(&ent) = syms.declared_plain.get(&rc) {
+                            let inst = Instance {
+                                f: ent,
+                                binders: Box::new([]),
+                                const_binders: Box::new([]),
+                                ext: Box::new([]),
+                            };
+                            if !lw.names.contains_key(&inst) {
+                                let _ = lw.name(s, inst)?;
+                                enqueued = true;
+                            }
+                            continue;
+                        }
+                        // 2. Generic 1-binder `extend $T` method specialization (e.g., `xs.sum()` from `xs.rev().sum()`).
+                        if let Some(Some(recv_dark)) = arg_tys.first().map(|t| t.dark)
+                            && !s.types.is_open(recv_dark)
+                            && let Some(existing_list) = syms.by_name.get(&rc)
+                        {
+                            for orig in existing_list {
+                                if orig.inst.ext.len() == 1
+                                    && orig.inst.binders.is_empty()
+                                    && orig.inst.const_binders.is_empty()
+                                    && matches!(orig.inst.ext[0], CtValue::Type(_))
+                                    && orig.sig.as_ref().is_some_and(|sig| {
+                                        sig.dark_params.len() == arg_tys.len()
+                                            && sig.dark_params.iter().skip(1).zip(arg_tys.iter().skip(1)).all(
+                                                |(&p, aty)| aty.dark.is_none_or(|d| d == p),
+                                            )
+                                    })
+                                {
+                                    let cand = Instance {
+                                        f: orig.inst.f,
+                                        binders: Box::new([]),
+                                        const_binders: Box::new([]),
+                                        ext: Box::new([CtValue::Type(recv_dark)]),
+                                    };
+                                    if !lw.names.contains_key(&cand) {
+                                        let _ = lw.name(s, cand)?;
+                                        enqueued = true;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(enqueued)
 }
 
 fn guard_val_to_sexpr(s: &Session, file: FileId, n: NodeId, vars: &HashSet<String>, syms: &SymbolMap) -> Option<String> {
@@ -513,7 +918,7 @@ fn guard_to_sexpr(s: &Session, file: FileId, n: NodeId, vars: &HashSet<String>, 
 }
 
 /// Emits `"rewrite.fact"` and `"rewrite.rule"` metadata ops into the DIL [`Builder`] for all
-/// active rewrite rules in files touched by `lw`.
+/// active concrete and generic-specialized rewrite rules in files touched by `lw`.
 pub(super) fn emit_rewrites(s: &Session, lw: &Lowerer, b: &mut Builder) {
     let files = touched_files(s, lw);
     if files.is_empty() {
@@ -531,13 +936,15 @@ pub(super) fn emit_rewrites(s: &Session, lw: &Lowerer, b: &mut Builder) {
             .build();
     }
 
-    // 2. Emit `"rewrite.rule"` clauses for every `K::Rewrite` in touched files.
+    // 2. Emit specialized `"rewrite.rule"` clauses for every `K::Rewrite` in touched files.
     let mut rule_idx = 0usize;
+    let mut emitted: HashSet<(String, String, Option<String>)> = HashSet::new();
+
     for &file in &files {
         let tree = s.sources.tree(file);
-        for rw in file_rewrites(tree) {
-            let vars = rewrite_params(s, file, rw);
-            for cl in tree.nodes(rw).skip(3) {
+        for frw in file_rewrites(s, file) {
+            let vars = rewrite_params(s, file, frw.node);
+            for cl in tree.nodes(frw.node).skip(3) {
                 if tree.kind(cl) != K::RewriteClause {
                     continue;
                 }
@@ -551,7 +958,8 @@ pub(super) fn emit_rewrites(s: &Session, lw: &Lowerer, b: &mut Builder) {
                 if lhs_pats.is_empty() {
                     continue;
                 }
-                let empty_locals = HashMap::new();
+                let empty_env = HashMap::new();
+                let empty_locals: HashMap<String, (String, ValTy)> = HashMap::new();
 
                 // Case A: Fact propagation clause `Sorted(sort(xs)) => true` or `Sorted(filter(xs, p)) => Sorted(xs)`.
                 if lhs_pats.len() == 1
@@ -559,15 +967,28 @@ pub(super) fn emit_rewrites(s: &Session, lw: &Lowerer, b: &mut Builder) {
                     && let Some(fname) = node_ident(s, file, tree.child(lhs_pats[0], 0))
                     && syms.facts.contains_key(&fname)
                 {
-                    if let Some(arg) = tree.nodes(lhs_pats[0]).nth(1)
-                        && let Some(lhs_s) = expr_to_sexpr(s, file, arg, &vars, &empty_locals, &syms)
-                        && let Some(val_s) = expr_to_sexpr(s, file, rhs_node, &vars, &empty_locals, &syms)
-                    {
-                        b.op("rewrite.rule")
-                            .attr("fact", Attr::str(fname.as_str()))
-                            .attr("lhs", Attr::str(lhs_s.as_str()))
-                            .attr("value", Attr::str(val_s.as_str()))
-                            .build();
+                    if let Some(arg) = tree.nodes(lhs_pats[0]).nth(1) {
+                        for m in match_lhs_expr(s, file, arg, &vars, &syms, None, &empty_env) {
+                            if let Some((val_s, _)) = resolve_rhs_expr(
+                                s,
+                                file,
+                                rhs_node,
+                                &vars,
+                                &m.var_tys,
+                                &empty_locals,
+                                &syms,
+                                None,
+                            ) {
+                                let key = (format!("fact:{fname}:{}", m.sexpr), val_s.clone(), None);
+                                if emitted.insert(key) {
+                                    b.op("rewrite.rule")
+                                        .attr("fact", Attr::str(fname.as_str()))
+                                        .attr("lhs", Attr::str(m.sexpr.as_str()))
+                                        .attr("value", Attr::str(val_s.as_str()))
+                                        .build();
+                                }
+                            }
+                        }
                     }
                     continue;
                 }
@@ -577,7 +998,7 @@ pub(super) fn emit_rewrites(s: &Session, lw: &Lowerer, b: &mut Builder) {
                 // Case B: Multi-pattern join `a := sin(x), b := cos(x) => { p := sincos(x); a => p.0; b => p.1 }`.
                 if lhs_pats.len() >= 2 && tree.kind(rhs_node) == K::Block {
                     let mut bind_order: Vec<String> = Vec::new();
-                    let mut lhs_strs: Vec<String> = Vec::new();
+                    let mut expr_nodes: Vec<NodeId> = Vec::new();
                     let mut ok = true;
                     for &pat in &lhs_pats {
                         if tree.kind(pat) == K::Var {
@@ -585,12 +1006,8 @@ pub(super) fn emit_rewrites(s: &Session, lw: &Lowerer, b: &mut Builder) {
                                 ok = false;
                                 break;
                             };
-                            let Some(es) = expr_to_sexpr(s, file, tree.child(pat, 3), &vars, &empty_locals, &syms) else {
-                                ok = false;
-                                break;
-                            };
                             bind_order.push(bname);
-                            lhs_strs.push(es);
+                            expr_nodes.push(tree.child(pat, 3));
                         } else {
                             ok = false;
                             break;
@@ -599,68 +1016,119 @@ pub(super) fn emit_rewrites(s: &Session, lw: &Lowerer, b: &mut Builder) {
                     if !ok {
                         continue;
                     }
-                    let mut locals: HashMap<String, String> = HashMap::new();
-                    let mut rhs_map: HashMap<String, String> = HashMap::new();
-                    for stmt in tree.nodes(rhs_node) {
-                        match tree.kind(stmt) {
-                            K::Var => {
-                                if let Some(lname) = node_ident(s, file, tree.child(stmt, 1))
-                                    && let Some(es) =
-                                        expr_to_sexpr(s, file, tree.child(stmt, 3), &vars, &locals, &syms)
-                                {
-                                    locals.insert(lname, es);
-                                }
+                    let mut states: Vec<(Vec<String>, HashMap<String, ValTy>)> = vec![(Vec::new(), empty_env)];
+                    for &en in &expr_nodes {
+                        let mut next = Vec::new();
+                        for (acc, cur_env) in states {
+                            for m in match_lhs_expr(s, file, en, &vars, &syms, None, &cur_env) {
+                                let mut a = acc.clone();
+                                a.push(m.sexpr);
+                                next.push((a, m.var_tys));
                             }
-                            K::RewriteClause => {
-                                let tgt_tuple = tree.child(stmt, 0);
-                                if let Some(tgt) = tree.nodes(tgt_tuple).next()
-                                    && let Some(tname) = node_ident(s, file, tgt)
-                                    && let Some(es) =
-                                        expr_to_sexpr(s, file, tree.child(stmt, 2), &vars, &locals, &syms)
-                                {
-                                    rhs_map.insert(tname, es);
-                                }
-                            }
-                            _ => {}
                         }
+                        states = next;
                     }
-                    let rhs_strs: Option<Vec<String>> =
-                        bind_order.iter().map(|bn| rhs_map.get(bn).cloned()).collect();
-                    if let Some(rhs_strs) = rhs_strs {
-                        let rname = format!("rw_{rule_idx}");
-                        rule_idx += 1;
-                        let lhs_attr = Attr::List(lhs_strs.iter().map(|x| Attr::str(x.as_str())).collect());
-                        let rhs_attr = Attr::List(rhs_strs.iter().map(|x| Attr::str(x.as_str())).collect());
-                        let mut op = b
-                            .op("rewrite.rule")
-                            .attr("name", Attr::str(rname.as_str()))
-                            .attr("lhs", lhs_attr)
-                            .attr("rhs", rhs_attr);
-                        if let Some(gs) = &guard_s {
-                            op = op.attr("guard", Attr::str(gs.as_str()));
+                    for (lhs_strs, var_tys) in states {
+                        let mut locals: HashMap<String, (String, ValTy)> = HashMap::new();
+                        let mut rhs_map: HashMap<String, String> = HashMap::new();
+                        for stmt in tree.nodes(rhs_node) {
+                            match tree.kind(stmt) {
+                                K::Var => {
+                                    if let Some(lname) = node_ident(s, file, tree.child(stmt, 1))
+                                        && let Some(res) = resolve_rhs_expr(
+                                            s,
+                                            file,
+                                            tree.child(stmt, 3),
+                                            &vars,
+                                            &var_tys,
+                                            &locals,
+                                            &syms,
+                                            None,
+                                        )
+                                    {
+                                        locals.insert(lname, res);
+                                    }
+                                }
+                                K::RewriteClause => {
+                                    let tgt_tuple = tree.child(stmt, 0);
+                                    if let Some(tgt) = tree.nodes(tgt_tuple).next()
+                                        && let Some(tname) = node_ident(s, file, tgt)
+                                        && let Some((es, _)) = resolve_rhs_expr(
+                                            s,
+                                            file,
+                                            tree.child(stmt, 2),
+                                            &vars,
+                                            &var_tys,
+                                            &locals,
+                                            &syms,
+                                            None,
+                                        )
+                                    {
+                                        rhs_map.insert(tname, es);
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
-                        op.build();
+                        let rhs_strs: Option<Vec<String>> =
+                            bind_order.iter().map(|bn| rhs_map.get(bn).cloned()).collect();
+                        if let Some(rhs_strs) = rhs_strs {
+                            let key = (lhs_strs.join(","), rhs_strs.join(","), guard_s.clone());
+                            if !emitted.insert(key) {
+                                continue;
+                            }
+                            let rname = format!("rw_{rule_idx}");
+                            rule_idx += 1;
+                            let lhs_attr = Attr::List(lhs_strs.iter().map(|x| Attr::str(x.as_str())).collect());
+                            let rhs_attr = Attr::List(rhs_strs.iter().map(|x| Attr::str(x.as_str())).collect());
+                            let mut op = b
+                                .op("rewrite.rule")
+                                .attr("name", Attr::str(rname.as_str()))
+                                .attr("lhs", lhs_attr)
+                                .attr("rhs", rhs_attr);
+                            if let Some(gs) = &guard_s {
+                                op = op.attr("guard", Attr::str(gs.as_str()));
+                            }
+                            op.build();
+                        }
                     }
                     continue;
                 }
 
                 // Case C: Single-pattern rewrite `lhs => rhs` or `lhs <=> rhs`.
-                if lhs_pats.len() == 1
-                    && let Some(lhs_s) = expr_to_sexpr(s, file, lhs_pats[0], &vars, &empty_locals, &syms)
-                    && let Some(rhs_s) = expr_to_sexpr(s, file, rhs_node, &vars, &empty_locals, &syms)
-                {
-                    let rname = format!("rw_{rule_idx}");
-                    rule_idx += 1;
-                    let mut op = b
-                        .op("rewrite.rule")
-                        .attr("name", Attr::str(rname.as_str()))
-                        .attr("lhs", Attr::str(lhs_s.as_str()))
-                        .attr("rhs", Attr::str(rhs_s.as_str()))
-                        .attr("dir", Attr::str(if bidir { "<->" } else { "->" }));
-                    if let Some(gs) = &guard_s {
-                        op = op.attr("guard", Attr::str(gs.as_str()));
+                if lhs_pats.len() == 1 {
+                    for m in match_lhs_expr(s, file, lhs_pats[0], &vars, &syms, None, &empty_env) {
+                        if frw.require_int_ret && !m.ty.dark.is_some_and(|t| is_dark_int(s, t)) {
+                            continue;
+                        }
+                        if let Some((rhs_s, _)) = resolve_rhs_expr(
+                            s,
+                            file,
+                            rhs_node,
+                            &vars,
+                            &m.var_tys,
+                            &empty_locals,
+                            &syms,
+                            Some(m.ty),
+                        ) {
+                            let key = (m.sexpr.clone(), rhs_s.clone(), guard_s.clone());
+                            if !emitted.insert(key) {
+                                continue;
+                            }
+                            let rname = format!("rw_{rule_idx}");
+                            rule_idx += 1;
+                            let mut op = b
+                                .op("rewrite.rule")
+                                .attr("name", Attr::str(rname.as_str()))
+                                .attr("lhs", Attr::str(m.sexpr.as_str()))
+                                .attr("rhs", Attr::str(rhs_s.as_str()))
+                                .attr("dir", Attr::str(if bidir { "<->" } else { "->" }));
+                            if let Some(gs) = &guard_s {
+                                op = op.attr("guard", Attr::str(gs.as_str()));
+                            }
+                            op.build();
+                        }
                     }
-                    op.build();
                 }
             }
         }

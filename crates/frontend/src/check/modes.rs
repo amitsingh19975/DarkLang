@@ -279,8 +279,12 @@ impl<'a> Checker<'a> {
         if self.side.state(n) == NodeState::Skipped && !matches!(t.kind(n), K::Name) {
             return;
         }
+        if !self.walk.curried_exprs.is_empty() && self.walk.curried_exprs.contains(&n) {
+            self.analyze_closure(n, state, closures);
+            return;
+        }
         match t.kind(n) {
-            K::None | K::Int | K::Real | K::Bool | K::Str | K::Unit | K::Quote | K::KeyPath | K::ImplicitMember => {}
+            K::None | K::Int | K::Real | K::Bool | K::Str | K::Unit | K::Quote | K::KeyPath | K::ImplicitMember | K::Hole | K::Rest => {}
             K::Run | K::Const => {}
             K::Closure | K::MoveClosure => {
                 self.analyze_closure(n, state, closures);
@@ -849,6 +853,7 @@ impl<'a> Checker<'a> {
             K::Closure => (Some(t.child(inner, 0)).filter(|&n| t.kind(n) != K::None), t.child(inner, 3)),
             K::Fn => (None, t.child(inner, 4)),
             K::Block => (None, inner),
+            _ if self.walk.curried_exprs.contains(&inner) => (None, inner),
             _ => return,
         };
 
@@ -1025,8 +1030,31 @@ impl<'a> Checker<'a> {
         if self.side.state(n) == NodeState::Skipped && !matches!(t.kind(n), K::Name) {
             return;
         }
+        if !self.walk.curried_exprs.is_empty() && n.index() != hi && self.walk.curried_exprs.contains(&n) {
+            self.analyze_closure(n, outer_state, closures);
+            if let Some(child_sum) = closures.summaries.get(&n).cloned() {
+                for cap in child_sum.captures {
+                    if cap.outer_decl.index() < lo || cap.outer_decl.index() > hi {
+                        self.record_outer_use(
+                            cap.at,
+                            cap.outer_decl,
+                            cap.ty,
+                            cap.kind == CaptureKind::InoutBorrow,
+                            cap.kind == CaptureKind::ByValue && !is_copy(self.s, cap.ty),
+                            is_move,
+                            closed_list,
+                            explicit_items,
+                            recorded_outer,
+                            summary,
+                            outer_state,
+                        );
+                    }
+                }
+            }
+            return;
+        }
         match t.kind(n) {
-            K::None | K::Int | K::Real | K::Bool | K::Str | K::Unit | K::Quote | K::KeyPath | K::ImplicitMember => {}
+            K::None | K::Int | K::Real | K::Bool | K::Str | K::Unit | K::Quote | K::KeyPath | K::ImplicitMember | K::Hole | K::Rest => {}
             K::Closure | K::MoveClosure => {
                 // Analyze nested closure first, then propagate any outer captures that belong outside `[lo..=hi]`.
                 self.analyze_closure(n, outer_state, closures);
@@ -1082,6 +1110,112 @@ impl<'a> Checker<'a> {
             }
             K::Call => {
                 let callee = t.child(n, 0);
+                if let Some(plan) = self.side.partial_call(n).cloned() {
+                    if let Some(recv) = plan.receiver {
+                        self.scan_closure_body(
+                            recv,
+                            lo,
+                            hi,
+                            is_move,
+                            closed_list,
+                            explicit_items,
+                            recorded_outer,
+                            summary,
+                            outer_state,
+                            closures,
+                        );
+                    } else if plan.callee.is_none() {
+                        self.scan_closure_body(
+                            callee,
+                            lo,
+                            hi,
+                            is_move,
+                            closed_list,
+                            explicit_items,
+                            recorded_outer,
+                            summary,
+                            outer_state,
+                            closures,
+                        );
+                    }
+                    let fn_header = plan.callee.and_then(|f| match self.s.entities.header(f) {
+                        Some(Header::Function(h)) => Some(h),
+                        _ => None,
+                    });
+                    let skip = usize::from(plan.receiver.is_some());
+                    for (si, slot) in plan.slots.iter().enumerate() {
+                        let crate::check::side::PartialSlot::Expr(arg_node) = *slot else { continue };
+                        let mode = fn_header
+                            .and_then(|h| h.params.get(si + skip))
+                            .map_or(Mode::Default, |p| p.mode);
+                        let inner = self.unwrap_call_arg(arg_node);
+                        match mode {
+                            Mode::Inout | Mode::Out => {
+                                self.record_place_mutation(
+                                    inner,
+                                    lo,
+                                    hi,
+                                    is_move,
+                                    closed_list,
+                                    explicit_items,
+                                    recorded_outer,
+                                    summary,
+                                    outer_state,
+                                    closures,
+                                );
+                            }
+                            Mode::Move => {
+                                if let Some((decl, _, _)) = self.resolve_decl_for_capture(inner) {
+                                    let ty = self.expr_type(inner).unwrap_or_else(|| self.s.types.error());
+                                    if explicit_items.contains_key(&decl) || decl.index() < lo || decl.index() > hi {
+                                        self.record_outer_use(
+                                            inner,
+                                            decl,
+                                            ty,
+                                            false,
+                                            !is_copy(self.s, ty),
+                                            is_move,
+                                            closed_list,
+                                            explicit_items,
+                                            recorded_outer,
+                                            summary,
+                                            outer_state,
+                                        );
+                                        continue;
+                                    }
+                                }
+                                self.scan_closure_body(
+                                    inner,
+                                    lo,
+                                    hi,
+                                    is_move,
+                                    closed_list,
+                                    explicit_items,
+                                    recorded_outer,
+                                    summary,
+                                    outer_state,
+                                    closures,
+                                );
+                            }
+                            Mode::Default | Mode::In => {
+                                self.scan_closure_body(
+                                    inner,
+                                    lo,
+                                    hi,
+                                    is_move,
+                                    closed_list,
+                                    explicit_items,
+                                    recorded_outer,
+                                    summary,
+                                    outer_state,
+                                    closures,
+                                );
+                            }
+                        }
+                        self.check_closure_arg_mode(arg_node, inner, mode, closures);
+                    }
+                    return;
+                }
                 let res = match self.side.res(n) {
                     Resolution::None => self.side.res(callee),
                     r => r,

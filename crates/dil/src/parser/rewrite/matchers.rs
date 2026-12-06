@@ -216,10 +216,19 @@ impl<'a> Matchers<'a> {
         self.uses.is_some_and(|u| !u.has_uses(v))
     }
 
-    /// Whether erasing `op` loses nothing: no side effects, not a terminator or symbol, and every
-    /// result unused.
+    /// Whether erasing `op` loses nothing: no side effects, not a terminator or symbol, not inside
+    /// an `asm` region (where instructions/labels mutate machine state), and every result unused.
     pub fn is_trivially_dead(&self, op: OpId) -> bool {
         let o = self.module.op(op);
+        if o.parent.is_valid() {
+            let reg = self.module.block(o.parent).parent;
+            if self.module.region(reg).kind == crate::parser::ir::op::RegionKind::Asm {
+                return false;
+            }
+        }
+        if o.results.is_empty() && self.module.get_string(o.name) == "asm.block" {
+            return false;
+        }
         !o.flags.has_side_effects()
             && !o
                 .flags

@@ -26,46 +26,45 @@ use core.dyn.{ Dyn }
 /// ```
 @repr(transparent)
 Align :: struct {
-    /// Base-2 logarithm of the alignment in bytes.
+    /// Base-2 logarithm of the alignment in bytes (`0..=63`), giving `Option(Align)` a 1-byte niche.
     @private(file)
-    log2: u8,
+    log2: u8 within 0..=63,
 }
 
 extend Align {
     /// Returns the required [`Align`] for type `T` from its [`TypeInfo`] header.
-    of :: fn($T: type) -> Self = .{ log2 = T.Info.head().alignLog2 }
+    @inline
+    of :: fn($T: type) -> Self = .{ log2 = unsafe { (u8 within 0..=63).newUnchecked(T.Info.head().alignLog2) } }
 
     /// Returns the base-2 logarithm of this alignment.
-    log2 :: fn(self) -> u8 = self.log2
+    @inline
+    log2 :: fn(self) -> u8 = self.log2.get()
 
     /// Constructs an [`Align`] from its base-2 logarithm [`n`], returning `.none` if `1 << n` overflows `usize`.
+    @inline
     fromLog2 :: fn(n: u8) -> Option(Self) {
         if n.to(usize) >= intSpec(usize).bits {
             return .none
         }
-        return .some(.{ log2 = n })
+        return .some(.{ log2 = unsafe { (u8 within 0..=63).newUnchecked(n) } })
     }
 
     /// Constructs an [`Align`] from a power-of-two byte count [`n`], returning `.none` if [`n`] is zero or not a power of two.
+    @inline
     fromBytes :: fn(n: usize) -> Option(Self) {
         if n == 0 || (n & (n - 1)) != 0 {
             return .none
         }
-        shift: u8 = 0
-        v := n
-        while v > 1 {
-            v = v >> 1
-            shift += 1
-        }
-        return .some(.{ log2 = shift })
+        return .some(.{ log2 = unsafe { (u8 within 0..=63).newUnchecked(n.trailingZeros().wrapTo(u8)) } })
     }
 
     /// Constructs an [`Align`] directly from its base-2 logarithm [`n`] without bounds checking.
     ///
     /// > [!SAFETY]
     /// > [`n`] must be strictly less than `intSpec(usize).bits` so `1 << n` does not overflow `usize`.
+    @inline
     @unsafe
-    fromLog2Unchecked :: fn(n: u8) -> Self = .{ log2 = n }
+    fromLog2Unchecked :: fn(n: u8) -> Self = .{ log2 = unsafe { (u8 within 0..=63).newUnchecked(n) } }
 
     /// Returns this alignment as a power-of-two byte count.
     ///
@@ -76,7 +75,8 @@ extend Align {
     ///     assert(a.bytes() == 8)
     /// }
     /// ```
-    bytes :: fn(self) -> usize = 1 << self.log2.to(usize)
+    @inline
+    bytes :: fn(self) -> usize = 1 << self.log2.get().to(usize)
 
     /// Rounds [`x`] upward to the nearest multiple of this alignment.
     ///
@@ -88,6 +88,7 @@ extend Align {
     ///     assert(a.alignUp(9) == 16)
     /// }
     /// ```
+    @inline
     alignUp :: fn(self, x: usize) -> usize {
         m := self.bytes() - 1
         return (x + m) & ~m
@@ -103,6 +104,7 @@ extend Align {
     ///     assert(!a.isAligned(20))
     /// }
     /// ```
+    @inline
     isAligned :: fn(self, x: usize) -> bool = x & (self.bytes() - 1) == 0
 }
 
@@ -243,8 +245,10 @@ extend Dyn(Allocator) {
     resizeByCopy :: fn(inout self, buf: move []u8, newSize: usize, align: Align, at: Loc) -> move ([]u8, bool) {
         if self.alloc(newSize, align, at) is .some(dst) {
             n := if buf.len() < newSize { buf.len() } else { newSize }
-            for i in 0..n {
-                unsafe { dst.writeUninit(i, buf[i]) }
+            if n > 0 {
+                srcSlice := unsafe { buf.sliceUnchecked(0, n) }
+                dstSlice := unsafe { dst.sliceUnchecked(0, n) }
+                dstSlice.copyFrom(srcSlice)
             }
             self.free(buf, align)
             return (dst, true)

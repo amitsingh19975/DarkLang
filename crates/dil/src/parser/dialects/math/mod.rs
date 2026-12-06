@@ -210,8 +210,38 @@ impl IrDialect for MathDialect {
         if crate::vm::emu::convert(ctx, module, op, emit)? {
             return Ok(true);
         }
+        let name = module.get_string(module.op(op).name);
+        // MLIR's integer `math.*` ops (`ctlz`, `cttz`, `ctpop`, `bswap`, `absi`, `ipowi`) require
+        // signless integer types rather than `index`. Cast `index` operands/results via the target
+        // pointer width so Dark's `usize`/`isize` bit intrinsics lower cleanly to MLIR/LLVM.
+        if matches!(
+            name,
+            "math.ctlz" | "math.cttz" | "math.ctpop" | "math.bswap" | "math.absi" | "math.ipowi"
+        ) {
+            use crate::parser::ir::{
+                mlir::{operands_of, result_type},
+                types::Type,
+            };
+            let ty = result_type(module, op, 0).ok_or("no result")?;
+            if matches!(ctx.get_type(ty.base()), Some(Type::Index)) {
+                let word = ctx.intern_type(Type::Integer(module.target.pointer_width()));
+                let operands: Vec<_> = operands_of(module, op)
+                    .into_iter()
+                    .map(|v| emit.op("arith.index_cast", &[v], &[word], vec![])[0])
+                    .collect();
+                let target_op = if name == "math.bswap" {
+                    "llvm.intr.bswap"
+                } else {
+                    name
+                };
+                let raw = emit.op(target_op, &operands, &[word], vec![])[0];
+                let res = emit.op("arith.index_cast", &[raw], &[ty], vec![])[0];
+                emit.replace_with(&[res]);
+                return Ok(true);
+            }
+        }
         // MLIR has no `math.bswap`: the bytes in the other order is the intrinsic `bswap`
-        if module.get_string(module.op(op).name) == "math.bswap" {
+        if name == "math.bswap" {
             use crate::parser::ir::mlir::{operands_of, result_type};
             let operands = operands_of(module, op);
             let ty = result_type(module, op, 0).ok_or("no result")?;
@@ -221,7 +251,6 @@ impl IrDialect for MathDialect {
         }
         // MLIR has no lowering of `isinf` and `isnormal`: LLVM's `is.fpclass` with the classes (bits: 0x4 negative infinity, 0x200 positive infinity, 0x8 and
         // 0x100 the normal numbers)
-        let name = module.get_string(module.op(op).name);
         if name == "math.isinf" || name == "math.isnormal" {
             use crate::parser::ir::{
                 mlir::{MlirAttr, operands_of, result_type},

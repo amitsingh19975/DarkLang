@@ -902,6 +902,82 @@ fn run_frontend(args: &Args) {
         if args.dump_ir {
             println!("{}", lowered.built.text());
         }
+        #[cfg(feature = "run")]
+        {
+            // When JIT / `--native` / `--diff` / `--debug` / `--jit-eager` is enabled, route the
+            // lowered DIL program through the full tiered JIT / native / debugger runner!
+            let use_runner = !args.no_jit
+                || args.native
+                || args.diff
+                || args.debug
+                || args.jit_eager
+                || args.check_memory;
+            if use_runner {
+                use dark_lang_debugger::tool::{Job, Mode, PanicFormat, parse_value, run_source_with};
+                let mode = if args.native {
+                    Mode::Native
+                } else if args.diff {
+                    Mode::Diff
+                } else if args.debug {
+                    Mode::Debug
+                } else {
+                    Mode::Run
+                };
+                let values = match args
+                    .run_args
+                    .iter()
+                    .map(|a| parse_value(a))
+                    .collect::<Result<Vec<_>, _>>()
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        std::process::exit(1);
+                    }
+                };
+                let format = match args.panic {
+                    PanicArg::Full => PanicFormat::Full,
+                    PanicArg::Short => PanicFormat::Short,
+                };
+                let level = if args.release { args.opt.max(3) } else { args.opt };
+                let result = run_source_with(
+                    lowered.built.text(),
+                    Job {
+                        file: args.input.clone(),
+                        imports: args.imports.clone(),
+                        function: lowered.roots[0].1.clone(),
+                        args: values,
+                        mode,
+                        level,
+                        ulps: args.ulps,
+                        ignore: args.ignore.clone(),
+                        tier: !args.no_jit,
+                        eager: args.jit_eager || args.release,
+                        memory: dark_lang_debugger::tool::MemoryMode {
+                            check: args.check_memory,
+                            report: !args.no_leak_report,
+                            fail_on_leaks: args.fail_on_leaks,
+                            accounting: args
+                                .accounting
+                                .unwrap_or(if args.release {
+                                    AccountingArg::Off
+                                } else {
+                                    AccountingArg::Full
+                                })
+                                .into(),
+                        },
+                    },
+                    format,
+                );
+                match result {
+                    Ok(()) => return,
+                    Err(failure) => {
+                        eprintln!("{}", failure.message());
+                        std::process::exit(failure.exit_code());
+                    }
+                }
+            }
+        }
         let vm = dark_lang_dil::vm::Vm::new();
         if let Err(e) = vm.add_built_named(&lowered.built, name) {
             eprintln!("error: the lowered program doesn't load:\n{e}");

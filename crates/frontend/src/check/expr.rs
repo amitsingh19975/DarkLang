@@ -44,6 +44,20 @@ impl<'a> Checker<'a> {
         if !self.walk.by_result.is_empty() && self.walk.by_result.contains_key(&n) {
             return Ok(Val::Opaque(n));
         }
+        if !self.walk.curried_exprs.is_empty() {
+            if self.walk.curried_exprs.contains(&n) && self.side.state(n) == NodeState::Soft {
+                return Ok(Val::Closure(n));
+            }
+            if self.walk.pos_owners.contains_key(&n) && matches!(self.tree.kind(n), K::Name | K::Hole) {
+                return match self.positional_param(n) {
+                    Visit::Done(ty) => {
+                        self.side.set(n, NodeState::Done, Some(ty));
+                        Ok(Val::Typed(ty))
+                    }
+                    v => Err(v),
+                };
+            }
+        }
         match self.tree.kind(n) {
             K::Name => self.name(n),
             K::Int => self.int(n),
@@ -1080,7 +1094,7 @@ impl<'a> Checker<'a> {
                     || self.walk.closure_ret.contains_key(&n)
                     || self.side.ty(n).is_some_and(|ty| matches!(self.s.types.get(ty), Type::Fn { .. } | Type::SomeFn { .. }))
             }
-            _ => false,
+            _ => self.walk.curried_exprs.contains(&n),
         }
     }
 
@@ -1884,7 +1898,7 @@ impl<'a> Checker<'a> {
                 return Ok(self.s.types.deferred());
             }
             let shadowed = (self.extension.is_some() && id == self.s.common.self_type)
-                || self.header.has_generic_params && self.header.params.iter().any(|p| p.binder == Some(id) || p.name == id)
+                || self.header.params.iter().any(|p| p.binder == Some(id) || p.name == id)
                 || self.header.nested_binders.contains(&id)
                 || self.extension.is_some_and(|ext| {
                     matches!(self.s.entities.header(ext), Some(Header::Extension { binders, .. }) if binders.contains(&id))
@@ -1932,7 +1946,11 @@ impl<'a> Checker<'a> {
             // an instance, quietly
             folder.generic = true;
             folder.allow_infer = allow_infer;
-            let folded = folder.ty_or_error(&env, n);
+            let folded = match folder.ty(&env, n) {
+                Err(Stop::Generic) => Ok(self.s.types.deferred()),
+                Err(Stop::Failed) => Ok(self.s.types.error()),
+                other => other,
+            };
             (folded, folder.problems, folder.emitted_diags)
         };
         if !matches!(folded, Err(Stop::Wait(_))) {

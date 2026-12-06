@@ -254,6 +254,7 @@ unsafe fn apply_facts(context: LLVMContextRef, ir: LLVMModuleRef, facts: &[Facts
                 let attribute = match hint.as_str() {
                     "llvm.nonnull" => enumeration("nonnull", 0),
                     "llvm.noundef" => enumeration("noundef", 0),
+                    "llvm.noalias" => enumeration("noalias", 0),
                     _ => None,
                 };
                 if let Some(attribute) = attribute {
@@ -306,8 +307,13 @@ unsafe fn keep_frame_pointers(context: LLVMContextRef, ir: LLVMModuleRef) {
     // SAFETY: the module and the context are the caller's, alive for the call
     unsafe {
         let naked_kind = LLVMGetEnumAttributeKindForName(c"naked".as_ptr(), 5);
-        let attribute =
-            LLVMCreateStringAttribute(context, c"frame-pointer".as_ptr(), 13, c"all".as_ptr(), 3);
+        let attribute = LLVMCreateStringAttribute(
+            context,
+            c"frame-pointer".as_ptr(),
+            13,
+            c"non-leaf".as_ptr(),
+            8,
+        );
         let mut function = LLVMGetFirstFunction(ir);
         while !function.is_null() {
             let is_naked = naked_kind != 0
@@ -740,6 +746,18 @@ fn cached_builtins_path() -> Option<&'static str> {
     PATH.get_or_init(find_builtins).as_deref()
 }
 
+/// LLVM New Pass Manager pipeline string for optimization level `level` (0..=3).
+/// At O3 (`--release`), runs `mergefunc` after `default<O3>` to deduplicate identical monomorphized
+/// generic instantiations, vtable thunks, and closure wrappers.
+fn llvm_pass_pipeline(level: u8) -> CString {
+    let clamped = level.min(3);
+    if clamped >= 3 {
+        CString::new(format!("default<O{clamped}>,mergefunc")).expect("no nul")
+    } else {
+        CString::new(format!("default<O{clamped}>")).expect("no nul")
+    }
+}
+
 /// An ORCv2 `LLJIT` for the host.
 pub struct OrcJit {
     jit: LLVMOrcLLJITRef,
@@ -952,10 +970,42 @@ impl OrcJit {
                 // Quick tier skips LLVM's middle-end pass pipeline and uses the `CodeGenOptLevel::None` backend.
                 dark_llvm_mark_quick(ir);
             } else {
-                let passes = CString::new(format!("default<O{}>", level.min(3))).expect("no nul");
+                // Create a per-call TargetMachine so concurrent background JIT worker threads never
+                // race on a single shared `self.machine` during `LLVMRunPasses`.
+                let mut target = std::ptr::null_mut();
+                let mut failure = std::ptr::null_mut();
+                let local_machine = if LLVMGetTargetFromTriple(self.triple.as_ptr(), &mut target, &mut failure) == 0 {
+                    let cpu_c = CString::new(self.cpu.as_str()).unwrap_or_default();
+                    let feat_c = CString::new(self.features.as_str()).unwrap_or_default();
+                    let opt = match level {
+                        1 => LLVMCodeGenOptLevel::LLVMCodeGenLevelLess,
+                        2 => LLVMCodeGenOptLevel::LLVMCodeGenLevelDefault,
+                        _ => LLVMCodeGenOptLevel::LLVMCodeGenLevelAggressive,
+                    };
+                    let tm = LLVMCreateTargetMachine(
+                        target,
+                        self.triple.as_ptr(),
+                        cpu_c.as_ptr(),
+                        feat_c.as_ptr(),
+                        opt,
+                        LLVMRelocMode::LLVMRelocDefault,
+                        LLVMCodeModel::LLVMCodeModelJITDefault,
+                    );
+                    if tm.is_null() { None } else { Some(tm) }
+                } else {
+                    if !failure.is_null() {
+                        LLVMDisposeMessage(failure);
+                    }
+                    None
+                };
+                let tm = local_machine.unwrap_or(self.machine);
+                let passes = llvm_pass_pipeline(level);
                 let options = LLVMCreatePassBuilderOptions();
-                let error = LLVMRunPasses(ir, passes.as_ptr(), self.machine, options);
+                let error = LLVMRunPasses(ir, passes.as_ptr(), tm, options);
                 LLVMDisposePassBuilderOptions(options);
+                if let Some(tm) = local_machine {
+                    LLVMDisposeTargetMachine(tm);
+                }
                 if !error.is_null() {
                     LLVMDisposeModule(ir);
                     LLVMContextDispose(context);
@@ -1083,7 +1133,7 @@ impl OrcJit {
                 LLVMRelocMode::LLVMRelocDefault,
                 LLVMCodeModel::LLVMCodeModelJITDefault,
             );
-            let passes = CString::new(format!("default<O{}>", level.min(3))).expect("no nul");
+            let passes = llvm_pass_pipeline(level);
             let options = LLVMCreatePassBuilderOptions();
             let error = LLVMRunPasses(ir, passes.as_ptr(), machine, options);
             LLVMDisposePassBuilderOptions(options);
@@ -1147,7 +1197,7 @@ impl OrcJit {
                 out
             };
             let unoptimized = print(ir);
-            let passes = CString::new(format!("default<O{}>", level.min(3))).expect("no nul");
+            let passes = llvm_pass_pipeline(level);
             let options = LLVMCreatePassBuilderOptions();
             let error = LLVMRunPasses(ir, passes.as_ptr(), self.machine, options);
             LLVMDisposePassBuilderOptions(options);

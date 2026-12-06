@@ -147,11 +147,21 @@ impl Pass for ExportFactsPass {
             // what a pure function does to memory
             let sym = ed.module().op(f).sym_name;
             if sym.is_valid() && pure.contains(&sym) && !has_attr(ed.module(), ctx, f, "memory") {
+                fn type_contains_memory(ctx: &Context, ty: crate::parser::ir::ids::TypeId) -> bool {
+                    match ctx.get_type(ty.base()) {
+                        Some(Type::Memref { .. } | Type::Unranked { .. } | Type::Ptr) => true,
+                        Some(Type::Struct { fields, .. }) => {
+                            fields.iter().any(|fld| type_contains_memory(ctx, fld.ty))
+                        }
+                        Some(Type::Array { elem, .. }) => type_contains_memory(ctx, *elem),
+                        _ => false,
+                    }
+                }
                 let takes_address = sig
                     .inputs
                     .iter()
                     .chain(&sig.outputs)
-                    .any(|t| points_at_memory(ctx, *t));
+                    .any(|t| type_contains_memory(ctx, *t));
                 let id = ed
                     .module()
                     .intern_string(if takes_address { "read" } else { "none" });

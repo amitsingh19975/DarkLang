@@ -74,6 +74,7 @@ unsafe extern "C" {
         context: mlir_sys::MlirContext,
         name: *const std::ffi::c_char,
     ) -> mlir_sys::MlirAttribute;
+    fn dark_mlir_set_gep_nowrap_flags(op: mlir_sys::MlirOperation, flags: u32);
 }
 
 /// The builtin `f80` type.
@@ -2003,7 +2004,14 @@ impl<'c, 'm> Builder<'c, 'm> {
     ) -> Result<melior::ir::Operation<'c>, String> {
         let results: Vec<Type<'c>> = mop.results.iter().map(|t| self.ty(*t)).collect::<Result<_, _>>()?;
         let mut identifiers = Vec::new();
+        let mut gep_nowrap: Option<u32> = None;
         for (n, a) in &mop.attrs {
+            if n == "noWrapFlags"
+                && let dark_lang_dil::parser::ir::mlir::MlirAttr::Int(bits, _) = a
+            {
+                gep_nowrap = Some(*bits as u32);
+                continue;
+            }
             identifiers.push((
                 Identifier::new(self.ctx, n),
                 self.mlir_attr(a).map_err(|e| format!("attribute `{n}`: {e}"))?,
@@ -2013,13 +2021,18 @@ impl<'c, 'm> Builder<'c, 'm> {
         for body in &mop.regions {
             regions.push(self.build_region(body)?);
         }
-        OperationBuilder::new(mop.name, self.location())
+        let built = OperationBuilder::new(mop.name, self.location())
             .add_attributes(&identifiers)
             .add_operands(operands)
             .add_results(&results)
             .add_regions_vec(regions)
             .build()
-            .map_err(|e| format!("{}: {e}", mop.name))
+            .map_err(|e| format!("{}: {e}", mop.name))?;
+        if let Some(flags) = gep_nowrap {
+            // SAFETY: `built` is a live MLIR operation owned here; the shim dyn_casts to `LLVM::GEPOp`.
+            unsafe { dark_mlir_set_gep_nowrap_flags(built.to_raw(), flags) };
+        }
+        Ok(built)
     }
 
     /// A region of one block, with no arguments, that holds `ops`: they use each other's results (the values of the IR are not in reach of it).
@@ -2078,6 +2091,13 @@ impl<'c, 'm> Builder<'c, 'm> {
                 StringAttribute::new(self.ctx, &new).into(),
             ));
         }
+        let is_callable = op
+            .flags
+            .contains(dark_lang_dil::parser::ir::flags::OpFlags::ISOLATED_FROM_ABOVE)
+            && op
+                .flags
+                .contains(dark_lang_dil::parser::ir::flags::OpFlags::SYMBOL)
+            && !op.regions.is_empty();
         let private_forced = std::mem::take(&mut self.private_next);
         if private_forced {
             attrs.retain(|(n, _)| n != "sym_visibility");
@@ -2086,8 +2106,7 @@ impl<'c, 'm> Builder<'c, 'm> {
                 StringAttribute::new(self.ctx, "private").into(),
             ));
         } else if !self.declare_only
-            && name == "func.func"
-            && !op.regions.is_empty()
+            && is_callable
             && op.sym_name.is_valid()
             && self.reloc_targets.contains(self.ours.get_ident(op.sym_name))
         {
@@ -2140,7 +2159,7 @@ impl<'c, 'm> Builder<'c, 'm> {
         let successor_refs: Vec<&Block<'c>> = successors.iter().map(|b| &**b).collect();
 
         let mut regions = Vec::new();
-        let is_func = matches!(name.as_ref(), "func.func" | "llvm.func" | "gpu.func");
+        let is_func = is_callable;
         let saved_entry = (self.func_entry, self.func_entry_pos);
         for (ri, &r) in op.regions.iter().enumerate() {
             if !self.declare_only {
@@ -2171,18 +2190,32 @@ impl<'c, 'm> Builder<'c, 'm> {
             regions.push(Region::new());
         }
 
+        let mut gep_nowrap: Option<u32> = None;
         let identifiers: Vec<(Identifier<'c>, Attribute<'c>)> = attrs
             .iter()
-            .map(|(n, v)| (Identifier::new(self.ctx, n), *v))
+            .filter_map(|(n, v)| {
+                if n == "noWrapFlags"
+                    && let Ok(ia) = IntegerAttribute::try_from(*v)
+                {
+                    gep_nowrap = Some(ia.value() as u32);
+                    return None;
+                }
+                Some((Identifier::new(self.ctx, n), *v))
+            })
             .collect();
-        OperationBuilder::new(&name, location)
+        let built = OperationBuilder::new(&name, location)
             .add_attributes(&identifiers)
             .add_operands(&operands)
             .add_results(&results)
             .add_regions_vec(regions)
             .add_successors(&successor_refs)
             .build()
-            .map_err(|e| at(format!("{e}")))
+            .map_err(|e| at(format!("{e}")))?;
+        if let Some(flags) = gep_nowrap {
+            // SAFETY: `built` is a live MLIR operation owned here; the shim dyn_casts to `LLVM::GEPOp`.
+            unsafe { dark_mlir_set_gep_nowrap_flags(built.to_raw(), flags) };
+        }
+        Ok(built)
     }
 
     /// Builds the function `name` that continues `func` from the block number `header` (see [`build_osr`]); returns its parameter and result types.

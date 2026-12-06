@@ -332,7 +332,23 @@ pub fn run_with(job: Job, format: PanicFormat) -> Result<(), Failure> {
         format == PanicFormat::Short,
         std::sync::atomic::Ordering::Relaxed,
     );
-    run_job(job)
+    let source = std::fs::read_to_string(&job.file).map_err(|e| format!("{}: {e}", job.file))?;
+    let source = if job.imports.is_empty() {
+        source
+    } else {
+        unit_source(&job.file, &source, &job.imports)?
+    };
+    run_job_source(source, job)
+}
+
+/// Runs an in-memory DIL source string (e.g., freshly lowered from a `.dk` file) through the
+/// full VM / tiered JIT / `--native` / `--diff` / `--debug` runner.
+pub fn run_source_with(source: String, job: Job, format: PanicFormat) -> Result<(), Failure> {
+    SHORT_PANIC.store(
+        format == PanicFormat::Short,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    run_job_source(source, job)
 }
 
 /// The program of `file` with the modules it imports (`--import ALIAS=PATH`) made part of it, as one source: what every way of running a program here takes.
@@ -350,13 +366,19 @@ fn unit_source(file: &str, source: &str, imports: &[String]) -> Result<String, S
 
 /// Does the job: opens the debugger, compares the VM with the JIT, or runs natively for an attached debugger.
 pub fn run(job: Job) -> Result<(), String> {
-    run_job(job).map_err(|f| f.message().to_owned())
+    let source = std::fs::read_to_string(&job.file).map_err(|e| format!("{}: {e}", job.file))?;
+    let source = if job.imports.is_empty() {
+        source
+    } else {
+        unit_source(&job.file, &source, &job.imports)?
+    };
+    run_job_source(source, job).map_err(|f| f.message().to_owned())
 }
 
-fn run_job(job: Job) -> Result<(), Failure> {
+fn run_job_source(source: String, job: Job) -> Result<(), Failure> {
     let Job {
         file,
-        imports,
+        imports: _,
         function,
         args: values,
         mode,
@@ -367,8 +389,6 @@ fn run_job(job: Job) -> Result<(), Failure> {
         eager,
         memory,
     } = job;
-    let source = std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
-    let source = if imports.is_empty() { source } else { unit_source(&file, &source, &imports)? };
     let _ = (ulps, &ignore);
     if mode == Mode::Run {
         #[cfg(feature = "jit")]

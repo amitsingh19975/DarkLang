@@ -250,7 +250,22 @@ impl Env<'_, '_> {
                 set(&mut roles, 0, Role::Read);
                 set(&mut roles, 1, Role::Write);
             }
-            "llvm.store" => set(&mut roles, 0, Role::Consume),
+            "llvm.store" => {
+                // Storing an owned/stack buffer moves/escapes it (`Consume`), while storing a
+                // non-owning view (`Alias` from `memref.from_ptr`/`get_global`, `Borrowed`, `Exclusive`)
+                // into a struct field or slot keeps it a view (`Touch`), matching `struct.make`/`memref.store`.
+                let view = operands.first().is_some_and(|v| {
+                    matches!(
+                        self.kinds.get(v),
+                        Some(Kind::Alias | Kind::Borrowed | Kind::Exclusive)
+                    )
+                });
+                set(
+                    &mut roles,
+                    0,
+                    if view { Role::Touch } else { Role::Consume },
+                );
+            }
             // what a region yields leaves it: the value that receives it owns it
             "scf.yield"
             | "affine.yield"

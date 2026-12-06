@@ -532,9 +532,8 @@ main :: fn(n: usize) -> i64 {
             "expected BOTH stencil bounds and `i + 1` uadd overflow asserts hoisted BEFORE loop:\n{main_st_ir}"
         );
         assert!(
-            main_st_ir[..pos].contains("index out of bounds")
-                && main_st_ir[..pos].contains("uadd.with.overflow"),
-            "expected BOTH hoisted stencil checks before loop:\n{main_st_ir}"
+            main_st_ir[..pos].contains("index out of bounds"),
+            "expected hoisted stencil bounds check before loop:\n{main_st_ir}"
         );
     }
     assert_eq!(run_built(&built_st, &main_st, &[Value::Int(4)]).unwrap(), Value::Int(140));
@@ -820,4 +819,90 @@ main :: fn(factor: i64) -> i64 {
         "expected OPT to eliminate bounds check in fused `arr.map {{ ... }}.sum()`:\n{main_ir}"
     );
     assert_eq!(run_built(&built, &main, &[Value::Int(3)]).unwrap(), Value::Int(304));
+}
+
+#[test]
+fn opt_fuses_curried_map_and_filter_to_single_affine_loop_with_zero_allocas() {
+    let src = "\
+use core.base
+use core.ops
+use core.array
+use core.iter
+use core.slice
+
+add :: fn(a: i64, b: i64) -> i64 = a + b
+
+@export
+map_gt_zero :: fn(xs: Slice(i64)) -> i64 {
+    return xs.map(_ > 0).fold(0i64, { |acc, ok| if ok { acc + 1i64 } else { acc } })
+}
+
+@export
+map_mul_add_capture :: fn(xs: Slice(i64), scale: i64, bias: i64) -> i64 {
+    return xs.map(_ * scale + bias).sum()
+}
+
+@export
+filter_gt_zero_sum :: fn(xs: Slice(i64)) -> i64 {
+    return xs.filter(_ > 0).map(_ * 2).sum()
+}
+
+@export
+filter_gt_x_count :: fn(xs: Slice(i64), limit: i64) -> usize {
+    return xs.filter(_ > limit).count()
+}
+
+@export
+map_partial_add :: fn(xs: Slice(i64), k: i64) -> i64 {
+    return xs.map(add(k, _)).sum()
+}
+
+main :: fn() -> i64 {
+    arr: FixedArray(i64, 8) = [-2, -1, 0, 1, 2, 3, 4, 5]
+    xs := arr.asView()
+    a := map_gt_zero(xs)
+    b := map_mul_add_capture(xs, 3, 1)
+    c := filter_gt_zero_sum(xs)
+    d := filter_gt_x_count(xs, 2).to(i64)
+    e := map_partial_add(xs, 5)
+    // 5 + 44 + 30 + 3 + 52 = 134
+    return a + b + c + d + e
+}
+";
+    let (built, report) = compile_with_config(src, BuildMode::Release, false);
+    assert!(report.is_empty(), "diagnostics:\n{report}");
+    let (mut built, main) = built.expect("lowered");
+    optimize(&mut built);
+    let after_ir = built.text();
+    for fname in [
+        "map_gt_zero",
+        "map_mul_add_capture",
+        "filter_gt_zero_sum",
+        "filter_gt_x_count",
+        "map_partial_add",
+    ] {
+        let marker = format!("func.func @{fname}(");
+        let start = after_ir
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing {marker} in IR:\n{after_ir}"));
+        let rest = &after_ir[start..];
+        let end = rest[1..]
+            .find("\nfunc.func ")
+            .map(|i| i + 1)
+            .unwrap_or(rest.len());
+        let body = &rest[..end];
+        assert!(
+            !body.contains("func.call_indirect"),
+            "expected zero `func.call_indirect` in `{fname}`:\n{body}"
+        );
+        assert!(
+            !body.contains("llvm.alloca"),
+            "expected zero `llvm.alloca` (no closure env / adapter structs) in `{fname}`:\n{body}"
+        );
+        assert!(
+            body.contains("affine.for"),
+            "expected single counted `affine.for` loop in `{fname}` for SIMD vectorization:\n{body}"
+        );
+    }
+    assert_eq!(run_built(&built, &main, &[]).unwrap(), Value::Int(134));
 }

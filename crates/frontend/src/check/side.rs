@@ -131,6 +131,30 @@ pub struct ViewCoerce {
     pub mutable: bool,
 }
 
+/// One argument slot in a partial-application call (`f(_, a, ..)`, `f(a, .., b = 4)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartialSlot {
+    /// Fixed to an argument expression node at the call site.
+    Expr(NodeId),
+    /// Supplied by closure parameter `idx` (`0`, `1`, ...) of type `ty`.
+    Param(u16, TypeId),
+    /// Uses the callee parameter's default value (index into `FnHeader::params`).
+    Default(u16),
+}
+
+/// Resolved partial-application call plan recorded on `K::Call` nodes with `_` / `..`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartialCallPlan {
+    /// Target function entity (`None` when calling a `Type::Fn` value indirectly).
+    pub callee: Option<EntityId>,
+    /// Optional method receiver expression (`obj.f(1, ..)`).
+    pub receiver: Option<NodeId>,
+    /// Result type of the underlying call.
+    pub body_ty: TypeId,
+    /// Ordered runtime parameter slots (excluding `receiver` when `receiver.is_some()`).
+    pub slots: smallvec::SmallVec<[PartialSlot; 6]>,
+}
+
 /// Resolved variadic call metadata recorded by the checker for desugaring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VariadicCall {
@@ -259,6 +283,16 @@ pub struct Side {
     /// Sparse per-closure lowering flags (`CLOSURE_ESCAPE_COPY`, `CLOSURE_VALUE`, `CLOSURE_THIN`).
     pub closure_flags: Vec<(NodeId, u8)>,
     closure_flags_sorted: bool,
+    /// Body result type for curried placeholder expressions (`_ > 0`, `_ * 2 + 1`, `add(1, _)`):
+    /// `Side::ty(n)` holds the outer `Type::Fn`, while this table holds the inner expression's type.
+    pub curried_bodies: Vec<(NodeId, TypeId)>,
+    curried_bodies_sorted: bool,
+    /// Parameter index (`0`, `1`, ...) for each placeholder `_` node inside a curried expression.
+    pub hole_indices: Vec<(NodeId, u16)>,
+    hole_indices_sorted: bool,
+    /// Resolved partial-application call plans (`f(_, a, ..)`, `f(a, .., b = 4)`, standalone `f(1, _)`).
+    pub partial_calls: Vec<(NodeId, PartialCallPlan)>,
+    partial_calls_sorted: bool,
 }
 
 /// Closure `in`-captures of `@copy` locals are promoted to by-value copies (closure escapes its scope).
@@ -302,6 +336,12 @@ impl Side {
             expansions_sorted: true,
             closure_flags: Vec::new(),
             closure_flags_sorted: true,
+            curried_bodies: Vec::new(),
+            curried_bodies_sorted: true,
+            hole_indices: Vec::new(),
+            hole_indices_sorted: true,
+            partial_calls: Vec::new(),
+            partial_calls_sorted: true,
         }
     }
 
@@ -330,6 +370,12 @@ impl Side {
         self.expansions_sorted = true;
         self.closure_flags.clear();
         self.closure_flags_sorted = true;
+        self.curried_bodies.clear();
+        self.curried_bodies_sorted = true;
+        self.hole_indices.clear();
+        self.hole_indices_sorted = true;
+        self.partial_calls.clear();
+        self.partial_calls_sorted = true;
     }
 
     /// Records how the `for` clause over `iterable` iterates.
@@ -562,6 +608,18 @@ impl Side {
         if !self.closure_flags.is_empty() {
             dst.extend_closure_flags(self.closure_flags.drain(..));
             self.closure_flags_sorted = true;
+        }
+        if !self.curried_bodies.is_empty() {
+            dst.extend_curried_bodies(self.curried_bodies.drain(..));
+            self.curried_bodies_sorted = true;
+        }
+        if !self.hole_indices.is_empty() {
+            dst.extend_hole_indices(self.hole_indices.drain(..));
+            self.hole_indices_sorted = true;
+        }
+        if !self.partial_calls.is_empty() {
+            dst.extend_partial_calls(self.partial_calls.drain(..));
+            self.partial_calls_sorted = true;
         }
     }
 }
@@ -864,6 +922,120 @@ impl Side {
                 .map_or(0, |i| self.closure_flags[i].1)
         } else {
             self.closure_flags.iter().rev().find(|(k, _)| *k == n).map_or(0, |&(_, v)| v)
+        }
+    }
+
+    /// Records the inner expression result type for curried placeholder closure `n`.
+    #[inline]
+    pub(crate) fn set_curried_body(&mut self, n: NodeId, body_ty: TypeId) {
+        if let Some(entry) = self.curried_bodies.iter_mut().rev().find(|(k, _)| *k == n) {
+            entry.1 = body_ty;
+            return;
+        }
+        if let Some(last) = self.curried_bodies.last()
+            && last.0 > n
+        {
+            self.curried_bodies_sorted = false;
+        }
+        self.curried_bodies.push((n, body_ty));
+    }
+
+    #[inline]
+    pub(crate) fn extend_curried_bodies(&mut self, items: impl IntoIterator<Item = (NodeId, TypeId)>) {
+        for (k, v) in items {
+            self.set_curried_body(k, v);
+        }
+    }
+
+    /// Returns the inner body result type if `n` is a curried placeholder closure.
+    #[inline]
+    pub fn curried_body(&self, n: NodeId) -> Option<TypeId> {
+        if self.curried_bodies.is_empty() {
+            return None;
+        }
+        if self.curried_bodies_sorted {
+            self.curried_bodies
+                .binary_search_by_key(&n, |&(k, _)| k)
+                .ok()
+                .map(|i| self.curried_bodies[i].1)
+        } else {
+            self.curried_bodies.iter().rev().find(|(k, _)| *k == n).map(|&(_, v)| v)
+        }
+    }
+
+    /// Records the parameter index (`0`, `1`, ...) of placeholder `_` node `n`.
+    #[inline]
+    pub(crate) fn set_hole_index(&mut self, n: NodeId, idx: u16) {
+        if let Some(entry) = self.hole_indices.iter_mut().rev().find(|(k, _)| *k == n) {
+            entry.1 = idx;
+            return;
+        }
+        if let Some(last) = self.hole_indices.last()
+            && last.0 > n
+        {
+            self.hole_indices_sorted = false;
+        }
+        self.hole_indices.push((n, idx));
+    }
+
+    #[inline]
+    pub(crate) fn extend_hole_indices(&mut self, items: impl IntoIterator<Item = (NodeId, u16)>) {
+        for (k, v) in items {
+            self.set_hole_index(k, v);
+        }
+    }
+
+    /// Returns the parameter index if `n` is a curried placeholder `_` node.
+    #[inline]
+    pub fn hole_index(&self, n: NodeId) -> Option<u16> {
+        if self.hole_indices.is_empty() {
+            return None;
+        }
+        if self.hole_indices_sorted {
+            self.hole_indices
+                .binary_search_by_key(&n, |&(k, _)| k)
+                .ok()
+                .map(|i| self.hole_indices[i].1)
+        } else {
+            self.hole_indices.iter().rev().find(|(k, _)| *k == n).map(|&(_, v)| v)
+        }
+    }
+
+    /// Records the resolved [`PartialCallPlan`] for a partial-application `K::Call` node `n`.
+    #[inline]
+    pub(crate) fn set_partial_call(&mut self, n: NodeId, plan: PartialCallPlan) {
+        if let Some(entry) = self.partial_calls.iter_mut().rev().find(|(k, _)| *k == n) {
+            entry.1 = plan;
+            return;
+        }
+        if let Some(last) = self.partial_calls.last()
+            && last.0 > n
+        {
+            self.partial_calls_sorted = false;
+        }
+        self.partial_calls.push((n, plan));
+    }
+
+    #[inline]
+    pub(crate) fn extend_partial_calls(&mut self, items: impl IntoIterator<Item = (NodeId, PartialCallPlan)>) {
+        for (k, v) in items {
+            self.set_partial_call(k, v);
+        }
+    }
+
+    /// Returns the resolved [`PartialCallPlan`] for `n`, if any.
+    #[inline]
+    pub fn partial_call(&self, n: NodeId) -> Option<&PartialCallPlan> {
+        if self.partial_calls.is_empty() {
+            return None;
+        }
+        if self.partial_calls_sorted {
+            self.partial_calls
+                .binary_search_by_key(&n, |&(k, _)| k)
+                .ok()
+                .map(|i| &self.partial_calls[i].1)
+        } else {
+            self.partial_calls.iter().rev().find(|(k, _)| *k == n).map(|(_, v)| v)
         }
     }
 

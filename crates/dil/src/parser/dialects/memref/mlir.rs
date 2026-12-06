@@ -190,18 +190,56 @@ fn build_rank1_memref(
     emit.op("builtin.unrealized_conversion_cast", &[d5], &[res_ty], vec![])[0]
 }
 
-/// Extracts the aligned base `!llvm.ptr` of a `memref` for MLIR via
-/// `memref.extract_aligned_pointer_as_index` + `arith.index_cast` + `llvm.inttoptr`.
+/// Extracts the aligned base `!llvm.ptr` of a `memref` for MLIR.
+/// For ranked memrefs, casts directly to the MLIR memref LLVM descriptor struct and extracts
+/// field 1 (`aligned: !llvm.ptr`) without round-tripping through `inttoptr` (preserving LLVM
+/// pointer provenance & cancelling out with `build_rank1_memref`).
 fn extract_aligned_ptr(
     ctx: &Context,
     module: &Module,
     emit: &mut crate::parser::ir::mlir::MlirEmit,
     mem: crate::parser::ir::mlir::MlirValue,
+    mem_ty: Option<crate::parser::ir::ids::TypeId>,
 ) -> crate::parser::ir::mlir::MlirValue {
-    use crate::parser::ir::types::Type;
-    let index = ctx.intern_type(Type::Index);
+    use crate::parser::ir::types::{Dim, Field, StructLayout, Type};
     let word = ctx.intern_type(Type::Integer(module.target.pointer_width()));
     let ptr_ty = ctx.intern_type(Type::Ptr);
+    if let Some(mty) = mem_ty
+        && let Some(Type::Memref { dims, .. }) = ctx.get_type(mty.base())
+    {
+        let rank = dims.len() as u64;
+        let fields = if rank == 0 {
+            vec![
+                Field { name: module.intern_string("alloc"), ty: ptr_ty },
+                Field { name: module.intern_string("aligned"), ty: ptr_ty },
+                Field { name: module.intern_string("offset"), ty: word },
+            ]
+        } else {
+            let arr = ctx.intern_type(Type::Array {
+                elem: word,
+                len: Dim::Fixed(rank),
+            });
+            vec![
+                Field { name: module.intern_string("alloc"), ty: ptr_ty },
+                Field { name: module.intern_string("aligned"), ty: ptr_ty },
+                Field { name: module.intern_string("offset"), ty: word },
+                Field { name: module.intern_string("sizes"), ty: arr },
+                Field { name: module.intern_string("strides"), ty: arr },
+            ]
+        };
+        let desc_ty = ctx.intern_type(Type::Struct {
+            fields: fields.into_iter().collect(),
+            layout: StructLayout::empty(),
+        });
+        let desc = emit.op("builtin.unrealized_conversion_cast", &[mem], &[desc_ty], vec![])[0];
+        return emit.op(
+            "llvm.extractvalue",
+            &[desc],
+            &[ptr_ty],
+            vec![("position", MlirAttr::DenseI64(vec![1]))],
+        )[0];
+    }
+    let index = ctx.intern_type(Type::Index);
     let idx = emit.op("memref.extract_aligned_pointer_as_index", &[mem], &[index], vec![])[0];
     let w = emit.op("arith.index_cast", &[idx], &[word], vec![])[0];
     emit.op("llvm.inttoptr", &[w], &[ptr_ty], vec![])[0]
@@ -242,7 +280,8 @@ pub(super) fn convert(
         let [mem] = ops[..] else {
             return Err("memref.as_ptr expects a memref operand".into());
         };
-        let ptr = extract_aligned_ptr(ctx, module, emit, mem);
+        let mem_ty = module.op(op).operands.first().map(|u| module.value(u.value).ty);
+        let ptr = extract_aligned_ptr(ctx, module, emit, mem, mem_ty);
         emit.replace_with(&[ptr]);
         return Ok(true);
     }
@@ -297,7 +336,7 @@ pub(super) fn convert(
                 let word = ctx.intern_type(Type::Integer(module.target.pointer_width()));
                 let index = ctx.intern_type(Type::Index);
                 let ptr_ty = ctx.intern_type(Type::Ptr);
-                let base_ptr = extract_aligned_ptr(ctx, module, emit, src);
+                let base_ptr = extract_aligned_ptr(ctx, module, emit, src, Some(src_ty));
                 let off_w = match off_static {
                     Some(k) => emit.op("arith.constant", &[], &[word], vec![("value", MlirAttr::Int(k, Some(word)))])[0],
                     None => {
@@ -373,7 +412,7 @@ pub(super) fn convert(
                 let word = ctx.intern_type(Type::Integer(module.target.pointer_width()));
                 let index = ctx.intern_type(Type::Index);
                 let ptr_ty = ctx.intern_type(Type::Ptr);
-                let base_ptr = extract_aligned_ptr(ctx, module, emit, src);
+                let base_ptr = extract_aligned_ptr(ctx, module, emit, src, Some(src_ty));
                 let ptr = match shift_static {
                     Some(Some(0)) => base_ptr,
                     Some(Some(k)) => {

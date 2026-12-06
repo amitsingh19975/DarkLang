@@ -183,11 +183,17 @@ main :: fn(n: i64) -> i64 {
 
     run_pipeline(&mut prog, "rls").expect("rls");
     let after = prog.built.text();
-    let make_start = after.find("func.func @\"makeBig$").expect("makeBig");
+    let make_start = after
+        .find("func.func private @\"makeBig$")
+        .or_else(|| after.find("func.func @\"makeBig$"))
+        .expect("makeBig");
     let make_end = after[make_start + 10..].find("\nfunc.func ").map_or(after.len(), |i| make_start + 10 + i);
     let make_ir = &after[make_start..make_end];
 
-    let wrap_start = after.find("func.func @\"wrapBig$").expect("wrapBig");
+    let wrap_start = after
+        .find("func.func private @\"wrapBig$")
+        .or_else(|| after.find("func.func @\"wrapBig$"))
+        .expect("wrapBig");
     let wrap_end = after[wrap_start + 10..].find("\nfunc.func ").map_or(after.len(), |i| wrap_start + 10 + i);
     let wrap_ir = &after[wrap_start..wrap_end];
 

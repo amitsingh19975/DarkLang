@@ -25,7 +25,7 @@ fn is_thunk_scalar(ctx: &dark_lang_dil::parser::ir::context::Context, ty: Ty) ->
     use dark_lang_dil::parser::ir::types::FloatKind;
     match ctx.get_type(ty.ir()) {
         Some(IrType::Integer(w)) => *w <= 64,
-        Some(IrType::Float(FloatKind::F32 | FloatKind::F64)) => true,
+        Some(IrType::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64)) => true,
         Some(IrType::Index | IrType::Ptr) => true,
         _ => false,
     }
@@ -86,7 +86,12 @@ impl DynThunk {
         let concrete_ir = self.concrete_ir;
         let target_symbol = self.target_symbol.as_str();
         let arg_tys = &self.arg_tys;
-        b.func(&self.name).private().args(&owned_refs).returns(&thunk_returns).define(|b, values| {
+        b.func(&self.name)
+            .private()
+            .args(&owned_refs)
+            .returns(&thunk_returns)
+            .attr("inlinehint", Attr::unit())
+            .define(|b, values| {
             let data_ptr = values[0];
             let extra_end = 1 + arg_tys.len();
             let extra_args = &values[1..extra_end];
@@ -405,6 +410,19 @@ impl<'a> FnCx<'a> {
             }
         }
         let ret_ty = self.ir(lw, at, method.result)?.map(|r| (r, !is_thunk_scalar(ctx, r)));
+        // Elide identity forwarding thunks when the concrete target method already has the exact
+        // vtable ABI signature: receiver passed by `!llvm.ptr`, every argument matches thunk ABI,
+        // return is void or direct scalar (not out-ptr and not `-> inout`), and Dark calling convention.
+        let is_identity_thunk = concrete_ir.is_some()
+            && receiver_by_ptr
+            && arg_tys.iter().all(|&(_, thunk_ptr, target_ptr)| thunk_ptr == target_ptr)
+            && ret_ty.is_none_or(|(_, ret_by_ptr)| !ret_by_ptr)
+            && !FnCx::uses_c_abi(target_h)
+            && !super::types::result_mode_by_ptr(self.s, self.stages, target_h, method.result);
+        if is_identity_thunk {
+            lw.dyn_thunks.insert(key, target_symbol.clone());
+            return Ok(target_symbol);
+        }
         let thunk_name = format!("dyn_thunk${}${}", lw.module, lw.dyn_thunks.len());
         lw.dyn_thunks.insert(key, thunk_name.clone());
         lw.pending_thunks.push(DynThunk {
@@ -704,20 +722,27 @@ impl<'a> FnCx<'a> {
     }
 
     pub(super) fn alloc_local_ptr(&self, b: &mut Builder, elem_ty: Ty) -> Result<Value, String> {
-        let i64_ty = b.i64();
-        let one = b.const_int(i64_ty, 1);
-        let ptr_ty = b.ptr();
-        let slot = b
-            .op("llvm.alloca")
-            .operand(one)
-            .attr("elem_type", Attr::ty(elem_ty))
-            .result(ptr_ty)
-            .build()
-            .iter()
-            .next()
-            .copied()
-            .ok_or_else(|| "llvm.alloca failed".to_owned())?;
-        Ok(slot)
+        let emit = |b: &mut Builder| -> Result<Value, String> {
+            let i64_ty = b.i64();
+            let one = b.const_int(i64_ty, 1);
+            let ptr_ty = b.ptr();
+            let slot = b
+                .op("llvm.alloca")
+                .operand(one)
+                .attr("elem_type", Attr::ty(elem_ty))
+                .result(ptr_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| "llvm.alloca failed".to_owned())?;
+            Ok(slot)
+        };
+        if let Some(entry) = self.entry_block {
+            b.in_block_start(entry, emit)
+        } else {
+            emit(b)
+        }
     }
 
     /// Calls `dynData(recv)` and `dynVTable(recv)` on a container conforming to `DynDispatch(Tr)`.

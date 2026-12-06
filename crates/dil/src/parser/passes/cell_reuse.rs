@@ -19,8 +19,8 @@ use crate::parser::{
         value::ValueDef,
         walk::ops_under,
     },
-    pass::{Editor, Effect, Pass, PassCx, PassResult},
-    passes::purity::callee_name,
+    pass::{Editor, Effect, Pass, PassCx, PassResult, UseSlot},
+    passes::{ownership::parameter_modes, purity::callee_name},
 };
 
 #[derive(Clone, Copy, Default)]
@@ -58,7 +58,19 @@ impl Pass for CellReusePass {
             cells_reused += r;
             stores_elided += s;
         }
-        cx.stat("cells_reused", cells_reused);
+        let funcs: Vec<OpId> = {
+            let m = ed.module();
+            let func_sym = m.intern_string("func.func");
+            ops_under(m, target)
+                .into_iter()
+                .filter(|&o| m.op(o).name == func_sym && !m.op(o).regions.is_empty())
+                .collect()
+        };
+        let mut inplace_recycled = 0u64;
+        for func in funcs {
+            inplace_recycled += recycle_owned_buffers_inplace(&mut ed, ctx, func);
+        }
+        cx.stat("cells_reused", cells_reused + inplace_recycled);
         cx.stat("unchanged_stores_elided", stores_elided);
         Ok(())
     }
@@ -135,6 +147,48 @@ fn ptr_base_and_offset(ctx: &Context, module: &Module, ptr: ValueId) -> (ValueId
     (root, base_off.map(|bo| bo + off))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum MemrefKey {
+    Static(TypeId),
+    /// Dynamic 1D memref of `elem_ty` with known SSA length `len` (from `memref.alloc(%len)` or `memref.dim %m, 0`).
+    Dynamic1D { ty: TypeId, len: ValueId },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PtrSize {
+    Const(i128),
+    Dynamic(ValueId),
+}
+
+fn memref_key_for_alloc(ctx: &Context, ty: TypeId, operands: &[crate::parser::ir::op::Use]) -> Option<MemrefKey> {
+    match ctx.get_type(ty.base())? {
+        Type::Memref { dims, attrs, .. } => {
+            if dark_lang_common::index::Index::is_valid(attrs) {
+                return None;
+            }
+            if operands.is_empty() && dims.iter().all(|d| matches!(d, Dim::Fixed(_))) {
+                Some(MemrefKey::Static(ty))
+            } else if operands.len() == 1 && dims.len() == 1 && matches!(dims[0], Dim::Dynamic) {
+                Some(MemrefKey::Dynamic1D { ty, len: operands[0].value })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn is_dynamic_1d_memref(ctx: &Context, ty: TypeId) -> bool {
+    match ctx.get_type(ty.base()) {
+        Some(Type::Memref { dims, attrs, .. }) => {
+            !dark_lang_common::index::Index::is_valid(attrs)
+                && dims.len() == 1
+                && matches!(dims[0], Dim::Dynamic)
+        }
+        _ => false,
+    }
+}
+
 fn is_fixed_memref(ctx: &Context, ty: TypeId) -> bool {
     match ctx.get_type(ty.base()) {
         Some(Type::Memref { dims, attrs, .. }) => {
@@ -157,8 +211,8 @@ fn is_alloc_callee(sym: &str) -> bool {
     matches!(base_sym(sym), "malloc" | "dark_alloc" | "alloc" | "allocBytes" | "alloc_bytes")
 }
 
-/// Checks if a `func.call` is a known free returning `(freed_ptr, optional_const_size)`.
-fn match_free_call(ctx: &Context, module: &Module, op: OpId) -> Option<(ValueId, Option<i128>)> {
+/// Checks if a `func.call` is a known free returning `(freed_ptr, optional_size)`.
+fn match_free_call(ctx: &Context, module: &Module, op: OpId) -> Option<(ValueId, Option<PtrSize>)> {
     if module.get_string(module.op(op).name) != "func.call" {
         return None;
     }
@@ -171,12 +225,15 @@ fn match_free_call(ctx: &Context, module: &Module, op: OpId) -> Option<(ValueId,
     if !matches!(ctx.get_type(module.value(ptr).ty.base()), Some(Type::Ptr)) {
         return None;
     }
-    let sz = ops.get(1).and_then(|u| const_int(ctx, module, u.value));
+    let sz = ops.get(1).map(|u| match const_int(ctx, module, u.value) {
+        Some(c) if c > 0 => PtrSize::Const(c),
+        _ => PtrSize::Dynamic(u.value),
+    });
     Some((ptr, sz))
 }
 
-/// Checks if a `func.call` is a known alloc returning `(result_ptr, const_size)`.
-fn match_alloc_call(ctx: &Context, module: &Module, op: OpId) -> Option<(ValueId, i128)> {
+/// Checks if a `func.call` is a known alloc returning `(result_ptr, size)`.
+fn match_alloc_call(ctx: &Context, module: &Module, op: OpId) -> Option<(ValueId, PtrSize)> {
     if module.get_string(module.op(op).name) != "func.call" {
         return None;
     }
@@ -192,8 +249,13 @@ fn match_alloc_call(ctx: &Context, module: &Module, op: OpId) -> Option<(ValueId
     if !matches!(ctx.get_type(module.value(res).ty.base()), Some(Type::Ptr)) {
         return None;
     }
-    let sz = const_int(ctx, module, d.operands.first()?.value)?;
-    (sz > 0).then_some((res, sz))
+    let sz_val = d.operands.first()?.value;
+    let sz = match const_int(ctx, module, sz_val) {
+        Some(c) if c > 0 => PtrSize::Const(c),
+        Some(_) => return None,
+        None => PtrSize::Dynamic(sz_val),
+    };
+    Some((res, sz))
 }
 
 /// Returns constant index tuple for a `memref.load`/`memref.store` if all indices are constant ints.
@@ -209,7 +271,7 @@ fn const_memref_indices(ctx: &Context, module: &Module, idx_operands: &[crate::p
 struct FreedMemref {
     dealloc_op: OpId,
     val: ValueId,
-    ty: TypeId,
+    key: MemrefKey,
     /// Snapshot of constant-index loads from `val` valid right before `dealloc_op`.
     snapshot: AHashMap<Vec<i128>, (OpId, ValueId)>,
 }
@@ -218,9 +280,28 @@ struct FreedMemref {
 struct FreedPtr {
     free_op: OpId,
     ptr: ValueId,
-    size: i128,
+    size: PtrSize,
     /// Snapshot of `(byte_offset, load_ty) -> (load_op, loaded_val)` valid right before `free_op`.
     snapshot: AHashMap<(i128, TypeId), (OpId, ValueId)>,
+}
+
+fn known_memref_dynamic_len(
+    ctx: &Context,
+    module: &Module,
+    mem: ValueId,
+    dim_lens: &AHashMap<ValueId, ValueId>,
+) -> Option<ValueId> {
+    if let Some(&len) = dim_lens.get(&mem) {
+        return Some(len);
+    }
+    if let ValueDef::OpResult { op } = module.value(mem).def {
+        let d = module.op(op);
+        if module.get_string(d.name) == "memref.alloc" && d.operands.len() == 1 {
+            return Some(d.operands[0].value);
+        }
+    }
+    let _ = ctx;
+    None
 }
 
 fn reuse_in_block(ed: &mut Editor<'_>, ctx: &Context, blk: BlockId) -> (u64, u64) {
@@ -229,8 +310,9 @@ fn reuse_in_block(ed: &mut Editor<'_>, ctx: &Context, blk: BlockId) -> (u64, u64
         return (0, 0);
     }
 
-    // Track known allocation sizes for pointers allocated in this block (supports 1-arg `free(%p)`).
-    let mut known_ptr_sizes: AHashMap<ValueId, i128> = AHashMap::new();
+    // Track known allocation sizes for pointers & dynamic 1D memrefs in this block.
+    let mut known_ptr_sizes: AHashMap<ValueId, PtrSize> = AHashMap::new();
+    let mut known_memref_lens: AHashMap<ValueId, ValueId> = AHashMap::new();
     // Track live loads from memrefs & ptrs before free.
     let mut memref_loads: AHashMap<ValueId, AHashMap<Vec<i128>, (OpId, ValueId)>> = AHashMap::new();
     let mut ptr_loads: AHashMap<ValueId, AHashMap<(i128, TypeId), (OpId, ValueId)>> = AHashMap::new();
@@ -299,31 +381,52 @@ fn reuse_in_block(ed: &mut Editor<'_>, ctx: &Context, blk: BlockId) -> (u64, u64
                     }
                 }
             }
+            "memref.dim" => {
+                let d = ed.module().op(op);
+                if d.operands.len() == 2
+                    && d.results.len() == 1
+                    && const_int(ctx, ed.module(), d.operands[1].value) == Some(0)
+                {
+                    known_memref_lens.insert(d.operands[0].value, d.results[0].0);
+                }
+            }
             "memref.dealloc" => {
                 let d = ed.module().op(op);
                 if d.operands.len() == 1 {
                     let mem = d.operands[0].value;
                     let ty = ed.module().value(mem).ty;
-                    if is_fixed_memref(ctx, ty) {
+                    let key_opt = if is_fixed_memref(ctx, ty) {
+                        Some(MemrefKey::Static(ty))
+                    } else if is_dynamic_1d_memref(ctx, ty) {
+                        known_memref_dynamic_len(ctx, ed.module(), mem, &known_memref_lens)
+                            .map(|len| MemrefKey::Dynamic1D { ty, len })
+                    } else {
+                        None
+                    };
+                    if let Some(key) = key_opt {
                         let snap = memref_loads.remove(&mem).unwrap_or_default();
-                        freed_memrefs.push(FreedMemref { dealloc_op: op, val: mem, ty, snapshot: snap });
+                        freed_memrefs.push(FreedMemref { dealloc_op: op, val: mem, key, snapshot: snap });
                     }
                 }
             }
             "memref.alloc" => {
                 let d = ed.module().op(op);
-                if d.operands.is_empty() && d.results.len() == 1 {
+                if d.results.len() == 1 {
                     let res = d.results[0].0;
                     let ty = ed.module().value(res).ty;
-                    if let Some(pos) = freed_memrefs.iter().rposition(|f| f.ty == ty) {
-                        let freed = freed_memrefs.remove(pos);
-                        ed.replace_all_uses(res, freed.val);
-                        ed.erase_op(freed.dealloc_op);
-                        ed.erase_op(op);
-                        if !freed.snapshot.is_empty() {
-                            reused_memrefs.insert(freed.val, freed.snapshot);
+                    if let Some(key) = memref_key_for_alloc(ctx, ty, &d.operands) {
+                        if let Some(pos) = freed_memrefs.iter().rposition(|f| f.key == key) {
+                            let freed = freed_memrefs.remove(pos);
+                            ed.replace_all_uses(res, freed.val);
+                            ed.erase_op(freed.dealloc_op);
+                            ed.erase_op(op);
+                            if !freed.snapshot.is_empty() {
+                                reused_memrefs.insert(freed.val, freed.snapshot);
+                            }
+                            cells_reused += 1;
+                        } else if let MemrefKey::Dynamic1D { len, .. } = key {
+                            known_memref_lens.insert(res, len);
                         }
-                        cells_reused += 1;
                     }
                 }
             }
@@ -376,9 +479,7 @@ fn reuse_in_block(ed: &mut Editor<'_>, ctx: &Context, blk: BlockId) -> (u64, u64
             }
             "func.call" => {
                 if let Some((ptr, sz_opt)) = match_free_call(ctx, ed.module(), op) {
-                    if let Some(sz) = sz_opt.or_else(|| known_ptr_sizes.get(&ptr).copied())
-                        && sz > 0
-                    {
+                    if let Some(sz) = sz_opt.or_else(|| known_ptr_sizes.get(&ptr).copied()) {
                         let snap = ptr_loads.remove(&ptr).unwrap_or_default();
                         freed_ptrs.push(FreedPtr { free_op: op, ptr, size: sz, snapshot: snap });
                     } else {
@@ -450,9 +551,10 @@ fn reuse_in_block(ed: &mut Editor<'_>, ctx: &Context, blk: BlockId) -> (u64, u64
         }
     }
 
-    // Also clean up any dead GEPs whose stores were elided.
-    for op in ops_under(ed.module(), ed.module().root) {
-        if !ed.module().ops.contains(op) || ed.module().op(op).parent != blk {
+    // Also clean up any dead GEPs whose stores were elided (scan only `blk`, not the whole module).
+    let blk_ops: Vec<OpId> = ed.module().block_ops(blk).collect();
+    for op in blk_ops {
+        if !ed.module().ops.contains(op) {
             continue;
         }
         if ed.module().get_string(ed.module().op(op).name) == "llvm.getelementptr"
@@ -464,6 +566,203 @@ fn reuse_in_block(ed: &mut Editor<'_>, ctx: &Context, blk: BlockId) -> (u64, u64
     }
 
     (cells_reused, stores_elided)
+}
+
+/// Ownership-guided zero-RC Perceus in-place loop buffer recycling:
+/// When an `{own}` memref parameter `%src` is read elementwise at `[%iv]` inside a 1D
+/// `scf.for`/`affine.for` loop and freed by `memref.dealloc %src` right after the loop, while
+/// a fresh same-type/same-length `%dst = memref.alloc(...)` is allocated before the loop and
+/// written at `[%iv]` strictly after all loads of `%src[%iv]` in the loop body, recycle `%src`
+/// directly in place (eliminating both `memref.alloc` and `memref.dealloc` with zero RC checks!).
+fn recycle_owned_buffers_inplace(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> u64 {
+    let plans: Vec<(ValueId, ValueId, OpId, OpId)> = {
+        let m = ed.module();
+        let Some(&reg) = m.op(func).regions.first() else {
+            return 0;
+        };
+        let Some(&entry) = m.region(reg).blocks.first() else {
+            return 0;
+        };
+        let modes = parameter_modes(m, ctx, func).unwrap_or_default();
+        let mut out = Vec::new();
+        for (idx, &src) in m.block(entry).args.iter().enumerate() {
+            if modes.get(idx).copied().flatten() != Some("own") {
+                continue;
+            }
+            let src_ty = m.value(src).ty;
+            let is_fixed = is_fixed_memref(ctx, src_ty);
+            let is_dyn_1d = is_dynamic_1d_memref(ctx, src_ty);
+            if !is_fixed && !is_dyn_1d {
+                continue;
+            }
+
+            // Inspect every use of `%src`: must be only `memref.dim 0`, `load` at `[%iv]` in ONE loop,
+            // and ONE `memref.dealloc %src`.
+            let mut src_dims: Vec<ValueId> = Vec::new();
+            let mut src_loads: Vec<OpId> = Vec::new();
+            let mut src_dealloc: Option<OpId> = None;
+            let mut ok = true;
+            for site in ed.uses().uses_of(src) {
+                let UseSlot::Operand(slot) = site.slot else {
+                    ok = false;
+                    break;
+                };
+                let d = m.op(site.op);
+                match (m.get_string(d.name), slot) {
+                    ("memref.dim", 0)
+                        if d.operands.len() == 2
+                            && d.results.len() == 1
+                            && const_int(ctx, m, d.operands[1].value) == Some(0) =>
+                    {
+                        src_dims.push(d.results[0].0);
+                    }
+                    ("memref.load" | "affine.load", 0) if d.operands.len() == 2 => {
+                        src_loads.push(site.op);
+                    }
+                    ("memref.dealloc", 0) => {
+                        if src_dealloc.is_some() {
+                            ok = false;
+                            break;
+                        }
+                        src_dealloc = Some(site.op);
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            let Some(dealloc_op) = src_dealloc else { continue };
+            if !ok || src_loads.is_empty() {
+                continue;
+            }
+
+            // Every load must live directly in the single body block of one `scf.for`/`affine.for`,
+            // indexed strictly by that loop's induction variable `%iv`.
+            let body_blk = m.op(src_loads[0]).parent;
+            if !src_loads.iter().all(|&lo| m.op(lo).parent == body_blk) {
+                continue;
+            }
+            let body_reg = m.block(body_blk).parent;
+            if !body_reg.is_valid() || m.region(body_reg).blocks.len() != 1 {
+                continue;
+            }
+            let loop_op = m.region(body_reg).parent;
+            if !loop_op.is_valid()
+                || !matches!(m.get_string(m.op(loop_op).name), "scf.for" | "affine.for")
+            {
+                continue;
+            }
+            let Some(&iv) = m.block(body_blk).args.first() else { continue };
+            if !src_loads.iter().all(|&lo| m.op(lo).operands[1].value == iv) {
+                continue;
+            }
+
+            // `dealloc_op` must follow `loop_op` in the same enclosing block.
+            let loop_blk = m.op(loop_op).parent;
+            if m.op(dealloc_op).parent != loop_blk {
+                continue;
+            }
+            let outer_ops: Vec<OpId> = m.block_ops(loop_blk).collect();
+            let Some(loop_pos) = outer_ops.iter().position(|&o| o == loop_op) else {
+                continue;
+            };
+            let Some(dealloc_pos) = outer_ops.iter().position(|&o| o == dealloc_op) else {
+                continue;
+            };
+            if dealloc_pos <= loop_pos {
+                continue;
+            }
+
+            // Position of each op inside the loop body (to verify all `%src` loads precede all `%dst` stores).
+            let body_pos: AHashMap<OpId, usize> = m
+                .block_ops(body_blk)
+                .enumerate()
+                .map(|(i, o)| (o, i))
+                .collect();
+            let max_src_load_pos = src_loads
+                .iter()
+                .filter_map(|o| body_pos.get(o).copied())
+                .max()
+                .unwrap_or(0);
+
+            // Search for a matching `memref.alloc` before `loop_op` in `loop_blk`.
+            let mut matched_alloc = None;
+            for &cand in &outer_ops[..loop_pos] {
+                let cd = m.op(cand);
+                if m.get_string(cd.name) != "memref.alloc" || cd.results.len() != 1 {
+                    continue;
+                }
+                let dst = cd.results[0].0;
+                if m.value(dst).ty != src_ty {
+                    continue;
+                }
+                if is_dyn_1d {
+                    let Some(sz) = cd.operands.first().map(|u| u.value) else {
+                        continue;
+                    };
+                    if !src_dims.contains(&sz) {
+                        continue;
+                    }
+                } else if !cd.operands.is_empty() {
+                    continue;
+                }
+
+                // Inside `loop_op`, `%dst` may only be stored at `[%iv]` AFTER `max_src_load_pos`
+                // (never loaded inside the loop, so in-place update cannot clobber unread `%src` elements).
+                let mut dst_ok = true;
+                let mut has_dst_store = false;
+                for dsite in ed.uses().uses_of(dst) {
+                    let uop = dsite.op;
+                    if m.op(uop).parent == body_blk {
+                        let ud = m.op(uop);
+                        let uname = m.get_string(ud.name);
+                        if matches!(uname, "memref.store" | "affine.store")
+                            && dsite.slot == UseSlot::Operand(1)
+                            && ud.operands.len() == 3
+                            && ud.operands[2].value == iv
+                            && body_pos.get(&uop).copied().unwrap_or(0) > max_src_load_pos
+                        {
+                            has_dst_store = true;
+                        } else {
+                            dst_ok = false;
+                            break;
+                        }
+                    } else if m.op(uop).parent == loop_blk {
+                        // Outside the loop in the same block: must not be used BEFORE `loop_op`
+                        // (except `memref.dim`) so `%src` isn't observed prematurely.
+                        let upos = outer_ops.iter().position(|&o| o == uop);
+                        if upos.is_some_and(|p| p < loop_pos)
+                            && m.get_string(m.op(uop).name) != "memref.dim"
+                        {
+                            dst_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if dst_ok && has_dst_store {
+                    matched_alloc = Some((dst, cand));
+                    break;
+                }
+            }
+            if let Some((dst, alloc_op)) = matched_alloc {
+                out.push((src, dst, alloc_op, dealloc_op));
+            }
+        }
+        out
+    };
+
+    let mut count = 0u64;
+    for (src, dst, alloc_op, dealloc_op) in plans {
+        if !ed.module().ops.contains(alloc_op) || !ed.module().ops.contains(dealloc_op) {
+            continue;
+        }
+        ed.replace_all_uses(dst, src);
+        ed.erase_op(alloc_op);
+        ed.erase_op(dealloc_op);
+        count += 1;
+    }
+    count
 }
 
 #[cfg(test)]
@@ -577,5 +876,45 @@ func.func @bump_node(%old: !llvm.ptr) -> !llvm.ptr {
         assert!(!bump.contains("func.call @dark_alloc"), "dark_alloc must be eliminated:\n{bump}");
         assert_eq!(bump.matches("llvm.store").count(), 1, "only changed field 0 should be stored:\n{bump}");
         assert_eq!(bump.matches("llvm.load").count(), 1, "unchanged field loads must be elided:\n{bump}");
+    }
+
+    #[test]
+    fn cell_reuse_reuses_dynamic_sized_memref_alloc_matching_dim() {
+        let src = r#"
+func.func @recycle_dyn(%old: memref<?xi64> {own}) -> memref<?xi64> {
+  %c0 = arith.constant 0 : index
+  %n = memref.dim %old, %c0 : memref<?xi64>
+  memref.dealloc %old : memref<?xi64>
+  %fresh = memref.alloc(%n) : memref<?xi64>
+  func.return %fresh : memref<?xi64>
+}
+"#;
+        let out = run_reuse(src);
+        assert!(!out.contains("memref.dealloc"), "dynamic dealloc must be eliminated:\n{out}");
+        assert!(!out.contains("memref.alloc"), "dynamic alloc of same dim must reuse %old:\n{out}");
+        assert!(out.contains("func.return %old"), "{out}");
+    }
+
+    #[test]
+    fn perceus_recycles_owned_memref_inplace_across_elementwise_loop() {
+        let src = r#"
+func.func @double_map(%xs: memref<?xi64> {own}) -> memref<?xi64> {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %n = memref.dim %xs, %c0 : memref<?xi64>
+  %out = memref.alloc(%n) : memref<?xi64>
+  scf.for %i = %c0 to %n step %c1 {
+    %v = memref.load %xs[%i] : memref<?xi64>
+    %d = arith.addi %v, %v : i64
+    memref.store %d, %out[%i] : memref<?xi64>
+  }
+  memref.dealloc %xs : memref<?xi64>
+  func.return %out : memref<?xi64>
+}
+"#;
+        let out = run_reuse(src);
+        assert!(!out.contains("memref.alloc("), "expected Perceus in-place recycling to remove alloc:\n{out}");
+        assert!(!out.contains("memref.dealloc"), "expected Perceus in-place recycling to remove dealloc:\n{out}");
+        assert!(out.contains("func.return %xs"), "expected %xs recycled and returned directly:\n{out}");
     }
 }

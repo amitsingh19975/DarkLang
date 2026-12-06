@@ -555,6 +555,28 @@ impl Builder {
         out
     }
 
+    /// Runs `body` inserting at the very start of `block` (before its first op), then restores the cursor.
+    /// Useful for hoisting temporary `llvm.alloca`s to a function's entry block from inside loops or branches.
+    pub fn in_block_start<R>(&mut self, block: Block, body: impl FnOnce(&mut Builder) -> R) -> R {
+        let saved = (self.block, self.before);
+        let head = self.module.block_head(block.0);
+        (self.block, self.before) = (block.0, head.is_valid().then_some(head));
+        let out = body(self);
+        (self.block, self.before) = saved;
+        out
+    }
+
+    /// Runs `body` inserting immediately before the last op currently in `block`, then restores the cursor.
+    /// Useful for hoisting loop-invariant bounds right before an enclosing `affine.for` while building its body.
+    pub fn in_before_tail<R>(&mut self, block: Block, body: impl FnOnce(&mut Builder) -> R) -> R {
+        let saved = (self.block, self.before);
+        let tail = self.module.block_tail(block.0);
+        (self.block, self.before) = (block.0, tail.is_valid().then_some(tail));
+        let out = body(self);
+        (self.block, self.before) = saved;
+        out
+    }
+
     /// Whether the current block already ends in a terminator.
     pub fn is_terminated(&self) -> bool {
         self.block_terminated(self.block)

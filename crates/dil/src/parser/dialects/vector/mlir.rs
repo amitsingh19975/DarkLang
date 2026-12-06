@@ -119,20 +119,23 @@ pub(super) fn attrs(
                     vec![1, 1, indices, 0]
                 }),
             );
-            // every dimension may be out of bounds (lanes there read the padding and are not written), which is what the VM does
-            attrs.set(
-                "in_bounds",
-                MlirAttr::Array(
-                    (0..vector_rank)
-                        .map(|_| {
-                            MlirAttr::Ir(crate::parser::ir::attr::AttrValue::Bool(
-                                false,
-                                crate::parser::ir::loc::TokenSpanIndex::INVALID,
-                            ))
-                        })
-                        .collect(),
-                ),
-            );
+            // default: every dimension may be out of bounds (lanes there read the padding and are not written),
+            // matching the VM, unless the op explicitly sets `in_bounds`.
+            if attrs.get("in_bounds").is_none() {
+                attrs.set(
+                    "in_bounds",
+                    MlirAttr::Array(
+                        (0..vector_rank)
+                            .map(|_| {
+                                MlirAttr::Ir(crate::parser::ir::attr::AttrValue::Bool(
+                                    false,
+                                    crate::parser::ir::loc::TokenSpanIndex::INVALID,
+                                ))
+                            })
+                            .collect(),
+                    ),
+                );
+            }
             if attrs.get("permutation_map").is_none() {
                 attrs.set(
                     "permutation_map",

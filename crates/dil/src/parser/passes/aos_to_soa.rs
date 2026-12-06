@@ -28,6 +28,7 @@ use crate::parser::{
         attr::AttrValue,
         context::Context,
         ids::{AttrId, OpId, TypeId, ValueId},
+        layout::field_offsets,
         loc::TokenSpanIndex,
         module::Module,
         types::{Field, StructLayout, Type},
@@ -191,7 +192,7 @@ fn plan_memref_aos(ed: &Editor<'_>, ctx: &Context, alloc_op: OpId) -> Option<Mem
         let ud = m.op(uop);
         let uname = m.get_string(ud.name);
         match uname {
-            "memref.load" if u.slot == UseSlot::Operand(0) && ud.results.len() == 1 => {
+            "memref.load" | "affine.load" if u.slot == UseSlot::Operand(0) && ud.results.len() == 1 => {
                 let loaded_v = ud.results[0].0;
                 let mut extracts = Vec::new();
                 for lu in ed.uses().uses_of(loaded_v) {
@@ -208,7 +209,7 @@ fn plan_memref_aos(ed: &Editor<'_>, ctx: &Context, alloc_op: OpId) -> Option<Mem
                 }
                 loads.push((uop, extracts));
             }
-            "memref.store" if u.slot == UseSlot::Operand(1) => {
+            "memref.store" | "affine.store" if u.slot == UseSlot::Operand(1) => {
                 stores.push(uop);
             }
             "memref.dealloc" if u.slot == UseSlot::Operand(0) => {
@@ -319,16 +320,29 @@ fn transform_memref_aos(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> (u64,
             }
         }
 
-        // 3. Rewrite each `memref.load` + `struct.extract` directly to a field `memref.load`.
+        // 3. Rewrite each `memref.load`/`affine.load` + `struct.extract` directly to a field load.
         for (load_op, extracts) in &plan.loads {
             if !ed.module().ops.contains(*load_op) {
                 continue;
             }
-            let (load_loc, indices) = {
+            let (load_loc, load_name, indices, load_attrs) = {
                 let m = ed.module();
                 let d = m.op(*load_op);
-                (d.loc, d.operands[1..].iter().map(|u| u.value).collect::<Vec<_>>())
+                let mut attrs = Vec::new();
+                if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(d.attrs) {
+                    for &(ak, av) in items {
+                        attrs.push((m.get_string(ak).to_owned(), av));
+                    }
+                }
+                (
+                    d.loc,
+                    m.get_string(d.name).to_owned(),
+                    d.operands[1..].iter().map(|u| u.value).collect::<Vec<_>>(),
+                    attrs,
+                )
             };
+            let attr_refs: Vec<(&str, AttrId)> =
+                load_attrs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
             let mut per_field_loaded: AHashMap<usize, ValueId> = AHashMap::new();
             for &(ext_op, fidx) in extracts {
                 if !ed.module().ops.contains(ext_op) {
@@ -342,7 +356,7 @@ fn transform_memref_aos(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> (u64,
                     let mut ops = Vec::with_capacity(1 + indices.len());
                     ops.push(fbuf);
                     ops.extend_from_slice(&indices);
-                    let fld = ed.create_op_before(ctx, *load_op, "memref.load", &ops, &[fty], &[]);
+                    let fld = ed.create_op_before(ctx, *load_op, &load_name, &ops, &[fty], &attr_refs);
                     let fv = ed.module().op(fld).results[0].0;
                     per_field_loaded.insert(fidx, fv);
                     fv
@@ -354,17 +368,23 @@ fn transform_memref_aos(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> (u64,
             ed.erase_op(*load_op);
         }
 
-        // 4. Rewrite each `memref.store %struct_val, %buf[%i...]` to per-live-field `memref.store`s.
+        // 4. Rewrite each `memref.store`/`affine.store` to per-live-field stores.
         let mut maybe_dead_makes: Vec<OpId> = Vec::new();
         for &store_op in &plan.stores {
             if !ed.module().ops.contains(store_op) {
                 continue;
             }
-            let (store_loc, val, indices, make_operands) = {
+            let (store_loc, store_name, val, indices, store_attrs, make_operands) = {
                 let m = ed.module();
                 let d = m.op(store_op);
                 let val = d.operands[0].value;
                 let indices: Vec<ValueId> = d.operands[2..].iter().map(|u| u.value).collect();
+                let mut attrs = Vec::new();
+                if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(d.attrs) {
+                    for &(ak, av) in items {
+                        attrs.push((m.get_string(ak).to_owned(), av));
+                    }
+                }
                 let make_ops = match m.value(val).def {
                     ValueDef::OpResult { op: def_op }
                         if m.get_string(m.op(def_op).name) == "struct.make"
@@ -377,8 +397,10 @@ fn transform_memref_aos(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> (u64,
                     }
                     _ => None,
                 };
-                (d.loc, val, indices, make_ops)
+                (d.loc, m.get_string(d.name).to_owned(), val, indices, attrs, make_ops)
             };
+            let attr_refs: Vec<(&str, AttrId)> =
+                store_attrs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
             ed.set_loc(store_loc);
             for &fidx in &plan.live_fields {
                 let &(fbuf, fty) = field_bufs.get(&fidx).expect("live field buffer");
@@ -406,7 +428,7 @@ fn transform_memref_aos(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> (u64,
                 sops.push(fval);
                 sops.push(fbuf);
                 sops.extend_from_slice(&indices);
-                ed.create_op_before(ctx, store_op, "memref.store", &sops, &[], &[]);
+                ed.create_op_before(ctx, store_op, &store_name, &sops, &[], &attr_refs);
             }
             if let Some((make_op, _)) = make_operands {
                 maybe_dead_makes.push(make_op);
@@ -455,8 +477,9 @@ fn transform_memref_aos(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> (u64,
 struct AllocaGepUse {
     gep_op: OpId,
     field_idx: usize,
-    /// `None` if index 0 is a dynamic operand (`gep.operands[1]`); `Some(c)` if static constant.
+    /// `None` if index 0 is a dynamic operand (`dyn_elem_idx`); `Some(c)` if static constant.
     static_elem_idx: Option<i32>,
+    dyn_elem_idx: Option<ValueId>,
     /// Stores to erase if this field is dead/cold.
     stores: Vec<OpId>,
 }
@@ -468,6 +491,30 @@ struct AllocaSoaPlan {
     fields: SmallVec<[Field; 3]>,
     live_fields: Vec<usize>,
     geps: Vec<AllocaGepUse>,
+    /// Intermediate 1-index element GEPs (`%ep = gep %arr[%k] : !S`) whose uses are byte-offset field GEPs.
+    elem_geps: Vec<OpId>,
+}
+
+fn const_int_val(ctx: &Context, module: &Module, v: ValueId) -> Option<i64> {
+    let ValueDef::OpResult { op } = module.value(v).def else {
+        return None;
+    };
+    if module.get_string(module.op(op).name) != "arith.constant" {
+        return None;
+    }
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else {
+        return None;
+    };
+    let vk = module.attr_key("value");
+    let (_, av) = items.iter().find(|(k, _)| *k == vk)?;
+    match ctx.get_attr(*av)? {
+        AttrValue::Int(id, _) => module.get_int(*id).and_then(|n| i64::try_from(n).ok()),
+        AttrValue::Typed { value, .. } => match ctx.get_attr(*value)? {
+            AttrValue::Int(id, _) => module.get_int(*id).and_then(|n| i64::try_from(n).ok()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn parse_raw_gep_indices(ctx: &Context, module: &Module, op: OpId) -> Option<SmallVec<[i32; 4]>> {
@@ -515,48 +562,17 @@ fn plan_alloca_aos(ed: &Editor<'_>, ctx: &Context, alloca_op: OpId) -> Option<Al
     let count_val = d.operands[0].value;
 
     let mut geps: Vec<AllocaGepUse> = Vec::new();
+    let mut elem_geps: Vec<OpId> = Vec::new();
     let mut read_fields: AHashSet<usize> = AHashSet::new();
+    let offsets = field_offsets(m, ctx, elem_ty);
 
-    for u in ed.uses().uses_of(base_val) {
-        let gep_op = u.op;
-        let gd = m.op(gep_op);
-        if m.get_string(gd.name) != "llvm.getelementptr"
-            || u.slot != UseSlot::Operand(0)
-            || gd.results.len() != 1
-        {
-            return None;
-        }
-        if get_elem_type_attr(ctx, m, gep_op) != Some(elem_ty) {
-            return None;
-        }
-        let raw = parse_raw_gep_indices(ctx, m, gep_op)?;
-        if raw.len() != 2 {
-            return None;
-        }
-        // Index 1 must be a constant struct field index (`!= i32::MIN`).
-        if raw[1] == i32::MIN || raw[1] < 0 {
-            return None;
-        }
-        let field_idx = raw[1] as usize;
-        if field_idx >= fields.len() {
-            return None;
-        }
-        let static_elem_idx = if raw[0] == i32::MIN {
-            if gd.operands.len() != 2 {
-                return None;
-            }
-            None
-        } else {
-            if gd.operands.len() != 1 {
-                return None;
-            }
-            Some(raw[0])
-        };
-
-        let gep_res = gd.results[0].0;
-        let fty = fields[field_idx].ty;
+    let check_field_ptr_uses = |ptr_val: ValueId,
+                                field_idx: usize,
+                                fty: TypeId,
+                                read_fields: &mut AHashSet<usize>|
+     -> Option<Vec<OpId>> {
         let mut stores = Vec::new();
-        for fu in ed.uses().uses_of(gep_res) {
+        for fu in ed.uses().uses_of(ptr_val) {
             let fop = fu.op;
             let fd = m.op(fop);
             let fname = m.get_string(fd.name);
@@ -573,16 +589,123 @@ fn plan_alloca_aos(ed: &Editor<'_>, ctx: &Context, alloca_op: OpId) -> Option<Al
             {
                 stores.push(fop);
             } else {
-                // Pointer escapes or type-puns!
                 return None;
             }
         }
-        geps.push(AllocaGepUse {
-            gep_op,
-            field_idx,
-            static_elem_idx,
-            stores,
-        });
+        Some(stores)
+    };
+
+    for u in ed.uses().uses_of(base_val) {
+        let gep_op = u.op;
+        let gd = m.op(gep_op);
+        if m.get_string(gd.name) != "llvm.getelementptr"
+            || u.slot != UseSlot::Operand(0)
+            || gd.results.len() != 1
+        {
+            return None;
+        }
+        if get_elem_type_attr(ctx, m, gep_op) != Some(elem_ty) {
+            return None;
+        }
+        let raw = parse_raw_gep_indices(ctx, m, gep_op)?;
+        let (static_elem_idx, dyn_elem_idx) = if raw.first().copied() == Some(i32::MIN) {
+            if gd.operands.len() != 2 {
+                return None;
+            }
+            (None, Some(gd.operands[1].value))
+        } else if let Some(&c) = raw.first() {
+            if gd.operands.len() != 1 {
+                return None;
+            }
+            (Some(c), None)
+        } else {
+            return None;
+        };
+
+        if raw.len() == 2 {
+            // Classic 2-index struct GEP: `gep %arr[%k, field_idx] : !S`
+            if raw[1] == i32::MIN || raw[1] < 0 {
+                return None;
+            }
+            let field_idx = raw[1] as usize;
+            if field_idx >= fields.len() {
+                return None;
+            }
+            let stores =
+                check_field_ptr_uses(gd.results[0].0, field_idx, fields[field_idx].ty, &mut read_fields)?;
+            geps.push(AllocaGepUse {
+                gep_op,
+                field_idx,
+                static_elem_idx,
+                dyn_elem_idx,
+                stores,
+            });
+        } else if raw.len() == 1 {
+            // Dark 2-step GEP: `%ep = gep %arr[%k] : !S`, followed by `i8` byte-offset GEPs.
+            let Some(ref offs) = offsets else {
+                return None;
+            };
+            let elem_ptr = gd.results[0].0;
+            let mut sub_any = false;
+            for eu in ed.uses().uses_of(elem_ptr) {
+                let sub_op = eu.op;
+                let sd = m.op(sub_op);
+                if m.get_string(sd.name) != "llvm.getelementptr"
+                    || eu.slot != UseSlot::Operand(0)
+                    || sd.results.len() != 1
+                {
+                    return None;
+                }
+                let Some(sub_elem) = get_elem_type_attr(ctx, m, sub_op) else {
+                    return None;
+                };
+                if !matches!(ctx.get_type(sub_elem.base()), Some(Type::Integer(8))) {
+                    return None;
+                }
+                let byte_off: u64 = if sd.operands.len() == 2 {
+                    u64::try_from(const_int_val(ctx, m, sd.operands[1].value)?).ok()?
+                } else if let Some(sraw) = parse_raw_gep_indices(ctx, m, sub_op)
+                    && sraw.len() == 1
+                    && sraw[0] != i32::MIN
+                    && sraw[0] >= 0
+                {
+                    sraw[0] as u64
+                } else {
+                    return None;
+                };
+                // Match unique field at `byte_off`.
+                let mut matched_fidx = None;
+                for (fi, &foff) in offs.iter().enumerate() {
+                    if foff == byte_off {
+                        if matched_fidx.is_some() {
+                            return None; // ambiguous (ZST sharing offset)
+                        }
+                        matched_fidx = Some(fi);
+                    }
+                }
+                let field_idx = matched_fidx?;
+                let stores = check_field_ptr_uses(
+                    sd.results[0].0,
+                    field_idx,
+                    fields[field_idx].ty,
+                    &mut read_fields,
+                )?;
+                geps.push(AllocaGepUse {
+                    gep_op: sub_op,
+                    field_idx,
+                    static_elem_idx,
+                    dyn_elem_idx,
+                    stores,
+                });
+                sub_any = true;
+            }
+            if !sub_any {
+                return None;
+            }
+            elem_geps.push(gep_op);
+        } else {
+            return None;
+        }
     }
 
     if geps.is_empty() {
@@ -599,6 +722,7 @@ fn plan_alloca_aos(ed: &Editor<'_>, ctx: &Context, alloca_op: OpId) -> Option<Al
         fields,
         live_fields,
         geps,
+        elem_geps,
     })
 }
 
@@ -660,14 +784,10 @@ fn transform_alloca_aos(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> (u64,
                 continue;
             }
             if let Some(&(fbase, fty)) = field_allocas.get(&g.field_idx) {
-                let (gloc, dyn_idx, orig_res) = {
+                let (gloc, orig_res) = {
                     let m = ed.module();
                     let gd = m.op(g.gep_op);
-                    (
-                        gd.loc,
-                        gd.operands.get(1).map(|u| u.value),
-                        gd.results[0].0,
-                    )
+                    (gd.loc, gd.results[0].0)
                 };
                 ed.set_loc(gloc);
                 let elem_attr = ctx.intern_attr(AttrValue::Type(fty, TokenSpanIndex::INVALID));
@@ -684,7 +804,7 @@ fn transform_alloca_aos(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> (u64,
                 });
                 let mut operands = SmallVec::<[ValueId; 2]>::new();
                 operands.push(fbase);
-                if let Some(di) = dyn_idx {
+                if let Some(di) = g.dyn_elem_idx {
                     operands.push(di);
                 }
                 let new_gep = ed.create_op_before(
@@ -706,6 +826,15 @@ fn transform_alloca_aos(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> (u64,
                     }
                 }
                 ed.erase_op(g.gep_op);
+            }
+        }
+
+        for &egep in &plan.elem_geps {
+            if ed.module().ops.contains(egep) {
+                let res = ed.module().op(egep).results[0].0;
+                if ed.uses().uses_of(res).is_empty() {
+                    ed.erase_op(egep);
+                }
             }
         }
 
@@ -833,5 +962,29 @@ func.func @sum_particles(%n: i64) -> i64 {
         // `x` and `y` are live (2 allocas), `pad` is write-only cold and dropped!
         assert_eq!(out.matches("llvm.alloca").count(), 2, "expected 2 SoA allocas (cold `pad` dropped):\n{out}");
         assert!(out.contains("x i64"), "expected contiguous i64 element alloca:\n{out}");
+    }
+
+    #[test]
+    fn affine_memref_aos_and_byte_gep_alloca_split_to_soa() {
+        let src = r#"
+!Pt = struct<reorder, x: f32, y: f32>
+func.func @affine_sum_x(%out: memref<16xf32> {mut}) {
+  %buf = memref.alloca() : memref<16x!Pt>
+  %k = arith.constant 2.0 : f32
+  affine.for %i = 0 to 16 {
+    %p = struct.make %k, %k : !Pt
+    affine.store %p, %buf[%i] : memref<16x!Pt>
+  }
+  affine.for %j = 0 to 16 {
+    %p = affine.load %buf[%j] : memref<16x!Pt>
+    %x = struct.extract %p, x : !Pt
+    affine.store %x, %out[%j] : memref<16xf32>
+  }
+  func.return
+}
+"#;
+        let out = run_pipeline(src, "aos-to-soa, verify-structure, verify-types");
+        assert!(!out.contains("struct<reorder"), "expected affine AoS transposed to SoA:\n{out}");
+        assert!(out.contains("memref<16xf32>"), "{out}");
     }
 }

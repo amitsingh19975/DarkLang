@@ -53,19 +53,453 @@ impl Pass for Mem2RegPass {
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        let ctx = cx.ctx_shared();
+        // First promote single-slot scalar accumulators carried through `scf.for` bodies into
+        // SSA `iter_args` (unlocking `niche-simd` and letting standard CFG `mem2reg` erase the slot).
+        let loop_promoted = {
+            let candidates = find_scf_for_accumulators(cx.module(), cx.ctx(), target);
+            if candidates.is_empty() {
+                0u64
+            } else {
+                let mut editor = cx.edit()?;
+                let mut count = 0u64;
+                for cand in candidates {
+                    if promote_scf_for_accumulator(&mut editor, ctx, cand) {
+                        count += 1;
+                    }
+                }
+                count
+            }
+        };
         let plans = find_plans(cx.module(), cx.ctx(), target);
         if plans.is_empty() {
+            cx.stat("promoted", loop_promoted);
             return Ok(());
         }
-        let promoted = plans.len() as u64;
-        let ctx = cx.ctx_shared();
+        let promoted = plans.len() as u64 + loop_promoted;
         let mut editor = cx.edit()?;
+        let mut replaced: AHashMap<ValueId, ValueId> = AHashMap::new();
         for plan in plans {
-            apply(&mut editor, ctx, plan);
+            apply(&mut editor, ctx, plan, &mut replaced);
         }
         cx.stat("promoted", promoted);
         Ok(())
     }
+}
+
+struct ScfForAcc {
+    slot_val: ValueId,
+    elem_ty: TypeId,
+    for_op: OpId,
+}
+
+fn enclosing_region_of_op(module: &Module, op: OpId) -> Option<RegionId> {
+    let blk = module.op(op).parent;
+    blk.is_valid().then(|| module.block(blk).parent).filter(|r| r.is_valid())
+}
+
+fn is_op_inside(module: &Module, op: OpId, ancestor: OpId) -> bool {
+    let mut blk = module.op(op).parent;
+    while blk.is_valid() {
+        let reg = module.block(blk).parent;
+        if !reg.is_valid() {
+            break;
+        }
+        let owner = module.region(reg).parent;
+        if owner == ancestor {
+            return true;
+        }
+        if !owner.is_valid() {
+            break;
+        }
+        blk = module.op(owner).parent;
+    }
+    false
+}
+
+/// Validates that an `scf.execute_region` inside an `scf.for` body is a simple 2-arm
+/// `cf.cond_br %c, ^b0, ^b1` diamond where both arms end in 0-operand `scf.yield` and no
+/// deeper nested regions touch `slot_val`.
+fn valid_exec_region_for_slot(module: &Module, exec_op: OpId, slot_val: ValueId) -> bool {
+    let ed = module.op(exec_op);
+    if !ed.results.is_empty() || ed.regions.len() != 1 {
+        return false;
+    }
+    let reg = ed.regions[0];
+    let blocks = &module.region(reg).blocks;
+    if blocks.len() != 3 {
+        return false;
+    }
+    let entry = blocks[0];
+    let term = module.block(entry).tail;
+    if !term.is_valid() || module.get_string(module.op(term).name) != "cf.cond_br" {
+        return false;
+    }
+    let td = module.op(term);
+    if td.successors.len() != 2 {
+        return false;
+    }
+    let (b0, b1) = (td.successors[0].block, td.successors[1].block);
+    if b0 == b1 || b0 == entry || b1 == entry {
+        return false;
+    }
+    for arm in [b0, b1] {
+        let tail = module.block(arm).tail;
+        if !tail.is_valid()
+            || module.get_string(module.op(tail).name) != "scf.yield"
+            || !module.op(tail).operands.is_empty()
+        {
+            return false;
+        }
+    }
+    // Every op touching `slot_val` inside `exec_op` must sit directly in entry/b0/b1 (no deeper region).
+    for op in ops_under(module, exec_op) {
+        let d = module.op(op);
+        if d.operands.iter().any(|u| u.value == slot_val) {
+            if !matches!(d.parent, p if p == entry || p == b0 || p == b1) {
+                return false;
+            }
+            let name = module.get_string(d.name);
+            let ok = match name {
+                "memref.load" => d.operands.len() == 1 && d.operands[0].value == slot_val && d.results.len() == 1,
+                "memref.store" => d.operands.len() == 2 && d.operands[1].value == slot_val && d.operands[0].value != slot_val,
+                _ => false,
+            };
+            if !ok {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Finds rank-0 `memref.alloca() : memref<T>` slots whose loop-carried updates inside a single
+/// 0-result `scf.for` can be promoted to SSA `iter_args` before standard CFG `mem2reg`.
+fn find_scf_for_accumulators(module: &Module, ctx: &Context, target: OpId) -> Vec<ScfForAcc> {
+    let alloca_name = module.intern_string("memref.alloca");
+    let scf_for_name = module.intern_string("scf.for");
+    if !module.ops.iter().any(|(_, op)| op.name == alloca_name)
+        || !module.ops.iter().any(|(_, op)| op.name == scf_for_name)
+    {
+        return Vec::new();
+    }
+    let ops = ops_under(module, target);
+    let mut slot_defs: AHashMap<ValueId, (TypeId, RegionId)> = AHashMap::new();
+    for &op in &ops {
+        let d = module.op(op);
+        if d.name != alloca_name || d.results.len() != 1 || !d.operands.is_empty() || !d.parent.is_valid() {
+            continue;
+        }
+        let res = d.results[0].0;
+        let Some(Type::Memref { elem, dims, attrs }) = ctx.get_type(module.value(res).ty).cloned() else {
+            continue;
+        };
+        if !dims.is_empty() || attrs.is_valid() {
+            continue;
+        }
+        let reg = module.block(d.parent).parent;
+        if matches!(module.region(reg).kind, RegionKind::SsaCfg | RegionKind::Callable) {
+            slot_defs.insert(res, (elem, reg));
+        }
+    }
+    if slot_defs.is_empty() {
+        return Vec::new();
+    }
+
+    // Group every use of each candidate slot by whether it sits in `alloca_region` or inside an `scf.for`.
+    let mut slot_fors: AHashMap<ValueId, Option<OpId>> = AHashMap::new();
+    let mut slot_has_store_in_for: AHashSet<ValueId> = AHashSet::new();
+    let mut disqualified: AHashSet<ValueId> = AHashSet::new();
+
+    for &op in &ops {
+        let d = module.op(op);
+        let name = module.get_string(d.name);
+        for (idx, u) in d.operands.iter().enumerate() {
+            let Some(&(elem, alloca_reg)) = slot_defs.get(&u.value) else {
+                continue;
+            };
+            if disqualified.contains(&u.value) {
+                continue;
+            }
+            let valid_access = match name {
+                "memref.load" => {
+                    idx == 0
+                        && d.operands.len() == 1
+                        && d.results.len() == 1
+                        && module.value(d.results[0].0).ty == elem
+                }
+                "memref.store" => {
+                    idx == 1
+                        && d.operands.len() == 2
+                        && d.operands[0].value != u.value
+                        && module.value(d.operands[0].value).ty == elem
+                }
+                "memref.dealloc" => idx == 0 && d.operands.len() == 1,
+                _ => false,
+            };
+            if !valid_access {
+                disqualified.insert(u.value);
+                continue;
+            }
+            let Some(op_reg) = enclosing_region_of_op(module, op) else {
+                disqualified.insert(u.value);
+                continue;
+            };
+            if op_reg == alloca_reg {
+                continue;
+            }
+            // Find the enclosing `scf.for` directly inside `alloca_reg`.
+            let mut cur_blk = d.parent;
+            let mut found_for = None;
+            while cur_blk.is_valid() {
+                let r = module.block(cur_blk).parent;
+                if !r.is_valid() {
+                    break;
+                }
+                let owner = module.region(r).parent;
+                if !owner.is_valid() {
+                    break;
+                }
+                if enclosing_region_of_op(module, owner) == Some(alloca_reg)
+                    && module.op(owner).name == scf_for_name
+                {
+                    found_for = Some(owner);
+                    break;
+                }
+                cur_blk = module.op(owner).parent;
+            }
+            let Some(for_op) = found_for else {
+                disqualified.insert(u.value);
+                continue;
+            };
+            if name == "memref.dealloc" {
+                disqualified.insert(u.value);
+                continue;
+            }
+            if name == "memref.store" {
+                slot_has_store_in_for.insert(u.value);
+            }
+            match slot_fors.get(&u.value) {
+                None => {
+                    slot_fors.insert(u.value, Some(for_op));
+                }
+                Some(&Some(prev)) if prev == for_op => {}
+                _ => {
+                    disqualified.insert(u.value);
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut used_fors: AHashSet<OpId> = AHashSet::new();
+    for (slot_val, (elem_ty, _)) in slot_defs {
+        if disqualified.contains(&slot_val) || !slot_has_store_in_for.contains(&slot_val) {
+            continue;
+        }
+        let Some(Some(for_op)) = slot_fors.get(&slot_val).copied() else {
+            continue;
+        };
+        if !used_fors.insert(for_op) {
+            continue;
+        }
+        let fd = module.op(for_op);
+        if fd.operands.len() != 3 || !fd.results.is_empty() || fd.regions.len() != 1 {
+            continue;
+        }
+        let body_blocks = &module.region(fd.regions[0]).blocks;
+        if body_blocks.len() != 1 {
+            continue;
+        }
+        let body_blk = body_blocks[0];
+        let yield_op = module.block(body_blk).tail;
+        if !yield_op.is_valid()
+            || module.get_string(module.op(yield_op).name) != "scf.yield"
+            || !module.op(yield_op).operands.is_empty()
+        {
+            continue;
+        }
+        // Verify every nested op inside `body_blk` touching `slot_val` is either directly in `body_blk`
+        // or a valid 2-arm `scf.execute_region`.
+        let mut body_ok = true;
+        for op in module.block_ops(body_blk) {
+            if op == yield_op {
+                continue;
+            }
+            let d = module.op(op);
+            if d.regions.is_empty() {
+                continue;
+            }
+            let touches = ops_under(module, op)
+                .into_iter()
+                .any(|sub| module.op(sub).operands.iter().any(|u| u.value == slot_val));
+            if !touches {
+                continue;
+            }
+            if module.get_string(d.name) != "scf.execute_region"
+                || !valid_exec_region_for_slot(module, op, slot_val)
+            {
+                body_ok = false;
+                break;
+            }
+        }
+        if body_ok && ops_under(module, for_op).into_iter().any(|o| is_op_inside(module, o, for_op)) {
+            out.push(ScfForAcc {
+                slot_val,
+                elem_ty,
+                for_op,
+            });
+        }
+    }
+    out
+}
+
+fn rewrite_slot_ops_in_block(
+    ed: &mut Editor<'_>,
+    blk: BlockId,
+    slot_val: ValueId,
+    mut cur: ValueId,
+) -> ValueId {
+    let ops: Vec<OpId> = ed.module().block_ops(blk).collect();
+    for op in ops {
+        if !ed.module().ops.contains(op) {
+            continue;
+        }
+        let name = ed.module().get_string(ed.module().op(op).name);
+        match name {
+            "memref.load"
+                if ed.module().op(op).operands.len() == 1
+                    && ed.module().op(op).operands[0].value == slot_val =>
+            {
+                let res = ed.module().op(op).results[0].0;
+                ed.replace_all_uses(res, cur);
+                ed.erase_op(op);
+            }
+            "memref.store"
+                if ed.module().op(op).operands.len() == 2
+                    && ed.module().op(op).operands[1].value == slot_val =>
+            {
+                cur = ed.module().op(op).operands[0].value;
+                ed.erase_op(op);
+            }
+            _ => {}
+        }
+    }
+    cur
+}
+
+fn promote_scf_for_accumulator(ed: &mut Editor<'_>, ctx: &Context, cand: ScfForAcc) -> bool {
+    if !ed.module().ops.contains(cand.for_op) {
+        return false;
+    }
+    let (lb, ub, step) = {
+        let fd = ed.module().op(cand.for_op);
+        if fd.operands.len() != 3 || !fd.results.is_empty() || fd.regions.len() != 1 {
+            return false;
+        }
+        (fd.operands[0].value, fd.operands[1].value, fd.operands[2].value)
+    };
+    let init_load = ed.create_op_before(
+        ctx,
+        cand.for_op,
+        "memref.load",
+        &[cand.slot_val],
+        &[cand.elem_ty],
+        &[],
+    );
+    let init_val = ed.module().op(init_load).results[0].0;
+    let new_for = ed.create_op_before(
+        ctx,
+        cand.for_op,
+        "scf.for",
+        &[lb, ub, step, init_val],
+        &[cand.elem_ty],
+        &[],
+    );
+    ed.copy_loc(new_for, cand.for_op);
+    let final_val = ed.module().op(new_for).results[0].0;
+    let Some(body_reg) = ed.adopt_region(new_for, cand.for_op, 0) else {
+        return false;
+    };
+    // Emit `memref.store %final_val, %slot[]` immediately after `new_for` (before `cand.for_op` is erased).
+    let _final_store = ed.create_op_before(
+        ctx,
+        cand.for_op,
+        "memref.store",
+        &[final_val, cand.slot_val],
+        &[],
+        &[],
+    );
+    ed.erase_op(cand.for_op);
+
+    let body_blk = ed.module().region(body_reg).blocks[0];
+    let acc_arg = ed.add_block_arg(body_blk, cand.elem_ty);
+
+    let mut cur = acc_arg;
+    let body_ops: Vec<OpId> = ed.module().block_ops(body_blk).collect();
+    for op in body_ops {
+        if !ed.module().ops.contains(op) {
+            continue;
+        }
+        let name = ed.module().get_string(ed.module().op(op).name);
+        match name {
+            "memref.load"
+                if ed.module().op(op).operands.len() == 1
+                    && ed.module().op(op).operands[0].value == cand.slot_val =>
+            {
+                let res = ed.module().op(op).results[0].0;
+                ed.replace_all_uses(res, cur);
+                ed.erase_op(op);
+            }
+            "memref.store"
+                if ed.module().op(op).operands.len() == 2
+                    && ed.module().op(op).operands[1].value == cand.slot_val =>
+            {
+                cur = ed.module().op(op).operands[0].value;
+                ed.erase_op(op);
+            }
+            "scf.execute_region" => {
+                let touches = ops_under(ed.module(), op)
+                    .into_iter()
+                    .any(|sub| ed.module().op(sub).operands.iter().any(|u| u.value == cand.slot_val));
+                if !touches {
+                    continue;
+                }
+                let new_exec = ed.create_op_before(
+                    ctx,
+                    op,
+                    "scf.execute_region",
+                    &[],
+                    &[cand.elem_ty],
+                    &[],
+                );
+                ed.copy_loc(new_exec, op);
+                let exec_res = ed.module().op(new_exec).results[0].0;
+                let Some(exec_reg) = ed.adopt_region(new_exec, op, 0) else {
+                    continue;
+                };
+                ed.erase_op(op);
+                let entry = ed.module().region(exec_reg).blocks[0];
+                let entry_cur = rewrite_slot_ops_in_block(ed, entry, cand.slot_val, cur);
+                let term = ed.module().block(entry).tail;
+                let (b0, b1) = {
+                    let td = ed.module().op(term);
+                    (td.successors[0].block, td.successors[1].block)
+                };
+                for arm in [b0, b1] {
+                    let arm_cur = rewrite_slot_ops_in_block(ed, arm, cand.slot_val, entry_cur);
+                    let arm_yield = ed.module().block(arm).tail;
+                    ed.set_operands(arm_yield, &[arm_cur]);
+                }
+                cur = exec_res;
+            }
+            "scf.yield" => {
+                ed.set_operands(op, &[cur]);
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 // MARK: Finding the slots
@@ -498,7 +932,12 @@ fn components(plan: &Plan) -> Vec<Vec<usize>> {
 
 // MARK: Editing
 
-fn apply(editor: &mut Editor<'_>, ctx: &Context, mut plan: Plan) {
+fn apply(
+    editor: &mut Editor<'_>,
+    ctx: &Context,
+    mut plan: Plan,
+    replaced: &mut AHashMap<ValueId, ValueId>,
+) {
     // the phis a load reaches, directly or through another phi, get a block argument
     let mut used: AHashSet<usize> = AHashSet::new();
     let mut pending: Vec<usize> = plan
@@ -529,8 +968,17 @@ fn apply(editor: &mut Editor<'_>, ctx: &Context, mut plan: Plan) {
     // a read no store reaches reads a poison value, made where the slot was (which comes before
     // every use of it)
     let mut poison: Option<ValueId> = None;
-    let mut value_of = |editor: &mut Editor<'_>, plan: &Plan, v: Val| match plan.resolve(v) {
-        Val::Real(x) => x,
+    let canon = |mut x: ValueId, replaced: &AHashMap<ValueId, ValueId>| -> ValueId {
+        while let Some(&next) = replaced.get(&x) {
+            if next == x {
+                break;
+            }
+            x = next;
+        }
+        x
+    };
+    let mut value_of = |editor: &mut Editor<'_>, plan: &Plan, v: Val, replaced: &AHashMap<ValueId, ValueId>| match plan.resolve(v) {
+        Val::Real(x) => canon(x, replaced),
         Val::Phi(i) => argument[&i],
         Val::Undef => *poison.get_or_insert_with(|| {
             let op = editor.create_op_before(ctx, plan.alloca, "ub.poison", &[], &[plan.elem], &[]);
@@ -540,7 +988,7 @@ fn apply(editor: &mut Editor<'_>, ctx: &Context, mut plan: Plan) {
     for &i in &order {
         for k in 0..plan.phis[i].edges.len() {
             let (_, term, succ) = plan.phis[i].edges[k];
-            let value = value_of(editor, &plan, plan.phis[i].ops[k]);
+            let value = value_of(editor, &plan, plan.phis[i].ops[k], replaced);
             editor.append_successor_arg(term, succ, value);
         }
     }
@@ -550,8 +998,9 @@ fn apply(editor: &mut Editor<'_>, ctx: &Context, mut plan: Plan) {
     }
     let loads = std::mem::take(&mut plan.loads);
     for (load, result, v) in loads {
-        let value = value_of(editor, &plan, v);
+        let value = value_of(editor, &plan, v, replaced);
         editor.replace_all_uses(result, value);
+        replaced.insert(result, value);
         editor.erase_op(load);
     }
     for &dealloc in &plan.deallocs {
@@ -774,5 +1223,41 @@ mod tests {
                    memref.store %x, %m[%z] : memref<4xi32>\n %v = memref.load %m[%z] : memref<4xi32>\n func.return %v : i32\n}";
         let (text, _, _) = promoted(src);
         assert!(text.contains("memref.alloca"), "{text}");
+    }
+
+    #[test]
+    fn scf_for_accumulator_slot_promotes_to_iter_args_and_unlocks_niche_simd() {
+        let src = "\
+func.func @sum_opt(%xs: memref<?xi32>, %n: index) -> i64 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %z0 = arith.constant 0 : i32
+  %init = arith.constant 0 : i64
+  %acc = memref.alloca() : memref<i64>
+  memref.store %init, %acc[] : memref<i64>
+  scf.for %i = %c0 to %n step %c1 {
+    %v = memref.load %xs[%i] : memref<?xi32>
+    %ok = arith.cmpi ne, %v, %z0 : i32
+    scf.execute_region {
+      cf.cond_br %ok, ^some, ^none
+    ^some:
+      %cur = memref.load %acc[] : memref<i64>
+      %ext = arith.extui %v : i32 to i64
+      %next = arith.addi %cur, %ext : i64
+      memref.store %next, %acc[] : memref<i64>
+      scf.yield
+    ^none:
+      scf.yield
+    }
+    scf.yield
+  }
+  %res = memref.load %acc[] : memref<i64>
+  func.return %res : i64
+}";
+        let (text, report, ok) = promoted(src);
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref.alloca"), "accumulator slot must be fully promoted:\n{text}");
+        assert!(text.contains("iter_args("), "must promote into scf.for iter_args:\n{text}");
+        assert!(text.contains("scf.execute_region -> (i64)"), "must yield updated accumulator from execute_region:\n{text}");
     }
 }

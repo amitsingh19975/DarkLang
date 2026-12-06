@@ -172,6 +172,7 @@ impl LowerSession {
                 reuse: self.reuse,
                 module,
                 names: FastMap::default(),
+                fn_sigs: FastMap::default(),
                 exported: FastMap::default(),
                 externs: FastMap::default(),
                 strings: FastMap::default(),
@@ -319,12 +320,16 @@ impl LowerSession {
             let tensor = b.tensor(&[n as i64], i8);
             let mut data: Vec<i64> = bytes.iter().map(|&c| i64::from(c as i8)).collect();
             data.resize(n, 0);
-            b.op("llvm.mlir.global")
+            let mut op = b
+                .op("llvm.mlir.global")
                 .symbol(&name)
                 .attr("global_type", Attr::ty(array))
                 .attr("constant", Attr::unit())
-                .attr("value", Attr::DenseInts(tensor, data))
-                .build();
+                .attr("value", Attr::DenseInts(tensor, data));
+            if !lw.reuse {
+                op = op.attr("linkage", Attr::str("private"));
+            }
+            op.build();
         }
         // relocatable compile-time constant blobs (snapshotted `#run` pointer arenas and non-byte slices)
         let i64_ty = b.i64();
@@ -344,10 +349,15 @@ impl LowerSession {
                 .attr("global_type", Attr::ty(array))
                 .attr("constant", Attr::unit())
                 .attr("value", Attr::DenseInts(tensor, data));
+            if g.align > 1 {
+                op = op.attr("alignment", Attr::TypedInt(i64::from(g.align).into(), i64_ty));
+            }
             if let Some(tr) = &g.vtable_trait {
                 op = op
                     .attr("linkage", Attr::str("private"))
                     .attr("vtable_trait", Attr::str(tr));
+            } else if !lw.reuse {
+                op = op.attr("linkage", Attr::str("private"));
             }
             if !g.relocs.is_empty() {
                 let relocs: Vec<Attr> = g
@@ -392,7 +402,7 @@ impl Lowerer {
     }
 }
 
-/// Two declarations of one library symbol, `a` and `b`, say the same of it: its library and whether it is pure (`fn.pure`).
+/// Two declarations of one library symbol, `a` and `b`, say the same of it: its library and whether it is `@pure`.
 fn agree(s: &Session, symbol: &str, a: EntityId, b: EntityId) -> Result<(), String> {
     if a == b {
         return Ok(());
@@ -418,7 +428,7 @@ fn agree(s: &Session, symbol: &str, a: EntityId, b: EntityId) -> Result<(), Stri
     if pure_a != pure_b {
         let (pure, plain) = if pure_a { (a, b) } else { (b, a) };
         return Err(format!(
-            "`{symbol}` is declared `fn.pure` ({}) and `fn` ({}): declare it the same way in both",
+            "`{symbol}` is declared `@pure` ({}) and without `@pure` ({}): declare it the same way in both",
             at(pure),
             at(plain)
         ));
@@ -585,6 +595,15 @@ pub(super) struct SomeFnLayout {
     pub(super) result: TypeId,
 }
 
+/// Concrete Dark & DIL signature recorded for each lowered function instance (used by generic `@rewrite` specialization).
+#[derive(Clone, Debug)]
+pub(super) struct FnSigInfo {
+    pub(super) dark_params: smallvec::SmallVec<[TypeId; 4]>,
+    pub(super) dark_ret: TypeId,
+    pub(super) dil_params: smallvec::SmallVec<[Ty; 4]>,
+    pub(super) dil_ret: Option<Ty>,
+}
+
 pub(super) struct Lowerer {
     /// The module is for the session's VM: what it holds is declared, not defined.
     pub(super) reuse: bool,
@@ -592,6 +611,8 @@ pub(super) struct Lowerer {
     pub(super) module: u32,
     /// Each instance and its symbol.
     pub(super) names: FastMap<Instance, String>,
+    /// Concrete Dark + DIL signatures of lowered instances (for type-directed generic `@rewrite` lowering).
+    pub(super) fn_sigs: FastMap<Instance, FnSigInfo>,
     /// The `@export` symbols given so far, and whose: two functions can't have one.
     pub(super) exported: FastMap<String, EntityId>,
     /// `@extern` declarations named before their library's name was known: checked against the session's first
@@ -885,7 +906,7 @@ impl Lowerer {
         }
         // a function of another library is its symbol there; two declarations of it from one library are one
         if let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(inst.f) {
-            // what it says of the symbol (its library, `fn.pure`) is checked once its library is known
+            // what it says of the symbol (its library, `@pure`) is checked once its library is known
             if matches!(s.entities.header(ext.library), Some(Header::Library(_))) {
                 self.agrees(s, inst.f)?;
             } else {
@@ -995,6 +1016,9 @@ impl Lowerer {
             affine_ivs: Default::default(),
             scratch: FastMap::default(),
             affine_depth: 0,
+            entry_block: None,
+            affine_preheader: None,
+            top_locals: Default::default(),
             last_loc: NodeId::INVALID,
             last_exp_loc: None,
         };
@@ -1081,13 +1105,32 @@ impl Lowerer {
             .zip(&params)
             .filter_map(|(p, &t)| Some((ids.get(p.name), t?)))
             .collect();
+        if !comptime {
+            let dark_params: smallvec::SmallVec<[TypeId; 4]> = h
+                .params
+                .iter()
+                .zip(&params)
+                .filter_map(|(p, t)| t.map(|_| fx.concrete(p.ty)))
+                .collect();
+            let dil_params: smallvec::SmallVec<[Ty; 4]> = args.iter().map(|(_, t)| *t).collect();
+            let dark_ret = h.result.map(|t| fx.concrete(t)).unwrap_or_else(|| s.types.unit());
+            self.fn_sigs.insert(
+                inst.clone(),
+                FnSigInfo {
+                    dark_params,
+                    dark_ret,
+                    dil_params,
+                    dil_ret: result,
+                },
+            );
+        }
         let source = self.source(s, file);
         let mut failed = None;
         let returns: smallvec::SmallVec<[Ty; 1]> = result.into_iter().collect();
         // the function op points at its declaration
         fx.locate(b, source, func);
         let mut f = b.func(name);
-        if !self.reuse && h.export.is_none() && !self.root_entities.contains(&inst.f) && self.private_fns.contains(name) {
+        if !self.reuse && h.export.is_none() && !self.root_entities.contains(&inst.f) {
             f.private();
         }
         f.args(&args).returns(&returns);
@@ -1102,7 +1145,7 @@ impl Lowerer {
         {
             f.attr("cc", Attr::str(exp.cc.as_str()));
         }
-        if entity.kind == EntityKind::Function(crate::units::entity::Flavour::Pure) {
+        if h.pure {
             f.attr("pure", Attr::unit());
         } else if h.noexit {
             f.attr("noexit", Attr::unit());
@@ -1135,6 +1178,12 @@ impl Lowerer {
                     f.attr("alwaysinline", Attr::unit());
                 }
                 InlineMode::Default => {}
+            }
+            if h.cold {
+                f.attr("cold", Attr::unit());
+            }
+            if h.hot {
+                f.attr("hot", Attr::unit());
             }
         }
         f.define(|b, values| {
@@ -1209,6 +1258,9 @@ impl Lowerer {
                 affine_ivs: Default::default(),
                 scratch: FastMap::default(),
                 affine_depth: 0,
+                entry_block: None,
+                affine_preheader: None,
+                top_locals: Default::default(),
                 last_loc: NodeId::INVALID,
                 last_exp_loc: None,
             };
@@ -1231,31 +1283,27 @@ impl Lowerer {
             let returns: smallvec::SmallVec<[Ty; 1]> = result.into_iter().collect();
 
             // Compute env struct type and field byte offsets (matching `lower_make_closure` field order).
-            let mut cap_ir_tys: smallvec::SmallVec<[(usize, Option<(Ty, u64)>); 4]> =
+            let mut cap_ir_tys: smallvec::SmallVec<[(usize, Option<Ty>); 4]> =
                 smallvec::SmallVec::with_capacity(cl.captures.len());
             let mut env_field_tys: smallvec::SmallVec<[Ty; 4]> = smallvec::SmallVec::new();
-            let mut env_byte_off = 0u64;
-            let sizer = crate::types::layout::Sizer::eager(s, stages);
             for (ci, cap) in cl.captures.iter().enumerate() {
                 let cty = fx.concrete(cap.ty);
-                let (dark_field_ty, field_ty) = if cap.by_ref {
-                    (s.types.intern(crate::types::ty::Type::Ptr { pointee: cty }), Some(ptr_ty))
+                let field_ty = if cap.by_ref {
+                    Some(ptr_ty)
                 } else {
-                    (cty, fx.ir(self, cl.at, cty).map_err(|e| map_err(self, e))?)
+                    fx.ir(self, cl.at, cty).map_err(|e| map_err(self, e))?
                 };
                 if let Some(ft) = field_ty {
-                    let lay = sizer.type_layout(dark_field_ty).ok();
-                    let size = lay.as_ref().map_or(0, |l| l.size);
-                    let align = lay.as_ref().map_or(1, |l| l.align).max(1);
-                    env_byte_off = (env_byte_off + align - 1) & !(align - 1);
-                    cap_ir_tys.push((ci, Some((ft, env_byte_off))));
-                    env_byte_off += size;
+                    cap_ir_tys.push((ci, Some(ft)));
                     env_field_tys.push(ft);
                 } else {
                     cap_ir_tys.push((ci, None));
                 }
             }
             let env_struct_ty = (!env_field_tys.is_empty()).then(|| fx.tuple_ir_type(&env_field_tys));
+            let env_offsets = env_struct_ty.and_then(|et| {
+                dark_lang_dil::parser::ir::layout::field_offsets(b.module(), s.vm.context(), et.ir())
+            });
 
             let mut arg_names: smallvec::SmallVec<[String; 8]> = smallvec::SmallVec::new();
             let mut sig_args: smallvec::SmallVec<[(&str, Ty); 8]> = smallvec::SmallVec::new();
@@ -1283,49 +1331,34 @@ impl Lowerer {
                 let mut given = values.iter().copied();
                 fx.params = param_ir_tys.iter().map(|t| t.and_then(|_| given.next())).collect();
                 let out = fx.slots(self, b).and_then(|()| {
-                    // Unpack captured outer bindings from `%env` into their closure locals.
-                    if let (Some(env_ty), Some(env_ptr)) = (env_struct_ty, fx.params[0]) {
-                        let need_env_load = cap_ir_tys.iter().any(|&(ci, info)| {
-                            let cap = cl.captures[ci];
-                            info.is_some() && (cap.by_ref || !cl.body.locals[cap.local.0 as usize].assigned)
-                        });
-                        let env_val = if need_env_load {
-                            Some(
-                                b.op("llvm.load")
-                                    .operand(env_ptr)
-                                    .result(env_ty)
-                                    .build()
-                                    .iter()
-                                    .next()
-                                    .copied()
-                                    .ok_or_else(|| fx.not_yet(cl.at, "closure env load"))?,
-                            )
-                        } else {
-                            None
-                        };
+                    // Unpack captured outer bindings lazily per field from `%env` into their closure locals
+                    // (avoids loading the entire env struct when only a subset of fields are read or mutated).
+                    if let (Some(_), Some(env_ptr)) = (env_struct_ty, fx.params[0]) {
                         let mut field_idx = 0usize;
                         for &(ci, info) in &cap_ir_tys {
-                            let Some((ft, byte_off)) = info else { continue };
+                            let Some(ft) = info else { continue };
                             let cap = cl.captures[ci];
                             let cap_local = cap.local;
+                            let byte_off = env_offsets
+                                .as_ref()
+                                .and_then(|offs| offs.get(field_idx).copied())
+                                .ok_or_else(|| fx.not_yet(cl.at, "closure env field offset"))?;
+                            let field_ptr = fx.gep_byte_offset(b, cl.at, env_ptr, byte_off)?;
                             if !cap.by_ref && cl.body.locals[cap_local.0 as usize].assigned {
                                 // Mutated by-value capture (e.g. `{ [count = 0] count = count + 1 }`):
-                                // point directly into `%env` so mutations persist across calls!
-                                let field_ptr = fx.gep_byte_offset(b, cl.at, env_ptr, byte_off)?;
+                                // point directly into `%env` using the exact reordered struct field offset!
                                 fx.slots[cap_local.0 as usize] = Slot::Ptr(field_ptr, ft);
-                            } else if let Some(ev) = env_val {
-                                let field_name = field_idx.to_string();
-                                let extracted = b
-                                    .op("struct.extract")
-                                    .operand(ev)
+                            } else {
+                                let loaded = b
+                                    .op("llvm.load")
+                                    .operand(field_ptr)
                                     .result(ft)
-                                    .attr("field", Attr::str(field_name.as_str()))
                                     .build()
                                     .iter()
                                     .next()
                                     .copied()
-                                    .ok_or_else(|| fx.not_yet(cl.at, "closure env extract"))?;
-                                fx.store_local_slot(b, cap_local, extracted);
+                                    .ok_or_else(|| fx.not_yet(cl.at, "closure env field load"))?;
+                                fx.store_local_slot(b, cap_local, loaded);
                             }
                             field_idx += 1;
                         }
@@ -1407,6 +1440,12 @@ pub(super) struct FnCx<'a> {
     pub(super) affine_ivs: dark_lang_adt::map::FastSet<crate::desugar::core::LocalId>,
     /// How many `affine.for`s are around.
     pub(super) affine_depth: u32,
+    /// Entry block of the function/closure being lowered, used to hoist temporary `llvm.alloca`s.
+    pub(super) entry_block: Option<dark_lang_dil::builder::Block>,
+    /// Block immediately enclosing the outermost `affine.for`, used to hoist loop-invariant inner bounds.
+    pub(super) affine_preheader: Option<dark_lang_dil::builder::Block>,
+    /// Immutable locals bound at `self.top == true` (valid affine symbols inside nested `affine.for`s).
+    pub(super) top_locals: dark_lang_adt::map::FastSet<crate::desugar::core::LocalId>,
     /// A slot per enum payload storage type, made at the function's start: where a payload is put in and read out of it.
     pub(super) scratch: FastMap<Ty, Value>,
     /// Last AST node passed to `locate()`, avoiding duplicate `b.loc_tokens` calls for adjacent core nodes.

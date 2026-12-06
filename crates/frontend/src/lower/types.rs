@@ -43,6 +43,25 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    /// True when `ty` is a non-pinned, non-C-repr all-compile-time zero-sized struct erased at runtime.
+    fn is_erased_zst(&self, ty: TypeId) -> bool {
+        let Type::Nominal { entity, .. } = self.s.types.get(ty) else {
+            return false;
+        };
+        if self.s.entities.get(*entity).kind != EntityKind::Struct
+            || crate::types::header::is_pinned(self.s, ty)
+        {
+            return false;
+        }
+        matches!(
+            self.s.entities.header(*entity),
+            Some(Header::Record(h))
+                if h.repr.is_empty()
+                    && h.splices.is_empty()
+                    && h.fields.iter().all(|f| f.compile_time)
+        )
+    }
+
     /// The IR type of `ty` in this instance; none for `()` and `never` (no value). Cached in `lw.ir_types`.
     pub(super) fn ir(&self, lw: &mut Lowerer, n: NodeId, ty: TypeId) -> Result<Option<Ty>, String> {
         let ty = match self.s.types.get(ty) {
@@ -61,18 +80,9 @@ impl<'a> FnCx<'a> {
                 let sf = lw.resolve_some_fn(self.s, self.stages, ty)?;
                 return Ok(sf.env_ty);
             }
-            Type::Nominal { entity, .. }
-                if self.s.entities.get(*entity).kind == EntityKind::Struct
-                    && !crate::types::header::is_pinned(self.s, ty) =>
-            {
-                if let Some(Header::Record(h)) = self.s.entities.header(*entity)
-                    && h.repr.is_empty()
-                    && h.splices.is_empty()
-                    && h.fields.iter().all(|f| f.compile_time)
-                {
-                    lw.ir_types.insert(ty, None);
-                    return Ok(None);
-                }
+            _ if self.is_erased_zst(ty) => {
+                lw.ir_types.insert(ty, None);
+                return Ok(None);
             }
             Type::Deferred | Type::Param { .. } | Type::Dependent { .. } => {
                 return Err(self.not_yet(n, "a generic body that needs its instance checked"));
@@ -118,6 +128,9 @@ impl<'a> FnCx<'a> {
                 }
                 Type::SomeFn { .. } => {
                     let _ = lw.resolve_some_fn(self.s, self.stages, ty);
+                }
+                _ if self.is_erased_zst(ty) => {
+                    lw.ir_types.insert(ty, None);
                 }
                 Type::Deferred | Type::Param { .. } | Type::Dependent { .. } => {}
                 _ => match Sizer::eager(self.s, self.stages).ir(ty) {
@@ -273,17 +286,57 @@ impl<'a> FnCx<'a> {
                             vec![("readonly", Attr::Unit), ("nocapture", Attr::Unit)]
                         }
                     }
-                    Mode::Inout | Mode::Out => {
+                    Mode::Inout => {
                         if returns_ptr {
                             vec![("noalias", Attr::Unit)]
                         } else {
                             vec![("noalias", Attr::Unit), ("nocapture", Attr::Unit)]
                         }
                     }
+                    Mode::Out => {
+                        if returns_ptr {
+                            vec![("noalias", Attr::Unit), ("writeonly", Attr::Unit)]
+                        } else {
+                            vec![("noalias", Attr::Unit), ("writeonly", Attr::Unit), ("nocapture", Attr::Unit)]
+                        }
+                    }
                     Mode::Move => vec![("noalias", Attr::Unit), ("nocapture", Attr::Unit)],
                 };
                 attrs.push(("nonnull", Attr::Unit));
                 attrs.push(("noundef", Attr::Unit));
+                entries.push(Attr::dict(attrs));
+            } else if matches!(
+                self.s.vm.context().get_type(ir_ty.ir().base()),
+                Some(dark_lang_dil::parser::ir::types::Type::Memref { .. })
+            ) {
+                // `Slice(T)` (`memref<?xT>`) passes by SSA descriptor value; `func/mlir.rs` forwards
+                // these pointer hints onto the unpacked aligned-pointer argument in LLVM!
+                any = true;
+                let mut attrs = match p.mode {
+                    Mode::Default | Mode::In => {
+                        if returns_ptr {
+                            vec![("readonly", Attr::Unit)]
+                        } else {
+                            vec![("readonly", Attr::Unit), ("nocapture", Attr::Unit)]
+                        }
+                    }
+                    Mode::Inout => {
+                        if returns_ptr {
+                            vec![("noalias", Attr::Unit)]
+                        } else {
+                            vec![("noalias", Attr::Unit), ("nocapture", Attr::Unit)]
+                        }
+                    }
+                    Mode::Out => {
+                        if returns_ptr {
+                            vec![("noalias", Attr::Unit), ("writeonly", Attr::Unit)]
+                        } else {
+                            vec![("noalias", Attr::Unit), ("writeonly", Attr::Unit), ("nocapture", Attr::Unit)]
+                        }
+                    }
+                    Mode::Move => vec![("noalias", Attr::Unit), ("nocapture", Attr::Unit)],
+                };
+                attrs.push(("nonnull", Attr::Unit));
                 entries.push(Attr::dict(attrs));
             } else if let Ok(pty) = self.solve(p.ty, i) {
                 let hints = sizer.scalar_hints(pty, ir_ty.ir());
@@ -523,14 +576,19 @@ pub(super) fn type_pass_by_ptr_with(s: &crate::session::Session, stages: &crate:
     ) {
         return false;
     }
-    // `Slice(T)` (`@repr(transparent)` over `memref<?xT>`) passes directly as SSA `memref<?xT>`
-    // so DIL's `mem_opt`/`licm`/`sroa` see the memref in function signatures without `!llvm.ptr` indirection.
-    if let Type::Nominal { entity, .. } = s.types.get(ty)
-        && Some(*entity) == s.well_known.slice
+    // `Slice(T)`, `str`, and any `@repr(transparent)` wrapper around `memref<?xT>` pass directly as
+    // SSA `memref<?xT>` so DIL's `mem_opt`/`licm`/`sroa` see the memref in function signatures
+    // without `!llvm.ptr` indirection or 40-byte stack spills.
+    let sizer = crate::types::layout::Sizer::eager(s, stages);
+    if let Ok(ir) = sizer.ir(ty)
+        && matches!(
+            s.vm.context().get_type(ir.base()),
+            Some(dark_lang_dil::parser::ir::types::Type::Memref { .. })
+        )
     {
         return false;
     }
-    crate::types::layout::Sizer::eager(s, stages)
+    sizer
         .type_layout(ty)
         .is_ok_and(|l| l.size > FnCx::BY_PTR_THRESHOLD)
 }

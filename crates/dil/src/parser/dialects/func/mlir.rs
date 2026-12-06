@@ -196,7 +196,8 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
                     .iter()
                     .filter(|(k, _)| {
                         let name = module.get_string(*k);
-                        name == "noundef" || (accessed.is_some() && name == "nonnull")
+                        name == "noundef"
+                            || (accessed.is_some() && matches!(name, "nonnull" | "noalias"))
                     })
                     .map(|(k, _)| MlirAttr::Str(format!("llvm.{}", module.get_string(*k))))
                     .collect();
@@ -238,9 +239,22 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
     }
     let has_readonly = attrs.take("readonly").and_then(|a| a.as_flag_bool()).unwrap_or(false);
     let has_pure = attrs.take("pure").and_then(|a| a.as_flag_bool()).unwrap_or(false);
+    let is_pure_effect = has_memory || has_pure;
     if !has_memory {
         if has_pure {
-            let takes_addr = inputs.iter().any(|&t| expansion(ctx, module, t).1.is_some());
+            fn type_has_addr(ctx: &Context, module: &Module, ty: crate::parser::ir::ids::TypeId) -> bool {
+                if expansion(ctx, module, ty).1.is_some() {
+                    return true;
+                }
+                match ctx.get_type(ty.base()) {
+                    Some(Type::Struct { fields, .. }) => {
+                        fields.iter().any(|f| type_has_addr(ctx, module, f.ty))
+                    }
+                    Some(Type::Array { elem, .. }) => type_has_addr(ctx, module, *elem),
+                    _ => false,
+                }
+            }
+            let takes_addr = inputs.iter().any(|&t| type_has_addr(ctx, module, t));
             attrs.set("dark.memory", MlirAttr::Int(if takes_addr { 1 } else { 0 }, None));
         } else if has_readonly {
             attrs.set("dark.memory", MlirAttr::Int(1, None));
@@ -301,6 +315,10 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
     }
     for (dil_key, llvm_flag) in [
         ("cold", "cold"),
+        ("hot", "hot"),
+        ("optsize", "optsize"),
+        ("minsize", "minsize"),
+        ("willreturn", "willreturn"),
         ("nounwind", "nounwind"),
         ("noreturn", "noreturn"),
         ("aarch64_pstate_sm_enabled", "aarch64_pstate_sm_enabled"),
@@ -314,6 +332,12 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
         if attrs.take(dil_key).and_then(|a| a.as_flag_bool()).unwrap_or(false) {
             push_flag(llvm_flag);
         }
+    }
+    if is_pure_effect {
+        // LLVM 16+ requires `willreturn` + `nounwind` alongside `memory(none)`/`memory(argmem: read)`
+        // to DCE, LICM, or speculatively hoist pure calls.
+        push_flag("willreturn");
+        push_flag("nounwind");
     }
     if !passthrough.is_empty() {
         attrs.set(

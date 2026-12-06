@@ -88,6 +88,93 @@ enum LoadSource {
     LlvmPtr { base: ValueId, elem_ty: TypeId, iv_is_i64: bool },
 }
 
+impl LoadSource {
+    fn root_val(self) -> ValueId {
+        match self {
+            Self::Memref { buf } => buf,
+            Self::LlvmPtr { base, .. } => base,
+        }
+    }
+}
+
+/// Walks transparent casts/views to find the underlying allocation or function parameter.
+fn underlying_object(module: &Module, mut v: ValueId) -> ValueId {
+    loop {
+        let ValueDef::OpResult { op } = module.value(v).def else {
+            return v;
+        };
+        let d = module.op(op);
+        match (module.get_string(d.name), d.operands.first()) {
+            ("memref.cast" | "memref.subview" | "memref.as_ptr" | "memref.from_ptr" | "llvm.getelementptr", Some(u)) => {
+                v = u.value;
+            }
+            _ => return v,
+        }
+    }
+}
+
+fn is_fresh_alloc(module: &Module, v: ValueId) -> bool {
+    let ValueDef::OpResult { op } = module.value(v).def else {
+        return false;
+    };
+    matches!(
+        module.get_string(module.op(op).name),
+        "memref.alloc" | "memref.alloca" | "llvm.alloca"
+    )
+}
+
+fn param_has_noalias_attr(ctx: &Context, module: &Module, v: ValueId) -> bool {
+    let ValueDef::BlockArg { block, index } = module.value(v).def else {
+        return false;
+    };
+    let reg = module.block(block).parent;
+    if !reg.is_valid() {
+        return false;
+    }
+    let func = module.region(reg).parent;
+    if !func.is_valid() || module.get_string(module.op(func).name) != "func.func" {
+        return false;
+    }
+    let key = module.attr_key("arg_attrs");
+    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(func).attrs) else {
+        return false;
+    };
+    let Some((_, aid)) = items.iter().find(|(k, _)| *k == key) else {
+        return false;
+    };
+    let Some(AttrValue::List(list, _)) = ctx.get_attr(*aid) else {
+        return false;
+    };
+    let Some(AttrValue::Dict(param_attrs, _)) = list.get(index as usize) else {
+        return false;
+    };
+    param_attrs.iter().any(|&(k, _)| {
+        matches!(
+            module.get_string(k),
+            "noalias" | "own" | "mut" | "out"
+        )
+    })
+}
+
+/// True when `source` and `dest` are provably non-overlapping buffers (so out-of-place SIMD
+/// vectorization cannot violate a loop-carried RAW dependence like `dst == src + 1`).
+fn buffers_provably_disjoint(
+    ctx: &Context,
+    module: &Module,
+    source: LoadSource,
+    dest: LoadSource,
+) -> bool {
+    let a = underlying_object(module, source.root_val());
+    let b = underlying_object(module, dest.root_val());
+    if a == b {
+        return false;
+    }
+    if is_fresh_alloc(module, a) || is_fresh_alloc(module, b) {
+        return true;
+    }
+    param_has_noalias_attr(ctx, module, a) || param_has_noalias_attr(ctx, module, b)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReduceKind {
     AddI,
@@ -169,24 +256,29 @@ impl ReduceKind {
     }
 }
 
+struct AccSpec {
+    init: ValueId,
+    acc_ty: TypeId,
+    reduce: ReduceKind,
+    contrib_val: ValueId,
+}
+
 enum NicheLoopPlan {
     Reduction {
         for_op: OpId,
         lb: ValueId,
         ub: ValueId,
-        init: ValueId,
-        acc_ty: TypeId,
+        accs: Vec<AccSpec>,
         elem_ty: TypeId,
         width: u32,
         source: LoadSource,
         loaded_val: ValueId,
         sentinel: ValueId,
-        /// `true` if `arith.cmpi ne` selects `.some`; `false` if `eq` selects `.some` (inverted).
-        active_when_ne: bool,
-        reduce: ReduceKind,
-        /// Pure elementwise ops computing `contrib` from `loaded_val` and loop-invariant values.
+        /// `arith.cmpi` predicate for `vloaded <pred> sent_vec` selecting `.some` lanes
+        /// (supports `ne`, `eq`, and range niches `ult`/`ule`/`ugt`/`uge`/`slt`/`sle`/`sgt`/`sge`).
+        active_pred: &'static str,
+        /// Pure elementwise ops computing `contrib_val`s from `loaded_val` and loop-invariant values.
         pure_ops: Vec<OpId>,
-        contrib_val: ValueId,
     },
     Map {
         for_op: OpId,
@@ -198,12 +290,60 @@ enum NicheLoopPlan {
         dest: LoadSource,
         loaded_val: ValueId,
         sentinel: ValueId,
-        active_when_ne: bool,
+        active_pred: &'static str,
         /// Value written on `.none`: `Some(v)` if explicit store (e.g. sentinel), `None` if in-place keep `%v`.
         none_val: Option<ValueId>,
         pure_ops: Vec<OpId>,
         mapped_val: ValueId,
     },
+}
+
+fn canonical_cmp_pred(pred: &str) -> Option<&'static str> {
+    match pred {
+        "ne" => Some("ne"),
+        "eq" => Some("eq"),
+        "ult" => Some("ult"),
+        "ule" => Some("ule"),
+        "ugt" => Some("ugt"),
+        "uge" => Some("uge"),
+        "slt" => Some("slt"),
+        "sle" => Some("sle"),
+        "sgt" => Some("sgt"),
+        "sge" => Some("sge"),
+        _ => None,
+    }
+}
+
+fn swap_cmp_pred(pred: &'static str) -> &'static str {
+    match pred {
+        "ne" => "ne",
+        "eq" => "eq",
+        "ult" => "ugt",
+        "ule" => "uge",
+        "ugt" => "ult",
+        "uge" => "ule",
+        "slt" => "sgt",
+        "sle" => "sge",
+        "sgt" => "slt",
+        "sge" => "sle",
+        other => other,
+    }
+}
+
+fn invert_cmp_pred(pred: &'static str) -> &'static str {
+    match pred {
+        "ne" => "eq",
+        "eq" => "ne",
+        "ult" => "uge",
+        "ule" => "ugt",
+        "ugt" => "ule",
+        "uge" => "ult",
+        "slt" => "sge",
+        "sle" => "sgt",
+        "sgt" => "sle",
+        "sge" => "slt",
+        other => other,
+    }
 }
 
 // ============================================================================
@@ -268,19 +408,24 @@ fn is_defined_inside(module: &Module, v: ValueId, ancestor: OpId) -> bool {
     false
 }
 
-fn preferred_width(ctx: &Context, ty: TypeId) -> Option<u32> {
-    match ctx.get_type(ty.base())? {
-        Type::Integer(bits) => match *bits {
-            8 => Some(16),
-            16 => Some(8),
-            32 => Some(8),
-            64 => Some(4),
-            _ => None,
-        },
-        Type::Float(FloatKind::F32) => Some(8),
-        Type::Float(FloatKind::F64) => Some(4),
-        _ => None,
+fn preferred_width(ctx: &Context, module: &Module, ty: TypeId) -> Option<u32> {
+    use dark_lang_features::simd::VecExt;
+    let target_bits = match module.target.vec_ext {
+        VecExt::Avx512F | VecExt::Avx512Bw => 512,
+        VecExt::Simd128 | VecExt::None => 128,
+        _ => 256,
+    };
+    let elem_bits = match ctx.get_type(ty.base())? {
+        Type::Integer(bits @ (8 | 16 | 32 | 64)) => *bits,
+        Type::Float(FloatKind::F32) => 32,
+        Type::Float(FloatKind::F64) => 64,
+        _ => return None,
+    };
+    let mut w = (target_bits / elem_bits).max(2);
+    if elem_bits <= 16 && target_bits <= 256 {
+        w = w.min(128 / elem_bits);
     }
+    Some(w)
 }
 
 fn is_vectorizable_elem_op(name: &str) -> bool {
@@ -450,14 +595,14 @@ fn match_unit_stride_store(
 }
 
 /// Checks that every op in `ops` is pure and vectorizable, and only depends on `loaded_val`,
-/// previously computed values in `ops`, or loop-invariant values (never `acc_arg` or `iv`).
+/// previously computed values in `ops`, or loop-invariant values (never any `acc_arg` or `iv`).
 fn validate_pure_lane_ops(
     ctx: &Context,
     module: &Module,
     ops: &[OpId],
     for_op: OpId,
     loaded_val: ValueId,
-    forbidden: Option<ValueId>,
+    forbidden: &[ValueId],
 ) -> bool {
     let mut allowed: AHashSet<ValueId> = AHashSet::new();
     allowed.insert(loaded_val);
@@ -478,7 +623,7 @@ fn validate_pure_lane_ops(
             return false;
         }
         for u in &d.operands {
-            if Some(u.value) == forbidden {
+            if forbidden.contains(&u.value) {
                 return false;
             }
             if !allowed.contains(&u.value) && is_defined_inside(module, u.value, for_op) {
@@ -490,7 +635,7 @@ fn validate_pure_lane_ops(
     true
 }
 
-/// Extracts the true-branch and false-branch op lists from either:
+/// Extracts the true-branch and false-branch op lists and yielded values from either:
 /// - an `scf.execute_region` whose entry block ends in `cf.cond_br %cond, ^b0, ^b1` where
 ///   `^b0` and `^b1` each end in `scf.yield`, OR
 /// - a multi-block `scf.for` body whose entry block ends in `cf.cond_br %cond, ^b0, ^b1` where
@@ -499,7 +644,7 @@ fn extract_cond_branches(
     module: &Module,
     cond_br_op: OpId,
     cond: ValueId,
-) -> Option<(Vec<OpId>, Option<ValueId>, Vec<OpId>, Option<ValueId>)> {
+) -> Option<(Vec<OpId>, Vec<ValueId>, Vec<OpId>, Vec<ValueId>)> {
     let cd = module.op(cond_br_op);
     if module.get_string(cd.name) != "cf.cond_br"
         || cd.operands.first().map(|u| u.value) != Some(cond)
@@ -512,19 +657,19 @@ fn extract_cond_branches(
     if b0 == b1 {
         return None;
     }
-    let extract_arm = |blk: BlockId| -> Option<(Vec<OpId>, Option<ValueId>)> {
+    let extract_arm = |blk: BlockId| -> Option<(Vec<OpId>, Vec<ValueId>)> {
         let mut ops: Vec<OpId> = module.block_ops(blk).collect();
         let term = ops.pop()?;
         let td = module.op(term);
         let tname = module.get_string(td.name);
         if tname == "scf.yield" {
-            Some((ops, td.operands.first().map(|u| u.value)))
+            Some((ops, td.operands.iter().map(|u| u.value).collect()))
         } else if tname == "cf.br" && td.successors.len() == 1 {
             let merge = td.successors[0].block;
             let mops: Vec<OpId> = module.block_ops(merge).collect();
             if mops.len() == 1 && module.get_string(module.op(mops[0]).name) == "scf.yield" {
-                let val = td.successors[0].args.first().map(|u| u.value);
-                Some((ops, val))
+                let vals = td.successors[0].args.iter().map(|u| u.value).collect();
+                Some((ops, vals))
             } else {
                 None
             }
@@ -571,7 +716,7 @@ fn analyze_niche_loop(ctx: &Context, module: &Module, for_op: OpId) -> Option<Ni
     // Track optional `arith.index_cast %iv : index to i64` for `!llvm.ptr` GEP indexing.
     let mut iv_i64: Option<ValueId> = None;
     let mut load_info: Option<(OpId, LoadSource, ValueId, TypeId)> = None;
-    let mut cmp_info: Option<(OpId, ValueId, ValueId, bool)> = None; // (op, cond, sentinel, is_ne)
+    let mut cmp_info: Option<(OpId, ValueId, ValueId, &'static str)> = None; // (op, cond, sentinel, pred on `lv <pred> sent`)
     let mut exec_reg_op: Option<OpId> = None;
 
     for &op in &bops[..bops.len() - 1] {
@@ -600,23 +745,19 @@ fn analyze_niche_loop(ctx: &Context, module: &Module, for_op: OpId) -> Option<Ni
             && od.operands.len() == 2
             && od.results.len() == 1
         {
-            let pred = dict_str(ctx, module, op, "predicate").unwrap_or("");
-            if pred == "ne" || pred == "eq" {
+            let pred = dict_str(ctx, module, op, "predicate").and_then(canonical_cmp_pred);
+            if let Some(pred) = pred {
                 let a = od.operands[0].value;
                 let b = od.operands[1].value;
-                let sentinel = if a == lv && !is_defined_inside(module, b, for_op) {
-                    Some(b)
-                } else if b == lv && !is_defined_inside(module, a, for_op) {
-                    Some(a)
-                } else if a == lv && const_i64(ctx, module, b).is_some() {
-                    Some(b)
-                } else if b == lv && const_i64(ctx, module, a).is_some() {
-                    Some(a)
+                let matched = if a == lv && (!is_defined_inside(module, b, for_op) || const_i64(ctx, module, b).is_some()) {
+                    Some((b, pred))
+                } else if b == lv && (!is_defined_inside(module, a, for_op) || const_i64(ctx, module, a).is_some()) {
+                    Some((a, swap_cmp_pred(pred)))
                 } else {
                     None
                 };
-                if let Some(sent) = sentinel {
-                    cmp_info = Some((op, od.results[0].0, sent, pred == "ne"));
+                if let Some((sent, norm_pred)) = matched {
+                    cmp_info = Some((op, od.results[0].0, sent, norm_pred));
                     continue;
                 }
             }
@@ -629,23 +770,24 @@ fn analyze_niche_loop(ctx: &Context, module: &Module, for_op: OpId) -> Option<Ni
     }
 
     let (_, source, loaded_val, elem_ty) = load_info?;
-    let (_, cmp_cond, sentinel, cmp_is_ne) = cmp_info?;
-    let width = preferred_width(ctx, elem_ty)?;
+    let (_, cmp_cond, sentinel, cmp_pred) = cmp_info?;
+    let width = preferred_width(ctx, module, elem_ty)?;
     if let (Some(lbc), Some(ubc)) = (const_i64(ctx, module, lb), const_i64(ctx, module, ub))
         && ubc - lbc < i64::from(width)
     {
         return None;
     }
 
-    // Extract `(arm0_ops, arm0_yield, arm1_ops, arm1_yield)` from either `scf.execute_region`
+    // Extract `(arm0_ops, arm0_yields, arm1_ops, arm1_yields)` from either `scf.execute_region`
     // or a direct `cf.cond_br` terminating `scf.for`'s entry block!
-    let (arm0_ops, arm0_yield, arm1_ops, arm1_yield) = if let Some(er) = exec_reg_op {
+    let (arm0_ops, arm0_yields, arm1_ops, arm1_yields) = if let Some(er) = exec_reg_op {
         if last_name != "scf.yield" {
             return None;
         }
-        if d.results.len() == 1
-            && module.op(last_op).operands.first().map(|u| u.value)
-                != module.op(er).results.first().map(|&(v, _)| v)
+        let y_ops = &module.op(last_op).operands;
+        let er_res = &module.op(er).results;
+        if y_ops.len() != er_res.len()
+            || !y_ops.iter().zip(er_res.iter()).all(|(u, &(v, _))| u.value == v)
         {
             return None;
         }
@@ -662,75 +804,97 @@ fn analyze_niche_loop(ctx: &Context, module: &Module, for_op: OpId) -> Option<Ni
         return None;
     };
 
-    // ---- Pattern 1: Masked Reduction (`1 iter_arg`, `1 result`) ----
-    if d.results.len() == 1 && d.operands.len() == 4 && body_args.len() == 2 {
-        let init = d.operands[3].value;
-        let acc_arg = body_args[1];
-        let acc_ty = module.value(acc_arg).ty;
+    // ---- Pattern 1: Masked Reduction (`1..=4 iter_args`, e.g., sum or `(sum, count)`) ----
+    let num_accs = d.results.len();
+    if (1..=4).contains(&num_accs)
+        && d.operands.len() == 3 + num_accs
+        && body_args.len() == 1 + num_accs
+    {
+        let acc_args: Vec<ValueId> = body_args[1..].to_vec();
+        let is_passthrough = |ops: &[OpId], yv: &[ValueId]| -> bool {
+            ops.is_empty() && yv == acc_args.as_slice()
+        };
+        let (some_ops, some_yields, active_pred) = if is_passthrough(&arm1_ops, &arm1_yields) {
+            (&arm0_ops, &arm0_yields, cmp_pred)
+        } else if is_passthrough(&arm0_ops, &arm0_yields) {
+            (&arm1_ops, &arm1_yields, invert_cmp_pred(cmp_pred))
+        } else {
+            return None;
+        };
+        if some_yields.len() != num_accs {
+            return None;
+        }
 
-        let is_passthrough = |ops: &[OpId], yv: Option<ValueId>| -> bool {
-            ops.is_empty() && yv == Some(acc_arg)
-        };
-        let (some_ops, some_yield, active_when_ne) = if is_passthrough(&arm1_ops, arm1_yield) {
-            (&arm0_ops, arm0_yield?, cmp_is_ne)
-        } else if is_passthrough(&arm0_ops, arm0_yield) {
-            (&arm1_ops, arm1_yield?, !cmp_is_ne)
-        } else {
-            return None;
-        };
-        let red_op = *some_ops.last()?;
-        let red_d = module.op(red_op);
-        if red_d.results.first().map(|&(v, _)| v) != Some(some_yield) || red_d.operands.len() != 2 {
-            return None;
-        }
-        let reduce = ReduceKind::from_op(module.get_string(red_d.name))?;
-        let contrib_val = if red_d.operands[0].value == acc_arg {
-            red_d.operands[1].value
-        } else if red_d.operands[1].value == acc_arg {
-            red_d.operands[0].value
-        } else {
-            return None;
-        };
-        if module.value(contrib_val).ty != acc_ty {
-            return None;
-        }
-        let pure_ops = some_ops[..some_ops.len() - 1].to_vec();
-        if !validate_pure_lane_ops(ctx, module, &pure_ops, for_op, loaded_val, Some(acc_arg)) {
-            return None;
-        }
-        match ctx.get_type(acc_ty.base())? {
-            Type::Integer(bits) => {
-                reduce.neutral_int(*bits)?;
+        // Identify the reduction op for each accumulator (each must be in `some_ops`).
+        let mut red_op_set: AHashSet<OpId> = AHashSet::new();
+        let mut accs: Vec<AccSpec> = Vec::with_capacity(num_accs);
+        for k in 0..num_accs {
+            let init = d.operands[3 + k].value;
+            let acc_arg = acc_args[k];
+            let acc_ty = module.value(acc_arg).ty;
+            let yv = some_yields[k];
+            let red_op = *some_ops.iter().find(|&&op| {
+                module.op(op).results.first().map(|&(v, _)| v) == Some(yv)
+            })?;
+            if !red_op_set.insert(red_op) {
+                return None;
             }
-            Type::Float(FloatKind::F32 | FloatKind::F64) => {
-                reduce.neutral_float()?;
+            let red_d = module.op(red_op);
+            if red_d.operands.len() != 2 {
+                return None;
             }
-            _ => return None,
+            let reduce = ReduceKind::from_op(module.get_string(red_d.name))?;
+            let contrib_val = if red_d.operands[0].value == acc_arg {
+                red_d.operands[1].value
+            } else if red_d.operands[1].value == acc_arg {
+                red_d.operands[0].value
+            } else {
+                return None;
+            };
+            if module.value(contrib_val).ty != acc_ty {
+                return None;
+            }
+            match ctx.get_type(acc_ty.base())? {
+                Type::Integer(bits) => {
+                    reduce.neutral_int(*bits)?;
+                }
+                Type::Float(FloatKind::F32 | FloatKind::F64) => {
+                    reduce.neutral_float()?;
+                }
+                _ => return None,
+            }
+            accs.push(AccSpec { init, acc_ty, reduce, contrib_val });
+        }
+
+        let pure_ops: Vec<OpId> = some_ops
+            .iter()
+            .copied()
+            .filter(|op| !red_op_set.contains(op))
+            .collect();
+        if !validate_pure_lane_ops(ctx, module, &pure_ops, for_op, loaded_val, &acc_args) {
+            return None;
         }
         return Some(NicheLoopPlan::Reduction {
             for_op,
             lb,
             ub,
-            init,
-            acc_ty,
+            accs,
             elem_ty,
             width,
             source,
             loaded_val,
             sentinel,
-            active_when_ne,
-            reduce,
+            active_pred,
             pure_ops,
-            contrib_val,
         });
     }
 
     // ---- Pattern 2: Masked Elementwise Map / In-Place Transform (`0 results`) ----
     if d.results.is_empty() && d.operands.len() == 3 && body_args.len() == 1 {
-        let (some_ops, none_ops, active_when_ne) = if !arm0_ops.is_empty() {
-            (&arm0_ops, &arm1_ops, cmp_is_ne)
+        let (some_ops, none_ops, active_pred) = if !arm0_ops.is_empty() {
+            (&arm0_ops, &arm1_ops, cmp_pred)
         } else if !arm1_ops.is_empty() {
-            (&arm1_ops, &arm0_ops, !cmp_is_ne)
+            (&arm1_ops, &arm0_ops, invert_cmp_pred(cmp_pred))
         } else {
             return None;
         };
@@ -743,7 +907,7 @@ fn analyze_niche_loop(ctx: &Context, module: &Module, for_op: OpId) -> Option<Ni
             .copied()
             .filter(|&o| module.get_string(module.op(o).name) != "llvm.getelementptr")
             .collect();
-        if !validate_pure_lane_ops(ctx, module, &pure_ops, for_op, loaded_val, None) {
+        if !validate_pure_lane_ops(ctx, module, &pure_ops, for_op, loaded_val, &[]) {
             return None;
         }
 
@@ -759,6 +923,9 @@ fn analyze_niche_loop(ctx: &Context, module: &Module, for_op: OpId) -> Option<Ni
             if n_dest != dest || is_defined_inside(module, n_val, for_op) {
                 return None;
             }
+            if dest != source && !buffers_provably_disjoint(ctx, module, source, dest) {
+                return None;
+            }
             Some(n_val)
         };
 
@@ -772,7 +939,7 @@ fn analyze_niche_loop(ctx: &Context, module: &Module, for_op: OpId) -> Option<Ni
             dest,
             loaded_val,
             sentinel,
-            active_when_ne,
+            active_pred,
             none_val,
             pure_ops,
             mapped_val,
@@ -816,20 +983,6 @@ fn emit_float_const_before(
     let raw = ctx.intern_attr(AttrValue::Real(real_id, TokenSpanIndex::INVALID));
     let typed = ctx.intern_attr(AttrValue::Typed { value: raw, ty, span: TokenSpanIndex::INVALID });
     let op = ed.create_op_before(ctx, before, "arith.constant", &[], &[ty], &[("value", typed)]);
-    ed.module().op(op).results[0].0
-}
-
-fn emit_int_const_at(
-    ed: &mut Editor<'_>,
-    ctx: &Context,
-    blk: BlockId,
-    ty: TypeId,
-    val: i128,
-) -> ValueId {
-    let int_id = ed.module().intern_int(val);
-    let raw = ctx.intern_attr(AttrValue::Int(int_id, TokenSpanIndex::INVALID));
-    let typed = ctx.intern_attr(AttrValue::Typed { value: raw, ty, span: TokenSpanIndex::INVALID });
-    let op = ed.create_op_at(ctx, Place::End(blk), "arith.constant", &[], &[ty], &[("value", typed)], &[]);
     ed.module().op(op).results[0].0
 }
 
@@ -1078,17 +1231,14 @@ fn vectorize_niche_loops_in_func(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
                 for_op,
                 lb,
                 ub,
-                init,
-                acc_ty,
+                accs,
                 elem_ty,
                 width,
                 source,
                 loaded_val,
                 sentinel,
-                active_when_ne,
-                reduce,
+                active_pred,
                 pure_ops,
-                contrib_val,
             } => {
                 if !ed.module().ops.contains(for_op) {
                     continue;
@@ -1099,10 +1249,6 @@ fn vectorize_niche_loops_in_func(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
                 let idx_ty = ctx.intern_type(Type::Index);
                 let vec_elem_ty = ctx.intern_type(Type::Vector {
                     elem: elem_ty,
-                    dims: SmallVec::from_slice(&[VecDim::Fixed(width)]),
-                });
-                let vec_acc_ty = ctx.intern_type(Type::Vector {
-                    elem: acc_ty,
                     dims: SmallVec::from_slice(&[VecDim::Fixed(width)]),
                 });
                 let vec_i1_ty = ctx.intern_type(Type::Vector {
@@ -1122,41 +1268,55 @@ fn vectorize_niche_loops_in_func(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
                 let sv_op = ed.create_op_before(ctx, for_op, "vector.splat", &[sentinel_hoisted], &[vec_elem_ty], &[]);
                 let sent_vec = ed.module().op(sv_op).results[0].0;
 
-                // Neutral element vector for masked-off `.none` lanes and vector accumulator init.
-                let neutral_scalar = match ctx.get_type(acc_ty.base()) {
-                    Some(Type::Integer(bits)) => {
-                        let nv = reduce.neutral_int(*bits).unwrap_or(0);
-                        emit_int_const_before(ed, ctx, for_op, acc_ty, nv)
-                    }
-                    Some(Type::Float(_)) => {
-                        let nv = reduce.neutral_float().unwrap_or(0.0);
-                        emit_float_const_before(ed, ctx, for_op, acc_ty, nv)
-                    }
-                    _ => continue,
-                };
-                let nv_op = ed.create_op_before(ctx, for_op, "vector.splat", &[neutral_scalar], &[vec_acc_ty], &[]);
-                let neutral_vec = ed.module().op(nv_op).results[0].0;
+                // Neutral element vectors for each accumulator.
+                let mut vec_acc_tys: Vec<TypeId> = Vec::with_capacity(accs.len());
+                let mut neutral_vecs: Vec<ValueId> = Vec::with_capacity(accs.len());
+                let mut ok = true;
+                for acc in &accs {
+                    let vec_acc_ty = ctx.intern_type(Type::Vector {
+                        elem: acc.acc_ty,
+                        dims: SmallVec::from_slice(&[VecDim::Fixed(width)]),
+                    });
+                    let neutral_scalar = match ctx.get_type(acc.acc_ty.base()) {
+                        Some(Type::Integer(bits)) => {
+                            let nv = acc.reduce.neutral_int(*bits).unwrap_or(0);
+                            emit_int_const_before(ed, ctx, for_op, acc.acc_ty, nv)
+                        }
+                        Some(Type::Float(_)) => {
+                            let nv = acc.reduce.neutral_float().unwrap_or(0.0);
+                            emit_float_const_before(ed, ctx, for_op, acc.acc_ty, nv)
+                        }
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    };
+                    let nv_op = ed.create_op_before(ctx, for_op, "vector.splat", &[neutral_scalar], &[vec_acc_ty], &[]);
+                    vec_acc_tys.push(vec_acc_ty);
+                    neutral_vecs.push(ed.module().op(nv_op).results[0].0);
+                }
+                if !ok {
+                    continue;
+                }
 
-                // Vector main loop: `scf.for %iv = %lb to %vec_end step %cw iter_args(%vacc = %neutral_vec) -> (vector<W x acc_T>)`
-                let vfor = ed.create_op_before(
-                    ctx,
-                    for_op,
-                    "scf.for",
-                    &[lb, vec_end, cw, neutral_vec],
-                    &[vec_acc_ty],
-                    &[],
-                );
-                let vfor_res = ed.module().op(vfor).results[0].0;
-                let (_, vblk) = ed.create_region(vfor, RegionKind::SsaCfg, &[idx_ty, vec_acc_ty]);
+                // Vector main loop: `scf.for %iv = %lb to %vec_end step %cw iter_args(%vacc0 = ..., ...) -> (...)`
+                let mut vfor_operands = Vec::with_capacity(3 + accs.len());
+                vfor_operands.extend_from_slice(&[lb, vec_end, cw]);
+                vfor_operands.extend_from_slice(&neutral_vecs);
+                let vfor = ed.create_op_before(ctx, for_op, "scf.for", &vfor_operands, &vec_acc_tys, &[]);
+                let vfor_results: Vec<ValueId> = ed.module().op(vfor).results.iter().map(|&(v, _)| v).collect();
+                let mut reg_arg_tys = Vec::with_capacity(1 + accs.len());
+                reg_arg_tys.push(idx_ty);
+                reg_arg_tys.extend_from_slice(&vec_acc_tys);
+                let (_, vblk) = ed.create_region(vfor, RegionKind::SsaCfg, &reg_arg_tys);
                 let viv = ed.module().block(vblk).args[0];
-                let vacc = ed.module().block(vblk).args[1];
+                let vaccs: Vec<ValueId> = ed.module().block(vblk).args[1..].to_vec();
 
                 // 1. Load `vector<W x elem_T>`.
                 let vloaded = emit_vector_load(ed, ctx, vblk, source, viv, vec_elem_ty);
 
-                // 2. Branchless niche sentinel mask: `%mask = arith.cmpi ne/eq, %v, %sent_vec : vector<W x elem_T>`.
-                let pred_str = if active_when_ne { "ne" } else { "eq" };
-                let p_id = ed.module().intern_string(pred_str);
+                // 2. Branchless niche sentinel / range mask.
+                let p_id = ed.module().intern_string(active_pred);
                 let pattr = ctx.intern_attr(AttrValue::Str(p_id, TokenSpanIndex::INVALID));
                 let mask_op = ed.create_op_at(
                     ctx,
@@ -1169,73 +1329,76 @@ fn vectorize_niche_loops_in_func(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
                 );
                 let mask = ed.module().op(mask_op).results[0].0;
 
-                // 3. Vectorize pure lane computation of `contrib`.
+                // 3. Vectorize pure lane computation of all `contrib`s.
                 let mut vmap: AHashMap<ValueId, ValueId> = AHashMap::new();
                 vmap.insert(loaded_val, vloaded);
                 emit_vectorized_pure_ops(ed, ctx, vblk, width, &pure_ops, &mut vmap);
-                let vcontrib = if let Some(&vc) = vmap.get(&contrib_val) {
-                    vc
-                } else {
-                    // Loop-invariant scalar (e.g. `1` for counting `.some` lanes) -> splat!
-                    let scalar_c = if is_defined_inside(ed.module(), contrib_val, for_op) {
-                        let k = const_i64(ctx, ed.module(), contrib_val).unwrap_or(1);
-                        emit_int_const_at(ed, ctx, vblk, acc_ty, i128::from(k))
+
+                // 4. Branchless masked select + vector accumulate for each accumulator.
+                let mut vnexts: Vec<ValueId> = Vec::with_capacity(accs.len());
+                for (k, acc) in accs.iter().enumerate() {
+                    let vec_acc_ty = vec_acc_tys[k];
+                    let vcontrib = if let Some(&vc) = vmap.get(&acc.contrib_val) {
+                        vc
                     } else {
-                        contrib_val
+                        let scalar_c = if is_defined_inside(ed.module(), acc.contrib_val, for_op) {
+                            let c = const_i64(ctx, ed.module(), acc.contrib_val).unwrap_or(1);
+                            emit_int_const_before(ed, ctx, vfor, acc.acc_ty, i128::from(c))
+                        } else {
+                            acc.contrib_val
+                        };
+                        let sp = ed.create_op_before(ctx, vfor, "vector.splat", &[scalar_c], &[vec_acc_ty], &[]);
+                        ed.module().op(sp).results[0].0
                     };
-                    let sp = ed.create_op_at(ctx, Place::End(vblk), "vector.splat", &[scalar_c], &[vec_acc_ty], &[], &[]);
-                    ed.module().op(sp).results[0].0
-                };
+                    let masked_op = ed.create_op_at(
+                        ctx,
+                        Place::End(vblk),
+                        "arith.select",
+                        &[mask, vcontrib, neutral_vecs[k]],
+                        &[vec_acc_ty],
+                        &[],
+                        &[],
+                    );
+                    let masked = ed.module().op(masked_op).results[0].0;
+                    let vnext_op = ed.create_op_at(
+                        ctx,
+                        Place::End(vblk),
+                        acc.reduce.op_name(),
+                        &[vaccs[k], masked],
+                        &[vec_acc_ty],
+                        &[],
+                        &[],
+                    );
+                    vnexts.push(ed.module().op(vnext_op).results[0].0);
+                }
+                ed.create_op_at(ctx, Place::End(vblk), "scf.yield", &vnexts, &[], &[], &[]);
 
-                // 4. Branchless masked select + vector accumulate.
-                let masked_op = ed.create_op_at(
-                    ctx,
-                    Place::End(vblk),
-                    "arith.select",
-                    &[mask, vcontrib, neutral_vec],
-                    &[vec_acc_ty],
-                    &[],
-                    &[],
-                );
-                let masked = ed.module().op(masked_op).results[0].0;
-                let vnext_op = ed.create_op_at(
-                    ctx,
-                    Place::End(vblk),
-                    reduce.op_name(),
-                    &[vacc, masked],
-                    &[vec_acc_ty],
-                    &[],
-                    &[],
-                );
-                let vnext = ed.module().op(vnext_op).results[0].0;
-                ed.create_op_at(ctx, Place::End(vblk), "scf.yield", &[vnext], &[], &[], &[]);
-
-                // 5. Horizontal reduction + combine with original `%init`.
+                // 5. Horizontal reduction + combine with each original `%init`, feeding the scalar tail!
                 ed.set_loc(loc);
-                let rk = ed.module().intern_string(reduce.vec_kind());
-                let kattr = ctx.intern_attr(AttrValue::Str(rk, TokenSpanIndex::INVALID));
-                let vred_op = ed.create_op_before(
-                    ctx,
-                    for_op,
-                    "vector.reduction",
-                    &[vfor_res],
-                    &[acc_ty],
-                    &[("kind", kattr)],
-                );
-                let vred = ed.module().op(vred_op).results[0].0;
-                let comb_op = ed.create_op_before(
-                    ctx,
-                    for_op,
-                    reduce.op_name(),
-                    &[init, vred],
-                    &[acc_ty],
-                    &[],
-                );
-                let combined = ed.module().op(comb_op).results[0].0;
-
-                // 6. Repurpose original `for_op` as the scalar tail loop (`%vec_end` to `%ub`, init = `%combined`)!
                 ed.set_operand(for_op, 0, vec_end);
-                ed.set_operand(for_op, 3, combined);
+                for (k, acc) in accs.iter().enumerate() {
+                    let rk = ed.module().intern_string(acc.reduce.vec_kind());
+                    let kattr = ctx.intern_attr(AttrValue::Str(rk, TokenSpanIndex::INVALID));
+                    let vred_op = ed.create_op_before(
+                        ctx,
+                        for_op,
+                        "vector.reduction",
+                        &[vfor_results[k]],
+                        &[acc.acc_ty],
+                        &[("kind", kattr)],
+                    );
+                    let vred = ed.module().op(vred_op).results[0].0;
+                    let comb_op = ed.create_op_before(
+                        ctx,
+                        for_op,
+                        acc.reduce.op_name(),
+                        &[acc.init, vred],
+                        &[acc.acc_ty],
+                        &[],
+                    );
+                    let combined = ed.module().op(comb_op).results[0].0;
+                    ed.set_operand(for_op, 3 + k, combined);
+                }
                 count += 1;
             }
             NicheLoopPlan::Map {
@@ -1248,7 +1411,7 @@ fn vectorize_niche_loops_in_func(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
                 dest,
                 loaded_val,
                 sentinel,
-                active_when_ne,
+                active_pred,
                 none_val,
                 pure_ops,
                 mapped_val,
@@ -1291,8 +1454,7 @@ fn vectorize_niche_loops_in_func(ed: &mut Editor<'_>, ctx: &Context, func: OpId)
                 let viv = ed.module().block(vblk).args[0];
 
                 let vloaded = emit_vector_load(ed, ctx, vblk, source, viv, vec_elem_ty);
-                let pred_str = if active_when_ne { "ne" } else { "eq" };
-                let p_id = ed.module().intern_string(pred_str);
+                let p_id = ed.module().intern_string(active_pred);
                 let pattr = ctx.intern_attr(AttrValue::Str(p_id, TokenSpanIndex::INVALID));
                 let mask_op = ed.create_op_at(
                     ctx,
@@ -1424,5 +1586,35 @@ func.func @flip_opt_bool(%xs: memref<?xi8> {mut}, %n: index) {
         assert!(out.contains("vector.load"), "expected vector.load:\n{out}");
         assert!(out.contains("vector.store"), "expected vector.store:\n{out}");
         assert!(out.contains("arith.select"), "expected branchless vector select:\n{out}");
+    }
+
+    #[test]
+    fn niche_range_predicate_and_multi_acc_sum_count_vectorize() {
+        // Option(u32 within 0..=100) where `.some` is `v <= 100` (`ule`), accumulating BOTH sum and count!
+        let src = r#"
+func.func @sum_and_count_range(%xs: memref<?xi32>, %n: index) -> (i32, i32) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %z = arith.constant 0 : i32
+  %one = arith.constant 1 : i32
+  %hi = arith.constant 100 : i32
+  %sum, %cnt = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %z, %c = %z) -> (i32, i32) {
+    %v = memref.load %xs[%i] : memref<?xi32>
+    %is_some = arith.cmpi ule, %v, %hi : i32
+    cf.cond_br %is_some, ^some, ^none
+  ^some:
+    %s2 = arith.addi %acc, %v : i32
+    %c2 = arith.addi %c, %one : i32
+    scf.yield %s2, %c2 : i32, i32
+  ^none:
+    scf.yield %acc, %c : i32, i32
+  }
+  func.return %sum, %cnt : i32, i32
+}
+"#;
+        let out = run_pipeline(src, "niche-simd, verify-structure, verify-types");
+        assert!(out.contains("vector.load"), "{out}");
+        assert!(out.contains("arith.cmpi ule"), "{out}");
+        assert_eq!(out.matches("vector.reduction <add>").count(), 2, "expected 2 horizontal reductions:\n{out}");
     }
 }

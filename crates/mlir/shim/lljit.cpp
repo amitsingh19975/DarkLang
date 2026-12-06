@@ -3,6 +3,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/CAPI/IR.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "llvm/ExecutionEngine/Orc/CompileUtils.h"
@@ -19,6 +20,8 @@
 #include "llvm/Support/CodeGen.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/TargetSelect.h"
+#include "llvm/TargetParser/Host.h"
+#include "llvm/TargetParser/SubtargetFeature.h"
 #include "llvm-c/Types.h"
 
 #include <cstdlib>
@@ -88,6 +91,15 @@ char *dark_lljit_create(const char *orc_rt, void **out) {
   auto builder = LLJITBuilder();
   builder.setCompileFunctionCreator(
       [](JITTargetMachineBuilder jtmb) -> Expected<std::unique_ptr<IRCompileLayer::IRCompiler>> {
+        // Match the host CPU and ISA features used by middle-end LLVM passes (`OrcJit::create`)
+        // so LLJIT emits native SIMD/FMA/dotprod/BMI2 instructions instead of scalarizing to a
+        // generic baseline target.
+        jtmb.setCPU(sys::getHostCPUName().str());
+        SubtargetFeatures host_features;
+        for (const auto &entry : sys::getHostCPUFeatures()) {
+          host_features.AddFeature(entry.getKey(), entry.getValue());
+        }
+        jtmb.addFeatures(host_features.getFeatures());
         auto opt_tm = jtmb.createTargetMachine();
         if (!opt_tm) return opt_tm.takeError();
         JITTargetMachineBuilder fast_jtmb = jtmb;
@@ -194,6 +206,11 @@ MlirAttribute dark_mlir_iterator_type(MlirContext context, const char *name) {
   auto kind = mlir::vector::symbolizeIteratorType(name);
   if (!kind) return MlirAttribute{nullptr};
   return wrap(mlir::vector::IteratorTypeAttr::get(unwrap(context), *kind));
+}
+void dark_mlir_set_gep_nowrap_flags(MlirOperation op, uint32_t flags) {
+  if (auto gep = mlir::dyn_cast<mlir::LLVM::GEPOp>(unwrap(op))) {
+    gep.setNoWrapFlags(static_cast<mlir::LLVM::GEPNoWrapFlags>(flags));
+  }
 }
 }
 

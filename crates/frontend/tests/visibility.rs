@@ -1078,6 +1078,108 @@ main :: fn() -> i64 {
 }
 
 #[test]
+fn tier3_swisstable_dict_vec_str_align_and_bit_intrinsics_end_to_end() {
+    let src = r#"
+use core.reflection.{ sizeOf }
+use std.allocator.{ Align }
+
+UnitTag :: struct {}
+
+main :: fn() -> i64 {
+    // 1. Align.fromBytes via trailingZeros + 1-byte Option(Align) niche!
+    assert(sizeOf(Option(Align)) == 1)
+    a16 := match Align.fromBytes(16) { .some(a) => a.bytes(), .none => 0 }
+    a64 := match Align.fromBytes(64) { .some(a) => a.log2().to(usize), .none => 0 }
+    assert(a16 == 16 && a64 == 6)
+    assert(Align.fromBytes(0).isNone() && Align.fromBytes(18).isNone())
+
+    // 2. Bit intrinsics + fma
+    assert(40u64.trailingZeros() == 3u64)
+    assert(16u32.leadingZeros() == 27u32)
+    assert(0b101101u64.countOnes() == 4u64)
+    assert(0x01020304u32.byteSwap() == 0x04030201u32)
+    assert(2.0f64.fma(3.0, 4.0) == 10.0)
+
+    // 3. SIMD SwissTable Dict(i64, i64) across multiple rehashes, updates, deletes & tombstone reuse
+    d := Dict(i64, i64).withCapacity(4)
+    i: i64 = 0
+    while i < 40 {
+        prev := d.insert(i, i * 10)
+        assert(prev.isNone())
+        i += 1
+    }
+    assert(d.len() == 40 && d.cap() >= 64)
+    // Update existing key
+    old := d.insert(15, 999)
+    assert(match old { .some(v) => v == 150, .none => false })
+    assert(match d.get(15) { .some(v) => v == 999, .none => false })
+    // Delete odd keys and verify even keys remain intact
+    i = 1
+    while i < 40 {
+        rem := d.remove(i)
+        assert(rem.isSome())
+        assert(!d.contains(i))
+        i += 2
+    }
+    assert(d.len() == 20)
+    // Re-insert deleted keys (exercises tombstone slot reuse + same-cap rehash)
+    i = 1
+    while i < 40 {
+        _ = d.insert(i, i * 100)
+        i += 2
+    }
+    assert(d.len() == 40)
+    sum: i64 = 0
+    i = 0
+    while i < 40 {
+        sum += match d.get(i) { .some(v) => v, .none => -100000 }
+        i += 1
+    }
+    d.clear()
+    assert(d.isEmpty())
+
+    // 4. SIMD SwissTable Dict(str, i64)
+    sd: [str: i64] = ["alpha": 1, "beta": 2, "gamma": 3, "delta": 4]
+    assert(sd.contains("gamma") && !sd.contains("omega"))
+    assert(match sd.remove("beta") { .some(v) => v == 2, .none => false })
+    assert(!sd.contains("beta") && sd.len() == 3)
+
+    // 5. SIMD str.eq (>32 bytes equal & unequal) and str.findByte (SIMD lane + scalar tail + miss)
+    longA := "abcdefghijklmnopqrstuvwxyz0123456789_dark_simd_eq!"
+    longB := "abcdefghijklmnopqrstuvwxyz0123456789_dark_simd_eq!"
+    longC := "abcdefghijklmnopqrstuvwxyz0123456789_dark_simd_eX!"
+    assert(longA == longB)
+    assert(longA != longC)
+    assert(match longA.findByte(122u8) { .some(p) => p == 25, .none => false })
+    assert(match longA.findByte(33u8) { .some(p) => p == 49, .none => false })
+    assert(longA.findByte(64u8).isNone())
+
+    // 6. Vec.withCapacity / reserve / fromSlice (bulk memref.copy) + ZST Vec(UnitTag)
+    v := Vec(i64).withCapacity(16)
+    assert(v.cap() >= 16 && v.isEmpty())
+    v.push(10)
+    v.push(20)
+    v.reserve(32)
+    assert(v.cap() >= 34)
+    v2: [..]i64 = [1, 2, 3, 4, 5]
+    assert(v2.len() == 5 && v2[0] == 1 && v2[4] == 5)
+    zv := Vec(UnitTag).new()
+    zv.push(.{})
+    zv.push(.{})
+    assert(zv.len() == 2 && zv.pop().isSome() && zv.len() == 1)
+
+    // sum = even(0..38)*10 + odd(1..39)*100 = 3800 + 40000 = 43800
+    // wait: key 15 was deleted then re-inserted as 15*100 = 1500
+    // even keys: 0+2+...+38 = 19*20 = 380 -> *10 = 3800
+    // odd keys: 1+3+...+39 = 20*20 = 400 -> *100 = 40000
+    // total = 43800
+    return sum
+}
+"#;
+    assert_eq!(run_packages(&[("app", &[("main.dk", src)])]), Ok(Value::Int(43800)));
+}
+
+#[test]
 fn use_export_forwards_types_extensions_operators_and_ident_resolvers_end_to_end() {
     let lib_types = "\
 Point :: struct { x: i64, y: i64 }

@@ -586,8 +586,9 @@ mod tests {
     #[test]
     fn known_function_arith_llvm_and_memref_attributes_map_to_mlir() {
         // 1. Function attributes (`noinline`, `cold`, `nounwind`, `readonly`) -> `passthrough` + `dark.memory`.
+        // Use a bodyless declaration so automatic purity inference does not upgrade `readonly` to `memory = "none"`.
         let fn_attrs = asked(
-            "func.func @f(%x: i64) -> i64 attributes {noinline, cold, nounwind, readonly} {\n func.return %x : i64\n}",
+            "func.func private @f(i64) -> i64 attributes {noinline, cold, nounwind, readonly}",
             "func.func",
         );
         assert_eq!(
@@ -603,14 +604,19 @@ mod tests {
         assert!(fn_attrs.get("cold").is_none());
         assert!(fn_attrs.get("readonly").is_none());
 
-        // 1b. `inlinehint` and `alwaysinline` map to LLVM `passthrough` and are stripped.
+        // 1b. `inlinehint` and `alwaysinline` map to LLVM `passthrough` and are stripped (defined pure
+        // functions also receive `willreturn` + `nounwind`).
         let hint_attrs = asked(
             "func.func @h(%x: i64) -> i64 attributes {inlinehint} {\n func.return %x : i64\n}",
             "func.func",
         );
         assert_eq!(
             hint_attrs.get("passthrough"),
-            Some(&MlirAttr::Array(vec![MlirAttr::Str("inlinehint".into())]))
+            Some(&MlirAttr::Array(vec![
+                MlirAttr::Str("inlinehint".into()),
+                MlirAttr::Str("willreturn".into()),
+                MlirAttr::Str("nounwind".into()),
+            ]))
         );
         assert!(hint_attrs.get("inlinehint").is_none());
 
@@ -620,7 +626,11 @@ mod tests {
         );
         assert_eq!(
             always_attrs.get("passthrough"),
-            Some(&MlirAttr::Array(vec![MlirAttr::Str("alwaysinline".into())]))
+            Some(&MlirAttr::Array(vec![
+                MlirAttr::Str("alwaysinline".into()),
+                MlirAttr::Str("willreturn".into()),
+                MlirAttr::Str("nounwind".into()),
+            ]))
         );
         assert!(always_attrs.get("alwaysinline").is_none());
 
@@ -672,6 +682,8 @@ mod tests {
             Some(&MlirAttr::Array(vec![
                 MlirAttr::Str("aarch64_pstate_sm_enabled".into()),
                 MlirAttr::Str("aarch64_out_za".into()),
+                MlirAttr::Str("willreturn".into()),
+                MlirAttr::Str("nounwind".into()),
             ]))
         );
     }

@@ -34,10 +34,11 @@ use crate::parser::{
         ids::{BlockId, OpId, RegionId, ValueId},
         module::Module,
         op::RegionKind,
+        types::{Dim, Type},
         value::ValueDef,
         walk::ops_under,
     },
-    pass::{Editor, UseSlot},
+    pass::{Editor, Place, UseSlot},
     passes::{
         ownership::parameter_modes,
         purity::{callee_name, points_at_memory, pure_functions},
@@ -123,7 +124,8 @@ pub(super) fn facts(module: &Module, ctx: &Context, target: OpId) -> Option<Fact
     })
 }
 
-/// Forwards loads and drops dead stores in every function: (loads removed, stores removed).
+/// Forwards loads, drops dead stores (intra- and cross-block), and recognizes canonical copy loops
+/// (`scf.for` -> `memref.copy`): returns (loads/loops simplified, stores removed).
 pub(super) fn forward(ed: &mut Editor<'_>, ctx: &Context, facts: &Facts) -> (u64, u64) {
     let (mut forwarded, mut dead) = (0u64, 0u64);
     for &f in &facts.functions {
@@ -137,11 +139,380 @@ pub(super) fn forward(ed: &mut Editor<'_>, ctx: &Context, facts: &Facts) -> (u64
             continue;
         }
         let roots = roots_of(ed, ctx, f, region, &facts.modes);
+        forwarded += recognize_copy_loops(ed, ctx, f, &roots);
         let (fw, de) = function(ed, ctx, region, &roots, &facts.pure);
         forwarded += fw;
         dead += de;
+        dead += cross_block_dse(ed, ctx, region, &roots);
     }
     (forwarded, dead)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum BufLen {
+    Const(i128),
+    Val(ValueId),
+}
+
+/// Returns `(elem_ty, known_len)` if `v` is a contiguous 1D `memref` whose length can be determined.
+fn contiguous_1d_len(module: &Module, ctx: &Context, v: ValueId) -> Option<(crate::parser::ir::ids::TypeId, BufLen)> {
+    let ty = module.value(v).ty;
+    let Type::Memref { elem, dims, attrs } = ctx.get_type(ty.base())? else {
+        return None;
+    };
+    if dims.len() != 1 || attrs.is_valid() {
+        return None;
+    }
+    let elem = *elem;
+    if let Dim::Fixed(n) = dims[0] {
+        return Some((elem, BufLen::Const(n as i128)));
+    }
+    let m = Matchers::new(module, ctx);
+    let mut cur = v;
+    for _ in 0..8 {
+        let def = m.defining_op(cur)?;
+        let d = module.op(def);
+        match module.get_string(d.name) {
+            "memref.alloc" | "memref.alloca" if d.operands.len() == 1 => {
+                let n = d.operands[0].value;
+                return Some((
+                    elem,
+                    match m.const_int(n) {
+                        Some(c) => BufLen::Const(c),
+                        None => BufLen::Val(n),
+                    },
+                ));
+            }
+            "memref.from_ptr" if d.operands.len() == 2 => {
+                let n = d.operands[1].value;
+                return Some((
+                    elem,
+                    match m.const_int(n) {
+                        Some(c) => BufLen::Const(c),
+                        None => BufLen::Val(n),
+                    },
+                ));
+            }
+            "memref.cast" if d.operands.len() == 1 => {
+                cur = d.operands[0].value;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Checks if `%ub` equals `buf`'s 1D length (either via `contiguous_1d_len` or `memref.dim %buf, 0`).
+fn ub_matches_buf(module: &Module, ctx: &Context, ub: ValueId, buf: ValueId) -> Option<crate::parser::ir::ids::TypeId> {
+    let ty = module.value(buf).ty;
+    let Type::Memref { elem, dims, attrs } = ctx.get_type(ty.base())? else {
+        return None;
+    };
+    if dims.len() != 1 || attrs.is_valid() {
+        return None;
+    }
+    let elem = *elem;
+    let m = Matchers::new(module, ctx);
+    let ub_len = match m.const_int(ub) {
+        Some(c) => BufLen::Const(c),
+        None => BufLen::Val(ub),
+    };
+    if let Some((_, known)) = contiguous_1d_len(module, ctx, buf)
+        && known == ub_len
+    {
+        return Some(elem);
+    }
+    // Check `ub = memref.dim %buf, 0`.
+    if let Some(def) = m.defining_op(ub) {
+        let d = module.op(def);
+        if module.get_string(d.name) == "memref.dim"
+            && d.operands.len() == 2
+            && d.operands[0].value == buf
+            && m.const_int(d.operands[1].value) == Some(0)
+        {
+            return Some(elem);
+        }
+    }
+    None
+}
+
+/// Loop idiom recognition: converts canonical 1D elementwise copy loops
+/// `scf.for %i = 0 to %n step 1 { %v = memref.load %src[%i]; memref.store %v, %dst[%i]; scf.yield }`
+/// into `memref.copy %src, %dst` (or erases them when `%src == %dst`).
+fn recognize_copy_loops(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    func: OpId,
+    roots: &AHashMap<ValueId, Root>,
+) -> u64 {
+    enum Action {
+        EraseNoop(OpId),
+        ReplaceWithCopy(OpId, ValueId, ValueId),
+    }
+
+    let actions: Vec<Action> = {
+        let m = ed.module();
+        let matchers = Matchers::new(m, ctx);
+        let alias = Alias { module: m, roots };
+        let mut out = Vec::new();
+        for op in ops_under(m, func) {
+            let d = m.op(op);
+            if m.get_string(d.name) != "scf.for"
+                || !d.results.is_empty()
+                || d.operands.len() != 3
+                || d.regions.len() != 1
+            {
+                continue;
+            }
+            let (lb, ub, step) = (d.operands[0].value, d.operands[1].value, d.operands[2].value);
+            if matchers.const_int(lb) != Some(0) || matchers.const_int(step) != Some(1) {
+                continue;
+            }
+            let body_reg = d.regions[0];
+            if m.region(body_reg).blocks.len() != 1 {
+                continue;
+            }
+            let body_blk = m.region(body_reg).blocks[0];
+            if m.block(body_blk).args.len() != 1 {
+                continue;
+            }
+            let iv = m.block(body_blk).args[0];
+            let body_ops: Vec<OpId> = m.block_ops(body_blk).collect();
+            if body_ops.len() != 3 {
+                continue;
+            }
+            let (load_op, store_op, yield_op) = (body_ops[0], body_ops[1], body_ops[2]);
+            let (ld, st, yd) = (m.op(load_op), m.op(store_op), m.op(yield_op));
+            if m.get_string(ld.name) != "memref.load"
+                || m.get_string(st.name) != "memref.store"
+                || m.get_string(yd.name) != "scf.yield"
+                || !yd.operands.is_empty()
+                || matchers.attr(load_op, "volatile").is_some()
+                || matchers.attr(store_op, "volatile").is_some()
+                || ld.operands.len() != 2
+                || ld.results.len() != 1
+                || st.operands.len() != 3
+            {
+                continue;
+            }
+            let src = ld.operands[0].value;
+            let dst = st.operands[1].value;
+            let loaded_val = ld.results[0].0;
+            if ld.operands[1].value != iv
+                || st.operands[0].value != loaded_val
+                || st.operands[2].value != iv
+                || ed.uses().uses_of(loaded_val).len() != 1
+            {
+                continue;
+            }
+            if src == dst {
+                out.push(Action::EraseNoop(op));
+                continue;
+            }
+            let Some(src_elem) = ub_matches_buf(m, ctx, ub, src) else {
+                continue;
+            };
+            let Some(dst_elem) = ub_matches_buf(m, ctx, ub, dst) else {
+                continue;
+            };
+            if src_elem != dst_elem {
+                continue;
+            }
+            let (rs, rd) = (alias.root(src), alias.root(dst));
+            if rs != rd && alias.distinct(rs, rd) {
+                out.push(Action::ReplaceWithCopy(op, src, dst));
+            }
+        }
+        out
+    };
+
+    let mut count = 0u64;
+    for act in actions {
+        match act {
+            Action::EraseNoop(op) => {
+                if ed.module().ops.contains(op) {
+                    ed.erase_op(op);
+                    count += 1;
+                }
+            }
+            Action::ReplaceWithCopy(op, src, dst) => {
+                if ed.module().ops.contains(op) {
+                    ed.create_op_at(
+                        ctx,
+                        Place::Before(op),
+                        "memref.copy",
+                        &[src, dst],
+                        &[],
+                        &[],
+                        &[],
+                    );
+                    ed.erase_op(op);
+                    count += 1;
+                }
+            }
+        }
+    }
+    count
+}
+
+/// Backward must-overwrite cross-block Dead Store Elimination.
+///
+/// Erases any non-volatile `memref.store` / `llvm.store` to `key` when EVERY path from that
+/// store to function exit is guaranteed to overwrite `key` before any aliasing read, call that
+/// may observe it, or unknown side effect.
+fn cross_block_dse(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    region: RegionId,
+    roots: &AHashMap<ValueId, Root>,
+) -> u64 {
+    let order = super::gvn::reverse_post_order(ed.module(), region);
+    if order.len() < 2 {
+        return 0;
+    }
+    let mut succs: AHashMap<BlockId, Vec<BlockId>> = AHashMap::new();
+    for &b in &order {
+        let tail = ed.module().block_tail(b);
+        if tail.is_valid() {
+            let s: Vec<BlockId> = ed
+                .module()
+                .op(tail)
+                .successors
+                .iter()
+                .map(|succ| succ.block)
+                .collect();
+            succs.insert(b, s);
+        } else {
+            succs.insert(b, Vec::new());
+        }
+    }
+
+    // `None` in the map represents Top (unvisited in must-analysis).
+    let mut blk_in: AHashMap<BlockId, AHashSet<Key>> = AHashMap::new();
+    let mut converged = false;
+
+    for _ in 0..ROUNDS {
+        let mut changed = false;
+        for &b in order.iter().rev() {
+            let out_set = meet_succs(&succs[&b], &blk_in);
+            let in_set = transfer_block_backward(ed.module(), ctx, b, roots, out_set, None);
+            if blk_in.get(&b) != Some(&in_set) {
+                blk_in.insert(b, in_set);
+                changed = true;
+            }
+        }
+        if !changed {
+            converged = true;
+            break;
+        }
+    }
+    if !converged {
+        return 0;
+    }
+
+    let mut dead_stores: Vec<OpId> = Vec::new();
+    for &b in &order {
+        let out_set = meet_succs(&succs[&b], &blk_in);
+        transfer_block_backward(ed.module(), ctx, b, roots, out_set, Some(&mut dead_stores));
+    }
+    let mut removed = 0u64;
+    for st in dead_stores {
+        if ed.module().ops.contains(st) {
+            ed.erase_op(st);
+            removed += 1;
+        }
+    }
+    removed
+}
+
+fn meet_succs(
+    succ_list: &[BlockId],
+    blk_in: &AHashMap<BlockId, AHashSet<Key>>,
+) -> AHashSet<Key> {
+    if succ_list.is_empty() {
+        return AHashSet::new();
+    }
+    // Only intersect visited successors; if none visited yet, return empty conservatively?
+    // Wait: in a must-analysis over a loop, skipping unvisited back-edge successors corresponds
+    // to Top, so a loop back-edge doesn't kill a guaranteed overwrite after a branch diamond.
+    let mut iter = succ_list.iter().filter_map(|s| blk_in.get(s));
+    let Some(first) = iter.next() else {
+        return AHashSet::new();
+    };
+    let mut res = first.clone();
+    for other in iter {
+        res.retain(|k| other.contains(k));
+    }
+    res
+}
+
+/// Whether a call with `operands` is guaranteed NOT to read `root`.
+/// Unlike `survives_call` (which checks writes and allows `Borrowed`), a call CAN read a
+/// `Borrowed` argument! Only `Exclusive` or non-escaping `Local` roots NOT passed to the call
+/// are guaranteed unreadable by the call.
+fn call_cannot_read(alias: &Alias<'_>, root: ValueId, operands: &[ValueId]) -> bool {
+    let given = operands.iter().any(|&p| alias.root(p) == root);
+    if given {
+        return false;
+    }
+    matches!(alias.kind(root), Root::Exclusive | Root::Local { escapes: false })
+}
+
+fn transfer_block_backward(
+    module: &Module,
+    ctx: &Context,
+    b: BlockId,
+    roots: &AHashMap<ValueId, Root>,
+    mut must_write: AHashSet<Key>,
+    mut dead_out: Option<&mut Vec<OpId>>,
+) -> AHashSet<Key> {
+    use crate::parser::ir::flags::OpFlags;
+    let alias = Alias { module, roots };
+    let m = Matchers::new(module, ctx);
+    let ops: Vec<OpId> = module.block_ops(b).collect();
+    for &op in ops.iter().rev() {
+        let d = module.op(op);
+        let name = module.get_string(d.name);
+        let operands: Vec<ValueId> = d.operands.iter().map(|u| u.value).collect();
+        match name {
+            "memref.store" | "llvm.store" if operands.len() >= 2 => {
+                if m.attr(op, "volatile").is_some() {
+                    must_write.clear();
+                    continue;
+                }
+                let key = key_of(&m, operands[1], &operands[2..]);
+                if must_write.contains(&key) {
+                    if let Some(dead) = dead_out.as_deref_mut() {
+                        dead.push(op);
+                    }
+                } else {
+                    must_write.insert(key);
+                }
+            }
+            "memref.load" | "llvm.load" if !operands.is_empty() => {
+                if m.attr(op, "volatile").is_some() {
+                    must_write.clear();
+                    continue;
+                }
+                let key = key_of(&m, operands[0], &operands[1..]);
+                must_write.retain(|k| !alias.may_alias(k, &key));
+            }
+            "memref.copy" if operands.len() == 2 => {
+                let src = Key(operands[0], Vec::new());
+                must_write.retain(|k| !alias.may_alias_buffer(k, &src));
+            }
+            "func.call" => {
+                must_write.retain(|k| call_cannot_read(&alias, alias.root(k.0), &operands));
+            }
+            _ => {
+                let terminator = d.flags.intersects(OpFlags::TERMINATOR | OpFlags::BRANCH);
+                if !terminator && (d.flags.may_access_memory() || d.flags.has_side_effects()) {
+                    must_write.clear();
+                }
+            }
+        }
+    }
+    must_write
 }
 
 /// Partial redundancy of loads. A load that is the first thing a block does (nothing but pure ops and other loads
@@ -914,5 +1285,46 @@ mod tests {
             memref.store %x, %m[%z] : memref<4xi32>\n func.call @write(%other) : (memref<4xi32>) -> ()\n %v = memref.load %m[%z] : memref<4xi32>\n func.return %v : i32\n}}"
         ));
         assert_eq!(count(&text, "memref.load"), 0, "{text}");
+    }
+
+    #[test]
+    fn cross_block_dse_drops_store_overwritten_on_every_exit_path() {
+        let text = after(
+            "func.func @f(%m: memref<4xi32> {mut}, %c: i1, %a: i32, %b: i32, %d: i32) {\n\
+             %c0 = arith.constant 0 : index\n\
+             memref.store %a, %m[%c0] : memref<4xi32>\n\
+             cf.cond_br %c, ^left, ^right\n\
+            ^left:\n\
+             memref.store %b, %m[%c0] : memref<4xi32>\n\
+             cf.br ^done\n\
+            ^right:\n\
+             memref.store %d, %m[%c0] : memref<4xi32>\n\
+             cf.br ^done\n\
+            ^done:\n\
+             func.return\n\
+            }",
+        );
+        // The initial store `%a` is overwritten on BOTH branches before any read -> eliminated!
+        assert_eq!(count(&text, "memref.store"), 2, "{text}");
+        assert!(!text.contains("memref.store %a"), "{text}");
+    }
+
+    #[test]
+    fn copy_loop_idiom_becomes_memref_copy() {
+        let text = after(
+            "func.func @copy_static(%src: memref<16xi32> {borrow}, %dst: memref<16xi32> {mut}) {\n\
+             %c0 = arith.constant 0 : index\n\
+             %c16 = arith.constant 16 : index\n\
+             %c1 = arith.constant 1 : index\n\
+             scf.for %i = %c0 to %c16 step %c1 {\n\
+               %v = memref.load %src[%i] : memref<16xi32>\n\
+               memref.store %v, %dst[%i] : memref<16xi32>\n\
+               scf.yield\n\
+             }\n\
+             func.return\n\
+            }",
+        );
+        assert!(text.contains("memref.copy %src, %dst"), "{text}");
+        assert!(!text.contains("scf.for"), "{text}");
     }
 }

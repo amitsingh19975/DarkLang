@@ -34,10 +34,12 @@
 
 mod affine_opt;
 mod aos_to_soa;
+mod arena_promote;
 pub(crate) mod asm_to_llvm;
 pub mod assume;
 mod bufferize;
 pub mod check_access;
+mod cold_outline;
 mod const_fold;
 mod dead_fields;
 mod devirt;
@@ -49,7 +51,9 @@ mod flatten;
 mod gvn;
 pub mod hl_egraph;
 mod inline;
+mod ipa;
 mod licm;
+mod loop_raise;
 mod lower;
 pub mod lower_asserts;
 mod flatten_modules;
@@ -78,14 +82,18 @@ mod symbol_dce;
 pub(crate) mod target_eval;
 pub mod to_mlir;
 pub mod trace;
+mod tco;
+mod vrp;
 
 pub use affine_opt::{
     distribution, fusion, permutation, scalar_replacement, skewing, tiling, unrolling,
     unrolling_and_jamming,
 };
 pub use aos_to_soa::AosToSoaPass;
+pub use arena_promote::ArenaPromotePass;
 pub use bufferize::BufferizePass;
 pub use cell_reuse::CellReusePass;
+pub use cold_outline::ColdOutlinePass;
 pub use const_fold::{ArithFolder, fold_constants};
 pub use dead_fields::{DeadFieldsPass, ElimEmptyStructsPass};
 pub use devirt::{CompactVTablesPass, DedupVTablesPass, DevirtualizePass, SpeculateDevirtPass};
@@ -97,7 +105,9 @@ pub use facts::ExportFactsPass;
 pub use flatten::FlattenAggregatesPass;
 pub use gvn::GvnPass;
 pub use inline::InlinePass;
+pub use ipa::IpaPass;
 pub use licm::LicmPass;
+pub use loop_raise::LoopRaisePass;
 pub use lower::{LowerPass, VerifyLoweredPass};
 pub use legalize_gpu_vectors::LegalizeGpuVectorsPass;
 pub use lower_math::lower_math;
@@ -122,6 +132,8 @@ pub use symbol_dce::SymbolDcePass;
 pub(crate) use symbol_dce::find_dead;
 pub use target_eval::target_eval;
 pub use to_mlir::{CheckMlirPass, MlirFallbackPass};
+pub use tco::TcoPass;
+pub use vrp::VrpPass;
 
 use crate::parser::{
     pass::{PassRegistry, PassTarget, Pipeline},
@@ -155,11 +167,11 @@ pub const LOWER: &str = "erase-generics, lower-gen, flatten-symbols, lower-contr
 /// Optimizing pipeline for devirtualization, hot-loop virtual specialization & inlining,
 /// vtable compaction & deduplication, dead struct field & empty tag struct elimination,
 /// loop-invariant hoisting, and dead-symbol elimination.
-pub const OPT: &str = "devirtualize, sroa, mem2reg, speculate-guards, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, inline, simplify-cfg, sroa, mem2reg, simplify, devirtualize, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, inline, simplify-cfg, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
+pub const OPT: &str = "devirtualize, loop-raise, tco, sroa, mem2reg, speculate-guards, vrp, purity, hl-egraph, licm-early, pea, cell-reuse, arena-promote, rls, aos-to-soa, niche-simd, shaped-schedule, cold-outline, ipa, inline, simplify-cfg, loop-raise, sroa, mem2reg, promote-allocs, arena-promote, vrp, purity, gvn, simplify, devirtualize, hl-egraph, licm-early, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, ipa, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, inline, simplify-cfg, simplify, mem2reg, promote-allocs, arena-promote, simplify-cfg, simplify, ipa, inline, simplify-cfg, vrp, purity, gvn, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
 
 /// Like [`OPT`], plus guarded polymorphic inline-cache devirtualization (`speculate-devirt`)
 /// across all call sites (not only hot loops) for closed-world traits with 2 live implementors.
-pub const OPT_SPECULATE: &str = "devirtualize, sroa, mem2reg, speculate-guards, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, inline, simplify-cfg, sroa, mem2reg, simplify, devirtualize, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt, inline, simplify-cfg, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
+pub const OPT_SPECULATE: &str = "devirtualize, loop-raise, tco, sroa, mem2reg, speculate-guards, vrp, purity, hl-egraph, licm-early, pea, cell-reuse, arena-promote, rls, aos-to-soa, niche-simd, shaped-schedule, cold-outline, ipa, inline, simplify-cfg, loop-raise, sroa, mem2reg, promote-allocs, arena-promote, vrp, purity, gvn, simplify, devirtualize, hl-egraph, licm-early, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, ipa, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt, inline, simplify-cfg, simplify, mem2reg, promote-allocs, arena-promote, simplify-cfg, simplify, ipa, inline, simplify-cfg, vrp, purity, gvn, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
 
 /// What the VM runs first: the checks and the passes the meaning of the program needs (tensors to buffers, generics to instances), and no
 /// optimization. The VM starts fast and the JIT, which takes the hot functions, has the optimizing passes (`STANDARD`, `LOWER`).
@@ -167,7 +179,7 @@ pub const VM_CHECKS: &str = "verify-structure, verify-types, verify-target-ops, 
 
 /// What the VM runs to lower: only the lowerings it needs to run the IR (`LOWER` without its clean-up and its promotions), after dropping
 /// the generic functions nothing reaches.
-pub const VM_LOWER: &str = "erase-generics, lower-gen, flatten-symbols, lower-control-vm, lower-packed, check-ranges, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";
+pub const VM_LOWER: &str = "erase-generics, lower-gen, flatten-symbols, lower-control-vm, lower-packed, check-ranges, simplify-cfg, mem2reg, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -268,12 +280,14 @@ pub fn register_standard(registry: &mut PassRegistry) {
             max_targets: 3,
             loops_only: false,
         })
+        .register("defunc-dyn", SpeculateDevirtPass::defunc)
         .register("dead-fields", DeadFieldsPass::default)
         .register("elim-empty-structs", ElimEmptyStructsPass::default)
         .register("lower-dyn", LowerDynPass::default)
         .register("mem2reg", Mem2RegPass::default)
         .register("lower", LowerPass::default)
         .register("licm", LicmPass::default)
+        .register("licm-early", LicmPass::without_dyn_hoist)
         .register("inline", InlinePass::default)
         .register("sroa", SroaPass::default)
         .register("legalize-gpu-vectors", LegalizeGpuVectorsPass::default)
@@ -284,6 +298,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("cell-reuse", CellReusePass::default)
         .register("pea", PeaPass::default)
         .register("aos-to-soa", AosToSoaPass::default)
+        .register("arena-promote", ArenaPromotePass::default)
         .register("niche-simd", NicheSimdPass::default)
         .register("shaped-schedule", ShapedSchedulePass::default)
         .register("egraph", egraph::EGraphPass::default)
@@ -305,6 +320,11 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("mlir-fallback", MlirFallbackPass::default)
         .register("verify-lowered", VerifyLoweredPass::default)
         .register("purity", PurityPass::default)
+        .register("vrp", VrpPass::default)
+        .register("tco", TcoPass::default)
+        .register("loop-raise", LoopRaisePass::default)
+        .register("ipa", IpaPass::default)
+        .register("cold-outline", ColdOutlinePass::default)
         .register("verify-purity", PurityVerifyPass::default)
         .register("symbol-dce", SymbolDcePass::default)
         .register("promote-allocs", PromoteAllocsPass::default)

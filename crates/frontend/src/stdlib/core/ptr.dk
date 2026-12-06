@@ -6,6 +6,7 @@
 
 builtin :: use @compiler(builtin)
 use .base
+use .reflection.{ alignOf }
 use.syntax .syntax
 
 /// A raw, non-null memory address of a value of type `T` with no ownership semantics.
@@ -33,15 +34,17 @@ Ptr :: struct($T: type) {
 
 extend Ptr($T) {
     /// Returns a well-aligned, non-null dangling pointer suitable for zero-capacity containers.
+    @inline
     dangling :: fn() -> Self {
-        return #ir() {
-            %a = arith.constant 8 : i64
+        align := alignOf(T).to(u64)
+        return #ir(%a = align) {
             %p = llvm.inttoptr %a : i64 to !llvm.ptr
             scf.yield %p : !llvm.ptr
         }
     }
 
     /// Reinterprets this pointer as a pointer to `U`.
+    @inline
     cast :: fn(self, $U: type) -> Ptr(U) {
         return #ir(%p = self.raw) {
             scf.yield %p : !llvm.ptr
@@ -57,6 +60,7 @@ extend Ptr($T) {
     /// ```dark check
     /// is_aligned :: fn(p: Ptr(u64)) -> bool = (p.addr() % 8) == 0
     /// ```
+    @inline
     addr :: fn(self) -> u64 {
         return #ir(%p = self.raw) {
             %a = llvm.ptrtoint %p : !llvm.ptr to i64
@@ -77,10 +81,11 @@ extend Ptr($T) {
     ///     return unsafe { p.add(offset).read() }
     /// }
     /// ```
+    @inline
     @unsafe
     add :: fn(self, n: usize) -> Self {
         return #ir(!T = T, %p = self.raw) {
-            %q = llvm.getelementptr %p[%n] : (!llvm.ptr, index) -> !llvm.ptr, T
+            %q = llvm.getelementptr inbounds %p[%n] : (!llvm.ptr, index) -> !llvm.ptr, T
             scf.yield %q : !llvm.ptr
         }
     }
@@ -96,6 +101,7 @@ extend Ptr($T) {
     /// ```dark check
     /// load_i32 :: fn(p: Ptr(i32)) -> i32 = unsafe { p.read() }
     /// ```
+    @inline
     @unsafe
     read :: fn(self) -> T {
         return #ir(!T = T, %p = self.raw) {
@@ -116,6 +122,7 @@ extend Ptr($T) {
     ///     unsafe { p.write(value) }
     /// }
     /// ```
+    @inline
     @unsafe
     write :: fn(self, v: T) {
         #ir(!T = T, %p = self.raw, %v = v) -> () {

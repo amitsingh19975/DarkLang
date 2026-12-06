@@ -214,14 +214,30 @@ extend $T where Floating(T) {
 
 extend bool {
     /// Formats `self` as `"true"` or `"false"`, padded according to [`f`].
-    show  :: fn(self, w: inout Dyn(Writer), f: Format) { builtin.fmt.pad(w, if self { "true" } else { "false" }, f) }
+    @inline
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        s := if self { "true" } else { "false" }
+        if f.width.isNone() && f.precision.isNone() {
+            w.write(s.asBytes())
+        } else {
+            builtin.fmt.pad(w, s, f)
+        }
+    }
     /// Debug-formats a boolean using `show`.
+    @inline
     debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.show(w, f)
 }
 
 extend str {
     /// Writes this string slice padded according to [`f`].
-    show  :: fn(self, w: inout Dyn(Writer), f: Format) { builtin.fmt.pad(w, self.asBytes(), f) }
+    @inline
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        if f.width.isNone() && f.precision.isNone() {
+            w.write(self.asBytes())
+        } else {
+            builtin.fmt.pad(w, self.asBytes(), f)
+        }
+    }
     /// Writes this string slice quoted and escaped (e.g. `"a\n\"b\""`).
     @compiler(Fmt.quoted) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }

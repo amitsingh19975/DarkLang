@@ -1339,6 +1339,6 @@ func.func @main(%pick: i1, %k: i64, %n: index) -> i64 {
     orc.relocate(&runtime, &statics).unwrap();
     let main_fn: extern "C" fn(bool, i64, usize) -> i64 =
         unsafe { std::mem::transmute(orc.lookup("main").unwrap()) };
-    assert_eq!(main_fn(true, 5, 6), 30);
-    assert_eq!(main_fn(false, 5, 6), 60);
+    assert_eq!(main_fn(true, 5, 6), 30, "IR:\n{ir}\nLLVM:\n{main_llvm}");
+    assert_eq!(main_fn(false, 5, 6), 60, "IR:\n{ir}\nLLVM:\n{main_llvm}");
 }

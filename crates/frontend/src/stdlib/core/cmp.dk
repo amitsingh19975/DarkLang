@@ -3,6 +3,7 @@
 use .base
 use .ops
 use .option.{ Option }
+use.syntax .syntax
 
 /// Partial equivalence relation supporting equality (`eq`) and inequality (`neq`).
 PartialEq :: trait($Rhs: type = Self) {
@@ -43,7 +44,11 @@ PartialOrd :: trait($Rhs: type = Self): PartialEq(Rhs) {
 
     /// Returns `true` if `self` is less than or equal to `other`.
     le :: fn(in self, other: in Rhs) -> bool {
-        return self.lt(other) || self.eq(other)
+        return match self.partialCmp(other) {
+            .some(.less) => true,
+            .some(.equal) => true,
+            _ => false,
+        }
     }
 
     /// Returns `true` if `self` is strictly greater than `other`.
@@ -53,6 +58,10 @@ PartialOrd :: trait($Rhs: type = Self): PartialEq(Rhs) {
 
     /// Returns `true` if `self` is greater than or equal to `other`.
     ge :: fn(in self, other: in Rhs) -> bool {
-        return self.gt(other) || self.eq(other)
+        return match self.partialCmp(other) {
+            .some(.greater) => true,
+            .some(.equal) => true,
+            _ => false,
+        }
     }
 }

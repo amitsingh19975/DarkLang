@@ -602,7 +602,7 @@ with no entity. Each argument runs once, when something reads it.
   (`lower/constant.rs`: integers, `bool`, floats, tuples, structs, payload-less enums, bytes as `Slice(u8)` or `str`); a
   constant read by name is written the same way (`answer :: #run f()`). A local of the function around it is E307.
 - **Pure calls are cached.** Pure = the value depends on the arguments alone: no other library's function (`@extern`), unless
-  it is declared `fn.pure` (`Flavour::Pure`, lowered with a `pure` attribute), and no mutable global is reached, through
+  it is declared `@pure` (`FnHeader.pure`, lowered with a `pure` attribute), and no mutable global is reached, through
   anything called. Constants (globals marked `constant`, string bytes) may be read. Each
   loaded function's purity is kept (`Loaded::impure`: impure symbols, to a fixed point over calls), so a declared callee
   still counts. A pure call whose arguments fold (`Folder`) is cached by (function, argument types, argument values)

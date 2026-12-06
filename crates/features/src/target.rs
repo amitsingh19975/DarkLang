@@ -99,7 +99,12 @@ impl TargetSpec {
                 return levels;
             }
         }
-        crate::cache::generic(self.cache_line_bytes())
+        crate::cache::for_target(
+            self.triple.arch,
+            self.triple.os,
+            self.vec_ext,
+            self.cache_line_bytes(),
+        )
     }
 
     /// The bytes of the closest data cache, 0 when there is none: what a tile of a loop nest should fit in.

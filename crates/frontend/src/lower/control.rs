@@ -18,6 +18,7 @@ pub(crate) struct Targets {
     pub(super) next: Block,
     pub(super) exit: Block,
     pub(super) value: bool,
+    pub(super) dst_ptr: Option<Value>,
 }
 
 /// A counted loop's parts.
@@ -370,21 +371,44 @@ impl<'a> FnCx<'a> {
         let var_ir = self.ir(lw, at, var_ty)?.ok_or_else(|| self.not_yet(at, "a counter of no run-time value"))?;
         let index = b.index();
         let step = i64::try_from(c.step).ok().filter(|s| *s > 0).ok_or_else(|| self.not_yet(at, "a loop counting by other than a positive step"))?;
-        let affine = (self.top || self.affine_depth > 0) && self.affine_operand(c.start, false) && self.affine_operand(c.end, c.inclusive);
-        // the bounds as `index`, read once before the loop
-        let start = self.bound(lw, b, source, c.start, signed)?;
-        let mut end = self.bound(lw, b, source, c.end, signed)?;
+        let affine = (self.top || self.affine_depth > 0)
+            && self.affine_operand(c.start, false)
+            && self.affine_operand(c.end, c.inclusive);
+        // the bounds as `index`, read once before the loop (hoisted to `affine_preheader` when
+        // computing a top-level invariant bound of a nested `affine.for` so it stays a valid symbol).
+        let hoist_start = affine && !self.top && self.is_top_invariant(c.start);
+        let hoist_end = affine && !self.top && self.is_top_invariant(c.end);
+        let start = if hoist_start && let Some(pre) = self.affine_preheader {
+            b.in_before_tail(pre, |b| self.bound(lw, b, source, c.start, signed))?
+        } else {
+            self.bound(lw, b, source, c.start, signed)?
+        };
+        let mut end = if hoist_end && let Some(pre) = self.affine_preheader {
+            b.in_before_tail(pre, |b| self.bound(lw, b, source, c.end, signed))?
+        } else {
+            self.bound(lw, b, source, c.end, signed)?
+        };
         if c.inclusive {
             end = match end {
                 Bound::Const(v) => Bound::Const(v + 1),
                 Bound::Value(v) => {
-                    let one = b.const_index(1);
-                    Bound::Value(b.addi(v, one))
+                    if hoist_end && let Some(pre) = self.affine_preheader {
+                        b.in_before_tail(pre, |b| {
+                            let one = b.const_index(1);
+                            Bound::Value(b.addi(v, one))
+                        })
+                    } else {
+                        let one = b.const_index(1);
+                        Bound::Value(b.addi(v, one))
+                    }
                 }
             };
         }
         let mut failed: Option<String> = None;
-        let saved = (self.single_block, self.top);
+        let saved = (self.single_block, self.top, self.affine_preheader);
+        if affine && self.affine_depth == 0 {
+            self.affine_preheader = Some(b.current_block());
+        }
         (self.single_block, self.top) = (true, false);
         let mut run_body = |fx: &mut Self, b: &mut Builder, iv: Value| {
             let v = if var_ir == index { iv } else if signed { b.index_cast(iv, var_ir) } else { b.index_castui(iv, var_ir) };
@@ -411,15 +435,35 @@ impl<'a> FnCx<'a> {
                 Values::new()
             });
         }
-        (self.single_block, self.top) = saved;
+        (self.single_block, self.top, self.affine_preheader) = saved;
         failed.map_or(Ok(None), Err)
     }
 
+    /// True when `id` is a side-effect-free expression depending only on compile-time constants,
+    /// function parameters, or immutable locals defined before the outermost `affine.for`, so it
+    /// can be hoisted into `affine_preheader` as a valid MLIR affine symbol for nested `affine.for`s.
+    fn is_top_invariant(&self, id: CoreId) -> bool {
+        match &self.core.node(id).kind {
+            Kind::Int(_) | Kind::Const(CtValue::Int(_)) => true,
+            Kind::Fold(n) => matches!(self.fold_value(*n), Ok(CtValue::Int(_))),
+            Kind::Param(p) => {
+                // Only value-passed params (no memory load needed to read).
+                !self.param_by_ptr(*p)
+            }
+            Kind::Local(l) => self.top_locals.contains(l),
+            Kind::ArrayElem { base, .. } => self.is_top_invariant(*base),
+            _ => false,
+        }
+    }
+
     /// Whether a bound can be an `affine.for` operand. At the function's top level any value can: it is read there, before
-    /// the loop, so it is a valid symbol. Inside an affine loop: a constant, or an enclosing affine loop's counter (a valid
-    /// dimension) when it needs no `+ 1`.
+    /// the loop, so it is a valid symbol. Inside an affine loop: a constant, any top-level invariant expression (hoisted
+    /// into `affine_preheader` as a valid symbol), or an enclosing affine loop's counter (a valid dimension) when it needs no `+ 1`.
     fn affine_operand(&self, id: CoreId, plus_one: bool) -> bool {
         if self.top {
+            return true;
+        }
+        if self.affine_preheader.is_some() && self.is_top_invariant(id) {
             return true;
         }
         match &self.core.node(id).kind {
@@ -552,7 +596,7 @@ impl<'a> FnCx<'a> {
         if !b.is_terminated() {
             b.cond_br(go, (body_block, &[]), (exit, &[]));
         }
-        self.loops.insert(id, Targets { next: latch, exit, value: !results.is_empty() });
+        self.loops.insert(id, Targets { next: latch, exit, value: !results.is_empty(), dst_ptr: None });
         b.at(body_block);
         self.lower(lw, b, source, body)?;
         if !b.is_terminated() {
@@ -617,13 +661,590 @@ impl<'a> FnCx<'a> {
             return failed.map_or(Ok(out.iter().next().copied()), Err);
         }
         let exit = b.block(&results);
-        self.loops.insert(id, Targets { next: exit, exit, value: !results.is_empty() });
-        let v = self.lower(lw, b, source, body)?;
-        if !b.is_terminated() {
-            let values: SmallVec<[Value; 1]> = if results.is_empty() { SmallVec::new() } else { v.into_iter().collect() };
-            b.br(exit, &values);
+        self.loops.insert(id, Targets { next: exit, exit, value: !results.is_empty(), dst_ptr: None });
+        if !self.try_lower_switch(lw, b, source, at, id, body, exit)? {
+            let v = self.lower(lw, b, source, body)?;
+            if !b.is_terminated() {
+                let values: SmallVec<[Value; 1]> = if results.is_empty() { SmallVec::new() } else { v.into_iter().collect() };
+                b.br(exit, &values);
+            }
         }
         b.at(exit);
         Ok((!results.is_empty()).then(|| b.block_arg(exit, 0)))
+    }
+
+    /// Result Location Semantics (RLS) for `Kind::Scope` (`match` / labeled block): lowers every
+    /// `Break { to: id, value }` directly into `dst_ptr` (using `cf.switch` when applicable).
+    pub(super) fn scope_into(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        id: LoopId,
+        body: CoreId,
+        dst_ptr: Value,
+    ) -> Result<(), String> {
+        if self.single_block {
+            let mut failed = None;
+            let saved = (self.single_block, self.top);
+            (self.single_block, self.top) = (false, false);
+            b.execute_region(&[], |b| {
+                if let Err(e) = self.scope_into(lw, b, source, at, id, body, dst_ptr) {
+                    failed = Some(e);
+                }
+                Values::new()
+            });
+            (self.single_block, self.top) = saved;
+            return failed.map_or(Ok(()), Err);
+        }
+        let exit = b.block(&[]);
+        self.loops.insert(id, Targets { next: exit, exit, value: false, dst_ptr: Some(dst_ptr) });
+        if !self.try_lower_switch(lw, b, source, at, id, body, exit)? {
+            let _ = self.lower(lw, b, source, body)?;
+            if !b.is_terminated() {
+                b.br(exit, &[]);
+            }
+        }
+        b.at(exit);
+        Ok(())
+    }
+
+    /// Detects a desugared `match` block of `>= 3` arms testing the same integer or enum-tag scrutinee
+    /// against distinct constants (without guards) and emits a single `cf.switch` dispatch table.
+    fn try_lower_switch(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        scope_id: LoopId,
+        body: CoreId,
+        exit: Block,
+    ) -> Result<bool, String> {
+        let Kind::Block { stmts, value: None } = self.core.node(body).kind else {
+            return Ok(false);
+        };
+        let items = self.core.items(stmts);
+        if items.len() < 3 {
+            return Ok(false);
+        }
+        if items.len() >= 5 && self.try_lower_string_switch(lw, b, source, at, scope_id, items, exit)? {
+            return Ok(true);
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum SwitchVar {
+            Local(LocalId),
+            Param(u16),
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum SwitchSubject {
+            Int(SwitchVar, TypeId),
+            Enum(SwitchVar, TypeId),
+        }
+
+        let switch_var = |core: &crate::desugar::core::Body, id: CoreId| -> Option<SwitchVar> {
+            match core.node(id).kind {
+                Kind::Local(l) => Some(SwitchVar::Local(l)),
+                Kind::Param(i) => Some(SwitchVar::Param(i)),
+                _ => None,
+            }
+        };
+
+        // Helper: verifies an arm unconditionally exits `scope_id` (no guard that could fall through).
+        fn arm_is_unguarded(core: &crate::desugar::core::Body, id: CoreId, scope_id: LoopId) -> bool {
+            match &core.node(id).kind {
+                Kind::Break { to, .. } => *to == scope_id,
+                Kind::Unreachable => true,
+                Kind::Block { stmts, value: None } => {
+                    let s = core.items(*stmts);
+                    s.last().is_some_and(|&last| arm_is_unguarded(core, last, scope_id))
+                }
+                _ => false,
+            }
+        }
+
+        // Extract `(subject, case_value)` from a simple equality or `Kind::Is` test on a local/param.
+        let mut subject: Option<(SwitchSubject, CoreId)> = None;
+        let mut arm_cases: SmallVec<[(SmallVec<[i128; 2]>, CoreId); 8]> = SmallVec::new();
+        let mut seen_vals: SmallVec<[i128; 16]> = SmallVec::new();
+
+        for &stmt in &items[..items.len() - 1] {
+            let Kind::If { cond, then, otherwise: None } = self.core.node(stmt).kind else {
+                return Ok(false);
+            };
+            if !arm_is_unguarded(self.core, then, scope_id) {
+                return Ok(false);
+            }
+            let mut keys: SmallVec<[i128; 2]> = SmallVec::new();
+            match &self.core.node(cond).kind {
+                Kind::Compare { op: crate::desugar::core::Cmp::Eq, a, b: rhs } => {
+                    let pair = match (switch_var(self.core, *a), &self.core.node(*rhs).kind, &self.core.node(*a).kind, switch_var(self.core, *rhs)) {
+                        (Some(v), Kind::Int(k), _, _) => Some((v, *a, *k)),
+                        (_, _, Kind::Int(k), Some(v)) => Some((v, *rhs, *k)),
+                        _ => None,
+                    };
+                    let Some((v, v_node, k)) = pair else {
+                        return Ok(false);
+                    };
+                    let vty = self.concrete(self.core.node(v_node).ty);
+                    let is_switch_int = match self.s.types.get(vty) {
+                        Type::Int { bits, lanes: 1, .. } => *bits <= 64,
+                        Type::Index { .. } => true,
+                        Type::Within { base, .. } => matches!(
+                            self.s.types.get(*base),
+                            Type::Int { bits, lanes: 1, .. } if *bits <= 64
+                        ) || matches!(self.s.types.get(*base), Type::Index { .. }),
+                        _ => false,
+                    };
+                    if !is_switch_int {
+                        return Ok(false);
+                    }
+                    let subj = SwitchSubject::Int(v, vty);
+                    match subject {
+                        None => subject = Some((subj, v_node)),
+                        Some((prev, _)) if prev != subj => return Ok(false),
+                        _ => {}
+                    }
+                    if !seen_vals.contains(&k) {
+                        seen_vals.push(k);
+                        keys.push(k);
+                    }
+                }
+                Kind::Is { value, index } => {
+                    let Some(v) = switch_var(self.core, *value) else {
+                        return Ok(false);
+                    };
+                    let ety = self.concrete(self.core.node(*value).ty);
+                    let subj = SwitchSubject::Enum(v, ety);
+                    match subject {
+                        None => subject = Some((subj, *value)),
+                        Some((prev, _)) if prev != subj => return Ok(false),
+                        _ => {}
+                    }
+                    let tag = self.tag_value(at, ety, *index)?;
+                    if !seen_vals.contains(&tag) {
+                        seen_vals.push(tag);
+                        keys.push(tag);
+                    }
+                }
+                _ => return Ok(false),
+            }
+            if !keys.is_empty() {
+                arm_cases.push((keys, then));
+            }
+        }
+
+        let Some((subj, subj_node)) = subject else {
+            return Ok(false);
+        };
+        if arm_cases.len() < 2 {
+            return Ok(false);
+        }
+
+        let raw_flag = match subj {
+            SwitchSubject::Int(_, _) => {
+                let Some(v) = self.lower(lw, b, source, subj_node)? else {
+                    return Ok(false);
+                };
+                v
+            }
+            SwitchSubject::Enum(_, ety) => {
+                let Some(tag) = self.extract_enum_tag_for_switch(lw, b, source, at, subj_node, ety)? else {
+                    return Ok(false);
+                };
+                tag
+            }
+        };
+
+        // MLIR `cf.switch` requires a signless integer type (not `index`).
+        let flag = if matches!(
+            self.s.vm.context().get_type(raw_flag.ty().ir().base()),
+            Some(dark_lang_dil::parser::ir::types::Type::Index)
+        ) {
+            let word = Ty::from_ir(
+                self.s
+                    .vm
+                    .context()
+                    .intern_type(dark_lang_dil::parser::ir::types::Type::Integer(self.s.rules.pointer_width)),
+            );
+            b.op("arith.index_cast")
+                .operand(raw_flag)
+                .result(word)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .unwrap_or(Value::POISON)
+        } else {
+            raw_flag
+        };
+
+        let default_stmt = items[items.len() - 1];
+        let default_blk = b.block(&[]);
+        let mut arm_blocks: SmallVec<[(Block, CoreId); 8]> = SmallVec::with_capacity(arm_cases.len());
+        let mut switch_cases: SmallVec<[(i128, Block, &[Value]); 16]> = SmallVec::with_capacity(seen_vals.len());
+        for (keys, then) in arm_cases {
+            let blk = b.block(&[]);
+            for k in keys {
+                switch_cases.push((k, blk, &[]));
+            }
+            arm_blocks.push((blk, then));
+        }
+
+        b.switch(flag, (default_blk, &[]), &switch_cases);
+        let targets = self.loops.get(&scope_id).copied();
+        for (blk, then) in arm_blocks {
+            b.at(blk);
+            let _ = self.lower(lw, b, source, then)?;
+            if !b.is_terminated() && targets.is_some_and(|t| !t.value) {
+                b.br(exit, &[]);
+            }
+        }
+        b.at(default_blk);
+        let _ = self.lower(lw, b, source, default_stmt)?;
+        if !b.is_terminated() && targets.is_some_and(|t| !t.value) {
+            b.br(exit, &[]);
+        }
+        Ok(true)
+    }
+
+    /// Compares a lowered `str` (`memref<?xi8>`) against a compile-time byte literal `lit` inline.
+    pub(super) fn emit_str_eq_const(&self, b: &mut Builder, sval: Value, lit: &[u8]) -> Value {
+        let idx_ty = Ty::from_ir(self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Index));
+        let i8_ty = Ty::from_ir(self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Integer(8)));
+        let i1_ty = Ty::from_ir(self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Integer(1)));
+        let zero = b.const_index(0);
+        let len = b
+            .op("memref.dim")
+            .operand(sval)
+            .operand(zero)
+            .result(idx_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .unwrap_or(Value::POISON);
+        let expected_len = b.const_index(lit.len() as i64);
+        let len_eq = b.cmpi(IntPredicate::Eq, len, expected_len);
+        if lit.is_empty() {
+            return len_eq;
+        }
+        let check_blk = b.block(&[]);
+        let done_blk = b.block(&[i1_ty]);
+        let false_val = b.const_bool(false);
+        b.cond_br(len_eq, (check_blk, &[]), (done_blk, &[false_val]));
+
+        b.at(check_blk);
+        let mut all_eq = b.const_bool(true);
+        for (i, &byte) in lit.iter().enumerate() {
+            let idx = b.const_index(i as i64);
+            let loaded = b
+                .op("memref.load")
+                .operand(sval)
+                .operand(idx)
+                .result(i8_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .unwrap_or(Value::POISON);
+            let expected = b.const_int(i8_ty, i64::from(byte as i8));
+            let eq = b.cmpi(IntPredicate::Eq, loaded, expected);
+            all_eq = if i == 0 { eq } else { b.andi(all_eq, eq) };
+        }
+        b.br(done_blk, &[all_eq]);
+        b.at(done_blk);
+        b.block_arg(done_blk, 0)
+    }
+
+    /// Emits an inline verification that `sval` (already known to have length `lit.len()` and byte
+    /// `checked_pos` equal to `lit[checked_pos]`) equals `lit`, branching to `on_match` or `on_miss`.
+    fn emit_str_bytes_verify(
+        &self,
+        b: &mut Builder,
+        sval: Value,
+        lit: &[u8],
+        checked_pos: Option<usize>,
+        on_match: Block,
+        on_miss: Block,
+    ) {
+        let i8_ty = Ty::from_ir(self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Integer(8)));
+        let mut acc: Option<Value> = None;
+        for (i, &byte) in lit.iter().enumerate() {
+            if Some(i) == checked_pos {
+                continue;
+            }
+            let idx = b.const_index(i as i64);
+            let loaded = b
+                .op("memref.load")
+                .operand(sval)
+                .operand(idx)
+                .result(i8_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .unwrap_or(Value::POISON);
+            let expected = b.const_int(i8_ty, i64::from(byte as i8));
+            let eq = b.cmpi(IntPredicate::Eq, loaded, expected);
+            acc = Some(match acc {
+                None => eq,
+                Some(prev) => b.andi(prev, eq),
+            });
+        }
+        match acc {
+            None => b.br(on_match, &[]),
+            Some(cond) => b.cond_br(cond, (on_match, &[]), (on_miss, &[])),
+        }
+    }
+
+    /// Compile-time O(1) length + optimal distinguishing-byte dispatch for multi-arm (`>= 4`)
+    /// constant `str` `match` statements:
+    ///
+    /// 1. `cf.switch %len : i64` jumps directly to the length bucket.
+    /// 2. Inside each length bucket with `>= 2` strings of length `L > 0`, picks the byte position
+    ///    `pos in 0..L` maximizing unique byte values and emits a nested `cf.switch %byte_at_pos : i8`.
+    /// 3. At each leaf, verifies only the remaining unchecked bytes inline before branching to the
+    ///    arm body (or `default_blk` on mismatch).
+    fn try_lower_string_switch(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        _at: NodeId,
+        scope_id: LoopId,
+        items: &[CoreId],
+        exit: Block,
+    ) -> Result<bool, String> {
+        use std::collections::BTreeMap;
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum StrVar {
+            Local(LocalId),
+            Param(u16),
+        }
+
+        let str_var = |core: &crate::desugar::core::Body, id: CoreId| -> Option<StrVar> {
+            match core.node(id).kind {
+                Kind::Local(l) => Some(StrVar::Local(l)),
+                Kind::Param(i) => Some(StrVar::Param(i)),
+                _ => None,
+            }
+        };
+
+        fn arm_is_unguarded(core: &crate::desugar::core::Body, id: CoreId, scope_id: LoopId) -> bool {
+            match &core.node(id).kind {
+                Kind::Break { to, .. } => *to == scope_id,
+                Kind::Unreachable => true,
+                Kind::Block { stmts, value: None } => {
+                    let s = core.items(*stmts);
+                    s.last().is_some_and(|&last| arm_is_unguarded(core, last, scope_id))
+                }
+                _ => false,
+            }
+        }
+
+        let mut subject: Option<(StrVar, CoreId)> = None;
+        let mut seen_lits: Vec<std::sync::Arc<[u8]>> = Vec::new();
+        // Group by byte length: len -> Vec<(lit_bytes, arm_body_core_id)>
+        let mut by_len: BTreeMap<usize, Vec<(std::sync::Arc<[u8]>, CoreId)>> = BTreeMap::new();
+        let mut arm_count = 0usize;
+
+        for &stmt in &items[..items.len() - 1] {
+            let Kind::If { cond, then, otherwise: None } = self.core.node(stmt).kind else {
+                return Ok(false);
+            };
+            if !arm_is_unguarded(self.core, then, scope_id) {
+                return Ok(false);
+            }
+            let Kind::Compare { op: crate::desugar::core::Cmp::Eq, a, b: rhs } =
+                &self.core.node(cond).kind
+            else {
+                return Ok(false);
+            };
+            let pair = match (
+                str_var(self.core, *a),
+                &self.core.node(*rhs).kind,
+                &self.core.node(*a).kind,
+                str_var(self.core, *rhs),
+            ) {
+                (Some(v), Kind::Bytes(lit), _, _) => Some((v, *a, lit.clone())),
+                (_, _, Kind::Bytes(lit), Some(v)) => Some((v, *rhs, lit.clone())),
+                _ => None,
+            };
+            let Some((v, v_node, lit)) = pair else {
+                return Ok(false);
+            };
+            match subject {
+                None => subject = Some((v, v_node)),
+                Some((prev, _)) if prev != v => return Ok(false),
+                _ => {}
+            }
+            if !seen_lits.iter().any(|s| s.as_ref() == lit.as_ref()) {
+                seen_lits.push(lit.clone());
+                by_len.entry(lit.len()).or_default().push((lit, then));
+                arm_count += 1;
+            }
+        }
+
+        if arm_count < 4 {
+            return Ok(false);
+        }
+        let Some((_, subj_node)) = subject else {
+            return Ok(false);
+        };
+        let Some(sval) = self.lower(lw, b, source, subj_node)? else {
+            return Ok(false);
+        };
+        if !matches!(
+            self.s.vm.context().get_type(sval.ty().ir().base()),
+            Some(dark_lang_dil::parser::ir::types::Type::Memref { .. })
+        ) {
+            return Ok(false);
+        }
+
+        let idx_ty = Ty::from_ir(self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Index));
+        let word_ty = Ty::from_ir(
+            self.s
+                .vm
+                .context()
+                .intern_type(dark_lang_dil::parser::ir::types::Type::Integer(
+                    self.s.rules.pointer_width,
+                )),
+        );
+        let i8_ty = Ty::from_ir(self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Integer(8)));
+        let zero = b.const_index(0);
+        let raw_len = b
+            .op("memref.dim")
+            .operand(sval)
+            .operand(zero)
+            .result(idx_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .unwrap_or(Value::POISON);
+        let len_int = b
+            .op("arith.index_cast")
+            .operand(raw_len)
+            .result(word_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .unwrap_or(Value::POISON);
+
+        let default_stmt = items[items.len() - 1];
+        let default_blk = b.block(&[]);
+        let targets = self.loops.get(&scope_id).copied();
+
+        // Create one top-level dispatch block per distinct string length.
+        let mut len_cases: SmallVec<[(i128, Block, &[Value]); 16]> = SmallVec::new();
+        let mut bucket_blocks: Vec<(usize, Block, Vec<(std::sync::Arc<[u8]>, CoreId)>)> = Vec::new();
+        for (len, entries) in by_len {
+            let blk = b.block(&[]);
+            len_cases.push((len as i128, blk, &[]));
+            bucket_blocks.push((len, blk, entries));
+        }
+
+        b.switch(len_int, (default_blk, &[]), &len_cases);
+
+        // Emit each length bucket.
+        let mut pending_arms: Vec<(Block, CoreId)> = Vec::new();
+        for (len, blk, entries) in bucket_blocks {
+            b.at(blk);
+            if len == 0 {
+                let arm_blk = b.block(&[]);
+                b.br(arm_blk, &[]);
+                pending_arms.push((arm_blk, entries[0].1));
+                continue;
+            }
+            if entries.len() == 1 {
+                let arm_blk = b.block(&[]);
+                self.emit_str_bytes_verify(b, sval, &entries[0].0, None, arm_blk, default_blk);
+                pending_arms.push((arm_blk, entries[0].1));
+                continue;
+            }
+            // Pick optimal distinguishing byte position `pos in 0..len` maximizing distinct byte count!
+            let mut best_pos = 0usize;
+            let mut best_distinct = 0usize;
+            for pos in 0..len {
+                let mut seen = [false; 256];
+                let mut distinct = 0usize;
+                for (lit, _) in &entries {
+                    let byte = lit[pos] as usize;
+                    if !seen[byte] {
+                        seen[byte] = true;
+                        distinct += 1;
+                    }
+                }
+                if distinct > best_distinct {
+                    best_distinct = distinct;
+                    best_pos = pos;
+                    if distinct == entries.len() {
+                        break; // perfect hash on a single byte!
+                    }
+                }
+            }
+            let pos_val = b.const_index(best_pos as i64);
+            let ch = b
+                .op("memref.load")
+                .operand(sval)
+                .operand(pos_val)
+                .result(i8_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .unwrap_or(Value::POISON);
+
+            let mut by_byte: BTreeMap<i8, Vec<(std::sync::Arc<[u8]>, CoreId)>> = BTreeMap::new();
+            for (lit, arm) in entries {
+                by_byte.entry(lit[best_pos] as i8).or_default().push((lit, arm));
+            }
+            let mut byte_cases: SmallVec<[(i128, Block, &[Value]); 16]> = SmallVec::new();
+            let mut sub_blocks: Vec<(Block, Vec<(std::sync::Arc<[u8]>, CoreId)>)> = Vec::new();
+            for (byte_val, sub_entries) in by_byte {
+                let sblk = b.block(&[]);
+                byte_cases.push((i128::from(byte_val), sblk, &[]));
+                sub_blocks.push((sblk, sub_entries));
+            }
+            b.switch(ch, (default_blk, &[]), &byte_cases);
+
+            for (sblk, sub_entries) in sub_blocks {
+                b.at(sblk);
+                for (idx, (lit, arm)) in sub_entries.iter().enumerate() {
+                    let arm_blk = b.block(&[]);
+                    let next_miss = if idx + 1 < sub_entries.len() {
+                        b.block(&[])
+                    } else {
+                        default_blk
+                    };
+                    self.emit_str_bytes_verify(b, sval, lit, Some(best_pos), arm_blk, next_miss);
+                    pending_arms.push((arm_blk, *arm));
+                    if idx + 1 < sub_entries.len() {
+                        b.at(next_miss);
+                    }
+                }
+            }
+        }
+
+        // Lower all arm bodies and default arm.
+        for (arm_blk, then) in pending_arms {
+            b.at(arm_blk);
+            let _ = self.lower(lw, b, source, then)?;
+            if !b.is_terminated() && targets.is_some_and(|t| !t.value) {
+                b.br(exit, &[]);
+            }
+        }
+        b.at(default_blk);
+        let _ = self.lower(lw, b, source, default_stmt)?;
+        if !b.is_terminated() && targets.is_some_and(|t| !t.value) {
+            b.br(exit, &[]);
+        }
+        Ok(true)
     }
 }

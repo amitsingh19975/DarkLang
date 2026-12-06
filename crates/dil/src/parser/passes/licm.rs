@@ -35,12 +35,37 @@ use crate::parser::{
     rewrite::Matchers,
 };
 
-#[derive(Clone, Copy, Default)]
-pub struct LicmPass;
+#[derive(Clone, Copy)]
+pub struct LicmPass {
+    /// Whether to lower loop-invariant `dyn.call` vtable lookups into `llvm.getelementptr` +
+    /// `llvm.load` + `func.call_indirect`. Disabled for `licm-early` (before `compact-vtables`
+    /// and `speculate-devirt-loops`) so structured `dyn.call` ops remain visible to devirtualization.
+    pub hoist_dyn_calls: bool,
+}
+
+impl Default for LicmPass {
+    fn default() -> Self {
+        Self {
+            hoist_dyn_calls: true,
+        }
+    }
+}
+
+impl LicmPass {
+    pub fn without_dyn_hoist() -> Self {
+        Self {
+            hoist_dyn_calls: false,
+        }
+    }
+}
 
 impl Pass for LicmPass {
     fn name(&self) -> &'static str {
-        "licm"
+        if self.hoist_dyn_calls {
+            "licm"
+        } else {
+            "licm-early"
+        }
     }
 
     fn effect(&self) -> Effect {
@@ -84,7 +109,7 @@ impl Pass for LicmPass {
         let mut moved = 0u64;
         for l in loops {
             if ed.module().ops.contains(l) {
-                moved += hoist(&mut ed, ctx, l, &modes, &pure);
+                moved += hoist(&mut ed, ctx, l, &modes, &pure, self.hoist_dyn_calls);
             }
         }
         cx.stat("hoisted", moved);
@@ -355,6 +380,7 @@ fn hoist(
     l: OpId,
     modes: &AHashMap<IdentifierId, Vec<Option<&'static str>>>,
     pure: &ahash::AHashSet<IdentifierId>,
+    hoist_dyn_calls: bool,
 ) -> u64 {
     let Some(&region) = ed.module().op(l).regions.first() else {
         return 0;
@@ -394,7 +420,11 @@ fn hoist(
     }
     moved
         + hoist_buffers(ed, ctx, l, body, &roots, modes)
-        + hoist_dyn_lookups(ed, ctx, l, body)
+        + if hoist_dyn_calls {
+            hoist_dyn_lookups(ed, ctx, l, body)
+        } else {
+            0
+        }
         + hoist_bounds_asserts(ed, ctx, l, body, pure)
 }
 

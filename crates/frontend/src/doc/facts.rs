@@ -1,6 +1,6 @@
 //! Auto-surfaced compiler facts for documented items (`frontend-docs.md` §4).
 //!
-//! Combines structural metadata the compiler already knows (visibility, `fn.pure`, `@noexit`,
+//! Combines structural metadata the compiler already knows (visibility, `@pure`, `@noexit`,
 //! `@export`, `@extern`, calling conventions, `Layout` size/alignment, trait conformances, and
 //! `fn.syntax` usage lines) so documentation never drifts from the actual code.
 
@@ -80,10 +80,6 @@ pub fn extract_facts(session: &Session, entity: EntityId) -> CompilerFacts {
 
     if let EntityKind::Function(flavour) = e.kind {
         facts.flavour = Some(flavour);
-        if flavour == Flavour::Pure {
-            facts.pure = true;
-            facts.noexit = true;
-        }
         if flavour == Flavour::Syntax
             && let Some(name_id) = e.name
         {
@@ -115,6 +111,10 @@ pub fn extract_facts(session: &Session, entity: EntityId) -> CompilerFacts {
 
     // Enrich with folded `Header` if `EntityStage::Header` has completed.
     if let Some(Header::Function(fn_hdr)) = session.entities.header(entity) {
+        if fn_hdr.pure {
+            facts.pure = true;
+            facts.noexit = true;
+        }
         if fn_hdr.noexit {
             facts.noexit = true;
         }

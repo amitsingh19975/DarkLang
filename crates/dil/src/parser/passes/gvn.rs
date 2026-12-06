@@ -173,12 +173,18 @@ impl Pass for GvnPass {
         for _ in 0..ROUNDS {
             let before = (merged, simplified, arguments, loads, stores, hoisted);
             for &r in &regions {
+                if !ed.module().regions.contains(r) {
+                    continue;
+                }
                 hoisted += hoist_constants(&mut ed, r);
             }
             // one for the round: the tables of a `DominanceInfo` are as big as the module, so one for each function is quadratic in the number of them (a region's trees and
             // positions are its own, and what is changed in one is not read in another)
             let dom = DominanceInfo::default();
             for &r in &regions {
+                if !ed.module().regions.contains(r) {
+                    continue;
+                }
                 arguments += trivial_arguments(&mut ed, &dom, r);
                 let (m, s) = number(&mut ed, ctx, &dom, r);
                 merged += m;

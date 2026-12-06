@@ -98,6 +98,9 @@ pub struct CheckExtras {
     variadic_calls: SmallVec<[(NodeId, crate::check::side::VariadicCall); 2]>,
     expansions: SmallVec<[(NodeId, crate::check::side::ExpandedCode); 2]>,
     closure_flags: SmallVec<[(NodeId, u8); 2]>,
+    curried_bodies: SmallVec<[(NodeId, crate::ids::TypeId); 2]>,
+    hole_indices: SmallVec<[(NodeId, u16); 4]>,
+    partial_calls: SmallVec<[(NodeId, crate::check::side::PartialCallPlan); 2]>,
     problems: Vec<(TokenIndex, Problem)>,
     foreign: Vec<Located>,
 }
@@ -262,7 +265,7 @@ impl ParallelDriver for Session {
                 let ent = self.entities.get(t.entity);
                 match ent.kind {
                     EntityKind::Function(
-                        Flavour::Plain | Flavour::Op | Flavour::Pure | Flavour::Suffix | Flavour::Prefix,
+                        Flavour::Plain | Flavour::Op | Flavour::Suffix | Flavour::Prefix,
                     ) => {
                         let tree = self.sources.tree(ent.file);
                         let func = tree.child(ent.node, 3);
@@ -588,7 +591,7 @@ impl ParallelDriver for Session {
             TaskOut::CheckDirect { entity, file, extras_idx } => {
                 if extras_idx != u32::MAX {
                     let scratch = scratch.expect("check scratch");
-                    let CheckExtras { iterations, known, keypaths, dyn_ops, variadic_calls, mut expansions, closure_flags, mut problems, foreign } = scratch.check_extras
+                    let CheckExtras { iterations, known, keypaths, dyn_ops, variadic_calls, mut expansions, closure_flags, curried_bodies, hole_indices, partial_calls, mut problems, foreign } = scratch.check_extras
                         [extras_idx as usize]
                         .take()
                         .expect("check extras slab entry");
@@ -602,6 +605,9 @@ impl ParallelDriver for Session {
                         || !variadic_calls.is_empty()
                         || !expansions.is_empty()
                         || !closure_flags.is_empty()
+                        || !curried_bodies.is_empty()
+                        || !hole_indices.is_empty()
+                        || !partial_calls.is_empty()
                     {
                         let dst = self.sides.get_mut(&file).expect("pre-allocated side");
                         if !iterations.is_empty() {
@@ -624,6 +630,15 @@ impl ParallelDriver for Session {
                         }
                         if !closure_flags.is_empty() {
                             dst.extend_closure_flags(closure_flags);
+                        }
+                        if !curried_bodies.is_empty() {
+                            dst.extend_curried_bodies(curried_bodies);
+                        }
+                        if !hole_indices.is_empty() {
+                            dst.extend_hole_indices(hole_indices);
+                        }
+                        if !partial_calls.is_empty() {
+                            dst.extend_partial_calls(partial_calls);
                         }
                     }
                     if !problems.is_empty() {
@@ -649,7 +664,7 @@ impl ParallelDriver for Session {
                     scratch.slab.merge_range_into(slab_offset, base, len, has_jumps, dst);
                 }
                 if extras_idx != u32::MAX {
-                    let CheckExtras { iterations, known, keypaths, dyn_ops, variadic_calls, mut expansions, closure_flags, mut problems, foreign } = scratch.check_extras
+                    let CheckExtras { iterations, known, keypaths, dyn_ops, variadic_calls, mut expansions, closure_flags, curried_bodies, hole_indices, partial_calls, mut problems, foreign } = scratch.check_extras
                         [extras_idx as usize]
                         .take()
                         .expect("check extras slab entry");
@@ -681,6 +696,15 @@ impl ParallelDriver for Session {
                     }
                     if !closure_flags.is_empty() {
                         dst.extend_closure_flags(closure_flags);
+                    }
+                    if !curried_bodies.is_empty() {
+                        dst.extend_curried_bodies(curried_bodies);
+                    }
+                    if !hole_indices.is_empty() {
+                        dst.extend_hole_indices(hole_indices);
+                    }
+                    if !partial_calls.is_empty() {
+                        dst.extend_partial_calls(partial_calls);
                     }
                     if !problems.is_empty() {
                         problems.sort_by_key(|(at, _)| at.index());
@@ -841,7 +865,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
     let body = if comptime {
         Some(entity.node)
     } else {
-        matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Op | Flavour::Pure | Flavour::Suffix | Flavour::Prefix) | EntityKind::Instance)
+        matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Op | Flavour::Suffix | Flavour::Prefix) | EntityKind::Instance)
             .then(|| tree.child(func, 4))
             .filter(|&b| matches!(tree.kind(b), NodeKind::Block | NodeKind::ExprBody))
     };
@@ -974,6 +998,9 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         || !side.variadic_calls.is_empty()
         || !side.expansions.is_empty()
         || !side.closure_flags.is_empty()
+        || !side.curried_bodies.is_empty()
+        || !side.hole_indices.is_empty()
+        || !side.partial_calls.is_empty()
         || !problems.is_empty()
         || !foreign.is_empty();
     let extras_idx = if has_extras {
@@ -987,6 +1014,10 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         let expansions: SmallVec<[(NodeId, crate::check::side::ExpandedCode); 2]> =
             side.expansions.drain(..).collect();
         let closure_flags: SmallVec<[(NodeId, u8); 2]> = side.closure_flags.drain(..).collect();
+        let curried_bodies: SmallVec<[(NodeId, crate::ids::TypeId); 2]> = side.curried_bodies.drain(..).collect();
+        let hole_indices: SmallVec<[(NodeId, u16); 4]> = side.hole_indices.drain(..).collect();
+        let partial_calls: SmallVec<[(NodeId, crate::check::side::PartialCallPlan); 2]> =
+            side.partial_calls.drain(..).collect();
         let idx = scratch.check_extras.len() as u32;
         scratch.check_extras.push(Some(CheckExtras {
             iterations,
@@ -996,6 +1027,9 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
             variadic_calls,
             expansions,
             closure_flags,
+            curried_bodies,
+            hole_indices,
+            partial_calls,
             problems,
             foreign,
         }));

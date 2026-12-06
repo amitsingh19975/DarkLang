@@ -94,6 +94,7 @@ impl<'a> FnCx<'a> {
     /// The slots of the locals assigned after they are declared (and the counters of loops that are `cf` blocks), and
     /// enum payload scratch slots, made at the function's start so a loop allocates nothing.
     pub(super) fn slots(&mut self, lw: &mut Lowerer, b: &mut Builder) -> Result<(), String> {
+        self.entry_block = Some(b.current_block());
         let core = self.core;
         let mut need: SmallVec<[bool; 16]> = core.locals.iter().map(|l| l.assigned).collect();
         let mut need_ptr: SmallVec<[bool; 16]> = core
@@ -461,17 +462,7 @@ impl<'a> FnCx<'a> {
                     b.extui(idx_val, b.i64())
                 };
                 let ptr_ty = b.ptr();
-                let one = b.const_int(b.i64(), 1);
-                let slot = b
-                    .op("llvm.alloca")
-                    .operand(one)
-                    .attr("elem_type", Attr::ty(arr_ir))
-                    .result(ptr_ty)
-                    .build()
-                    .iter()
-                    .next()
-                    .copied()
-                    .ok_or_else(|| self.not_yet(at, "array index scratch slot"))?;
+                let slot = self.alloc_local_ptr(b, arr_ir)?;
                 b.op("llvm.store").operand(arr_val).operand(slot).build();
                 let elem_ptr = b
                     .op("llvm.getelementptr")
@@ -504,17 +495,7 @@ impl<'a> FnCx<'a> {
                         let arr_val = self
                             .lower(lw, b, source, *arr_id)?
                             .ok_or_else(|| self.not_yet(at, "a variadic array of no run-time value"))?;
-                        let one = b.const_int(b.i64(), 1);
-                        let slot = b
-                            .op("llvm.alloca")
-                            .operand(one)
-                            .attr("elem_type", Attr::ty(arr_ir))
-                            .result(ptr_ty)
-                            .build()
-                            .iter()
-                            .next()
-                            .copied()
-                            .ok_or_else(|| self.not_yet(at, "variadic slice stack allocation"))?;
+                        let slot = self.alloc_local_ptr(b, arr_ir)?;
                         b.op("llvm.store").operand(arr_val).operand(slot).build();
                         slot
                     }
@@ -618,7 +599,12 @@ impl<'a> FnCx<'a> {
                     (Slot::Ptr(p, _), Some(v)) => {
                         b.op("llvm.store").operand(v).operand(p).build();
                     }
-                    (_, Some(v)) => self.slots[local.0 as usize] = Slot::Value(v),
+                    (_, Some(v)) => {
+                        self.slots[local.0 as usize] = Slot::Value(v);
+                        if self.top && !self.core.local(*local).assigned {
+                            self.top_locals.insert(*local);
+                        }
+                    }
                     _ => {}
                 }
                 Ok(None)
@@ -629,10 +615,11 @@ impl<'a> FnCx<'a> {
                 let is_some_fn_coerce = matches!(self.s.types.get(val_ty), Type::SomeFn { .. })
                     && matches!(self.s.types.get(place_ty), Type::Fn { .. });
                 // Result Location Semantics (RLS): write aggregates directly into non-aliasing
-                // `out`/`inout`/`Slot::Ptr` places (zero temporary aggregate & copy).
+                // `out`/`inout`/`Slot::Ptr` places (including field-projected places like `s.big = ...`).
                 if !is_some_fn_coerce
-                    && place.fields.is_empty()
-                    && place_ty == val_ty
+                    && (place.fields.is_empty() || !matches!(self.s.types.get(val_ty), Type::SomeFn { .. }))
+                    && (place.fields.is_empty() || place_ty != val_ty || true)
+                    && (!place.fields.is_empty() || place_ty == val_ty)
                     && self.place_is_ptr(place)
                     && self.can_lower_into(*value)
                     && !self.assign_may_alias(place, *value)
@@ -653,10 +640,30 @@ impl<'a> FnCx<'a> {
             }
             Kind::Scope { id, body } => self.scope(lw, b, source, at, ty, *id, *body),
             Kind::Element { base, index } => {
-                let value = self.lower(lw, b, source, *base)?.ok_or_else(|| self.not_yet(at, "a tuple of no run-time value"))?;
-                if self.ir(lw, at, ty)?.is_none() {
+                let Some(res_ir) = self.ir(lw, at, ty)? else {
+                    let _ = self.lower(lw, b, source, *base)?;
                     return Ok(None);
+                };
+                if self.can_expr_ptr(*base) {
+                    let bty = self.concrete(core.node(*base).ty);
+                    if let Ok(off) = crate::types::layout::Sizer::eager(self.s, self.stages)
+                        .keypath_byte_offset(bty, &[crate::comptime::value::KeyPathStep::TupleIndex(*index)])
+                    {
+                        let base_ptr = self.expr_ptr(lw, b, source, *base)?;
+                        let elem_ptr = self.gep_byte_offset(b, at, base_ptr, off)?;
+                        let loaded = b
+                            .op("llvm.load")
+                            .operand(elem_ptr)
+                            .result(res_ir)
+                            .build()
+                            .iter()
+                            .next()
+                            .copied()
+                            .unwrap_or(Value::POISON);
+                        return Ok(Some(loaded));
+                    }
                 }
+                let value = self.lower(lw, b, source, *base)?.ok_or_else(|| self.not_yet(at, "a tuple of no run-time value"))?;
                 Ok(Some(b.struct_extract(value, &tuple_field_name(*index))))
             }
             Kind::Variant { index, payload } => {
@@ -665,15 +672,45 @@ impl<'a> FnCx<'a> {
             }
             Kind::Is { value, index } => {
                 let ety = self.concrete(core.node(*value).ty);
+                if self.can_expr_ptr(*value) {
+                    let ptr = self.expr_ptr(lw, b, source, *value)?;
+                    if let Some(cmp) = self.is_variant_from_ptr(lw, b, at, ety, ptr, *index)? {
+                        return Ok(Some(cmp));
+                    }
+                }
                 let v = self.lower(lw, b, source, *value)?.ok_or_else(|| self.not_yet(at, "an enum of no run-time value"))?;
                 Ok(Some(self.is_variant(lw, b, at, ety, v, *index)?))
             }
             Kind::Payload { value, index, field } => {
                 let ety = self.concrete(core.node(*value).ty);
+                if self.can_expr_ptr(*value) {
+                    let ptr = self.expr_ptr(lw, b, source, *value)?;
+                    if let Some(loaded) = self.payload_from_ptr(lw, b, at, ety, ptr, *index, *field, ty)? {
+                        return Ok(Some(loaded));
+                    }
+                }
                 let v = self.lower(lw, b, source, *value)?.ok_or_else(|| self.not_yet(at, "an enum of no run-time value"))?;
                 self.payload(lw, b, at, ety, v, *index, *field, ty)
             }
             Kind::Compare { op, a, b: rhs } => {
+                // Constant string pattern equality (`s == "literal"` / `s is "literal"`):
+                // compare length and bytes directly on the `@repr(transparent)` `memref<?xi8>`!
+                if matches!(op, Cmp::Eq) {
+                    let str_pair = match (&core.node(*a).kind, &core.node(*rhs).kind) {
+                        (_, Kind::Bytes(lit)) => Some((*a, lit.clone())),
+                        (Kind::Bytes(lit), _) => Some((*rhs, lit.clone())),
+                        _ => None,
+                    };
+                    if let Some((str_node, lit)) = str_pair
+                        && let Some(sval) = self.lower(lw, b, source, str_node)?
+                        && matches!(
+                            self.s.vm.context().get_type(sval.ty().ir().base()),
+                            Some(dark_lang_dil::parser::ir::types::Type::Memref { .. })
+                        )
+                    {
+                        return Ok(Some(self.emit_str_eq_const(b, sval, &lit)));
+                    }
+                }
                 let aty = self.concrete(core.node(*a).ty);
                 let signed = crate::types::ty::int_base_info(self.s, aty).is_some_and(|(_, _, s)| s);
                 let x = self.lower(lw, b, source, *a)?.ok_or_else(|| self.not_yet(at, "a value of no run-time value"))?;
@@ -745,6 +782,14 @@ impl<'a> FnCx<'a> {
                 }
             }
             Kind::Break { to, value } => {
+                let targets = self.loops.get(to).copied().ok_or_else(|| self.not_yet(at, "a jump out of a structured loop"))?;
+                if let (Some(dst_ptr), Some(v_id)) = (targets.dst_ptr, value) {
+                    self.lower_into(lw, b, source, *v_id, dst_ptr)?;
+                    if !b.is_terminated() {
+                        b.br(targets.exit, &[]);
+                    }
+                    return Ok(None);
+                }
                 let v = match value {
                     Some(v) => self.lower(lw, b, source, *v)?,
                     None => None,
@@ -752,7 +797,6 @@ impl<'a> FnCx<'a> {
                 if b.is_terminated() {
                     return Ok(None);
                 }
-                let targets = self.loops.get(to).copied().ok_or_else(|| self.not_yet(at, "a jump out of a structured loop"))?;
                 let values: SmallVec<[Value; 1]> = if targets.value { v.into_iter().collect() } else { SmallVec::new() };
                 b.br(targets.exit, &values);
                 Ok(None)
@@ -767,6 +811,44 @@ impl<'a> FnCx<'a> {
                 use dark_lang_dil::parser::ir::template::{Spec, Template};
                 let Some(cond_v) = self.lower(lw, b, source, *cond)? else {
                     return Err(self.not_yet(at, "an assert condition of no value"));
+                };
+                // Sink expensive runtime label/message evaluation (calls, formatting, non-trivial exprs)
+                // into a cold trap block when outside single-block loops, while keeping `cf.assert`
+                // intact whenever labels are trivial scalars/locals (like `assert(i < N)` in `Slice.index`
+                // and `FixedArray.index`) so `licm` (`hoist_bounds_asserts`) can eliminate/hoist them.
+                let is_trivial_assert_val = |cid: CoreId| -> bool {
+                    matches!(
+                        self.core.node(cid).kind,
+                        Kind::Local(_)
+                            | Kind::Param(_)
+                            | Kind::Int(_)
+                            | Kind::BigInt(_)
+                            | Kind::Real(_)
+                            | Kind::Bool(_)
+                            | Kind::Bytes(_)
+                            | Kind::Const(_)
+                    )
+                };
+                let has_runtime_msg = msg.is_some_and(|m| {
+                    !matches!(self.core.node(m).kind, Kind::Bytes(_) | Kind::Const(CtValue::Bytes(_)))
+                });
+                let has_expensive_labels = labels.iter().any(|l| match l {
+                    AssertLabel::Value { val, .. } => {
+                        let vty = self.concrete(core.node(*val).ty);
+                        !is_trivial_assert_val(*val)
+                            || matches!(self.s.types.get(vty), Type::Nominal { .. })
+                    }
+                    AssertLabel::Text { .. } => false,
+                });
+                let sink_trap = !self.single_block && (has_runtime_msg || has_expensive_labels);
+                let ok_block = if sink_trap {
+                    let ok_blk = b.block(&[]);
+                    let trap_blk = b.block(&[]);
+                    b.cond_br(cond_v, (ok_blk, &[]), (trap_blk, &[]));
+                    b.at(trap_blk);
+                    Some(ok_blk)
+                } else {
+                    None
                 };
                 let (mut tmpl, mut vals) = self.lower_trap_msg(lw, b, source, at, *msg, "assertion failed")?;
                 // Tag `cf.assert` with a capture table (`whole` + `cond`, plus any labels supplied by Dark
@@ -852,7 +934,12 @@ impl<'a> FnCx<'a> {
                         self.last_loc = NodeId::INVALID;
                         self.last_exp_loc = None;
                         b.set_loc(Some(tagged_loc));
-                        b.assert(cond_v, &tmpl, &vals, &label_refs);
+                        if let Some(ok_blk) = ok_block {
+                            b.panic(&tmpl, &vals, &label_refs);
+                            b.at(ok_blk);
+                        } else {
+                            b.assert(cond_v, &tmpl, &vals, &label_refs);
+                        }
                         return Ok(None);
                     }
                 }
@@ -874,7 +961,12 @@ impl<'a> FnCx<'a> {
                 self.last_loc = NodeId::INVALID;
                 self.last_exp_loc = None;
                 b.set_loc(Some(tagged_loc));
-                b.assert(cond_v, &tmpl, &vals, &[("cond", &cond_label, &[])]);
+                if let Some(ok_blk) = ok_block {
+                    b.panic(&tmpl, &vals, &[("cond", &cond_label, &[])]);
+                    b.at(ok_blk);
+                } else {
+                    b.assert(cond_v, &tmpl, &vals, &[("cond", &cond_label, &[])]);
+                }
                 Ok(None)
             }
             Kind::Panic { msg } => {
@@ -1023,6 +1115,34 @@ impl<'a> FnCx<'a> {
         } else {
             return Err(self.not_yet(at, "an assert/panic message that is not `str` or `Slice(u8)`"));
         };
+        if matches!(
+            self.s.vm.context().get_type(slice_val.ty().ir().base()),
+            Some(dark_lang_dil::parser::ir::types::Type::Memref { .. })
+        ) {
+            let ptr_ty = b.ptr();
+            let idx_ty = b.index();
+            let ptr = b
+                .op("memref.as_ptr")
+                .operand(slice_val)
+                .result(ptr_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .unwrap_or(Value::POISON);
+            let zero = b.const_index(0);
+            let len = b
+                .op("memref.dim")
+                .operand(slice_val)
+                .operand(zero)
+                .result(idx_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .unwrap_or(Value::POISON);
+            return Ok((Template::new().value(Spec::Str), smallvec::smallvec![ptr, len]));
+        }
         let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false });
         let ptr = self.call_slice_accessor(lw, b, at, self.s.well_known.slice_as_ptr, u8_ty, b.ptr(), slice_val)?;
         let len = self.call_slice_accessor(lw, b, at, self.s.well_known.slice_len, u8_ty, b.index(), slice_val)?;
@@ -1330,8 +1450,14 @@ impl<'a> FnCx<'a> {
         } else {
             res_ir.into_iter().collect()
         };
+        if b.is_terminated() {
+            return Ok((None, false));
+        }
         let out = b.op("func.call").operands(&values).results(&result).attr("callee", Attr::sym(name)).build();
         let ret = out.iter().next().copied();
+        if matches!(self.s.types.get(res_ty), Type::Never) && !self.single_block && !b.is_terminated() {
+            b.op("llvm.unreachable").build();
+        }
         Ok((ret, returns_ptr))
     }
 
@@ -1530,7 +1656,8 @@ impl<'a> FnCx<'a> {
         self.call_slice_from_raw(lw, b, n, u8_ty, slice_ir, address, len)
     }
 
-    /// Constructs a `Slice(elem_ty)` value by calling `@compiler(Slice.fromRaw)`.
+    /// Constructs a `Slice(elem_ty)` value directly via `memref.from_ptr` when backed by `memref<?xT>`,
+    /// or falls back to calling `@compiler(Slice.fromRaw)`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn call_slice_from_raw(
         &self,
@@ -1542,6 +1669,21 @@ impl<'a> FnCx<'a> {
         ptr_val: Value,
         len_val: Value,
     ) -> Result<Value, String> {
+        if matches!(
+            self.s.vm.context().get_type(slice_ir.ir().base()),
+            Some(dark_lang_dil::parser::ir::types::Type::Memref { .. })
+        ) {
+            return b
+                .op("memref.from_ptr")
+                .operand(ptr_val)
+                .operand(len_val)
+                .result(slice_ir)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "memref.from_ptr"));
+        }
         let from_raw = self
             .s
             .well_known
@@ -1647,18 +1789,28 @@ impl<'a> FnCx<'a> {
         let ids = self.s.stores.identifiers();
         let mut values: SmallVec<[(IdentifierId, Value); 4]> =
             self.h.params.iter().map(|p| p.name).zip(self.params.iter().copied()).filter_map(|(n, v)| Some((n, v?))).collect();
+        let results: SmallVec<[Ty; 1]> = self.ir(lw, n, ty)?.into_iter().collect();
+        let mut zst_erased = false;
         for &(name, v) in binds {
             let at = self.core.node(v).at;
-            let v = self.lower(lw, b, source, v)?.ok_or_else(|| self.not_yet(at, "a binding of no run-time value"))?;
-            values.push((name, v));
+            match self.lower(lw, b, source, v)? {
+                Some(val) => values.push((name, val)),
+                None if results.is_empty() => zst_erased = true,
+                None => return Err(self.not_yet(at, "a binding of no run-time value")),
+            }
         }
         let mut types: SmallVec<[(&str, Ty); 2]> = SmallVec::new();
         for &(name, written) in type_binds {
             let folded = self.fold_type(written)?;
-            let ir = self.ir(lw, written, folded)?.ok_or_else(|| self.not_yet(written, "a type of no run-time value"))?;
-            types.push((ids.get(name), ir));
+            match self.ir(lw, written, folded)? {
+                Some(ir) => types.push((ids.get(name), ir)),
+                None if results.is_empty() => zst_erased = true,
+                None => return Err(self.not_yet(written, "a type of no run-time value")),
+            }
         }
-        let results: SmallVec<[Ty; 1]> = self.ir(lw, n, ty)?.into_iter().collect();
+        if zst_erased {
+            return Ok(None);
+        }
         let tokens = self.s.sources.lexed_arc(self.file).clone();
         let open = TokenIndex::new(t.span(body).start_index().value() + 1);
         // parsed with the file; one that didn't parse was reported then, and its body never checked
@@ -2029,36 +2181,14 @@ impl<'a> FnCx<'a> {
         if self.can_lower_into(id)
             && let Some(ir_ty) = self.ir(lw, at, ty)?
         {
-            let one = b.const_int(b.i64(), 1);
-            let ptr_ty = b.ptr();
-            let slot = b
-                .op("llvm.alloca")
-                .operand(one)
-                .attr("elem_type", Attr::ty(ir_ty))
-                .result(ptr_ty)
-                .build()
-                .iter()
-                .next()
-                .copied()
-                .ok_or_else(|| self.not_yet(at, "temporary by-pointer argument slot"))?;
+            let slot = self.alloc_local_ptr(b, ir_ty)?;
             self.lower_into(lw, b, source, id, slot)?;
             return Ok(slot);
         }
         let val = self
             .lower(lw, b, source, id)?
             .ok_or_else(|| self.not_yet(at, "passing zero-sized value by pointer"))?;
-        let one = b.const_int(b.i64(), 1);
-        let ptr_ty = b.ptr();
-        let slot = b
-            .op("llvm.alloca")
-            .operand(one)
-            .attr("elem_type", Attr::ty(val.ty()))
-            .result(ptr_ty)
-            .build()
-            .iter()
-            .next()
-            .copied()
-            .ok_or_else(|| self.not_yet(at, "temporary by-pointer argument slot"))?;
+        let slot = self.alloc_local_ptr(b, val.ty())?;
         b.op("llvm.store").operand(val).operand(slot).build();
         Ok(slot)
     }
@@ -2087,6 +2217,8 @@ impl<'a> FnCx<'a> {
             Kind::If { then, otherwise: Some(els), .. } => {
                 self.affine_depth == 0 && (self.can_lower_into(*then) || self.can_lower_into(*els))
             }
+            Kind::Scope { .. } => self.affine_depth == 0,
+            Kind::Variant { .. } => true,
             _ => false,
         }
     }
@@ -2289,6 +2421,12 @@ impl<'a> FnCx<'a> {
                     }
                 }
             }
+            Kind::Scope { id: scope_id, body } if self.affine_depth == 0 => {
+                self.scope_into(lw, b, source, at, *scope_id, *body, dst_ptr)
+            }
+            Kind::Variant { index, payload } => {
+                self.variant_into(lw, b, source, at, ty, *index, core.items(*payload), dst_ptr)
+            }
             _ => {
                 if let Some(v) = self.lower(lw, b, source, id)? {
                     b.op("llvm.store").operand(v).operand(dst_ptr).build();
@@ -2484,16 +2622,22 @@ impl<'a> FnCx<'a> {
         kp: CoreId,
     ) -> Result<Option<Value>, String> {
         let base_ty = self.concrete(self.core.node(base).ty);
-        let base_val = self.lower(lw, b, source, base)?.ok_or_else(|| self.not_yet(at, "indexing a zero-sized value by KeyPath"))?;
         let kp_val = self.lower(lw, b, source, kp)?.ok_or_else(|| self.not_yet(at, "a KeyPath of no run-time value"))?;
         let Some(val_ir) = self.ir(lw, at, val_ty)? else {
+            let _ = self.lower(lw, b, source, base)?;
             return Ok(None);
         };
-        let base_ir = self.ir(lw, at, base_ty)?.ok_or_else(|| self.not_yet(at, "a KeyPath base of no run-time value"))?;
-        let slot = self.scratch.get(&base_ir).copied().ok_or_else(|| self.not_yet(at, "missing KeyPath scratch slot"))?;
         let ptr_ty = b.ptr();
         let i8_ty = b.i8();
-        b.op("llvm.store").operand(base_val).operand(slot).build();
+        let slot = if self.can_expr_ptr(base) {
+            self.expr_ptr(lw, b, source, base)?
+        } else {
+            let base_val = self.lower(lw, b, source, base)?.ok_or_else(|| self.not_yet(at, "indexing a zero-sized value by KeyPath"))?;
+            let base_ir = self.ir(lw, at, base_ty)?.ok_or_else(|| self.not_yet(at, "a KeyPath base of no run-time value"))?;
+            let s = self.scratch.get(&base_ir).copied().ok_or_else(|| self.not_yet(at, "missing KeyPath scratch slot"))?;
+            b.op("llvm.store").operand(base_val).operand(s).build();
+            s
+        };
         let field_ptr = b
             .op("llvm.getelementptr")
             .operand(slot)
@@ -2733,17 +2877,7 @@ impl<'a> FnCx<'a> {
             } else {
                 let env_struct_ty = self.tuple_ir_type(&env_tys);
                 let env_val = b.struct_make(env_struct_ty, &env_vals);
-                let one = b.const_int(b.i64(), 1);
-                let slot = b
-                    .op("llvm.alloca")
-                    .operand(one)
-                    .result(ptr_ty)
-                    .attr("elem_type", Attr::ty(env_struct_ty))
-                    .build()
-                    .iter()
-                    .next()
-                    .copied()
-                    .ok_or_else(|| self.not_yet(at, "closure env alloca"))?;
+                let slot = self.alloc_local_ptr(b, env_struct_ty)?;
                 b.op("llvm.store").operand(env_val).operand(slot).build();
                 slot
             }
@@ -2873,17 +3007,7 @@ impl<'a> FnCx<'a> {
         };
         let fn_pair_ty = self.tuple_ir_type(&[ptr_ty, ptr_ty]);
         let pair_val = b.struct_make(fn_pair_ty, &[fn_ptr, env_ptr]);
-        let one = b.const_int(b.i64(), 1);
-        let slot = b
-            .op("llvm.alloca")
-            .operand(one)
-            .result(ptr_ty)
-            .attr("elem_type", Attr::ty(fn_pair_ty))
-            .build()
-            .iter()
-            .next()
-            .copied()
-            .ok_or_else(|| self.not_yet(at, "some fn inout pair slot"))?;
+        let slot = self.alloc_local_ptr(b, fn_pair_ty)?;
         b.op("llvm.store").operand(pair_val).operand(slot).build();
         Ok(slot)
     }
@@ -3011,30 +3135,34 @@ impl<'a> FnCx<'a> {
             b.const_int(ty, signed_val)
         };
         if lo <= hi {
-            let mut res = None;
-            if lo > 0 {
-                let clo = c(b, lo);
-                res = Some(b.cmpi(IntPredicate::Uge, v, clo));
-            }
-            if hi < max {
+            if lo == 0 && hi == max {
+                b.const_bool(true)
+            } else if lo == 0 {
                 let chi = c(b, hi);
-                let upper = b.cmpi(IntPredicate::Ule, v, chi);
-                res = Some(match res {
-                    Some(prev) => b.andi(prev, upper),
-                    None => upper,
-                });
+                b.cmpi(IntPredicate::Ule, v, chi)
+            } else if hi == max {
+                let clo = c(b, lo);
+                b.cmpi(IntPredicate::Uge, v, clo)
+            } else if lo == hi {
+                let clo = c(b, lo);
+                b.cmpi(IntPredicate::Eq, v, clo)
+            } else {
+                // Single unsigned range test: `(v - lo) u<= (hi - lo)` (wrapping mod 2^bits).
+                let clo = c(b, lo);
+                let span = c(b, hi - lo);
+                let diff = b.subi(v, clo);
+                b.cmpi(IntPredicate::Ule, diff, span)
             }
-            res.unwrap_or_else(|| b.const_bool(true))
         } else if lo == (hi.wrapping_add(2) & max) {
             let excluded = hi.wrapping_add(1) & max;
             let cex = c(b, excluded);
             b.cmpi(IntPredicate::Ne, v, cex)
         } else {
+            // Wrapping range `[lo..=max] U [0..=hi]`: equivalent to `(v - lo) u<= ((hi - lo) & max)`.
             let clo = c(b, lo);
-            let chi = c(b, hi);
-            let a = b.cmpi(IntPredicate::Uge, v, clo);
-            let u = b.cmpi(IntPredicate::Ule, v, chi);
-            b.ori(a, u)
+            let span = c(b, hi.wrapping_sub(lo) & max);
+            let diff = b.subi(v, clo);
+            b.cmpi(IntPredicate::Ule, diff, span)
         }
     }
 }

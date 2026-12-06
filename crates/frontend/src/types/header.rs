@@ -188,10 +188,17 @@ pub struct FnHeader {
     pub export: Option<Export>,
     /// `@extern(lib, name = "...", cc = .c)`: a function of another library, with no body here.
     pub extern_: Option<Extern>,
-    /// `@noexit` (or `fn.pure`, which is `noexit` by default): promises not to terminate the host process (`exit`/`abort`).
+    /// `@pure`: promises no observable external side effects (verified on bodies; trusted on `@extern`).
+    /// Implies `@noexit`.
+    pub pure: bool,
+    /// `@noexit` (or `@pure`, which implies `@noexit`): promises not to terminate the host process (`exit`/`abort`).
     pub noexit: bool,
     /// `@inline`, `@inline(always)`, `@inline(never)`, `@inline(hint)`: controls DIL/MLIR/LLVM inlining.
     pub inline: InlineMode,
+    /// `@cold`: marks the function cold for branch-prediction and code-layout optimization.
+    pub cold: bool,
+    /// `@hot`: marks the function hot for aggressive inlining and code placement.
+    pub hot: bool,
     /// Optional `@cost(alloc = ..., work = .linear, cycles = ...)` hint for `hl-egraph`.
     pub cost: Option<FnCost>,
     /// Present when declared with `@fact` / `@fact(join = .or | .and | .agree | .intersect)`.
@@ -273,7 +280,7 @@ pub struct Extern {
     pub symbol: String,
     /// The calling convention's name as the IR writes it (`dark`, the language's own and the default; `c`; a platform's).
     pub cc: String,
-    /// `fn.pure`: what it gives depends on its arguments alone, so a compile-time call that reaches it may be cached.
+    /// `@pure`: what it gives depends on its arguments alone, so a compile-time call that reaches it may be cached.
     pub pure: bool,
 }
 
@@ -429,8 +436,11 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             where_: SmallVec::new(),
             export: None,
             extern_: None,
+            pure: false,
             noexit: false,
             inline: InlineMode::Default,
+            cold: false,
+            hot: false,
             cost: None,
             fact_join: None,
             has_generic_params: false,
@@ -806,11 +816,31 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let where_ = param_wheres;
     let attrs = tree.child(f.s.entities.get(e).node, 0);
     let has_attrs = tree.kind(attrs) != K::None;
+    // Reject removed `fn.pure` flavour with a clear migration diagnostic.
+    let variant = tree.child(func, 0);
+    if tree.kind(variant) == K::Member
+        && let Some(first) = tree.nodes(variant).next()
+        && tree.token(first).is_some_and(|at| {
+            let toks = f.tokens(env.file);
+            toks.get_kind(at) == Tok::Identifier && toks.get_identifier(at) == f.s.common.pure
+        })
+    {
+        f.problems.push(Located {
+            file: env.file,
+            at: tree.span(first).start_index(),
+            problem: Problem::BadArguments {
+                what: "`@pure` attribute on the declaration instead of removed `fn.pure` flavour".into(),
+            },
+        });
+    }
     let export = if has_attrs { export(f, e, &env, func, &params, result)? } else { None };
     let extern_ = if has_attrs { extern_(f, e, &env, func, &params, result)? } else { None };
-    let noexit = f.s.entities.get(e).kind == EntityKind::Function(Flavour::Pure)
+    let pure = if has_attrs { parse_pure_attr(f, env.file, attrs) } else { false };
+    let noexit = pure
         || (has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.noexit).is_some());
     let inline = if has_attrs { parse_inline_mode(f, env.file, attrs) } else { InlineMode::Default };
+    let cold = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.cold).is_some();
+    let hot = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.hot).is_some();
     let cost = if has_attrs { parse_fn_cost(f, env.file, attrs) } else { None };
     let fact_join = if has_attrs { parse_fact_join(f, env.file, attrs) } else { None };
     let has_generic_params = params.iter().any(|p| {
@@ -847,8 +877,11 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         where_,
         export,
         extern_,
+        pure,
         noexit,
         inline,
+        cold,
+        hot,
         cost,
         fact_join,
         has_generic_params,
@@ -873,6 +906,28 @@ fn find_attr_node(tree: &crate::syntax::Tree, toks: &crate::syntax::Tokens, attr
                 })
         })
     })
+}
+
+/// Parses `@pure` on a function declaration (takes no arguments).
+fn parse_pure_attr(f: &mut Folder<'_>, file: FileId, attrs: NodeId) -> bool {
+    let err_at = {
+        let tree = f.tree(file);
+        let toks = f.tokens(file);
+        let Some(attr_node) = find_attr_node(tree, toks, attrs, f.s.common.pure) else {
+            return false;
+        };
+        tree.nodes(attr_node).nth(1).map(|extra| tree.span(extra).start_index())
+    };
+    if let Some(at) = err_at {
+        f.problems.push(Located {
+            file,
+            at,
+            problem: Problem::BadArguments {
+                what: "no arguments for `@pure`".into(),
+            },
+        });
+    }
+    true
 }
 
 /// Parses `@inline`, `@inline(always)`, `@inline(never)`, or `@inline(hint)` on a function declaration.
@@ -1265,8 +1320,8 @@ fn extern_(
     let tokens = f.tokens(env.file);
     let attrs = tree.child(entity.node, 0);
     let Some(first) = tree.attr(tokens, attrs, f.s.common.extern_) else { return Ok(None) };
-    // `fn.pure`: what the library's function gives depends on its arguments alone
-    let pure = entity.kind == EntityKind::Function(Flavour::Pure);
+    // `@pure`: what the library's function gives depends on its arguments alone
+    let pure = tree.attr(tokens, attrs, f.s.common.pure).is_some();
     let name = entity.name.map(|n| f.text(n).to_string()).unwrap_or_default();
     let at = tree.span(attrs).start_index();
     let fail = |f: &mut Folder<'_>, at: TokenIndex, p: Problem| {
@@ -2123,8 +2178,11 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         where_: SmallVec::new(),
         export: None,
         extern_: None,
+        pure: g.pure,
         noexit: g.noexit,
         inline: g.inline,
+        cold: g.cold,
+        hot: g.hot,
         cost: g.cost.clone(),
         fact_join: g.fact_join.clone(),
         has_generic_params: false,

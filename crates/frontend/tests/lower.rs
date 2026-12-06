@@ -151,7 +151,15 @@ fn what_isnt_lowered_yet_says_where() {
 fn a_function_of_only_ir_is_always_inlined() {
     let (built, _) = lowered("twice :: fn(x: i32) -> i32 = x + x\nmain :: fn() -> i32 = twice(21)\n").expect("lowers");
     let text = built.text();
-    let header = |name: &str| text.lines().find(|l| l.starts_with(&format!("func.func @\"{name}"))).unwrap_or_default().to_owned();
+    let header = |name: &str| {
+        text.lines()
+            .find(|l| {
+                l.starts_with(&format!("func.func @\"{name}"))
+                    || l.starts_with(&format!("func.func private @\"{name}"))
+            })
+            .unwrap_or_default()
+            .to_owned()
+    };
     assert!(header("_$").contains("inline}") || header("_$").contains("inline,"), "{text}");
     assert!(!header("twice$").contains("inline"), "{text}");
 }
@@ -179,7 +187,10 @@ main :: fn(x: i64) -> i64 = hinted(x) + forced(x) + forcedGeneric(i64, x) + bloc
     let text = built.text();
     let header = |name: &str| {
         text.lines()
-            .find(|l| l.starts_with(&format!("func.func @\"{name}")))
+            .find(|l| {
+                l.starts_with(&format!("func.func @\"{name}"))
+                    || l.starts_with(&format!("func.func private @\"{name}"))
+            })
             .unwrap_or_default()
             .to_owned()
     };
@@ -381,7 +392,7 @@ main :: fn() {
     vm.add_built(&built).expect("loads");
     assert_eq!(vm.call_isolated(&main_sym, &[]), dark_lang_dil::vm::CallOutcome::Abort);
 
-    // `@noexit` marks `@extern` and regular functions in IR so Layer 3 avoids subprocesses; `fn.pure` forbids inline asm
+    // `@noexit` marks `@extern` and regular functions in IR so Layer 3 avoids subprocesses; `@pure` forbids impure asm
     let (built, _) = lowered(
         "libc :: @library(\"c\")
 @noexit
@@ -398,9 +409,10 @@ main :: fn() -> i32 = safe(-42)
     assert!(!dark_lang_dil::vm::isolate::needs_subprocess_module(&built.ctx, &built.module));
 
     let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
-    // Pure, non-mutating asm inside `fn.pure` passes purity verification and stays in-process
+    // Pure, non-mutating asm inside `@pure` passes purity verification and stays in-process
     let (built, _) = lowered(&format!(
-        "main :: fn.pure() = #ir {{
+        "@pure
+main :: fn() = #ir {{
     asm.block {arch} {{
         nop
     }}
@@ -413,9 +425,10 @@ main :: fn() -> i32 = safe(-42)
     vm.add_built(&built).expect("pure function allows non-mutating asm");
     assert!(!dark_lang_dil::vm::isolate::needs_subprocess_module(&built.ctx, &built.module));
 
-    // Control-flow / mutating asm inside `fn.pure` is rejected by ISA-verified purity checking
+    // Control-flow / mutating asm inside `@pure` is rejected by ISA-verified purity checking
     let (built, _) = lowered(&format!(
-        "main :: fn.pure() = #ir {{
+        "@pure
+main :: fn() = #ir {{
     asm.block {arch} {{
         ret
     }}
@@ -469,7 +482,7 @@ main :: fn() -> i64 {
 fn a_compile_time_type_argument_makes_an_instance() {
     let (built, _) = lowered("main :: fn(x: i32) -> i64 = x.to(i64) + x.wrapTo(u8).to(i64)\n").expect("lowers");
     let text = built.text();
-    let tos = text.lines().filter(|l| l.starts_with("func.func @\"to$")).count();
+    let tos = text.lines().filter(|l| l.starts_with("func.func private @\"to$")).count();
     assert_eq!(tos, 2, "{text}");
     assert!(text.contains("(%self: i32 {noundef}) -> i64"), "{text}");
     assert_eq!(run("main :: fn(x: i32) -> i64 = x.to(i64) + x.wrapTo(u8).to(i64)\n", &[Value::Int(300)]), Ok(Value::Int(300 + 44)));
@@ -544,14 +557,15 @@ main :: fn() -> i32 = first(-40) + 2 + second(0).to(i32)
     assert_eq!(run(src, &[]), Ok(Value::Int(42)));
 }
 
-/// A library's function declared `fn.pure` is pure: a compile-time call that reaches it is cached like any pure one, and
+/// A library's function declared `@pure` is pure: a compile-time call that reaches it is cached like any pure one, and
 /// its declaration says so in the IR.
 #[test]
 fn a_compile_time_call_that_reaches_a_pure_library_function_runs_once() {
     let src = "use core.str
 libc :: @library(\"c\")
+@pure
 @extern(libc, name = \"abs\", cc = .c)
-magnitude :: fn.pure(x: i32) -> i32
+magnitude :: fn(x: i32) -> i32
 probe :: fn() -> i32 = magnitude(-1)
 pick :: fn() -> str {
     n := probe()
@@ -572,23 +586,25 @@ main :: fn() -> i32 = magnitude(-40) + 2 + first(0).to(i32) + second(0).to(i32)
     assert_eq!(run(src, &[]), Ok(Value::Int(42)));
 }
 
-/// Two declarations of one library symbol say the same of it: one `fn.pure` and one `fn` is an error naming both, whether
+/// Two declarations of one library symbol say the same of it: one `@pure` and one without `@pure` is an error naming both, whether
 /// both are in the program or one ran at compile time.
 #[test]
 fn a_symbol_declared_pure_and_not_is_an_error() {
     let src = "libc :: @library(\"c\")
+@pure
 @extern(libc, name = \"abs\", cc = .c)
-magnitude :: fn.pure(x: i32) -> i32
+magnitude :: fn(x: i32) -> i32
 @extern(libc, name = \"abs\", cc = .c)
 size :: fn(x: i32) -> i32
 main :: fn() -> i32 = magnitude(-40) + size(2)
 ";
     let error = run(src, &[]).expect_err("they disagree");
-    assert!(error.contains("`abs` is declared `fn.pure` (main.dk:4:1) and `fn` (main.dk:6:1)"), "{error}");
+    assert!(error.contains("`abs` is declared `@pure` (main.dk:5:1) and without `@pure` (main.dk:7:1)"), "{error}");
     let compile_time = "use core.str
 libc :: @library(\"c\")
+@pure
 @extern(libc, name = \"abs\", cc = .c)
-magnitude :: fn.pure(x: i32) -> i32
+magnitude :: fn(x: i32) -> i32
 @extern(libc, name = \"abs\", cc = .c)
 size :: fn(x: i32) -> i32
 pick :: fn() -> str {
@@ -601,7 +617,7 @@ wide :: fn(x: i64) -> i64
 main :: fn() -> i32 = size(-40) + 2 + wide(0).to(i32)
 ";
     let error = run(compile_time, &[]).expect_err("they disagree");
-    assert!(error.contains("declared `fn.pure`") && error.contains("and `fn`"), "{error}");
+    assert!(error.contains("declared `@pure`") && error.contains("without `@pure`"), "{error}");
 }
 
 /// `&&` and `||` evaluate their right side only when it decides (`lazy = .rhs`): `x + 1` would trap for `x = 255`.
@@ -661,7 +677,7 @@ main :: fn() -> i32 {
     assert_eq!(run(src, &[]), Ok(Value::Int(7)));
     let (built, _) = lowered(src).expect("lowers");
     let text = built.text();
-    assert!(text.contains("(i32) -> (i32)") && text.contains("func.func @\"nothing$"), "{text}");
+    assert!(text.contains("(i32) -> (i32)") && text.contains("func.func private @\"nothing$"), "{text}");
 }
 
 /// `#run e` runs `e` while compiling and writes its value into the code as constants, by its type; a constant computed
@@ -810,7 +826,10 @@ main :: fn() -> i32 = sum(10) + tri() + upto(4) + nested(3) + first(100) + skip(
     let (built, _) = lowered(src).expect("lowers");
     let text = built.text();
     let body = |name: &str| {
-        let start = text.find(&format!("func.func @\"{name}$")).unwrap_or_else(|| panic!("{name} in {text}"));
+        let start = text
+            .find(&format!("func.func private @\"{name}$"))
+            .or_else(|| text.find(&format!("func.func @\"{name}$")))
+            .unwrap_or_else(|| panic!("{name} in {text}"));
         let rest = &text[start..];
         rest[..rest[1..].find("\nfunc.func").map_or(rest.len(), |e| e + 1)].to_string()
     };
@@ -820,7 +839,7 @@ main :: fn() -> i32 = sum(10) + tri() + upto(4) + nested(3) + first(100) + skip(
     assert!(body("nested").contains("scf.while") && body("nested").contains("scf.for"), "{}", body("nested"));
     let (built, _) = lowered(&conds).expect("lowers");
     let text = built.text();
-    let start = text.find("func.func @\"conds$").expect("conds");
+    let start = text.find("func.func private @\"conds$").or_else(|| text.find("func.func @\"conds$")).expect("conds");
     let c = &text[start..];
     let c = &c[..c[1..].find("\nfunc.func").map_or(c.len(), |e| e + 1)];
     // `&&` of two comparisons is one set of two constraints, `!=` is `==` with the branches swapped; the third reads a
@@ -2701,4 +2720,227 @@ main :: fn() -> i64 {
 "#;
     // c = 7, wideDiff = 5, hugeDiff = 2, arrElem = 1, u = 20, bonus = 100 => 135
     assert_eq!(run(src, &[]).unwrap(), Value::Int(135));
+}
+
+#[test]
+fn pure_attribute_on_fn_and_ops_with_inferred_simple_helpers() {
+    // 1. `@pure` works on `fn`, `fn.op`, `fn.op.prefix`, and calls simple unannotated helpers
+    //    and total stdlib operators (`+%`, `+|`, `&`, `==`, float `+`, `Option.isSome`, `Slice.len`,
+    //    `Range` `..`) whose purity is inferred automatically by DIL without annotation noise.
+    let src = r#"
+use core.base
+use core.ops
+use core.option.{ Option }
+use core.range
+use core.slice.{ Slice }
+
+Vec2 :: struct {
+    x: i64,
+    y: i64,
+}
+
+@pure
++ :: fn.op(a: Vec2, b: Vec2) -> Vec2 = .{ x = a.x +% b.x, y = a.y +% b.y }
+
+@pure
+- :: fn.op.prefix(a: Vec2) -> Vec2 = .{ x = 0i64 -% a.x, y = 0i64 -% a.y }
+
+// Simple helper with NO `@pure` annotation — compiler infers purity automatically!
+doubleWrap :: fn(x: i64) -> i64 = x +% x
+
+// Complex recursive function explicitly promises `@pure`.
+@pure
+sumDown :: fn(n: i64, acc: i64) -> i64 {
+    if n <= 0 {
+        return acc
+    }
+    return sumDown(n -% 1, acc +% n)
+}
+
+@pure
+compute :: fn(xs: []i64, opt: Option(i64), f: f64) -> i64 {
+    v := -(Vec2.{ x = 3, y = 4 } + Vec2.{ x = 7, y = 1 })
+    n := xs.len().to(i64)
+    w := doubleWrap(v.x +% v.y)
+    sat := (200u8 +| 100u8).to(i64)
+    optVal := if opt.isSome() { opt.unwrapOr(0) } else { 0 }
+    r := 0i64..5i64
+    fBonus: i64 = if f + 1.5 == 4.0 { 10 } else { 0 }
+    return n +% w +% sat +% optVal +% r.end +% fBonus +% sumDown(4, 0)
+}
+
+main :: fn() -> i64 {
+    arr: [3]i64 = [1, 2, 3]
+    return compute(arr.asView(), .some(12), 2.5)
+}
+"#;
+    // v = (-10, -5), n = 3, w = doubleWrap(-15) = -30, sat = 255, optVal = 12, r.end = 5, fBonus = 10, sumDown(4,0) = 10
+    // 3 - 30 + 255 + 12 + 5 + 10 + 10 = 265
+    let (built, _) = lowered(src).expect("should lower cleanly");
+    let mut ir = String::new();
+    dark_lang_dil::parser::ir::dumper::Writer::new(&mut ir)
+        .write_module(&built.ctx, &built.module)
+        .expect("dump");
+    assert!(ir.contains("attributes {pure}"), "expected `pure` attribute in DIL:\n{ir}");
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(265));
+
+    // 2. `@pure` rejects mutating an `inout` parameter (`E174`).
+    let mutates = r#"
+@pure
+badMut :: fn(x: inout i64) {
+    x = 1
+}
+main :: fn() -> i64 {
+    a: i64 = 0
+    badMut(&a)
+    return a
+}
+"#;
+    let err = run(mutates, &[]).expect_err("mutating inout inside @pure must fail");
+    assert!(err.contains("E174"), "{err}");
+
+    // 3. `@pure` rejects calling an unannotated recursive function (`E174`).
+    let unannotated_rec = r#"
+use core.base
+rec :: fn(n: i64) -> i64 {
+    if n <= 0 { return 0 }
+    return rec(n -% 1)
+}
+@pure
+badCaller :: fn(n: i64) -> i64 = rec(n)
+main :: fn() -> i64 = badCaller(3)
+"#;
+    let err = run(unannotated_rec, &[]).expect_err("calling unannotated recursive fn from @pure must fail");
+    assert!(err.contains("E174"), "{err}");
+
+    // 4. Removed `fn.pure` flavour produces a clear migration diagnostic pointing to `@pure`.
+    let removed_flavour = "f :: fn.pure(x: i64) -> i64 = x\nmain :: fn() -> i64 = f(1)\n";
+    let (res, report) = lowered_reporting(removed_flavour);
+    let combined = format!("{report}\n{}", res.err().unwrap_or_default());
+    assert!(combined.contains("@pure") && combined.contains("fn.pure"), "{combined}");
+
+    // 5. `@pure(arg)` rejects arguments.
+    let bad_args = "@pure(true)\nf :: fn(x: i64) -> i64 = x\nmain :: fn() -> i64 = f(1)\n";
+    let (res, report) = lowered_reporting(bad_args);
+    let combined = format!("{report}\n{}", res.err().unwrap_or_default());
+    assert!(combined.contains("no arguments for `@pure`"), "{combined}");
+}
+
+#[test]
+fn tier2_switch_niches_transparent_str_and_cold_attrs_end_to_end() {
+    let src = r#"
+use core.base
+use core.ops
+use core.option.{ Option }
+use core.slice.{ Slice }
+use core.str.{ str }
+use core.reflection.{ sizeOf }
+
+Op :: enum { add, sub, mul, div }
+
+@cold
+@inline(.never)
+coldFallback :: fn(x: i64) -> i64 = x * 100
+
+evalInt :: fn(k: i64) -> i64 = match k {
+    1 => 10,
+    2 => 20,
+    3 => 30,
+    _ => coldFallback(k),
+}
+
+evalOp :: fn(op: Op, a: i64, b: i64) -> i64 = match op {
+    .add => a + b,
+    .sub => a - b,
+    .mul => a * b,
+    .div => a + b + 1,
+}
+
+strLen :: fn(s: str) -> usize = s.len()
+
+addOne :: fn(x: i64) -> i64 = x + 1
+
+main :: fn() -> i64 {
+    // 1. `cf.switch` on dense integer and enum matches
+    r1 := evalInt(1) + evalInt(2) + evalInt(3) + evalInt(4)
+    r2 := evalOp(.add, 10, 5) + evalOp(.sub, 10, 5) + evalOp(.mul, 3, 4) + evalOp(.div, 2, 3)
+
+    // 2. `@repr(transparent)` `str` passes as SSA `memref<?xi8>` & `Option(str)`/`Option(Slice)` use MemRef niche!
+    s1: Option(str) = .some("hello")
+    s0: Option(str) = .none
+    r3 := match s1 { .some(s) => strLen(s).wrapTo(i64), .none => 0 }
+        + match s0 { .none => 1, .some(_) => 0 }
+    sameStrSize: i64 = if sizeOf(Option(str)) == sizeOf(str) { 1 } else { 0 }
+    sameSliceSize: i64 = if sizeOf(Option(Slice(i64))) == sizeOf(Slice(i64)) { 1 } else { 0 }
+
+    // 3. `Option(fn(i64) -> i64)` uses `Type::Fn` non-null code-pointer niche (16B instead of 24B)!
+    f1: Option(fn(i64) -> i64) = .some(addOne)
+    f0: Option(fn(i64) -> i64) = .none
+    r4: i64 = match f1 { .some(f) => f(41), .none => 0 }
+        + match f0 { .none => 1, .some(_) => 0 }
+    sameFnSize: i64 = if sizeOf(Option(fn(i64) -> i64)) == sizeOf(fn(i64) -> i64) { 1 } else { 0 }
+
+    return r1 + r2 + r3 + r4 + sameStrSize * 1000 + sameSliceSize * 2000 + sameFnSize * 4000
+}
+"#;
+    let (built, _) = lowered(src).unwrap();
+    let ir = built.text();
+    assert!(ir.contains("cf.switch "), "dense matches should lower to cf.switch:\n{ir}");
+    assert!(
+        ir.contains("strLen$") && ir.contains("(%s: memref<?xi8>"),
+        "`str` should pass directly as SSA memref<?xi8>:\n{ir}"
+    );
+    assert!(
+        ir.contains("coldFallback$") && ir.contains("cold"),
+        "`@cold` should lower to DIL `cold` attribute:\n{ir}"
+    );
+    assert!(
+        !ir.contains("Slice.fromRaw$"),
+        "string literal should construct memref.from_ptr directly without calling Slice.fromRaw:\n{ir}"
+    );
+    let expected = (10 + 20 + 30 + 400) + (15 + 5 + 12 + 6) + (5 + 1) + (42 + 1) + 1000 + 2000 + 4000;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(expected));
+}
+
+#[test]
+fn tier5_constant_str_match_lowers_to_o1_length_and_byte_switch() {
+    let src = "\
+use core.base
+use core.ops
+use core.str
+
+routeMethod :: fn(m: str) -> i64 {
+    return match m {
+        \"GET\" => 1,
+        \"PUT\" => 2,
+        \"POST\" => 3,
+        \"HEAD\" => 4,
+        \"PATCH\" => 5,
+        \"DELETE\" => 6,
+        \"\" => 7,
+        _ => 99,
+    }
+}
+
+main :: fn() -> i64 {
+    return routeMethod(\"GET\") * 1
+        + routeMethod(\"PUT\") * 10
+        + routeMethod(\"POST\") * 100
+        + routeMethod(\"HEAD\") * 1000
+        + routeMethod(\"PATCH\") * 10000
+        + routeMethod(\"DELETE\") * 100000
+        + routeMethod(\"\") * 1000000
+        + routeMethod(\"OPTIONS\") * 10000000
+        + routeMethod(\"PEX\") * 100000000
+}
+";
+    let (built, _) = lowered(src).unwrap();
+    let ir = built.text();
+    // Should emit BOTH a top-level `cf.switch` on length AND nested `cf.switch` on distinguishing bytes (`i8`)!
+    assert!(
+        ir.matches("cf.switch ").count() >= 2,
+        "expected length + distinguishing-byte cf.switch tables:\n{ir}"
+    );
+    let expected = 1 + 20 + 300 + 4000 + 50000 + 600000 + 7000000 + 990000000 + 9900000000;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(expected));
 }

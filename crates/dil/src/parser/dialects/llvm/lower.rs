@@ -183,10 +183,19 @@ pub fn patterns(set: &mut PatternSet) {
         });
     }
     set.on("llvm.icmp").named("llvm-to-core").run(|rw, op| {
-        let operands = operands_of(rw, op);
+        let mut operands = operands_of(rw, op);
         let ty = result_ty(rw, op)?;
         let word = INT_PREDICATES.get(usize::try_from(int_attr(rw, op, "predicate")?).ok()?)?;
         let p = str_attr(rw, word);
+        if operands
+            .first()
+            .is_some_and(|&v| matches!(rw.ctx().get_type(rw.module().value(v).ty.base()), Some(Type::Ptr)))
+        {
+            let word_ty = rw.ctx().intern_type(Type::Integer(rw.module().target.pointer_width()));
+            for v in &mut operands {
+                *v = made(rw, op, OpSpec::new("llvm.ptrtoint").operand(*v).result(word_ty));
+            }
+        }
         rw.replace_with(op, OpSpec::new("arith.cmpi").operands(&operands).result(ty).attr("predicate", p))
     });
     set.on("llvm.fcmp").named("llvm-to-core").run(|rw, op| {

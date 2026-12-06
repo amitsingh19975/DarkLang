@@ -2,7 +2,7 @@
 //! with what it calls, run on the session's VM, and its value read back by its type into a compile-time value (`CtValue`),
 //! kept for what reads it (`Session::comptime`). The VM is the session's: what an earlier run loaded is called, not loaded
 //! again. A pure call (its value depends on its arguments alone: it reaches no other library's function, unless that is
-//! `fn.pure`, and no mutable global, through anything it calls) is cached by what it calls and with what (`Session::comptime_cache`): written
+//! `@pure`, and no mutable global, through anything it calls) is cached by what it calls and with what (`Session::comptime_cache`): written
 //! twice, it runs once.
 //!
 //! Pointers (`Ptr(T)`), pointer-to-pointer, structs/enums/slices containing pointers, shared DAGs, and cyclic graphs are
@@ -87,7 +87,7 @@ fn purity(built: &Built, root: &str, impure: &mut FastSet<String>) -> bool {
             }
             reaches.insert(symbol, refs);
         } else if kind == "func.func" {
-            // another library's function, unless it is said to be pure (`fn.pure`)
+            // another library's function, unless it is said to be `@pure`
             if ctx.get_attr_key(data.attrs, &lib).is_some() && ctx.get_attr_key(data.attrs, &pure).is_none() {
                 impure.insert(symbol);
             }
@@ -1017,12 +1017,16 @@ fn vm_extract_niche_bits(mut v: &Value, niche: &crate::types::layout::Niche) -> 
         let Value::Struct(fields) = v else { return None };
         v = fields.get(step.index)?;
     }
-    let Value::Int(bits) = v else { return None };
     let mask = if niche.storage_bits >= 128 {
         u128::MAX
     } else {
         (1u128 << niche.storage_bits) - 1
     };
+    if niche.is_memref {
+        let (aligned, _) = pointer_and_length(v)?;
+        return Some((aligned as u64 as u128) & mask);
+    }
+    let Value::Int(bits) = v else { return None };
     Some((*bits as u64 as u128) & mask)
 }
 

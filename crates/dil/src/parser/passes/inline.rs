@@ -60,7 +60,11 @@ const INSTR_COST: i64 = 5;
 const CALL_PENALTY: i64 = 25;
 const LAST_CALL_TO_STATIC_BONUS: i64 = 15_000;
 const CONSTANT_ARG_BONUS: i64 = 10;
+/// Bonus when EVERY argument of a pure call is a compile-time constant (enables comptime folding!).
+const ALL_CONST_PURE_BONUS: i64 = 600;
 const HOT_LOOP_BONUS: i64 = 150;
+/// Penalty against inlining `@cold` helpers into non-cold callers.
+const COLD_CALLEE_PENALTY: i64 = 500;
 const HINT_THRESHOLD: i64 = 325;
 const OPTSIZE_THRESHOLD: i64 = 50;
 const MINSIZE_THRESHOLD: i64 = 5;
@@ -148,14 +152,52 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
     if eligible.is_empty() {
         return Vec::new();
     }
+    // Exclude directly or mutually recursive functions from `eligible` before computing
+    // bottom-up leaf candidates; otherwise a recursive callee permanently prevents any
+    // non-recursive wrapper calling it from ever being selected for inlining.
+    let mut edges: AHashMap<IdentifierId, Vec<IdentifierId>> = AHashMap::with_capacity(eligible.len());
+    for (&name, &id) in &eligible {
+        let mut callees = Vec::new();
+        for o in ops_under(module, id) {
+            if module.op(o).name == call
+                && let Some(c) = callee_of(module, ctx, o)
+                && eligible.contains_key(&c)
+            {
+                callees.push(c);
+            }
+        }
+        edges.insert(name, callees);
+    }
+    let mut recursive: ahash::AHashSet<IdentifierId> = ahash::AHashSet::new();
+    for &start in eligible.keys() {
+        // Direct or mutual cycle reachable from `start` back to `start`.
+        let mut stack: Vec<IdentifierId> = edges.get(&start).cloned().unwrap_or_default();
+        let mut seen: ahash::AHashSet<IdentifierId> = ahash::AHashSet::new();
+        while let Some(cur) = stack.pop() {
+            if cur == start {
+                recursive.insert(start);
+                break;
+            }
+            if seen.insert(cur)
+                && let Some(nexts) = edges.get(&cur)
+            {
+                stack.extend_from_slice(nexts);
+            }
+        }
+    }
+    if !recursive.is_empty() {
+        eligible.retain(|name, _| !recursive.contains(name));
+    }
+    if eligible.is_empty() {
+        return Vec::new();
+    }
     // those that call none of the others: they go first, and the rest in a later round
     let candidates: AHashMap<IdentifierId, OpId> = eligible
         .iter()
-        .filter(|&(_, &id)| {
-            ops_under(module, id).into_iter().all(|o| {
-                module.op(o).name != call
-                    || callee_of(module, ctx, o).is_none_or(|c| !eligible.contains_key(&c))
-            })
+        .filter(|&(name, _)| {
+            edges
+                .get(name)
+                .is_none_or(|cs| cs.iter().all(|c| !eligible.contains_key(c)))
         })
         .map(|(&name, &id)| (name, id))
         .collect();
@@ -375,10 +417,25 @@ fn worth_it(
     if in_loop && !size_constrained {
         bonus += HOT_LOOP_BONUS;
     }
+    let mut const_args = 0usize;
+    let total_args = module.op(call).operands.len();
     for used in &module.op(call).operands {
         if m.defined_by(used.value, "arith.constant").is_some() {
             bonus += CONSTANT_ARG_BONUS;
+            const_args += 1;
         }
+    }
+    // Auto-comptime promotion: a pure call with ALL constant arguments folds away after inlining!
+    let is_pure_call = module.op(call).flags.contains(crate::parser::ir::flags::OpFlags::PURE)
+        || has_key(module, ctx, callee, module.attr_key("pure"));
+    if is_pure_call && total_args > 0 && const_args == total_args && !size_constrained {
+        bonus += ALL_CONST_PURE_BONUS;
+    }
+    // Keep `@cold` helpers out of non-cold callers unless explicitly forced.
+    if has_key(module, ctx, callee, module.attr_key("cold"))
+        && !has_key(module, ctx, caller, module.attr_key("cold"))
+    {
+        bonus -= COLD_CALLEE_PENALTY;
     }
     cost - bonus < threshold
 }

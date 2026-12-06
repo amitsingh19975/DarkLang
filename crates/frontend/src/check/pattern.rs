@@ -88,6 +88,7 @@ impl<'a> Checker<'a> {
                         _ => return Err(self.unchecked(p, "this pattern")),
                     },
                     K::Bool => self.default_type(DefaultType::Bool)? == ty,
+                    K::Str => self.default_type(DefaultType::String)? == ty,
                     _ => return Err(self.unchecked(p, "this pattern")),
                 };
                 if !fits {

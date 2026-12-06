@@ -1,5 +1,7 @@
 //! Key-value dictionary ([`Dict`]) mapping keys of type `K` to values of type `V`.
 //!
+//! Backed by a single-allocation SIMD SwissTable probing 16 control bytes per step via
+//! 128-bit `vector<16xi8>` comparisons and trailing-zero bitmask iteration.
 //! Type shorthand: `[K: V]` desugars to `Dict(K, V)`.
 
 use core.base
@@ -7,25 +9,157 @@ use core.cmp
 use core.assert.{ panic }
 use core.dyn.{ Dyn }
 use core.option.{ Option }
-use core.reflection.{ sizeOf }
+use core.ptr.{ Ptr }
+use core.reflection.{ sizeOf, alignOf }
 use core.slice.{ Slice }
+use core.str.{ str }
 use .allocator.{ Align, Allocator }
 use .context.{ Context }
+
+/// SwissTable control byte for an empty, never-occupied slot (high bit set).
+@private(file)
+CTRL_EMPTY :: 128u8
+
+/// SwissTable control byte for a deleted tombstone slot (high bit set).
+@private(file)
+CTRL_DELETED :: 254u8
+
+/// Number of control bytes probed in parallel per SIMD step.
+@private(file)
+GROUP_WIDTH :: 16usize
+
+/// Mixes a 64-bit integer with SplitMix64 finalizer for strong `h1` and `h2` bit dispersion.
+@private(file)
+@inline
+mix64 :: fn(x: u64) -> u64 {
+    z := (x ^ (x >> 30)) *% 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27)) *% 0x94d049bb133111ebu64
+    return z ^ (z >> 31)
+}
+
+/// Computes a 64-bit hash for key [`key`] specialized at compile time for common key types.
+@private(file)
+@inline
+hashKey :: fn(key: in $K) -> u64 {
+    #if Integer(K) {
+        return mix64(key.wrapTo(u64))
+    } else #if K == str {
+        bytes := key.asBytes()
+        h: u64 = 0xcbf29ce484222325u64
+        n := bytes.len()
+        i: usize = 0
+        while i < n {
+            b := unsafe { bytes.getUnchecked(i) }
+            h = (h ^ b.to(u64)) *% 0x100000001b3u64
+            i = i +% 1
+        }
+        return mix64(h)
+    } else #if K == bool {
+        return if key { 0x9e3779b97f4a7c15u64 } else { 0x517cc1b727220a95u64 }
+    } else {
+        return 0x9e3779b97f4a7c15u64
+    }
+}
+
+/// Extracts the 7-bit SwissTable tag (`0x00..=0x7F`) from the top bits of [`hash`].
+@private(file)
+@inline
+h2Tag :: fn(hash: u64) -> u8 = (hash >> 57).wrapTo(u8) & 127u8
+
+/// SIMD group match: returns a 16-bit mask of lanes in `ctrl[pos..pos+16]` equal to [`tag`].
+@private(file)
+@inline
+matchTag :: fn(ctrl: []u8, pos: usize, tag: u8) -> u32 {
+    return #ir(%c = ctrl, %p = pos, %t = tag) {
+        %grp = vector.load %c[%p] : memref<?xi8>, vector<16xi8>
+        %needle = vector.splat %t : vector<16xi8>
+        %eq = arith.cmpi eq, %grp, %needle : vector<16xi8>
+        %bits = arith.constant dense<[1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]> : vector<16xi32>
+        %z = arith.constant dense<0> : vector<16xi32>
+        %sel = arith.select %eq, %bits, %z : vector<16xi32>
+        %mask = vector.reduction <or>, %sel : vector<16xi32> into i32
+        scf.yield %mask : i32
+    }
+}
+
+/// SIMD group match: returns a 16-bit mask of empty (`0x80`) or deleted (`0xFE`) lanes (high bit set).
+@private(file)
+@inline
+matchEmptyOrDeleted :: fn(ctrl: []u8, pos: usize) -> u32 {
+    return #ir(%c = ctrl, %p = pos) {
+        %grp = vector.load %c[%p] : memref<?xi8>, vector<16xi8>
+        %zero = arith.constant dense<0> : vector<16xi8>
+        %free = arith.cmpi slt, %grp, %zero : vector<16xi8>
+        %bits = arith.constant dense<[1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]> : vector<16xi32>
+        %z = arith.constant dense<0> : vector<16xi32>
+        %sel = arith.select %free, %bits, %z : vector<16xi32>
+        %mask = vector.reduction <or>, %sel : vector<16xi32> into i32
+        scf.yield %mask : i32
+    }
+}
+
+/// Rounds [`x`] up to a multiple of power-of-two [`align`].
+@private(file)
+@inline
+alignUpPow2 :: fn(x: usize, align: usize) -> usize {
+    m := align - 1
+    return (x + m) & ~m
+}
+
+/// Returns the maximum alignment needed for the single contiguous SwissTable backing buffer.
+@private(file)
+@inline
+tableAlign :: fn($K: type, $V: type) -> Align {
+    ka := alignOf(K)
+    va := alignOf(V)
+    a := if ka > va { ka } else { va }
+    b := if a > 16 { a } else { 16 }
+    return match Align.fromBytes(b) {
+        .some(al) => al,
+        .none => Align.of(u64),
+    }
+}
+
+/// Rounds [`minBuckets`] up to a power of two `>= 16`.
+@private(file)
+@inline
+nextBucketCap :: fn(minBuckets: usize) -> usize {
+    if minBuckets <= GROUP_WIDTH {
+        return GROUP_WIDTH
+    }
+    bits := intSpec(usize).bits
+    shift := bits - (minBuckets - 1).leadingZeros()
+    return 1usize << shift
+}
+
+/// Maximum number of live+tombstone slots allowed before rehash (`7/8` load factor).
+@private(file)
+@inline
+maxLoad :: fn(cap: usize) -> usize = cap - (cap >> 3)
 
 /// Key-value dictionary mapping `K` to `V`.
 ///
 /// Type shorthand: `[K: V]`.
 @compiler(Dict)
 Dict :: struct($K: type, $V: type) {
-    /// Backing storage for keys (`self.keys.len()` is allocated entry capacity).
+    /// Single contiguous backing allocation containing `[ctrl | keys | vals]`.
+    @private(file)
+    raw: []u8,
+    /// Control-byte metadata (`cap + 16` bytes with 16-byte tail mirror for branchless SIMD loads).
+    @private(file)
+    ctrl: []u8,
+    /// Backing storage for keys (`self.keys.len()` is the power-of-two bucket capacity).
     @private(file)
     keys: []K,
     /// Backing storage for values.
     @private(file)
     vals: []V,
-    /// Number of entries currently stored.
+    /// Number of live entries currently stored.
     @private(file)
     len: usize,
+    /// Remaining empty slots before triggering a rehash (`<= 7/8` load factor).
+    @private(file)
+    growthLeft: usize,
     /// Provenance allocator captured from [`Context`].
     @private(file)
     alloc: Dyn(Allocator),
@@ -33,100 +167,282 @@ Dict :: struct($K: type, $V: type) {
 
 extend Dict($K, $V) {
     /// Creates an empty [`Dict`] using the default heap [`Context`] without allocating memory.
+    @inline
     @compiler(Dict.new)
     new :: fn() -> Self = Self.withContext(Context.default())
 
     /// Creates an empty [`Dict`] bound to [`ctx`]'s allocator without allocating memory.
+    @inline
     withContext :: fn(ctx: Context) -> Self {
         return .{
+            raw = Slice(u8).empty(),
+            ctrl = Slice(u8).empty(),
             keys = Slice(K).empty(),
             vals = Slice(V).empty(),
             len = 0,
+            growthLeft = 0,
             alloc = ctx.allocator,
         }
     }
 
+    /// Creates an empty [`Dict`] with capacity for at least [`cap`] entries using the default [`Context`].
+    @inline
+    withCapacity :: fn(cap: usize) -> Self = Self.withCapacityIn(Context.default(), cap)
+
+    /// Creates an empty [`Dict`] bound to [`ctx`]'s allocator with capacity for at least [`cap`] entries.
+    withCapacityIn :: fn(ctx: Context, cap: usize) -> Self {
+        d := Self.withContext(ctx)
+        if cap > 0 {
+            d.reserve(cap)
+        }
+        return d
+    }
+
     /// Returns the number of key-value entries stored in this dictionary.
+    @inline
     len :: fn(in self) -> usize = self.len
 
-    /// Returns the allocated entry capacity.
+    /// Returns the allocated bucket capacity.
+    @inline
     cap :: fn(in self) -> usize = self.keys.len()
 
     /// Returns `true` if this dictionary contains zero entries.
+    @inline
     isEmpty :: fn(in self) -> bool = self.len == 0
 
     /// Removes all entries while keeping allocated capacity.
     clear :: fn(inout self) {
-        self.len = 0
-    }
-
-    @private(file)
-    grow :: fn(inout self) {
-        oldCap := self.keys.len()
-        newCap := if oldCap == 0 { 4 } else { oldCap * 2 }
-        keyBytes := newCap * sizeOf(K)
-        valBytes := newCap * sizeOf(V)
-        kAlign := Align.of(K)
-        vAlign := Align.of(V)
-
-        if oldCap == 0 {
-            match self.alloc.alloc(keyBytes, kAlign, #loc) {
-                .some(kb) => { self.keys = unsafe { kb.cast(K) } },
-                .none => panic("Dict key allocation failed (out of memory)"),
-            }
-            match self.alloc.alloc(valBytes, vAlign, #loc) {
-                .some(vb) => { self.vals = unsafe { vb.cast(V) } },
-                .none => panic("Dict value allocation failed (out of memory)"),
-            }
-        } else {
-            kres := self.alloc.resize(unsafe { self.keys.asBytes() }, keyBytes, kAlign, #loc)
-            if !kres.1 { panic("Dict key resize failed (out of memory)") }
-            self.keys = unsafe { kres.0.cast(K) }
-
-            vres := self.alloc.resize(unsafe { self.vals.asBytes() }, valBytes, vAlign, #loc)
-            if !vres.1 { panic("Dict value resize failed (out of memory)") }
-            self.vals = unsafe { vres.0.cast(V) }
+        if self.keys.len() > 0 {
+            self.ctrl.fill(CTRL_EMPTY)
+            self.len = 0
+            self.growthLeft = maxLoad(self.keys.len())
         }
     }
 
-    /// Looks up [`key`], returning `.some(value)` when present or `.none` otherwise.
-    get :: fn(in self, key: K) -> Option(V) {
-        i: usize = 0
-        while i < self.len {
-            if self.keys[i] == key {
-                return .some(self.vals[i])
+    /// Ensures space for at least [`additional`] more entries without rehashing.
+    @inline
+    reserve :: fn(inout self, additional: usize) {
+        if additional > self.growthLeft {
+            needed := self.len + additional
+            // Size buckets so `needed <= 7/8 * buckets` (`buckets >= ceil(needed * 8 / 7)`).
+            minBuckets := (needed * 8 + 6) / 7
+            targetCap := nextBucketCap(minBuckets)
+            oldCap := self.keys.len()
+            newCap := if targetCap > oldCap { targetCap } else { oldCap }
+            self.rehash(newCap)
+        }
+    }
+
+    /// Writes control byte [`tag`] to slot [`idx`] and maintains the 16-byte wrap-around mirror.
+    @private(file)
+    @inline
+    setCtrl :: fn(inout self, idx: usize, tag: u8) {
+        cap := self.keys.len()
+        unsafe {
+            self.ctrl.writeUninitUnchecked(idx, tag)
+            if idx < GROUP_WIDTH {
+                self.ctrl.writeUninitUnchecked(idx + cap, tag)
             }
-            i += 1
+        }
+    }
+
+    /// Allocates a single contiguous table of [`newCap`] buckets and re-inserts all live entries.
+    @private(file)
+    @cold
+    @inline(.never)
+    rehash :: fn(inout self, newCap: usize) {
+        ctrlBytes := newCap + GROUP_WIDTH
+        kSize := sizeOf(K)
+        vSize := sizeOf(V)
+        kAlign := alignOf(K)
+        vAlign := alignOf(V)
+        keysOff := alignUpPow2(ctrlBytes, kAlign)
+        keysBytes := newCap * kSize
+        valsOff := alignUpPow2(keysOff + keysBytes, vAlign)
+        valsBytes := newCap * vSize
+        totalBytes := valsOff + valsBytes
+        al := tableAlign(K, V)
+
+        newRaw: []u8 = match self.alloc.alloc(totalBytes, al, #loc) {
+            .some(buf) => buf,
+            .none => panic("Dict allocation failed (out of memory)"),
+        }
+        newCtrl := unsafe { newRaw.sliceUnchecked(0, ctrlBytes) }
+        newCtrl.fill(CTRL_EMPTY)
+        newKeys: []K = if kSize == 0 {
+            unsafe { Slice(K).fromRaw(Ptr(K).dangling(), newCap) }
+        } else {
+            unsafe { newRaw.sliceUnchecked(keysOff, keysOff + keysBytes).cast(K) }
+        }
+        newVals: []V = if vSize == 0 {
+            unsafe { Slice(V).fromRaw(Ptr(V).dangling(), newCap) }
+        } else {
+            unsafe { newRaw.sliceUnchecked(valsOff, valsOff + valsBytes).cast(V) }
+        }
+
+        oldRaw := self.raw
+        oldCtrl := self.ctrl
+        oldKeys := self.keys
+        oldVals := self.vals
+        oldCap := oldKeys.len()
+
+        self.raw = newRaw
+        self.ctrl = newCtrl
+        self.keys = newKeys
+        self.vals = newVals
+        self.growthLeft = maxLoad(newCap) - self.len
+
+        if oldCap > 0 {
+            capMask := newCap - 1
+            i: usize = 0
+            while i < oldCap {
+                c := unsafe { oldCtrl.getUnchecked(i) }
+                if (c & CTRL_EMPTY) == 0 {
+                    k := unsafe { oldKeys.getUnchecked(i) }
+                    v := unsafe { oldVals.getUnchecked(i) }
+                    h := hashKey(k)
+                    tag := h2Tag(h)
+                    pos := h.to(usize) & capMask
+                    stride: usize = 0
+                    while true {
+                        emptyMask := matchTag(self.ctrl, pos, CTRL_EMPTY)
+                        if emptyMask != 0 {
+                            slot := (pos + emptyMask.trailingZeros().to(usize)) & capMask
+                            self.setCtrl(slot, tag)
+                            unsafe {
+                                if kSize > 0 {
+                                    self.keys.writeUninitUnchecked(slot, k)
+                                }
+                                if vSize > 0 {
+                                    self.vals.writeUninitUnchecked(slot, v)
+                                }
+                            }
+                            break
+                        }
+                        stride = stride +% GROUP_WIDTH
+                        pos = (pos +% stride) & capMask
+                    }
+                }
+                i = i +% 1
+            }
+            self.alloc.free(oldRaw, al)
+        }
+    }
+
+    /// Probes for [`key`] using SIMD 16-way control-byte matching, returning its bucket index or `.none`.
+    @private(file)
+    @inline
+    findSlot :: fn(in self, key: in K) -> Option(usize) {
+        cap := self.keys.len()
+        if cap == 0 {
+            return .none
+        }
+        capMask := cap - 1
+        h := hashKey(key)
+        tag := h2Tag(h)
+        pos := h.to(usize) & capMask
+        stride: usize = 0
+        while true {
+            m := matchTag(self.ctrl, pos, tag)
+            while m != 0 {
+                bit := m.trailingZeros().to(usize)
+                idx := (pos + bit) & capMask
+                if unsafe { self.keys.getUnchecked(idx) } == key {
+                    return .some(idx)
+                }
+                m = m & (m - 1)
+            }
+            if matchTag(self.ctrl, pos, CTRL_EMPTY) != 0 {
+                return .none
+            }
+            stride = stride +% GROUP_WIDTH
+            pos = (pos +% stride) & capMask
         }
         return .none
     }
 
-    /// Returns `true` when [`key`] is present in this dictionary.
-    contains :: fn(in self, key: K) -> bool {
-        return match self.get(key) {
-            .some(_) => true,
-            .none => false,
+    /// Looks up [`key`], returning `.some(value)` when present or `.none` otherwise.
+    @inline
+    get :: fn(in self, key: K) -> Option(V) {
+        return match self.findSlot(key) {
+            .some(idx) => .some(unsafe { self.vals.getUnchecked(idx) }),
+            .none => .none,
         }
+    }
+
+    /// Returns `true` when [`key`] is present in this dictionary without copying `V`.
+    @inline
+    contains :: fn(in self, key: K) -> bool {
+        return self.findSlot(key).isSome()
     }
 
     /// Inserts or replaces [`key`] with [`val`], returning the previous value if one existed.
     @compiler(Dict.insert)
     insert :: fn(inout self, key: K, val: V) -> Option(V) {
-        i: usize = 0
-        while i < self.len {
-            if self.keys[i] == key {
-                prev := self.vals[i]
-                self.vals[i] = val
-                return .some(prev)
+        if self.growthLeft == 0 {
+            oldCap := self.keys.len()
+            newCap := if oldCap == 0 {
+                GROUP_WIDTH
+            } else if self.len < (oldCap >> 1) {
+                // Reclaim tombstones in-place at the same capacity.
+                oldCap
+            } else {
+                oldCap * 2
             }
-            i += 1
+            self.rehash(newCap)
         }
-        if self.len == self.keys.len() {
-            self.grow()
+        cap := self.keys.len()
+        capMask := cap - 1
+        h := hashKey(key)
+        tag := h2Tag(h)
+        pos := h.to(usize) & capMask
+        stride: usize = 0
+        firstFree: Option(usize) = .none
+
+        while true {
+            m := matchTag(self.ctrl, pos, tag)
+            while m != 0 {
+                bit := m.trailingZeros().to(usize)
+                idx := (pos + bit) & capMask
+                if unsafe { self.keys.getUnchecked(idx) } == key {
+                    prev := unsafe { self.vals.getUnchecked(idx) }
+                    if sizeOf(V) > 0 {
+                        unsafe { self.vals.writeUninitUnchecked(idx, val) }
+                    }
+                    return .some(prev)
+                }
+                m = m & (m - 1)
+            }
+            if firstFree.isNone() {
+                freeMask := matchEmptyOrDeleted(self.ctrl, pos)
+                if freeMask != 0 {
+                    slot := (pos + freeMask.trailingZeros().to(usize)) & capMask
+                    firstFree = .some(slot)
+                }
+            }
+            if matchTag(self.ctrl, pos, CTRL_EMPTY) != 0 {
+                break
+            }
+            stride = stride +% GROUP_WIDTH
+            pos = (pos +% stride) & capMask
         }
+
+        slot := match firstFree {
+            .some(s) => s,
+            .none => panic("Dict SwissTable invariant violated: no free slot"),
+        }
+        wasEmpty := unsafe { self.ctrl.getUnchecked(slot) } == CTRL_EMPTY
+        if wasEmpty {
+            self.growthLeft -= 1
+        }
+        self.setCtrl(slot, tag)
         unsafe {
-            self.keys.writeUninit(self.len, key)
-            self.vals.writeUninit(self.len, val)
+            if sizeOf(K) > 0 {
+                self.keys.writeUninitUnchecked(slot, key)
+            }
+            if sizeOf(V) > 0 {
+                self.vals.writeUninitUnchecked(slot, val)
+            }
         }
         self.len += 1
         return .none
@@ -134,29 +450,22 @@ extend Dict($K, $V) {
 
     /// Removes [`key`] if present and returns its stored value.
     remove :: fn(inout self, key: K) -> Option(V) {
-        i: usize = 0
-        while i < self.len {
-            if self.keys[i] == key {
-                prev := self.vals[i]
-                last := self.len - 1
-                if i != last {
-                    self.keys[i] = self.keys[last]
-                    self.vals[i] = self.vals[last]
-                }
-                self.len = last
+        return match self.findSlot(key) {
+            .some(idx) => {
+                prev := unsafe { self.vals.getUnchecked(idx) }
+                self.setCtrl(idx, CTRL_DELETED)
+                self.len -= 1
                 return .some(prev)
-            }
-            i += 1
+            },
+            .none => .none,
         }
-        return .none
     }
 
-    /// Frees the backing key and value buffers through this dictionary's provenance allocator.
+    /// Frees the single contiguous backing buffer through this dictionary's provenance allocator.
     @drop
     drop :: fn(move self) {
-        if self.keys.len() > 0 {
-            self.alloc.free(unsafe { self.keys.asBytes() }, Align.of(K))
-            self.alloc.free(unsafe { self.vals.asBytes() }, Align.of(V))
+        if self.raw.len() > 0 {
+            self.alloc.free(self.raw, tableAlign(K, V))
         }
     }
 }

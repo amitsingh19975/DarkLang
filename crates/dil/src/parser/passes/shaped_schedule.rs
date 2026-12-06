@@ -62,20 +62,34 @@ impl Pass for ShapedSchedulePass {
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
-        // Fast check: only run affine pipeline when the module actually contains `affine.for`.
-        let has_affine = {
+        // Fast check: only run when the module contains `affine.for` or `scf.for`.
+        let (has_affine, has_scf_for) = {
             let m = cx.module();
-            m.ops.iter().any(|(id, op)| {
-                (op.parent.is_valid() || id == m.root) && m.get_string(op.name) == "affine.for"
-            })
+            let mut af = false;
+            let mut sf = false;
+            for (id, op) in m.ops.iter() {
+                if op.parent.is_valid() || id == m.root {
+                    match m.get_string(op.name) {
+                        "affine.for" => af = true,
+                        "scf.for" => sf = true,
+                        _ => {}
+                    }
+                    if af && sf {
+                        break;
+                    }
+                }
+            }
+            (af, sf)
         };
-        if !has_affine {
+        if !has_affine && !has_scf_for {
             return Ok(());
         }
 
         // 1. Producer-consumer fusion + scalar replacement (register promotion of fused temps).
-        affine_opt::fusion().run(cx, target)?;
-        affine_opt::scalar_replacement().run(cx, target)?;
+        if has_affine {
+            affine_opt::fusion().run(cx, target)?;
+            affine_opt::scalar_replacement().run(cx, target)?;
+        }
 
         let ctx = cx.ctx_shared();
         let is_gpu_target = {
@@ -124,7 +138,7 @@ impl Pass for ShapedSchedulePass {
         };
 
         // 3. For 2D+ CPU nests, interchange for unit-stride inner loops and tile when > L1 budget.
-        if !is_gpu_target {
+        if !is_gpu_target && has_affine {
             affine_opt::permutation().run(cx, target)?;
             if needs_2d_tile {
                 affine_opt::tiling().run(cx, target)?;
@@ -339,14 +353,26 @@ fn is_pure_arith_elementwise(name: &str) -> bool {
     )
 }
 
-fn preferred_simd_width(ctx: &Context, ty: TypeId) -> Option<u32> {
-    match ctx.get_type(ty.base())? {
-        Type::Integer(8) => Some(16),
-        Type::Integer(16) => Some(8),
-        Type::Integer(32) | Type::Float(FloatKind::F32) => Some(8),
-        Type::Integer(64) | Type::Float(FloatKind::F64) => Some(4),
-        _ => None,
+fn preferred_simd_width(ctx: &Context, module: &Module, ty: TypeId) -> Option<u32> {
+    use dark_lang_features::simd::VecExt;
+    let target_bits = match module.target.vec_ext {
+        VecExt::Avx512F | VecExt::Avx512Bw => 512,
+        VecExt::Simd128 | VecExt::None => 128,
+        // AVX/AVX2: 256-bit native; NEON/SSE2: 2x128-bit dual-issue = 256-bit for 32/64-bit lanes.
+        _ => 256,
+    };
+    let elem_bits = match ctx.get_type(ty.base())? {
+        Type::Integer(bits @ (8 | 16 | 32 | 64)) => *bits,
+        Type::Float(FloatKind::F32) => 32,
+        Type::Float(FloatKind::F64) => 64,
+        _ => return None,
+    };
+    let mut w = (target_bits / elem_bits).max(2);
+    // Keep narrow integer vectors within 16 lanes unless AVX-512.
+    if elem_bits <= 16 && target_bits <= 256 {
+        w = w.min(128 / elem_bits);
     }
+    Some(w)
 }
 
 struct Parallel1DKernel {
@@ -360,6 +386,9 @@ struct Parallel1DKernel {
 
 /// Checks if `loop_op` is a flat 1D unit-stride parallel `affine.for` kernel whose body consists
 /// solely of identity `[%iv]` `affine.load`/`affine.store` and pure elementwise `arith.*` ops.
+/// Also recognizes narrow-element (`i8`/`i16`) load -> `extui`/`extsi` -> modular arithmetic
+/// (`addi`/`subi`/`muli`/`andi`/`ori`/`xori`) -> `trunci` -> store patterns and narrows the
+/// entire SIMD pipeline directly to `i8`/`i16` lanes (2x-4x higher SIMD throughput).
 fn match_parallel_1d_kernel(ctx: &Context, module: &Module, loop_op: OpId) -> Option<Parallel1DKernel> {
     let (lb, ub, step) = affine_loop_trips(ctx, module, loop_op)?;
     if step != 1 || lb != 0 || ub <= 0 {
@@ -383,6 +412,7 @@ fn match_parallel_1d_kernel(ctx: &Context, module: &Module, loop_op: OpId) -> Op
     let mut elem_ty: Option<TypeId> = None;
     let mut has_store = false;
     let body_ops = all_ops[..all_ops.len() - 1].to_vec();
+    let mut has_narrow_cast = false;
     for &op in &body_ops {
         let d = module.op(op);
         if !d.regions.is_empty() {
@@ -415,29 +445,82 @@ fn match_parallel_1d_kernel(ctx: &Context, module: &Module, loop_op: OpId) -> Op
                 elem_ty = Some(ety);
                 has_store = true;
             }
-            other if is_pure_arith_elementwise(other) => {
-                if let Some(&(rv, _)) = d.results.first() {
-                    let rty = module.value(rv).ty;
-                    if let Some(prev) = elem_ty
-                        && prev != rty
-                    {
-                        return None;
-                    }
-                    elem_ty = Some(rty);
-                }
+            "arith.extui" | "arith.extsi" | "arith.trunci" => {
+                has_narrow_cast = true;
             }
+            other if is_pure_arith_elementwise(other) => {}
             _ => return None,
         }
     }
     if !has_store {
         return None;
     }
+    let elem_ty = elem_ty?;
+    // Verify arithmetic op types: either exact `elem_ty`, OR if `has_narrow_cast` and `elem_ty` is
+    // `i8`/`i16`, all arithmetic ops must be bit-exact modular ops (`addi`/`subi`/`muli`/`andi`/`ori`/`xori`/`constant`)
+    // operating on widened integers and truncated back to `elem_ty` before store!
+    if has_narrow_cast {
+        let narrow_bits = match ctx.get_type(elem_ty.base())? {
+            Type::Integer(b @ (8 | 16)) => *b,
+            _ => return None,
+        };
+        for &op in &body_ops {
+            let d = module.op(op);
+            let name = module.get_string(d.name);
+            match name {
+                "affine.load" | "affine.store" => {}
+                "arith.extui" | "arith.extsi" => {
+                    if d.operands.len() != 1 || d.results.len() != 1 {
+                        return None;
+                    }
+                    if module.value(d.operands[0].value).ty != elem_ty {
+                        return None;
+                    }
+                }
+                "arith.trunci" => {
+                    if d.operands.len() != 1 || d.results.len() != 1 {
+                        return None;
+                    }
+                    if module.value(d.results[0].0).ty != elem_ty {
+                        return None;
+                    }
+                }
+                "arith.addi" | "arith.subi" | "arith.muli" | "arith.andi" | "arith.ori"
+                | "arith.xori" => {
+                    let rty = module.value(d.results.first()?.0).ty;
+                    match ctx.get_type(rty.base())? {
+                        Type::Integer(b) if *b >= narrow_bits => {}
+                        _ => return None,
+                    }
+                }
+                "arith.constant" => {
+                    let rty = module.value(d.results.first()?.0).ty;
+                    match ctx.get_type(rty.base())? {
+                        Type::Integer(b) if *b >= narrow_bits => {}
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            }
+        }
+    } else {
+        for &op in &body_ops {
+            let d = module.op(op);
+            let name = module.get_string(d.name);
+            if is_pure_arith_elementwise(name)
+                && let Some(&(rv, _)) = d.results.first()
+                && module.value(rv).ty != elem_ty
+            {
+                return None;
+            }
+        }
+    }
     Some(Parallel1DKernel {
         loop_op,
         lb,
         ub,
         iv,
-        elem_ty: elem_ty?,
+        elem_ty,
         body_ops,
     })
 }
@@ -580,11 +663,13 @@ fn lower_1d_kernel_to_cpu_simd(ed: &mut Editor<'_>, ctx: &Context, k: &Parallel1
         elem: k.elem_ty,
         dims: SmallVec::from_slice(&[VecDim::Fixed(width)]),
     });
+    let w64 = i64::from(width);
+    let vec_end_val = k.lb + ((k.ub - k.lb) / w64) * w64;
     let clb = emit_index_const_before(ed, ctx, k.loop_op, k.lb);
-    let cub = emit_index_const_before(ed, ctx, k.loop_op, k.ub);
-    let cw = emit_index_const_before(ed, ctx, k.loop_op, i64::from(width));
+    let cvec_end = emit_index_const_before(ed, ctx, k.loop_op, vec_end_val);
+    let cw = emit_index_const_before(ed, ctx, k.loop_op, w64);
 
-    let vfor = ed.create_op_before(ctx, k.loop_op, "scf.for", &[clb, cub, cw], &[], &[]);
+    let vfor = ed.create_op_before(ctx, k.loop_op, "scf.for", &[clb, cvec_end, cw], &[], &[]);
     let (_, vblk) = ed.create_region(vfor, RegionKind::SsaCfg, &[idx_ty]);
     let viv = ed.module().block(vblk).args[0];
 
@@ -626,20 +711,49 @@ fn lower_1d_kernel_to_cpu_simd(ed: &mut Editor<'_>, ctx: &Context, k: &Parallel1
                 } else if let Some(&v) = splatted.get(&val) {
                     v
                 } else {
-                    let sp = ed.create_op_at(ctx, Place::End(vblk), "vector.splat", &[val], &[vec_ty], &[], &[]);
+                    // Hoist loop-invariant splat BEFORE `vfor`!
+                    let sp = ed.create_op_before(ctx, vfor, "vector.splat", &[val], &[vec_ty], &[]);
                     let sv = ed.module().op(sp).results[0].0;
                     splatted.insert(val, sv);
                     sv
                 };
                 ed.create_op_at(ctx, Place::End(vblk), "vector.store", &[vval, mem, viv], &[], &[], &[]);
             }
+            "arith.extui" | "arith.extsi" | "arith.trunci" => {
+                // Narrowing identity: `trunci(ext(x) op ext(y)) == x op y` directly in `vec_ty`!
+                let src = operands[0];
+                let mapped = if let Some(&v) = vmap.get(&src) {
+                    v
+                } else if let Some(&v) = splatted.get(&src) {
+                    v
+                } else {
+                    let narrowed_scalar = if ed.module().value(src).ty != k.elem_ty {
+                        let tr = ed.create_op_before(ctx, vfor, "arith.trunci", &[src], &[k.elem_ty], &[]);
+                        ed.module().op(tr).results[0].0
+                    } else {
+                        src
+                    };
+                    let sp = ed.create_op_before(ctx, vfor, "vector.splat", &[narrowed_scalar], &[vec_ty], &[]);
+                    let sv = ed.module().op(sp).results[0].0;
+                    splatted.insert(src, sv);
+                    sv
+                };
+                if let Some(ores) = orig_res {
+                    vmap.insert(ores, mapped);
+                }
+            }
             "arith.constant" => {
                 let attr_refs: Vec<(&str, crate::parser::ir::ids::AttrId)> =
                     attrs.iter().map(|(ak, av)| (ak.as_str(), *av)).collect();
                 let st = res_ty.unwrap_or(k.elem_ty);
-                let c = ed.create_op_at(ctx, Place::End(vblk), "arith.constant", &[], &[st], &attr_refs, &[]);
-                let cv = ed.module().op(c).results[0].0;
-                let sp = ed.create_op_at(ctx, Place::End(vblk), "vector.splat", &[cv], &[vec_ty], &[], &[]);
+                // Hoist constant & its splat BEFORE `vfor` (narrowing constant to `k.elem_ty` if needed)!
+                let c = ed.create_op_before(ctx, vfor, "arith.constant", &[], &[st], &attr_refs);
+                let mut cv = ed.module().op(c).results[0].0;
+                if st != k.elem_ty {
+                    let tr = ed.create_op_before(ctx, vfor, "arith.trunci", &[cv], &[k.elem_ty], &[]);
+                    cv = ed.module().op(tr).results[0].0;
+                }
+                let sp = ed.create_op_before(ctx, vfor, "vector.splat", &[cv], &[vec_ty], &[]);
                 if let Some(ores) = orig_res {
                     vmap.insert(ores, ed.module().op(sp).results[0].0);
                 }
@@ -652,7 +766,13 @@ fn lower_1d_kernel_to_cpu_simd(ed: &mut Editor<'_>, ctx: &Context, k: &Parallel1
                     } else if let Some(&v) = splatted.get(&ov) {
                         vops.push(v);
                     } else {
-                        let sp = ed.create_op_at(ctx, Place::End(vblk), "vector.splat", &[ov], &[vec_ty], &[], &[]);
+                        // Hoist loop-invariant operand splat BEFORE `vfor` (narrowing if wider int)!
+                        let mut scalar_v = ov;
+                        if ed.module().value(scalar_v).ty != k.elem_ty {
+                            let tr = ed.create_op_before(ctx, vfor, "arith.trunci", &[scalar_v], &[k.elem_ty], &[]);
+                            scalar_v = ed.module().op(tr).results[0].0;
+                        }
+                        let sp = ed.create_op_before(ctx, vfor, "vector.splat", &[scalar_v], &[vec_ty], &[]);
                         let sv = ed.module().op(sp).results[0].0;
                         splatted.insert(ov, sv);
                         vops.push(sv);
@@ -668,7 +788,350 @@ fn lower_1d_kernel_to_cpu_simd(ed: &mut Editor<'_>, ctx: &Context, k: &Parallel1
         }
     }
     ed.create_op_at(ctx, Place::End(vblk), "scf.yield", &[], &[], &[], &[]);
+
+    // Emit scalar tail loop for remaining `vec_end_val .. k.ub` when `N` is not a multiple of `width`.
+    if vec_end_val < k.ub {
+        let cub = emit_index_const_before(ed, ctx, k.loop_op, k.ub);
+        let c1 = emit_index_const_before(ed, ctx, k.loop_op, 1);
+        let tfor = ed.create_op_before(ctx, k.loop_op, "scf.for", &[cvec_end, cub, c1], &[], &[]);
+        let (_, tblk) = ed.create_region(tfor, RegionKind::SsaCfg, &[idx_ty]);
+        let tiv = ed.module().block(tblk).args[0];
+        let mut smap: AHashMap<ValueId, ValueId> = AHashMap::new();
+        smap.insert(k.iv, tiv);
+        for &bop in &k.body_ops {
+            let (name, operands, res_tys, orig_res, attrs) = {
+                let m = ed.module();
+                let d = m.op(bop);
+                let name = m.get_string(d.name).to_owned();
+                let operands: Vec<ValueId> = d
+                    .operands
+                    .iter()
+                    .map(|u| smap.get(&u.value).copied().unwrap_or(u.value))
+                    .collect();
+                let res_tys: Vec<TypeId> = d.results.iter().map(|&(v, _)| m.value(v).ty).collect();
+                let orig_res: Vec<ValueId> = d.results.iter().map(|&(v, _)| v).collect();
+                let mut attrs = Vec::new();
+                if name != "affine.load" && name != "affine.store"
+                    && let Some(AttrValue::Dict(items, _)) = ctx.get_attr(d.attrs)
+                {
+                    for &(ak, av) in items {
+                        attrs.push((m.get_string(ak).to_owned(), av));
+                    }
+                }
+                (name, operands, res_tys, orig_res, attrs)
+            };
+            let target_name = match name.as_str() {
+                "affine.load" => "memref.load",
+                "affine.store" => "memref.store",
+                other => other,
+            };
+            let attr_refs: Vec<(&str, crate::parser::ir::ids::AttrId)> =
+                attrs.iter().map(|(ak, av)| (ak.as_str(), *av)).collect();
+            let new_op = ed.create_op_at(ctx, Place::End(tblk), target_name, &operands, &res_tys, &attr_refs, &[]);
+            let new_res: Vec<ValueId> = ed.module().op(new_op).results.iter().map(|&(v, _)| v).collect();
+            for (o, n) in orig_res.into_iter().zip(new_res.into_iter()) {
+                smap.insert(o, n);
+            }
+        }
+        ed.create_op_at(ctx, Place::End(tblk), "scf.yield", &[], &[], &[], &[]);
+    }
+
     ed.erase_op(k.loop_op);
+}
+
+/// Recognizes and vectorizes flat 1D dynamic `scf.for` horizontal reductions:
+/// `scf.for %i = %lb to %ub step 1 iter_args(%acc = %init) -> (T)`
+/// with unit-stride `memref.load` + pure elementwise arith + associative reduction (`addi`/`muli`/`minsi`/`maxsi`/`addf`/`mulf`).
+fn vectorize_scf_1d_reductions(ed: &mut Editor<'_>, ctx: &Context, func: OpId) -> u64 {
+    struct RedPlan {
+        for_op: OpId,
+        lb: ValueId,
+        ub: ValueId,
+        init: ValueId,
+        acc_ty: TypeId,
+        width: u32,
+        red_op_name: &'static str,
+        vec_kind: &'static str,
+        body_ops: Vec<OpId>,
+        contrib_val: ValueId,
+    }
+
+    let const_idx = |m: &Module, v: ValueId| -> Option<i64> {
+        let ValueDef::OpResult { op } = m.value(v).def else { return None };
+        if m.get_string(m.op(op).name) != "arith.constant" { return None; }
+        int_attr_i64(ctx, m, op, "value")
+    };
+
+    let plans: Vec<RedPlan> = {
+        let m = ed.module();
+        let Some(&reg) = m.op(func).regions.first() else { return 0 };
+        let mut out = Vec::new();
+        for &blk in &m.region(reg).blocks {
+            for op in m.block_ops(blk) {
+                let d = m.op(op);
+                if m.get_string(d.name) != "scf.for"
+                    || d.operands.len() != 4
+                    || d.results.len() != 1
+                    || d.regions.len() != 1
+                {
+                    continue;
+                }
+                let (lb, ub, step, init) = (
+                    d.operands[0].value,
+                    d.operands[1].value,
+                    d.operands[2].value,
+                    d.operands[3].value,
+                );
+                if const_idx(m, step) != Some(1) {
+                    continue;
+                }
+                let lreg = d.regions[0];
+                if m.region(lreg).blocks.len() != 1 {
+                    continue;
+                }
+                let lblk = m.region(lreg).blocks[0];
+                if m.block(lblk).args.len() != 2 {
+                    continue;
+                }
+                let (iv, acc_arg) = (m.block(lblk).args[0], m.block(lblk).args[1]);
+                let acc_ty = m.value(acc_arg).ty;
+                let Some(width) = preferred_simd_width(ctx, m, acc_ty) else { continue };
+                if let (Some(lbc), Some(ubc)) = (const_idx(m, lb), const_idx(m, ub))
+                    && ubc - lbc < i64::from(width)
+                {
+                    continue;
+                }
+                let bops: Vec<OpId> = m.block_ops(lblk).collect();
+                if bops.len() < 3 {
+                    continue;
+                }
+                let yop = *bops.last().unwrap();
+                if m.get_string(m.op(yop).name) != "scf.yield" || m.op(yop).operands.len() != 1 {
+                    continue;
+                }
+                let red_op = bops[bops.len() - 2];
+                let rd = m.op(red_op);
+                if rd.results.len() != 1
+                    || rd.results[0].0 != m.op(yop).operands[0].value
+                    || rd.operands.len() != 2
+                {
+                    continue;
+                }
+                let (red_op_name, vec_kind) = match m.get_string(rd.name) {
+                    "arith.addi" => ("arith.addi", "add"),
+                    "arith.muli" => ("arith.muli", "mul"),
+                    "arith.minsi" => ("arith.minsi", "minsi"),
+                    "arith.maxsi" => ("arith.maxsi", "maxsi"),
+                    "arith.addf" => ("arith.addf", "add"),
+                    "arith.mulf" => ("arith.mulf", "mul"),
+                    _ => continue,
+                };
+                let contrib_val = if rd.operands[0].value == acc_arg {
+                    rd.operands[1].value
+                } else if rd.operands[1].value == acc_arg {
+                    rd.operands[0].value
+                } else {
+                    continue;
+                };
+                let body_ops = bops[..bops.len() - 2].to_vec();
+                let mut has_load = false;
+                let mut valid = true;
+                for &bop in &body_ops {
+                    let bd = m.op(bop);
+                    if !bd.regions.is_empty() || bd.results.len() != 1 {
+                        valid = false;
+                        break;
+                    }
+                    let bname = m.get_string(bd.name);
+                    if bname == "memref.load" {
+                        if bd.operands.len() != 2
+                            || bd.operands[1].value != iv
+                            || is_defined_inside(m, bd.operands[0].value, op)
+                            || m.value(bd.results[0].0).ty != acc_ty
+                        {
+                            valid = false;
+                            break;
+                        }
+                        if !matches!(
+                            ctx.get_type(m.value(bd.operands[0].value).ty.base()),
+                            Some(Type::Memref { dims, attrs, .. }) if dims.len() == 1 && !dark_lang_common::index::Index::is_valid(attrs)
+                        ) {
+                            valid = false;
+                            break;
+                        }
+                        has_load = true;
+                    } else if is_pure_arith_elementwise(bname) {
+                        if m.value(bd.results[0].0).ty != acc_ty
+                            || bd.operands.iter().any(|u| u.value == acc_arg || u.value == iv)
+                        {
+                            valid = false;
+                            break;
+                        }
+                    } else {
+                        valid = false;
+                        break;
+                    }
+                }
+                if !valid || !has_load {
+                    continue;
+                }
+                out.push(RedPlan {
+                    for_op: op,
+                    lb,
+                    ub,
+                    init,
+                    acc_ty,
+                    width,
+                    red_op_name,
+                    vec_kind,
+                    body_ops,
+                    contrib_val,
+                });
+            }
+        }
+        out
+    };
+
+    let mut count = 0u64;
+    for p in plans {
+        if !ed.module().ops.contains(p.for_op) {
+            continue;
+        }
+        let loc = ed.module().op(p.for_op).loc;
+        ed.set_loc(loc);
+        let idx_ty = ctx.intern_type(Type::Index);
+        let vec_ty = ctx.intern_type(Type::Vector {
+            elem: p.acc_ty,
+            dims: SmallVec::from_slice(&[VecDim::Fixed(p.width)]),
+        });
+
+        // Compute `vec_end = lb + ((ub - lb) / W) * W` safely for dynamic `ub`.
+        let cw = emit_index_const_before(ed, ctx, p.for_op, i64::from(p.width));
+        let diff_op = ed.create_op_before(ctx, p.for_op, "arith.subi", &[p.ub, p.lb], &[idx_ty], &[]);
+        let diff = ed.module().op(diff_op).results[0].0;
+        let rem_op = ed.create_op_before(ctx, p.for_op, "arith.remui", &[diff, cw], &[idx_ty], &[]);
+        let rem = ed.module().op(rem_op).results[0].0;
+        let vec_end_op = ed.create_op_before(ctx, p.for_op, "arith.subi", &[p.ub, rem], &[idx_ty], &[]);
+        let vec_end = ed.module().op(vec_end_op).results[0].0;
+
+        // Neutral scalar + splat for vector accumulator.
+        let neutral_scalar = match ctx.get_type(p.acc_ty.base()) {
+            Some(Type::Integer(bits)) => {
+                let bits = (*bits).min(64);
+                let nv: i128 = match p.vec_kind {
+                    "add" => 0,
+                    "mul" => 1,
+                    "minsi" => (1i128 << (bits - 1)) - 1,
+                    "maxsi" => -(1i128 << (bits - 1)),
+                    _ => continue,
+                };
+                let id = ed.module().intern_int(nv);
+                let raw = ctx.intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+                let typed = ctx.intern_attr(AttrValue::Typed { value: raw, ty: p.acc_ty, span: TokenSpanIndex::INVALID });
+                let cop = ed.create_op_before(ctx, p.for_op, "arith.constant", &[], &[p.acc_ty], &[("value", typed)]);
+                ed.module().op(cop).results[0].0
+            }
+            Some(Type::Float(_)) => {
+                let nv = if p.vec_kind == "mul" { 1i64 } else { 0i64 };
+                let real = dark_lang_common::value_store::Real::new(
+                    rug::Integer::from(nv),
+                    rug::Integer::from(0),
+                    true,
+                );
+                let rid = ed.module().buf.value_store.intern_real(real);
+                let raw = ctx.intern_attr(AttrValue::Real(rid, TokenSpanIndex::INVALID));
+                let typed = ctx.intern_attr(AttrValue::Typed { value: raw, ty: p.acc_ty, span: TokenSpanIndex::INVALID });
+                let cop = ed.create_op_before(ctx, p.for_op, "arith.constant", &[], &[p.acc_ty], &[("value", typed)]);
+                ed.module().op(cop).results[0].0
+            }
+            _ => continue,
+        };
+        let nsp = ed.create_op_before(ctx, p.for_op, "vector.splat", &[neutral_scalar], &[vec_ty], &[]);
+        let neutral_vec = ed.module().op(nsp).results[0].0;
+
+        let vfor = ed.create_op_before(
+            ctx,
+            p.for_op,
+            "scf.for",
+            &[p.lb, vec_end, cw, neutral_vec],
+            &[vec_ty],
+            &[],
+        );
+        let vfor_res = ed.module().op(vfor).results[0].0;
+        let (_, vblk) = ed.create_region(vfor, RegionKind::SsaCfg, &[idx_ty, vec_ty]);
+        let viv = ed.module().block(vblk).args[0];
+        let vacc = ed.module().block(vblk).args[1];
+
+        let mut vmap: AHashMap<ValueId, ValueId> = AHashMap::new();
+        let mut splatted: AHashMap<ValueId, ValueId> = AHashMap::new();
+        for &bop in &p.body_ops {
+            let (name, operands, orig_res, attrs) = {
+                let m = ed.module();
+                let d = m.op(bop);
+                let name = m.get_string(d.name).to_owned();
+                let operands: Vec<ValueId> = d.operands.iter().map(|u| u.value).collect();
+                let orig_res = d.results[0].0;
+                let mut attrs = Vec::new();
+                if name != "memref.load"
+                    && let Some(AttrValue::Dict(items, _)) = ctx.get_attr(d.attrs)
+                {
+                    for &(ak, av) in items {
+                        attrs.push((m.get_string(ak).to_owned(), av));
+                    }
+                }
+                (name, operands, orig_res, attrs)
+            };
+            match name.as_str() {
+                "memref.load" => {
+                    let ld = ed.create_op_at(ctx, Place::End(vblk), "vector.load", &[operands[0], viv], &[vec_ty], &[], &[]);
+                    vmap.insert(orig_res, ed.module().op(ld).results[0].0);
+                }
+                "arith.constant" => {
+                    let attr_refs: Vec<(&str, crate::parser::ir::ids::AttrId)> =
+                        attrs.iter().map(|(ak, av)| (ak.as_str(), *av)).collect();
+                    let c = ed.create_op_before(ctx, vfor, "arith.constant", &[], &[p.acc_ty], &attr_refs);
+                    let cv = ed.module().op(c).results[0].0;
+                    let sp = ed.create_op_before(ctx, vfor, "vector.splat", &[cv], &[vec_ty], &[]);
+                    vmap.insert(orig_res, ed.module().op(sp).results[0].0);
+                }
+                other => {
+                    let mut vops = Vec::with_capacity(operands.len());
+                    for ov in operands {
+                        if let Some(&v) = vmap.get(&ov) {
+                            vops.push(v);
+                        } else if let Some(&v) = splatted.get(&ov) {
+                            vops.push(v);
+                        } else {
+                            let sp = ed.create_op_before(ctx, vfor, "vector.splat", &[ov], &[vec_ty], &[]);
+                            let sv = ed.module().op(sp).results[0].0;
+                            splatted.insert(ov, sv);
+                            vops.push(sv);
+                        }
+                    }
+                    let attr_refs: Vec<(&str, crate::parser::ir::ids::AttrId)> =
+                        attrs.iter().map(|(ak, av)| (ak.as_str(), *av)).collect();
+                    let nop = ed.create_op_at(ctx, Place::End(vblk), other, &vops, &[vec_ty], &attr_refs, &[]);
+                    vmap.insert(orig_res, ed.module().op(nop).results[0].0);
+                }
+            }
+        }
+        let vcontrib = *vmap.get(&p.contrib_val).unwrap();
+        let vnext_op = ed.create_op_at(ctx, Place::End(vblk), p.red_op_name, &[vacc, vcontrib], &[vec_ty], &[], &[]);
+        let vnext = ed.module().op(vnext_op).results[0].0;
+        ed.create_op_at(ctx, Place::End(vblk), "scf.yield", &[vnext], &[], &[], &[]);
+
+        // Horizontal reduction + combine with `%init`, then repurpose `p.for_op` as scalar tail!
+        let rk = ed.module().intern_string(p.vec_kind);
+        let kattr = ctx.intern_attr(AttrValue::Str(rk, TokenSpanIndex::INVALID));
+        let vred_op = ed.create_op_before(ctx, p.for_op, "vector.reduction", &[vfor_res], &[p.acc_ty], &[("kind", kattr)]);
+        let vred = ed.module().op(vred_op).results[0].0;
+        let comb_op = ed.create_op_before(ctx, p.for_op, p.red_op_name, &[p.init, vred], &[p.acc_ty], &[]);
+        let combined = ed.module().op(comb_op).results[0].0;
+        ed.set_operand(p.for_op, 0, vec_end);
+        ed.set_operand(p.for_op, 3, combined);
+        count += 1;
+    }
+    count
 }
 
 fn schedule_func_nests(
@@ -717,14 +1180,17 @@ fn schedule_func_nests(
             if (is_gpu_target || explicit_gpu) && kernel.ub >= gpu_min {
                 lower_1d_kernel_to_gpu(ed, ctx, &kernel);
                 gpu_launches += 1;
-            } else if let Some(w) = preferred_simd_width(ctx, kernel.elem_ty)
+            } else if let Some(w) = preferred_simd_width(ctx, ed.module(), kernel.elem_ty)
                 && kernel.ub >= i64::from(w)
-                && kernel.ub % i64::from(w) == 0
             {
                 lower_1d_kernel_to_cpu_simd(ed, ctx, &kernel, w);
                 simd_loops += 1;
             }
         }
+    }
+
+    if !is_gpu_target && !explicit_gpu {
+        simd_loops += vectorize_scf_1d_reductions(ed, ctx, func);
     }
 
     (gpu_launches, simd_loops, has_big_2d)
@@ -841,5 +1307,70 @@ func.func @saxpy_gpu(%a: memref<1024xf32>, %b: memref<1024xf32>, %out: memref<10
         assert!(out.contains("gpu.launch"), "expected GPU launch kernel:\n{out}");
         assert!(out.contains("gpu.global_id"), "expected gpu.global_id indexing:\n{out}");
         assert!(!out.contains("schedule ="), "expected temporary schedule attr stripped:\n{out}");
+    }
+
+    #[test]
+    fn shaped_non_multiple_size_emits_simd_main_plus_scalar_tail_and_hoists_splat() {
+        let src = r#"
+func.func @scale_67(%a: memref<67xf32>, %out: memref<67xf32> {mut}, %k: f32) {
+  affine.for %i = 0 to 67 {
+    %x = affine.load %a[%i] : memref<67xf32>
+    %r = arith.mulf %x, %k : f32
+    affine.store %r, %out[%i] : memref<67xf32>
+  }
+  func.return
+}
+"#;
+        let out = run_pipeline(src, "shaped-schedule, verify-structure, verify-types");
+        assert!(out.contains("vector.load") && out.contains("vector.store"), "{out}");
+        assert_eq!(out.matches("scf.for").count(), 2, "expected SIMD main + scalar tail:\n{out}");
+        // `vector.splat` must be hoisted BEFORE the first `scf.for`.
+        let splat_pos = out.find("vector.splat").expect("splat");
+        let for_pos = out.find("scf.for").expect("scf.for");
+        assert!(splat_pos < for_pos, "expected vector.splat hoisted before loop:\n{out}");
+    }
+
+    #[test]
+    fn shaped_dynamic_scf_horizontal_reduction_vectorizes_with_tail() {
+        let src = r#"
+func.func @dot_sum(%a: memref<?xf32>, %b: memref<?xf32>, %n: index) -> f32 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %z = arith.constant 0.0 : f32
+  %sum = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %z) -> (f32) {
+    %x = memref.load %a[%i] : memref<?xf32>
+    %y = memref.load %b[%i] : memref<?xf32>
+    %p = arith.mulf %x, %y : f32
+    %next = arith.addf %acc, %p : f32
+    scf.yield %next : f32
+  }
+  func.return %sum : f32
+}
+"#;
+        let out = run_pipeline(src, "shaped-schedule, verify-structure, verify-types");
+        assert!(out.contains("vector.load"), "{out}");
+        assert!(out.contains("vector.reduction <add>"), "{out}");
+        assert_eq!(out.matches("scf.for").count(), 2, "expected SIMD main + scalar tail:\n{out}");
+    }
+
+    #[test]
+    fn shaped_narrows_widened_i8_elementwise_loop_to_16_wide_i8_simd() {
+        let src = r#"
+func.func @add_u8_widened(%a: memref<32xi8>, %b: memref<32xi8>, %out: memref<32xi8> {mut}) {
+  affine.for %i = 0 to 32 {
+    %x = affine.load %a[%i] : memref<32xi8>
+    %y = affine.load %b[%i] : memref<32xi8>
+    %xw = arith.extui %x : i8 to i64
+    %yw = arith.extui %y : i8 to i64
+    %sw = arith.addi %xw, %yw : i64
+    %s = arith.trunci %sw : i64 to i8
+    affine.store %s, %out[%i] : memref<32xi8>
+  }
+  func.return
+}
+"#;
+        let out = run_pipeline(src, "shaped-schedule, verify-structure, verify-types");
+        assert!(out.contains("vector<16xi8>"), "expected narrowed 16-wide i8 SIMD:\n{out}");
+        assert!(!out.contains("arith.extui"), "expected widen/narrow casts eliminated:\n{out}");
     }
 }

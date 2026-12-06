@@ -25,6 +25,51 @@ pub struct Memory {
     pub bytes: Option<u64>,
 }
 
+/// Per-target data cache hierarchy table for cross-compilation when host probing is unavailable.
+/// Tuned for Apple Silicon AArch64 (128 KiB L1d / 4 MiB L2), modern AVX-512 x86-64 (48 KiB L1d /
+/// 1 MiB L2), generic AArch64 (64 KiB L1d / 512 KiB L2), and generic 64-byte cores (32 KiB L1d).
+pub fn for_target(
+    arch: crate::cpu::CpuArch,
+    os: crate::os::OperatingSystem,
+    vec_ext: crate::simd::VecExt,
+    line: usize,
+) -> Vec<CacheLevel> {
+    use crate::cpu::CpuArch;
+    use crate::os::OperatingSystem;
+    use crate::simd::VecExt;
+
+    let apple = matches!(
+        os,
+        OperatingSystem::MacOS
+            | OperatingSystem::Darwin
+            | OperatingSystem::IOS
+            | OperatingSystem::TvOS
+            | OperatingSystem::WatchOS
+            | OperatingSystem::VisionOS
+    );
+    if apple && matches!(arch, CpuArch::AArch64) {
+        return vec![
+            CacheLevel { level: 1, size: 128 * 1024, line, shared: false },
+            CacheLevel { level: 2, size: 4 * 1024 * 1024, line, shared: true },
+        ];
+    }
+    if matches!(arch, CpuArch::AArch64 | CpuArch::AArch64Be) {
+        return vec![
+            CacheLevel { level: 1, size: 64 * 1024, line, shared: false },
+            CacheLevel { level: 2, size: 512 * 1024, line, shared: false },
+            CacheLevel { level: 3, size: 8 * 1024 * 1024, line, shared: true },
+        ];
+    }
+    if matches!(arch, CpuArch::X86_64) && matches!(vec_ext, VecExt::Avx512F | VecExt::Avx512Bw) {
+        return vec![
+            CacheLevel { level: 1, size: 48 * 1024, line, shared: false },
+            CacheLevel { level: 2, size: 1024 * 1024, line, shared: false },
+            CacheLevel { level: 3, size: 16 * 1024 * 1024, line, shared: true },
+        ];
+    }
+    generic(line)
+}
+
 /// The caches assumed for a target that is not the machine running the compiler: nothing can be asked of it, so every one gets
 /// the same generic levels (a 32 KiB first level, a 512 KiB second, an 8 MiB shared third), with the line of its architecture.
 /// Tuning for each target (Apple's larger first level, a server core's bigger third) is for later; until then a tile is sized

@@ -614,6 +614,10 @@ impl<'a> FnCx<'a> {
                             _ => return Err("niche path step on non-struct".into()),
                         };
                     }
+                    if niche.is_memref {
+                        // A null 1D memref descriptor is all zeros (aligned = 0), which `bytes` already holds.
+                        return Ok(());
+                    }
                     let leaf_bytes = (niche.storage_bits / 8) as usize;
                     put_uint(&mut bytes[at + niche_off..at + niche_off + leaf_bytes], nv, little);
                     Ok(())

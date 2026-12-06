@@ -3,12 +3,15 @@
 use dark_lang_common::index::Index;
 use smallvec::SmallVec;
 
-use super::side::NodeState;
+use super::side::{NodeState, PartialCallPlan, PartialSlot, Resolution};
 use super::{Checker, PosOwner, Problem, Val, Visit, first};
+use crate::comptime::fold::Problem as FoldProblem;
 use crate::ids::{EntityId, TypeId};
+use crate::names::scope::{Lookup, suggest};
 use crate::syntax::{NodeId, NodeKind as K};
-use crate::types::header::{Header, ParamKind};
+use crate::types::header::{Header, Mode, ParamKind};
 use crate::types::ty::Type;
+use crate::units::entity::EntityKind;
 
 impl<'a> Checker<'a> {
     /// A closure's parameter: typed by its written type, or (when it has none) by the closure's reader.
@@ -482,6 +485,579 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Typechecks a curried placeholder expression (`_ > 0`, `_ * 2 + 1`, `add(1, _)`, `_.len()`):
+    /// remains `Visit::Soft` (`Val::Closure`) until its parameter types are seeded by the reader,
+    /// then checks its inner expression normally and returns `fn(params...) -> body_ty`.
+    /// Partial-application calls (`f(1, _)`, `f(_, a, ..)`, `f(a, .., b = 4)`) with a concrete callee
+    /// resolve immediately without needing an expected function type.
+    pub(super) fn visit_curried_expr(&mut self, n: NodeId) -> Visit {
+        if self.walk.partial_calls.contains(&n) && self.tree.kind(n) == K::Call {
+            if let Some(v) = self.try_resolve_partial_call(n) {
+                return v;
+            }
+        }
+        let Some(sc) = self.walk.shorthand_blocks.get(&n) else {
+            return self.visit_expr_kind(n);
+        };
+        if sc.poisoned {
+            return Visit::Error;
+        }
+        let Some(tys) = sc.params.clone() else {
+            return Visit::Soft;
+        };
+        let given = self
+            .walk
+            .closure_ret
+            .get(&n)
+            .copied()
+            .filter(|&r| r != self.s.types.deferred());
+        match self.visit_expr_kind(n) {
+            Visit::Done(body_ty) => {
+                let final_ret = if let Some(expected) = given {
+                    if let Err(v) = self.fit(n, Val::Typed(body_ty), expected) {
+                        return v;
+                    }
+                    expected
+                } else {
+                    body_ty
+                };
+                self.side.set_curried_body(n, final_ret);
+                Visit::Done(self.intern_closure_type(n, tys, final_ret))
+            }
+            Visit::Soft => {
+                let inner_val = match self.tree.kind(n) {
+                    K::Tuple => Val::Tuple(n),
+                    K::Array => Val::Array(n),
+                    K::Dict => Val::Dict(n),
+                    K::Paren => match self.value(self.tree.child(n, 0)) {
+                        Ok(v) => v,
+                        Err(v) => return v,
+                    },
+                    K::Call | K::Binary | K::Prefix if self.walk.deferred_calls.contains_key(&n) => {
+                        Val::DeferredCall(n)
+                    }
+                    K::Call if self.tree.kind(self.tree.child(n, 0)) == K::ImplicitMember => Val::Variant(n),
+                    _ => return Visit::Soft,
+                };
+                let body_ty = if let Some(expected) = given {
+                    if let Err(v) = self.fit(n, inner_val, expected) {
+                        return v;
+                    }
+                    expected
+                } else {
+                    match self.settle(n, inner_val) {
+                        Ok(t) => t,
+                        Err(v) => return v,
+                    }
+                };
+                self.side.set_curried_body(n, body_ty);
+                Visit::Done(self.intern_closure_type(n, tys, body_ty))
+            }
+            other => other,
+        }
+    }
+
+    /// Resolves a partial-application call (`f(1, _)`, `f(_, a, ..)`, `f(a, .., b = 4)`, `f(a = _, .., _)`,
+    /// `obj.m(1, ..)`, `fn_val(1, ..)`) when the callee has a concrete signature.
+    /// Returns `None` when the callee is generic or overloaded and there is no `..`, falling back to
+    /// bidirectional inference once expected parameter types arrive.
+    fn try_resolve_partial_call(&mut self, call: NodeId) -> Option<Visit> {
+        use dark_lang_common::value_store::IdentifierId;
+
+        #[derive(Clone, Copy)]
+        struct ParamSpec {
+            name: Option<IdentifierId>,
+            ty: TypeId,
+            mode: Mode,
+            has_default: bool,
+            orig_index: u16,
+        }
+
+        let t = self.tree;
+        let callee = t.child(call, 0);
+        let raw_args: SmallVec<[NodeId; 6]> = t.nodes(call).skip(1).collect();
+        let rest_count = raw_args.iter().filter(|&&a| t.kind(a) == K::Rest).count();
+        let has_rest = rest_count > 0;
+
+        if rest_count > 1 {
+            let second_rest = raw_args.iter().copied().filter(|&a| t.kind(a) == K::Rest).nth(1).unwrap();
+            return Some(self.report(
+                second_rest,
+                Problem::Arguments("at most one `..` placeholder is allowed in a partial application".into()),
+            ));
+        }
+        if raw_args.iter().any(|&a| matches!(t.kind(a), K::Spread | K::ArgSplice)) {
+            return if has_rest {
+                Some(self.report(
+                    call,
+                    Problem::Arguments("cannot combine `..` partial application with spread or splice arguments".into()),
+                ))
+            } else {
+                None
+            };
+        }
+
+        let mut target_entity: Option<EntityId> = None;
+        let mut receiver: Option<NodeId> = None;
+        let mut params = SmallVec::<[ParamSpec; 6]>::new();
+        let result_ty: TypeId;
+
+        match t.kind(callee) {
+            K::Name => {
+                let at = t.token(callee)?;
+                let id = self.tokens.get_identifier(at);
+                if t.local(id, callee).is_some() {
+                    let ty = match self.value(callee) {
+                        Ok(Val::Typed(ty)) => ty,
+                        Ok(_) => return Some(self.unchecked(call, "a call of a literal")),
+                        Err(v) => return Some(v),
+                    };
+                    let (fn_params, res) = match self.s.types.get(ty) {
+                        Type::Fn { params, result } | Type::SomeFn { params, result, .. } => {
+                            (params.to_vec(), *result)
+                        }
+                        _ if ty == self.s.types.error() => return Some(Visit::Error),
+                        _ => {
+                            let found = self.ty_name(ty);
+                            return Some(self.report(callee, Problem::NotCallable(found)));
+                        }
+                    };
+                    for (i, pty) in fn_params.into_iter().enumerate() {
+                        params.push(ParamSpec {
+                            name: None,
+                            ty: pty,
+                            mode: Mode::Default,
+                            has_default: false,
+                            orig_index: i as u16,
+                        });
+                    }
+                    result_ty = res;
+                } else {
+                    let f = if let Some(hit) = self.caches.lookups.get(&(self.walk.file, id)) {
+                        if hit.len() == 1 {
+                            hit[0]
+                        } else if has_rest {
+                            return Some(self.report(
+                                call,
+                                Problem::Arguments("partial application with `..` cannot resolve an overloaded function".into()),
+                            ));
+                        } else {
+                            return None;
+                        }
+                    } else {
+                        match self.lookup_module(id, true) {
+                            Lookup::Found(ids) if ids.len() == 1 => ids[0],
+                            Lookup::Found(_) => {
+                                return if has_rest {
+                                    Some(self.report(
+                                        call,
+                                        Problem::Arguments("partial application with `..` cannot resolve an overloaded function".into()),
+                                    ))
+                                } else {
+                                    None
+                                };
+                            }
+                            Lookup::Wait(file) => return Some(Visit::Wait(self.declared_key(file))),
+                            Lookup::Ambiguous(_) => {
+                                let name = self.text(callee);
+                                return Some(self.report(callee, Problem::Fold(FoldProblem::AmbiguousName { name })));
+                            }
+                            Lookup::Missing { suggestion } => {
+                                let name = self.text(callee);
+                                return Some(self.report(callee, Problem::Fold(FoldProblem::UnknownName { name, suggestion })));
+                            }
+                        }
+                    };
+                    if !matches!(self.s.entities.get(f).kind, EntityKind::Function(_)) {
+                        return if has_rest {
+                            let name = self.text(callee);
+                            Some(self.report(callee, Problem::NotCallable(name)))
+                        } else {
+                            None
+                        };
+                    }
+                    let h = match self.header(f) {
+                        Ok(Header::Function(h)) => h,
+                        Ok(_) => return Some(Visit::Error),
+                        Err(v) => return Some(v),
+                    };
+                    if h.has_generic_params || h.has_variadic() || (h.has_code_params && h.returns_code) {
+                        return if has_rest {
+                            Some(self.report(
+                                call,
+                                Problem::Arguments("partial application with `..` requires a non-generic, non-variadic function".into()),
+                            ))
+                        } else {
+                            None
+                        };
+                    }
+                    for (i, p) in h.params.iter().enumerate() {
+                        params.push(ParamSpec {
+                            name: Some(p.name),
+                            ty: p.ty,
+                            mode: p.mode,
+                            has_default: p.default.is_some() || p.default_val.is_some(),
+                            orig_index: i as u16,
+                        });
+                    }
+                    target_entity = Some(f);
+                    result_ty = h.result.unwrap_or_else(|| self.unit());
+                }
+            }
+            K::Member => {
+                let (base, field) = t.children2(callee);
+                let field_tok = t.token(field)?;
+                let name = self.tokens.get_identifier(field_tok);
+                let base_ty = match self.value(base) {
+                    Ok(Val::Typed(ty)) => ty,
+                    Ok(v) => match self.settle(base, v) {
+                        Ok(ty) => ty,
+                        Err(v) => return Some(v),
+                    },
+                    Err(v) => return Some(v),
+                };
+                let (target_ty, has_recv) = if base_ty == self.s.types.type_type() {
+                    match self.fold_type(base) {
+                        Ok(ty) => (ty, false),
+                        Err(v) => return Some(v),
+                    }
+                } else {
+                    (base_ty, true)
+                };
+                let methods = match self.methods(target_ty, name) {
+                    Ok(m) => m,
+                    Err(v) => return Some(v),
+                };
+                if methods.len() != 1 || methods[0].inst.is_some() {
+                    return if has_rest {
+                        Some(self.report(
+                            call,
+                            Problem::Arguments("partial application with `..` requires a single non-generic method".into()),
+                        ))
+                    } else {
+                        None
+                    };
+                }
+                let f = methods[0].f;
+                let h = match self.header(f) {
+                    Ok(Header::Function(h)) => h,
+                    Ok(_) => return Some(Visit::Error),
+                    Err(v) => return Some(v),
+                };
+                if h.has_generic_params || h.has_variadic() || (has_recv && h.params.is_empty()) {
+                    return if has_rest {
+                        Some(self.report(
+                            call,
+                            Problem::Arguments("partial application with `..` requires a non-generic, non-variadic method".into()),
+                        ))
+                    } else {
+                        None
+                    };
+                }
+                let skip = usize::from(has_recv);
+                if has_recv {
+                    receiver = Some(base);
+                }
+                for (i, p) in h.params.iter().enumerate().skip(skip) {
+                    params.push(ParamSpec {
+                        name: Some(p.name),
+                        ty: p.ty,
+                        mode: p.mode,
+                        has_default: p.default.is_some() || p.default_val.is_some(),
+                        orig_index: i as u16,
+                    });
+                }
+                target_entity = Some(f);
+                result_ty = h.result.unwrap_or_else(|| self.unit());
+            }
+            _ => {
+                let ty = match self.value(callee) {
+                    Ok(Val::Typed(ty)) => ty,
+                    Ok(_) => return Some(self.unchecked(call, "a call of a literal")),
+                    Err(v) => return Some(v),
+                };
+                let (fn_params, res) = match self.s.types.get(ty) {
+                    Type::Fn { params, result } | Type::SomeFn { params, result, .. } => {
+                        (params.to_vec(), *result)
+                    }
+                    _ if ty == self.s.types.error() => return Some(Visit::Error),
+                    _ => {
+                        let found = self.ty_name(ty);
+                        return Some(self.report(callee, Problem::NotCallable(found)));
+                    }
+                };
+                for (i, pty) in fn_params.into_iter().enumerate() {
+                    params.push(ParamSpec {
+                        name: None,
+                        ty: pty,
+                        mode: Mode::Default,
+                        has_default: false,
+                        orig_index: i as u16,
+                    });
+                }
+                result_ty = res;
+            }
+        }
+
+        // Split call arguments into pre-`..` positional, post-`..` positional, and named, tracking syntactic order
+        // of every placeholder (`_` or `..`) so closure parameter indices match left-to-right source order.
+        #[derive(Clone, Copy)]
+        enum ArgPiece {
+            Expr { node: NodeId, val: Val },
+            Hole { node: NodeId, order: u32 },
+        }
+
+        let mut pre_pos = SmallVec::<[ArgPiece; 4]>::new();
+        let mut post_pos = SmallVec::<[ArgPiece; 4]>::new();
+        let mut named = SmallVec::<[(NodeId, IdentifierId, ArgPiece); 4]>::new();
+        let mut rest_order: Option<u32> = None;
+        let mut seen_rest = false;
+        let mut next_order: u32 = 0;
+
+        for &a in &raw_args {
+            match t.kind(a) {
+                K::Rest => {
+                    seen_rest = true;
+                    rest_order = Some(next_order);
+                    next_order += 1;
+                }
+                K::Hole => {
+                    let piece = ArgPiece::Hole { node: a, order: next_order };
+                    next_order += 1;
+                    if seen_rest {
+                        post_pos.push(piece);
+                    } else {
+                        pre_pos.push(piece);
+                    }
+                }
+                K::NamedArg => {
+                    if target_entity.is_none() {
+                        return Some(self.unchecked(call, "a named argument to a function value"));
+                    }
+                    let name_node = t.child(a, 0);
+                    let val_node = t.child(a, 1);
+                    let Some(tok) = t.token(name_node) else { return Some(Visit::Error) };
+                    let id = self.tokens.get_identifier(tok);
+                    let piece = if t.kind(val_node) == K::Hole {
+                        let p = ArgPiece::Hole { node: val_node, order: next_order };
+                        next_order += 1;
+                        p
+                    } else {
+                        match self.arg_value(a) {
+                            Ok(val) => ArgPiece::Expr { node: val_node, val },
+                            Err(v) => return Some(v),
+                        }
+                    };
+                    named.push((name_node, id, piece));
+                }
+                _ => {
+                    let val = match self.arg_value(a) {
+                        Ok(val) => val,
+                        Err(v) => return Some(v),
+                    };
+                    let piece = ArgPiece::Expr { node: a, val };
+                    if seen_rest {
+                        post_pos.push(piece);
+                    } else {
+                        pre_pos.push(piece);
+                    }
+                }
+            }
+        }
+
+        // Map arguments to callee parameter slots:
+        // 1. Named arguments bind their named slots first.
+        // 2. Pre-`..` positional arguments fill unbound slots left-to-right.
+        // 3. Post-`..` positional arguments fill unbound slots right-to-left.
+        // 4. Remaining unbound slots become `..` parameters (when `has_rest`) or defaults.
+        #[derive(Clone, Copy)]
+        enum BoundSlot {
+            Expr { node: NodeId, val: Val },
+            Hole { node: NodeId, order: u32 },
+            Rest { order: u32, slot_idx: usize },
+            Default(u16),
+        }
+
+        let mut bound: SmallVec<[Option<BoundSlot>; 6]> = smallvec::smallvec![None; params.len()];
+
+        // 1. Named arguments
+        for &(name_node, id, piece) in &named {
+            let Some(slot_idx) = params.iter().position(|p| p.name == Some(id)) else {
+                let ids = self.s.stores.identifiers();
+                let wrong = ids.get(id);
+                let what = format!("no parameter `{wrong}`");
+                let mut p = Problem::Arguments(what);
+                if let Some(f) = target_entity {
+                    p = p.help(self.signature_help(f));
+                }
+                if let Some(s) = suggest(wrong, params.iter().filter_map(|p| p.name.map(|n| ids.get(n)))) {
+                    let at = t.token(name_node).expect("a name");
+                    p = p.fixed(crate::report::replace(self.tokens, at, &s, format!("did you mean `{s}`?")));
+                }
+                return Some(self.report(name_node, p));
+            };
+            if bound[slot_idx].is_some() {
+                let pname = self.s.stores.identifiers().get(id);
+                return Some(self.report(
+                    name_node,
+                    Problem::Arguments(format!("parameter `{pname}` specified more than once")),
+                ));
+            }
+            bound[slot_idx] = Some(match piece {
+                ArgPiece::Expr { node, val } => BoundSlot::Expr { node, val },
+                ArgPiece::Hole { node, order } => BoundSlot::Hole { node, order },
+            });
+        }
+
+        // 2. Pre-`..` positional arguments left-to-right into unbound slots
+        let mut cursor = 0usize;
+        for &piece in &pre_pos {
+            while cursor < bound.len() && bound[cursor].is_some() {
+                cursor += 1;
+            }
+            if cursor >= bound.len() {
+                let what = format!("at most {} argument(s)", params.len());
+                let p = match target_entity {
+                    Some(f) => Problem::Arguments(what).help(self.signature_help(f)),
+                    None => Problem::Arguments(what),
+                };
+                return Some(self.report(call, p));
+            }
+            bound[cursor] = Some(match piece {
+                ArgPiece::Expr { node, val } => BoundSlot::Expr { node, val },
+                ArgPiece::Hole { node, order } => BoundSlot::Hole { node, order },
+            });
+            cursor += 1;
+        }
+
+        // 3. Post-`..` positional arguments right-to-left into unbound slots
+        let mut rcursor = bound.len();
+        for &piece in post_pos.iter().rev() {
+            while rcursor > 0 && bound[rcursor - 1].is_some() {
+                rcursor -= 1;
+            }
+            if rcursor == 0 {
+                let what = format!("at most {} argument(s)", params.len());
+                let p = match target_entity {
+                    Some(f) => Problem::Arguments(what).help(self.signature_help(f)),
+                    None => Problem::Arguments(what),
+                };
+                return Some(self.report(call, p));
+            }
+            rcursor -= 1;
+            bound[rcursor] = Some(match piece {
+                ArgPiece::Expr { node, val } => BoundSlot::Expr { node, val },
+                ArgPiece::Hole { node, order } => BoundSlot::Hole { node, order },
+            });
+        }
+
+        // 4. Fill remaining unbound slots from `..` or parameter defaults
+        for (i, slot) in bound.iter_mut().enumerate() {
+            if slot.is_some() {
+                continue;
+            }
+            if let Some(order) = rest_order {
+                *slot = Some(BoundSlot::Rest { order, slot_idx: i });
+            } else if params[i].has_default {
+                *slot = Some(BoundSlot::Default(params[i].orig_index));
+            } else {
+                let what = match params[i].name {
+                    Some(id) => format!("an argument for `{}`", self.s.stores.identifiers().get(id)),
+                    None => format!("{} argument(s)", params.len()),
+                };
+                let p = match target_entity {
+                    Some(f) => Problem::Arguments(what).help(self.signature_help(f)),
+                    None => Problem::Arguments(what),
+                };
+                return Some(self.report(call, p));
+            }
+        }
+
+        // Fit every fixed expression argument against its target parameter type and mode.
+        let mut failed = false;
+        for (i, slot) in bound.iter().enumerate() {
+            if let Some(BoundSlot::Expr { node, val }) = *slot {
+                let p = params[i];
+                match self.fit_call_arg_with_mode(node, val, p.ty, p.mode) {
+                    Ok(()) => {
+                        if let Err(v) = self.check_call_arg_mode(call, node, p.mode, p.ty, false) {
+                            match v {
+                                Visit::Wait(_) | Visit::Blocked => return Some(v),
+                                _ => failed = true,
+                            }
+                        }
+                    }
+                    Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Some(v),
+                    Err(_) => failed = true,
+                }
+            }
+        }
+        if failed {
+            return Some(Visit::Error);
+        }
+
+        // Assign closure parameter indices `0, 1, ...` strictly in left-to-right syntactic order.
+        let mut placeholders = SmallVec::<[(u32, usize, Option<NodeId>, TypeId); 6]>::new();
+        for (slot_idx, slot) in bound.iter().enumerate() {
+            match *slot {
+                Some(BoundSlot::Hole { node, order }) => {
+                    placeholders.push((order, slot_idx, Some(node), params[slot_idx].ty));
+                }
+                Some(BoundSlot::Rest { order, slot_idx: si }) => {
+                    placeholders.push((order, si, None, params[si].ty));
+                }
+                _ => {}
+            }
+        }
+        placeholders.sort_by_key(|&(order, slot_idx, _, _)| (order, slot_idx));
+
+        let mut closure_param_tys = SmallVec::<[TypeId; 4]>::new();
+        let mut slot_param_idx: SmallVec<[Option<u16>; 6]> = smallvec::smallvec![None; params.len()];
+        for (p_idx, &(_, slot_idx, hole_node, pty)) in placeholders.iter().enumerate() {
+            let idx = p_idx as u16;
+            closure_param_tys.push(pty);
+            slot_param_idx[slot_idx] = Some(idx);
+            if let Some(h) = hole_node {
+                self.side.set(h, NodeState::Done, Some(pty));
+                self.side.set_hole_index(h, idx);
+            }
+        }
+
+        let mut plan_slots = SmallVec::<[PartialSlot; 6]>::new();
+        for (i, slot) in bound.iter().enumerate() {
+            match slot.expect("every slot bound") {
+                BoundSlot::Expr { node, .. } => plan_slots.push(PartialSlot::Expr(node)),
+                BoundSlot::Hole { .. } | BoundSlot::Rest { .. } => {
+                    let idx = slot_param_idx[i].expect("placeholder index");
+                    plan_slots.push(PartialSlot::Param(idx, params[i].ty));
+                }
+                BoundSlot::Default(orig_idx) => plan_slots.push(PartialSlot::Default(orig_idx)),
+            }
+        }
+
+        if let Some(f) = target_entity {
+            if t.kind(callee) == K::Name {
+                self.side.resolve(callee, Resolution::Entity(f));
+            }
+            self.side.resolve(call, Resolution::Entity(f));
+        }
+        if let Some(sc) = self.walk.shorthand_blocks.get_mut(&call) {
+            sc.min_arity = closure_param_tys.len();
+            sc.params = Some(closure_param_tys.clone());
+        }
+        self.side.set_partial_call(
+            call,
+            PartialCallPlan {
+                callee: target_entity,
+                receiver,
+                body_ty: result_ty,
+                slots: plan_slots,
+            },
+        );
+        self.side.set_curried_body(call, result_ty);
+        Some(Visit::Done(self.intern_closure_type(call, closure_param_tys, result_ty)))
+    }
+
     /// Unwraps `K::MoveClosure` to its inner `K::Closure` or `K::Block`.
     #[inline]
     pub(super) fn unwrap_closure(&self, c: NodeId) -> NodeId {
@@ -518,6 +1094,11 @@ impl<'a> Checker<'a> {
                 Some(sc) => param_count >= sc.min_arity,
                 None => param_count == 0,
             },
+            _ if self.walk.curried_exprs.contains(&inner) => self
+                .walk
+                .shorthand_blocks
+                .get(&inner)
+                .is_some_and(|sc| param_count == sc.min_arity),
             _ => false,
         }
     }
@@ -627,6 +1208,18 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
+            _ if self.walk.curried_exprs.contains(&inner) => {
+                if let Some(sc) = self.walk.shorthand_blocks.get_mut(&inner) {
+                    if params.len() != sc.min_arity {
+                        let min_arity = sc.min_arity;
+                        self.poison_closure(c);
+                        let expected = self.ty_name(expected);
+                        let found = format!("a curried expression of {min_arity} parameter(s)");
+                        return self.problem(at, Problem::Mismatch { expected, found });
+                    }
+                    sc.params = Some(params.iter().copied().collect());
+                }
+            }
             _ => {
                 let expected = self.ty_name(expected);
                 return self.problem(at, Problem::Mismatch { expected, found: "a closure".into() });
@@ -714,6 +1307,14 @@ impl<'a> Checker<'a> {
                     sc.params = Some(params.iter().copied().collect());
                 } else if !params.is_empty() {
                     return Ok(());
+                }
+            }
+            _ if self.walk.curried_exprs.contains(&inner) => {
+                if let Some(sc) = self.walk.shorthand_blocks.get_mut(&inner) {
+                    if params.len() != sc.min_arity {
+                        return Ok(());
+                    }
+                    sc.params = Some(params.iter().copied().collect());
                 }
             }
             _ => return Ok(()),
@@ -869,6 +1470,11 @@ impl<'a> Checker<'a> {
                     sc.poisoned = true;
                 }
             }
+            _ if self.walk.curried_exprs.contains(&inner) => {
+                if let Some(sc) = self.walk.shorthand_blocks.get_mut(&inner) {
+                    sc.poisoned = true;
+                }
+            }
             _ => {}
         }
         if c != inner {
@@ -887,7 +1493,7 @@ impl<'a> Checker<'a> {
                         K::Closure => true,
                         K::Fn => n.index() < self.walk.end && self.tree.kind(self.tree.child(n, 4)) != K::None,
                         K::Block => self.walk.shorthand_blocks.contains_key(&n),
-                        _ => false,
+                        _ => self.walk.curried_exprs.contains(&n),
                     }
             })
             .collect();

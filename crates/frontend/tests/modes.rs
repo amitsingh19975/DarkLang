@@ -205,16 +205,16 @@ main :: fn() -> i64 {
         .find(|l| l.starts_with("func.func") && l.contains("initScalar$"))
         .expect("initScalar in IR");
     assert!(
-        init_scalar_line.contains("%dst: !llvm.ptr {noalias, nocapture, nonnull, noundef}"),
-        "expected `out` param to lower to `!llvm.ptr {{noalias, nocapture, nonnull, noundef}}`, got:\n{init_scalar_line}"
+        init_scalar_line.contains("%dst: !llvm.ptr {noalias, writeonly, nocapture, nonnull, noundef}"),
+        "expected `out` param to lower to `!llvm.ptr {{noalias, writeonly, nocapture, nonnull, noundef}}`, got:\n{init_scalar_line}"
     );
     let init_big_line = ir
         .lines()
         .find(|l| l.starts_with("func.func") && l.contains("initBig$"))
         .expect("initBig in IR");
     assert!(
-        init_big_line.contains("%dst: !llvm.ptr {noalias, nocapture, nonnull, noundef}"),
-        "expected large `out` param to lower to `!llvm.ptr {{noalias, nocapture, nonnull, noundef}}`, got:\n{init_big_line}"
+        init_big_line.contains("%dst: !llvm.ptr {noalias, writeonly, nocapture, nonnull, noundef}"),
+        "expected large `out` param to lower to `!llvm.ptr {{noalias, writeonly, nocapture, nonnull, noundef}}`, got:\n{init_big_line}"
     );
 }
 

@@ -55,8 +55,6 @@ pub enum Flavour {
     Syntax,
     Op,
     Trait,
-    /// `fn.pure`: a plain function said to be pure (for an `@extern` one, which has no body to tell).
-    Pure,
     /// `fn.suffix`: a literal suffix (`ms :: fn.suffix(n: i64) -> Duration`, written `5ms`): a plain function a literal is
     /// given to.
     Suffix,

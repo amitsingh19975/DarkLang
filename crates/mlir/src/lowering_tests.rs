@@ -703,6 +703,9 @@ fn every_op_has_a_case() {
                 // `gen` ops are what a generic body does to a parameter: they cross to MLIR's own `gen` dialect (`shim/gen`), whose tests are
                 // `gen_dialect`'s, and specialization rewrites them to `arith`; a `gen.trait` is a bound, which MLIR has no use for
                 || d.name() == "gen"
+                // `rewrite.rule` and `rewrite.fact` are compile-time metadata consumed by `hl-egraph`
+                // and erased cleanly by `RewriteDialect::mlir_convert` (tested in `tests::phase3_*`).
+                || d.name() == "rewrite"
                 // the assembly ops are tested for the architecture this runs on
                 || (d.name() == "asm" && asm_here)
                 || (d.name() == "asm" && !asm_here);

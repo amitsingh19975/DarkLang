@@ -406,8 +406,12 @@ pub struct Walk {
     pub(super) finished: SmallVec<[(NodeId, TypeId); 2]>,
     /// Each `$0`/`$1` node -> its owning shorthand closure block (or error classification).
     pub(super) pos_owners: FastMap<NodeId, PosOwner>,
-    /// Shorthand `{ ... $0 ... }` blocks discovered in this body.
+    /// Shorthand `{ ... $0 ... }` blocks (and curried placeholder expressions) discovered in this body.
     pub(super) shorthand_blocks: FastMap<NodeId, ShorthandClosure>,
+    /// Curried placeholder expression roots (`_ > 0`, `_ * 2 + 1`, `add(1, _)`, `_.len()`).
+    pub(super) curried_exprs: dark_lang_adt::map::FastSet<NodeId>,
+    /// `K::Call` nodes containing direct `_` (`K::Hole`) or `..` (`K::Rest`) partial-application arguments.
+    pub(super) partial_calls: dark_lang_adt::map::FastSet<NodeId>,
     /// Plain value `{ ... }` blocks (non-structural, no `$0`/`$1`): may fit 0-arg `fn() -> R` or settle eagerly.
     pub(super) value_blocks: dark_lang_adt::map::FastSet<NodeId>,
     /// Non-zero when this body contains any value block or shorthand closure block (keeps `Walk::resume` fast path).
@@ -498,6 +502,8 @@ impl Walk {
             finished: SmallVec::new(),
             pos_owners: FastMap::default(),
             shorthand_blocks: FastMap::default(),
+            curried_exprs: dark_lang_adt::map::FastSet::default(),
+            partial_calls: dark_lang_adt::map::FastSet::default(),
             value_blocks: dark_lang_adt::map::FastSet::default(),
             special_blocks_bloom: 0,
             return_owner: FastMap::default(),
@@ -560,6 +566,8 @@ impl Walk {
         self.finished.clear();
         self.pos_owners.clear();
         self.shorthand_blocks.clear();
+        self.curried_exprs.clear();
+        self.partial_calls.clear();
         self.value_blocks.clear();
         self.special_blocks_bloom = 0;
         self.return_owner.clear();
@@ -586,6 +594,7 @@ impl Walk {
             structural_blocks.insert(body);
         }
         let mut scope_stack: SmallVec<[(usize, NodeId, ScopeKind); 8]> = SmallVec::new();
+        let mut raw_holes: SmallVec<[NodeId; 4]> = SmallVec::new();
 
         // Single backwards pass over post-order nodes: a parent precedes its descendants, so `#run` jumps straight over
         // its child subtree and `Quote` skips its descendants in one pass.
@@ -703,6 +712,16 @@ impl Walk {
                     self.special_blocks_bloom |= node_bloom_bit(n);
                     self.value_block_outer_owner.insert(n, scope_stack.last().map(|&(_, id, _)| id));
                     scope_stack.push((first(tree, n).index(), n, ScopeKind::ValueBlock));
+                }
+                K::Hole | K::Rest => {
+                    raw_holes.push(n);
+                }
+                K::Name => {
+                    if let Some(tok) = tree.token(n)
+                        && tokens.get_token_text(tok) == "_"
+                    {
+                        raw_holes.push(n);
+                    }
                 }
                 K::PositionalParam => {
                     let index = tree
@@ -896,6 +915,108 @@ impl Walk {
                 _ => {}
             }
         }
+        if !raw_holes.is_empty() {
+            // Build parent pointers once for this body so we can find each placeholder `_`'s curried expression root.
+            self.parents.clear();
+            self.parents.resize(end - start + 1, NodeId::INVALID);
+            for pi in start..=end {
+                let p = NodeId::new(pi as i32);
+                for c in tree.nodes(p) {
+                    let ci = c.index();
+                    if ci >= start && ci <= end {
+                        self.parents[ci - start] = p;
+                    }
+                }
+            }
+            self.parents_ready = true;
+            let parent_of = |node: NodeId| -> Option<NodeId> {
+                let p = *self.parents.get(node.index().checked_sub(start)?)?;
+                p.is_valid().then_some(p)
+            };
+            // Reverse to ascending source order so multiple `_` placeholders map left-to-right to `$0`, `$1`, ...
+            raw_holes.reverse();
+            for h in raw_holes {
+                if side.state(h) == NodeState::Skipped {
+                    continue;
+                }
+                let Some(p) = parent_of(h) else { continue };
+                let is_rest = tree.kind(h) == K::Rest;
+                let mut cur = if is_rest {
+                    if tree.kind(p) == K::Call && tree.child(p, 0) != h {
+                        self.partial_calls.insert(p);
+                        p
+                    } else {
+                        continue;
+                    }
+                } else if tree.kind(h) == K::Hole {
+                    match tree.kind(p) {
+                        K::Call if tree.child(p, 0) != h => {
+                            self.partial_calls.insert(p);
+                            p
+                        }
+                        K::NamedArg if tree.child(p, 1) == h => match parent_of(p) {
+                            Some(gp) if tree.kind(gp) == K::Call => {
+                                self.partial_calls.insert(gp);
+                                gp
+                            }
+                            _ => continue,
+                        },
+                        _ => continue,
+                    }
+                } else {
+                    // Wildcard `K::Name` (`_`): skip non-value positions (`_ := e`, `_ = e`, `x._`, `_ = val`, `_;`, bare `_`).
+                    match tree.kind(p) {
+                        K::Var | K::Const if tree.child(p, 1) == h => continue,
+                        K::Assign if tree.child(p, 0) == h => continue,
+                        K::Member if tree.child(p, 1) == h => continue,
+                        K::NamedArg | K::FieldInit if tree.child(p, 0) == h => continue,
+                        K::Discard | K::Block | K::ExprBody => continue,
+                        _ => h,
+                    }
+                };
+                // Walk upward through contiguous expression wrappers (`_ > 0`, `_ * 2 + 1`, `_.len()`, `(_ + 1) * 2`,
+                // `f(1, _) + 2`, `_[0]`, `-_`, `(_, 1)`), stopping at call-argument / statement / closure boundaries.
+                while let Some(up) = parent_of(cur) {
+                    let ascend = match tree.kind(up) {
+                        K::Binary
+                        | K::Prefix
+                        | K::Postfix
+                        | K::Paren
+                        | K::Member
+                        | K::Index
+                        | K::Tuple
+                        | K::Array
+                        | K::StructLit
+                        | K::ImplicitStruct
+                        | K::Is
+                        | K::NotIs => true,
+                        K::Call => tree.child(up, 0) == cur,
+                        _ => false,
+                    };
+                    if ascend {
+                        cur = up;
+                    } else {
+                        break;
+                    }
+                }
+                if cur == h {
+                    continue;
+                }
+                let owner = cur;
+                let entry = self.shorthand_blocks.entry(owner).or_insert(ShorthandClosure {
+                    min_arity: 0,
+                    params: None,
+                    poisoned: false,
+                });
+                self.curried_exprs.insert(owner);
+                if !is_rest {
+                    let idx = entry.min_arity;
+                    entry.min_arity += 1;
+                    self.pos_owners.insert(h, PosOwner::Block { owner, index: idx });
+                    side.set_hole_index(h, idx as u16);
+                }
+            }
+        }
     }
 
     /// Visits the deferred nodes (in id order), then goes on from the cursor. The keys still waited on; none when the
@@ -1087,6 +1208,13 @@ impl<'a> Checker<'a> {
         {
             return self.pattern_root(n, subject, kind);
         }
+        if !self.walk.curried_exprs.is_empty() && self.walk.curried_exprs.contains(&n) {
+            return self.visit_curried_expr(n);
+        }
+        self.visit_expr_kind(n)
+    }
+
+    pub(super) fn visit_expr_kind(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
         match t.kind(n) {
             // read by the node that reads them
@@ -1178,7 +1306,8 @@ impl<'a> Checker<'a> {
             K::Closure => self.closure(n),
             K::ClosureParams | K::Params => Visit::Done(self.unit()),
             K::MoveClosure => self.move_closure(n),
-            K::PositionalParam => self.positional_param(n),
+            K::PositionalParam | K::Hole => self.positional_param(n),
+            K::Rest => Visit::Done(self.unit()),
             K::Param | K::VariadicParam => self.inline_fn_param(n),
             K::Fn => self.inline_fn(n),
             K::StructLit => self.struct_lit(n),

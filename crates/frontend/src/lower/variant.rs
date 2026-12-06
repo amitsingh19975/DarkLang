@@ -101,19 +101,43 @@ impl FnCx<'_> {
             EnumLayout::Niche { data_variant, niche, unit_niches, .. } => {
                 let leaf = self.extract_niche_leaf(b, v, &niche.path);
                 if niche.is_ptr {
-                    let int_ty = Ty::from_ir(self.s.vm.context().intern_type(Ir::Integer(niche.storage_bits)));
-                    let as_int = b
-                        .op("llvm.ptrtoint")
-                        .operand(leaf)
-                        .result(int_ty)
+                    let ptr_val = if niche.is_memref {
+                        let ptr_ty = b.ptr();
+                        b.op("memref.as_ptr")
+                            .operand(leaf)
+                            .result(ptr_ty)
+                            .build()
+                            .iter()
+                            .next()
+                            .copied()
+                            .unwrap_or(Value::POISON)
+                    } else {
+                        leaf
+                    };
+                    let ptr_ty = b.ptr();
+                    let null_ptr = b
+                        .op("llvm.mlir.zero")
+                        .result(ptr_ty)
                         .build()
                         .iter()
                         .next()
                         .copied()
                         .unwrap_or(Value::POISON);
-                    let zero = b.const_int(int_ty, 0);
-                    let pred = if index == data_variant { IntPredicate::Ne } else { IntPredicate::Eq };
-                    return Ok(b.cmpi(pred, as_int, zero));
+                    // LLVM `ICmpPredicate`: 0 = eq, 1 = ne. Avoids `llvm.ptrtoint` so LLVM keeps pointer provenance.
+                    let pred_code: i64 = if index == data_variant { 1 } else { 0 };
+                    let i1_ty = b.i1();
+                    let i64_ty = b.i64();
+                    return Ok(b
+                        .op("llvm.icmp")
+                        .operand(ptr_val)
+                        .operand(null_ptr)
+                        .result(i1_ty)
+                        .attr("predicate", dark_lang_dil::builder::prelude::Attr::TypedInt(pred_code.into(), i64_ty))
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON));
                 }
                 if let Some(&(_, nv)) = unit_niches.iter().find(|&&(vi, _)| vi == index) {
                     let want = b.const_int(leaf.ty(), nv as i128);
@@ -222,7 +246,28 @@ impl FnCx<'_> {
                     .find(|&&(vi, _)| vi == index)
                     .map(|&(_, v)| v)
                     .ok_or_else(|| self.not_yet(at, "unit variant missing niche encoding"))?;
-                let leaf = if niche.is_ptr {
+                let leaf = if niche.is_memref {
+                    let leaf_ty = self.niche_leaf_ty(enum_ty, &niche.path);
+                    let ptr_ty = b.ptr();
+                    let null_ptr = b
+                        .op("llvm.mlir.zero")
+                        .result(ptr_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON);
+                    let zero_len = b.const_index(0);
+                    b.op("memref.from_ptr")
+                        .operand(null_ptr)
+                        .operand(zero_len)
+                        .result(leaf_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON)
+                } else if niche.is_ptr {
                     let ptr_ty = b.ptr();
                     b.op("llvm.mlir.zero")
                         .result(ptr_ty)
@@ -507,10 +552,433 @@ impl FnCx<'_> {
             .unwrap_or(Value::POISON)
     }
 
-    /// `v` read as `to` (the same bytes): through the scratch slot of the larger of the two.
+    /// Walks `path` through nested `Ir::Struct`s to recover the leaf IR type.
+    fn niche_leaf_ty(&self, mut cur_ty: Ty, path: &[NicheStep]) -> Ty {
+        let ctx = self.s.vm.context();
+        for step in path {
+            if let Some(Ir::Struct { fields, .. }) = ctx.get_type(cur_ty.ir())
+                && let Some(f) = fields.get(step.index)
+            {
+                cur_ty = Ty::from_ir(f.ty);
+            } else {
+                break;
+            }
+        }
+        cur_ty
+    }
+
+    /// Zero-spill `Kind::Is` directly from an addressable `!llvm.ptr` pointing to an enum value.
+    /// Returns `Ok(None)` when the layout is better handled by loading the SSA value (e.g. `Niche`).
+    pub(super) fn is_variant_from_ptr(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        at: NodeId,
+        ety: TypeId,
+        ptr: Value,
+        index: u32,
+    ) -> Result<Option<Value>, String> {
+        match self.enum_layout(lw, at, ety)? {
+            EnumLayout::Empty { .. } | EnumLayout::SingleVariant { .. } => Ok(Some(b.const_bool(true))),
+            EnumLayout::UnitTag { ir, .. } => {
+                let tag = b
+                    .op("llvm.load")
+                    .operand(ptr)
+                    .result(Ty::from_ir(ir))
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON);
+                let want = b.const_int(tag.ty(), self.tag_value(at, ety, index)?);
+                Ok(Some(b.cmpi(IntPredicate::Eq, tag, want)))
+            }
+            EnumLayout::TaggedFlat { tag_ir, .. } => {
+                // In `TaggedFlat`, the tag ALWAYS lives at byte offset 0.
+                let tag = b
+                    .op("llvm.load")
+                    .operand(ptr)
+                    .result(Ty::from_ir(tag_ir))
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON);
+                let want = b.const_int(tag.ty(), self.tag_value(at, ety, index)?);
+                Ok(Some(b.cmpi(IntPredicate::Eq, tag, want)))
+            }
+            EnumLayout::SingleDataTagged { ir, tag_ir, .. } | EnumLayout::Tagged { ir, tag_ir, .. } => {
+                let Some(offsets) = dark_lang_dil::parser::ir::layout::field_offsets(b.module(), self.s.vm.context(), ir) else {
+                    return Ok(None);
+                };
+                let tag_ptr = self.gep_byte_offset(b, at, ptr, offsets[0])?;
+                let tag = b
+                    .op("llvm.load")
+                    .operand(tag_ptr)
+                    .result(Ty::from_ir(tag_ir))
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON);
+                let want = b.const_int(tag.ty(), self.tag_value(at, ety, index)?);
+                Ok(Some(b.cmpi(IntPredicate::Eq, tag, want)))
+            }
+            EnumLayout::Niche { .. } => Ok(None),
+        }
+    }
+
+    /// Zero-spill `Kind::Payload` directly from an addressable `!llvm.ptr` pointing to an enum value.
+    /// Returns `Ok(None)` when the caller should fall back to SSA extraction.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn payload_from_ptr(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        at: NodeId,
+        ety: TypeId,
+        ptr: Value,
+        index: u32,
+        field: u32,
+        ty: TypeId,
+    ) -> Result<Option<Value>, String> {
+        let Some(field_ir) = self.ir(lw, at, ty)? else {
+            return Ok(None);
+        };
+        match self.enum_layout(lw, at, ety)? {
+            EnumLayout::TaggedFlat { variants, .. } => {
+                let Some(fv) = variants.get(index as usize).and_then(|v| v.as_ref()) else {
+                    return Ok(None);
+                };
+                let Some(pos) = fv.field_order.iter().position(|&fi| fi == field as usize) else {
+                    return Ok(None);
+                };
+                let Some(offsets) = dark_lang_dil::parser::ir::layout::field_offsets(b.module(), self.s.vm.context(), fv.struct_ir) else {
+                    return Ok(None);
+                };
+                let fptr = self.gep_byte_offset(b, at, ptr, offsets[1 + pos])?;
+                let loaded = b
+                    .op("llvm.load")
+                    .operand(fptr)
+                    .result(field_ir)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON);
+                Ok(Some(loaded))
+            }
+            EnumLayout::SingleDataTagged { ir, .. } => {
+                let Some(offsets) = dark_lang_dil::parser::ir::layout::field_offsets(b.module(), self.s.vm.context(), ir) else {
+                    return Ok(None);
+                };
+                let Some(&off) = offsets.get(1 + field as usize) else {
+                    return Ok(None);
+                };
+                let fptr = self.gep_byte_offset(b, at, ptr, off)?;
+                let loaded = b
+                    .op("llvm.load")
+                    .operand(fptr)
+                    .result(field_ir)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON);
+                Ok(Some(loaded))
+            }
+            EnumLayout::Tagged { ir, .. } => {
+                let (pty, count) = self.payload_ir(lw, at, ety, index)?;
+                let Some(pty) = pty else {
+                    return Ok(None);
+                };
+                let Some(outer_offsets) = dark_lang_dil::parser::ir::layout::field_offsets(b.module(), self.s.vm.context(), ir) else {
+                    return Ok(None);
+                };
+                let Some(&base_off) = outer_offsets.get(1) else {
+                    return Ok(None);
+                };
+                let mut off = base_off;
+                if count > 1 {
+                    let Some(inner_offsets) = dark_lang_dil::parser::ir::layout::field_offsets(b.module(), self.s.vm.context(), pty.ir()) else {
+                        return Ok(None);
+                    };
+                    let Some(&field_off) = inner_offsets.get(field as usize) else {
+                        return Ok(None);
+                    };
+                    off += field_off;
+                }
+                let fptr = self.gep_byte_offset(b, at, ptr, off)?;
+                let loaded = b
+                    .op("llvm.load")
+                    .operand(fptr)
+                    .result(field_ir)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON);
+                Ok(Some(loaded))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Extracts the integer discriminant of an enum local/expression for `cf.switch`, or returns `Ok(None)`
+    /// if the enum layout doesn't have a single switchable integer tag (`Empty`, `SingleVariant`, `Niche`).
+    pub(super) fn extract_enum_tag_for_switch(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        subject: CoreId,
+        ety: TypeId,
+    ) -> Result<Option<Value>, String> {
+        let layout = self.enum_layout(lw, at, ety)?;
+        match layout {
+            EnumLayout::UnitTag { ir, tag_bits } if tag_bits <= 64 => {
+                let v = if self.can_expr_ptr(subject) {
+                    let ptr = self.expr_ptr(lw, b, source, subject)?;
+                    b.op("llvm.load").operand(ptr).result(Ty::from_ir(ir)).build().iter().next().copied().unwrap_or(Value::POISON)
+                } else {
+                    self.lower(lw, b, source, subject)?.ok_or_else(|| self.not_yet(at, "enum of no value"))?
+                };
+                Ok(Some(v))
+            }
+            EnumLayout::SingleDataTagged { ir, tag_ir, tag_bits, .. }
+            | EnumLayout::Tagged { ir, tag_ir, tag_bits, .. }
+                if tag_bits <= 64 =>
+            {
+                if self.can_expr_ptr(subject)
+                    && let Some(offsets) = dark_lang_dil::parser::ir::layout::field_offsets(b.module(), self.s.vm.context(), ir)
+                {
+                    let ptr = self.expr_ptr(lw, b, source, subject)?;
+                    let tag_ptr = self.gep_byte_offset(b, at, ptr, offsets[0])?;
+                    let tag = b
+                        .op("llvm.load")
+                        .operand(tag_ptr)
+                        .result(Ty::from_ir(tag_ir))
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON);
+                    return Ok(Some(tag));
+                }
+                let v = self.lower(lw, b, source, subject)?.ok_or_else(|| self.not_yet(at, "enum of no value"))?;
+                Ok(Some(b.struct_extract(v, "tag")))
+            }
+            EnumLayout::TaggedFlat { tag_ir, tag_bits, .. } if tag_bits <= 64 => {
+                if self.can_expr_ptr(subject) {
+                    let ptr = self.expr_ptr(lw, b, source, subject)?;
+                    let tag = b
+                        .op("llvm.load")
+                        .operand(ptr)
+                        .result(Ty::from_ir(tag_ir))
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON);
+                    return Ok(Some(tag));
+                }
+                let v = self.lower(lw, b, source, subject)?.ok_or_else(|| self.not_yet(at, "enum of no value"))?;
+                Ok(Some(self.pun(b, v, Ty::from_ir(tag_ir))))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Result Location Semantics (RLS) for `Kind::Variant`: writes tag and lowers payload fields directly
+    /// into `dst_ptr` without intermediate `struct.make` or `pun()` scratch copies.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn variant_into(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        ty: TypeId,
+        index: u32,
+        payload: &[CoreId],
+        dst_ptr: Value,
+    ) -> Result<(), String> {
+        let layout = self.enum_layout(lw, at, ty)?;
+        match layout {
+            EnumLayout::SingleVariant { ir, payload_tys, .. } => {
+                if self.ir(lw, at, ty)?.is_none() {
+                    for &p in payload {
+                        let _ = self.lower(lw, b, source, p)?;
+                    }
+                    return Ok(());
+                }
+                if payload.len() == 1 {
+                    return self.lower_into(lw, b, source, payload[0], dst_ptr);
+                }
+                if let Some(offsets) = dark_lang_dil::parser::ir::layout::field_offsets(b.module(), self.s.vm.context(), ir) {
+                    for (fi, (&p, &pt)) in payload.iter().zip(payload_tys.iter()).enumerate() {
+                        if self.ir(lw, at, pt)?.is_none() {
+                            let _ = self.lower(lw, b, source, p)?;
+                            continue;
+                        }
+                        let fptr = self.gep_byte_offset(b, at, dst_ptr, offsets[fi])?;
+                        self.lower_into(lw, b, source, p, fptr)?;
+                    }
+                    return Ok(());
+                }
+            }
+            EnumLayout::SingleDataTagged { ir, tag_ir, data_variant, payload_tys, .. } => {
+                if let Some(offsets) = dark_lang_dil::parser::ir::layout::field_offsets(b.module(), self.s.vm.context(), ir) {
+                    let tag = b.const_int(Ty::from_ir(tag_ir), self.tag_value(at, ty, index)?);
+                    let tag_ptr = self.gep_byte_offset(b, at, dst_ptr, offsets[0])?;
+                    b.op("llvm.store").operand(tag).operand(tag_ptr).build();
+                    if index == data_variant {
+                        for (fi, (&p, &pt)) in payload.iter().zip(payload_tys.iter()).enumerate() {
+                            if self.ir(lw, at, pt)?.is_none() {
+                                let _ = self.lower(lw, b, source, p)?;
+                                continue;
+                            }
+                            let fptr = self.gep_byte_offset(b, at, dst_ptr, offsets[1 + fi])?;
+                            self.lower_into(lw, b, source, p, fptr)?;
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+            EnumLayout::TaggedFlat { tag_ir, variants, .. } => {
+                let tag = b.const_int(Ty::from_ir(tag_ir), self.tag_value(at, ty, index)?);
+                b.op("llvm.store").operand(tag).operand(dst_ptr).build();
+                if let Some(fv) = variants.get(index as usize).and_then(|v| v.as_ref())
+                    && let Some(offsets) = dark_lang_dil::parser::ir::layout::field_offsets(b.module(), self.s.vm.context(), fv.struct_ir)
+                {
+                    for (pos, &fi) in fv.field_order.iter().enumerate() {
+                        let p = payload[fi];
+                        let pt = fv.payload_tys[fi];
+                        if self.ir(lw, at, pt)?.is_none() {
+                            let _ = self.lower(lw, b, source, p)?;
+                            continue;
+                        }
+                        let fptr = self.gep_byte_offset(b, at, dst_ptr, offsets[1 + pos])?;
+                        self.lower_into(lw, b, source, p, fptr)?;
+                    }
+                    return Ok(());
+                }
+                if variants.get(index as usize).is_some_and(|v| v.is_none()) {
+                    return Ok(());
+                }
+            }
+            EnumLayout::Tagged { ir, tag_ir, .. } => {
+                if let Some(outer_offsets) = dark_lang_dil::parser::ir::layout::field_offsets(b.module(), self.s.vm.context(), ir) {
+                    let tag = b.const_int(Ty::from_ir(tag_ir), self.tag_value(at, ty, index)?);
+                    let tag_ptr = self.gep_byte_offset(b, at, dst_ptr, outer_offsets[0])?;
+                    b.op("llvm.store").operand(tag).operand(tag_ptr).build();
+                    let (pty, count) = self.payload_ir(lw, at, ty, index)?;
+                    if let Some(pty) = pty {
+                        let payload_base = self.gep_byte_offset(b, at, dst_ptr, outer_offsets[1])?;
+                        if count == 1 {
+                            self.lower_into(lw, b, source, payload[0], payload_base)?;
+                        } else if let Some(inner_offsets) = dark_lang_dil::parser::ir::layout::field_offsets(b.module(), self.s.vm.context(), pty.ir()) {
+                            let ptys = self.payload_types(at, ty, index)?;
+                            for (fi, (&p, &pt)) in payload.iter().zip(ptys.iter()).enumerate() {
+                                if self.ir(lw, at, pt)?.is_none() {
+                                    let _ = self.lower(lw, b, source, p)?;
+                                    continue;
+                                }
+                                let fptr = self.gep_byte_offset(b, at, payload_base, inner_offsets[fi])?;
+                                self.lower_into(lw, b, source, p, fptr)?;
+                            }
+                        } else {
+                            let v = self.variant(lw, b, source, at, ty, index, payload)?;
+                            if let Some(v) = v {
+                                b.op("llvm.store").operand(v).operand(dst_ptr).build();
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+        if let Some(v) = self.variant(lw, b, source, at, ty, index, payload)? {
+            b.op("llvm.store").operand(v).operand(dst_ptr).build();
+        }
+        Ok(())
+    }
+
+    /// `v` read as `to` (the same bytes): scalar fast paths (`arith.bitcast`, `arith.trunci`,
+    /// `llvm.ptrtoint`/`inttoptr`) before falling back to the scratch slot for aggregates.
     pub(super) fn pun(&mut self, b: &mut Builder, v: Value, to: Ty) -> Value {
         if v.ty() == to {
             return v;
+        }
+        let (src_ty, dst_ty) = {
+            let ctx = self.s.vm.context();
+            (ctx.get_type(v.ty().ir()).cloned(), ctx.get_type(to.ir()).cloned())
+        };
+        let scalar_bits = |t: &Ir| -> Option<u32> {
+            match *t {
+                Ir::Integer(bits) => Some(bits),
+                Ir::Float(fk) => match fk {
+                    dark_lang_dil::parser::ir::types::FloatKind::F16
+                    | dark_lang_dil::parser::ir::types::FloatKind::BF16 => Some(16),
+                    dark_lang_dil::parser::ir::types::FloatKind::F32 => Some(32),
+                    dark_lang_dil::parser::ir::types::FloatKind::F64 => Some(64),
+                    dark_lang_dil::parser::ir::types::FloatKind::F128 => Some(128),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        let ptr_bits = self.s.rules.pointer_width;
+        if let (Some(st), Some(dt)) = (src_ty, dst_ty) {
+            match (&st, &dt) {
+                (Ir::Integer(sb), Ir::Integer(db)) if *sb > *db => {
+                    return b
+                        .op("arith.trunci")
+                        .operand(v)
+                        .result(to)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON);
+                }
+                (Ir::Ptr, Ir::Integer(db)) if *db == ptr_bits => {
+                    return b
+                        .op("llvm.ptrtoint")
+                        .operand(v)
+                        .result(to)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON);
+                }
+                (Ir::Integer(sb), Ir::Ptr) if *sb == ptr_bits => {
+                    return b
+                        .op("llvm.inttoptr")
+                        .operand(v)
+                        .result(to)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON);
+                }
+                _ if scalar_bits(&st).is_some() && scalar_bits(&st) == scalar_bits(&dt) => {
+                    return b
+                        .op("arith.bitcast")
+                        .operand(v)
+                        .result(to)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON);
+                }
+                _ => {}
+            }
         }
         let slot = self.scratch.get(&to).or_else(|| self.scratch.get(&v.ty())).copied();
         let Some(slot) = slot else { return Value::POISON };

@@ -99,6 +99,7 @@ fn run(
         defers: SmallVec::new(),
         bool_ty: None,
         slice_u8_ty: None,
+        expanding_curried: None,
         stages,
         need,
     };
@@ -228,6 +229,8 @@ pub(super) struct Desugarer<'a> {
     /// Stack of saved caller / enclosing quote frames (empty when not inside a quote expansion).
     pub(super) quote_frames: SmallVec<[QuoteFrame<'a>; 2]>,
     pub(super) loops: SmallVec<[Frame; 4]>,
+    /// When currently desugaring the inner body expression of a curried placeholder closure, holds that root node.
+    pub(super) expanding_curried: Option<NodeId>,
     pub(super) next_loop: u32,
     /// The label of the loop or block desugared next (`outer@ for ...`).
     pub(super) label: Option<IdentifierId>,
@@ -624,6 +627,11 @@ impl<'a> Desugarer<'a> {
 
     /// The type of the value `n` is: a name's is its declaration's.
     pub(super) fn ty(&self, n: NodeId) -> Result<TypeId, String> {
+        if self.expanding_curried == Some(n)
+            && let Some(body_ty) = self.side.curried_body(n)
+        {
+            return Ok(body_ty);
+        }
         let t = match self.tree.kind(n) {
             K::Paren => return self.ty(self.tree.child(n, 0)),
             K::Name => match self.side.res(n) {
@@ -895,7 +903,10 @@ impl<'a> Desugarer<'a> {
                 _ => break,
             }
         }
-        let (root, ty) = match self.tree.kind(cur) {
+        let (root, ty) = if let Some(idx) = self.side.hole_index(cur) {
+            (Root::Param(1 + idx), self.ty(cur)?)
+        } else {
+            match self.tree.kind(cur) {
             K::Name => match self.side.res(cur) {
                 Resolution::Local(decl) => {
                     if self.tree.kind(decl) == K::ParamSplice
@@ -968,6 +979,7 @@ impl<'a> Desugarer<'a> {
                 (Root::Expr(expr), ty)
             }
             _ => return Err(self.not_yet(cur, "an assignment to a place that is no local, parameter, projection, or field of one")),
+            }
         };
         fields.reverse();
         let fields = self.push_fields(&fields);
@@ -1011,7 +1023,10 @@ impl<'a> Desugarer<'a> {
                 _ => break,
             }
         }
-        let (root, ty) = match self.tree.kind(cur) {
+        let (root, ty) = if let Some(idx) = self.side.hole_index(cur) {
+            (Root::Param(1 + idx), self.ty(cur).ok()?)
+        } else {
+            match self.tree.kind(cur) {
             K::Name => match self.side.res(cur) {
                 Resolution::Local(decl) => {
                     if self.tree.kind(decl) == K::ParamSplice
@@ -1089,6 +1104,7 @@ impl<'a> Desugarer<'a> {
                 (Root::Expr(expr), ty)
             }
             _ => return None,
+            }
         };
         fields.reverse();
         let fields = self.push_fields(&fields);

@@ -9,7 +9,7 @@
 //! - `extend T: Tr1, Tr2` (full trait conformance, methods, static members, `inout self`, `+ :: fn.op`,
 //!   `[] :: fn.op.subscript`, `@drop`, `fromString`, generic `extend Pair($T)`, custom `next` iterator)
 //! - generic functions (`$T`, nested binders `Tag($T)`, `$U: type`, trait bounds, `where` clauses)
-//! - return-type overloading + `e.(T)` ascription, named & default arguments, `fn.pure`
+//! - return-type overloading + `e.(T)` ascription, named & default arguments, `@pure`
 //! - literal suffixes (`5u8`, `2.5f32`, `fn.suffix`), string prefixes (`Path"..."`, `fn.prefix`)
 //! - string literals & interpolation, closures & function values, inline `#ir`, compile-time `#if`
 //! - tuples, named tuples, fixed arrays, pointers & `unsafe`, struct update `..base`, `defer`, `inout`
@@ -61,7 +61,8 @@ LIMIT_{m} :: 12
 
 lib_{m} :: @library("c")
 @extern(lib_{m}, cc = .c)
-ext_abs_{m} :: fn.pure(x: i32) -> i32
+@pure
+ext_abs_{m} :: fn(x: i32) -> i32
 
 Base_{m} :: struct {{ id: i32 }}
 Derived_{m} :: struct {{ using base: Base_{m}, tag: u8 }}

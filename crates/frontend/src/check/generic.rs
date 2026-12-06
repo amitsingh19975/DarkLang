@@ -120,6 +120,12 @@ impl<'a> Checker<'a> {
         let tokens = self.s.sources.lexed(file);
         match tree.kind(w) {
             K::Paren => return self.where_holds(folder, env, tree.child(w, 0)),
+            K::Prefix if tree.token(w).is_some_and(|at| tokens.get_identifier(at) == self.s.common.bang) => {
+                return match self.where_holds(folder, env, tree.child(w, 0))? {
+                    Ok(b) => Ok(Ok(!b)),
+                    other => Ok(other),
+                };
+            }
             K::Binary if tree.token(w).is_some_and(|at| tokens.get_identifier(at) == self.s.common.and_and) => {
                 return match self.where_holds(folder, env, tree.child(w, 0))? {
                     Ok(true) => self.where_holds(folder, env, tree.child(w, 1)),

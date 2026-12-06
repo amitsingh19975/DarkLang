@@ -455,20 +455,36 @@ fn convert_large_returns_to_sret(ed: &mut Editor<'_>, ctx: &Context, target: OpI
         let fn_ty_attr = ctx.intern_attr(AttrValue::Type(new_fn_ty, TokenSpanIndex::INVALID));
         ed.set_attr(ctx, fop, "function_type", fn_ty_attr);
 
-        // Keep `arg_attrs` aligned if present, and drop `res_attrs` (no longer has a return value).
-        if let Some(AttrValue::List(list, _)) = attr_of(ctx, ed.module(), fop, "arg_attrs") {
-            let mut new_list = list.clone();
+        // Keep `arg_attrs` aligned (or synthesize it) with `{noalias, writeonly, nocapture, nonnull, noundef}`
+        // on the new trailing SRET out-pointer, drop `res_attrs`, and strip `pure`/`memory` since
+        // the converted function now writes through `%out`.
+        {
+            let mut new_list = match attr_of(ctx, ed.module(), fop, "arg_attrs") {
+                Some(AttrValue::List(list, _)) => list.clone(),
+                _ => vec![AttrValue::Dict(Vec::new(), TokenSpanIndex::INVALID); sig.inputs.len()],
+            };
+            let noalias_k = ed.module().attr_key("noalias");
+            let writeonly_k = ed.module().attr_key("writeonly");
+            let nocapture_k = ed.module().attr_key("nocapture");
             let nonnull_k = ed.module().attr_key("nonnull");
             let noundef_k = ed.module().attr_key("noundef");
             let unit_v = ctx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
             new_list.push(AttrValue::Dict(
-                vec![(nonnull_k, unit_v), (noundef_k, unit_v)],
+                vec![
+                    (noalias_k, unit_v),
+                    (writeonly_k, unit_v),
+                    (nocapture_k, unit_v),
+                    (nonnull_k, unit_v),
+                    (noundef_k, unit_v),
+                ],
                 TokenSpanIndex::INVALID,
             ));
             let list_attr = ctx.intern_attr(AttrValue::List(new_list, TokenSpanIndex::INVALID));
             ed.set_attr(ctx, fop, "arg_attrs", list_attr);
         }
         ed.remove_attr(ctx, fop, "res_attrs");
+        ed.remove_attr(ctx, fop, "pure");
+        ed.remove_attr(ctx, fop, "memory");
 
         // Rewrite every `func.return %v` in `fop`.
         let returns: Vec<OpId> = ops_under(ed.module(), fop)

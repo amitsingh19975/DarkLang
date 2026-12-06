@@ -51,18 +51,127 @@ fn simplify_with(use_egraph: bool) -> Simplify {
     super::sroa::add_patterns(&mut patterns);
     crate::parser::dialects::aggregate::add_layout_patterns(&mut patterns);
     crate::parser::dialects::arith::algebra_patterns(&mut patterns);
-    // Forward `llvm.load` from a non-escaping, single-store local `llvm.alloca` (directly or through
-    // constant-offset `llvm.getelementptr` chains into `struct.make` / `array.make`). This exposes
-    // closure `{ fn_ptr, env_ptr }` fields stored inside iterator adapters (`Map`, `Filter`, ...) and
-    // captured closure environments directly to SROA + `direct-call-indirect` + `inline`.
+    // Forward `llvm.load` from a non-escaping local `llvm.alloca` (directly or through
+    // constant-offset `llvm.getelementptr` chains into `struct.make` / `array.make`), including
+    // immutable fields of partially-mutated structs (e.g., `pred`, `f`, `base`, `end` in
+    // `Filter`/`IterMap`/`IndexedIter1D` while only `pos` is mutated in the loop).
     patterns
         .on("llvm.load")
         .named("forward-local-alloca-load")
         .run(|rw, op| {
+            if rw.m().attr(op, "volatile").is_some() {
+                return None;
+            }
             let [ptr] = rw.operands::<1>(op)?;
             let load_ty = rw.module().value(rw.results(op)[0]).ty;
             let forwarded = forward_alloca_load(rw, op, ptr, load_ty, 0)?;
             rw.replace(op, &[forwarded])
+        });
+    // Erase non-volatile `llvm.store` into a non-escaping, write-only local `llvm.alloca`
+    // (such as dead `Map`/`Filter` adapter or closure environment slots left after inlining).
+    patterns
+        .on("llvm.store")
+        .named("dead-local-alloca-store")
+        .run(|rw, op| {
+            if rw.m().attr(op, "volatile").is_some() {
+                return None;
+            }
+            let [_val, ptr] = rw.operands::<2>(op)?;
+            if is_write_only_local_alloca_ptr(rw, ptr) {
+                rw.erase(op)
+            } else {
+                None
+            }
+        });
+    // Erase an unused local `llvm.alloca` (after all its loads and stores have been eliminated).
+    patterns
+        .on("llvm.alloca")
+        .named("dead-local-alloca")
+        .run(|rw, op| {
+            let res = *rw.results(op).first()?;
+            if rw.m().is_unused(res) {
+                rw.erase(op)
+            } else {
+                None
+            }
+        });
+    // When a non-escaping aggregate `llvm.alloca` has a single whole-struct init store and every
+    // remaining load/store accesses the exact same scalar field (e.g., an iterator's `pos: index`
+    // after `base`, `end`, `pred`, and `f` were forwarded), shrink it to a scalar `memref.alloca()`
+    // so `mem2reg` promotes the field directly into an SSA loop register.
+    patterns
+        .on("llvm.alloca")
+        .named("shrink-single-field-alloca")
+        .run(|rw, op| shrink_single_field_alloca(rw, op));
+    // Canonicalizations for `memref.from_ptr` / `memref.as_ptr` / `memref.dim` (used heavily by
+    // `Slice`, `Vec`, `String`, and `Allocator` after inlining):
+    // 1. `memref.dim (memref.from_ptr %p, %n), 0` -> `%n`
+    patterns
+        .on("memref.dim")
+        .named("dim-of-from-ptr")
+        .run(|rw, op| {
+            let [m, axis] = rw.operands::<2>(op)?;
+            if rw.m().const_int(axis)? != 0 {
+                return None;
+            }
+            let from_ptr = rw.m().defined_by(m, "memref.from_ptr")?;
+            let len = rw.m().operand(from_ptr, 1)?;
+            rw.replace(op, &[len])
+        });
+    // 2. `memref.as_ptr (memref.from_ptr %p, %n)` -> `%p`
+    patterns
+        .on("memref.as_ptr")
+        .named("as-ptr-of-from-ptr")
+        .run(|rw, op| {
+            let [m] = rw.operands::<1>(op)?;
+            let from_ptr = rw.m().defined_by(m, "memref.from_ptr")?;
+            let ptr = rw.m().operand(from_ptr, 0)?;
+            rw.replace(op, &[ptr])
+        });
+    // 3. `memref.from_ptr (memref.as_ptr %m), (memref.dim %m, 0)` (same memref type) -> `%m`
+    patterns
+        .on("memref.from_ptr")
+        .named("from-ptr-of-as-ptr")
+        .run(|rw, op| {
+            let [ptr, len] = rw.operands::<2>(op)?;
+            let as_ptr = rw.m().defined_by(ptr, "memref.as_ptr")?;
+            let src = rw.m().operand(as_ptr, 0)?;
+            let dim_op = rw.m().defined_by(len, "memref.dim")?;
+            if rw.m().operand(dim_op, 0)? != src || rw.m().const_int(rw.m().operand(dim_op, 1)?)? != 0 {
+                return None;
+            }
+            let res_ty = rw.module().value(rw.results(op)[0]).ty;
+            if rw.module().value(src).ty != res_ty {
+                return None;
+            }
+            rw.replace(op, &[src])
+        });
+    // 4. `memref.load (memref.from_ptr (memref.as_ptr %m), %n)[%i]` (same element type) -> `memref.load %m[%i]`
+    patterns
+        .on("memref.load")
+        .named("load-of-from-ptr-as-ptr")
+        .run(|rw, op| {
+            let [m, idx] = rw.operands::<2>(op)?;
+            let from_ptr = rw.m().defined_by(m, "memref.from_ptr")?;
+            let ptr = rw.m().operand(from_ptr, 0)?;
+            let as_ptr = rw.m().defined_by(ptr, "memref.as_ptr")?;
+            let src = rw.m().operand(as_ptr, 0)?;
+            let src_ty = rw.module().value(src).ty;
+            let res_ty = rw.module().value(rw.results(op)[0]).ty;
+            let Some(crate::parser::ir::types::Type::Memref { elem, dims, .. }) =
+                rw.ctx().get_type(src_ty.base())
+            else {
+                return None;
+            };
+            if dims.len() != 1 || *elem != res_ty {
+                return None;
+            }
+            rw.replace_with(
+                op,
+                crate::parser::rewrite::OpSpec::new("memref.load")
+                    .operands(&[src, idx])
+                    .result(res_ty),
+            )
         });
     // Devirtualize `func.call_indirect` when the callee folds back to a `func.constant @sym`
     // (for example, closures & function values whose `struct.make` was forwarded by SROA).
@@ -246,7 +355,9 @@ fn forward_alloca_load(
         return None;
     };
     let alloc_ty = *alloc_ty;
-    let (store_op, stored_val) = single_store_of_alloca(rw, cur_ptr, alloc_ty)?;
+    let load_size = crate::parser::ir::layout::layout_of(module, rw.ctx(), load_ty)?.size;
+    let (store_op, stored_val) =
+        immutable_slice_init_of_alloca(rw, cur_ptr, alloc_ty, total_offset, load_size)?;
     if !op_dominates_op(module, store_op, load_op) {
         return None;
     }
@@ -255,6 +366,210 @@ fn forward_alloca_load(
         return None;
     }
     Some(forwarded)
+}
+
+/// True when `ptr` points into a non-escaping count-1 local `llvm.alloca` whose transitive uses
+/// contain zero loads (only non-volatile stores into it and `llvm.getelementptr` address steps).
+fn is_write_only_local_alloca_ptr(
+    rw: &crate::parser::rewrite::Rewriter<'_, '_>,
+    ptr: crate::parser::ir::ids::ValueId,
+) -> bool {
+    let module = rw.module();
+    let mut cur_ptr = ptr;
+    while let Some(gep_op) = rw.m().defined_by(cur_ptr, "llvm.getelementptr") {
+        let Some(base) = rw.m().operand(gep_op, 0) else {
+            return false;
+        };
+        cur_ptr = base;
+    }
+    let Some(alloca_op) = rw.m().defined_by(cur_ptr, "llvm.alloca") else {
+        return false;
+    };
+    let Some(count_val) = rw.m().operand(alloca_op, 0) else {
+        return false;
+    };
+    if const_int_i128(rw, count_val) != Some(1) {
+        return false;
+    }
+    let mut worklist = vec![cur_ptr];
+    let mut visited = 0usize;
+    while let Some(ptr_val) = worklist.pop() {
+        visited += 1;
+        if visited > 64 {
+            return false;
+        }
+        for user in rw.user_ops(ptr_val) {
+            let op_data = module.op(user);
+            match module.get_string(op_data.name) {
+                "llvm.store" => {
+                    if rw.m().attr(user, "volatile").is_some()
+                        || op_data.operands.len() != 2
+                        || op_data.operands[1].value != ptr_val
+                        || op_data.operands[0].value == ptr_val
+                    {
+                        return false;
+                    }
+                }
+                "llvm.getelementptr" => {
+                    if op_data.operands.is_empty()
+                        || op_data.operands[0].value != ptr_val
+                        || op_data.operands[1..].iter().any(|u| u.value == ptr_val)
+                    {
+                        return false;
+                    }
+                    let Some(&(gep_res, _)) = op_data.results.first() else {
+                        return false;
+                    };
+                    worklist.push(gep_res);
+                }
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+/// Shrinks a non-escaping aggregate `llvm.alloca` whose only remaining loads and partial stores
+/// touch one scalar `(offset, field_ty)` into a 0-D `memref.alloca() : memref<field_ty>`.
+fn shrink_single_field_alloca(
+    rw: &mut crate::parser::rewrite::Rewriter<'_, '_>,
+    alloca_op: OpId,
+) -> crate::parser::rewrite::Outcome {
+    use crate::parser::ir::types::Type;
+
+    let alloca_val = *rw.results(alloca_op).first()?;
+    let count_val = rw.m().operand(alloca_op, 0)?;
+    if const_int_i128(rw, count_val)? != 1 {
+        return None;
+    }
+    let crate::parser::ir::attr::AttrValue::Type(alloc_ty, _) = rw.m().attr(alloca_op, "elem_type")? else {
+        return None;
+    };
+    let alloc_ty = *alloc_ty;
+    if !matches!(rw.ctx().get_type(alloc_ty), Some(Type::Struct { .. } | Type::Array { .. })) {
+        return None;
+    }
+
+    let mut init_store: Option<(OpId, crate::parser::ir::ids::ValueId)> = None;
+    let mut active_field: Option<(u64, crate::parser::ir::ids::TypeId)> = None;
+    let mut field_loads: Vec<OpId> = Vec::new();
+    let mut field_stores: Vec<(OpId, crate::parser::ir::ids::ValueId)> = Vec::new();
+    let mut worklist = vec![(alloca_val, 0u64)];
+    let mut visited = 0usize;
+
+    while let Some((ptr_val, byte_off)) = worklist.pop() {
+        visited += 1;
+        if visited > 64 {
+            return None;
+        }
+        for user in rw.user_ops(ptr_val) {
+            let op_data = rw.module().op(user);
+            match rw.module().get_string(op_data.name) {
+                "llvm.load" => {
+                    if rw.m().attr(user, "volatile").is_some()
+                        || op_data.operands.len() != 1
+                        || op_data.operands[0].value != ptr_val
+                    {
+                        return None;
+                    }
+                    let load_ty = rw.module().value(op_data.results.first()?.0).ty;
+                    match active_field {
+                        None => active_field = Some((byte_off, load_ty)),
+                        Some(prev) if prev == (byte_off, load_ty) => {}
+                        Some(_) => return None,
+                    }
+                    field_loads.push(user);
+                }
+                "llvm.store" => {
+                    if rw.m().attr(user, "volatile").is_some()
+                        || op_data.operands.len() != 2
+                        || op_data.operands[1].value != ptr_val
+                        || op_data.operands[0].value == ptr_val
+                    {
+                        return None;
+                    }
+                    let val = op_data.operands[0].value;
+                    let val_ty = rw.module().value(val).ty;
+                    if byte_off == 0 && val_ty == alloc_ty {
+                        if init_store.is_some() {
+                            return None;
+                        }
+                        init_store = Some((user, val));
+                    } else {
+                        match active_field {
+                            None => active_field = Some((byte_off, val_ty)),
+                            Some(prev) if prev == (byte_off, val_ty) => {}
+                            Some(_) => return None,
+                        }
+                        field_stores.push((user, val));
+                    }
+                }
+                "llvm.getelementptr" => {
+                    if op_data.operands.is_empty()
+                        || op_data.operands[0].value != ptr_val
+                        || op_data.operands[1..].iter().any(|u| u.value == ptr_val)
+                    {
+                        return None;
+                    }
+                    let step = gep_const_byte_offset(rw, user)?;
+                    let gep_res = op_data.results.first()?.0;
+                    worklist.push((gep_res, byte_off.checked_add(step)?));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    let (init_store_op, init_val) = init_store?;
+    let (field_off, field_ty) = active_field?;
+    if field_loads.is_empty() {
+        return None;
+    }
+    if !matches!(
+        rw.ctx().get_type(field_ty),
+        Some(Type::Integer(_) | Type::Index | Type::Float(_) | Type::Ptr)
+    ) {
+        return None;
+    }
+    let init_field = drill_value_at_offset(rw, init_val, field_off, field_ty, 0)?;
+    if !value_dominates_op(rw.module(), init_field, init_store_op) {
+        return None;
+    }
+    if !field_loads.iter().all(|&ld| op_dominates_op(rw.module(), init_store_op, ld)) {
+        return None;
+    }
+
+    let memref_ty = rw.ctx().intern_type(Type::Memref {
+        elem: field_ty,
+        dims: smallvec::SmallVec::new(),
+        attrs: crate::parser::ir::ids::AttrId::INVALID,
+    });
+    let slot_op = rw.create_before(
+        alloca_op,
+        crate::parser::rewrite::OpSpec::new("memref.alloca").result(memref_ty),
+    );
+    let slot = rw.results(slot_op)[0];
+    rw.create_before(
+        init_store_op,
+        crate::parser::rewrite::OpSpec::new("memref.store").operands(&[init_field, slot]),
+    );
+    rw.erase(init_store_op);
+    for ld in field_loads {
+        let _ = rw.replace_with(
+            ld,
+            crate::parser::rewrite::OpSpec::new("memref.load")
+                .operand(slot)
+                .result(field_ty),
+        );
+    }
+    for (st, val) in field_stores {
+        rw.create_before(
+            st,
+            crate::parser::rewrite::OpSpec::new("memref.store").operands(&[val, slot]),
+        );
+        rw.erase(st);
+    }
+    Some(())
 }
 
 /// Computes the constant non-negative byte offset of a single-index `llvm.getelementptr`.
@@ -305,18 +620,23 @@ fn gep_const_byte_offset(
     idx.checked_mul(elem_size)
 }
 
-/// Verifies `alloca_val` never escapes and has exactly one `llvm.store` (of `alloc_ty` directly to
-/// `alloca_val`), with all other transitive uses being strictly read-only (`llvm.load` / `llvm.getelementptr`).
-fn single_store_of_alloca(
+/// Verifies `alloca_val` never escapes, has a single whole-struct init `llvm.store` (of `alloc_ty`
+/// directly to `alloca_val`), and every other `llvm.store` writes strictly outside
+/// `[load_offset, load_offset + load_size)`.
+fn immutable_slice_init_of_alloca(
     rw: &crate::parser::rewrite::Rewriter<'_, '_>,
     alloca_val: crate::parser::ir::ids::ValueId,
     alloc_ty: crate::parser::ir::ids::TypeId,
+    load_offset: u64,
+    load_size: u64,
 ) -> Option<(OpId, crate::parser::ir::ids::ValueId)> {
     let module = rw.module();
+    let ctx = rw.ctx();
+    let load_end = load_offset.checked_add(load_size)?;
     let mut single_store: Option<(OpId, crate::parser::ir::ids::ValueId)> = None;
-    let mut worklist = vec![(alloca_val, true)];
+    let mut worklist: Vec<(crate::parser::ir::ids::ValueId, Option<u64>)> = vec![(alloca_val, Some(0))];
     let mut visited = 0usize;
-    while let Some((ptr_val, is_root)) = worklist.pop() {
+    while let Some((ptr_val, byte_off_opt)) = worklist.pop() {
         visited += 1;
         if visited > 64 {
             return None;
@@ -330,18 +650,37 @@ fn single_store_of_alloca(
                     }
                 }
                 "llvm.store" => {
-                    if !is_root || op_data.operands.len() != 2 || op_data.operands[1].value != ptr_val {
+                    if rw.m().attr(user, "volatile").is_some()
+                        || op_data.operands.len() != 2
+                        || op_data.operands[1].value != ptr_val
+                    {
                         return None;
                     }
                     // Reject storing the pointer itself as the stored value (escapes).
                     let val = op_data.operands[0].value;
-                    if val == ptr_val || module.value(val).ty != alloc_ty {
+                    if val == ptr_val {
                         return None;
                     }
-                    if single_store.is_some() {
-                        return None;
+                    // A store through a dynamic (unknown) offset may alias any field.
+                    let byte_off = byte_off_opt?;
+                    let val_ty = module.value(val).ty;
+                    if byte_off == 0 && val_ty == alloc_ty {
+                        if single_store.is_some() {
+                            return None;
+                        }
+                        single_store = Some((user, val));
+                    } else {
+                        let w_size = crate::parser::ir::layout::layout_of(module, ctx, val_ty)?.size;
+                        let w_end = byte_off.checked_add(w_size)?;
+                        let disjoint = if load_size == 0 || w_size == 0 {
+                            byte_off != load_offset
+                        } else {
+                            w_end <= load_offset || load_end <= byte_off
+                        };
+                        if !disjoint {
+                            return None;
+                        }
                     }
-                    single_store = Some((user, val));
                 }
                 "llvm.getelementptr" => {
                     if op_data.operands.is_empty()
@@ -350,8 +689,10 @@ fn single_store_of_alloca(
                     {
                         return None;
                     }
+                    let next_off = byte_off_opt
+                        .and_then(|off| gep_const_byte_offset(rw, user).and_then(|step| off.checked_add(step)));
                     let gep_res = op_data.results.first()?.0;
-                    worklist.push((gep_res, false));
+                    worklist.push((gep_res, next_off));
                 }
                 _ => return None,
             }
@@ -500,5 +841,76 @@ fn value_dominates_op(
         }
         crate::parser::ir::value::ValueDef::FuncParam { .. } => true,
         crate::parser::ir::value::ValueDef::Undefined => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+
+    use crate::{
+        parser::{
+            pass::{PassManager, PassRegistry, Pipeline},
+            passes::register_standard,
+        },
+        testing::convert::run,
+    };
+
+    fn after_simplify(src: &str) -> String {
+        let mut c = run(src);
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut registry = PassRegistry::new();
+        register_standard(&mut registry);
+        let mut manager = PassManager::new();
+        manager.set_pipeline(
+            Pipeline::parse("simplify, verify-structure, verify-types", &registry).unwrap(),
+        );
+        manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .unwrap_or_else(|_| panic!("{}", capture.take()));
+        let mut text = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&c.ctx, &c.module)
+            .expect("prints");
+        text
+    }
+
+    #[test]
+    fn memref_from_ptr_and_as_ptr_canonicalizations_fold_round_trips() {
+        let src = "\
+            func.func @dim_fold(%p: !llvm.ptr, %n: index) -> index {
+              %m = memref.from_ptr %p, %n : memref<?xi64>
+              %c0 = arith.constant 0 : index
+              %d = memref.dim %m, %c0 : memref<?xi64>
+              func.return %d : index
+            }
+            func.func @as_ptr_fold(%p: !llvm.ptr, %n: index) -> !llvm.ptr {
+              %m = memref.from_ptr %p, %n : memref<?xi64>
+              %q = memref.as_ptr %m : memref<?xi64>
+              func.return %q : !llvm.ptr
+            }
+            func.func @from_ptr_roundtrip(%m: memref<?xi64>) -> memref<?xi64> {
+              %p = memref.as_ptr %m : memref<?xi64>
+              %c0 = arith.constant 0 : index
+              %n = memref.dim %m, %c0 : memref<?xi64>
+              %m2 = memref.from_ptr %p, %n : memref<?xi64>
+              func.return %m2 : memref<?xi64>
+            }
+            func.func @load_forward(%m: memref<?xi64>, %n: index, %i: index) -> i64 {
+              %p = memref.as_ptr %m : memref<?xi64>
+              %m2 = memref.from_ptr %p, %n : memref<?xi64>
+              %v = memref.load %m2[%i] : memref<?xi64>
+              func.return %v : i64
+            }";
+        let out = after_simplify(src);
+        assert!(
+            !out.contains("memref.from_ptr") && !out.contains("memref.as_ptr"),
+            "all from_ptr/as_ptr round-trips should fold away:\n{out}"
+        );
     }
 }

@@ -577,7 +577,7 @@ impl Declarer<'_> {
         Visibility::Public
     }
 
-    /// `fn`'s variant: `fn.ir`, `fn.syntax`, `fn.op` (and its sub-flavours), `fn.trait`, `fn.pure`.
+    /// `fn`'s variant: `fn.ir`, `fn.syntax`, `fn.op` (and its sub-flavours), `fn.trait`, `fn.suffix`, `fn.prefix`, `fn.ident`.
     fn flavour(&self, variant: NodeId) -> Flavour {
         let t = self.tree;
         if t.kind(variant) != K::Member {
@@ -597,8 +597,6 @@ impl Declarer<'_> {
             Flavour::Op
         } else if id == self.common.trait_ {
             Flavour::Trait
-        } else if id == self.common.pure {
-            Flavour::Pure
         } else if id == self.common.suffix {
             Flavour::Suffix
         } else if id == self.common.prefix {

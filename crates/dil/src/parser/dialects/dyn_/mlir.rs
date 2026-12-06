@@ -32,6 +32,9 @@ pub(super) fn convert(
             let res_ty = result_type(module, op, 0).ok_or("dyn.slot_word missing result")?;
             let word_bits = if module.target.pointer_width() <= 32 { 32 } else { 64 };
             let word_ty = ctx.intern_type(Type::Integer(word_bits));
+            let word_bytes = (word_bits / 8) as i64;
+            let i32_ty = ctx.intern_type(Type::Integer(32));
+            let i64_ty = ctx.intern_type(Type::Integer(64));
             let slot_ptr = emit.op(
                 "llvm.getelementptr",
                 &[vt],
@@ -39,9 +42,18 @@ pub(super) fn convert(
                 vec![
                     ("elem_type", MlirAttr::Type(word_ty)),
                     ("rawConstantIndices", MlirAttr::DenseI32(vec![slot as i32])),
+                    ("noWrapFlags", MlirAttr::Int(3, Some(i32_ty))),
                 ],
             )[0];
-            let raw = emit.op("llvm.load", &[slot_ptr], &[word_ty], vec![])[0];
+            let raw = emit.op(
+                "llvm.load",
+                &[slot_ptr],
+                &[word_ty],
+                vec![
+                    ("invariant", MlirAttr::Unit),
+                    ("alignment", MlirAttr::Int(word_bytes, Some(i64_ty))),
+                ],
+            )[0];
             let idx = emit.op("arith.index_cast", &[raw], &[res_ty], vec![])[0];
             emit.replace_with(&[idx]);
             Ok(true)
@@ -59,6 +71,9 @@ pub(super) fn convert(
                 .iter()
                 .map(|&(v, _)| module.value(v).ty)
                 .collect();
+            let ptr_bytes = if module.target.pointer_width() <= 32 { 4i64 } else { 8i64 };
+            let i32_ty = ctx.intern_type(Type::Integer(32));
+            let i64_ty = ctx.intern_type(Type::Integer(64));
             let slot_ptr = emit.op(
                 "llvm.getelementptr",
                 &[vt_ptr],
@@ -66,9 +81,18 @@ pub(super) fn convert(
                 vec![
                     ("elem_type", MlirAttr::Type(ptr_ty)),
                     ("rawConstantIndices", MlirAttr::DenseI32(vec![slot as i32])),
+                    ("noWrapFlags", MlirAttr::Int(3, Some(i32_ty))),
                 ],
             )[0];
-            let raw_fn = emit.op("llvm.load", &[slot_ptr], &[ptr_ty], vec![])[0];
+            let raw_fn = emit.op(
+                "llvm.load",
+                &[slot_ptr],
+                &[ptr_ty],
+                vec![
+                    ("invariant", MlirAttr::Unit),
+                    ("alignment", MlirAttr::Int(ptr_bytes, Some(i64_ty))),
+                ],
+            )[0];
             let mut inputs = Vec::with_capacity(1 + extra.len());
             inputs.push(ptr_ty);
             for u in &data.operands[2..] {

@@ -34,10 +34,12 @@ Vec :: struct($T: type) {
 
 extend Vec($T) {
     /// Creates an empty [`Vec`] using the default heap [`Context`] without allocating memory.
+    @inline
     @compiler(Vec.new)
     new :: fn() -> Self = Self.withContext(Context.default())
 
     /// Creates an empty [`Vec`] bound to [`ctx`]'s allocator without allocating memory.
+    @inline
     withContext :: fn(ctx: Context) -> Self {
         return .{
             buf = Slice(T).empty(),
@@ -46,33 +48,80 @@ extend Vec($T) {
         }
     }
 
+    /// Creates an empty [`Vec`] with space for at least [`cap`] elements using the default [`Context`].
+    @inline
+    withCapacity :: fn(cap: usize) -> Self = Self.withCapacityIn(Context.default(), cap)
+
+    /// Creates an empty [`Vec`] bound to [`ctx`]'s allocator with space for at least [`cap`] elements.
+    withCapacityIn :: fn(ctx: Context, cap: usize) -> Self {
+        v := Self.withContext(ctx)
+        if cap > 0 {
+            v.reserve(cap)
+        }
+        return v
+    }
+
     /// Returns the number of elements stored in this vector.
+    @inline
     len :: fn(in self) -> usize = self.len
 
     /// Returns the allocated capacity in elements.
-    cap :: fn(in self) -> usize = self.buf.len()
+    @inline
+    cap :: fn(in self) -> usize {
+        if sizeOf(T) == 0 {
+            return ~0
+        }
+        return self.buf.len()
+    }
 
     /// Returns `true` if this vector contains zero elements.
+    @inline
     isEmpty :: fn(in self) -> bool = self.len == 0
 
     /// Returns a raw pointer to the backing buffer.
+    @inline
     asPtr :: fn(in self) -> Ptr(T) = self.buf.asPtr()
 
     /// Borrows all initialized elements as a contiguous [`Slice`].
-    asSlice :: fn(in self) -> []T = self.buf.slice(0, self.len)
+    @inline
+    asSlice :: fn(in self) -> []T {
+        if sizeOf(T) == 0 {
+            return unsafe { Slice(T).fromRaw(Ptr(T).dangling(), self.len) }
+        }
+        return unsafe { self.buf.sliceUnchecked(0, self.len) }
+    }
 
     /// Removes all elements while keeping allocated capacity.
+    @inline
     clear :: fn(inout self) {
         self.len = 0
     }
 
-    /// Ensures capacity for at least one additional element (`0 -> 4 -> 8 -> ...`).
+    /// Ensures capacity for at least [`additional`] more elements beyond `self.len`.
+    @inline
+    reserve :: fn(inout self, additional: usize) {
+        if sizeOf(T) == 0 {
+            return
+        }
+        needed := self.len + additional
+        if needed > self.buf.len() {
+            self.growTo(needed)
+        }
+    }
+
+    /// Reallocates the backing buffer to hold at least [`minCap`] elements (doubling strategy).
     @private(file)
-    grow :: fn(inout self) {
+    @cold
+    @inline(.never)
+    growTo :: fn(inout self, minCap: usize) {
         elemSize := sizeOf(T)
+        if elemSize == 0 {
+            return
+        }
         align := Align.of(T)
         oldCap := self.buf.len()
-        newCap := if oldCap == 0 { 4 } else { oldCap * 2 }
+        doubled := if oldCap == 0 { 4 } else { oldCap * 2 }
+        newCap := if minCap > doubled { minCap } else { doubled }
         newBytes := newCap * elemSize
 
         if oldCap == 0 {
@@ -89,22 +138,37 @@ extend Vec($T) {
         }
     }
 
+    /// Ensures capacity for at least one additional element (`0 -> 4 -> 8 -> ...`).
+    @private(file)
+    @cold
+    @inline(.never)
+    grow :: fn(inout self) {
+        self.growTo(self.len + 1)
+    }
+
     /// Appends [`value`] to the end of this vector, growing capacity if needed.
+    @inline
     push :: fn(inout self, value: T) {
+        if sizeOf(T) == 0 {
+            _ = value
+            self.len += 1
+            return
+        }
         if self.len == self.buf.len() {
             self.grow()
         }
-        unsafe { self.buf.writeUninit(self.len, value) }
+        unsafe { self.buf.writeUninitUnchecked(self.len, value) }
         self.len += 1
     }
 
     /// Removes and returns the last element, or `.none` if the vector is empty.
+    @inline
     pop :: fn(inout self) -> Option(T) {
         if self.len == 0 {
             return .none
         }
         self.len -= 1
-        return .some(self.buf[self.len])
+        return .some(unsafe { self.buf.getUnchecked(self.len) })
     }
 
     /// Constructs a [`Vec`] initialized with the elements of [`slice`].
@@ -113,17 +177,34 @@ extend Vec($T) {
     /// `Vec(T).fromSlice([1, 2, 3, 4])`.
     @compiler(Vec.fromSlice)
     fromSlice :: fn(slice: []T) -> Self {
-        v := Self.new()
-        for i in 0..slice.len() {
-            v.push(slice[i])
+        n := slice.len()
+        if n == 0 {
+            return Self.new()
         }
-        return v
+        if sizeOf(T) == 0 {
+            v := Self.new()
+            v.len = n
+            return v
+        }
+        ctx := Context.default()
+        align := Align.of(T)
+        alloc := ctx.allocator
+        buf: []T = match alloc.alloc(n * sizeOf(T), align, #loc) {
+            .some(bytes) => unsafe { bytes.cast(T) },
+            .none => panic("Vec allocation failed (out of memory)"),
+        }
+        buf.copyFrom(slice)
+        return .{
+            buf = buf,
+            len = n,
+            alloc = alloc,
+        }
     }
 
     /// Frees the backing buffer through this vector's provenance allocator if any capacity was allocated.
     @drop
     drop :: fn(move self) {
-        if self.buf.len() > 0 {
+        if sizeOf(T) > 0 && self.buf.len() > 0 {
             self.alloc.free(unsafe { self.buf.asBytes() }, Align.of(T))
         }
     }
@@ -131,17 +212,19 @@ extend Vec($T) {
 
 extend Vec($T): Index {
     /// Returns a borrowed reference to element [`i`], trapping if out of bounds in debug/test builds.
+    @inline
     index :: fn(in self, i: usize) -> in T {
         debugAssert(i < self.len, "Vec index out of bounds")
-        return self.buf[i]
+        return unsafe { self.buf.getUnchecked(i) }
     }
 }
 
 extend Vec($T): IndexMut {
     /// Returns a mutable reference to element [`i`], trapping if out of bounds in debug/test builds.
+    @inline
     indexMut :: fn(inout self, i: usize) -> inout T {
         debugAssert(i < self.len, "Vec index out of bounds")
-        return self.buf[i]
+        return unsafe { self.buf.getMutUnchecked(i) }
     }
 }
 

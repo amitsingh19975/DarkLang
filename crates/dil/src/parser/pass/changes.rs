@@ -523,6 +523,24 @@ impl<'m> Editor<'m> {
         });
     }
 
+    /// Sets the symbol name (`op.sym_name` and the `sym_name` string attribute) on a symbol-defining op such as `func.func`.
+    pub fn set_sym_name(
+        &mut self,
+        ctx: &crate::parser::ir::context::Context,
+        op: OpId,
+        name: &str,
+    ) -> IdentifierId {
+        let ident = self.module.intern_ident(name);
+        self.module.op_mut(op).sym_name = ident;
+        let s = self.module.intern_string(name);
+        let attr = ctx.intern_attr(crate::parser::ir::attr::AttrValue::Str(
+            s,
+            TokenSpanIndex::INVALID,
+        ));
+        self.set_attr(ctx, op, "sym_name", attr);
+        ident
+    }
+
     /// Gives every value, block argument and function parameter the type `f` makes of its own:
     /// the types of a whole module changed at once (a type conversion). The types in attributes
     /// are the caller's to change (`set_attr`). Logs `TYPES`.

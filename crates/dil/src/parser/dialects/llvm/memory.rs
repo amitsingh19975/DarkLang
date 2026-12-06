@@ -143,7 +143,7 @@ pub(super) fn handles(name: &str) -> bool {
 /// What an op of this file does to memory (and what else it may do).
 pub(super) fn flags(name: &str) -> Option<OpFlags> {
     Some(match name {
-        GEP | ADDRESSOF => OpFlags::PURE,
+        GEP | ADDRESSOF | EXTRACT | INSERT => OpFlags::PURE,
         ALLOCA => OpFlags::empty(),
         RMW | CAS => OpFlags::MAY_LOAD | OpFlags::MAY_STORE | OpFlags::MAY_TRAP,
         GLOBAL => OpFlags::SYMBOL | OpFlags::PURE,
@@ -593,6 +593,10 @@ fn convert_gep(cx: &mut OpConv<'_, '_>) -> ConvertResult {
     };
     if let Some(dict) = cx.find(NodeKind::AttrDict) {
         cx.attrs_from(dict);
+    }
+    if words(cx).iter().any(|w| w == "inbounds") {
+        let unit = cx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+        cx.set_attr("inbounds", unit);
     }
     cx.operand(base, Some(types[0]));
     let i32t = cx.intern_type(Type::Integer(32));

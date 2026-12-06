@@ -2,7 +2,7 @@
 
 Status: design and implementation plan. Written 2026-12-02. Builds on `frontend-syntax.md` (surface syntax, forms,
 attributes, inferred facts), `frontend-arch.md` (incremental units, stages, side tables), and DIL's 3-layer VM
-isolation (`crates/dil/src/vm/isolate.rs`, `@noexit`, `fn.pure`, ISA-verified `asm.block` `OpFlags`).
+isolation (`crates/dil/src/vm/isolate.rs`, `@noexit`, `@pure`, ISA-verified `asm.block` `OpFlags`).
 
 Goals:
 1. **Zero cost on normal builds**: lexing and parsing documentation comments must not allocate CST nodes or slow down
@@ -22,7 +22,7 @@ Goals:
 | **Detached comments** | `/// Section header\n\nfn foo()` silently attaches `"Section header"` as `foo`'s doc comment. | **Strict adjacency**: `///` attaches only when immediately preceding the target (or its `@attributes` / `#[...]`) with **no blank line** between them. A detached `///` emits a warning with a fix-it (remove blank line or switch to `//`). |
 | **Parameter & return docs** | No parameter- or return-level doc comments; docs drift when parameters are renamed, and LSP signature help cannot show per-parameter or return docs. | **First-class `///` on parameters, return types (`/// -> T`), and named tuple return fields**, plus struct fields, enum variants, generic binders, trait members, `extend` blocks, and `fn.syntax` items (and `> [!RETURNS]` for single-line signatures). Zero name duplication, rename-safe, and surfaced directly in LSP signature help and hover. |
 | **Intra-doc links** | Clumsy namespace disambiguators (`struct@Foo`, `fn@Foo`), no links to parameters or generic binders, and no way to target a specific overload. | **Scope- and overload-aware `` [`...`] `` links**: resolves in the documented item's full scope (including its own parameters and `$T` binders), supports overload signatures (`` [`add(i32, i32)`] ``), trait conformances (`` [`Point: Eq`] ``), and `fn.syntax` forms (`` [`#ir`] ``, `` [`for`] ``). Validated by the compiler with did-you-mean diagnostics and updated by LSP rename. |
-| **Drifting prose facts** | `# Safety`, `# Panics`, `# Allocates`, calling conventions, and layout notes are hand-maintained prose that goes stale. | **Auto-surfaced compiler facts**: `@unsafe`, `fn.pure`, `@noexit`, `cc = .c` / `.naked`, inferred facts (`allocates`, `io`, `usesContext`), `where` bounds, trait conformances, type size/alignment, and generated `fn.syntax` usage lines are derived from the compiler. Standard GFM callouts (`> [!SAFETY]`, `> [!PANICS]`, `> [!ERRORS]`, `> [!NOTE]`, `> [!WARNING]`) render natively in editors and can be lint-checked against compiler facts. |
+| **Drifting prose facts** | `# Safety`, `# Panics`, `# Allocates`, calling conventions, and layout notes are hand-maintained prose that goes stale. | **Auto-surfaced compiler facts**: `@unsafe`, `@pure`, `@noexit`, `cc = .c` / `.naked`, inferred facts (`allocates`, `io`, `usesContext`), `where` bounds, trait conformances, type size/alignment, and generated `fn.syntax` usage lines are derived from the compiler. Standard GFM callouts (`> [!SAFETY]`, `> [!PANICS]`, `> [!ERRORS]`, `> [!NOTE]`, `> [!WARNING]`) render natively in editors and can be lint-checked against compiler facts. |
 | **Doctests** | `cargo test --doc` spawns `rustc` + linker per snippet (slow), depends on `# ` hidden-line hacks, and `compile_fail` passes on the wrong error. | **In-process incremental VM + automatic Layer 3 subprocess isolation**: auto-imports the documented module, wraps bare statements automatically, runs safe snippets in milliseconds on the VM, escalates untrusted FFI / memory-touching or trapping `asm.block` / `cc = .naked` to `--internal-vm-worker` via `OpFlags` + `@noexit`, and uses typed fence modifiers (`check`, `error(E270)`, `panic`, `exit(1)`, `abort`, `ignore`). |
 | **Tooling fragmentation** | `rustc`, `rustdoc`, and `rust-analyzer` re-implement extraction, link resolution, and rendering separately. | **One shared `frontend::doc` model** consumed by LSP, `dark doc`, `dark test --doc`, and `core/meta`. |
 
@@ -57,7 +57,8 @@ comment block from the target (or from the target's leading `@attribute` / `#[..
 ///
 /// Always returns a non-negative value.
 @export("point_distance", cc = .c)
-distance :: fn.pure(
+@pure
+distance :: fn(
     /// Starting point.
     a: Point,
     /// Ending point.
@@ -66,7 +67,7 @@ distance :: fn.pure(
 ```
 
 Allowed attachment targets:
-- Top-level and local declarations: functions (`fn`, `fn.pure`, `fn.ir`, `fn.syntax`, `fn.suffix`, `fn.prefix`),
+- Top-level and local declarations: functions (`fn`, `fn.op`, `fn.ir`, `fn.syntax`, `fn.suffix`, `fn.prefix`),
   `struct`, `enum`, `union`, `trait`, `extend`, constants (`::`), variables (`:=`), `@operator`, `@library`.
 - Structural members:
   - **Function parameters** (value params, `$T` generic params, `$$x` bake params, `...rest` variadic params)
@@ -215,7 +216,7 @@ Diagnostics & IDE integration:
 Rendered documentation (both LSP hover and `dark doc`) combines the author's `///` prose with structured metadata the
 compiler already computes, so API contracts cannot drift:
 
-- **Signature & qualifiers**: visibility (`public` / `@private` / `@private(file)`), `fn.pure`, `@noexit`, `@unsafe`,
+- **Signature & qualifiers**: visibility (`public` / `@private` / `@private(file)`), `@pure`, `@noexit`, `@unsafe`,
   `@export("sym", cc = .c)` / `cc = .naked`, `@extern(lib, ...)`, `where` constraints.
 - **Inferred facts** (`frontend-syntax.md` §43): `allocates`, `io`, `usesContext`, `panics` / `noexit`, pure `asm.block`
   vs effectful `asm.block` (from `OpFlags`).
@@ -275,7 +276,7 @@ snippet:
 2. **Automatic isolation tier selection** (reusing `crates/dil/src/vm/isolate.rs`):
    - **Fast path (in-process VM / JIT, Layers 1 & 2)**:
      - Used when `!isolate::needs_subprocess_module(&ctx, &module)` — i.e., no unmarked external FFI (`@noexit` and
-       `fn.pure` externs stay in-process, as do VM-intercepted `malloc`/`exit`/`abort`), no `cc = .naked`, no
+       `@pure` externs stay in-process, as do VM-intercepted `malloc`/`exit`/`abort`), no `cc = .naked`, no
        `llvm.unreachable`, and any `asm.block` has `OpFlags::PURE` without `ASM_SUBPROCESS_FLAGS` (register-pure).
      - Calls `Vm::call_isolated(&main_sym, &[])`: intercepts `exit`, `_exit`, `_Exit`, `quick_exit`, `abort`,
        `ExitProcess`, and panics cleanly in-process via `RuntimeFn` + `NativeGuard` (`setjmp`/`longjmp`).
@@ -442,7 +443,7 @@ Add dedicated doc diagnostics:
 5. Execute runnable doctests:
    - Lower to DIL (`Built`), run `VM_CHECKS` + `VM_LOWER`.
    - Check `dark_lang_dil::vm::isolate::needs_subprocess_module(&built.ctx, &built.module)` (O(1) via `OpFlags` +
-     `@noexit` / `fn.pure`):
+     `@noexit` / `@pure`):
      - `false` → run in-process via `Vm::call_isolated(&main_sym, &[])`.
      - `true` → run via `isolate::run_isolated(&current_exe, ...)` with default per-doctest timeout (e.g. 10s).
    - Match outcome against expected modifier:

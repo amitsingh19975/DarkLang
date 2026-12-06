@@ -140,7 +140,7 @@ S :: struct { a: i3, b: i5 }
   lowered as any code is, and its result is read back as a compile-time value of the type the argument wants (`str` for
   `@library`, `@export`'s and `@extern`'s `name`, `@deprecated`). A call that doesn't finish within its budget, or that recurses
   into what is being computed, is an error at the argument. A pure call (its value depends on its arguments alone: it reaches
-  no library function unless that is `fn.pure`, and no mutable global) runs once for its arguments. What runs only at compile
+  no library function unless that is `@pure`, and no mutable global) runs once for its arguments. What runs only at compile
   time isn't in the program.
   ```text
   findLib :: fn(name: str) -> str { ... }
@@ -274,16 +274,19 @@ compile-time-only types    no IR type: an error in any IR signature (below)
   cc = "c", symbol = "malloc"}`, which the VM resolves through `dlopen` and a native build links. Errors: a body (E301), a first
   argument that names no `@library` (E302), other arguments than `name = "..."` and `cc = .x` (E303), a library that isn't a
   string (E304), a generic function (E299). Two declarations of one symbol from one library are one function; from two
-  libraries, or one `fn.pure` and one `fn`, an error naming both (in the program or in what runs at compile time). A relative path is relative to the working directory.
-- **`fn.pure`** says a library's function gives what its arguments alone decide (no state read or written outside them):
+  libraries, or one `@pure` and one without `@pure`, an error naming both (in the program or in what runs at compile time). A relative path is relative to the working directory.
+- **`@pure`** marks a function, operator (`fn.op`, `fn.op.prefix`, `fn.op.postfix`, `fn.op.subscript`), or `@extern` declaration as giving what its arguments alone decide (no observable external state read or written, no traps):
   ```text
+  @pure
   @extern(libm, cc = .c)
-  sqrt :: fn.pure(x: f64) -> f64
+  sqrt :: fn(x: f64) -> f64
   ```
-  A compile-time call is pure when everything it reaches is (section 3): no other library's function that isn't `fn.pure` and no
-  mutable global; constants may be read. A pure call is run once for its arguments and the value is reused. A function with a body
-  is found pure or not by what it does; `fn.pure` on it is checked and lowered like `fn`. The declaration lowers with `pure` in
-  its attributes (`{lib = "m", cc = "c", symbol = "sqrt", pure}`).
+  A compile-time call is pure when everything it reaches is (section 3): no other library's function that isn't `@pure` and no
+  mutable global; constants may be read. A pure call is run once for its arguments and the value is reused. Simple, provably
+  terminating defined functions (no side effects, no traps, no mutable globals, acyclic CFG / bounded loops, non-recursive) are
+  automatically inferred pure by DIL without needing `@pure`; use `@pure` on `@extern` declarations, complex functions (loops,
+  recursion), or whenever you want `verify-purity` to enforce purity as a contract (implies `@noexit`). The declaration lowers with
+  `pure` in its attributes (`{lib = "m", cc = "c", symbol = "sqrt", pure}`).
 
 ### Compile-time-only types
 

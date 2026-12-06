@@ -114,14 +114,75 @@ impl EGraphPass {
     }
 }
 
-/// What the IR says of how big the unsigned value of `v` is: a value zero-extended from a narrower integer is less than `2^narrow`.
+/// What the IR says of how big the unsigned value of `v` is: zero-extension from a narrower width,
+/// bitmasking (`arith.andi`), unsigned remainder (`arith.remui`), `arith.assume_range`, or function
+/// `arg_attrs` `{range = [lo, hi]}`.
 fn known_bound(m: &Matchers<'_>, ctx: &Context, v: ValueId, bits: u32) -> Option<u128> {
-    let def = m.defining_op(v)?;
-    if m.name(def) != "arith.extui" {
-        return None;
+    if let Some(def) = m.defining_op(v) {
+        match m.name(def) {
+            "arith.extui" => {
+                let source = width(
+                    ctx,
+                    m.module()
+                        .value(*m.module().op(def).operands.first().map(|u| &u.value)?)
+                        .ty,
+                )?;
+                return (source < bits).then(|| mask(source));
+            }
+            "arith.andi" => {
+                let ops = &m.module().op(def).operands;
+                if ops.len() == 2 {
+                    if let Some(c) = m.const_value(ops[1].value).and_then(|x| x.to_i128()) {
+                        let u = c as u128 & mask(bits);
+                        if u < mask(bits) {
+                            return Some(u);
+                        }
+                    }
+                    if let Some(c) = m.const_value(ops[0].value).and_then(|x| x.to_i128()) {
+                        let u = c as u128 & mask(bits);
+                        if u < mask(bits) {
+                            return Some(u);
+                        }
+                    }
+                }
+            }
+            "arith.remui" => {
+                let ops = &m.module().op(def).operands;
+                if ops.len() == 2
+                    && let Some(c) = m.const_value(ops[1].value).and_then(|x| x.to_i128())
+                {
+                    let u = c as u128 & mask(bits);
+                    if u > 0 && u - 1 < mask(bits) {
+                        return Some(u - 1);
+                    }
+                }
+            }
+            "arith.assume_range" => {
+                if let Some(AttrValue::List(items, _) | AttrValue::DenseArray { values: items, .. }) =
+                    m.attr(def, "range")
+                    && items.len() == 2
+                {
+                    let get = |a: &AttrValue| match a {
+                        AttrValue::Int(id, _) => m.module().get_int(*id),
+                        AttrValue::Typed { value, .. } => match ctx.get_attr(*value)? {
+                            AttrValue::Int(id, _) => m.module().get_int(*id),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let (Some(lo), Some(hi)) = (get(&items[0]), get(&items[1]))
+                        && lo >= 0
+                        && hi >= lo
+                        && (hi as u128) < mask(bits)
+                    {
+                        return Some(hi as u128);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
-    let source = width(ctx, m.module().value(*m.module().op(def).operands.first().map(|u| &u.value)?).ty)?;
-    (source < bits).then(|| mask(source))
+    None
 }
 
 /// The width of an integer type the graph can hold.
@@ -190,8 +251,8 @@ fn eligible(ed: &Editor<'_>, ctx: &Context, op: OpId) -> Option<Eligible> {
         } else {
             Ac::from_name(name).map(Kind::Ac).or_else(|| Shift::from_name(name).map(Kind::Shift))?
         };
-        // an unsigned division or remainder by a constant that is not zero cannot trap, and is as pure as a shift (the signed ones are left to the back end)
-        let division_by_constant = matches!(kind, Kind::Shift(Shift::DivU | Shift::RemU))
+        // an unsigned or signed division or remainder by a constant that cannot trap (`d != 0`, and for signed `d != -1`)
+        let division_by_constant = matches!(kind, Kind::Shift(Shift::DivU | Shift::RemU | Shift::DivS | Shift::RemS))
             && data.operands.len() == 2
             && Matchers::new(module, ctx).const_value(data.operands[1].value).is_some_and(|d| {
                 let unsigned = d.to_i128().map(|v| v as u128 & mask(wr));
