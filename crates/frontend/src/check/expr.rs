@@ -1091,8 +1091,10 @@ impl<'a> Checker<'a> {
                         }
                         K::PatBind => {
                             t.kind(t.child(decl, 0)) == K::Mode
-                                && t.token(t.child(decl, 0))
-                                    .is_some_and(|m| self.tokens.get_identifier(m) == self.s.common.inout)
+                                && t.token(t.child(decl, 0)).is_some_and(|m| {
+                                    let id = self.tokens.get_identifier(m);
+                                    id == self.s.common.inout || id == self.s.common.amp
+                                })
                         }
                         K::CaptureItem => {
                             let mode_node = t.child(decl, 0);

@@ -33,8 +33,8 @@ test :: fn(a: i32, ...args: usize, b: i32) {
 }
 
 map :: fn(x: inout []i32, f: fn(i32) -> i32) {
-    for i in 0..x.len() {
-        x[i] = f(x[i])
+    for &e in x {
+        e = f(e)
     }
 }
 

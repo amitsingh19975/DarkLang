@@ -25,6 +25,17 @@ impl Parser<'_> {
         let m = self.mark();
         match self.kind() {
             Tok::Identifier if self.at_word(self.w.wildcard) => self.leaf(K::Wildcard),
+            Tok::Operator
+                if self.op_is(self.pos, self.w.amp)
+                    && matches!(
+                        self.kind_at(self.pos + 1),
+                        Tok::Identifier | Tok::RawIdentifier
+                    ) =>
+            {
+                self.leaf(K::Mode);
+                self.name("a name to bind");
+                self.finish(m, K::PatBind)
+            }
             Tok::Identifier
                 if self.w.is_mode(self.word_at(self.pos).expect("a word"))
                     && matches!(

@@ -534,3 +534,59 @@ badMoveAmp :: fn() -> i64 {
         "expected note + fixit for `&ro` read-only parameter, got:\n{rep}"
     );
 }
+
+#[test]
+fn for_mut_borrow_amp_shorthand_and_inout_slice_params() {
+    let ok = "\
+use core.base
+use core.ops
+
+mapAmp :: fn(x: inout []i32, f: fn(i32) -> i32) {
+    for &e in x {
+        e = f(e)
+    }
+}
+
+mapInout :: fn(x: inout []i32, f: fn(i32) -> i32) {
+    for inout e in x {
+        e = f(e)
+    }
+}
+
+main :: fn() -> i64 {
+    a := [1, 2, 3i32]
+    mapAmp(&a) { $0 * 2 }       // [2, 4, 6]
+    mapInout(&a) { $0 + 1 }     // [3, 5, 7]
+    for &e in a {
+        e = e * 10              // [30, 50, 70]
+    }
+    return (a[0] + a[1] + a[2]).to(i64)
+}
+";
+    let (val, _ir) = run(ok, &[]);
+    assert_eq!(val, Value::Int(150));
+
+    // Reject `for &e in x` and `for inout e in x` on a read-only `in []i32` parameter.
+    let bad = "\
+use core.base
+use core.ops
+
+badAmp :: fn(x: in []i32) {
+    for &e in x {
+        e = e + 1
+    }
+}
+
+badInout :: fn(x: in []i32) {
+    for inout e in x {
+        e = e + 1
+    }
+}
+";
+    let rep = check_only(bad);
+    assert_eq!(
+        rep.matches("error[E281]").count(),
+        2,
+        "expected 2 E281 errors for mutable for-loops over read-only `in []i32` params, got:\n{rep}"
+    );
+}

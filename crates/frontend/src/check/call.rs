@@ -817,7 +817,7 @@ impl<'a> Checker<'a> {
         let mode_id = (t.kind(root) == K::PatBind && t.kind(t.child(root, 0)) == K::Mode)
             .then(|| t.token(t.child(root, 0)).map(|tok| self.tokens.get_identifier(tok)))
             .flatten();
-        let is_mut = mode_id == Some(c.inout);
+        let is_mut = mode_id == Some(c.inout) || mode_id == Some(c.amp);
         let iter_id = if is_mut {
             c.iter_mut
         } else if mode_id == Some(c.move_) {

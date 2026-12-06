@@ -748,8 +748,10 @@ impl<'a> Checker<'a> {
                         }
                         K::PatBind
                             if t.kind(t.child(decl, 0)) == K::Mode
-                                && t.token(t.child(decl, 0))
-                                    .is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.inout) =>
+                                && t.token(t.child(decl, 0)).is_some_and(|at| {
+                                    let id = self.tokens.get_identifier(at);
+                                    id == self.s.common.inout || id == self.s.common.amp
+                                }) =>
                         {
                             match self.value(n)? {
                                 Val::Typed(ty) => Ok(ty),
@@ -758,13 +760,13 @@ impl<'a> Checker<'a> {
                         }
                         K::Param | K::VariadicParam => {
                             let index = self.param_nodes.iter().position(|&p| p == decl);
-                            match index.and_then(|i| self.header.params.get(i)) {
-                                Some(p) if matches!(p.mode, Mode::Inout | Mode::Out) => {
-                                    self.side.resolve(n, Resolution::Local(decl));
+                            match index.and_then(|i| self.header.params.get(i).map(|p| (i, p))) {
+                                Some((i, p)) if matches!(p.mode, Mode::Inout | Mode::Out) => {
+                                    self.side.resolve(n, Resolution::Param(i as u16));
                                     Ok(p.ty)
                                 }
                                 // a parameter with no mode (or explicit `in`): `inout` lets the function write it, and the caller sees it
-                                Some(p) if matches!(p.mode, Mode::Default | Mode::In) => {
+                                Some((_, p)) if matches!(p.mode, Mode::Default | Mode::In) => {
                                     use dark_lang_diagnostics::basic::{Applicability, Confidence};
                                     let text = self.text(n);
                                     let is_variadic = t.kind(decl) == K::VariadicParam;
