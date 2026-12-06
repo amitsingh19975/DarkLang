@@ -184,6 +184,7 @@ debugAssert :: fn(
 /// }
 /// ```
 @cold
+@inline(.never)
 panic :: fn(
     /// Message displayed in the panic report.
     msg: str,

@@ -947,7 +947,7 @@ pub(super) fn roots_of(
     }
     for op in ops_under(module, func) {
         let name = module.get_string(module.op(op).name);
-        if name == "memref.alloc" || name == "memref.alloca" {
+        if matches!(name, "memref.alloc" | "memref.alloca" | "llvm.alloca") {
             if let Some(&(v, _)) = module.op(op).results.first() {
                 roots.insert(
                     v,
@@ -982,12 +982,12 @@ pub(super) fn escapes(
                 return true;
             };
             match (module.get_string(module.op(site.op).name), i) {
-                ("memref.load", 0)
-                | ("memref.store", 1)
+                ("memref.load" | "affine.load" | "vector.load" | "llvm.load", 0)
+                | ("memref.store" | "affine.store" | "vector.store" | "llvm.store", 1)
                 | ("memref.dim", 0)
                 | ("memref.copy", _)
                 | ("memref.dealloc", 0) => {}
-                ("memref.cast", 0) | ("memref.subview", 0) => {
+                ("memref.cast" | "memref.subview" | "memref.view" | "memref.leak" | "llvm.getelementptr", 0) => {
                     match module.op(site.op).results.first() {
                         Some(&(view, _)) => work.push(view),
                         None => return true,
@@ -1026,7 +1026,9 @@ impl Alias<'_> {
             };
             let data = self.module.op(op);
             match (self.module.get_string(data.name), data.operands.first()) {
-                ("memref.cast" | "memref.subview", Some(src)) => v = src.value,
+                ("memref.cast" | "memref.subview" | "memref.view" | "memref.leak" | "llvm.getelementptr", Some(src)) => {
+                    v = src.value;
+                }
                 _ => return v,
             }
         }

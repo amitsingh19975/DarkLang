@@ -35,7 +35,7 @@
 //! This is what lets `sroa` see a `memref` descriptor that was passed to a function: it is not
 //! passed once the function is part of the caller.
 
-use ahash::AHashMap;
+use ahash::{AHashMap, AHashSet};
 use dark_lang_common::{index::Index, value_store::IdentifierId};
 
 use crate::parser::{
@@ -215,6 +215,15 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
             }
         }
     }
+    let cold_key = module.attr_key("cold");
+    let cold_fns: AHashSet<IdentifierId> = module
+        .ops
+        .iter()
+        .filter_map(|(id, op)| {
+            (op.name == func && op.sym_name.is_valid() && has_key(module, ctx, id, cold_key))
+                .then_some(op.sym_name)
+        })
+        .collect();
     let mut costs: AHashMap<OpId, i64> = AHashMap::new();
     let mut cfg_loop_blocks: AHashMap<OpId, ahash::AHashSet<BlockId>> = AHashMap::new();
     ops_under(module, target)
@@ -273,6 +282,7 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
                     threshold,
                     calls_to.get(&callee).copied().unwrap_or(0),
                     in_loop,
+                    &cold_fns,
                     &mut costs,
                 );
             wanted.then_some((o, callee))
@@ -361,20 +371,51 @@ fn find_cfg_loop_blocks(module: &Module, func: OpId) -> ahash::AHashSet<BlockId>
 }
 
 /// What inlining the body of `callee` costs: the ops in it.
-fn cost_of(module: &Module, callee: OpId) -> i64 {
+/// Ops in cold trap blocks (ending in `cf.panic` / `llvm.unreachable`) and range assumptions
+/// contribute 0 cost so panic formatting never prevents small helpers from inlining.
+fn cost_of(module: &Module, ctx: &Context, callee: OpId, cold_fns: &AHashSet<IdentifierId>) -> i64 {
     let call = module.intern_string("func.call");
+    let mut cold_blocks: AHashSet<BlockId> = AHashSet::new();
+    for reg in &module.op(callee).regions {
+        for &blk in &module.region(*reg).blocks {
+            let tail = module.block_tail(blk);
+            if tail.is_valid()
+                && matches!(module.get_string(module.op(tail).name), "cf.panic" | "llvm.unreachable")
+            {
+                cold_blocks.insert(blk);
+            }
+        }
+    }
     ops_under(module, callee)
         .into_iter()
         .filter(|&o| o != callee)
         .map(|o| {
             let op = module.op(o);
+            if op.parent.is_valid() && cold_blocks.contains(&op.parent) {
+                return 0;
+            }
             match module.get_string(op.name) {
                 "arith.constant"
                 | "ub.poison"
                 | "builtin.unrealized_conversion_cast"
                 | "func.return"
-                | "cf.br" => 0,
-                _ if op.name == call => CALL_PENALTY + INSTR_COST * op.operands.len() as i64,
+                | "cf.br"
+                | "cf.panic"
+                | "llvm.unreachable"
+                | "arith.assume_range"
+                | "llvm.intr.assume" => 0,
+                _ if op.name == call => {
+                    let is_cold_call = matches!(
+                        m_attr(module, ctx, o, "callee"),
+                        Some(AttrValue::SymbolRef(path, _))
+                            if path.last().is_some_and(|s| cold_fns.contains(s))
+                    );
+                    if is_cold_call {
+                        INSTR_COST
+                    } else {
+                        CALL_PENALTY + INSTR_COST * op.operands.len() as i64
+                    }
+                }
                 _ => INSTR_COST,
             }
         })
@@ -392,11 +433,12 @@ fn worth_it(
     base: i64,
     call_sites: usize,
     in_loop: bool,
+    cold_fns: &AHashSet<IdentifierId>,
     costs: &mut AHashMap<OpId, i64>,
 ) -> bool {
     let cost = *costs
         .entry(callee)
-        .or_insert_with(|| cost_of(module, callee));
+        .or_insert_with(|| cost_of(module, ctx, callee, cold_fns));
     let mut threshold = base;
     if has_key(module, ctx, callee, module.attr_key("inlinehint")) {
         threshold = threshold.max(HINT_THRESHOLD);
@@ -410,11 +452,13 @@ fn worth_it(
     }
     let m = Matchers::new(module, ctx);
     let mut bonus = 0;
+    let is_cold_callee = has_key(module, ctx, callee, module.attr_key("cold"))
+        && !has_key(module, ctx, caller, module.attr_key("cold"));
     let private = matches!(m_attr(module, ctx, callee, "sym_visibility"), Some(AttrValue::Str(s, _)) if module.get_string(*s) == "private");
-    if private && call_sites == 1 {
+    if private && call_sites == 1 && !is_cold_callee {
         bonus += LAST_CALL_TO_STATIC_BONUS;
     }
-    if in_loop && !size_constrained {
+    if (in_loop || has_key(module, ctx, callee, module.attr_key("hot"))) && !size_constrained && !is_cold_callee {
         bonus += HOT_LOOP_BONUS;
     }
     let mut const_args = 0usize;
@@ -432,9 +476,7 @@ fn worth_it(
         bonus += ALL_CONST_PURE_BONUS;
     }
     // Keep `@cold` helpers out of non-cold callers unless explicitly forced.
-    if has_key(module, ctx, callee, module.attr_key("cold"))
-        && !has_key(module, ctx, caller, module.attr_key("cold"))
-    {
+    if is_cold_callee {
         bonus -= COLD_CALLEE_PENALTY;
     }
     cost - bonus < threshold
@@ -568,6 +610,65 @@ fn inline_call(
     }
     for _ in 0..params.len() {
         ed.remove_block_arg(entry, 0, &[]);
+    }
+
+    // Hoist static entry-block stack allocas (`llvm.alloca` with constant count and 0-operand
+    // `memref.alloca`) to the enclosing caller `func.func` entry block so inlining into loops
+    // never grows the stack per iteration and `sroa`/`mem2reg` can promote them.
+    {
+        let mut cur_blk = ed.module().op(call).parent;
+        let mut caller_entry: Option<BlockId> = None;
+        while cur_blk.is_valid() {
+            let reg = ed.module().block(cur_blk).parent;
+            if !reg.is_valid() {
+                break;
+            }
+            let owner = ed.module().region(reg).parent;
+            if !owner.is_valid() {
+                break;
+            }
+            if ed.module().get_string(ed.module().op(owner).name) == "func.func" {
+                caller_entry = ed.module().region(reg).blocks.first().copied();
+                break;
+            }
+            cur_blk = ed.module().op(owner).parent;
+        }
+        if let Some(c_entry) = caller_entry {
+            let entry_ops: Vec<OpId> = ed.module().block_ops(entry).collect();
+            let mut to_hoist: Vec<(Option<OpId>, OpId)> = Vec::new();
+            for op in entry_ops {
+                let d = ed.module().op(op);
+                let name = ed.module().get_string(d.name);
+                if name == "memref.alloca" && d.operands.is_empty() {
+                    to_hoist.push((None, op));
+                } else if name == "llvm.alloca" && d.operands.len() == 1 {
+                    let cnt = d.operands[0].value;
+                    if let crate::parser::ir::value::ValueDef::OpResult { op: cnt_op } =
+                        ed.module().value(cnt).def
+                    {
+                        let cnt_name = ed.module().get_string(ed.module().op(cnt_op).name);
+                        if matches!(cnt_name, "arith.constant" | "llvm.mlir.constant") {
+                            let need_cnt = (ed.module().op(cnt_op).parent == entry).then_some(cnt_op);
+                            to_hoist.push((need_cnt, op));
+                        }
+                    }
+                }
+            }
+            if !to_hoist.is_empty() {
+                let anchor = ed.module().block(c_entry).head;
+                if anchor.is_valid() {
+                    let mut hoisted_consts: AHashSet<OpId> = AHashSet::new();
+                    for (cnt_opt, alloca_op) in to_hoist {
+                        if let Some(cnt_op) = cnt_opt
+                            && hoisted_consts.insert(cnt_op)
+                        {
+                            ed.move_before(cnt_op, anchor);
+                        }
+                        ed.move_before(alloca_op, anchor);
+                    }
+                }
+            }
+        }
     }
 
     // Choose CFG-splitting vs structured-region inlining based on the immediate parent region.
@@ -1007,5 +1108,34 @@ func.func @sum_clamped(%n: index) -> i64 {
         let loop_out = after(&loop_src, CHECKED);
         let hot_ir = &loop_out[loop_out.find("@hot").unwrap()..];
         assert!(!hot_ir.contains("func.call @medium"), "hot-loop bonus should inline medium fn:\n{hot_ir}");
+    }
+
+    #[test]
+    fn inlining_into_loop_hoists_static_allocas_to_caller_entry() {
+        let src = r#"
+func.func private @use_slot(%x: i64) -> i64 attributes {alwaysinline} {
+    %c1 = arith.constant 1 : i64
+    %s = llvm.alloca %c1 x i64 : (i64) -> !llvm.ptr
+    llvm.store %x, %s : i64, !llvm.ptr
+    %v = llvm.load %s : !llvm.ptr -> i64
+    func.return %v : i64
+}
+func.func @loop_caller(%n: index) -> i64 {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %z = arith.constant 0 : i64
+    %res = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %z) -> (i64) {
+        %v = func.call @use_slot(%acc) : (i64) -> i64
+        %next = arith.addi %v, %v : i64
+        scf.yield %next : i64
+    }
+    func.return %res : i64
+}
+"#;
+        let out = after(src, CHECKED);
+        let caller_ir = &out[out.find("@loop_caller").unwrap()..];
+        let alloca_pos = caller_ir.find("llvm.alloca").expect("alloca must exist in caller");
+        let for_pos = caller_ir.find("scf.for").expect("scf.for must exist in caller");
+        assert!(alloca_pos < for_pos, "inlined static alloca must be hoisted before scf.for:\n{caller_ir}");
     }
 }

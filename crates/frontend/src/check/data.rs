@@ -334,6 +334,11 @@ impl<'a> Checker<'a> {
         {
             return v;
         }
+        if let Some(f) = self.s.dict_with_capacity_entity()
+            && let Err(v) = self.header(f)
+        {
+            return v;
+        }
         if let Some(f) = self.s.dict_insert_entity()
             && let Err(v) = self.header(f)
         {
@@ -382,6 +387,11 @@ impl<'a> Checker<'a> {
             return Err(Visit::Error);
         }
         if let Some(f) = self.s.dict_new_entity() {
+            self.header(f)?;
+        }
+        if !entries.is_empty()
+            && let Some(f) = self.s.dict_with_capacity_entity()
+        {
             self.header(f)?;
         }
         if !entries.is_empty()

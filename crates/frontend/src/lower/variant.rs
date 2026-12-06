@@ -105,75 +105,121 @@ impl FnCx<'_> {
                 Ok(b.cmpi(IntPredicate::Eq, tag, want))
             }
             EnumLayout::Niche { data_variant, niche, unit_niches, .. } => {
-                let mut leaf = self.extract_niche_leaf(b, v, &niche.path);
-                if niche.is_ptr {
-                    let ptr_val = if niche.is_memref {
-                        let ptr_ty = b.ptr();
-                        b.op("memref.as_ptr")
-                            .operand(leaf)
-                            .result(ptr_ty)
-                            .build()
-                            .iter()
-                            .next()
-                            .copied()
-                            .unwrap_or(Value::POISON)
-                    } else {
-                        leaf
+                let leaf = self.extract_niche_leaf(b, v, &niche.path);
+                Ok(self.test_niche_leaf(b, leaf, &niche, data_variant, &unit_niches, index))
+            }
+        }
+    }
+
+    /// Evaluates whether an extracted niche `leaf` matches variant `index`.
+    fn test_niche_leaf(
+        &self,
+        b: &mut Builder,
+        mut leaf: Value,
+        niche: &crate::types::layout::Niche,
+        data_variant: u32,
+        unit_niches: &[(u32, u128)],
+        index: u32,
+    ) -> Value {
+        if niche.is_ptr {
+            let ptr_val = if niche.is_memref {
+                let ptr_ty = b.ptr();
+                b.op("memref.as_ptr")
+                    .operand(leaf)
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON)
+            } else {
+                leaf
+            };
+            if unit_niches.len() == 1 && unit_niches[0].1 == 0 {
+                let ptr_ty = b.ptr();
+                let null_ptr = b
+                    .op("llvm.mlir.zero")
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON);
+                // LLVM `ICmpPredicate`: 0 = eq, 1 = ne. Avoids `llvm.ptrtoint` so LLVM keeps pointer provenance.
+                let pred_code: i64 = if index == data_variant { 1 } else { 0 };
+                let i1_ty = b.i1();
+                let i64_ty = b.i64();
+                return b
+                    .op("llvm.icmp")
+                    .operand(ptr_val)
+                    .operand(null_ptr)
+                    .result(i1_ty)
+                    .attr("predicate", dark_lang_dil::builder::prelude::Attr::TypedInt(pred_code.into(), i64_ty))
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON);
+            }
+            // Multi-niche or non-zero alignment-derived pointer niche (`1..alignOf(T)`):
+            // inspect the numeric address via `llvm.ptrtoint` and reuse the integer niche test below.
+            let int_ty = Ty::from_ir(self.s.vm.context().intern_type(Ir::Integer(niche.storage_bits)));
+            leaf = b
+                .op("llvm.ptrtoint")
+                .operand(ptr_val)
+                .result(int_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .unwrap_or(Value::POISON);
+        }
+        if let Some(&(_, nv)) = unit_niches.iter().find(|&&(vi, _)| vi == index) {
+            let want = b.const_int(leaf.ty(), nv as i128);
+            b.cmpi(IntPredicate::Eq, leaf, want)
+        } else if unit_niches.len() == 1 {
+            let want = b.const_int(leaf.ty(), unit_niches[0].1 as i128);
+            b.cmpi(IntPredicate::Ne, leaf, want)
+        } else {
+            // Data variant with `k > 1` unit variants: `(leaf - niche.start) u>= k` (wrapping mod 2^storage_bits).
+            let start = b.const_int(leaf.ty(), niche.start as i128);
+            let diff = b.subi(leaf, start);
+            let k = b.const_int(leaf.ty(), unit_niches.len() as i128);
+            b.cmpi(IntPredicate::Uge, diff, k)
+        }
+    }
+
+    /// Walks `path` through nested structs/arrays/flat tags to compute `(byte_offset, leaf_ir_ty)`.
+    fn niche_leaf_offset_and_ty(
+        &self,
+        module: &dark_lang_dil::parser::ir::module::Module,
+        mut cur_ty: dark_lang_dil::parser::ir::ids::TypeId,
+        path: &[NicheStep],
+    ) -> Option<(u64, Ty)> {
+        let ctx = self.s.vm.context();
+        let mut offset = 0u64;
+        for step in path {
+            match step {
+                NicheStep::Field { index, .. } => {
+                    let offsets = dark_lang_dil::parser::ir::layout::field_offsets(module, ctx, cur_ty)?;
+                    offset = offset.checked_add(*offsets.get(*index)?)?;
+                    let Some(Ir::Struct { fields, .. }) = ctx.get_type(cur_ty) else {
+                        return None;
                     };
-                    if unit_niches.len() == 1 && unit_niches[0].1 == 0 {
-                        let ptr_ty = b.ptr();
-                        let null_ptr = b
-                            .op("llvm.mlir.zero")
-                            .result(ptr_ty)
-                            .build()
-                            .iter()
-                            .next()
-                            .copied()
-                            .unwrap_or(Value::POISON);
-                        // LLVM `ICmpPredicate`: 0 = eq, 1 = ne. Avoids `llvm.ptrtoint` so LLVM keeps pointer provenance.
-                        let pred_code: i64 = if index == data_variant { 1 } else { 0 };
-                        let i1_ty = b.i1();
-                        let i64_ty = b.i64();
-                        return Ok(b
-                            .op("llvm.icmp")
-                            .operand(ptr_val)
-                            .operand(null_ptr)
-                            .result(i1_ty)
-                            .attr("predicate", dark_lang_dil::builder::prelude::Attr::TypedInt(pred_code.into(), i64_ty))
-                            .build()
-                            .iter()
-                            .next()
-                            .copied()
-                            .unwrap_or(Value::POISON));
-                    }
-                    // Multi-niche or non-zero alignment-derived pointer niche (`1..alignOf(T)`):
-                    // inspect the numeric address via `llvm.ptrtoint` and reuse the integer niche test below.
-                    let int_ty = Ty::from_ir(self.s.vm.context().intern_type(Ir::Integer(niche.storage_bits)));
-                    leaf = b
-                        .op("llvm.ptrtoint")
-                        .operand(ptr_val)
-                        .result(int_ty)
-                        .build()
-                        .iter()
-                        .next()
-                        .copied()
-                        .unwrap_or(Value::POISON);
+                    cur_ty = fields.get(*index)?.ty;
                 }
-                if let Some(&(_, nv)) = unit_niches.iter().find(|&&(vi, _)| vi == index) {
-                    let want = b.const_int(leaf.ty(), nv as i128);
-                    Ok(b.cmpi(IntPredicate::Eq, leaf, want))
-                } else if unit_niches.len() == 1 {
-                    let want = b.const_int(leaf.ty(), unit_niches[0].1 as i128);
-                    Ok(b.cmpi(IntPredicate::Ne, leaf, want))
-                } else {
-                    // Data variant with `k > 1` unit variants: `(leaf - niche.start) u>= k` (wrapping mod 2^storage_bits).
-                    let start = b.const_int(leaf.ty(), niche.start as i128);
-                    let diff = b.subi(leaf, start);
-                    let k = b.const_int(leaf.ty(), unit_niches.len() as i128);
-                    Ok(b.cmpi(IntPredicate::Uge, diff, k))
+                NicheStep::ArrayElem0 => {
+                    let Some(Ir::Array { elem, .. }) = ctx.get_type(cur_ty) else {
+                        return None;
+                    };
+                    cur_ty = *elem;
+                }
+                NicheStep::FlatTag { tag_ir } => {
+                    cur_ty = *tag_ir;
                 }
             }
         }
+        Some((offset, Ty::from_ir(cur_ty)))
     }
 
     /// The payload types of variant `index` of `ty` (in this instance).
@@ -722,7 +768,22 @@ impl FnCx<'_> {
                 let want = b.const_int(tag.ty(), self.tag_value(at, ety, index)?);
                 Ok(Some(b.cmpi(IntPredicate::Eq, tag, want)))
             }
-            EnumLayout::Niche { .. } => Ok(None),
+            EnumLayout::Niche { ir, data_variant, niche, unit_niches, .. } => {
+                let Some((off, leaf_ty)) = self.niche_leaf_offset_and_ty(b.module(), ir, &niche.path) else {
+                    return Ok(None);
+                };
+                let leaf_ptr = self.gep_byte_offset(b, at, ptr, off)?;
+                let leaf = b
+                    .op("llvm.load")
+                    .operand(leaf_ptr)
+                    .result(leaf_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON);
+                Ok(Some(self.test_niche_leaf(b, leaf, &niche, data_variant, &unit_niches, index)))
+            }
         }
     }
 
@@ -807,6 +868,53 @@ impl FnCx<'_> {
                     off += field_off;
                 }
                 let fptr = self.gep_byte_offset(b, at, ptr, off)?;
+                let loaded = b
+                    .op("llvm.load")
+                    .operand(fptr)
+                    .result(field_ir)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON);
+                Ok(Some(loaded))
+            }
+            EnumLayout::Niche { ir, payload_ir, payload_tys, .. } if ir == payload_ir => {
+                // Unwidened niche layout has byte-identical memory layout to `payload_ir`.
+                let fptr = if payload_tys.len() == 1 {
+                    ptr
+                } else {
+                    let Some(offsets) = dark_lang_dil::parser::ir::layout::field_offsets(b.module(), self.s.vm.context(), payload_ir) else {
+                        return Ok(None);
+                    };
+                    let Some(&off) = offsets.get(field as usize) else {
+                        return Ok(None);
+                    };
+                    self.gep_byte_offset(b, at, ptr, off)?
+                };
+                let loaded = b
+                    .op("llvm.load")
+                    .operand(fptr)
+                    .result(field_ir)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON);
+                Ok(Some(loaded))
+            }
+            EnumLayout::SingleVariant { ir, payload_tys, .. } => {
+                let fptr = if payload_tys.len() == 1 {
+                    ptr
+                } else {
+                    let Some(offsets) = dark_lang_dil::parser::ir::layout::field_offsets(b.module(), self.s.vm.context(), ir) else {
+                        return Ok(None);
+                    };
+                    let Some(&off) = offsets.get(field as usize) else {
+                        return Ok(None);
+                    };
+                    self.gep_byte_offset(b, at, ptr, off)?
+                };
                 let loaded = b
                     .op("llvm.load")
                     .operand(fptr)
@@ -1029,9 +1137,10 @@ impl FnCx<'_> {
             }
         };
         let ptr_bits = self.s.rules.pointer_width;
+        let little_endian = self.s.build.target.is_little_endian();
         if let (Some(st), Some(dt)) = (src_ty, dst_ty) {
             match (&st, &dt) {
-                (Ir::Integer(sb), Ir::Integer(db)) if *sb > *db => {
+                (Ir::Integer(sb), Ir::Integer(db)) if *sb > *db && little_endian => {
                     return b
                         .op("arith.trunci")
                         .operand(v)
@@ -1041,6 +1150,33 @@ impl FnCx<'_> {
                         .next()
                         .copied()
                         .unwrap_or(Value::POISON);
+                }
+                (Ir::Integer(sb), Ir::Integer(db)) if *sb < *db && little_endian => {
+                    return b
+                        .op("arith.extui")
+                        .operand(v)
+                        .result(to)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON);
+                }
+                (Ir::Index, Ir::Integer(db)) if *db == ptr_bits => {
+                    return b.index_castui(v, to);
+                }
+                (Ir::Integer(sb), Ir::Index) if *sb == ptr_bits => {
+                    return b.index_castui(v, to);
+                }
+                (Ir::Index, Ir::Integer(db)) if *db < ptr_bits && little_endian => {
+                    let w = Ty::from_ir(self.s.vm.context().intern_type(Ir::Integer(ptr_bits)));
+                    let as_int = b.index_castui(v, w);
+                    return b.trunci(as_int, to);
+                }
+                (Ir::Integer(sb), Ir::Index) if *sb < ptr_bits && little_endian => {
+                    let w = Ty::from_ir(self.s.vm.context().intern_type(Ir::Integer(ptr_bits)));
+                    let ext = b.extui(v, w);
+                    return b.index_castui(ext, to);
                 }
                 (Ir::Ptr, Ir::Integer(db)) if *db == ptr_bits => {
                     return b
@@ -1057,6 +1193,64 @@ impl FnCx<'_> {
                     return b
                         .op("llvm.inttoptr")
                         .operand(v)
+                        .result(to)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON);
+                }
+                (Ir::Ptr, Ir::Index) => {
+                    let w = Ty::from_ir(self.s.vm.context().intern_type(Ir::Integer(ptr_bits)));
+                    let as_int = b
+                        .op("llvm.ptrtoint")
+                        .operand(v)
+                        .result(w)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON);
+                    return b.index_castui(as_int, to);
+                }
+                (Ir::Index, Ir::Ptr) => {
+                    let w = Ty::from_ir(self.s.vm.context().intern_type(Ir::Integer(ptr_bits)));
+                    let as_int = b.index_castui(v, w);
+                    return b
+                        .op("llvm.inttoptr")
+                        .operand(as_int)
+                        .result(to)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON);
+                }
+                (Ir::Float(_), Ir::Integer(db))
+                    if little_endian && scalar_bits(&st).is_some_and(|sb| sb < *db) =>
+                {
+                    let sb = scalar_bits(&st).unwrap();
+                    let mid = Ty::from_ir(self.s.vm.context().intern_type(Ir::Integer(sb)));
+                    let bits = b
+                        .op("arith.bitcast")
+                        .operand(v)
+                        .result(mid)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON);
+                    return b.extui(bits, to);
+                }
+                (Ir::Integer(sb), Ir::Float(_))
+                    if little_endian && scalar_bits(&dt).is_some_and(|db| *sb > db) =>
+                {
+                    let db = scalar_bits(&dt).unwrap();
+                    let mid = Ty::from_ir(self.s.vm.context().intern_type(Ir::Integer(db)));
+                    let low = b.trunci(v, mid);
+                    return b
+                        .op("arith.bitcast")
+                        .operand(low)
                         .result(to)
                         .build()
                         .iter()

@@ -22,6 +22,7 @@ use .context.{ Context }
 /// msg: String = f"hello, {name}!"
 /// assert(msg.view().len() == 12)
 /// ```
+@invariant(self.len <= self.buf.len())
 String :: struct {
     /// Backing capacity byte buffer (`self.buf.len()` is allocated capacity in bytes).
     @private(file)
@@ -62,6 +63,7 @@ extend String {
     withCapacity :: fn(cap: usize) -> Self = Self.withCapacityIn(Context.default(), cap)
 
     /// Creates an empty [`String`] bound to [`ctx`]'s allocator with capacity for at least [`cap`] bytes.
+    @inline
     withCapacityIn :: fn(ctx: Context, cap: usize) -> Self {
         s := Self.withContext(ctx)
         if cap > 0 {
@@ -94,6 +96,7 @@ extend String {
     view :: fn(in self) -> str = unsafe { str.fromBytesUnchecked(self.buf.sliceUnchecked(0, self.len)) }
 
     /// Frees the backing buffer through this string's provenance allocator if any capacity was allocated.
+    @inline
     @drop
     drop :: fn(move self) {
         if self.buf.len() > 0 {
@@ -105,6 +108,7 @@ extend String {
 /// Materializes runtime interpolated strings (`f"{n} items"`) into a newly allocated [`String`].
 extend String: FromInterpolation {
     /// Allocates a pre-sized [`String`] and streams interpolated [`Text`] [`t`] into it.
+    @inline
     fromText :: fn(t: Text) -> Self {
         s := String.withCapacity(64)
         t.writeTo(&s)
@@ -133,12 +137,15 @@ extend String: Writer {
 
 extend String {
     /// Formats this string for display by delegating to [`String.view`].
+    @inline
     show  :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().show(w, f)
     /// Formats this string quoted and escaped for debugging via [`String.view`].
+    @inline
     debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().debug(w, f)
 }
 
 extend String: View(str) {
     /// Borrows this string as a read-only [`str`] slice.
+    @inline(.always)
     asView :: fn(in self) -> str = self.view()
 }

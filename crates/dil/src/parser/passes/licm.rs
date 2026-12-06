@@ -1523,7 +1523,9 @@ fn ptr_written_in(ed: &Editor<'_>, l: OpId, _ptr: ValueId, local_alloca: Option<
         }
         let d = m.op(op);
         match m.get_string(d.name) {
-            "llvm.load" | "memref.load" | "memref.dim" => {}
+            "llvm.load" | "memref.load" | "affine.load" | "vector.load" | "memref.dim"
+            | "arith.assume_range" | "llvm.intr.assume" => {}
+            "cf.assert" if local_alloca.is_some() => {}
             "llvm.store" if d.operands.len() == 2 => {
                 let st_base = ptr_base(m, d.operands[1].value);
                 if let Some(la) = local_alloca {
@@ -1762,7 +1764,8 @@ fn written_in(module: &Module, m: &Matchers<'_>, alias: &Alias<'_>, l: OpId, key
         let data = module.op(op);
         let operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
         match module.get_string(data.name) {
-            "memref.load" | "memref.dim" | "llvm.load" => {}
+            "memref.load" | "affine.load" | "vector.load" | "memref.dim" | "llvm.load"
+            | "arith.assume_range" | "llvm.intr.assume" => {}
             "memref.store" if operands.len() >= 2 => {
                 if alias.may_alias(&key_of(m, operands[1], &operands[2..]), key) {
                     return true;

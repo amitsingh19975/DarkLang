@@ -614,6 +614,11 @@ impl Session {
             .or_else(|| self.std_extension_method("dict", "new"))
     }
 
+    /// Resolves `std.dict.Dict.withCapacity`.
+    pub fn dict_with_capacity_entity(&self) -> Option<EntityId> {
+        self.std_extension_method("dict", "withCapacity")
+    }
+
     /// Resolves `std.dict.Dict.insert`.
     pub fn dict_insert_entity(&self) -> Option<EntityId> {
         self.well_known

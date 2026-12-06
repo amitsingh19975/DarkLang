@@ -397,10 +397,13 @@ enum AllocaUse {
     WholeLoad(OpId),
     WholeStore(OpId),
     FieldGep { gep: OpId, field_idx: usize },
+    DirectFieldLoad { op: OpId, field_idx: usize },
+    DirectFieldStore { op: OpId, field_idx: usize },
 }
 
 /// Checks if `gep` indexes a single constant field of `struct_ty` (either `[0, idx]` with
-/// `elem_type = struct_ty`, or `[byte_off]` with `elem_type = i8` matching an exact field offset).
+/// `elem_type = struct_ty`, 1-operand `[byte_off]` with `elem_type = i8`, or 2-operand
+/// `[i32::MIN]` with `elem_type = i8` and a constant byte-offset operand matching an exact field offset).
 fn gep_field_index(
     module: &Module,
     ctx: &Context,
@@ -410,7 +413,7 @@ fn gep_field_index(
     field_tys: &[TypeId],
 ) -> Option<usize> {
     let data = module.op(gep);
-    if data.operands.len() != 1 || data.results.len() != 1 {
+    if !matches!(data.operands.len(), 1 | 2) || data.results.len() != 1 {
         return None;
     }
     let m = Matchers::new(module, ctx);
@@ -428,12 +431,19 @@ fn gep_field_index(
             .collect::<Option<Vec<_>>>()?,
         _ => return None,
     };
-    if elem_ty == struct_ty && indices.len() == 2 && indices[0] == 0 {
+    if data.operands.len() == 1 && elem_ty == struct_ty && indices.len() == 2 && indices[0] == 0 {
         let idx = usize::try_from(indices[1]).ok()?;
         return (idx < field_tys.len()).then_some(idx);
     }
     if matches!(ctx.get_type(elem_ty.base()), Some(Type::Integer(8))) && indices.len() == 1 {
-        let off = u64::try_from(indices[0]).ok()?;
+        let raw_off = if data.operands.len() == 1 {
+            indices[0]
+        } else if indices[0] == i128::from(i32::MIN) {
+            m.const_value(data.operands[1].value)?.to_i128()?
+        } else {
+            return None;
+        };
+        let off = u64::try_from(raw_off).ok()?;
         // Ensure unique field at `off` (rejects overlapping/zero-sized ambiguity).
         let mut found = None;
         for (i, &fo) in field_offsets.iter().enumerate() {
@@ -474,7 +484,7 @@ fn split_llvm_allocas(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Contex
             let Some(AttrValue::Type(elem_ty, _)) = m.attr(alloca, "elem_type") else { continue };
             let elem_ty = *elem_ty;
             let Some(Type::Struct { fields, .. }) = ctx.get_type(elem_ty.base()) else { continue };
-            if fields.len() < 2 || fields.len() > 16 {
+            if fields.is_empty() || fields.len() > 16 {
                 continue;
             }
             let field_info: Vec<(String, TypeId)> = fields
@@ -486,10 +496,24 @@ fn split_llvm_allocas(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Contex
             if field_offsets.len() != field_tys.len() {
                 continue;
             }
+            // Unique field sitting at byte offset 0 (for direct offset-0 loads/stores without a GEP).
+            let unique_off0: Option<usize> = {
+                let mut found = None;
+                for (i, &fo) in field_offsets.iter().enumerate() {
+                    if fo == 0 {
+                        if found.is_some() {
+                            found = None;
+                            break;
+                        }
+                        found = Some(i);
+                    }
+                }
+                found
+            };
 
             let ptr_val = data.results[0].0;
             let mut alloca_uses = Vec::new();
-            let mut has_gep = false;
+            let mut has_field_access = false;
             let mut safe = true;
             for site in editor.uses().uses_of(ptr_val) {
                 let u_op = site.op;
@@ -497,15 +521,37 @@ fn split_llvm_allocas(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Contex
                 match (u_name, site.slot) {
                     ("llvm.load", UseSlot::Operand(0))
                         if module.op(u_op).results.len() == 1
-                            && module.value(module.op(u_op).results[0].0).ty == elem_ty =>
+                            && m.attr(u_op, "volatile").is_none() =>
                     {
-                        alloca_uses.push(AllocaUse::WholeLoad(u_op));
+                        let load_ty = module.value(module.op(u_op).results[0].0).ty;
+                        if load_ty == elem_ty {
+                            alloca_uses.push(AllocaUse::WholeLoad(u_op));
+                        } else if let Some(f0) = unique_off0
+                            && load_ty == field_tys[f0]
+                        {
+                            has_field_access = true;
+                            alloca_uses.push(AllocaUse::DirectFieldLoad { op: u_op, field_idx: f0 });
+                        } else {
+                            safe = false;
+                            break;
+                        }
                     }
                     ("llvm.store", UseSlot::Operand(1))
                         if module.op(u_op).operands.len() == 2
-                            && module.value(module.op(u_op).operands[0].value).ty == elem_ty =>
+                            && m.attr(u_op, "volatile").is_none() =>
                     {
-                        alloca_uses.push(AllocaUse::WholeStore(u_op));
+                        let store_ty = module.value(module.op(u_op).operands[0].value).ty;
+                        if store_ty == elem_ty {
+                            alloca_uses.push(AllocaUse::WholeStore(u_op));
+                        } else if let Some(f0) = unique_off0
+                            && store_ty == field_tys[f0]
+                        {
+                            has_field_access = true;
+                            alloca_uses.push(AllocaUse::DirectFieldStore { op: u_op, field_idx: f0 });
+                        } else {
+                            safe = false;
+                            break;
+                        }
                     }
                     ("llvm.getelementptr", UseSlot::Operand(0)) => {
                         let Some(fidx) = gep_field_index(module, ctx, u_op, elem_ty, &field_offsets, &field_tys) else {
@@ -519,10 +565,12 @@ fn split_llvm_allocas(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Contex
                             match (gn, gs.slot) {
                                 ("llvm.load", UseSlot::Operand(0)) => {
                                     module.op(gs.op).results.len() == 1
+                                        && m.attr(gs.op, "volatile").is_none()
                                         && module.value(module.op(gs.op).results[0].0).ty == fty
                                 }
                                 ("llvm.store", UseSlot::Operand(1)) => {
                                     module.op(gs.op).operands.len() == 2
+                                        && m.attr(gs.op, "volatile").is_none()
                                         && module.value(module.op(gs.op).operands[0].value).ty == fty
                                 }
                                 _ => false,
@@ -532,7 +580,7 @@ fn split_llvm_allocas(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Contex
                             safe = false;
                             break;
                         }
-                        has_gep = true;
+                        has_field_access = true;
                         alloca_uses.push(AllocaUse::FieldGep { gep: u_op, field_idx: fidx });
                     }
                     _ => {
@@ -541,7 +589,7 @@ fn split_llvm_allocas(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Contex
                     }
                 }
             }
-            if !safe || !has_gep {
+            if !safe || !has_field_access {
                 continue;
             }
             Some((elem_ty, data.operands[0].value, module.value(ptr_val).ty, field_info, alloca_uses))
@@ -573,6 +621,13 @@ fn split_llvm_allocas(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Contex
                     let res = editor.module().op(gep).results[0].0;
                     editor.replace_all_uses(res, slots[field_idx]);
                     editor.erase_op(gep);
+                }
+                AllocaUse::DirectFieldLoad { op, field_idx } => {
+                    editor.set_operands(op, &[slots[field_idx]]);
+                }
+                AllocaUse::DirectFieldStore { op, field_idx } => {
+                    let val = editor.module().op(op).operands[0].value;
+                    editor.set_operands(op, &[val, slots[field_idx]]);
                 }
                 AllocaUse::WholeStore(st) => {
                     let val = editor.module().op(st).operands[0].value;
@@ -1002,5 +1057,27 @@ func.func @sum_and_count(%n: index) -> i64 {
         let text = after(src, "sroa, simplify, verify-structure, verify-types");
         assert!(!text.contains("struct.make"), "struct iter_arg must flatten completely:\n{text}");
         assert!(!text.contains("struct.extract"), "struct extracts must fold away:\n{text}");
+    }
+
+    #[test]
+    fn frontend_byte_gep_and_direct_offset0_alloca_splits_and_promotes() {
+        let src = r#"
+func.func @pair_byte_gep(%a: i64, %b: i64) -> i64 {
+    %c1 = arith.constant 1 : i64
+    %p = llvm.alloca %c1 x struct<x: i64, y: i64> : (i64) -> !llvm.ptr
+    llvm.store %a, %p : i64, !llvm.ptr
+    %py = "llvm.getelementptr"(%p) <{elem_type = i8, rawConstantIndices = [8]}> : (!llvm.ptr) -> !llvm.ptr
+    llvm.store %b, %py : i64, !llvm.ptr
+    %vx = llvm.load %p : !llvm.ptr -> i64
+    %vy = llvm.load %py : !llvm.ptr -> i64
+    %sum = arith.addi %vx, %vy : i64
+    func.return %sum : i64
+}
+"#;
+        let text = after(src, "sroa, mem2reg, simplify, verify-structure, verify-types");
+        assert!(!text.contains("llvm.alloca"), "alloca must split & promote:\n{text}");
+        assert!(!text.contains("llvm.load"), "loads must promote to SSA:\n{text}");
+        assert!(!text.contains("llvm.store"), "stores must promote to SSA:\n{text}");
+        assert!(text.contains("arith.addi %a, %b"), "must fold directly to %a + %b:\n{text}");
     }
 }

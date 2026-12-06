@@ -194,7 +194,7 @@ fn collect_non_escaping_frees(
                 | ("vector.load", 0)
                 | ("vector.store", 1) => {}
                 ("memref.dealloc", 0) => frees.push(site.op),
-                ("memref.cast" | "memref.subview", 0) => {
+                ("memref.cast" | "memref.subview" | "memref.view" | "memref.leak", 0) => {
                     let res = m.op(site.op).results.first()?.0;
                     work.push(res);
                 }

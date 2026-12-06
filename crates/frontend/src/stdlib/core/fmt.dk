@@ -28,6 +28,7 @@ Writer :: trait {
 
 extend Dyn(Writer) {
     /// Streams interpolated [`Text`] [`t`] piece-by-piece into this writer without allocating.
+    @inline
     print :: fn(inout self, t: Text) { t.writeTo(self) }
 }
 
@@ -202,6 +203,7 @@ extend $T where Integer(T) {
     /// Formats an integer according to [`f`]'s style, sign, padding, and separators.
     @compiler(Fmt.int)    show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats an integer using `show`.
+    @inline
     debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.show(w, f)
 }
 
@@ -209,6 +211,7 @@ extend $T where Floating(T) {
     /// Formats a floating-point value using shortest round-trip digits unless `.precision` is set.
     @compiler(Fmt.float)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats a floating-point value using `show`.
+    @inline
     debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.show(w, f)
 }
 
@@ -246,5 +249,6 @@ extend type {
     /// Formats a compile-time `type` value by its name (e.g. `Array(i32)`).
     @compiler(Fmt.typeName) show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats a `type` value using `show`.
+    @inline
     debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.show(w, f)
 }

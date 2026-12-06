@@ -286,8 +286,8 @@ fn mem_origin(
                 match (module.get_string(d.name), d.operands.first()) {
                     ("llvm.alloca" | "memref.alloca", _) => return MemOrigin::LocalStack,
                     (
-                        "llvm.getelementptr" | "memref.cast" | "memref.subview" | "memref.as_ptr"
-                        | "struct.extract",
+                        "llvm.getelementptr" | "memref.cast" | "memref.subview" | "memref.view"
+                        | "memref.leak" | "memref.as_ptr" | "memref.from_ptr" | "struct.extract",
                         Some(src),
                     ) => v = src.value,
                     _ => return MemOrigin::Other,
@@ -378,7 +378,8 @@ pub fn infer_effects(
                             eff.touches_other_mem = true;
                         }
                     }
-                    "memref.load" | "affine.load" => {
+                    "memref.load" | "affine.load" | "vector.load" | "vector.maskedload"
+                    | "vector.transfer_read" => {
                         if let Some(u) = d.operands.first() {
                             match mem_origin(module, entry_blk, u.value) {
                                 MemOrigin::LocalStack => {}
@@ -418,8 +419,8 @@ pub fn infer_effects(
                         eff.allocates = true;
                     }
                     "llvm.alloca" | "memref.alloca" | "memref.dim" | "memref.cast"
-                    | "memref.subview" | "memref.from_ptr" | "memref.as_ptr"
-                    | "llvm.getelementptr" => {}
+                    | "memref.subview" | "memref.view" | "memref.leak" | "memref.from_ptr"
+                    | "memref.as_ptr" | "llvm.getelementptr" => {}
                     "llvm.mlir.addressof" => {
                         if symbol_attr(module, ctx, op, "global_name")
                             .is_some_and(|s| mut_globals.contains(&s))
@@ -738,9 +739,10 @@ fn allowed(
     }
     let first = data.operands.first().map(|u| u.value);
     match name {
-        "memref.load" | "memref.dim" | "memref.cast" | "memref.subview" | "memref.alloc"
-        | "memref.alloca" | "memref.from_ptr" | "memref.as_ptr" | "llvm.alloca"
-        | "llvm.getelementptr" => true,
+        "memref.load" | "affine.load" | "vector.load" | "vector.maskedload"
+        | "vector.transfer_read" | "memref.dim" | "memref.cast" | "memref.subview"
+        | "memref.view" | "memref.leak" | "memref.alloc" | "memref.alloca" | "memref.from_ptr"
+        | "memref.as_ptr" | "llvm.alloca" | "llvm.getelementptr" => true,
         // what it writes must be its own
         "memref.dealloc" => first.is_some_and(|v| is_local_buffer(module, v)),
         "memref.store" => data

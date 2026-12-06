@@ -15,6 +15,7 @@ extend Stdout: Writer {
 
 /// Stack-buffered [`Writer`] coalescing small fragments into a single [`Stdout`] write syscall.
 @private(file)
+@invariant(self.len <= self.buf.len())
 StackStdout :: struct {
     @private(file)
     buf: Slice(u8),
@@ -35,6 +36,7 @@ extend StackStdout {
 }
 
 extend StackStdout: Writer {
+    @inline
     write :: fn(inout self, bytes: Slice(u8)) {
         n := bytes.len()
         if n == 0 {

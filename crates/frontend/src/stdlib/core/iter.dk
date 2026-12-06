@@ -89,6 +89,7 @@ IntoIterable :: trait {
 // ---- Blanket bridge: every `Shaped + Index` container is automatically an `IndexedIterator` ----
 
 extend $T: IndexedIterator where Shaped(T) && Index(T) {
+    @inline(.always)
     at :: fn(in self, ...[T.Rank] i: usize) -> T.Elem = self[...i]
 }
 
@@ -248,10 +249,11 @@ extend Chain($A, $B): Shaped, IndexedIterator where IndexedIterator(A) && Indexe
 // ============================================================================
 
 /// Pull-based [`Iterator`] cursor over any 1D [`IndexedIterator`].
+@invariant(self.pos <= self.end)
 IndexedIter1D :: struct($S: type) {
-    @private(file) base: S,
-    @private(file) pos: usize,
-    @private(file) end: usize,
+    @private(package) base: S,
+    @private(package) pos: usize,
+    @private(package) end: usize,
 }
 
 /// Pull-based 0-or-1 element [`Iterator`] and [`FastIterator`] over an [`Option`].
@@ -413,8 +415,8 @@ extend FilterMap($S, $In, $Out): FastIterator where FastIterator(S) && S.Item ==
 
 /// Pull-based adapter yielding at most `remaining` elements.
 IterTake :: struct($S: type) {
-    @private(file) base: S,
-    @private(file) remaining: usize,
+    @private(package) base: S,
+    @private(package) remaining: usize,
 }
 
 extend IterTake($S): Iterator where Iterator(S) {
@@ -629,8 +631,8 @@ extend IterEnumerate($S): FastIterator where FastIterator(S) {
 
 /// Pull-based lockstep zip over two [`Iterator`]s (stops at the shorter one).
 IterZip :: struct($A: type, $B: type) {
-    @private(file) first: A,
-    @private(file) second: B,
+    @private(package) first: A,
+    @private(package) second: B,
 }
 
 extend IterZip($A, $B): Iterator where Iterator(A) && Iterator(B) {
@@ -759,6 +761,7 @@ extend $T where IndexedIterator(T) {
     }
 
     /// Reduces every element across all axes into an accumulator starting from [`init`].
+    @inline(.always)
     fold :: fn(in self, init: $Acc, f: fn(Acc, T.Elem) -> Acc) -> Acc {
         acc := init
         for x in self {
@@ -768,6 +771,7 @@ extend $T where IndexedIterator(T) {
     }
 
     /// Invokes [`f`] on every element across all axes.
+    @inline(.always)
     forEach :: fn(in self, f: inout fn(T.Elem) -> ()) {
         for x in self {
             f(x)
@@ -775,6 +779,7 @@ extend $T where IndexedIterator(T) {
     }
 
     /// Returns `true` if any element satisfies [`pred`] (short-circuiting).
+    @inline(.always)
     any :: fn(in self, pred: fn(T.Elem) -> bool) -> bool {
         for x in self {
             if pred(x) {
@@ -785,6 +790,7 @@ extend $T where IndexedIterator(T) {
     }
 
     /// Returns `true` if every element satisfies [`pred`] (short-circuiting).
+    @inline(.always)
     all :: fn(in self, pred: fn(T.Elem) -> bool) -> bool {
         for x in self {
             if !pred(x) {
@@ -795,6 +801,7 @@ extend $T where IndexedIterator(T) {
     }
 
     /// Returns the first element satisfying [`pred`], or `.none`.
+    @inline(.always)
     find :: fn(in self, pred: fn(T.Elem) -> bool) -> Option(T.Elem) {
         for x in self {
             if pred(x) {
@@ -807,6 +814,7 @@ extend $T where IndexedIterator(T) {
 
 extend $T where IndexedIterator(T) && Integer(T.Elem) {
     /// Sums every integer element across all axes.
+    @inline(.always)
     sum :: fn(in self) -> T.Elem {
         acc: T.Elem = 0
         for x in self {
@@ -816,6 +824,7 @@ extend $T where IndexedIterator(T) && Integer(T.Elem) {
     }
 
     /// Multiplies every integer element across all axes.
+    @inline(.always)
     product :: fn(in self) -> T.Elem {
         acc: T.Elem = 1
         for x in self {
@@ -834,33 +843,33 @@ extend $T where IndexedIterator(T) && Integer(T.Elem) {
 
 extend $T where IndexedIterator(T) && T.Rank == 1 && Integer(T.Elem) {
     /// Returns the minimum integer element via a branchless single-loop reduction, or `.none` if empty.
+    @inline(.always)
     min :: fn(in self) -> Option(T.Elem) {
         n := self.shape()[0]
         if n == 0 {
             return .none
         }
         best := self.at(0)
-        i: usize = 1
-        while i < n {
-            x := self.at(i)
+        rem: usize = n -% 1
+        for c in Indices(1).{ dims = [rem] } {
+            x := self.at(c[0] +% 1)
             best = if x < best { x } else { best }
-            i = i +% 1
         }
         return .some(best)
     }
 
     /// Returns the maximum integer element via a branchless single-loop reduction, or `.none` if empty.
+    @inline(.always)
     max :: fn(in self) -> Option(T.Elem) {
         n := self.shape()[0]
         if n == 0 {
             return .none
         }
         best := self.at(0)
-        i: usize = 1
-        while i < n {
-            x := self.at(i)
+        rem: usize = n -% 1
+        for c in Indices(1).{ dims = [rem] } {
+            x := self.at(c[0] +% 1)
             best = if x > best { x } else { best }
-            i = i +% 1
         }
         return .some(best)
     }
@@ -868,6 +877,7 @@ extend $T where IndexedIterator(T) && T.Rank == 1 && Integer(T.Elem) {
 
 extend $T where IndexedIterator(T) && T.Rank != 1 && Integer(T.Elem) {
     /// Returns the minimum integer element, or `.none` if empty.
+    @inline(.always)
     min :: fn(in self) -> Option(T.Elem) {
         best: Option(T.Elem) = .none
         for x in self {
@@ -884,6 +894,7 @@ extend $T where IndexedIterator(T) && T.Rank != 1 && Integer(T.Elem) {
     }
 
     /// Returns the maximum integer element, or `.none` if empty.
+    @inline(.always)
     max :: fn(in self) -> Option(T.Elem) {
         best: Option(T.Elem) = .none
         for x in self {
@@ -902,6 +913,7 @@ extend $T where IndexedIterator(T) && T.Rank != 1 && Integer(T.Elem) {
 
 extend $T where IndexedIterator(T) && Floating(T.Elem) {
     /// Sums every floating-point element across all axes.
+    @inline(.always)
     sum :: fn(in self) -> T.Elem {
         acc: T.Elem = 0.0
         for x in self {
@@ -911,6 +923,7 @@ extend $T where IndexedIterator(T) && Floating(T.Elem) {
     }
 
     /// Multiplies every floating-point element across all axes.
+    @inline(.always)
     product :: fn(in self) -> T.Elem {
         acc: T.Elem = 1.0
         for x in self {
@@ -922,33 +935,33 @@ extend $T where IndexedIterator(T) && Floating(T.Elem) {
 
 extend $T where IndexedIterator(T) && T.Rank == 1 && Floating(T.Elem) {
     /// Returns the minimum floating-point element via a branchless single-loop reduction, or `.none` if empty.
+    @inline(.always)
     min :: fn(in self) -> Option(T.Elem) {
         n := self.shape()[0]
         if n == 0 {
             return .none
         }
         best := self.at(0)
-        i: usize = 1
-        while i < n {
-            x := self.at(i)
+        rem: usize = n -% 1
+        for c in Indices(1).{ dims = [rem] } {
+            x := self.at(c[0] +% 1)
             best = if x < best { x } else { best }
-            i = i +% 1
         }
         return .some(best)
     }
 
     /// Returns the maximum floating-point element via a branchless single-loop reduction, or `.none` if empty.
+    @inline(.always)
     max :: fn(in self) -> Option(T.Elem) {
         n := self.shape()[0]
         if n == 0 {
             return .none
         }
         best := self.at(0)
-        i: usize = 1
-        while i < n {
-            x := self.at(i)
+        rem: usize = n -% 1
+        for c in Indices(1).{ dims = [rem] } {
+            x := self.at(c[0] +% 1)
             best = if x > best { x } else { best }
-            i = i +% 1
         }
         return .some(best)
     }
@@ -956,6 +969,7 @@ extend $T where IndexedIterator(T) && T.Rank == 1 && Floating(T.Elem) {
 
 extend $T where IndexedIterator(T) && T.Rank != 1 && Floating(T.Elem) {
     /// Returns the minimum floating-point element, or `.none` if empty.
+    @inline(.always)
     min :: fn(in self) -> Option(T.Elem) {
         best: Option(T.Elem) = .none
         for x in self {
@@ -972,6 +986,7 @@ extend $T where IndexedIterator(T) && T.Rank != 1 && Floating(T.Elem) {
     }
 
     /// Returns the maximum floating-point element, or `.none` if empty.
+    @inline(.always)
     max :: fn(in self) -> Option(T.Elem) {
         best: Option(T.Elem) = .none
         for x in self {
@@ -1036,6 +1051,7 @@ extend $T where IndexedIterator(T) && T.Rank == 1 {
     }
 
     /// Yields elements while [`pred`] holds (transitions to pull-based [`TakeWhile`] iterator).
+    @inline(.always)
     takeWhile :: fn(in self, pred: fn(T.Elem) -> bool) -> TakeWhile(IndexedIter1D(T), T.Elem) = .{
         base = self.toIter(),
         pred = pred,
@@ -1043,6 +1059,7 @@ extend $T where IndexedIterator(T) && T.Rank == 1 {
     }
 
     /// Skips elements while [`pred`] holds (transitions to pull-based [`SkipWhile`] iterator).
+    @inline(.always)
     skipWhile :: fn(in self, pred: fn(T.Elem) -> bool) -> SkipWhile(IndexedIter1D(T), T.Elem) = .{
         base = self.toIter(),
         pred = pred,

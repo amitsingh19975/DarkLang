@@ -60,6 +60,7 @@ RangeInclusive :: struct($T: type) {
 /// assert(r.start == 2)
 /// assert(r.end == 5)
 /// ```
+@inline(.always)
 .. :: fn.op(a: some Integer, b: Base(a.Type)) -> Range(Base(a.Type)) = .{ start = a, end = b }
 
 /// Constructs a closed [`RangeInclusive`] from [`a`] through [`b`] (both inclusive).
@@ -71,6 +72,7 @@ RangeInclusive :: struct($T: type) {
 /// assert(r.start == 1)
 /// assert(r.end == 3)
 /// ```
+@inline(.always)
 ..= :: fn.op(a: some Integer, b: Base(a.Type)) -> RangeInclusive(Base(a.Type)) = .{ start = a, end = b, done = false }
 
 extend Range($T): Iterator, FastIterator where Integer(T) {
@@ -88,13 +90,13 @@ extend Range($T): Iterator, FastIterator where Integer(T) {
     next :: fn(inout self) -> Option(T) {
         if self.start < self.end {
             v := self.start
-            self.start = self.start + 1
+            self.start = self.start +% 1
             return .some(v)
         }
         return .none
     }
 
-    /// Reduces every value in `self.start..self.end` in a single branchless loop.
+    /// Reduces every value in `self.start..self.end` in a single counted loop.
     @inline(.always)
     internalFold :: fn(in self, init: $Acc, f: fn(Acc, T) -> Acc) -> Acc {
         acc := init
@@ -128,27 +130,21 @@ extend RangeInclusive($T): Iterator, FastIterator where Integer(T) {
         if self.start == self.end {
             self.done = true
         } else {
-            self.start = self.start + 1
+            self.start = self.start +% 1
         }
         return .some(v)
     }
 
-    /// Reduces every value in `self.start..=self.end` in a single overflow-safe loop.
+    /// Reduces every value in `self.start..=self.end` via a counted loop + final step (overflow-safe at `MAX`).
     @inline(.always)
     internalFold :: fn(in self, init: $Acc, f: fn(Acc, T) -> Acc) -> Acc {
         if self.done || self.start > self.end {
             return init
         }
         acc := init
-        i := self.start
-        end := self.end
-        while true {
+        for i in self.start..self.end {
             acc = f(acc, i)
-            if i == end {
-                break
-            }
-            i = i +% 1
         }
-        return acc
+        return f(acc, self.end)
     }
 }

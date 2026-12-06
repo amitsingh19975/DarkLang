@@ -40,6 +40,7 @@ extend FixedArray($T, $N) {
     /// a := [1, 2, 3, 4]
     /// assert(a.len() == 4)
     /// ```
+    @inline(.always)
     len :: fn(self) -> usize = N
 
     /// Returns a raw pointer to the first element of this inline array.
@@ -60,6 +61,7 @@ extend FixedArray($T, $N): Index {
     /// values := [5, 10, 15]
     /// assert(values[1] == 10)
     /// ```
+    @inline(.always)
     index :: fn(in self, i: usize) -> in T {
         debugAssert(i < N, "index out of bounds")
         return self.raw[i]
@@ -68,6 +70,7 @@ extend FixedArray($T, $N): Index {
 
 extend FixedArray($T, $N): IndexMut {
     /// Returns a mutable reference to the element at index [`i`], trapping if out of bounds.
+    @inline(.always)
     indexMut :: fn(inout self, i: usize) -> inout T {
         debugAssert(i < N, "index out of bounds")
         return self.raw[i]
@@ -76,15 +79,18 @@ extend FixedArray($T, $N): IndexMut {
 
 extend FixedArray($T, $N): Shaped {
     Rank :: 1
+    @inline(.always)
     shape :: fn(in self) -> FixedArray(usize, 1) = [N]
 }
 
 extend FixedArray($T, $N): View(Slice(T)) {
     /// Borrows this fixed array as a read-only [`Slice`].
+    @inline(.always)
     asView :: fn(in self) -> Slice(T) = unsafe { Slice(T).fromRaw(self.asPtr(), N) }
 }
 
 extend FixedArray($T, $N): ViewMut(Slice(T)) {
     /// Borrows this fixed array as a mutable [`Slice`].
+    @inline(.always)
     asViewMut :: fn(inout self) -> Slice(T) = unsafe { Slice(T).fromRaw(self.asMutPtr(), N) }
 }

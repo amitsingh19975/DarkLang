@@ -300,12 +300,32 @@ pub(in crate::parser::passes) fn parameter_modes(
         return None;
     };
     let mut ignored = Vec::new();
-    let modes = declared(
-        module,
-        ctx,
-        m.attr(func, "arg_attrs"),
-        sig.inputs.len(),
-        &mut ignored,
-    );
-    Some(modes.into_iter().map(|d| d.whole.map(Mode::name)).collect())
+    let arg_attrs = m.attr(func, "arg_attrs");
+    let modes = declared(module, ctx, arg_attrs, sig.inputs.len(), &mut ignored);
+    let mut out: Vec<Option<&'static str>> = modes.into_iter().map(|d| d.whole.map(Mode::name)).collect();
+    // Also recognize Dark's LLVM-style pointer/memref `arg_attrs` (`noalias`, `readonly`, `writeonly`, `nocapture`)
+    // when no explicit ownership mode (`own`/`borrow`/`mut`/`out`) is present.
+    if let Some(AttrValue::List(items, _)) = arg_attrs {
+        let nocapture_k = module.attr_key("nocapture");
+        let noalias_k = module.attr_key("noalias");
+        let readonly_k = module.attr_key("readonly");
+        let writeonly_k = module.attr_key("writeonly");
+        for (slot, item) in out.iter_mut().zip(items.iter()) {
+            if slot.is_some() {
+                continue;
+            }
+            let AttrValue::Dict(entries, _) = item else { continue };
+            let has = |k| entries.iter().any(|(ek, _)| *ek == k);
+            if has(nocapture_k) {
+                if has(noalias_k) && has(writeonly_k) {
+                    *slot = Some("out");
+                } else if has(noalias_k) {
+                    *slot = Some("mut");
+                } else if has(readonly_k) {
+                    *slot = Some("borrow");
+                }
+            }
+        }
+    }
+    Some(out)
 }

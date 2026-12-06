@@ -142,7 +142,7 @@ impl<'a> Desugarer<'a> {
         let Some(Iteration::Next { iter, next }) = self.side.iteration(iterable) else {
             return Err(self.not_yet(iterable, "a `for` over a value the checker found no iteration for"));
         };
-        let (it_local, it_ty) = self.iterator(iterable, iter, &mut stmts)?;
+        let (it_local, it_ty) = self.iterator(iterable, iter, true, &mut stmts)?;
         let option_ty = self.call_result(next).ok_or_else(|| self.not_yet(iterable, "a `next` of no result"))?;
         let option_ty = self.instance_of_option(option_ty, elem);
         let some = self
@@ -184,7 +184,13 @@ impl<'a> Desugarer<'a> {
     }
 
     /// The iterator a loop calls `next` (or `at`) on, in a slot of its own: `iter(x)` when the type has one, else `x`.
-    fn iterator(&mut self, iterable: NodeId, iter: Option<EntityId>, stmts: &mut impl Extend<CoreId>) -> Result<(LocalId, TypeId), String> {
+    fn iterator(
+        &mut self,
+        iterable: NodeId,
+        iter: Option<EntityId>,
+        mutable: bool,
+        stmts: &mut impl Extend<CoreId>,
+    ) -> Result<(LocalId, TypeId), String> {
         let v = self.expr(iterable)?;
         let (v, ty) = match iter {
             Some(f) => {
@@ -195,7 +201,7 @@ impl<'a> Desugarer<'a> {
             }
             None => (v, self.ty_of(v)),
         };
-        let local = self.hidden(iterable, ty, true);
+        let local = self.hidden(iterable, ty, mutable);
         stmts.extend(std::iter::once(self.node(Kind::Let { local, value: v }, self.unit(), iterable)));
         Ok((local, ty))
     }
@@ -338,8 +344,11 @@ impl<'a> Desugarer<'a> {
                     };
                     call_args.push(Arg::Place(place));
                 } else {
-                    let (l, ty) = it_local.ok_or_else(|| self.not_yet(iterable, "indexed loop without iterator local"))?;
-                    let it_val = self.node(Kind::Local(l), ty, iterable);
+                    let it_val = match (it_place, it_local) {
+                        (Some(p), _) => self.read_place(p, iterable),
+                        (None, Some((l, ty))) => self.node(Kind::Local(*l), *ty, iterable),
+                        _ => return Err(self.not_yet(iterable, "indexed loop without iterator local")),
+                    };
                     call_args.push(Arg::Value(it_val));
                 }
                 let at_is_variadic = matches!(
@@ -402,14 +411,18 @@ impl<'a> Desugarer<'a> {
         let mut pre = SmallVec::<[CoreId; 4]>::new();
         match self.side.iteration(it) {
             Some(Iteration::IndexedNd { iter, shape, at, rank, by_ref }) => {
+                let at_mutates = by_ref
+                    || matches!(
+                        self.header(at),
+                        Some(Header::Function(h))
+                            if h.params.first().is_some_and(|p| p.mode == crate::types::header::Mode::Inout)
+                    );
                 let (it_place, it_local, shape_recv) = if by_ref && iter.is_none() {
                     let place = self.place(it)?;
                     let read = self.read_place(&place, it);
                     (Some(place), None, read)
                 } else {
-                    let (local, ty) = self.iterator_with_mode(it, iter, by_ref, &mut pre)?;
-                    let read = self.node(Kind::Local(local), ty, it);
-                    (None, Some((local, ty)), read)
+                    self.indexed_receiver(it, iter, by_ref, at_mutates, &mut pre)?
                 };
                 let usize_ty = self.s.types.intern(Type::Index { signed: false });
                 let dims_ty = crate::types::header::fixed_array_type(self.s, usize_ty, CtValue::Int(i128::from(rank)));
@@ -431,14 +444,18 @@ impl<'a> Desugarer<'a> {
                 }))
             }
             Some(Iteration::Indexed { iter, len, at, by_ref }) => {
+                let at_mutates = by_ref
+                    || matches!(
+                        self.header(at),
+                        Some(Header::Function(h))
+                            if h.params.first().is_some_and(|p| p.mode == crate::types::header::Mode::Inout)
+                    );
                 let (it_place, it_local, len_recv) = if by_ref && iter.is_none() {
                     let place = self.place(it)?;
                     let read = self.read_place(&place, it);
                     (Some(place), None, read)
                 } else {
-                    let (local, ty) = self.iterator_with_mode(it, iter, by_ref, &mut pre)?;
-                    let read = self.node(Kind::Local(local), ty, it);
-                    (None, Some((local, ty)), read)
+                    self.indexed_receiver(it, iter, by_ref, at_mutates, &mut pre)?
                 };
                 let index_ty = self.call_result(len).ok_or_else(|| self.not_yet(it, "a `len` of no result"))?;
                 let args = self.push_args(&[Arg::Value(len_recv)]);
@@ -454,16 +471,50 @@ impl<'a> Desugarer<'a> {
         }
     }
 
+    /// Evaluates the receiver of an `Indexed`/`IndexedNd` `for` loop. When `iter.is_none()` and
+    /// `!at_mutates` and the desugared iterable is a bare immutable parameter (`Kind::Param`), borrows
+    /// it directly via `Place` without copying large aggregates (`FixedArray`, structs) into a temp local.
+    fn indexed_receiver(
+        &mut self,
+        it: NodeId,
+        iter: Option<EntityId>,
+        by_ref: bool,
+        at_mutates: bool,
+        pre: &mut SmallVec<[CoreId; 4]>,
+    ) -> Result<(Option<Place>, Option<(LocalId, TypeId)>, CoreId), String> {
+        if iter.is_none() && !at_mutates {
+            let v = self.expr(it)?;
+            let ty = self.ty_of(v);
+            if let Kind::Param(pi) = self.nodes[v.0 as usize].kind
+                && self.closure_state.is_none()
+                && self.h.params.get(pi as usize).is_some_and(|p| {
+                    !matches!(p.mode, crate::types::header::Mode::Inout | crate::types::header::Mode::Out)
+                })
+            {
+                let place = Place { root: Root::Param(pi), fields: CoreRange::EMPTY, ty };
+                return Ok((Some(place), None, v));
+            }
+            let local = self.hidden(it, ty, false);
+            pre.push(self.node(Kind::Let { local, value: v }, self.unit(), it));
+            let read = self.node(Kind::Local(local), ty, it);
+            return Ok((None, Some((local, ty)), read));
+        }
+        let (local, ty) = self.iterator_with_mode(it, iter, by_ref, at_mutates, pre)?;
+        let read = self.node(Kind::Local(local), ty, it);
+        Ok((None, Some((local, ty)), read))
+    }
+
     /// Evaluates the iterator for a `for` loop, passing `&iterable` as `Arg::Place` when `iter_fn` takes `inout self`.
     fn iterator_with_mode(
         &mut self,
         iterable: NodeId,
         iter: Option<EntityId>,
         by_ref: bool,
+        mutable: bool,
         stmts: &mut impl Extend<CoreId>,
     ) -> Result<(LocalId, TypeId), String> {
         let Some(f) = iter else {
-            return self.iterator(iterable, None, stmts);
+            return self.iterator(iterable, None, mutable, stmts);
         };
         let iter_takes_inout = by_ref
             || matches!(
@@ -480,7 +531,7 @@ impl<'a> Desugarer<'a> {
         let ty = if self.s.types.is_open(ty) { self.ty(iterable)? } else { ty };
         let args = self.push_args(&[recv_arg]);
         let v = self.node(Kind::Call { f, args }, ty, iterable);
-        let local = self.hidden(iterable, ty, true);
+        let local = self.hidden(iterable, ty, mutable);
         stmts.extend(std::iter::once(self.node(Kind::Let { local, value: v }, self.unit(), iterable)));
         Ok((local, ty))
     }

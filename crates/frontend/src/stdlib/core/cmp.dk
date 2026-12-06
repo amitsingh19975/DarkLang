@@ -11,6 +11,7 @@ PartialEq :: trait($Rhs: type = Self) {
     eq :: fn(in self, other: in Rhs) -> bool
 
     /// Returns `true` if `self` does not equal `other`.
+    @inline(.always)
     neq :: fn(in self, other: in Rhs) -> bool {
         return !self.eq(other)
     }
@@ -20,9 +21,11 @@ PartialEq :: trait($Rhs: type = Self) {
 Eq :: trait: PartialEq {}
 
 /// Equality operator (`a == b`) dispatching to [`PartialEq.eq`].
+@inline(.always)
 == :: fn.op(a: in $T where PartialEq(T), b: in T) -> bool = a.eq(b)
 
 /// Inequality operator (`a != b`) dispatching to [`PartialEq.neq`].
+@inline(.always)
 != :: fn.op(a: in $T where PartialEq(T), b: in T) -> bool = !a.eq(b)
 
 /// Result of comparing two values.
@@ -38,11 +41,13 @@ PartialOrd :: trait($Rhs: type = Self): PartialEq(Rhs) {
     partialCmp :: fn(in self, other: in Rhs) -> Option(Ordering)
 
     /// Returns `true` if `self` is strictly less than `other`.
+    @inline(.always)
     lt :: fn(in self, other: in Rhs) -> bool {
         return self.partialCmp(other) is .some(.less)
     }
 
     /// Returns `true` if `self` is less than or equal to `other`.
+    @inline(.always)
     le :: fn(in self, other: in Rhs) -> bool {
         return match self.partialCmp(other) {
             .some(.less) => true,
@@ -52,11 +57,13 @@ PartialOrd :: trait($Rhs: type = Self): PartialEq(Rhs) {
     }
 
     /// Returns `true` if `self` is strictly greater than `other`.
+    @inline(.always)
     gt :: fn(in self, other: in Rhs) -> bool {
         return self.partialCmp(other) is .some(.greater)
     }
 
     /// Returns `true` if `self` is greater than or equal to `other`.
+    @inline(.always)
     ge :: fn(in self, other: in Rhs) -> bool {
         return match self.partialCmp(other) {
             .some(.greater) => true,

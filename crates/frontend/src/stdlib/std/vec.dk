@@ -53,6 +53,7 @@ extend Vec($T) {
     withCapacity :: fn(cap: usize) -> Self = Self.withCapacityIn(Context.default(), cap)
 
     /// Creates an empty [`Vec`] bound to [`ctx`]'s allocator with space for at least [`cap`] elements.
+    @inline
     withCapacityIn :: fn(ctx: Context, cap: usize) -> Self {
         v := Self.withContext(ctx)
         if cap > 0 {
@@ -147,7 +148,7 @@ extend Vec($T) {
 
         if oldCap == 0 {
             match self.alloc.alloc(newBytes, align, #loc) {
-                .some(bytes) => { self.buf = unsafe { bytes.cast(T) } },
+                .some(bytes) => { self.buf = unsafe { bytes.castLen(T, newCap) } },
                 .none => panic("Vec allocation failed (out of memory)"),
             }
         } else {
@@ -155,7 +156,7 @@ extend Vec($T) {
             if !res.1 {
                 panic("Vec resize failed (out of memory)")
             }
-            self.buf = unsafe { res.0.cast(T) }
+            self.buf = unsafe { res.0.castLen(T, newCap) }
         }
     }
 
@@ -188,7 +189,7 @@ extend Vec($T) {
         if self.len == 0 {
             return .none
         }
-        self.len -= 1
+        self.len = self.len -% 1
         return .some(unsafe { self.buf.getUnchecked(self.len) })
     }
 
@@ -196,6 +197,7 @@ extend Vec($T) {
     ///
     /// Used by array-literal initialization: `a: [..]T = [1, 2, 3, 4]` desugars to
     /// `Vec(T).fromSlice([1, 2, 3, 4])`.
+    @inline
     @compiler(Vec.fromSlice)
     fromSlice :: fn(slice: []T) -> Self {
         n := slice.len()
@@ -211,7 +213,7 @@ extend Vec($T) {
         align := Align.of(T)
         alloc := ctx.allocator
         buf: []T = match alloc.alloc(n * sizeOf(T), align, #loc) {
-            .some(bytes) => unsafe { bytes.cast(T) },
+            .some(bytes) => unsafe { bytes.castLen(T, n) },
             .none => panic("Vec allocation failed (out of memory)"),
         }
         buf.copyFrom(slice)
@@ -223,6 +225,7 @@ extend Vec($T) {
     }
 
     /// Frees the backing buffer through this vector's provenance allocator if any capacity was allocated.
+    @inline
     @drop
     drop :: fn(move self) {
         if sizeOf(T) > 0 && self.buf.len() > 0 {
@@ -252,15 +255,18 @@ extend Vec($T): IndexMut {
 
 extend Vec($T): Shaped {
     Rank :: 1
+    @inline(.always)
     shape :: fn(in self) -> FixedArray(usize, 1) = [self.len]
 }
 
 extend Vec($T): View(Slice(T)) {
     /// Borrows this vector as a read-only [`Slice`].
+    @inline(.always)
     asView :: fn(in self) -> []T = self.asSlice()
 }
 
 extend Vec($T): ViewMut(Slice(T)) {
     /// Borrows this vector as a mutable [`Slice`].
+    @inline(.always)
     asViewMut :: fn(inout self) -> []T = self.asSlice()
 }

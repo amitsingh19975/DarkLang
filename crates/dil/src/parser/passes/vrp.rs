@@ -21,6 +21,7 @@
 //! - Folds `arith.select` and `cf.cond_br` on proven-constant conditions
 
 use ahash::{AHashMap, AHashSet};
+use dark_lang_common::{index::Index, value_store::IdentifierId};
 use rug::Integer;
 
 use crate::parser::{
@@ -54,23 +55,32 @@ impl Pass for VrpPass {
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let ctx = cx.ctx_shared();
-        let funcs: Vec<OpId> = {
+        let (funcs, callee_res_ranges) = {
             let module = cx.module();
-            ops_under(module, target)
-                .into_iter()
-                .filter(|&op| {
-                    let data = module.op(op);
-                    data.flags.contains(OpFlags::ISOLATED_FROM_ABOVE)
-                        && data.flags.contains(OpFlags::SYMBOL)
-                        && !data.regions.is_empty()
-                })
-                .collect()
+            let mut funcs = Vec::new();
+            let mut res_ranges: AHashMap<IdentifierId, Vec<Option<(i128, i128)>>> =
+                AHashMap::new();
+            for op in ops_under(module, target) {
+                let data = module.op(op);
+                if !data.flags.contains(OpFlags::SYMBOL) {
+                    continue;
+                }
+                if data.sym_name.is_valid()
+                    && let Some(ranges) = extract_res_ranges(ctx, module, op)
+                {
+                    res_ranges.insert(data.sym_name, ranges);
+                }
+                if data.flags.contains(OpFlags::ISOLATED_FROM_ABOVE) && !data.regions.is_empty() {
+                    funcs.push(op);
+                }
+            }
+            (funcs, res_ranges)
         };
 
         let mut ed = cx.edit()?;
         let mut stats = Stats::default();
         for func in funcs {
-            run_on_func(&mut ed, ctx, func, &mut stats);
+            run_on_func(&mut ed, ctx, func, &callee_res_ranges, &mut stats);
         }
         drop(ed);
         cx.stat("folded", stats.folded);
@@ -447,7 +457,67 @@ fn attr_pair(ctx: &Context, module: &Module, attr: &AttrValue) -> Option<(i128, 
     Some((get(&items[0])?, get(&items[1])?))
 }
 
-/// Seeds `env` with `arg_attrs` `{range = [lo, hi]}` on `func`'s entry block arguments.
+/// Extracts a closed `(lo, hi)` integer range from an `arg_attrs`/`res_attrs` dictionary,
+/// accepting both `{range = [lo, hi]}` and Dark's `{lo = ..., hi = ...}` format.
+fn dict_range_pair(
+    ctx: &Context,
+    module: &Module,
+    dict: &[(dark_lang_common::value_store::StringLiteralId, crate::parser::ir::ids::AttrId)],
+) -> Option<(i128, i128)> {
+    let range_key = module.attr_key("range");
+    if let Some((_, r_id)) = dict.iter().find(|(k, _)| *k == range_key)
+        && let Some(r_attr) = ctx.get_attr(*r_id)
+        && let Some((lo, hi)) = attr_pair(ctx, module, r_attr)
+        && lo <= hi
+    {
+        return Some((lo, hi));
+    }
+    let lo_key = module.attr_key("lo");
+    let hi_key = module.attr_key("hi");
+    let (_, lo_id) = dict.iter().find(|(k, _)| *k == lo_key)?;
+    let (_, hi_id) = dict.iter().find(|(k, _)| *k == hi_key)?;
+    let read_int = |id: crate::parser::ir::ids::AttrId| -> Option<i128> {
+        let a = ctx.get_attr(id)?;
+        let inner = match a {
+            AttrValue::Typed { value, .. } => ctx.get_attr(*value)?,
+            other => other,
+        };
+        match inner {
+            AttrValue::Int(int_id, _) => module.get_int(*int_id),
+            _ => None,
+        }
+    };
+    let lo = read_int(*lo_id)?;
+    let hi = read_int(*hi_id)?;
+    (lo <= hi).then_some((lo, hi))
+}
+
+/// Extracts per-result `(lo, hi)` range metadata from `func`'s `res_attrs`, if any.
+fn extract_res_ranges(ctx: &Context, module: &Module, func: OpId) -> Option<Vec<Option<(i128, i128)>>> {
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(func).attrs)? else {
+        return None;
+    };
+    let key = module.attr_key("res_attrs");
+    let (_, res_attrs_id) = items.iter().find(|(k, _)| *k == key)?;
+    let AttrValue::List(res_list, _) = ctx.get_attr(*res_attrs_id)? else {
+        return None;
+    };
+    let mut out = Vec::with_capacity(res_list.len());
+    let mut any = false;
+    for attr in res_list {
+        let pair = match attr {
+            AttrValue::Dict(dict, _) => dict_range_pair(ctx, module, dict),
+            _ => None,
+        };
+        if pair.is_some() {
+            any = true;
+        }
+        out.push(pair);
+    }
+    any.then_some(out)
+}
+
+/// Seeds `env` with `arg_attrs` (`{range = [lo, hi]}` or `{lo = ..., hi = ...}`) on `func`'s entry block arguments.
 fn seed_arg_ranges(ctx: &Context, module: &Module, func: OpId, env: &mut Env) {
     let data = module.op(func);
     let Some(&region) = data.regions.first() else { return };
@@ -456,22 +526,16 @@ fn seed_arg_ranges(ctx: &Context, module: &Module, func: OpId, env: &mut Env) {
     let key = module.attr_key("arg_attrs");
     let Some((_, arg_attrs_id)) = items.iter().find(|(k, _)| *k == key) else { return };
     let Some(AttrValue::List(arg_list, _)) = ctx.get_attr(*arg_attrs_id) else { return };
-    let range_key = module.attr_key("range");
     let args = &module.block(entry).args;
     for (i, attr) in arg_list.iter().enumerate() {
         let Some(&arg) = args.get(i) else { break };
         let Some(bits) = int_width(ctx, module, module.value(arg).ty) else { continue };
         let AttrValue::Dict(dict, _) = attr else { continue };
-        let Some((_, r_id)) = dict.iter().find(|(k, _)| *k == range_key) else { continue };
-        let Some(r_attr) = ctx.get_attr(*r_id) else { continue };
-        let Some((lo, hi)) = attr_pair(ctx, module, r_attr) else { continue };
-        if lo <= hi {
-            // Check whether bounds fit unsigned or signed cleanly.
-            if lo >= 0 && (hi as u128) <= umax(bits) {
-                env.refine(arg, IntRange::from_unsigned(lo as u128, hi as u128, bits));
-            } else {
-                env.refine(arg, IntRange::from_signed(lo, hi, bits));
-            }
+        let Some((lo, hi)) = dict_range_pair(ctx, module, dict) else { continue };
+        if lo >= 0 && (hi as u128) <= umax(bits) {
+            env.refine(arg, IntRange::from_unsigned(lo as u128, hi as u128, bits));
+        } else {
+            env.refine(arg, IntRange::from_signed(lo, hi, bits));
         }
     }
 }
@@ -1182,10 +1246,41 @@ fn transfer_op(
             (None, None)
         }
         "arith.index_cast" | "arith.index_castui" | "gen.cast" => {
-            let Some(a) = op0.and_then(|v| env.get(ctx, module, v)) else { return (None, None) };
+            let Some(src_v) = op0 else { return (None, None) };
+            let Some(a) = env.get(ctx, module, src_v) else { return (None, None) };
             let is_unsigned = name == "arith.index_castui"
                 || (name == "gen.cast" && m.attr(op, "unsigned").is_some());
             if a.bits == bits {
+                // Lossless same-width cast (`index <-> i64`): preserve relational `ult`/`ule` facts!
+                let res_v = module.op(op).results[0].0;
+                let extra_ult: Vec<(ValueId, ValueId)> = env
+                    .ult_pairs
+                    .iter()
+                    .filter_map(|&(x, y)| {
+                        if x == src_v {
+                            Some((res_v, y))
+                        } else if y == src_v {
+                            Some((x, res_v))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                env.ult_pairs.extend(extra_ult);
+                let extra_ule: Vec<(ValueId, ValueId)> = env
+                    .ule_pairs
+                    .iter()
+                    .filter_map(|&(x, y)| {
+                        if x == src_v {
+                            Some((res_v, y))
+                        } else if y == src_v {
+                            Some((x, res_v))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                env.ule_pairs.extend(extra_ule);
                 return (Some(a), None);
             }
             if is_unsigned && a.bits < bits {
@@ -1270,14 +1365,114 @@ fn predecessor_counts(module: &Module, region: crate::parser::ir::ids::RegionId)
     counts
 }
 
-fn run_on_func(ed: &mut Editor<'_>, ctx: &Context, func: OpId, stats: &mut Stats) {
+/// Computes immediate dominators (`idom[b]`) for reachable blocks in `region` (excluding entry).
+fn compute_idoms(
+    module: &Module,
+    region: crate::parser::ir::ids::RegionId,
+) -> AHashMap<BlockId, BlockId> {
+    let blocks = &module.region(region).blocks;
+    let n = blocks.len();
+    if n <= 1 {
+        return AHashMap::new();
+    }
+    let mut idx_of: AHashMap<BlockId, usize> = AHashMap::with_capacity(n);
+    for (i, &b) in blocks.iter().enumerate() {
+        idx_of.insert(b, i);
+    }
+    let mut pred_lists: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, &b) in blocks.iter().enumerate() {
+        let term = module.block(b).tail;
+        if term.is_valid() {
+            for succ in &module.op(term).successors {
+                if let Some(&j) = idx_of.get(&succ.block) {
+                    pred_lists[j].push(i);
+                }
+            }
+        }
+    }
+    // Simple RPO order from entry (0) for fast Cooper-Harvey-Kennedy convergence.
+    let mut visited = vec![false; n];
+    let mut post = Vec::with_capacity(n);
+    let mut stack: Vec<(usize, usize)> = vec![(0, 0)];
+    visited[0] = true;
+    while let Some((u, next_s)) = stack.last_mut() {
+        let b = blocks[*u];
+        let term = module.block(b).tail;
+        let succ_len = if term.is_valid() { module.op(term).successors.len() } else { 0 };
+        if *next_s < succ_len {
+            let sblk = module.op(term).successors[*next_s].block;
+            *next_s += 1;
+            if let Some(&v) = idx_of.get(&sblk)
+                && !visited[v]
+            {
+                visited[v] = true;
+                stack.push((v, 0));
+            }
+        } else {
+            post.push(*u);
+            stack.pop();
+        }
+    }
+    post.reverse();
+    let mut rpo_num = vec![usize::MAX; n];
+    for (pos, &b_idx) in post.iter().enumerate() {
+        rpo_num[b_idx] = pos;
+    }
+    let mut idom: Vec<Option<usize>> = vec![None; n];
+    idom[0] = Some(0);
+    let intersect = |mut a: usize, mut b: usize, idom: &[Option<usize>], rpo_num: &[usize]| -> usize {
+        while a != b {
+            while rpo_num[a] > rpo_num[b] {
+                a = idom[a].unwrap_or(0);
+            }
+            while rpo_num[b] > rpo_num[a] {
+                b = idom[b].unwrap_or(0);
+            }
+        }
+        a
+    };
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b_idx in post.iter().skip(1) {
+            let mut new_idom: Option<usize> = None;
+            for &p in &pred_lists[b_idx] {
+                if idom[p].is_some() {
+                    new_idom = Some(match new_idom {
+                        None => p,
+                        Some(cur) => intersect(p, cur, &idom, &rpo_num),
+                    });
+                }
+            }
+            if new_idom != idom[b_idx] {
+                idom[b_idx] = new_idom;
+                changed = true;
+            }
+        }
+    }
+    let mut out = AHashMap::with_capacity(n);
+    for (i, &b) in blocks.iter().enumerate().skip(1) {
+        if let Some(d) = idom[i] {
+            out.insert(b, blocks[d]);
+        }
+    }
+    out
+}
+
+fn run_on_func(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    func: OpId,
+    callee_res_ranges: &AHashMap<IdentifierId, Vec<Option<(i128, i128)>>>,
+    stats: &mut Stats,
+) {
     let region = match ed.module().op(func).regions.first().copied() {
         Some(r) if matches!(ed.module().region(r).kind, RegionKind::SsaCfg | RegionKind::Callable) => r,
         _ => return,
     };
     let mut root_env = Env::default();
     seed_arg_ranges(ctx, ed.module(), func, &mut root_env);
-    process_region(ed, ctx, region, &root_env, stats);
+    process_region(ed, ctx, region, &root_env, callee_res_ranges, stats);
 }
 
 fn process_region(
@@ -1285,6 +1480,7 @@ fn process_region(
     ctx: &Context,
     region: crate::parser::ir::ids::RegionId,
     incoming: &Env,
+    callee_res_ranges: &AHashMap<IdentifierId, Vec<Option<(i128, i128)>>>,
     stats: &mut Stats,
 ) {
     let blocks: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
@@ -1292,11 +1488,16 @@ fn process_region(
         return;
     }
     let preds = predecessor_counts(ed.module(), region);
+    let idoms = compute_idoms(ed.module(), region);
     let mut block_envs: AHashMap<BlockId, Env> = AHashMap::new();
+    let mut exit_envs: AHashMap<BlockId, Env> = AHashMap::new();
     block_envs.insert(blocks[0], incoming.clone());
 
     for block in blocks {
-        let mut env = block_envs.remove(&block).unwrap_or_else(|| incoming.clone());
+        let mut env = block_envs
+            .remove(&block)
+            .or_else(|| idoms.get(&block).and_then(|d| exit_envs.get(d)).cloned())
+            .unwrap_or_else(|| incoming.clone());
         // Flatten any single-block `scf.execute_region` (e.g. from Dark `#ir { ... }`) in this block
         // so VRP sees `memref.dim`, `arith.cmpi`, `arith.addi`/`subi`, and `cf.assert` directly.
         loop {
@@ -1376,19 +1577,19 @@ fn process_region(
                             stats.branches_folded += 1;
                         }
                         if let Some(&live_r) = regions.get(if taken { 0 } else { 1 }) {
-                            process_region(ed, ctx, live_r, &env, stats);
+                            process_region(ed, ctx, live_r, &env, callee_res_ranges, stats);
                         }
                         continue;
                     }
                     if let Some(&then_r) = regions.first() {
                         let mut then_env = env.clone();
                         refine_from_cond(ctx, ed.module(), &mut then_env, c, true);
-                        process_region(ed, ctx, then_r, &then_env, stats);
+                        process_region(ed, ctx, then_r, &then_env, callee_res_ranges, stats);
                     }
                     if let Some(&else_r) = regions.get(1) {
                         let mut else_env = env.clone();
                         refine_from_cond(ctx, ed.module(), &mut else_env, c, false);
-                        process_region(ed, ctx, else_r, &else_env, stats);
+                        process_region(ed, ctx, else_r, &else_env, callee_res_ranges, stats);
                     }
                 }
                 continue;
@@ -1437,7 +1638,7 @@ fn process_region(
                             }
                         }
                     }
-                    process_region(ed, ctx, r, &body_env, stats);
+                    process_region(ed, ctx, r, &body_env, callee_res_ranges, stats);
                 }
                 continue;
             }
@@ -1512,7 +1713,7 @@ fn process_region(
                             }
                         }
                     }
-                    process_region(ed, ctx, r, &body_env, stats);
+                    process_region(ed, ctx, r, &body_env, callee_res_ranges, stats);
                 }
                 continue;
             }
@@ -1520,7 +1721,7 @@ fn process_region(
                 let regions: Vec<_> = ed.module().op(op).regions.to_vec();
                 for r in regions {
                     if matches!(ed.module().region(r).kind, RegionKind::SsaCfg | RegionKind::Callable) {
-                        process_region(ed, ctx, r, &env, stats);
+                        process_region(ed, ctx, r, &env, callee_res_ranges, stats);
                     }
                 }
                 continue;
@@ -1590,6 +1791,29 @@ fn process_region(
                 continue;
             }
 
+            // Seed `func.call` results from callee `res_attrs` range metadata (`{lo, hi}` / `{range = [lo, hi]}`).
+            if name == "func.call" {
+                let callee = match Matchers::new(ed.module(), ctx).attr(op, "callee") {
+                    Some(AttrValue::SymbolRef(path, _)) => path.last().copied(),
+                    _ => None,
+                };
+                if let Some(sym) = callee
+                    && let Some(ranges) = callee_res_ranges.get(&sym)
+                {
+                    let results: Vec<ValueId> = ed.module().op(op).results.iter().map(|&(v, _)| v).collect();
+                    for (res, opt_pair) in results.into_iter().zip(ranges.iter()) {
+                        let Some(&(lo, hi)) = opt_pair.as_ref() else { continue };
+                        let Some(bits) = int_width(ctx, ed.module(), ed.module().value(res).ty) else { continue };
+                        if lo >= 0 && (hi as u128) <= umax(bits) {
+                            env.refine(res, IntRange::from_unsigned(lo as u128, hi as u128, bits));
+                        } else {
+                            env.refine(res, IntRange::from_signed(lo, hi, bits));
+                        }
+                    }
+                }
+                continue;
+            }
+
             // 5. Evaluate transfer function for arithmetic/comparison/overflow/assume ops.
             let (res_range, ovf_flag) = transfer_op(ctx, ed.module(), op, &mut env);
 
@@ -1648,6 +1872,7 @@ fn process_region(
                 }
             }
         }
+        exit_envs.insert(block, env);
     }
 }
 
@@ -1745,5 +1970,28 @@ func.func @guarded(%x: i64) -> i64 {
 "#;
         let out = run(src, "vrp, simplify");
         assert!(!out.contains("cf.assert"), "dominated x < 10 => x < 20 must eliminate assert:\n{out}");
+    }
+
+    #[test]
+    fn vrp_reads_dark_lo_hi_arg_and_res_attrs_and_preserves_dom_facts_across_joins() {
+        let src = r#"
+func.func private @small_res() -> i64 attributes {res_attrs = [{lo = 0 : i64, hi = 50 : i64}]}
+func.func @check(%x: i64 {lo = 0 : i64, hi = 100 : i64}, %c: i1) -> i64 {
+    %r = func.call @small_res() : () -> i64
+    %sum = arith.addi %x, %r : i64
+    cf.cond_br %c, ^left, ^right
+^left:
+    cf.br ^join
+^right:
+    cf.br ^join
+^join:
+    %c200 = arith.constant 200 : i64
+    %ok = arith.cmpi slt, %sum, %c200 : i64
+    cf.assert %ok, "must hold via dominating lo/hi"
+    func.return %sum : i64
+}
+"#;
+        let out = run(src, "vrp, simplify");
+        assert!(!out.contains("cf.assert"), "lo/hi + res_attrs + dominator join must eliminate assert:\n{out}");
     }
 }

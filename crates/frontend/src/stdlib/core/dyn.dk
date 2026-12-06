@@ -125,6 +125,7 @@ extend Dyn($Tr): FromDyn(Tr), DynDispatch(Tr) {
     ///
     /// > [!SAFETY]
     /// > Caller must guarantee [`data`] points to a valid, properly aligned value of `T` that outlives this [`Dyn`] handle.
+    @inline(.always)
     @unsafe
     fromDyn :: fn(data: Ptr(u8), $w: Witness($T, Tr)) -> Self = .{ data = data, vtable = w.vtable() }
 
@@ -132,6 +133,7 @@ extend Dyn($Tr): FromDyn(Tr), DynDispatch(Tr) {
     ///
     /// > [!SAFETY]
     /// > The returned pointer is valid only while the underlying borrowed object remains alive and unmoved.
+    @inline(.always)
     @unsafe
     dynData :: fn(self) -> Ptr(u8) = self.data
 
@@ -139,6 +141,7 @@ extend Dyn($Tr): FromDyn(Tr), DynDispatch(Tr) {
     ///
     /// > [!SAFETY]
     /// > The returned pointer must only be dispatched with the matching data pointer from [`Dyn`].
+    @inline(.always)
     @unsafe
     dynVTable :: fn(self) -> Ptr(VTable(Tr)) = self.vtable
 }

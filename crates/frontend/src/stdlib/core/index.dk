@@ -27,7 +27,9 @@ IndexMut :: trait: Index {
 }
 
 /// Subscript read operator (`item[i]` or `item[i, j]`) dispatching to [`Index.index`].
+@inline(.always)
 [] :: fn.op.subscript(item: in some Index, ...[item.Type.Rank] i: usize) -> in item.Type.Elem = item.index(...i)
 
 /// Subscript mutable-place operator (`item[i] = v`, `&item[i]`) dispatching to [`IndexMut.indexMut`].
+@inline(.always)
 [] :: fn.op.subscript(item: inout some IndexMut, ...[item.Type.Rank] i: usize) -> inout item.Type.Elem = item.indexMut(...i)

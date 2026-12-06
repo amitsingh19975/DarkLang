@@ -15,6 +15,7 @@ use .index
 use .iter.{ Shaped }
 use .option.{ Option }
 use .ptr.{ Ptr }
+use .range
 use .reflection.{ sizeOf }
 
 /// A borrowed view of contiguous values of type `T` (type shorthand: `[]T`).
@@ -126,7 +127,7 @@ extend Slice($T) {
     @inline
     @unsafe
     sliceUnchecked :: fn(in self, start: usize, end: usize) -> Self {
-        count := end - start
+        count := end -% start
         return #ir(!M = Self, %m = self.raw, %off = start, %n = count) {
             %v = memref.subview %m[%off][%n][1] : M to M
             scf.yield %v : M
@@ -190,16 +191,34 @@ extend Slice($T) {
     }
 
     /// Fills every element of `self` with [`value`].
+    ///
+    /// Uses `llvm.intr.memset` for 1-byte scalar types (`u8`, `i8`, `bool`) and a counted loop otherwise.
     @inline
     fill :: fn(inout self, value: T) {
         if sizeOf(T) == 0 {
             return
         }
         n := self.len()
-        i: usize = 0
-        while i < n {
+        if n == 0 {
+            return
+        }
+        #if T == u8 || T == i8 {
+            #ir(%p = self.asPtr(), %val = value, %len = n) -> () {
+                %len64 = arith.index_castui %len : index to i64
+                "llvm.intr.memset"(%p, %val, %len64) <{isVolatile = false}> : (!llvm.ptr, i8, i64) -> ()
+            }
+            return
+        }
+        #if T == bool {
+            b: u8 = if value { 1u8 } else { 0u8 }
+            #ir(%p = self.asPtr(), %val = b, %len = n) -> () {
+                %len64 = arith.index_castui %len : index to i64
+                "llvm.intr.memset"(%p, %val, %len64) <{isVolatile = false}> : (!llvm.ptr, i8, i64) -> ()
+            }
+            return
+        }
+        for i in 0..n {
             unsafe { self.writeUninitUnchecked(i, value) }
-            i = i +% 1
         }
     }
 
@@ -210,7 +229,7 @@ extend Slice($T) {
     @inline
     @unsafe
     asBytes :: fn(in self) -> Slice(u8) {
-        total := if sizeOf(T) == 1 { self.len() } else { self.len() * sizeOf(T) }
+        total := if sizeOf(T) == 1 { self.len() } else { self.len() *% sizeOf(T) }
         return #ir(!M = Self, %m = self.raw, %n = total) {
             %c0 = arith.constant 0 : index
             %b = memref.view %m[%c0][%n] : M to memref<?xi8>
@@ -232,8 +251,18 @@ extend Slice($T) {
         } else if dstSize == 0 {
             0
         } else {
-            (self.len() * srcSize) / dstSize
+            (self.len() *% srcSize) / dstSize
         }
+        return unsafe { self.castLen(U, count) }
+    }
+
+    /// Reinterprets this slice as a slice of [`count`] elements of [`U`] with zero runtime division.
+    ///
+    /// > [!SAFETY]
+    /// > The backing memory must be properly aligned for [`U`] and have at least `count * sizeOf(U)` bytes.
+    @inline
+    @unsafe
+    castLen :: fn(in self, $U: type, count: usize) -> Slice(U) {
         return #ir(!M = Self, !Out = Slice(U), %m = self.raw, %n = count) {
             %c0 = arith.constant 0 : index
             %v = memref.view %m[%c0][%n] : M to Out
@@ -268,5 +297,6 @@ extend Slice($T): IndexMut {
 
 extend Slice($T): Shaped {
     Rank :: 1
+    @inline(.always)
     shape :: fn(in self) -> FixedArray(usize, 1) = [self.len()]
 }

@@ -469,8 +469,9 @@ pub fn more_patterns(set: &mut PatternSet) {
             let none = made(rw, op, OpSpec::new("arith.cmpi").operands(&[m, zero]).result(i1).attr("predicate", p));
             let (first, second, shift_first, shift_second) = if left { (a, b, "arith.shli", "arith.shrui") } else { (b, a, "arith.shrui", "arith.shli") };
             let hi = made(rw, op, OpSpec::new(shift_first).operands(&[first, m]).result(ty));
-            let lo = made(rw, op, OpSpec::new(shift_second).operands(&[second, back]).result(ty));
-            // a shift by the width is not a shift: with `m = 0` the result is `first`
+            // Guard `back` against shifting by `width` when `m == 0` (which traps in the VM / is poison in LLVM).
+            let safe_back = made(rw, op, OpSpec::new("arith.select").operands(&[none, zero, back]).result(ty));
+            let lo = made(rw, op, OpSpec::new(shift_second).operands(&[second, safe_back]).result(ty));
             let lo = made(rw, op, OpSpec::new("arith.select").operands(&[none, zero, lo]).result(ty));
             rw.replace_with(op, OpSpec::new("arith.ori").operands(&[hi, lo]).result(ty))
         });

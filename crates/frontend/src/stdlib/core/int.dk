@@ -84,7 +84,7 @@ Unsigned :: fn(T: type) -> bool = Integer(T) && !intSpec(T).signed
 /// Restricted integer type holding every value of `T` except `0`.
 ///
 /// Leaves bit pattern `0` free as a niche for packed `Option(NonZero(T))`.
-NonZero :: fn($T: Integer) -> type = T within 1 ..= ~0
+NonZero :: fn($T: Integer) -> type = T within 1 ..= T.MAX
 
 /// Returns the inclusive lower bound of values representable by integer type `T`.
 ///
@@ -128,6 +128,7 @@ extend $T where Integer(T) && intSpec(T).bits % 8 == 0 {
 // making a value of a restricted type, testing membership, and getting the number back
 extend $T within $Lo..=$Hi {
     /// Returns `true` iff [`x`] lies within this type's declared range `Lo..=Hi`.
+    @inline(.always)
     holds :: fn(x: Base(T)) -> bool = builtin.integer.holds(Self, x)
 
     /// Constructs a restricted integer from [`x`].
@@ -140,10 +141,12 @@ extend $T within $Lo..=$Hi {
     /// > Caller must guarantee [`x`] lies within the type's declared range `Lo..=Hi`.
     /// > Violating this invariant traps when safety checks are enabled and causes undefined
     /// > behaviour under LLVM optimization in release builds.
+    @inline(.always)
     @unsafe
     newUnchecked :: fn(x: Base(T)) -> Self = builtin.integer.assume(Self, x)
 
     /// Unwraps this restricted integer back to its unrestricted base integer type at zero cost.
+    @inline(.always)
     get :: fn(self) -> Base(T) = builtin.integer.baseValue(self)
 }
 
@@ -311,17 +314,20 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
     /// ```
     @inline
     rotateLeft :: fn(self, n: usize) -> Base(T) {
-        s := n % intSpec(T).bits
-        if s == 0 {
-            return self.to(Base(T))
-        }
-        ls := s.wrapTo(Base(T))
-        rs := (intSpec(T).bits - s).wrapTo(Base(T))
-        return #ir(!U = Base(T), %ls = ls, %rs = rs) {
-            %hi = arith.shli %self, %ls : U
-            %lo = arith.shrui %self, %rs : U
-            %r = arith.ori %hi, %lo : U
-            scf.yield %r : U
+        s := (n % intSpec(T).bits).wrapTo(UInt(intSpec(T).bits))
+        #if Base(T) == isize || Base(T) == usize {
+            x := self.wrapTo(UInt(intSpec(T).bits))
+            rot := #ir(!U = UInt(intSpec(T).bits), %x = x, %s = s) -> UInt(intSpec(T).bits) {
+                %r = "llvm.intr.fshl"(%x, %x, %s) : (U, U, U) -> U
+                scf.yield %r : U
+            }
+            return rot.wrapTo(Base(T))
+        } else {
+            sb := s.wrapTo(Base(T))
+            return #ir(!U = Base(T), %s = sb) {
+                %r = "llvm.intr.fshl"(%self, %self, %s) : (U, U, U) -> U
+                scf.yield %r : U
+            }
         }
     }
 
@@ -334,17 +340,20 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
     /// ```
     @inline
     rotateRight :: fn(self, n: usize) -> Base(T) {
-        s := n % intSpec(T).bits
-        if s == 0 {
-            return self.to(Base(T))
-        }
-        rs := s.wrapTo(Base(T))
-        ls := (intSpec(T).bits - s).wrapTo(Base(T))
-        return #ir(!U = Base(T), %ls = ls, %rs = rs) {
-            %lo = arith.shrui %self, %rs : U
-            %hi = arith.shli %self, %ls : U
-            %r = arith.ori %hi, %lo : U
-            scf.yield %r : U
+        s := (n % intSpec(T).bits).wrapTo(UInt(intSpec(T).bits))
+        #if Base(T) == isize || Base(T) == usize {
+            x := self.wrapTo(UInt(intSpec(T).bits))
+            rot := #ir(!U = UInt(intSpec(T).bits), %x = x, %s = s) -> UInt(intSpec(T).bits) {
+                %r = "llvm.intr.fshr"(%x, %x, %s) : (U, U, U) -> U
+                scf.yield %r : U
+            }
+            return rot.wrapTo(Base(T))
+        } else {
+            sb := s.wrapTo(Base(T))
+            return #ir(!U = Base(T), %s = sb) {
+                %r = "llvm.intr.fshr"(%self, %self, %s) : (U, U, U) -> U
+                scf.yield %r : U
+            }
         }
     }
 }
@@ -1226,37 +1235,37 @@ extend $T where Unsigned(T) && intSpec(T).lanes == 1 {
     /// Unsigned addition returning `(wrappedResult, didOverflow)`.
     @inline
     overflowingAdd :: fn(self, rhs: Base(T)) -> (Base(T), bool) {
-        v := self +% rhs
-        ovf := #ir(!U = Base(T)) -> bool {
+        return #ir(!U = Base(T), !R = (Base(T), bool)) {
             %p = llvm.intr.uadd.with.overflow %self, %rhs : U
+            %v = llvm.extractvalue %p[0] : !llvm.struct<(U, i1)>
             %o = llvm.extractvalue %p[1] : !llvm.struct<(U, i1)>
-            scf.yield %o : i1
+            %r = struct.make %v, %o : R
+            scf.yield %r : R
         }
-        return (v, ovf)
     }
 
     /// Unsigned subtraction returning `(wrappedResult, didOverflow)`.
     @inline
     overflowingSub :: fn(self, rhs: Base(T)) -> (Base(T), bool) {
-        v := self -% rhs
-        ovf := #ir(!U = Base(T)) -> bool {
+        return #ir(!U = Base(T), !R = (Base(T), bool)) {
             %p = llvm.intr.usub.with.overflow %self, %rhs : U
+            %v = llvm.extractvalue %p[0] : !llvm.struct<(U, i1)>
             %o = llvm.extractvalue %p[1] : !llvm.struct<(U, i1)>
-            scf.yield %o : i1
+            %r = struct.make %v, %o : R
+            scf.yield %r : R
         }
-        return (v, ovf)
     }
 
     /// Unsigned multiplication returning `(wrappedResult, didOverflow)`.
     @inline
     overflowingMul :: fn(self, rhs: Base(T)) -> (Base(T), bool) {
-        v := self *% rhs
-        ovf := #ir(!U = Base(T)) -> bool {
+        return #ir(!U = Base(T), !R = (Base(T), bool)) {
             %p = llvm.intr.umul.with.overflow %self, %rhs : U
+            %v = llvm.extractvalue %p[0] : !llvm.struct<(U, i1)>
             %o = llvm.extractvalue %p[1] : !llvm.struct<(U, i1)>
-            scf.yield %o : i1
+            %r = struct.make %v, %o : R
+            scf.yield %r : R
         }
-        return (v, ovf)
     }
 
     /// Unsigned negation returning `(0 -% self, self != 0)`.
@@ -1321,37 +1330,37 @@ extend $T where Signed(T) && intSpec(T).lanes == 1 {
     /// Signed addition returning `(wrappedResult, didOverflow)`.
     @inline
     overflowingAdd :: fn(self, rhs: Base(T)) -> (Base(T), bool) {
-        v := self +% rhs
-        ovf := #ir(!U = Base(T)) -> bool {
+        return #ir(!U = Base(T), !R = (Base(T), bool)) {
             %p = llvm.intr.sadd.with.overflow %self, %rhs : U
+            %v = llvm.extractvalue %p[0] : !llvm.struct<(U, i1)>
             %o = llvm.extractvalue %p[1] : !llvm.struct<(U, i1)>
-            scf.yield %o : i1
+            %r = struct.make %v, %o : R
+            scf.yield %r : R
         }
-        return (v, ovf)
     }
 
     /// Signed subtraction returning `(wrappedResult, didOverflow)`.
     @inline
     overflowingSub :: fn(self, rhs: Base(T)) -> (Base(T), bool) {
-        v := self -% rhs
-        ovf := #ir(!U = Base(T)) -> bool {
+        return #ir(!U = Base(T), !R = (Base(T), bool)) {
             %p = llvm.intr.ssub.with.overflow %self, %rhs : U
+            %v = llvm.extractvalue %p[0] : !llvm.struct<(U, i1)>
             %o = llvm.extractvalue %p[1] : !llvm.struct<(U, i1)>
-            scf.yield %o : i1
+            %r = struct.make %v, %o : R
+            scf.yield %r : R
         }
-        return (v, ovf)
     }
 
     /// Signed multiplication returning `(wrappedResult, didOverflow)`.
     @inline
     overflowingMul :: fn(self, rhs: Base(T)) -> (Base(T), bool) {
-        v := self *% rhs
-        ovf := #ir(!U = Base(T)) -> bool {
+        return #ir(!U = Base(T), !R = (Base(T), bool)) {
             %p = llvm.intr.smul.with.overflow %self, %rhs : U
+            %v = llvm.extractvalue %p[0] : !llvm.struct<(U, i1)>
             %o = llvm.extractvalue %p[1] : !llvm.struct<(U, i1)>
-            scf.yield %o : i1
+            %r = struct.make %v, %o : R
+            scf.yield %r : R
         }
-        return (v, ovf)
     }
 
     /// Signed negation returning `(0 -% self, self == MIN)`.
@@ -1442,11 +1451,38 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
     /// Wrapping left shift (shift amount reduced modulo `T.BITS`).
     @inline
-    wrappingShl :: fn(self, n: usize) -> Base(T) = self << (n % intSpec(T).bits).wrapTo(Base(T))
+    wrappingShl :: fn(self, n: usize) -> Base(T) {
+        #if (intSpec(T).bits & (intSpec(T).bits - 1)) == 0 {
+            return self <<% n.wrapTo(Base(T))
+        } else {
+            s := (n % intSpec(T).bits).wrapTo(Base(T))
+            return #ir(!U = Base(T), %s = s) {
+                %r = arith.shli %self, %s : U
+                scf.yield %r : U
+            }
+        }
+    }
 
     /// Wrapping right shift (shift amount reduced modulo `T.BITS`).
     @inline
-    wrappingShr :: fn(self, n: usize) -> Base(T) = self >> (n % intSpec(T).bits).wrapTo(Base(T))
+    wrappingShr :: fn(self, n: usize) -> Base(T) {
+        #if (intSpec(T).bits & (intSpec(T).bits - 1)) == 0 {
+            return self >>% n.wrapTo(Base(T))
+        } else {
+            s := (n % intSpec(T).bits).wrapTo(Base(T))
+            #if intSpec(T).signed {
+                return #ir(!U = Base(T), %s = s) {
+                    %r = arith.shrsi %self, %s : U
+                    scf.yield %r : U
+                }
+            } else {
+                return #ir(!U = Base(T), %s = s) {
+                    %r = arith.shrui %self, %s : U
+                    scf.yield %r : U
+                }
+            }
+        }
+    }
 }
 
 // ---- safe conversions ----

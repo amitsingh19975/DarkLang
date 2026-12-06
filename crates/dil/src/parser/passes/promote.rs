@@ -201,8 +201,8 @@ fn plan(
             };
             let user = site.op;
             match (module.get_string(module.op(user).name), i) {
-                ("memref.load", 0) | ("memref.dim", 0) | ("memref.copy", _) => {}
-                ("memref.store", 1) => {}
+                ("memref.load" | "affine.load" | "vector.load", 0) | ("memref.dim", 0) | ("memref.copy", _) => {}
+                ("memref.store" | "affine.store" | "vector.store", 1) => {}
                 ("memref.dealloc", 0) => {
                     // a view is not freed
                     if views.contains(&v) {
@@ -210,9 +210,9 @@ fn plan(
                     }
                     frees.push(user);
                 }
-                ("memref.cast", 0) | ("memref.subview", 0) => {
+                ("memref.cast" | "memref.subview" | "memref.view" | "memref.leak", 0) => {
                     let view = module.op(user).results.first()?.0;
-                    if module.get_string(module.op(user).name) == "memref.subview"
+                    if matches!(module.get_string(module.op(user).name), "memref.subview" | "memref.view")
                         || views.contains(&v)
                     {
                         views.insert(view);

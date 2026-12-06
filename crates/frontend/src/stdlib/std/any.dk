@@ -40,6 +40,7 @@ Any :: struct {
 
 extend Any {
     /// Creates a borrowed `in Any` view referencing [`x`] without allocating.
+    @inline(.always)
     view :: fn(x: in $T) -> in Any
     where !T.Info.head.flags.comptimeOnly {
         return .{
@@ -49,6 +50,7 @@ extend Any {
     }
 
     /// Identity overload preventing double-wrapping when [`self`] is already an [`Any`].
+    @inline(.always)
     view :: fn(self) -> in Any = self
 
     /// Moves [`x`] onto the allocator of [`ctx`], returning an owning [`Any`].
@@ -75,6 +77,7 @@ extend Any {
     }
 
     /// Returns the pointer to the erased value's static [`TypeInfo`] record.
+    @inline(.always)
     typeInfo :: fn(self) -> Ptr(TypeInfo) = self.type
 
     /// Returns the raw type-erased data pointer of this value.
@@ -82,13 +85,16 @@ extend Any {
     /// > [!SAFETY]
     /// > The returned pointer is valid only while `self` remains alive and unmoved, and must
     /// > only be accessed according to the type described by [`Any.typeInfo`].
+    @inline(.always)
     @unsafe
     dataPtr :: fn(self) -> Ptr(u8) = self.data
 
     /// Returns `true` if the erased value has concrete type `T` (single pointer comparison).
+    @inline(.always)
     is :: fn(self, $T: type) -> bool = self.type == ptrOf(T.Info)
 
     /// Downcasts `self` to an immutable view `in T` if its dynamic type is `T`, else `.none`.
+    @inline(.always)
     get :: fn(self, $T: type) -> Option(in T) {
         if !self.is(T) { return .none }
         return .some(unsafe { read(self.data.cast(T)) })

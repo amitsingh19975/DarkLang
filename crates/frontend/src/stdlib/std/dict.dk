@@ -28,16 +28,21 @@ CTRL_DELETED :: 254u8
 @private(file)
 GROUP_WIDTH :: 16usize
 
+/// Sentinel returned by [`Dict.findSlot`] when a key is not present.
+@private(file)
+NOT_FOUND :: highOf(usize)
+
 /// Mixes a 64-bit integer with SplitMix64 finalizer for strong `h1` and `h2` bit dispersion.
 @private(file)
-@inline
+@inline(.always)
 mix64 :: fn(x: u64) -> u64 {
-    z := (x ^ (x >> 30)) *% 0xbf58476d1ce4e5b9u64
-    z = (z ^ (z >> 27)) *% 0x94d049bb133111ebu64
-    return z ^ (z >> 31)
+    z := (x ^ (x >>% 30)) *% 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >>% 27)) *% 0x94d049bb133111ebu64
+    return z ^ (z >>% 31)
 }
 
-/// Computes a 64-bit hash for key [`key`] specialized at compile time for common key types.
+/// Computes a 64-bit hash for key [`key`] specialized at compile time for primitives, strings,
+/// pointers, floats, and reflected structs.
 @private(file)
 @inline
 hashKey :: fn(key: in $K) -> u64 {
@@ -45,17 +50,77 @@ hashKey :: fn(key: in $K) -> u64 {
         return mix64(key.wrapTo(u64))
     } else #if K == str {
         bytes := key.asBytes()
-        h: u64 = 0xcbf29ce484222325u64
         n := bytes.len()
-        i: usize = 0
-        while i < n {
-            b := unsafe { bytes.getUnchecked(i) }
-            h = (h ^ b.to(u64)) *% 0x100000001b3u64
-            i = i +% 1
+        h: u64 = 0xcbf29ce484222325u64 ^ n.to(u64)
+        if n == 0 {
+            return mix64(h)
         }
-        return mix64(h)
+        p := bytes.asPtr()
+        if n >= 8 {
+            i: usize = 0
+            while i +% 8 < n {
+                pi := unsafe { p.add(i) }
+                w: u64 = #ir(%ptr = pi) -> u64 {
+                    %v8 = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i64
+                    scf.yield %v8 : i64
+                }
+                h = (h ^ w) *% 0xbf58476d1ce4e5b9u64
+                i = i +% 8
+            }
+            pt := unsafe { p.add(n -% 8) }
+            wt: u64 = #ir(%ptr = pt) -> u64 {
+                %v8t = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i64
+                scf.yield %v8t : i64
+            }
+            h = (h ^ wt) *% 0x94d049bb133111ebu64
+            return mix64(h)
+        }
+        if n >= 4 {
+            pt := unsafe { p.add(n -% 4) }
+            w0: u32 = #ir(%ptr = p) -> u32 {
+                %v40 = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i32
+                scf.yield %v40 : i32
+            }
+            w1: u32 = #ir(%ptr = pt) -> u32 {
+                %v41 = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i32
+                scf.yield %v41 : i32
+            }
+            h = h ^ (w0.to(u64) | (w1.to(u64) <<% 32))
+            return mix64(h)
+        }
+        if n >= 2 {
+            pt := unsafe { p.add(n -% 2) }
+            w0: u16 = #ir(%ptr = p) -> u16 {
+                %v20 = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i16
+                scf.yield %v20 : i16
+            }
+            w1: u16 = #ir(%ptr = pt) -> u16 {
+                %v21 = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i16
+                scf.yield %v21 : i16
+            }
+            h = h ^ (w0.to(u64) | (w1.to(u64) <<% 16))
+            return mix64(h)
+        }
+        b0 := unsafe { bytes.getUnchecked(0) }
+        return mix64(h ^ b0.to(u64))
     } else #if K == bool {
         return if key { 0x9e3779b97f4a7c15u64 } else { 0x517cc1b727220a95u64 }
+    } else #if K == f32 {
+        x := if key == 0.0f32 { 0.0f32 } else { key }
+        bits: u32 = #ir(%v = x) -> u32 {
+            %b = arith.bitcast %v : f32 to i32
+            scf.yield %b : i32
+        }
+        return mix64(bits.to(u64))
+    } else #if K == f64 {
+        x := if key == 0.0f64 { 0.0f64 } else { key }
+        bits: u64 = #ir(%v = x) -> u64 {
+            %b = arith.bitcast %v : f64 to i64
+            scf.yield %b : i64
+        }
+        return mix64(bits)
+    } else #if K.Info is .pointer(_) {
+        return mix64(key.addr())
     } else {
         return 0x9e3779b97f4a7c15u64
     }
@@ -63,37 +128,60 @@ hashKey :: fn(key: in $K) -> u64 {
 
 /// Extracts the 7-bit SwissTable tag (`0x00..=0x7F`) from the top bits of [`hash`].
 @private(file)
-@inline
-h2Tag :: fn(hash: u64) -> u8 = (hash >> 57).wrapTo(u8) & 127u8
+@inline(.always)
+h2Tag :: fn(hash: u64) -> u8 = (hash >>% 57).wrapTo(u8) & 127u8
 
 /// SIMD group match: returns a 16-bit mask of lanes in `ctrl[pos..pos+16]` equal to [`tag`].
 @private(file)
-@inline
+@pure
+@inline(.always)
 matchTag :: fn(ctrl: []u8, pos: usize, tag: u8) -> u32 {
     return #ir(%c = ctrl, %p = pos, %t = tag) {
         %grp = vector.load %c[%p] : memref<?xi8>, vector<16xi8>
         %needle = vector.splat %t : vector<16xi8>
         %eq = arith.cmpi eq, %grp, %needle : vector<16xi8>
-        %bits = arith.constant dense<[1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]> : vector<16xi32>
-        %z = arith.constant dense<0> : vector<16xi32>
-        %sel = arith.select %eq, %bits, %z : vector<16xi32>
-        %mask = vector.reduction <or>, %sel : vector<16xi32> into i32
+        %bits = arith.constant dense<[1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, -32768]> : vector<16xi16>
+        %z = arith.constant dense<0> : vector<16xi16>
+        %sel = arith.select %eq, %bits, %z : vector<16xi16>
+        %m16 = vector.reduction <or>, %sel : vector<16xi16> into i16
+        %mask = arith.extui %m16 : i16 to i32
         scf.yield %mask : i32
+    }
+}
+
+/// Lightweight 128-bit SIMD empty-slot check: returns `true` iff any lane in `ctrl[pos..pos+16]` is `CTRL_EMPTY`.
+@private(file)
+@pure
+@inline(.always)
+hasEmpty :: fn(ctrl: []u8, pos: usize) -> bool {
+    return #ir(%c = ctrl, %p = pos) {
+        %grp = vector.load %c[%p] : memref<?xi8>, vector<16xi8>
+        %empty = arith.constant dense<-128> : vector<16xi8>
+        %eq = arith.cmpi eq, %grp, %empty : vector<16xi8>
+        %one = arith.constant dense<1> : vector<16xi8>
+        %z = arith.constant dense<0> : vector<16xi8>
+        %sel = arith.select %eq, %one, %z : vector<16xi8>
+        %any = vector.reduction <or>, %sel : vector<16xi8> into i8
+        %zero = arith.constant 0 : i8
+        %res = arith.cmpi ne, %any, %zero : i8
+        scf.yield %res : i1
     }
 }
 
 /// SIMD group match: returns a 16-bit mask of empty (`0x80`) or deleted (`0xFE`) lanes (high bit set).
 @private(file)
-@inline
+@pure
+@inline(.always)
 matchEmptyOrDeleted :: fn(ctrl: []u8, pos: usize) -> u32 {
     return #ir(%c = ctrl, %p = pos) {
         %grp = vector.load %c[%p] : memref<?xi8>, vector<16xi8>
         %zero = arith.constant dense<0> : vector<16xi8>
         %free = arith.cmpi slt, %grp, %zero : vector<16xi8>
-        %bits = arith.constant dense<[1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]> : vector<16xi32>
-        %z = arith.constant dense<0> : vector<16xi32>
-        %sel = arith.select %free, %bits, %z : vector<16xi32>
-        %mask = vector.reduction <or>, %sel : vector<16xi32> into i32
+        %bits = arith.constant dense<[1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, -32768]> : vector<16xi16>
+        %z = arith.constant dense<0> : vector<16xi16>
+        %sel = arith.select %free, %bits, %z : vector<16xi16>
+        %m16 = vector.reduction <or>, %sel : vector<16xi16> into i16
+        %mask = arith.extui %m16 : i16 to i32
         scf.yield %mask : i32
     }
 }
@@ -141,6 +229,9 @@ maxLoad :: fn(cap: usize) -> usize = cap - (cap >> 3)
 ///
 /// Type shorthand: `[K: V]`.
 @compiler(Dict)
+@invariant(self.len <= self.keys.len())
+@invariant(self.growthLeft <= self.keys.len())
+@invariant(self.keys.len() == self.vals.len())
 Dict :: struct($K: type, $V: type) {
     /// Single contiguous backing allocation containing `[ctrl | keys | vals]`.
     @private(file)
@@ -190,6 +281,7 @@ extend Dict($K, $V) {
     withCapacity :: fn(cap: usize) -> Self = Self.withCapacityIn(Context.default(), cap)
 
     /// Creates an empty [`Dict`] bound to [`ctx`]'s allocator with capacity for at least [`cap`] entries.
+    @inline
     withCapacityIn :: fn(ctx: Context, cap: usize) -> Self {
         d := Self.withContext(ctx)
         if cap > 0 {
@@ -211,6 +303,7 @@ extend Dict($K, $V) {
     isEmpty :: fn(in self) -> bool = self.len == 0
 
     /// Removes all entries while keeping allocated capacity.
+    @inline
     clear :: fn(inout self) {
         if self.keys.len() > 0 {
             self.ctrl.fill(CTRL_EMPTY)
@@ -272,12 +365,12 @@ extend Dict($K, $V) {
         newKeys: []K = if kSize == 0 {
             unsafe { Slice(K).fromRaw(Ptr(K).dangling(), newCap) }
         } else {
-            unsafe { newRaw.sliceUnchecked(keysOff, keysOff + keysBytes).cast(K) }
+            unsafe { newRaw.sliceUnchecked(keysOff, keysOff +% keysBytes).castLen(K, newCap) }
         }
         newVals: []V = if vSize == 0 {
             unsafe { Slice(V).fromRaw(Ptr(V).dangling(), newCap) }
         } else {
-            unsafe { newRaw.sliceUnchecked(valsOff, valsOff + valsBytes).cast(V) }
+            unsafe { newRaw.sliceUnchecked(valsOff, valsOff +% valsBytes).castLen(V, newCap) }
         }
 
         oldRaw := self.raw
@@ -329,15 +422,15 @@ extend Dict($K, $V) {
         }
     }
 
-    /// Probes for [`key`] using SIMD 16-way control-byte matching, returning its bucket index or `.none`.
+    /// Probes for [`key`] using SIMD 16-way control-byte matching, returning its bucket index or `NOT_FOUND`.
     @private(file)
     @inline
-    findSlot :: fn(in self, key: in K) -> Option(usize) {
+    findSlot :: fn(in self, key: in K) -> usize {
         cap := self.keys.len()
         if cap == 0 {
-            return .none
+            return NOT_FOUND
         }
-        capMask := cap - 1
+        capMask := cap -% 1
         h := hashKey(key)
         tag := h2Tag(h)
         pos := h.to(usize) & capMask
@@ -346,64 +439,71 @@ extend Dict($K, $V) {
             m := matchTag(self.ctrl, pos, tag)
             while m != 0 {
                 bit := m.trailingZeros().to(usize)
-                idx := (pos + bit) & capMask
+                idx := (pos +% bit) & capMask
                 if unsafe { self.keys.getUnchecked(idx) } == key {
-                    return .some(idx)
+                    return idx
                 }
-                m = m & (m - 1)
+                m = m & (m -% 1)
             }
-            if matchTag(self.ctrl, pos, CTRL_EMPTY) != 0 {
-                return .none
+            if hasEmpty(self.ctrl, pos) {
+                return NOT_FOUND
             }
             stride = stride +% GROUP_WIDTH
             pos = (pos +% stride) & capMask
         }
-        return .none
+        return NOT_FOUND
     }
 
     /// Looks up [`key`], returning `.some(value)` when present or `.none` otherwise.
     @inline
     get :: fn(in self, key: K) -> Option(V) {
-        return match self.findSlot(key) {
-            .some(idx) => .some(unsafe { self.vals.getUnchecked(idx) }),
-            .none => .none,
+        idx := self.findSlot(key)
+        if idx == NOT_FOUND {
+            return .none
         }
+        return .some(unsafe { self.vals.getUnchecked(idx) })
     }
 
     /// Returns `true` when [`key`] is present in this dictionary without copying `V`.
     @inline
-    contains :: fn(in self, key: K) -> bool {
-        return self.findSlot(key).isSome()
+    contains :: fn(in self, key: K) -> bool = self.findSlot(key) != NOT_FOUND
+
+    /// Cold growth helper invoked by [`Dict.insert`] when `self.growthLeft == 0`.
+    @private(file)
+    @cold
+    @inline(.never)
+    growForInsert :: fn(inout self) {
+        oldCap := self.keys.len()
+        newCap := if oldCap == 0 {
+            GROUP_WIDTH
+        } else if self.len < (oldCap >> 1) {
+            // Reclaim tombstones in-place at the same capacity.
+            oldCap
+        } else {
+            oldCap * 2
+        }
+        self.rehash(newCap)
     }
 
     /// Inserts or replaces [`key`] with [`val`], returning the previous value if one existed.
     @compiler(Dict.insert)
     insert :: fn(inout self, key: K, val: V) -> Option(V) {
         if self.growthLeft == 0 {
-            oldCap := self.keys.len()
-            newCap := if oldCap == 0 {
-                GROUP_WIDTH
-            } else if self.len < (oldCap >> 1) {
-                // Reclaim tombstones in-place at the same capacity.
-                oldCap
-            } else {
-                oldCap * 2
-            }
-            self.rehash(newCap)
+            self.growForInsert()
         }
         cap := self.keys.len()
-        capMask := cap - 1
+        capMask := cap -% 1
         h := hashKey(key)
         tag := h2Tag(h)
         pos := h.to(usize) & capMask
         stride: usize = 0
-        firstFree: Option(usize) = .none
+        firstFree: usize = NOT_FOUND
 
         while true {
             m := matchTag(self.ctrl, pos, tag)
             while m != 0 {
                 bit := m.trailingZeros().to(usize)
-                idx := (pos + bit) & capMask
+                idx := (pos +% bit) & capMask
                 if unsafe { self.keys.getUnchecked(idx) } == key {
                     prev := unsafe { self.vals.getUnchecked(idx) }
                     if sizeOf(V) > 0 {
@@ -411,57 +511,56 @@ extend Dict($K, $V) {
                     }
                     return .some(prev)
                 }
-                m = m & (m - 1)
+                m = m & (m -% 1)
             }
-            if firstFree.isNone() {
+            if firstFree == NOT_FOUND {
                 freeMask := matchEmptyOrDeleted(self.ctrl, pos)
                 if freeMask != 0 {
-                    slot := (pos + freeMask.trailingZeros().to(usize)) & capMask
-                    firstFree = .some(slot)
+                    firstFree = (pos +% freeMask.trailingZeros().to(usize)) & capMask
                 }
             }
-            if matchTag(self.ctrl, pos, CTRL_EMPTY) != 0 {
+            if hasEmpty(self.ctrl, pos) {
                 break
             }
             stride = stride +% GROUP_WIDTH
             pos = (pos +% stride) & capMask
         }
 
-        slot := match firstFree {
-            .some(s) => s,
-            .none => panic("Dict SwissTable invariant violated: no free slot"),
+        if firstFree == NOT_FOUND {
+            panic("Dict SwissTable invariant violated: no free slot")
         }
-        wasEmpty := unsafe { self.ctrl.getUnchecked(slot) } == CTRL_EMPTY
+        wasEmpty := unsafe { self.ctrl.getUnchecked(firstFree) } == CTRL_EMPTY
         if wasEmpty {
-            self.growthLeft -= 1
+            self.growthLeft = self.growthLeft -% 1
         }
-        self.setCtrl(slot, tag)
+        self.setCtrl(firstFree, tag)
         unsafe {
             if sizeOf(K) > 0 {
-                self.keys.writeUninitUnchecked(slot, key)
+                self.keys.writeUninitUnchecked(firstFree, key)
             }
             if sizeOf(V) > 0 {
-                self.vals.writeUninitUnchecked(slot, val)
+                self.vals.writeUninitUnchecked(firstFree, val)
             }
         }
-        self.len += 1
+        self.len = self.len +% 1
         return .none
     }
 
     /// Removes [`key`] if present and returns its stored value.
+    @inline
     remove :: fn(inout self, key: K) -> Option(V) {
-        return match self.findSlot(key) {
-            .some(idx) => {
-                prev := unsafe { self.vals.getUnchecked(idx) }
-                self.setCtrl(idx, CTRL_DELETED)
-                self.len -= 1
-                return .some(prev)
-            },
-            .none => .none,
+        idx := self.findSlot(key)
+        if idx == NOT_FOUND {
+            return .none
         }
+        prev := unsafe { self.vals.getUnchecked(idx) }
+        self.setCtrl(idx, CTRL_DELETED)
+        self.len = self.len -% 1
+        return .some(prev)
     }
 
     /// Frees the single contiguous backing buffer through this dictionary's provenance allocator.
+    @inline
     @drop
     drop :: fn(move self) {
         if self.raw.len() > 0 {

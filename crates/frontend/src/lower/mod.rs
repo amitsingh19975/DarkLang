@@ -1341,6 +1341,69 @@ impl Lowerer {
                 .args(&sig_args)
                 .returns(&returns)
                 .attr("inline", Attr::unit());
+            // Emit `arg_attrs` for the closure (`nocapture` + `noundef` on `%env`, plus scalar hints on user params)
+            // and `res_attrs` on the return so DIL's `vrp`/`mem_opt`/`pea` and LLVM optimize closure calls cleanly.
+            {
+                let sizer = crate::types::layout::Sizer::eager(s, stages);
+                let mut entries: Vec<Attr> = Vec::with_capacity(sig_args.len());
+                let mut any = false;
+                for (pi, opt_ty) in param_ir_tys.iter().enumerate() {
+                    let Some(ir_ty) = *opt_ty else { continue };
+                    if pi == 0 {
+                        any = true;
+                        let mut env_attrs = vec![("nocapture", Attr::Unit), ("noundef", Attr::Unit)];
+                        if !cl.captures.is_empty() {
+                            env_attrs.push(("nonnull", Attr::Unit));
+                        }
+                        entries.push(Attr::dict(env_attrs));
+                    } else if let Some(&raw_pty) = cl.params.get(pi - 1) {
+                        let pty = fx.concrete(raw_pty);
+                        let hints = sizer.scalar_hints(pty, ir_ty.ir());
+                        let mut pattrs: Vec<(&str, Attr)> = Vec::new();
+                        if let Some((lo_u, hi_u, bits)) = hints.range {
+                            let lo = crate::types::ty::pattern_to_i128(lo_u, bits, true);
+                            let hi = crate::types::ty::pattern_to_i128(hi_u, bits, true);
+                            pattrs.push(("lo", Attr::int_of(ir_ty, lo)));
+                            pattrs.push(("hi", Attr::int_of(ir_ty, hi)));
+                        }
+                        if hints.nonnull {
+                            pattrs.push(("nonnull", Attr::Unit));
+                        }
+                        if hints.noundef {
+                            pattrs.push(("noundef", Attr::Unit));
+                        }
+                        if !pattrs.is_empty() {
+                            any = true;
+                        }
+                        entries.push(Attr::dict(pattrs));
+                    } else {
+                        entries.push(Attr::dict(Vec::<(&str, Attr)>::new()));
+                    }
+                }
+                if any {
+                    f.attr("arg_attrs", Attr::List(entries));
+                }
+                if let Some(res_ir) = result {
+                    let rty = fx.concrete(cl.result);
+                    let hints = sizer.scalar_hints(rty, res_ir.ir());
+                    let mut rattrs: Vec<(&str, Attr)> = Vec::new();
+                    if let Some((lo_u, hi_u, bits)) = hints.range {
+                        let lo = crate::types::ty::pattern_to_i128(lo_u, bits, true);
+                        let hi = crate::types::ty::pattern_to_i128(hi_u, bits, true);
+                        rattrs.push(("lo", Attr::int_of(res_ir, lo)));
+                        rattrs.push(("hi", Attr::int_of(res_ir, hi)));
+                    }
+                    if hints.nonnull {
+                        rattrs.push(("nonnull", Attr::Unit));
+                    }
+                    if hints.noundef {
+                        rattrs.push(("noundef", Attr::Unit));
+                    }
+                    if !rattrs.is_empty() {
+                        f.attr("res_attrs", Attr::List(vec![Attr::dict(rattrs)]));
+                    }
+                }
+            }
             f.define(|b, values| {
                 let mut given = values.iter().copied();
                 fx.params = param_ir_tys.iter().map(|t| t.and_then(|_| given.next())).collect();

@@ -545,6 +545,7 @@ struct Slot {
     alloca: OpId,
     elem: TypeId,
     region: RegionId,
+    is_llvm: bool,
     accesses: Vec<(OpId, Kind)>,
     deallocs: Vec<OpId>,
     escaped: bool,
@@ -553,25 +554,21 @@ struct Slot {
 fn find_plans(module: &Module, ctx: &Context, target: OpId) -> Vec<Plan> {
     // most modules have no stack slot: look for one in the arena before walking the tree
     let alloca_name = module.intern_string("memref.alloca");
-    if !module.ops.iter().any(|(_, op)| op.name == alloca_name) {
+    let llvm_alloca_name = module.intern_string("llvm.alloca");
+    if !module
+        .ops
+        .iter()
+        .any(|(_, op)| op.name == alloca_name || op.name == llvm_alloca_name)
+    {
         return Vec::new();
     }
     let ops = ops_under(module, target);
+    let m = Matchers::new(module, ctx);
     let mut slots: Vec<Slot> = Vec::new();
     let mut by_value: AHashMap<ValueId, usize> = AHashMap::new();
     for &op in &ops {
         let data = module.op(op);
-        if data.name != alloca_name || data.results.len() != 1 || !data.operands.is_empty() {
-            continue;
-        }
-        let result = data.results[0].0;
-        let Some(Type::Memref { elem, dims, attrs }) =
-            ctx.get_type(module.value(result).ty).cloned()
-        else {
-            continue;
-        };
-        let one_element = dims.iter().all(|d| matches!(d, Dim::Fixed(1)));
-        if !one_element || attrs.is_valid() || !data.parent.is_valid() {
+        if data.results.len() != 1 || !data.parent.is_valid() {
             continue;
         }
         let region = module.block(data.parent).parent;
@@ -581,22 +578,53 @@ fn find_plans(module: &Module, ctx: &Context, target: OpId) -> Vec<Plan> {
         ) {
             continue;
         }
-        by_value.insert(result, slots.len());
-        slots.push(Slot {
-            alloca: op,
-            elem,
-            region,
-            accesses: Vec::new(),
-            deallocs: Vec::new(),
-            escaped: false,
-        });
+        let result = data.results[0].0;
+        if data.name == alloca_name && data.operands.is_empty() {
+            let Some(Type::Memref { elem, dims, attrs }) =
+                ctx.get_type(module.value(result).ty).cloned()
+            else {
+                continue;
+            };
+            let one_element = dims.iter().all(|d| matches!(d, Dim::Fixed(1)));
+            if !one_element || attrs.is_valid() {
+                continue;
+            }
+            by_value.insert(result, slots.len());
+            slots.push(Slot {
+                alloca: op,
+                elem,
+                region,
+                is_llvm: false,
+                accesses: Vec::new(),
+                deallocs: Vec::new(),
+                escaped: false,
+            });
+        } else if data.name == llvm_alloca_name
+            && data.operands.len() == 1
+            && m.const_int(data.operands[0].value) == Some(1)
+        {
+            let Some(crate::parser::ir::attr::AttrValue::Type(elem, _)) = m.attr(op, "elem_type")
+            else {
+                continue;
+            };
+            let elem = *elem;
+            by_value.insert(result, slots.len());
+            slots.push(Slot {
+                alloca: op,
+                elem,
+                region,
+                is_llvm: true,
+                accesses: Vec::new(),
+                deallocs: Vec::new(),
+                escaped: false,
+            });
+        }
     }
     if slots.is_empty() {
         return Vec::new();
     }
 
     // every use of every slot
-    let m = Matchers::new(module, ctx);
     let zero_indices = |op: OpId, from: usize| {
         module.op(op).operands[from..]
             .iter()
@@ -618,6 +646,36 @@ fn find_plans(module: &Module, ctx: &Context, target: OpId) -> Vec<Plan> {
             let slot = &mut slots[s];
             let in_region =
                 data.parent.is_valid() && module.block(data.parent).parent == slot.region;
+            if slot.is_llvm {
+                match (module.get_string(data.name), i) {
+                    ("llvm.load", 0)
+                        if in_region
+                            && data.results.len() == 1
+                            && m.attr(op, "volatile").is_none() =>
+                    {
+                        let r = data.results[0].0;
+                        if module.value(r).ty == slot.elem {
+                            slot.accesses.push((op, Kind::Load(r)));
+                        } else {
+                            slot.escaped = true;
+                        }
+                    }
+                    ("llvm.store", 1)
+                        if in_region
+                            && data.operands.len() == 2
+                            && m.attr(op, "volatile").is_none() =>
+                    {
+                        let v = data.operands[0].value;
+                        if module.value(v).ty == slot.elem && !by_value.contains_key(&v) {
+                            slot.accesses.push((op, Kind::Store(v)));
+                        } else {
+                            slot.escaped = true;
+                        }
+                    }
+                    _ => slot.escaped = true,
+                }
+                continue;
+            }
             match (module.get_string(data.name), i) {
                 ("memref.load", 0)
                     if in_region && data.results.len() == 1 && zero_indices(op, 1) =>
@@ -1259,5 +1317,30 @@ func.func @sum_opt(%xs: memref<?xi32>, %n: index) -> i64 {
         assert!(!text.contains("memref.alloca"), "accumulator slot must be fully promoted:\n{text}");
         assert!(text.contains("iter_args("), "must promote into scf.for iter_args:\n{text}");
         assert!(text.contains("scf.execute_region -> (i64)"), "must yield updated accumulator from execute_region:\n{text}");
+    }
+
+    #[test]
+    fn scalar_llvm_alloca_promotes_across_cfg_diamond() {
+        let src = r#"
+func.func @diamond(%c: i1, %a: i64, %b: i64) -> i64 {
+    %c1 = arith.constant 1 : i64
+    %slot = llvm.alloca %c1 x i64 : (i64) -> !llvm.ptr
+    cf.cond_br %c, ^t, ^f
+^t:
+    llvm.store %a, %slot : i64, !llvm.ptr
+    cf.br ^j
+^f:
+    llvm.store %b, %slot : i64, !llvm.ptr
+    cf.br ^j
+^j:
+    %v = llvm.load %slot : !llvm.ptr -> i64
+    func.return %v : i64
+}
+"#;
+        let (text, report, ok) = promoted(src);
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("llvm.alloca"), "scalar llvm.alloca must be promoted:\n{text}");
+        assert!(!text.contains("llvm.load"), "scalar llvm.load must be promoted:\n{text}");
+        assert!(!text.contains("llvm.store"), "scalar llvm.store must be promoted:\n{text}");
     }
 }

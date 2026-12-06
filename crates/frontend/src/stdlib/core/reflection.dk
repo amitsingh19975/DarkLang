@@ -550,10 +550,12 @@ extend TypeInfo {
 }
 
 /// Byte size of type [`T`] on the current target (from [`T.Info`]).
+@inline(.always)
 sizeOf :: fn($T: type) -> usize = T.Info.head().size.to(usize)
 
 /// Byte alignment of type [`T`] on the current target (from [`T.Info`]).
-alignOf :: fn($T: type) -> usize = 1 << T.Info.head().alignLog2.to(usize)
+@inline(.always)
+alignOf :: fn($T: type) -> usize = 1usize <<% T.Info.head().alignLog2.to(usize)
 
 extend Member {
     /// Returns this field's interned compile-time [`Ident`] for `#insert(...)` splicing.

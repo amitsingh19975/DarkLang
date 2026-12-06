@@ -304,15 +304,27 @@ impl<'a> Desugarer<'a> {
                 if ty == self.s.types.type_type() {
                     return Ok(self.node(Kind::Fold(n), ty, n));
                 }
-                let dict_new = self
-                    .s
-                    .dict_new_entity()
-                    .ok_or_else(|| self.not_yet(n, "`Dict` literal without `Dict.new`"))?;
                 let entries: SmallVec<[NodeId; 8]> = t.nodes(n).collect();
-                let new_call = self.node(Kind::Call { f: dict_new, args: CoreRange::EMPTY }, ty, n);
-                if entries.is_empty() {
-                    return Ok(new_call);
+                let entry_count = entries.iter().filter(|&&e| t.kind(e) == K::Entry).count();
+                if entry_count == 0 {
+                    let dict_new = self
+                        .s
+                        .dict_new_entity()
+                        .ok_or_else(|| self.not_yet(n, "`Dict` literal without `Dict.new`"))?;
+                    return Ok(self.node(Kind::Call { f: dict_new, args: CoreRange::EMPTY }, ty, n));
                 }
+                let new_call = if let Some(dict_with_cap) = self.s.dict_with_capacity_entity() {
+                    let usize_ty = self.s.types.intern(Type::Index { signed: false });
+                    let cap_val = self.node(Kind::Int(entry_count as i128), usize_ty, n);
+                    let cap_args = self.push_args(&[Arg::Value(cap_val)]);
+                    self.node(Kind::Call { f: dict_with_cap, args: cap_args }, ty, n)
+                } else {
+                    let dict_new = self
+                        .s
+                        .dict_new_entity()
+                        .ok_or_else(|| self.not_yet(n, "`Dict` literal without `Dict.new`"))?;
+                    self.node(Kind::Call { f: dict_new, args: CoreRange::EMPTY }, ty, n)
+                };
                 let dict_insert = self
                     .s
                     .dict_insert_entity()
@@ -1490,10 +1502,25 @@ impl<'a> Desugarer<'a> {
                     .ok_or_else(|| self.not_yet(a, "spreading a non-fixed-array in a mixed variadic list"))?;
                 let arr_val = self.expr(inner)?;
                 if len > 0 {
-                    let tmp = self.hidden(a, inner_ty, false);
-                    prelude.push(self.node(Kind::Let { local: tmp, value: arr_val }, self.unit(), a));
+                    // Zero-copy when `arr_val` is already a `Local` or `Param` (elements are extracted immediately with no intervening user code).
+                    let direct_base = match self.nodes[arr_val.0 as usize].kind {
+                        Kind::Local(l) => Some((Some(l), None)),
+                        Kind::Param(p) => Some((None, Some(p))),
+                        _ => None,
+                    };
+                    let tmp = if direct_base.is_none() {
+                        let l = self.hidden(a, inner_ty, false);
+                        prelude.push(self.node(Kind::Let { local: l, value: arr_val }, self.unit(), a));
+                        Some(l)
+                    } else {
+                        None
+                    };
                     for idx in 0..len {
-                        let read = self.node(Kind::Local(tmp), inner_ty, a);
+                        let read = match direct_base {
+                            Some((Some(l), _)) => self.node(Kind::Local(l), inner_ty, a),
+                            Some((_, Some(p))) => self.node(Kind::Param(p), inner_ty, a),
+                            _ => self.node(Kind::Local(tmp.unwrap()), inner_ty, a),
+                        };
                         elems.push(self.node(Kind::ArrayElem { base: read, index: idx }, vc.elem_ty, a));
                     }
                 }
@@ -1565,11 +1592,16 @@ impl<'a> Desugarer<'a> {
             .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
         let inits: SmallVec<[NodeId; 4]> = t.nodes(n).filter(|&c| matches!(t.kind(c), K::FieldInit | K::StructBase)).collect();
         let mut stmts = SmallVec::<[CoreId; 2]>::new();
+        #[derive(Clone, Copy)]
+        enum BaseRef {
+            Local(crate::desugar::core::LocalId),
+            Param(u16),
+        }
         enum BaseKind {
-            SameStruct(crate::desugar::core::LocalId, NodeId),
+            SameStruct(BaseRef, NodeId),
             Pack { decl: NodeId, at: NodeId },
-            OtherStruct { local: crate::desugar::core::LocalId, base_ty: TypeId, fields: SmallVec<[IdentifierId; 8]>, at: NodeId },
-            NamedTuple { local: crate::desugar::core::LocalId, base_ty: TypeId, names: Box<[IdentifierId]>, at: NodeId },
+            OtherStruct { base_ref: BaseRef, base_ty: TypeId, fields: SmallVec<[IdentifierId; 8]>, at: NodeId },
+            NamedTuple { base_ref: BaseRef, base_ty: TypeId, names: Box<[IdentifierId]>, at: NodeId },
         }
         let mut base = None;
         if let Some(&b) = inits.iter().find(|&&i| t.kind(i) == K::StructBase) {
@@ -1582,14 +1614,28 @@ impl<'a> Desugarer<'a> {
             } else {
                 let bty = self.ty(base_expr)?;
                 let v = self.expr(base_expr)?;
-                let local = self.local(b, bty);
-                stmts.push(self.node(Kind::Let { local, value: v }, self.unit(), b));
+                // Reuse immutable (`in`/by-value) parameter directly without copying the base struct into a temp local.
+                let base_ref = match self.nodes[v.0 as usize].kind {
+                    Kind::Param(pi)
+                        if self.closure_state.is_none()
+                            && self.h.params.get(pi as usize).is_some_and(|p| {
+                                !matches!(p.mode, crate::types::header::Mode::Inout | crate::types::header::Mode::Out)
+                            }) =>
+                    {
+                        BaseRef::Param(pi)
+                    }
+                    _ => {
+                        let local = self.local(b, bty);
+                        stmts.push(self.node(Kind::Let { local, value: v }, self.unit(), b));
+                        BaseRef::Local(local)
+                    }
+                };
                 if bty == ty {
-                    base = Some(BaseKind::SameStruct(local, b));
+                    base = Some(BaseKind::SameStruct(base_ref, b));
                 } else {
                     match self.s.types.get(bty).clone() {
                         Type::Tuple { names, .. } if !names.is_empty() => {
-                            base = Some(BaseKind::NamedTuple { local, base_ty: bty, names, at: b });
+                            base = Some(BaseKind::NamedTuple { base_ref, base_ty: bty, names, at: b });
                         }
                         Type::Nominal { entity: be, args: bargs } => {
                             let bfields: SmallVec<[IdentifierId; 8]> = match self.header(be) {
@@ -1603,10 +1649,10 @@ impl<'a> Desugarer<'a> {
                                     .collect(),
                                 _ => SmallVec::new(),
                             };
-                            base = Some(BaseKind::OtherStruct { local, base_ty: bty, fields: bfields, at: b });
+                            base = Some(BaseKind::OtherStruct { base_ref, base_ty: bty, fields: bfields, at: b });
                         }
                         _ => {
-                            base = Some(BaseKind::SameStruct(local, b));
+                            base = Some(BaseKind::SameStruct(base_ref, b));
                         }
                     }
                 }
@@ -1621,8 +1667,11 @@ impl<'a> Desugarer<'a> {
                 None
             } else {
                 match &base {
-                    Some(BaseKind::SameStruct(local, at)) => {
-                        let read = self.node(Kind::Local(*local), ty, *at);
+                    Some(BaseKind::SameStruct(base_ref, at)) => {
+                        let read = match *base_ref {
+                            BaseRef::Local(l) => self.node(Kind::Local(l), ty, *at),
+                            BaseRef::Param(p) => self.node(Kind::Param(p), ty, *at),
+                        };
                         Some(self.node(Kind::Field { base: read, name: f.name }, fty, *at))
                     }
                     Some(BaseKind::Pack { decl, at }) => self
@@ -1638,17 +1687,23 @@ impl<'a> Desugarer<'a> {
                                 .position(|p| p.name == f.name)
                                 .map(|off| self.node(Kind::Param((start + off) as u16), fty, *at))
                         }),
-                    Some(BaseKind::OtherStruct { local, base_ty, fields: bfields, at }) => {
+                    Some(BaseKind::OtherStruct { base_ref, base_ty, fields: bfields, at }) => {
                         if bfields.contains(&f.name) {
-                            let read = self.node(Kind::Local(*local), *base_ty, *at);
+                            let read = match *base_ref {
+                                BaseRef::Local(l) => self.node(Kind::Local(l), *base_ty, *at),
+                                BaseRef::Param(p) => self.node(Kind::Param(p), *base_ty, *at),
+                            };
                             Some(self.node(Kind::Field { base: read, name: f.name }, fty, *at))
                         } else {
                             None
                         }
                     }
-                    Some(BaseKind::NamedTuple { local, base_ty, names, at }) => {
+                    Some(BaseKind::NamedTuple { base_ref, base_ty, names, at }) => {
                         names.iter().position(|&nm| nm == f.name).map(|idx| {
-                            let read = self.node(Kind::Local(*local), *base_ty, *at);
+                            let read = match *base_ref {
+                                BaseRef::Local(l) => self.node(Kind::Local(l), *base_ty, *at),
+                                BaseRef::Param(p) => self.node(Kind::Param(p), *base_ty, *at),
+                            };
                             self.node(Kind::Element { base: read, index: idx as u32 }, fty, *at)
                         })
                     }
@@ -2155,9 +2210,24 @@ impl<'a> Desugarer<'a> {
                 let some_idx = self.variant_index(ty, some_id).unwrap_or(1);
                 let bool_ty = self.bool_ty();
                 let root_val = self.expr(args[1])?;
-                let tmp = self.local(n, root);
-                let bind = self.node(Kind::Let { local: tmp, value: root_val }, self.unit(), n);
-                let read = self.node(Kind::Local(tmp), root, n);
+                let direct_root = match self.nodes[root_val.0 as usize].kind {
+                    Kind::Local(l) => Some((Some(l), None)),
+                    Kind::Param(p) => Some((None, Some(p))),
+                    _ => None,
+                };
+                let (bind_opt, tmp_opt) = if direct_root.is_none() {
+                    let tmp = self.local(n, root);
+                    let bind = self.node(Kind::Let { local: tmp, value: root_val }, self.unit(), n);
+                    (Some(bind), Some(tmp))
+                } else {
+                    (None, None)
+                };
+                let mk_read = |this: &mut Self| match direct_root {
+                    Some((Some(l), _)) => this.node(Kind::Local(l), root, n),
+                    Some((_, Some(p))) => this.node(Kind::Param(p), root, n),
+                    _ => this.node(Kind::Local(tmp_opt.unwrap()), root, n),
+                };
+                let read = mk_read(self);
                 let cond = self.node(Kind::Is { value: read, index }, bool_ty, n);
                 let p_count = match self.s.types.get(root) {
                     Type::Nominal { entity, .. } => match self.header(*entity) {
@@ -2169,12 +2239,12 @@ impl<'a> Desugarer<'a> {
                 let extracted = if p_count == 0 {
                     self.node(Kind::Unit, self.unit(), n)
                 } else if p_count == 1 {
-                    let read2 = self.node(Kind::Local(tmp), root, n);
+                    let read2 = mk_read(self);
                     self.node(Kind::Payload { value: read2, index, field: 0 }, payload_ty, n)
                 } else {
                     let mut elems = SmallVec::<[CoreId; 4]>::new();
                     for fi in 0..p_count as u32 {
-                        let read_i = self.node(Kind::Local(tmp), root, n);
+                        let read_i = mk_read(self);
                         let ety = self.payload_type(root, index, fi).unwrap_or_else(|| self.unit());
                         elems.push(self.node(Kind::Payload { value: read_i, index, field: fi }, ety, n));
                     }
@@ -2185,14 +2255,18 @@ impl<'a> Desugarer<'a> {
                 let then_v = self.node(Kind::Variant { index: some_idx, payload: some_payload }, ty, n);
                 let else_v = self.node(Kind::Variant { index: none_idx, payload: CoreRange::EMPTY }, ty, n);
                 let if_node = self.node(Kind::If { cond, then: then_v, otherwise: Some(else_v) }, ty, n);
-                let stmts = self.push_items(&[bind]);
-                return Ok(Some(self.node(Kind::Block { stmts, value: Some(if_node) }, ty, n)));
+                return if let Some(bind) = bind_opt {
+                    let stmts = self.push_items(&[bind]);
+                    Ok(Some(self.node(Kind::Block { stmts, value: Some(if_node) }, ty, n)))
+                } else {
+                    Ok(Some(if_node))
+                };
             }
         }
         Ok(None)
     }
 
-    fn unwrap_parens(&self, mut n: NodeId) -> NodeId {
+    pub(super) fn unwrap_parens(&self, mut n: NodeId) -> NodeId {
         while self.tree.kind(n) == K::Paren {
             n = self.tree.child(n, 0);
         }

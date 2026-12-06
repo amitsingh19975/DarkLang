@@ -387,12 +387,19 @@ impl<'a> FnCx<'a> {
                 Ok(out.iter().next().copied())
             }
             Kind::ArrayElem { base, index } => {
-                let arr_val = self
-                    .lower(lw, b, source, *base)?
-                    .ok_or_else(|| self.not_yet(at, "an array of no run-time value"))?;
                 let Some(elem_ir) = self.ir(lw, at, ty)? else {
                     return Ok(None);
                 };
+                // Zero-copy fast path: when `base` already lives in memory (`Slot::Ptr`, pointer param, etc.),
+                // GEP directly into it without loading the entire array.
+                if self.can_expr_ptr(*base) {
+                    let elem_ptr = self.expr_ptr(lw, b, source, id)?;
+                    let out = b.op("llvm.load").operand(elem_ptr).result(elem_ir).build();
+                    return Ok(out.iter().next().copied().map(|v| self.emit_range_hint(b, ty, v)));
+                }
+                let arr_val = self
+                    .lower(lw, b, source, *base)?
+                    .ok_or_else(|| self.not_yet(at, "an array of no run-time value"))?;
                 self.locate(b, source, at);
                 let idx_str = index.to_string();
                 let out = b
@@ -401,7 +408,7 @@ impl<'a> FnCx<'a> {
                     .attr("field", Attr::str(&idx_str))
                     .result(elem_ir)
                     .build();
-                Ok(out.iter().next().copied())
+                Ok(out.iter().next().copied().map(|v| self.emit_range_hint(b, ty, v)))
             }
             Kind::ArrayIndex { base, index } => {
                 let Some(elem_ir) = self.ir(lw, at, ty)? else {
@@ -499,11 +506,15 @@ impl<'a> FnCx<'a> {
                         let arr_ir = self
                             .ir(lw, at, arr_ty)?
                             .ok_or_else(|| self.not_yet(at, "a variadic array of no run-time value"))?;
-                        let arr_val = self
-                            .lower(lw, b, source, *arr_id)?
-                            .ok_or_else(|| self.not_yet(at, "a variadic array of no run-time value"))?;
                         let slot = self.alloc_local_ptr(b, arr_ir)?;
-                        b.op("llvm.store").operand(arr_val).operand(slot).build();
+                        if self.can_lower_into(*arr_id) {
+                            self.lower_into(lw, b, source, *arr_id, slot)?;
+                        } else {
+                            let arr_val = self
+                                .lower(lw, b, source, *arr_id)?
+                                .ok_or_else(|| self.not_yet(at, "a variadic array of no run-time value"))?;
+                            b.op("llvm.store").operand(arr_val).operand(slot).build();
+                        }
                         slot
                     }
                     _ => {
@@ -872,132 +883,154 @@ impl<'a> FnCx<'a> {
                     }
                     AssertLabel::Text { .. } => false,
                 });
-                let sink_trap = !self.single_block && (has_runtime_msg || has_expensive_labels);
-                let ok_block = if sink_trap {
-                    let ok_blk = b.block(&[]);
-                    let trap_blk = b.block(&[]);
-                    b.cond_br(cond_v, (ok_blk, &[]), (trap_blk, &[]));
-                    b.at(trap_blk);
-                    Some(ok_blk)
-                } else {
-                    None
-                };
-                let (mut tmpl, mut vals) = self.lower_trap_msg(lw, b, source, at, *msg, "assertion failed")?;
-                // Tag `cf.assert` with a capture table (`whole` + `cond`, plus any labels supplied by Dark
-                // via `builtin.assert(..., loc = ..., labels = [...])` and `expanded` for `Code` macros).
-                let caller_loc = if let Some(l) = loc {
-                    let src = lw.source(self.s, l.file);
-                    b.loc_tokens(src, l.start.value() as u32, l.end.value() as u32)
-                } else {
-                    let span = self.tree.span(at);
-                    b.loc_tokens(source, span.start_index().value() as u32, span.end_index().value() as u32)
-                };
-                let cap_id = lw.next_capture;
-                lw.next_capture += 1;
-                let cap_name = format!("assert_{cap_id}");
-                let exp_loc = self
-                    .core
-                    .exp_loc(id)
-                    .map(|exp| (exp, b.loc_range(self.s.expansions.path(), exp.line, exp.col, exp.end_line, exp.end_col)));
-                let base_loc = match exp_loc {
-                    Some((_, eloc)) => b.loc_callsite(eloc, caller_loc),
-                    None => caller_loc,
-                };
-                tmpl = tmpl.text(" (`").capture("cond").text("`)");
-
-                if !labels.is_empty() {
-                    let mut part_names: SmallVec<[String; 4]> = SmallVec::with_capacity(labels.len());
-                    for i in 0..labels.len() {
-                        part_names.push(format!("p{i}"));
-                    }
-                    let mut parts: SmallVec<[(&str, dark_lang_dil::builder::Loc); 6]> =
-                        smallvec::smallvec![("whole", caller_loc), ("cond", caller_loc)];
-                    let mut label_storage: SmallVec<[(usize, Template, SmallVec<[Value; 2]>); 4]> = SmallVec::new();
-                    let mut summary_count = 0usize;
-                    let append_val = |t: Template, spec: Spec, quoted: bool| -> Template {
-                        if quoted {
-                            t.text("\"").value(spec).text("\"")
-                        } else {
-                            t.value(spec)
-                        }
+                let wants_sink = has_runtime_msg || has_expensive_labels;
+                let sink_via_region = self.single_block && wants_sink;
+                let sink_trap = !self.single_block && wants_sink;
+                let mut emit_assert_body = |this: &mut Self, b: &mut Builder, trap_only: bool| -> Result<(), String> {
+                    let ok_block = if trap_only {
+                        let ok_blk = b.block(&[]);
+                        let trap_blk = b.block(&[]);
+                        b.cond_br(cond_v, (ok_blk, &[]), (trap_blk, &[]));
+                        b.at(trap_blk);
+                        Some(ok_blk)
+                    } else {
+                        None
                     };
-                    for (i, lbl) in labels.iter().enumerate() {
-                        match lbl {
-                            AssertLabel::Value { loc: l, prefix, val } => {
-                                let val_ty = self.concrete(core.node(*val).ty);
-                                let Some(v) = self.lower(lw, b, source, *val)? else { continue };
-                                let src = lw.source(self.s, l.file);
-                                let lloc = b.loc_tokens(src, l.start.value() as u32, l.end.value() as u32);
-                                if let Some((spec, quoted, fvals)) = self.assert_format_value(lw, b, at, val_ty, v)? {
-                                    parts.push((part_names[i].as_str(), lloc));
-                                    if summary_count == 0 {
-                                        tmpl = tmpl.text(" [");
-                                    } else {
-                                        tmpl = tmpl.text(", ");
+                    let (mut tmpl, mut vals) = this.lower_trap_msg(lw, b, source, at, *msg, "assertion failed")?;
+                    // Tag `cf.assert` with a capture table (`whole` + `cond`, plus any labels supplied by Dark
+                    // via `builtin.assert(..., loc = ..., labels = [...])` and `expanded` for `Code` macros).
+                    let caller_loc = if let Some(l) = loc {
+                        let src = lw.source(this.s, l.file);
+                        b.loc_tokens(src, l.start.value() as u32, l.end.value() as u32)
+                    } else {
+                        let span = this.tree.span(at);
+                        b.loc_tokens(source, span.start_index().value() as u32, span.end_index().value() as u32)
+                    };
+                    let cap_id = lw.next_capture;
+                    lw.next_capture += 1;
+                    let cap_name = format!("assert_{cap_id}");
+                    let exp_loc = this
+                        .core
+                        .exp_loc(id)
+                        .map(|exp| (exp, b.loc_range(this.s.expansions.path(), exp.line, exp.col, exp.end_line, exp.end_col)));
+                    let base_loc = match exp_loc {
+                        Some((_, eloc)) => b.loc_callsite(eloc, caller_loc),
+                        None => caller_loc,
+                    };
+                    tmpl = tmpl.text(" (`").capture("cond").text("`)");
+
+                    if !labels.is_empty() {
+                        let mut part_names: SmallVec<[String; 4]> = SmallVec::with_capacity(labels.len());
+                        for i in 0..labels.len() {
+                            part_names.push(format!("p{i}"));
+                        }
+                        let mut parts: SmallVec<[(&str, dark_lang_dil::builder::Loc); 6]> =
+                            smallvec::smallvec![("whole", caller_loc), ("cond", caller_loc)];
+                        let mut label_storage: SmallVec<[(usize, Template, SmallVec<[Value; 2]>); 4]> = SmallVec::new();
+                        let mut summary_count = 0usize;
+                        let append_val = |t: Template, spec: Spec, quoted: bool| -> Template {
+                            if quoted {
+                                t.text("\"").value(spec).text("\"")
+                            } else {
+                                t.value(spec)
+                            }
+                        };
+                        for (i, lbl) in labels.iter().enumerate() {
+                            match lbl {
+                                AssertLabel::Value { loc: l, prefix, val } => {
+                                    let val_ty = this.concrete(core.node(*val).ty);
+                                    let Some(v) = this.lower(lw, b, source, *val)? else { continue };
+                                    let src = lw.source(this.s, l.file);
+                                    let lloc = b.loc_tokens(src, l.start.value() as u32, l.end.value() as u32);
+                                    if let Some((spec, quoted, fvals)) = this.assert_format_value(lw, b, at, val_ty, v)? {
+                                        parts.push((part_names[i].as_str(), lloc));
+                                        if summary_count == 0 {
+                                            tmpl = tmpl.text(" [");
+                                        } else {
+                                            tmpl = tmpl.text(", ");
+                                        }
+                                        tmpl = append_val(tmpl.text(&format!("{prefix} = ")), spec, quoted);
+                                        vals.extend(fvals.iter().copied());
+                                        summary_count += 1;
+                                        let ltmpl = append_val(Template::new().text(&format!("{prefix} = ")), spec, quoted);
+                                        label_storage.push((i, ltmpl, fvals));
                                     }
-                                    tmpl = append_val(tmpl.text(&format!("{prefix} = ")), spec, quoted);
-                                    vals.extend(fvals.iter().copied());
-                                    summary_count += 1;
-                                    let ltmpl = append_val(Template::new().text(&format!("{prefix} = ")), spec, quoted);
-                                    label_storage.push((i, ltmpl, fvals));
+                                }
+                                AssertLabel::Text { loc: l, text } => {
+                                    let src = lw.source(this.s, l.file);
+                                    let lloc = b.loc_tokens(src, l.start.value() as u32, l.end.value() as u32);
+                                    parts.push((part_names[i].as_str(), lloc));
+                                    label_storage.push((i, Template::new().text(text), SmallVec::new()));
                                 }
                             }
-                            AssertLabel::Text { loc: l, text } => {
-                                let src = lw.source(self.s, l.file);
-                                let lloc = b.loc_tokens(src, l.start.value() as u32, l.end.value() as u32);
-                                parts.push((part_names[i].as_str(), lloc));
-                                label_storage.push((i, Template::new().text(text), SmallVec::new()));
+                        }
+                        if summary_count > 0 {
+                            tmpl = tmpl.text("]");
+                        }
+                        if !label_storage.is_empty() {
+                            if let Some((_, eloc)) = exp_loc {
+                                parts.push(("expanded", eloc));
                             }
+                            let table = b.capture_table(&cap_name, &parts);
+                            let tagged_loc = b.loc_tagged(Some(base_loc), table);
+                            let label_refs: SmallVec<[(&str, &Template, &[Value]); 4]> = label_storage
+                                .iter()
+                                .map(|(i, t, vs)| (part_names[*i].as_str(), t, vs.as_slice()))
+                                .collect();
+                            this.last_loc = NodeId::INVALID;
+                            this.last_exp_loc = None;
+                            b.set_loc(Some(tagged_loc));
+                            if let Some(ok_blk) = ok_block {
+                                b.panic(&tmpl, &vals, &label_refs);
+                                b.at(ok_blk);
+                            } else {
+                                b.assert(cond_v, &tmpl, &vals, &label_refs);
+                            }
+                            return Ok(());
                         }
                     }
-                    if summary_count > 0 {
-                        tmpl = tmpl.text("]");
-                    }
-                    if !label_storage.is_empty() {
-                        if let Some((_, eloc)) = exp_loc {
-                            parts.push(("expanded", eloc));
-                        }
-                        let table = b.capture_table(&cap_name, &parts);
-                        let tagged_loc = b.loc_tagged(Some(base_loc), table);
-                        let label_refs: SmallVec<[(&str, &Template, &[Value]); 4]> = label_storage
-                            .iter()
-                            .map(|(i, t, vs)| (part_names[*i].as_str(), t, vs.as_slice()))
-                            .collect();
-                        self.last_loc = NodeId::INVALID;
-                        self.last_exp_loc = None;
-                        b.set_loc(Some(tagged_loc));
-                        if let Some(ok_blk) = ok_block {
-                            b.panic(&tmpl, &vals, &label_refs);
-                            b.at(ok_blk);
-                        } else {
-                            b.assert(cond_v, &tmpl, &vals, &label_refs);
-                        }
-                        return Ok(None);
-                    }
-                }
 
-                let (tagged_loc, exp_note) = if let Some((exp, eloc)) = exp_loc {
-                    let table = b.capture_table(&cap_name, &[("whole", caller_loc), ("cond", caller_loc), ("expanded", eloc)]);
-                    let note = format!(
-                        "condition `{{cond:src}}` was false (expanded at {}:{}:{})",
-                        self.s.expansions.path(),
-                        exp.line,
-                        exp.col
-                    );
-                    (b.loc_tagged(Some(base_loc), table), note)
-                } else {
-                    let table = b.capture_table(&cap_name, &[("whole", caller_loc), ("cond", caller_loc)]);
-                    (b.loc_tagged(Some(base_loc), table), "condition `{cond:src}` was false".to_owned())
+                    let (tagged_loc, exp_note) = if let Some((exp, eloc)) = exp_loc {
+                        let table = b.capture_table(&cap_name, &[("whole", caller_loc), ("cond", caller_loc), ("expanded", eloc)]);
+                        let note = format!(
+                            "condition `{{cond:src}}` was false (expanded at {}:{}:{})",
+                            this.s.expansions.path(),
+                            exp.line,
+                            exp.col
+                        );
+                        (b.loc_tagged(Some(base_loc), table), note)
+                    } else {
+                        let table = b.capture_table(&cap_name, &[("whole", caller_loc), ("cond", caller_loc)]);
+                        (b.loc_tagged(Some(base_loc), table), "condition `{cond:src}` was false".to_owned())
+                    };
+                    let cond_label = Template::parse(&exp_note).unwrap_or_else(|_| Template::new().text("condition was false"));
+                    this.last_loc = NodeId::INVALID;
+                    this.last_exp_loc = None;
+                    b.set_loc(Some(tagged_loc));
+                    if let Some(ok_blk) = ok_block {
+                        b.panic(&tmpl, &vals, &[("cond", &cond_label, &[])]);
+                        b.at(ok_blk);
+                    } else {
+                        b.assert(cond_v, &tmpl, &vals, &[("cond", &cond_label, &[])]);
+                    }
+                    Ok(())
                 };
-                let cond_label = Template::parse(&exp_note).unwrap_or_else(|_| Template::new().text("condition was false"));
-                self.last_loc = NodeId::INVALID;
-                self.last_exp_loc = None;
-                b.set_loc(Some(tagged_loc));
-                if let Some(ok_blk) = ok_block {
-                    b.panic(&tmpl, &vals, &[("cond", &cond_label, &[])]);
-                    b.at(ok_blk);
+                if sink_via_region {
+                    let mut failed = None;
+                    let saved = (self.single_block, self.top);
+                    (self.single_block, self.top) = (false, false);
+                    b.execute_region(&[], |b| {
+                        if let Err(e) = emit_assert_body(self, b, true) {
+                            failed = Some(e);
+                        }
+                        Values::new()
+                    });
+                    (self.single_block, self.top) = saved;
+                    if let Some(e) = failed {
+                        return Err(e);
+                    }
                 } else {
-                    b.assert(cond_v, &tmpl, &vals, &[("cond", &cond_label, &[])]);
+                    emit_assert_body(self, b, sink_trap)?;
                 }
                 Ok(None)
             }
@@ -2140,6 +2173,27 @@ impl<'a> FnCx<'a> {
                 let elem_ir = self
                     .ir(lw, at, node.ty)?
                     .ok_or_else(|| self.not_yet(at, "an array element of no run-time value"))?;
+                let ptr_ty = b.ptr();
+                if let Kind::Int(k) = core.node(*index).kind
+                    && k >= 0
+                {
+                    if k == 0 {
+                        return Ok(base_ptr);
+                    }
+                    if let Ok(k_i32) = i32::try_from(k) {
+                        return b
+                            .op("llvm.getelementptr")
+                            .operand(base_ptr)
+                            .attr("elem_type", Attr::ty(elem_ir))
+                            .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(k_i32).into())]))
+                            .result(ptr_ty)
+                            .build()
+                            .iter()
+                            .next()
+                            .copied()
+                            .ok_or_else(|| self.not_yet(at, "array element GEP"));
+                    }
+                }
                 let idx_val = self
                     .lower(lw, b, source, *index)?
                     .ok_or_else(|| self.not_yet(at, "an index of no run-time value"))?;
@@ -2150,7 +2204,6 @@ impl<'a> FnCx<'a> {
                 } else {
                     b.extui(idx_val, b.i64())
                 };
-                let ptr_ty = b.ptr();
                 b.op("llvm.getelementptr")
                     .operand(base_ptr)
                     .operand(idx_i64)
@@ -2165,11 +2218,27 @@ impl<'a> FnCx<'a> {
             }
             Kind::ArrayElem { base, index } => {
                 let base_ptr = self.expr_ptr(lw, b, source, *base)?;
+                if *index == 0 {
+                    return Ok(base_ptr);
+                }
                 let elem_ir = self
                     .ir(lw, at, node.ty)?
                     .ok_or_else(|| self.not_yet(at, "an array element of no run-time value"))?;
-                let idx_i64 = b.const_int(b.i64(), i128::from(*index));
                 let ptr_ty = b.ptr();
+                if let Ok(idx_i32) = i32::try_from(*index) {
+                    return b
+                        .op("llvm.getelementptr")
+                        .operand(base_ptr)
+                        .attr("elem_type", Attr::ty(elem_ir))
+                        .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(idx_i32).into())]))
+                        .result(ptr_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .ok_or_else(|| self.not_yet(at, "array element GEP"));
+                }
+                let idx_i64 = b.const_int(b.i64(), i128::from(*index));
                 b.op("llvm.getelementptr")
                     .operand(base_ptr)
                     .operand(idx_i64)
@@ -2513,12 +2582,27 @@ impl<'a> FnCx<'a> {
     }
 
     /// GEPs `base_ptr` by a static byte offset `off` (no-op when `off == 0`).
+    /// Emits a 1-operand static `llvm.getelementptr` when `off <= i32::MAX` so DIL's SROA,
+    /// PEA, and memory optimizers recognize constant field offsets directly.
     pub(super) fn gep_byte_offset(&self, b: &mut Builder, at: NodeId, base_ptr: Value, off: u64) -> Result<Value, String> {
         if off == 0 {
             return Ok(base_ptr);
         }
         let ptr_ty = b.ptr();
         let i8_ty = b.i8();
+        if let Ok(off_i32) = i32::try_from(off) {
+            return b
+                .op("llvm.getelementptr")
+                .operand(base_ptr)
+                .result(ptr_ty)
+                .attr("elem_type", Attr::ty(i8_ty))
+                .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(off_i32).into())]))
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "GEP for field place"));
+        }
         let off_val = b.const_index(off as i64);
         b.op("llvm.getelementptr")
             .operand(base_ptr)
@@ -3567,38 +3651,72 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    /// Extracts the raw bit pattern (in a `u128`) of a constant scalar element (int, bool, or IEEE float).
+    fn const_scalar_bits(&self, e_id: CoreId, elem_ty: TypeId, elem_size: u64) -> Option<u128> {
+        use crate::types::ty::FloatFormat;
+        let ty = self.s.types.get(elem_ty);
+        match (ty, &self.core.node(e_id).kind) {
+            (Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }, Kind::Int(v))
+            | (Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }, Kind::Const(CtValue::Int(v))) => {
+                Some(*v as u128)
+            }
+            (Type::Mask { lanes: 1 }, Kind::Bool(v))
+            | (Type::Mask { lanes: 1 }, Kind::Const(CtValue::Bool(v)))
+                if elem_size == 1 =>
+            {
+                Some(u128::from(*v))
+            }
+            (Type::Float { format: FloatFormat::F32, lanes: 1 }, Kind::Const(CtValue::Float(bits)))
+                if elem_size == 4 =>
+            {
+                Some(u128::from((f64::from_bits(*bits) as f32).to_bits()))
+            }
+            (Type::Float { format: FloatFormat::F64, lanes: 1 }, Kind::Const(CtValue::Float(bits)))
+                if elem_size == 8 =>
+            {
+                Some(u128::from(*bits))
+            }
+            (Type::Float { format: format @ (FloatFormat::F32 | FloatFormat::F64), lanes: 1 }, Kind::Real(n)) => {
+                let at = self.tree.token(*n)?;
+                let kind = crate::lower::types::float_kind(*format);
+                let r = self.tokens.value_store.get_real(&self.tokens.get_real_literal(at));
+                let val = dark_lang_dil::vm::num::literal(kind, &r.mantissa, &r.exponent, r.is_decimal)
+                    .and_then(|v| v.float())
+                    .ok()?;
+                match format {
+                    FloatFormat::F32 if elem_size == 4 => Some(u128::from((val as f32).to_bits())),
+                    FloatFormat::F64 if elem_size == 8 => Some(u128::from(val.to_bits())),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// If every element in `items` has the exact same repeated byte value across its full
-    /// representation (`0`, `-1`, uniform `u8`/`i8`/`bool`), returns that byte for `llvm.intr.memset`.
+    /// representation (`0`, `-1`, `+0.0`, uniform `u8`/`i8`/`bool`), returns that byte for `llvm.intr.memset`.
     fn const_array_splat_byte(&self, items: &[CoreId], elem_ty: TypeId, elem_size: u64) -> Option<u8> {
         if elem_size == 0 || elem_size > 16 {
             return None;
         }
         let mut expected: Option<u8> = None;
-        let ty = self.s.types.get(elem_ty);
         for &e_id in items {
-            let byte = match (ty, &self.core.node(e_id).kind) {
-                (Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }, Kind::Int(v)) => {
-                    let raw = *v as u128;
-                    let b0 = (raw & 0xFF) as u8;
-                    let ok = (0..elem_size as usize).all(|k| ((raw >> (k * 8)) & 0xFF) as u8 == b0);
-                    if !ok {
-                        return None;
-                    }
-                    b0
-                }
-                (Type::Mask { lanes: 1 }, Kind::Bool(v)) if elem_size == 1 => u8::from(*v),
-                _ => return None,
-            };
+            let raw = self.const_scalar_bits(e_id, elem_ty, elem_size)?;
+            let b0 = (raw & 0xFF) as u8;
+            let ok = (0..elem_size as usize).all(|k| ((raw >> (k * 8)) & 0xFF) as u8 == b0);
+            if !ok {
+                return None;
+            }
             match expected {
-                None => expected = Some(byte),
-                Some(prev) if prev == byte => {}
+                None => expected = Some(b0),
+                Some(prev) if prev == b0 => {}
                 Some(_) => return None,
             }
         }
         expected
     }
 
-    /// If every element in `items` is a scalar integer/bool constant, packs all elements into a
+    /// If every element in `items` is a scalar integer/bool/float constant, packs all elements into a
     /// target-endian byte buffer for `.rodata` interning + `llvm.intr.memcpy`.
     fn const_array_rodata_bytes(&self, items: &[CoreId], elem_ty: TypeId, elem_size: u64) -> Option<Vec<u8>> {
         if elem_size == 0 || elem_size > 16 {
@@ -3606,16 +3724,9 @@ impl<'a> FnCx<'a> {
         }
         let size = elem_size as usize;
         let little = self.s.build.target.is_little_endian();
-        let ty = self.s.types.get(elem_ty);
         let mut out = vec![0u8; items.len().checked_mul(size)?];
         for (i, &e_id) in items.iter().enumerate() {
-            let raw: u128 = match (ty, &self.core.node(e_id).kind) {
-                (Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }, Kind::Int(v)) => {
-                    *v as u128
-                }
-                (Type::Mask { lanes: 1 }, Kind::Bool(v)) if size == 1 => u128::from(*v),
-                _ => return None,
-            };
+            let raw = self.const_scalar_bits(e_id, elem_ty, elem_size)?;
             let dst = &mut out[i * size..(i + 1) * size];
             for (k, slot) in dst.iter_mut().enumerate() {
                 let shift = if little { k * 8 } else { (size - 1 - k) * 8 };

@@ -228,6 +228,8 @@ fn index_module(ctx: &Context, module: &Module) -> ModuleIndex {
 enum ConstKind {
     ArithConst { value: AttrId, ty: TypeId },
     FuncConst { value: AttrId, ty: TypeId },
+    LlvmZero { ty: TypeId },
+    LlvmAddrOf { global_name: AttrId, ty: TypeId },
 }
 
 fn classify_constant(ctx: &Context, module: &Module, v: ValueId) -> Option<ConstKind> {
@@ -239,6 +241,18 @@ fn classify_constant(ctx: &Context, module: &Module, v: ValueId) -> Option<Const
     }
     let ty = module.value(v).ty;
     let name = module.get_string(data.name);
+    if name == "llvm.mlir.zero" && data.operands.is_empty() {
+        return Some(ConstKind::LlvmZero { ty });
+    }
+    if name == "llvm.mlir.addressof" && data.operands.is_empty() {
+        let gkey = module.attr_key("global_name");
+        let gid = match ctx.get_attr(data.attrs)? {
+            AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == gkey).map(|(_, id)| *id)?,
+            _ => return None,
+        };
+        return matches!(ctx.get_attr(gid)?, AttrValue::SymbolRef(_, _))
+            .then_some(ConstKind::LlvmAddrOf { global_name: gid, ty });
+    }
     let key = module.attr_key("value");
     let val_id = match ctx.get_attr(data.attrs)? {
         AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == key).map(|(_, id)| *id)?,
@@ -345,6 +359,20 @@ fn propagate_constants(ed: &mut Editor<'_>, ctx: &Context) -> u64 {
                 }
                 ConstKind::FuncConst { value, ty } => {
                     ed.create_op_at(ctx, place, "func.constant", &[], &[ty], &[("value", value)], &[])
+                }
+                ConstKind::LlvmZero { ty } => {
+                    ed.create_op_at(ctx, place, "llvm.mlir.zero", &[], &[ty], &[], &[])
+                }
+                ConstKind::LlvmAddrOf { global_name, ty } => {
+                    ed.create_op_at(
+                        ctx,
+                        place,
+                        "llvm.mlir.addressof",
+                        &[],
+                        &[ty],
+                        &[("global_name", global_name)],
+                        &[],
+                    )
                 }
             };
             let new_val = ed.module().op(new_op).results[0].0;

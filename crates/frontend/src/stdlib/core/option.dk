@@ -41,6 +41,7 @@ extend Option($T) {
     /// y: Option(i32) = .none
     /// assert(!y.isSome())
     /// ```
+    @inline(.always)
     isSome :: fn(self) -> bool = match self { .some(_) => true, .none => false }
 
     /// Returns `true` when this option is empty ([`Option.none`]).
@@ -54,6 +55,7 @@ extend Option($T) {
     /// y: Option(i32) = .none
     /// assert(y.isNone())
     /// ```
+    @inline(.always)
     isNone :: fn(self) -> bool = match self { .some(_) => false, .none => true }
 
     /// Returns the contained value, or [`default`] if this option is [`Option.none`].
@@ -67,6 +69,7 @@ extend Option($T) {
     /// assert(present.unwrapOr(0) == 7)
     /// assert(empty.unwrapOr(0) == 0)
     /// ```
+    @inline(.always)
     unwrapOr :: fn(self, default: T) -> T = match self { .some(v) => v, .none => default }
 }
 
@@ -82,6 +85,7 @@ extend $T within $Lo..=$Hi {
     /// assert(a.isSome())
     /// assert(b.isNone())
     /// ```
+    @inline(.always)
     new :: fn(x: Base(T)) -> Option(Self) = if Self.holds(x) {
         .some(unsafe { Self.newUnchecked(x) })
     } else {

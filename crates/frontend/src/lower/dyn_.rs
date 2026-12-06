@@ -90,7 +90,7 @@ impl DynThunk {
             .private()
             .args(&owned_refs)
             .returns(&thunk_returns)
-            .attr("inlinehint", Attr::unit())
+            .attr("alwaysinline", Attr::unit())
             .define(|b, values| {
             let data_ptr = values[0];
             let extra_end = 1 + arg_tys.len();

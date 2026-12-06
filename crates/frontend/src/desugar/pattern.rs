@@ -183,6 +183,21 @@ impl<'a> Desugarer<'a> {
         let (subject, ty) = self.subject(t.child(n, 0), &mut stmts)?;
         let mut tests = Tests::default();
         self.pattern(t.child(n, 1), subject, ty, &mut tests)?;
+        // Fast path: when `x is p` / `x !is p` introduces no bindings, emit the predicate directly
+        // without a redundant 3-block `if cond { true } else { false }` branch.
+        if tests.binds.is_empty() {
+            let cond = self.all(&tests.conds, n);
+            let test = if t.kind(n) == K::Is {
+                cond
+            } else {
+                self.node(Kind::Not(cond), bool_ty, n)
+            };
+            if stmts.is_empty() {
+                return Ok(test);
+            }
+            let stmts = self.push_items(&stmts);
+            return Ok(self.node(Kind::Block { stmts, value: Some(test) }, bool_ty, n));
+        }
         // the bindings are set when it matches: they live in slots read where the test holds
         let mut then = SmallVec::<[CoreId; 4]>::new();
         for &(local, v) in &tests.binds {
