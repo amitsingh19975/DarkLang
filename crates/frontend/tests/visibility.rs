@@ -1094,9 +1094,9 @@ main :: fn() -> i64 {
     assert(Align.fromBytes(0).isNone() && Align.fromBytes(18).isNone())
 
     // 2. Bit intrinsics + fma
-    assert(40u64.trailingZeros() == 3u64)
-    assert(16u32.leadingZeros() == 27u32)
-    assert(0b101101u64.countOnes() == 4u64)
+    assert(40u64.trailingZeros() == 3usize)
+    assert(16u32.leadingZeros() == 27usize)
+    assert(0b101101u64.countOnes() == 4usize)
     assert(0x01020304u32.byteSwap() == 0x04030201u32)
     assert(2.0f64.fma(3.0, 4.0) == 10.0)
 

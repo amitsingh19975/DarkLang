@@ -693,7 +693,7 @@ DIRECT_IR :: #ir(%x = 0x1234u16, !U = u16) -> u16 {
 }
 Buf :: [(16u32).trailingZeros()]u8
 
-helper :: fn(x: u16) -> u16 {
+helper :: fn(x: u16) -> usize {
     y: u16 = x.byteSwap()
     return y.countOnes()
 }

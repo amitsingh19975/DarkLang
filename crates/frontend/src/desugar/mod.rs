@@ -656,7 +656,10 @@ impl<'a> Desugarer<'a> {
 
     #[inline]
     pub(super) fn ident(&self, n: NodeId) -> Option<IdentifierId> {
-        self.tree.token(n).map(|at| self.tokens.get_identifier(at))
+        self.tree
+            .token(n)
+            .filter(|&at| dark_lang_common::lexer::token_buffer::TokenKind::is_identifier(&self.tokens.get_kind(at)))
+            .map(|at| self.tokens.get_identifier(at))
     }
 
     /// `a && b` of two conditions (`b` read only when `a` holds).

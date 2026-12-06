@@ -269,6 +269,9 @@ impl<'a> Checker<'a> {
                 Ok(t) => t,
                 Err(v) => return v,
             };
+            if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Param { .. }) {
+                return Visit::Done(self.s.types.deferred());
+            }
             return match self.tuple_field(ty, field) {
                 Some(Ok(t)) => Visit::Done(t),
                 Some(Err(v)) => v,
@@ -301,9 +304,6 @@ impl<'a> Checker<'a> {
                     Lookup::Found(ids) if ids.len() == 1 => match s.entities.get(ids[0]).kind {
                         EntityKind::Enum => return self.enum_member(ids[0], field, name),
                         EntityKind::Import(Import::Module(m)) => return self.module_member(n, field, m, name),
-                        EntityKind::Struct | EntityKind::Union | EntityKind::Trait => {
-                            return self.unchecked(n, "a member of a type");
-                        }
                         _ => {}
                     },
                     Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
@@ -323,11 +323,14 @@ impl<'a> Checker<'a> {
         if ty == self.s.types.error() {
             return Visit::Error;
         }
-        // Generic enum payload-less variant with explicit type arguments (`Option(i32).none`, `(?i32).none`, `Opt.none`)
-        let is_local_name = t.kind(base) == K::Name
-            && t.token(base).is_some_and(|at| t.local(self.tokens.get_identifier(at), base).is_some());
+        // Static type members: generic enum payload-less variants (`Option(i32).none`, `(?i32).none`) and
+        // extension associated constants (`i32.MIN`, `u8.BITS`, `Self.MAX`, `Point.ORIGIN`).
+        let is_local_var = t.kind(base) == K::Name
+            && t.token(base)
+                .and_then(|at| t.local(self.tokens.get_identifier(at), base))
+                .is_some_and(|decl| t.kind(decl) == K::Var);
         if ty == self.s.types.type_type()
-            && !is_local_name
+            && !is_local_var
             && name != self.s.common.info
             && name != self.s.common.type_field
             && matches!(t.kind(base), K::Call | K::Paren | K::Prefix | K::Binary | K::Name)
@@ -336,10 +339,53 @@ impl<'a> Checker<'a> {
                 Ok(t) => t,
                 Err(v) => return v,
             };
+            if target_ty == self.s.types.deferred()
+                || matches!(self.s.types.get(target_ty), Type::Param { .. } | Type::Dependent { .. })
+            {
+                return Visit::Done(self.s.types.deferred());
+            }
             if let Type::Nominal { entity, .. } = *self.s.types.get(target_ty)
                 && self.s.entities.get(entity).kind == EntityKind::Enum
             {
                 return self.enum_member_ty(target_ty, field, name);
+            }
+            let members = {
+                let mut folder = crate::comptime::fold::Folder::with_caches(self.s, self.stages, self.caches);
+                crate::types::traits::members_of(&mut folder, self.walk.file, target_ty, Some(name))
+            };
+            let members = match members {
+                Ok(m) => m,
+                Err(crate::comptime::fold::Stop::Wait(k)) => return Visit::Wait(k),
+                Err(_) => Vec::new(),
+            };
+            if let Some((m, ext_args)) = members
+                .into_iter()
+                .find(|&(m, _)| self.s.entities.get(m).kind == EntityKind::Constant)
+                && let Some(ext) = self.s.entities.get(m).owner
+            {
+                let res = {
+                    let mut folder = crate::comptime::fold::Folder::with_caches(self.s, self.stages, self.caches);
+                    folder.eval_ext_constant_typed(m, ext, target_ty, &ext_args)
+                };
+                match res {
+                    Ok((_val, Some(const_ty))) => return Visit::Done(const_ty),
+                    Ok((val, None)) => {
+                        let inferred = match val {
+                            CtValue::Type(_) => Ok(self.s.types.type_type()),
+                            CtValue::Bool(_) => self.default_type(super::DefaultType::Bool),
+                            CtValue::Float(_) | CtValue::Float128(_) => self.default_type(super::DefaultType::Float),
+                            CtValue::Int(_) => Ok(self.s.types.intern(Type::Int { bits: 64, lanes: 1, signed: true })),
+                            CtValue::Bytes(_) => self.default_type(super::DefaultType::String),
+                            _ => Ok(self.s.types.deferred()),
+                        };
+                        return match inferred {
+                            Ok(t) => Visit::Done(t),
+                            Err(v) => v,
+                        };
+                    }
+                    Err(crate::comptime::fold::Stop::Wait(k)) => return Visit::Wait(k),
+                    Err(_) => return Visit::Error,
+                }
             }
         }
         // Own fields come first (`p.x`, or `self.raw` in `Ptr`'s methods): return immediately on hit (one lookup, no auto_deref).

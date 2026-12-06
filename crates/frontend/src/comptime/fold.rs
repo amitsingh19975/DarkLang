@@ -148,6 +148,7 @@ impl Env {
 #[derive(Default)]
 pub struct CallMemo {
     results: ConcurrentMap<(EntityId, SmallVec<[CtValue; 4]>), CtValue>,
+    const_tys: ConcurrentMap<(EntityId, SmallVec<[CtValue; 4]>), TypeId>,
 }
 
 pub struct Folder<'a> {
@@ -372,8 +373,9 @@ impl<'a> Folder<'a> {
             }
             K::Member => {
                 let base = self.fold(env, tree.child(n, 0))?;
+                let base_ty = self.last_expr_ty;
                 let (name, _) = self.ident(env.file, tree.child(n, 1));
-                self.member(env, n, base, name)
+                self.member_with_ty(env, n, base, base_ty, name)
             }
             K::Call => self.call(env, n),
             K::FnType => self.fn_type(env, n, 0, 1),
@@ -643,6 +645,17 @@ impl<'a> Folder<'a> {
 
     /// `base.name`: a path in `builtin`, a module's name, an enum's variant.
     fn member(&mut self, env: &Env, n: NodeId, base: CtValue, name: IdentifierId) -> Result<CtValue, Stop> {
+        self.member_with_ty(env, n, base, None, name)
+    }
+
+    fn member_with_ty(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        base: CtValue,
+        base_ty: Option<TypeId>,
+        name: IdentifierId,
+    ) -> Result<CtValue, Stop> {
         // `.Type`: the compiler's member of every value, its type (frontend-syntax.md section 19)
         if let CtValue::Typed(t) = base {
             if name == self.s.common.type_field {
@@ -654,8 +667,26 @@ impl<'a> Folder<'a> {
             return Ok(v);
         }
         if let CtValue::Record(fields) = &base {
+            let field_ty = if let Some(bt) = base_ty
+                && let Type::Nominal { entity, args } = self.s.types.get(bt)
+            {
+                let (entity, args) = (*entity, args.clone());
+                if let Header::Record(h) = self.header(entity)? {
+                    h.fields
+                        .iter()
+                        .find(|f| f.name == name)
+                        .map(|f| crate::types::subst::subst(self.s, f.ty, entity, &args))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             return match fields.iter().find(|(f, _)| *f == name) {
-                Some((_, v)) => Ok(v.clone()),
+                Some((_, v)) => {
+                    self.last_expr_ty = field_ty;
+                    Ok(v.clone())
+                }
                 None => {
                     let name = self.text(name);
                     self.fail(env, n, Problem::UnknownName { name: format!(".{name}"), suggestion: None })
@@ -1191,6 +1222,20 @@ impl<'a> Folder<'a> {
         target_ty: TypeId,
         ext_args: &[CtValue],
     ) -> Result<CtValue, Stop> {
+        let (val, ty) = self.eval_ext_constant_typed(m, ext, target_ty, ext_args)?;
+        self.last_expr_ty = ty;
+        Ok(val)
+    }
+
+    /// Evaluates an associated constant on a (generic or concrete) extension, returning both its [`CtValue`] and
+    /// its inferred [`TypeId`] (when known).
+    pub(crate) fn eval_ext_constant_typed(
+        &mut self,
+        m: EntityId,
+        ext: EntityId,
+        target_ty: TypeId,
+        ext_args: &[CtValue],
+    ) -> Result<(CtValue, Option<TypeId>), Stop> {
         let ext_bindings = self.ext_bindings_for(ext, target_ty, ext_args)?;
         let mut key_vals: SmallVec<[CtValue; 4]> = SmallVec::with_capacity(ext_bindings.len());
         for (_, v) in &ext_bindings {
@@ -1201,14 +1246,16 @@ impl<'a> Folder<'a> {
         if let Some(caches) = self.caches.as_deref()
             && let Some(v) = caches.memo.get(&key)
         {
-            return Ok(v.clone());
+            let ty = self.s.memo.const_tys.get(&key).map(|r| *r);
+            return Ok((v.clone(), ty));
         }
         if let Some(v) = self.s.memo.results.get(&key) {
             let v = v.clone();
+            let ty = self.s.memo.const_tys.get(&key).map(|r| *r);
             if let Some(caches) = self.caches.as_deref_mut() {
                 caches.memo.insert(key, v.clone());
             }
-            return Ok(v);
+            return Ok((v, ty));
         }
         let m_ent = *self.s.entities.get(m);
         let rhs = self.tree(m_ent.file).child(m_ent.node, 3);
@@ -1217,11 +1264,15 @@ impl<'a> Folder<'a> {
             inner.bind(name, val);
         }
         let v = self.fold(&inner, rhs)?;
+        let ty = self.last_expr_ty;
         self.s.memo.results.insert(key.clone(), v.clone());
+        if let Some(ty) = ty {
+            self.s.memo.const_tys.insert(key.clone(), ty);
+        }
         if let Some(caches) = self.caches.as_deref_mut() {
             caches.memo.insert(key, v.clone());
         }
-        Ok(v)
+        Ok((v, ty))
     }
 
     /// Evaluates a static extension method call (`T.minValue()`, `T.bits()`, `Box(i32).defaultVal()`)
@@ -1581,15 +1632,25 @@ impl<'a> Folder<'a> {
                 (f, SmallVec::new())
             };
             if memoize {
+                let concrete_ret = h.result.filter(|&r| {
+                    !matches!(self.s.types.get(r), Type::Param { .. } | Type::Dependent { .. } | Type::Deferred | Type::Error)
+                        && !self.s.types.has_param(r)
+                });
                 if let Some(caches) = self.caches.as_deref()
                     && let Some(v) = caches.memo.get(&key)
                 {
+                    if let Some(rt) = concrete_ret {
+                        self.last_expr_ty = Some(rt);
+                    }
                     return Ok(v.clone());
                 }
                 if let Some(v) = self.s.memo.results.get(&key) {
                     let v = v.clone();
                     if let Some(caches) = self.caches.as_deref_mut() {
                         caches.memo.insert(key, v.clone());
+                    }
+                    if let Some(rt) = concrete_ret {
+                        self.last_expr_ty = Some(rt);
                     }
                     return Ok(v);
                 }
@@ -2104,6 +2165,12 @@ impl<'a> Folder<'a> {
                 let resolved = self.variant(env, n, ty, name)?;
                 let eq = resolved == Some(CtValue::Variant { ty, index });
                 (CtValue::Bool(if op.as_ref() == "==" { eq } else { !eq }), bool_ty())
+            }
+            ("==", a, b) | ("!=", a, b)
+                if matches!(a, CtValue::Typed(_) | CtValue::Param { .. })
+                    || matches!(b, CtValue::Typed(_) | CtValue::Param { .. }) =>
+            {
+                return self.fail(env, n, Problem::NeedsVm);
             }
             ("==", a, b) => (CtValue::Bool(a == b), bool_ty()),
             ("!=", a, b) => (CtValue::Bool(a != b), bool_ty()),

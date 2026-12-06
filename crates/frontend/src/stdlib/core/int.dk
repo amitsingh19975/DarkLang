@@ -5,8 +5,9 @@
 
 builtin :: use @compiler(builtin)
 use .base
-use .build.{ info }
+use .build.{ info, target }
 use .ops
+use .option.{ Option }
 use.syntax .syntax
 
 /// Signedness of an integer type family.
@@ -95,6 +96,34 @@ highOf :: fn($T: Integer) -> Base(T) = builtin.integer.high(T)
 
 /// Strips any `within` range restriction from integer type [`T`], returning its base integer type.
 Base :: fn(T: type) -> type = builtin.integer.base(T)
+
+/// Returns the unsigned integer type with the same bit width and lane count as [`T`]
+/// (`isize -> usize`, `i32 -> u32`, `i8x16 -> u8x16`).
+UnsignedOf :: fn($T: Integer) -> type {
+    #if Base(T) == isize || Base(T) == usize {
+        return usize
+    } else {
+        return UInt(intSpec(T).bits, intSpec(T).lanes)
+    }
+}
+
+// ---- associated constants ----
+
+extend $T where Integer(T) {
+    /// Minimum representable value of this integer type (respects `within` range bounds).
+    MIN :: lowOf(Self)
+    /// Maximum representable value of this integer type (respects `within` range bounds).
+    MAX :: highOf(Self)
+    /// Bit width of each lane.
+    BITS :: intSpec(Self).bits
+    /// `true` for signed integer types, `false` for unsigned.
+    IS_SIGNED :: intSpec(Self).signed
+}
+
+extend $T where Integer(T) && intSpec(T).bits % 8 == 0 {
+    /// Byte width of each lane (available when bit width is a multiple of 8).
+    BYTES :: intSpec(Self).bits / 8
+}
 
 // making a value of a restricted type, testing membership, and getting the number back
 extend $T within $Lo..=$Hi {
@@ -190,8 +219,138 @@ extend $T where Unsigned(T) {
     }
 }
 
-extend $T where Integer(T) {
-    /// Counts the number of trailing zero bits in each lane (returns bit width if zero).
+// ---- bit manipulation ----
+
+extend $T where Integer(T) && intSpec(T).lanes == 1 {
+    /// Counts the number of trailing zero bits (returns `T.BITS` if zero).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(40u64.trailingZeros() == 3)
+    /// assert(0u8.trailingZeros() == 8)
+    /// ```
+    @inline
+    trailingZeros :: fn(self) -> usize {
+        return #ir(!U = Base(T), !I = usize) {
+            %c = math.cttz %self : U
+            %r = gen.cast %c {unsigned} : U to I
+            scf.yield %r : I
+        }
+    }
+
+    /// Counts the number of leading zero bits (returns `T.BITS` if zero).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(16u32.leadingZeros() == 27)
+    /// assert(0u8.leadingZeros() == 8)
+    /// ```
+    @inline
+    leadingZeros :: fn(self) -> usize {
+        return #ir(!U = Base(T), !I = usize) {
+            %c = math.ctlz %self : U
+            %r = gen.cast %c {unsigned} : U to I
+            scf.yield %r : I
+        }
+    }
+
+    /// Counts the number of set `1` bits (population count).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(0b101101u64.countOnes() == 4)
+    /// ```
+    @inline
+    countOnes :: fn(self) -> usize {
+        return #ir(!U = Base(T), !I = usize) {
+            %c = math.ctpop %self : U
+            %r = gen.cast %c {unsigned} : U to I
+            scf.yield %r : I
+        }
+    }
+
+    /// Counts the number of unset `0` bits.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(0b10110000u8.countZeros() == 5)
+    /// ```
+    @inline
+    countZeros :: fn(self) -> usize = (~self).countOnes()
+
+    /// Counts the number of leading `1` bits.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(0b11100000u8.leadingOnes() == 3)
+    /// ```
+    @inline
+    leadingOnes :: fn(self) -> usize = (~self).leadingZeros()
+
+    /// Counts the number of trailing `1` bits.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(0b00000111u8.trailingOnes() == 3)
+    /// ```
+    @inline
+    trailingOnes :: fn(self) -> usize = (~self).trailingZeros()
+
+    /// Rotates bits left by `n` positions (modulo bit width).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(0b10000001u8.rotateLeft(1) == 0b00000011u8)
+    /// ```
+    @inline
+    rotateLeft :: fn(self, n: usize) -> Base(T) {
+        s := n % intSpec(T).bits
+        if s == 0 {
+            return self.to(Base(T))
+        }
+        ls := s.wrapTo(Base(T))
+        rs := (intSpec(T).bits - s).wrapTo(Base(T))
+        return #ir(!U = Base(T), %ls = ls, %rs = rs) {
+            %hi = arith.shli %self, %ls : U
+            %lo = arith.shrui %self, %rs : U
+            %r = arith.ori %hi, %lo : U
+            scf.yield %r : U
+        }
+    }
+
+    /// Rotates bits right by `n` positions (modulo bit width).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(0b10000001u8.rotateRight(1) == 0b11000000u8)
+    /// ```
+    @inline
+    rotateRight :: fn(self, n: usize) -> Base(T) {
+        s := n % intSpec(T).bits
+        if s == 0 {
+            return self.to(Base(T))
+        }
+        rs := s.wrapTo(Base(T))
+        ls := (intSpec(T).bits - s).wrapTo(Base(T))
+        return #ir(!U = Base(T), %ls = ls, %rs = rs) {
+            %lo = arith.shrui %self, %rs : U
+            %hi = arith.shli %self, %ls : U
+            %r = arith.ori %hi, %lo : U
+            scf.yield %r : U
+        }
+    }
+}
+
+extend $T where Integer(T) && intSpec(T).lanes > 1 {
+    /// Counts the number of trailing zero bits in each SIMD lane (returns bit width if zero).
     @inline
     trailingZeros :: fn(self) -> Base(T) {
         return #ir(!U = Base(T)) {
@@ -200,7 +359,7 @@ extend $T where Integer(T) {
         }
     }
 
-    /// Counts the number of leading zero bits in each lane (returns bit width if zero).
+    /// Counts the number of leading zero bits in each SIMD lane (returns bit width if zero).
     @inline
     leadingZeros :: fn(self) -> Base(T) {
         return #ir(!U = Base(T)) {
@@ -209,7 +368,7 @@ extend $T where Integer(T) {
         }
     }
 
-    /// Counts the number of set `1` bits (population count) in each lane.
+    /// Counts the number of set `1` bits (population count) in each SIMD lane.
     @inline
     countOnes :: fn(self) -> Base(T) {
         return #ir(!U = Base(T)) {
@@ -218,12 +377,1208 @@ extend $T where Integer(T) {
         }
     }
 
+    /// Counts the number of unset `0` bits in each SIMD lane.
+    @inline
+    countZeros :: fn(self) -> Base(T) = (~self).countOnes()
+
+    /// Counts the number of leading `1` bits in each SIMD lane.
+    @inline
+    leadingOnes :: fn(self) -> Base(T) = (~self).leadingZeros()
+
+    /// Counts the number of trailing `1` bits in each SIMD lane.
+    @inline
+    trailingOnes :: fn(self) -> Base(T) = (~self).trailingZeros()
+}
+
+extend $T where Integer(T) {
     /// Reverses the byte order of each lane (width must be a multiple of 8 bits).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(0x01020304u32.byteSwap() == 0x04030201u32)
+    /// ```
     @inline
     byteSwap :: fn(self) -> Base(T) where intSpec(T).bits % 8 == 0 {
         return #ir(!U = Base(T)) {
             %r = math.bswap %self : U
             scf.yield %r : U
+        }
+    }
+
+    /// Reverses the order of bits in each lane.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(0b10110000u8.reverseBits() == 0b00001101u8)
+    /// ```
+    @inline
+    reverseBits :: fn(self) -> Base(T) {
+        #if (intSpec(T).bits == 8 || intSpec(T).bits == 16 || intSpec(T).bits == 32 || intSpec(T).bits == 64 || intSpec(T).bits == 128) {
+            #if Base(T) == isize || Base(T) == usize {
+                fixed := self.wrapTo(UInt(intSpec(T).bits))
+                rev := #ir(!U = UInt(intSpec(T).bits), %x = fixed) -> UInt(intSpec(T).bits) {
+                    %r = llvm.intr.bitreverse %x : U
+                    scf.yield %r : U
+                }
+                return rev.wrapTo(Base(T))
+            } else {
+                return #ir(!U = Base(T)) {
+                    %r = llvm.intr.bitreverse %self : U
+                    scf.yield %r : U
+                }
+            }
+        } else {
+            #if intSpec(T).lanes == 1 {
+                x := self.wrapTo(UnsignedOf(T))
+                acc: UnsignedOf(T) = 0
+                i: usize = 0
+                bits := intSpec(T).bits
+                while i < bits {
+                    acc = (acc << 1) | (x & 1)
+                    x = x >> 1
+                    i = i + 1
+                }
+                return acc.wrapTo(Base(T))
+            } else {
+                return #ir(!U = Base(T)) {
+                    %r = llvm.intr.bitreverse %self : U
+                    scf.yield %r : U
+                }
+            }
+        }
+    }
+}
+
+// ---- endianness ----
+
+extend $T where Integer(T) && intSpec(T).bits % 8 == 0 {
+    /// Converts this integer from host byte order to big-endian byte order.
+    @inline
+    toBe :: fn(self) -> Base(T) {
+        #if intSpec(T).bits == 8 || !target().isLittleEndian() {
+            return self.to(Base(T))
+        } else {
+            return self.byteSwap()
+        }
+    }
+
+    /// Converts a big-endian integer into host byte order.
+    @inline
+    fromBe :: fn(x: Base(T)) -> Base(T) {
+        #if intSpec(T).bits == 8 || !target().isLittleEndian() {
+            return x
+        } else {
+            return x.byteSwap()
+        }
+    }
+
+    /// Converts this integer from host byte order to little-endian byte order.
+    @inline
+    toLe :: fn(self) -> Base(T) {
+        #if intSpec(T).bits == 8 || target().isLittleEndian() {
+            return self.to(Base(T))
+        } else {
+            return self.byteSwap()
+        }
+    }
+
+    /// Converts a little-endian integer into host byte order.
+    @inline
+    fromLe :: fn(x: Base(T)) -> Base(T) {
+        #if intSpec(T).bits == 8 || target().isLittleEndian() {
+            return x
+        } else {
+            return x.byteSwap()
+        }
+    }
+}
+
+// ---- comparison, range, midpoint, sign, and absolute value ----
+
+extend $T where Signed(T) {
+    /// Returns the smaller of `self` and `other` (lane-wise for SIMD vectors).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert((-5i32).min(3) == -5)
+    /// ```
+    @inline
+    min :: fn(self, other: Base(T)) -> Base(T) {
+        return #ir(!U = Base(T)) {
+            %r = arith.minsi %self, %other : U
+            scf.yield %r : U
+        }
+    }
+
+    /// Returns the larger of `self` and `other` (lane-wise for SIMD vectors).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert((-5i32).max(3) == 3)
+    /// ```
+    @inline
+    max :: fn(self, other: Base(T)) -> Base(T) {
+        return #ir(!U = Base(T)) {
+            %r = arith.maxsi %self, %other : U
+            scf.yield %r : U
+        }
+    }
+
+    /// Clamps `self` to `[lo, hi]`. Traps in debug/test builds if `lo > hi`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert((-10i32).clamp(-5, 5) == -5)
+    /// assert(20i32.clamp(-5, 5) == 5)
+    /// ```
+    @inline
+    clamp :: fn(self, lo: Base(T), hi: Base(T)) -> Base(T) where intSpec(T).lanes == 1 {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+            return #ir(!U = Base(T)) {
+                %ok = arith.cmpi sle, %lo, %hi : U
+                cf.assert %ok, "clamp requires lo <= hi"
+                %a = arith.maxsi %self, %lo : U
+                %r = arith.minsi %a, %hi : U
+                scf.yield %r : U
+            }
+        } else {
+            return #ir(!U = Base(T)) {
+                %a = arith.maxsi %self, %lo : U
+                %r = arith.minsi %a, %hi : U
+                scf.yield %r : U
+            }
+        }
+    }
+
+    /// Computes the exact unsigned distance `|self - other|` without overflow.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert((-128i8).absDiff(127) == 255u8)
+    /// ```
+    @inline
+    absDiff :: fn(self, other: Base(T)) -> UnsignedOf(T) {
+        return #ir(!U = Base(T)) {
+            %hi = arith.maxsi %self, %other : U
+            %lo = arith.minsi %self, %other : U
+            %r = arith.subi %hi, %lo : U
+            scf.yield %r : U
+        }
+    }
+
+    /// Computes the overflow-free midpoint of `self` and `other`, rounded toward zero.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(100i8.midpoint(120) == 110)
+    /// assert((-1i32).midpoint(0) == 0)
+    /// ```
+    @inline
+    midpoint :: fn(self, other: Base(T)) -> Base(T) {
+        return #ir(!U = Base(T)) {
+            %zero = arith.constant 0 : U
+            %one = arith.constant 1 : U
+            %x = arith.xori %self, %other : U
+            %a = arith.andi %self, %other : U
+            %half = arith.shrsi %x, %one : U
+            %floor = arith.addi %a, %half : U
+            %odd_bit = arith.andi %x, %one : U
+            %is_odd = arith.cmpi ne, %odd_bit, %zero : U
+            %is_neg = arith.cmpi slt, %floor, %zero : U
+            %bump = arith.andi %is_odd, %is_neg : i1
+            %inc = arith.addi %floor, %one : U
+            %r = arith.select %bump, %inc, %floor : U
+            scf.yield %r : U
+        }
+    }
+
+    /// Checked absolute value; traps on `MIN` in debug/test builds.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert((-42i32).abs() == 42)
+    /// ```
+    @inline
+    abs :: fn(self) -> Base(T) {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+            return #ir(!U = Base(T), %bm1 = (intSpec(T).bits - 1).wrapTo(Base(T))) {
+                %one = arith.constant 1 : U
+                %min = arith.shli %one, %bm1 : U
+                %ok = arith.cmpi ne, %self, %min : U
+                cf.assert %ok, "attempt to compute abs with overflow"
+                %r = math.absi %self : U
+                scf.yield %r : U
+            }
+        } else {
+            return #ir(!U = Base(T)) {
+                %r = math.absi %self : U
+                scf.yield %r : U
+            }
+        }
+    }
+
+    /// Wrapping absolute value (`MIN.wrappingAbs() == MIN`).
+    @inline
+    wrappingAbs :: fn(self) -> Base(T) {
+        return #ir(!U = Base(T)) {
+            %r = math.absi %self : U
+            scf.yield %r : U
+        }
+    }
+
+    /// Saturating absolute value (`MIN.saturatingAbs() == MAX`).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert((-128i8).saturatingAbs() == 127)
+    /// ```
+    @inline
+    saturatingAbs :: fn(self) -> Base(T) {
+        return #ir(!U = Base(T), %bm1 = (intSpec(T).bits - 1).wrapTo(Base(T))) {
+            %one = arith.constant 1 : U
+            %ones = arith.constant -1 : U
+            %min = arith.shli %one, %bm1 : U
+            %max = arith.xori %min, %ones : U
+            %is_min = arith.cmpi eq, %self, %min : U
+            %a = math.absi %self : U
+            %r = arith.select %is_min, %max, %a : U
+            scf.yield %r : U
+        }
+    }
+
+    /// Checked absolute value, returning `.none` on `MIN`.
+    @inline
+    checkedAbs :: fn(self) -> Option(Base(T)) where intSpec(T).lanes == 1 {
+        if self == lowOf(Base(T)) {
+            return .none
+        }
+        return .some(self.wrappingAbs())
+    }
+
+    /// Lossless absolute value as the matching unsigned integer type (`(-128i8).unsignedAbs() == 128u8`).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert((-128i8).unsignedAbs() == 128u8)
+    /// ```
+    @inline
+    unsignedAbs :: fn(self) -> UnsignedOf(T) {
+        return #ir(!U = Base(T)) {
+            %r = math.absi %self : U
+            scf.yield %r : U
+        }
+    }
+
+    /// Returns `-1` if negative, `0` if zero, or `1` if positive.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert((-42i32).signum() == -1)
+    /// assert(0i32.signum() == 0)
+    /// assert(42i32.signum() == 1)
+    /// ```
+    @inline
+    signum :: fn(self) -> Base(T) where intSpec(T).bits >= 2 {
+        return #ir(!U = Base(T)) {
+            %zero = arith.constant 0 : U
+            %one = arith.constant 1 : U
+            %neg1 = arith.constant -1 : U
+            %gt = arith.cmpi sgt, %self, %zero : U
+            %lt = arith.cmpi slt, %self, %zero : U
+            %pos = arith.select %gt, %one, %zero : U
+            %r = arith.select %lt, %neg1, %pos : U
+            scf.yield %r : U
+        }
+    }
+
+    /// Returns `true` iff `self > 0`.
+    @inline
+    isPositive :: fn(self) -> bool where intSpec(T).lanes == 1 = self > 0
+
+    /// Returns `true` iff `self < 0`.
+    @inline
+    isNegative :: fn(self) -> bool where intSpec(T).lanes == 1 = self < 0
+}
+
+extend $T where Unsigned(T) {
+    /// Returns the smaller of `self` and `other` (lane-wise for SIMD vectors).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(10u32.min(3) == 3)
+    /// ```
+    @inline
+    min :: fn(self, other: Base(T)) -> Base(T) {
+        return #ir(!U = Base(T)) {
+            %r = arith.minui %self, %other : U
+            scf.yield %r : U
+        }
+    }
+
+    /// Returns the larger of `self` and `other` (lane-wise for SIMD vectors).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(10u32.max(3) == 10)
+    /// ```
+    @inline
+    max :: fn(self, other: Base(T)) -> Base(T) {
+        return #ir(!U = Base(T)) {
+            %r = arith.maxui %self, %other : U
+            scf.yield %r : U
+        }
+    }
+
+    /// Clamps `self` to `[lo, hi]`. Traps in debug/test builds if `lo > hi`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(2u32.clamp(5, 10) == 5)
+    /// assert(20u32.clamp(5, 10) == 10)
+    /// ```
+    @inline
+    clamp :: fn(self, lo: Base(T), hi: Base(T)) -> Base(T) where intSpec(T).lanes == 1 {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+            return #ir(!U = Base(T)) {
+                %ok = arith.cmpi ule, %lo, %hi : U
+                cf.assert %ok, "clamp requires lo <= hi"
+                %a = arith.maxui %self, %lo : U
+                %r = arith.minui %a, %hi : U
+                scf.yield %r : U
+            }
+        } else {
+            return #ir(!U = Base(T)) {
+                %a = arith.maxui %self, %lo : U
+                %r = arith.minui %a, %hi : U
+                scf.yield %r : U
+            }
+        }
+    }
+
+    /// Computes the exact distance `|self - other|` without underflow.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(5u8.absDiff(200) == 195u8)
+    /// ```
+    @inline
+    absDiff :: fn(self, other: Base(T)) -> Base(T) {
+        return #ir(!U = Base(T)) {
+            %hi = arith.maxui %self, %other : U
+            %lo = arith.minui %self, %other : U
+            %r = arith.subi %hi, %lo : U
+            scf.yield %r : U
+        }
+    }
+
+    /// Computes the overflow-free floor midpoint `floor((self + other) / 2)`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(200u8.midpoint(250) == 225)
+    /// ```
+    @inline
+    midpoint :: fn(self, other: Base(T)) -> Base(T) {
+        return #ir(!U = Base(T)) {
+            %one = arith.constant 1 : U
+            %x = arith.xori %self, %other : U
+            %a = arith.andi %self, %other : U
+            %half = arith.shrui %x, %one : U
+            %r = arith.addi %a, %half : U
+            scf.yield %r : U
+        }
+    }
+}
+
+// ---- powers of two, alignment, division, logs, and powers ----
+
+extend $T where Unsigned(T) && intSpec(T).lanes == 1 {
+    /// Returns `true` iff `self` is a power of two (`1, 2, 4, 8, ...`).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(16u32.isPowerOfTwo())
+    /// assert(!0u32.isPowerOfTwo())
+    /// assert(!6u32.isPowerOfTwo())
+    /// ```
+    @inline
+    isPowerOfTwo :: fn(self) -> bool = self != 0 && (self & (self - 1)) == 0
+
+    /// Returns the smallest power of two `>= self`, or `.none` on overflow.
+    @inline
+    checkedNextPowerOfTwo :: fn(self) -> Option(Base(T)) {
+        if self <= 1 {
+            return .some(1)
+        }
+        lz := (self -% 1).leadingZeros()
+        if lz == 0 {
+            return .none
+        }
+        one: Base(T) = 1
+        shift := (intSpec(T).bits - lz).wrapTo(Base(T))
+        return .some(one << shift)
+    }
+
+    /// Returns the smallest power of two `>= self`; traps on overflow in debug/test builds.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(5u32.nextPowerOfTwo() == 8)
+    /// assert(8u32.nextPowerOfTwo() == 8)
+    /// ```
+    @inline
+    nextPowerOfTwo :: fn(self) -> Base(T) {
+        if self <= 1 {
+            return 1
+        }
+        lz := (self -% 1).leadingZeros()
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+            #ir(%ok = lz != 0) -> () {
+                cf.assert %ok, "nextPowerOfTwo overflow"
+            }
+        }
+        if lz == 0 {
+            return 0
+        }
+        one: Base(T) = 1
+        shift := (intSpec(T).bits - lz).wrapTo(Base(T))
+        return one << shift
+    }
+
+    /// Ceiling integer division `ceil(self / rhs)` without intermediate overflow.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(7u32.divCeil(3) == 3)
+    /// assert(6u32.divCeil(3) == 2)
+    /// ```
+    @inline
+    divCeil :: fn(self, rhs: Base(T)) -> Base(T) {
+        q := self / rhs
+        r := self % rhs
+        if r > 0 {
+            return q +% 1
+        }
+        return q
+    }
+
+    /// Returns `true` iff `self` is an exact multiple of `rhs` (returns `self == 0` when `rhs == 0`).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(12u32.isMultipleOf(4))
+    /// assert(!12u32.isMultipleOf(0))
+    /// assert(0u32.isMultipleOf(0))
+    /// ```
+    @inline
+    isMultipleOf :: fn(self, rhs: Base(T)) -> bool {
+        if rhs == 0 {
+            return self == 0
+        }
+        return (self % rhs) == 0
+    }
+
+    /// Returns the smallest multiple of `rhs` that is `>= self`, or `.none` if `rhs == 0` or on overflow.
+    @inline
+    checkedNextMultipleOf :: fn(self, rhs: Base(T)) -> Option(Base(T)) {
+        if rhs == 0 {
+            return .none
+        }
+        rem := self % rhs
+        if rem == 0 {
+            return .some(self.to(Base(T)))
+        }
+        return self.checkedAdd(rhs -% rem)
+    }
+
+    /// Returns the smallest multiple of `rhs` that is `>= self`; traps on `rhs == 0` or overflow.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(17u32.nextMultipleOf(8) == 24)
+    /// assert(16u32.nextMultipleOf(8) == 16)
+    /// ```
+    @inline
+    nextMultipleOf :: fn(self, rhs: Base(T)) -> Base(T) {
+        rem := self % rhs
+        if rem == 0 {
+            return self.to(Base(T))
+        }
+        return self + (rhs -% rem)
+    }
+
+    /// Base-2 logarithm rounded down, or `.none` if `self == 0`.
+    @inline
+    checkedIlog2 :: fn(self) -> Option(usize) {
+        if self == 0 {
+            return .none
+        }
+        return .some((intSpec(T).bits - 1) - self.leadingZeros())
+    }
+
+    /// Base-2 logarithm rounded down; traps if `self == 0` in debug/test builds.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(1u32.ilog2() == 0)
+    /// assert(16u32.ilog2() == 4)
+    /// assert(31u32.ilog2() == 4)
+    /// ```
+    @inline
+    ilog2 :: fn(self) -> usize {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+            #ir(%ok = self != 0) -> () {
+                cf.assert %ok, "ilog2 of zero"
+            }
+        }
+        return (intSpec(T).bits - 1) - self.leadingZeros()
+    }
+}
+
+extend $T where Signed(T) && intSpec(T).lanes == 1 {
+    /// Base-2 logarithm rounded down, or `.none` if `self <= 0`.
+    @inline
+    checkedIlog2 :: fn(self) -> Option(usize) {
+        if self <= 0 {
+            return .none
+        }
+        return .some((intSpec(T).bits - 1) - self.leadingZeros())
+    }
+
+    /// Base-2 logarithm rounded down; traps if `self <= 0` in debug/test builds.
+    @inline
+    ilog2 :: fn(self) -> usize {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+            #ir(%ok = self > 0) -> () {
+                cf.assert %ok, "ilog2 of non-positive integer"
+            }
+        }
+        return (intSpec(T).bits - 1) - self.leadingZeros()
+    }
+
+    /// Euclidean division (remainder is always non-negative).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert((-7i32).divEuclid(4) == -2)
+    /// assert((-7i32).divEuclid(-4) == 2)
+    /// ```
+    @inline
+    divEuclid :: fn(self, rhs: Base(T)) -> Base(T) {
+        q := self / rhs
+        r := self % rhs
+        if r < 0 {
+            if rhs > 0 {
+                return q - 1
+            } else {
+                return q + 1
+            }
+        }
+        return q
+    }
+
+    /// Euclidean remainder (always in `0 .. |rhs|`).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert((-7i32).remEuclid(4) == 1)
+    /// assert((-7i32).remEuclid(-4) == 1)
+    /// ```
+    @inline
+    remEuclid :: fn(self, rhs: Base(T)) -> Base(T) {
+        r := self % rhs
+        if r < 0 {
+            if rhs > 0 {
+                return r + rhs
+            } else {
+                return r - rhs
+            }
+        }
+        return r
+    }
+
+    /// Flooring integer division (rounds toward negative infinity).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert((-7i32).divFloor(4) == -2)
+    /// assert(7i32.divFloor(-4) == -2)
+    /// ```
+    @inline
+    divFloor :: fn(self, rhs: Base(T)) -> Base(T) {
+        q := self / rhs
+        r := self % rhs
+        if (r > 0 && rhs < 0) || (r < 0 && rhs > 0) {
+            return q - 1
+        }
+        return q
+    }
+
+    /// Ceiling integer division (rounds toward positive infinity).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(7i32.divCeil(4) == 2)
+    /// assert((-7i32).divCeil(4) == -1)
+    /// ```
+    @inline
+    divCeil :: fn(self, rhs: Base(T)) -> Base(T) {
+        q := self / rhs
+        r := self % rhs
+        if (r > 0 && rhs > 0) || (r < 0 && rhs < 0) {
+            return q + 1
+        }
+        return q
+    }
+}
+
+extend $T where Integer(T) && intSpec(T).lanes == 1 {
+    /// Wrapping exponentiation `self^exp`.
+    @inline
+    wrappingPow :: fn(self, exp: u32) -> Base(T) {
+        base: Base(T) = self.to(Base(T))
+        acc: Base(T) = 1
+        e := exp
+        while e > 0 {
+            if (e & 1) == 1 {
+                acc = acc *% base
+            }
+            e = e >> 1
+            if e > 0 {
+                base = base *% base
+            }
+        }
+        return acc
+    }
+
+    /// Checked exponentiation `self^exp`, returning `.none` on overflow.
+    @inline
+    checkedPow :: fn(self, exp: u32) -> Option(Base(T)) {
+        base: Base(T) = self.to(Base(T))
+        acc: Base(T) = 1
+        e := exp
+        while e > 0 {
+            if (e & 1) == 1 {
+                match acc.checkedMul(base) {
+                    .some(v) => { acc = v },
+                    .none => { return .none },
+                }
+            }
+            e = e >> 1
+            if e > 0 {
+                match base.checkedMul(base) {
+                    .some(v) => { base = v },
+                    .none => { return .none },
+                }
+            }
+        }
+        return .some(acc)
+    }
+
+    /// Checked exponentiation `self^exp`; traps on overflow in debug/test builds.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(2i32.pow(10) == 1024)
+    /// assert(0i32.pow(0) == 1)
+    /// ```
+    @inline
+    pow :: fn(self, exp: u32) -> Base(T) {
+        base: Base(T) = self.to(Base(T))
+        acc: Base(T) = 1
+        e := exp
+        while e > 0 {
+            if (e & 1) == 1 {
+                acc = acc * base
+            }
+            e = e >> 1
+            if e > 0 {
+                base = base * base
+            }
+        }
+        return acc
+    }
+
+    /// Saturating exponentiation `self^exp` (clamps at `MIN`/`MAX` on overflow).
+    @inline
+    saturatingPow :: fn(self, exp: u32) -> Base(T) {
+        match self.checkedPow(exp) {
+            .some(v) => { return v },
+            .none => {
+                #if intSpec(T).signed {
+                    if self < 0 && (exp & 1) == 1 {
+                        return lowOf(Base(T))
+                    }
+                    return highOf(Base(T))
+                } else {
+                    return highOf(Base(T))
+                }
+            },
+        }
+    }
+}
+
+// ---- checked, overflowing, wrapping, and saturating arithmetic methods ----
+
+extend $T where Integer(T) {
+    /// Wrapping addition (`self +% rhs`).
+    @inline
+    wrappingAdd :: fn(self, rhs: Base(T)) -> Base(T) {
+        return #ir(!U = Base(T)) {
+            %r = arith.addi %self, %rhs : U
+            scf.yield %r : U
+        }
+    }
+
+    /// Wrapping subtraction (`self -% rhs`).
+    @inline
+    wrappingSub :: fn(self, rhs: Base(T)) -> Base(T) {
+        return #ir(!U = Base(T)) {
+            %r = arith.subi %self, %rhs : U
+            scf.yield %r : U
+        }
+    }
+
+    /// Wrapping multiplication (`self *% rhs`).
+    @inline
+    wrappingMul :: fn(self, rhs: Base(T)) -> Base(T) {
+        return #ir(!U = Base(T)) {
+            %r = arith.muli %self, %rhs : U
+            scf.yield %r : U
+        }
+    }
+
+    /// Wrapping negation (`0 -% self`).
+    @inline
+    wrappingNeg :: fn(self) -> Base(T) {
+        return #ir(!U = Base(T)) {
+            %zero = arith.constant 0 : U
+            %r = arith.subi %zero, %self : U
+            scf.yield %r : U
+        }
+    }
+
+    /// Saturating addition (`self +| rhs`).
+    @inline
+    saturatingAdd :: fn(self, rhs: Base(T)) -> Base(T) {
+        #if intSpec(T).signed {
+            return #ir(!U = Base(T)) {
+                %r = llvm.intr.sadd.sat %self, %rhs : U
+                scf.yield %r : U
+            }
+        } else {
+            return #ir(!U = Base(T)) {
+                %r = llvm.intr.uadd.sat %self, %rhs : U
+                scf.yield %r : U
+            }
+        }
+    }
+
+    /// Saturating subtraction (`self -| rhs`).
+    @inline
+    saturatingSub :: fn(self, rhs: Base(T)) -> Base(T) {
+        #if intSpec(T).signed {
+            return #ir(!U = Base(T)) {
+                %r = llvm.intr.ssub.sat %self, %rhs : U
+                scf.yield %r : U
+            }
+        } else {
+            return #ir(!U = Base(T)) {
+                %r = llvm.intr.usub.sat %self, %rhs : U
+                scf.yield %r : U
+            }
+        }
+    }
+
+    /// Saturating multiplication (`self *| rhs`).
+    @inline
+    saturatingMul :: fn(self, rhs: Base(T)) -> Base(T) = self *| rhs
+}
+
+extend $T where Unsigned(T) && intSpec(T).lanes == 1 {
+    /// Unsigned addition returning `(wrappedResult, didOverflow)`.
+    @inline
+    overflowingAdd :: fn(self, rhs: Base(T)) -> (Base(T), bool) {
+        v := self +% rhs
+        ovf := #ir(!U = Base(T)) -> bool {
+            %p = llvm.intr.uadd.with.overflow %self, %rhs : U
+            %o = llvm.extractvalue %p[1] : !llvm.struct<(U, i1)>
+            scf.yield %o : i1
+        }
+        return (v, ovf)
+    }
+
+    /// Unsigned subtraction returning `(wrappedResult, didOverflow)`.
+    @inline
+    overflowingSub :: fn(self, rhs: Base(T)) -> (Base(T), bool) {
+        v := self -% rhs
+        ovf := #ir(!U = Base(T)) -> bool {
+            %p = llvm.intr.usub.with.overflow %self, %rhs : U
+            %o = llvm.extractvalue %p[1] : !llvm.struct<(U, i1)>
+            scf.yield %o : i1
+        }
+        return (v, ovf)
+    }
+
+    /// Unsigned multiplication returning `(wrappedResult, didOverflow)`.
+    @inline
+    overflowingMul :: fn(self, rhs: Base(T)) -> (Base(T), bool) {
+        v := self *% rhs
+        ovf := #ir(!U = Base(T)) -> bool {
+            %p = llvm.intr.umul.with.overflow %self, %rhs : U
+            %o = llvm.extractvalue %p[1] : !llvm.struct<(U, i1)>
+            scf.yield %o : i1
+        }
+        return (v, ovf)
+    }
+
+    /// Unsigned negation returning `(0 -% self, self != 0)`.
+    @inline
+    overflowingNeg :: fn(self) -> (Base(T), bool) = (self.wrappingNeg(), self != 0)
+
+    /// Checked unsigned addition, returning `.none` on overflow.
+    @inline
+    checkedAdd :: fn(self, rhs: Base(T)) -> Option(Base(T)) {
+        pair := self.overflowingAdd(rhs)
+        if pair.1 { return .none }
+        return .some(pair.0)
+    }
+
+    /// Checked unsigned subtraction, returning `.none` on underflow.
+    @inline
+    checkedSub :: fn(self, rhs: Base(T)) -> Option(Base(T)) {
+        pair := self.overflowingSub(rhs)
+        if pair.1 { return .none }
+        return .some(pair.0)
+    }
+
+    /// Checked unsigned multiplication, returning `.none` on overflow.
+    @inline
+    checkedMul :: fn(self, rhs: Base(T)) -> Option(Base(T)) {
+        pair := self.overflowingMul(rhs)
+        if pair.1 { return .none }
+        return .some(pair.0)
+    }
+
+    /// Checked unsigned negation (`0` -> `.some(0)`, anything else -> `.none`).
+    @inline
+    checkedNeg :: fn(self) -> Option(Base(T)) {
+        if self == 0 { return .some(0) }
+        return .none
+    }
+
+    /// Checked unsigned division, returning `.none` if `rhs == 0`.
+    @inline
+    checkedDiv :: fn(self, rhs: Base(T)) -> Option(Base(T)) {
+        if rhs == 0 { return .none }
+        return .some(self / rhs)
+    }
+
+    /// Checked unsigned remainder, returning `.none` if `rhs == 0`.
+    @inline
+    checkedRem :: fn(self, rhs: Base(T)) -> Option(Base(T)) {
+        if rhs == 0 { return .none }
+        return .some(self % rhs)
+    }
+
+    /// Wrapping unsigned division (identical to `/`, traps on `rhs == 0`).
+    @inline
+    wrappingDiv :: fn(self, rhs: Base(T)) -> Base(T) = self / rhs
+
+    /// Wrapping unsigned remainder (identical to `%`, traps on `rhs == 0`).
+    @inline
+    wrappingRem :: fn(self, rhs: Base(T)) -> Base(T) = self % rhs
+}
+
+extend $T where Signed(T) && intSpec(T).lanes == 1 {
+    /// Signed addition returning `(wrappedResult, didOverflow)`.
+    @inline
+    overflowingAdd :: fn(self, rhs: Base(T)) -> (Base(T), bool) {
+        v := self +% rhs
+        ovf := #ir(!U = Base(T)) -> bool {
+            %p = llvm.intr.sadd.with.overflow %self, %rhs : U
+            %o = llvm.extractvalue %p[1] : !llvm.struct<(U, i1)>
+            scf.yield %o : i1
+        }
+        return (v, ovf)
+    }
+
+    /// Signed subtraction returning `(wrappedResult, didOverflow)`.
+    @inline
+    overflowingSub :: fn(self, rhs: Base(T)) -> (Base(T), bool) {
+        v := self -% rhs
+        ovf := #ir(!U = Base(T)) -> bool {
+            %p = llvm.intr.ssub.with.overflow %self, %rhs : U
+            %o = llvm.extractvalue %p[1] : !llvm.struct<(U, i1)>
+            scf.yield %o : i1
+        }
+        return (v, ovf)
+    }
+
+    /// Signed multiplication returning `(wrappedResult, didOverflow)`.
+    @inline
+    overflowingMul :: fn(self, rhs: Base(T)) -> (Base(T), bool) {
+        v := self *% rhs
+        ovf := #ir(!U = Base(T)) -> bool {
+            %p = llvm.intr.smul.with.overflow %self, %rhs : U
+            %o = llvm.extractvalue %p[1] : !llvm.struct<(U, i1)>
+            scf.yield %o : i1
+        }
+        return (v, ovf)
+    }
+
+    /// Signed negation returning `(0 -% self, self == MIN)`.
+    @inline
+    overflowingNeg :: fn(self) -> (Base(T), bool) = (self.wrappingNeg(), self == lowOf(Base(T)))
+
+    /// Checked signed addition, returning `.none` on overflow.
+    @inline
+    checkedAdd :: fn(self, rhs: Base(T)) -> Option(Base(T)) {
+        pair := self.overflowingAdd(rhs)
+        if pair.1 { return .none }
+        return .some(pair.0)
+    }
+
+    /// Checked signed subtraction, returning `.none` on overflow.
+    @inline
+    checkedSub :: fn(self, rhs: Base(T)) -> Option(Base(T)) {
+        pair := self.overflowingSub(rhs)
+        if pair.1 { return .none }
+        return .some(pair.0)
+    }
+
+    /// Checked signed multiplication, returning `.none` on overflow.
+    @inline
+    checkedMul :: fn(self, rhs: Base(T)) -> Option(Base(T)) {
+        pair := self.overflowingMul(rhs)
+        if pair.1 { return .none }
+        return .some(pair.0)
+    }
+
+    /// Checked signed negation, returning `.none` on `MIN`.
+    @inline
+    checkedNeg :: fn(self) -> Option(Base(T)) {
+        if self == lowOf(Base(T)) { return .none }
+        return .some(self.wrappingNeg())
+    }
+
+    /// Saturating signed negation (`MIN.saturatingNeg() == MAX`).
+    @inline
+    saturatingNeg :: fn(self) -> Base(T) {
+        if self == lowOf(Base(T)) { return highOf(Base(T)) }
+        return self.wrappingNeg()
+    }
+
+    /// Checked signed division, returning `.none` on `rhs == 0` or `MIN / -1`.
+    @inline
+    checkedDiv :: fn(self, rhs: Base(T)) -> Option(Base(T)) {
+        if rhs == 0 || (self == lowOf(Base(T)) && rhs == -1) { return .none }
+        return .some(self / rhs)
+    }
+
+    /// Checked signed remainder, returning `.none` on `rhs == 0` or `MIN % -1`.
+    @inline
+    checkedRem :: fn(self, rhs: Base(T)) -> Option(Base(T)) {
+        if rhs == 0 || (self == lowOf(Base(T)) && rhs == -1) { return .none }
+        return .some(self % rhs)
+    }
+
+    /// Wrapping signed division (`MIN.wrappingDiv(-1) == MIN`; still traps on `rhs == 0`).
+    @inline
+    wrappingDiv :: fn(self, rhs: Base(T)) -> Base(T) {
+        if self == lowOf(Base(T)) && rhs == -1 { return lowOf(Base(T)) }
+        return self / rhs
+    }
+
+    /// Wrapping signed remainder (`MIN.wrappingRem(-1) == 0`; still traps on `rhs == 0`).
+    @inline
+    wrappingRem :: fn(self, rhs: Base(T)) -> Base(T) {
+        if self == lowOf(Base(T)) && rhs == -1 { return 0 }
+        return self % rhs
+    }
+}
+
+extend $T where Integer(T) && intSpec(T).lanes == 1 {
+    /// Checked left shift, returning `.none` if `n >= T.BITS`.
+    @inline
+    checkedShl :: fn(self, n: usize) -> Option(Base(T)) {
+        if n >= intSpec(T).bits { return .none }
+        return .some(self << n.wrapTo(Base(T)))
+    }
+
+    /// Checked right shift, returning `.none` if `n >= T.BITS`.
+    @inline
+    checkedShr :: fn(self, n: usize) -> Option(Base(T)) {
+        if n >= intSpec(T).bits { return .none }
+        return .some(self >> n.wrapTo(Base(T)))
+    }
+
+    /// Wrapping left shift (shift amount reduced modulo `T.BITS`).
+    @inline
+    wrappingShl :: fn(self, n: usize) -> Base(T) = self << (n % intSpec(T).bits).wrapTo(Base(T))
+
+    /// Wrapping right shift (shift amount reduced modulo `T.BITS`).
+    @inline
+    wrappingShr :: fn(self, n: usize) -> Base(T) = self >> (n % intSpec(T).bits).wrapTo(Base(T))
+}
+
+// ---- safe conversions ----
+
+extend $T where Integer(T) && intSpec(T).lanes == 1 {
+    /// Fallible conversion to integer type `U` (including `within` restricted ranges).
+    /// Returns `.none` if `self` cannot be represented losslessly in `U`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(match 200i32.tryTo(u8) { .some(v) => v == 200u8, .none => false })
+    /// assert(300i32.tryTo(u8).isNone())
+    /// assert((-1i32).tryTo(u8).isNone())
+    /// ```
+    @inline
+    tryTo :: fn(self, $U: type) -> Option(U) where Integer(U) && intSpec(U).lanes == 1 {
+        fits: bool = #if intSpec(T).signed {
+            #if intSpec(U).signed {
+                #if intSpec(T).bits > intSpec(U).bits {
+                    self >= lowOf(Base(U)).to(Base(T)) && self <= highOf(Base(U)).to(Base(T))
+                } else {
+                    true
+                }
+            } else {
+                // Signed T -> Unsigned U
+                #if intSpec(T).bits - 1 > intSpec(U).bits {
+                    self >= 0 && self <= highOf(Base(U)).to(Base(T))
+                } else {
+                    self >= 0
+                }
+            }
+        } else {
+            #if intSpec(U).signed {
+                // Unsigned T -> Signed U
+                #if intSpec(T).bits >= intSpec(U).bits {
+                    self <= highOf(Base(U)).to(Base(T))
+                } else {
+                    true
+                }
+            } else {
+                #if intSpec(T).bits > intSpec(U).bits {
+                    self <= highOf(Base(U)).to(Base(T))
+                } else {
+                    true
+                }
+            }
+        }
+        if !fits {
+            return .none
+        }
+        v := self.to(Base(U))
+        #if U == Base(U) {
+            return .some(v)
+        } else {
+            if builtin.integer.holds(U, v) {
+                res: U = builtin.integer.assume(U, v)
+                return .some(res)
+            }
+            return .none
+        }
+    }
+
+    /// Saturating conversion into integer type `U` (clamps out-of-range values to `[U.MIN, U.MAX]`).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(300i32.clampTo(u8) == 255u8)
+    /// assert((-10i32).clampTo(u8) == 0u8)
+    /// ```
+    @inline
+    clampTo :: fn(self, $U: type) -> U where Integer(U) && intSpec(U).lanes == 1 && lowOf(U) <= highOf(U) {
+        base: Base(U) = #if intSpec(T).signed {
+            #if intSpec(U).signed {
+                #if intSpec(T).bits > intSpec(U).bits {
+                    if self < lowOf(Base(U)).to(Base(T)) {
+                        lowOf(Base(U))
+                    } else if self > highOf(Base(U)).to(Base(T)) {
+                        highOf(Base(U))
+                    } else {
+                        self.to(Base(U))
+                    }
+                } else {
+                    self.to(Base(U))
+                }
+            } else {
+                // Signed T -> Unsigned U
+                if self < 0 {
+                    0
+                } else {
+                    #if intSpec(T).bits - 1 > intSpec(U).bits {
+                        if self > highOf(Base(U)).to(Base(T)) {
+                            highOf(Base(U))
+                        } else {
+                            self.to(Base(U))
+                        }
+                    } else {
+                        self.to(Base(U))
+                    }
+                }
+            }
+        } else {
+            #if intSpec(U).signed {
+                // Unsigned T -> Signed U
+                #if intSpec(T).bits >= intSpec(U).bits {
+                    if self > highOf(Base(U)).to(Base(T)) {
+                        highOf(Base(U))
+                    } else {
+                        self.to(Base(U))
+                    }
+                } else {
+                    self.to(Base(U))
+                }
+            } else {
+                #if intSpec(T).bits > intSpec(U).bits {
+                    if self > highOf(Base(U)).to(Base(T)) {
+                        highOf(Base(U))
+                    } else {
+                        self.to(Base(U))
+                    }
+                } else {
+                    self.to(Base(U))
+                }
+            }
+        }
+        #if U == Base(U) {
+            return base
+        } else {
+            clamped := base.clamp(lowOf(U), highOf(U))
+            res: U = builtin.integer.assume(U, clamped)
+            return res
         }
     }
 }
