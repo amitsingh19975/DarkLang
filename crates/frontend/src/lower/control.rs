@@ -566,8 +566,14 @@ impl<'a> FnCx<'a> {
         }
         let header = b.block(&[]);
         let body_block = b.block(&[]);
-        // a loop with a value (`break v`) gives it to its exit
+        // a loop with a value (`break v`) gives it to its exit; a finite `while` / `for` that exhausts yields `Option.none`
         let exit = b.block(&results);
+        let exhausted = if !results.is_empty() && (counter.is_some() || cond.is_some()) {
+            Some(b.block(&[]))
+        } else {
+            None
+        };
+        let fall_out = exhausted.unwrap_or(exit);
         let latch = if counter.is_some() { b.block(&[]) } else { header };
         b.br(header, &[]);
         b.at(header);
@@ -605,7 +611,7 @@ impl<'a> FnCx<'a> {
             }
         };
         if !b.is_terminated() {
-            b.cond_br(go, (body_block, &[]), (exit, &[]));
+            b.cond_br(go, (body_block, &[]), (fall_out, &[]));
         }
         self.loops.insert(id, Targets { next: latch, exit, value: !results.is_empty(), dst_ptr: None });
         b.at(body_block);
@@ -632,7 +638,7 @@ impl<'a> FnCx<'a> {
             let step_block = b.block(&[]);
             if c.inclusive {
                 let last = b.cmpi(IntPredicate::Eq, cur, end);
-                b.cond_br(last, (exit, &[]), (step_block, &[]));
+                b.cond_br(last, (fall_out, &[]), (step_block, &[]));
             } else {
                 b.br(step_block, &[]);
             }
@@ -648,6 +654,13 @@ impl<'a> FnCx<'a> {
                 _ => unreachable!(),
             }
             b.br(header, &[]);
+        }
+        if let Some(exh) = exhausted {
+            b.at(exh);
+            let none_val = self
+                .variant(lw, b, source, at, ty, 0, &[])?
+                .ok_or_else(|| self.not_yet(at, "loop exhaustion `Option.none` value"))?;
+            b.br(exit, &[none_val]);
         }
         b.at(exit);
         Ok((!results.is_empty()).then(|| b.block_arg(exit, 0)))

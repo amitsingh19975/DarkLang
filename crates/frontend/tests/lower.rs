@@ -773,7 +773,7 @@ first :: fn(n: i32) -> i32 {
 }
 skip :: fn(n: i32) -> i32 {
     total: i32 = 0
-    outer@ for i in 0..n {
+    for i in 0..n outer@{
         for j in 0..3 {
             if i == 3 { continue@outer }
         }
@@ -4339,4 +4339,310 @@ main :: fn() -> i64 {
         elapsed.as_secs() < 15,
         "comptime VM heavy workload took too long: {elapsed:?}"
     );
+}
+
+#[test]
+fn kotlin_style_keyword_and_named_block_labels_work_at_runtime_and_comptime() {
+    let src = "\
+use core.ops
+use core.range
+use core.iter
+use core.option.{ Option }
+
+evalKotlinLabels :: fn() -> i64 {
+    score := 0i64
+
+    // 1. Closest keyword label: `break@while` directly inside `while`
+    i := 0i64
+    while i < 10 {
+        if i == 4 { break@while }
+        i += 1
+    }
+    if i != 4 { return -1 }
+    score += i // 4
+
+    // 2. `break@while` and `continue@while` from inside an inner `for` loop
+    outerI := 0i64
+    innerHits := 0i64
+    while outerI < 5 {
+        outerI += 1
+        for j in 0i64..5 {
+            innerHits += 1
+            if outerI == 3 && j == 1 { break@while }
+            if j == 0 { continue@while }
+        }
+    }
+    // outerI=1: j=0 -> continue@while (1 hit)
+    // outerI=2: j=0 -> continue@while (2 hits)
+    // outerI=3: j=0 -> continue@while (3 hits)
+    // Wait: j==0 continues before j==1! Let's test j==1 continue and j==2 break cleanly:
+    outer2 := 0i64
+    hits2 := 0i64
+    while outer2 < 5 {
+        outer2 += 1
+        for j in 0i64..5 {
+            hits2 += 1
+            if outer2 == 3 && j == 1 { break@while }
+            if j == 2 { continue@while }
+        }
+    }
+    // outer2=1: j=0,1,2 (3 hits) -> continue@while
+    // outer2=2: j=0,1,2 (3 hits) -> continue@while
+    // outer2=3: j=0,1 (2 hits) -> break@while
+    if outer2 != 3 || hits2 != 8 || innerHits != 5 { return -2 }
+    score += hits2 // 12
+
+    // 3. `break@for` and `continue@for` from inside an inner `while` loop
+    forHits := 0i64
+    for a in 0i64..5 {
+        b := 0i64
+        while b < 5 {
+            forHits += 1
+            if a == 2 && b == 1 { break@for }
+            if b == 2 { continue@for }
+            b += 1
+        }
+    }
+    // a=0: b=0,1,2 (3 hits) -> continue@for
+    // a=1: b=0,1,2 (3 hits) -> continue@for
+    // a=2: b=0,1 (2 hits) -> break@for
+    if forHits != 8 { return -3 }
+    score += forHits // 20
+
+    // 4. Value-producing `break@while v`, `break@for v`, exhaustion `.none`, and infinite `for { break@for v }`
+    wVal := while true { break@while 10i64 }
+    fVal := for k in 0i64..10 { if k == 6 { break@for k * 2 } }
+    fMiss := for k in 0i64..4 { if k == 99 { break@for k } }
+    wMiss := while false { break@while 1i64 }
+    infVal := for { break@for 7i64 }
+    wUnwrapped := match wVal { .some(v) => v, .none => -100 }
+    fUnwrapped := match fVal { .some(v) => v, .none => -100 }
+    if wUnwrapped != 10 || fUnwrapped != 12 || infVal != 7 || !(fMiss is .none) || !(wMiss is .none) { return -4 }
+    score += wUnwrapped + fUnwrapped + infVal // 49
+
+    // 5. Shadowing: `break@while` exits only the closest (inner) `while`
+    outerCount := 0i64
+    while outerCount < 3 {
+        outerCount += 1
+        k := 0i64
+        while k < 10 {
+            if k == 2 { break@while }
+            k += 1
+        }
+    }
+    if outerCount != 3 { return -5 }
+    score += outerCount // 52
+
+    // 6. Body-attached named block on `while`: `while i < 10 test@{ break@test }` & `continue@test`
+    t := 0i64
+    tSum := 0i64
+    while t < 10 test@{
+        t += 1
+        if t == 2 { continue@test }
+        if t == 5 { break@test }
+        tSum += t
+    }
+    // t=1 (+1), t=2 (skip), t=3 (+3), t=4 (+4), t=5 (break) => tSum = 8
+    if t != 5 || tSum != 8 { return -6 }
+    score += tSum // 60
+
+    // 7. Value-producing body-attached named blocks on `while`, `for`, and infinite `for`
+    wNamed := while true test@{ break@test 11i64 }
+    fNamed := for x in 0i64..5 outer@{
+        for y in 0i64..5 inner@{
+            if x == 2 && y == 3 { break@outer x * 10 + y }
+            if y == 4 { continue@inner }
+        }
+    }
+    infNamed := for spin@{ break@spin 9i64 }
+    wn := match wNamed { .some(v) => v, .none => -100 }
+    fn_ := match fNamed { .some(v) => v, .none => -100 }
+    if wn != 11 || fn_ != 23 || infNamed != 9 { return -7 }
+    score += wn + fn_ + infNamed // 103
+
+    // 8. Glued standalone labeled block `done@{ ... }` & labeled `if` branch `if c branch@{ ... }`
+    blk := done@{
+        if true { break@done 17i64 }
+        0i64
+    }
+    ifBlk := if score > 0 branch@{
+        if true { break@branch 13i64 }
+        0i64
+    } else {
+        0i64
+    }
+    if blk != 17 || ifBlk != 13 { return -8 }
+    score += blk + ifBlk // 133
+
+    // 9. Labeled loop containing a labeled inner block (`while c outer@{ step@{ ... } }`)
+    sIdx := 0i64
+    sAcc := 0i64
+    while sIdx < 5 outer@{
+        step@{
+            sIdx += 1
+            if sIdx == 2 { break@step }   // exits `step` block only, continues `outer` while!
+            if sIdx == 4 { break@outer }  // exits `outer` while loop!
+            sAcc += sIdx
+        }
+    }
+    // sIdx=1 (+1), sIdx=2 (skip rest of step), sIdx=3 (+3), sIdx=4 (break outer) => sAcc = 4
+    if sIdx != 4 || sAcc != 4 { return -9 }
+    score += sAcc // 137
+
+    // 10. Unlabeled `break` inside a labeled block exits the enclosing loop (not just the block)
+    uIdx := 0i64
+    while uIdx < 10 {
+        uIdx += 1
+        guard@{
+            if uIdx == 3 { break }
+        }
+    }
+    if uIdx != 3 { return -10 }
+    score += uIdx // 140
+
+    // 11. `if` / `else if` / `else` with guard-skipping `break@if val` AND implicit `Option(T)` when `else` is omitted!
+    optBreak := if score > 0 {
+        if score == 140 { break@if 10i64 }
+        999i64
+    }
+    optFall := if score > 0 {
+        if score == 999 { break@if 10i64 }
+        42i64
+    }
+    optNone := if score < 0 {
+        if score == -1 { break@if 10i64 }
+        999i64
+    }
+    optElif := if false {
+        1i64
+    } else if true {
+        if true { break@if 15i64 }
+        2i64
+    }
+    ifVal := if score > 0 {
+        if score == 140 { break@if 10i64 }
+        999i64
+    } else {
+        -1i64
+    }
+    elifVal := if false {
+        1i64
+    } else if true {
+        if true { break@if 15i64 }
+        2i64
+    } else {
+        3i64
+    }
+    namedIf := check@{
+        if true {
+            inner := if true { break@if 5i64 } else { 0i64 }
+            if inner == 5 { break@check inner + 7 }
+            0i64
+        } else {
+            0i64
+        }
+    }
+    stmtIf := 1i64
+    if true {
+        for _ in 0i64..3 {
+            break@if
+        }
+        stmtIf = 999
+    }
+    ob := match optBreak { .some(v) => v, .none => -1 }
+    of_ := match optFall { .some(v) => v, .none => -1 }
+    oe := match optElif { .some(v) => v, .none => -1 }
+    if ob != 10 || of_ != 42 || !(optNone is .none) || oe != 15 { return -11 }
+    if ifVal != 10 || elifVal != 15 || namedIf != 12 || stmtIf != 1 { return -11 }
+    score += ifVal + elifVal + namedIf + stmtIf // 178
+
+    // 12. `match` with `break@match val` and named block `pick@{ match ... }`
+    opt: Option(i64) = .some(6)
+    m1 := match opt {
+        .some(v) => {
+            if v > 5 { break@match v * 2 }
+            v
+        },
+        .none => 0i64,
+    }
+    m2 := pick@{
+        match opt {
+            .some(v) => {
+                if v == 6 { break@pick 11i64 }
+                1i64
+            },
+            .none => 0i64,
+        }
+    }
+    if m1 != 12 || m2 != 11 { return -12 }
+    score += m1 + m2 // 201
+
+    // 13. Functions & closures with Kotlin-style `return@label val`
+    // - named function `return@namedHelper` and keyword `return@fn`
+    fnRes := namedHelper(-3) + namedHelper(4) // 1 + 8 = 9
+    // - implicit callee label (positional, trailing, shorthand `$0`, method call)
+    c1 := applyFn(10, { |x|
+        if x > 5 { return@applyFn x + 1 }
+        0
+    }) // 11
+    c2 := applyFn(10) { |x|
+        if x > 5 { return@applyFn x + 2 }
+        0
+    } // 12
+    c3 := applyFn(10, {
+        if $0 > 5 { return@applyFn $0 + 3 }
+        0
+    }) // 13
+    box := NumBox.{ v = 5 }
+    c4 := box.mapVal { |x|
+        if x > 0 { return@mapVal x * 3 }
+        0
+    } // 15
+    // - explicit labeled closures (`work@{ |x| ... }`, trailing `applyFn(10) work@{ ... }`, standalone, `@closure`/`@fn`)
+    c5 := applyFn(10, work@{ |x|
+        if x > 5 { return@work x + 4 }
+        0
+    }) // 14
+    c6 := applyFn(10) step@{ |x|
+        if x > 5 { return@step x + 5 }
+        0
+    } // 15
+    standalone := calc@{ |x: i64|
+        if x < 0 { return@calc 0 }
+        return@fn x + 6
+    }
+    c7 := standalone(10) // 16
+    c8 := applyFn(10, { |x|
+        if x > 5 { return@closure x + 7 }
+        0
+    }) // 17
+    if fnRes != 9 || c1 != 11 || c2 != 12 || c3 != 13 || c4 != 15 || c5 != 14 || c6 != 15 || c7 != 16 || c8 != 17 {
+        return -13
+    }
+    score += fnRes + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 // 201 + 122 = 323
+
+    return score
+}
+
+namedHelper :: fn(x: i64) -> i64 {
+    if x < 0 { return@namedHelper 1 }
+    return@fn x * 2
+}
+
+applyFn :: fn(x: i64, f: fn(i64) -> i64) -> i64 = f(x)
+
+NumBox :: struct { v: i64 }
+extend NumBox {
+    mapVal :: fn(self, f: fn(i64) -> i64) -> i64 = f(self.v)
+}
+
+CT_KOTLIN_LABELS :: evalKotlinLabels()
+
+main :: fn() -> i64 {
+    if CT_KOTLIN_LABELS != 323 { return 1 }
+    if evalKotlinLabels() != 323 { return 2 }
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
 }

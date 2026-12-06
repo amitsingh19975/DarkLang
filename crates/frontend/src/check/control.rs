@@ -66,11 +66,121 @@ impl<'a> Checker<'a> {
         matches!(self.tree.builtin_form(n), Some(BuiltinForm::Loop | BuiltinForm::For | BuiltinForm::While))
     }
 
-    /// The loop or labeled block a `break`/`continue` at `n` leaves: the innermost loop, or the construct labeled
-    /// `label`; never across a closure.
-    fn exit(&mut self, n: NodeId, label: Option<IdentifierId>) -> Exit {
+    #[inline]
+    fn is_breakable_form(&self, n: NodeId) -> bool {
+        matches!(
+            self.tree.builtin_form(n),
+            Some(BuiltinForm::Loop | BuiltinForm::For | BuiltinForm::While | BuiltinForm::If | BuiltinForm::Match)
+        )
+    }
+
+    /// Implicit Kotlin-style keyword label of a control-flow form (`while`, `for`, `if`, `match`).
+    #[inline]
+    fn control_keyword_label(&self, n: NodeId) -> Option<IdentifierId> {
+        match self.tree.builtin_form(n) {
+            Some(BuiltinForm::While) => Some(self.s.common.while_),
+            Some(BuiltinForm::For | BuiltinForm::Loop) => Some(self.s.common.for_),
+            Some(BuiltinForm::If) => Some(self.s.common.if_),
+            Some(BuiltinForm::Match) => Some(self.s.common.match_),
+            _ => None,
+        }
+    }
+
+    /// If `labeled` is a `K::Labeled` directly attached as the body of a loop (`while c test@{ ... }`,
+    /// `for x in xs test@{ ... }`, `for test@{ ... }`), returns that enclosing loop node.
+    fn loop_of_body_label(&mut self, labeled: NodeId) -> Option<NodeId> {
+        let parent = self.parent(labeled)?;
+        if !self.is_loop(parent) {
+            return None;
+        }
+        if self.tree.nodes(parent).last() != Some(labeled) {
+            return None;
+        }
+        Some(parent)
+    }
+
+    /// Whether expression `n` is in a value-consuming position (not a discarded statement in a block,
+    /// void function body, loop body, or `defer`).
+    pub(super) fn is_value_position(&mut self, mut n: NodeId) -> bool {
+        loop {
+            let Some(p) = self.parent(n) else {
+                return self.result() != self.unit();
+            };
+            match self.tree.kind(p) {
+                K::Paren | K::Unsafe => n = p,
+                K::Labeled => {
+                    if self.loop_of_body_label(p).is_some() {
+                        return false;
+                    }
+                    n = p;
+                }
+                K::Block => {
+                    if self.tree.nodes(p).last() != Some(n) {
+                        return false;
+                    }
+                    if self.walk.closure_ret.get(&p) == Some(&self.unit()) {
+                        return false;
+                    }
+                    n = p;
+                }
+                K::Defer | K::Discard => return false,
+                K::Form => match self.tree.builtin_form(p) {
+                    Some(BuiltinForm::While | BuiltinForm::For | BuiltinForm::Loop) => {
+                        return self.tree.nodes(p).last() != Some(n);
+                    }
+                    Some(BuiltinForm::If | BuiltinForm::CtIf) => {
+                        if self.tree.child(p, 0) == n {
+                            return true;
+                        }
+                        n = p;
+                    }
+                    Some(BuiltinForm::ElseIf) => {
+                        if self.tree.child(p, 0) == n {
+                            return true;
+                        }
+                        let Some(list) = self.parent(p) else { return false };
+                        n = list;
+                    }
+                    Some(BuiltinForm::Arm) => {
+                        let Some(list) = self.parent(p) else { return false };
+                        let Some(m) = self.parent(list) else { return false };
+                        n = m;
+                    }
+                    _ => return true,
+                },
+                K::List => n = p,
+                K::Closure | K::MoveClosure | K::Fn => {
+                    return self.walk.closure_ret.get(&p) != Some(&self.unit());
+                }
+                _ => return true,
+            }
+        }
+    }
+
+    /// Whether `n` (`BuiltinForm::If`) can return a value (has an `else` branch, or is in value position
+    /// with an implicit `else` yielding `Option(T)`).
+    fn is_value_if(&mut self, n: NodeId) -> bool {
+        if self.tree.builtin_form(n) != Some(BuiltinForm::If) {
+            return false;
+        }
+        let captures: SmallVec<[NodeId; 4]> = self.tree.nodes(n).collect();
+        if captures.len() >= 4 && self.tree.kind(captures[3]) != K::None {
+            return true;
+        }
+        self.is_value_position(n)
+    }
+
+    /// The control-flow construct or labeled block a `break`/`continue` at `n` leaves: the innermost loop,
+    /// an explicitly labeled block/loop (`while c outer@{ ... }`, `for x in xs outer@{ ... }`, `outer@{ ... }`),
+    /// or the closest enclosing form matching a Kotlin-style keyword label (`break@while`, `continue@for`,
+    /// `break@if`, `break@match`); never across a closure.
+    ///
+    /// For a valued `break@if val`, skips statement-only guard `if`s (no `else` and not in value position) so
+    /// `if score > 0 { if score == 140 { break@if 10i64 }; 999i64 }` targets the enclosing value-returning `if`.
+    fn exit(&mut self, n: NodeId, label: Option<IdentifierId>, has_value: bool) -> Exit {
         let t = self.tree;
         let mut seen = SmallVec::new();
+        let mut fallback_stmt_if = None;
         let mut at = n;
         while let Some(p) = self.parent(at) {
             at = p;
@@ -86,15 +196,37 @@ impl<'a> Checker<'a> {
                     if let Some(tok) = t.token(t.child(p, 0)) {
                         let id = self.tokens.get_identifier(tok);
                         if label == Some(id) {
-                            let stmt = t.child(p, 1);
-                            return Exit::To(if self.is_loop(stmt) { stmt } else { p });
+                            if let Some(loop_node) = self.loop_of_body_label(p) {
+                                return Exit::To(loop_node);
+                            }
+                            return Exit::To(p);
                         }
                         seen.push(id);
                     }
                 }
-                _ if label.is_none() && self.is_loop(p) => return Exit::To(p),
+                _ if self.is_breakable_form(p) => {
+                    if label.is_none() && self.is_loop(p) {
+                        return Exit::To(p);
+                    }
+                    if let Some(kw) = self.control_keyword_label(p) {
+                        if label == Some(kw) {
+                            if has_value
+                                && t.builtin_form(p) == Some(BuiltinForm::If)
+                                && !self.is_value_if(p)
+                            {
+                                fallback_stmt_if.get_or_insert(p);
+                            } else {
+                                return Exit::To(p);
+                            }
+                        }
+                        seen.push(kw);
+                    }
+                }
                 _ => {}
             }
+        }
+        if let Some(fb) = fallback_stmt_if {
+            return Exit::To(fb);
         }
         Exit::Nowhere(seen)
     }
@@ -116,7 +248,7 @@ impl<'a> Checker<'a> {
             (Exit::Nowhere(seen), Some(id)) => {
                 let name = ids.get(id).to_string();
                 let suggestion = suggest(&name, seen.iter().map(|&s| ids.get(s)));
-                let help = "a label is written before a loop or a block (`outer@ for x in xs { }`) and is seen inside it";
+                let help = "label a block (`while c outer@{ }`, `for x in xs outer@{ }`, `done@{ }`) or target a keyword (`break@while`, `break@for`, `break@if`, `break@match`)";
                 self.report(label_node, Problem::UnknownLabel { name, suggestion }.help(help))
             }
             (_, None) => {
@@ -133,7 +265,8 @@ impl<'a> Checker<'a> {
         let label = (self.tree.kind(label) != K::None)
             .then(|| self.tree.token(label).map(|at| self.tokens.get_identifier(at)))
             .flatten();
-        match self.exit(n, label) {
+        let has_value = self.tree.kind(self.tree.child(n, 1)) != K::None;
+        match self.exit(n, label, has_value) {
             Exit::To(target) => {
                 self.walk.breaks.entry(target).or_default().push(n);
                 Visit::Done(self.never())
@@ -148,16 +281,120 @@ impl<'a> Checker<'a> {
         let label = (self.tree.kind(label) != K::None)
             .then(|| self.tree.token(label).map(|at| self.tokens.get_identifier(at)))
             .flatten();
-        match self.exit(n, label) {
-            Exit::To(target) if self.tree.kind(target) == K::Labeled => self.bad_exit(n, "continue", label, Exit::Block),
+        match self.exit(n, label, false) {
+            Exit::To(target) if !self.is_loop(target) => self.bad_exit(n, "continue", label, Exit::Block),
             Exit::To(_) => Visit::Done(self.never()),
             exit => self.bad_exit(n, "continue", label, exit),
         }
     }
 
+    /// Collects the valid Kotlin-style `return@label` targets directly belonging to a closure / inline `fn` node `c`:
+    /// its explicit label (`work@{ |x| ... }`), its enclosing call's callee name (`apply(x) { return@apply ... }`,
+    /// `xs.map { return@map ... }`), and the keyword labels `@fn` (and `@closure` for closures).
+    fn closure_return_labels(&mut self, c: NodeId) -> SmallVec<[IdentifierId; 4]> {
+        let mut labels = SmallVec::<[IdentifierId; 4]>::new();
+        let mut cur = c;
+        while let Some(p) = self.parent(cur) {
+            match self.tree.kind(p) {
+                K::MoveClosure | K::Paren => cur = p,
+                K::Labeled => {
+                    if let Some(tok) = self.tree.token(self.tree.child(p, 0)) {
+                        labels.push(self.tokens.get_identifier(tok));
+                    }
+                    cur = p;
+                }
+                K::NamedArg => cur = p,
+                K::Call => {
+                    let callee = self.tree.child(p, 0);
+                    if callee != cur {
+                        let name_node = match self.tree.kind(callee) {
+                            K::Name => Some(callee),
+                            K::Member => Some(self.tree.child(callee, 1)),
+                            _ => None,
+                        };
+                        if let Some(nn) = name_node
+                            && let Some(tok) = self.tree.token(nn)
+                        {
+                            let id = self.tokens.get_identifier(tok);
+                            if !labels.contains(&id) {
+                                labels.push(id);
+                            }
+                        }
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+        if !labels.contains(&self.s.common.fn_) {
+            labels.push(self.s.common.fn_);
+        }
+        if self.tree.kind(c) != K::Fn && !labels.contains(&self.s.common.closure) {
+            labels.push(self.s.common.closure);
+        }
+        labels
+    }
+
+    /// Validates a Kotlin-style qualified `return@label [v]` against its enclosing closure or function.
+    /// Returns `None` when valid, or `Some(Visit::Error)` after reporting a diagnostic.
+    pub(super) fn check_return_label(&mut self, n: NodeId, label_node: NodeId, owner: Option<NodeId>) -> Option<Visit> {
+        let tok = self.tree.token(label_node)?;
+        let label_id = self.tokens.get_identifier(tok);
+        let ids = self.s.stores.identifiers();
+        match owner {
+            Some(c) => {
+                let valid = self.closure_return_labels(c);
+                if valid.contains(&label_id) {
+                    return None;
+                }
+                // Check if `label_id` names an outer closure or the enclosing function (non-local return across closure).
+                let mut is_outer = self.s.entities.get(self.me).name == Some(label_id);
+                if !is_outer {
+                    let mut at = c;
+                    while let Some(p) = self.parent(at) {
+                        at = p;
+                        if matches!(self.tree.kind(p), K::Closure | K::MoveClosure | K::Fn)
+                            && self.closure_return_labels(p).contains(&label_id)
+                        {
+                            is_outer = true;
+                            break;
+                        }
+                    }
+                }
+                let name = ids.get(label_id).to_string();
+                if is_outer {
+                    let local_hint = valid.first().map(|&id| ids.get(id)).unwrap_or("fn");
+                    let help = format!(
+                        "a closure cannot return directly to outer `{name}` across a closure boundary; use `return@{local_hint}` or `return` to return from this closure"
+                    );
+                    return Some(self.report(n, Problem::OutsideLoop("return").help(help)));
+                }
+                let suggestion = suggest(&name, valid.iter().map(|&s| ids.get(s)));
+                let help = "qualify `return@label` with this closure's label (`work@{ |x| return@work x }`), enclosing call (`apply(x) { return@apply x }`), or `return@fn`";
+                Some(self.report(label_node, Problem::UnknownLabel { name, suggestion }.help(help)))
+            }
+            None => {
+                let mut valid = SmallVec::<[IdentifierId; 2]>::new();
+                if let Some(fn_name) = self.s.entities.get(self.me).name {
+                    valid.push(fn_name);
+                }
+                if !valid.contains(&self.s.common.fn_) {
+                    valid.push(self.s.common.fn_);
+                }
+                if valid.contains(&label_id) {
+                    return None;
+                }
+                let name = ids.get(label_id).to_string();
+                let suggestion = suggest(&name, valid.iter().map(|&s| ids.get(s)));
+                let help = "qualify `return@label` with this function's name or `return@fn`";
+                Some(self.report(label_node, Problem::UnknownLabel { name, suggestion }.help(help)))
+            }
+        }
+    }
+
     /// The `break` values that leave `target`: `(break, value)`, the value none for a bare `break`. Their mix is an
     /// error: every `break` of a loop gives a value or none does.
-    fn break_values(&mut self, target: NodeId) -> Result<SmallVec<[(NodeId, Option<Val>); 4]>, Visit> {
+    pub(super) fn break_values(&mut self, target: NodeId) -> Result<SmallVec<[(NodeId, Option<Val>); 4]>, Visit> {
         let breaks = self.walk.breaks.get(&target).cloned().unwrap_or_default();
         let mut values: SmallVec<[(NodeId, Option<Val>); 4]> = SmallVec::new();
         for b in breaks {
@@ -210,23 +447,35 @@ impl<'a> Checker<'a> {
     }
 
     /// `Option(t)`, through the library's `@compiler(Option)`.
-    fn option_of(&mut self, n: NodeId, t: TypeId) -> Result<TypeId, Visit> {
+    pub(super) fn option_of(&mut self, n: NodeId, t: TypeId) -> Result<TypeId, Visit> {
         match self.s.well_known.option {
             Some(e) => Ok(self.s.types.intern(Type::Nominal { entity: e, args: Box::new([CtValue::Type(t)]) })),
             None => self.problem(n, Problem::NoDefault("Option")),
         }
     }
 
-    /// `name@ stmt`: a labeled loop gives what the loop gives; a labeled block its `break` values and its last
-    /// expression, together.
+    /// `name@ stmt` or `name@{ ... }`: a labeled loop gives what the loop gives; a loop's body-attached label
+    /// (`while c name@{ ... }`) settles its body statements and forwards `break@name` to the loop; a standalone
+    /// labeled block joins its `break` values with its last expression.
     pub(super) fn labeled(&mut self, n: NodeId) -> Visit {
         let stmt = self.tree.child(n, 1);
         if self.tree.kind(stmt) != K::Block {
+            if matches!(self.tree.kind(stmt), K::Closure | K::MoveClosure | K::Fn)
+                && self.side.state(stmt) == NodeState::Soft
+            {
+                return Visit::Soft;
+            }
             return match self.value(stmt) {
                 Ok(Val::Typed(t)) => Visit::Done(t),
                 Ok(_) => Visit::Done(self.unit()),
                 Err(v) => v,
             };
+        }
+        if self.loop_of_body_label(n).is_some() {
+            if let Err(v) = self.settle_block_statements(stmt, true) {
+                return v;
+            }
+            return Visit::Done(self.unit());
         }
         let mut values = match self.break_values(n) {
             Ok(v) => v,
@@ -321,8 +570,13 @@ impl<'a> Checker<'a> {
                         return;
                     }
                     match (t.builtin_form(p), truth) {
-                        (Some(BuiltinForm::If | BuiltinForm::ElseIf | BuiltinForm::While), true) => {
+                        (Some(BuiltinForm::If | BuiltinForm::ElseIf), true) => {
                             out.push(subtree(captures[1]));
+                        }
+                        (Some(BuiltinForm::While), true) => {
+                            if let Some(&body) = captures.last() {
+                                out.push(subtree(body));
+                            }
                         }
                         (Some(BuiltinForm::If), false) => {
                             for &rest in &captures[2..] {

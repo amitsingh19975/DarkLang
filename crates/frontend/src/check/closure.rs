@@ -251,7 +251,7 @@ impl<'a> Checker<'a> {
             self.walk.owner_returns.get(&owner).cloned().unwrap_or_default();
         let mut ret_vals: SmallVec<[(NodeId, Option<Val>); 4]> = SmallVec::new();
         for &r_node in &returns {
-            let v_node = self.tree.child(r_node, 0);
+            let (_, v_node) = self.tree.return_parts(r_node);
             if self.tree.kind(v_node) == K::None {
                 ret_vals.push((r_node, None));
             } else {
@@ -1143,14 +1143,24 @@ impl<'a> Checker<'a> {
         Some(Visit::Done(self.intern_closure_type(call, closure_param_tys, result_ty)))
     }
 
-    /// Unwraps `K::MoveClosure` to its inner `K::Closure` or `K::Block`.
+    /// Unwraps `K::MoveClosure` and closure-wrapping `K::Labeled` (`work@{ |x| ... }`) to the inner closure/block.
     #[inline]
-    pub(super) fn unwrap_closure(&self, c: NodeId) -> NodeId {
-        if self.tree.kind(c) == K::MoveClosure {
-            self.tree.child(c, 0)
-        } else {
-            c
+    pub(super) fn unwrap_closure(&self, mut c: NodeId) -> NodeId {
+        loop {
+            match self.tree.kind(c) {
+                K::MoveClosure => c = self.tree.child(c, 0),
+                K::Labeled => {
+                    let inner = self.tree.child(c, 1);
+                    if matches!(self.tree.kind(inner), K::Closure | K::MoveClosure | K::Fn) {
+                        c = inner;
+                    } else {
+                        break;
+                    }
+                }
+                _ => break,
+            }
         }
+        c
     }
 
     /// Whether a soft closure `c` (`K::Closure`, `K::Fn`, shorthand `K::Block`, or `K::MoveClosure`) can accept a
@@ -1418,7 +1428,7 @@ impl<'a> Checker<'a> {
     /// anything needing parameter types is poisoned and reported with `E287`.
     pub(super) fn settle_closure(&mut self, at: NodeId, c: NodeId) -> Result<TypeId, Visit> {
         let inner = self.unwrap_closure(c);
-        if c != inner
+        if self.tree.kind(c) == K::MoveClosure
             && self.tree.kind(inner) == K::Block
             && !self.walk.shorthand_blocks.contains_key(&inner)
         {

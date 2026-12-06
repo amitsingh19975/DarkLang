@@ -907,7 +907,7 @@ ctMatch :: fn.syntax(#, .glued, match, s: .expr, "{", arms: .many(matchArm, ",")
 // MARK: Loop Syntax
 
 // `return`, `break@l`, `continue@l` and `defer` are the compiler's, not forms here: whether their value continues on the next line is a
-// line-end decision the parser makes (section 44). Labels (`name@ for ...`) are the compiler's too.
+// line-end decision the parser makes (section 44). Block labels (`while c name@{ ... }`, `name@{ ... }`) are the compiler's too.
 
 @private
 loopClause :: fn.syntax(p: .pat, in, it: .expr) {

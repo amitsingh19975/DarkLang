@@ -238,7 +238,7 @@ impl<'a> Desugarer<'a> {
                         Some(crate::types::header::Header::Enum(h)) if h.repr.contains(&self.s.common.open)
                     )
         );
-        let id = self.enter(false, false);
+        let id = self.enter_loop(false, false, Some(self.s.common.match_), None);
         let result = (|| {
             let mut arms = SmallVec::<[CoreId; 8]>::new();
             let arm_nodes: SmallVec<[NodeId; 4]> = t.nodes(captures[1]).collect();

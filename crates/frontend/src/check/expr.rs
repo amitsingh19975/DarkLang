@@ -109,6 +109,12 @@ impl<'a> Checker<'a> {
             K::ImplicitStruct => Ok(Val::Struct(n)),
             K::KeyPath if self.side.state(n) == NodeState::Soft => Ok(Val::KeyPath(n)),
             K::Closure | K::MoveClosure | K::Fn if self.side.state(n) == NodeState::Soft => Ok(Val::Closure(n)),
+            K::Labeled
+                if self.side.state(n) == NodeState::Soft
+                    && matches!(self.tree.kind(self.unwrap_closure(n)), K::Closure | K::MoveClosure | K::Fn) =>
+            {
+                Ok(Val::Closure(n))
+            }
             K::Block if self.side.state(n) == NodeState::Soft => {
                 if self.walk.shorthand_blocks.contains_key(&n) {
                     Ok(Val::Closure(n))
@@ -1900,9 +1906,9 @@ impl<'a> Checker<'a> {
         Visit::Done(resolved)
     }
 
-    /// `return`, `return v`: the value has the enclosing function's or closure's result type.
+    /// `return`, `return v`, `return@label v`: the value has the enclosing function's or closure's result type.
     pub(super) fn ret(&mut self, n: NodeId) -> Visit {
-        let value = self.tree.child(n, 0);
+        let (label_node, value) = self.tree.return_parts(n);
         let mut owner = self.walk.return_owner.get(&n).copied();
         while let Some(b) = owner {
             if self.walk.eager_blocks.contains(&b) {
@@ -1910,6 +1916,11 @@ impl<'a> Checker<'a> {
             } else {
                 break;
             }
+        }
+        if let Some(lbl) = label_node
+            && let Some(err) = self.check_return_label(n, lbl, owner)
+        {
+            return err;
         }
         let (result, allow_pinned_return) = match owner {
             Some(c) => match self.walk.closure_ret.get(&c).copied() {

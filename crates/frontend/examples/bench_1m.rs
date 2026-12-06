@@ -235,7 +235,7 @@ ir_add_{m} :: fn(a: i32) -> i32 {{
         if w >= 5 {{ break w * 2 }}
     }}
     found_val := found@ {{
-        outer@ for oi in 0..5 {{
+        for oi in 0..5 outer@{{
             defer total += 1
             for oj in 0..2 {{
                 if oi == 2 {{ continue@outer }}

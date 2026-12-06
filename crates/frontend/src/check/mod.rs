@@ -793,6 +793,9 @@ impl Walk {
                     }
                 }
                 K::Return => {
+                    if let (Some(lbl), _) = tree.return_parts(n) {
+                        side.set(lbl, NodeState::Skipped, None);
+                    }
                     if let Some(&(_, owner, _)) = scope_stack.last() {
                         self.return_owner.insert(n, owner);
                         self.owner_returns.entry(owner).or_default().push(n);

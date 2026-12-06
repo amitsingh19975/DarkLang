@@ -404,7 +404,7 @@ impl<'a> Checker<'a> {
                 }
             }
             K::Return => {
-                let value = t.child(n, 0);
+                let (_, value) = t.return_parts(n);
                 if t.kind(value) != K::None {
                     self.mode_node(value, state, closures);
                     self.check_projection_return(value);
@@ -835,6 +835,7 @@ impl<'a> Checker<'a> {
         loop {
             match t.kind(n) {
                 K::Paren | K::WithMode => n = t.child(n, 0),
+                K::Labeled => n = t.child(n, 1),
                 _ => break,
             }
         }

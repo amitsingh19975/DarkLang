@@ -142,8 +142,8 @@ fn loops() {
         "(forParallel (List (loopClause (PatTuple (PatBind None Name:i) (PatBind None Name:j)) Name:xs)) Name:fast (Block (forReduce (Binary += Name:s Int:1))))"
     );
     assert_eq!(
-        tree("outer@ for { break@outer }"),
-        "(Labeled Name:outer (forEver (Block (Break Name:outer None))))"
+        tree("for outer@{ break@outer }"),
+        "(forEver (Labeled Name:outer (Block (Break Name:outer None))))"
     );
 }
 

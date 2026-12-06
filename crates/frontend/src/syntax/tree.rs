@@ -169,7 +169,7 @@ node_kinds! {
     List,
     /// `defer e`, `defer { }`
     Defer,
-    /// `name@ for ...`, `name@ { }`: (`Name`, statement).
+    /// `name@{ ... }` / `name@ { ... }`: (`Name`, `Block` | `Closure`).
     Labeled,
     /// A statement ended by `;` (its value is dropped).
     Discard,
@@ -541,6 +541,18 @@ impl Tree {
 
     pub fn arity(&self, n: NodeId) -> usize {
         self.nodes(n).count()
+    }
+
+    /// For a `NodeKind::Return` node, returns `(optional_label, value_or_none)`.
+    /// Unlabeled `return [v]` has 1 child `(value | None)`; labeled `return@label [v]` has 2 children `(Name, value | None)`.
+    #[inline]
+    pub fn return_parts(&self, n: NodeId) -> (Option<NodeId>, NodeId) {
+        let mut it = self.nodes(n);
+        let first = it.next().expect("Return child 0");
+        match it.next() {
+            Some(val) => (Some(first), val),
+            None => (None, first),
+        }
     }
 
     /// The node's first own token: a leaf's token, a `Binary`'s operator, a form's keyword.

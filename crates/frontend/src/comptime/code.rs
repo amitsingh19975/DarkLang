@@ -692,7 +692,7 @@ impl<'a> Folder<'a> {
                         last_val = CtValue::Tuple(Box::new([]));
                     }
                     K::Return => {
-                        let vnode = tree.child(stmt, 0);
+                        let (_, vnode) = tree.return_parts(stmt);
                         let val = if tree.kind(vnode) == K::None {
                             CtValue::Tuple(Box::new([]))
                         } else {

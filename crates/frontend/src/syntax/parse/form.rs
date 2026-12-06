@@ -286,7 +286,8 @@ impl Parser<'_> {
     fn leaf_rank(&self, leaf: Leaf, at: usize) -> Option<u8> {
         let k = self.kind_at(at);
         let ok = match leaf {
-            Leaf::Block | Leaf::ItemBlock => return (k == Tok::LBrace).then_some(2),
+            Leaf::Block => return (k == Tok::LBrace || self.at_labeled_block(at)).then_some(2),
+            Leaf::ItemBlock => return (k == Tok::LBrace).then_some(2),
             Leaf::IrRegion => return matches!(k, Tok::IrSnippetBegin | Tok::IrFnBegin).then_some(2),
             Leaf::Ssa => return self.at_ssa(at).then_some(2),
             Leaf::Iden => return matches!(k, Tok::Identifier | Tok::RawIdentifier).then_some(2),
@@ -303,9 +304,9 @@ impl Parser<'_> {
                 )
                 .then_some(2);
             }
-            // in a form, a `{` after an expression or a pattern is the form's (a body)
+            // in a form, a `{` or `label@{` after an expression or a pattern is the form's (a body)
             Leaf::Expr | Leaf::Type | Leaf::Pat | Leaf::Other => {
-                k != Tok::LBrace && self.starts_expr(at)
+                k != Tok::LBrace && !self.at_labeled_block(at) && self.starts_expr(at)
             }
             Leaf::Stmt | Leaf::Token => at < self.end && !is_closing(k) && k != Tok::Semi,
         };
@@ -554,7 +555,17 @@ impl Parser<'_> {
             Leaf::Expr | Leaf::Other => self.head(),
             Leaf::Type => self.ty(),
             Leaf::Pat => self.pattern(),
-            Leaf::Block => self.block(),
+            Leaf::Block => {
+                if self.at_labeled_block(self.pos) {
+                    let m = self.mark();
+                    self.leaf(K::Name);
+                    self.bump(); // `@`
+                    self.block();
+                    self.finish(m, K::Labeled)
+                } else {
+                    self.block()
+                }
+            }
             Leaf::Ssa => self.ssa(),
             Leaf::IrRegion => self.ir_region(),
             Leaf::ItemBlock => self.item_block(),

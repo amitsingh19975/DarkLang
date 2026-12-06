@@ -97,11 +97,33 @@ impl Parser<'_> {
         }
     }
 
-    /// `{` after a call's `)`: its trailing closure, unless in a head where `{` is the body.
+    /// Whether `at` starts a labeled block or closure (`name@{ ... }` or `name@ { ... }`).
+    #[inline]
+    pub(super) fn at_labeled_block(&self, at: usize) -> bool {
+        self.kind_at(at) == Tok::Identifier
+            && self.kind_at(at + 1) == Tok::At
+            && self.glued(at + 1)
+            && self.kind_at(at + 2) == Tok::LBrace
+    }
+
+    /// `{` or `label@{` after a call's `)`: its trailing closure, unless in a head where `{` is the body.
     fn trailing_closure_here(&self) -> bool {
-        self.at(Tok::LBrace)
+        (self.at(Tok::LBrace) || self.at_labeled_block(self.pos))
             && !self.no_brace
             && (self.free_lines || !self.newline_before(self.pos))
+    }
+
+    /// Parses either `label@{ ... }` (supporting blocks and closures) or a plain `{ ... }` brace expression.
+    fn labeled_or_brace_expr(&mut self) -> NodeId {
+        if self.at_labeled_block(self.pos) {
+            let m = self.mark();
+            self.leaf(K::Name);
+            self.bump(); // `@`
+            self.brace_expr();
+            self.finish(m, K::Labeled)
+        } else {
+            self.brace_expr()
+        }
     }
 
     /// A trailing closure goes after a name or member (`xs.sort { ... }`).
@@ -175,20 +197,8 @@ impl Parser<'_> {
             return form;
         }
         match self.kind() {
-            // `found := search@ { ... }`, `n := outer@ for ... { }`: a labeled block or loop as a value
-            Tok::Identifier
-                if self.kind_at(i + 1) == Tok::At && self.glued(i + 1) && !self.glued(i + 2) =>
-            {
-                let m = self.mark();
-                self.leaf(K::Name);
-                self.bump(); // `@`
-                if self.at(Tok::LBrace) {
-                    self.block();
-                } else {
-                    self.expr();
-                }
-                self.finish(m, K::Labeled)
-            }
+            // `found := search@{ ... }`, `work@{ |x| ... }`: a labeled block or closure
+            Tok::Identifier if self.at_labeled_block(i) => self.labeled_or_brace_expr(),
             Tok::Identifier => {
                 let w = self.word_at(i).expect("an identifier");
                 if w == self.w.fn_ {
@@ -223,6 +233,10 @@ impl Parser<'_> {
                 if w == self.w.return_ {
                     let m = self.mark();
                     self.bump();
+                    if self.at(Tok::At) && self.glued(self.pos) {
+                        self.bump();
+                        self.name("a label");
+                    }
                     self.optional_value();
                     return self.finish(m, K::Return);
                 }
@@ -241,11 +255,11 @@ impl Parser<'_> {
                     }
                     return self.finish(m, K::Continue);
                 }
-                if w == self.w.move_ && self.kind_at(i + 1) == Tok::LBrace {
+                if w == self.w.move_ && (self.kind_at(i + 1) == Tok::LBrace || self.at_labeled_block(i + 1)) {
                     // `move` makes the block or closure one that owns its captures
                     let m = self.mark();
                     self.bump();
-                    self.brace_expr();
+                    self.labeled_or_brace_expr();
                     return self.finish(m, K::MoveClosure);
                 }
                 if w == self.w.some {
@@ -1006,6 +1020,9 @@ impl<'t> Grammar<Parser<'t>> for Expr {
         match p.kind() {
             Tok::Eq => Some(Group::Assignment.infix(1).node(K::Assign)),
             Tok::Identifier => {
+                if p.no_brace && p.at_labeled_block(i) {
+                    return None;
+                }
                 let w = p.word_at(i)?;
                 if w == p.w.is {
                     Some(Group::Comparison.infix(1).node(K::Is))
@@ -1108,6 +1125,9 @@ impl<'t> Grammar<Parser<'t>> for Expr {
             }
             // `move b`, `inout x` as a value (`f(buf = move b)`); `move {` is a closure
             Tok::Identifier => {
+                if p.no_brace && p.at_labeled_block(i) {
+                    return None;
+                }
                 let w = p.word_at(i)?;
                 let mode = p.w.is_mode(w);
                 (mode
@@ -1133,6 +1153,9 @@ impl<'t> Grammar<Parser<'t>> for Expr {
             Tok::LParen => Some(Postfix::new(POSTFIX, 0).node(K::Call)),
             Tok::LBracket => Some(Postfix::new(POSTFIX, 0).node(K::Index)),
             Tok::LBrace if !p.no_brace && p.takes_trailing_closure(lhs) => {
+                Some(Postfix::new(POSTFIX, 0).node(K::Call))
+            }
+            Tok::Identifier if !p.no_brace && p.at_labeled_block(i) && p.takes_trailing_closure(lhs) => {
                 Some(Postfix::new(POSTFIX, 0).node(K::Call))
             }
             Tok::Operator => {
@@ -1187,7 +1210,7 @@ impl<'t> Grammar<Parser<'t>> for Expr {
             Tok::LParen => {
                 p.within(true, |p| p.list(|p| p.arg()));
                 if p.trailing_closure_here() {
-                    p.brace_expr();
+                    p.labeled_or_brace_expr();
                 }
             }
             Tok::LBracket => {
@@ -1206,6 +1229,9 @@ impl<'t> Grammar<Parser<'t>> for Expr {
             }
             Tok::LBrace => {
                 p.brace_expr();
+            }
+            Tok::Identifier => {
+                p.labeled_or_brace_expr();
             }
             Tok::Hash => {
                 p.name("a capture name");

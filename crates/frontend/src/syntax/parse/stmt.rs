@@ -120,15 +120,12 @@ impl Parser<'_> {
                 self.finish(m, K::Defer);
                 return;
             }
-            // `outer@ for ...`
-            if self.kind_at(self.pos + 1) == Tok::At
-                && self.glued(self.pos + 1)
-                && !self.glued(self.pos + 2)
-            {
+            // `outer@{ ... }`, `outer@ { ... }`
+            if self.at_labeled_block(self.pos) {
                 let m = self.mark();
                 self.leaf(K::Name);
                 self.bump(); // `@`
-                self.statement();
+                self.block();
                 self.finish(m, K::Labeled);
                 return;
             }

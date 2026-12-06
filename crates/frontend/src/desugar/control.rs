@@ -36,62 +36,107 @@ struct CountedBounds {
 
 impl<'a> Desugarer<'a> {
     /// `if c { } else if d { } else { }`: nested `If`s, each `else if` the `else` of the one before.
+    /// Value-returning `if` without `else` wraps branch values in `Option.some(...)` and synthesizes an implicit
+    /// `Option.none` else branch. Wraps in `Kind::Scope` only when targeted by a `break@if` / `break@label`.
     pub(super) fn if_chain(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
+        let unit = self.unit();
+        let never = self.s.types.never();
         let captures: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
-        let ty = self.side.ty(n).unwrap_or(self.unit());
+        let ty = self.side.ty(n).unwrap_or(unit);
+        let has_else = t.kind(captures[3]) != K::None;
+        let is_opt_if = !has_else && ty != unit && ty != never;
+        let opt_ty = is_opt_if.then_some(ty);
+        let value_target = has_else || is_opt_if;
         let mut arms: SmallVec<[(NodeId, NodeId, NodeId); 4]> = SmallVec::new();
         arms.push((n, captures[0], captures[1]));
         for arm in t.nodes(captures[2]) {
             let parts: SmallVec<[NodeId; 2]> = t.nodes(arm).collect();
             arms.push((arm, parts[0], parts[1]));
         }
-        // an arm whose condition is known (an instance's `if T == i32`): dropped when false; when true, it is the rest
-        let mut otherwise = None;
-        let mut decided = false;
-        let mut kept: SmallVec<[(NodeId, NodeId, NodeId); 4]> = SmallVec::new();
-        for &arm in &arms {
-            match self.side.known(arm.1) {
-                Some(false) => {}
-                Some(true) => {
-                    otherwise = Some(self.expr(arm.2)?);
-                    decided = true;
-                    break;
+        let id = self.enter_frame(false, false, Some(self.s.common.if_), opt_ty, value_target);
+        let built_res: Result<CoreId, String> = (|| {
+            let wrap_arm = |this: &mut Self, body_node: NodeId, at: NodeId| -> Result<CoreId, String> {
+                let v = this.expr(body_node)?;
+                if is_opt_if && this.ty_of(v) != never {
+                    let some_idx = this.variant_index(ty, this.s.common.some).unwrap_or(1);
+                    let payload = this.push_items(&[v]);
+                    return Ok(this.node(Kind::Variant { index: some_idx, payload }, ty, at));
                 }
-                None => kept.push(arm),
+                Ok(v)
+            };
+            // an arm whose condition is known (an instance's `if T == i32`): dropped when false; when true, it is the rest
+            let mut otherwise = None;
+            let mut decided = false;
+            let mut kept: SmallVec<[(NodeId, NodeId, NodeId); 4]> = SmallVec::new();
+            for &arm in &arms {
+                match self.side.known(arm.1) {
+                    Some(false) => {}
+                    Some(true) => {
+                        otherwise = Some(wrap_arm(self, arm.2, arm.0)?);
+                        decided = true;
+                        break;
+                    }
+                    None => kept.push(arm),
+                }
             }
+            if !decided && has_else {
+                otherwise = Some(self.expr(captures[3])?);
+            } else if !decided && is_opt_if {
+                otherwise = Some(self.node(Kind::Variant { index: 0, payload: CoreRange::EMPTY }, ty, n));
+            }
+            if kept.is_empty() {
+                return Ok(otherwise.unwrap_or_else(|| self.node(Kind::Unit, ty, n)));
+            }
+            // built from the last arm out, so each `else if` is the `else` of the arm before it
+            let mut built: SmallVec<[(NodeId, CoreId, CoreId); 4]> = SmallVec::with_capacity(kept.len());
+            for &(at, c, body) in &kept {
+                let cond = self.expr(c)?;
+                let then = wrap_arm(self, body, at)?;
+                built.push((at, cond, then));
+            }
+            for (at, cond, then) in built.into_iter().rev() {
+                otherwise = Some(self.node(Kind::If { cond, then, otherwise }, ty, at));
+            }
+            Ok(otherwise.expect("an `if` has an arm"))
+        })();
+        let exits = self.leave();
+        let res = built_res?;
+        if exits {
+            Ok(self.node(Kind::Scope { id, body: res }, ty, n))
+        } else {
+            Ok(res)
         }
-        if !decided && t.kind(captures[3]) != K::None {
-            otherwise = Some(self.expr(captures[3])?);
+    }
+
+    /// If `body` is a body-attached labeled block (`while c test@{ ... }`, `for x in xs test@{ ... }`),
+    /// attaches `test` as the loop's label and unwraps the inner `K::Block`.
+    fn unwrap_loop_body(&mut self, body: NodeId) -> NodeId {
+        if self.tree.kind(body) == K::Labeled {
+            self.label = self.ident(self.tree.child(body, 0));
+            return self.tree.child(body, 1);
         }
-        if kept.is_empty() {
-            return Ok(otherwise.unwrap_or_else(|| self.node(Kind::Unit, ty, n)));
-        }
-        // built from the last arm out, so each `else if` is the `else` of the arm before it
-        let mut built: SmallVec<[(NodeId, CoreId, CoreId); 4]> = SmallVec::with_capacity(kept.len());
-        for &(at, c, body) in &kept {
-            built.push((at, self.expr(c)?, self.expr(body)?));
-        }
-        for (at, cond, then) in built.into_iter().rev() {
-            otherwise = Some(self.node(Kind::If { cond, then, otherwise }, ty, at));
-        }
-        Ok(otherwise.expect("an `if` has an arm"))
+        body
     }
 
     /// `while c { }`, `for { }`.
     pub(super) fn while_loop(&mut self, n: NodeId, cond: Option<NodeId>, body: NodeId) -> Result<CoreId, String> {
+        let kw = if cond.is_some() { self.s.common.while_ } else { self.s.common.for_ };
+        let unit = self.unit();
+        let ty = self.side.ty(n).unwrap_or(unit);
+        let ty = if ty == self.s.types.never() { unit } else { ty };
+        let opt_ty = (cond.is_some() && ty != unit).then_some(ty);
         let cond = match cond {
             Some(c) => Some(self.expr(c)?),
             None => None,
         };
-        let id = self.enter(true, true);
+        let body = self.unwrap_loop_body(body);
+        let id = self.enter_loop(true, true, Some(kw), opt_ty);
         let body = self.block(body);
         let exits = self.leave();
         let body = body?;
         // a loop with a value (`break v`) is left by its `break`s
-        let ty = self.side.ty(n).unwrap_or(self.unit());
-        let ty = if ty == self.s.types.never() { self.unit() } else { ty };
-        Ok(self.node(Kind::While { id, cond, body, exits: exits || ty != self.unit() }, ty, n))
+        Ok(self.node(Kind::While { id, cond, body, exits: exits || ty != unit }, ty, n))
     }
 
     /// `for p in it, q in jt { }`: a loop per clause, the later inside the earlier; a `break` leaves them all.
@@ -99,6 +144,7 @@ impl<'a> Desugarer<'a> {
         let t = self.tree;
         let captures: SmallVec<[NodeId; 3]> = t.nodes(n).collect();
         let (clauses, body) = (captures[0], captures[2]);
+        let body = self.unwrap_loop_body(body);
         let clauses: SmallVec<[NodeId; 2]> = t.nodes(clauses).collect();
         self.clauses(n, &clauses, body, true)
     }
@@ -118,6 +164,13 @@ impl<'a> Desugarer<'a> {
             Some(r) => Some(r),
             None => self.indexed(iterable)?,
         };
+        let loop_ty = if head {
+            let t = self.side.ty(n).unwrap_or(unit);
+            if t == self.s.types.never() { unit } else { t }
+        } else {
+            unit
+        };
+        let opt_ty = (loop_ty != unit).then_some(loop_ty);
         if let Some(CountedBounds { axes, pre, access }) = counted {
             stmts.extend(pre);
             let mut coord_vars = SmallVec::<[LocalId; 4]>::new();
@@ -134,6 +187,10 @@ impl<'a> Desugarer<'a> {
                 0,
                 &mut coord_vars,
             )?;
+            if loop_ty != unit {
+                let pre_stmts = self.push_items(&stmts);
+                return Ok(self.node(Kind::Block { stmts: pre_stmts, value: Some(loop_node) }, loop_ty, n));
+            }
             stmts.push(loop_node);
             let stmts = self.push_items(&stmts);
             return Ok(self.node(Kind::Block { stmts, value: None }, unit, n));
@@ -149,7 +206,7 @@ impl<'a> Desugarer<'a> {
             .variant_index(option_ty, self.s.common.some)
             .ok_or_else(|| self.not_yet(iterable, "a `next` that gives no `Option`"))?;
         let bool_ty = self.bool_ty();
-        let id = self.enter(head, true);
+        let id = self.enter_loop(head, true, head.then_some(self.s.common.for_), opt_ty);
         let inner = (|| {
             let mut inner = SmallVec::<[CoreId; 8]>::new();
             let place = Place { root: Root::Local(it_local), fields: CoreRange::EMPTY, ty: it_ty };
@@ -160,7 +217,8 @@ impl<'a> Desugarer<'a> {
             let read = self.node(Kind::Local(got_local), option_ty, iterable);
             let is_some = self.node(Kind::Is { value: read, index: some }, bool_ty, iterable);
             let none = self.node(Kind::Not(is_some), bool_ty, iterable);
-            let stop = self.node(Kind::Break { to: id, value: None }, unit, iterable);
+            let stop_val = opt_ty.map(|ot| self.node(Kind::Variant { index: 0, payload: CoreRange::EMPTY }, ot, iterable));
+            let stop = self.node(Kind::Break { to: id, value: stop_val }, unit, iterable);
             inner.push(self.node(Kind::If { cond: none, then: stop, otherwise: None }, unit, iterable));
             let x = self.node(Kind::Payload { value: read, index: some, field: 0 }, elem, pattern);
             let mut tests = Tests::default();
@@ -178,7 +236,12 @@ impl<'a> Desugarer<'a> {
         self.leave();
         let inner = inner?;
         // it leaves by its `break` when `next` gives `.none`
-        stmts.push(self.node(Kind::While { id, cond: None, body: inner, exits: true }, unit, n));
+        let while_node = self.node(Kind::While { id, cond: None, body: inner, exits: true }, loop_ty, n);
+        if loop_ty != unit {
+            let pre_stmts = self.push_items(&stmts);
+            return Ok(self.node(Kind::Block { stmts: pre_stmts, value: Some(while_node) }, loop_ty, n));
+        }
+        stmts.push(while_node);
         let stmts = self.push_items(&stmts);
         Ok(self.node(Kind::Block { stmts, value: None }, unit, n))
     }
@@ -309,7 +372,15 @@ impl<'a> Desugarer<'a> {
         };
         coord_vars.push(var);
 
-        let id = self.enter(is_outer && outer_head, is_inner);
+        let is_head = is_outer && outer_head;
+        let loop_ty = if is_head {
+            let t = self.side.ty(n).unwrap_or(unit);
+            if t == self.s.types.never() { unit } else { t }
+        } else {
+            unit
+        };
+        let opt_ty = (loop_ty != unit).then_some(loop_ty);
+        let id = self.enter_loop(is_head, is_inner, is_head.then_some(self.s.common.for_), opt_ty);
         let loop_body = (|| {
             if !is_inner {
                 return self.emit_counted_axes(
@@ -402,7 +473,11 @@ impl<'a> Desugarer<'a> {
         let exits = self.leave();
         coord_vars.pop();
         let loop_body = loop_body?;
-        Ok(self.node(Kind::Counted { id, var, start, end, step: 1, inclusive, body: loop_body, exits }, unit, n))
+        Ok(self.node(
+            Kind::Counted { id, var, start, end, step: 1, inclusive, body: loop_body, exits: exits || loop_ty != unit },
+            loop_ty,
+            n,
+        ))
     }
 
     /// What iterating `it` counts when its iterator has `shape` (Rank-N) or `len` (1D) and `index`/`at`/`indexMut`:

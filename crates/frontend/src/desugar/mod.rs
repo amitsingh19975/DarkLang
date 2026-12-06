@@ -24,7 +24,6 @@ use crate::comptime::expansion::{ExpansionLoc, ExpansionRange, SpliceSpanMap, no
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::session::Session;
-use crate::syntax::forms::BuiltinForm;
 use crate::syntax::{NodeId, NodeKind as K, Tokens, Tree};
 use crate::types::header::{FnHeader, Header, Mode};
 use crate::types::ty::Type;
@@ -139,6 +138,13 @@ fn run(
 pub(super) struct Frame {
     pub(super) id: LoopId,
     pub(super) label: Option<IdentifierId>,
+    /// Implicit Kotlin-style keyword label (`while`, `for`, `if`, `match`) for control-flow frames.
+    pub(super) keyword: Option<IdentifierId>,
+    /// When a finite `while` / `for` / value-`if` yields `Option(T)` from `break v`, holds `Some(Option(T))` so
+    /// `break v` wraps `v` in `Option.some(v)`.
+    pub(super) option_ty: Option<TypeId>,
+    /// True when this frame can be targeted by a value-carrying keyword `break@kw val` (false for statement-only `if` without `else`).
+    pub(super) value_target: bool,
     pub(super) exits: bool,
     /// What an unlabeled `break` leaves: a loop, or the first of a `for`'s clauses (not a labeled block, not a later clause).
     pub(super) head: bool,
@@ -244,7 +250,7 @@ pub(super) struct Desugarer<'a> {
     /// When currently desugaring the inner body expression of a curried placeholder closure, holds that root node.
     pub(super) expanding_curried: Option<NodeId>,
     pub(super) next_loop: u32,
-    /// The label of the loop or block desugared next (`outer@ for ...`).
+    /// The label of the loop or block desugared next (`for x in xs outer@{ ... }`, `outer@{ ... }`).
     pub(super) label: Option<IdentifierId>,
     /// Current open block nesting depth (0 outside blocks, 1 in the outermost block, ...).
     block_depth: usize,
@@ -694,11 +700,32 @@ impl<'a> Desugarer<'a> {
     }
 
     pub(super) fn enter(&mut self, head: bool, looping: bool) -> LoopId {
+        self.enter_frame(head, looping, None, None, true)
+    }
+
+    pub(super) fn enter_loop(
+        &mut self,
+        head: bool,
+        looping: bool,
+        keyword: Option<IdentifierId>,
+        option_ty: Option<TypeId>,
+    ) -> LoopId {
+        self.enter_frame(head, looping, keyword, option_ty, true)
+    }
+
+    pub(super) fn enter_frame(
+        &mut self,
+        head: bool,
+        looping: bool,
+        keyword: Option<IdentifierId>,
+        option_ty: Option<TypeId>,
+        value_target: bool,
+    ) -> LoopId {
         let id = LoopId(self.next_loop);
         self.next_loop += 1;
         let label = self.label.take();
         let defers = self.block_depth;
-        self.loops.push(Frame { id, label, exits: false, head, looping, defers });
+        self.loops.push(Frame { id, label, keyword, option_ty, value_target, exits: false, head, looping, defers });
         id
     }
 
@@ -822,7 +849,7 @@ impl<'a> Desugarer<'a> {
             }
             K::Discard => self.expr(t.child(n, 0)),
             K::Return => {
-                let value = t.child(n, 0);
+                let (_, value) = t.return_parts(n);
                 let v = if t.kind(value) == K::None { None } else { Some(self.expr(value)?) };
                 // a `return` leaves every loop it is in
                 for f in &mut self.loops {
@@ -851,8 +878,11 @@ impl<'a> Desugarer<'a> {
                 let is_break = t.kind(n) == K::Break;
                 let label = t.child(n, 0);
                 let label = (t.kind(label) != K::None).then(|| self.ident(label)).flatten();
+                let has_val = is_break && t.kind(t.child(n, 1)) != K::None;
                 let at = match (label, is_break) {
-                    (Some(l), _) => self.loops.iter().rposition(|f| f.label == Some(l)),
+                    (Some(l), _) => self.loops.iter().rposition(|f| {
+                        f.label == Some(l) || (f.keyword == Some(l) && (!has_val || f.value_target))
+                    }),
                     (None, true) => self.loops.iter().rposition(|f| f.head),
                     (None, false) => self.loops.iter().rposition(|f| f.looping),
                 };
@@ -861,8 +891,13 @@ impl<'a> Desugarer<'a> {
                 for f in &mut self.loops[at..] {
                     f.exits = true;
                 }
-                let (id, depth) = (self.loops[at].id, self.loops[at].defers);
-                let value = if is_break && t.kind(t.child(n, 1)) != K::None { Some(self.expr(t.child(n, 1))?) } else { None };
+                let (id, depth, opt_ty) = (self.loops[at].id, self.loops[at].defers, self.loops[at].option_ty);
+                let mut value = if is_break && t.kind(t.child(n, 1)) != K::None { Some(self.expr(t.child(n, 1))?) } else { None };
+                if let (Some(opt_ty), Some(v)) = (opt_ty, value) {
+                    let some_idx = self.variant_index(opt_ty, self.s.common.some).unwrap_or(1);
+                    let payload = self.push_items(&[v]);
+                    value = Some(self.node(Kind::Variant { index: some_idx, payload }, opt_ty, n));
+                }
                 let kind = if is_break { Kind::Break { to: id, value } } else { Kind::Continue(id) };
                 if self.has_defers_after(depth) {
                     let mut stmts = SmallVec::<[CoreId; 8]>::new();
@@ -875,13 +910,13 @@ impl<'a> Desugarer<'a> {
             }
             K::Labeled => {
                 let inner = t.child(n, 1);
-                self.label = self.ident(t.child(n, 0));
-                if matches!(t.builtin_form(inner), Some(BuiltinForm::While | BuiltinForm::For | BuiltinForm::Loop)) {
+                if matches!(t.kind(inner), K::Closure | K::MoveClosure | K::Fn) {
                     return self.expr(inner);
                 }
-                // a labeled block: a scope `break@l v` leaves with `v`
+                self.label = self.ident(t.child(n, 0));
+                // a labeled block: a scope `break@l v` leaves with `v` (not an unlabeled `break` target)
                 let ty = self.side.ty(n).or_else(|| self.side.ty(inner)).unwrap_or(unit);
-                let id = self.enter(true, false);
+                let id = self.enter(false, false);
                 let body = self.block(inner);
                 self.leave();
                 let body = body?;

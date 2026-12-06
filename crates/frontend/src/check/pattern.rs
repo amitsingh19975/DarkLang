@@ -342,6 +342,10 @@ impl<'a> Checker<'a> {
             let help = format!("add an arm for each, or `_` for the rest:\n{}", arms.join("\n"));
             return self.report(n, Problem::NotExhaustive(names.join(", ")).help(help));
         }
+        match self.break_values(n) {
+            Ok(bvs) => values.extend(bvs),
+            Err(v) => return v,
+        }
         match self.join_or_soft(&values) {
             Ok(Some(t)) => Visit::Done(t),
             Ok(None) => Visit::Soft,
@@ -959,6 +963,10 @@ impl<'a> Checker<'a> {
                             Err(v) => return v,
                         }
                     }
+                    match self.break_values(n) {
+                        Ok(bvs) => values.extend(bvs),
+                        Err(v) => return v,
+                    }
                     return match self.join_or_soft(&values) {
                         Ok(Some(t)) => Visit::Done(t),
                         Ok(None) => Visit::Soft,
@@ -968,10 +976,69 @@ impl<'a> Checker<'a> {
                 if builtin == BuiltinForm::While {
                     return self.loop_value(n, builtin);
                 }
+                // `if` without `else` in value position: implicit `else => .none`, yielding `Option(T)` when its branches/breaks yield a value!
+                if builtin == BuiltinForm::If && self.is_value_position(n) && self.s.well_known.option.is_some() {
+                    let mut branches = SmallVec::<[NodeId; 4]>::new();
+                    let mut arms: SmallVec<[(NodeId, NodeId); 4]> = SmallVec::new();
+                    arms.push((captures[0], captures[1]));
+                    for arm in self.tree.nodes(captures[2]) {
+                        let mut parts = self.tree.nodes(arm);
+                        let (c, body) = (parts.next().expect("a condition"), parts.next().expect("an else-if's body"));
+                        arms.push((c, body));
+                    }
+                    for (c, body) in arms {
+                        match self.side.known(c) {
+                            Some(false) => continue,
+                            Some(true) => {
+                                branches.push(body);
+                                break;
+                            }
+                            None => branches.push(body),
+                        }
+                    }
+                    let mut values = SmallVec::<[(NodeId, Option<Val>); 4]>::new();
+                    for b in branches {
+                        match self.branch_value(b) {
+                            Ok(v) => values.push((b, v)),
+                            Err(v) => return v,
+                        }
+                    }
+                    match self.break_values(n) {
+                        Ok(bvs) => values.extend(bvs),
+                        Err(v) => return v,
+                    }
+                    let has_value = values.iter().any(|(_, v)| {
+                        matches!(v, Some(val) if !matches!(val, Val::Typed(t) if *t == self.unit() || *t == self.never()))
+                    });
+                    if has_value {
+                        let t = match self.join(&values) {
+                            Ok(t) => t,
+                            Err(v) => return v,
+                        };
+                        return match self.option_of(n, t) {
+                            Ok(opt) => Visit::Done(opt),
+                            Err(v) => v,
+                        };
+                    }
+                }
                 // Statement-only `if` / `#if` (no `else`) or `else if`: settle any trailing soft expression in its body.
                 if matches!(builtin, BuiltinForm::If | BuiltinForm::CtIf | BuiltinForm::ElseIf)
                     && self.side.known(captures[0]) != Some(false)
                 {
+                    if builtin == BuiltinForm::If {
+                        match self.break_values(n) {
+                            Ok(bvs) => {
+                                if let Some(&(at_val, Some(_))) = bvs.iter().find(|(_, v)| v.is_some()) {
+                                    let help = "add an `else` branch for `if` to return a value, or drop the value from `break@if`";
+                                    return self.report(
+                                        at_val,
+                                        Problem::Mismatch { expected: "()".into(), found: "a value".into() }.help(help),
+                                    );
+                                }
+                            }
+                            Err(v) => return v,
+                        }
+                    }
                     let body = captures[1];
                     if self.tree.kind(body) == K::Block {
                         if let Err(v) = self.settle_block_statements(body, true) {

@@ -681,7 +681,7 @@ fn loops_and_labeled_blocks_give_values() {
         if n > 0 { break@found 2 }
         3
     }
-    outer@ for i in 0..n {
+    for i in 0..n outer@{
         for j in 0..n {
             if j > i { continue@outer }
             if j == i { break@outer }
@@ -703,7 +703,7 @@ fn breaks_that_go_nowhere() {
     let (_, _, report) = checked(
         "g :: fn(n: i32) {
     break
-    outer@ for { continue@oter }
+    for outer@{ continue@oter }
     blk@ { continue@blk }
     for { h := { |a: i32| break } }
     for { if n > 0 { break 1 } else { break } }
@@ -713,6 +713,32 @@ fn breaks_that_go_nowhere() {
     assert_eq!(codes(&report), ["E289", "E290", "E291", "E289", "E292"], "{report}");
     assert!(report.contains("did you mean `outer`?"), "{report}");
     assert!(report.contains("a closure's body is not part of the loop"), "{report}");
+}
+
+#[test]
+fn kotlin_style_label_diagnostics() {
+    let (_, _, report) = checked(
+        "apply :: fn(x: i32, f: fn(i32) -> i32) -> i32 = f(x)
+g :: fn(n: i32) -> i32 {
+    for i in 0..n { break@while }
+    blk@{ continue@blk }
+    while n > 0 test@{ continue@tst }
+    if n > 0 { continue@if }
+    if n > 0 { break@if 1 }
+    _ := apply(n) { |x| return@g x }
+    _ := apply(n) { |x| return@aply x }
+    return@bad 0
+}
+",
+    );
+    assert_eq!(
+        codes(&report),
+        ["E290", "E291", "E290", "E291", "E270", "E289", "E290", "E290"],
+        "{report}"
+    );
+    assert!(report.contains("did you mean `test`?"), "{report}");
+    assert!(report.contains("did you mean `apply`?"), "{report}");
+    assert!(report.contains("cannot return directly to outer `g`"), "{report}");
 }
 
 #[test]

@@ -4127,7 +4127,7 @@ pub(super) fn ir_only(t: &crate::syntax::Tree, body: NodeId) -> bool {
         K::Block => {
             let stmts: SmallVec<[NodeId; 2]> = t.nodes(body).collect();
             match stmts.as_slice() {
-                [one] if t.kind(*one) == K::Return => ir(t.child(*one, 0)),
+                [one] if t.kind(*one) == K::Return => ir(t.return_parts(*one).1),
                 [one] if t.kind(*one) == K::Form && t.builtin_form(*one) == Some(BuiltinForm::CtIf) => {
                     let mut saw_arm = false;
                     let all_ir = t.nodes(*one).all(|c| match t.kind(c) {
