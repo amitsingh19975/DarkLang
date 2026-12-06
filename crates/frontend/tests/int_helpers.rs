@@ -313,6 +313,24 @@ main :: fn() -> i64 {
     assert((-200i32).clampTo(i8) == -128i8 && 200i32.clampTo(i8) == 127i8)
     assert(0i32.clampTo(Small).get() == 1u8 && 99i32.clampTo(Small).get() == 10u8 && 7i32.clampTo(Small).get() == 7u8)
 
+    // 7. Logical NOT `!` generalized to SIMD Mask(N) (while `~` remains bitwise NOT on integers)
+    assert(!false && !(!true))
+    v1: i32x4 = #ir() -> i32x4 {
+        %c = arith.constant dense<[1, 5, 3, 9]> : vector<4xi32>
+        scf.yield %c : vector<4xi32>
+    }
+    v2: i32x4 = #ir() -> i32x4 {
+        %c = arith.constant dense<[2, 4, 3, 10]> : vector<4xi32>
+        scf.yield %c : vector<4xi32>
+    }
+    lt := v1 .< v2      // [true, false, false, true]
+    ge := !lt           // [false, true, true, false]
+    l0: bool = #ir(%m = ge) -> bool { %s = vector.extract %m[0] : i1 from vector<4xi1>; scf.yield %s : i1 }
+    l1: bool = #ir(%m = ge) -> bool { %s = vector.extract %m[1] : i1 from vector<4xi1>; scf.yield %s : i1 }
+    l2: bool = #ir(%m = ge) -> bool { %s = vector.extract %m[2] : i1 from vector<4xi1>; scf.yield %s : i1 }
+    l3: bool = #ir(%m = ge) -> bool { %s = vector.extract %m[3] : i1 from vector<4xi1>; scf.yield %s : i1 }
+    assert(!l0 && l1 && l2 && !l3)
+
     return 42
 }
 "#;

@@ -118,12 +118,27 @@ extend $T where Floating(T) {
     }
 }
 
-/// Logical NOT of a boolean value.
+/// Logical NOT of a boolean or lane-wise logical NOT of a [`Mask`].
+///
+/// # Examples
+///
+/// ```dark
+/// assert(!false)
+/// assert(!(!true))
+/// ```
 @inline
-! :: fn.op.prefix(a: bool) -> bool {
-    return #ir(%t = true) {
-        %r = arith.xori %a, %t : i1
-        scf.yield %r : i1
+! :: fn.op.prefix(a: some MaskType) -> a.Type {
+    #if a.Type == bool {
+        return #ir(%t = true) {
+            %r = arith.xori %a, %t : i1
+            scf.yield %r : i1
+        }
+    } else {
+        return #ir(!T = a.Type, %t = true) {
+            %ones = vector.broadcast %t : i1 to T
+            %r = arith.xori %a, %ones : T
+            scf.yield %r : T
+        }
     }
 }
 
