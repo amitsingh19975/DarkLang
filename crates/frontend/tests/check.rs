@@ -535,8 +535,11 @@ h :: fn(s: Shape, p: Point, n: i32) {{
     assert!(report.contains("it is `.circle(i32)`"), "{report}");
     assert!(report.contains("`u8` holds 0 to 255"), "{report}");
     assert!(report.contains("it is declared `add :: fn(a: i32, b: i32) -> i32`"), "{report}");
-    // a fix-it that writes `inout` in, with a note at the parameter
-    assert!(report.contains("make `n` an `inout` parameter") && report.contains("+inout"), "{report}");
+    // a fix-it that writes `inout` in on the parameter line, with a note at the parameter
+    assert!(
+        report.contains("make `n` an `inout` parameter") && report.contains("inout n: i32"),
+        "{report}"
+    );
     assert!(report.contains("`y = …`"), "{report}");
     // the overloads that were tried
     assert!(report.contains("none of these fits") && report.contains("+ :: fn.op(a: some Signed"), "{report}");

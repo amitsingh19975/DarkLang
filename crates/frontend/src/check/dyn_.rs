@@ -398,8 +398,24 @@ impl<'a> Checker<'a> {
         // Check receiver mutability for `inout self` trait methods
         if method.receiver_mode == Mode::Inout && !self.is_mutable_dyn_receiver(base) {
             let mname = self.s.stores.identifiers().get(name);
-            let help = format!("`{mname}` takes `inout self`; mark the receiver as `inout`");
-            return self.problem(base, Problem::NotAssignable(self.text(base)).help(help));
+            let btext = self.short_expr_text(base).unwrap_or_else(|| self.text(base));
+            let bat = self.tokens_at(base);
+            let mut diag = dark_lang_diagnostics::errors::diganostic_error::NotAssignable::diag(&btext);
+            diag.help = None;
+            return self.emit_error(bat, |e| {
+                e.error(base.into(), diag)
+                    .found_at_loc(
+                        base.into(),
+                        dark_lang_diagnostics::diag_msg!(
+                            "cannot call " code("inout self") " method " code(mname) " on read-only receiver"
+                        ),
+                    )
+                    .help(dark_lang_diagnostics::diag_msg!(
+                        code(mname) " takes " code("inout self") "; mark " code(&btext) " as " code("inout")
+                        " or copy it into a mutable local"
+                    ))
+                    .emit()
+            });
         }
         if args.len() != method.params.len() {
             let what = format!("{} argument(s), not {}", method.params.len(), args.len());

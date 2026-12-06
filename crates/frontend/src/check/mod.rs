@@ -284,8 +284,6 @@ pub enum Problem {
     PlainNote(Box<Problem>, String),
     /// A problem with an `expected` (`═`) secondary label at `at` (optionally widened to `len` bytes).
     ExpectedAt(Box<Problem>, TokenIndex, usize, String),
-    /// A problem with a `found` (`╍`) secondary label at `at` (optionally widened to `len` bytes).
-    FoundAt(Box<Problem>, TokenIndex, usize, String),
     /// Widens the primary label's underline to `len` bytes from its start token.
     MarkerLen(Box<Problem>, usize),
     /// A problem encountered inside a compile-time `Code` expansion: carries the rendered expanded source
@@ -326,6 +324,8 @@ pub enum Problem {
     Fold(FoldProblem),
     /// User-emitted compile-time diagnostic (`core.diag.Diag.emit()` / `core.meta.report(...)`).
     Custom(Box<crate::comptime::value::CtDiag>),
+    /// A diagnostic built directly with `dark_lang_diagnostics::basic::DiagnosticBuilder`.
+    Diagnostic(Box<dark_lang_diagnostics::basic::Diagnostic>),
 }
 
 impl Problem {
@@ -347,10 +347,6 @@ impl Problem {
 
     pub(super) fn expected_at(self, at: TokenIndex, len: usize, msg: impl Into<String>) -> Problem {
         Problem::ExpectedAt(Box::new(self), at, len, msg.into())
-    }
-
-    pub(super) fn found_at(self, at: TokenIndex, len: usize, msg: impl Into<String>) -> Problem {
-        Problem::FoundAt(Box::new(self), at, len, msg.into())
     }
 
     pub(super) fn marker_len(self, len: usize) -> Problem {
@@ -1568,6 +1564,30 @@ impl<'a> Checker<'a> {
     pub(super) fn problem<T>(&mut self, n: NodeId, p: Problem) -> Result<T, Visit> {
         let at = self.tokens_at(n);
         self.walk.problems.push((at, p));
+        Err(Visit::Error)
+    }
+
+    /// Emit a diagnostic directly through `dark_lang_diagnostics::emitter::Emitter<CheckLoc>`.
+    ///
+    /// `CheckLocConverter` resolves `NodeId`, `TokenIndex`, token ranges, and cross-file
+    /// `CheckLoc::InFile { file, node }` spans automatically — no manual marker-length bookkeeping.
+    pub(super) fn emit_error<T>(
+        &mut self,
+        at: TokenIndex,
+        f: impl FnOnce(&dark_lang_diagnostics::emitter::Emitter<'_, report::CheckLoc>) -> std::io::Result<()>,
+    ) -> Result<T, Visit> {
+        let capture = std::sync::Arc::new(report::CaptureConsumer::default());
+        let consumer: std::sync::Arc<dyn dark_lang_diagnostics::consumer::Consumer> = capture.clone();
+        let converter = report::CheckLocConverter::new(&self.s.sources, self.tokens, self.tree);
+        let emitter = dark_lang_diagnostics::emitter::Emitter::with_registry(
+            &consumer,
+            &converter,
+            self.s.codes.clone(),
+        );
+        f(&emitter).expect("emits");
+        for diag in capture.take() {
+            self.walk.problems.push((at, Problem::Diagnostic(Box::new(diag))));
+        }
         Err(Visit::Error)
     }
 

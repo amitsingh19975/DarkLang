@@ -876,6 +876,12 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
         Self(d, e, SmallVec::new())
     }
 
+    /// Re-open an already-built [`Diagnostic`] so callers can attach more labels,
+    /// notes, help, or fixes (or emit it through `emitter`).
+    pub fn from_diagnostic(emitter: &'a Emitter<'a, L>, diagnostic: Diagnostic) -> Self {
+        Self::new(diagnostic, emitter)
+    }
+
     // --- Shared helpers -------------------------------------------------
 
     /// Span of the primary label, if any.
@@ -905,6 +911,17 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
         }
     }
 
+    fn resolve_source(&self, span: Option<Span>) -> Option<ImmutableStr> {
+        span.and_then(|span| {
+            self.0
+                .lines
+                .iter()
+                .rev()
+                .find(|line| line.span().contains(&span))
+                .map(|line| line.filename.clone())
+        })
+    }
+
     fn add_primary_message(
         &mut self,
         span: Option<Span>,
@@ -912,14 +929,7 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
         message: impl Into<AnnotatedString>,
     ) {
         let mut label = Label::primary(span, message, level);
-        label.source = span.and_then(|span| {
-            self.0
-                .lines
-                .iter()
-                .rev()
-                .find(|line| line.span().contains(&span))
-                .map(|line| line.filename.clone())
-        });
+        label.source = self.resolve_source(span);
         self.0.labels.push(label);
     }
 
@@ -1047,7 +1057,9 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
     ) -> Self {
         let emitter = self.1;
         let span = emitter.converter.convert(loc, &mut self);
-        self.0.labels.push(Label::secondary(span, message, level));
+        let mut label = Label::secondary(span, message, level);
+        label.source = self.resolve_source(span);
+        self.0.labels.push(label);
         self
     }
 
@@ -1122,13 +1134,17 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
     /// Mark the "expected" side of a mismatch at `loc` (underlined `═`).
     pub fn expected_at_loc(mut self, loc: L, message: impl Into<AnnotatedString>) -> Self {
         let span = self.1.converter.convert(loc, &mut self);
-        self.label(Label::expected(span, message))
+        let mut label = Label::expected(span, message);
+        label.source = self.resolve_source(span);
+        self.label(label)
     }
 
     /// Mark the "found" / actual side of a mismatch at `loc` (underlined `╍`).
     pub fn found_at_loc(mut self, loc: L, message: impl Into<AnnotatedString>) -> Self {
         let span = self.1.converter.convert(loc, &mut self);
-        self.label(Label::found(span, message))
+        let mut label = Label::found(span, message);
+        label.source = self.resolve_source(span);
+        self.label(label)
     }
 
     /// Add a secondary error label, converting `loc` to a span.

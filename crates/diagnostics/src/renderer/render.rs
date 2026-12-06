@@ -1127,6 +1127,17 @@ fn preview_inline_replace(
     if UnicodeWidthStr::width(old.as_str()) + UnicodeWidthStr::width(new.as_str()) > 32 {
         return None;
     }
+    // Inline `old → new` omits the line number and surrounding context: if the edit targets a
+    // different line than the primary label or `old` occurs more than once on its line, fall
+    // back to the line-numbered diff block so the attachment site is unmistakable.
+    if let Some(prim) = primary
+        && !line.span().contains(&prim)
+    {
+        return None;
+    }
+    if source.matches(old.as_str()).count() > 1 {
+        return None;
+    }
     Some((old, new))
 }
 
@@ -1150,6 +1161,13 @@ fn preview_inline_insert<'a>(
     let line = lines
         .iter()
         .find(|line| line.span().contains(&Span::from_size(at as usize, 0)))?;
+    // A bare `╰─+text` arrow only points unambiguously when the insertion sits directly under
+    // a single primary source line; otherwise fall back to the line-numbered diff block.
+    if lines.len() > 1
+        || primary.is_some_and(|prim| !line.span().contains(&prim))
+    {
+        return None;
+    }
     let source = location_text(line);
     let byte = (at as usize).checked_sub(line.line_caret as usize)?;
     if byte > source.len() || !source.is_char_boundary(byte) {
@@ -5110,6 +5128,44 @@ mod tests {
         assert!(
             source_headers.iter().all(|line| line.contains("├─→")),
             "every diff source header must branch continuously from the ruler:\n{output}"
+        );
+    }
+
+    #[test]
+    fn cross_line_replace_and_insert_fixes_render_line_numbered_diffs() {
+        let mut d = Diagnostic::default();
+        // Line 4: `for e in x {` (bytes 0..12, `e` at 4..5)
+        // Line 5: `e = f(e)`     (bytes 20..28, `e` at 20..21)
+        d.lines
+            .push(Location::plain("main.dk", 5, 20, "e = f(e)", 20));
+        d.lines
+            .push(Location::plain("main.dk", 4, 0, "for e in x {", 0));
+        d.labels.push(Label::primary(
+            Some(Span::new(20, 21)),
+            "e can't be assigned",
+            Level::Error,
+        ));
+        d.labels.push(Label::secondary(
+            Some(Span::new(4, 5)),
+            "e is bound read-only here",
+            Level::Note,
+        ));
+        d.fixit.push(
+            Fix::replace(Span::new(4, 5), "&e", Some("borrow e mutably with &"))
+                .with_confidence(Confidence::High),
+        );
+        d.fixit.push(
+            Fix::insert(4, "inout ", Some("borrow e mutably with inout"))
+                .with_confidence(Confidence::Medium),
+        );
+        let out = render_to_string(d);
+        assert!(
+            out.contains("4 ┃− for e in x {")
+                && out.contains("4 ┃+ for &e in x {")
+                && out.contains("4 ┃+ for inout e in x {")
+                && !out.contains("╰─+")
+                && !out.contains("e → &e"),
+            "cross-line fixes must render line-numbered diffs, got:\n{out}"
         );
     }
 }

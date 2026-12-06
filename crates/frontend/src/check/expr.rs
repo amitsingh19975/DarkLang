@@ -1262,6 +1262,7 @@ impl<'a> Checker<'a> {
             }
         };
         let param_loc = self.callee_param_span(call_node, arg_node);
+        let param_check_loc = self.callee_param_loc(call_node, arg_node);
         let with_param_expected = |p: Problem, msg: &str| -> Problem {
             if let Some((ptok, plen)) = param_loc {
                 p.expected_at(ptok, plen, msg)
@@ -1271,9 +1272,16 @@ impl<'a> Checker<'a> {
         };
         let expr_len = self.node_marker_len(expr);
         match (mode, marker) {
-            (Mode::Inout, Some((CallArgMarker::Amp, inner))) => {
-                self.check_amp_place_arg(expr, inner, Mode::Inout, param_loc)
-            }
+            (Mode::Inout, Some((CallArgMarker::Amp, inner))) => self
+                .place_in(
+                    inner,
+                    super::record::PlaceCtx::AmpArg {
+                        expr,
+                        mode: Mode::Inout,
+                        param_loc: param_check_loc,
+                    },
+                )
+                .map(|_| ()),
             (Mode::Inout, Some((CallArgMarker::Inout, _))) => Ok(()),
             (Mode::Inout, None) => {
                 if self.is_relaxed_inout_place(expr) {
@@ -1365,9 +1373,16 @@ impl<'a> Checker<'a> {
                 }
                 self.problem(expr, p)
             }
-            (Mode::Out, Some((CallArgMarker::Amp, inner))) => {
-                self.check_amp_place_arg(expr, inner, Mode::Out, param_loc)
-            }
+            (Mode::Out, Some((CallArgMarker::Amp, inner))) => self
+                .place_in(
+                    inner,
+                    super::record::PlaceCtx::AmpArg {
+                        expr,
+                        mode: Mode::Out,
+                        param_loc: param_check_loc,
+                    },
+                )
+                .map(|_| ()),
             (Mode::Out, Some((CallArgMarker::Out, _))) => Ok(()),
             (Mode::Out, None) => {
                 if self.is_relaxed_out_place(expr) {
@@ -1556,74 +1571,77 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Validates `&inner` for an `inout`/`out` parameter, enriching `E281` with a full-span underline,
-    /// callee parameter declaration label (`═`), temporary-binding explanation, and actionable help.
-    fn check_amp_place_arg(
-        &mut self,
-        expr: NodeId,
-        inner: NodeId,
-        mode: crate::types::header::Mode,
-        param_loc: Option<(dark_lang_common::lexer::token_buffer::TokenIndex, usize)>,
-    ) -> Result<(), Visit> {
-        let before = self.walk.problems.len();
-        match self.place(inner) {
-            Ok(_) => Ok(()),
-            Err(Visit::Error) => {
-                let mode_name = match mode {
-                    crate::types::header::Mode::Out => "out",
-                    _ => "inout",
-                };
-                if self.walk.problems.len() > before {
-                    let (at, prob) = self.walk.problems.pop().expect("pushed problem");
-                    let enriched = match prob {
-                        Problem::NotAssignable(what) => {
-                            let sample = self.short_expr_text(inner).unwrap_or_else(|| what.clone());
-                            let what_label = if what == "this" { sample.clone() } else { what };
-                            let mut p = Problem::NotAssignable(what_label)
-                                .marker_len(self.node_marker_len(expr))
-                                .found_at(
-                                    self.tokens_at(expr),
-                                    self.node_marker_len(expr),
-                                    format!("cannot bind temporary with `&` for `{mode_name}` parameter"),
-                                )
-                                .plain_note(
-                                    "temporary binding (`&value`) is only allowed for `in` parameters, not `inout` or `out`",
-                                )
-                                .help(format!(
-                                    "bind `{sample}` to a local variable first (e.g. `tmp := {sample}`) and pass `&tmp`"
-                                ));
-                            if let Some((ptok, plen)) = param_loc {
-                                p = p.expected_at(
-                                    ptok,
-                                    plen,
-                                    format!("parameter requires a mutable place because it is `{mode_name}`"),
-                                );
-                            }
-                            (self.tokens_at(expr), p)
-                        }
-                        other => {
-                            // E.g. `bump(&ro)` where `place()` already added a read-only param note + fixit.
-                            let mut p = other;
-                            if let Some((ptok, plen)) = param_loc {
-                                p = p.expected_at(
-                                    ptok,
-                                    plen,
-                                    format!("parameter requires a mutable place because it is `{mode_name}`"),
-                                );
-                            }
-                            (at, p)
-                        }
-                    };
-                    self.walk.problems.push(enriched);
-                }
-                Err(Visit::Error)
+    /// Resolves the callee's parameter CST node as a [`CheckLoc`] (including cross-file callees).
+    fn callee_param_loc(&self, call_node: NodeId, arg_node: NodeId) -> Option<super::report::CheckLoc> {
+        let t = self.tree;
+        let res = match self.side.res(call_node) {
+            Resolution::None => self.side.res(t.child(call_node, 0)),
+            r => r,
+        };
+        let Resolution::Entity(f) = res else { return None };
+        let entity = self.s.entities.get(f);
+        let Header::Function(h) = self.s.entities.header(f)? else { return None };
+        let ft = if entity.file == self.walk.file {
+            t
+        } else {
+            self.s.sources.tree(entity.file)
+        };
+        let decl = entity.node;
+        let func = if ft.kind(decl) == K::Const { ft.child(decl, 3) } else { decl };
+        if ft.kind(func) != K::Fn {
+            return None;
+        }
+        let params_list = ft.child(func, 1);
+        if ft.kind(params_list) != K::Params {
+            return None;
+        }
+        let param_nodes: SmallVec<[NodeId; 8]> = ft
+            .nodes(params_list)
+            .filter(|&p| matches!(ft.kind(p), K::Param | K::VariadicParam))
+            .collect();
+        if param_nodes.len() != h.params.len() {
+            return None;
+        }
+        let param_idx = if t.kind(arg_node) == K::NamedArg {
+            let name_tok = t.token(t.child(arg_node, 0))?;
+            let id = self.tokens.get_identifier(name_tok);
+            h.params.iter().position(|p| p.name == id)?
+        } else {
+            let callee_child = t.child(call_node, 0);
+            let is_method = t.kind(callee_child) == K::Member
+                && matches!(self.side.res(call_node), Resolution::Entity(e) if e == f)
+                && !matches!(self.side.res(callee_child), Resolution::Entity(e) if e == f);
+            let mut arg_pos = t.nodes(call_node).skip(1).position(|a| a == arg_node)?;
+            if is_method {
+                arg_pos += 1;
             }
-            Err(v) => Err(v),
+            let mut seen = 0usize;
+            let mut found = None;
+            for (idx, p) in h.params.iter().enumerate() {
+                if matches!(
+                    p.kind,
+                    crate::types::header::ParamKind::Const | crate::types::header::ParamKind::Bake
+                ) {
+                    continue;
+                }
+                if seen == arg_pos || p.variadic.is_some() {
+                    found = Some(idx);
+                    break;
+                }
+                seen += 1;
+            }
+            found?
+        };
+        let node = *param_nodes.get(param_idx)?;
+        if entity.file == self.walk.file {
+            Some(super::report::CheckLoc::Node(node))
+        } else {
+            Some(super::report::CheckLoc::InFile { file: entity.file, node })
         }
     }
 
     /// Single-line byte length of `n`'s token span for widening primary/secondary diagnostic underlines.
-    fn node_marker_len(&self, n: NodeId) -> usize {
+    pub(super) fn node_marker_len(&self, n: NodeId) -> usize {
         let span = self.tree.span(n);
         if span.is_valid() {
             crate::report::single_line_len(self.tokens, span.start_index(), span.end_index())
@@ -1633,7 +1651,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Compact source text of `n` (single-line, <= 32 chars) for human-readable help messages.
-    fn short_expr_text(&self, n: NodeId) -> Option<String> {
+    pub(super) fn short_expr_text(&self, n: NodeId) -> Option<String> {
         let span = self.tree.span(n);
         if !span.is_valid() {
             return None;
@@ -1648,7 +1666,7 @@ impl<'a> Checker<'a> {
 
     /// True if `n` is obviously a non-assignable rvalue literal/temporary (so suggesting `insert "&"`
     /// on an `inout`/`out` argument would only produce an invalid `&4`).
-    fn is_obvious_rvalue(&self, mut n: NodeId) -> bool {
+    pub(super) fn is_obvious_rvalue(&self, mut n: NodeId) -> bool {
         let t = self.tree;
         while t.kind(n) == K::Paren {
             n = t.child(n, 0);

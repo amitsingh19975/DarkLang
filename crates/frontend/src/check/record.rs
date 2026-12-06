@@ -1,10 +1,16 @@
 //! Records, fields, struct literals, enum variants, places, and assignment.
 
+use dark_lang_common::index::Index;
+use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_common::value_store::IdentifierId;
+use dark_lang_diagnostics::basic::{Applicability, Confidence, DiagnosticBuilder};
+use dark_lang_diagnostics::diag_msg;
+use dark_lang_diagnostics::errors::diganostic_error::NotAssignable;
 use smallvec::SmallVec;
 
+use super::report::CheckLoc;
 use super::side::{NodeState, Resolution};
-use super::{Checker, Problem, Val, Visit};
+use super::{Checker, Problem, SubjectKind, Val, Visit, first};
 use crate::comptime::fold::Problem as FoldProblem;
 use crate::comptime::value::{CtValue, CtVisibility};
 use crate::ids::{EntityId, FileId, TypeId};
@@ -13,6 +19,38 @@ use crate::syntax::{NodeId, NodeKind as K, Tok};
 use crate::types::header::{Header, Mode, RecordHeader};
 use crate::types::ty::Type;
 use crate::units::entity::{EntityKind, Import};
+
+/// Why a place check is being performed, so `E281` diagnostics include exact caller context
+/// directly at emission time without pop-and-patch buffering.
+#[derive(Clone, Copy)]
+pub(super) enum PlaceCtx {
+    /// Direct assignment (`lhs = rhs`) or relaxed place forwarding.
+    Assign,
+    /// `&inner` passed to an `inout` or `out` parameter at a call site.
+    AmpArg { expr: NodeId, mode: Mode, param_loc: Option<CheckLoc> },
+    /// Mutable `for &e in subject` / `for inout e in subject` iteration.
+    MutIter { root: NodeId },
+}
+
+fn attach_place_ctx<'e>(
+    b: DiagnosticBuilder<'e, CheckLoc>,
+    ctx: PlaceCtx,
+) -> DiagnosticBuilder<'e, CheckLoc> {
+    match ctx {
+        PlaceCtx::Assign => b,
+        PlaceCtx::AmpArg { mode, param_loc: Some(loc), .. } => {
+            let mode_name = if mode == Mode::Out { "out" } else { "inout" };
+            b.expected_at_loc(
+                loc,
+                format!("parameter requires a mutable place because it is `{mode_name}`"),
+            )
+        }
+        PlaceCtx::AmpArg { param_loc: None, .. } => b,
+        PlaceCtx::MutIter { root } => {
+            b.expected_at_loc(root.into(), "mutable iteration requires a mutable iterable")
+        }
+    }
+}
 
 /// Result of looking up a named field on a struct/union (including `using` fields) with visibility checking.
 pub(super) enum FieldLookup {
@@ -712,9 +750,15 @@ impl<'a> Checker<'a> {
 
     /// What can be written: a local, a global, an `inout` or `out` parameter, or a field of one of them.
     pub(super) fn place(&mut self, n: NodeId) -> Result<TypeId, Visit> {
+        self.place_in(n, PlaceCtx::Assign)
+    }
+
+    /// Place check with explicit caller context (`Assign`, `AmpArg`, or `MutIter`), emitting rich
+    /// `E281` diagnostics directly through `Emitter<'_, CheckLoc>`.
+    pub(super) fn place_in(&mut self, n: NodeId, ctx: PlaceCtx) -> Result<TypeId, Visit> {
         let t = self.tree;
         match t.kind(n) {
-            K::Paren => self.place(t.child(n, 0)),
+            K::Paren => self.place_in(t.child(n, 0), ctx),
             K::Name => {
                 let id = self.tokens.get_identifier(t.token(n).expect("a name"));
                 if let Some(decl) = t.local(id, n) {
@@ -758,6 +802,8 @@ impl<'a> Checker<'a> {
                                 _ => Err(Visit::Error),
                             }
                         }
+                        K::PatBind => self.not_assignable_pat_bind(n, decl, ctx),
+                        K::Const => self.not_assignable_const(n, decl, ctx),
                         K::Param | K::VariadicParam => {
                             let index = self.param_nodes.iter().position(|&p| p == decl);
                             match index.and_then(|i| self.header.params.get(i).map(|p| (i, p))) {
@@ -765,74 +811,18 @@ impl<'a> Checker<'a> {
                                     self.side.resolve(n, Resolution::Param(i as u16));
                                     Ok(p.ty)
                                 }
-                                // a parameter with no mode (or explicit `in`): `inout` lets the function write it, and the caller sees it
-                                Some((_, p)) if matches!(p.mode, Mode::Default | Mode::In) => {
-                                    use dark_lang_diagnostics::basic::{Applicability, Confidence};
-                                    let text = self.text(n);
-                                    let is_variadic = t.kind(decl) == K::VariadicParam;
-                                    let (mode_node, name_node, ty_node) = if is_variadic {
-                                        (t.child(decl, 1), t.child(decl, 3), t.child(decl, 4))
-                                    } else {
-                                        (t.child(decl, 1), t.child(decl, 2), t.child(decl, 3))
-                                    };
-                                    let name_tok = t.token(name_node).unwrap_or_else(|| t.span(name_node).start_index());
-                                    let explicit_in_tok = if p.mode == Mode::In {
-                                        if t.kind(ty_node) == K::WithMode {
-                                            t.token(ty_node)
-                                        } else if t.kind(mode_node) == K::Mode {
-                                            t.token(mode_node)
-                                        } else {
-                                            None
+                                Some((_, p)) => self.not_assignable_param(n, decl, p.mode, ctx),
+                                None => {
+                                    let mode = self.param_decl_mode(decl);
+                                    if matches!(mode, Mode::Inout | Mode::Out) {
+                                        match self.value(n)? {
+                                            Val::Typed(ty) => Ok(ty),
+                                            _ => Err(Visit::Error),
                                         }
                                     } else {
-                                        None
-                                    };
-                                    let (note_tok, note_msg, fix) = if let Some(mode_tok) = explicit_in_tok {
-                                        let fix = crate::report::replace(
-                                            self.tokens,
-                                            mode_tok,
-                                            "inout",
-                                            format!("change `{text}` from `in` to `inout`"),
-                                        )
-                                        .with_confidence(Confidence::Medium)
-                                        .with_applicability(Applicability::MaybeIncorrect);
-                                        (
-                                            mode_tok,
-                                            format!("`{text}` is declared `in` (read-only) here"),
-                                            fix,
-                                        )
-                                    } else {
-                                        let fix = crate::report::insert_before(
-                                            self.tokens,
-                                            name_tok,
-                                            "inout ",
-                                            format!("make `{text}` an `inout` parameter"),
-                                        )
-                                        .with_confidence(Confidence::Medium)
-                                        .with_applicability(Applicability::MaybeIncorrect);
-                                        (
-                                            name_tok,
-                                            format!("`{text}` is a parameter with no mode: the function reads it"),
-                                            fix,
-                                        )
-                                    };
-                                    let p = Problem::NotAssignable(text.clone())
-                                        .note(note_tok, note_msg)
-                                        .fixed(fix);
-                                    self.problem(n, p)
-                                }
-                                None if t.kind(t.child(decl, 1)) == K::Mode
-                                    && t.token(t.child(decl, 1)).is_some_and(|m| {
-                                        let id = self.tokens.get_identifier(m);
-                                        id == self.s.common.inout || id == self.s.common.out
-                                    }) =>
-                                {
-                                    match self.value(n)? {
-                                        Val::Typed(ty) => Ok(ty),
-                                        _ => Err(Visit::Error),
+                                        self.not_assignable_param(n, decl, mode, ctx)
                                     }
                                 }
-                                _ => self.problem(n, Problem::NotAssignable(self.text(n))),
                             }
                         }
                         _ => self.problem(n, Problem::NotAssignable(self.text(n))),
@@ -846,8 +836,9 @@ impl<'a> Checker<'a> {
                             _ => self.unchecked_val(n, "a global whose type its value gives"),
                         }
                     }
+                    Lookup::Found(ids) if !ids.is_empty() => self.not_assignable_module_item(n, Some(ids[0]), ctx),
                     Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
-                    _ => self.problem(n, Problem::NotAssignable(self.text(n))),
+                    _ => self.not_assignable_module_item(n, None, ctx),
                 }
             }
             K::Member => {
@@ -868,7 +859,34 @@ impl<'a> Checker<'a> {
                         if matches!(p.mode, Mode::Inout | Mode::Out) {
                             return Ok(p.ty);
                         }
-                        return self.problem(n, Problem::NotAssignable(self.text(n)));
+                        let base_name = self.text(base_node);
+                        let field_name = self.text(field);
+                        let nat = self.tokens_at(n);
+                        let what = format!("{base_name}.{field_name}");
+                        let mut diag = NotAssignable::diag(&what);
+                        diag.help = None;
+                        return self.emit_error(nat, |e| {
+                            let b = attach_place_ctx(e.error(n.into(), diag), ctx);
+                            let b = if t.span(decl).is_valid() {
+                                b.note_at_loc(
+                                    decl.into(),
+                                    diag_msg!(
+                                        "parameter " code(&field_name) " in pack " code(&base_name) " is read-only here"
+                                    ),
+                                )
+                            } else {
+                                b.found_at_loc(
+                                    n.into(),
+                                    diag_msg!(
+                                        "parameter " code(&field_name) " in " code(&base_name) " is read-only"
+                                    ),
+                                )
+                            };
+                            b.help(diag_msg!(
+                                "mark " code(&field_name) " as " code("inout") " in " code(&base_name) " to mutate it"
+                            ))
+                            .emit()
+                        });
                     }
                 }
                 // through a pointer the pointee is written, whatever holds the pointer
@@ -880,7 +898,7 @@ impl<'a> Checker<'a> {
                             .map(|at| self.field_lookup(ty, self.tokens.get_identifier(at)))
                             .transpose()?;
                         match own {
-                            Some(FieldLookup::Found(_)) => self.place(base_node)?,
+                            Some(FieldLookup::Found(_)) => self.place_in(base_node, ctx)?,
                             Some(FieldLookup::Private { vis }) => {
                                 own_private = Some((ty, vis));
                                 self.auto_deref(n, ty)?
@@ -888,7 +906,7 @@ impl<'a> Checker<'a> {
                             _ => self.auto_deref(n, ty)?,
                         }
                     }
-                    _ => self.place(base_node)?,
+                    _ => self.place_in(base_node, ctx)?,
                 };
                 if let Some(r) = self.tuple_field(base, field) {
                     return r;
@@ -914,7 +932,7 @@ impl<'a> Checker<'a> {
                 if let Val::Typed(ty) = self.value(base)?
                     && self.pointee(ty).is_none()
                 {
-                    self.place(base)?;
+                    self.place_in(base, ctx)?;
                 }
                 match self.side.state(n) {
                     NodeState::Done => Ok(self.side.ty(n).expect("a done node's type")),
@@ -938,7 +956,23 @@ impl<'a> Checker<'a> {
                 match (inout, self.side.state(n)) {
                     (true, NodeState::Done) => Ok(self.side.ty(n).expect("a done node's type")),
                     (true, _) => Err(Visit::Error),
-                    (false, _) => self.problem(n, Problem::NotAssignable("this call's result".into())),
+                    (false, _) => {
+                        if let PlaceCtx::AmpArg { expr, mode, param_loc } = ctx {
+                            return self.not_assignable_amp_temp(expr, n, mode, param_loc);
+                        }
+                        let what = self.short_expr_text(n).unwrap_or_else(|| "this call's result".into());
+                        let nat = self.tokens_at(n);
+                        let mut diag = NotAssignable::diag(&what);
+                        diag.help = None;
+                        self.emit_error(nat, |e| {
+                            attach_place_ctx(e.error(n.into(), diag), ctx)
+                                .found_at_loc(n.into(), "call returns a temporary value, not a mutable place")
+                                .help(diag_msg!(
+                                    "only calls returning " code("-> inout T") " can be assigned to; bind the result to a local variable first"
+                                ))
+                                .emit()
+                        })
+                    }
                 }
             }
             K::Postfix => match self.side.state(n) {
@@ -946,7 +980,551 @@ impl<'a> Checker<'a> {
                 NodeState::Deferred | NodeState::Unvisited => Err(Visit::Blocked),
                 _ => Err(Visit::Error),
             },
-            _ => self.problem(n, Problem::NotAssignable("this".into())),
+            _ => {
+                if let PlaceCtx::AmpArg { expr, mode, param_loc } = ctx {
+                    return self.not_assignable_amp_temp(expr, n, mode, param_loc);
+                }
+                let what = self.short_expr_text(n).unwrap_or_else(|| "this".into());
+                let nat = self.tokens_at(n);
+                let mut diag = NotAssignable::diag(&what);
+                diag.help = None;
+                self.emit_error(nat, |e| {
+                    attach_place_ctx(e.error(n.into(), diag), ctx)
+                        .found_at_loc(n.into(), "temporary value cannot be assigned to")
+                        .help(diag_msg!(
+                            "assign to a local variable, a global, an " code("inout") "/" code("out") " parameter, or a field/element of one"
+                        ))
+                        .emit()
+                })
+            }
+        }
+    }
+
+    // --- Rich E281 (NotAssignable) diagnostics (emitted directly via Emitter<CheckLoc>) ---
+
+    /// Rich `E281` for `&rvalue` / `&call()` passed to an `inout` or `out` parameter.
+    fn not_assignable_amp_temp(
+        &mut self,
+        expr: NodeId,
+        inner: NodeId,
+        mode: Mode,
+        param_loc: Option<CheckLoc>,
+    ) -> Result<TypeId, Visit> {
+        let mode_name = if mode == Mode::Out { "out" } else { "inout" };
+        let sample = self.short_expr_text(inner).unwrap_or_else(|| "value".into());
+        let eat = self.tokens_at(expr);
+        let mut diag = NotAssignable::diag(&sample);
+        diag.help = None;
+        self.emit_error(eat, |e| {
+            let mut b = e
+                .error(expr.into(), diag)
+                .found_at_loc(
+                    expr.into(),
+                    format!("cannot bind temporary with `&` for `{mode_name}` parameter"),
+                )
+                .note("temporary binding (`&value`) is only allowed for `in` parameters, not `inout` or `out`")
+                .help(format!(
+                    "bind `{sample}` to a local variable first (e.g. `tmp := {sample}`) and pass `&tmp`"
+                ));
+            if let Some(loc) = param_loc {
+                b = b.expected_at_loc(
+                    loc,
+                    format!("parameter requires a mutable place because it is `{mode_name}`"),
+                );
+            }
+            b.emit()
+        })
+    }
+
+    /// Finds the innermost pattern root (`for`, `match`, or `is`) whose subtree contains `decl`.
+    fn pattern_subject_of(&self, decl: NodeId) -> Option<(NodeId, NodeId, SubjectKind)> {
+        let mut best: Option<(NodeId, NodeId, SubjectKind)> = None;
+        for (&root, &(subject, kind)) in &self.walk.subjects {
+            if decl.index() <= root.index() && decl.index() >= first(self.tree, root).index() {
+                if best.is_none_or(|(b, _, _)| root.index() < b.index()) {
+                    best = Some((root, subject, kind));
+                }
+            }
+        }
+        best
+    }
+
+    /// True if `subject` is a range expression (`a..b`, `a..=b`) or has type `Range` / `RangeInclusive`.
+    fn is_range_iterable(&self, mut subject: NodeId) -> bool {
+        let t = self.tree;
+        while t.kind(subject) == K::Paren {
+            subject = t.child(subject, 0);
+        }
+        if let Some(ty) = self.side.ty(subject)
+            && let Type::Nominal { entity, .. } = self.s.types.get(ty)
+            && (Some(*entity) == self.s.well_known.range || Some(*entity) == self.s.well_known.range_inclusive)
+        {
+            return true;
+        }
+        if t.kind(subject) == K::Binary
+            && let Some(op_tok) = t.token(subject)
+        {
+            let op = self.tokens.get_token_text(op_tok);
+            if op == ".." || op == "..=" {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Mode written on a `K::Param` or `K::VariadicParam` CST node (used for nested `fn(...)` literals).
+    fn param_decl_mode(&self, decl: NodeId) -> Mode {
+        let t = self.tree;
+        let is_variadic = t.kind(decl) == K::VariadicParam;
+        let (mode_node, ty_node) = if is_variadic {
+            (t.child(decl, 1), t.child(decl, 4))
+        } else {
+            (t.child(decl, 1), t.child(decl, 3))
+        };
+        let tok = if t.kind(ty_node) == K::WithMode {
+            t.token(ty_node)
+        } else if t.kind(mode_node) == K::Mode {
+            t.token(mode_node)
+        } else {
+            None
+        };
+        let Some(tok) = tok else { return Mode::Default };
+        let id = self.tokens.get_identifier(tok);
+        let c = &self.s.common;
+        if id == c.inout || id == c.amp {
+            Mode::Inout
+        } else if id == c.out {
+            Mode::Out
+        } else if id == c.in_ {
+            Mode::In
+        } else if id == c.move_ {
+            Mode::Move
+        } else {
+            Mode::Default
+        }
+    }
+
+    /// Extracts `(explicit_in_tok, name_tok)` for a `K::Param` or `K::VariadicParam`.
+    fn param_decl_tokens(&self, decl: NodeId, mode: Mode) -> (Option<TokenIndex>, TokenIndex) {
+        let t = self.tree;
+        let is_variadic = t.kind(decl) == K::VariadicParam;
+        let (mode_node, name_node, ty_node) = if is_variadic {
+            (t.child(decl, 1), t.child(decl, 3), t.child(decl, 4))
+        } else {
+            (t.child(decl, 1), t.child(decl, 2), t.child(decl, 3))
+        };
+        let name_tok = t.token(name_node).unwrap_or_else(|| t.span(name_node).start_index());
+        let explicit_in_tok = if mode == Mode::In {
+            if t.kind(ty_node) == K::WithMode {
+                t.token(ty_node)
+            } else if t.kind(mode_node) == K::Mode {
+                t.token(mode_node)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        (explicit_in_tok, name_tok)
+    }
+
+    /// If `expr` is a direct read-only parameter (`in` or default mode), returns its `(name, decl, mode)`.
+    fn readonly_param_of(&self, mut expr: NodeId) -> Option<(String, NodeId, Mode)> {
+        let t = self.tree;
+        while t.kind(expr) == K::Paren {
+            expr = t.child(expr, 0);
+        }
+        if t.kind(expr) != K::Name {
+            return None;
+        }
+        let id = self.tokens.get_identifier(t.token(expr)?);
+        let decl = t.local(id, expr)?;
+        if !matches!(t.kind(decl), K::Param | K::VariadicParam) {
+            return None;
+        }
+        let mode = self
+            .param_nodes
+            .iter()
+            .position(|&p| p == decl)
+            .and_then(|i| self.header.params.get(i).map(|p| p.mode))
+            .unwrap_or_else(|| self.param_decl_mode(decl));
+        matches!(mode, Mode::Default | Mode::In).then(|| (self.text(expr), decl, mode))
+    }
+
+    /// Rich `E281` for assigning to a read-only pattern binding (`for`, `match`, or `is`).
+    fn not_assignable_pat_bind(&mut self, n: NodeId, decl: NodeId, ctx: PlaceCtx) -> Result<TypeId, Visit> {
+        let t = self.tree;
+        let name = self.text(n);
+        let local_copy = if name == "v" { "tmp" } else { "v" };
+        let nat = self.tokens_at(n);
+        let (mode_node, name_node) = (t.child(decl, 0), t.child(decl, 1));
+        let name_tok = t.token(name_node).unwrap_or_else(|| t.span(name_node).start_index());
+        let mode_tok = (t.kind(mode_node) == K::Mode).then(|| t.token(mode_node)).flatten();
+        let mode_word = mode_tok.map(|tok| self.tokens.get_token_text(tok).into_owned());
+        let mut diag = NotAssignable::diag(&name);
+        diag.help = None;
+
+        match self.pattern_subject_of(decl) {
+            Some((root, subject, SubjectKind::Loop)) if root == decl => {
+                if self.is_range_iterable(subject) {
+                    return self.emit_error(nat, |e| {
+                        attach_place_ctx(e.error(n.into(), diag), ctx)
+                            .note_at_loc(
+                                decl.into(),
+                                diag_msg!(code(&name) " iterates over a range and is bound read-only here"),
+                            )
+                            .help(diag_msg!(
+                                "range loop variables cannot be mutated in place; copy "
+                                code(&name)
+                                " into a local variable (e.g. "
+                                code(format!("{local_copy} := {name}"))
+                                ") to modify it"
+                            ))
+                            .emit()
+                    });
+                }
+
+                let iter_sample = self.short_expr_text(subject).unwrap_or_else(|| "xs".into());
+                let decl_note = match mode_word.as_deref() {
+                    Some("in") => diag_msg!(
+                        code(&name) " is explicitly bound " code("in") " (read-only) in this " code("for") " loop"
+                    ),
+                    Some("move") => diag_msg!(
+                        code(&name) " is bound by " code("move") " (read-only) in this " code("for") " loop"
+                    ),
+                    _ => diag_msg!(
+                        code(&name) " is bound read-only by this " code("for") " loop"
+                    ),
+                };
+
+                if let Some((pname, pdecl, pmode)) = self.readonly_param_of(subject) {
+                    let pnote = if pmode == Mode::In {
+                        diag_msg!(code(&pname) " is declared " code("in") " (read-only) here")
+                    } else {
+                        diag_msg!(code(&pname) " is a read-only parameter here")
+                    };
+                    return self.emit_error(nat, |e| {
+                        attach_place_ctx(e.error(n.into(), diag), ctx)
+                            .note_at_loc(pdecl.into(), pnote)
+                            .note_at_loc(decl.into(), decl_note)
+                            .help(diag_msg!(
+                                "make " code(&pname) " an " code("inout")
+                                " parameter and borrow elements mutably with "
+                                code(format!("for &{name} in {iter_sample}"))
+                                " (or " code(format!("for inout {name} in {iter_sample}")) ")"
+                            ))
+                            .emit()
+                    });
+                }
+
+                let fixes = match (mode_tok, mode_word.as_deref()) {
+                    (None, _) => vec![
+                        crate::report::replace(
+                            self.tokens,
+                            name_tok,
+                            &format!("&{name}"),
+                            format!("borrow `{name}` mutably with `&`"),
+                        )
+                        .with_confidence(Confidence::High)
+                        .with_applicability(Applicability::MaybeIncorrect),
+                        crate::report::replace(
+                            self.tokens,
+                            name_tok,
+                            &format!("inout {name}"),
+                            format!("borrow `{name}` mutably with `inout`"),
+                        )
+                        .with_confidence(Confidence::Medium)
+                        .with_applicability(Applicability::MaybeIncorrect),
+                    ],
+                    (Some(mt), Some("in")) => vec![
+                        crate::report::replace_span(
+                            self.tokens,
+                            mt,
+                            name_tok,
+                            &format!("&{name}"),
+                            format!("borrow `{name}` mutably with `&`"),
+                        )
+                        .with_confidence(Confidence::High)
+                        .with_applicability(Applicability::MaybeIncorrect),
+                        crate::report::replace(
+                            self.tokens,
+                            mt,
+                            "inout",
+                            format!("borrow `{name}` mutably with `inout`"),
+                        )
+                        .with_confidence(Confidence::Medium)
+                        .with_applicability(Applicability::MaybeIncorrect),
+                    ],
+                    _ => Vec::new(),
+                };
+                self.emit_error(nat, |e| {
+                    attach_place_ctx(e.error(n.into(), diag), ctx)
+                        .note_at_loc(decl.into(), decl_note)
+                        .fixes(fixes)
+                        .help(diag_msg!(
+                            "borrow each element mutably with "
+                            code(format!("for &{name} in {iter_sample}"))
+                            " (or " code(format!("for inout {name} in {iter_sample}")) ")"
+                        ))
+                        .emit()
+                })
+            }
+            Some((_, _, SubjectKind::Loop)) => self.emit_error(nat, |e| {
+                attach_place_ctx(e.error(n.into(), diag), ctx)
+                    .note_at_loc(
+                        decl.into(),
+                        diag_msg!(code(&name) " is bound read-only inside this " code("for") " pattern"),
+                    )
+                    .help(diag_msg!(
+                        "destructured loop bindings are read-only; borrow the element with "
+                        code("for &item in ...")
+                        " or copy " code(&name) " into a mutable local variable (e.g. "
+                        code(format!("{local_copy} := {name}")) ")"
+                    ))
+                    .emit()
+            }),
+            Some((_, _, SubjectKind::Match)) => self.emit_error(nat, |e| {
+                attach_place_ctx(e.error(n.into(), diag), ctx)
+                    .note_at_loc(
+                        decl.into(),
+                        diag_msg!(code(&name) " is bound read-only by this " code("match") " pattern"),
+                    )
+                    .help(diag_msg!(
+                        "pattern bindings are read-only; copy " code(&name)
+                        " into a mutable local variable (e.g. " code(format!("{local_copy} := {name}")) ") to modify it"
+                    ))
+                    .emit()
+            }),
+            Some((_, _, SubjectKind::Is)) => self.emit_error(nat, |e| {
+                attach_place_ctx(e.error(n.into(), diag), ctx)
+                    .note_at_loc(
+                        decl.into(),
+                        diag_msg!(code(&name) " is bound read-only by this " code("is") " pattern"),
+                    )
+                    .help(diag_msg!(
+                        "pattern bindings are read-only; copy " code(&name)
+                        " into a mutable local variable (e.g. " code(format!("{local_copy} := {name}")) ") to modify it"
+                    ))
+                    .emit()
+            }),
+            None => self.emit_error(nat, |e| {
+                attach_place_ctx(e.error(n.into(), diag), ctx)
+                    .note_at_loc(decl.into(), diag_msg!(code(&name) " is bound read-only here"))
+                    .help(diag_msg!(
+                        "copy " code(&name) " into a mutable local variable (e.g. "
+                        code(format!("{local_copy} := {name}")) ") to modify it"
+                    ))
+                    .emit()
+            }),
+        }
+    }
+
+    /// Rich `E281` for assigning to a local `K::Const` (`X :: 10`).
+    fn not_assignable_const(&mut self, n: NodeId, decl: NodeId, ctx: PlaceCtx) -> Result<TypeId, Visit> {
+        let t = self.tree;
+        let name = self.text(n);
+        let nat = self.tokens_at(n);
+        let dspan = t.span(decl);
+        let mut diag = NotAssignable::diag(&name);
+        diag.help = None;
+        let fix = if dspan.is_valid() {
+            let name_end = t.span(t.child(decl, 1)).end_index().index();
+            let search_end = (name_end + 4).min(dspan.end_index().index() + 1).min(self.tokens.size());
+            (name_end + 1..search_end).find_map(|idx| {
+                let tok = TokenIndex::new(idx as i32);
+                (self.tokens.get_kind(tok) == Tok::ColonColon).then(|| {
+                    crate::report::replace(
+                        self.tokens,
+                        tok,
+                        ":=",
+                        format!("declare `{name}` as a mutable variable with `:=`"),
+                    )
+                    .with_confidence(Confidence::Medium)
+                    .with_applicability(Applicability::MaybeIncorrect)
+                })
+            })
+        } else {
+            None
+        };
+        self.emit_error(nat, |e| {
+            let mut b = attach_place_ctx(e.error(n.into(), diag), ctx);
+            if dspan.is_valid() {
+                b = b.note_at_loc(
+                    decl.into(),
+                    diag_msg!(code(&name) " is declared as a constant (" code("::") ") here"),
+                );
+            } else {
+                b = b.found_at_loc(n.into(), "cannot reassign compile-time constant");
+            }
+            if let Some(fix) = fix {
+                b = b.fix(fix);
+            }
+            b.help(diag_msg!(
+                "constants declared with " code("::") " are immutable; declare "
+                code(&name) " with " code(":=") " to make it mutable"
+            ))
+            .emit()
+        })
+    }
+
+    /// Rich `E281` for assigning to or mutably borrowing a read-only (`in`, default, or `move`) parameter.
+    fn not_assignable_param(
+        &mut self,
+        n: NodeId,
+        decl: NodeId,
+        mode: Mode,
+        ctx: PlaceCtx,
+    ) -> Result<TypeId, Visit> {
+        let text = self.text(n);
+        let local_copy = if text == "v" { "tmp" } else { "v" };
+        let nat = self.tokens_at(n);
+        let (explicit_in_tok, name_tok) = self.param_decl_tokens(decl, mode);
+        let mut diag = NotAssignable::diag(&text);
+        diag.help = None;
+
+        if mode == Mode::Move {
+            return self.emit_error(nat, |e| {
+                attach_place_ctx(e.error(n.into(), diag), ctx)
+                    .note_at_loc(decl.into(), diag_msg!(code(&text) " is declared " code("move") " here"))
+                    .help(diag_msg!(
+                        "mark " code(&text) " as " code("inout")
+                        " to mutate it in place, or move it into a mutable local variable (e.g. "
+                        code(format!("{local_copy} := move {text}")) ")"
+                    ))
+                    .emit()
+            });
+        }
+
+        let (note_loc, note_msg, fix) = if let Some(mode_tok) = explicit_in_tok {
+            let fix = crate::report::replace(
+                self.tokens,
+                mode_tok,
+                "inout",
+                format!("change `{text}` from `in` to `inout`"),
+            )
+            .with_confidence(Confidence::Medium)
+            .with_applicability(Applicability::MaybeIncorrect);
+            (
+                CheckLoc::Token(mode_tok),
+                format!("`{text}` is declared `in` (read-only) here"),
+                fix,
+            )
+        } else {
+            let fix = crate::report::insert_before(
+                self.tokens,
+                name_tok,
+                "inout ",
+                format!("make `{text}` an `inout` parameter"),
+            )
+            .with_confidence(Confidence::Medium)
+            .with_applicability(Applicability::MaybeIncorrect);
+            (
+                CheckLoc::Node(decl),
+                format!("`{text}` is a parameter with no mode: the function reads it"),
+                fix,
+            )
+        };
+        self.emit_error(nat, |e| {
+            attach_place_ctx(e.error(n.into(), diag), ctx)
+                .note_at_loc(note_loc, note_msg)
+                .fix(fix)
+                .help(diag_msg!(
+                    "mark " code(&text) " as " code("inout")
+                    " to mutate it, or copy it into a mutable local variable (e.g. "
+                    code(format!("{local_copy} := {text}")) ")"
+                ))
+                .emit()
+        })
+    }
+
+    /// Rich `E281` for assigning to a non-variable module item (constant, function, type, etc.).
+    fn not_assignable_module_item(
+        &mut self,
+        n: NodeId,
+        entity: Option<EntityId>,
+        ctx: PlaceCtx,
+    ) -> Result<TypeId, Visit> {
+        let name = self.text(n);
+        let nat = self.tokens_at(n);
+        let Some(id) = entity else {
+            return self.emit_error(nat, |e| {
+                attach_place_ctx(e.error(n.into(), NotAssignable::diag(&name)), ctx).emit()
+            });
+        };
+        let ent = self.s.entities.get(id);
+        let kind = ent.kind;
+        let ent_file = ent.file;
+        let same_file = ent_file == self.walk.file;
+        let ent_node = ent.node;
+        let decl_loc = if same_file {
+            self.tree.span(ent_node).is_valid().then_some(CheckLoc::Node(ent_node))
+        } else {
+            self.s.sources.tree(ent_file).span(ent_node).is_valid().then_some(CheckLoc::InFile {
+                file: ent_file,
+                node: ent_node,
+            })
+        };
+        let mut diag = NotAssignable::diag(&name);
+        diag.help = None;
+        match kind {
+            EntityKind::Constant => {
+                let fix = same_file
+                    .then(|| self.tree.span(ent_node))
+                    .filter(|s| s.is_valid())
+                    .and_then(|dspan| {
+                        let name_end = self.tree.span(self.tree.child(ent_node, 1)).end_index().index();
+                        let search_end = (name_end + 4).min(dspan.end_index().index() + 1).min(self.tokens.size());
+                        (name_end + 1..search_end).find_map(|idx| {
+                            let tok = TokenIndex::new(idx as i32);
+                            (self.tokens.get_kind(tok) == Tok::ColonColon).then(|| {
+                                crate::report::replace(
+                                    self.tokens,
+                                    tok,
+                                    ":=",
+                                    format!("declare `{name}` as a mutable global with `:=`"),
+                                )
+                                .with_confidence(Confidence::Low)
+                                .with_applicability(Applicability::MaybeIncorrect)
+                            })
+                        })
+                    });
+                self.emit_error(nat, |e| {
+                    let mut b = attach_place_ctx(e.error(n.into(), diag), ctx);
+                    if let Some(loc) = decl_loc {
+                        b = b.note_at_loc(
+                            loc,
+                            diag_msg!(code(&name) " is declared as a constant (" code("::") ") here"),
+                        );
+                    } else {
+                        b = b
+                            .found_at_loc(n.into(), "cannot reassign compile-time constant")
+                            .note(diag_msg!(code(&name) " is a module-level constant (" code("::") ")"));
+                    }
+                    if let Some(fix) = fix {
+                        b = b.fix(fix);
+                    }
+                    b.help(diag_msg!(
+                        "constants declared with " code("::") " cannot be reassigned; use "
+                        code(":=") " to declare " code(&name) " as a mutable global variable"
+                    ))
+                    .emit()
+                })
+            }
+            EntityKind::Function(_) => self.emit_error(nat, |e| {
+                let mut b = attach_place_ctx(e.error(n.into(), diag), ctx);
+                if let Some(loc) = decl_loc {
+                    b = b.note_at_loc(loc, diag_msg!("function " code(&name) " is declared here"));
+                } else {
+                    b = b.found_at_loc(n.into(), "cannot assign to a function");
+                }
+                b.help(diag_msg!(code(&name) " is a function, not a mutable variable")).emit()
+            }),
+            _ => self.emit_error(nat, |e| {
+                attach_place_ctx(e.error(n.into(), diag), ctx)
+                    .found_at_loc(n.into(), "not a mutable variable")
+                    .help(diag_msg!(code(&name) " is not a mutable variable"))
+                    .emit()
+            }),
         }
     }
 

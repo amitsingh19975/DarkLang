@@ -830,13 +830,13 @@ impl<'a> Checker<'a> {
             && let Some(&(iteration, elem)) = self.caches.iterations.get(&k)
         {
             if is_mut {
-                self.place(subject)?;
+                self.place_in(subject, super::record::PlaceCtx::MutIter { root })?;
             }
             self.side.set_iteration(subject, iteration);
             return Ok(elem);
         }
         if is_mut {
-            self.place(subject)?;
+            self.place_in(subject, super::record::PlaceCtx::MutIter { root })?;
         }
         let iters = self.methods(ty, iter_id)?;
         let before = self.side.res(root);

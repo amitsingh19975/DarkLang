@@ -589,4 +589,148 @@ badInout :: fn(x: in []i32) {
         2,
         "expected 2 E281 errors for mutable for-loops over read-only `in []i32` params, got:\n{rep}"
     );
+    assert!(
+        rep.contains("mutable iteration requires a mutable iterable")
+            && rep.contains("`x` is declared `in` (read-only) here")
+            && rep.contains("change `x` from `in` to `inout`"),
+        "expected rich context + fixit for `for &e in x` on read-only param, got:\n{rep}"
+    );
+}
+
+#[test]
+fn rich_e281_not_assignable_diagnostics() {
+    let bad = "\
+use core.base
+use core.ops
+
+LIMIT :: 100
+Opt :: enum { some(i32), none }
+getVal :: fn() -> i32 = 42
+
+mapInout :: fn(x: inout []i32, f: fn(i32) -> i32) {
+    for e in x {
+        e = f(e)
+    }
+}
+
+mapExplicitIn :: fn(x: inout []i32) {
+    for in e in x {
+        e = e + 1
+    }
+}
+
+mapReadOnly :: fn(x: in []i32, f: fn(i32) -> i32) {
+    for e in x {
+        e = f(e)
+    }
+}
+
+rangeMut :: fn() {
+    for i in 0..10 {
+        i = i + 1
+    }
+}
+
+localConst :: fn() {
+    X :: 10
+    X = 20
+}
+
+moduleConst :: fn() {
+    LIMIT = 200
+}
+
+matchAndIs :: fn(o: Opt) {
+    match o {
+        .some(v) => { v = 1 }
+        .none => {}
+    }
+    if o is .some(w) {
+        w = 2
+    }
+}
+
+badTemps :: fn() {
+    getVal() = 1
+    (1 + 2) = 3
+}
+
+inlineParam :: fn() -> fn(i32) -> i32 {
+    return fn(a: i32) -> i32 {
+        a = a + 1
+        return a
+    }
+}
+";
+    let rep = check_only(bad);
+    assert_eq!(
+        rep.matches("error[E281]").count(),
+        11,
+        "expected 11 E281 diagnostics, got:\n{rep}"
+    );
+    // Generic fallback help must be suppressed when specific help is provided.
+    assert!(
+        !rep.contains("a local, a global, an inout or out parameter, or a field of one of them can be"),
+        "expected generic fallback help to be replaced by case-specific help, got:\n{rep}"
+    );
+    // 1. Read-only `for e in x` on `inout` slice: note at loop, line-numbered `&` and `inout` diff fixits, tailored help.
+    assert!(
+        rep.contains("e is bound read-only by this for loop")
+            && rep.contains("borrow `e` mutably with `&`")
+            && rep.contains("┃− for e in x {")
+            && rep.contains("┃+ for &e in x {")
+            && rep.contains("┃+ for inout e in x {")
+            && !rep.contains("╰─+&")
+            && rep.contains("borrow each element mutably with for &e in x (or for inout e in x)"),
+        "missing rich diagnostic for `for e in x` on inout slice:\n{rep}"
+    );
+    // 2. Explicit `for in e in x`: line-numbered diff replaces `for in e in x` with `for &e in x` / `for inout e in x`.
+    assert!(
+        rep.contains("e is explicitly bound in (read-only) in this for loop")
+            && rep.contains("┃− for in e in x {")
+            && rep.contains("┃+ for &e in x {")
+            && rep.contains("┃+ for inout e in x {"),
+        "missing rich diagnostic for `for in e in x`:\n{rep}"
+    );
+    // 3. `for e in x` on read-only `in []i32` param: notes both param & loop and advises both changes.
+    assert!(
+        rep.contains("x is declared in (read-only) here")
+            && rep.contains("make x an inout parameter and borrow elements mutably")
+            && rep.contains("&e in x"),
+        "missing rich diagnostic for `for e in x` on read-only param:\n{rep}"
+    );
+    // 4. Range loop variable: warns it's a range (no bogus `&` fixit).
+    assert!(
+        rep.contains("i iterates over a range and is bound read-only here")
+            && rep.contains("range loop variables cannot be mutated in place"),
+        "missing rich diagnostic for range loop variable:\n{rep}"
+    );
+    // 5. Local and module `::` constants: note at declaration + `:: → :=` fixit.
+    assert!(
+        rep.contains("X is declared as a constant (::) here")
+            && rep.contains("declare `X` as a mutable variable with `:=`")
+            && rep.contains("LIMIT is declared as a constant (::) here")
+            && rep.contains("declare `LIMIT` as a mutable global with `:=`"),
+        "missing rich diagnostic for local/module constants:\n{rep}"
+    );
+    // 6. `match` and `is` pattern bindings (also verifying fresh `tmp := v` placeholder when name is `v`).
+    assert!(
+        rep.contains("v is bound read-only by this match pattern")
+            && rep.contains("tmp := v")
+            && rep.contains("w is bound read-only by this is pattern"),
+        "missing rich diagnostic for match/is pattern bindings:\n{rep}"
+    );
+    // 7. Non-inout call result and temporary expression.
+    assert!(
+        rep.contains("call returns a temporary value, not a mutable place")
+            && rep.contains("only calls returning -> inout T can be assigned to")
+            && rep.contains("temporary value cannot be assigned to"),
+        "missing rich diagnostic for call result / temporary:\n{rep}"
+    );
+    // 8. Inline `fn(a: i32)` parameter.
+    assert!(
+        rep.contains("`a` is a parameter with no mode: the function reads it")
+            && rep.contains("make `a` an `inout` parameter"),
+        "missing rich diagnostic for inline fn parameter:\n{rep}"
+    );
 }
