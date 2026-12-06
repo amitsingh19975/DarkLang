@@ -229,7 +229,8 @@ pub enum Offered {
     /// It declares the name, but keeps it to its package or file.
     Private(Visibility),
     Missing { suggestion: Option<String> },
-    Wait,
+    /// A module along the lookup or `use.export` chain isn't declared yet: wait for its `Declared` stage.
+    Wait(FileId),
 }
 
 #[inline]
@@ -336,7 +337,7 @@ pub fn visible_ident_resolvers(
                         push_if_visible(out, e);
                     }
                 }
-                Offered::Wait => return Err(module),
+                Offered::Wait(w) => return Err(w),
                 Offered::Private(_) | Offered::Missing { .. } => {}
             }
         }
@@ -363,7 +364,7 @@ pub fn visible_ident_resolvers(
                             push_if_visible(out, e);
                         }
                     }
-                    Offered::Wait => return Err(target_mod),
+                    Offered::Wait(w) => return Err(w),
                     Offered::Private(_) | Offered::Missing { .. } => {}
                 }
             }
@@ -426,7 +427,7 @@ pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: Fil
                     }
                 }
             }
-            Offered::Wait => return Lookup::Wait(module),
+            Offered::Wait(w) => return Lookup::Wait(w),
             Offered::Private(_) | Offered::Missing { .. } => {}
         }
     }
@@ -446,7 +447,7 @@ pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: Fil
                                 }
                             }
                         }
-                        Offered::Wait => return Lookup::Wait(module),
+                        Offered::Wait(w) => return Lookup::Wait(w),
                         Offered::Private(_) | Offered::Missing { .. } => {}
                     }
                 }
@@ -467,7 +468,7 @@ pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: Fil
                         }
                     }
                 }
-                Offered::Wait => return Lookup::Wait(module),
+                Offered::Wait(w) => return Lookup::Wait(w),
                 Offered::Private(_) | Offered::Missing { .. } => {}
             }
         }
@@ -510,7 +511,7 @@ fn lookup_in_prelude(
                 EntityKind::Import(Import::Item { from: module, item }) => {
                     match offered_inner(sources, entities, module, item, from, false) {
                         Offered::Found(targets) => found.extend(targets),
-                        Offered::Wait => return Lookup::Wait(module),
+                        Offered::Wait(w) => return Lookup::Wait(w),
                         Offered::Private(_) | Offered::Missing { .. } => {}
                     }
                 }
@@ -532,7 +533,7 @@ fn lookup_in_prelude(
                 Some((_, prev)) if prev.iter().all(|id| ids.contains(id)) => *prev = ids,
                 Some(_) => others.push(module),
             },
-            Offered::Wait => return Lookup::Wait(module),
+            Offered::Wait(w) => return Lookup::Wait(w),
             Offered::Private(_) | Offered::Missing { .. } => {}
         }
     }
@@ -564,7 +565,7 @@ fn lookup_inner(
                 EntityKind::Import(Import::Item { from: module, item }) => {
                     match offered_inner(sources, entities, module, item, from, false) {
                         Offered::Found(targets) => found.extend(targets),
-                        Offered::Wait => return Lookup::Wait(module),
+                        Offered::Wait(w) => return Lookup::Wait(w),
                         // reported where the import is
                         Offered::Private(_) | Offered::Missing { .. } => {}
                     }
@@ -587,7 +588,7 @@ fn lookup_inner(
                 Some((_, prev)) if prev.iter().all(|id| ids.contains(id)) => *prev = ids,
                 Some(_) => others.push(module),
             },
-            Offered::Wait => return Lookup::Wait(module),
+            Offered::Wait(w) => return Lookup::Wait(w),
             Offered::Private(_) | Offered::Missing { .. } => {}
         }
     }
@@ -707,15 +708,15 @@ fn offered_visited(
     }
     visited.push(module);
     let Some(scope) = sources.get(module).scope.get() else {
-        return Offered::Wait;
+        return Offered::Wait(module);
     };
     let same_pkg = sources.get(module).package == sources.get(to).package;
     let mut saw_private: Option<Visibility> = None;
 
     // 1. Declarations and selective `use.export` / public alias items in `module`.
+    let mut found: SmallVec<[EntityId; 1]> = SmallVec::new();
     let all = scope.get(name);
     if !all.is_empty() {
-        let mut found: SmallVec<[EntityId; 1]> = SmallVec::new();
         for &e in all {
             let ent = entities.get(e);
             if !ent.visible_from(same_pkg) {
@@ -734,7 +735,7 @@ fn offered_visited(
                                 }
                             }
                         }
-                        Offered::Wait => return Offered::Wait,
+                        Offered::Wait(w) => return Offered::Wait(w),
                         Offered::Private(v) => {
                             saw_private.get_or_insert(v);
                         }
@@ -748,14 +749,19 @@ fn offered_visited(
                 }
             }
         }
-        if !found.is_empty() {
+        // A non-overloadable declaration in `module` shadows any glob re-export of the same name.
+        // Functions and operators keep merging across `reexport_globs` (e.g. `base.dk` float `+` + `use.export .int` int `+`).
+        let all_overloadable = !found.is_empty()
+            && found.iter().all(|&e| {
+                matches!(entities.get(e).kind, EntityKind::Function(_) | EntityKind::Operator)
+            });
+        if !found.is_empty() && !all_overloadable {
             return Offered::Found(found);
         }
     }
 
     // 2. Glob re-exports (`[@private] use.export other_mod`), merging overloadable items across modules.
     if !scope.reexport_globs().is_empty() {
-        let mut re_found: SmallVec<[EntityId; 1]> = SmallVec::new();
         for &(target_mod, vis) in scope.reexport_globs() {
             if !vis_allows(vis, same_pkg) {
                 if vis == Visibility::Package {
@@ -772,21 +778,31 @@ fn offered_visited(
             match offered_visited(sources, entities, target_mod, name, to, false, visited) {
                 Offered::Found(targets) => {
                     for t in targets {
-                        if !re_found.contains(&t) {
-                            re_found.push(t);
+                        if !found.is_empty()
+                            && !matches!(entities.get(t).kind, EntityKind::Function(_) | EntityKind::Operator)
+                            && found.iter().all(|&e| {
+                                matches!(entities.get(e).kind, EntityKind::Function(_) | EntityKind::Operator)
+                            })
+                        {
+                            // Own function/operator shadows non-overloadable re-export.
+                            continue;
+                        }
+                        if !found.contains(&t) {
+                            found.push(t);
                         }
                     }
                 }
-                Offered::Wait => return Offered::Wait,
+                Offered::Wait(w) => return Offered::Wait(w),
                 Offered::Private(v) => {
                     saw_private.get_or_insert(v);
                 }
                 Offered::Missing { .. } => {}
             }
         }
-        if !re_found.is_empty() {
-            return Offered::Found(re_found);
-        }
+    }
+
+    if !found.is_empty() {
+        return Offered::Found(found);
     }
 
     if let Some(vis) = saw_private {

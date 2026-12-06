@@ -383,7 +383,7 @@ impl DeclareTask {
                         continue;
                     }
                 }
-                Offered::Wait => continue,
+                Offered::Wait(_) => continue,
                 Offered::Private(to) => {
                     let to = if to == Visibility::File { "file" } else { "package" };
                     emitter.error(check.at, PrivateImport::diag(&name, &check.module, to))

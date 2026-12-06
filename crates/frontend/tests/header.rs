@@ -576,3 +576,79 @@ OptTypeRef :: Option(TypeRef)
     assert_eq!(sz("PairC"), (12, 4));
     assert_eq!(layout(&fe, file, "BitPacked"), (2, 2, vec![0, 3, 8]));
 }
+
+#[test]
+fn generic_extension_static_methods_and_constants_fold_at_comptime() {
+    use dark_lang_frontend::workspace::Workspace;
+
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    fe.set_workspace(Workspace::core(core));
+    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .expect("core");
+    let app = fe.add_package("app");
+    let src = "\
+extend $T where Integer(T) {
+    minVal :: fn() -> Base(T) = lowOf(Self)
+    maxVal :: fn() -> Base(T) = highOf(Self)
+    bitWidth :: fn() -> usize = intSpec(T).bits
+    byteWidth :: fn() -> usize = intSpec(Self).bits / 8
+    MIN_C :: lowOf(Self)
+    MAX_C :: highOf(Self)
+    BITS_C :: intSpec(T).bits
+    nonConst :: fn() -> Base(T) {
+        return #ir(!U = Base(T)) {
+            %z = arith.constant 0 : U
+            scf.yield %z : U
+        }
+    }
+}
+
+I8_MIN :: i8.minVal()
+I8_MAX :: i8.maxVal()
+U8_MAX :: u8.maxVal()
+I32_BITS :: i32.bitWidth()
+U16_BYTES :: u16.byteWidth()
+C_I8_MIN :: i8.MIN_C
+C_U8_MAX :: u8.MAX_C
+C_I64_BITS :: i64.BITS_C
+Buf :: [i32.byteWidth()]u8
+";
+    let file = fe.add_file(app, "main.dk", src);
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
+    let consts: Vec<_> = ["I8_MIN", "I8_MAX", "U8_MAX", "I32_BITS", "U16_BYTES", "C_I8_MIN", "C_U8_MAX", "C_I64_BITS", "Buf"]
+        .iter()
+        .map(|name| fe.key(UnitId::Entity(entity(&fe, file, name)), EntityStage::Header))
+        .collect();
+    assert!(matches!(fe.run(&consts), Outcome::Done));
+    let report = consumer.take();
+    assert!(report.is_empty(), "expected clean fold, got:\n{report}");
+
+    let val_of = |name: &str| match fe.session.entities.header(entity(&fe, file, name)) {
+        Some(Header::Constant(v)) => v.clone(),
+        other => panic!("expected constant for {name}, got {other:?}"),
+    };
+    assert_eq!(val_of("I8_MIN"), CtValue::Int(-128));
+    assert_eq!(val_of("I8_MAX"), CtValue::Int(127));
+    assert_eq!(val_of("U8_MAX"), CtValue::Int(255));
+    assert_eq!(val_of("I32_BITS"), CtValue::Int(32));
+    assert_eq!(val_of("U16_BYTES"), CtValue::Int(2));
+    assert_eq!(val_of("C_I8_MIN"), CtValue::Int(-128));
+    assert_eq!(val_of("C_U8_MAX"), CtValue::Int(255));
+    assert_eq!(val_of("C_I64_BITS"), CtValue::Int(64));
+    let buf_ty = alias(&fe, file, "Buf");
+    assert!(
+        matches!(ty(&fe, buf_ty), Type::Nominal { args, .. } if args.get(1) == Some(&CtValue::Int(4))),
+        "expected [4]u8, got {:?}",
+        ty(&fe, buf_ty)
+    );
+
+    // Non-comptime static extension method (`#ir` body) must fail with `E261` (`NeedsVm`).
+    let bad_file = fe.add_file(app, "bad.dk", "use .main\nBAD :: i32.nonConst()\n");
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(bad_file), FileStage::Imported)]), Outcome::Done));
+    let bad_key = fe.key(UnitId::Entity(entity(&fe, bad_file, "BAD")), EntityStage::Header);
+    assert!(matches!(fe.run(&[bad_key]), Outcome::Done));
+    let bad_report = consumer.take();
+    assert!(bad_report.contains("E261"), "expected E261 NeedsVm for #ir static method, got:\n{bad_report}");
+}

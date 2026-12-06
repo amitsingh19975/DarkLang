@@ -303,7 +303,7 @@ impl<'a> Checker<'a> {
                     let s_at = self.tree.token(step).expect("step name");
                     let s_id = self.tokens.get_identifier(s_at);
                     match offered_fast(&self.s.sources, &self.s.entities, cur_mod, s_id, self.walk.file) {
-                        Offered::Wait => return Err(Visit::Wait(self.declared_key(cur_mod))),
+                        Offered::Wait(w) => return Err(Visit::Wait(self.declared_key(w))),
                         Offered::Found(ids) if ids.len() == 1 => {
                             let e = ids[0];
                             match self.s.entities.get(e).kind {
@@ -336,7 +336,7 @@ impl<'a> Checker<'a> {
                     let callee = self.tree.child(step, 0);
                     let c_id = self.tokens.get_identifier(self.tree.token(callee).expect("callee name"));
                     let e = match offered_fast(&self.s.sources, &self.s.entities, cur_mod, c_id, self.walk.file) {
-                        Offered::Wait => return Err(Visit::Wait(self.declared_key(cur_mod))),
+                        Offered::Wait(w) => return Err(Visit::Wait(self.declared_key(w))),
                         Offered::Found(ids) if ids.len() == 1 => ids[0],
                         _ => {
                             let name = self.s.stores.identifiers().get(c_id).to_string();

@@ -635,7 +635,7 @@ impl<'a> Folder<'a> {
                 match offered_fast(&s.sources, &s.entities, m, name, env.file) {
                     Offered::Found(ids) if ids.len() == 1 => self.entity(env, n, ids[0]),
                     Offered::Found(_) => self.fail(env, n, Problem::NeedsVm),
-                    Offered::Wait => Err(self.wait_declared(m)),
+                    Offered::Wait(w) => Err(self.wait_declared(w)),
                     Offered::Private(_) | Offered::Missing { .. } => {
                         let name = self.text(name).to_string();
                         self.fail(env, n, Problem::UnknownName { name, suggestion: None })
@@ -668,23 +668,31 @@ impl<'a> Folder<'a> {
                     let mut agreed: Option<CtValue> = None;
                     let mut conflict = false;
                     for (m, ext_args) in &members {
-                        let owner = self.s.entities.get(*m).owner;
-                        let val = self.entity(env, n, *m)?;
-                        let resolved = match (val, owner) {
-                            (CtValue::Param { owner: po, index }, Some(ext)) if po == ext => {
-                                ext_args.get(index as usize).cloned().unwrap_or(CtValue::Param { owner: po, index })
-                            }
-                            (CtValue::Type(mt), Some(ext)) if !ext_args.is_empty() => {
-                                if let Type::Param { owner: po, index } = *self.s.types.get(mt)
-                                    && po == ext
-                                    && let Some(arg) = ext_args.get(index as usize)
-                                {
-                                    arg.clone()
-                                } else {
-                                    CtValue::Type(crate::types::subst::subst(self.s, mt, ext, ext_args))
+                        let m_ent = *self.s.entities.get(*m);
+                        let owner = m_ent.owner;
+                        let resolved = if m_ent.kind == EntityKind::Constant
+                            && let Some(ext) = owner
+                            && !ext_args.is_empty()
+                        {
+                            self.eval_ext_constant(*m, ext, t, ext_args)?
+                        } else {
+                            let val = self.entity(env, n, *m)?;
+                            match (val, owner) {
+                                (CtValue::Param { owner: po, index }, Some(ext)) if po == ext => {
+                                    ext_args.get(index as usize).cloned().unwrap_or(CtValue::Param { owner: po, index })
                                 }
+                                (CtValue::Type(mt), Some(ext)) if !ext_args.is_empty() => {
+                                    if let Type::Param { owner: po, index } = *self.s.types.get(mt)
+                                        && po == ext
+                                        && let Some(arg) = ext_args.get(index as usize)
+                                    {
+                                        arg.clone()
+                                    } else {
+                                        CtValue::Type(crate::types::subst::subst(self.s, mt, ext, ext_args))
+                                    }
+                                }
+                                (v, _) => v,
                             }
-                            (v, _) => v,
                         };
                         match &agreed {
                             None => agreed = Some(resolved),
@@ -779,6 +787,9 @@ impl<'a> Folder<'a> {
                     return Ok(v);
                 }
                 if let Some(v) = self.eval_diag_type_method(env, n, t, method_name, &args)? {
+                    return Ok(v);
+                }
+                if let Some(v) = self.eval_ext_static_method(env, n, t, method_name, &args)? {
                     return Ok(v);
                 }
             }
@@ -997,6 +1008,17 @@ impl<'a> Folder<'a> {
     /// A call of the function `f`: its arguments bound to its parameters by position, then by name (the rest take
     /// their defaults), and its one-expression body folded with them.
     fn call_fn(&mut self, env: &Env, n: NodeId, f: EntityId, args: &[NodeId]) -> Result<CtValue, Stop> {
+        self.call_fn_with_ext(env, n, f, args, &[])
+    }
+
+    fn call_fn_with_ext(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        f: EntityId,
+        args: &[NodeId],
+        ext_bindings: &[(IdentifierId, CtValue)],
+    ) -> Result<CtValue, Stop> {
         if let Some(v) = self.eval_schema_fn(env, n, f, args)? {
             return Ok(v);
         }
@@ -1091,7 +1113,106 @@ impl<'a> Folder<'a> {
             };
             given.push(value);
         }
-        self.run(env, n, f, &given)
+        self.run_with_ext(env, n, f, &given, ext_bindings)
+    }
+
+    /// Evaluates an associated constant on a generic extension (`extend $T where ... { MIN :: lowOf(Self) }`)
+    /// with `Self = target_ty` and the extension's binders bound to `ext_args`, memoized per `(m, ext_vals)`.
+    fn eval_ext_constant(
+        &mut self,
+        m: EntityId,
+        ext: EntityId,
+        target_ty: TypeId,
+        ext_args: &[CtValue],
+    ) -> Result<CtValue, Stop> {
+        let ext_bindings = self.ext_bindings_for(ext, target_ty, ext_args)?;
+        let mut key_vals: SmallVec<[CtValue; 4]> = SmallVec::with_capacity(ext_bindings.len());
+        for (_, v) in &ext_bindings {
+            key_vals.push(v.clone());
+        }
+        self.generic_stop(&key_vals)?;
+        let key = (m, key_vals);
+        if let Some(caches) = self.caches.as_deref()
+            && let Some(v) = caches.memo.get(&key)
+        {
+            return Ok(v.clone());
+        }
+        if let Some(v) = self.s.memo.results.get(&key) {
+            let v = v.clone();
+            if let Some(caches) = self.caches.as_deref_mut() {
+                caches.memo.insert(key, v.clone());
+            }
+            return Ok(v);
+        }
+        let m_ent = *self.s.entities.get(m);
+        let rhs = self.tree(m_ent.file).child(m_ent.node, 3);
+        let mut inner = Env::new(m_ent.file);
+        for (name, val) in ext_bindings {
+            inner.bind(name, val);
+        }
+        let v = self.fold(&inner, rhs)?;
+        self.s.memo.results.insert(key.clone(), v.clone());
+        if let Some(caches) = self.caches.as_deref_mut() {
+            caches.memo.insert(key, v.clone());
+        }
+        Ok(v)
+    }
+
+    /// Evaluates a static extension method call (`T.minValue()`, `T.bits()`, `Box(i32).defaultVal()`)
+    /// at compile time with `Self = t` and the extension's matched binders bound in `Env`.
+    fn eval_ext_static_method(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        t: TypeId,
+        method_name: IdentifierId,
+        args: &[NodeId],
+    ) -> Result<Option<CtValue>, Stop> {
+        self.generic_stop(&[CtValue::Type(t)])?;
+        let members = crate::types::traits::members_of(self, env.file, t, Some(method_name))?;
+        let mut candidates: SmallVec<[(EntityId, Vec<CtValue>); 2]> = SmallVec::new();
+        for (m, ext_args) in members {
+            if !matches!(self.s.entities.get(m).kind, EntityKind::Function(_)) {
+                continue;
+            }
+            let Header::Function(h) = self.header(m)? else { continue };
+            // Skip instance methods (first parameter named `self`).
+            if h.params.first().is_some_and(|p| p.name == self.s.common.self_) {
+                continue;
+            }
+            if args.len() <= h.params.len() {
+                candidates.push((m, ext_args));
+            }
+        }
+        if candidates.len() != 1 {
+            return Ok(None);
+        }
+        let (m, ext_args) = candidates.pop().expect("one");
+        let ext_bindings = if let Some(ext) = self.s.entities.get(m).owner {
+            self.ext_bindings_for(ext, t, &ext_args)?
+        } else {
+            SmallVec::new()
+        };
+        let v = self.call_fn_with_ext(env, n, m, args, &ext_bindings)?;
+        Ok(Some(v))
+    }
+
+    /// Collects `(Self, target_ty)` plus `(binder_i, ext_args[i])` for an extension `ext`.
+    fn ext_bindings_for(
+        &mut self,
+        ext: EntityId,
+        target_ty: TypeId,
+        ext_args: &[CtValue],
+    ) -> Result<SmallVec<[(IdentifierId, CtValue); 4]>, Stop> {
+        let mut out: SmallVec<[(IdentifierId, CtValue); 4]> = SmallVec::new();
+        out.push((self.s.common.self_type, CtValue::Type(target_ty)));
+        if let Header::Extension { binders, .. } = self.header(ext)? {
+            let binders = binders.clone();
+            for (b, val) in binders.into_iter().zip(ext_args.iter()) {
+                out.push((b, val.clone()));
+            }
+        }
+        Ok(out)
     }
 
     // MARK: KeyPaths
@@ -1425,11 +1546,27 @@ impl<'a> Folder<'a> {
     }
 
     fn run(&mut self, env: &Env, n: NodeId, f: EntityId, given: &[Option<CtValue>]) -> Result<CtValue, Stop> {
+        self.run_with_ext(env, n, f, given, &[])
+    }
+
+    fn run_with_ext(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        f: EntityId,
+        given: &[Option<CtValue>],
+        ext_bindings: &[(IdentifierId, CtValue)],
+    ) -> Result<CtValue, Stop> {
         let Header::Function(h) = self.header(f)? else {
             return Err(Stop::Failed);
         };
         let fn_entity = self.s.entities.get(f);
         let mut inner = Env::new(fn_entity.file);
+        let mut memo_vals: SmallVec<[CtValue; 4]> = SmallVec::with_capacity(ext_bindings.len() + h.params.len());
+        for (name, val) in ext_bindings {
+            inner.bind(*name, val.clone());
+            memo_vals.push(val.clone());
+        }
         let mut values: SmallVec<[CtValue; 4]> = SmallVec::with_capacity(h.params.len());
         for (p, value) in h.params.iter().zip(given) {
             let value = match (value, p.default) {
@@ -1447,10 +1584,11 @@ impl<'a> Folder<'a> {
             } else {
                 inner.bind(p.name, value.clone());
             }
+            memo_vals.push(value.clone());
             values.push(value);
         }
         // a generic signature computes it at each call, whatever the body
-        self.generic_stop(&values)?;
+        self.generic_stop(&memo_vals)?;
         if Some(f) == self.s.well_known.loc_of {
             return self.eval_loc_of(env, n, &values);
         }
@@ -1470,7 +1608,7 @@ impl<'a> Folder<'a> {
             return self.fail(env, n, Problem::NeedsVm);
         }
         let memoize = !h.is_code_fn();
-        let key = if memoize { (f, values) } else { (f, SmallVec::new()) };
+        let key = if memoize { (f, memo_vals) } else { (f, SmallVec::new()) };
         if memoize {
             if let Some(caches) = self.caches.as_deref()
                 && let Some(v) = caches.memo.get(&key)

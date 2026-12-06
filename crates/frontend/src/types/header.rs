@@ -347,16 +347,27 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
     let n = entity.node;
     let mut env = Env::new(entity.file);
     // an extension's member: `Self` is the type it extends
+    let mut is_generic_ext = false;
     if let Some(ext) = entity.owner {
         match f.header(ext)? {
-            Header::Extension { target, binders, .. } => extension_env(f, &mut env, ext, *target, binders),
+            Header::Extension { target, binders, .. } => {
+                is_generic_ext = !binders.is_empty();
+                extension_env(f, &mut env, ext, *target, binders);
+            }
             _ => return Err(Stop::Failed),
         }
     }
     let slot = |i: usize| Some(tree.child(n, i)).filter(|&c| tree.kind(c) != K::None);
     match entity.kind {
         EntityKind::Constant => {
-            let value = match f.fold(&env, tree.child(n, 3)) {
+            let prev_generic = f.generic;
+            if is_generic_ext {
+                f.generic = true;
+            }
+            let folded = f.fold(&env, tree.child(n, 3));
+            f.generic = prev_generic;
+            let value = match folded {
+                Err(Stop::Generic) => CtValue::Type(f.s.types.deferred()),
                 Err(Stop::Failed) => CtValue::Type(f.s.types.error()),
                 other => other?,
             };

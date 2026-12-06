@@ -19,6 +19,7 @@ use dark_lang_frontend::workspace::Workspace;
 const CORE_FILES: &[&str] = &[
     "syntax.dk",
     "base.dk",
+    "int.dk",
     "ops.dk",
     "index.dk",
     "ptr.dk",

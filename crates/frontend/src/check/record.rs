@@ -456,7 +456,7 @@ impl<'a> Checker<'a> {
                 Ok(ty) => Visit::Done(ty),
                 Err(v) => v,
             },
-            Offered::Wait => Visit::Wait(self.declared_key(m)),
+            Offered::Wait(w) => Visit::Wait(self.declared_key(w)),
             _ => {
                 let name = s.stores.identifiers().get(name).to_string();
                 self.report(field, Problem::Fold(FoldProblem::UnknownName { name, suggestion: None }))
