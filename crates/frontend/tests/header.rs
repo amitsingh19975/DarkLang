@@ -542,9 +542,9 @@ OptTypeRef :: Option(TypeRef)
     let sizer = Sizer::eager(&fe.session, fe.sched.stages());
     let _ = sizer;
 
-    // Non-null pointers: zero-overhead null niche (just like Rust!)
+    // Non-null aligned pointers: alignment-derived niches `0..alignOf(T)` (`Ptr(i32)` has 4 niches -> nested Option stays 8B!)
     assert_eq!(sz("OptPtr"), (8, 8));
-    assert_eq!(sz("OptOptPtr"), (16, 8)); // Ptr's single niche exhausted by inner Option
+    assert_eq!(sz("OptOptPtr"), (8, 8));
     // `Slice` and `str` wrap 1D `memref<?xT>` (5-word descriptor = 40 B; null aligned-ptr niche -> `Option` stays 40 B!)
     assert_eq!(sz("OptSlice"), (40, 8));
     assert_eq!(sz("OptStr"), (40, 8));

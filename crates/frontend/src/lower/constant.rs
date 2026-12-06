@@ -628,7 +628,18 @@ impl<'a> FnCx<'a> {
                         }
                     }
                     if niche.is_memref {
-                        // A null 1D memref descriptor is all zeros (aligned = 0), which `bytes` already holds.
+                        // A 1D memref descriptor stores `{ alloc: ptr, aligned: ptr, offset, size, stride }`.
+                        // For `nv == 0`, `bytes` is already zeroed; for alignment-derived niches `nv > 0`,
+                        // write `nv` to both `alloc` (offset 0) and `aligned` (offset `ptr_bytes`).
+                        if nv != 0 {
+                            let ptr_bytes = (niche.storage_bits / 8) as usize;
+                            put_uint(&mut bytes[at + niche_off..at + niche_off + ptr_bytes], nv, little);
+                            put_uint(
+                                &mut bytes[at + niche_off + ptr_bytes..at + niche_off + 2 * ptr_bytes],
+                                nv,
+                                little,
+                            );
+                        }
                         return Ok(());
                     }
                     let leaf_bytes = (niche.storage_bits / 8) as usize;

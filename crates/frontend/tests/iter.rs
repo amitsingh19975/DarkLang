@@ -968,3 +968,275 @@ main :: fn() -> i64 {
     }
     assert_eq!(run_built(&built, &main, &[]).unwrap(), Value::Int(6 + 15 + 140));
 }
+
+#[test]
+fn option_fast_iterator_and_auto_empty_nonempty_slice_detection_end_to_end() {
+    let src = "\
+use core.base
+use core.ops
+use core.array
+use core.iter
+use core.option.{ Option }
+use core.slice.{ Slice }
+
+@export
+opt_filter_map_sum :: fn(x: Option(i64)) -> i64 {
+    return x.iter().filter { $0 > 0 }.map { $0 * 3 + 1 }.sum()
+}
+
+@export
+non_empty_slice_first_last :: fn(xs: Slice(i64)) -> i64 {
+    if xs.isEmpty() {
+        return 0
+    }
+    a := xs[0]
+    b := xs[xs.len() -% 1]
+    c := match xs.first() {
+        .some(v) => v,
+        .none => -999,
+    }
+    d := match xs.last() {
+        .some(v) => v,
+        .none => -999,
+    }
+    return a + b + c + d
+}
+
+@export
+empty_slice_loop_eliminated :: fn(xs: Slice(i64)) -> i64 {
+    if xs.isEmpty() {
+        total: i64 = 42
+        for x in xs {
+            total = total + x
+        }
+        return total
+    }
+    return 0
+}
+
+@export
+static_non_empty_array_slice :: fn() -> i64 {
+    arr: FixedArray(i64, 3) = [10, 20, 30]
+    xs := arr.asView()
+    if xs.isEmpty() {
+        return -999
+    }
+    return xs[0] + xs[xs.len() -% 1]
+}
+
+main :: fn() -> i64 {
+    // 1. Option as Iterable (`for x in opt`) and FastIterator (`.iter().filter().map().sum()`)
+    acc: i64 = 0
+    o1: Option(i64) = .some(10)
+    o2: Option(i64) = .none
+    for v in o1 {
+        acc = acc + v
+    }
+    for v in o2 {
+        acc = acc + v
+    }
+    if acc != 10 { return 1 }
+
+    if opt_filter_map_sum(.some(5)) != 16 { return 2 }
+    if opt_filter_map_sum(.some(-3)) != 0 { return 3 }
+    if opt_filter_map_sum(.none) != 0 { return 4 }
+
+    // 2. Automatic empty / non-empty Slice detection
+    empty := Slice(i64).empty()
+    if non_empty_slice_first_last(empty) != 0 { return 5 }
+    if empty_slice_loop_eliminated(empty) != 42 { return 6 }
+
+    arr: FixedArray(i64, 3) = [10, 20, 30]
+    if non_empty_slice_first_last(arr.asView()) != 80 { return 7 }
+    if empty_slice_loop_eliminated(arr.asView()) != 0 { return 8 }
+    if static_non_empty_array_slice() != 40 { return 9 }
+
+    return 0
+}
+";
+    // Test with Debug safety checks ON so `xs[0]` / `xs[len - 1]` emit real `cf.assert` bounds checks
+    // before optimization, proving VRP eliminates them automatically!
+    let (built, report) = compile_with_config(src, BuildMode::Debug, true);
+    assert!(report.is_empty(), "diagnostics:\n{report}");
+    let (mut built, main) = built.expect("lowered");
+    optimize(&mut built);
+    let after_ir = built.text();
+
+    let extract_fn = |fname: &str| -> &str {
+        let marker = format!("func.func @{fname}(");
+        let start = after_ir
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing {marker}:\n{after_ir}"));
+        let rest = &after_ir[start..];
+        let end = rest[1..].find("\nfunc.func ").map(|i| i + 1).unwrap_or(rest.len());
+        &rest[..end]
+    };
+
+    let opt_body = extract_fn("opt_filter_map_sum");
+    assert!(
+        !opt_body.contains("scf.while") && !opt_body.contains("scf.for") && !opt_body.contains("affine.for"),
+        "expected ZERO loop in `opt_filter_map_sum`:\n{opt_body}"
+    );
+    assert!(
+        !opt_body.contains("llvm.alloca") && !opt_body.contains("func.call_indirect"),
+        "expected zero alloca and zero call_indirect in `opt_filter_map_sum`:\n{opt_body}"
+    );
+
+    let nes_body = extract_fn("non_empty_slice_first_last");
+    assert!(
+        !nes_body.contains("index out of bounds"),
+        "expected ZERO bounds-check `cf.assert` after `if xs.isEmpty()`:\n{nes_body}"
+    );
+    assert!(
+        !nes_body.contains("-999"),
+        "expected dead `.none` arms of `xs.first()`/`xs.last()` to fold away:\n{nes_body}"
+    );
+    assert!(
+        nes_body.matches("memref.load").count() == 2,
+        "expected `xs[0]`+`xs.first()` and `xs[len-1]`+`xs.last()` to fold to just 2 loads:\n{nes_body}"
+    );
+
+    let emp_body = extract_fn("empty_slice_loop_eliminated");
+    assert!(
+        !emp_body.contains("scf.for") && !emp_body.contains("affine.for"),
+        "expected zero-trip loop over statically empty Slice to be erased:\n{emp_body}"
+    );
+
+    let lit_body = extract_fn("static_non_empty_array_slice");
+    assert!(
+        !lit_body.contains("index out of bounds")
+            && !lit_body.contains("-999")
+            && !lit_body.contains("cf.cond_br"),
+        "expected static non-empty slice checks & dead branch to fold away:\n{lit_body}"
+    );
+
+    assert_eq!(run_built(&built, &main, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn struct_invariants_check_construction_and_eliminate_bounds_checks_end_to_end() {
+    let src = "\
+use core.base
+use core.ops
+use core.assert.{ assert }
+use core.array
+use core.slice.{ Slice }
+
+@invariant(self.x >= 1 && self.x <= 100)
+Percent :: struct {
+    x: i64,
+}
+
+@invariant(self.len <= self.buf.len())
+BoundedBuf :: struct {
+    buf: Slice(i64),
+    len: usize,
+}
+
+@export
+use_percent :: fn(p: Percent) -> i64 {
+    assert(p.x > 0, \"must be positive\")
+    assert(p.x <= 100, \"must be <= 100\")
+    if p.x == 0 {
+        return -999
+    }
+    return p.x
+}
+
+@export
+read_bounded_at :: fn(b: in BoundedBuf, i: usize) -> i64 {
+    if i >= b.len {
+        return 0
+    }
+    // `i < b.len` and `@invariant(self.len <= self.buf.len())` => `i < b.buf.len()`!
+    return b.buf[i]
+}
+
+main :: fn() -> i64 {
+    p := Percent.{ x = 42 }
+    if use_percent(p) != 42 { return 1 }
+
+    arr: FixedArray(i64, 4) = [10, 20, 30, 40]
+    bb := BoundedBuf.{ buf = arr.asView(), len = 3 }
+    if read_bounded_at(bb, 0) != 10 { return 2 }
+    if read_bounded_at(bb, 2) != 30 { return 3 }
+    if read_bounded_at(bb, 3) != 0 { return 4 }
+
+    return 0
+}
+";
+    let (built, report) = compile_with_config(src, BuildMode::Debug, true);
+    assert!(report.is_empty(), "diagnostics:\n{report}");
+    let (mut built, main) = built.expect("lowered");
+    optimize(&mut built);
+    let after_ir = built.text();
+
+    let extract_fn = |fname: &str| -> &str {
+        let marker = format!("func.func @{fname}(");
+        let start = after_ir
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing {marker}:\n{after_ir}"));
+        let rest = &after_ir[start..];
+        let end = rest[1..].find("\nfunc.func ").map(|i| i + 1).unwrap_or(rest.len());
+        &rest[..end]
+    };
+
+    let pct_ir = extract_fn("use_percent");
+    assert!(
+        !pct_ir.contains("cf.assert") && !pct_ir.contains("-999") && !pct_ir.contains("cf.cond_br"),
+        "expected @invariant(self.x >= 1 && self.x <= 100) to eliminate all asserts & dead branch:\n{pct_ir}"
+    );
+
+    let bbuf_ir = extract_fn("read_bounded_at");
+    assert!(
+        !bbuf_ir.contains("index out of bounds"),
+        "expected @invariant(self.len <= self.buf.len()) to eliminate `b.buf[i]` bounds check:\n{bbuf_ir}"
+    );
+
+    assert_eq!(run_built(&built, &main, &[]).unwrap(), Value::Int(0));
+
+    // Verify invalid struct construction traps in debug mode (`safety_checks = true`)!
+    let bad_src = "\
+use core.base
+use core.ops
+
+@invariant(self.x >= 1 && self.x <= 100)
+Percent :: struct {
+    x: i64,
+}
+
+main :: fn() -> i64 {
+    p := Percent.{ x = 0 }
+    return p.x
+}
+";
+    let (bad_built, bad_report) = compile_with_config(bad_src, BuildMode::Debug, true);
+    assert!(bad_report.is_empty(), "diagnostics:\n{bad_report}");
+    let (bad_built, bad_main) = bad_built.expect("lowered");
+    let err = run_built(&bad_built, &bad_main, &[]).expect_err("expected invariant trap");
+    assert!(
+        err.contains("struct invariant violated"),
+        "expected `struct invariant violated` trap, got: {err}"
+    );
+
+    // Verify unknown field in `@invariant` is diagnosed at compile time.
+    let err_src = "\
+use core.base
+use core.ops
+
+@invariant(self.nope >= 0)
+Bad :: struct {
+    x: i64,
+}
+
+main :: fn() -> i64 {
+    b := Bad.{ x = 1 }
+    return b.x
+}
+";
+    let (_, err_report) = compile_with_config(err_src, BuildMode::Debug, true);
+    assert!(
+        err_report.contains("unknown field `nope`"),
+        "expected compile-time error for unknown invariant field:\n{err_report}"
+    );
+}

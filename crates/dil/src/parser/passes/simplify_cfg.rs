@@ -66,8 +66,16 @@ impl Pass for SimplifyCfgPass {
         let mut ed = cx.edit()?;
         let mut changes = 0u64;
         for region in regions {
+            if !ed.module().regions.contains(region) {
+                continue;
+            }
+            let parent = ed.module().region(region).parent;
+            if !parent.is_valid() || !ed.module().ops.contains(parent) {
+                continue;
+            }
             for _ in 0..MAX_ROUNDS {
-                let did = fold_branches(&mut ed, ctx, region)
+                let did = flatten_single_block_exec_regions(&mut ed, region)
+                    | fold_branches(&mut ed, ctx, region)
                     | thread_jumps(&mut ed, ctx, region)
                     | remove_unreachable(&mut ed, region)
                     | skip_forwarding(&mut ed, region)
@@ -83,13 +91,78 @@ impl Pass for SimplifyCfgPass {
     }
 }
 
-/// Whether the region has more than one block, or a conditional branch to fold.
+/// Whether `op` is a single-block `scf.execute_region` with 0 block args ending in `scf.yield`.
+fn is_trivially_flattenable_exec_region(module: &Module, op: OpId) -> bool {
+    let d = module.op(op);
+    if module.get_string(d.name) != "scf.execute_region" || d.regions.len() != 1 {
+        return false;
+    }
+    let reg = module.region(d.regions[0]);
+    if reg.blocks.len() != 1 {
+        return false;
+    }
+    let blk = reg.blocks[0];
+    if !module.block(blk).args.is_empty() {
+        return false;
+    }
+    let tail = module.block_tail(blk);
+    tail.is_valid()
+        && module.get_string(module.op(tail).name) == "scf.yield"
+        && module.op(tail).operands.len() == d.results.len()
+}
+
+/// Flattens single-block `scf.execute_region` ops (e.g. from `#ir { ... }` blocks) directly into
+/// their enclosing block so `vrp`, `gvn`, `simplify`, `hl-egraph`, and `licm` see their ops directly.
+fn flatten_single_block_exec_regions(ed: &mut Editor<'_>, region: RegionId) -> bool {
+    let mut changed = false;
+    let blocks: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
+    for blk in blocks {
+        let ops: Vec<OpId> = ed.module().block_ops(blk).collect();
+        for op in ops {
+            if !ed.module().ops.contains(op) || ed.module().op(op).parent != blk {
+                continue;
+            }
+            if !is_trivially_flattenable_exec_region(ed.module(), op) {
+                continue;
+            }
+            let (body_ops, pairs) = {
+                let m = ed.module();
+                let d = m.op(op);
+                let inner_blk = m.region(d.regions[0]).blocks[0];
+                let inner_ops: Vec<OpId> = m.block_ops(inner_blk).collect();
+                let last = *inner_ops.last().unwrap();
+                let ld = m.op(last);
+                let pairs: Vec<(ValueId, ValueId)> = d
+                    .results
+                    .iter()
+                    .zip(ld.operands.iter())
+                    .map(|(&(res, _), u)| (res, u.value))
+                    .collect();
+                (inner_ops[..inner_ops.len() - 1].to_vec(), pairs)
+            };
+            for inner_op in body_ops {
+                ed.move_before(inner_op, op);
+            }
+            for (res, val) in pairs {
+                ed.replace_all_uses(res, val);
+            }
+            ed.erase_op(op);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Whether the region has more than one block, a conditional branch to fold, or a single-block `scf.execute_region`.
 fn worth_a_look(module: &Module, region: RegionId) -> bool {
     let blocks = &module.region(region).blocks;
     blocks.len() > 1
         || blocks.first().is_some_and(|&b| {
             let tail = module.block_tail(b);
-            tail.is_valid() && module.get_string(module.op(tail).name) == "cf.cond_br"
+            (tail.is_valid() && module.get_string(module.op(tail).name) == "cf.cond_br")
+                || module
+                    .block_ops(b)
+                    .any(|op| is_trivially_flattenable_exec_region(module, op))
         })
 }
 

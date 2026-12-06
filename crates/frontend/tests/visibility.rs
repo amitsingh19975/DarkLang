@@ -1257,3 +1257,162 @@ main :: fn() -> i64 = secretFactor()
     ]);
     assert!(rep.contains("E259"), "expected E259 for @private use.export from external package:\n{rep}");
 }
+
+#[test]
+fn auto_empty_nonempty_vec_detection_end_to_end() {
+    let src = "\
+use core.iter
+
+@export
+empty_vec_folded :: fn() -> i64 {
+    v := Vec(i64).new()
+    if !v.isEmpty() {
+        return -999
+    }
+    total: i64 = 42
+    for x in v {
+        total = total +% x
+    }
+    res := match v.first() {
+        .some(x) => x,
+        .none => total,
+    }
+    v.drop()
+    return res
+}
+
+@export
+non_empty_vec_checked :: fn(v: in Vec(i64)) -> i64 {
+    if v.isEmpty() {
+        return 0
+    }
+    a := v[0]
+    b := v[v.len() -% 1]
+    c := match v.first() {
+        .some(x) => x,
+        .none => -999,
+    }
+    d := match v.last() {
+        .some(x) => x,
+        .none => -999,
+    }
+    return a +% b +% c +% d
+}
+
+@export
+vec_after_push_non_empty :: fn(v: inout Vec(i64), x: i64) -> i64 {
+    v.push(x)
+    if v.isEmpty() {
+        return -999
+    }
+    return match v.last() {
+        .some(val) => val,
+        .none => -999,
+    }
+}
+
+main :: fn() -> i64 {
+    if empty_vec_folded() != 42 { return 1 }
+
+    empty := Vec(i64).new()
+    if non_empty_vec_checked(empty) != 0 { return 2 }
+    empty.drop()
+
+    v := Vec(i64).new()
+    if vec_after_push_non_empty(&v, 10) != 10 { return 3 }
+    if vec_after_push_non_empty(&v, 30) != 30 { return 4 }
+    if non_empty_vec_checked(v) != 80 { return 5 }
+    v.drop()
+
+    return 0
+}
+";
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    let std_pkg = fe.add_package("std");
+    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core"))).unwrap();
+    fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std"))).unwrap();
+    fe.set_workspace(Workspace::core(core));
+    let app = fe.add_package("app");
+    let main_file = fe.add_file(app, "main.dk", src);
+    let imp = fe.key(UnitId::File(main_file), FileStage::Imported);
+    assert!(matches!(fe.run(&[imp]), Outcome::Done));
+    let roots: Vec<EntityId> = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .filter(|&e| {
+            let ent = fe.session.entities.get(e);
+            ent.file == main_file
+                && matches!(ent.kind, EntityKind::Function(_))
+                && ent.name.is_some_and(|n| {
+                    matches!(
+                        fe.session.stores.identifiers().get(n),
+                        "main" | "empty_vec_folded" | "non_empty_vec_checked" | "vec_after_push_non_empty"
+                    )
+                })
+        })
+        .collect();
+    let mut lowered = lower(&mut fe, &roots).unwrap_or_else(|e| panic!("{e}\n{}", consumer.take()));
+    let report = consumer.take();
+    assert!(report.is_empty(), "unexpected diagnostics:\n{report}");
+
+    let mut registry = dark_lang_dil::parser::pass::PassRegistry::new();
+    dark_lang_dil::parser::passes::register_standard(&mut registry);
+    let pipeline = dark_lang_dil::parser::pass::Pipeline::parse(
+        dark_lang_dil::parser::passes::OPT,
+        &registry,
+    )
+    .expect("valid OPT pipeline");
+    let mut pm = dark_lang_dil::parser::pass::PassManager::new();
+    pm.set_pipeline(pipeline);
+    let codes = dark_lang_diagnostics::code_registry();
+    let capture = StringConsumer::new();
+    let consumer_dyn: std::sync::Arc<dyn dark_lang_diagnostics::consumer::Consumer> = capture.clone();
+    pm.run(&lowered.built.ctx, &mut lowered.built.module, &consumer_dyn, &codes)
+        .unwrap_or_else(|e| panic!("OPT failed: {e:?}\n{}", capture.take()));
+
+    let after_ir = lowered.built.text();
+    let extract_fn = |fname: &str| -> &str {
+        let marker = format!("func.func @{fname}(");
+        let start = after_ir
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing {marker}:\n{after_ir}"));
+        let rest = &after_ir[start..];
+        let end = rest[1..].find("\nfunc.func ").map(|i| i + 1).unwrap_or(rest.len());
+        &rest[..end]
+    };
+
+    let empty_ir = extract_fn("empty_vec_folded");
+    assert!(
+        !empty_ir.contains("-999")
+            && !empty_ir.contains("affine.for")
+            && !empty_ir.contains("scf.for")
+            && !empty_ir.contains("dyn.call"),
+        "expected empty_vec_folded to eliminate loop, dead branch, and drop free call:\n{empty_ir}"
+    );
+
+    let checked_ir = extract_fn("non_empty_vec_checked");
+    assert!(
+        !checked_ir.contains("Vec index out of bounds") && !checked_ir.contains("-999"),
+        "expected non_empty_vec_checked to eliminate bounds checks and `.none` arms:\n{checked_ir}"
+    );
+
+    let push_ir = extract_fn("vec_after_push_non_empty");
+    assert!(
+        !push_ir.contains("-999"),
+        "expected vec_after_push_non_empty to prove `v.len >= 1` after `push` and fold `.none` away:\n{push_ir}"
+    );
+
+    let main_sym = lowered
+        .roots
+        .iter()
+        .find(|(_, sym)| sym.starts_with("main"))
+        .expect("main symbol")
+        .1
+        .clone();
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&lowered.built).expect("VM load");
+    assert_eq!(vm.call(&main_sym, &[]), Ok(Value::Int(0)));
+    assert!(vm.leak_report().is_clean(), "{}", vm.leak_report().render());
+}

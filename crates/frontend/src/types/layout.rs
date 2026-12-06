@@ -53,9 +53,9 @@ pub enum NicheStep {
 pub struct Niche {
     /// Field path from the root IR value of `T` to the niche-bearing scalar leaf.
     pub path: SmallVec<[NicheStep; 4]>,
-    /// True when the leaf is a non-null `!llvm.ptr` (invalid value is `0`, `count == 1`).
+    /// True when the leaf is a non-null aligned `!llvm.ptr` (`start = 0`, `count = alignOf(T)`).
     pub is_ptr: bool,
-    /// True when the leaf is a 1D `memref<?xT>` whose aligned pointer is non-null (`count == 1`).
+    /// True when the leaf is a 1D `memref<?xT>` whose aligned pointer is non-null (`start = 0`, `count = alignOf(T)`).
     pub is_memref: bool,
     /// Logical valid bit width of the leaf (`1` for `bool`, `31` for `u31`/`TypeRef`, `8`/`16`/`32`/`64` for byte-sized ints).
     pub value_bits: u32,
@@ -726,6 +726,103 @@ impl<'a> Sizer<'a> {
         })
     }
 
+    /// Computes a deterministic, cycle-safe lower bound on `alignOf(ty)` without invoking `enum_layout` or `niche_of`.
+    /// Because this never inspects pointer pointees or depends on the enclosing sizing stack, `niche_of(Ptr(T))`
+    /// produces the exact same alignment-derived niche count whether queried inside `T` (recursive structs) or outside.
+    fn min_guaranteed_align(&self, ty: TypeId, seen: &mut SmallVec<[EntityId; 8]>) -> Result<u32, SizeStop> {
+        let ptr_align = (self.rules.pointer_width / 8).max(1);
+        match self.s.types.get(ty).clone() {
+            Type::Int { .. } | Type::Float { .. } | Type::Index { .. } | Type::Mask { .. } => {
+                let ir = self.ir(ty)?;
+                Ok(layout_for(self.rules, self.ctx, ir).map_or(1, |l| l.align as u32))
+            }
+            Type::Within { base, .. } => self.min_guaranteed_align(base, seen),
+            Type::Ptr { .. } | Type::Fn { .. } | Type::MemRef { .. } => Ok(ptr_align),
+            Type::Unit | Type::Never => Ok(1),
+            Type::Array { elem, .. } => self.min_guaranteed_align(elem, seen),
+            Type::Tuple { elems, .. } => {
+                let mut align = 1u32;
+                for &e in elems.iter() {
+                    align = align.max(self.min_guaranteed_align(e, seen)?);
+                }
+                Ok(align)
+            }
+            Type::Nominal { entity, args } => {
+                if seen.contains(&entity) {
+                    return Ok(1);
+                }
+                let header = match self.s.entities.header(entity) {
+                    Some(h) => h,
+                    None => {
+                        let key = self.stages.key(UnitId::Entity(entity), EntityStage::Header);
+                        return if self.stages.failed(key) { Ok(1) } else { Err(SizeStop::Wait(key)) };
+                    }
+                };
+                let kind = self.s.entities.get(entity).kind;
+                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, &args);
+                let c = &self.s.common;
+                seen.push(entity);
+                let res = match (kind, header) {
+                    (EntityKind::Constant, Header::Constant(CtValue::Type(t))) => {
+                        self.min_guaranteed_align(*t, seen)
+                    }
+                    (EntityKind::Struct, Header::Record(h)) => {
+                        if (!h.params.is_empty() && args.is_empty())
+                            || h.variant == Some(c.comptime)
+                            || h.variant == Some(c.opaque)
+                            || h.repr.contains(&c.packed)
+                        {
+                            Ok(1)
+                        } else {
+                            match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
+                                Ok(fields) => {
+                                    let mut align = 1u32;
+                                    for f in fields.iter().filter(|f| !f.compile_time) {
+                                        align = align.max(self.min_guaranteed_align(sub(f.ty), seen)?);
+                                    }
+                                    Ok(align)
+                                }
+                                Err(crate::comptime::fold::Stop::Wait(k)) => Err(SizeStop::Wait(k)),
+                                Err(_) => Ok(1),
+                            }
+                        }
+                    }
+                    (EntityKind::Union, Header::Record(h)) => {
+                        if (!h.params.is_empty() && args.is_empty()) || h.repr.contains(&c.packed) {
+                            Ok(1)
+                        } else {
+                            let mut align = 1u32;
+                            for f in h.fields.iter().filter(|f| !f.compile_time) {
+                                align = align.max(self.min_guaranteed_align(sub(f.ty), seen)?);
+                            }
+                            Ok(align)
+                        }
+                    }
+                    (EntityKind::Enum, Header::Enum(h)) => {
+                        if !h.params.is_empty() && args.is_empty() {
+                            Ok(1)
+                        } else {
+                            let mut align = 1u32;
+                            if let Some(tag) = h.tag {
+                                align = align.max(self.min_guaranteed_align(tag, seen)?);
+                            }
+                            for v in &h.variants {
+                                for &p in &v.payload {
+                                    align = align.max(self.min_guaranteed_align(sub(p), seen)?);
+                                }
+                            }
+                            Ok(align)
+                        }
+                    }
+                    _ => Ok(1),
+                };
+                seen.pop();
+                res
+            }
+            _ => Ok(1),
+        }
+    }
+
     /// Finds the best (largest-count) unused bit-pattern niche inside `ty`, if any.
     /// Recursively inspects pointers, `bool`, `within` restricted integers, sub-byte/non-power-of-two integers,
     /// single-field `@repr(packed)` structs (e.g. `TypeRef`), enums (unit, tagged, and already-niched),
@@ -735,24 +832,44 @@ impl<'a> Sizer<'a> {
             return Ok(None);
         }
         match self.s.types.get(ty).clone() {
-            Type::Ptr { .. } => Ok(Some(Niche {
-                path: SmallVec::new(),
-                is_ptr: true,
-                is_memref: false,
-                value_bits: self.rules.pointer_width,
-                storage_bits: self.rules.pointer_width,
-                start: 0,
-                count: 1,
-            })),
-            Type::MemRef { .. } => Ok(Some(Niche {
-                path: SmallVec::new(),
-                is_ptr: true,
-                is_memref: true,
-                value_bits: self.rules.pointer_width,
-                storage_bits: self.rules.pointer_width,
-                start: 0,
-                count: 1,
-            })),
+            Type::Ptr { pointee } => {
+                // Every non-null aligned `Ptr(T)` (including `Ptr(T).dangling()`, whose address is `alignOf(T)`)
+                // never takes addresses in `0..alignOf(T)`, giving `alignOf(T)` consecutive niche bit patterns.
+                let align = self.min_guaranteed_align(pointee, &mut SmallVec::new())?;
+                let count = if align.is_power_of_two() && align >= 2 {
+                    u128::from(align.min(4096))
+                } else {
+                    1
+                };
+                Ok(Some(Niche {
+                    path: SmallVec::new(),
+                    is_ptr: true,
+                    is_memref: false,
+                    value_bits: self.rules.pointer_width,
+                    storage_bits: self.rules.pointer_width,
+                    start: 0,
+                    count,
+                }))
+            }
+            Type::MemRef { elem } => {
+                // Every valid `memref<?xT>` / `Slice(T)` (including `Slice(T).empty()`, which uses `Ptr(T).dangling()`)
+                // has an aligned non-null base pointer, never taking addresses in `0..alignOf(T)`.
+                let align = self.min_guaranteed_align(elem, &mut SmallVec::new())?;
+                let count = if align.is_power_of_two() && align >= 2 {
+                    u128::from(align.min(4096))
+                } else {
+                    1
+                };
+                Ok(Some(Niche {
+                    path: SmallVec::new(),
+                    is_ptr: true,
+                    is_memref: true,
+                    value_bits: self.rules.pointer_width,
+                    storage_bits: self.rules.pointer_width,
+                    start: 0,
+                    count,
+                }))
+            }
             Type::Fn { .. } => Ok(Some(Niche {
                 path: smallvec![NicheStep::Field { name: "0".to_owned(), index: 0 }],
                 is_ptr: true,

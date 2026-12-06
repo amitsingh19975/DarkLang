@@ -99,7 +99,7 @@ impl FnCx<'_> {
                 Ok(b.cmpi(IntPredicate::Eq, tag, want))
             }
             EnumLayout::Niche { data_variant, niche, unit_niches, .. } => {
-                let leaf = self.extract_niche_leaf(b, v, &niche.path);
+                let mut leaf = self.extract_niche_leaf(b, v, &niche.path);
                 if niche.is_ptr {
                     let ptr_val = if niche.is_memref {
                         let ptr_ty = b.ptr();
@@ -114,30 +114,44 @@ impl FnCx<'_> {
                     } else {
                         leaf
                     };
-                    let ptr_ty = b.ptr();
-                    let null_ptr = b
-                        .op("llvm.mlir.zero")
-                        .result(ptr_ty)
+                    if unit_niches.len() == 1 && unit_niches[0].1 == 0 {
+                        let ptr_ty = b.ptr();
+                        let null_ptr = b
+                            .op("llvm.mlir.zero")
+                            .result(ptr_ty)
+                            .build()
+                            .iter()
+                            .next()
+                            .copied()
+                            .unwrap_or(Value::POISON);
+                        // LLVM `ICmpPredicate`: 0 = eq, 1 = ne. Avoids `llvm.ptrtoint` so LLVM keeps pointer provenance.
+                        let pred_code: i64 = if index == data_variant { 1 } else { 0 };
+                        let i1_ty = b.i1();
+                        let i64_ty = b.i64();
+                        return Ok(b
+                            .op("llvm.icmp")
+                            .operand(ptr_val)
+                            .operand(null_ptr)
+                            .result(i1_ty)
+                            .attr("predicate", dark_lang_dil::builder::prelude::Attr::TypedInt(pred_code.into(), i64_ty))
+                            .build()
+                            .iter()
+                            .next()
+                            .copied()
+                            .unwrap_or(Value::POISON));
+                    }
+                    // Multi-niche or non-zero alignment-derived pointer niche (`1..alignOf(T)`):
+                    // inspect the numeric address via `llvm.ptrtoint` and reuse the integer niche test below.
+                    let int_ty = Ty::from_ir(self.s.vm.context().intern_type(Ir::Integer(niche.storage_bits)));
+                    leaf = b
+                        .op("llvm.ptrtoint")
+                        .operand(ptr_val)
+                        .result(int_ty)
                         .build()
                         .iter()
                         .next()
                         .copied()
                         .unwrap_or(Value::POISON);
-                    // LLVM `ICmpPredicate`: 0 = eq, 1 = ne. Avoids `llvm.ptrtoint` so LLVM keeps pointer provenance.
-                    let pred_code: i64 = if index == data_variant { 1 } else { 0 };
-                    let i1_ty = b.i1();
-                    let i64_ty = b.i64();
-                    return Ok(b
-                        .op("llvm.icmp")
-                        .operand(ptr_val)
-                        .operand(null_ptr)
-                        .result(i1_ty)
-                        .attr("predicate", dark_lang_dil::builder::prelude::Attr::TypedInt(pred_code.into(), i64_ty))
-                        .build()
-                        .iter()
-                        .next()
-                        .copied()
-                        .unwrap_or(Value::POISON));
                 }
                 if let Some(&(_, nv)) = unit_niches.iter().find(|&&(vi, _)| vi == index) {
                     let want = b.const_int(leaf.ty(), nv as i128);
@@ -248,18 +262,10 @@ impl FnCx<'_> {
                     .ok_or_else(|| self.not_yet(at, "unit variant missing niche encoding"))?;
                 let leaf = if niche.is_memref {
                     let leaf_ty = self.niche_leaf_ty(enum_ty, &niche.path);
-                    let ptr_ty = b.ptr();
-                    let null_ptr = b
-                        .op("llvm.mlir.zero")
-                        .result(ptr_ty)
-                        .build()
-                        .iter()
-                        .next()
-                        .copied()
-                        .unwrap_or(Value::POISON);
+                    let niche_ptr = self.emit_niche_ptr(b, niche.storage_bits, nv);
                     let zero_len = b.const_index(0);
                     b.op("memref.from_ptr")
-                        .operand(null_ptr)
+                        .operand(niche_ptr)
                         .operand(zero_len)
                         .result(leaf_ty)
                         .build()
@@ -268,16 +274,9 @@ impl FnCx<'_> {
                         .copied()
                         .unwrap_or(Value::POISON)
                 } else if niche.is_ptr {
-                    let ptr_ty = b.ptr();
-                    b.op("llvm.mlir.zero")
-                        .result(ptr_ty)
-                        .build()
-                        .iter()
-                        .next()
-                        .copied()
-                        .unwrap_or(Value::POISON)
+                    self.emit_niche_ptr(b, niche.storage_bits, nv)
                 } else {
-                    let leaf_ty = Ty::from_ir(self.s.vm.context().intern_type(Ir::Integer(niche.storage_bits)));
+                    let leaf_ty = self.niche_leaf_ty(enum_ty, &niche.path);
                     b.const_int(leaf_ty, nv as i128)
                 };
                 Ok(Some(self.build_niche_struct(b, enum_ty, &niche.path, leaf)))
@@ -592,6 +591,31 @@ impl FnCx<'_> {
                 let inner = self.build_niche_struct(b, Ty::from_ir(*tag_ir), rest, leaf);
                 self.pun(b, inner, cur_ty)
             }
+        }
+    }
+
+    /// Materializes a pointer niche sentinel (`llvm.mlir.zero` for `0`, `llvm.inttoptr(nv)` for alignment-derived niches `nv > 0`).
+    fn emit_niche_ptr(&self, b: &mut Builder, storage_bits: u32, nv: u128) -> Value {
+        let ptr_ty = b.ptr();
+        if nv == 0 {
+            b.op("llvm.mlir.zero")
+                .result(ptr_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .unwrap_or(Value::POISON)
+        } else {
+            let int_ty = Ty::from_ir(self.s.vm.context().intern_type(Ir::Integer(storage_bits)));
+            let c = b.const_int(int_ty, nv as i128);
+            b.op("llvm.inttoptr")
+                .operand(c)
+                .result(ptr_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .unwrap_or(Value::POISON)
         }
     }
 

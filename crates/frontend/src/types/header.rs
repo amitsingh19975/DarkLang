@@ -307,6 +307,49 @@ pub struct Field {
     pub binding: Option<String>,
 }
 
+/// One operand inside a struct `@invariant(...)` predicate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InvariantTerm {
+    /// `self.<field>`
+    Field(IdentifierId),
+    /// `self.<field>.len()` (e.g. `self.buf.len()` on a `Slice`/`memref` field)
+    FieldLen(IdentifierId),
+    /// Integer literal constant (including negated literals like `-1`)
+    Const(i128),
+}
+
+/// Comparison operator inside a struct `@invariant(...)` predicate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvariantCmp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl InvariantCmp {
+    pub fn flip(self) -> Self {
+        match self {
+            Self::Eq => Self::Eq,
+            Self::Ne => Self::Ne,
+            Self::Lt => Self::Gt,
+            Self::Le => Self::Ge,
+            Self::Gt => Self::Lt,
+            Self::Ge => Self::Le,
+        }
+    }
+}
+
+/// One atomic comparison from a struct's `@invariant(...)` attribute(s).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordInvariant {
+    pub lhs: InvariantTerm,
+    pub cmp: InvariantCmp,
+    pub rhs: InvariantTerm,
+}
+
 #[derive(Debug)]
 pub struct RecordHeader {
     pub params: Vec<Generic>,
@@ -320,6 +363,127 @@ pub struct RecordHeader {
     pub splices: Vec<NodeId>,
     /// True if any field is `using`, has `Type::Fn`, or is open (allows `member_call` to skip `field_type` in O(1)).
     pub has_fn_field: bool,
+    /// Struct-level `@invariant(...)` predicates checked on construction (when safety checks are on)
+    /// and assumed for VRP / `hl-egraph` / LLVM on field reads.
+    pub invariants: Vec<RecordInvariant>,
+}
+
+impl RecordHeader {
+    /// Intersects all constant-bound `@invariant(...)` predicates on `field` into an unsigned bit-pattern
+    /// interval `(lo_u, hi_u)` suitable for `arith.assume_range` (returns `None` if unconstrained).
+    pub fn field_invariant_range(&self, field: IdentifierId, bits: u32, signed: bool) -> Option<(u128, u128)> {
+        if self.invariants.is_empty() || !(2..=64).contains(&bits) {
+            return None;
+        }
+        let mask = if bits == 64 { u64::MAX as u128 } else { (1u128 << bits) - 1 };
+        let (mut lo_s, mut hi_s) = if bits == 64 {
+            (i64::MIN as i128, i64::MAX as i128)
+        } else {
+            (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+        };
+        let (mut lo_u, mut hi_u) = (0u128, mask);
+        let mut constrained = false;
+
+        for inv in &self.invariants {
+            let (cmp, c) = match (&inv.lhs, &inv.rhs) {
+                (InvariantTerm::Field(f), InvariantTerm::Const(c)) if *f == field => (inv.cmp, *c),
+                (InvariantTerm::Const(c), InvariantTerm::Field(f)) if *f == field => (inv.cmp.flip(), *c),
+                _ => continue,
+            };
+            if signed {
+                match cmp {
+                    InvariantCmp::Eq => {
+                        lo_s = lo_s.max(c);
+                        hi_s = hi_s.min(c);
+                        constrained = true;
+                    }
+                    InvariantCmp::Ge => {
+                        lo_s = lo_s.max(c);
+                        constrained = true;
+                    }
+                    InvariantCmp::Gt => {
+                        lo_s = lo_s.max(c.saturating_add(1));
+                        constrained = true;
+                    }
+                    InvariantCmp::Le => {
+                        hi_s = hi_s.min(c);
+                        constrained = true;
+                    }
+                    InvariantCmp::Lt => {
+                        hi_s = hi_s.min(c.saturating_sub(1));
+                        constrained = true;
+                    }
+                    InvariantCmp::Ne => {
+                        if lo_s == c {
+                            lo_s = lo_s.saturating_add(1);
+                            constrained = true;
+                        } else if hi_s == c {
+                            hi_s = hi_s.saturating_sub(1);
+                            constrained = true;
+                        }
+                    }
+                }
+            } else {
+                if c < 0 {
+                    continue;
+                }
+                let cu = (c as u128).min(mask);
+                match cmp {
+                    InvariantCmp::Eq => {
+                        lo_u = lo_u.max(cu);
+                        hi_u = hi_u.min(cu);
+                        constrained = true;
+                    }
+                    InvariantCmp::Ge => {
+                        lo_u = lo_u.max(cu);
+                        constrained = true;
+                    }
+                    InvariantCmp::Gt => {
+                        lo_u = lo_u.max(cu.saturating_add(1));
+                        constrained = true;
+                    }
+                    InvariantCmp::Le => {
+                        hi_u = hi_u.min(cu);
+                        constrained = true;
+                    }
+                    InvariantCmp::Lt => {
+                        if cu > 0 {
+                            hi_u = hi_u.min(cu - 1);
+                            constrained = true;
+                        }
+                    }
+                    InvariantCmp::Ne => {
+                        if lo_u == cu && cu < mask {
+                            lo_u = cu + 1;
+                            constrained = true;
+                        } else if hi_u == cu && cu > 0 {
+                            hi_u = cu - 1;
+                            constrained = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !constrained {
+            return None;
+        }
+        if signed {
+            if lo_s > hi_s {
+                return None;
+            }
+            let min_s = if bits == 64 { i64::MIN as i128 } else { -(1i128 << (bits - 1)) };
+            let max_s = if bits == 64 { i64::MAX as i128 } else { (1i128 << (bits - 1)) - 1 };
+            if lo_s <= min_s && hi_s >= max_s {
+                return None;
+            }
+            Some(((lo_s as u128) & mask, (hi_s as u128) & mask))
+        } else {
+            if lo_u > hi_u || (lo_u == 0 && hi_u == mask) {
+                return None;
+            }
+            Some((lo_u, hi_u))
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1676,7 +1840,183 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
                 Type::Fn { .. } | Type::Param { .. } | Type::Dependent { .. } | Type::Deferred
             )
     });
-    Ok(Header::Record(RecordHeader { params, repr, variant, copy, fields, splices, has_fn_field }))
+    let invariants = invariant_attrs(f, env.file, decl, &fields, !splices.is_empty());
+    Ok(Header::Record(RecordHeader { params, repr, variant, copy, fields, splices, has_fn_field, invariants }))
+}
+
+/// Parses `@invariant(...)` attributes on a struct declaration into atomic [`RecordInvariant`] predicates.
+fn invariant_attrs(
+    f: &mut Folder<'_>,
+    file: FileId,
+    decl: NodeId,
+    fields: &[Field],
+    has_splices: bool,
+) -> Vec<RecordInvariant> {
+    let tree = f.tree(file);
+    let tokens = f.tokens(file);
+    let inv_id = f.s.common.invariant;
+    let ids = f.s.stores.identifiers();
+    let attrs = tree.child(decl, 0);
+    let mut out = Vec::new();
+    if tree.kind(attrs) != K::Attrs {
+        return out;
+    }
+
+    fn parse_term(
+        tree: &crate::syntax::Tree,
+        tokens: &crate::syntax::Tokens,
+        s: &crate::session::Session,
+        mut n: NodeId,
+    ) -> Option<InvariantTerm> {
+        let ids = s.stores.identifiers();
+        let self_id = s.common.self_;
+        let len_id = s.common.len_field;
+        while tree.kind(n) == K::Paren {
+            n = tree.child(n, 0);
+        }
+        match tree.kind(n) {
+            K::Int => {
+                let tok = tree.token(n)?;
+                let v = tokens.value_store.get_int(&tokens.get_int_literal(tok)).to_i128()?;
+                Some(InvariantTerm::Const(v))
+            }
+            K::Prefix => {
+                let op_tok = tree.token(n)?;
+                if ids.get(tokens.get_identifier(op_tok)) != "-" {
+                    return None;
+                }
+                let inner = parse_term(tree, tokens, s, tree.child(n, 0))?;
+                match inner {
+                    InvariantTerm::Const(v) => Some(InvariantTerm::Const(v.checked_neg()?)),
+                    _ => None,
+                }
+            }
+            K::Member => {
+                let base = tree.child(n, 0);
+                let field = tree.child(n, 1);
+                if tree.kind(base) == K::Name
+                    && tree.kind(field) == K::Name
+                    && tree.token(base).is_some_and(|t| tokens.get_identifier(t) == self_id)
+                {
+                    let fid = tokens.get_identifier(tree.token(field)?);
+                    return Some(InvariantTerm::Field(fid));
+                }
+                None
+            }
+            K::Call => {
+                // `self.<field>.len()` (0 arguments)
+                if tree.nodes(n).count() != 1 {
+                    return None;
+                }
+                let callee = tree.child(n, 0);
+                if tree.kind(callee) != K::Member {
+                    return None;
+                }
+                let method = tree.child(callee, 1);
+                if tree.kind(method) != K::Name
+                    || !tree.token(method).is_some_and(|t| tokens.get_identifier(t) == len_id)
+                {
+                    return None;
+                }
+                match parse_term(tree, tokens, s, tree.child(callee, 0))? {
+                    InvariantTerm::Field(fid) => Some(InvariantTerm::FieldLen(fid)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn collect_predicates(
+        tree: &crate::syntax::Tree,
+        tokens: &crate::syntax::Tokens,
+        s: &crate::session::Session,
+        mut n: NodeId,
+        out: &mut Vec<(NodeId, RecordInvariant)>,
+    ) -> bool {
+        let ids = s.stores.identifiers();
+        while tree.kind(n) == K::Paren {
+            n = tree.child(n, 0);
+        }
+        if tree.kind(n) != K::Binary {
+            return false;
+        }
+        let Some(op_tok) = tree.token(n) else { return false };
+        let op = ids.get(tokens.get_identifier(op_tok));
+        if op == "&&" {
+            return collect_predicates(tree, tokens, s, tree.child(n, 0), out)
+                && collect_predicates(tree, tokens, s, tree.child(n, 1), out);
+        }
+        let cmp = match op {
+            "==" => InvariantCmp::Eq,
+            "!=" => InvariantCmp::Ne,
+            "<" => InvariantCmp::Lt,
+            "<=" => InvariantCmp::Le,
+            ">" => InvariantCmp::Gt,
+            ">=" => InvariantCmp::Ge,
+            _ => return false,
+        };
+        let Some(lhs) = parse_term(tree, tokens, s, tree.child(n, 0)) else {
+            return false;
+        };
+        let Some(rhs) = parse_term(tree, tokens, s, tree.child(n, 1)) else {
+            return false;
+        };
+        out.push((n, RecordInvariant { lhs, cmp, rhs }));
+        true
+    }
+
+    let mut bad: Vec<(NodeId, String)> = Vec::new();
+    for attr in tree.nodes(attrs) {
+        if tree.kind(attr) != K::Attr {
+            continue;
+        }
+        let path = tree.child(attr, 0);
+        let is_inv = tree.kind(path) == K::Name
+            && tree.token(path).is_some_and(|t| tokens.get_identifier(t) == inv_id);
+        if !is_inv {
+            continue;
+        }
+        let mut any_arg = false;
+        for arg in tree.nodes(attr).skip(1) {
+            any_arg = true;
+            let mut parsed = Vec::new();
+            if !collect_predicates(tree, tokens, f.s, arg, &mut parsed) {
+                bad.push((
+                    arg,
+                    "@invariant expects comparisons over `self.<field>`, `self.<field>.len()`, and integer constants (joined with `&&`)".to_owned(),
+                ));
+                continue;
+            }
+            for (at_node, inv) in parsed {
+                let mut ok = true;
+                if !has_splices {
+                    for term in [&inv.lhs, &inv.rhs] {
+                        if let InvariantTerm::Field(fid) | InvariantTerm::FieldLen(fid) = term
+                            && !fields.iter().any(|fl| !fl.compile_time && fl.name == *fid)
+                        {
+                            bad.push((
+                                at_node,
+                                format!("@invariant references unknown field `{}`", ids.get(*fid)),
+                            ));
+                            ok = false;
+                        }
+                    }
+                }
+                if ok {
+                    out.push(inv);
+                }
+            }
+        }
+        if !any_arg {
+            bad.push((attr, "@invariant requires a boolean predicate argument".to_owned()));
+        }
+    }
+    for (at_node, what) in bad {
+        let at = tree.span(at_node).start_index();
+        f.problems.push(Located { file, at, problem: Problem::BadArguments { what } });
+    }
+    out
 }
 
 fn field_visibility(

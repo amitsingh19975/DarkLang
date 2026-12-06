@@ -286,10 +286,22 @@ fn int_width(ctx: &Context, module: &Module, ty: TypeId) -> Option<u32> {
 #[derive(Clone, Default)]
 struct Env {
     ranges: AHashMap<ValueId, IntRange>,
-    /// Pairs `(a, b)` known to satisfy `0 <= a < b` (e.g., `scf.for` / `affine.for` IV `< ub`).
+    /// Pairs `(a, b)` known to satisfy `0 <= a < b` (e.g., `scf.for` / `affine.for` IV `< ub`, `(n - 1) < n`).
     ult_pairs: AHashSet<(ValueId, ValueId)>,
+    /// Pairs `(a, b)` known to satisfy `0 <= a <= b` (e.g., from `ule` / `llvm.intr.assume` struct invariants).
+    ule_pairs: AHashSet<(ValueId, ValueId)>,
     /// Overflow-pair provenance: `result_of_with_overflow -> (op_name, a, b, bits)`.
     ovf_pairs: AHashMap<ValueId, (OvfKind, ValueId, ValueId, u32)>,
+    /// Maps `%flag = llvm.extractvalue %pair[1]` back to `%pair` so `cf.assert(!%flag)` refines `%pair[0]`.
+    ovf_flag_to_pair: AHashMap<ValueId, ValueId>,
+    /// Maps `%pair` to its extracted value `%val = llvm.extractvalue %pair[0]`.
+    ovf_val_result: AHashMap<ValueId, ValueId>,
+    /// Overflow pairs proven not to overflow along the current path.
+    ovf_no_overflow: AHashSet<ValueId>,
+    /// Known dim-0 length range for a `memref` SSA value (enables automatic empty / non-empty detection).
+    memref_dim0: AHashMap<ValueId, IntRange>,
+    /// Maps `%d = memref.dim %m, 0` back to `%m` so branch refinements on `%d` refine `%m`'s dim-0 too.
+    memref_dim0_source: AHashMap<ValueId, ValueId>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -308,6 +320,9 @@ impl Env {
             return Some(r);
         }
         let bits = int_width(ctx, module, module.value(v).ty)?;
+        if let Some(c) = Matchers::new(module, ctx).const_value(v).and_then(|val| val.to_i128()) {
+            return Some(IntRange::constant(c, bits));
+        }
         Some(IntRange::top(bits))
     }
 
@@ -316,7 +331,100 @@ impl Env {
             .entry(v)
             .and_modify(|cur| *cur = cur.intersect(r))
             .or_insert(r);
+        if let Some(&mem) = self.memref_dim0_source.get(&v) {
+            self.memref_dim0
+                .entry(mem)
+                .and_modify(|cur| *cur = cur.intersect(r))
+                .or_insert(r);
+        }
     }
+
+    fn refine_memref_dim0(&mut self, mem: ValueId, r: IntRange) {
+        self.memref_dim0
+            .entry(mem)
+            .and_modify(|cur| *cur = cur.intersect(r))
+            .or_insert(r);
+    }
+}
+
+/// Computes the exact non-overflowing value range of `kind(a, b)` when overflow is proven false.
+fn non_overflow_value_range(kind: OvfKind, a: IntRange, b: IntRange, bits: u32) -> Option<IntRange> {
+    let max_u = umax(bits);
+    let min_s = smin(bits);
+    let max_s = smax(bits);
+    match kind {
+        OvfKind::UAdd => {
+            let lo = a.u_lo.saturating_add(b.u_lo).min(max_u);
+            let hi = a.u_hi.saturating_add(b.u_hi).min(max_u);
+            Some(IntRange::from_unsigned(lo, hi, bits))
+        }
+        OvfKind::SAdd => {
+            let lo = a.s_lo.saturating_add(b.s_lo).clamp(min_s, max_s);
+            let hi = a.s_hi.saturating_add(b.s_hi).clamp(min_s, max_s);
+            Some(IntRange::from_signed(lo, hi, bits))
+        }
+        OvfKind::USub => {
+            let lo = a.u_lo.saturating_sub(b.u_hi);
+            let hi = a.u_hi.saturating_sub(b.u_lo);
+            Some(IntRange::from_unsigned(lo, hi, bits))
+        }
+        OvfKind::SSub => {
+            let lo = a.s_lo.saturating_sub(b.s_hi).clamp(min_s, max_s);
+            let hi = a.s_hi.saturating_sub(b.s_lo).clamp(min_s, max_s);
+            Some(IntRange::from_signed(lo, hi, bits))
+        }
+        OvfKind::UMul => {
+            let lo = a.u_lo.saturating_mul(b.u_lo).min(max_u);
+            let hi = a.u_hi.saturating_mul(b.u_hi).min(max_u);
+            Some(IntRange::from_unsigned(lo, hi, bits))
+        }
+        OvfKind::SMul => None,
+    }
+}
+
+/// Checks whether an op carries `overflowFlags` containing `flag` (`"nuw"` or `"nsw"`).
+fn has_overflow_flag(ctx: &Context, module: &Module, op: OpId, flag: &str) -> bool {
+    let m = Matchers::new(module, ctx);
+    match m.attr(op, "overflowFlags") {
+        Some(AttrValue::Str(s, _)) => module.get_string(*s).split(',').any(|part| part.trim() == flag),
+        _ => false,
+    }
+}
+
+/// Infers the dim-0 length range of `mem` from static shape, tracked `env.memref_dim0`, or its producer op.
+fn memref_dim0_range(ctx: &Context, module: &Module, env: &Env, mem: ValueId, bits: u32) -> IntRange {
+    let mut r = IntRange::from_signed(0, smax(bits), bits);
+    if let Some(Type::Memref { dims, .. }) = ctx.get_type(module.value(mem).ty.base())
+        && let Some(crate::parser::ir::types::Dim::Fixed(k)) = dims.first()
+    {
+        return IntRange::constant(*k as i128, bits);
+    }
+    if let Some(&known) = env.memref_dim0.get(&mem) {
+        r = r.intersect(known);
+    }
+    let m = Matchers::new(module, ctx);
+    if let Some(def) = m.defining_op(mem) {
+        let d = module.op(def);
+        let dname = module.get_string(d.name);
+        match dname {
+            "memref.from_ptr" if d.operands.len() == 2 => {
+                if let Some(nr) = env.get(ctx, module, d.operands[1].value) {
+                    r = r.intersect(nr);
+                }
+            }
+            "memref.alloc" | "memref.alloca" if d.operands.len() == 1 => {
+                if let Some(nr) = env.get(ctx, module, d.operands[0].value) {
+                    r = r.intersect(nr);
+                }
+            }
+            "memref.cast" if d.operands.len() == 1 => {
+                let src_r = memref_dim0_range(ctx, module, env, d.operands[0].value, bits);
+                r = r.intersect(src_r);
+            }
+            _ => {}
+        }
+    }
+    r
 }
 
 /// Parses `[lo, hi]` from an `AttrValue::List` / `DenseArray` of 2 ints.
@@ -368,9 +476,27 @@ fn seed_arg_ranges(ctx: &Context, module: &Module, func: OpId, env: &mut Env) {
     }
 }
 
-/// Refines operands of `arith.cmpi` when its result is known to be `truth`.
+/// Refines operands of `arith.cmpi` (and checked overflow flags) when `cond` is known to be `truth`.
 fn refine_from_cond(ctx: &Context, module: &Module, env: &mut Env, cond: ValueId, truth: bool) {
     env.refine(cond, IntRange::bool_val(truth));
+    // If `!ovf` is proven (e.g. `cf.assert(!%ovf)` after checked `len += 1`), refine `%pair[0]`!
+    if !truth && let Some(&pair) = env.ovf_flag_to_pair.get(&cond) {
+        env.ovf_no_overflow.insert(pair);
+        if let Some(&(kind, a, b, bits)) = env.ovf_pairs.get(&pair)
+            && let (Some(ar), Some(br)) = (env.get(ctx, module, a), env.get(ctx, module, b))
+            && let Some(&val_res) = env.ovf_val_result.get(&pair)
+        {
+            if let Some(nr) = non_overflow_value_range(kind, ar, br, bits) {
+                env.refine(val_res, nr);
+            }
+            if matches!(kind, OvfKind::USub) && br.u_lo >= 1 {
+                env.ult_pairs.insert((val_res, a));
+            }
+            if matches!(kind, OvfKind::UAdd) && br.u_lo >= 1 {
+                env.ult_pairs.insert((a, val_res));
+            }
+        }
+    }
     let m = Matchers::new(module, ctx);
     let Some(def) = m.defining_op(cond) else { return };
     let name = module.get_string(module.op(def).name);
@@ -443,6 +569,19 @@ fn refine_from_cond(ctx: &Context, module: &Module, env: &mut Env, cond: ValueId
                     env.refine(lhs, IntRange::from_unsigned(lr.u_lo, cu - 1, bits));
                 }
             }
+            if let Some(c) = lr.singleton() {
+                if rr.s_lo == c && c < smax(bits) {
+                    env.refine(rhs, IntRange::from_signed(c + 1, rr.s_hi, bits));
+                } else if rr.s_hi == c && c > smin(bits) {
+                    env.refine(rhs, IntRange::from_signed(rr.s_lo, c - 1, bits));
+                }
+                let cu = trunc_u(c, bits);
+                if rr.u_lo == cu && cu < umax(bits) {
+                    env.refine(rhs, IntRange::from_unsigned(cu + 1, rr.u_hi, bits));
+                } else if rr.u_hi == cu && cu > 0 {
+                    env.refine(rhs, IntRange::from_unsigned(rr.u_lo, cu - 1, bits));
+                }
+            }
         }
         "slt" => {
             if rr.s_hi > smin(bits) {
@@ -458,6 +597,9 @@ fn refine_from_cond(ctx: &Context, module: &Module, env: &mut Env, cond: ValueId
         "sle" => {
             env.refine(lhs, IntRange::from_signed(lr.s_lo, rr.s_hi, bits));
             env.refine(rhs, IntRange::from_signed(lr.s_lo, rr.s_hi, bits));
+            if lr.s_lo >= 0 && rr.s_lo >= 0 {
+                env.ule_pairs.insert((lhs, rhs));
+            }
         }
         "sgt" => {
             if rr.s_lo < smax(bits) {
@@ -473,6 +615,9 @@ fn refine_from_cond(ctx: &Context, module: &Module, env: &mut Env, cond: ValueId
         "sge" => {
             env.refine(lhs, IntRange::from_signed(rr.s_lo, lr.s_hi, bits));
             env.refine(rhs, IntRange::from_signed(rr.s_lo, lr.s_hi, bits));
+            if lr.s_lo >= 0 && rr.s_lo >= 0 {
+                env.ule_pairs.insert((rhs, lhs));
+            }
         }
         "ult" => {
             env.ult_pairs.insert((lhs, rhs));
@@ -484,6 +629,7 @@ fn refine_from_cond(ctx: &Context, module: &Module, env: &mut Env, cond: ValueId
             }
         }
         "ule" => {
+            env.ule_pairs.insert((lhs, rhs));
             env.refine(lhs, IntRange::from_unsigned(lr.u_lo, rr.u_hi, bits));
             env.refine(rhs, IntRange::from_unsigned(lr.u_lo, rr.u_hi, bits));
         }
@@ -497,6 +643,7 @@ fn refine_from_cond(ctx: &Context, module: &Module, env: &mut Env, cond: ValueId
             }
         }
         "uge" => {
+            env.ule_pairs.insert((rhs, lhs));
             env.refine(lhs, IntRange::from_unsigned(rr.u_lo, lr.u_hi, bits));
             env.refine(rhs, IntRange::from_unsigned(rr.u_lo, lr.u_hi, bits));
         }
@@ -508,7 +655,10 @@ fn eval_cmpi(pred: &str, lhs: ValueId, rhs: ValueId, a: IntRange, b: IntRange, e
     if lhs == rhs {
         return Some(matches!(pred, "eq" | "sle" | "sge" | "ule" | "uge"));
     }
-    if env.ult_pairs.contains(&(lhs, rhs)) {
+    let is_ult = env.ult_pairs.contains(&(lhs, rhs))
+        || env.ult_pairs.iter().any(|&(x, mid)| x == lhs && env.ule_pairs.contains(&(mid, rhs)))
+        || env.ule_pairs.iter().any(|&(x, mid)| x == lhs && env.ult_pairs.contains(&(mid, rhs)));
+    if is_ult {
         match pred {
             "ult" | "ule" | "ne" => return Some(true),
             "uge" | "ugt" | "eq" => return Some(false),
@@ -517,12 +667,33 @@ fn eval_cmpi(pred: &str, lhs: ValueId, rhs: ValueId, a: IntRange, b: IntRange, e
             _ => {}
         }
     }
-    if env.ult_pairs.contains(&(rhs, lhs)) {
+    let is_ugt = env.ult_pairs.contains(&(rhs, lhs))
+        || env.ult_pairs.iter().any(|&(x, mid)| x == rhs && env.ule_pairs.contains(&(mid, lhs)))
+        || env.ule_pairs.iter().any(|&(x, mid)| x == rhs && env.ult_pairs.contains(&(mid, lhs)));
+    if is_ugt {
         match pred {
             "ugt" | "uge" | "ne" => return Some(true),
             "ule" | "ult" | "eq" => return Some(false),
             "sgt" | "sge" if a.s_lo >= 0 && b.s_lo >= 0 => return Some(true),
             "sle" | "slt" if a.s_lo >= 0 && b.s_lo >= 0 => return Some(false),
+            _ => {}
+        }
+    }
+    if env.ule_pairs.contains(&(lhs, rhs)) {
+        match pred {
+            "ule" => return Some(true),
+            "ugt" => return Some(false),
+            "sle" if a.s_lo >= 0 && b.s_lo >= 0 => return Some(true),
+            "sgt" if a.s_lo >= 0 && b.s_lo >= 0 => return Some(false),
+            _ => {}
+        }
+    }
+    if env.ule_pairs.contains(&(rhs, lhs)) {
+        match pred {
+            "uge" => return Some(true),
+            "ult" => return Some(false),
+            "sge" if a.s_lo >= 0 && b.s_lo >= 0 => return Some(true),
+            "slt" if a.s_lo >= 0 && b.s_lo >= 0 => return Some(false),
             _ => {}
         }
     }
@@ -669,9 +840,10 @@ fn transfer_op(
         }
     }
 
-    // `llvm.extractvalue %p[1]` -> overflow flag of a tracked `*.with.overflow` intrinsic!
+    // `llvm.extractvalue %p[0|1]` -> value or overflow flag of a tracked `*.with.overflow` intrinsic!
     if name == "llvm.extractvalue" && data.results.len() == 1 && data.operands.len() == 1 {
         let src = data.operands[0].value;
+        let res = data.results[0].0;
         if let Some(&(kind, a, b, bits)) = env.ovf_pairs.get(&src) {
             let m = Matchers::new(module, ctx);
             let pos = match m.attr(op, "position") {
@@ -686,14 +858,56 @@ fn transfer_op(
                 }
                 _ => None,
             };
-            if pos == Some(1)
-                && let (Some(ar), Some(br)) = (env.get(ctx, module, a), env.get(ctx, module, b))
-                && let Some(ovf) = eval_overflow_flag(kind, ar, br, bits)
-            {
-                return (Some(IntRange::bool_val(ovf)), None);
+            if pos == Some(1) {
+                env.ovf_flag_to_pair.insert(res, src);
+                if let (Some(ar), Some(br)) = (env.get(ctx, module, a), env.get(ctx, module, b))
+                    && let Some(ovf) = eval_overflow_flag(kind, ar, br, bits)
+                {
+                    if !ovf {
+                        env.ovf_no_overflow.insert(src);
+                    }
+                    return (Some(IntRange::bool_val(ovf)), None);
+                }
+            } else if pos == Some(0) {
+                env.ovf_val_result.insert(src, res);
+                if let (Some(ar), Some(br)) = (env.get(ctx, module, a), env.get(ctx, module, b)) {
+                    let no_ovf = env.ovf_no_overflow.contains(&src)
+                        || eval_overflow_flag(kind, ar, br, bits) == Some(false);
+                    if no_ovf {
+                        if matches!(kind, OvfKind::USub) && br.u_lo >= 1 {
+                            env.ult_pairs.insert((res, a));
+                        }
+                        if matches!(kind, OvfKind::UAdd) && br.u_lo >= 1 {
+                            env.ult_pairs.insert((a, res));
+                        }
+                        return (non_overflow_value_range(kind, ar, br, bits), None);
+                    }
+                }
             }
         }
         return (None, None);
+    }
+
+    // Track `memref` producers' dim-0 length range so subsequent `memref.dim %m, 0` knows emptiness/non-emptiness.
+    if data.results.len() == 1 {
+        let res = data.results[0].0;
+        if let Some(Type::Memref { dims, .. }) = ctx.get_type(module.value(res).ty.base()) {
+            let idx_bits = module.target.pointer_width();
+            if let Some(crate::parser::ir::types::Dim::Fixed(k)) = dims.first() {
+                env.refine_memref_dim0(res, IntRange::constant(*k as i128, idx_bits));
+            } else if name == "memref.from_ptr" && data.operands.len() == 2 {
+                if let Some(nr) = env.get(ctx, module, data.operands[1].value) {
+                    env.refine_memref_dim0(res, nr);
+                }
+            } else if matches!(name, "memref.alloc" | "memref.alloca") && data.operands.len() == 1 {
+                if let Some(nr) = env.get(ctx, module, data.operands[0].value) {
+                    env.refine_memref_dim0(res, nr);
+                }
+            } else if name == "memref.cast" && data.operands.len() == 1 {
+                let src_r = memref_dim0_range(ctx, module, env, data.operands[0].value, idx_bits);
+                env.refine_memref_dim0(res, src_r);
+            }
+        }
     }
 
     if data.results.len() != 1 {
@@ -712,9 +926,48 @@ fn transfer_op(
         return (None, None);
     }
     if name == "memref.dim" {
+        if data.operands.len() == 2
+            && m.const_value(data.operands[1].value).and_then(|v| v.to_i128()) == Some(0)
+        {
+            let mem = data.operands[0].value;
+            let r = memref_dim0_range(ctx, module, env, mem, bits);
+            env.memref_dim0_source.insert(res, mem);
+            return (Some(r), None);
+        }
         return (Some(IntRange::from_signed(0, smax(bits), bits)), None);
     }
     if name == "arith.assume_range" && data.operands.len() == 1 {
+        let int_of_attr = |a: &AttrValue| -> Option<i128> {
+            match a {
+                AttrValue::Int(id, _) => module.get_int(*id),
+                AttrValue::Typed { value, .. } => match ctx.get_attr(*value)? {
+                    AttrValue::Int(id, _) => module.get_int(*id),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        if let (Some(lo_a), Some(hi_a)) = (m.attr(op, "lo"), m.attr(op, "hi"))
+            && let (Some(lo_raw), Some(hi_raw)) = (int_of_attr(lo_a), int_of_attr(hi_a))
+        {
+            // `{lo, hi}` are unsigned bit patterns; `lo_u <= hi_u` is non-wrapping unsigned,
+            // while `lo_u > hi_u` wraps across 0 (e.g. signed `-10..=10`).
+            let lo_u = trunc_u(lo_raw, bits);
+            let hi_u = trunc_u(hi_raw, bits);
+            let r = if lo_u <= hi_u {
+                IntRange::from_unsigned(lo_u, hi_u, bits)
+            } else {
+                let lo_s = sext_i(lo_u, bits);
+                let hi_s = sext_i(hi_u, bits);
+                if lo_s <= hi_s {
+                    IntRange::from_signed(lo_s, hi_s, bits)
+                } else {
+                    IntRange::top(bits)
+                }
+            };
+            env.refine(data.operands[0].value, r);
+            return (Some(r), None);
+        }
         if let Some(r_attr) = m.attr(op, "range")
             && let Some((lo, hi)) = attr_pair(ctx, module, r_attr)
             && lo <= hi
@@ -739,20 +992,29 @@ fn transfer_op(
             let (Some(a), Some(b)) = (op0.and_then(|v| env.get(ctx, module, v)), op1.and_then(|v| env.get(ctx, module, v))) else {
                 return (None, None);
             };
-            let nuw = a.u_hi.checked_add(b.u_hi).is_some_and(|s| s <= umax(bits));
-            let nsw = a.s_lo.checked_add(b.s_lo).is_some_and(|l| l >= smin(bits))
+            let proven_nuw = a.u_hi.checked_add(b.u_hi).is_some_and(|s| s <= umax(bits));
+            let proven_nsw = a.s_lo.checked_add(b.s_lo).is_some_and(|l| l >= smin(bits))
                 && a.s_hi.checked_add(b.s_hi).is_some_and(|h| h <= smax(bits));
+            let nuw = proven_nuw || has_overflow_flag(ctx, module, op, "nuw");
+            let nsw = proven_nsw || has_overflow_flag(ctx, module, op, "nsw");
             let mut r = IntRange::top(bits);
             if nuw {
-                r = r.intersect(IntRange::from_unsigned(a.u_lo + b.u_lo, a.u_hi + b.u_hi, bits));
+                let lo = a.u_lo.saturating_add(b.u_lo).min(umax(bits));
+                let hi = a.u_hi.saturating_add(b.u_hi).min(umax(bits));
+                r = r.intersect(IntRange::from_unsigned(lo, hi, bits));
+                if b.u_lo >= 1 && let Some(lhs) = op0 {
+                    env.ult_pairs.insert((lhs, res));
+                }
             }
             if nsw {
-                r = r.intersect(IntRange::from_signed(a.s_lo + b.s_lo, a.s_hi + b.s_hi, bits));
+                let lo = a.s_lo.saturating_add(b.s_lo).clamp(smin(bits), smax(bits));
+                let hi = a.s_hi.saturating_add(b.s_hi).clamp(smin(bits), smax(bits));
+                r = r.intersect(IntRange::from_signed(lo, hi, bits));
             }
             if let (Some(x), Some(y)) = (a.singleton(), b.singleton()) {
                 r = IntRange::constant(x.wrapping_add(y), bits);
             }
-            let flag = match (nsw, nuw) {
+            let flag = match (proven_nsw, proven_nuw) {
                 (true, true) => Some("nsw,nuw"),
                 (true, false) => Some("nsw"),
                 (false, true) => Some("nuw"),
@@ -764,20 +1026,30 @@ fn transfer_op(
             let (Some(a), Some(b)) = (op0.and_then(|v| env.get(ctx, module, v)), op1.and_then(|v| env.get(ctx, module, v))) else {
                 return (None, None);
             };
-            let nuw = a.u_lo >= b.u_hi;
-            let nsw = a.s_lo.checked_sub(b.s_hi).is_some_and(|l| l >= smin(bits))
+            let proven_nuw = a.u_lo >= b.u_hi;
+            let proven_nsw = a.s_lo.checked_sub(b.s_hi).is_some_and(|l| l >= smin(bits))
                 && a.s_hi.checked_sub(b.s_lo).is_some_and(|h| h <= smax(bits));
+            let nuw = proven_nuw || has_overflow_flag(ctx, module, op, "nuw");
+            let nsw = proven_nsw || has_overflow_flag(ctx, module, op, "nsw");
             let mut r = IntRange::top(bits);
             if nuw {
-                r = r.intersect(IntRange::from_unsigned(a.u_lo - b.u_hi, a.u_hi - b.u_lo, bits));
+                let lo = a.u_lo.saturating_sub(b.u_hi);
+                let hi = a.u_hi.saturating_sub(b.u_lo);
+                r = r.intersect(IntRange::from_unsigned(lo, hi, bits));
+                // Non-underflowing subtraction by >= 1 strictly decreases: `0 <= a - b < a`!
+                if b.u_lo >= 1 && let Some(lhs) = op0 {
+                    env.ult_pairs.insert((res, lhs));
+                }
             }
             if nsw {
-                r = r.intersect(IntRange::from_signed(a.s_lo - b.s_hi, a.s_hi - b.s_lo, bits));
+                let lo = a.s_lo.saturating_sub(b.s_hi).clamp(smin(bits), smax(bits));
+                let hi = a.s_hi.saturating_sub(b.s_lo).clamp(smin(bits), smax(bits));
+                r = r.intersect(IntRange::from_signed(lo, hi, bits));
             }
             if let (Some(x), Some(y)) = (a.singleton(), b.singleton()) {
                 r = IntRange::constant(x.wrapping_sub(y), bits);
             }
-            let flag = match (nsw, nuw) {
+            let flag = match (proven_nsw, proven_nuw) {
                 (true, true) => Some("nsw,nuw"),
                 (true, false) => Some("nsw"),
                 (false, true) => Some("nuw"),
@@ -909,12 +1181,14 @@ fn transfer_op(
             }
             (None, None)
         }
-        "arith.index_cast" | "arith.index_castui" => {
+        "arith.index_cast" | "arith.index_castui" | "gen.cast" => {
             let Some(a) = op0.and_then(|v| env.get(ctx, module, v)) else { return (None, None) };
+            let is_unsigned = name == "arith.index_castui"
+                || (name == "gen.cast" && m.attr(op, "unsigned").is_some());
             if a.bits == bits {
                 return (Some(a), None);
             }
-            if name == "arith.index_castui" && a.bits < bits {
+            if is_unsigned && a.bits < bits {
                 return (Some(IntRange::from_unsigned(a.u_lo, a.u_hi, bits)), None);
             }
             if a.bits < bits {
@@ -922,6 +1196,9 @@ fn transfer_op(
             }
             if a.u_hi <= umax(bits) {
                 return (Some(IntRange::from_unsigned(a.u_lo, a.u_hi, bits)), None);
+            }
+            if let Some(x) = a.singleton() {
+                return (Some(IntRange::constant(x, bits)), None);
             }
             (None, None)
         }
@@ -1020,6 +1297,56 @@ fn process_region(
 
     for block in blocks {
         let mut env = block_envs.remove(&block).unwrap_or_else(|| incoming.clone());
+        // Flatten any single-block `scf.execute_region` (e.g. from Dark `#ir { ... }`) in this block
+        // so VRP sees `memref.dim`, `arith.cmpi`, `arith.addi`/`subi`, and `cf.assert` directly.
+        loop {
+            let mut flattened_any = false;
+            let scan: Vec<OpId> = ed.module().block_ops(block).collect();
+            for op in scan {
+                if !ed.module().ops.contains(op) || ed.module().op(op).parent != block {
+                    continue;
+                }
+                let plan = {
+                    let m = ed.module();
+                    let d = m.op(op);
+                    if m.get_string(d.name) != "scf.execute_region" || d.regions.len() != 1 {
+                        continue;
+                    }
+                    let reg = m.region(d.regions[0]);
+                    if reg.blocks.len() != 1 {
+                        continue;
+                    }
+                    let inner_blk = reg.blocks[0];
+                    if !m.block(inner_blk).args.is_empty() {
+                        continue;
+                    }
+                    let inner_ops: Vec<OpId> = m.block_ops(inner_blk).collect();
+                    let Some(&last) = inner_ops.last() else { continue };
+                    let ld = m.op(last);
+                    if m.get_string(ld.name) != "scf.yield" || ld.operands.len() != d.results.len() {
+                        continue;
+                    }
+                    let pairs: Vec<(ValueId, ValueId)> = d
+                        .results
+                        .iter()
+                        .zip(ld.operands.iter())
+                        .map(|(&(res, _), u)| (res, u.value))
+                        .collect();
+                    (inner_ops[..inner_ops.len() - 1].to_vec(), pairs)
+                };
+                for inner_op in plan.0 {
+                    ed.move_before(inner_op, op);
+                }
+                for (res, val) in plan.1 {
+                    ed.replace_all_uses(res, val);
+                }
+                ed.erase_op(op);
+                flattened_any = true;
+            }
+            if !flattened_any {
+                break;
+            }
+        }
         let ops: Vec<OpId> = ed.module().block_ops(block).collect();
         for op in ops {
             if !ed.module().op(op).parent.is_valid() {
@@ -1032,6 +1359,27 @@ fn process_region(
                 let cond = ed.module().op(op).operands.first().map(|u| u.value);
                 let regions: Vec<_> = ed.module().op(op).regions.to_vec();
                 if let Some(c) = cond {
+                    // Branch-local constant condition folding: if `c` is proven `true`/`false` in this branch's
+                    // `env` (even if `c` was defined outside the branch), materialize a local constant so
+                    // `simplify` immediately collapses the `scf.if` to the live branch.
+                    if let Some(taken) = env.get(ctx, ed.module(), c).and_then(|r| r.bool_const()) {
+                        let already_const = Matchers::new(ed.module(), ctx).const_value(c).is_some();
+                        if !already_const {
+                            let ty = ed.module().value(c).ty;
+                            let attr = {
+                                let m = Matchers::new(ed.module(), ctx);
+                                int_constant(&m, ty, 1, &Integer::from(u8::from(taken))).0
+                            };
+                            let made = ed.create_op_before(ctx, op, "arith.constant", &[], &[ty], &[("value", attr)]);
+                            let new_c = ed.module().op(made).results[0].0;
+                            ed.set_operand(op, 0, new_c);
+                            stats.branches_folded += 1;
+                        }
+                        if let Some(&live_r) = regions.get(if taken { 0 } else { 1 }) {
+                            process_region(ed, ctx, live_r, &env, stats);
+                        }
+                        continue;
+                    }
                     if let Some(&then_r) = regions.first() {
                         let mut then_env = env.clone();
                         refine_from_cond(ctx, ed.module(), &mut then_env, c, true);
@@ -1048,18 +1396,32 @@ fn process_region(
             if name == "scf.for" {
                 let data = ed.module().op(op);
                 let operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
+                let results: Vec<ValueId> = data.results.iter().map(|&(v, _)| v).collect();
                 let body_r = data.regions.first().copied();
                 if let (Some(&lb), Some(&ub), Some(&step), Some(r)) =
                     (operands.first(), operands.get(1), operands.get(2), body_r)
                 {
+                    let lbr = env.get(ctx, ed.module(), lb);
+                    let ubr = env.get(ctx, ed.module(), ub);
+                    let stepr = env.get(ctx, ed.module(), step);
+                    // Zero-trip loop elimination (e.g. `for x in xs` on a statically empty Slice/Vec!):
+                    if stepr.is_some_and(|s| s.s_lo > 0)
+                        && let (Some(lr), Some(ur)) = (lbr, ubr)
+                        && (lr.s_lo >= ur.s_hi || (lr.s_lo >= 0 && ur.s_lo >= 0 && lr.u_lo >= ur.u_hi))
+                        && operands.len() == 3 + results.len()
+                    {
+                        for (k, &res) in results.iter().enumerate() {
+                            ed.replace_all_uses(res, operands[3 + k]);
+                        }
+                        ed.erase_op(op);
+                        stats.folded += 1;
+                        continue;
+                    }
                     let mut body_env = env.clone();
                     if let Some(&blk) = ed.module().region(r).blocks.first()
                         && let Some(&iv) = ed.module().block(blk).args.first()
                         && let Some(bits) = int_width(ctx, ed.module(), ed.module().value(iv).ty)
                     {
-                        let lbr = env.get(ctx, ed.module(), lb);
-                        let ubr = env.get(ctx, ed.module(), ub);
-                        let stepr = env.get(ctx, ed.module(), step);
                         if stepr.is_some_and(|s| s.s_lo > 0) {
                             body_env.ult_pairs.insert((iv, ub));
                             let lo = lbr.map_or(smin(bits), |r| r.s_lo);
@@ -1082,20 +1444,71 @@ fn process_region(
             if name == "affine.for" {
                 let regions: Vec<_> = ed.module().op(op).regions.to_vec();
                 let operands: Vec<ValueId> = ed.module().op(op).operands.iter().map(|u| u.value).collect();
+                let results: Vec<ValueId> = ed.module().op(op).results.iter().map(|&(v, _)| v).collect();
+                let (static_lb, static_ub) = {
+                    let m = Matchers::new(ed.module(), ctx);
+                    let int_attr = |k: &str| {
+                        let a = m.attr(op, k)?;
+                        let inner = match a {
+                            AttrValue::Typed { value, .. } => ctx.get_attr(*value)?,
+                            other => other,
+                        };
+                        match inner {
+                            AttrValue::Int(id, _) => ed.module().get_int(*id),
+                            _ => None,
+                        }
+                    };
+                    (int_attr("lower_bound"), int_attr("upper_bound"))
+                };
+                let value_bounds = usize::from(static_lb.is_none()) + usize::from(static_ub.is_none());
+                let idx_bits = ed.module().target.pointer_width();
+                let lbr = match static_lb {
+                    Some(c) => Some(IntRange::constant(c, idx_bits)),
+                    None => operands.first().and_then(|&v| env.get(ctx, ed.module(), v)),
+                };
+                let ub_val = if static_ub.is_none() {
+                    operands.get(usize::from(static_lb.is_none())).copied()
+                } else {
+                    None
+                };
+                let ubr = match static_ub {
+                    Some(c) => Some(IntRange::constant(c, idx_bits)),
+                    None => ub_val.and_then(|v| env.get(ctx, ed.module(), v)),
+                };
+                // Zero-trip `affine.for` elimination when `lb >= ub` (e.g. statically empty Slice/Vec):
+                if let (Some(lr), Some(ur)) = (lbr, ubr)
+                    && (lr.s_lo >= ur.s_hi || (lr.s_lo >= 0 && ur.s_lo >= 0 && lr.u_lo >= ur.u_hi))
+                    && operands.len() == value_bounds + results.len()
+                {
+                    for (k, &res) in results.iter().enumerate() {
+                        ed.replace_all_uses(res, operands[value_bounds + k]);
+                    }
+                    ed.erase_op(op);
+                    stats.folded += 1;
+                    continue;
+                }
                 if let Some(&r) = regions.first() {
                     let mut body_env = env.clone();
                     if let Some(&blk) = ed.module().region(r).blocks.first()
                         && let Some(&iv) = ed.module().block(blk).args.first()
                         && let Some(bits) = int_width(ctx, ed.module(), ed.module().value(iv).ty)
                     {
-                        // Standard `affine.for %i = 0 to %ub` has non-negative IV bounded by upper operand.
-                        body_env.refine(iv, IntRange::from_signed(0, smax(bits), bits));
-                        if operands.len() == 1 {
-                            body_env.ult_pairs.insert((iv, operands[0]));
-                            if let Some(ur) = env.get(ctx, ed.module(), operands[0])
-                                && ur.u_hi > 0
-                            {
-                                body_env.refine(iv, IntRange::from_unsigned(0, ur.u_hi - 1, bits));
+                        let lo = lbr.map_or(0, |r| r.s_lo.max(0));
+                        let hi = ubr.map_or(smax(bits), |r| r.s_hi.saturating_sub(1));
+                        if lo <= hi {
+                            body_env.refine(iv, IntRange::from_signed(lo, hi, bits));
+                        } else {
+                            body_env.refine(iv, IntRange::from_signed(0, smax(bits), bits));
+                        }
+                        if let Some(ubv) = ub_val {
+                            body_env.ult_pairs.insert((iv, ubv));
+                        }
+                        if let Some(ur) = ubr
+                            && ur.u_hi > 0
+                        {
+                            let ulo = lbr.map_or(0, |r| r.u_lo);
+                            if ulo <= ur.u_hi - 1 {
+                                body_env.refine(iv, IntRange::from_unsigned(ulo, ur.u_hi - 1, bits));
                             }
                         }
                     }
@@ -1113,7 +1526,13 @@ fn process_region(
                 continue;
             }
 
-            // 2. Proven-true `cf.assert` elimination & post-assert refinement!
+            // 2. Proven-true `cf.assert` elimination & post-assert/assume refinement!
+            if name == "llvm.intr.assume" {
+                if let Some(cond) = ed.module().op(op).operands.first().map(|u| u.value) {
+                    refine_from_cond(ctx, ed.module(), &mut env, cond, true);
+                }
+                continue;
+            }
             if name == "cf.assert" {
                 if let Some(cond) = ed.module().op(op).operands.first().map(|u| u.value) {
                     if env.get(ctx, ed.module(), cond).and_then(|r| r.bool_const()) == Some(true) {

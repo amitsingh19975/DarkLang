@@ -370,7 +370,8 @@ extend HeapAllocator: Allocator {
         _ = (align, at)
         buf: []u8 = #ir(%n = size) {
             %m = memref.alloc(%n) : memref<?xi8>
-            scf.yield %m : memref<?xi8>
+            %s = memref.leak %m : memref<?xi8>
+            scf.yield %s : memref<?xi8>
         }
         return .some(buf)
     }

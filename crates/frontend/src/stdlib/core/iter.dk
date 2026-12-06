@@ -254,6 +254,43 @@ IndexedIter1D :: struct($S: type) {
     @private(file) end: usize,
 }
 
+/// Pull-based 0-or-1 element [`Iterator`] and [`FastIterator`] over an [`Option`].
+///
+/// Because [`OptionIter`] implements [`FastIterator`], adapter chains such as
+/// `opt.iter().filter(...).map(...).fold(...)` or `.sum()` collapse into a single
+/// branch (`scf.if` / `arith.select`) with zero loop overhead.
+@repr(transparent)
+OptionIter :: struct($T: type) {
+    @private(file) value: Option(T),
+}
+
+extend OptionIter($T): Iterator, FastIterator {
+    Item :: T
+
+    @inline(.always)
+    next :: fn(inout self) -> Option(T) {
+        out := self.value
+        self.value = .none
+        return out
+    }
+
+    @inline(.always)
+    internalFold :: fn(in self, init: $Acc, f: fn(Acc, T) -> Acc) -> Acc {
+        return match self.value {
+            .some(v) => f(init, v),
+            .none => init,
+        }
+    }
+}
+
+extend Option($T): Iterable {
+    Iter :: OptionIter(T)
+
+    /// Returns a 0-or-1 element [`FastIterator`] over this [`Option`].
+    @inline(.always)
+    iter :: fn(in self) -> OptionIter(T) = .{ value = self }
+}
+
 extend IndexedIter1D($S): Iterator, FastIterator where IndexedIterator(S) && S.Rank == 1 {
     @inline(.always)
     next :: fn(inout self) -> Option(S.Elem) {

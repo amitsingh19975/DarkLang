@@ -345,19 +345,23 @@ impl<'a> FnCx<'a> {
                     .s
                     .resolve_record_fields_cached(self.stages, entity, args, h)
                     .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
-                let mut values = SmallVec::<[(TypeId, Value); 4]>::new();
+                let mut values = SmallVec::<[(IdentifierId, TypeId, Value); 4]>::new();
                 for (&f_id, fl) in core.items(*fields).iter().zip(rec_fields.iter().filter(|f| !f.compile_time)) {
                     let fty = crate::types::subst::subst(self.s, fl.ty, entity, args);
-                    values.push((fty, self.field_value(lw, b, source, f_id)?));
+                    values.push((fl.name, fty, self.field_value(lw, b, source, f_id)?));
+                }
+                if self.s.build.safety_checks && !h.invariants.is_empty() {
+                    self.locate(b, source, at);
+                    self.emit_struct_invariant_checks(b, h, &values);
                 }
                 if self.transparent(h) {
-                    return Ok(values.into_iter().find(|(fty, _)| !self.is_zst_marker(*fty)).map(|(_, v)| v));
+                    return Ok(values.into_iter().find(|(_, fty, _)| !self.is_zst_marker(*fty)).map(|(_, _, v)| v));
                 }
                 let Some(ir) = self.ir(lw, at, ty)? else {
                     return Ok(None);
                 };
                 self.locate(b, source, at);
-                let raw: SmallVec<[Value; 4]> = values.into_iter().map(|(_, v)| v).collect();
+                let raw: SmallVec<[Value; 4]> = values.into_iter().map(|(_, _, v)| v).collect();
                 Ok(Some(b.struct_make(ir, &raw)))
             }
             Kind::Tuple(elems) => {
@@ -520,7 +524,7 @@ impl<'a> FnCx<'a> {
             }
             Kind::Field { base, name } => {
                 let bty = self.concrete(core.node(*base).ty);
-                let (_, h, _) = self.record(bty).ok_or_else(|| self.not_yet(at, "a member of a value that is no struct"))?;
+                let (entity, h, args) = self.record(bty).ok_or_else(|| self.not_yet(at, "a member of a value that is no struct"))?;
                 // a `()` field: no run-time value to read
                 let Some(field_ir) = self.ir(lw, at, ty)? else {
                     let _ = self.lower(lw, b, source, *base)?;
@@ -529,6 +533,7 @@ impl<'a> FnCx<'a> {
                 if self.transparent(h) && self.is_zst_marker(self.concrete(ty)) {
                     return Ok(Some(b.struct_make(field_ir, &[])));
                 }
+                let pure_base = matches!(core.node(*base).kind, Kind::Local(_) | Kind::Param(_));
                 // Zero-copy fast path: when `base` lives in memory (`!llvm.ptr`), GEP straight to the field and load only it.
                 if self.can_expr_ptr(*base) {
                     let base_ptr = self.expr_ptr(lw, b, source, *base)?;
@@ -538,14 +543,30 @@ impl<'a> FnCx<'a> {
                         self.gep_field_offset(b, at, base_ptr, bty, &[*name])?
                     };
                     self.locate(b, source, at);
-                    return Ok(b.op("llvm.load").operand(field_ptr).result(field_ir).build().iter().next().copied());
+                    let Some(loaded) = b.op("llvm.load").operand(field_ptr).result(field_ir).build().iter().next().copied() else {
+                        return Ok(None);
+                    };
+                    let mut out = self.emit_range_hint(b, ty, loaded);
+                    out = self.emit_field_invariant_range_hint(b, h, *name, ty, out);
+                    if pure_base && !h.invariants.is_empty() {
+                        self.emit_relational_invariant_assumes_from_ptr(lw, b, at, entity, h, args, bty, base_ptr, *name, ty, out)?;
+                    }
+                    return Ok(Some(out));
                 }
                 let value = self.lower(lw, b, source, *base)?.ok_or_else(|| self.not_yet(at, "a struct of no run-time value"))?;
                 if self.transparent(h) {
-                    return Ok(Some(value));
+                    let mut out = self.emit_range_hint(b, ty, value);
+                    out = self.emit_field_invariant_range_hint(b, h, *name, ty, out);
+                    return Ok(Some(out));
                 }
                 self.locate(b, source, at);
-                Ok(Some(b.struct_extract(value, self.s.stores.identifiers().get(*name))))
+                let extracted = b.struct_extract(value, self.s.stores.identifiers().get(*name));
+                let mut out = self.emit_range_hint(b, ty, extracted);
+                out = self.emit_field_invariant_range_hint(b, h, *name, ty, out);
+                if pure_base && !h.invariants.is_empty() {
+                    self.emit_relational_invariant_assumes_from_val(entity, h, args, b, value, *name, ty, out);
+                }
+                Ok(Some(out))
             }
             Kind::Deref(ptr_id) => {
                 let ptr = self
@@ -3222,6 +3243,9 @@ impl<'a> FnCx<'a> {
         if !matches!(
             self.s.vm.context().get_type(ir.base()),
             Some(dark_lang_dil::parser::ir::types::Type::Integer(w)) if *w > 1
+        ) && !matches!(
+            self.s.vm.context().get_type(ir.base()),
+            Some(dark_lang_dil::parser::ir::types::Type::Index)
         ) {
             return v;
         }
@@ -3242,6 +3266,295 @@ impl<'a> FnCx<'a> {
             .next()
             .copied()
             .unwrap_or(v)
+    }
+
+    /// Returns `(bits, signed)` if `ty` is a scalar integer/index/within type.
+    fn scalar_int_info(&self, ty: TypeId) -> Option<(u32, bool)> {
+        let ty = self.concrete(ty);
+        match self.s.types.get(ty) {
+            Type::Int { signed, bits, lanes: 1 } => Some((u32::from(*bits), *signed)),
+            Type::Index { signed } => Some((self.s.rules.pointer_width, *signed)),
+            Type::Within { base, .. } => self.scalar_int_info(*base),
+            _ => None,
+        }
+    }
+
+    /// Maps an [`InvariantCmp`] + signedness to a DIL [`IntPredicate`].
+    fn invariant_pred(cmp: crate::types::header::InvariantCmp, signed: bool) -> IntPredicate {
+        use crate::types::header::InvariantCmp as C;
+        match (cmp, signed) {
+            (C::Eq, _) => IntPredicate::Eq,
+            (C::Ne, _) => IntPredicate::Ne,
+            (C::Lt, true) => IntPredicate::Slt,
+            (C::Lt, false) => IntPredicate::Ult,
+            (C::Le, true) => IntPredicate::Sle,
+            (C::Le, false) => IntPredicate::Ule,
+            (C::Gt, true) => IntPredicate::Sgt,
+            (C::Gt, false) => IntPredicate::Ugt,
+            (C::Ge, true) => IntPredicate::Sge,
+            (C::Ge, false) => IntPredicate::Uge,
+        }
+    }
+
+    /// Evaluates one `@invariant(...)` term against constructed struct field values.
+    fn eval_invariant_term(
+        &self,
+        b: &mut Builder,
+        term: &crate::types::header::InvariantTerm,
+        fields: &[(IdentifierId, TypeId, Value)],
+    ) -> Option<(Value, bool)> {
+        use crate::types::header::InvariantTerm as T;
+        match term {
+            T::Field(fid) => {
+                let &(_, fty, val) = fields.iter().find(|(n, _, _)| *n == *fid)?;
+                let (_, signed) = self.scalar_int_info(fty)?;
+                Some((val, signed))
+            }
+            T::FieldLen(fid) => {
+                let &(_, _, val) = fields.iter().find(|(n, _, _)| *n == *fid)?;
+                if !matches!(
+                    self.s.vm.context().get_type(val.ty().ir().base()),
+                    Some(dark_lang_dil::parser::ir::types::Type::Memref { .. })
+                ) {
+                    return None;
+                }
+                let c0 = b.const_index(0);
+                let idx_ty = b.index();
+                let dim = b
+                    .op("memref.dim")
+                    .operand(val)
+                    .operand(c0)
+                    .result(idx_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()?;
+                Some((dim, false))
+            }
+            T::Const(_) => None,
+        }
+    }
+
+    /// Emits `cf.assert` checks for all `@invariant(...)` predicates on struct literal construction
+    /// (called only when `self.s.safety_checks` is enabled).
+    fn emit_struct_invariant_checks(
+        &self,
+        b: &mut Builder,
+        h: &crate::types::header::RecordHeader,
+        fields: &[(IdentifierId, TypeId, Value)],
+    ) {
+        use crate::types::header::InvariantTerm as T;
+        let ids = self.s.stores.identifiers();
+        for inv in &h.invariants {
+            let (lhs, rhs, signed) = match (&inv.lhs, &inv.rhs) {
+                (T::Const(c), other) => {
+                    let Some((rv, signed)) = self.eval_invariant_term(b, other, fields) else { continue };
+                    (b.const_int(rv.ty(), *c), rv, signed)
+                }
+                (other, T::Const(c)) => {
+                    let Some((lv, signed)) = self.eval_invariant_term(b, other, fields) else { continue };
+                    (lv, b.const_int(lv.ty(), *c), signed)
+                }
+                (a, b_term) => {
+                    let (Some((lv, ls)), Some((rv, rs))) =
+                        (self.eval_invariant_term(b, a, fields), self.eval_invariant_term(b, b_term, fields))
+                    else {
+                        continue;
+                    };
+                    if lv.ty() != rv.ty() {
+                        continue;
+                    }
+                    (lv, rv, ls && rs)
+                }
+            };
+            let cond = b.cmpi(Self::invariant_pred(inv.cmp, signed), lhs, rhs);
+            let fmt_term = |t: &T| match t {
+                T::Field(fid) => format!("self.{}", ids.get(*fid)),
+                T::FieldLen(fid) => format!("self.{}.len()", ids.get(*fid)),
+                T::Const(c) => c.to_string(),
+            };
+            let op_str = match inv.cmp {
+                crate::types::header::InvariantCmp::Eq => "==",
+                crate::types::header::InvariantCmp::Ne => "!=",
+                crate::types::header::InvariantCmp::Lt => "<",
+                crate::types::header::InvariantCmp::Le => "<=",
+                crate::types::header::InvariantCmp::Gt => ">",
+                crate::types::header::InvariantCmp::Ge => ">=",
+            };
+            let msg = format!(
+                "struct invariant violated: {} {} {}",
+                fmt_term(&inv.lhs),
+                op_str,
+                fmt_term(&inv.rhs)
+            );
+            let tmpl = Template::new().text(&msg);
+            b.assert(cond, &tmpl, &[], &[]);
+        }
+    }
+
+    /// Emits `arith.assume_range` for constant-bound `@invariant(...)` predicates on a struct field read.
+    fn emit_field_invariant_range_hint(
+        &self,
+        b: &mut Builder,
+        h: &crate::types::header::RecordHeader,
+        field: IdentifierId,
+        ty: TypeId,
+        v: Value,
+    ) -> Value {
+        if h.invariants.is_empty() {
+            return v;
+        }
+        let Some((bits, signed)) = self.scalar_int_info(ty) else {
+            return v;
+        };
+        let Some((lo_u, hi_u)) = h.field_invariant_range(field, bits, signed) else {
+            return v;
+        };
+        let lo = crate::types::ty::pattern_to_i128(lo_u, bits, true);
+        let hi = crate::types::ty::pattern_to_i128(hi_u, bits, true);
+        b.op("arith.assume_range")
+            .operand(v)
+            .result(v.ty())
+            .attr("lo", Attr::int_of(v.ty(), lo))
+            .attr("hi", Attr::int_of(v.ty(), hi))
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .unwrap_or(v)
+    }
+
+    /// Emits `llvm.intr.assume` for relational `@invariant(self.field <cmp> self.other[.len()])`
+    /// predicates when reading `field` from a pure place in memory (`base_ptr`).
+    #[allow(clippy::too_many_arguments)]
+    fn emit_relational_invariant_assumes_from_ptr(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        at: NodeId,
+        entity: crate::ids::EntityId,
+        h: &crate::types::header::RecordHeader,
+        args: &[CtValue],
+        bty: TypeId,
+        base_ptr: Value,
+        field: IdentifierId,
+        field_ty: TypeId,
+        field_val: Value,
+    ) -> Result<(), String> {
+        use crate::types::header::InvariantTerm as T;
+        let Some((_, lhs_signed)) = self.scalar_int_info(field_ty) else {
+            return Ok(());
+        };
+        let rec_fields = self
+            .s
+            .resolve_record_fields_cached(self.stages, entity, args, h)
+            .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
+        for inv in &h.invariants {
+            let (other_term, cmp) = match (&inv.lhs, &inv.rhs) {
+                (T::Field(f), other @ (T::Field(_) | T::FieldLen(_))) if *f == field => (other, inv.cmp),
+                _ => continue,
+            };
+            let (other_fid, want_len) = match other_term {
+                T::Field(fid) => (*fid, false),
+                T::FieldLen(fid) => (*fid, true),
+                T::Const(_) => continue,
+            };
+            let Some(ofl) = rec_fields.iter().find(|fl| !fl.compile_time && fl.name == other_fid) else {
+                continue;
+            };
+            let ofty = crate::types::subst::subst(self.s, ofl.ty, entity, args);
+            let Some(oir) = self.ir(lw, at, ofty)? else { continue };
+            let other_ptr = self.gep_field_offset(b, at, base_ptr, bty, &[other_fid])?;
+            let Some(loaded) = b.op("llvm.load").operand(other_ptr).result(oir).build().iter().next().copied() else {
+                continue;
+            };
+            let (rhs_val, rhs_signed) = if want_len {
+                if !matches!(
+                    self.s.vm.context().get_type(loaded.ty().ir().base()),
+                    Some(dark_lang_dil::parser::ir::types::Type::Memref { .. })
+                ) {
+                    continue;
+                }
+                let c0 = b.const_index(0);
+                let idx_ty = b.index();
+                let Some(dim) = b.op("memref.dim").operand(loaded).operand(c0).result(idx_ty).build().iter().next().copied() else {
+                    continue;
+                };
+                (dim, false)
+            } else {
+                let Some((_, rs)) = self.scalar_int_info(ofty) else { continue };
+                (loaded, rs)
+            };
+            if field_val.ty() != rhs_val.ty() {
+                continue;
+            }
+            let cond = b.cmpi(Self::invariant_pred(cmp, lhs_signed && rhs_signed), field_val, rhs_val);
+            b.op("llvm.intr.assume").operand(cond).build();
+        }
+        Ok(())
+    }
+
+    /// Emits `llvm.intr.assume` for relational `@invariant(self.field <cmp> self.other[.len()])`
+    /// predicates when extracting `field` from a pure SSA struct value.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_relational_invariant_assumes_from_val(
+        &self,
+        entity: crate::ids::EntityId,
+        h: &crate::types::header::RecordHeader,
+        args: &[CtValue],
+        b: &mut Builder,
+        struct_val: Value,
+        field: IdentifierId,
+        field_ty: TypeId,
+        field_val: Value,
+    ) {
+        use crate::types::header::InvariantTerm as T;
+        let Some((_, lhs_signed)) = self.scalar_int_info(field_ty) else {
+            return;
+        };
+        let ids = self.s.stores.identifiers();
+        let rec_fields = self
+            .s
+            .resolve_record_fields_cached(self.stages, entity, args, h)
+            .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
+        for inv in &h.invariants {
+            let (other_term, cmp) = match (&inv.lhs, &inv.rhs) {
+                (T::Field(f), other @ (T::Field(_) | T::FieldLen(_))) if *f == field => (other, inv.cmp),
+                _ => continue,
+            };
+            let (other_fid, want_len) = match other_term {
+                T::Field(fid) => (*fid, false),
+                T::FieldLen(fid) => (*fid, true),
+                T::Const(_) => continue,
+            };
+            let Some(ofl) = rec_fields.iter().find(|fl| !fl.compile_time && fl.name == other_fid) else {
+                continue;
+            };
+            let ofty = crate::types::subst::subst(self.s, ofl.ty, entity, args);
+            let extracted = b.struct_extract(struct_val, ids.get(other_fid));
+            let (rhs_val, rhs_signed) = if want_len {
+                if !matches!(
+                    self.s.vm.context().get_type(extracted.ty().ir().base()),
+                    Some(dark_lang_dil::parser::ir::types::Type::Memref { .. })
+                ) {
+                    continue;
+                }
+                let c0 = b.const_index(0);
+                let idx_ty = b.index();
+                let Some(dim) = b.op("memref.dim").operand(extracted).operand(c0).result(idx_ty).build().iter().next().copied() else {
+                    continue;
+                };
+                (dim, false)
+            } else {
+                let Some((_, rs)) = self.scalar_int_info(ofty) else { continue };
+                (extracted, rs)
+            };
+            if field_val.ty() != rhs_val.ty() {
+                continue;
+            }
+            let cond = b.cmpi(Self::invariant_pred(cmp, lhs_signed && rhs_signed), field_val, rhs_val);
+            b.op("llvm.intr.assume").operand(cond).build();
+        }
     }
 
     /// If every element in `items` has the exact same repeated byte value across its full

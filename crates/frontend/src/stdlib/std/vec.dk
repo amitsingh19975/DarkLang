@@ -78,6 +78,27 @@ extend Vec($T) {
     @inline
     isEmpty :: fn(in self) -> bool = self.len == 0
 
+    /// Returns the first element, or `.none` if this vector is empty.
+    ///
+    /// When the compiler can prove `self.len >= 1` (e.g. after `push` or inside `if !v.isEmpty()`),
+    /// the emptiness check and `Option` wrapper fold away completely.
+    @inline
+    first :: fn(in self) -> Option(T) {
+        if self.len == 0 {
+            return .none
+        }
+        return .some(unsafe { self.buf.getUnchecked(0) })
+    }
+
+    /// Returns the last element, or `.none` if this vector is empty.
+    @inline
+    last :: fn(in self) -> Option(T) {
+        if self.len == 0 {
+            return .none
+        }
+        return .some(unsafe { self.buf.getUnchecked(self.len -% 1) })
+    }
+
     /// Returns a raw pointer to the backing buffer.
     @inline
     asPtr :: fn(in self) -> Ptr(T) = self.buf.asPtr()
@@ -205,7 +226,8 @@ extend Vec($T) {
     @drop
     drop :: fn(move self) {
         if sizeOf(T) > 0 && self.buf.len() > 0 {
-            self.alloc.free(unsafe { self.buf.asBytes() }, Align.of(T))
+            alloc := self.alloc
+            alloc.free(unsafe { self.buf.asBytes() }, Align.of(T))
         }
     }
 }

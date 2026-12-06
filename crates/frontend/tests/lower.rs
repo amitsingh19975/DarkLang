@@ -3150,3 +3150,173 @@ main :: fn() -> i64 {
     );
     assert_eq!(run(src, &[]).unwrap(), Value::Int(42 + 9 + 5));
 }
+
+#[test]
+fn alignment_derived_multi_value_pointer_niches_end_to_end() {
+    let src = "\
+use core.base
+use core.ops
+use core.option.{ Option }
+use core.ptr.{ Ptr }
+use core.slice.{ Slice }
+use core.reflection.{ sizeOf }
+
+PtrState :: enum {
+    some(Ptr(i64)),
+    empty,
+    pending,
+    closed,
+}
+
+Node :: struct {
+    val: i64,
+    next: Option(Option(Ptr(Node))),
+}
+
+BufVec :: struct {
+    buf: Slice(i32),
+    len: usize,
+}
+
+classifyNestedPtr :: fn(x: Option(Option(Ptr(i32)))) -> i64 {
+    match x {
+        .none => { return 1 },
+        .some(inner) => {
+            return match inner {
+                .none => 2,
+                .some(p) => unsafe { p.read().to(i64) },
+            }
+        },
+    }
+}
+
+classifyPtrState :: fn(s: Option(PtrState)) -> i64 {
+    match s {
+        .none => { return 10 },
+        .some(inner) => {
+            return match inner {
+                .empty => 20,
+                .pending => 30,
+                .closed => 40,
+                .some(p) => unsafe { p.read() },
+            }
+        },
+    }
+}
+
+classifyNestedSlice :: fn(x: Option(Option(Slice(i32)))) -> i64 {
+    match x {
+        .none => { return 100 },
+        .some(inner) => {
+            return match inner {
+                .none => 200,
+                .some(s) => s.len().to(i64),
+            }
+        },
+    }
+}
+
+classifyNestedBufVec :: fn(x: Option(Option(BufVec))) -> i64 {
+    match x {
+        .none => { return 1000 },
+        .some(inner) => {
+            return match inner {
+                .none => 2000,
+                .some(v) => v.len.to(i64),
+            }
+        },
+    }
+}
+
+makePending :: fn() -> Option(PtrState) = .some(.pending)
+makeOuterNoneSlice :: fn() -> Option(Option(Slice(i32))) = .none
+makeInnerNoneSlice :: fn() -> Option(Option(Slice(i32))) = .some(.none)
+
+comptimeCheck :: fn() -> i64 {
+    s1: Option(PtrState) = .none
+    s2: Option(PtrState) = .some(.pending)
+    s3: Option(PtrState) = .some(.closed)
+    o1: Option(Option(Slice(i32))) = .none
+    o2: Option(Option(Slice(i32))) = .some(.none)
+    return classifyPtrState(s1) + classifyPtrState(s2) + classifyPtrState(s3)
+        + classifyNestedSlice(o1) + classifyNestedSlice(o2)
+}
+
+CT_SUM :: #run comptimeCheck()
+
+main :: fn() -> i64 {
+    // 1. Nested Option over aligned pointers stays 8 bytes!
+    if sizeOf(Option(Ptr(i32))) != 8 { return 1 }
+    if sizeOf(Option(Option(Ptr(i32)))) != 8 { return 2 }
+    if sizeOf(Option(Option(Option(Ptr(i64))))) != 8 { return 3 }
+
+    // 2. Multi-unit pointer enum + outer Option stays 8 bytes!
+    if sizeOf(PtrState) != 8 { return 4 }
+    if sizeOf(Option(PtrState)) != 8 { return 5 }
+
+    // 3. Double-Option over Slice(i32) and BufVec adds ZERO tag bytes!
+    if sizeOf(Option(Option(Slice(i32)))) != sizeOf(Slice(i32)) { return 6 }
+    if sizeOf(Option(Option(BufVec))) != sizeOf(BufVec) { return 7 }
+
+    // 4. Recursive struct with double-Option self-pointer stays 16 bytes (8 + 8)!
+    if sizeOf(Node) != 16 { return 8 }
+
+    // 5. Align-1 pointer falls back cleanly (only null niche -> 16 bytes when double-wrapped)
+    if sizeOf(Option(Ptr(u8))) != 8 { return 9 }
+    if sizeOf(Option(Option(Ptr(u8)))) != 16 { return 10 }
+
+    // 6. Runtime matching of all nested pointer niche variants
+    arr: [2]i32 = [77, 88]
+    s: Slice(i32) = arr
+    if classifyNestedPtr(.none) != 1 { return 11 }
+    if classifyNestedPtr(.some(.none)) != 2 { return 12 }
+    if classifyNestedPtr(.some(.some(s.asPtr()))) != 77 { return 13 }
+
+    arr64: [1]i64 = [99]
+    s64: Slice(i64) = arr64
+    if classifyPtrState(.none) != 10 { return 14 }
+    if classifyPtrState(.some(.empty)) != 20 { return 15 }
+    if classifyPtrState(.some(.pending)) != 30 { return 16 }
+    if classifyPtrState(.some(.closed)) != 40 { return 17 }
+    if classifyPtrState(.some(.some(s64.asPtr()))) != 99 { return 18 }
+
+    // 7. Runtime matching of nested Slice and BufVec niches
+    if classifyNestedSlice(.none) != 100 { return 19 }
+    if classifyNestedSlice(.some(.none)) != 200 { return 20 }
+    if classifyNestedSlice(.some(.some(s))) != 2 { return 21 }
+    if classifyNestedSlice(.some(.some(Slice(i32).empty()))) != 0 { return 22 }
+
+    bv := BufVec.{ buf = s, len = 2 }
+    if classifyNestedBufVec(.none) != 1000 { return 23 }
+    if classifyNestedBufVec(.some(.none)) != 2000 { return 24 }
+    if classifyNestedBufVec(.some(.some(bv))) != 2 { return 25 }
+    if classifyNestedBufVec(.some(.some(BufVec.{ buf = Slice(i32).empty(), len = 0 }))) != 0 { return 26 }
+
+    // 8. Recursive struct runtime check
+    n := Node.{ val = 42, next = .some(.none) }
+    ok: i64 = 0
+    match n.next {
+        .none => {},
+        .some(inner) => {
+            match inner {
+                .none => { ok = n.val },
+                .some(_) => {},
+            }
+        },
+    }
+    if ok != 42 { return 27 }
+
+    // 9. Comptime `#run` evaluation & serialization round-trip check
+    if CT_SUM != 380 { return 28 }
+    ctPending := #run makePending()
+    ctOuterNone := #run makeOuterNoneSlice()
+    ctInnerNone := #run makeInnerNoneSlice()
+    if classifyPtrState(ctPending) != 30 { return 29 }
+    if classifyNestedSlice(ctOuterNone) != 100 { return 30 }
+    if classifyNestedSlice(ctInnerNone) != 200 { return 31 }
+
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
