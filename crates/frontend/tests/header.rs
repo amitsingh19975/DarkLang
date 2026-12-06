@@ -102,15 +102,15 @@ fn the_scalars_are_what_the_builders_make() {
         "a :: i32\nb :: SInt(32)\nc :: SInt(32, Lanes = 4)\nd :: bool\ne :: f32\nf :: usize\ng :: Float(.f64, 2)\n",
     );
     assert!(report.is_empty(), "{report}");
-    let int = Type::Int { bits: 32, lanes: 1, signed: true };
+    let int = Type::Int { bits: 32, lanes: 1, signed: true, scalable: false };
     assert_eq!(ty(&fe, alias(&fe, f, "a")), &int);
     // one type, however it is written
     assert_eq!(alias(&fe, f, "a"), alias(&fe, f, "b"));
-    assert_eq!(ty(&fe, alias(&fe, f, "c")), &Type::Int { bits: 32, lanes: 4, signed: true });
-    assert_eq!(ty(&fe, alias(&fe, f, "d")), &Type::Mask { lanes: 1 });
-    assert_eq!(ty(&fe, alias(&fe, f, "e")), &Type::Float { format: FloatFormat::F32, lanes: 1 });
+    assert_eq!(ty(&fe, alias(&fe, f, "c")), &Type::Int { bits: 32, lanes: 4, signed: true, scalable: false });
+    assert_eq!(ty(&fe, alias(&fe, f, "d")), &Type::Mask { lanes: 1, scalable: false });
+    assert_eq!(ty(&fe, alias(&fe, f, "e")), &Type::Float { format: FloatFormat::F32, lanes: 1, scalable: false });
     assert_eq!(ty(&fe, alias(&fe, f, "f")), &Type::Index { signed: false });
-    assert_eq!(ty(&fe, alias(&fe, f, "g")), &Type::Float { format: FloatFormat::F64, lanes: 2 });
+    assert_eq!(ty(&fe, alias(&fe, f, "g")), &Type::Float { format: FloatFormat::F64, lanes: 2, scalable: false });
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn constants_fold_operators_and_enum_variants() {
     assert!(matches!(header(&fe, f, "n"), Header::Constant(CtValue::Int(17))));
     assert!(matches!(header(&fe, f, "ok"), Header::Constant(CtValue::Bool(true))));
     assert!(matches!(header(&fe, f, "s"), Header::Constant(CtValue::Variant { index: 1, .. })));
-    assert_eq!(ty(&fe, alias(&fe, f, "w")), &Type::Int { bits: 16, lanes: 1, signed: true });
+    assert_eq!(ty(&fe, alias(&fe, f, "w")), &Type::Int { bits: 16, lanes: 1, signed: true, scalable: false });
 }
 
 // MARK: Headers

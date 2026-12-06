@@ -138,9 +138,10 @@ impl<'a> Checker<'a> {
                     self.fit(value_node, v, resolved)?;
                     return Ok(resolved);
                 }
-                let exp_name = self.ty_name(expected);
-                let found = self.ty_name(actual);
-                self.problem(value_node, Problem::Mismatch { expected: exp_name, found })
+                if let Err(v) = self.emit_mismatch(value_node, expected, Some(actual), None, None) {
+                    return Err(v);
+                }
+                Err(Visit::Error)
             }
             Val::Variant(call) => self.resolve_variant_expected(value_node, call, expected),
             Val::Struct(lit) => self.resolve_struct_expected(value_node, lit, expected),
@@ -159,9 +160,10 @@ impl<'a> Checker<'a> {
                 {
                     return Ok(resolved);
                 }
-                let exp_name = self.ty_name(expected);
-                let found = self.ty_name(actual);
-                self.problem(value_node, Problem::Mismatch { expected: exp_name, found })
+                if let Err(v) = self.emit_mismatch(value_node, expected, Some(actual), None, None) {
+                    return Err(v);
+                }
+                Err(Visit::Error)
             }
             _ => {
                 let exp_name = self.ty_name(expected);

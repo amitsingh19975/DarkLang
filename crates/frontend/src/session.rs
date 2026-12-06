@@ -11,6 +11,7 @@ use dark_lang_common::value_store::SharedValueStores;
 use dark_lang_diagnostics::basic::DiagnosticBuilder;
 use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
 use dark_lang_diagnostics::consumer::Consumer;
+use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{ContainsItself, DependsOnItself, TraitCycle};
 use dark_lang_dil::parser::ir::layout::Rules;
@@ -1042,12 +1043,27 @@ impl Driver for Session {
                 })
                 .collect();
             if header && crate::types::traits::is_trait(self.entities.get(e).kind) && !others.is_empty() {
-                let help = "a trait can't refine itself, even through others: move what they share into a trait both refine";
-                self.emit(e, |emitter| emitter.error(at, TraitCycle::diag(&name, &others.join("`, `"))).help(help));
+                let others_joined = others.join("`, `");
+                self.emit(e, |emitter| {
+                    emitter
+                        .error(at, TraitCycle::diag(&name, &others_joined))
+                        .found_at_loc(at, diag_msg!("trait " found(&name) " participates in a refinement cycle"))
+                        .help(diag_msg!(
+                            "a trait cannot refine itself (directly or indirectly); extract the shared requirements into a base trait that both refine"
+                        ))
+                });
             } else if header {
-                self.emit(e, |emitter| emitter.error(at, DependsOnItself::diag(&name)));
+                self.emit(e, |emitter| {
+                    emitter
+                        .error(at, DependsOnItself::diag(&name))
+                        .found_at_loc(at, diag_msg!("cyclic compile-time dependency involving " found(&name)))
+                });
             } else {
-                self.emit(e, |emitter| emitter.error(at, ContainsItself::diag(&name)));
+                self.emit(e, |emitter| {
+                    emitter
+                        .error(at, ContainsItself::diag(&name))
+                        .found_at_loc(at, diag_msg!(found(&name) " has infinite size because it contains itself by value"))
+                });
             }
             broke = true;
         }

@@ -14,6 +14,7 @@ use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex
 use dark_lang_common::value_store::IdentifierId;
 use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
 use dark_lang_diagnostics::consumer::Consumer;
+use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{DuplicateName, UnknownModule};
 use smallvec::SmallVec;
@@ -128,6 +129,7 @@ impl Declarer<'_> {
     fn item(&mut self, n: NodeId, make: &mut impl FnMut(Entity) -> EntityId) {
         let t = self.tree;
         match t.kind(n) {
+            K::Discard => self.item(t.child(n, 0), make),
             // (attrs | None, name, type | None, value)
             K::Const => {
                 if t.kind(t.child(n, 3)) == K::Rewrite {
@@ -148,12 +150,19 @@ impl Declarer<'_> {
                 });
                 // (target, trait | None, where | None, members...): each member an entity of its own, its type's
                 let mut members = SmallVec::new();
-                for m in self.tree.nodes(n).skip(3).filter(|&m| {
-                    (self.tree.kind(m) == K::Const && self.tree.kind(self.tree.child(m, 3)) != K::Rewrite)
+                for raw_m in self.tree.nodes(n).skip(3) {
+                    let m = if self.tree.kind(raw_m) == K::Discard {
+                        self.tree.child(raw_m, 0)
+                    } else {
+                        raw_m
+                    };
+                    if !((self.tree.kind(m) == K::Const && self.tree.kind(self.tree.child(m, 3)) != K::Rewrite)
                         || (self.tree.kind(m) == K::Var
                             && self.tree.kind(self.tree.child(m, 2)) != K::None
-                            && self.tree.kind(self.tree.child(m, 3)) == K::None)
-                }) {
+                            && self.tree.kind(self.tree.child(m, 3)) == K::None))
+                    {
+                        continue;
+                    }
                     let Some((name, _)) = self.ident(self.tree.child(m, 1)) else { continue };
                     let kind = if self.tree.kind(m) == K::Const {
                         self.const_kind(m)
@@ -328,7 +337,8 @@ impl Declarer<'_> {
                 let text = self.tokens.get_token_text(at);
                 self.emitter
                     .error(at, DuplicateName::diag(&text))
-                    .note_at_loc(first_at, "first declared here")
+                    .found_at_loc(at, diag_msg!(found(&text) " redeclared here"))
+                    .note_at_loc(first_at, diag_msg!(code(&text) " first declared here"))
                     .emit()
                     .expect("emits");
                 return;
@@ -492,7 +502,14 @@ impl Declarer<'_> {
                     }
                     _ => (None, Vec::new()),
                 };
-                let b = self.emitter.error(at, UnknownModule::diag(&all));
+                let last_at = segs.last().map_or(at, |&(_, t)| t);
+                let span_len = crate::report::single_line_len(self.tokens, at, last_at);
+                let b = crate::report::with_primary_label(
+                    self.emitter.error(at, UnknownModule::diag(&all)),
+                    at,
+                    span_len,
+                    diag_msg!("module " found(&all) " not found"),
+                );
                 let b = match wrong {
                     Some((name, wrong_at)) => {
                         let suggestion = suggest(ids.get(name), names.iter().map(String::as_str));

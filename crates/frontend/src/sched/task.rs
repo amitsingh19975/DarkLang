@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenDiagnosticConverter;
+use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{NoSize, PrivateImport, UnknownImport};
 use smallvec::SmallVec;
@@ -385,9 +386,13 @@ impl DeclareTask {
                     {
                         let mut b = emitter
                             .error(check.at, PrivateImport::diag(&name, &check.module, "package"))
-                            .help(format!(
+                            .found_at_loc(
+                                check.at,
+                                diag_msg!("cannot publicly re-export " code("@private") " item " found(&name)),
+                            )
+                            .help(crate::report::rich_text(&format!(
                                 "cannot publicly re-export `@private` item `{name}`; use `@private use.export` to keep it package-private, or make `{name}` public"
-                            ));
+                            )));
                         if let Some(use_tok) = check.reexport_at {
                             b = b.fix(
                                 crate::report::insert_before(
@@ -408,10 +413,18 @@ impl DeclareTask {
                 Offered::Wait(_) => continue,
                 Offered::Private(to) => {
                     let to = if to == Visibility::File { "file" } else { "package" };
-                    emitter.error(check.at, PrivateImport::diag(&name, &check.module, to))
+                    emitter
+                        .error(check.at, PrivateImport::diag(&name, &check.module, to))
+                        .found_at_loc(check.at, diag_msg!(found(&name) " is private to its " code(to)))
                 }
                 Offered::Missing { suggestion } => {
-                    let b = emitter.error(check.at, UnknownImport::diag(&name, &check.module));
+                    let label = match &suggestion {
+                        Some(s) => diag_msg!("not found in " code(&check.module) " (did you mean " expected(s) "?)"),
+                        None => diag_msg!("no item " found(&name) " exported by " code(&check.module)),
+                    };
+                    let b = emitter
+                        .error(check.at, UnknownImport::diag(&name, &check.module))
+                        .found_at_loc(check.at, label);
                     did_you_mean(b, tokens, check.at, suggestion.as_deref())
                 }
             };
@@ -485,6 +498,30 @@ impl SizeTask {
             Unsized::CompileTime => "it holds a compile-time-only value",
             Unsized::Opaque => "it is opaque: use it behind a pointer",
             Unsized::NotOneField => "`@repr(transparent)` struct has exactly one field",
+            Unsized::Scalable => {
+                "scalable SIMD vector has runtime width and no compile-time size; use a fixed width like `Simd(T, .fixed(N))` for memory layouts"
+            }
+            Unsized::Error => unreachable!(),
+        };
+        let help = match why {
+            Unsized::CompileTime => diag_msg!(
+                "remove the compile-time-only field or mark it as a compile-time field with " code("::")
+            ),
+            Unsized::Opaque => diag_msg!(
+                "store opaque types behind a pointer such as " code("Ptr(T)") " or " code("MutPtr(T)")
+            ),
+            Unsized::NotOneField => diag_msg!(
+                code("@repr(transparent)") " requires exactly one non-zero-sized runtime field"
+            ),
+            Unsized::Scalable => diag_msg!(
+                "use a fixed-width vector such as " code("Simd(T, .fixed(N))") " inside memory layouts"
+            ),
+            Unsized::Generic => diag_msg!(
+                "instantiate the generic type with concrete type arguments to obtain a concrete layout"
+            ),
+            Unsized::Instance => diag_msg!(
+                "generic type instances receive their layout when monomorphized with concrete arguments"
+            ),
             Unsized::Error => unreachable!(),
         };
         let reason = match field {
@@ -492,7 +529,12 @@ impl SizeTask {
             None => reason.to_string(),
         };
         let (at, name) = s.name_of(e);
-        s.emit(e, |emitter| emitter.error(at, NoSize::diag(&name, &reason)));
+        s.emit(e, |emitter| {
+            emitter
+                .error(at, NoSize::diag(&name, &reason))
+                .found_at_loc(at, diag_msg!(found(&name) " cannot be laid out in memory"))
+                .help(help)
+        });
     }
 
     fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
@@ -503,7 +545,8 @@ impl SizeTask {
             Need::Wait => return Step::wait(header),
             Need::Failed => return Step::Fail,
         }
-        let sized = Sizer::new(s, cx.stages()).entity(e);
+        let sizer = Sizer::new(s, cx.stages());
+        let sized = sizer.entity(e);
         match sized {
             Ok(layout) => {
                 s.entities.set_layout(e, layout);
@@ -511,6 +554,11 @@ impl SizeTask {
                 Step::Done
             }
             Err(SizeStop::Wait(key)) => Step::wait(key),
+            Err(SizeStop::Unsized(Unsized::Scalable, _)) if sizer.allows_scalable_value(e) => {
+                // Register-only `!Sized` scalable struct/enum/alias: no static byte layout, valid in SSA/registers.
+                cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Sized));
+                Step::Done
+            }
             Err(SizeStop::Unsized(why, field)) => {
                 Self::report_unsized(s, e, why, field);
                 Step::Fail
@@ -879,9 +927,18 @@ impl RunTask {
 
     fn fail(&self, s: &mut Session, why: &str) -> Step {
         let entity = *s.entities.get(self.entity);
-        let at = s.sources.tree(entity.file).span(entity.node).start_index();
+        let tree = s.sources.tree(entity.file);
+        let tokens = s.sources.lexed(entity.file);
+        let span = tree.span(entity.node);
+        let at = span.start_index();
+        let len = crate::report::single_line_len(tokens, span.start_index(), span.end_index());
         s.emit(self.entity, |emitter| {
-            emitter.error(at, dark_lang_diagnostics::errors::diganostic_error::ComptimeFailed::diag(why))
+            crate::report::with_primary_label(
+                emitter.error(at, dark_lang_diagnostics::errors::diganostic_error::ComptimeFailed::diag(why)),
+                at,
+                len,
+                diag_msg!("compile-time evaluation failed here: " found(why)),
+            )
         });
         Step::Fail
     }

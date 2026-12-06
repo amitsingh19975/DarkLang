@@ -520,7 +520,10 @@ impl IrDialect for LlvmDialect {
             | "llvm.intr.ctlz"
             | "llvm.intr.cttz"
             | "llvm.intr.fshl"
-            | "llvm.intr.fshr" => OpFlags::PURE,
+            | "llvm.intr.fshr"
+            | "llvm.intr.stepvector"
+            | "llvm.intr.vscale"
+            | "llvm.bitcast" => OpFlags::PURE,
             _ => super::tables::LLVM_TABLE.op_flags(name),
         }
     }

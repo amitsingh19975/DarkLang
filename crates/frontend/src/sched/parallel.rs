@@ -582,6 +582,12 @@ impl ParallelDriver for Session {
                         Step::Done
                     }
                     Err(SizeStop::Wait(key)) => Step::wait(key),
+                    Err(SizeStop::Unsized(crate::types::layout::Unsized::Scalable, _))
+                        if Sizer::new(self, cx.stages()).allows_scalable_value(entity) =>
+                    {
+                        cx.advance(cx.stages().key(UnitId::Entity(entity), EntityStage::Sized));
+                        Step::Done
+                    }
                     Err(SizeStop::Unsized(why, field)) => {
                         SizeTask::report_unsized(self, entity, why, field);
                         Step::Fail

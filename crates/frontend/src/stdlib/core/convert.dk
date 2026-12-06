@@ -1,0 +1,632 @@
+//! Value-preserving and fallible conversions ([`From`], [`Into`], [`TryFrom`], [`TryInto`], [`RangeError`]).
+//!
+//! Dark separates conversions into four non-overlapping layers:
+//!
+//! 1. **Borrowed views** ([`core.view.View`] / [`core.view.ViewMut`]): implicit, zero-cost borrows (`String -> str`, `Vec(T) -> []T`).
+//! 2. **Lossless value conversions** ([`From`] / [`Into`], `.into()` / `.into(U)`): explicit, infallible, pure,
+//!    and non-allocating. Only [`From`] is implemented (`@explicit`); [`Into`] is a pure predicate (`T == U || From(U, T)`).
+//! 3. **Fallible value-preserving conversions** ([`TryFrom`] / [`TryInto`], `.tryInto()` / `.tryInto(U)`):
+//!    explicit, returning `Result(U, E)` for `?` propagation and `else |e|` handling.
+//! 4. **Lossy casts & allocating constructors**: explicit named methods (`.to(U)`, `.wrapTo(U)`, `.clampTo(U)`,
+//!    or allocator-taking constructors).
+
+builtin :: use @compiler(builtin)
+use .base
+use .ops
+use .option.{ Option }
+use .result.{ Result }
+use .trait.{ Requires }
+use.syntax .syntax
+
+/// Explicit, lossless, pure, non-allocating value conversion from `Src` to `Self`.
+///
+/// Marked `@explicit`: a type only satisfies `From(Src)` when an `extend Dst: From(Src)` (or
+/// `extend Dst: From(_)`) block explicitly declares conformance, preventing unrelated factory
+/// methods named `from` from accidentally qualifying as lossless conversions.
+///
+/// Callers convert via `Dst.from(x)`, `x.into()` (when the target type is known from context),
+/// or `x.into(Dst)` (when chaining or disambiguating overloads).
+///
+/// # Examples
+///
+/// ```dark
+/// UserId :: struct { raw: i32 }
+///
+/// extend UserId: From(i32) {
+///     from :: fn(value: move i32) -> UserId = UserId.{ raw = value }
+/// }
+///
+/// id: UserId = 42i32.into()
+/// assert(id.raw == 42)
+/// ```
+@explicit
+From :: trait($Src: type) {
+    /// Converts `value` into `Self` without losing information or allocating.
+    from :: fn(value: move Src) -> Self
+}
+
+/// Pure predicate satisfied iff `T` converts losslessly into `U` (either `T == U` or `From(U, T)`).
+///
+/// `Into` cannot be implemented directly—implement [`From`] on the destination type instead so
+/// `From` and `Into` can never diverge.
+Into :: fn.trait(r: Requires($T), $U: type) {
+    r.require(T == U || From(U, T), "type cannot convert losslessly into target")
+}
+
+/// Error returned when a fallible numeric [`TryFrom`] conversion fails because the source value
+/// lies outside the destination type's representable range.
+@copy
+RangeError :: struct {}
+
+/// Explicit, fallible, value-preserving conversion from `Src` to `Self`.
+///
+/// Marked `@explicit`: implement via `extend Dst: TryFrom(Src)` (or `extend Dst: TryFrom(_)`).
+/// Kept independent from [`From`] at the trait level so generic `TryFrom` implementations never
+/// collide with reflexive or blanket `From` conversions, and each `(Dst, Src)` implementation
+/// carries its own error type directly in its `Result(Self, Err)` return signature (allowing the
+/// same destination type to implement `TryFrom` for multiple sources with distinct error types).
+@explicit
+TryFrom :: trait($Src: type) {
+    /// Attempts to convert `value` into `Self`, returning `.err(...)` if it cannot be represented.
+    tryFrom :: fn(value: move Src) -> Result(Self, _)
+}
+
+/// Pure predicate satisfied iff `T` converts into `U`, either infallibly ([`Into`]) or fallibly ([`TryFrom`]).
+TryInto :: fn.trait(r: Requires($T), $U: type) {
+    r.require(Into(T, U) || TryFrom(U, T), "type cannot convert into target")
+}
+
+/// Returns the error type `E` of `Dst.tryFrom(Src) -> Result(Dst, E)`, or `never` for infallible [`Into`] conversions.
+TryError :: fn($Dst: type, $Src: type) -> type = builtin.convert.tryError(Dst, Src)
+
+// ---- Blanket `.into()` / `.into(U)` and `.tryInto()` / `.tryInto(U)` methods ----
+
+extend $T {
+    /// Converts `self` losslessly into `U` (target type inferred from context).
+    @inline
+    into :: fn(move self) -> $U where Into(T, U) {
+        #if T == U {
+            return self
+        } else {
+            return U.from(self)
+        }
+    }
+
+    /// Converts `self` losslessly into explicit target type `U` (usable in chains and overloads).
+    @inline
+    into :: fn(move self, $U: type) -> U where Into(T, U) {
+        #if T == U {
+            return self
+        } else {
+            return U.from(self)
+        }
+    }
+
+    /// Attempts to convert `self` into `U` (target type inferred from context).
+    @inline
+    tryInto :: fn(move self) -> Result($U, $E) where TryInto(T, U) && E == TryError(U, T) {
+        #if TryFrom(U, T) {
+            return U.tryFrom(self)
+        } else {
+            return .ok(self.into(U))
+        }
+    }
+
+    /// Attempts to convert `self` into explicit target type `U` (usable in chains and overloads).
+    @inline
+    tryInto :: fn(move self, $U: type) -> Result(U, TryError(U, T)) where TryInto(T, U) {
+        #if TryFrom(U, T) {
+            return U.tryFrom(self)
+        } else {
+            return .ok(self.into(U))
+        }
+    }
+}
+
+// ---- Exact comptime predicates for numeric, `within`, and SIMD conversions ----
+
+@private(file)
+isIndexInt :: fn(T: type) -> bool = Base(T) == isize || Base(T) == usize
+
+@private(file)
+hasUnboundedIndex :: fn($T: type) -> bool where Integer(T) {
+    if !isIndexInt(T) {
+        return false
+    }
+    if T == Base(T) {
+        return true
+    }
+    // A wrapping range on `isize`/`usize` (such as `NonZero(usize) = usize within 1..=~0`)
+    // depends on the target pointer width at its upper/lower wrap boundary.
+    return lowOf(T) > highOf(T)
+}
+
+@private(file)
+floatSigBits :: fn(F: type) -> usize where Floating(F) {
+    fmt := floatSpec(F).format
+    if fmt == .bf16 { return 8 }
+    if fmt == .f16  { return 11 }
+    if fmt == .f32  { return 24 }
+    if fmt == .f64  { return 53 }
+    return 113
+}
+
+/// Exact mathematical integer bound supporting every Dark integer width (`1..=65535` bits):
+/// - `kind == 0`: `-2^val` for `val >= 128` (`SInt(val + 1).MIN`)
+/// - `kind == 1`: `-val` for `val` in `1..=2^127`
+/// - `kind == 2`: `+val` for `val` in `0..=2^128 - 1`
+/// - `kind == 3`: `2^val - 1` for `val >= 129` (`UInt(val).MAX` / `SInt(val + 1).MAX`)
+@private(file)
+@copy
+Bound :: struct {
+    kind: u8,
+    val: u128,
+}
+
+/// Exact 1-or-2 closed mathematical intervals covered by a scalar integer type (contiguous or wrapping `within`).
+@private(file)
+@copy
+IntSpan :: struct {
+    lo1: Bound,
+    hi1: Bound,
+    has2: bool,
+    lo2: Bound,
+    hi2: Bound,
+}
+
+@private(file)
+boundLe :: fn(a: Bound, b: Bound) -> bool {
+    if a.kind != b.kind {
+        return a.kind < b.kind
+    }
+    if a.kind == 0u8 || a.kind == 1u8 {
+        return b.val <= a.val
+    }
+    return a.val <= b.val
+}
+
+@private(file)
+segIn :: fn(a: Bound, b: Bound, c: Bound, d: Bound) -> bool =
+    boundLe(c, a) && boundLe(b, d)
+
+@private(file)
+segOverlaps :: fn(a: Bound, b: Bound, c: Bound, d: Bound) -> bool =
+    boundLe(a, d) && boundLe(c, b)
+
+@private(file)
+valToBound :: fn($T: type, x: T) -> Bound
+    where Integer(T) && intSpec(T).lanes == 1 && !intSpec(T).scalable && intSpec(T).bits <= 128
+{
+    #if Signed(T) {
+        if x < 0 {
+            if x == lowOf(T) {
+                return Bound.{ kind = 1u8, val = 1u128 << (intSpec(T).bits - 1).to(u128) }
+            }
+            return Bound.{ kind = 1u8, val = (-x).to(u128) }
+        }
+        #if T == u128 {
+            return Bound.{ kind = 2u8, val = x }
+        } else {
+            return Bound.{ kind = 2u8, val = x.to(u128) }
+        }
+    } else {
+        #if T == u128 {
+            return Bound.{ kind = 2u8, val = x }
+        } else {
+            return Bound.{ kind = 2u8, val = x.to(u128) }
+        }
+    }
+}
+
+@private(file)
+baseMinBound :: fn($T: type) -> Bound where Integer(T) {
+    spec := intSpec(T)
+    if !spec.signed {
+        return Bound.{ kind = 2u8, val = 0u128 }
+    }
+    if spec.bits <= 128 {
+        return Bound.{ kind = 1u8, val = 1u128 << (spec.bits - 1).to(u128) }
+    }
+    return Bound.{ kind = 0u8, val = (spec.bits - 1).to(u128) }
+}
+
+@private(file)
+baseMaxBound :: fn($T: type) -> Bound where Integer(T) {
+    spec := intSpec(T)
+    if spec.signed {
+        if spec.bits <= 128 {
+            return Bound.{ kind = 2u8, val = (1u128 << (spec.bits - 1).to(u128)) - 1u128 }
+        }
+        if spec.bits == 129 {
+            return Bound.{ kind = 2u8, val = ~0u128 }
+        }
+        return Bound.{ kind = 3u8, val = (spec.bits - 1).to(u128) }
+    }
+    if spec.bits < 128 {
+        return Bound.{ kind = 2u8, val = (1u128 << spec.bits.to(u128)) - 1u128 }
+    }
+    if spec.bits == 128 {
+        return Bound.{ kind = 2u8, val = ~0u128 }
+    }
+    return Bound.{ kind = 3u8, val = spec.bits.to(u128) }
+}
+
+@private(file)
+intSpan :: fn($T: type) -> IntSpan where Integer(T) && intSpec(T).lanes == 1 && !intSpec(T).scalable {
+    bMin := baseMinBound(T)
+    bMax := baseMaxBound(T)
+    #if T == Base(T) {
+        return IntSpan.{ lo1 = bMin, hi1 = bMax, has2 = false, lo2 = bMin, hi2 = bMin }
+    } else #if intSpec(T).bits <= 128 {
+        lo := valToBound(Base(T), lowOf(T))
+        hi := valToBound(Base(T), highOf(T))
+        if boundLe(lo, hi) {
+            return IntSpan.{ lo1 = lo, hi1 = hi, has2 = false, lo2 = lo, hi2 = lo }
+        }
+        return IntSpan.{ lo1 = lo, hi1 = bMax, has2 = true, lo2 = bMin, hi2 = hi }
+    } else {
+        return IntSpan.{ lo1 = bMin, hi1 = bMax, has2 = false, lo2 = bMin, hi2 = bMin }
+    }
+}
+
+@private(file)
+segInSpan :: fn(a: Bound, b: Bound, dst: IntSpan) -> bool {
+    if segIn(a, b, dst.lo1, dst.hi1) {
+        return true
+    }
+    return dst.has2 && segIn(a, b, dst.lo2, dst.hi2)
+}
+
+@private(file)
+segOverlapsSpan :: fn(a: Bound, b: Bound, dst: IntSpan) -> bool {
+    if segOverlaps(a, b, dst.lo1, dst.hi1) {
+        return true
+    }
+    return dst.has2 && segOverlaps(a, b, dst.lo2, dst.hi2)
+}
+
+@private(file)
+intSubset :: fn($Src: type, $Dst: type) -> bool
+    where Integer(Src) && Integer(Dst) &&
+          intSpec(Src).lanes == 1 && !intSpec(Src).scalable &&
+          intSpec(Dst).lanes == 1 && !intSpec(Dst).scalable
+{
+    s := intSpan(Src)
+    d := intSpan(Dst)
+    if !segInSpan(s.lo1, s.hi1, d) {
+        return false
+    }
+    if s.has2 {
+        return segInSpan(s.lo2, s.hi2, d)
+    }
+    return true
+}
+
+@private(file)
+intOverlaps :: fn($Src: type, $Dst: type) -> bool
+    where Integer(Src) && Integer(Dst) &&
+          intSpec(Src).lanes == 1 && !intSpec(Src).scalable &&
+          intSpec(Dst).lanes == 1 && !intSpec(Dst).scalable
+{
+    s := intSpan(Src)
+    d := intSpan(Dst)
+    if segOverlapsSpan(s.lo1, s.hi1, d) {
+        return true
+    }
+    return s.has2 && segOverlapsSpan(s.lo2, s.hi2, d)
+}
+
+@private(file)
+intFitsFloat :: fn($Src: type, sig: usize) -> bool
+    where Integer(Src) && intSpec(Src).lanes == 1 && !intSpec(Src).scalable
+{
+    if sig >= 127 {
+        return false
+    }
+    s := intSpan(Src)
+    mag := 1u128 << sig.to(u128)
+    negLim := Bound.{ kind = 1u8, val = mag }
+    posLim := Bound.{ kind = 2u8, val = mag }
+    if !segIn(s.lo1, s.hi1, negLim, posLim) {
+        return false
+    }
+    if s.has2 {
+        return segIn(s.lo2, s.hi2, negLim, posLim)
+    }
+    return true
+}
+
+/// Compile-time predicate: `true` iff every value of integer type `Src` is provably and portably
+/// representable by integer type `Dst` (with matching lane shape).
+///
+/// Target-independent portability rule for `isize`/`usize`:
+/// - Unrestricted (or wrap-bounded) `usize`/`isize` never converts via `From` into any fixed-width
+///   integer `<= 64` bits (`u64`, `i64`, `u32`, ...); use `.tryInto(...)` instead.
+/// - Unrestricted `usize`/`isize` converts via `From` into strictly wider fixed-width integers
+///   (`> 64` bits, e.g. `u128`, `i128`) when signedness permits.
+/// - Contiguous `within`-bounded `usize`/`isize` (e.g. `usize within 0..=255 -> u8`) uses its
+///   explicit constant bounds and proves lossless portably.
+/// - Fixed-width integers convert via `From` into unrestricted `usize`/`isize` only when they fit
+///   on every >= 16-bit target (`u8`/`u16 -> usize`, `i8`/`i16`/`u8 -> isize`).
+@private(file)
+LosslessInt :: fn($Src: type, $Dst: type) -> bool {
+    #if !Integer(Src) || !Integer(Dst) {
+        return false
+    } else {
+        if Src == Dst {
+            return false
+        }
+        sSpec := intSpec(Src)
+        dSpec := intSpec(Dst)
+        if sSpec.lanes != dSpec.lanes || !(sSpec.scalable == dSpec.scalable) {
+            return false
+        }
+        // 1. Target-dependent source (`usize`, `isize`, `NonZero(usize)`, `NonZero(isize)`):
+        if hasUnboundedIndex(Src) {
+            if Base(Dst) == Base(Src) {
+                return Dst == Base(Src)
+            }
+            if isIndexInt(Dst) || Dst != Base(Dst) {
+                return false
+            }
+            if Base(Src) == usize {
+                return dSpec.bits > 64
+            }
+            return dSpec.signed && dSpec.bits > 64
+        }
+        // 2. Target-dependent destination (`usize`, `isize`, `NonZero(usize)`, `NonZero(isize)`):
+        if hasUnboundedIndex(Dst) {
+            if Dst != Base(Dst) {
+                // Wrapping index destination (e.g. `NonZero(usize)`): require `Src` inside portable 16-bit non-zero range.
+                #if intSpec(Src).lanes == 1 && !intSpec(Src).scalable {
+                    if Base(Dst) == usize {
+                        return intSubset(Src, NonZero(u16))
+                    }
+                    return intSubset(Src, NonZero(i16))
+                }
+                return false
+            }
+            if Src == Base(Src) {
+                if Base(Dst) == usize {
+                    return !sSpec.signed && sSpec.bits <= 16
+                }
+                return (sSpec.signed && sSpec.bits <= 16) || (!sSpec.signed && sSpec.bits < 16)
+            }
+            #if intSpec(Src).lanes == 1 && !intSpec(Src).scalable {
+                if Base(Dst) == usize {
+                    return intSubset(Src, u16)
+                }
+                return intSubset(Src, i16)
+            }
+            return false
+        }
+        // 3. Fixed-width (or contiguous `within`-bounded) source and destination:
+        if Src == Base(Src) && Dst == Base(Dst) {
+            if sSpec.signed && dSpec.signed {
+                return sSpec.bits <= dSpec.bits
+            }
+            if !sSpec.signed && !dSpec.signed {
+                return sSpec.bits <= dSpec.bits
+            }
+            if !sSpec.signed && dSpec.signed {
+                return sSpec.bits < dSpec.bits
+            }
+            return false
+        }
+        #if intSpec(Src).lanes == 1 && !intSpec(Src).scalable &&
+            intSpec(Dst).lanes == 1 && !intSpec(Dst).scalable {
+            return intSubset(Src, Dst)
+        }
+        return false
+    }
+}
+
+/// Compile-time predicate: `true` iff floating-point type `Src` widens losslessly into `Dst`
+/// (`f16 -> f32 -> f64 -> f128` and `bf16 -> f32 -> f64 -> f128`; never `f16 <-> bf16`).
+@private(file)
+LosslessFloat :: fn($Src: type, $Dst: type) -> bool {
+    #if !Floating(Src) || !Floating(Dst) {
+        return false
+    } else {
+        if Src == Dst {
+            return false
+        }
+        sSpec := floatSpec(Src)
+        dSpec := floatSpec(Dst)
+        if sSpec.lanes != dSpec.lanes || !(sSpec.scalable == dSpec.scalable) {
+            return false
+        }
+        sf := sSpec.format
+        df := dSpec.format
+        if sf == .f16 || sf == .bf16 {
+            return df == .f32 || df == .f64 || df == .f128
+        }
+        if sf == .f32 {
+            return df == .f64 || df == .f128
+        }
+        if sf == .f64 {
+            return df == .f128
+        }
+        return false
+    }
+}
+
+/// Compile-time predicate: `true` iff every value of integer type `Src` is represented *exactly*
+/// (zero rounding) by floating-point type `Dst` with matching lane shape.
+@private(file)
+LosslessIntToFloat :: fn($Src: type, $Dst: type) -> bool {
+    #if !Integer(Src) || !Floating(Dst) {
+        return false
+    } else {
+        sSpec := intSpec(Src)
+        dSpec := floatSpec(Dst)
+        if sSpec.lanes != dSpec.lanes || !(sSpec.scalable == dSpec.scalable) {
+            return false
+        }
+        sig := floatSigBits(Dst)
+        if hasUnboundedIndex(Src) {
+            return sig > 64
+        }
+        if Src == Base(Src) {
+            if sSpec.signed {
+                return sSpec.bits <= sig + 1
+            }
+            return sSpec.bits <= sig
+        }
+        #if intSpec(Src).lanes == 1 && !intSpec(Src).scalable {
+            return intFitsFloat(Src, sig)
+        }
+        return false
+    }
+}
+
+/// Compile-time predicate: `true` iff `Src` converts provably losslessly into numeric type `Dst`.
+@private(file)
+LosslessNumeric :: fn($Src: type, $Dst: type) -> bool =
+    LosslessInt(Src, Dst) || LosslessFloat(Src, Dst) || LosslessIntToFloat(Src, Dst)
+
+/// Compile-time predicate: `true` iff scalar integer `Src` needs a runtime range check to convert
+/// into scalar integer `Dst`, and the two types share at least one representable value.
+@private(file)
+FallibleInt :: fn($Src: type, $Dst: type) -> bool {
+    #if !Integer(Src) || !Integer(Dst) {
+        return false
+    } else {
+        if Src == Dst {
+            return false
+        }
+        sSpec := intSpec(Src)
+        dSpec := intSpec(Dst)
+        if sSpec.lanes != 1 || sSpec.scalable || dSpec.lanes != 1 || dSpec.scalable {
+            return false
+        }
+        if LosslessInt(Src, Dst) {
+            return false
+        }
+        #if intSpec(Src).lanes == 1 && !intSpec(Src).scalable &&
+            intSpec(Dst).lanes == 1 && !intSpec(Dst).scalable {
+            return intOverlaps(Src, Dst)
+        }
+        return false
+    }
+}
+
+// ---- Lossless numeric `From` (integers, `within`, `NonZero`, floats, and SIMD vectors) ----
+
+@private(file)
+@inline
+rawIntToFloat :: fn(v: $F, $D: type) -> D where Integer(F) && Floating(D) {
+    #if Signed(F) {
+        return #ir(!Src = F, !Dst = D) {
+            %r = arith.sitofp %v : Src to Dst
+            scf.yield %r : Dst
+        }
+    } else {
+        return #ir(!Src = F, !Dst = D) {
+            %r = arith.uitofp %v : Src to Dst
+            scf.yield %r : Dst
+        }
+    }
+}
+
+extend $Dst: From(_) where Integer(Dst) || Floating(Dst) {
+    /// Converts `value` losslessly into `Dst` (compile-time proven, zero runtime checks).
+    @inline
+    from :: fn(value: move $Src) -> Dst where LosslessNumeric(Src, Dst) {
+        #if Integer(Src) && Integer(Dst) {
+            #if intSpec(Src).lanes == 1 && !intSpec(Src).scalable {
+                v: Base(Src) = #if Src == Base(Src) { value } else { builtin.integer.baseValue(value) }
+                base: Base(Dst) = #if Base(Src) == Base(Dst) { v } else { v.to(Base(Dst)) }
+                #if Dst == Base(Dst) {
+                    return base
+                } else {
+                    return builtin.integer.assume(Dst, base)
+                }
+            } else #if intSpec(Dst).bits > intSpec(Src).bits {
+                #if Signed(Src) {
+                    return #ir(!F = Base(Src), !D = Base(Dst)) {
+                        %r = arith.extsi %value : F to D
+                        scf.yield %r : D
+                    }
+                } else {
+                    return #ir(!F = Base(Src), !D = Base(Dst)) {
+                        %r = arith.extui %value : F to D
+                        scf.yield %r : D
+                    }
+                }
+            } else {
+                return #ir(!F = Base(Src), !D = Base(Dst)) {
+                    %r = arith.trunci %value : F to D
+                    scf.yield %r : D
+                }
+            }
+        } else #if Floating(Src) && Floating(Dst) {
+            return #ir(!F = Src, !D = Dst) {
+                %r = arith.extf %value : F to D
+                scf.yield %r : D
+            }
+        } else {
+            v: Base(Src) = #if Src == Base(Src) { value } else { builtin.integer.baseValue(value) }
+            return rawIntToFloat(v, Dst)
+        }
+    }
+}
+
+// ---- Fallible scalar integer `TryFrom` (all widths `1..=65535`, `within`, `NonZero`, and `isize`/`usize`) ----
+
+extend $Dst: TryFrom(_) where Integer(Dst) && intSpec(Dst).lanes == 1 && !intSpec(Dst).scalable {
+    /// Attempts a value-preserving conversion from scalar integer `value` into `Dst`.
+    ///
+    /// Uses an exact round-trip check (`to(Base(Dst)).to(Base(Src)) == v` plus sign guard when
+    /// signedness differs) so it is accurate for arbitrary bit widths up to `65535` bits without
+    /// relying on 128-bit bound constants, followed by `within` range verification when needed.
+    @inline
+    tryFrom :: fn(value: move $Src) -> Result(Dst, RangeError) where FallibleInt(Src, Dst) {
+        v: Base(Src) = #if Src == Base(Src) { value } else { builtin.integer.baseValue(value) }
+        base: Base(Dst) = v.to(Base(Dst))
+        fits: bool = #if Signed(Src) {
+            #if Signed(Dst) {
+                #if intSpec(Src).bits > intSpec(Dst).bits {
+                    base.to(Base(Src)) == v
+                } else {
+                    true
+                }
+            } else {
+                // Signed Src -> Unsigned Dst
+                #if intSpec(Src).bits - 1 > intSpec(Dst).bits {
+                    v >= 0 && base.to(Base(Src)) == v
+                } else {
+                    v >= 0
+                }
+            }
+        } else {
+            #if Signed(Dst) {
+                // Unsigned Src -> Signed Dst
+                #if intSpec(Src).bits >= intSpec(Dst).bits {
+                    base >= 0 && base.to(Base(Src)) == v
+                } else {
+                    true
+                }
+            } else {
+                // Unsigned Src -> Unsigned Dst
+                #if intSpec(Src).bits > intSpec(Dst).bits {
+                    base.to(Base(Src)) == v
+                } else {
+                    true
+                }
+            }
+        }
+        if !fits {
+            return .err(RangeError.{})
+        }
+        #if Dst == Base(Dst) {
+            return .ok(base)
+        } else {
+            if builtin.integer.holds(Dst, base) {
+                res: Dst = builtin.integer.assume(Dst, base)
+                return .ok(res)
+            }
+            return .err(RangeError.{})
+        }
+    }
+}

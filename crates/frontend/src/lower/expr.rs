@@ -160,6 +160,12 @@ impl<'a> FnCx<'a> {
                     let cty = self.concrete(node.ty);
                     self.ensure_const_enum_scratches(lw, b, node.at, cty, v)?;
                 }
+                Kind::Param(i) => {
+                    if let Some((_, v)) = self.inst.const_binders.iter().find(|&&(idx, _)| idx == *i) {
+                        let cty = self.concrete(node.ty);
+                        self.ensure_const_enum_scratches(lw, b, node.at, cty, v)?;
+                    }
+                }
                 Kind::Payload { value, .. } => {
                     let ety = self.concrete(core.node(*value).ty);
                     self.ensure_enum_scratch(lw, b, node.at, ety)?;
@@ -323,12 +329,16 @@ impl<'a> FnCx<'a> {
             }
             Kind::Fold(n) => {
                 let ty = self.concrete(ty);
-                let v = self.fold_value(*n)?;
+                let v = self.fold_value_or_wait(lw, *n)?;
                 self.constant(lw, b, at, ty, &v)
             }
             Kind::Bytes(bytes) => self.bytes(lw, b, at, bytes).map(Some),
             Kind::Local(l) => Ok(self.read(b, *l)),
             Kind::Param(i) => {
+                if let Some((_, val)) = self.inst.const_binders.iter().find(|&&(idx, _)| idx == *i) {
+                    let ty = self.concrete(ty);
+                    return self.constant(lw, b, at, ty, val);
+                }
                 let v = self.params.get(*i as usize).copied().flatten();
                 match v {
                     Some(ptr) if self.param_by_ptr(*i) => {
@@ -1093,7 +1103,12 @@ impl<'a> FnCx<'a> {
                 let target_ty = self.fold_type(*ty_node)?;
                 let layout = crate::types::layout::Sizer::eager(self.s, self.stages)
                     .type_layout(target_ty)
-                    .map_err(|_| self.not_yet(at, "layout of an unsized type"))?;
+                    .map_err(|e| match e {
+                        crate::types::layout::SizeStop::Unsized(crate::types::layout::Unsized::Scalable, _) => {
+                            self.not_yet(at, "compile-time size/align of a scalable SIMD type (use `V.byteSize()` at runtime or `Simd(T, .fixed(N))`)")
+                        }
+                        _ => self.not_yet(at, "layout of an unsized type"),
+                    })?;
                 let Some(ir) = self.ir(lw, at, ty)? else {
                     return Ok(None);
                 };
@@ -1208,7 +1223,7 @@ impl<'a> FnCx<'a> {
                 .unwrap_or(Value::POISON);
             return Ok((Template::new().value(Spec::Str), smallvec::smallvec![ptr, len]));
         }
-        let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false });
+        let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false, scalable: false });
         let ptr = self.call_slice_accessor(lw, b, at, self.s.well_known.slice_as_ptr, u8_ty, b.ptr(), slice_val)?;
         let len = self.call_slice_accessor(lw, b, at, self.s.well_known.slice_len, u8_ty, b.index(), slice_val)?;
         Ok((Template::new().value(Spec::Str), smallvec::smallvec![ptr, len]))
@@ -1230,8 +1245,8 @@ impl<'a> FnCx<'a> {
             return Ok(Some((spec, false, smallvec::smallvec![val])));
         }
         match self.s.types.get(ty).clone() {
-            Type::Mask { lanes: 1 } => Ok(Some((Spec::Default, false, smallvec::smallvec![val]))),
-            Type::Float { lanes: 1, format } if !matches!(format, crate::types::ty::FloatFormat::F128) => {
+            Type::Mask { lanes: 1, scalable: false } => Ok(Some((Spec::Default, false, smallvec::smallvec![val]))),
+            Type::Float { lanes: 1, format, scalable: false } if !matches!(format, crate::types::ty::FloatFormat::F128) => {
                 Ok(Some((Spec::Default, false, smallvec::smallvec![val])))
             }
             Type::Ptr { .. } => Ok(Some((Spec::Hex, false, smallvec::smallvec![val]))),
@@ -1242,7 +1257,7 @@ impl<'a> FnCx<'a> {
                 let is_u8_slice = Some(entity) == self.s.well_known.slice
                     && matches!(
                         args.first(),
-                        Some(CtValue::Type(elem)) if matches!(self.s.types.get(*elem), Type::Int { bits: 8, lanes: 1, signed: false })
+                        Some(CtValue::Type(elem)) if matches!(self.s.types.get(*elem), Type::Int { bits: 8, lanes: 1, signed: false, scalable: false })
                     );
                 let is_str = self
                     .s
@@ -1265,7 +1280,7 @@ impl<'a> FnCx<'a> {
                     } else {
                         return Ok(None);
                     };
-                    let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false });
+                    let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false, scalable: false });
                     let ptr = self.call_slice_accessor(lw, b, at, self.s.well_known.slice_as_ptr, u8_ty, b.ptr(), slice_val)?;
                     let len = self.call_slice_accessor(lw, b, at, self.s.well_known.slice_len, u8_ty, b.index(), slice_val)?;
                     return Ok(Some((Spec::Str, true, smallvec::smallvec![ptr, len])));
@@ -1300,7 +1315,7 @@ impl<'a> FnCx<'a> {
         let at = self.tree.token(n).expect("a literal's token");
         let ty = self.concrete(ty);
         let kind = match self.s.types.get(ty) {
-            Type::Float { format, lanes: 1 } => crate::lower::types::float_kind(*format),
+            Type::Float { format, lanes: 1, scalable: false } => crate::lower::types::float_kind(*format),
             _ => return Err(self.not_yet(n, "a float literal of a type that is no float")),
         };
         let r = self.tokens.value_store.get_real(&self.tokens.get_real_literal(at));
@@ -1381,12 +1396,25 @@ impl<'a> FnCx<'a> {
             && let Some(Header::Extension { target, binders: eb, .. }) = self.s.entities.header(x)
             && !eb.is_empty()
         {
-            let receiver = args.first().and_then(|a| self.arg_ty(a));
+            let has_self = h.params.first().is_some_and(|p| p.name == self.s.common.self_);
             let mut binds: SmallVec<[Option<CtValue>; 2]> = SmallVec::from_elem(None, eb.len());
-            if let Some(r) = receiver {
+            if has_self && let Some(r) = args.first().and_then(|a| self.arg_ty(a)) {
                 crate::types::subst::unify(self.s, *target, r, x, &mut binds);
             }
-            // Static generic extension methods (`Box.empty()`, `Box(i32).empty()`, `Box.of(42)`):
+            // Static generic extension call (`u8x16.splat(x)`, `Mask(16).prefix(n)`, `NonZero(u32).holds(x)`):
+            // fold the explicit static receiver type before falling back to params / return type.
+            if !has_self
+                && binds.iter().any(Option::is_none)
+                && self.tree.kind(at) == K::Call
+                && self.tree.kind(self.tree.child(at, 0)) == K::Member
+            {
+                let base = self.tree.child(self.tree.child(at, 0), 0);
+                if let Ok(CtValue::Type(static_ty)) = self.fold_value(base) {
+                    let static_ty = self.concrete(static_ty);
+                    crate::types::subst::unify(self.s, *target, static_ty, x, &mut binds);
+                }
+            }
+            // Static generic extension methods (`Box.empty()`, `Box.of(42)`):
             // unify extension binders from arguments and/or the call's concrete return type.
             if binds.iter().any(Option::is_none) {
                 for (p, a) in h.params.iter().zip(args) {
@@ -1402,18 +1430,6 @@ impl<'a> FnCx<'a> {
                 }
                 if binds.iter().any(Option::is_none) {
                     crate::types::subst::unify(self.s, *target, res_actual, x, &mut binds);
-                }
-                // Static generic extension call whose return type doesn't mention all extension params
-                // (e.g. `NonZero(u32).holds(x) -> bool` or `Self.holds(x)`): fold the static receiver type.
-                if binds.iter().any(Option::is_none)
-                    && self.tree.kind(at) == K::Call
-                    && self.tree.kind(self.tree.child(at, 0)) == K::Member
-                {
-                    let base = self.tree.child(self.tree.child(at, 0), 0);
-                    if let Ok(CtValue::Type(static_ty)) = self.fold_value(base) {
-                        let static_ty = self.concrete(static_ty);
-                        crate::types::subst::unify(self.s, *target, static_ty, x, &mut binds);
-                    }
                 }
             }
             match binds.into_iter().collect::<Option<Box<[CtValue]>>>() {
@@ -1442,6 +1458,87 @@ impl<'a> FnCx<'a> {
                     // `$U: type`: the type the argument names is the instance's
                     Arg::Type(n) => {
                         binders[i] = Some(self.fold_type(*n)?);
+                        generic = true;
+                    }
+                    // `$n: usize` / `$e: E` / `$$n: usize`: fold the compile-time value argument into `const_binders`.
+                    Arg::Const { node, ty } => {
+                        let resolved_ty = self.resolve_dep_pattern(f, h, &ext, *ty, &binders);
+                        let expected = (resolved_ty != self.s.types.type_type()
+                            && !self.s.types.has_param(resolved_ty))
+                            .then_some(resolved_ty);
+                        let val = self.fold_value_expected_or_wait(lw, *node, expected)?;
+                        consts.push((i as u16, val));
+                        generic = true;
+                    }
+                    // Omitted `$` / `$$` compile-time parameter: resolve its default type or value into `binders` / `const_binders`.
+                    Arg::DefaultConst(param_idx) => {
+                        let dp = &h.params[*param_idx as usize];
+                        let type_ty = self.s.types.type_type();
+                        let def_file = dp.default_file.unwrap_or_else(|| self.s.entities.get(f).file);
+                        let mut def_env = crate::comptime::fold::Env::new(def_file);
+                        for (j, prev) in h.params.iter().enumerate().take(*param_idx as usize) {
+                            if let Some(Some(t)) = binders.get(j) {
+                                def_env.bind(prev.name, CtValue::Type(*t));
+                            } else if let Some((_, v)) = consts.iter().find(|&&(idx, _)| idx == j as u16) {
+                                def_env.bind(prev.name, v.clone());
+                            }
+                        }
+                        if dp.ty == type_ty {
+                            let ty = if let Some(crate::comptime::value::CtDefault::Value(v)) = dp.default_val.as_ref()
+                                && let CtValue::Type(t) = **v
+                            {
+                                t
+                            } else if let Some(dnode) = dp.default {
+                                let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+                                folder.ty(&def_env, dnode).map_err(|_| {
+                                    self.not_yet(at, &format!("a default compile-time type (parameter {param_idx})"))
+                                })?
+                            } else {
+                                return Err(self.not_yet(at, &format!("a default compile-time type (parameter {param_idx})")));
+                            };
+                            binders[i] = Some(ty);
+                        } else {
+                            let resolved_ty = self.resolve_dep_pattern(f, h, &ext, dp.ty, &binders);
+                            let expected = (!self.s.types.has_param(resolved_ty)).then_some(resolved_ty);
+                            let val = if let Some(crate::comptime::value::CtDefault::Value(v)) = dp.default_val.as_ref() {
+                                if let CtValue::Member(mname) = **v
+                                    && let Some(exp) = expected
+                                    && let Type::Nominal { entity, .. } = *self.s.types.get(exp)
+                                {
+                                    let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+                                    folder
+                                        .variant(&def_env, at, entity, mname)
+                                        .ok()
+                                        .flatten()
+                                        .unwrap_or_else(|| (**v).clone())
+                                } else {
+                                    (**v).clone()
+                                }
+                            } else if let Some(dnode) = dp.default {
+                                let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+                                match folder.fold_expected(&def_env, dnode, expected) {
+                                    Ok(v) => v,
+                                    Err(crate::comptime::fold::Stop::Wait(key)) => {
+                                        if !lw.need.contains(&key) {
+                                            lw.need.push(key);
+                                        }
+                                        return Err(format!("waits on {key:?}"));
+                                    }
+                                    Err(_) => {
+                                        return Err(self.not_yet(
+                                            at,
+                                            &format!("a default compile-time value (parameter {param_idx})"),
+                                        ));
+                                    }
+                                }
+                            } else {
+                                return Err(self.not_yet(
+                                    at,
+                                    &format!("a default compile-time value (parameter {param_idx})"),
+                                ));
+                            };
+                            consts.push((i as u16, val));
+                        }
                         generic = true;
                     }
                 }
@@ -1510,7 +1607,7 @@ impl<'a> FnCx<'a> {
                         values.push(self.place_ptr(lw, b, source, at, p)?);
                     }
                 }
-                Arg::Type(_) => {}
+                Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) => {}
             }
         }
         self.locate_core(b, source, id, at);
@@ -1711,7 +1808,7 @@ impl<'a> FnCx<'a> {
         };
         // `Slice(u8)`: constructed via `@compiler(Slice.fromRaw)` so `Slice`'s fields stay encapsulated in `core/slice.dk`
         let slice_entity = self.s.well_known.slice.ok_or_else(|| self.not_yet(n, "a string without `@compiler(Slice.fromRaw)`"))?;
-        let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false });
+        let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false, scalable: false });
         let slice = self.s.types.intern(Type::Nominal { entity: slice_entity, args: Box::new([CtValue::Type(u8_ty)]) });
         let slice_ir = self.ir(lw, n, slice)?.ok_or_else(|| self.not_yet(n, "a slice of no run-time value"))?;
         let ptr = b.ptr();
@@ -2054,7 +2151,7 @@ impl<'a> FnCx<'a> {
                 }
                 Some(ty)
             }
-            Arg::Type(_) => None,
+            Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) => None,
         }
     }
 
@@ -2956,7 +3053,7 @@ impl<'a> FnCx<'a> {
                             env_vals.push(v);
                         }
                     }
-                    Arg::Type(_) => {}
+                    Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) => {}
                 }
             }
             if env_vals.is_empty() {
@@ -3023,7 +3120,7 @@ impl<'a> FnCx<'a> {
                             env_vals.push(v);
                         }
                     }
-                    Arg::Type(_) => {}
+                    Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) => {}
                 }
             }
             if env_vals.is_empty() {
@@ -3366,7 +3463,7 @@ impl<'a> FnCx<'a> {
     fn scalar_int_info(&self, ty: TypeId) -> Option<(u32, bool)> {
         let ty = self.concrete(ty);
         match self.s.types.get(ty) {
-            Type::Int { signed, bits, lanes: 1 } => Some((u32::from(*bits), *signed)),
+            Type::Int { signed, bits, lanes: 1, scalable: false } => Some((u32::from(*bits), *signed)),
             Type::Index { signed } => Some((self.s.rules.pointer_width, *signed)),
             Type::Within { base, .. } => self.scalar_int_info(*base),
             _ => None,
@@ -3656,27 +3753,27 @@ impl<'a> FnCx<'a> {
         use crate::types::ty::FloatFormat;
         let ty = self.s.types.get(elem_ty);
         match (ty, &self.core.node(e_id).kind) {
-            (Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }, Kind::Int(v))
-            | (Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }, Kind::Const(CtValue::Int(v))) => {
+            (Type::Int { lanes: 1, scalable: false, .. } | Type::Index { .. } | Type::Within { .. }, Kind::Int(v))
+            | (Type::Int { lanes: 1, scalable: false, .. } | Type::Index { .. } | Type::Within { .. }, Kind::Const(CtValue::Int(v))) => {
                 Some(*v as u128)
             }
-            (Type::Mask { lanes: 1 }, Kind::Bool(v))
-            | (Type::Mask { lanes: 1 }, Kind::Const(CtValue::Bool(v)))
+            (Type::Mask { lanes: 1, scalable: false }, Kind::Bool(v))
+            | (Type::Mask { lanes: 1, scalable: false }, Kind::Const(CtValue::Bool(v)))
                 if elem_size == 1 =>
             {
                 Some(u128::from(*v))
             }
-            (Type::Float { format: FloatFormat::F32, lanes: 1 }, Kind::Const(CtValue::Float(bits)))
+            (Type::Float { format: FloatFormat::F32, lanes: 1, scalable: false }, Kind::Const(CtValue::Float(bits)))
                 if elem_size == 4 =>
             {
                 Some(u128::from((f64::from_bits(*bits) as f32).to_bits()))
             }
-            (Type::Float { format: FloatFormat::F64, lanes: 1 }, Kind::Const(CtValue::Float(bits)))
+            (Type::Float { format: FloatFormat::F64, lanes: 1, scalable: false }, Kind::Const(CtValue::Float(bits)))
                 if elem_size == 8 =>
             {
                 Some(u128::from(*bits))
             }
-            (Type::Float { format: format @ (FloatFormat::F32 | FloatFormat::F64), lanes: 1 }, Kind::Real(n)) => {
+            (Type::Float { format: format @ (FloatFormat::F32 | FloatFormat::F64), lanes: 1, scalable: false }, Kind::Real(n)) => {
                 let at = self.tree.token(*n)?;
                 let kind = crate::lower::types::float_kind(*format);
                 let r = self.tokens.value_store.get_real(&self.tokens.get_real_literal(at));

@@ -26,10 +26,10 @@ isize :: builtin.index.make(.signed)
 usize :: builtin.index.make(.unsigned)
 
 /// Builds a signed integer scalar or SIMD vector type with `N` bits per lane and `Lanes` lanes.
-SInt :: fn($N: usize, $Lanes: usize = 1) -> type = builtin.integer.make(N, Lanes, .signed)
+SInt :: fn($N: usize, $Lanes: usize = 1, $Scalable: bool = false) -> type = builtin.integer.make(N, Lanes, .signed, Scalable)
 
 /// Builds an unsigned integer scalar or SIMD vector type with `N` bits per lane and `Lanes` lanes.
-UInt :: fn($N: usize, $Lanes: usize = 1) -> type = builtin.integer.make(N, Lanes, .unsigned)
+UInt :: fn($N: usize, $Lanes: usize = 1, $Scalable: bool = false) -> type = builtin.integer.make(N, Lanes, .unsigned, Scalable)
 
 /// Arbitrary-width signed scalar integer (`i1`, `i3`, `i24`, `i1024`, ..., `i65535`).
 signedInt :: fn.ident("i", $bits: usize) -> type where bits >= 1 && bits <= 65535 = SInt(bits)
@@ -61,11 +61,13 @@ defaultIntType :: fn($bits: usize, $signed: bool) -> type {
 /// Compile-time descriptor returned by [`intSpec`] for an integer type.
 IntSpec :: struct {
     /// `true` for signed integers, `false` for unsigned.
-    @compiler(Spec.signed) signed: bool,
+    @compiler(Spec.signed)   signed: bool,
     /// Bit width of each lane.
-    @compiler(Spec.bits)   bits: usize,
-    /// Number of SIMD lanes (`1` for scalars).
-    @compiler(Spec.lanes)  lanes: usize,
+    @compiler(Spec.bits)     bits: usize,
+    /// Number of SIMD lanes (`1` for scalars, or min lanes when `scalable` is `true`).
+    @compiler(Spec.lanes)    lanes: usize,
+    /// `true` for scalable SIMD vectors (`vector<[lanes]xT>`), `false` for scalars and fixed vectors.
+    @compiler(Spec.scalable) scalable: bool,
 }
 
 /// Returns the compile-time [`IntSpec`] describing integer type [`T`].
@@ -84,7 +86,7 @@ Unsigned :: fn(T: type) -> bool = Integer(T) && !intSpec(T).signed
 /// Restricted integer type holding every value of `T` except `0`.
 ///
 /// Leaves bit pattern `0` free as a niche for packed `Option(NonZero(T))`.
-NonZero :: fn($T: Integer) -> type = T within 1 ..= T.MAX
+NonZero :: fn($T: Integer) -> type = T within 1 ..= ~0
 
 /// Returns the inclusive lower bound of values representable by integer type `T`.
 ///
@@ -103,7 +105,7 @@ UnsignedOf :: fn($T: Integer) -> type {
     #if Base(T) == isize || Base(T) == usize {
         return usize
     } else {
-        return UInt(intSpec(T).bits, intSpec(T).lanes)
+        return UInt(intSpec(T).bits, intSpec(T).lanes, intSpec(T).scalable)
     }
 }
 
@@ -358,7 +360,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
     }
 }
 
-extend $T where Integer(T) && intSpec(T).lanes > 1 {
+extend $T where Integer(T) && (intSpec(T).lanes > 1 || intSpec(T).scalable) {
     /// Counts the number of trailing zero bits in each SIMD lane (returns bit width if zero).
     @inline
     trailingZeros :: fn(self) -> Base(T) {
@@ -617,7 +619,7 @@ extend $T where Signed(T) {
     /// ```
     @inline
     abs :: fn(self) -> Base(T) {
-        #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+        #if (info().isDebug() || info().isTest()) && info().safetyChecks && intSpec(T).lanes == 1 && !intSpec(T).scalable {
             return #ir(!U = Base(T), %bm1 = (intSpec(T).bits - 1).wrapTo(Base(T))) {
                 %one = arith.constant 1 : U
                 %min = arith.shli %one, %bm1 : U
@@ -1682,7 +1684,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 /// ```
 @inline
 + :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+    #if (info().isDebug() || info().isTest()) && info().safetyChecks && intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
         #if intSpec(a.Type).bits <= 128 {
             return #ir(!T = Base(a.Type), %t = true) {
                 %p = llvm.intr.uadd.with.overflow %a, %b : T
@@ -1727,7 +1729,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 /// ```
 @inline
 + :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+    #if (info().isDebug() || info().isTest()) && info().safetyChecks && intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
         #if intSpec(a.Type).bits <= 128 {
             return #ir(!T = Base(a.Type), %t = true) {
                 %p = llvm.intr.sadd.with.overflow %a, %b : T
@@ -1759,7 +1761,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 /// Checked unsigned integer subtraction; traps on underflow in debug/test builds.
 @inline
 - :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+    #if (info().isDebug() || info().isTest()) && info().safetyChecks && intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
         #if intSpec(a.Type).bits <= 128 {
             return #ir(!T = Base(a.Type), %t = true) {
                 %p = llvm.intr.usub.with.overflow %a, %b : T
@@ -1791,7 +1793,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 /// Checked signed integer subtraction; traps on overflow in debug/test builds.
 @inline
 - :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+    #if (info().isDebug() || info().isTest()) && info().safetyChecks && intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
         #if intSpec(a.Type).bits <= 128 {
             return #ir(!T = Base(a.Type), %t = true) {
                 %p = llvm.intr.ssub.with.overflow %a, %b : T
@@ -1823,7 +1825,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 /// Checked unsigned integer multiplication; traps on overflow in debug/test builds.
 @inline
 * :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+    #if (info().isDebug() || info().isTest()) && info().safetyChecks && intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
         #if intSpec(a.Type).bits <= 128 {
             return #ir(!T = Base(a.Type), %t = true) {
                 %p = llvm.intr.umul.with.overflow %a, %b : T
@@ -1855,7 +1857,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 /// Checked signed integer multiplication; traps on overflow in debug/test builds.
 @inline
 * :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+    #if (info().isDebug() || info().isTest()) && info().safetyChecks && intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
         #if intSpec(a.Type).bits <= 128 {
             return #ir(!T = Base(a.Type), %t = true) {
                 %p = llvm.intr.smul.with.overflow %a, %b : T
@@ -1999,7 +2001,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 /// Checked unsigned integer division; traps on division by zero in debug/test builds.
 @inline
 / :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+    #if (info().isDebug() || info().isTest()) && info().safetyChecks && intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
         #if intSpec(a.Type).bits <= 128 {
             return #ir(!T = Base(a.Type)) {
                 %zero = arith.constant 0 : T
@@ -2028,7 +2030,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 /// Checked signed integer division; traps on zero or `MIN / -1` in debug/test builds.
 @inline
 / :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+    #if (info().isDebug() || info().isTest()) && info().safetyChecks && intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
         #if intSpec(a.Type).bits <= 128 {
             return #ir(!T = Base(a.Type), %bm1 = (intSpec(a.Type).bits - 1).wrapTo(Base(a.Type)), %t = true) {
                 %zero = arith.constant 0 : T
@@ -2073,7 +2075,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 /// Checked unsigned integer remainder; traps on division by zero in debug/test builds.
 @inline
 % :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+    #if (info().isDebug() || info().isTest()) && info().safetyChecks && intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
         #if intSpec(a.Type).bits <= 128 {
             return #ir(!T = Base(a.Type)) {
                 %zero = arith.constant 0 : T
@@ -2102,7 +2104,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 /// Checked signed integer remainder; traps on zero or `MIN % -1` in debug/test builds.
 @inline
 % :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+    #if (info().isDebug() || info().isTest()) && info().safetyChecks && intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
         #if intSpec(a.Type).bits <= 128 {
             return #ir(!T = Base(a.Type), %bm1 = (intSpec(a.Type).bits - 1).wrapTo(Base(a.Type)), %t = true) {
                 %zero = arith.constant 0 : T
@@ -2188,7 +2190,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 /// Checked unsigned left shift; traps if shift amount `>= bits` in debug/test builds.
 @inline
 << :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+    #if (info().isDebug() || info().isTest()) && info().safetyChecks && intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
         #if intSpec(a.Type).bits <= 128 {
             return #ir(!T = Base(a.Type), %bits = intSpec(a.Type).bits.wrapTo(Base(a.Type))) {
                 %ok = arith.cmpi ult, %b, %bits : T
@@ -2215,7 +2217,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 /// Checked signed left shift; traps if shift amount `>= bits` in debug/test builds.
 @inline
 << :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+    #if (info().isDebug() || info().isTest()) && info().safetyChecks && intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
         #if intSpec(a.Type).bits <= 128 {
             return #ir(!T = Base(a.Type), %bits = intSpec(a.Type).bits.wrapTo(Base(a.Type))) {
                 %ok = arith.cmpi ult, %b, %bits : T
@@ -2252,7 +2254,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 /// Checked logical right shift; traps if shift amount `>= bits` in debug/test builds.
 @inline
 >> :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+    #if (info().isDebug() || info().isTest()) && info().safetyChecks && intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
         #if intSpec(a.Type).bits <= 128 {
             return #ir(!T = Base(a.Type), %bits = intSpec(a.Type).bits.wrapTo(Base(a.Type))) {
                 %ok = arith.cmpi ult, %b, %bits : T
@@ -2279,7 +2281,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 /// Checked arithmetic right shift; traps if shift amount `>= bits` in debug/test builds.
 @inline
 >> :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
-    #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+    #if (info().isDebug() || info().isTest()) && info().safetyChecks && intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
         #if intSpec(a.Type).bits <= 128 {
             return #ir(!T = Base(a.Type), %bits = intSpec(a.Type).bits.wrapTo(Base(a.Type))) {
                 %ok = arith.cmpi ult, %b, %bits : T
@@ -2327,7 +2329,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Scalar integer equality comparison.
 @inline
-== :: fn.op(a: some Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
+== :: fn.op(a: some Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi eq, %a, %b : T
         scf.yield %r : i1
@@ -2336,7 +2338,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Scalar integer inequality comparison.
 @inline
-!= :: fn.op(a: some Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
+!= :: fn.op(a: some Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi ne, %a, %b : T
         scf.yield %r : i1
@@ -2345,7 +2347,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Scalar unsigned less-than comparison.
 @inline
-< :: fn.op(a: some Unsigned, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
+< :: fn.op(a: some Unsigned, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi ult, %a, %b : T
         scf.yield %r : i1
@@ -2354,7 +2356,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Scalar signed less-than comparison.
 @inline
-< :: fn.op(a: some Signed, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
+< :: fn.op(a: some Signed, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi slt, %a, %b : T
         scf.yield %r : i1
@@ -2363,7 +2365,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Scalar unsigned less-than-or-equal comparison.
 @inline
-<= :: fn.op(a: some Unsigned, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
+<= :: fn.op(a: some Unsigned, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi ule, %a, %b : T
         scf.yield %r : i1
@@ -2372,7 +2374,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Scalar signed less-than-or-equal comparison.
 @inline
-<= :: fn.op(a: some Signed, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
+<= :: fn.op(a: some Signed, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi sle, %a, %b : T
         scf.yield %r : i1
@@ -2381,7 +2383,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Scalar unsigned greater-than comparison.
 @inline
-> :: fn.op(a: some Unsigned, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
+> :: fn.op(a: some Unsigned, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi ugt, %a, %b : T
         scf.yield %r : i1
@@ -2390,7 +2392,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Scalar signed greater-than comparison.
 @inline
-> :: fn.op(a: some Signed, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
+> :: fn.op(a: some Signed, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi sgt, %a, %b : T
         scf.yield %r : i1
@@ -2399,7 +2401,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Scalar unsigned greater-than-or-equal comparison.
 @inline
->= :: fn.op(a: some Unsigned, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
+>= :: fn.op(a: some Unsigned, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi uge, %a, %b : T
         scf.yield %r : i1
@@ -2408,7 +2410,7 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Scalar signed greater-than-or-equal comparison.
 @inline
->= :: fn.op(a: some Signed, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
+>= :: fn.op(a: some Signed, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi sge, %a, %b : T
         scf.yield %r : i1
@@ -2419,8 +2421,8 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Lane-wise integer equality comparison returning a `Mask`.
 @inline
-.== :: fn.op(a: some Integer, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
+.== :: fn.op(a: some Integer, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable)) {
         %r = arith.cmpi eq, %a, %b : T
         scf.yield %r : M
     }
@@ -2428,8 +2430,8 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Lane-wise integer inequality comparison returning a `Mask`.
 @inline
-.!= :: fn.op(a: some Integer, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
+.!= :: fn.op(a: some Integer, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable)) {
         %r = arith.cmpi ne, %a, %b : T
         scf.yield %r : M
     }
@@ -2437,8 +2439,8 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Lane-wise unsigned less-than comparison returning a `Mask`.
 @inline
-.< :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
+.< :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable)) {
         %r = arith.cmpi ult, %a, %b : T
         scf.yield %r : M
     }
@@ -2446,8 +2448,8 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Lane-wise signed less-than comparison returning a `Mask`.
 @inline
-.< :: fn.op(a: some Signed, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
+.< :: fn.op(a: some Signed, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable)) {
         %r = arith.cmpi slt, %a, %b : T
         scf.yield %r : M
     }
@@ -2455,8 +2457,8 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Lane-wise unsigned less-than-or-equal comparison returning a `Mask`.
 @inline
-.<= :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
+.<= :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable)) {
         %r = arith.cmpi ule, %a, %b : T
         scf.yield %r : M
     }
@@ -2464,8 +2466,8 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Lane-wise signed less-than-or-equal comparison returning a `Mask`.
 @inline
-.<= :: fn.op(a: some Signed, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
+.<= :: fn.op(a: some Signed, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable)) {
         %r = arith.cmpi sle, %a, %b : T
         scf.yield %r : M
     }
@@ -2473,8 +2475,8 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Lane-wise unsigned greater-than comparison returning a `Mask`.
 @inline
-.> :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
+.> :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable)) {
         %r = arith.cmpi ugt, %a, %b : T
         scf.yield %r : M
     }
@@ -2482,8 +2484,8 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Lane-wise signed greater-than comparison returning a `Mask`.
 @inline
-.> :: fn.op(a: some Signed, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
+.> :: fn.op(a: some Signed, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable)) {
         %r = arith.cmpi sgt, %a, %b : T
         scf.yield %r : M
     }
@@ -2491,8 +2493,8 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Lane-wise unsigned greater-than-or-equal comparison returning a `Mask`.
 @inline
-.>= :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
+.>= :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable)) {
         %r = arith.cmpi uge, %a, %b : T
         scf.yield %r : M
     }
@@ -2500,8 +2502,8 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 
 /// Lane-wise signed greater-than-or-equal comparison returning a `Mask`.
 @inline
-.>= :: fn.op(a: some Signed, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
+.>= :: fn.op(a: some Signed, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes, intSpec(a.Type).scalable)) {
         %r = arith.cmpi sge, %a, %b : T
         scf.yield %r : M
     }

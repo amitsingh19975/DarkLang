@@ -123,7 +123,7 @@ pub fn vscale() -> usize {
 
 /// Whether scalable vectors run in streaming mode here (SME without SVE: Apple's), which native code enters with `smstart` around a function.
 pub fn streaming_sve() -> bool {
-    cfg!(all(target_os = "macos", target_arch = "aarch64")) && vscale() >= 1
+    cfg!(all(target_os = "macos", target_arch = "aarch64")) && vscale() > 1
 }
 
 /// The number of lanes of a vector type (a scalable one at `VSCALE`).

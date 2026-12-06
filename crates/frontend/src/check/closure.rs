@@ -147,14 +147,26 @@ impl<'a> Checker<'a> {
     }
 
     /// Settles any non-last soft expression statements in a block (or all statements when `include_last` is true).
-    fn settle_block_statements(&mut self, blk: NodeId, include_last: bool) -> Result<(), Visit> {
+    pub(super) fn settle_block_statements(&mut self, blk: NodeId, include_last: bool) -> Result<(), Visit> {
         let children: SmallVec<[NodeId; 8]> = self.tree.nodes(blk).collect();
         let count = if include_last { children.len() } else { children.len().saturating_sub(1) };
         for &child in children.iter().take(count) {
-            if self.side.state(child) == NodeState::Soft
-                && let Ok(v) = self.value(child)
-            {
-                self.settle(child, v)?;
+            if self.tree.kind(child) == K::Return {
+                continue;
+            }
+            match self.side.state(child) {
+                NodeState::Deferred | NodeState::Unvisited => return Err(Visit::Blocked),
+                NodeState::Soft => {
+                    let v = self.value(child)?;
+                    // An unevaluated `#if` / `comptime` statement in a generic body has no type until instantiated.
+                    if let Val::Opaque(o) = v
+                        && !self.walk.by_result.contains_key(&o)
+                    {
+                        continue;
+                    }
+                    self.settle(child, v)?;
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -280,6 +292,13 @@ impl<'a> Checker<'a> {
             return v;
         }
 
+        // If no written or expected return type has arrived yet, and the body returns only soft values that
+        // require an expected type (e.g. `.a`, `.b(x)`, `.{ ... }`, `if c { .a } else { .b }`), keep this
+        // callable `Soft` so an enclosing call / variable / return site can push its expected return type.
+        if given.is_none() && self.returns_need_expected_type(&ret_vals) {
+            return Visit::Soft;
+        }
+
         let r = if ret_vals.is_empty() {
             self.unit()
         } else {
@@ -300,6 +319,72 @@ impl<'a> Checker<'a> {
             }
         }
         Visit::Done(self.intern_closure_type(owner, tys, r))
+    }
+
+    /// True when `ret_vals` has no concrete (`Val::Typed`, non-never) return value and at least one soft value
+    /// that cannot settle on its own without an expected type (`.a`, `.b(x)`, `.{ ... }`, soft `if`/`match`, etc.).
+    fn returns_need_expected_type(&mut self, ret_vals: &[(NodeId, Option<Val>)]) -> bool {
+        let never = self.never();
+        let mut needs = false;
+        for &(_, v) in ret_vals {
+            match v {
+                Some(Val::Typed(t)) if t == never => {}
+                Some(Val::Typed(_)) | None => return false,
+                Some(Val::Member(_) | Val::Variant(_) | Val::Struct(_) | Val::KeyPath(_)) => {
+                    needs = true;
+                }
+                Some(Val::Branch(br)) => {
+                    let bodies = self.branch_bodies(br);
+                    let mut branch_has_typed = false;
+                    let mut branch_needs = false;
+                    for b in bodies {
+                        match self.branch_value(b) {
+                            Ok(Some(Val::Typed(t))) if t == never => {}
+                            Ok(Some(Val::Typed(_))) | Ok(None) => {
+                                branch_has_typed = true;
+                                break;
+                            }
+                            Ok(Some(Val::Member(_) | Val::Variant(_) | Val::Struct(_) | Val::KeyPath(_))) => {
+                                branch_needs = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if branch_has_typed {
+                        return false;
+                    }
+                    if branch_needs {
+                        needs = true;
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        needs
+    }
+
+    /// True when all parameter types of `inner` (`K::Fn` or `K::Closure`) are already concrete (`Done`),
+    /// meaning it is only `Soft` because its return expression needs an expected return type.
+    fn callable_params_known(&self, inner: NodeId) -> bool {
+        let t = self.tree;
+        match t.kind(inner) {
+            K::Fn => t
+                .nodes(t.child(inner, 1))
+                .filter(|&p| matches!(t.kind(p), K::Param | K::VariadicParam))
+                .all(|p| self.side.state(p) == NodeState::Done),
+            K::Closure => {
+                let params = t.child(inner, 1);
+                if t.kind(params) == K::None {
+                    self.walk
+                        .shorthand_blocks
+                        .get(&inner)
+                        .map_or(true, |sc| sc.params.is_some())
+                } else {
+                    t.nodes(params).all(|p| self.side.state(p) == NodeState::Done)
+                }
+            }
+            _ => false,
+        }
     }
 
     /// Explicit capture item `[move x, in y, &z, inout z, n = expr]` inside `{ [...] ... }`.
@@ -1354,6 +1439,16 @@ impl<'a> Checker<'a> {
             self.side.set(c, NodeState::Done, Some(fn_ty));
             return Ok(fn_ty);
         }
+        if self.callable_params_known(inner) {
+            self.walk.finished.push((inner, self.s.types.deferred()));
+            self.side.set(inner, NodeState::Deferred, None);
+            self.walk.deferred.push(inner);
+            if c != inner {
+                self.side.set(c, NodeState::Deferred, None);
+                self.walk.deferred.push(c);
+            }
+            return Err(Visit::Blocked);
+        }
         self.poison_closure(c);
         let help = "write their types: `{ |x: i32| x + 1 }`, or pass it where a function type is expected";
         self.problem(at, Problem::ClosureNeedsTypes.help(help))
@@ -1505,6 +1600,12 @@ impl<'a> Checker<'a> {
             return true;
         }
         for c in soft {
+            if self.callable_params_known(c) {
+                self.walk.finished.push((c, self.s.types.deferred()));
+                self.side.set(c, NodeState::Deferred, None);
+                self.walk.deferred.push(c);
+                continue;
+            }
             self.poison_closure(c);
             self.side.set(c, NodeState::Poison, None);
             // If immediately wrapped by `K::MoveClosure`, poison the wrapper too so it doesn't stay soft.

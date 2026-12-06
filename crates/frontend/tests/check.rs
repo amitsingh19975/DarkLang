@@ -2405,3 +2405,287 @@ checkDefaults :: fn(flag: bool) -> bool {
     let report = check_with_core(&[("main.dk", src)]);
     assert!(report.is_empty(), "expected defaultIntType test to check cleanly, got:\n{report}");
 }
+
+#[test]
+fn enum_inference_in_closures_generics_comptime_and_errors() {
+    let ok_src = r#"
+use core.base
+use core.option.{ Option }
+
+E :: enum { a, b };
+P :: enum { a, b(i32), c(E) };
+G :: enum($T: type) { none, some(T) };
+
+t1 :: fn() -> E { return .a };
+t2 :: fn() -> E = .a;
+p1 :: fn() -> P { return .b(42) };
+p2 :: fn() -> P = .b(42);
+p3 :: fn() -> P { return .c(.a) };
+g1 :: fn($T: type) -> G(T) { return .none };
+g2 :: fn($T: type, $x: T) -> G(T) { return .some(x) };
+ctLocal :: fn() -> E {
+    x: E = .a;
+    x = .b;
+    return x;
+};
+ctLocalP :: fn() -> P {
+    x: P = .b(9);
+    x = .c(.a);
+    return x;
+};
+ctMatch :: fn(n: i32) -> P = match n { 0 => .a, _ => .b(n) };
+
+C1 :: t1();
+C2 :: t2();
+C3 :: p1();
+C4 :: p2();
+C5 :: p3();
+C6 :: g1(i32);
+C7 :: g2(i32, 42);
+C8 :: ctLocal();
+C9 :: ctLocalP();
+C10 :: ctMatch(5);
+EQ1 :: if p1() == .b(42) { 1 } else { 0 };
+EQ2 :: if .b(42) == p1() { 1 } else { 0 };
+
+applyE :: fn(f: fn() -> E) -> E = f()
+applyP :: fn(f: fn() -> P) -> P = f()
+applyBoolE :: fn(f: fn(bool) -> E) -> E = f(true)
+id :: fn(x: $T) -> T = x
+takeOpt :: fn(x: Option($T)) -> i32 = 1
+
+useAll :: fn() -> i32 {
+    _ = C1
+    _ = C2
+    _ = C3
+    _ = C4
+    _ = C5
+    _ = C6
+    _ = C7
+    _ = C8
+    _ = C9
+    _ = C10
+    _ = EQ1
+    _ = EQ2
+    _ = applyE(fn() { return .a })
+    _ = applyE(fn() = .a)
+    _ = applyE({ .a })
+    _ = applyP(fn() { return .b(3) })
+    _ = applyP(fn() = .b(3))
+    _ = applyBoolE(fn(c: bool) = if c { .a } else { .b })
+    _ = applyBoolE(fn(c: bool) { if c { return .a }; return .b })
+    f: fn() -> E = fn() { return .a }
+    _ = f()
+    e: E = id(.a)
+    p: P = id(.b(5))
+    _ = e
+    _ = p
+    return takeOpt(.some(5i32))
+}
+"#;
+    let report = check_with_core(&[("main.dk", ok_src)]);
+    assert!(report.is_empty(), "expected enum inference cases to check cleanly, got:\n{report}");
+
+    let err_src = r#"
+use core.base
+
+E :: enum { a, b }
+
+badTail :: fn() -> E { .a }
+badIf :: fn(c: bool) -> E { if c { .a } else { .b } }
+badIfNoElse :: fn(c: bool) -> i32 {
+    if c { .a }
+    return 0
+}
+badClosure :: fn() -> i32 {
+    f := fn() { return .a }
+    _ = f()
+    return 0
+}
+badVariant :: fn() -> i32 {
+    x := .foo(1)
+    _ = x
+    return 0
+}
+"#;
+    let err_report = check_with_core(&[("main.dk", err_src)]);
+    assert_eq!(err_report.matches("E278").count(), 5, "expected 5 E278 errors:\n{err_report}");
+    assert!(err_report.contains(".foo(...) has no type to belong to"), "expected clean variant formatting:\n{err_report}");
+}
+
+#[test]
+fn local_constants_comptime_value_args_and_nested_match_exhaustiveness() {
+    let ok_src = r#"
+use core.base
+use core.option.{ Option }
+use core.simd.{ Simd }
+
+E :: enum { a, b }
+P :: enum { x(E), y }
+
+pickE :: fn($e: E) -> i32 {
+    #if e == .a { return 10 }
+    return 20
+}
+pickDef :: fn($e: E = .a) -> i32 = match e { .a => 1, .b => 2 }
+matchNested :: fn(p: P) -> i32 = match p { .x(.a) => 1, .x(.b) => 2, .y => 3 }
+matchNestedOr :: fn(p: P) -> i32 = match p { .x(.a | .b) => 1, .y => 2 }
+matchOptBool :: fn(o: ?bool) -> i32 = match o { .some(true) => 1, .some(false) => 2, .none => 3 }
+matchTuple :: fn(t: (bool, E)) -> i32 = match t { (true, .a) => 1, (true, .b) => 2, (false, _) => 3 }
+
+checkAll :: fn() -> i32 {
+    N :: 4
+    arr: [N]i32 = [1, 2, 3, 4]
+    V :: Simd(i32)
+    v := V.splat(arr[0])
+    e :: E.b
+    _ = v
+    return pickE(e) + pickDef() + matchNested(.x(.a)) + matchNestedOr(.y) + matchOptBool(.none) + matchTuple((false, .a))
+}
+"#;
+    let report = check_with_core(&[("main.dk", ok_src)]);
+    assert!(report.is_empty(), "expected local constants / comptime args / nested match to check cleanly:\n{report}");
+
+    let err_src = r#"
+use core.base
+
+E :: enum { a, b }
+P :: enum { x(E), y }
+
+missNested :: fn(p: P) -> i32 = match p { .x(.a) => 1, .y => 2 }
+missTuple :: fn(t: (bool, E)) -> i32 = match t { (true, .a) => 1, (false, _) => 2 }
+assignLocalConst :: fn() -> i32 {
+    c :: 1i32
+    c = 2i32
+    return c
+}
+"#;
+    let err_report = check_with_core(&[("main.dk", err_src)]);
+    assert!(err_report.contains(".x(.b) =>"), "expected `.x(.b)` witness:\n{err_report}");
+    assert!(err_report.contains("leaves out `(true, .b)`"), "expected `(true, .b)` witness:\n{err_report}");
+    assert!(err_report.contains("E281"), "expected E281 assigning local constant:\n{err_report}");
+}
+
+#[test]
+fn rich_frontend_diagnostics_across_errors() {
+    // 1. Struct called like a constructor (`S(.b, .c(.a))` -> E270), comptime implicit variant
+    //    failure (`p1 :: fn() -> P { return .b(42) }`; `C3 :: p1()` -> E261), and failed constant
+    //    used as a value (`_ = C3` -> E275).
+    let repro = r#"
+use core.base
+m :: use core.base
+
+E :: enum { a, b }
+P :: enum { a, b(i32), c(E) }
+S :: struct { first: E, second: P }
+
+s1 :: fn() -> S = S(.b, .c(.a))
+
+p1 :: fn() -> P {
+    while false { }
+    return .b(42i32)
+}
+
+C3 :: p1()
+C4 :: .b(42i32)
+REC :: S.{ first = E.a, second = P.a }
+
+ov :: fn(x: i32) -> i32 = x
+ov :: fn(x: i64) -> i64 = x
+
+useBad :: fn() {
+    _ = C3
+    _ = C4
+    _ = m
+    _ = REC
+    _ = ov
+    n: i64 = 1i32
+    _ = n
+}
+"#;
+    let rep = check_with_core(&[("repro.dk", repro)]);
+    // E270 on `S(.b, .c(.a))`: full span, expected-at return type, struct declaration note, brace-syntax help.
+    assert!(
+        rep.contains("error[E270]: expected S, found type")
+            && rep.contains("expected S because of return type")
+            && rep.contains("evaluates to a type, not a value of S")
+            && rep.contains("S is a struct declared here")
+            && rep.contains("structs are constructed with brace syntax, not call syntax")
+            && rep.contains("S.{")
+            && rep.contains("first = ..., second = ... }"),
+        "expected rich E270 for struct call syntax:\n{rep}"
+    );
+    // E261 on comptime folding failure: tailored label + help, never the stale boilerplate.
+    assert!(
+        rep.contains("error[E261]")
+            && rep.contains("implicit variant .b(42i32) has no target enum type")
+            && rep.contains("control-flow construct is not supported by the compile-time")
+            && !rep.contains("which compile-time code doesn't use yet")
+            && rep.contains("#run"),
+        "expected rich E261 without stale boilerplate:\n{rep}"
+    );
+    // E275 on module import `m`, compile-time record `REC`, and overloaded function `ov`:
+    // specific cause + declaration note + tailored help (never generic boilerplate).
+    assert!(
+        rep.contains("error[E275]: m is not a value")
+            && rep.contains("m is an imported module, not a value")
+            && rep.contains("module m is imported here")
+            && rep.contains("error[E275]: REC is not a value")
+            && rep.contains("compile-time struct value")
+            && rep.contains("constant REC is declared here")
+            && rep.contains("error[E275]: ov is not a value")
+            && rep.contains("ov refers to 2 overloaded functions")
+            && !rep.contains("a type, a module or a function names no value here"),
+        "expected rich E275 with declaration notes and tailored help:\n{rep}"
+    );
+    // E270 on numeric mismatch (`i32` -> `i64`): expected-at annotation + conversion help.
+    assert!(
+        rep.contains("error[E270]: expected i64, found i32")
+            && rep.contains("expected i64 because of this type annotation")
+            && rep.contains(".into()")
+            && rep.contains(".tryInto()")
+            && rep.contains(".to(i64)"),
+        "expected rich E270 for numeric conversion mismatch:\n{rep}"
+    );
+
+    // 2. Option/Result unwrap hints, plus broad checker diagnostics (E284, E288, E295, E296, E287, E308).
+    let broad = r#"
+use core.base
+use core.option.{ Option }
+use core.result.{ Result }
+
+Color :: enum { red, green, blue }
+
+unwrapHints :: fn(o: Option(i32), r: Result(i32, i32), c: Color, n: i32) {
+    a: i32 = o
+    b: i32 = r
+    _ = a
+    _ = b
+    _ = match c { .red => 1 }
+    for x in n { _ = x }
+    _ = n.*
+    _ = n[0]
+    f := { |x| x }
+    _ = f
+    #if n == 1i32 { }
+}
+"#;
+    let broad_rep = check_with_core(&[("broad.dk", broad)]);
+    assert!(
+        broad_rep.contains("unwrap the Option with else")
+            && broad_rep.contains("propagate errors with ?")
+            && broad_rep.contains("error[E284]")
+            && broad_rep.contains("missing match case(s)")
+            && broad_rep.contains("error[E288]")
+            && broad_rep.contains("does not conform to Iterator")
+            && broad_rep.contains("error[E295]")
+            && broad_rep.contains("cannot dereference value of non-pointer type")
+            && broad_rep.contains("error[E276]")
+            && broad_rep.contains("no matching overload of `[]`")
+            && broad_rep.contains("error[E287]")
+            && broad_rep.contains("closure parameter types cannot be inferred here")
+            && broad_rep.contains("error[E308]")
+            && broad_rep.contains("condition is not known at compile time"),
+        "expected rich labels and help across broad checker diagnostics:\n{broad_rep}"
+    );
+}

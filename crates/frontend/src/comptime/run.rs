@@ -77,14 +77,14 @@ pub(crate) fn read_value(
     let mut cur = ty;
     loop {
         match (s.types.get(cur), v) {
-            (Type::Int { bits, lanes: 1, signed }, Value::Int(i)) => {
+            (Type::Int { bits, lanes: 1, signed, scalable: false }, Value::Int(i)) => {
                 return Ok(CtValue::Int(extend(i128::from(*i), u32::from(*bits), *signed)));
             }
             (Type::Index { signed }, Value::Int(i)) => {
                 return Ok(CtValue::Int(extend(i128::from(*i), s.rules.pointer_width, *signed)));
             }
-            (Type::Mask { lanes: 1 }, Value::Int(i)) => return Ok(CtValue::Bool(*i != 0)),
-            (Type::Float { format, lanes: 1 }, Value::Float(f)) if *format != FloatFormat::F128 => {
+            (Type::Mask { lanes: 1, scalable: false }, Value::Int(i)) => return Ok(CtValue::Bool(*i != 0)),
+            (Type::Float { format, lanes: 1, scalable: false }, Value::Float(f)) if *format != FloatFormat::F128 => {
                 return Ok(CtValue::float(*f));
             }
             (Type::Within { base, .. }, _) => cur = *base,
@@ -302,15 +302,15 @@ impl<'a> Reader<'a> {
     fn read(&mut self, ty: TypeId, v: &Value) -> Result<CtValue, String> {
         let cant = |why: &str| format!("its value is a `{}`, {why}", crate::types::display::name(self.s, ty));
         match (self.s.types.get(ty).clone(), v) {
-            (Type::Int { bits, lanes: 1, signed }, Value::Int(i)) => {
+            (Type::Int { bits, lanes: 1, signed, scalable: false }, Value::Int(i)) => {
                 Ok(CtValue::Int(extend(i128::from(*i), u32::from(bits), signed)))
             }
-            (Type::Int { bits, lanes: 1, signed }, Value::Wide(w)) => {
+            (Type::Int { bits, lanes: 1, signed, scalable: false }, Value::Wide(w)) => {
                 let raw = w.to_i128().ok_or_else(|| cant("wider than 128 bits"))?;
                 Ok(CtValue::Int(extend(raw, u32::from(bits), signed)))
             }
-            (Type::Int { bits, lanes, signed }, Value::Vector(_) | Value::Simd(_)) if lanes > 1 => {
-                let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed });
+            (Type::Int { bits, lanes, signed, scalable: false }, Value::Vector(_) | Value::Simd(_)) if lanes > 1 => {
+                let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false });
                 let items = v.lanes().ok_or_else(|| cant("not a vector in the VM"))?;
                 let out = items
                     .iter()
@@ -322,9 +322,9 @@ impl<'a> Reader<'a> {
                 Ok(CtValue::Int(extend(i128::from(*i), self.s.rules.pointer_width, signed)))
             }
             (Type::Within { base, .. }, _) => self.read(base, v),
-            (Type::Mask { lanes: 1 }, Value::Int(i)) => Ok(CtValue::Bool(*i != 0)),
-            (Type::Mask { lanes }, Value::Vector(_) | Value::Simd(_)) if lanes > 1 => {
-                let elem_ty = self.s.types.intern(Type::Mask { lanes: 1 });
+            (Type::Mask { lanes: 1, scalable: false }, Value::Int(i)) => Ok(CtValue::Bool(*i != 0)),
+            (Type::Mask { lanes, scalable: false }, Value::Vector(_) | Value::Simd(_)) if lanes > 1 => {
+                let elem_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
                 let items = v.lanes().ok_or_else(|| cant("not a vector in the VM"))?;
                 let out = items
                     .iter()
@@ -332,14 +332,14 @@ impl<'a> Reader<'a> {
                     .collect::<Result<Box<[_]>, _>>()?;
                 Ok(CtValue::Vector(out))
             }
-            (Type::Float { format: FloatFormat::F128, lanes: 1 }, Value::BigFloat(_)) => {
+            (Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false }, Value::BigFloat(_)) => {
                 let raw = to_raw(FfiKind::F128, v, &mut Vec::new()).map_err(|e| cant(&e))?;
                 let bits = u128::from(raw.lo) | (u128::from(raw.hi) << 64);
                 Ok(CtValue::Float128(bits))
             }
-            (Type::Float { lanes: 1, .. }, Value::Float(f)) => Ok(CtValue::float(*f)),
-            (Type::Float { format, lanes }, Value::Vector(_) | Value::Simd(_)) if lanes > 1 => {
-                let elem_ty = self.s.types.intern(Type::Float { format, lanes: 1 });
+            (Type::Float { lanes: 1, scalable: false, .. }, Value::Float(f)) => Ok(CtValue::float(*f)),
+            (Type::Float { format, lanes, scalable: false }, Value::Vector(_) | Value::Simd(_)) if lanes > 1 => {
+                let elem_ty = self.s.types.intern(Type::Float { format, lanes: 1, scalable: false });
                 let items = v.lanes().ok_or_else(|| cant("not a vector in the VM"))?;
                 let out = items
                     .iter()
@@ -694,7 +694,7 @@ impl<'a> Reader<'a> {
                     if len < 0 {
                         return Err(format!("compile-time string has negative length {len}"));
                     }
-                    let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false });
+                    let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false, scalable: false });
                     return self.write_slice_into_arena(at, ir, u8_ty, ptr as u64 as usize, len as usize);
                 }
                 if Some(entity) == self.s.well_known.slice {
@@ -1151,7 +1151,7 @@ fn extend(i: i128, bits: u32, signed: bool) -> i128 {
 
 /// Whether `ty` is a byte (`u8`, `i8`).
 fn is_byte(s: &Session, ty: TypeId) -> bool {
-    matches!(s.types.get(ty), Type::Int { bits: 8, lanes: 1, .. })
+    matches!(s.types.get(ty), Type::Int { bits: 8, lanes: 1, scalable: false, .. })
 }
 
 /// The default string type (`str`).

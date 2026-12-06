@@ -186,7 +186,11 @@ impl<'a> Checker<'a> {
         let mut reported_here = false;
         for p in problems {
             if p.file == self.walk.file {
-                self.walk.problems.push((p.at, Problem::Fold(p.problem)));
+                let prob = match p.node {
+                    Some(pn) => self.with_node_len(pn, Problem::Fold(p.problem)),
+                    None => Problem::Fold(p.problem),
+                };
+                self.walk.problems.push((p.at, prob));
                 reported_here = true;
             } else {
                 self.walk.foreign.push(p);

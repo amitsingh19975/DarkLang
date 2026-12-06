@@ -5,13 +5,16 @@
 use .base
 use .array.{ FixedArray }
 use .assert.{ assert, debugAssert, panic }
+use .build.{ NativeSimd }
 use .cmp
+use .convert.{ From, Into, TryFrom, TryInto, RangeError }
 use .index
 use .iter.{ Iterator, Iterable, IterableMut, IntoIterable }
 use .option.{ Option }
 use .ptr.{ Ptr }
 use .range
 use .result.{ Result }
+use .simd.{ Simd, SimdLanes, SimdType, FixedSimd, ScalableSimd, SimdElem, SimdMask, simdLanes }
 use .slice.{ Slice }
 use .str.{ str }
 use .view.{ View, ViewMut }

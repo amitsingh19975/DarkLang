@@ -1484,6 +1484,7 @@ static EMPTY: std::sync::LazyLock<crate::desugar::core::Body> = std::sync::LazyL
     fields: Vec::new(),
     exp_locs: Vec::new(),
     closures: Vec::new(),
+    local_consts: Box::new([]),
     root: crate::desugar::core::CoreId(0),
 });
 

@@ -276,15 +276,17 @@ pub enum Problem {
     ClosureNeedsTypes,
     NotIterable(String),
     /// A problem with syntax help: how to write it right.
-    Help(Box<Problem>, String),
+    Help(Box<Problem>, dark_lang_diagnostics::annotated_string::AnnotatedString),
     /// A problem with a fix-it that writes the change in.
     Fixed(Box<Problem>, dark_lang_diagnostics::basic::Fix),
     /// A problem with a note at another place (where what it is about is declared).
-    Note(Box<Problem>, TokenIndex, String),
+    Note(Box<Problem>, TokenIndex, dark_lang_diagnostics::annotated_string::AnnotatedString),
     /// A problem with a free-standing note (no secondary span).
-    PlainNote(Box<Problem>, String),
+    PlainNote(Box<Problem>, dark_lang_diagnostics::annotated_string::AnnotatedString),
     /// A problem with an `expected` (`═`) secondary label at `at` (optionally widened to `len` bytes).
-    ExpectedAt(Box<Problem>, TokenIndex, usize, String),
+    ExpectedAt(Box<Problem>, TokenIndex, usize, dark_lang_diagnostics::annotated_string::AnnotatedString),
+    /// Overrides the default inline primary (`found`) label with a custom rich message.
+    FoundLabel(Box<Problem>, dark_lang_diagnostics::annotated_string::AnnotatedString),
     /// Widens the primary label's underline to `len` bytes from its start token.
     MarkerLen(Box<Problem>, usize),
     /// A problem encountered inside a compile-time `Code` expansion: carries the rendered expanded source
@@ -331,6 +333,12 @@ pub enum Problem {
 
 impl Problem {
     pub(super) fn help(self, help: impl Into<String>) -> Problem {
+        let s = help.into();
+        Problem::Help(Box::new(self), crate::report::rich_text(&s))
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn help_rich(self, help: impl Into<dark_lang_diagnostics::annotated_string::AnnotatedString>) -> Problem {
         Problem::Help(Box::new(self), help.into())
     }
 
@@ -339,15 +347,35 @@ impl Problem {
     }
 
     pub(super) fn note(self, at: TokenIndex, note: impl Into<String>) -> Problem {
+        let s = note.into();
+        Problem::Note(Box::new(self), at, crate::report::rich_text(&s))
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn note_rich(
+        self,
+        at: TokenIndex,
+        note: impl Into<dark_lang_diagnostics::annotated_string::AnnotatedString>,
+    ) -> Problem {
         Problem::Note(Box::new(self), at, note.into())
     }
 
     pub(super) fn plain_note(self, note: impl Into<String>) -> Problem {
-        Problem::PlainNote(Box::new(self), note.into())
+        let s = note.into();
+        Problem::PlainNote(Box::new(self), crate::report::rich_text(&s))
     }
 
     pub(super) fn expected_at(self, at: TokenIndex, len: usize, msg: impl Into<String>) -> Problem {
-        Problem::ExpectedAt(Box::new(self), at, len, msg.into())
+        let s = msg.into();
+        Problem::ExpectedAt(Box::new(self), at, len, crate::report::rich_text(&s))
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn found_label(
+        self,
+        msg: impl Into<dark_lang_diagnostics::annotated_string::AnnotatedString>,
+    ) -> Problem {
+        Problem::FoundLabel(Box::new(self), msg.into())
     }
 
     pub(super) fn marker_len(self, len: usize) -> Problem {
@@ -461,6 +489,8 @@ pub struct Walk {
     pub(super) by_result: FastMap<NodeId, ByResult>,
     /// Generic calls and generic static methods waiting on the expected return type (`b: Box(i32) = Box.empty()`).
     pub(super) deferred_calls: FastMap<NodeId, DeferredCall>,
+    /// Folded local compile-time constants declared in this body (`N :: 4`, `V :: Simd(i32)`).
+    pub(super) local_consts: SmallVec<[(IdentifierId, CtValue, TypeId); 2]>,
     /// Reusable scratch set for structural `K::Block` nodes during [`Walk::reset`].
     structural_blocks: dark_lang_adt::map::FastSet<NodeId>,
 }
@@ -532,6 +562,7 @@ impl Walk {
             ct_conds: dark_lang_adt::map::FastSet::default(),
             by_result: FastMap::default(),
             deferred_calls: FastMap::default(),
+            local_consts: SmallVec::new(),
             structural_blocks: dark_lang_adt::map::FastSet::default(),
         }
     }
@@ -596,6 +627,7 @@ impl Walk {
         self.ct_conds.clear();
         self.by_result.clear();
         self.deferred_calls.clear();
+        self.local_consts.clear();
 
         // Structural `K::Block` nodes (bodies of root fn, inner `fn`, `{ |...| }`, `if`, loops, `labeled`, `unsafe`,
         // `defer`, `else`) are never candidate shorthand closures or standalone value blocks.
@@ -1069,7 +1101,24 @@ impl Walk {
                         let maybe_arm = (arms_bloom & node_bloom_bit(n)) != 0;
                         if !maybe_arm {
                             match c.tree.kind(n) {
-                                K::Block if c.walk.special_blocks_bloom == 0 => {
+                                K::Block
+                                    if c.walk.special_blocks_bloom == 0
+                                        && c.tree.nodes(n).all(|ch| {
+                                            !matches!(
+                                                c.side.state(ch),
+                                                NodeState::Soft | NodeState::Deferred | NodeState::Unvisited
+                                            )
+                                        }) =>
+                                {
+                                    c.side.set(n, NodeState::Done, Some(unit));
+                                    continue;
+                                }
+                                K::Discard
+                                    if !matches!(
+                                        c.side.state(c.tree.child(n, 0)),
+                                        NodeState::Soft | NodeState::Deferred | NodeState::Unvisited
+                                    ) =>
+                                {
                                     c.side.set(n, NodeState::Done, Some(unit));
                                     continue;
                                 }
@@ -1079,7 +1128,6 @@ impl Walk {
                                 | K::NamedArg
                                 | K::FieldInit
                                 | K::StructBase
-                                | K::Discard
                                 | K::ClosureParams
                                 | K::CaptureList
                                 | K::CaptureRest
@@ -1283,11 +1331,17 @@ impl<'a> Checker<'a> {
             K::Form => self.form(n),
             K::Discard => {
                 let inner = t.child(n, 0);
-                if self.side.state(inner) == NodeState::Soft
-                    && let Ok(v) = self.value(inner)
-                    && let Err(visit) = self.settle(inner, v)
-                {
-                    return visit;
+                match self.side.state(inner) {
+                    NodeState::Deferred | NodeState::Unvisited => return Visit::Blocked,
+                    NodeState::Soft => {
+                        if let Ok(v) = self.value(inner)
+                            && !matches!(v, Val::Opaque(o) if !self.walk.by_result.contains_key(&o))
+                            && let Err(visit) = self.settle(inner, v)
+                        {
+                            return visit;
+                        }
+                    }
+                    _ => {}
                 }
                 Visit::Done(self.unit())
             }
@@ -1562,8 +1616,41 @@ impl<'a> Checker<'a> {
 
     // MARK: Problems
 
+    /// Attaches `n`'s full single-line CST span length to `p` unless `p` already carries an
+    /// explicit length or pre-built `Diagnostic`.
+    fn with_node_len(&self, n: NodeId, p: Problem) -> Problem {
+        if matches!(p, Problem::MarkerLen(..) | Problem::Diagnostic(..) | Problem::Custom(..)) {
+            return p;
+        }
+        let span = self.tree.span(n);
+        if span.is_valid() {
+            let len = crate::report::single_line_len(self.tokens, span.start_index(), span.end_index());
+            let tok_len = self.tokens.get_token_text(span.start_index()).len();
+            if len > tok_len {
+                return p.marker_len(len);
+            }
+        }
+        p
+    }
+
+    /// Location of an entity's declaration node, whether in this file or another file.
+    pub(super) fn entity_decl_loc(&self, id: EntityId) -> Option<report::CheckLoc> {
+        let ent = self.s.entities.get(id);
+        if ent.file == self.walk.file {
+            self.tree.span(ent.node).is_valid().then_some(report::CheckLoc::Node(ent.node))
+        } else {
+            self.s
+                .sources
+                .tree(ent.file)
+                .span(ent.node)
+                .is_valid()
+                .then_some(report::CheckLoc::InFile { file: ent.file, node: ent.node })
+        }
+    }
+
     pub(super) fn problem<T>(&mut self, n: NodeId, p: Problem) -> Result<T, Visit> {
         let at = self.tokens_at(n);
+        let p = self.with_node_len(n, p);
         self.walk.problems.push((at, p));
         Err(Visit::Error)
     }
@@ -1594,6 +1681,7 @@ impl<'a> Checker<'a> {
 
     pub(super) fn report(&mut self, n: NodeId, p: Problem) -> Visit {
         let at = self.tokens_at(n);
+        let p = self.with_node_len(n, p);
         self.walk.problems.push((at, p));
         Visit::Error
     }
@@ -1845,7 +1933,7 @@ impl<'a> Checker<'a> {
         };
         match self.resolve_suffix_target(name) {
             Ok(SuffixTarget::Type(ty)) if ty != self.s.types.deferred() => {
-                if matches!(self.s.types.get(ty), Type::Float { lanes: 1, .. }) {
+                if matches!(self.s.types.get(ty), Type::Float { lanes: 1, scalable: false, .. }) {
                     self.side.set(lit, NodeState::Done, Some(ty));
                     self.side.set(suffixed, NodeState::Done, Some(ty));
                     return Visit::Done(ty);
@@ -1871,7 +1959,7 @@ impl<'a> Checker<'a> {
     /// allowing integer literals (`2f`, `2f32`) to construct scalar floats when explicitly suffixed.
     fn fit_suffix_lit(&mut self, lit: NodeId, v: Val, target: TypeId) -> Result<(), Visit> {
         if matches!(v, Val::Int(_) | Val::BigInt(_))
-            && matches!(self.s.types.get(target), Type::Float { lanes: 1, .. })
+            && matches!(self.s.types.get(target), Type::Float { lanes: 1, scalable: false, .. })
         {
             self.side.set(lit, NodeState::Done, Some(target));
             return Ok(());
@@ -1908,10 +1996,10 @@ impl<'a> Checker<'a> {
                         break;
                     }
                     let exact = match v {
-                        Val::Real(_) => matches!(self.s.types.get(p.ty), Type::Float { lanes: 1, .. }),
+                        Val::Real(_) => matches!(self.s.types.get(p.ty), Type::Float { lanes: 1, scalable: false, .. }),
                         Val::Int(_) | Val::BigInt(_) => matches!(
                             self.s.types.get(p.ty),
-                            Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }
+                            Type::Int { lanes: 1, scalable: false, .. } | Type::Index { .. } | Type::Within { .. }
                         ),
                         _ => false,
                     };
@@ -1921,7 +2009,7 @@ impl<'a> Checker<'a> {
                     }
                     if fallback.is_none()
                         && matches!(v, Val::Int(_) | Val::BigInt(_))
-                        && matches!(self.s.types.get(p.ty), Type::Float { lanes: 1, .. })
+                        && matches!(self.s.types.get(p.ty), Type::Float { lanes: 1, scalable: false, .. })
                     {
                         fallback = Some((f, p.ty, res));
                     }

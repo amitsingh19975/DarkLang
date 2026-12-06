@@ -87,6 +87,8 @@
 .&  :: @operator(.infix,  group = .multiplication, name = "mask and")
 /// Lane-wise mask OR (`a .| b`).
 .|  :: @operator(.infix,  group = .addition,       name = "mask or")
+/// Lane-wise mask XOR (`a .^ b`).
+.^  :: @operator(.infix,  group = .addition,       name = "mask xor")
 /// Logical negation (`!a`).
 !   :: @operator(.prefix,                         name = "logical not")
 /// Short-circuiting logical AND (`a && b`).

@@ -25,27 +25,27 @@ impl<'a> FnCx<'a> {
         let Some(ir) = self.ir(lw, n, ty)? else { return Ok(None) };
         let cant = |fx: &Self| fx.not_yet(n, &format!("a compile-time `{}` written into code", crate::types::display::name(fx.s, ty)));
         match (self.s.types.get(ty).clone(), v) {
-            (Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }, CtValue::Int(i)) => {
+            (Type::Int { lanes: 1, scalable: false, .. } | Type::Index { .. } | Type::Within { .. }, CtValue::Int(i)) => {
                 Ok(Some(b.const_int(ir, *i)))
             }
-            (Type::Int { bits, lanes, signed }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
-                let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed });
+            (Type::Int { bits, lanes, signed, scalable: false }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
+                let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false });
                 self.const_vector(lw, b, n, ir, elem_ty, vals)
             }
-            (Type::Mask { lanes: 1 }, CtValue::Bool(x)) => Ok(Some(b.const_bool(*x))),
-            (Type::Mask { lanes }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
-                let elem_ty = self.s.types.intern(Type::Mask { lanes: 1 });
+            (Type::Mask { lanes: 1, scalable: false }, CtValue::Bool(x)) => Ok(Some(b.const_bool(*x))),
+            (Type::Mask { lanes, scalable: false }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
+                let elem_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
                 self.const_vector(lw, b, n, ir, elem_ty, vals)
             }
-            (Type::Float { lanes: 1, .. }, CtValue::Float(bits)) => Ok(Some(b.const_float(ir, f64::from_bits(*bits)))),
-            (Type::Float { format: FloatFormat::F128, lanes: 1 }, CtValue::Float128(bits)) => {
+            (Type::Float { lanes: 1, scalable: false, .. }, CtValue::Float(bits)) => Ok(Some(b.const_float(ir, f64::from_bits(*bits)))),
+            (Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false }, CtValue::Float128(bits)) => {
                 let i128_ty = Ty::from_ir(self.s.vm.context().intern_type(Ir::Integer(128)));
                 let raw = b.const_int(i128_ty, *bits as i128);
                 let out = b.op("arith.bitcast").operand(raw).result(ir).build();
                 Ok(out.iter().next().copied())
             }
-            (Type::Float { format, lanes }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
-                let elem_ty = self.s.types.intern(Type::Float { format, lanes: 1 });
+            (Type::Float { format, lanes, scalable: false }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
+                let elem_ty = self.s.types.intern(Type::Float { format, lanes: 1, scalable: false });
                 self.const_vector(lw, b, n, ir, elem_ty, vals)
             }
             (Type::Ptr { .. }, CtValue::Ptr(ptr)) => self.const_ptr(lw, b, n, ptr).map(Some),
@@ -190,6 +190,12 @@ impl<'a> FnCx<'a> {
                     // an enum variant (payload-less or payload-bearing, such as `Option(T)`)
                     (EntityKind::Enum, Some(Header::Enum(_)), CtValue::Variant { ty: e, index }) if *e == entity => {
                         self.const_variant(lw, b, n, ty, *index, &[])
+                    }
+                    (EntityKind::Enum, Some(Header::Enum(h)), CtValue::Member(name)) => {
+                        let Some(idx) = h.variants.iter().position(|v| v.name == *name) else {
+                            return Err(cant(self));
+                        };
+                        self.const_variant(lw, b, n, ty, idx as u32, &[])
                     }
                     (EntityKind::Enum, Some(Header::Enum(_)), CtValue::VariantOf { ty: e, index, payload })
                         if *e == entity =>
@@ -348,15 +354,15 @@ impl<'a> FnCx<'a> {
         }
         let little = self.s.build.target.is_little_endian();
         match (self.s.types.get(ty).clone(), v) {
-            (Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }, CtValue::Int(i)) => {
+            (Type::Int { lanes: 1, scalable: false, .. } | Type::Index { .. } | Type::Within { .. }, CtValue::Int(i)) => {
                 put_uint(&mut bytes[at..at + size], *i as u128, little);
                 Ok(())
             }
-            (Type::Mask { lanes: 1 }, CtValue::Bool(x)) => {
+            (Type::Mask { lanes: 1, scalable: false }, CtValue::Bool(x)) => {
                 put_uint(&mut bytes[at..at + size], u128::from(*x), little);
                 Ok(())
             }
-            (Type::Float { format, lanes: 1 }, CtValue::Float(bits)) => {
+            (Type::Float { format, lanes: 1, scalable: false }, CtValue::Float(bits)) => {
                 let f = f64::from_bits(*bits);
                 let raw: u128 = match format {
                     FloatFormat::F16 => u128::from(dark_lang_dil::vm::boxed::f16_bits(f)),
@@ -368,28 +374,28 @@ impl<'a> FnCx<'a> {
                 put_uint(&mut bytes[at..at + size], raw, little);
                 Ok(())
             }
-            (Type::Float { format: FloatFormat::F128, lanes: 1 }, CtValue::Float128(bits)) => {
+            (Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false }, CtValue::Float128(bits)) => {
                 put_uint(&mut bytes[at..at + size], *bits, little);
                 Ok(())
             }
-            (Type::Int { bits, lanes, signed }, CtValue::Vector(vals)) if lanes > 1 => {
-                let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed });
+            (Type::Int { bits, lanes, signed, scalable: false }, CtValue::Vector(vals)) if lanes > 1 => {
+                let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false });
                 let step = size / lanes as usize;
                 for (i, lv) in vals.iter().enumerate() {
                     self.serialize_ct_into_bytes(lw, n, bytes, relocs, at + i * step, elem_ty, lv)?;
                 }
                 Ok(())
             }
-            (Type::Float { format, lanes }, CtValue::Vector(vals)) if lanes > 1 => {
-                let elem_ty = self.s.types.intern(Type::Float { format, lanes: 1 });
+            (Type::Float { format, lanes, scalable: false }, CtValue::Vector(vals)) if lanes > 1 => {
+                let elem_ty = self.s.types.intern(Type::Float { format, lanes: 1, scalable: false });
                 let step = size / lanes as usize;
                 for (i, lv) in vals.iter().enumerate() {
                     self.serialize_ct_into_bytes(lw, n, bytes, relocs, at + i * step, elem_ty, lv)?;
                 }
                 Ok(())
             }
-            (Type::Mask { lanes }, CtValue::Vector(vals)) if lanes > 1 => {
-                let elem_ty = self.s.types.intern(Type::Mask { lanes: 1 });
+            (Type::Mask { lanes, scalable: false }, CtValue::Vector(vals)) if lanes > 1 => {
+                let elem_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
                 let step = size / lanes as usize;
                 for (i, lv) in vals.iter().enumerate() {
                     self.serialize_ct_into_bytes(lw, n, bytes, relocs, at + i * step, elem_ty, lv)?;

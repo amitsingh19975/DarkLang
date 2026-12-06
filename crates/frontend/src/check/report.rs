@@ -5,9 +5,11 @@ use std::sync::Mutex;
 use dark_lang_common::lexer::token_buffer::{
     SourceBufferDiagnosticConverter, TokenDiagnosticConverter, TokenIndex,
 };
-use dark_lang_diagnostics::basic::{Diagnostic, DiagnosticBuilder, DiagnosticBuilderContext};
+use dark_lang_diagnostics::annotated_string::AnnotatedString;
+use dark_lang_diagnostics::basic::{Diagnostic, DiagnosticBuilder, DiagnosticBuilderContext, Fix};
 use dark_lang_diagnostics::consumer::Consumer;
 use dark_lang_diagnostics::converter::LocationConverter;
+use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
     AmbiguousOverload, BadArgMode, BadArguments, BadPositionalParam, BreakValues,
@@ -23,7 +25,7 @@ use dark_lang_diagnostics::span::Span;
 use super::Problem;
 use crate::comptime::expansion::ExpansionConverter;
 use crate::ids::FileId;
-use crate::report::{did_you_mean, fold_report};
+use crate::report::{did_you_mean, fold_report, rich_text, with_primary_label};
 use crate::session::Session;
 use crate::source::Sources;
 use crate::syntax::{NodeId, Tokens, Tree};
@@ -158,10 +160,13 @@ pub fn report_checked(s: &mut Session, file: FileId, problems: Vec<(TokenIndex, 
             let exp_path = s.expansions.path().to_owned();
             // 1. Primary error at the user's call site, noting the exact expansion-file position.
             {
+                let tree = s.sources.get(file).tree.get();
                 let converter = TokenDiagnosticConverter::new(tokens);
                 let emitter = Emitter::with_registry(&s.consumer, &converter, s.codes.clone());
-                checked_report(&emitter, tokens, at, *inner)
-                    .note(format!("in expansion of `{macro_name}` at {exp_path}:{err_line}:{err_col}"))
+                checked_report(&emitter, tokens, tree, at, *inner)
+                    .note(diag_msg!(
+                        "in expansion of " code(&macro_name) " at " code(format!("{exp_path}:{err_line}:{err_col}"))
+                    ))
                     .emit()
                     .expect("emits");
             }
@@ -172,96 +177,524 @@ pub fn report_checked(s: &mut Session, file: FileId, problems: Vec<(TokenIndex, 
                 exp_emitter
                     .note(
                         (err_start, err_end),
-                        format!("expanded code from `{macro_name}` ({caller_name}:{caller_line}:{caller_col})"),
+                        diag_msg!(
+                            "expanded code from " code(&macro_name)
+                            " (" code(format!("{caller_name}:{caller_line}:{caller_col}")) ")"
+                        ),
                     )
                     .emit()
                     .expect("emits");
             }
             continue;
         }
+        let tree = s.sources.get(file).tree.get();
         let converter = TokenDiagnosticConverter::new(tokens);
         let emitter = Emitter::with_registry(&s.consumer, &converter, s.codes.clone());
-        checked_report(&emitter, tokens, at, p).emit().expect("emits");
+        checked_report(&emitter, tokens, tree, at, p).emit().expect("emits");
     }
 }
 
-/// A checker's problem as a report, with its help and fix-it.
+enum Extra {
+    Help(AnnotatedString),
+    Fixed(Fix),
+    Note(TokenIndex, AnnotatedString),
+    PlainNote(AnnotatedString),
+    ExpectedAt(TokenIndex, usize, AnnotatedString),
+}
+
+/// A checker's problem as a report, with full-node underlines, inline primary labels, rich text,
+/// notes, help, and fix-its.
 fn checked_report<'e>(
     emitter: &'e Emitter<'e, TokenIndex>,
     tokens: &Tokens,
+    tree: Option<&Tree>,
     at: TokenIndex,
-    p: Problem,
+    mut p: Problem,
 ) -> DiagnosticBuilder<'e, TokenIndex> {
-    match p {
-        Problem::Diagnostic(diag) => DiagnosticBuilder::from_diagnostic(emitter, *diag),
-        Problem::Help(inner, help) => checked_report(emitter, tokens, at, *inner).help(help),
-        Problem::Fixed(inner, fix) => checked_report(emitter, tokens, at, *inner).fix(fix),
-        Problem::Note(inner, note_at, note) => {
-            checked_report(emitter, tokens, at, *inner).note_at_loc(note_at, note)
+    let mut extras: Vec<Extra> = Vec::new();
+    let mut marker_len: usize = 0;
+    let mut custom_found: Option<AnnotatedString> = None;
+
+    // Peel wrapper layers so `marker_len`, `custom_found`, and `has_help` are known before
+    // building the base diagnostic (preventing duplicate labels and keeping widths in sync).
+    loop {
+        match p {
+            Problem::Help(inner, help) => {
+                extras.push(Extra::Help(help));
+                p = *inner;
+            }
+            Problem::Fixed(inner, fix) => {
+                extras.push(Extra::Fixed(fix));
+                p = *inner;
+            }
+            Problem::Note(inner, note_at, note) => {
+                extras.push(Extra::Note(note_at, note));
+                p = *inner;
+            }
+            Problem::PlainNote(inner, note) => {
+                extras.push(Extra::PlainNote(note));
+                p = *inner;
+            }
+            Problem::ExpectedAt(inner, exp_at, len, msg) => {
+                extras.push(Extra::ExpectedAt(exp_at, len, msg));
+                p = *inner;
+            }
+            Problem::FoundLabel(inner, msg) => {
+                if custom_found.is_none() {
+                    custom_found = Some(msg);
+                }
+                p = *inner;
+            }
+            Problem::MarkerLen(inner, len) => {
+                if marker_len == 0 && len > 0 {
+                    marker_len = len;
+                }
+                p = *inner;
+            }
+            Problem::InExpansion { inner, .. } => {
+                p = *inner;
+            }
+            other => {
+                p = other;
+                break;
+            }
         }
-        Problem::PlainNote(inner, note) => checked_report(emitter, tokens, at, *inner).note(note),
-        Problem::ExpectedAt(inner, exp_at, len, msg) => {
-            let b = checked_report(emitter, tokens, at, *inner).expected_at_loc(exp_at, msg);
-            if len > 0 { b.set_label_marker_len(len) } else { b }
-        }
-        Problem::MarkerLen(inner, len) => {
-            let b = checked_report(emitter, tokens, at, *inner);
-            if len > 0 { b.set_primary_marker_len(len) } else { b }
-        }
-        Problem::InExpansion { inner, .. } => checked_report(emitter, tokens, at, *inner),
-        Problem::Mismatch { expected, found } => emitter.error(at, ValueTypeMismatch::diag(&expected, &found)),
-        Problem::NotCallable(name) => emitter.error(at, NotCallable::diag(&name)),
-        Problem::NotCheckedYet(what) => emitter.error(at, NotCheckedYet::diag(&what)),
-        Problem::DoesntFit { value, ty } => emitter.error(at, LiteralDoesntFit::diag(&value, &ty)),
-        Problem::IndexOutOfBounds { index, len } => {
-            emitter.error(at, IndexOutOfBounds::diag(&index.to_string(), len))
-        }
-        Problem::NoDefault(path) => emitter.error(at, NoDefaultType::diag(path)),
-        Problem::NotAValue(name) => emitter.error(at, NotAValue::diag(&name)),
-        Problem::Arguments(what) => emitter.error(at, BadArguments::diag(&what)),
-        Problem::Fold(p) => fold_report(emitter, tokens, at, &p),
-        Problem::Custom(d) => emitter.error(at, d.message.as_ref()),
-        Problem::NoOverload { what, args } => emitter.error(at, NoOverload::diag(&what, &args)),
-        Problem::NeedsType(what) => emitter.error(at, MemberNeedsType::diag(&what)),
-        Problem::ClosureNeedsTypes => emitter.error(at, ClosureNeedsTypes::diag()),
-        Problem::NotIterable(ty) => emitter.error(at, NotIterable::diag(&ty)),
-        Problem::NotExhaustive(missing) => emitter.error(at, NotExhaustive::diag(&missing)),
-        Problem::PatternMismatch(ty) => emitter.error(at, PatternMismatch::diag(&ty)),
-        Problem::PayloadCount { variant, expected, found } => {
-            emitter.error(at, PayloadCount::diag(&variant, expected, found))
-        }
-        Problem::MissingField { name, ty } => emitter.error(at, MissingField::diag(&name, &ty)),
-        Problem::NoField { name, ty, suggestion } => {
-            did_you_mean(emitter.error(at, NoSuchField::diag(&name, &ty)), tokens, at, suggestion.as_deref())
-        }
-        Problem::NotAssignable(what) => emitter.error(at, NotAssignable::diag(&what)),
-        Problem::NoVariant { name, ty, suggestion } => {
-            did_you_mean(emitter.error(at, NoVariant::diag(&name, &ty)), tokens, at, suggestion.as_deref())
-        }
-        Problem::Ambiguous(what) => emitter.error(at, AmbiguousOverload::diag(&what)),
-        Problem::OutsideLoop(what) => emitter.error(at, OutsideLoop::diag(what)),
-        Problem::UnknownLabel { name, suggestion } => {
-            did_you_mean(emitter.error(at, UnknownLabel::diag(&name)), tokens, at, suggestion.as_deref())
-        }
-        Problem::ContinueBlock(name) => emitter.error(at, ContinueBlock::diag(&name)),
-        Problem::BreakValues => emitter.error(at, BreakValues::diag()),
-        Problem::IsBindingHere { name, where_ } => emitter.error(at, IsBindingHere::diag(&name, where_)),
-        Problem::RunReadsLocal(name) => emitter.error(at, RunReadsLocal::diag(&name)),
-        Problem::NeedsUnsafe(what) => emitter.error(at, NeedsUnsafe::diag(what)),
-        Problem::NotAPointer(ty) => emitter.error(at, NotAPointer::diag(&ty)),
-        Problem::NotIndexable(ty) => emitter.error(at, NotIndexable::diag(&ty)),
-        Problem::InterpIntoStr => emitter.error(at, InterpIntoStr::diag()),
-        Problem::IsMatchesAll(name) => emitter.error(at, IsMatchesAll::diag(&name)),
-        Problem::CtIfUnknown => emitter.error(at, CtIfUnknown::diag()),
-        Problem::NotASuffix(name) => emitter.error(at, NotASuffix::diag(&name)),
-        Problem::NotAPrefix(name) => emitter.error(at, NotAPrefix::diag(&name)),
-        Problem::AmbiguousResult(what, results) => emitter.error(at, AmbiguousResult::diag(&what, &results)),
-        Problem::PinnedMove(ty) => emitter.error(at, PinnedMove::diag(&ty)),
-        Problem::BadArgMode(detail) => emitter.error(at, BadArgMode::diag(&detail)),
-        Problem::BadPositionalParam(detail) => emitter.error(at, BadPositionalParam::diag(&detail)),
-        Problem::ClosureCaptureNotAllowed(detail) => emitter.error(at, ClosureCaptureNotAllowed::diag(&detail)),
-        Problem::ClosureModeViolation(detail) => emitter.error(at, ClosureModeViolation::diag(&detail)),
-        Problem::ClosureEscape(detail) => emitter.error(at, ClosureEscape::diag(&detail)),
-        Problem::PrivateField(detail) => emitter.error(at, PrivateField::diag(&detail)),
     }
+    extras.reverse();
+    let has_help = extras.iter().any(|e| matches!(e, Extra::Help(_)));
+
+    let mut attach = |b: DiagnosticBuilder<'e, TokenIndex>, default_label: AnnotatedString| {
+        let label = custom_found.take().unwrap_or(default_label);
+        with_primary_label(b, at, marker_len, label)
+    };
+
+    let mut b = match p {
+        Problem::Diagnostic(diag) => DiagnosticBuilder::from_diagnostic(emitter, *diag),
+        Problem::Fold(fp) => {
+            let b = fold_report(
+                emitter,
+                tokens,
+                tree,
+                at,
+                None,
+                (marker_len > 0).then_some(marker_len),
+                &fp,
+            );
+            b
+        }
+        Problem::Custom(d) => emitter.error(at, d.message.as_ref()),
+        Problem::Mismatch { expected, found } => {
+            let mut b = attach(
+                emitter.error(at, ValueTypeMismatch::diag(&expected, &found)),
+                diag_msg!("expected " expected(&expected) ", found " found(&found)),
+            );
+            if !has_help {
+                if found == "no value" || found == "()" {
+                    b = b.help(diag_msg!(
+                        "this expression produces no value; return or evaluate a value of type " expected(&expected)
+                    ));
+                } else if found == "type" {
+                    b = b.help(diag_msg!(
+                        "found a type expression where a value of type " expected(&expected) " is required"
+                    ));
+                }
+            }
+            b
+        }
+        Problem::NotCallable(name) => {
+            let mut b = attach(
+                emitter.error(at, NotCallable::diag(&name)),
+                diag_msg!(found(&name) " is not a function or callable value"),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "only functions, closures, and callable types can be called with " code("(...)")
+                ));
+            }
+            b
+        }
+        Problem::NotCheckedYet(what) => attach(
+            emitter.error(at, NotCheckedYet::diag(&what)),
+            diag_msg!(val(rich_text(&what)) " is not supported by the checker yet"),
+        ),
+        Problem::DoesntFit { value, ty } => attach(
+            emitter.error(at, LiteralDoesntFit::diag(&value, &ty)),
+            diag_msg!("literal " found(&value) " is out of range for " expected(&ty)),
+        ),
+        Problem::IndexOutOfBounds { index, len } => {
+            let idx_s = index.to_string();
+            let mut b = attach(
+                emitter.error(at, IndexOutOfBounds::diag(&idx_s, len)),
+                diag_msg!("index " found(&idx_s) " is outside " expected(format!("0..{len}"))),
+            );
+            if !has_help {
+                b = b.help(if len == 0 {
+                    diag_msg!("an empty array has no valid indices")
+                } else {
+                    diag_msg!("valid indices for this array are " expected(format!("0..={}", len - 1)))
+                });
+            }
+            b
+        }
+        Problem::NoDefault(path) => attach(
+            emitter.error(at, NoDefaultType::diag(path)),
+            diag_msg!("cannot infer a default type for this literal"),
+        ),
+        Problem::NotAValue(name) => attach(
+            emitter.error(at, NotAValue::diag(&name)),
+            diag_msg!(found(&name) " does not evaluate to a runtime value here"),
+        ),
+        Problem::Arguments(what) => attach(
+            emitter.error(at, BadArguments::diag(&what)),
+            diag_msg!("expected " val(rich_text(&what))),
+        ),
+        Problem::NoOverload { what, args } => {
+            let mut b = attach(
+                emitter.error(at, NoOverload::diag(&what, &args)),
+                diag_msg!("no matching overload of " val(rich_text(&what)) " for " found(&args)),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "check the argument count and types, or convert arguments explicitly with "
+                    code(".into()") " / " code(".to(...)")
+                ));
+            }
+            b
+        }
+        Problem::NeedsType(what) => attach(
+            emitter.error(at, MemberNeedsType::diag(&what)),
+            diag_msg!("cannot infer target type for " found(&what)),
+        ),
+        Problem::ClosureNeedsTypes => {
+            let mut b = attach(
+                emitter.error(at, ClosureNeedsTypes::diag()),
+                diag_msg!("closure parameter types cannot be inferred here"),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "annotate parameter types explicitly (e.g. " code("{ |x: i32| ... }")
+                    ") or pass the closure where a function type is expected"
+                ));
+            }
+            b
+        }
+        Problem::NotIterable(ty) => {
+            let mut b = attach(
+                emitter.error(at, NotIterable::diag(&ty)),
+                diag_msg!(found(&ty) " does not conform to " expected("Iterator")),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    code("for") " loops require a range, slice, array, or a type implementing " code("Iterator")
+                ));
+            }
+            b
+        }
+        Problem::NotExhaustive(missing) => {
+            let mut b = attach(
+                emitter.error(at, NotExhaustive::diag(&missing)),
+                diag_msg!("missing " code("match") " case(s): " val(rich_text(&missing))),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "handle " val(rich_text(&missing)) " explicitly, or add a wildcard arm " code("_ => ...")
+                ));
+            }
+            b
+        }
+        Problem::PatternMismatch(ty) => {
+            let mut b = attach(
+                emitter.error(at, PatternMismatch::diag(&ty)),
+                diag_msg!("pattern does not match value of type " expected(&ty)),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "write a pattern compatible with " expected(&ty) ", or use " code("_") " to match any value"
+                ));
+            }
+            b
+        }
+        Problem::PayloadCount { variant, expected, found } => {
+            let mut b = attach(
+                emitter.error(at, PayloadCount::diag(&variant, expected, found)),
+                diag_msg!(
+                    code(&variant) " takes " expected(expected) " payload value(s), found " found(found)
+                ),
+            );
+            if !has_help {
+                b = b.help(if expected == 0 {
+                    diag_msg!(code(&variant) " carries no payload; drop the parentheses")
+                } else {
+                    diag_msg!("supply exactly " expected(expected) " value(s) for " code(&variant))
+                });
+            }
+            b
+        }
+        Problem::MissingField { name, ty } => {
+            let mut b = attach(
+                emitter.error(at, MissingField::diag(&name, &ty)),
+                diag_msg!("missing required field " expected(&name) " of " code(&ty)),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "add " code(format!("{name} = ...")) " to this struct literal, or spread a base value with " code("..base")
+                ));
+            }
+            b
+        }
+        Problem::NoField { name, ty, suggestion } => {
+            let label = match &suggestion {
+                Some(s) => diag_msg!("no field " found(&name) " on " code(&ty) " (did you mean " expected(s) "?)"),
+                None => diag_msg!("no field " found(&name) " on " code(&ty)),
+            };
+            let b = attach(emitter.error(at, NoSuchField::diag(&name, &ty)), label);
+            did_you_mean(b, tokens, at, suggestion.as_deref())
+        }
+        Problem::NotAssignable(what) => attach(
+            emitter.error(at, NotAssignable::diag(&what)),
+            diag_msg!(found(&what) " is not a mutable place"),
+        ),
+        Problem::NoVariant { name, ty, suggestion } => {
+            let label = match &suggestion {
+                Some(s) => diag_msg!("no variant " found(&name) " on " code(&ty) " (did you mean " expected(s) "?)"),
+                None => diag_msg!("no variant " found(&name) " on " code(&ty)),
+            };
+            let b = attach(emitter.error(at, NoVariant::diag(&name, &ty)), label);
+            did_you_mean(b, tokens, at, suggestion.as_deref())
+        }
+        Problem::Ambiguous(what) => attach(
+            emitter.error(at, AmbiguousOverload::diag(&what)),
+            diag_msg!("multiple overloads of " val(rich_text(&what)) " match equally well"),
+        ),
+        Problem::OutsideLoop(what) => {
+            let mut b = attach(
+                emitter.error(at, OutsideLoop::diag(what)),
+                diag_msg!(code(what) " has no enclosing loop"),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "use " code(what) " inside a " code("for") ", " code("while") ", or " code("loop")
+                    " — or label an enclosing block for " code("break .label")
+                ));
+            }
+            b
+        }
+        Problem::UnknownLabel { name, suggestion } => {
+            let label = match &suggestion {
+                Some(s) => diag_msg!("no enclosing label " found(&name) " (did you mean " expected(s) "?)"),
+                None => diag_msg!("no enclosing loop or block labeled " found(&name)),
+            };
+            let b = attach(emitter.error(at, UnknownLabel::diag(&name)), label);
+            did_you_mean(b, tokens, at, suggestion.as_deref())
+        }
+        Problem::ContinueBlock(name) => {
+            let mut b = attach(
+                emitter.error(at, ContinueBlock::diag(&name)),
+                diag_msg!(code(&name) " refers to a block, not a loop"),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "use " code(format!("break {name}")) " to exit a labeled block, or target a loop label with " code("continue")
+                ));
+            }
+            b
+        }
+        Problem::BreakValues => {
+            let mut b = attach(
+                emitter.error(at, BreakValues::diag()),
+                diag_msg!("inconsistent " code("break") " values in this loop"),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "either give every " code("break") " a value of the same type, or omit values on all of them"
+                ));
+            }
+            b
+        }
+        Problem::IsBindingHere { name, where_ } => {
+            let mut b = attach(
+                emitter.error(at, IsBindingHere::diag(&name, where_)),
+                diag_msg!(code(&name) " is not guaranteed to be bound along this path"),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "bindings introduced by " code("is") " are only in scope where the pattern is guaranteed to match"
+                ));
+            }
+            b
+        }
+        Problem::RunReadsLocal(name) => {
+            let mut b = attach(
+                emitter.error(at, RunReadsLocal::diag(&name)),
+                diag_msg!("runtime local " found(&name) " cannot be read inside " code("#run")),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "declare " code(&name) " as a compile-time constant (" code("::")
+                    ") or pass compile-time values into " code("#run")
+                ));
+            }
+            b
+        }
+        Problem::NeedsUnsafe(what) => {
+            let mut b = attach(
+                emitter.error(at, NeedsUnsafe::diag(what)),
+                diag_msg!(val(rich_text(what)) " requires an " expected("unsafe") " block"),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "wrap the operation in " code("unsafe { ... }") " after verifying its safety invariants"
+                ));
+            }
+            b
+        }
+        Problem::NotAPointer(ty) => {
+            let mut b = attach(
+                emitter.error(at, NotAPointer::diag(&ty)),
+                diag_msg!("cannot dereference value of non-pointer type " found(&ty)),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    code(".*") " only dereferences pointer types such as " code("Ptr(T)") " or " code("MutPtr(T)")
+                ));
+            }
+            b
+        }
+        Problem::NotIndexable(ty) => {
+            let mut b = attach(
+                emitter.error(at, NotIndexable::diag(&ty)),
+                diag_msg!(found(&ty) " cannot be indexed with " code("[...]")),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "indexing requires an array, slice, string, or a type implementing " code("Index") " / " code("IndexMut")
+                ));
+            }
+            b
+        }
+        Problem::InterpIntoStr => {
+            let mut b = attach(
+                emitter.error(at, InterpIntoStr::diag()),
+                diag_msg!("interpolated string with runtime values cannot be a static " expected("str")),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "use an owned " code("String") " type (or ensure all interpolated expressions are compile-time constants)"
+                ));
+            }
+            b
+        }
+        Problem::IsMatchesAll(name) => {
+            let mut b = attach(
+                emitter.error(at, IsMatchesAll::diag(&name)),
+                diag_msg!("irrefutable binding " found(&name) " always matches"),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "to compare against an existing variable use " code("==") ", or match an enum variant with " code(".variant")
+                ));
+            }
+            b
+        }
+        Problem::CtIfUnknown => {
+            let mut b = attach(
+                emitter.error(at, CtIfUnknown::diag()),
+                diag_msg!("condition is not known at compile time"),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "use a regular runtime " code("if") " for runtime conditions, or pass a compile-time constant / " code("$") " parameter to " code("#if")
+                ));
+            }
+            b
+        }
+        Problem::NotASuffix(name) => {
+            let mut b = attach(
+                emitter.error(at, NotASuffix::diag(&name)),
+                diag_msg!("unknown literal suffix " found(&name)),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "use a numeric type suffix (e.g. " code("u8") ", " code("i64") ", " code("f32")
+                    ") or declare a custom suffix with " code("fn.suffix")
+                ));
+            }
+            b
+        }
+        Problem::NotAPrefix(name) => {
+            let mut b = attach(
+                emitter.error(at, NotAPrefix::diag(&name)),
+                diag_msg!("unknown string prefix " found(&name)),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "use a built-in prefix like " code("f\"...\"") " or declare a custom prefix with " code("fn.prefix")
+                ));
+            }
+            b
+        }
+        Problem::AmbiguousResult(what, results) => {
+            let mut b = attach(
+                emitter.error(at, AmbiguousResult::diag(&what, &results)),
+                diag_msg!("return type cannot be inferred from context"),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "add a type annotation (e.g. " code("x: T = ...") ") to pick among " val(rich_text(&results))
+                ));
+            }
+            b
+        }
+        Problem::PinnedMove(ty) => attach(
+            emitter.error(at, PinnedMove::diag(&ty)),
+            diag_msg!("cannot move or copy pinned type " found(&ty)),
+        ),
+        Problem::BadArgMode(detail) => attach(
+            emitter.error(at, BadArgMode::diag(&detail)),
+            diag_msg!("invalid parameter/argument mode here"),
+        ),
+        Problem::BadPositionalParam(detail) => attach(
+            emitter.error(at, BadPositionalParam::diag(&detail)),
+            diag_msg!("invalid positional closure parameter here"),
+        ),
+        Problem::ClosureCaptureNotAllowed(detail) => attach(
+            emitter.error(at, ClosureCaptureNotAllowed::diag(&detail)),
+            diag_msg!("capture is not allowed here"),
+        ),
+        Problem::ClosureModeViolation(detail) => attach(
+            emitter.error(at, ClosureModeViolation::diag(&detail)),
+            diag_msg!("capture mode conflict here"),
+        ),
+        Problem::ClosureEscape(detail) => attach(
+            emitter.error(at, ClosureEscape::diag(&detail)),
+            diag_msg!("closure cannot escape this scope"),
+        ),
+        Problem::PrivateField(detail) => attach(
+            emitter.error(at, PrivateField::diag(&detail)),
+            diag_msg!("field is not visible in this scope"),
+        ),
+        // Already peeled above:
+        Problem::Help(..)
+        | Problem::Fixed(..)
+        | Problem::Note(..)
+        | Problem::PlainNote(..)
+        | Problem::ExpectedAt(..)
+        | Problem::FoundLabel(..)
+        | Problem::MarkerLen(..)
+        | Problem::InExpansion { .. } => unreachable!("wrapper peeled above"),
+    };
+
+    for extra in extras {
+        b = match extra {
+            Extra::Help(h) => b.help(h),
+            Extra::Fixed(fix) => b.fix(fix),
+            Extra::Note(note_at, note) => b.note_at_loc(note_at, note),
+            Extra::PlainNote(note) => b.note(note),
+            Extra::ExpectedAt(exp_at, len, msg) => {
+                let b = b.expected_at_loc(exp_at, msg);
+                if len > 0 { b.set_label_marker_len(len) } else { b }
+            }
+        };
+    }
+    b
 }

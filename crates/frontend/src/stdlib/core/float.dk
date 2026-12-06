@@ -23,7 +23,7 @@ FloatFormat :: enum {
 }
 
 /// Builds a floating-point scalar or SIMD vector type with [`FloatFormat`] `F` and `Lanes` lanes.
-Float :: fn($F: FloatFormat, $Lanes: usize = 1) -> type = builtin.float.make(F, Lanes)
+Float :: fn($F: FloatFormat, $Lanes: usize = 1, $Scalable: bool = false) -> type = builtin.float.make(F, Lanes, Scalable)
 
 /// 16-bit IEEE 754 half-precision floating-point number.
 f16     :: Float(.f16)
@@ -36,8 +36,16 @@ f64     :: Float(.f64)
 /// 128-bit IEEE 754 quadruple-precision floating-point number.
 f128    :: Float(.f128)
 
-/// 8-lane SIMD vector of 32-bit floats.
-f32x8   :: Float(.f32, 8)
+/// SIMD vector of 16-bit IEEE half-precision floats (`f16x2`, `f16x4`, `f16x8`, ...).
+f16Vec  :: fn.ident("f16x",  $lanes: usize) -> type where lanes >= 1 = Float(.f16,  lanes)
+/// SIMD vector of 16-bit brain floats (`bf16x2`, `bf16x4`, `bf16x8`, ...).
+bf16Vec :: fn.ident("bf16x", $lanes: usize) -> type where lanes >= 1 = Float(.bf16, lanes)
+/// SIMD vector of 32-bit IEEE single-precision floats (`f32x2`, `f32x4`, `f32x8`, `f32x16`, ...).
+f32Vec  :: fn.ident("f32x",  $lanes: usize) -> type where lanes >= 1 = Float(.f32,  lanes)
+/// SIMD vector of 64-bit IEEE double-precision floats (`f64x2`, `f64x4`, `f64x8`, ...).
+f64Vec  :: fn.ident("f64x",  $lanes: usize) -> type where lanes >= 1 = Float(.f64,  lanes)
+/// SIMD vector of 128-bit IEEE quad-precision floats (`f128x2`, `f128x4`, ...).
+f128Vec :: fn.ident("f128x", $lanes: usize) -> type where lanes >= 1 = Float(.f128, lanes)
 
 /// Default type chosen for an unconstrained floating-point literal (`x := 1.5`).
 @doc(hidden)
@@ -51,9 +59,11 @@ f :: fn.suffix(v: f32) -> f32 = v
 /// Compile-time descriptor returned by [`floatSpec`] for a floating-point type.
 FloatSpec :: struct {
     /// Binary floating-point [`FloatFormat`].
-    @compiler(FloatSpec.format) format: FloatFormat,
-    /// Number of SIMD lanes (`1` for scalars).
-    @compiler(FloatSpec.lanes)  lanes: usize,
+    @compiler(FloatSpec.format)   format: FloatFormat,
+    /// Number of SIMD lanes (`1` for scalars, or min lanes when `scalable` is `true`).
+    @compiler(FloatSpec.lanes)    lanes: usize,
+    /// `true` for scalable SIMD vectors (`vector<[lanes]xF>`), `false` for scalars and fixed vectors.
+    @compiler(FloatSpec.scalable) scalable: bool,
 }
 
 /// Returns the compile-time [`FloatSpec`] describing floating-point type [`T`].
@@ -68,6 +78,91 @@ extend $T where Floating(T) {
     fma :: fn(self, mul: T, add: T) -> T {
         return #ir(!F = T) {
             %r = math.fma %self, %mul, %add : F
+            scf.yield %r : F
+        }
+    }
+
+    /// Absolute value (lane-wise for SIMD float vectors).
+    @inline
+    abs :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.absf %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// Square root (lane-wise for SIMD float vectors).
+    @inline
+    sqrt :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.sqrt %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// Largest integral value less than or equal to `self` (lane-wise for SIMD float vectors).
+    @inline
+    floor :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.floor %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// Smallest integral value greater than or equal to `self` (lane-wise for SIMD float vectors).
+    @inline
+    ceil :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.ceil %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// Nearest integral value, rounding halfway cases away from zero (lane-wise for SIMD float vectors).
+    @inline
+    round :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.round %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// Integral part of `self`, rounding toward zero (lane-wise for SIMD float vectors).
+    @inline
+    trunc :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.trunc %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// Returns the smaller of `self` and `other` following IEEE 754 `minNum` (lane-wise for SIMD float vectors).
+    @inline
+    min :: fn(self, other: T) -> T {
+        return #ir(!F = T) {
+            %r = arith.minnumf %self, %other : F
+            scf.yield %r : F
+        }
+    }
+
+    /// Returns the larger of `self` and `other` following IEEE 754 `maxNum` (lane-wise for SIMD float vectors).
+    @inline
+    max :: fn(self, other: T) -> T {
+        return #ir(!F = T) {
+            %r = arith.maxnumf %self, %other : F
+            scf.yield %r : F
+        }
+    }
+
+    /// Clamps `self` to `[lo, hi]` (lane-wise for SIMD float vectors).
+    @inline
+    clamp :: fn(self, lo: T, hi: T) -> T = self.max(lo).min(hi)
+
+    /// Returns a value with the magnitude of `self` and the sign of [`sign`] (lane-wise for SIMD float vectors).
+    @inline
+    copysign :: fn(self, sign: T) -> T {
+        return #ir(!F = T) {
+            %r = math.copysign %self, %sign : F
             scf.yield %r : F
         }
     }
@@ -131,7 +226,7 @@ extend $T where Floating(T) {
 
 /// Scalar IEEE 754 ordered equality comparison (`oeq`).
 @inline
-== :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
+== :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 && !floatSpec(a.Type).scalable {
     return #ir(!T = a.Type) {
         %r = arith.cmpf oeq, %a, %b : T
         scf.yield %r : i1
@@ -140,7 +235,7 @@ extend $T where Floating(T) {
 
 /// Scalar IEEE 754 unordered inequality comparison (`une`).
 @inline
-!= :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
+!= :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 && !floatSpec(a.Type).scalable {
     return #ir(!T = a.Type) {
         %r = arith.cmpf une, %a, %b : T
         scf.yield %r : i1
@@ -149,7 +244,7 @@ extend $T where Floating(T) {
 
 /// Scalar IEEE 754 ordered less-than comparison (`olt`).
 @inline
-< :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
+< :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 && !floatSpec(a.Type).scalable {
     return #ir(!T = a.Type) {
         %r = arith.cmpf olt, %a, %b : T
         scf.yield %r : i1
@@ -158,7 +253,7 @@ extend $T where Floating(T) {
 
 /// Scalar IEEE 754 ordered less-than-or-equal comparison (`ole`).
 @inline
-<= :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
+<= :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 && !floatSpec(a.Type).scalable {
     return #ir(!T = a.Type) {
         %r = arith.cmpf ole, %a, %b : T
         scf.yield %r : i1
@@ -167,7 +262,7 @@ extend $T where Floating(T) {
 
 /// Scalar IEEE 754 ordered greater-than comparison (`ogt`).
 @inline
-> :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
+> :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 && !floatSpec(a.Type).scalable {
     return #ir(!T = a.Type) {
         %r = arith.cmpf ogt, %a, %b : T
         scf.yield %r : i1
@@ -176,7 +271,7 @@ extend $T where Floating(T) {
 
 /// Scalar IEEE 754 ordered greater-than-or-equal comparison (`oge`).
 @inline
->= :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
+>= :: fn.op(a: some Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 && !floatSpec(a.Type).scalable {
     return #ir(!T = a.Type) {
         %r = arith.cmpf oge, %a, %b : T
         scf.yield %r : i1
@@ -187,8 +282,8 @@ extend $T where Floating(T) {
 
 /// Lane-wise IEEE 754 ordered equality comparison returning a `Mask`.
 @inline
-.== :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
+.== :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes, floatSpec(a.Type).scalable) {
+    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes, floatSpec(a.Type).scalable)) {
         %r = arith.cmpf oeq, %a, %b : T
         scf.yield %r : M
     }
@@ -196,8 +291,8 @@ extend $T where Floating(T) {
 
 /// Lane-wise IEEE 754 unordered inequality comparison returning a `Mask`.
 @inline
-.!= :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
+.!= :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes, floatSpec(a.Type).scalable) {
+    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes, floatSpec(a.Type).scalable)) {
         %r = arith.cmpf une, %a, %b : T
         scf.yield %r : M
     }
@@ -205,8 +300,8 @@ extend $T where Floating(T) {
 
 /// Lane-wise IEEE 754 ordered less-than comparison returning a `Mask`.
 @inline
-.< :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
+.< :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes, floatSpec(a.Type).scalable) {
+    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes, floatSpec(a.Type).scalable)) {
         %r = arith.cmpf olt, %a, %b : T
         scf.yield %r : M
     }
@@ -214,8 +309,8 @@ extend $T where Floating(T) {
 
 /// Lane-wise IEEE 754 ordered less-than-or-equal comparison returning a `Mask`.
 @inline
-.<= :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
+.<= :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes, floatSpec(a.Type).scalable) {
+    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes, floatSpec(a.Type).scalable)) {
         %r = arith.cmpf ole, %a, %b : T
         scf.yield %r : M
     }
@@ -223,8 +318,8 @@ extend $T where Floating(T) {
 
 /// Lane-wise IEEE 754 ordered greater-than comparison returning a `Mask`.
 @inline
-.> :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
+.> :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes, floatSpec(a.Type).scalable) {
+    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes, floatSpec(a.Type).scalable)) {
         %r = arith.cmpf ogt, %a, %b : T
         scf.yield %r : M
     }
@@ -232,8 +327,8 @@ extend $T where Floating(T) {
 
 /// Lane-wise IEEE 754 ordered greater-than-or-equal comparison returning a `Mask`.
 @inline
-.>= :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
+.>= :: fn.op(a: some Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes, floatSpec(a.Type).scalable) {
+    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes, floatSpec(a.Type).scalable)) {
         %r = arith.cmpf oge, %a, %b : T
         scf.yield %r : M
     }

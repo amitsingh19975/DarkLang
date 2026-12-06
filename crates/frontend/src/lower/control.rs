@@ -321,7 +321,7 @@ impl<'a> FnCx<'a> {
     fn is_integer(&self, id: CoreId) -> bool {
         matches!(
             self.s.types.get(self.concrete(self.core.node(id).ty)),
-            Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }
+            Type::Int { lanes: 1, scalable: false, .. } | Type::Index { .. } | Type::Within { .. }
         )
     }
 
@@ -802,11 +802,11 @@ impl<'a> FnCx<'a> {
                     };
                     let vty = self.concrete(self.core.node(v_node).ty);
                     let is_switch_int = match self.s.types.get(vty) {
-                        Type::Int { bits, lanes: 1, .. } => *bits <= 64,
+                        Type::Int { bits, lanes: 1, scalable: false, .. } => *bits <= 64,
                         Type::Index { .. } => true,
                         Type::Within { base, .. } => matches!(
                             self.s.types.get(*base),
-                            Type::Int { bits, lanes: 1, .. } if *bits <= 64
+                            Type::Int { bits, lanes: 1, scalable: false, .. } if *bits <= 64
                         ) || matches!(self.s.types.get(*base), Type::Index { .. }),
                         _ => false,
                     };

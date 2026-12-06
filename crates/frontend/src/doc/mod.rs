@@ -11,6 +11,7 @@ use dark_lang_common::lexer::token_buffer::SourceBufferDiagnosticConverter;
 use dark_lang_diagnostics::basic::Fix;
 use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
 use dark_lang_diagnostics::consumer::Consumer;
+use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
     BrokenDocLink, DetachedDocComment, DuplicateReturnDoc, InvalidDocAttr, MisplacedInnerDoc,
@@ -83,7 +84,9 @@ pub fn report_diagnostics(
                     .position(|&b| b == b'\n')
                     .map_or(span.end(), |i| span.start() + i);
                 let loc = loc_of(Span::new(span.start(), first_line_end));
-                let mut builder = emitter.warn(loc, DetachedDocComment::diag());
+                let mut builder = emitter
+                    .warn(loc, DetachedDocComment::diag())
+                    .found_at_loc(loc, diag_msg!("doc comment is not attached to any declaration"));
                 if bytes.get(span.start()..span.start() + 3) == Some(b"///") {
                     builder = builder.fix(Fix::replace(
                         Span::new(span.start(), span.start() + 3),
@@ -101,6 +104,7 @@ pub fn report_diagnostics(
                 let loc = loc_of(Span::new(span.start(), first_line_end));
                 emitter
                     .warn(loc, MisplacedInnerDoc::diag())
+                    .found_at_loc(loc, diag_msg!(code("//!") " module docs must appear before the first declaration"))
                     .emit()
                     .expect("emits");
             }
@@ -109,7 +113,8 @@ pub fn report_diagnostics(
                 let other = loc_of(*callout);
                 emitter
                     .warn(loc, DuplicateReturnDoc::diag())
-                    .note_at_loc(other, "return value also documented here with `> [!RETURNS]`")
+                    .found_at_loc(loc, diag_msg!("inline return doc conflicts with " code("> [!RETURNS]")))
+                    .note_at_loc(other, diag_msg!("return value also documented here with " code("> [!RETURNS]")))
                     .emit()
                     .expect("emits");
             }
@@ -117,6 +122,8 @@ pub fn report_diagnostics(
                 let loc = loc_of(*span);
                 emitter
                     .error(loc, InvalidDocAttr::diag(what))
+                    .found_at_loc(loc, diag_msg!("invalid " code("@doc") " attribute: " val(what)))
+                    .help(diag_msg!("valid forms include " code("@doc(hidden)") " and " code("@doc(alias = \"...\")")))
                     .emit()
                     .expect("emits");
             }
@@ -126,12 +133,22 @@ pub fn report_diagnostics(
                 suggestion,
             } => {
                 let loc = loc_of(*span);
-                let mut builder = emitter.warn(loc, BrokenDocLink::diag(target));
+                let label = match suggestion {
+                    Some(s) => diag_msg!("link target " found(target) " not found (did you mean " expected(s) "?)"),
+                    None => diag_msg!("could not resolve intra-doc link " found(target)),
+                };
+                let mut builder = emitter
+                    .warn(loc, BrokenDocLink::diag(target))
+                    .found_at_loc(loc, label);
                 if let Some(s) = suggestion {
                     builder = builder.fix(Fix::replace(
                         *span,
                         s.clone(),
                         Some(format!("did you mean `{s}`?")),
+                    ));
+                } else {
+                    builder = builder.help(diag_msg!(
+                        "check the spelling or qualify the item path relative to this module"
                     ));
                 }
                 builder.emit().expect("emits");
@@ -140,6 +157,10 @@ pub fn report_diagnostics(
                 let loc = loc_of(*span);
                 emitter
                     .warn(loc, MissingSafetyDoc::diag(name))
+                    .found_at_loc(loc, diag_msg!("public " code("@unsafe") " item " found(name) " lacks a safety contract"))
+                    .help(diag_msg!(
+                        "add a " code("/// > [!SAFETY]") " callout explaining the invariants callers must uphold"
+                    ))
                     .emit()
                     .expect("emits");
             }

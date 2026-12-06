@@ -633,7 +633,7 @@ impl<'a> Checker<'a> {
             Val::Typed(t)
                 if matches!(
                     self.s.types.get(t),
-                    Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. } | Type::Error
+                    Type::Int { lanes: 1, scalable: false, .. } | Type::Index { .. } | Type::Within { .. } | Type::Error
                 ) =>
             {
                 Ok(())

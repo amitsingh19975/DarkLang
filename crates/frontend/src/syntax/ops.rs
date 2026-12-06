@@ -100,6 +100,7 @@ impl Operators {
             ("+|", Addition),
             ("-|", Addition),
             (".|", Addition),
+            (".^", Addition),
             ("..", Range),
             ("..=", Range),
             ("??", Coalescing),

@@ -60,6 +60,7 @@ mod flatten_modules;
 mod flatten_symbols;
 mod legalize_gpu_vectors;
 mod lower_math;
+mod lower_scalable_vectors;
 mod target_ops;
 mod mem2reg;
 mod mem_opt;
@@ -111,6 +112,7 @@ pub use loop_raise::LoopRaisePass;
 pub use lower::{LowerPass, VerifyLoweredPass};
 pub use legalize_gpu_vectors::LegalizeGpuVectorsPass;
 pub use lower_math::lower_math;
+pub use lower_scalable_vectors::{LowerScalableVectorsPass, has_scalable, target_vscale_factor};
 pub use target_ops::VerifyTargetOpsPass;
 pub use mem2reg::Mem2RegPass;
 pub use memref_types::ConvertMemrefTypesPass;
@@ -167,11 +169,11 @@ pub const LOWER: &str = "erase-generics, lower-gen, flatten-symbols, lower-contr
 /// Optimizing pipeline for devirtualization, hot-loop virtual specialization & inlining,
 /// vtable compaction & deduplication, dead struct field & empty tag struct elimination,
 /// loop-invariant hoisting, and dead-symbol elimination.
-pub const OPT: &str = "devirtualize, loop-raise, tco, sroa, mem2reg, speculate-guards, vrp, purity, hl-egraph, licm-early, pea, cell-reuse, arena-promote, rls, aos-to-soa, niche-simd, shaped-schedule, cold-outline, ipa, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, promote-allocs, arena-promote, gvn, vrp, simplify-cfg, purity, gvn, simplify, devirtualize, hl-egraph, licm-early, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, ipa, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, inline, simplify-cfg, simplify, mem2reg, promote-allocs, arena-promote, simplify-cfg, simplify, ipa, inline, simplify-cfg, gvn, vrp, simplify-cfg, purity, gvn, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
+pub const OPT: &str = "lower-scalable-vectors, flatten-scalable-aggregates, devirtualize, loop-raise, tco, sroa, mem2reg, speculate-guards, vrp, purity, hl-egraph, licm-early, pea, cell-reuse, arena-promote, rls, aos-to-soa, niche-simd, shaped-schedule, cold-outline, ipa, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, promote-allocs, arena-promote, gvn, vrp, simplify-cfg, purity, gvn, simplify, devirtualize, hl-egraph, licm-early, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, ipa, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, inline, simplify-cfg, simplify, mem2reg, promote-allocs, arena-promote, simplify-cfg, simplify, ipa, inline, simplify-cfg, gvn, vrp, simplify-cfg, purity, gvn, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
 
 /// Like [`OPT`], plus guarded polymorphic inline-cache devirtualization (`speculate-devirt`)
 /// across all call sites (not only hot loops) for closed-world traits with 2 live implementors.
-pub const OPT_SPECULATE: &str = "devirtualize, loop-raise, tco, sroa, mem2reg, speculate-guards, vrp, purity, hl-egraph, licm-early, pea, cell-reuse, arena-promote, rls, aos-to-soa, niche-simd, shaped-schedule, cold-outline, ipa, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, promote-allocs, arena-promote, gvn, vrp, simplify-cfg, purity, gvn, simplify, devirtualize, hl-egraph, licm-early, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, ipa, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt, inline, simplify-cfg, simplify, mem2reg, promote-allocs, arena-promote, simplify-cfg, simplify, ipa, inline, simplify-cfg, gvn, vrp, simplify-cfg, purity, gvn, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
+pub const OPT_SPECULATE: &str = "lower-scalable-vectors, flatten-scalable-aggregates, devirtualize, loop-raise, tco, sroa, mem2reg, speculate-guards, vrp, purity, hl-egraph, licm-early, pea, cell-reuse, arena-promote, rls, aos-to-soa, niche-simd, shaped-schedule, cold-outline, ipa, inline, simplify, simplify-cfg, loop-raise, sroa, mem2reg, promote-allocs, arena-promote, gvn, vrp, simplify-cfg, purity, gvn, simplify, devirtualize, hl-egraph, licm-early, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, ipa, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt, inline, simplify-cfg, simplify, mem2reg, promote-allocs, arena-promote, simplify-cfg, simplify, ipa, inline, simplify-cfg, gvn, vrp, simplify-cfg, purity, gvn, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
 
 /// What the VM runs first: the checks and the passes the meaning of the program needs (tensors to buffers, generics to instances), and no
 /// optimization. The VM starts fast and the JIT, which takes the hot functions, has the optimizing passes (`STANDARD`, `LOWER`).
@@ -292,6 +294,8 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("inline", InlinePass::default)
         .register("sroa", SroaPass::default)
         .register("legalize-gpu-vectors", LegalizeGpuVectorsPass::default)
+        .register("lower-scalable-vectors", LowerScalableVectorsPass::default)
+        .register("flatten-scalable-aggregates", FlattenAggregatesPass::scalable_only)
         .register("gvn", GvnPass::default)
         .register("hl-egraph", hl_egraph::HlEGraphPass::default)
         .register("speculate-guards", SpeculateGuardsPass::default)

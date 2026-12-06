@@ -49,7 +49,6 @@ const ARITH: &[(&str, &str)] = &[
     ("llvm.fptoui", "arith.fptoui"),
     ("llvm.sitofp", "arith.sitofp"),
     ("llvm.uitofp", "arith.uitofp"),
-    ("llvm.bitcast", "arith.bitcast"),
     ("llvm.select", "arith.select"),
     // intrinsics that are one op
     ("llvm.intr.fabs", "math.absf"),
@@ -117,7 +116,7 @@ pub fn lowered() -> &'static [&'static str] {
     L.get_or_init(|| {
         let mut names: Vec<&'static str> = ARITH.iter().map(|(n, _)| *n).chain(REDUCTIONS.iter().map(|(n, _)| *n)).collect();
         names.extend([
-            "llvm.icmp", "llvm.fcmp", "llvm.freeze", "llvm.mlir.constant", "llvm.mlir.zero", "llvm.extractvalue", "llvm.insertvalue", "llvm.mlir.undef", "llvm.mlir.poison", "llvm.extractelement", "llvm.insertelement",
+            "llvm.bitcast", "llvm.icmp", "llvm.fcmp", "llvm.freeze", "llvm.mlir.constant", "llvm.mlir.zero", "llvm.extractvalue", "llvm.insertvalue", "llvm.mlir.undef", "llvm.mlir.poison", "llvm.extractelement", "llvm.insertelement",
             "llvm.shufflevector", "llvm.fence", "llvm.br",
             "llvm.cond_br", "llvm.switch", "llvm.return", "llvm.call", "llvm.intr.abs", "llvm.intr.memcpy", "llvm.intr.memset", "llvm.intr.expect", "llvm.intr.lifetime.start",
             "llvm.intr.lifetime.end", "llvm.intr.ctlz", "llvm.intr.cttz", "llvm.intr.memcpy.inline", "llvm.intr.memset.inline", "llvm.intr.smulh", "llvm.intr.umulh",
@@ -182,6 +181,79 @@ pub fn patterns(set: &mut PatternSet) {
             rw.replace_with(op, OpSpec::new(to).operands(&operands).result(ty))
         });
     }
+    set.on("llvm.bitcast").named("llvm-to-core").run(|rw, op| {
+        let [x] = rw.operands::<1>(op)?;
+        let from_ty = rw.module().value(x).ty;
+        let to_ty = result_ty(rw, op)?;
+        let from_kind = rw.ctx().get_type(from_ty.base()).cloned()?;
+        let to_kind = rw.ctx().get_type(to_ty.base()).cloned()?;
+        match (&from_kind, &to_kind) {
+            // Packed mask -> integer bitmask: `llvm.bitcast %m : vector<Nxi1> to iN`.
+            (Type::Vector { elem, dims }, Type::Integer(bits))
+                if matches!(rw.ctx().get_type(elem.base()), Some(Type::Integer(1)))
+                    && dims.len() == 1
+                    && matches!(dims[0], crate::parser::ir::types::VecDim::Fixed(n) if n as u32 == *bits) =>
+            {
+                let n = *bits as usize;
+                let i1_ty = *elem;
+                let idx_ty = rw.ctx().intern_type(Type::Index);
+                let mut acc = int_const(rw, op, 0, to_ty);
+                for k in 0..n {
+                    let idx = int_const(rw, op, k as i128, idx_ty);
+                    let lane = made(rw, op, OpSpec::new("vector.extractelement").operands(&[x, idx]).result(i1_ty));
+                    let ext = if n == 1 {
+                        lane
+                    } else {
+                        made(rw, op, OpSpec::new("arith.extui").operand(lane).result(to_ty))
+                    };
+                    let shifted = if k == 0 {
+                        ext
+                    } else {
+                        let sh = int_const(rw, op, k as i128, to_ty);
+                        made(rw, op, OpSpec::new("arith.shli").operands(&[ext, sh]).result(to_ty))
+                    };
+                    acc = if k == 0 {
+                        shifted
+                    } else {
+                        made(rw, op, OpSpec::new("arith.ori").operands(&[acc, shifted]).result(to_ty))
+                    };
+                }
+                rw.replace(op, &[acc])
+            }
+            // Integer bitmask -> packed mask: `llvm.bitcast %b : iN to vector<Nxi1>`.
+            (Type::Integer(bits), Type::Vector { elem, dims })
+                if matches!(rw.ctx().get_type(elem.base()), Some(Type::Integer(1)))
+                    && dims.len() == 1
+                    && matches!(dims[0], crate::parser::ir::types::VecDim::Fixed(n) if n as u32 == *bits) =>
+            {
+                let n = *bits as usize;
+                let i1_ty = *elem;
+                let idx_ty = rw.ctx().intern_type(Type::Index);
+                let false_v = int_const(rw, op, 0, i1_ty);
+                let mut vec_v = made(rw, op, OpSpec::new("vector.splat").operand(false_v).result(to_ty));
+                for k in 0..n {
+                    let shifted = if k == 0 {
+                        x
+                    } else {
+                        let sh = int_const(rw, op, k as i128, from_ty);
+                        made(rw, op, OpSpec::new("arith.shrui").operands(&[x, sh]).result(from_ty))
+                    };
+                    let bit = if n == 1 {
+                        shifted
+                    } else {
+                        made(rw, op, OpSpec::new("arith.trunci").operand(shifted).result(i1_ty))
+                    };
+                    let idx = int_const(rw, op, k as i128, idx_ty);
+                    vec_v = made(rw, op, OpSpec::new("vector.insertelement").operands(&[bit, vec_v, idx]).result(to_ty));
+                }
+                rw.replace(op, &[vec_v])
+            }
+            (Type::Vector { .. }, Type::Vector { .. }) => {
+                rw.replace_with(op, OpSpec::new("vector.bitcast").operand(x).result(to_ty))
+            }
+            _ => rw.replace_with(op, OpSpec::new("arith.bitcast").operand(x).result(to_ty)),
+        }
+    });
     set.on("llvm.icmp").named("llvm-to-core").run(|rw, op| {
         let mut operands = operands_of(rw, op);
         let ty = result_ty(rw, op)?;

@@ -86,8 +86,18 @@ impl<'a> Checker<'a> {
             }
         };
         self.side.resolve(callee, Resolution::Entity(f));
-        // `Declared(K)`, `Pair(i32)`: a type, as a value of `type`
-        if matches!(self.s.entities.get(f).kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union | EntityKind::Trait) {
+        // `Declared(K)`, `Pair(i32)`: a type, as a value of `type`; a trait applied to `(Subject, Args...)`
+        // (`1 + params.len()` arguments, e.g. `From(U, T)`, `TryFrom(U, T)`, `Iterator(T)`) is a comptime `bool`.
+        if crate::types::traits::is_trait(self.s.entities.get(f).kind) {
+            let arg_count = t.nodes(n).skip(1).count();
+            if let Ok(Header::Trait(th)) = self.header(f)
+                && arg_count == th.params.len() + 1
+            {
+                return Visit::Done(self.s.types.intern(Type::Mask { lanes: 1, scalable: false }));
+            }
+            return Visit::Done(self.s.types.type_type());
+        }
+        if matches!(self.s.entities.get(f).kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union) {
             return Visit::Done(self.s.types.type_type());
         }
         if !matches!(self.s.entities.get(f).kind, EntityKind::Function(_)) {
@@ -304,10 +314,17 @@ impl<'a> Checker<'a> {
         // Explicit generic type / type-alias / `within` / `Self` static call or enum variant constructor:
         // `Box(i32).empty()`, `Option(i32).some(42)`, `NonZero(u32).newUnchecked(5)`, `NZ.newUnchecked(5)`,
         // `(u32 within 1..=10).holds(x)`, `Self.holds(x)`.
-        // Exclude local/parameter names whose runtime value happens to have type `type` (e.g. `self.show()` in `extend type`).
-        let is_local_name = t.kind(base) == K::Name
-            && t.token(base).is_some_and(|at| t.local(self.tokens.get_identifier(at), base).is_some());
-        if !is_local_name
+        // Exclude runtime local/parameter names whose value happens to have type `type` (e.g. `self.show()` in `extend type`),
+        // while still treating compile-time `$U: type` parameters (`K::Binder`/`K::BakeBinder`) as static type receivers (`U.from(self)`).
+        let is_runtime_local_name = t.kind(base) == K::Name
+            && t.token(base).is_some_and(|at| {
+                let Some(decl) = t.local(self.tokens.get_identifier(at), base) else {
+                    return false;
+                };
+                !(t.kind(decl) == K::Const
+                    || (t.kind(decl) == K::Param && matches!(t.kind(t.child(decl, 2)), K::Binder | K::BakeBinder)))
+            });
+        if !is_runtime_local_name
             && let Ok(Val::Typed(base_v)) = self.value(base)
             && base_v == self.s.types.type_type()
         {
@@ -315,12 +332,36 @@ impl<'a> Checker<'a> {
                 Ok(ty) => ty,
                 Err(v) => return v,
             };
-            let statics = match self.methods(target_ty, name) {
+            let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();
+            if self.is_open(target_ty) {
+                for &a in &args {
+                    let arg = if t.kind(a) == K::NamedArg { t.child(a, 1) } else { a };
+                    match self.arg_value(arg) {
+                        Ok(_) => {}
+                        Err(v) => return v,
+                    }
+                }
+                return Visit::Done(self.s.types.deferred());
+            }
+            // Collect defining files of nominal argument types (e.g. `UserId` in `i64.from(user_id)`) so
+            // extensions on foreign/primitive destination types written in the source type's module are visible.
+            let mut extra_files: SmallVec<[FileId; 2]> = SmallVec::new();
+            for &a in &args {
+                let arg = if t.kind(a) == K::NamedArg { t.child(a, 1) } else { a };
+                if let Ok(Val::Typed(aty)) = self.arg_value(arg)
+                    && let Type::Nominal { entity, .. } = self.s.types.get(aty)
+                {
+                    let af = self.s.entities.get(*entity).file;
+                    if !extra_files.contains(&af) {
+                        extra_files.push(af);
+                    }
+                }
+            }
+            let statics = match self.methods_with_extra_files(target_ty, name, &extra_files) {
                 Ok(m) => m,
                 Err(v) => return v,
             };
             if !statics.is_empty() {
-                let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();
                 // Compile-time range check when constructing a concrete `T within lo..=hi` via `newUnchecked`
                 // with a compile-time known constant (e.g. `NonZero(u32).newUnchecked(0)`).
                 if let Some((_, range, signed)) = crate::types::ty::within_range(self.s, target_ty)
@@ -705,14 +746,28 @@ impl<'a> Checker<'a> {
     /// imports', and the type's own module's (an extension's members are visible where its module is,
     /// frontend-syntax.md section 20). Cached per `(file, ty, name)` (frontend-arch.md section 9).
     pub(super) fn methods(&mut self, ty: TypeId, name: IdentifierId) -> Result<SmallVec<[Method; 4]>, Visit> {
+        self.methods_with_extra_files(ty, name, &[])
+    }
+
+    pub(super) fn methods_with_extra_files(
+        &mut self,
+        ty: TypeId,
+        name: IdentifierId,
+        extra_files: &[FileId],
+    ) -> Result<SmallVec<[Method; 4]>, Visit> {
         let key = (self.walk.file, ty, name);
-        if let Some(hit) = self.caches.methods.get(&key) {
+        if extra_files.is_empty()
+            && let Some(hit) = self.caches.methods.get(&key)
+        {
             return Ok(hit.clone());
         }
         let s = self.s;
         let mut files = crate::names::scope::visible_modules(&s.sources, self.walk.file);
         if let Type::Nominal { entity, .. } = s.types.get(ty) {
             files.push(s.entities.get(*entity).file);
+        }
+        for &ef in extra_files {
+            files.push(ef);
         }
         let mut found = SmallVec::new();
         let mut seen: SmallVec<[FileId; 4]> = SmallVec::new();
@@ -801,7 +856,9 @@ impl<'a> Checker<'a> {
             found.extend(mod_found.iter().cloned());
             self.caches.module_methods.insert((f, ty, name), mod_found);
         }
-        self.caches.methods.insert(key, found.clone());
+        if extra_files.is_empty() {
+            self.caches.methods.insert(key, found.clone());
+        }
         Ok(found)
     }
 

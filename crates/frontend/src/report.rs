@@ -2,7 +2,9 @@
 
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex};
+use dark_lang_diagnostics::annotated_string::AnnotatedString;
 use dark_lang_diagnostics::basic::{DiagnosticBuilder, Fix};
+use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
     AmbiguousName, BadArguments, ComptimeFailed, ExportArguments, ExportGeneric, ExportName, ExternArguments, ExternBody, ExternLibrary, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
@@ -12,7 +14,7 @@ use dark_lang_diagnostics::span::Span;
 
 use crate::comptime::fold::{Located, Problem as FoldProblem};
 use crate::session::Session;
-use crate::syntax::{Tok, Tokens};
+use crate::syntax::{NodeId, NodeKind as K, Tok, Tokens, Tree};
 
 /// The bytes of the token `at`.
 pub fn token_span(tokens: &Tokens, at: TokenIndex) -> Span {
@@ -108,6 +110,89 @@ pub fn source_text(tokens: &Tokens, first: TokenIndex, last: TokenIndex) -> Stri
     tokens.source.as_str().get(start..end).unwrap_or_default().to_string()
 }
 
+/// Parses inline `` `...` `` spans in `s` into `TextAnnotation::Code` segments so terminal
+/// themes render inline code fragments richly while preserving the literal text for plain output.
+pub fn rich_text(s: &str) -> AnnotatedString {
+    let mut b = AnnotatedString::builder();
+    let mut rest = s;
+    while let Some(open) = rest.find('`') {
+        if open > 0 {
+            b = b.text(&rest[..open]);
+        }
+        let after_open = &rest[open + 1..];
+        if let Some(close) = after_open.find('`') {
+            if close > 0 {
+                // Keep the backticks inside the Code segment so bold/styled code rendering
+                // works while existing plain-text checks remain intact.
+                b = b.code(&rest[open..open + 1 + close + 1]);
+            } else {
+                b = b.text("``");
+            }
+            rest = &after_open[close + 1..];
+        } else {
+            b = b.text(&rest[open..]);
+            return b.build();
+        }
+    }
+    if !rest.is_empty() {
+        b = b.text(rest);
+    }
+    b.build()
+}
+
+/// Widens the primary underline to `len` (when `len > 0`) and attaches a matching-width
+/// inline `found` label at `at`.
+pub fn with_primary_label<'e>(
+    mut b: DiagnosticBuilder<'e, TokenIndex>,
+    at: TokenIndex,
+    len: usize,
+    msg: impl Into<AnnotatedString>,
+) -> DiagnosticBuilder<'e, TokenIndex> {
+    if len > 0 {
+        b = b.set_primary_marker_len(len);
+    }
+    b = b.found_at_loc(at, msg);
+    if len > 0 {
+        b = b.set_label_marker_len(len);
+    }
+    b
+}
+
+/// Single-line underline width for an optional CST node, falling back to `0` (single token).
+pub fn node_marker_len(tokens: &Tokens, tree: Option<&Tree>, node: Option<NodeId>) -> usize {
+    let (Some(tree), Some(node)) = (tree, node) else {
+        return 0;
+    };
+    let span = tree.span(node);
+    if !span.is_valid() {
+        return 0;
+    }
+    let len = single_line_len(tokens, span.start_index(), span.end_index());
+    let tok_len = tokens.get_token_text(span.start_index()).len();
+    if len > tok_len { len } else { 0 }
+}
+
+/// Short single-line snippet of `node` (truncated if > 48 chars) for diagnostic messages.
+fn short_node_snippet(tokens: &Tokens, tree: Option<&Tree>, node: Option<NodeId>) -> Option<String> {
+    let (tree, node) = (tree?, node?);
+    let span = tree.span(node);
+    if !span.is_valid() {
+        return None;
+    }
+    if tokens.get_line_number_from_token_index(span.start_index())
+        != tokens.get_line_number_from_token_index(span.end_index())
+    {
+        return None;
+    }
+    let txt = source_text(tokens, span.start_index(), span.end_index());
+    let trimmed = txt.trim();
+    if trimmed.is_empty() || trimmed.len() > 48 {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
 /// Reports what the folder found, each place once: a problem in a type function's body is found by every call of it.
 pub fn report_fold_problems(s: &mut Session, problems: Vec<Located>) {
     for p in problems {
@@ -115,45 +200,237 @@ pub fn report_fold_problems(s: &mut Session, problems: Vec<Located>) {
             continue;
         }
         let tokens = s.sources.lexed(p.file);
+        let tree = s.sources.tree(p.file);
         let converter = TokenDiagnosticConverter::new(tokens);
         let emitter = Emitter::with_registry(&s.consumer, &converter, s.codes.clone());
-        fold_report(&emitter, tokens, p.at, &p.problem).emit().expect("emits");
+        fold_report(&emitter, tokens, Some(tree), p.at, p.node, None, &p.problem).emit().expect("emits");
     }
+}
+
+/// Describes a CST expression that couldn't be folded at compile time (`E261`) with a specific
+/// inline label and actionable help instead of a one-size-fits-all boilerplate message.
+fn describe_needs_vm(
+    tokens: &Tokens,
+    tree: Option<&Tree>,
+    node: Option<NodeId>,
+) -> (AnnotatedString, AnnotatedString) {
+    let snippet = short_node_snippet(tokens, tree, node);
+    let Some((tree, n)) = tree.zip(node) else {
+        return (
+            diag_msg!("cannot be evaluated during header/comptime folding"),
+            diag_msg!(
+                "only pure compile-time expressions (literals, constants, operators, builders, and foldable functions) are evaluated here; use "
+                code("#run ...")
+                " to execute general Dark code at compile time"
+            ),
+        );
+    };
+    let kind = tree.kind(n);
+    // Implicit enum variant (`.a` or `.b(42)`) without a known target enum type at comptime.
+    let is_implicit_variant_call =
+        kind == K::Call && tree.kind(tree.child(n, 0)) == K::ImplicitMember;
+    if kind == K::ImplicitMember || is_implicit_variant_call {
+        let label = match &snippet {
+            Some(s) => diag_msg!("implicit variant " found(s) " has no target enum type during compile-time folding"),
+            None => diag_msg!("implicit variant cannot be folded without a known target enum type"),
+        };
+        let help = match &snippet {
+            Some(s) => diag_msg!(
+                "qualify the enum name explicitly (e.g. " code(format!("MyEnum{s}"))
+                ") so compile-time folding knows the enum type, or wrap the call in " code("#run ...")
+            ),
+            None => diag_msg!(
+                "qualify the enum name explicitly (e.g. " code("MyEnum.variant(...)")
+                ") or wrap the expression in " code("#run ...")
+            ),
+        };
+        return (label, help);
+    }
+    if kind == K::ImplicitStruct {
+        return (
+            diag_msg!("implicit struct literal has no target type during compile-time folding"),
+            diag_msg!(
+                "name the struct type explicitly (e.g. " code("MyStruct.{ ... }")
+                ") or wrap the expression in " code("#run ...")
+            ),
+        );
+    }
+    if kind == K::Call {
+        let label = match &snippet {
+            Some(s) => diag_msg!("call " found(s) " cannot be folded at compile time"),
+            None => diag_msg!("call cannot be folded at compile time"),
+        };
+        return (
+            label,
+            diag_msg!(
+                "ensure the callee is a foldable compile-time function with known arguments, or wrap the call in "
+                code("#run ...")
+                " to execute it on the compile-time VM"
+            ),
+        );
+    }
+    if kind == K::Form {
+        return (
+            diag_msg!("this control-flow construct is not supported by the compile-time folder"),
+            diag_msg!(
+                "wrap the computation in " code("#run { ... }")
+                " to run full Dark control flow at compile time on the VM"
+            ),
+        );
+    }
+    if matches!(kind, K::Fn | K::Closure) {
+        return (
+            diag_msg!("closure or function literal cannot be folded here"),
+            diag_msg!(
+                "header/type folding only evaluates compile-time values and types; use " code("#run ...")
+                " if you need to evaluate code on the VM"
+            ),
+        );
+    }
+    if kind == K::KeyPath {
+        return (
+            diag_msg!("key path cannot be folded without an explicit root type"),
+            diag_msg!(
+                "write the root type explicitly (e.g. " code("\\MyType.field")
+                ") so it can be resolved at compile time"
+            ),
+        );
+    }
+    let label = match &snippet {
+        Some(s) => diag_msg!(found(s) " cannot be evaluated during compile-time folding"),
+        None => diag_msg!("cannot be evaluated during compile-time folding"),
+    };
+    let help = diag_msg!(
+        "compile-time folding supports names, literals, operators, type/struct/enum constructors, and foldable functions; use "
+        code("#run ...")
+        " to execute arbitrary Dark expressions at compile time"
+    );
+    (label, help)
 }
 
 /// A folder's problem as a report.
 pub fn fold_report<'e>(
     emitter: &'e Emitter<'e, TokenIndex>,
     tokens: &Tokens,
+    tree: Option<&Tree>,
     at: TokenIndex,
+    node: Option<NodeId>,
+    marker_len: Option<usize>,
     problem: &FoldProblem,
 ) -> DiagnosticBuilder<'e, TokenIndex> {
+    let len = marker_len.unwrap_or_else(|| node_marker_len(tokens, tree, node));
     match problem {
         FoldProblem::UnknownName { name, suggestion } => {
-            did_you_mean(emitter.error(at, UnknownName::diag(name)), tokens, at, suggestion.as_deref())
+            let label = match suggestion {
+                Some(s) => diag_msg!("not found in this scope (did you mean " expected(s) "?)"),
+                None => diag_msg!(found(name) " is not declared in this scope"),
+            };
+            let b = with_primary_label(emitter.error(at, UnknownName::diag(name)), at, len, label);
+            did_you_mean(b, tokens, at, suggestion.as_deref())
         }
-        FoldProblem::AmbiguousName { name } => emitter.error(at, AmbiguousName::diag(name)),
-        FoldProblem::NotCompileTime { name } => emitter.error(at, NotCompileTime::diag(name)),
-        FoldProblem::NotAType => emitter.error(at, NotAType::diag()),
-        FoldProblem::NeedsVm => emitter.error(at, NeedsVm::diag()),
-        FoldProblem::ComptimeFailed(why) => emitter.error(at, ComptimeFailed::diag(why)),
-        FoldProblem::UnknownBuilder { path } => emitter.error(at, UnknownBuilder::diag(path)),
-        FoldProblem::BadArguments { what } => emitter.error(at, BadArguments::diag(what)),
-        FoldProblem::TooDeep => emitter.error(at, TooDeep::diag()),
-        FoldProblem::NotBuiltYet(what) => emitter.error(at, NotCheckedYet::diag(what)),
-        FoldProblem::ExportGeneric(name) => emitter
-            .error(at, ExportGeneric::diag(name))
-            .help("export a function with the types written, which calls it: `@export addI32 :: fn(a: i32, b: i32) -> i32 = add(a, b)`"),
-        FoldProblem::ExternBody(name) => emitter
-            .error(at, ExternBody::diag(name))
-            .help(format!("remove the body; the declaration says how to call it: `@extern(libc, cc = .c) {name} :: fn(...) -> R`")),
-        FoldProblem::ExternLibrary(name) => emitter
-            .error(at, ExternLibrary::diag(name))
-            .help("a library is declared once and named by its functions: `libc :: @library(\"c\")`, then `@extern(libc)`"),
-        FoldProblem::ExternArguments(what, help) => emitter.error(at, ExternArguments::diag(what)).help(help.clone()),
-        FoldProblem::NotATrait(name) => emitter
-            .error(at, NotATrait::diag(name))
-            .help("after `:` come traits: the ones a trait refines (`Ord :: trait: Eq, Hash { ... }`) or a type conforms to (`extend Point: Eq, Hash { ... }`)"),
+        FoldProblem::AmbiguousName { name } => with_primary_label(
+            emitter.error(at, AmbiguousName::diag(name)),
+            at,
+            len,
+            diag_msg!(found(name) " matches declarations from multiple imported modules"),
+        ),
+        FoldProblem::NotCompileTime { name } => with_primary_label(
+            emitter.error(at, NotCompileTime::diag(name)),
+            at,
+            len,
+            diag_msg!(found(name) " is a runtime binding, not a compile-time constant"),
+        ),
+        FoldProblem::NotAType => {
+            let label = match short_node_snippet(tokens, tree, node) {
+                Some(s) => diag_msg!(found(s) " is a value or non-type expression, expected a " expected("type")),
+                None => diag_msg!("expected a " expected("type") " here"),
+            };
+            with_primary_label(emitter.error(at, NotAType::diag()), at, len, label)
+        }
+        FoldProblem::NeedsVm => {
+            let (label, help) = describe_needs_vm(tokens, tree, node);
+            let mut diag = NeedsVm::diag();
+            diag.help = None;
+            with_primary_label(emitter.error(at, diag), at, len, label).help(help)
+        }
+        FoldProblem::ComptimeFailed(why) => with_primary_label(
+            emitter.error(at, ComptimeFailed::diag(why)),
+            at,
+            len,
+            diag_msg!("compile-time evaluation trapped here: " found(why)),
+        ),
+        FoldProblem::UnknownBuilder { path } => with_primary_label(
+            emitter.error(at, UnknownBuilder::diag(path)),
+            at,
+            len,
+            diag_msg!("unknown compiler builtin " found(path)),
+        ),
+        FoldProblem::BadArguments { what } => with_primary_label(
+            emitter.error(at, BadArguments::diag(what)),
+            at,
+            len,
+            diag_msg!("invalid arguments: expected " val(rich_text(what))),
+        ),
+        FoldProblem::TooDeep => with_primary_label(
+            emitter.error(at, TooDeep::diag()),
+            at,
+            len,
+            diag_msg!("exceeded maximum compile-time recursion depth"),
+        ),
+        FoldProblem::NotBuiltYet(what) => with_primary_label(
+            emitter.error(at, NotCheckedYet::diag(what)),
+            at,
+            len,
+            diag_msg!(val(rich_text(what)) " is not implemented yet"),
+        ),
+        FoldProblem::ExportGeneric(name) => with_primary_label(
+            emitter.error(at, ExportGeneric::diag(name)),
+            at,
+            len,
+            diag_msg!("cannot export/extern generic function " found(name)),
+        )
+        .help(diag_msg!(
+            "export a function with the types written, which calls it: "
+            code(format!("@export {name}I32 :: fn(a: i32, b: i32) -> i32 = {name}(a, b)"))
+        )),
+        FoldProblem::ExternBody(name) => with_primary_label(
+            emitter.error(at, ExternBody::diag(name)),
+            at,
+            len,
+            diag_msg!(code("@extern") " function " found(name) " cannot have a body"),
+        )
+        .help(diag_msg!(
+            "remove the body; the declaration describes the foreign signature: "
+            code(format!("@extern(libc, cc = .c) {name} :: fn(...) -> R"))
+        )),
+        FoldProblem::ExternLibrary(name) => with_primary_label(
+            emitter.error(at, ExternLibrary::diag(name)),
+            at,
+            len,
+            diag_msg!(found(name) " is not declared with " code("@library")),
+        )
+        .help(diag_msg!(
+            "declare a library once and pass it to " code("@extern") ": "
+            code("libc :: @library(\"c\")") ", then " code("@extern(libc)")
+        )),
+        FoldProblem::ExternArguments(what, help) => with_primary_label(
+            emitter.error(at, ExternArguments::diag(what)),
+            at,
+            len,
+            diag_msg!("invalid " code("@extern") " argument"),
+        )
+        .help(rich_text(help)),
+        FoldProblem::NotATrait(name) => with_primary_label(
+            emitter.error(at, NotATrait::diag(name)),
+            at,
+            len,
+            diag_msg!(found(name) " is not a trait"),
+        )
+        .help(diag_msg!(
+            "list traits after " code(":") " — either trait refinement ("
+            code("Ord :: trait: Eq, Hash { ... }") ") or conformance ("
+            code("extend Point: Eq, Hash { ... }") ")"
+        )),
         FoldProblem::MissingMembers { ty, tr, names, stubs, fields, unmet } => {
             // what is wrong, in words: the members missing, the fields missing, the requirements not met
             let list = |items: Vec<String>| match items.len() {
@@ -184,32 +461,78 @@ pub fn fold_report<'e>(
                 help.push(format!("`{tr}` requires that:\n{}", unmet.iter().map(|s| format!("    {s}")).collect::<Vec<_>>().join("\n")));
             }
             help.push(format!("`extend {ty}: {tr}` promises everything `{tr}` asks for (and what the traits it refines ask for)"));
-            emitter.error(at, MissingMembers::diag(ty, tr, &what.join("; "))).help(help.join("\n"))
+            let summary = what.join("; ");
+            with_primary_label(
+                emitter.error(at, MissingMembers::diag(ty, tr, &summary)),
+                at,
+                len,
+                diag_msg!(code(ty) " is missing required items for trait " expected(tr)),
+            )
+            .help(rich_text(&help.join("\n")))
         }
-        FoldProblem::LibraryName => emitter
-            .error(at, LibraryName::diag())
-            .help("`libc :: @library(\"c\")`: a name the platform finds (`c`, `m`) or a path"),
-        FoldProblem::ExportName => emitter
-            .error(at, ExportName::diag())
-            .help("`@export(\"my_add\") add :: fn(...)` exports it as `my_add`; `@export` alone keeps its own name, `add`"),
-        FoldProblem::ExportArguments(what, help) => emitter.error(at, ExportArguments::diag(what)).help(help.clone()),
-        FoldProblem::PinnedCopyConflict(name) => emitter.error(at, PinnedCopyConflict::diag(name)),
+        FoldProblem::LibraryName => with_primary_label(
+            emitter.error(at, LibraryName::diag()),
+            at,
+            len,
+            diag_msg!("expected a non-empty string library name"),
+        )
+        .help(diag_msg!(
+            "write " code("libc :: @library(\"c\")") " using a library name (" code("c") ", " code("m") ") or path"
+        )),
+        FoldProblem::ExportName => with_primary_label(
+            emitter.error(at, ExportName::diag()),
+            at,
+            len,
+            diag_msg!("expected a non-empty string symbol name"),
+        )
+        .help(diag_msg!(
+            code("@export(\"my_add\") add :: fn(...)") " exports as " code("my_add") "; bare " code("@export") " keeps the function's own name"
+        )),
+        FoldProblem::ExportArguments(what, help) => with_primary_label(
+            emitter.error(at, ExportArguments::diag(what)),
+            at,
+            len,
+            diag_msg!("invalid " code("@export") " argument"),
+        )
+        .help(rich_text(help)),
+        FoldProblem::PinnedCopyConflict(name) => with_primary_label(
+            emitter.error(at, PinnedCopyConflict::diag(name)),
+            at,
+            len,
+            diag_msg!(found(name) " cannot be both " code("@copy") " and " code("Pinned")),
+        ),
         FoldProblem::TraitParamNeedsSome { name, is_trait } => {
             let kind = if *is_trait { "trait" } else { "type predicate" };
             let help = if *is_trait {
-                format!("write `some {name}` for static generic dispatch, or `Dyn({name})` for dynamic dispatch")
+                diag_msg!(
+                    "write " code(format!("some {name}")) " for static generic dispatch, or "
+                    code(format!("Dyn({name})")) " for dynamic dispatch"
+                )
             } else {
-                format!("write `some {name}` for a predicate-bounded generic parameter")
+                diag_msg!("write " code(format!("some {name}")) " for a predicate-bounded generic parameter")
             };
             let fix = insert_before(tokens, at, "some ", format!("add `some` before `{name}`"));
-            emitter
-                .error(at, TraitParamNeedsSome::diag(kind, name))
-                .help(help)
-                .fix(fix)
+            with_primary_label(
+                emitter.error(at, TraitParamNeedsSome::diag(kind, name)),
+                at,
+                len,
+                diag_msg!("missing " expected("some") " before " val(kind) " " code(name)),
+            )
+            .help(help)
+            .fix(fix)
         }
-        FoldProblem::SomeNeedsBound { ty } => emitter.error(at, SomeNeedsBound::diag(ty)),
-        FoldProblem::UnexpectedTraitMember { detail, help } => {
-            emitter.error(at, UnexpectedTraitMember::diag(detail)).help(help.clone())
-        }
+        FoldProblem::SomeNeedsBound { ty } => with_primary_label(
+            emitter.error(at, SomeNeedsBound::diag(ty)),
+            at,
+            len,
+            diag_msg!(found(ty) " is not a trait or type predicate"),
+        ),
+        FoldProblem::UnexpectedTraitMember { detail, help } => with_primary_label(
+            emitter.error(at, UnexpectedTraitMember::diag(detail)),
+            at,
+            len,
+            diag_msg!("not declared by any trait in this " code("extend") " block"),
+        )
+        .help(rich_text(help)),
     }
 }

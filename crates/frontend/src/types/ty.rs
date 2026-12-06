@@ -31,17 +31,17 @@ pub enum Type {
     /// In a generic body, what its binders decide and its bounds don't (`a + 1` with `a: T where Integer(T)`): known, and
     /// checked, per instance (section 19). Any value fits it, and it fits anything.
     Deferred,
-    /// `builtin.integer.make(bits, lanes, sign)`: `SInt(32)` is `i32`, `SInt(32, 4)` four lanes of it.
-    Int { bits: u16, lanes: u32, signed: bool },
+    /// `builtin.integer.make(bits, lanes, sign[, scalable])`: `SInt(32)` is `i32`, `SInt(32, 4)` four lanes of it.
+    Int { bits: u16, lanes: u32, signed: bool, scalable: bool },
     /// `builtin.index.make(sign)`: the target's index width (`usize`, `isize`; the IR's `index`).
     Index { signed: bool },
     /// `T within lo..=hi`: a restricted scalar integer holding only values in the cyclic bit-pattern range `lo..=hi`.
     /// Concrete `lo`/`hi` are canonical `CtValue::Int` values in `base`'s signedness (`1..=-1` for `NonZero(i32)`,
     /// `1..=4294967295` for `NonZero(u32)`); open patterns (`extend $T within $Lo..=$Hi`) hold `CtValue::Param`.
     Within { base: TypeId, lo: CtValue, hi: CtValue },
-    /// `builtin.mask.make(lanes)`: one bit per lane (`bool` is one lane).
-    Mask { lanes: u32 },
-    Float { format: FloatFormat, lanes: u32 },
+    /// `builtin.mask.make(lanes[, scalable])`: one bit per lane (`bool` is one lane).
+    Mask { lanes: u32, scalable: bool },
+    Float { format: FloatFormat, lanes: u32, scalable: bool },
     /// `(A, B)`, `(x: A, y: B)`: the elements' types, and their names in a named tuple (none in a positional one).
     Tuple { elems: Box<[TypeId]>, names: Box<[IdentifierId]> },
     /// `builtin.array.make(T, N)`: `N` values of `T` stored inline (what the library's `FixedArray(T, N)` holds). The
@@ -310,7 +310,7 @@ pub fn int_base_info(s: &crate::session::Session, ty: TypeId) -> Option<(TypeId,
         _ => ty,
     };
     match s.types.get(base) {
-        Type::Int { bits, lanes: 1, signed } => Some((base, u32::from(*bits), *signed)),
+        Type::Int { bits, lanes: 1, signed, scalable: false } => Some((base, u32::from(*bits), *signed)),
         Type::Index { signed } => Some((base, s.rules.pointer_width, *signed)),
         _ => None,
     }

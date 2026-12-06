@@ -3377,3 +3377,376 @@ main :: fn() -> i64 {
 ";
     assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
 }
+
+#[test]
+fn core_simd_vectors_masks_memory_reductions_and_shuffles_end_to_end() {
+    let src = "\
+use core.base
+use core.ops
+use core.array.{ FixedArray }
+use core.build.{ NativeSimd }
+use core.option.{ Option }
+use core.simd.{ Simd, SimdLanes, SimdType, FixedSimd, ScalableSimd, SimdElem, SimdMask, simdLanes, simdMinLanes, simdBits }
+use core.slice.{ Slice }
+
+main :: fn() -> i64 {
+    // 1. Unified type constructors, shorthands, and comptime introspection
+    if simdMinLanes(Simd(u8, .fixed(16))) != 16 { return 1 }
+    if f32x4.lanes() != 4 || f32x4.LANES != 4 { return 2 }
+    if boolx16.lanes() != 16 || boolx16.LANES != 16 { return 3 }
+    if simdBits(u8x16) != 128 || simdBits(f64x2) != 128 { return 4 }
+    if !SimdType(u8x16) || !SimdType(f32x8) || SimdType(i32) { return 5 }
+    if !ScalableSimd(NativeSimd(u8)) || !ScalableSimd(Simd(u8)) || FixedSimd(Simd(u8)) { return 6 }
+
+    // 2. Construction, lane access, fromArray / toArray, iota
+    v := i32x4.iota()
+    if v.get(0) != 0 || v.get(1) != 1 || v.get(2) != 2 || v.get(3) != 3 { return 7 }
+    v2 := v.with(2, 20)
+    if v2.get(2) != 20 || v.get(2) != 2 { return 8 }
+    arr: [4]i32 = [10, 20, 30, 40]
+    va := i32x4.fromArray(arr)
+    arrOut := va.toArray()
+    if arrOut[0] != 10 || arrOut[3] != 40 { return 9 }
+
+    // 3. Horizontal reductions
+    if va.reduceAdd() != 100 { return 10 }
+    if va.reduceMin() != 10 || va.reduceMax() != 40 { return 11 }
+    vMul := i32x4.fromArray([2, 3, 4, 5])
+    if vMul.reduceMul() != 120 { return 12 }
+    vb := u8x4.fromArray([0b1100u8, 0b1010u8, 0b1110u8, 0b1000u8])
+    if vb.reduceAnd() != 0b1000u8 || vb.reduceOr() != 0b1110u8 || vb.reduceXor() != 0b0000u8 { return 13 }
+
+    // 4. Mask operations: comparisons, .&, .|, .^, !, any/all/none, prefix, select, toBitmask/fromBitmask
+    m := va .> i32x4.splat(15)
+    if !m.any() || m.all() || m.none() { return 14 }
+    if m.toBitmask() != 0b1110u64 { return 15 }
+    if m.countOnes() != 3 { return 16 }
+    if match m.firstSet() { .some(i) => i != 1, .none => true } { return 17 }
+    if match m.lastSet() { .some(i) => i != 3, .none => true } { return 18 }
+    mXor := m .^ boolx4.fromBitmask(0b0101u64)
+    if mXor.toBitmask() != 0b1011u64 { return 19 }
+    pref := boolx8.prefix(5)
+    if pref.toBitmask() != 0b00011111u64 { return 20 }
+    sel := m.select(i32x4.splat(100), i32x4.splat(1))
+    if sel.reduceAdd() != 301 { return 21 }
+
+    // 5. Slice load/store, loadOr, storePartial, compressStoreUnchecked, raw Ptr loadPtr/storePtr
+    buf: [6]i32 = [5, 6, 7, 8, 9, 10]
+    s: Slice(i32) = buf
+    loaded := i32x4.load(s, 1)
+    if loaded.reduceAdd() != 30 { return 22 }
+    tail := i32x4.loadOr(s, 4, i32x4.splat(100))
+    if tail.get(0) != 9 || tail.get(1) != 10 || tail.get(2) != 100 || tail.get(3) != 100 { return 23 }
+    dstBuf: [4]i32 = [0, 0, 0, 0]
+    dstSlice: Slice(i32) = dstBuf
+    unsafe { va.compressStoreUnchecked(inout dstSlice, 0, m) }
+    if dstBuf[0] != 20 || dstBuf[1] != 30 || dstBuf[2] != 40 { return 24 }
+    rawV := unsafe { i32x4.loadPtr(s.asPtr()) }
+    if rawV.reduceAdd() != 26 { return 25 }
+
+    // 6. bitCast and castTo (int <-> int, int <-> float, float <-> float)
+    u4 := u8x4.fromArray([1u8, 2u8, 3u8, 4u8])
+    widened := u4.castTo(u32x4)
+    if widened.reduceAdd() != 10u32 { return 26 }
+    fv := i32x4.fromArray([-4, 9, -16, 25]).castTo(f32x4)
+    fAbs := fv.abs().sqrt()
+    if fAbs.reduceAdd() != 14.0f { return 27 }
+    fClamp := f32x4.fromArray([-2.5f, 0.5f, 3.7f, 10.0f]).clamp(f32x4.splat(0.0f), f32x4.splat(5.0f))
+    if fClamp.floor().castTo(i32x4).reduceAdd() != 8 { return 28 }
+    bytes4 := u8x4.fromArray([0x01u8, 0x00u8, 0x00u8, 0x00u8])
+    signed4 := bytes4.bitCast(i8x4)
+    if signed4.get(0) != 1i8 { return 29 }
+
+    // 7. Shuffles & structural ops: interleave, deinterleave, reverse, split, concat, rotate, shift
+    a2 := i32x2.fromArray([1, 3])
+    b2 := i32x2.fromArray([2, 4])
+    inter := a2.interleave(b2)
+    if inter.get(0) != 1 || inter.get(1) != 2 || inter.get(2) != 3 || inter.get(3) != 4 { return 30 }
+    de := inter.deinterleave()
+    if de.0.reduceAdd() != 4 || de.1.reduceAdd() != 6 { return 31 }
+    rev := inter.reverse()
+    if rev.get(0) != 4 || rev.get(3) != 1 { return 32 }
+    sp := inter.split()
+    if sp.0.reduceAdd() != 3 || sp.1.reduceAdd() != 7 { return 33 }
+    cat := sp.1.concat(sp.0)
+    if cat.get(0) != 3 || cat.get(2) != 1 { return 34 }
+    rotL := inter.rotateLeftLanes(1)
+    if rotL.get(0) != 2 || rotL.get(3) != 1 { return 35 }
+    rotR := inter.rotateRightLanes(1)
+    if rotR.get(0) != 4 || rotR.get(1) != 1 { return 36 }
+    shL := inter.shiftLeftLanes(2, 99)
+    if shL.get(0) != 3 || shL.get(1) != 4 || shL.get(2) != 99 || shL.get(3) != 99 { return 37 }
+    shR := inter.shiftRightLanes(2, 77)
+    if shR.get(0) != 77 || shR.get(1) != 77 || shR.get(2) != 1 || shR.get(3) != 2 { return 38 }
+
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn core_simd_scalable_default_and_register_aggregates_end_to_end() {
+    let src = "\
+use core.base
+use core.ops
+use core.option.{ Option }
+use core.simd.{ Simd, SimdLanes, SimdType, FixedSimd, ScalableSimd, SimdMask, simdLanes, simdMinLanes }
+use core.slice.{ Slice }
+
+SimdAcc :: struct {
+    sum: Simd(i32),
+    count: usize,
+}
+
+makeAcc :: fn(x: i32, c: usize) -> SimdAcc {
+    return .{ sum = Simd(i32).splat(x), count = c }
+}
+
+maybeVec :: fn(flag: bool, x: i32) -> Option(Simd(i32)) {
+    if flag {
+        return .some(Simd(i32).splat(x))
+    }
+    return .none
+}
+
+V :: Simd(i32)
+U :: Simd(u8)
+F :: Simd(f32)
+W16 :: Simd(u16, simdLanes(U))
+
+main :: fn() -> i64 {
+    // 1. Default Simd(T) is scalable; Simd(T, .fixed(N)) is fixed; Simd(T, .scalable(N)) preserves shape
+    if !ScalableSimd(V) || !ScalableSimd(U) || !ScalableSimd(F) { return 1 }
+    if FixedSimd(V) || !FixedSimd(Simd(i32, .fixed(4))) { return 2 }
+    if simdMinLanes(V) != 4 || simdMinLanes(U) != 16 || simdMinLanes(F) != 4 { return 3 }
+    if V.lanes() < 4 || V.byteSize() != V.lanes() *% 4 { return 4 }
+
+    // 2. Unified arithmetic, iota, reductions, reverse, interleave/deinterleave
+    idx := V.iota()
+    if idx.get(0) != 0 || idx.get(1) != 1 || idx.get(3) != 3 { return 5 }
+    doubled := idx + idx
+    if doubled.get(3) != 6 { return 6 }
+    rev := idx.reverse()
+    if rev.get(0) != (V.lanes() -% 1).wrapTo(i32) || rev.get(V.lanes() -% 1) != 0 { return 7 }
+    de := idx.deinterleave()
+    if de.0.get(0) != 0 || de.0.get(1) != 2 || de.1.get(0) != 1 || de.1.get(1) != 3 { return 8 }
+
+    // 3. Predicate-first scalable Mask ops (any, all, none, countOnes, firstSet, lastSet, clearFirstSet, select)
+    m := idx .>= V.splat(2)
+    if !m.any() || m.all() || m.none() { return 9 }
+    if m.countOnes() != V.lanes() -% 2 { return 10 }
+    if match m.firstSet() { .some(i) => i != 2, .none => true } { return 11 }
+    if match m.lastSet() { .some(i) => i != V.lanes() -% 1, .none => true } { return 12 }
+    m2 := m.clearFirstSet()
+    if match m2.firstSet() { .some(i) => i != 3, .none => true } { return 13 }
+    sel := m.select(V.splat(10), V.splat(1))
+    if sel.get(0) != 1 || sel.get(1) != 1 || sel.get(2) != 10 { return 14 }
+
+    // 4. Scalable bitCast & castTo (including shape-preserving Simd(U, simdLanes(V)) widening)
+    fv := idx.castTo(F)
+    if fv.get(3) != 3.0f { return 15 }
+    bits := F.splat(1.0f).bitCast(Simd(u32))
+    if bits.get(0) != 0x3f800000u32 { return 16 }
+    if !ScalableSimd(W16) || simdMinLanes(W16) != 16 { return 17 }
+    wu := U.splat(5u8).castTo(W16)
+    if wu.get(0) != 5u16 || wu.get(15) != 5u16 { return 18 }
+
+    // 5. Register-only scalable aggregates: struct SimdAcc, Option(Simd(i32)), tuple (Simd(i32), Simd(i32))
+    acc := makeAcc(7, 3)
+    if acc.count != 3 || acc.sum.get(0) != 7 { return 19 }
+    if match maybeVec(true, 42) { .some(v) => v.get(0) != 42, .none => true } { return 20 }
+    if match maybeVec(false, 42) { .some(_) => true, .none => false } { return 21 }
+
+    // 6. Scalable Slice loadOr / storePartial
+    buf: [6]i32 = [11, 22, 33, 44, 55, 66]
+    s: Slice(i32) = buf
+    loaded := V.loadOr(s, 3, V.splat(99))
+    if loaded.get(0) != 44 || loaded.get(1) != 55 || loaded.get(2) != 66 || loaded.get(3) != 99 { return 22 }
+
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn core_simd_scalable_rejects_memory_layouts() {
+    let bad_array = "\
+use core.base
+use core.simd.{ Simd }
+main :: fn() -> i64 {
+    a: [4]Simd(f32) = [Simd(f32).zero(), Simd(f32).zero(), Simd(f32).zero(), Simd(f32).zero()]
+    return 0
+}
+";
+    assert!(run(bad_array, &[]).is_err(), "[4]Simd(f32) must be rejected");
+
+    let bad_slice = "\
+use core.base
+use core.simd.{ Simd }
+use core.slice.{ Slice }
+take :: fn(s: Slice(Simd(f32))) -> usize = s.len()
+main :: fn() -> i64 {
+    f := take
+    return 0
+}
+";
+    assert!(run(bad_slice, &[]).is_err(), "Slice(Simd(f32)) must be rejected");
+
+    let bad_repr_c = "\
+use core.base
+use core.simd.{ Simd }
+@repr(c)
+BadC :: struct {
+    v: Simd(f32),
+}
+main :: fn() -> i64 {
+    b := BadC { v = Simd(f32).zero() }
+    return 0
+}
+";
+    assert!(run(bad_repr_c, &[]).is_err(), "@repr(c) struct with Simd(f32) must be rejected");
+
+    let bad_sizeof = "\
+use core.base
+use core.reflection.{ sizeOf }
+use core.simd.{ Simd }
+main :: fn() -> i64 = sizeOf(Simd(f32)).wrapTo(i64)
+";
+    assert!(run(bad_sizeof, &[]).is_err(), "sizeOf(Simd(f32)) must be rejected");
+}
+
+#[test]
+fn enum_inference_comptime_closures_and_generics_end_to_end() {
+    let src = "\
+use core.base
+use core.option.{ Option }
+
+E :: enum { a, b };
+P :: enum { a, b(i32), c(E) };
+G :: enum($T: type) { none, some(T) };
+
+t1 :: fn() -> E { return .a };
+t2 :: fn() -> E = .b;
+p1 :: fn() -> P { return .b(42) };
+p2 :: fn() -> P { return .c(.b) };
+g1 :: fn($T: type) -> G(T) { return .none };
+g2 :: fn($T: type, $x: T) -> G(T) { return .some(x) };
+ctLocal :: fn() -> P {
+    x: P = .a;
+    x = .b(17);
+    return x;
+};
+ctMatch :: fn(n: i32) -> P = match n { 0 => .a, _ => .b(n) };
+ctUnwrap :: fn($p: P) -> i32 = match p { .a => 1, .b(n) => n, .c(.a) => 2, .c(.b) => 3 };
+
+C1 :: t1();
+C2 :: p1();
+C3 :: p2();
+C4 :: g1(i32);
+C5 :: g2(i32, 99);
+C6 :: ctLocal();
+C7 :: ctMatch(7);
+C8 :: ctUnwrap(p1());
+EQ1 :: if p1() == .b(42) && .b(42) == p1() { 1 } else { 0 };
+NE1 :: if p1() != .a && .a != p1() { 1 } else { 0 };
+
+applyE :: fn(f: fn() -> E) -> E = f()
+applyP :: fn(f: fn() -> P) -> P = f()
+applyBoolE :: fn(f: fn(bool) -> E) -> E = f(true)
+id :: fn(x: $T) -> T = x
+takeOpt :: fn(x: Option($T)) -> T = match x { .some(v) => v, .none => 0 }
+
+main :: fn() -> i64 {
+    if C1 != .a { return 1 }
+    if match C2 { .b(n) => n != 42, _ => true } { return 2 }
+    if match C3 { .c(.b) => false, _ => true } { return 3 }
+    if match C4 { .none => false, .some(_) => true } { return 4 }
+    if match C5 { .some(n) => n != 99, .none => true } { return 5 }
+    if match C6 { .b(n) => n != 17, _ => true } { return 6 }
+    if match C7 { .b(n) => n != 7, _ => true } { return 7 }
+    if C8 != 42 || EQ1 != 1 || NE1 != 1 { return 8 }
+
+    if applyE(fn() { return .a }) != .a { return 9 }
+    if applyE(fn() = .b) != .b { return 10 }
+    if applyE({ .a }) != .a { return 11 }
+    if match applyP(fn() { return .b(3) }) { .b(n) => n != 3, _ => true } { return 12 }
+    if match applyP(fn() = .b(4)) { .b(n) => n != 4, _ => true } { return 13 }
+    if applyBoolE(fn(c: bool) = if c { .a } else { .b }) != .a { return 14 }
+    if applyBoolE(fn(c: bool) { if c { return .b }; return .a }) != .b { return 15 }
+
+    e: E = id(.b)
+    if e != .b { return 16 }
+    p: P = id(.b(55))
+    if match p { .b(n) => n != 55, _ => true } { return 17 }
+    if takeOpt(.some(12i32)) != 12 { return 18 }
+    if t2() != .b { return 19 }
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn local_constants_comptime_value_args_defaults_and_nested_match_end_to_end() {
+    let src = "\
+use core.base
+use core.option.{ Option }
+use core.simd.{ Simd }
+
+E :: enum { a, b }
+P :: enum { a, b(i32) }
+Wrap :: enum { x(E), y }
+
+mkA :: fn() -> E { return .a }
+evalE :: fn($e: E) -> i32 = match e { .a => 10, .b => 20 }
+evalCtIf :: fn($e: E) -> i32 {
+    #if e == .a { return 11 }
+    return 22
+}
+evalPayload :: fn($p: P) -> i32 = match p { .a => 1, .b(n) => n + 5 }
+addN :: fn(x: i32, $n: i32) -> i32 = x + n
+mulK :: fn(x: i32, $$k: i32) -> i32 = x * k
+defE :: fn($e: E = .a) -> i32 = match e { .a => 1, .b => 2 }
+defP :: fn($p: P = .b(9)) -> i32 = match p { .a => 1, .b(n) => n }
+defInt :: fn($n: i32 = 5) -> i32 = n * 2
+rtDefP :: fn(p: P = .b(15)) -> i32 = match p { .a => 1, .b(n) => n }
+
+matchWrap :: fn(w: Wrap) -> i32 = match w { .x(.a) => 1, .x(.b) => 2, .y => 3 }
+matchWrapOr :: fn(w: Wrap) -> i32 = match w { .x(.a | .b) => 10, .y => 5 }
+matchOptBool :: fn(o: ?bool) -> i32 = match o { .some(true) => 1, .some(false) => 2, .none => 3 }
+matchPair :: fn(t: (bool, E)) -> i32 = match t { (true, .a) => 1, (true, .b) => 2, (false, _) => 3 }
+
+main :: fn() -> i64 {
+    if evalE(mkA()) != 10 { return 1 }
+    if evalE(.b) != 20 { return 2 }
+    if evalCtIf(.a) + evalCtIf(.b) != 33 { return 3 }
+    if evalPayload(.b(37)) != 42 { return 4 }
+    if addN(30, 12) != 42 { return 5 }
+    if mulK(6, 7) != 42 { return 6 }
+    if defE() + defE(.b) != 3 { return 7 }
+    if defP() + defP(.a) != 10 { return 8 }
+    if defInt() + defInt(3) != 16 { return 9 }
+    if rtDefP() != 15 { return 10 }
+
+    x :: mkA()
+    if match x { .a => false, .b => true } { return 11 }
+    N :: 4
+    arr: [N]i32 = [10, 20, 30, 40]
+    if arr[2] != 30 { return 12 }
+    localE :: E.b
+    if evalE(localE) != 20 { return 13 }
+    V :: Simd(i32)
+    sv := V.splat(5)
+    if sv.get(0) != 5 { return 14 }
+
+    if matchWrap(.x(.a)) + matchWrap(.x(.b)) + matchWrap(.y) != 6 { return 15 }
+    if matchWrapOr(.x(.b)) + matchWrapOr(.y) != 15 { return 16 }
+    if matchOptBool(.some(true)) + matchOptBool(.some(false)) + matchOptBool(.none) != 6 { return 17 }
+    if matchPair((true, .b)) + matchPair((false, .a)) != 5 { return 18 }
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}

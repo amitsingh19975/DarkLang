@@ -1,0 +1,1172 @@
+//! Portable SIMD vector and mask operations ([`Simd`], [`SimdLanes`], [`SimdType`], [`FixedSimd`],
+//! [`ScalableSimd`], [`SimdElem`], [`SimdMask`], [`simdLanes`]).
+//!
+//! `Simd(T)` defaults to a target-scalable vector (`SimdLanes.auto`, 128-bit base scaled by
+//! `vscale`):
+//! - On ARM SVE/SVE2 and RISC-V RVV, it compiles to native scalable VLA vectors (`<vscale x N x T>`).
+//! - On fixed-width SIMD targets (ARM64 NEON, x86-64 SSE2/AVX2/AVX-512, Wasm SIMD128), DIL's early
+//!   `lower-scalable-vectors` pass lowers it to the target's native fixed width (`vector<16xi8>`,
+//!   `vector<32xi8>`, `vector<64xi8>`, …) before optimization passes run.
+//!
+//! Pass an explicit `SimdLanes.fixed(N)` (or shorthand `u8x16`, `f32x4`, `boolx16`) when you
+//! need a `Sized` exact-width vector for structs in memory, arrays, `Slice`/`Vec`, FFI, or
+//! bitmask-oriented layouts (such as SwissTable `Dict`). Pass `SimdLanes.scalable(min)` to
+//! request fractional or multi-register scalable widths (e.g. widening `Simd(u8)` to
+//! `Simd(u16, .scalable(16))`).
+
+builtin :: use @compiler(builtin)
+use .array.{ FixedArray }
+use .assert.{ assert }
+use .base
+use .option.{ Option }
+use .ptr.{ Ptr }
+use .range
+use .reflection.{ sizeOf }
+use .slice.{ Slice }
+use.syntax .syntax
+
+/// Lane-count specification for [`Simd`].
+SimdLanes :: enum {
+    /// Target-native scalable width (128-bit base: 16×`u8`, 8×`u16`, 4×`f32`, 2×`f64`, scaled by `vscale`).
+    auto,
+    /// Scalable vector with at least `min` lanes (`min * vscale` at runtime).
+    scalable(u30),
+    /// Exact fixed lane count (`Sized`: valid in memory structs, arrays, `Slice`, `Vec`, and FFI).
+    fixed(u30),
+}
+
+@private(file)
+elemBitWidth :: fn($Elem: type) -> usize {
+    #if Integer(Elem) {
+        return intSpec(Elem).bits
+    } else #if Floating(Elem) {
+        #if Elem == f16 || Elem == bf16 {
+            return 16
+        } else #if Elem == f32 {
+            return 32
+        } else #if Elem == f64 {
+            return 64
+        } else {
+            return 128
+        }
+    } else {
+        return 1
+    }
+}
+
+@private(file)
+autoBaseLanes :: fn($Elem: type) -> usize {
+    bits := elemBitWidth(Elem)
+    if bits >= 128 {
+        return 1
+    }
+    return 128 / bits
+}
+
+@private(file)
+makeSimdRaw :: fn($Elem: type, $lanes: usize, $scalable: bool) -> type {
+    #if Integer(Elem) {
+        #if intSpec(Elem).signed {
+            return SInt(intSpec(Elem).bits, lanes, scalable)
+        } else {
+            return UInt(intSpec(Elem).bits, lanes, scalable)
+        }
+    } else #if Floating(Elem) {
+        return Float(floatSpec(Elem).format, lanes, scalable)
+    } else {
+        return Mask(lanes, scalable)
+    }
+}
+
+/// Builds a SIMD vector (or mask) type with scalar element type `Elem` and lane specification `lanes`.
+///
+/// Defaults to `SimdLanes.auto` (scalable 128-bit base: `Simd(u8)` = `u8x[16]`, `Simd(f32)` = `f32x[4]`).
+/// Use `.fixed(N)` for exact-width `Sized` vectors (`Simd(u8, .fixed(16)) == u8x16`), or
+/// `.scalable(min)` for explicit scalable base widths (`Simd(u16, .scalable(16))`).
+Simd :: fn($Elem: type, $lanes: SimdLanes = .auto) -> type {
+    match lanes {
+        .auto => {
+            return makeSimdRaw(Elem, autoBaseLanes(Elem), true)
+        }
+        .scalable(n) => {
+            return makeSimdRaw(Elem, n.to(usize), true)
+        }
+        .fixed(n) => {
+            return makeSimdRaw(Elem, n.to(usize), false)
+        }
+    }
+}
+
+/// Compile-time predicate returning `true` iff `T` is a SIMD integer or floating-point vector
+/// (either fixed multi-lane or scalable).
+SimdType :: fn(T: type) -> bool = (Integer(T) && (intSpec(T).lanes > 1 || intSpec(T).scalable)) || (Floating(T) && (floatSpec(T).lanes > 1 || floatSpec(T).scalable))
+
+/// Compile-time predicate returning `true` iff `T` is a scalable SIMD vector or scalable mask.
+ScalableSimd :: fn(T: type) -> bool = (Integer(T) && intSpec(T).scalable) || (Floating(T) && floatSpec(T).scalable) || (MaskType(T) && maskScalable(T))
+
+/// Compile-time predicate returning `true` iff `T` is a fixed-width (`Sized`) SIMD vector.
+FixedSimd :: fn(T: type) -> bool = SimdType(T) && !ScalableSimd(T)
+
+/// Compile-time predicate returning `true` iff `M` is a SIMD boolean mask (fixed multi-lane or scalable).
+SimdMaskType :: fn(M: type) -> bool = MaskType(M) && (maskLanes(M) > 1 || maskScalable(M))
+
+/// Compile-time predicate returning `true` iff `M` is a fixed-width SIMD boolean mask.
+FixedMask :: fn(M: type) -> bool = MaskType(M) && maskLanes(M) > 1 && !maskScalable(M)
+
+/// Extracts the scalar element type of SIMD vector or mask type `V`
+/// (`SimdElem(u8x16) == u8`, `SimdElem(Simd(f32)) == f32`, `SimdElem(boolx16) == bool`).
+SimdElem :: fn($V: type) -> type {
+    #if Integer(V) {
+        #if intSpec(V).signed {
+            return SInt(intSpec(V).bits, 1)
+        } else {
+            return UInt(intSpec(V).bits, 1)
+        }
+    } else #if Floating(V) {
+        return Float(floatSpec(V).format, 1)
+    } else {
+        return bool
+    }
+}
+
+/// Returns the compile-time minimum lane count of `V` (`N` for fixed `vector<NxT>`, `min` for
+/// scalable `vector<[min]xT>`, `1` for scalars).
+simdMinLanes :: fn($V: type) -> usize {
+    #if Integer(V) {
+        return intSpec(V).lanes
+    } else #if Floating(V) {
+        return floatSpec(V).lanes
+    } else {
+        return maskLanes(V)
+    }
+}
+
+/// Returns the [`SimdLanes`] descriptor of SIMD vector or mask type `V` (`.fixed(N)` or `.scalable(min)`).
+///
+/// Plugs directly back into [`Simd`] to preserve fixed/scalable shape across element conversions:
+/// `Simd(u16, simdLanes(V))`, `Simd(bool, simdLanes(V))`.
+simdLanes :: fn($V: type) -> SimdLanes {
+    #if ScalableSimd(V) {
+        return .scalable(simdMinLanes(V).wrapTo(u30))
+    } else {
+        return .fixed(simdMinLanes(V).wrapTo(u30))
+    }
+}
+
+/// Returns the matching SIMD boolean mask type for vector type `V` (preserving fixed vs scalable).
+SimdMask :: fn($V: type) -> type = Mask(simdMinLanes(V), ScalableSimd(V))
+
+/// Returns the base bit width of any integer, floating-point, or mask type `V`
+/// (`u8x16 -> 128`, `Simd(u8) -> 128`, `Simd(f32) -> 128`).
+simdBits :: fn($V: type) -> usize {
+    #if Integer(V) {
+        return intSpec(V).bits * intSpec(V).lanes
+    } else #if Floating(V) {
+        return elemBitWidth(SimdElem(V)) * floatSpec(V).lanes
+    } else {
+        return maskLanes(V)
+    }
+}
+
+/// Returns the hardware scalable vector multiplier (`vector.vscale`).
+///
+/// On fixed-SIMD targets (NEON, SSE2, AVX2, AVX-512, Wasm), DIL's `lower-scalable-vectors` pass
+/// folds this to a compile-time constant (`1`, `2`, or `4`).
+@inline(.always)
+vscale :: fn() -> usize {
+    return #ir() {
+        %vs = vector.vscale
+        scf.yield %vs : index
+    }
+}
+
+// =================================================================================================
+// Internal generic primitives (used by methods inside generic `extend` blocks)
+// =================================================================================================
+
+@private(file)
+simdScaled :: fn($V: type, $mul: usize, $div: usize) -> type = makeSimdRaw(SimdElem(V), (simdMinLanes(V) * mul) / div, ScalableSimd(V))
+
+@private(file)
+@inline(.always)
+runtimeLanes :: fn($V: type) -> usize {
+    #if ScalableSimd(V) {
+        return simdMinLanes(V) *% vscale()
+    } else {
+        return simdMinLanes(V)
+    }
+}
+
+@private(file)
+@inline(.always)
+splatVec :: fn($V: type, value: SimdElem(V)) -> V where SimdType(V) {
+    return #ir(!T = V, %v = value) {
+        %r = vector.splat %v : T
+        scf.yield %r : T
+    }
+}
+
+@private(file)
+@inline(.always)
+zeroVec :: fn($V: type) -> V where SimdType(V) {
+    #if Integer(V) {
+        z: SimdElem(V) = 0
+        return splatVec(V, z)
+    } else {
+        z: SimdElem(V) = 0.0
+        return splatVec(V, z)
+    }
+}
+
+@private(file)
+@inline(.always)
+prefixMask :: fn($M: type, count: usize) -> M where SimdMaskType(M) {
+    return #ir(!T = M, %n = count) {
+        %r = vector.create_mask %n : T
+        scf.yield %r : T
+    }
+}
+
+@private(file)
+@inline(.always)
+@unsafe
+loadVecUnchecked :: fn($V: type, slice: Slice(SimdElem(V)), offset: usize) -> V where SimdType(V) {
+    return #ir(!M = Slice(SimdElem(V)), !T = V, %m = slice, %pos = offset) {
+        %r = vector.load %m[%pos] : M, T
+        scf.yield %r : T
+    }
+}
+
+@private(file)
+@inline(.always)
+@unsafe
+loadVecMaskedUnchecked :: fn(
+    $V: type,
+    slice: Slice(SimdElem(V)),
+    offset: usize,
+    mask: SimdMask(V),
+    fallback: V,
+) -> V where SimdType(V) {
+    return #ir(
+        !M = Slice(SimdElem(V)),
+        !K = SimdMask(V),
+        !T = V,
+        %m = slice,
+        %pos = offset,
+        %msk = mask,
+        %fb = fallback,
+    ) {
+        %r = vector.maskedload %m[%pos], %msk, %fb : M, K, T into T
+        scf.yield %r : T
+    }
+}
+
+@private(file)
+@inline(.always)
+@unsafe
+loadVecPtr :: fn($V: type, ptr: Ptr(SimdElem(V))) -> V where SimdType(V) {
+    return #ir(!T = V, %p = ptr) {
+        %r = "llvm.load"(%p) <{alignment = 1 : i64}> : (!llvm.ptr) -> T
+        scf.yield %r : T
+    }
+}
+
+@private(file)
+@inline(.always)
+@unsafe
+extractLaneUnchecked :: fn(v: $V, i: usize) -> SimdElem(V) where SimdType(V) {
+    return #ir(!T = V, !E = SimdElem(V), %vec = v, %idx = i) {
+        %r = vector.extractelement %vec[%idx] : T
+        scf.yield %r : E
+    }
+}
+
+@private(file)
+@inline(.always)
+@unsafe
+insertLaneUnchecked :: fn(v: $V, i: usize, value: SimdElem(V)) -> V where SimdType(V) {
+    return #ir(!T = V, %vec = v, %idx = i, %val = value) {
+        %r = vector.insertelement %val, %vec[%idx] : T
+        scf.yield %r : T
+    }
+}
+
+@private(file)
+@inline(.always)
+maskAny :: fn(m: $M) -> bool where SimdMaskType(M) {
+    return #ir(!T = M, %v = m) {
+        %r = vector.reduction <or>, %v : T into i1
+        scf.yield %r : i1
+    }
+}
+
+@private(file)
+@inline(.always)
+maskCountOnes :: fn(m: $M) -> usize where SimdMaskType(M) {
+    #if !maskScalable(M) && maskLanes(M) <= 64 {
+        #if maskLanes(M) == 64 {
+            bits: u64 = #ir(!T = M, %v = m) {
+                %b64 = llvm.bitcast %v : T to i64
+                scf.yield %b64 : i64
+            }
+            return bits.countOnes()
+        } else {
+            bits: u64 = #ir(!T = M, !I = UInt(maskLanes(M)), %v = m) {
+                %bn = llvm.bitcast %v : T to I
+                %ext = arith.extui %bn : I to i64
+                scf.yield %ext : i64
+            }
+            return bits.countOnes()
+        }
+    } else {
+        cnt: u32 = #ir(!T = M, !U = UInt(32, maskLanes(M), maskScalable(M)), %v = m) {
+            %e = arith.extui %v : T to U
+            %s = vector.reduction <add>, %e : U into i32
+            scf.yield %s : i32
+        }
+        return cnt.to(usize)
+    }
+}
+
+@private(file)
+@inline(.always)
+maskFirstSet :: fn(m: $M) -> Option(usize) where SimdMaskType(M) {
+    #if !maskScalable(M) && maskLanes(M) <= 64 {
+        #if maskLanes(M) == 64 {
+            bits: u64 = #ir(!T = M, %v = m) {
+                %b64 = llvm.bitcast %v : T to i64
+                scf.yield %b64 : i64
+            }
+            if bits == 0 {
+                return .none
+            }
+            return .some(bits.trailingZeros())
+        } else {
+            bits: u64 = #ir(!T = M, !I = UInt(maskLanes(M)), %v = m) {
+                %bn = llvm.bitcast %v : T to I
+                %ext = arith.extui %bn : I to i64
+                scf.yield %ext : i64
+            }
+            if bits == 0 {
+                return .none
+            }
+            return .some(bits.trailingZeros())
+        }
+    } else {
+        if !maskAny(m) {
+            return .none
+        }
+        idx: u16 = #ir(!T = M, !U = UInt(16, maskLanes(M), maskScalable(M)), %v = m, %hi = u16.MAX) {
+            %step = "llvm.intr.stepvector"() : () -> U
+            %sentinel = vector.splat %hi : U
+            %cand = arith.select %v, %step, %sentinel : U
+            %r = vector.reduction <minui>, %cand : U into i16
+            scf.yield %r : i16
+        }
+        return .some(idx.to(usize))
+    }
+}
+
+@private(file)
+@inline(.always)
+maskLastSet :: fn(m: $M) -> Option(usize) where SimdMaskType(M) {
+    #if !maskScalable(M) && maskLanes(M) <= 64 {
+        #if maskLanes(M) == 64 {
+            bits: u64 = #ir(!T = M, %v = m) {
+                %b64 = llvm.bitcast %v : T to i64
+                scf.yield %b64 : i64
+            }
+            if bits == 0 {
+                return .none
+            }
+            return .some(63usize -% bits.leadingZeros())
+        } else {
+            bits: u64 = #ir(!T = M, !I = UInt(maskLanes(M)), %v = m) {
+                %bn = llvm.bitcast %v : T to I
+                %ext = arith.extui %bn : I to i64
+                scf.yield %ext : i64
+            }
+            if bits == 0 {
+                return .none
+            }
+            return .some(63usize -% bits.leadingZeros())
+        }
+    } else {
+        if !maskAny(m) {
+            return .none
+        }
+        idx: u16 = #ir(!T = M, !U = UInt(16, maskLanes(M), maskScalable(M)), %v = m, %z = 0u16) {
+            %step = "llvm.intr.stepvector"() : () -> U
+            %zeros = vector.splat %z : U
+            %cand = arith.select %v, %step, %zeros : U
+            %r = vector.reduction <maxui>, %cand : U into i16
+            scf.yield %r : i16
+        }
+        return .some(idx.to(usize))
+    }
+}
+
+// =================================================================================================
+// SIMD Mask Operations (unified across fixed `boolxN` and scalable `Simd(T).Mask`)
+// =================================================================================================
+
+extend $M where SimdMaskType(M) {
+    /// Minimum lane count (`N` for fixed masks, `min` for scalable masks).
+    MIN_LANES :: maskLanes(Self)
+
+    /// Returns the actual lane count (`N` for fixed masks, `min * vscale()` for scalable masks).
+    ///
+    /// On fixed-SIMD targets (NEON, SSE2, AVX2, AVX-512), DIL folds this to a compile-time constant.
+    @inline(.always)
+    lanes :: fn() -> usize = runtimeLanes(Self)
+
+    /// Broadcasts a single boolean `value` into every lane.
+    @inline(.always)
+    splat :: fn(value: bool) -> Self {
+        return #ir(!T = Self, %v = value) {
+            %r = vector.splat %v : T
+            scf.yield %r : T
+        }
+    }
+
+    /// Creates a prefix mask where the first `count` lanes are `true` and the rest are `false`.
+    @inline(.always)
+    prefix :: fn(count: usize) -> Self = prefixMask(Self, count)
+
+    /// Returns `true` iff at least one lane in `self` is `true`.
+    @inline(.always)
+    any :: fn(self) -> bool = maskAny(self)
+
+    /// Returns `true` iff every lane in `self` is `true`.
+    @inline(.always)
+    all :: fn(self) -> bool {
+        return #ir(!T = Self) {
+            %r = vector.reduction <and>, %self : T into i1
+            scf.yield %r : i1
+        }
+    }
+
+    /// Returns `true` iff every lane in `self` is `false`.
+    @inline(.always)
+    none :: fn(self) -> bool = !maskAny(self)
+
+    /// Lane-wise select: picks each lane from `onTrue` where `self` is `true`, else from `onFalse`.
+    @inline(.always)
+    select :: fn(self, onTrue: $V, onFalse: V) -> V where SimdType(V) && simdMinLanes(V) == maskLanes(Self) && ScalableSimd(V) == maskScalable(Self) {
+        return #ir(!T = V, %t = onTrue, %f = onFalse) {
+            %r = arith.select %self, %t, %f : T
+            scf.yield %r : T
+        }
+    }
+
+    /// Returns the number of `true` lanes in `self` (works on both fixed and scalable masks).
+    @inline(.always)
+    countOnes :: fn(self) -> usize = maskCountOnes(self)
+
+    /// Returns the index of the lowest `true` lane, or `.none` if all lanes are `false`
+    /// (works on both fixed and scalable masks with no 64-lane limit).
+    @inline(.always)
+    firstSet :: fn(self) -> Option(usize) = maskFirstSet(self)
+
+    /// Returns the index of the highest `true` lane, or `.none` if all lanes are `false`
+    /// (works on both fixed and scalable masks with no 64-lane limit).
+    @inline(.always)
+    lastSet :: fn(self) -> Option(usize) = maskLastSet(self)
+
+    /// Returns a copy of `self` with its lowest `true` lane cleared (no-op if all lanes are `false`).
+    @inline(.always)
+    clearFirstSet :: fn(self) -> Self {
+        match maskFirstSet(self) {
+            .some(i) => {
+                return unsafe { self.withUnchecked(i, false) }
+            }
+            .none => {
+                return self
+            }
+        }
+    }
+
+    /// Returns the boolean value of lane `i` without bounds checking.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `i < Self.lanes()`.
+    @inline(.always)
+    @unsafe
+    getUnchecked :: fn(self, i: usize) -> bool {
+        return #ir(!T = Self, %idx = i) {
+            %r = vector.extractelement %self[%idx] : T
+            scf.yield %r : i1
+        }
+    }
+
+    /// Returns the boolean value of lane `i`, trapping if `i >= Self.lanes()`.
+    @inline(.always)
+    get :: fn(self, i: usize) -> bool {
+        assert(i < runtimeLanes(Self), "SIMD mask lane index out of bounds")
+        return unsafe { self.getUnchecked(i) }
+    }
+
+    /// Returns a copy of `self` with lane `i` set to `value` without bounds checking.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `i < Self.lanes()`.
+    @inline(.always)
+    @unsafe
+    withUnchecked :: fn(self, i: usize, value: bool) -> Self {
+        return #ir(!T = Self, %idx = i, %v = value) {
+            %r = vector.insertelement %v, %self[%idx] : T
+            scf.yield %r : T
+        }
+    }
+
+    /// Returns a copy of `self` with lane `i` set to `value`, trapping if `i >= Self.lanes()`.
+    @inline(.always)
+    with :: fn(self, i: usize, value: bool) -> Self {
+        assert(i < runtimeLanes(Self), "SIMD mask lane index out of bounds")
+        return unsafe { self.withUnchecked(i, value) }
+    }
+}
+
+/// Fixed-width-only SIMD mask operations (`<= 64` lanes).
+extend $M where FixedMask(M) {
+    /// Compile-time exact lane count of this fixed mask.
+    LANES :: maskLanes(Self)
+
+    /// Packs `self` into a `u64` bitmask with lane `k` at bit `k` (zero-extended for `LANES < 64`).
+    ///
+    /// Lowers to `llvm.bitcast <N x i1> to iN` (`pmovmskb` on x86-64, `shrn` on ARM64 NEON).
+    @inline(.always)
+    toBitmask :: fn(self) -> u64 where maskLanes(Self) <= 64 {
+        #if maskLanes(Self) == 64 {
+            return #ir(!T = Self) {
+                %b64 = llvm.bitcast %self : T to i64
+                scf.yield %b64 : i64
+            }
+        } else {
+            return #ir(!T = Self, !I = UInt(maskLanes(Self))) {
+                %bn = llvm.bitcast %self : T to I
+                %ext = arith.extui %bn : I to i64
+                scf.yield %ext : i64
+            }
+        }
+    }
+
+    /// Unpacks the low `LANES` bits of `bits` into a mask where bit `k` becomes lane `k`.
+    @inline(.always)
+    fromBitmask :: fn(bits: u64) -> Self where maskLanes(Self) <= 64 {
+        #if maskLanes(Self) == 64 {
+            return #ir(!T = Self, %b = bits) {
+                %m64 = llvm.bitcast %b : i64 to T
+                scf.yield %m64 : T
+            }
+        } else {
+            return #ir(!T = Self, !I = UInt(maskLanes(Self)), %b = bits) {
+                %tn = arith.trunci %b : i64 to I
+                %mn = llvm.bitcast %tn : I to T
+                scf.yield %mn : T
+            }
+        }
+    }
+}
+
+// =================================================================================================
+// Unified SIMD Vector Operations (shared across scalable `Simd(T)` and fixed `u8x16` / `f32x4`)
+// =================================================================================================
+
+extend $V where SimdType(V) {
+    /// Scalar element type of each lane.
+    Elem :: SimdElem(Self)
+
+    /// Matching boolean mask type (`SimdMask(Self)`).
+    Mask :: SimdMask(Self)
+
+    /// Minimum compile-time lane count (`N` for fixed vectors, `min` for scalable vectors).
+    MIN_LANES :: simdMinLanes(Self)
+
+    /// Returns the actual lane count (`N` for fixed vectors, `min * vscale()` for scalable vectors).
+    ///
+    /// On fixed-SIMD targets (NEON, SSE2, AVX2, AVX-512), DIL folds this to a compile-time constant.
+    @inline(.always)
+    lanes :: fn() -> usize = runtimeLanes(Self)
+
+    /// Returns the total size in bytes (`lanes() * sizeOf(Elem)`).
+    @inline(.always)
+    byteSize :: fn() -> usize = runtimeLanes(Self) *% sizeOf(SimdElem(Self))
+
+    // ---- construction ----
+
+    /// Broadcasts scalar `value` into every lane (`vector.splat`).
+    @inline(.always)
+    splat :: fn(value: SimdElem(Self)) -> Self {
+        return #ir(!T = Self, %v = value) {
+            %r = vector.splat %v : T
+            scf.yield %r : T
+        }
+    }
+
+    /// Returns a vector with every lane set to zero.
+    @inline(.always)
+    zero :: fn() -> Self = zeroVec(Self)
+
+    /// Returns an integer vector with lanes `[0, 1, 2, …, lanes() - 1]` (`llvm.intr.stepvector`).
+    @inline(.always)
+    iota :: fn() -> Self where Integer(Self) {
+        return #ir(!T = Self) {
+            %r = "llvm.intr.stepvector"() : () -> T
+            scf.yield %r : T
+        }
+    }
+
+    // ---- lane access ----
+
+    /// Extracts lane `i` without bounds checking.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `i < Self.lanes()`.
+    @inline(.always)
+    @unsafe
+    getUnchecked :: fn(self, i: usize) -> SimdElem(Self) = unsafe { extractLaneUnchecked(self, i) }
+
+    /// Extracts lane `i`, trapping if `i >= Self.lanes()`.
+    @inline(.always)
+    get :: fn(self, i: usize) -> SimdElem(Self) {
+        assert(i < runtimeLanes(Self), "SIMD lane index out of bounds")
+        return unsafe { extractLaneUnchecked(self, i) }
+    }
+
+    /// Returns a copy of `self` with lane `i` replaced by `value` without bounds checking.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `i < Self.lanes()`.
+    @inline(.always)
+    @unsafe
+    withUnchecked :: fn(self, i: usize, value: SimdElem(Self)) -> Self = unsafe { insertLaneUnchecked(self, i, value) }
+
+    /// Returns a copy of `self` with lane `i` replaced by `value`, trapping if `i >= Self.lanes()`.
+    @inline(.always)
+    with :: fn(self, i: usize, value: SimdElem(Self)) -> Self {
+        assert(i < runtimeLanes(Self), "SIMD lane index out of bounds")
+        return unsafe { insertLaneUnchecked(self, i, value) }
+    }
+
+    // ---- reinterpretation & lane-wise conversions ----
+
+    /// Reinterprets the raw bits of `self` as another SIMD vector type of identical total width
+    /// (works across fixed vectors like `u8x16 -> u32x4` and scalable vectors like `Simd(f32) -> Simd(u32)`).
+    @inline(.always)
+    bitCast :: fn(self, $To: type) -> To where SimdType(To) && simdBits(Self) == simdBits(To) && ScalableSimd(Self) == ScalableSimd(To) {
+        #if Integer(Self) && Integer(To) && intSpec(Self).bits == intSpec(To).bits && intSpec(Self).lanes == intSpec(To).lanes {
+            return #ir(!Dst = To) {
+                scf.yield %self : Dst
+            }
+        } else {
+            return #ir(!From = Self, !Dst = To) {
+                %r = vector.bitcast %self : From to Dst
+                scf.yield %r : Dst
+            }
+        }
+    }
+
+    /// Lane-wise numeric conversion to SIMD vector type `To` with matching lane shape
+    /// (zero/sign-extends or truncates integers, converts between integers and floats, widens/narrows floats).
+    @inline(.always)
+    castTo :: fn(self, $To: type) -> To where SimdType(To) && simdMinLanes(Self) == simdMinLanes(To) && ScalableSimd(Self) == ScalableSimd(To) {
+        #if Self == To {
+            return self
+        } else #if Integer(Self) && Integer(To) {
+            #if intSpec(To).bits > intSpec(Self).bits {
+                #if intSpec(Self).signed {
+                    return #ir(!F = Self, !D = To) {
+                        %r_sext = arith.extsi %self : F to D
+                        scf.yield %r_sext : D
+                    }
+                } else {
+                    return #ir(!F = Self, !D = To) {
+                        %r_zext = arith.extui %self : F to D
+                        scf.yield %r_zext : D
+                    }
+                }
+            } else #if intSpec(To).bits < intSpec(Self).bits {
+                return #ir(!F = Self, !D = To) {
+                    %r_trunc = arith.trunci %self : F to D
+                    scf.yield %r_trunc : D
+                }
+            } else {
+                return self.bitCast(To)
+            }
+        } else #if Integer(Self) && Floating(To) {
+            #if intSpec(Self).signed {
+                return #ir(!F = Self, !D = To) {
+                    %r_sitofp = arith.sitofp %self : F to D
+                    scf.yield %r_sitofp : D
+                }
+            } else {
+                return #ir(!F = Self, !D = To) {
+                    %r_uitofp = arith.uitofp %self : F to D
+                    scf.yield %r_uitofp : D
+                }
+            }
+        } else #if Floating(Self) && Integer(To) {
+            #if intSpec(To).signed {
+                return #ir(!F = Self, !D = To) {
+                    %r_fptosi = arith.fptosi %self : F to D
+                    scf.yield %r_fptosi : D
+                }
+            } else {
+                return #ir(!F = Self, !D = To) {
+                    %r_fptoui = arith.fptoui %self : F to D
+                    scf.yield %r_fptoui : D
+                }
+            }
+        } else {
+            #if simdBits(To) > simdBits(Self) {
+                return #ir(!F = Self, !D = To) {
+                    %r_extf = arith.extf %self : F to D
+                    scf.yield %r_extf : D
+                }
+            } else {
+                return #ir(!F = Self, !D = To) {
+                    %r_truncf = arith.truncf %self : F to D
+                    scf.yield %r_truncf : D
+                }
+            }
+        }
+    }
+
+    // ---- lane-wise clamp ----
+
+    /// Clamps each lane of `self` to `[lo, hi]` without branching.
+    @inline(.always)
+    clampLanes :: fn(self, lo: Self, hi: Self) -> Self {
+        return self.max(lo).min(hi)
+    }
+
+    // ---- provenance-preserving Slice memory ops ----
+
+    /// Loads `lanes()` contiguous elements from `slice` starting at `offset` without bounds checking.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `offset + Self.lanes() <= slice.len()`.
+    @inline(.always)
+    @unsafe
+    loadUnchecked :: fn(slice: Slice(SimdElem(Self)), offset: usize) -> Self {
+        return #ir(!M = Slice(SimdElem(Self)), !T = Self, %m = slice, %pos = offset) {
+            %r = vector.load %m[%pos] : M, T
+            scf.yield %r : T
+        }
+    }
+
+    /// Loads `lanes()` contiguous elements from `slice` starting at `offset`, trapping if out of bounds.
+    @inline(.always)
+    load :: fn(slice: Slice(SimdElem(Self)), offset: usize) -> Self {
+        assert(offset <= slice.len() && slice.len() -% offset >= runtimeLanes(Self), "SIMD slice load out of bounds")
+        return unsafe { loadVecUnchecked(Self, slice, offset) }
+    }
+
+    /// Stores `self` into `slice` starting at `offset` without bounds checking.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `offset + Self.lanes() <= slice.len()`.
+    @inline(.always)
+    @unsafe
+    storeUnchecked :: fn(self, slice: inout Slice(SimdElem(Self)), offset: usize) {
+        #ir(!M = Slice(SimdElem(Self)), !T = Self, %m = slice, %pos = offset) -> () {
+            vector.store %self, %m[%pos] : M, T
+        }
+    }
+
+    /// Stores `self` into `slice` starting at `offset`, trapping if out of bounds.
+    @inline(.always)
+    store :: fn(self, slice: inout Slice(SimdElem(Self)), offset: usize) {
+        assert(offset <= slice.len() && slice.len() -% offset >= runtimeLanes(Self), "SIMD slice store out of bounds")
+        unsafe { self.storeUnchecked(slice, offset) }
+    }
+
+    /// Masked load from `slice[offset..]` taking active lanes from memory and inactive lanes from `fallback`.
+    ///
+    /// > [!SAFETY]
+    /// > Every `true` lane `k` in `mask` must satisfy `offset + k < slice.len()`.
+    @inline(.always)
+    @unsafe
+    loadMaskedUnchecked :: fn(
+        slice: Slice(SimdElem(Self)),
+        offset: usize,
+        mask: SimdMask(Self),
+        fallback: Self,
+    ) -> Self {
+        return unsafe { loadVecMaskedUnchecked(Self, slice, offset, mask, fallback) }
+    }
+
+    /// Masked store into `slice[offset..]`, writing only lanes where `mask` is `true`.
+    ///
+    /// > [!SAFETY]
+    /// > Every `true` lane `k` in `mask` must satisfy `offset + k < slice.len()`.
+    @inline(.always)
+    @unsafe
+    storeMaskedUnchecked :: fn(
+        self,
+        slice: inout Slice(SimdElem(Self)),
+        offset: usize,
+        mask: SimdMask(Self),
+    ) {
+        #ir(
+            !M = Slice(SimdElem(Self)),
+            !K = SimdMask(Self),
+            !T = Self,
+            %m = slice,
+            %pos = offset,
+            %msk = mask,
+        ) -> () {
+            vector.maskedstore %m[%pos], %msk, %self : M, K, T
+        }
+    }
+
+    /// Safe tail-aware load: reads available elements starting at `offset` and fills out-of-range lanes from `fallback`.
+    @inline
+    loadOr :: fn(slice: Slice(SimdElem(Self)), offset: usize, fallback: Self) -> Self {
+        n := slice.len()
+        if offset >= n {
+            return fallback
+        }
+        rem := n -% offset
+        if rem >= runtimeLanes(Self) {
+            return unsafe { loadVecUnchecked(Self, slice, offset) }
+        }
+        mask := prefixMask(SimdMask(Self), rem)
+        return unsafe { loadVecMaskedUnchecked(Self, slice, offset, mask, fallback) }
+    }
+
+    /// Safe tail-aware store: writes as many lanes as fit in `slice[offset..]`.
+    @inline
+    storePartial :: fn(self, slice: inout Slice(SimdElem(Self)), offset: usize) {
+        n := slice.len()
+        if offset >= n {
+            return
+        }
+        rem := n -% offset
+        if rem >= runtimeLanes(Self) {
+            unsafe { self.storeUnchecked(slice, offset) }
+            return
+        }
+        mask := prefixMask(SimdMask(Self), rem)
+        unsafe { self.storeMaskedUnchecked(slice, offset, mask) }
+    }
+
+    /// Compresses active lanes (where `mask` is `true`) contiguously into `slice[offset..]`.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `offset + mask.countOnes() <= slice.len()`.
+    @inline(.always)
+    @unsafe
+    compressStoreUnchecked :: fn(
+        self,
+        slice: inout Slice(SimdElem(Self)),
+        offset: usize,
+        mask: SimdMask(Self),
+    ) {
+        #ir(
+            !M = Slice(SimdElem(Self)),
+            !K = SimdMask(Self),
+            !T = Self,
+            %m = slice,
+            %pos = offset,
+            %msk = mask,
+        ) -> () {
+            vector.compressstore %m[%pos], %msk, %self : M, K, T
+        }
+    }
+
+    // ---- raw pointer memory ops (unaligned & aligned) ----
+
+    /// Unaligned load of `lanes()` elements starting at raw pointer `ptr` (`alignment = 1`).
+    ///
+    /// > [!SAFETY]
+    /// > `ptr` must be valid for reads of `Self.byteSize()` contiguous bytes.
+    @inline(.always)
+    @unsafe
+    loadPtr :: fn(ptr: Ptr(SimdElem(Self))) -> Self {
+        return unsafe { loadVecPtr(Self, ptr) }
+    }
+
+    /// Naturally-aligned load of `lanes()` elements starting at raw pointer `ptr`.
+    ///
+    /// > [!SAFETY]
+    /// > `ptr` must be valid for reads of `Self.byteSize()` bytes and aligned to the vector width.
+    @inline(.always)
+    @unsafe
+    loadPtrAligned :: fn(ptr: Ptr(SimdElem(Self))) -> Self {
+        return #ir(!T = Self, %p = ptr) {
+            %r = llvm.load %p : !llvm.ptr -> T
+            scf.yield %r : T
+        }
+    }
+
+    /// Unaligned store of `self` starting at raw pointer `ptr` (`alignment = 1`).
+    ///
+    /// > [!SAFETY]
+    /// > `ptr` must be valid for writes of `Self.byteSize()` contiguous bytes.
+    @inline(.always)
+    @unsafe
+    storePtr :: fn(self, ptr: Ptr(SimdElem(Self))) {
+        #ir(!T = Self, %p = ptr) -> () {
+            "llvm.store"(%self, %p) <{alignment = 1 : i64}> : (T, !llvm.ptr) -> ()
+        }
+    }
+
+    /// Naturally-aligned store of `self` starting at raw pointer `ptr`.
+    ///
+    /// > [!SAFETY]
+    /// > `ptr` must be valid for writes of `Self.byteSize()` bytes and aligned to the vector width.
+    @inline(.always)
+    @unsafe
+    storePtrAligned :: fn(self, ptr: Ptr(SimdElem(Self))) {
+        #ir(!T = Self, %p = ptr) -> () {
+            llvm.store %self, %p : T, !llvm.ptr
+        }
+    }
+
+    // ---- horizontal reductions ----
+
+    /// Sums all lanes horizontally into a single scalar (wrapping for integers).
+    @inline(.always)
+    reduceAdd :: fn(self) -> SimdElem(Self) {
+        return #ir(!T = Self, !E = SimdElem(Self)) {
+            %r = vector.reduction <add>, %self : T into E
+            scf.yield %r : E
+        }
+    }
+
+    /// Multiplies all lanes horizontally into a single scalar (wrapping for integers).
+    @inline(.always)
+    reduceMul :: fn(self) -> SimdElem(Self) {
+        return #ir(!T = Self, !E = SimdElem(Self)) {
+            %r = vector.reduction <mul>, %self : T into E
+            scf.yield %r : E
+        }
+    }
+
+    /// Returns the minimum lane value across all lanes.
+    @inline(.always)
+    reduceMin :: fn(self) -> SimdElem(Self) {
+        #if Integer(Self) {
+            #if intSpec(Self).signed {
+                return #ir(!T = Self, !E = SimdElem(Self)) {
+                    %r_smin = vector.reduction <minsi>, %self : T into E
+                    scf.yield %r_smin : E
+                }
+            } else {
+                return #ir(!T = Self, !E = SimdElem(Self)) {
+                    %r_umin = vector.reduction <minui>, %self : T into E
+                    scf.yield %r_umin : E
+                }
+            }
+        } else {
+            return #ir(!T = Self, !E = SimdElem(Self)) {
+                %r_fmin = vector.reduction <minnumf>, %self : T into E
+                scf.yield %r_fmin : E
+            }
+        }
+    }
+
+    /// Returns the maximum lane value across all lanes.
+    @inline(.always)
+    reduceMax :: fn(self) -> SimdElem(Self) {
+        #if Integer(Self) {
+            #if intSpec(Self).signed {
+                return #ir(!T = Self, !E = SimdElem(Self)) {
+                    %r_smax = vector.reduction <maxsi>, %self : T into E
+                    scf.yield %r_smax : E
+                }
+            } else {
+                return #ir(!T = Self, !E = SimdElem(Self)) {
+                    %r_umax = vector.reduction <maxui>, %self : T into E
+                    scf.yield %r_umax : E
+                }
+            }
+        } else {
+            return #ir(!T = Self, !E = SimdElem(Self)) {
+                %r_fmax = vector.reduction <maxnumf>, %self : T into E
+                scf.yield %r_fmax : E
+            }
+        }
+    }
+
+    /// Bitwise AND across all lanes of an integer SIMD vector.
+    @inline(.always)
+    reduceAnd :: fn(self) -> SimdElem(Self) where Integer(Self) {
+        return #ir(!T = Self, !E = SimdElem(Self)) {
+            %r = vector.reduction <and>, %self : T into E
+            scf.yield %r : E
+        }
+    }
+
+    /// Bitwise OR across all lanes of an integer SIMD vector.
+    @inline(.always)
+    reduceOr :: fn(self) -> SimdElem(Self) where Integer(Self) {
+        return #ir(!T = Self, !E = SimdElem(Self)) {
+            %r = vector.reduction <or>, %self : T into E
+            scf.yield %r : E
+        }
+    }
+
+    /// Bitwise XOR across all lanes of an integer SIMD vector.
+    @inline(.always)
+    reduceXor :: fn(self) -> SimdElem(Self) where Integer(Self) {
+        return #ir(!T = Self, !E = SimdElem(Self)) {
+            %r = vector.reduction <xor>, %self : T into E
+            scf.yield %r : E
+        }
+    }
+
+    // ---- scalable-safe structural & lane shuffle ops ----
+
+    /// Interleaves lanes of `self` and `other` (`[a0, b0, a1, b1, …]`) into a double-width vector.
+    @inline(.always)
+    interleave :: fn(self, other: Self) -> simdScaled(Self, 2, 1) {
+        return #ir(!T = Self, !Out = simdScaled(Self, 2, 1), %b = other) {
+            %r = vector.interleave %self, %b : T -> Out
+            scf.yield %r : Out
+        }
+    }
+
+    /// Extracts the even-indexed lanes `[v0, v2, v4, …]` into a half-width vector.
+    @inline(.always)
+    deinterleaveEven :: fn(self) -> simdScaled(Self, 1, 2) where simdMinLanes(Self) >= 2 && simdMinLanes(Self) % 2 == 0 {
+        return #ir(!T = Self, !Half = simdScaled(Self, 1, 2)) {
+            %e, %o = vector.deinterleave %self : T -> Half
+            scf.yield %e : Half
+        }
+    }
+
+    /// Extracts the odd-indexed lanes `[v1, v3, v5, …]` into a half-width vector.
+    @inline(.always)
+    deinterleaveOdd :: fn(self) -> simdScaled(Self, 1, 2) where simdMinLanes(Self) >= 2 && simdMinLanes(Self) % 2 == 0 {
+        return #ir(!T = Self, !Half = simdScaled(Self, 1, 2)) {
+            %e, %o = vector.deinterleave %self : T -> Half
+            scf.yield %o : Half
+        }
+    }
+
+    /// Deinterleaves `self` into `(evenLanes, oddLanes)` half-width vectors.
+    @inline(.always)
+    deinterleave :: fn(self) -> (simdScaled(Self, 1, 2), simdScaled(Self, 1, 2)) where simdMinLanes(Self) >= 2 && simdMinLanes(Self) % 2 == 0 {
+        return (self.deinterleaveEven(), self.deinterleaveOdd())
+    }
+
+    /// Returns a vector with lanes in reversed order (`[v_{N-1}, …, v_1, v_0]`).
+    @inline
+    reverse :: fn(self) -> Self {
+        n := runtimeLanes(Self)
+        res := zeroVec(Self)
+        for i in 0..n {
+            res = unsafe { insertLaneUnchecked(res, i, extractLaneUnchecked(self, n -% 1 -% i)) }
+        }
+        return res
+    }
+}
+
+// =================================================================================================
+// Fixed-Width-Only SIMD Vector Operations (`u8x16`, `f32x4`, `Simd(T, .fixed(N))`)
+// =================================================================================================
+
+extend $V where FixedSimd(V) {
+    /// Compile-time exact lane count of this fixed SIMD vector.
+    LANES :: simdMinLanes(Self)
+
+    /// Loads a fixed SIMD vector from a fixed-size array of matching element type and length.
+    @inline(.always)
+    fromArray :: fn(arr: in FixedArray(SimdElem(Self), simdMinLanes(Self))) -> Self {
+        return unsafe { loadVecPtr(Self, arr.asPtr()) }
+    }
+
+    /// Stores the lanes of `self` into a fixed-size array of matching element type and length.
+    @inline(.always)
+    toArray :: fn(self) -> FixedArray(SimdElem(Self), simdMinLanes(Self)) {
+        return #ir(!T = Self, !Arr = FixedArray(SimdElem(Self), simdMinLanes(Self))) {
+            %c1 = arith.constant 1 : i64
+            %slot = llvm.alloca %c1 x Arr : (i64) -> !llvm.ptr
+            "llvm.store"(%self, %slot) <{alignment = 1 : i64}> : (T, !llvm.ptr) -> ()
+            %arr = llvm.load %slot : !llvm.ptr -> Arr
+            scf.yield %arr : Arr
+        }
+    }
+
+    /// Splits `self` into lower and upper half-width fixed vectors.
+    @inline
+    split :: fn(self) -> (simdScaled(Self, 1, 2), simdScaled(Self, 1, 2)) where simdMinLanes(Self) >= 2 && simdMinLanes(Self) % 2 == 0 {
+        half := simdMinLanes(Self) / 2
+        lo: simdScaled(Self, 1, 2) = zeroVec(simdScaled(Self, 1, 2))
+        hi: simdScaled(Self, 1, 2) = zeroVec(simdScaled(Self, 1, 2))
+        for i in 0..half {
+            lo = unsafe { insertLaneUnchecked(lo, i, extractLaneUnchecked(self, i)) }
+            hi = unsafe { insertLaneUnchecked(hi, i, extractLaneUnchecked(self, half +% i)) }
+        }
+        return (lo, hi)
+    }
+
+    /// Concatenates `self` (lower half) and `other` (upper half) into a double-width fixed vector.
+    @inline
+    concat :: fn(self, other: Self) -> simdScaled(Self, 2, 1) {
+        n := simdMinLanes(Self)
+        res: simdScaled(Self, 2, 1) = zeroVec(simdScaled(Self, 2, 1))
+        for i in 0..n {
+            res = unsafe { insertLaneUnchecked(res, i, extractLaneUnchecked(self, i)) }
+            res = unsafe { insertLaneUnchecked(res, n +% i, extractLaneUnchecked(other, i)) }
+        }
+        return res
+    }
+
+    /// Rotates lanes toward lower indices by `shift` positions (`res[i] = self[(i + shift) % LANES]`).
+    @inline
+    rotateLeftLanes :: fn(self, shift: usize) -> Self {
+        n := simdMinLanes(Self)
+        s := shift % n
+        res := zeroVec(Self)
+        for i in 0..n {
+            src := (i +% s) % n
+            res = unsafe { insertLaneUnchecked(res, i, extractLaneUnchecked(self, src)) }
+        }
+        return res
+    }
+
+    /// Rotates lanes toward higher indices by `shift` positions (`res[(i + shift) % LANES] = self[i]`).
+    @inline
+    rotateRightLanes :: fn(self, shift: usize) -> Self {
+        n := simdMinLanes(Self)
+        s := shift % n
+        res := zeroVec(Self)
+        for i in 0..n {
+            dst := (i +% s) % n
+            res = unsafe { insertLaneUnchecked(res, dst, extractLaneUnchecked(self, i)) }
+        }
+        return res
+    }
+
+    /// Shifts lanes toward lower indices by `shift`, filling vacated high lanes with `fill`.
+    @inline
+    shiftLeftLanes :: fn(self, shift: usize, fill: SimdElem(Self)) -> Self {
+        n := simdMinLanes(Self)
+        res := splatVec(Self, fill)
+        if shift >= n {
+            return res
+        }
+        for i in 0..(n -% shift) {
+            res = unsafe { insertLaneUnchecked(res, i, extractLaneUnchecked(self, i +% shift)) }
+        }
+        return res
+    }
+
+    /// Shifts lanes toward higher indices by `shift`, filling vacated low lanes with `fill`.
+    @inline
+    shiftRightLanes :: fn(self, shift: usize, fill: SimdElem(Self)) -> Self {
+        n := simdMinLanes(Self)
+        res := splatVec(Self, fill)
+        if shift >= n {
+            return res
+        }
+        for i in 0..(n -% shift) {
+            res = unsafe { insertLaneUnchecked(res, i +% shift, extractLaneUnchecked(self, i)) }
+        }
+        return res
+    }
+}

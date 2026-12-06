@@ -245,35 +245,7 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
-    /// What a pattern covers of an enum's variants (by index), when it matches whatever its payload holds: all of them
-    /// for `_` or a binding.
-    fn covers(&self, p: NodeId, variants: &[Variant], out: &mut [bool]) {
-        let t = self.tree;
-        let irrefutable = |n: NodeId| self.irrefutable(n);
-        if irrefutable(p) {
-            out.fill(true);
-            return;
-        }
-        match t.kind(p) {
-            K::PatVariant => {
-                let path = t.child(p, 0);
-                let name = match t.kind(path) {
-                    K::ImplicitMember => self.implicit_name(path),
-                    K::Member => t.token(t.child(path, 1)).map(|at| self.tokens.get_identifier(at)),
-                    _ => None,
-                };
-                if t.nodes(p).skip(1).all(irrefutable)
-                    && let Some(i) = variants.iter().position(|v| Some(v.name) == name)
-                {
-                    out[i] = true;
-                }
-            }
-            K::PatOr => t.nodes(p).for_each(|alt| self.covers(alt, variants, out)),
-            _ => {}
-        }
-    }
-
-    /// Fast bitmask variant of `covers` for enums with `<= 64` variants.
+    /// Fast bitmask check for flat enums with `<= 64` variants.
     fn covers_mask(&self, p: NodeId, variants: &[Variant], mask: &mut u64) {
         let t = self.tree;
         if self.irrefutable(p) {
@@ -323,94 +295,49 @@ impl<'a> Checker<'a> {
                 Err(v) => return v,
             }
         }
-        // exhaustive: an enum's variants, a `bool`'s two values, or a catch-all
+        // Exhaustiveness check: fast path for irrefutable catch-all or flat <=64-variant enums,
+        // falling back to recursive Maranget witness search for nested enums, bools, tuples, structs, and or-patterns.
         let missing: Vec<String> = match *self.s.types.get(ty) {
             Type::Deferred | Type::Error | Type::Dependent { .. } => Vec::new(),
-            Type::Nominal { entity, .. } if self.s.entities.get(entity).kind == EntityKind::Enum => {
+            _ if arm_parts.iter().any(|&(pat, unguarded, _)| unguarded && self.irrefutable(pat)) => Vec::new(),
+            Type::Nominal { entity, .. }
+                if self.s.entities.get(entity).kind == EntityKind::Enum
+                    && self
+                        .s
+                        .entities
+                        .header(entity)
+                        .is_some_and(|h| matches!(h, Header::Enum(eh) if eh.variants.len() <= 64)) =>
+            {
                 let Some(Header::Enum(h)) = self.s.entities.header(entity) else { return Visit::Error };
-                if h.variants.len() <= 64 {
-                    let all = if h.variants.len() == 64 { u64::MAX } else { (1u64 << h.variants.len()) - 1 };
-                    let mut mask = 0u64;
-                    for &(pat, unguarded, _) in &arm_parts {
-                        if unguarded {
-                            self.covers_mask(pat, &h.variants, &mut mask);
-                            if mask == all {
-                                break;
-                            }
+                let all = if h.variants.len() == 64 { u64::MAX } else { (1u64 << h.variants.len()) - 1 };
+                let mut mask = 0u64;
+                for &(pat, unguarded, _) in &arm_parts {
+                    if unguarded {
+                        self.covers_mask(pat, &h.variants, &mut mask);
+                        if mask == all {
+                            break;
                         }
-                    }
-                    if mask == all {
-                        Vec::new()
-                    } else {
-                        let ids = self.s.stores.identifiers();
-                        h.variants
-                            .iter()
-                            .enumerate()
-                            .filter(|(i, _)| mask & (1u64 << i) == 0)
-                            .map(|(_, v)| {
-                                let blanks = vec!["_"; v.payload.len()].join(", ");
-                                let name = ids.get(v.name);
-                                if v.payload.is_empty() { format!(".{name}") } else { format!(".{name}({blanks})") }
-                            })
-                            .collect()
-                    }
-                } else {
-                    let mut covered: SmallVec<[bool; 8]> = SmallVec::from_elem(false, h.variants.len());
-                    for &(pat, unguarded, _) in &arm_parts {
-                        if unguarded {
-                            self.covers(pat, &h.variants, &mut covered);
-                        }
-                    }
-                    if covered.iter().all(|&c| c) {
-                        Vec::new()
-                    } else {
-                        let ids = self.s.stores.identifiers();
-                        h.variants
-                            .iter()
-                            .zip(&covered)
-                            .filter(|(_, c)| !**c)
-                            .map(|(v, _)| {
-                                let blanks = vec!["_"; v.payload.len()].join(", ");
-                                let name = ids.get(v.name);
-                                if v.payload.is_empty() { format!(".{name}") } else { format!(".{name}({blanks})") }
-                            })
-                            .collect()
                     }
                 }
-            }
-            _ => {
-                let catch_all = arm_parts.iter().any(|&(pat, unguarded, _)| unguarded && self.irrefutable(pat));
-                if catch_all {
+                if mask == all {
                     Vec::new()
                 } else {
-                    let bool_ty = match self.default_type(DefaultType::Bool) {
-                        Ok(b) => b,
-                        Err(v) => return v,
-                    };
-                    let both = ty == bool_ty && {
-                        let (mut seen_true, mut seen_false) = (false, false);
-                        for &(p, unguarded, _) in &arm_parts {
-                            if unguarded && t.kind(p) == K::PatValue {
-                                let lit = t.child(p, 0);
-                                if t.kind(lit) == K::Bool
-                                    && let Some(tok) = t.token(lit)
-                                {
-                                    if self.tokens.get_kind(tok) == Tok::TrueLiteral {
-                                        seen_true = true;
-                                    } else {
-                                        seen_false = true;
-                                    }
-                                }
-                            }
-                        }
-                        seen_true && seen_false
-                    };
-                    if both { Vec::new() } else { vec!["_".to_string()] }
+                    self.find_missing_top_level(ty, &arm_parts)
                 }
             }
+            _ => self.find_missing_top_level(ty, &arm_parts),
         };
         if !missing.is_empty() {
-            let names: Vec<String> = missing.iter().map(|m| format!("`{}`", m.split('(').next().unwrap_or(m))).collect();
+            let names: Vec<String> = missing
+                .iter()
+                .map(|m| {
+                    if m.starts_with('.') {
+                        format!("`{}`", m.split('(').next().unwrap_or(m))
+                    } else {
+                        format!("`{m}`")
+                    }
+                })
+                .collect();
             let arms: Vec<String> = missing.iter().map(|m| format!("    {m} => …,")).collect();
             let help = format!("add an arm for each, or `_` for the rest:\n{}", arms.join("\n"));
             return self.report(n, Problem::NotExhaustive(names.join(", ")).help(help));
@@ -419,6 +346,285 @@ impl<'a> Checker<'a> {
             Ok(Some(t)) => Visit::Done(t),
             Ok(None) => Visit::Soft,
             Err(v) => v,
+        }
+    }
+
+    /// Converts a CST pattern node `p` of type `ty` into a normalized recursive pattern for exhaustiveness checking.
+    fn lower_ex_pat(&self, p: NodeId, ty: TypeId) -> ExPat {
+        let t = self.tree;
+        if self.irrefutable(p) {
+            return ExPat::Wild;
+        }
+        match t.kind(p) {
+            K::Paren => self.lower_ex_pat(t.child(p, 0), ty),
+            K::PatOr => {
+                let alts: Vec<ExPat> = t.nodes(p).map(|a| self.lower_ex_pat(a, ty)).collect();
+                ExPat::Or(alts)
+            }
+            K::PatValue => {
+                let lit = t.child(p, 0);
+                if t.kind(lit) == K::Bool
+                    && let Some(tok) = t.token(lit)
+                {
+                    return ExPat::Bool(self.tokens.get_kind(tok) == Tok::TrueLiteral);
+                }
+                ExPat::Other
+            }
+            K::PatVariant => {
+                let mut nodes = t.nodes(p);
+                let Some(path) = nodes.next() else { return ExPat::Other };
+                let name = match t.kind(path) {
+                    K::ImplicitMember => self.implicit_name(path),
+                    K::Member => t.token(t.child(path, 1)).map(|at| self.tokens.get_identifier(at)),
+                    _ => None,
+                };
+                let Type::Nominal { entity, args } = self.s.types.get(ty) else { return ExPat::Other };
+                let Some(Header::Enum(h)) = self.s.entities.header(*entity) else { return ExPat::Other };
+                let Some(idx) = h.variants.iter().position(|v| Some(v.name) == name) else { return ExPat::Other };
+                let var = &h.variants[idx];
+                let sub_nodes: SmallVec<[NodeId; 4]> = nodes.collect();
+                let mut fields = Vec::with_capacity(var.payload.len());
+                for (i, &pty) in var.payload.iter().enumerate() {
+                    let concrete_pty = if args.is_empty() {
+                        pty
+                    } else {
+                        crate::types::subst::subst(self.s, pty, *entity, args)
+                    };
+                    if let Some(&sub) = sub_nodes.get(i) {
+                        fields.push(self.lower_ex_pat(sub, concrete_pty));
+                    } else {
+                        fields.push(ExPat::Wild);
+                    }
+                }
+                ExPat::Variant { index: idx as u32, fields }
+            }
+            K::PatTuple => {
+                let Type::Tuple { elems, .. } = self.s.types.get(ty) else { return ExPat::Other };
+                let sub_nodes: SmallVec<[NodeId; 4]> = t.nodes(p).collect();
+                let mut fields = Vec::with_capacity(elems.len());
+                for (i, &ety) in elems.iter().enumerate() {
+                    if let Some(&e) = sub_nodes.get(i) {
+                        let sub = if t.kind(e) == K::PatField { t.child(e, 1) } else { e };
+                        if t.kind(e) == K::PatField && t.kind(sub) == K::None {
+                            fields.push(ExPat::Wild);
+                        } else {
+                            fields.push(self.lower_ex_pat(sub, ety));
+                        }
+                    } else {
+                        fields.push(ExPat::Wild);
+                    }
+                }
+                ExPat::Tuple(fields)
+            }
+            K::PatStruct => {
+                let Type::Nominal { entity, args } = self.s.types.get(ty) else { return ExPat::Other };
+                if self.s.entities.get(*entity).kind != EntityKind::Struct {
+                    return ExPat::Other;
+                }
+                let Some(Header::Record(h)) = self.s.entities.header(*entity) else { return ExPat::Other };
+                let rt_fields: SmallVec<[(dark_lang_common::value_store::IdentifierId, TypeId); 4]> = h
+                    .fields
+                    .iter()
+                    .filter(|f| !f.compile_time)
+                    .map(|f| {
+                        let fty = if args.is_empty() {
+                            f.ty
+                        } else {
+                            crate::types::subst::subst(self.s, f.ty, *entity, args)
+                        };
+                        (f.name, fty)
+                    })
+                    .collect();
+                let mut fields = vec![ExPat::Wild; rt_fields.len()];
+                for fnode in t.nodes(p).skip(1) {
+                    let Some(tok) = t.token(t.child(fnode, 0)) else { continue };
+                    let fname = self.tokens.get_identifier(tok);
+                    if let Some(pos) = rt_fields.iter().position(|&(n, _)| n == fname) {
+                        let sub = t.child(fnode, 1);
+                        if t.kind(sub) != K::None {
+                            fields[pos] = self.lower_ex_pat(sub, rt_fields[pos].1);
+                        }
+                    }
+                }
+                ExPat::Struct(fields)
+            }
+            _ => ExPat::Other,
+        }
+    }
+
+    /// Computes formatted missing pattern witnesses at the top level of a `match` on `ty`.
+    fn find_missing_top_level(&self, ty: TypeId, arm_parts: &[(NodeId, bool, NodeId)]) -> Vec<String> {
+        let mut rows: Vec<SmallVec<[ExPat; 4]>> = Vec::new();
+        for &(pat, unguarded, _) in arm_parts {
+            if unguarded {
+                let mut r = SmallVec::new();
+                r.push(self.lower_ex_pat(pat, ty));
+                rows.push(r);
+            }
+        }
+        // For top-level enums, collect every missing variant (up to 8) so diagnostics list all uncovered cases.
+        if let Type::Nominal { entity, args } = self.s.types.get(ty)
+            && self.s.entities.get(*entity).kind == EntityKind::Enum
+            && let Some(Header::Enum(h)) = self.s.entities.header(*entity)
+        {
+            let expanded = expand_or_col0(&rows);
+            let ids = self.s.stores.identifiers();
+            let mut missing = Vec::new();
+            for (vi, var) in h.variants.iter().enumerate() {
+                let p_tys: SmallVec<[TypeId; 4]> = var
+                    .payload
+                    .iter()
+                    .map(|&pty| {
+                        if args.is_empty() {
+                            pty
+                        } else {
+                            crate::types::subst::subst(self.s, pty, *entity, args)
+                        }
+                    })
+                    .collect();
+                let spec = specialize_variant(&expanded, vi as u32, p_tys.len());
+                if let Some(w_fields) = self.find_missing_matrix(&spec, &p_tys, 0) {
+                    let vname = ids.get(var.name);
+                    if w_fields.is_empty() {
+                        missing.push(format!(".{vname}"));
+                    } else {
+                        let rendered: Vec<String> = w_fields.iter().map(|w| w.render()).collect();
+                        missing.push(format!(".{vname}({})", rendered.join(", ")));
+                    }
+                    if missing.len() >= 8 {
+                        break;
+                    }
+                }
+            }
+            return missing;
+        }
+        match self.find_missing_matrix(&rows, &[ty], 0) {
+            Some(mut ws) if !ws.is_empty() => vec![ws.remove(0).render()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Recursive Maranget witness search: returns `Some(witness_row)` if there is a value of `tys` not covered by `rows`.
+    fn find_missing_matrix(
+        &self,
+        rows: &[SmallVec<[ExPat; 4]>],
+        tys: &[TypeId],
+        depth: usize,
+    ) -> Option<SmallVec<[ExWitness; 4]>> {
+        if tys.is_empty() {
+            return if rows.is_empty() { Some(SmallVec::new()) } else { None };
+        }
+        if depth > 16 {
+            return None;
+        }
+        let expanded = expand_or_col0(rows);
+        let head_ty = tys[0];
+        let rest_tys = &tys[1..];
+        match self.s.types.get(head_ty) {
+            Type::Mask { lanes: 1, scalable: false } => {
+                for b in [true, false] {
+                    let spec = specialize_bool(&expanded, b);
+                    if let Some(mut rest) = self.find_missing_matrix(&spec, rest_tys, depth + 1) {
+                        rest.insert(0, ExWitness::Bool(b));
+                        return Some(rest);
+                    }
+                }
+                None
+            }
+            Type::Tuple { elems, .. } => {
+                let n = elems.len();
+                let mut next_tys: SmallVec<[TypeId; 4]> = elems.iter().copied().collect();
+                next_tys.extend_from_slice(rest_tys);
+                let spec = specialize_tuple(&expanded, n);
+                let mut w = self.find_missing_matrix(&spec, &next_tys, depth + 1)?;
+                let tuple_fields: Vec<ExWitness> = w.drain(..n).collect();
+                let head = if tuple_fields.iter().all(|f| matches!(f, ExWitness::Wild)) {
+                    ExWitness::Wild
+                } else {
+                    ExWitness::Tuple(tuple_fields)
+                };
+                w.insert(0, head);
+                Some(w)
+            }
+            Type::Nominal { entity, args } if self.s.entities.get(*entity).kind == EntityKind::Enum => {
+                let Some(Header::Enum(h)) = self.s.entities.header(*entity) else {
+                    let def = specialize_default(&expanded);
+                    let mut rest = self.find_missing_matrix(&def, rest_tys, depth + 1)?;
+                    rest.insert(0, ExWitness::Wild);
+                    return Some(rest);
+                };
+                let ids = self.s.stores.identifiers();
+                for (vi, var) in h.variants.iter().enumerate() {
+                    let p_tys: SmallVec<[TypeId; 4]> = var
+                        .payload
+                        .iter()
+                        .map(|&pty| {
+                            if args.is_empty() {
+                                pty
+                            } else {
+                                crate::types::subst::subst(self.s, pty, *entity, args)
+                            }
+                        })
+                        .collect();
+                    let arity = p_tys.len();
+                    let mut next_tys = p_tys;
+                    next_tys.extend_from_slice(rest_tys);
+                    let spec = specialize_variant(&expanded, vi as u32, arity);
+                    if let Some(mut w) = self.find_missing_matrix(&spec, &next_tys, depth + 1) {
+                        let fields: Vec<ExWitness> = w.drain(..arity).collect();
+                        w.insert(0, ExWitness::Variant { name: ids.get(var.name).to_string(), fields });
+                        return Some(w);
+                    }
+                }
+                None
+            }
+            Type::Nominal { entity, args } if self.s.entities.get(*entity).kind == EntityKind::Struct => {
+                let Some(Header::Record(h)) = self.s.entities.header(*entity) else {
+                    let def = specialize_default(&expanded);
+                    let mut rest = self.find_missing_matrix(&def, rest_tys, depth + 1)?;
+                    rest.insert(0, ExWitness::Wild);
+                    return Some(rest);
+                };
+                let ids = self.s.stores.identifiers();
+                let rt_fields: SmallVec<[(String, TypeId); 4]> = h
+                    .fields
+                    .iter()
+                    .filter(|f| !f.compile_time)
+                    .map(|f| {
+                        let fty = if args.is_empty() {
+                            f.ty
+                        } else {
+                            crate::types::subst::subst(self.s, f.ty, *entity, args)
+                        };
+                        (ids.get(f.name).to_string(), fty)
+                    })
+                    .collect();
+                let n = rt_fields.len();
+                let mut next_tys: SmallVec<[TypeId; 4]> = rt_fields.iter().map(|(_, t)| *t).collect();
+                next_tys.extend_from_slice(rest_tys);
+                let spec = specialize_struct(&expanded, n);
+                let mut w = self.find_missing_matrix(&spec, &next_tys, depth + 1)?;
+                let field_ws: SmallVec<[ExWitness; 4]> = w.drain(..n).collect();
+                let head = if field_ws.iter().all(|f| matches!(f, ExWitness::Wild)) {
+                    ExWitness::Wild
+                } else {
+                    let named = rt_fields
+                        .into_iter()
+                        .zip(field_ws)
+                        .filter(|(_, fw)| !matches!(fw, ExWitness::Wild))
+                        .map(|((name, _), fw)| (name, fw))
+                        .collect();
+                    ExWitness::Struct(named)
+                };
+                w.insert(0, head);
+                Some(w)
+            }
+            _ => {
+                let def = specialize_default(&expanded);
+                let mut rest = self.find_missing_matrix(&def, rest_tys, depth + 1)?;
+                rest.insert(0, ExWitness::Wild);
+                Some(rest)
+            }
         }
     }
 
@@ -640,6 +846,13 @@ impl<'a> Checker<'a> {
                 Ok(ty)
             }
             _ => {
+                for &(tail, v) in &live {
+                    if !matches!(v, Val::Typed(_))
+                        && !matches!(v, Val::Opaque(o) if !self.walk.by_result.contains_key(&o))
+                    {
+                        self.settle(tail, v)?;
+                    }
+                }
                 self.side.set(br, NodeState::Done, Some(self.unit()));
                 Ok(self.unit())
             }
@@ -755,6 +968,23 @@ impl<'a> Checker<'a> {
                 if builtin == BuiltinForm::While {
                     return self.loop_value(n, builtin);
                 }
+                // Statement-only `if` / `#if` (no `else`) or `else if`: settle any trailing soft expression in its body.
+                if matches!(builtin, BuiltinForm::If | BuiltinForm::CtIf | BuiltinForm::ElseIf)
+                    && self.side.known(captures[0]) != Some(false)
+                {
+                    let body = captures[1];
+                    if self.tree.kind(body) == K::Block {
+                        if let Err(v) = self.settle_block_statements(body, true) {
+                            return v;
+                        }
+                    } else if self.side.state(body) == NodeState::Soft
+                        && let Ok(v) = self.value(body)
+                        && !matches!(v, Val::Opaque(o) if !self.walk.by_result.contains_key(&o))
+                        && let Err(visit) = self.settle(body, v)
+                    {
+                        return visit;
+                    }
+                }
                 Visit::Done(self.unit())
             }
             // an arm of a `match`: its guard is a `bool` (its value is the `match`'s to join)
@@ -821,4 +1051,158 @@ impl<'a> Checker<'a> {
             }
         }
     }
+}
+
+#[derive(Clone)]
+enum ExPat {
+    Wild,
+    Bool(bool),
+    Variant { index: u32, fields: Vec<ExPat> },
+    Tuple(Vec<ExPat>),
+    Struct(Vec<ExPat>),
+    Or(Vec<ExPat>),
+    Other,
+}
+
+enum ExWitness {
+    Wild,
+    Bool(bool),
+    Variant { name: String, fields: Vec<ExWitness> },
+    Tuple(Vec<ExWitness>),
+    Struct(Vec<(String, ExWitness)>),
+}
+
+impl ExWitness {
+    fn render(&self) -> String {
+        match self {
+            ExWitness::Wild => "_".into(),
+            ExWitness::Bool(true) => "true".into(),
+            ExWitness::Bool(false) => "false".into(),
+            ExWitness::Variant { name, fields } => {
+                if fields.is_empty() {
+                    format!(".{name}")
+                } else {
+                    let parts: Vec<String> = fields.iter().map(ExWitness::render).collect();
+                    format!(".{name}({})", parts.join(", "))
+                }
+            }
+            ExWitness::Tuple(fields) => {
+                let parts: Vec<String> = fields.iter().map(ExWitness::render).collect();
+                format!("({})", parts.join(", "))
+            }
+            ExWitness::Struct(fields) => {
+                let parts: Vec<String> = fields.iter().map(|(n, w)| format!("{n} = {}", w.render())).collect();
+                format!(".{{ {}, .. }}", parts.join(", "))
+            }
+        }
+    }
+}
+
+fn expand_or_col0(rows: &[SmallVec<[ExPat; 4]>]) -> Vec<SmallVec<[ExPat; 4]>> {
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        if let Some(ExPat::Or(alts)) = row.first() {
+            let mut stack: SmallVec<[ExPat; 4]> = alts.iter().rev().cloned().collect();
+            while let Some(alt) = stack.pop() {
+                if let ExPat::Or(inner) = alt {
+                    for sub in inner.into_iter().rev() {
+                        stack.push(sub);
+                    }
+                } else {
+                    let mut r = SmallVec::with_capacity(row.len());
+                    r.push(alt);
+                    r.extend(row[1..].iter().cloned());
+                    out.push(r);
+                }
+            }
+        } else {
+            out.push(row.clone());
+        }
+    }
+    out
+}
+
+fn specialize_bool(rows: &[SmallVec<[ExPat; 4]>], target: bool) -> Vec<SmallVec<[ExPat; 4]>> {
+    let mut out = Vec::new();
+    for row in rows {
+        match row.first() {
+            Some(ExPat::Bool(b)) if *b == target => out.push(row[1..].iter().cloned().collect()),
+            Some(ExPat::Wild) => out.push(row[1..].iter().cloned().collect()),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn specialize_variant(rows: &[SmallVec<[ExPat; 4]>], target: u32, arity: usize) -> Vec<SmallVec<[ExPat; 4]>> {
+    let mut out = Vec::new();
+    for row in rows {
+        match row.first() {
+            Some(ExPat::Variant { index, fields }) if *index == target => {
+                let mut r: SmallVec<[ExPat; 4]> = fields.iter().cloned().collect();
+                r.resize(arity, ExPat::Wild);
+                r.extend(row[1..].iter().cloned());
+                out.push(r);
+            }
+            Some(ExPat::Wild) => {
+                let mut r: SmallVec<[ExPat; 4]> = SmallVec::from_elem(ExPat::Wild, arity);
+                r.extend(row[1..].iter().cloned());
+                out.push(r);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn specialize_tuple(rows: &[SmallVec<[ExPat; 4]>], arity: usize) -> Vec<SmallVec<[ExPat; 4]>> {
+    let mut out = Vec::new();
+    for row in rows {
+        match row.first() {
+            Some(ExPat::Tuple(fields)) => {
+                let mut r: SmallVec<[ExPat; 4]> = fields.iter().cloned().collect();
+                r.resize(arity, ExPat::Wild);
+                r.extend(row[1..].iter().cloned());
+                out.push(r);
+            }
+            Some(ExPat::Wild) => {
+                let mut r: SmallVec<[ExPat; 4]> = SmallVec::from_elem(ExPat::Wild, arity);
+                r.extend(row[1..].iter().cloned());
+                out.push(r);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn specialize_struct(rows: &[SmallVec<[ExPat; 4]>], arity: usize) -> Vec<SmallVec<[ExPat; 4]>> {
+    let mut out = Vec::new();
+    for row in rows {
+        match row.first() {
+            Some(ExPat::Struct(fields)) => {
+                let mut r: SmallVec<[ExPat; 4]> = fields.iter().cloned().collect();
+                r.resize(arity, ExPat::Wild);
+                r.extend(row[1..].iter().cloned());
+                out.push(r);
+            }
+            Some(ExPat::Wild) => {
+                let mut r: SmallVec<[ExPat; 4]> = SmallVec::from_elem(ExPat::Wild, arity);
+                r.extend(row[1..].iter().cloned());
+                out.push(r);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn specialize_default(rows: &[SmallVec<[ExPat; 4]>]) -> Vec<SmallVec<[ExPat; 4]>> {
+    let mut out = Vec::new();
+    for row in rows {
+        if matches!(row.first(), Some(ExPat::Wild)) {
+            out.push(row[1..].iter().cloned().collect());
+        }
+    }
+    out
 }

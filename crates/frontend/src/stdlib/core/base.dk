@@ -10,11 +10,14 @@ use.export .float
 use .ops
 use.syntax .syntax
 
-/// Builds a boolean mask type with `Lanes` 1-bit lanes (`Mask(1)` is [`bool`]).
-Mask :: fn($Lanes: usize = 1) -> type = builtin.mask.make(Lanes)
-
 /// Scalar boolean type (`Mask(1)`).
-bool :: Mask()
+bool :: builtin.mask.make(1)
+
+/// Builds a boolean mask type with `Lanes` 1-bit lanes (`Mask(1)` is [`bool`]).
+Mask :: fn($Lanes: usize = 1, $Scalable: bool = false) -> type = builtin.mask.make(Lanes, Scalable)
+
+/// SIMD boolean mask vector (`boolx2`, `boolx4`, `boolx8`, `boolx16`, `boolx32`, `boolx64`, ...).
+boolVec :: fn.ident("boolx", $lanes: usize) -> type where lanes >= 1 = Mask(lanes)
 
 /// Bottom type for diverging expressions (such as `panic` or infinite loops without `break`).
 ///
@@ -38,6 +41,12 @@ Pinned :: struct {}
 /// Compile-time predicate returning `true` iff [`T`] is a [`Mask`] (or [`bool`]) type.
 MaskType :: fn(T: type) -> bool = builtin.mask.is(T)
 
+/// Returns the number of lanes of a [`Mask`] (or [`bool`]) type (`1` for `bool`, or min lanes for scalable masks).
+maskLanes :: fn(T: type) -> usize = builtin.mask.lanes(T)
+
+/// Returns `true` iff [`T`] is a scalable SIMD boolean mask.
+maskScalable :: fn(T: type) -> bool = builtin.mask.scalable(T)
+
 // ---- masks and bool ----
 
 /// Lane-wise logical AND of two boolean masks.
@@ -54,6 +63,15 @@ MaskType :: fn(T: type) -> bool = builtin.mask.is(T)
 .| :: fn.op(a: some MaskType, b: a.Type) -> a.Type {
     return #ir(!T = a.Type) {
         %r = arith.ori %a, %b : T
+        scf.yield %r : T
+    }
+}
+
+/// Lane-wise logical XOR of two boolean masks.
+@inline
+.^ :: fn.op(a: some MaskType, b: a.Type) -> a.Type {
+    return #ir(!T = a.Type) {
+        %r = arith.xori %a, %b : T
         scf.yield %r : T
     }
 }

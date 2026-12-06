@@ -7,14 +7,24 @@ use crate::session::Session;
 use crate::types::ty::{FloatFormat, Type};
 
 pub fn name(s: &Session, t: TypeId) -> String {
-    let lanes = |n: u32| if n == 1 { String::new() } else { format!("x{n}") };
+    let lanes = |n: u32, scalable: bool| {
+        if scalable {
+            format!("x[{n}]")
+        } else if n == 1 {
+            String::new()
+        } else {
+            format!("x{n}")
+        }
+    };
     match s.types.get(t) {
         Type::Error => "?".into(),
         Type::Type => "type".into(),
         Type::Unit => "()".into(),
         Type::Never => "never".into(),
         Type::Deferred => "(a type known per instance)".into(),
-        Type::Int { bits, lanes: n, signed } => format!("{}{bits}{}", if *signed { 'i' } else { 'u' }, lanes(*n)),
+        Type::Int { bits, lanes: n, signed, scalable } => {
+            format!("{}{bits}{}", if *signed { 'i' } else { 'u' }, lanes(*n, *scalable))
+        }
         Type::Index { signed } => (if *signed { "isize" } else { "usize" }).into(),
         Type::Within { base, lo, hi } => {
             let bound = |v: &CtValue| match v {
@@ -26,9 +36,9 @@ pub fn name(s: &Session, t: TypeId) -> String {
             };
             format!("{} within {}..={}", name(s, *base), bound(lo), bound(hi))
         }
-        Type::Mask { lanes: 1 } => "bool".into(),
-        Type::Mask { lanes: n } => format!("mask{}", lanes(*n)),
-        Type::Float { format, lanes: n } => {
+        Type::Mask { lanes: 1, scalable: false } => "bool".into(),
+        Type::Mask { lanes: n, scalable } => format!("mask{}", lanes(*n, *scalable)),
+        Type::Float { format, lanes: n, scalable } => {
             let f = match format {
                 FloatFormat::F16 => "f16",
                 FloatFormat::BF16 => "bf16",
@@ -36,7 +46,7 @@ pub fn name(s: &Session, t: TypeId) -> String {
                 FloatFormat::F64 => "f64",
                 FloatFormat::F128 => "f128",
             };
-            format!("{f}{}", lanes(*n))
+            format!("{f}{}", lanes(*n, *scalable))
         }
         Type::Nominal { entity, args } => {
             let base = s

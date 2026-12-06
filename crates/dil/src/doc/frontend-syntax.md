@@ -3011,42 +3011,34 @@ Tensor :: struct($T: type, $Dims: Slice(isize)) where { ... } { ... }           
 
 ## 36. Vectors (`Simd`)
 
-A SIMD vector is a library type over the IR's `vector<NxT>` (fixed) and `vector<[N]xT>` (scalable: N times the hardware's `vscale`, SVE and
-SME). Nothing is reserved: the scalable case is a parameter.
+A SIMD vector is a primitive vector type over the IR's `vector<NxT>` (fixed) and `vector<[N]xT>` (scalable: `N` times the hardware's `vscale`, SVE/SME/RVV), constructed via `core.simd.Simd` and `SimdLanes`:
 
 ```text
-Simd :: struct($T: type, $Lanes: Lanes = getTargetSimdLen(T), $Scalable = false) where {
-    require(isPowerOfTwo(Lanes), "lanes must be a power of two")
-    require(Scalable or Lanes <= maxFixedLanes(T), "too many lanes for this target")
-} { ... }
+SimdLanes :: enum {
+    auto,           // scalable 128-bit base (16×u8, 8×u16, 4×f32, 2×f64, scaled by vscale)
+    scalable(u30),  // scalable vector with at least N lanes (N * vscale at runtime)
+    fixed(u30),     // exact fixed lane count (Sized)
+}
 
-v: Simd(f32)                          // the target's native width, fixed
-w: Simd(f32, 8)                       // vector<8xf32>
-s: Simd(f32, 4, Scalable = true)      // vector<[4]xf32>: 4 lanes per `vscale`
-f32x4 :: Simd(f32, 4)                 // aliases for the usual shapes are ordinary constants of the library
+Simd :: fn($Elem: type, $lanes: SimdLanes = .auto) -> type
+
+v: Simd(f32)                    // vector<[4]xf32>: default scalable (lowered early to fixed on NEON/AVX2/AVX-512)
+w: Simd(f32, .fixed(8))         // vector<8xf32> (exact fixed width, Sized)
+s: Simd(u16, .scalable(16))     // vector<[16]xi16>: explicit scalable base (e.g. widening Simd(u8))
+f32x4                           // shorthand for Simd(f32, .fixed(4)); u8x16, i32x4, boolx16, ...
 ```
 
-- `Lanes` is the number of lanes. For a scalable vector it is the number *per `vscale`*, as in the IR, and the lane count at run time is
-  `s.lanes()` (that is, `Lanes` times the hardware multiplier, read by a library function, not a reserved name). A fixed vector with `Lanes = 1` is
-  the scalar type, never `vector<1xT>` (section 14); a scalable `[1]` is a real vector.
-- The default is always fixed, and it is the native width for the module's target (its baseline features), not for the function that uses it: an
-  attribute such as `@targetFeature` on one function does not change it, and a type that depends on it makes a precompiled module target-specific.
-  A scalable vector is always written. Otherwise `Simd(f32)` would be sizeless on an SVE target and sized on x86, and a struct holding one would compile on
-  one and fail on the other.
-- Lane-wise arithmetic uses the ordinary operators and comparison uses `.==`, `.<` and the rest (section 22). A comparison gives `Simd(T, Lanes, Scalable).Mask`,
-  an associated type with the same parameters.
-- `Simd.splat(x)` and `Simd.iota()` (the IR's `stepvector`) make a vector. A list literal is for fixed vectors only (a scalable one has no known length).
-  Loops over a scalable vector use a mask (`Mask.whileLt(i, n)`, the IR's `get.active.lane.mask`).
+- **Default is scalable (`Simd(T)` = `Simd(T, .auto)`)**: on ARM SVE/SVE2 and RISC-V RVV it compiles natively to `<vscale x N x T>`; on fixed-SIMD targets (NEON, SSE2, AVX2, AVX-512, Wasm SIMD128) DIL's early `lower-scalable-vectors` pass specializes `vector<[N]xT>` and `vector.vscale` to native fixed width (`16`/`32`/`64` bytes) before optimization passes run.
+- **`V.lanes()` and `V.byteSize()`** work uniformly on both fixed and scalable vectors (`V.LANES` is fixed-only; `simdLanes(V) -> SimdLanes` preserves fixed/scalable shape across `Simd(U, simdLanes(V))`). A fixed vector with `1` lane is the scalar type, never `vector<1xT>`; a scalable `.scalable(1)` is a real vector (`vector<[1]xT>`).
+- **Unified predicate-first `Mask` (`V.Mask` / `SimdMask(V)`)**: lane-wise comparisons (`.==`, `.!=`, `.<`, `.<=`, `.>`, `.>=`) return `V.Mask` preserving fixed vs scalable. `any`, `all`, `none`, `countOnes`, `firstSet`, `lastSet`, `clearFirstSet`, `prefix`, and `select` work on both fixed and scalable masks with no 64-lane cap (`toBitmask() -> u64` / `fromBitmask(u64)` are fixed-only for `<= 64` lanes).
+- `V.splat(x)` and `V.iota()` (`llvm.intr.stepvector`) work on both fixed and scalable vectors; `fromArray` / `toArray` and fixed-lane `split`/`concat`/`rotate*`/`shift*` are fixed-only (`FixedSimd`).
 
-### Scalable vectors have no size
+### Scalable vectors have no compile-time memory size
 
-- A scalable vector's size is not a compile-time constant, so it can be a local, a parameter, a result, and it can be loaded from and stored to memory through a
-  pointer. It can't be a struct field or an array element. The error names the chain, as for the compile-time-only types (section 4). *(Proposed; the strict rule can be relaxed.)*
-- The VM and the JIT run it at the machine's `vscale` (`DARK_VSCALE` overrides it). On a target where scalable vectors are SME's streaming mode, the JIT
-  marks each function that has one so it switches mode itself. The front end infers that from the types in the function.
-- Type information (section 25): `IntInfo`, `FloatInfo` and `MaskInfo` carry `lanes`, and need one more bit, "scalable".
-- A two-dimensional scalable vector (an SME tile, `vector<[4]x[4]xf32>`) is a separate library type, `Tile($T, $Rows, $Cols)`, with its own operations
-  (outer product, tile loads). *(Proposed.)*
+- A scalable vector's byte size is only known at run time (`V.byteSize()`), so it is `!Sized` for memory layouts: `[N]Simd(T)`, `Slice(Simd(T))`, `Vec(Simd(T))`, `@repr(c)` / `@repr(packed)` structs, unions, C FFI, and compile-time `sizeOf(Simd(T))` / `alignOf(Simd(T))` are rejected at compile time (use `Simd(T, .fixed(N))` or `f32x4`/`u8x16` instead).
+- **Register-only aggregates are allowed**: plain structs holding `Simd(T)`, tuples `(Simd(T), Simd(T))`, and single-data enums like `Option(Simd(T))` are valid as SSA values, locals, parameters, and return values (lowered to fixed structs on fixed targets, or dissolved into leaf registers by `flatten-scalable-aggregates` on SVE/RVV).
+- The VM runs scalable vectors at `vscale()` (`DARK_VSCALE` overrides it for testing `vscale = 1, 2, 4, ...`). On Apple Silicon hosts with SME (`vscale() > 1`), the JIT marks functions containing scalable vectors with `aarch64_pstate_sm_body`.
+- A two-dimensional scalable vector (an SME tile, `vector<[4]x[4]xf32>`) is a separate library type, `Tile($T, $Rows, $Cols)`, with its own operations (outer product, tile loads). *(Proposed.)*
 
 ## 37. Pattern matching: `match` and `#match`
 

@@ -165,8 +165,59 @@ pub enum Unsized {
     Opaque,
     /// `@repr(transparent)` struct with other than one field.
     NotOneField,
+    /// Holds a scalable SIMD vector whose width is only known at run time (`Simd(T)`).
+    Scalable,
     /// Something it holds couldn't be made (reported already).
     Error,
+}
+
+/// Returns `true` if frontend type `ty` is or recursively contains a scalable SIMD vector.
+pub fn type_contains_scalable(s: &Session, ty: TypeId) -> bool {
+    type_contains_scalable_depth(s, ty, 0)
+}
+
+fn type_contains_scalable_depth(s: &Session, ty: TypeId, depth: u32) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    match s.types.get(ty).clone() {
+        Type::Int { scalable: true, .. }
+        | Type::Float { scalable: true, .. }
+        | Type::Mask { scalable: true, .. } => true,
+        Type::Within { base, .. } | Type::Array { elem: base, .. } | Type::MemRef { elem: base } => {
+            type_contains_scalable_depth(s, base, depth + 1)
+        }
+        Type::Tuple { elems, .. } => {
+            elems.iter().any(|&e| type_contains_scalable_depth(s, e, depth + 1))
+        }
+        Type::Nominal { entity, args } => match s.entities.header(entity) {
+            Some(Header::Constant(CtValue::Type(t))) => {
+                type_contains_scalable_depth(s, *t, depth + 1)
+            }
+            Some(Header::Record(h)) => {
+                if !h.params.is_empty() && args.is_empty() {
+                    return false;
+                }
+                h.fields.iter().filter(|f| !f.compile_time).any(|f| {
+                    let ft = crate::types::subst::subst(s, f.ty, entity, &args);
+                    type_contains_scalable_depth(s, ft, depth + 1)
+                })
+            }
+            Some(Header::Enum(h)) => {
+                if !h.params.is_empty() && args.is_empty() {
+                    return false;
+                }
+                h.variants.iter().any(|v| {
+                    v.payload.iter().any(|&pt| {
+                        let st = crate::types::subst::subst(s, pt, entity, &args);
+                        type_contains_scalable_depth(s, st, depth + 1)
+                    })
+                })
+            }
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -204,15 +255,129 @@ impl<'a> Sizer<'a> {
         Sizer { eager: true, ..Sizer::new(s, stages) }
     }
 
-    /// `instance`, counting how deep it is (eager sizing has no stage to catch a type that holds itself).
-    fn nested(&self, e: EntityId, args: &[CtValue]) -> Result<Layout, SizeStop> {
+    /// Builds the DIL IR type of declared entity `e` instantiated with `args`, allowing register-only
+    /// `!Sized` structs and single-data enums containing scalable SIMD vectors (while still rejecting
+    /// `@repr(c)`, `@repr(packed)`, unions, and multi-payload enums with scalable fields).
+    pub fn ir_instance(&self, e: EntityId, args: &[CtValue]) -> Result<IrType, SizeStop> {
         if self.depth.get() > 64 {
             return Err(SizeStop::Unsized(Unsized::Error, None));
         }
         self.depth.set(self.depth.get() + 1);
-        let out = self.instance(e, args);
+        let out = self.ir_instance_inner(e, args);
         self.depth.set(self.depth.get() - 1);
         out
+    }
+
+    fn ir_instance_inner(&self, e: EntityId, args: &[CtValue]) -> Result<IrType, SizeStop> {
+        let entity = self.s.entities.get(e);
+        let header = match self.s.entities.header(e) {
+            Some(h) => h,
+            None if self.eager => {
+                let key = self.stages.key(UnitId::Entity(e), EntityStage::Header);
+                return Err(if self.stages.failed(key) {
+                    SizeStop::Unsized(Unsized::Error, None)
+                } else {
+                    SizeStop::Wait(key)
+                });
+            }
+            None => return Err(SizeStop::Unsized(Unsized::Error, None)),
+        };
+        let sub = |t: TypeId| crate::types::subst::subst(self.s, t, e, args);
+        let c = &self.s.common;
+        match (entity.kind, header) {
+            (EntityKind::Constant, Header::Constant(crate::comptime::value::CtValue::Type(t))) => {
+                self.ir(*t)
+            }
+            (EntityKind::Struct, Header::Record(h)) => {
+                if !h.params.is_empty() && args.is_empty() {
+                    return Err(SizeStop::Unsized(Unsized::Generic, None));
+                }
+                let has = |w: IdentifierId| h.repr.contains(&w);
+                if h.variant == Some(c.comptime) {
+                    return Err(SizeStop::Unsized(Unsized::CompileTime, None));
+                }
+                if h.variant == Some(c.opaque) {
+                    return Err(SizeStop::Unsized(Unsized::Opaque, None));
+                }
+                let resolved_fields = match self.s.resolve_record_fields_cached(self.stages, e, args, h) {
+                    Ok(f) => f,
+                    Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                    Err(crate::comptime::fold::Stop::Generic) => return Err(SizeStop::Unsized(Unsized::Generic, None)),
+                    Err(_) => return Err(SizeStop::Unsized(Unsized::Error, None)),
+                };
+                let fields: SmallVec<[_; 8]> = resolved_fields.iter().filter(|f| !f.compile_time).collect();
+                if has(c.transparent) {
+                    let mut non_zst: SmallVec<[IrType; 2]> = SmallVec::new();
+                    for f in &fields {
+                        let ir = self.field(sub(f.ty), f.name)?;
+                        if let Some(fl) = layout_for(self.rules, self.ctx, ir)
+                            && fl.size == 0
+                            && fl.align == 1
+                        {
+                            continue;
+                        }
+                        non_zst.push(ir);
+                    }
+                    let [only] = non_zst.as_slice() else {
+                        return Err(SizeStop::Unsized(Unsized::NotOneField, None));
+                    };
+                    return Ok(*only);
+                }
+                let layout = if has(c.packed) {
+                    StructLayout::PACKED
+                } else if has(c.c) {
+                    StructLayout::empty()
+                } else {
+                    StructLayout::REORDER
+                };
+                let ids = self.s.stores.identifiers();
+                let strs = self.s.stores.string_literals();
+                let mut ir_fields = SmallVec::with_capacity(fields.len());
+                for f in &fields {
+                    let fir = self.field(sub(f.ty), f.name)?;
+                    if (has(c.c) || has(c.packed)) && dark_lang_dil::parser::passes::has_scalable(self.ctx, fir) {
+                        return Err(SizeStop::Unsized(Unsized::Scalable, Some(f.name)));
+                    }
+                    ir_fields.push(IrField {
+                        name: strs.intern(ids.get(f.name)),
+                        ty: fir,
+                    });
+                }
+                Ok(self.ctx.intern_type(Ir::Struct { fields: ir_fields, layout }))
+            }
+            (EntityKind::Union, Header::Record(h)) => {
+                if !h.params.is_empty() && args.is_empty() {
+                    return Err(SizeStop::Unsized(Unsized::Generic, None));
+                }
+                let mut members = SmallVec::<[IrType; 4]>::new();
+                for f in h.fields.iter().filter(|f| !f.compile_time) {
+                    members.push(self.field(sub(f.ty), f.name)?);
+                }
+                self.storage(&members)
+            }
+            (EntityKind::Enum, Header::Enum(_)) => Ok(self.enum_layout(e, args)?.ir()),
+            _ => Err(SizeStop::Unsized(Unsized::Error, None)),
+        }
+    }
+
+    /// Returns `true` when `e` is a valid register-only `!Sized` declaration holding a scalable SIMD
+    /// vector (a plain non-`@repr(c)`/`@repr(packed)` struct or single-data enum, or a type alias constant).
+    pub fn allows_scalable_value(&self, e: EntityId) -> bool {
+        let entity = self.s.entities.get(e);
+        let Some(header) = self.s.entities.header(e) else {
+            return false;
+        };
+        let c = &self.s.common;
+        match (entity.kind, header) {
+            (EntityKind::Constant, Header::Constant(CtValue::Type(t))) => self.ir(*t).is_ok(),
+            (EntityKind::Struct, Header::Record(h)) => {
+                !h.repr.contains(&c.c) && !h.repr.contains(&c.packed) && self.ir_instance(e, &[]).is_ok()
+            }
+            (EntityKind::Enum, Header::Enum(h)) => {
+                !h.repr.contains(&c.c) && self.ir_instance(e, &[]).is_ok()
+            }
+            _ => false,
+        }
     }
 
     /// The layout of the type declaration `e` (or of the type a constant names).
@@ -263,7 +428,14 @@ impl<'a> Sizer<'a> {
                     let mut non_zst: SmallVec<[IrType; 2]> = SmallVec::new();
                     for f in &fields {
                         let ir = self.field(sub(f.ty), f.name)?;
-                        let fl = layout_for(self.rules, self.ctx, ir).ok_or(SizeStop::Unsized(Unsized::Error, None))?;
+                        let Some(fl) = layout_for(self.rules, self.ctx, ir) else {
+                            let why = if dark_lang_dil::parser::passes::has_scalable(self.ctx, ir) {
+                                Unsized::Scalable
+                            } else {
+                                Unsized::Error
+                            };
+                            return Err(SizeStop::Unsized(why, Some(f.name)));
+                        };
                         if fl.size == 0 && fl.align == 1 {
                             continue;
                         }
@@ -336,11 +508,13 @@ impl<'a> Sizer<'a> {
     pub fn ir(&self, ty: TypeId) -> Result<IrType, SizeStop> {
         let ctx = self.ctx;
         let ir = match self.s.types.get(ty) {
-            Type::Int { bits, lanes, .. } => self.lanes(ctx.intern_type(Ir::Integer(u32::from(*bits))), *lanes),
+            Type::Int { bits, lanes, scalable, .. } => {
+                self.lanes(ctx.intern_type(Ir::Integer(u32::from(*bits))), *lanes, *scalable)
+            }
             Type::Index { .. } => ctx.intern_type(Ir::Index),
             Type::Within { base, .. } => self.ir(*base)?,
-            Type::Mask { lanes } => self.lanes(ctx.intern_type(Ir::Integer(1)), *lanes),
-            Type::Float { format, lanes } => {
+            Type::Mask { lanes, scalable } => self.lanes(ctx.intern_type(Ir::Integer(1)), *lanes, *scalable),
+            Type::Float { format, lanes, scalable } => {
                 let kind = match format {
                     FloatFormat::F16 => FloatKind::F16,
                     FloatFormat::BF16 => FloatKind::BF16,
@@ -348,13 +522,16 @@ impl<'a> Sizer<'a> {
                     FloatFormat::F64 => FloatKind::F64,
                     FloatFormat::F128 => FloatKind::F128,
                 };
-                self.lanes(ctx.intern_type(Ir::Float(kind)), *lanes)
+                self.lanes(ctx.intern_type(Ir::Float(kind)), *lanes, *scalable)
             }
             Type::Unit | Type::Never => self.tuple(&[]),
             // a raw pointer is an address; a function/closure value is `{ fn_ptr, env_ptr }` (16 B, 2 registers)
             Type::Ptr { .. } => ctx.intern_type(Ir::Ptr),
             Type::MemRef { elem } => {
                 let elem = self.ir(*elem)?;
+                if dark_lang_dil::parser::passes::has_scalable(ctx, elem) {
+                    return Err(SizeStop::Unsized(Unsized::Scalable, None));
+                }
                 ctx.intern_type(Ir::Memref {
                     elem,
                     dims: smallvec![Dim::Dynamic],
@@ -381,27 +558,29 @@ impl<'a> Sizer<'a> {
                     return Err(SizeStop::Unsized(Unsized::Generic, None));
                 };
                 let elem = self.ir(*elem)?;
+                if dark_lang_dil::parser::passes::has_scalable(ctx, elem) {
+                    return Err(SizeStop::Unsized(Unsized::Scalable, None));
+                }
                 ctx.intern_type(Ir::Array { elem, len: Dim::Fixed(len) })
             }
             Type::Nominal { entity, args } if args.is_empty() => {
                 let key = self.stages.key(UnitId::Entity(*entity), EntityStage::Sized);
                 match self.stages.status(key) {
-                    (true, _) => self
-                        .s
-                        .entities
-                        .layout(*entity)
-                        .ok_or(SizeStop::Unsized(Unsized::Error, None))?
-                        .ir,
+                    (true, _) => match self.s.entities.layout(*entity) {
+                        Some(l) => l.ir,
+                        // Register-only `!Sized` scalable struct/enum/alias: build its IR type directly.
+                        None => self.ir_instance(*entity, &[])?,
+                    },
                     (false, true) => return Err(SizeStop::Unsized(Unsized::Error, None)),
-                    (false, false) if self.eager => self.nested(*entity, &[])?.ir,
+                    (false, false) if self.eager => self.ir_instance(*entity, &[])?,
                     (false, false) => return Err(SizeStop::Wait(key)),
                 }
             }
-            // an instance (`Slice(u8)`): its declaration's layout with the arguments put in
+            // an instance (`Slice(u8)`, `Option(Simd(f32))`): its declaration's IR type with the arguments put in
             Type::Nominal { entity, args } => {
                 let key = self.stages.key(UnitId::Entity(*entity), EntityStage::Header);
                 match self.stages.status(key) {
-                    (true, _) => self.nested(*entity, args)?.ir,
+                    (true, _) => self.ir_instance(*entity, args)?,
                     (false, true) => return Err(SizeStop::Unsized(Unsized::Error, None)),
                     (false, false) => return Err(SizeStop::Wait(key)),
                 }
@@ -415,7 +594,10 @@ impl<'a> Sizer<'a> {
         Ok(ir)
     }
 
-    fn lanes(&self, elem: IrType, lanes: u32) -> IrType {
+    fn lanes(&self, elem: IrType, lanes: u32, scalable: bool) -> IrType {
+        if scalable {
+            return self.ctx.intern_type(Ir::Vector { elem, dims: smallvec![VecDim::Scalable(lanes)] });
+        }
         if lanes == 1 {
             return elem;
         }
@@ -439,7 +621,14 @@ impl<'a> Sizer<'a> {
     fn storage(&self, members: &[IrType]) -> Result<IrType, SizeStop> {
         let (mut size, mut align) = (0u64, 1u64);
         for &m in members {
-            let l = layout_for(self.rules, self.ctx, m).ok_or(SizeStop::Unsized(Unsized::Error, None))?;
+            let Some(l) = layout_for(self.rules, self.ctx, m) else {
+                let why = if dark_lang_dil::parser::passes::has_scalable(self.ctx, m) {
+                    Unsized::Scalable
+                } else {
+                    Unsized::Error
+                };
+                return Err(SizeStop::Unsized(why, None));
+            };
             size = size.max(l.size);
             align = align.max(l.align);
         }
@@ -457,7 +646,14 @@ impl<'a> Sizer<'a> {
 
     /// `ir`'s layout by DIL's rules, and a struct's field offsets (`layout`: how it was laid out).
     fn of(&self, ir: IrType, layout: Option<StructLayout>) -> Result<Layout, SizeStop> {
-        let l = layout_for(self.rules, self.ctx, ir).ok_or(SizeStop::Unsized(Unsized::Error, None))?;
+        let Some(l) = layout_for(self.rules, self.ctx, ir) else {
+            let why = if dark_lang_dil::parser::passes::has_scalable(self.ctx, ir) {
+                Unsized::Scalable
+            } else {
+                Unsized::Error
+            };
+            return Err(SizeStop::Unsized(why, None));
+        };
         let packed = layout.is_some_and(|l| l.contains(StructLayout::PACKED));
         let offsets = match (layout, self.ctx.get_type(ir)) {
             (Some(_), _) if packed => bit_offsets_for(self.rules, self.ctx, ir).unwrap_or_default(),
@@ -879,7 +1075,7 @@ impl<'a> Sizer<'a> {
                 start: 0,
                 count: 1,
             })),
-            Type::Mask { lanes: 1 } => Ok(Some(Niche {
+            Type::Mask { lanes: 1, scalable: false } => Ok(Some(Niche {
                 path: SmallVec::new(),
                 is_ptr: false,
                 is_memref: false,
@@ -888,7 +1084,7 @@ impl<'a> Sizer<'a> {
                 start: 2,
                 count: 254,
             })),
-            Type::Int { bits, lanes: 1, .. } if (1..=128).contains(&bits) => {
+            Type::Int { bits, lanes: 1, scalable: false, .. } if (1..=128).contains(&bits) => {
                 let bits = u32::from(bits);
                 let storage_bits = bits.div_ceil(8).next_power_of_two() * 8;
                 if bits < storage_bits {
@@ -914,7 +1110,7 @@ impl<'a> Sizer<'a> {
             }
             Type::Within { base, lo: CtValue::Int(lo_v), hi: CtValue::Int(hi_v) } => {
                 let bits = match self.s.types.get(base) {
-                    Type::Int { bits, lanes: 1, .. } => u32::from(*bits),
+                    Type::Int { bits, lanes: 1, scalable: false, .. } => u32::from(*bits),
                     Type::Index { .. } => self.rules.pointer_width,
                     _ => return Ok(None),
                 };
@@ -1320,10 +1516,12 @@ impl<'a> Sizer<'a> {
                 let is_ptr = matches!(ir_kind, Some(Ir::Ptr));
                 ScalarHints { range: None, nonnull: is_ptr, noundef: is_ptr }
             }
-            Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Mask { lanes: 1 } => {
+            Type::Int { lanes: 1, scalable: false, .. }
+            | Type::Index { .. }
+            | Type::Mask { lanes: 1, scalable: false } => {
                 ScalarHints { range: None, nonnull: false, noundef: ir_bits > 0 }
             }
-            Type::Float { lanes: 1, .. } => {
+            Type::Float { lanes: 1, scalable: false, .. } => {
                 ScalarHints { range: None, nonnull: false, noundef: matches!(ir_kind, Some(Ir::Float(_))) }
             }
             Type::Nominal { entity, args } => {

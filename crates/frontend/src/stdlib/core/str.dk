@@ -9,6 +9,7 @@ use .cmp
 use .literal.{ FromStringLiteral }
 use .option.{ Option }
 use .range
+use .simd.{ Simd }
 use .slice.{ Slice }
 
 /// An immutable borrowed view of text (UTF-8 by convention).
@@ -54,44 +55,32 @@ extend str {
     @unsafe
     fromBytesUnchecked :: fn(bytes: Slice(u8)) -> Self = .{ bytes = bytes }
 
-    /// Finds the byte offset of the first occurrence of [`needle`] using 16-byte SIMD probing.
+    /// Finds the byte offset of the first occurrence of [`needle`] using scalable SIMD probing.
     @pure
     findByte :: fn(self, needle: u8) -> Option(usize) {
         n := self.bytes.len()
-        if n >= 16 {
+        step := Simd(u8).lanes()
+        if n >= step {
+            needleVec := Simd(u8).splat(needle)
             i: usize = 0
-            while i +% 16 <= n {
-                mask: u32 = #ir(%b = self.bytes, %pos = i, %t = needle) {
-                    %chunk = vector.load %b[%pos] : memref<?xi8>, vector<16xi8>
-                    %splat = vector.splat %t : vector<16xi8>
-                    %eq = arith.cmpi eq, %chunk, %splat : vector<16xi8>
-                    %bits = arith.constant dense<[1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, -32768]> : vector<16xi16>
-                    %z = arith.constant dense<0> : vector<16xi16>
-                    %sel = arith.select %eq, %bits, %z : vector<16xi16>
-                    %m16 = vector.reduction <or>, %sel : vector<16xi16> into i16
-                    %m = arith.extui %m16 : i16 to i32
-                    scf.yield %m : i32
+            while i +% step <= n {
+                chunk := unsafe { Simd(u8).loadUnchecked(self.bytes, i) }
+                match (chunk .== needleVec).firstSet() {
+                    .some(off) => {
+                        return .some(i +% off)
+                    }
+                    .none => {}
                 }
-                if mask != 0 {
-                    return .some(i +% mask.trailingZeros().to(usize))
-                }
-                i = i +% 16
+                i = i +% step
             }
             if i < n {
-                tailPos := n -% 16
-                mask: u32 = #ir(%b = self.bytes, %pos = tailPos, %t = needle) {
-                    %chunk_t = vector.load %b[%pos] : memref<?xi8>, vector<16xi8>
-                    %splat_t = vector.splat %t : vector<16xi8>
-                    %eq_t = arith.cmpi eq, %chunk_t, %splat_t : vector<16xi8>
-                    %bits_t = arith.constant dense<[1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, -32768]> : vector<16xi16>
-                    %z_t = arith.constant dense<0> : vector<16xi16>
-                    %sel_t = arith.select %eq_t, %bits_t, %z_t : vector<16xi16>
-                    %m16_t = vector.reduction <or>, %sel_t : vector<16xi16> into i16
-                    %m_t = arith.extui %m16_t : i16 to i32
-                    scf.yield %m_t : i32
-                }
-                if mask != 0 {
-                    return .some(tailPos +% mask.trailingZeros().to(usize))
+                tailPos := n -% step
+                chunk := unsafe { Simd(u8).loadUnchecked(self.bytes, tailPos) }
+                match (chunk .== needleVec).firstSet() {
+                    .some(off) => {
+                        return .some(tailPos +% off)
+                    }
+                    .none => {}
                 }
             }
             return .none
@@ -128,34 +117,32 @@ extend str: PartialEq, Eq {
         if n == 0 || pa.addr() == pb.addr() {
             return true
         }
-        if n >= 16 {
+        step := Simd(u8).lanes()
+        if n >= step {
             i: usize = 0
-            while i +% 16 < n {
-                differ: bool = #ir(%a = self.bytes, %b = other.bytes, %pos = i) {
-                    %va = vector.load %a[%pos] : memref<?xi8>, vector<16xi8>
-                    %vb = vector.load %b[%pos] : memref<?xi8>, vector<16xi8>
-                    %diff = arith.xori %va, %vb : vector<16xi8>
-                    %any = vector.reduction <or>, %diff : vector<16xi8> into i8
-                    %z = arith.constant 0 : i8
-                    %ne = arith.cmpi ne, %any, %z : i8
-                    scf.yield %ne : i1
-                }
-                if differ {
+            while i +% step < n {
+                va := unsafe { Simd(u8).loadUnchecked(self.bytes, i) }
+                vb := unsafe { Simd(u8).loadUnchecked(other.bytes, i) }
+                if (va .!= vb).any() {
                     return false
                 }
-                i = i +% 16
+                i = i +% step
+            }
+            tail := n -% step
+            vaTail := unsafe { Simd(u8).loadUnchecked(self.bytes, tail) }
+            vbTail := unsafe { Simd(u8).loadUnchecked(other.bytes, tail) }
+            return !(vaTail .!= vbTail).any()
+        }
+        if n >= 16 {
+            va := unsafe { u8x16.loadUnchecked(self.bytes, 0) }
+            vb := unsafe { u8x16.loadUnchecked(other.bytes, 0) }
+            if (va .!= vb).any() {
+                return false
             }
             tail := n -% 16
-            differTail: bool = #ir(%a = self.bytes, %b = other.bytes, %pos = tail) {
-                %va_t = vector.load %a[%pos] : memref<?xi8>, vector<16xi8>
-                %vb_t = vector.load %b[%pos] : memref<?xi8>, vector<16xi8>
-                %diff_t = arith.xori %va_t, %vb_t : vector<16xi8>
-                %any_t = vector.reduction <or>, %diff_t : vector<16xi8> into i8
-                %z_t = arith.constant 0 : i8
-                %ne_t = arith.cmpi ne, %any_t, %z_t : i8
-                scf.yield %ne_t : i1
-            }
-            return !differTail
+            vaTail := unsafe { u8x16.loadUnchecked(self.bytes, tail) }
+            vbTail := unsafe { u8x16.loadUnchecked(other.bytes, tail) }
+            return !(vaTail .!= vbTail).any()
         }
         if n >= 8 {
             tail := n -% 8

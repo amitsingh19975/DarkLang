@@ -418,8 +418,8 @@ fn word_of(
         }
         // the first lanes of a vector
         Some(Type::Vector { elem, dims }) => {
-            let [crate::parser::ir::types::VecDim::Fixed(total)] = dims[..] else {
-                return Err("only a vector of one fixed dimension can be in a message".into());
+            let [crate::parser::ir::types::VecDim::Fixed(total) | crate::parser::ir::types::VecDim::Scalable(total)] = dims[..] else {
+                return Err("only a vector of one dimension can be in a message".into());
             };
             let total = total as usize;
             let shown = total.min(crate::vm::panic::SHOWN_LANES);

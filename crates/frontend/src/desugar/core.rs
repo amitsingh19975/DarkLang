@@ -84,6 +84,8 @@ pub struct Body {
     pub exp_locs: Vec<(CoreId, ExpansionRange)>,
     /// Lambda-lifted closures defined inside this body, indexed by [`Kind::MakeClosure`].
     pub closures: Vec<ClosureBody>,
+    /// Local compile-time constants declared in this body: `(name, value_node, ty)`.
+    pub local_consts: Box<[(IdentifierId, NodeId, TypeId)]>,
     /// The body: a `Block` that returns with `Return`, or a `Return` of the value (an expression body, a computed one).
     pub root: CoreId,
 }
@@ -151,6 +153,10 @@ pub enum Arg {
     Place(Place),
     /// `$U: type`: the type written there, folded per instance.
     Type(NodeId),
+    /// `$n: usize` / `$e: E` / `$$n: usize`: compile-time value argument folded per instance into `const_binders`.
+    Const { node: NodeId, ty: TypeId },
+    /// Omitted `$` / `$$` compile-time parameter whose default expression (or default type) is folded per instance.
+    DefaultConst(u16),
 }
 
 /// A place assigned to: a local or a parameter, then fields (`p.x.y`).

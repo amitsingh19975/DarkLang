@@ -11,6 +11,7 @@ use core.dyn.{ Dyn }
 use core.option.{ Option }
 use core.ptr.{ Ptr }
 use core.reflection.{ sizeOf, alignOf }
+use core.simd
 use core.slice.{ Slice }
 use core.str.{ str }
 use .allocator.{ Align, Allocator }
@@ -136,17 +137,8 @@ h2Tag :: fn(hash: u64) -> u8 = (hash >>% 57).wrapTo(u8) & 127u8
 @pure
 @inline(.always)
 matchTag :: fn(ctrl: []u8, pos: usize, tag: u8) -> u32 {
-    return #ir(%c = ctrl, %p = pos, %t = tag) {
-        %grp = vector.load %c[%p] : memref<?xi8>, vector<16xi8>
-        %needle = vector.splat %t : vector<16xi8>
-        %eq = arith.cmpi eq, %grp, %needle : vector<16xi8>
-        %bits = arith.constant dense<[1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, -32768]> : vector<16xi16>
-        %z = arith.constant dense<0> : vector<16xi16>
-        %sel = arith.select %eq, %bits, %z : vector<16xi16>
-        %m16 = vector.reduction <or>, %sel : vector<16xi16> into i16
-        %mask = arith.extui %m16 : i16 to i32
-        scf.yield %mask : i32
-    }
+    grp := unsafe { u8x16.loadUnchecked(ctrl, pos) }
+    return (grp .== u8x16.splat(tag)).toBitmask().wrapTo(u32)
 }
 
 /// Lightweight 128-bit SIMD empty-slot check: returns `true` iff any lane in `ctrl[pos..pos+16]` is `CTRL_EMPTY`.
@@ -154,18 +146,8 @@ matchTag :: fn(ctrl: []u8, pos: usize, tag: u8) -> u32 {
 @pure
 @inline(.always)
 hasEmpty :: fn(ctrl: []u8, pos: usize) -> bool {
-    return #ir(%c = ctrl, %p = pos) {
-        %grp = vector.load %c[%p] : memref<?xi8>, vector<16xi8>
-        %empty = arith.constant dense<-128> : vector<16xi8>
-        %eq = arith.cmpi eq, %grp, %empty : vector<16xi8>
-        %one = arith.constant dense<1> : vector<16xi8>
-        %z = arith.constant dense<0> : vector<16xi8>
-        %sel = arith.select %eq, %one, %z : vector<16xi8>
-        %any = vector.reduction <or>, %sel : vector<16xi8> into i8
-        %zero = arith.constant 0 : i8
-        %res = arith.cmpi ne, %any, %zero : i8
-        scf.yield %res : i1
-    }
+    grp := unsafe { u8x16.loadUnchecked(ctrl, pos) }
+    return (grp .== u8x16.splat(CTRL_EMPTY)).any()
 }
 
 /// SIMD group match: returns a 16-bit mask of empty (`0x80`) or deleted (`0xFE`) lanes (high bit set).
@@ -173,17 +155,8 @@ hasEmpty :: fn(ctrl: []u8, pos: usize) -> bool {
 @pure
 @inline(.always)
 matchEmptyOrDeleted :: fn(ctrl: []u8, pos: usize) -> u32 {
-    return #ir(%c = ctrl, %p = pos) {
-        %grp = vector.load %c[%p] : memref<?xi8>, vector<16xi8>
-        %zero = arith.constant dense<0> : vector<16xi8>
-        %free = arith.cmpi slt, %grp, %zero : vector<16xi8>
-        %bits = arith.constant dense<[1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, -32768]> : vector<16xi16>
-        %z = arith.constant dense<0> : vector<16xi16>
-        %sel = arith.select %free, %bits, %z : vector<16xi16>
-        %m16 = vector.reduction <or>, %sel : vector<16xi16> into i16
-        %mask = arith.extui %m16 : i16 to i32
-        scf.yield %mask : i32
-    }
+    grp := unsafe { u8x16.loadUnchecked(ctrl, pos) }.bitCast(i8x16)
+    return (grp .< i8x16.splat(0i8)).toBitmask().wrapTo(u32)
 }
 
 /// Rounds [`x`] up to a multiple of power-of-two [`align`].

@@ -204,6 +204,15 @@ impl<'a> Folder<'a> {
     /// Evaluates `match` / `#match` at compile time, supporting literals, wildcards, bindings,
     /// `|` or-patterns, and enum variants with or without payloads (e.g. `Form.binary(op, lhs, rhs)`).
     pub(crate) fn fold_match_flow(&mut self, env: &mut Env, n: NodeId) -> Result<BlockFlow, Stop> {
+        self.fold_match_flow_expected(env, n, None)
+    }
+
+    pub(crate) fn fold_match_flow_expected(
+        &mut self,
+        env: &mut Env,
+        n: NodeId,
+        expected: Option<TypeId>,
+    ) -> Result<BlockFlow, Stop> {
         let tree = self.tree(env.file);
         let captures: SmallVec<[NodeId; 2]> = tree.nodes(n).collect();
         if captures.len() < 2 {
@@ -227,7 +236,7 @@ impl<'a> Folder<'a> {
                     true
                 };
                 if guard_ok {
-                    let res = self.fold_branch_flow(env, body);
+                    let res = self.fold_branch_flow_expected(env, body, expected);
                     env.vars.truncate(mark);
                     env.var_types.truncate(ty_mark);
                     return res;
@@ -313,6 +322,25 @@ impl<'a> Folder<'a> {
                 }
                 Ok(true)
             }
+            K::ImplicitMember | K::Member => {
+                let name = match tree.kind(pat) {
+                    K::ImplicitMember => tree
+                        .tokens(pat)
+                        .find(|&t| tokens.get_kind(t) == Tok::Identifier)
+                        .map(|t| tokens.get_identifier(t)),
+                    K::Member => Some(self.ident(env.file, tree.child(pat, 1)).0),
+                    _ => None,
+                };
+                let Some(name) = name else { return Ok(false) };
+                match val {
+                    CtValue::Member(m) => Ok(*m == name),
+                    CtValue::Variant { ty, index } => {
+                        let Header::Enum(h) = self.header(*ty)? else { return Ok(false) };
+                        Ok(h.variants.get(*index as usize).is_some_and(|v| v.name == name))
+                    }
+                    _ => Ok(false),
+                }
+            }
             K::PatVariant => {
                 let path = tree.child(pat, 0);
                 let name = match tree.kind(path) {
@@ -336,14 +364,22 @@ impl<'a> Folder<'a> {
                     }
                     CtValue::VariantOf { ty, index, payload } => {
                         let Header::Enum(h) = self.header(*ty)? else { return Ok(false) };
-                        if !h.variants.get(*index as usize).is_some_and(|v| v.name == name) {
+                        let Some(var) = h.variants.get(*index as usize) else { return Ok(false) };
+                        if var.name != name || subs.len() != payload.len() {
                             return Ok(false);
                         }
-                        if subs.len() != payload.len() {
-                            return Ok(false);
-                        }
-                        for (&sp, pv) in subs.iter().zip(payload.iter()) {
-                            if !self.match_ct_pattern(env, sp, pv)? {
+                        let payload_tys: SmallVec<[TypeId; 4]> = var.payload.iter().copied().collect();
+                        for (idx, (&sp, pv)) in subs.iter().zip(payload.iter()).enumerate() {
+                            if tree.kind(sp) == K::Name {
+                                let (id, _) = self.ident(env.file, sp);
+                                if id != self.s.common.wildcard {
+                                    if let Some(&pty) = payload_tys.get(idx) {
+                                        env.bind_typed(id, pv.clone(), pty);
+                                    } else {
+                                        env.bind(id, pv.clone());
+                                    }
+                                }
+                            } else if !self.match_ct_pattern(env, sp, pv)? {
                                 return Ok(false);
                             }
                         }
@@ -358,6 +394,15 @@ impl<'a> Folder<'a> {
 
     /// Evaluates `if` / `#if` (`else if` / `else`) at compile time, visiting only the selected branch.
     pub(crate) fn fold_if_flow(&mut self, env: &mut Env, n: NodeId) -> Result<BlockFlow, Stop> {
+        self.fold_if_flow_expected(env, n, None)
+    }
+
+    pub(crate) fn fold_if_flow_expected(
+        &mut self,
+        env: &mut Env,
+        n: NodeId,
+        expected: Option<TypeId>,
+    ) -> Result<BlockFlow, Stop> {
         let tree = self.tree(env.file);
         let captures: SmallVec<[NodeId; 4]> = tree.nodes(n).collect();
         if captures.len() < 4 {
@@ -366,7 +411,7 @@ impl<'a> Folder<'a> {
         let cond = self.fold(env, captures[0])?;
         self.generic_stop(std::slice::from_ref(&cond))?;
         match cond {
-            CtValue::Bool(true) => return self.fold_branch_flow(env, captures[1]),
+            CtValue::Bool(true) => return self.fold_branch_flow_expected(env, captures[1], expected),
             CtValue::Bool(false) => {}
             _ => return self.fail(env, captures[0], Problem::NeedsVm),
         }
@@ -379,29 +424,43 @@ impl<'a> Folder<'a> {
             let c = self.fold(env, parts[0])?;
             self.generic_stop(std::slice::from_ref(&c))?;
             match c {
-                CtValue::Bool(true) => return self.fold_branch_flow(env, parts[1]),
+                CtValue::Bool(true) => return self.fold_branch_flow_expected(env, parts[1], expected),
                 CtValue::Bool(false) => {}
                 _ => return self.fail(env, parts[0], Problem::NeedsVm),
             }
         }
         if tree.kind(captures[3]) != K::None {
-            self.fold_branch_flow(env, captures[3])
+            self.fold_branch_flow_expected(env, captures[3], expected)
         } else {
             Ok(BlockFlow::Value(CtValue::Tuple(Box::new([]))))
         }
     }
 
-    fn fold_branch_flow(&mut self, env: &mut Env, branch: NodeId) -> Result<BlockFlow, Stop> {
+    fn fold_branch_flow_expected(
+        &mut self,
+        env: &mut Env,
+        branch: NodeId,
+        expected: Option<TypeId>,
+    ) -> Result<BlockFlow, Stop> {
         if self.tree(env.file).kind(branch) == K::Block {
-            self.fold_block_flow(env, branch)
+            self.fold_block_flow_expected(env, branch, expected)
         } else {
-            Ok(BlockFlow::Value(self.fold(env, branch)?))
+            Ok(BlockFlow::Value(self.fold_expected(env, branch, expected)?))
         }
     }
 
     /// Evaluates a `K::Block` at compile time without cloning `env`: pushes block-local bindings onto
     /// `env.vars` and truncates back to `mark` on exit.
     pub(crate) fn fold_block_flow(&mut self, env: &mut Env, block: NodeId) -> Result<BlockFlow, Stop> {
+        self.fold_block_flow_expected(env, block, None)
+    }
+
+    pub(crate) fn fold_block_flow_expected(
+        &mut self,
+        env: &mut Env,
+        block: NodeId,
+        expected: Option<TypeId>,
+    ) -> Result<BlockFlow, Stop> {
         let tree = self.tree(env.file);
         let stmts: SmallVec<[NodeId; 8]> = tree.nodes(block).collect();
         if stmts.is_empty() {
@@ -409,9 +468,13 @@ impl<'a> Folder<'a> {
         }
         let mark = env.vars.len();
         let ty_mark = env.var_types.len();
+        let last_idx = stmts.len() - 1;
         let res = (|| {
             let mut last_val = CtValue::Tuple(Box::new([]));
-            for &stmt in &stmts {
+            for (idx, &raw_stmt) in stmts.iter().enumerate() {
+                let is_discard = tree.kind(raw_stmt) == K::Discard;
+                let stmt = if is_discard { tree.child(raw_stmt, 0) } else { raw_stmt };
+                let tail_expected = if idx == last_idx && !is_discard { expected } else { None };
                 match tree.kind(stmt) {
                     K::Var | K::Const => {
                         let ty_node = tree.child(stmt, 2);
@@ -424,7 +487,7 @@ impl<'a> Folder<'a> {
                         let (val, rhs_ty) = if tree.kind(rhs) == K::None {
                             (CtValue::Tuple(Box::new([])), None)
                         } else {
-                            let v = self.fold(env, rhs)?;
+                            let v = self.fold_expected(env, rhs, ann_ty)?;
                             (v, self.last_expr_ty)
                         };
                         let name_node = tree.child(stmt, 1);
@@ -441,7 +504,13 @@ impl<'a> Folder<'a> {
                     K::Assign => {
                         let lhs = tree.child(stmt, 0);
                         let rhs = tree.child(stmt, 1);
-                        let val = self.fold(env, rhs)?;
+                        let lhs_ty = if tree.kind(lhs) == K::Name {
+                            let (name, _) = self.ident(env.file, lhs);
+                            env.get_type(name)
+                        } else {
+                            None
+                        };
+                        let val = self.fold_expected(env, rhs, lhs_ty)?;
                         if tree.kind(lhs) == K::Name {
                             let (name, _) = self.ident(env.file, lhs);
                             if let Some((_, slot)) = env.vars.iter_mut().rev().find(|(k, _)| *k == name) {
@@ -457,32 +526,35 @@ impl<'a> Folder<'a> {
                         let val = if tree.kind(vnode) == K::None {
                             CtValue::Tuple(Box::new([]))
                         } else {
-                            self.fold(env, vnode)?
+                            self.fold_expected(env, vnode, env.expected_ret_ty)?
                         };
                         return Ok(BlockFlow::Return(val));
                     }
-                    K::Discard => {
-                        let _ = self.fold(env, tree.child(stmt, 0))?;
-                        last_val = CtValue::Tuple(Box::new([]));
-                    }
                     K::Form if matches!(tree.builtin_form(stmt), Some(BuiltinForm::If | BuiltinForm::CtIf)) => {
-                        match self.fold_if_flow(env, stmt)? {
+                        match self.fold_if_flow_expected(env, stmt, tail_expected)? {
                             BlockFlow::Return(v) => return Ok(BlockFlow::Return(v)),
-                            BlockFlow::Value(v) => last_val = v,
+                            BlockFlow::Value(v) => {
+                                last_val = if is_discard { CtValue::Tuple(Box::new([])) } else { v };
+                            }
                         }
                     }
                     K::Form if matches!(tree.builtin_form(stmt), Some(BuiltinForm::Match)) => {
-                        match self.fold_match_flow(env, stmt)? {
+                        match self.fold_match_flow_expected(env, stmt, tail_expected)? {
                             BlockFlow::Return(v) => return Ok(BlockFlow::Return(v)),
-                            BlockFlow::Value(v) => last_val = v,
+                            BlockFlow::Value(v) => {
+                                last_val = if is_discard { CtValue::Tuple(Box::new([])) } else { v };
+                            }
                         }
                     }
-                    K::Block => match self.fold_block_flow(env, stmt)? {
+                    K::Block => match self.fold_block_flow_expected(env, stmt, tail_expected)? {
                         BlockFlow::Return(v) => return Ok(BlockFlow::Return(v)),
-                        BlockFlow::Value(v) => last_val = v,
+                        BlockFlow::Value(v) => {
+                            last_val = if is_discard { CtValue::Tuple(Box::new([])) } else { v };
+                        }
                     },
                     _ => {
-                        last_val = self.fold(env, stmt)?;
+                        let v = self.fold_expected(env, stmt, tail_expected)?;
+                        last_val = if is_discard { CtValue::Tuple(Box::new([])) } else { v };
                     }
                 }
             }

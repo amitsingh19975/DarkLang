@@ -2,8 +2,12 @@
 
 use dark_lang_common::index::Index;
 use dark_lang_common::value_store::IdentifierId;
+use dark_lang_diagnostics::annotated_string::AnnotatedString;
+use dark_lang_diagnostics::diag_msg;
+use dark_lang_diagnostics::errors::diganostic_error::{NotAValue, ValueTypeMismatch};
 use smallvec::SmallVec;
 
+use super::report::CheckLoc;
 use super::side::{NodeState, Resolution};
 use super::{Checker, DefaultType, Problem, Val, Visit};
 use crate::comptime::fold::{Env, Folder, Problem as FoldProblem, Stop};
@@ -141,7 +145,9 @@ impl<'a> Checker<'a> {
                 self.side.resolve(n, Resolution::Entity(e));
                 return self.entity_value(n, e);
             }
-            return self.problem(n, Problem::NotAValue(self.text(n)));
+            let first_ent = hit.first().copied();
+            let count = hit.len();
+            return self.emit_not_a_value(n, first_ent, count, None);
         }
         match self.lookup_module(id, true) {
             Lookup::Found(ids) if ids.len() == 1 => {
@@ -149,7 +155,11 @@ impl<'a> Checker<'a> {
                 self.side.resolve(n, Resolution::Entity(e));
                 self.entity_value(n, e)
             }
-            Lookup::Found(_) => self.problem(n, Problem::NotAValue(self.text(n))),
+            Lookup::Found(ids) => {
+                let first_ent = ids.first().copied();
+                let count = ids.len();
+                self.emit_not_a_value(n, first_ent, count, None)
+            }
             Lookup::Ambiguous(_) => {
                 let name = self.text(n);
                 self.problem(n, Problem::Fold(FoldProblem::AmbiguousName { name }))
@@ -298,8 +308,24 @@ impl<'a> Checker<'a> {
                     self.side.set(n, NodeState::Done, Some(ty));
                     Ok(Val::Typed(ty))
                 }
-                Header::Constant(CtValue::Variant { ty, .. }) => {
-                    let ty = self.s.entities.nominal_type(*ty, &self.s.types);
+                Header::Constant(CtValue::Variant { ty, .. } | CtValue::VariantOf { ty, .. }) => {
+                    let enum_entity = *ty;
+                    let has_params = match self.header(enum_entity)? {
+                        Header::Enum(eh) => !eh.params.is_empty(),
+                        _ => false,
+                    };
+                    let ty = if has_params {
+                        let decl_tree = self.s.sources.tree(entity.file);
+                        let rhs = decl_tree.child(entity.node, 3);
+                        let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                        let env = Env::new(entity.file);
+                        let _ = folder.fold(&env, rhs);
+                        folder
+                            .last_expr_ty
+                            .unwrap_or_else(|| self.s.entities.nominal_type(enum_entity, &self.s.types))
+                    } else {
+                        self.s.entities.nominal_type(enum_entity, &self.s.types)
+                    };
                     self.side.set(n, NodeState::Done, Some(ty));
                     Ok(Val::Typed(ty))
                 }
@@ -327,9 +353,9 @@ impl<'a> Checker<'a> {
                             return Ok(Val::Typed(ty));
                         }
                     }
-                    self.problem(n, Problem::NotAValue(self.text(n)))
+                    self.emit_not_a_value(n, Some(e), 0, None)
                 }
-                _ => self.problem(n, Problem::NotAValue(self.text(n))),
+                _ => self.emit_not_a_value(n, Some(e), 0, None),
             },
             // a function where a function is expected: its type
             EntityKind::Function(_) => match self.fn_value_type(e)? {
@@ -339,7 +365,7 @@ impl<'a> Checker<'a> {
                 }
                 None => self.unchecked_val(n, "a generic function as a value"),
             },
-            _ => self.problem(n, Problem::NotAValue(self.text(n))),
+            _ => self.emit_not_a_value(n, Some(e), 0, None),
         }
     }
 
@@ -414,8 +440,7 @@ impl<'a> Checker<'a> {
                 if self.fit_dyn(n, t, expected)? {
                     return Ok(());
                 }
-                let (expected, found) = (self.ty_name(expected), self.ty_name(t));
-                self.problem(n, Problem::Mismatch { expected, found })
+                self.emit_mismatch(n, expected, Some(t), None, None)
             }
             Val::Typed(t) => {
                 if self.fit_view(n, t, expected, false)? {
@@ -424,8 +449,7 @@ impl<'a> Checker<'a> {
                 if self.fit_dyn(n, t, expected)? {
                     return Ok(());
                 }
-                let (expected, found) = (self.ty_name(expected), self.ty_name(t));
-                self.problem(n, Problem::Mismatch { expected, found })
+                self.emit_mismatch(n, expected, Some(t), None, None)
             }
             Val::Member(name) => match self.variant_of(expected, name)? {
                 Some(Ok(())) => {
@@ -438,9 +462,8 @@ impl<'a> Checker<'a> {
                     self.problem(n, Problem::NoVariant { name, ty, suggestion })
                 }
                 None => {
-                    let expected = self.ty_name(expected);
                     let found = format!(".{}", self.s.stores.identifiers().get(name));
-                    self.problem(n, Problem::Mismatch { expected, found })
+                    self.emit_mismatch(n, expected, None, Some(found), None)
                 }
             },
             Val::Struct(lit) => {
@@ -457,10 +480,7 @@ impl<'a> Checker<'a> {
                     self.side.set(r, NodeState::Done, Some(expected));
                     Ok(())
                 }
-                _ => {
-                    let expected = self.ty_name(expected);
-                    self.problem(n, Problem::Mismatch { expected, found: "a float literal".into() })
-                }
+                _ => self.emit_mismatch(n, expected, None, Some("a float literal".into()), None),
             },
             Val::Tuple(tuple) => self.fit_tuple(n, tuple, expected),
             Val::Array(array) => self.fit_array(n, array, expected),
@@ -497,10 +517,7 @@ impl<'a> Checker<'a> {
                     };
                     self.problem(n, p)
                 }
-                None => {
-                    let expected = self.ty_name(expected);
-                    self.problem(n, Problem::Mismatch { expected, found: "an integer literal".into() })
-                }
+                None => self.emit_mismatch(n, expected, None, Some("an integer literal".into()), None),
             },
             Val::BigInt(lit) => match self.big_literal_fits(lit, expected) {
                 Some(true) => {
@@ -517,10 +534,7 @@ impl<'a> Checker<'a> {
                     };
                     self.problem(n, p)
                 }
-                None => {
-                    let expected = self.ty_name(expected);
-                    self.problem(n, Problem::Mismatch { expected, found: "an integer literal".into() })
-                }
+                None => self.emit_mismatch(n, expected, None, Some("an integer literal".into()), None),
             },
         }
     }
@@ -549,7 +563,7 @@ impl<'a> Checker<'a> {
     /// Whether the integer literal `i` fits `ty`: none when `ty` takes no integer literal.
     pub(super) fn literal_fits(&self, i: i128, ty: TypeId) -> Option<bool> {
         match self.s.types.get(ty) {
-            Type::Int { bits, lanes: 1, signed } => {
+            Type::Int { bits, lanes: 1, signed, scalable: false } => {
                 let bits = u32::from(*bits);
                 if bits >= 128 {
                     return Some(*signed || i >= 0);
@@ -601,7 +615,7 @@ impl<'a> Checker<'a> {
         let mag_bits = mag.significant_bits();
         let is_pow2 = mag.count_ones() == Some(1);
         match self.s.types.get(ty) {
-            Type::Int { bits, lanes: 1, signed } => {
+            Type::Int { bits, lanes: 1, signed, scalable: false } => {
                 Some(crate::types::ty::big_int_fits(mag_bits, is_pow2, neg, u32::from(*bits), *signed))
             }
             Type::Index { signed } => {
@@ -874,8 +888,12 @@ impl<'a> Checker<'a> {
             Val::Branch(br) => self.settle_branch(n, br),
             Val::DeferredCall(c) => self.settle_deferred_call(n, c),
             Val::Variant(call) => {
-                let name = self.text(self.tree.child(call, 0));
-                self.problem(n, Problem::NeedsType(format!(".{name}(...)")))
+                let callee = self.tree.child(call, 0);
+                let shown = match self.implicit_name(callee) {
+                    Some(id) => format!(".{}(...)", self.s.stores.identifiers().get(id)),
+                    None => ".(...)".into(),
+                };
+                self.problem(n, Problem::NeedsType(shown))
             }
             Val::Real(_) => {
                 let t = self.default_type(DefaultType::Float)?;
@@ -1211,13 +1229,13 @@ impl<'a> Checker<'a> {
                 return Ok(());
             }
             let (exp_name, found_name) = (self.ty_name(expected), self.ty_name(t));
-            let mut p = Problem::Mismatch { expected: exp_name.clone(), found: found_name.clone() };
-            if self.view_coerces_candidate(t, expected, false) {
-                p = p.help(format!(
-                    "`{found_name}` implements `View({exp_name})` (read-only), not `ViewMut({exp_name})` required for `inout`"
-                ));
-            }
-            return self.problem(expr, p);
+            let help = self.view_coerces_candidate(t, expected, false).then(|| {
+                diag_msg!(
+                    code(&found_name) " implements " code(format!("View({exp_name})"))
+                    " (read-only), not " code(format!("ViewMut({exp_name})")) " required for " code("inout")
+                )
+            });
+            return self.emit_mismatch(expr, expected, Some(t), None, help);
         }
         if let Some((CallArgMarker::In | CallArgMarker::Move | CallArgMarker::Amp, inner)) = self.arg_mode_marker(expr) {
             self.fit(inner, v, expected)?;
@@ -1824,7 +1842,7 @@ impl<'a> Checker<'a> {
     /// Local constant declaration inside a block (`_ :: expr` or `X :: expr`).
     pub(super) fn local_const(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
-        let (_, _, ty_node, value) = t.children4(n);
+        let (_, name_node, ty_node, value) = t.children4(n);
         let ty = if t.kind(ty_node) == K::None {
             None
         } else {
@@ -1841,16 +1859,33 @@ impl<'a> Checker<'a> {
             Ok(v) => v,
             Err(v) => return v,
         };
-        match ty {
+        let resolved = match ty {
             Some(ty) => match self.resolve_expected(value, v, ty) {
-                Ok(t) => Visit::Done(t),
-                Err(v) => v,
+                Ok(t) => t,
+                Err(v) => return v,
             },
             None => match self.settle(value, v) {
-                Ok(t) => Visit::Done(t),
-                Err(v) => v,
+                Ok(t) => t,
+                Err(v) => return v,
             },
+        };
+        if t.kind(name_node) == K::Name
+            && let Some(tok) = t.token(name_node)
+        {
+            let name_id = self.tokens.get_identifier(tok);
+            if name_id != self.s.common.wildcard {
+                let env = self.env();
+                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                folder.generic = true;
+                let expected = (resolved != self.s.types.type_type()).then_some(resolved);
+                match folder.fold_expected(&env, value, expected) {
+                    Ok(ct_val) => self.walk.local_consts.push((name_id, ct_val, resolved)),
+                    Err(Stop::Wait(k)) => return Visit::Wait(k),
+                    Err(_) => {}
+                }
+            }
         }
+        Visit::Done(resolved)
     }
 
     /// `return`, `return v`: the value has the enclosing function's or closure's result type.
@@ -1878,8 +1913,10 @@ impl<'a> Checker<'a> {
             if result == self.unit() {
                 return Visit::Done(self.never());
             }
-            let expected = self.ty_name(result);
-            return self.report(n, Problem::Mismatch { expected, found: "no value".into() });
+            return match self.emit_mismatch(n, result, None, Some("no value".into()), None) {
+                Ok(()) => Visit::Done(self.never()),
+                Err(v) => v,
+            };
         }
         match self.expect(value, result) {
             Ok(()) => {
@@ -1940,6 +1977,36 @@ impl<'a> Checker<'a> {
         }
         // Fast path for plain file-level type names (`Point`, `i32`, `Shape`, `type`, `_`) when not shadowed by a binder or `Self`:
         // avoids allocating `Env`, constructing `Folder`, uncached lookup, and `TypeTable::intern`.
+        let t = self.tree;
+        if t.kind(n) == K::Name
+            && let Some(tok) = t.token(n)
+        {
+            let id = self.tokens.get_identifier(tok);
+            if let Some(decl) = t.local(id, n)
+                && t.kind(decl) == K::Const
+            {
+                match self.side.state(decl) {
+                    NodeState::Deferred | NodeState::Unvisited => return Err(Visit::Blocked),
+                    _ => {}
+                }
+                if let Some(&(_, CtValue::Type(ty), _)) = self.walk.local_consts.iter().rev().find(|(k, _, _)| *k == id) {
+                    return Ok(ty);
+                }
+            }
+        }
+        if !self.walk.deferred.is_empty() {
+            for idx in super::first(t, n).index()..=n.index() {
+                let sub = NodeId::new(idx as i32);
+                if t.kind(sub) == K::Name
+                    && let Some(tok) = t.token(sub)
+                    && let Some(decl) = t.local(self.tokens.get_identifier(tok), sub)
+                    && t.kind(decl) == K::Const
+                    && matches!(self.side.state(decl), NodeState::Deferred | NodeState::Unvisited)
+                {
+                    return Err(Visit::Blocked);
+                }
+            }
+        }
         let mut cache_ident: Option<IdentifierId> = None;
         if self.tree.kind(n) == K::Name
             && let Some(at) = self.tree.token(n)
@@ -2008,7 +2075,11 @@ impl<'a> Checker<'a> {
             self.drain_emitted_diags(n, emitted);
         }
         for p in problems {
-            self.walk.problems.push((p.at, Problem::Fold(p.problem)));
+            let prob = match p.node {
+                Some(pn) if p.file == self.walk.file => self.with_node_len(pn, Problem::Fold(p.problem)),
+                _ => Problem::Fold(p.problem),
+            };
+            self.walk.problems.push((p.at, prob));
         }
         match folded {
             Ok(t) => {
@@ -2098,7 +2169,17 @@ impl<'a> Checker<'a> {
                     };
                     env.bind(p.name, CtValue::Type(t))
                 }
-                _ => env.bind(p.name, CtValue::Param { owner: self.me, index: i as u16 }),
+                _ => {
+                    if let Some((_, v)) = self
+                        .instance
+                        .as_ref()
+                        .and_then(|of| of.const_binders.iter().find(|&&(idx, _)| idx == i as u16))
+                    {
+                        env.bind_typed(p.name, v.clone(), p.ty);
+                    } else {
+                        env.bind(p.name, CtValue::Param { owner: self.me, index: i as u16 });
+                    }
+                }
             }
         }
         for (k, &b) in self.header.nested_binders.iter().enumerate() {
@@ -2112,6 +2193,13 @@ impl<'a> Checker<'a> {
                 None => self.s.types.intern(Type::Param { owner: self.me, index: idx }),
             };
             env.bind(b, CtValue::Type(t));
+        }
+        for &(cname, ref cval, cty) in &self.walk.local_consts {
+            if cty == self.s.types.type_type() {
+                env.bind(cname, cval.clone());
+            } else {
+                env.bind_typed(cname, cval.clone(), cty);
+            }
         }
         env
     }
@@ -2148,7 +2236,7 @@ impl<'a> Checker<'a> {
             return Some(format!("`{}` holds {lo} to {hi}{wraps}", self.ty_name(ty)));
         }
         match self.s.types.get(ty) {
-            Type::Int { bits, lanes: 1, signed } => {
+            Type::Int { bits, lanes: 1, signed, scalable: false } => {
                 let bits = u32::from(*bits);
                 if bits < 128 && (*signed || bits < 127) {
                     let (lo, hi) = if *signed {
@@ -2237,5 +2325,500 @@ impl<'a> Checker<'a> {
         let payload: Vec<String> = v.payload.iter().map(|&p| self.ty_name(self.subst(p, owner, args))).collect();
         let name = self.s.stores.identifiers().get(v.name);
         if payload.is_empty() { format!(".{name}") } else { format!(".{name}({})", payload.join(", ")) }
+    }
+
+    // --- Rich E270 (ValueTypeMismatch) and E275 (NotAValue) diagnostics ---
+
+    /// Returns the return-type CST node of the enclosing function `self.me` if declared in this file.
+    fn fn_return_type_node(&self) -> Option<NodeId> {
+        let ent = self.s.entities.get(self.me);
+        if ent.file != self.walk.file {
+            return None;
+        }
+        let decl = ent.node;
+        if self.tree.kind(decl) != K::Const {
+            return None;
+        }
+        let func = self.tree.child(decl, 3);
+        if self.tree.kind(func) != K::Fn {
+            return None;
+        }
+        let ret = self.tree.child(func, 2);
+        (self.tree.kind(ret) != K::None && self.tree.span(ret).is_valid()).then_some(ret)
+    }
+
+    /// Finds the CST location (and reason) that established `expected` for expression `n`, if available.
+    fn expected_origin_loc(&mut self, n: NodeId, exp_name: &str) -> Option<(CheckLoc, AnnotatedString)> {
+        // Direct expression body of `f :: fn(...) -> R = <n>`
+        if n.index() == self.walk.end {
+            if let Some(ret) = self.fn_return_type_node() {
+                return Some((
+                    CheckLoc::Node(ret),
+                    diag_msg!("expected " expected(exp_name) " because of return type"),
+                ));
+            }
+        }
+        let mut cur = n;
+        // Walk up through parentheses to find the enclosing expectation site.
+        while let Some(p) = self.parent(cur) {
+            match self.tree.kind(p) {
+                K::Paren => cur = p,
+                K::Return => {
+                    if let Some(ret) = self.fn_return_type_node() {
+                        return Some((
+                            CheckLoc::Node(ret),
+                            diag_msg!("expected " expected(exp_name) " because of return type"),
+                        ));
+                    }
+                    return None;
+                }
+                K::Var | K::Const => {
+                    let ty_node = self.tree.child(p, 2);
+                    if self.tree.kind(ty_node) != K::None && self.tree.span(ty_node).is_valid() {
+                        return Some((
+                            CheckLoc::Node(ty_node),
+                            diag_msg!("expected " expected(exp_name) " because of this type annotation"),
+                        ));
+                    }
+                    return None;
+                }
+                K::Assign => {
+                    let lhs = self.tree.child(p, 0);
+                    if lhs != cur && self.tree.span(lhs).is_valid() {
+                        return Some((
+                            CheckLoc::Node(lhs),
+                            diag_msg!("expected " expected(exp_name) " because of this target's type"),
+                        ));
+                    }
+                    return None;
+                }
+                K::FieldInit => {
+                    let field_name = self.tree.child(p, 0);
+                    if self.tree.span(field_name).is_valid() {
+                        return Some((
+                            CheckLoc::Node(field_name),
+                            diag_msg!("field expects " expected(exp_name)),
+                        ));
+                    }
+                    return None;
+                }
+                K::ExprBody => {
+                    if let Some(ret) = self.fn_return_type_node() {
+                        return Some((
+                            CheckLoc::Node(ret),
+                            diag_msg!("expected " expected(exp_name) " because of return type"),
+                        ));
+                    }
+                    return None;
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Formats a short field preview like `a = ..., b = ...` for a struct type.
+    /// Falls back to inspecting the struct's CST fields if its header has not been finalized yet.
+    fn struct_fields_preview(&self, entity: EntityId) -> Option<String> {
+        if let Some(Header::Record(h)) = self.s.entities.header(entity) {
+            let ids = self.s.stores.identifiers();
+            let runtime_count = h.fields.iter().filter(|fl| !fl.compile_time).count();
+            let runtime_fields: Vec<String> = h
+                .fields
+                .iter()
+                .filter(|fl| !fl.compile_time)
+                .take(4)
+                .map(|fl| format!("{} = ...", ids.get(fl.name)))
+                .collect();
+            return Some(if runtime_fields.is_empty() {
+                String::new()
+            } else if runtime_count > 4 {
+                format!("{}, ...", runtime_fields.join(", "))
+            } else {
+                runtime_fields.join(", ")
+            });
+        }
+        // Fallback: read field names straight from the struct's CST declaration.
+        let ent = self.s.entities.get(entity);
+        let tree = self.s.sources.tree(ent.file);
+        let tokens = self.s.sources.lexed(ent.file);
+        if tree.kind(ent.node) != K::Const {
+            return None;
+        }
+        let rec = tree.child(ent.node, 3);
+        if !matches!(tree.kind(rec), K::Struct | K::Union) {
+            return None;
+        }
+        let mut names = Vec::new();
+        let mut total = 0usize;
+        for field in tree.nodes(rec).skip(2) {
+            if !matches!(tree.kind(field), K::Field | K::UsingField) {
+                continue;
+            }
+            let name_node = tree.child(field, 1);
+            let name_leaf = if tree.kind(name_node) == K::Binder {
+                tree.child(name_node, 0)
+            } else {
+                name_node
+            };
+            if let Some(tok) = tree.token(name_leaf) {
+                total += 1;
+                if names.len() < 4 {
+                    names.push(format!("{} = ...", tokens.get_token_text(tok)));
+                }
+            }
+        }
+        if total == 0 {
+            Some(String::new())
+        } else if total > 4 {
+            Some(format!("{}, ...", names.join(", ")))
+        } else {
+            Some(names.join(", "))
+        }
+    }
+
+    /// Emits a rich `E270` (`ValueTypeMismatch`) diagnostic with full node span, primary `found`
+    /// label, secondary `expected` origin label, type declaration notes, and tailored help.
+    pub(super) fn emit_mismatch(
+        &mut self,
+        n: NodeId,
+        expected: TypeId,
+        found_ty: Option<TypeId>,
+        found_desc: Option<String>,
+        extra_help: Option<AnnotatedString>,
+    ) -> Result<(), Visit> {
+        let exp_name = self.ty_name(expected);
+        let found_name = found_desc.unwrap_or_else(|| {
+            found_ty.map(|t| self.ty_name(t)).unwrap_or_else(|| "unknown".into())
+        });
+        let at = self.tokens_at(n);
+        let expected_origin = self.expected_origin_loc(n, &exp_name);
+
+        let type_ty = self.s.types.type_type();
+        let is_found_type = found_ty == Some(type_ty) || found_name == "type";
+
+        // Determine tailored primary label, optional declaration note, and contextual help.
+        let mut primary_label = diag_msg!("expected " expected(&exp_name) ", found " found(&found_name));
+        let mut decl_note: Option<(CheckLoc, AnnotatedString)> = None;
+        let mut help: Option<AnnotatedString> = extra_help;
+
+        if is_found_type {
+            let exp_nominal = match self.s.types.get(expected) {
+                Type::Nominal { entity, .. } => Some(*entity),
+                _ => None,
+            };
+            let is_call = self.tree.kind(n) == K::Call;
+            if let Some(exp_ent) = exp_nominal {
+                let kind = self.s.entities.get(exp_ent).kind;
+                if let Some(loc) = self.entity_decl_loc(exp_ent) {
+                    let kind_word = match kind {
+                        EntityKind::Struct => "struct",
+                        EntityKind::Enum => "enum",
+                        EntityKind::Union => "union",
+                        EntityKind::Trait => "trait",
+                        _ => "type",
+                    };
+                    decl_note = Some((
+                        loc,
+                        diag_msg!(code(&exp_name) " is a " code(kind_word) " declared here"),
+                    ));
+                }
+                if is_call && kind == EntityKind::Struct {
+                    primary_label = diag_msg!(
+                        "evaluates to a " found("type") ", not a value of " expected(&exp_name)
+                    );
+                    if help.is_none() {
+                        let example = match self.struct_fields_preview(exp_ent) {
+                            Some(preview) if preview.is_empty() => format!("{exp_name}.{{}}"),
+                            Some(preview) => format!("{exp_name}.{{ {preview} }}"),
+                            None => format!("{exp_name}.{{ ... }}"),
+                        };
+                        help = Some(diag_msg!(
+                            "structs are constructed with brace syntax, not call syntax: write "
+                            code(example)
+                        ));
+                    }
+                } else if self.tree.kind(n) == K::Name {
+                    let src = self.text(n);
+                    primary_label = diag_msg!(
+                        code(&src) " names a " found("type") ", not a value of " expected(&exp_name)
+                    );
+                    if help.is_none() {
+                        help = Some(match kind {
+                            EntityKind::Struct => {
+                                let example = match self.struct_fields_preview(exp_ent) {
+                                    Some(preview) if preview.is_empty() => format!("{exp_name}.{{}}"),
+                                    Some(preview) => format!("{exp_name}.{{ {preview} }}"),
+                                    None => format!("{exp_name}.{{ ... }}"),
+                                };
+                                diag_msg!("construct a value of " code(&exp_name) " with " code(example))
+                            }
+                            EntityKind::Enum => diag_msg!(
+                                "construct a variant of " code(&exp_name) " (e.g. "
+                                code(format!("{exp_name}.variant")) " or " code(".variant") ")"
+                            ),
+                            _ => diag_msg!(
+                                "provide a value of type " expected(&exp_name) " instead of the type itself"
+                            ),
+                        });
+                    }
+                } else {
+                    primary_label = diag_msg!(
+                        "evaluates to a " found("type") ", not a value of " expected(&exp_name)
+                    );
+                    if help.is_none() {
+                        help = Some(diag_msg!(
+                            "a type expression cannot be used where a runtime value of "
+                            expected(&exp_name) " is expected"
+                        ));
+                    }
+                }
+            } else {
+                primary_label = diag_msg!(
+                    "evaluates to a " found("type") ", not a value of " expected(&exp_name)
+                );
+                if help.is_none() {
+                    help = Some(diag_msg!(
+                        "provide a value of type " expected(&exp_name) " instead of a type expression"
+                    ));
+                }
+            }
+        } else if found_name == "no value" || found_name == "()" {
+            primary_label = diag_msg!("produces " found(&found_name) ", expected " expected(&exp_name));
+            if help.is_none() {
+                help = Some(diag_msg!(
+                    "return or produce a value of type " expected(&exp_name) " here"
+                ));
+            }
+        } else if found_name.starts_with('.') {
+            primary_label = diag_msg!(
+                "implicit variant " found(&found_name) " cannot be used for non-enum type " expected(&exp_name)
+            );
+            if help.is_none() {
+                help = Some(diag_msg!(
+                    code(&exp_name) " is not an enum, so implicit " code(".variant") " shorthand does not apply"
+                ));
+            }
+        } else if let Some(ft) = found_ty {
+            let is_num = |t: TypeId| {
+                matches!(
+                    self.s.types.get(t),
+                    Type::Int { .. } | Type::Float { .. } | Type::Within { .. }
+                )
+            };
+            let is_opt = |t: TypeId| match self.s.types.get(t) {
+                Type::Nominal { entity, args }
+                    if Some(*entity) == self.s.well_known.option && args.len() == 1 =>
+                {
+                    match args[0] {
+                        CtValue::Type(inner) => Some(inner),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let is_res = |t: TypeId| match self.s.types.get(t) {
+                Type::Nominal { entity, args }
+                    if Some(*entity) == self.s.well_known.result && args.len() == 2 =>
+                {
+                    match args[0] {
+                        CtValue::Type(inner) => Some(inner),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+
+            if help.is_none() {
+                if is_opt(ft) == Some(expected) {
+                    primary_label = diag_msg!(
+                        "found " found(&found_name) ", expected unwrapped " expected(&exp_name)
+                    );
+                    help = Some(diag_msg!(
+                        "unwrap the " code("Option") " with " code("else ...")
+                        " or handle " code(".some(v)") " / " code(".none") " with " code("match")
+                    ));
+                } else if is_res(ft) == Some(expected) {
+                    primary_label = diag_msg!(
+                        "found " found(&found_name) ", expected unwrapped " expected(&exp_name)
+                    );
+                    help = Some(diag_msg!(
+                        "propagate errors with " code("?") " or handle them with " code("else |e| ...")
+                    ));
+                } else if is_opt(expected) == Some(ft) {
+                    help = Some(diag_msg!("wrap the value in " code(".some(...)")));
+                } else if is_res(expected) == Some(ft) {
+                    help = Some(diag_msg!("wrap the value in " code(".ok(...)")));
+                } else if is_num(expected) && is_num(ft) {
+                    help = Some(diag_msg!(
+                        "Dark does not implicitly convert between numeric types; convert explicitly with "
+                        code(".into()") " (lossless), " code(".tryInto()") " (fallible), or "
+                        code(format!(".to({exp_name})"))
+                    ));
+                }
+            }
+        }
+
+        self.emit_error(at, |e| {
+            let mut b = e
+                .error(n.into(), ValueTypeMismatch::diag(&exp_name, &found_name))
+                .found_at_loc(n.into(), primary_label);
+            if let Some((exp_loc, exp_msg)) = expected_origin {
+                b = b.expected_at_loc(exp_loc, exp_msg);
+            }
+            if let Some((dloc, dmsg)) = decl_note {
+                b = b.note_at_loc(dloc, dmsg);
+            }
+            if let Some(h) = help {
+                b = b.help(h);
+            }
+            b.emit()
+        })
+    }
+
+    /// Emits a rich `E275` (`NotAValue`) diagnostic explaining what `n` actually refers to,
+    /// pointing to its declaration, and providing accurate tailored help instead of generic text.
+    pub(super) fn emit_not_a_value<T>(
+        &mut self,
+        n: NodeId,
+        entity: Option<EntityId>,
+        overload_count: usize,
+        extra_help: Option<AnnotatedString>,
+    ) -> Result<T, Visit> {
+        let name = self.text(n);
+        let at = self.tokens_at(n);
+        let mut diag = NotAValue::diag(&name);
+        diag.help = None;
+
+        if overload_count > 1 {
+            let decl_loc = entity.and_then(|e| self.entity_decl_loc(e));
+            return self.emit_error(at, |e| {
+                let mut b = e.error(n.into(), diag).found_at_loc(
+                    n.into(),
+                    diag_msg!(
+                        found(&name) " refers to " code(overload_count) " overloaded functions, not a single value"
+                    ),
+                );
+                if let Some(loc) = decl_loc {
+                    b = b.note_at_loc(loc, diag_msg!("an overload of " code(&name) " is declared here"));
+                }
+                b.help(extra_help.unwrap_or_else(|| {
+                    diag_msg!(
+                        "call " code(format!("{name}(...)"))
+                        " with arguments, or add an explicit function type annotation to select one overload"
+                    )
+                }))
+                .emit()
+            });
+        }
+
+        let Some(id) = entity else {
+            return self.emit_error(at, |e| {
+                let mut b = e
+                    .error(n.into(), diag)
+                    .found_at_loc(n.into(), diag_msg!(found(&name) " does not evaluate to a runtime value here"));
+                b = b.help(extra_help.unwrap_or_else(|| {
+                    diag_msg!("expected a runtime value expression here")
+                }));
+                b.emit()
+            });
+        };
+
+        let kind = self.s.entities.get(id).kind;
+        let decl_loc = self.entity_decl_loc(id);
+        let (label, decl_msg, default_help) = match kind {
+            EntityKind::Constant => match self.s.entities.header(id) {
+                None | Some(Header::None) => (
+                    diag_msg!("constant " found(&name) " has no valid compile-time value"),
+                    diag_msg!(
+                        code(&name) " is declared here (its compile-time initializer failed to evaluate)"
+                    ),
+                    diag_msg!(
+                        "fix the compile-time error in " code(&name) "'s initializer, or evaluate it with "
+                        code("#run ...")
+                    ),
+                ),
+                Some(Header::Constant(CtValue::Module(_))) => (
+                    diag_msg!(found(&name) " is a module alias, not a value"),
+                    diag_msg!("module alias " code(&name) " is declared here"),
+                    diag_msg!("access an item inside the module (e.g. " code(format!("{name}.item")) ")"),
+                ),
+                Some(Header::Constant(CtValue::Builtin(_))) => (
+                    diag_msg!(found(&name) " is a compiler builtin namespace, not a runtime value"),
+                    diag_msg!("builtin alias " code(&name) " is declared here"),
+                    diag_msg!("call a specific compiler builtin member on " code(&name)),
+                ),
+                Some(Header::Constant(ct)) => {
+                    let ct_desc = match ct {
+                        CtValue::Record(_) => "a compile-time struct value",
+                        CtValue::Tuple(_) => "a compile-time tuple value",
+                        CtValue::Array(_) => "a compile-time array value",
+                        CtValue::Schema(_) => "a compile-time Schema",
+                        CtValue::FieldSpec(_) => "a compile-time FieldSpec",
+                        CtValue::Code(_) => "a compile-time Code fragment",
+                        CtValue::TokenStream(_) => "a compile-time TokenStream",
+                        CtValue::Function(_) => "a compile-time function reference",
+                        CtValue::Member(_) => "an untyped implicit member",
+                        _ => "a compile-time-only value",
+                    };
+                    (
+                        diag_msg!(found(&name) " holds " val(ct_desc) " without a runtime type here"),
+                        diag_msg!("constant " code(&name) " is declared here"),
+                        diag_msg!(
+                            "use " code(&name) " at compile time, or initialize it with " code("#run ...")
+                            " / an explicit runtime type"
+                        ),
+                    )
+                }
+                _ => (
+                    diag_msg!(found(&name) " is not a runtime value"),
+                    diag_msg!(code(&name) " is declared here"),
+                    diag_msg!("use a runtime variable or typed constant here"),
+                ),
+            },
+            EntityKind::Import(_) => (
+                diag_msg!(found(&name) " is an imported module, not a value"),
+                diag_msg!("module " code(&name) " is imported here"),
+                diag_msg!("access a declaration from this module (e.g. " code(format!("{name}.item")) ")"),
+            ),
+            EntityKind::Library => (
+                diag_msg!(found(&name) " is a foreign " code("@library") ", not a value"),
+                diag_msg!("library " code(&name) " is declared here"),
+                diag_msg!("pass " code(&name) " to " code(format!("@extern({name}, ...)"))),
+            ),
+            EntityKind::Struct => (
+                diag_msg!(found(&name) " is a struct type, not a value"),
+                diag_msg!("struct " code(&name) " is declared here"),
+                diag_msg!("construct an instance with " code(format!("{name}.{{ ... }}"))),
+            ),
+            EntityKind::Enum => (
+                diag_msg!(found(&name) " is an enum type, not a value"),
+                diag_msg!("enum " code(&name) " is declared here"),
+                diag_msg!("choose a variant of " code(&name) " (e.g. " code(format!("{name}.variant")) ")"),
+            ),
+            EntityKind::Union => (
+                diag_msg!(found(&name) " is a union type, not a value"),
+                diag_msg!("union " code(&name) " is declared here"),
+                diag_msg!("construct a value with " code(format!("{name}.{{ field = ... }}"))),
+            ),
+            EntityKind::Trait => (
+                diag_msg!(found(&name) " is a trait, not a value"),
+                diag_msg!("trait " code(&name) " is declared here"),
+                diag_msg!("traits constrain generic parameters (" code(format!("some {name}")) ") or " code(format!("Dyn({name})"))),
+            ),
+            _ => (
+                diag_msg!(found(&name) " cannot be used as a value here"),
+                diag_msg!(code(&name) " is declared here"),
+                diag_msg!("use a value expression here"),
+            ),
+        };
+
+        self.emit_error(at, |e| {
+            let mut b = e.error(n.into(), diag).found_at_loc(n.into(), label);
+            if let Some(loc) = decl_loc {
+                b = b.note_at_loc(loc, decl_msg);
+            }
+            b.help(extra_help.unwrap_or(default_help)).emit()
+        })
     }
 }

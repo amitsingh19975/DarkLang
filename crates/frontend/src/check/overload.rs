@@ -745,14 +745,42 @@ impl<'a> Checker<'a> {
         // `t: Tag($T)` or `f: fn(T.Elem) -> $U`: the binders in a parameter's type, from the argument's type
         for (p, &(_, v)) in h.params.iter().zip(args) {
             let p_ty = self.resolve_dep_param_ty(f, h, inst_idx, p.ty, &binders)?;
-            if !matches!(self.s.types.get(p_ty), Type::Param { .. })
-                && self.holds_param_of(p_ty, f)
-                && let Val::Typed(t) = v
-                && !self.bind_structural(p_ty, t, f, &mut binders)
-            {
-                return Ok(None);
+            if !matches!(self.s.types.get(p_ty), Type::Param { .. }) && self.holds_param_of(p_ty, f) {
+                match v {
+                    Val::Typed(t) => {
+                        if !self.bind_structural(p_ty, t, f, &mut binders) {
+                            return Ok(None);
+                        }
+                    }
+                    Val::Variant(call) => {
+                        if let Type::Nominal { entity, args: pat_args } = self.s.types.get(p_ty).clone()
+                            && self.s.entities.get(entity).kind == crate::units::entity::EntityKind::Enum
+                            && let Header::Enum(eh) = self.header(entity)?
+                            && let Some(mname) = self.implicit_name(self.tree.child(call, 0))
+                        {
+                            let call_args: SmallVec<[NodeId; 4]> = self.tree.nodes(call).skip(1).collect();
+                            if let Some(var) =
+                                eh.variants.iter().find(|var| var.name == mname && var.payload.len() == call_args.len())
+                            {
+                                let payload_tys: SmallVec<[TypeId; 4]> = var.payload.iter().copied().collect();
+                                for (&arg_node, &pty) in call_args.iter().zip(&payload_tys) {
+                                    if let Ok(Val::Typed(arg_ty)) = self.value(arg_node) {
+                                        let inst_p = crate::types::subst::subst(self.s, pty, entity, &pat_args);
+                                        if self.holds_param_of(inst_p, f)
+                                            && !self.bind_structural(inst_p, arg_ty, f, &mut binders)
+                                        {
+                                            return Ok(None);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
+        let mut has_non_literal_soft = false;
         for literals in [false, true] {
             for (p, &(_, v)) in h.params.iter().zip(args) {
                 if p.kind != ParamKind::Run && p.ty == type_ty {
@@ -772,6 +800,12 @@ impl<'a> Checker<'a> {
                         if binders[index].is_none() && !literal_only.contains(&index) =>
                     {
                         literal_only.push(index)
+                    }
+                    (Val::Member(_) | Val::Variant(_), true) if binders[index].is_none() => {
+                        has_non_literal_soft = true;
+                        if !literal_only.contains(&index) {
+                            literal_only.push(index);
+                        }
                     }
                     _ => {}
                 }
@@ -817,6 +851,9 @@ impl<'a> Checker<'a> {
             {
                 return Ok(Some(fit));
             }
+        }
+        if has_non_literal_soft {
+            return Ok(None);
         }
         if !allow_default_literals && let Some(res) = h.result {
             let result_depends_on_literal = if matches!(self.s.types.get(res), Type::Dependent { .. }) {
@@ -891,6 +928,14 @@ impl<'a> Checker<'a> {
             if let Some(cached) = self.caches.inst_candidates.get(&key) {
                 match cached {
                     Some(fit) => {
+                        let fit = fit.clone();
+                        for (&(_, v), &ty) in args.iter().zip(&fit.params) {
+                            if matches!(v, Val::Member(_) | Val::Variant(_) | Val::Struct(_))
+                                && let Type::Nominal { entity, .. } = *self.s.types.get(ty)
+                            {
+                                self.header(entity)?;
+                            }
+                        }
                         if let Some(flag) = sig_match.as_deref_mut()
                             && args
                                 .iter()
@@ -914,7 +959,7 @@ impl<'a> Checker<'a> {
                         if !all_fit {
                             return Ok(None);
                         }
-                        let mut fit = fit.clone();
+                        let mut fit = fit;
                         if any_open {
                             fit.sure = false;
                         }
@@ -936,6 +981,14 @@ impl<'a> Checker<'a> {
             if let Some(cached) = self.caches.candidates.get(&key) {
                 match cached {
                     Some(fit) => {
+                        let fit = fit.clone();
+                        for (&(_, v), &ty) in args.iter().zip(&fit.params) {
+                            if matches!(v, Val::Member(_) | Val::Variant(_) | Val::Struct(_))
+                                && let Type::Nominal { entity, .. } = *self.s.types.get(ty)
+                            {
+                                self.header(entity)?;
+                            }
+                        }
                         if let Some(flag) = sig_match.as_deref_mut()
                             && args
                                 .iter()
@@ -959,7 +1012,7 @@ impl<'a> Checker<'a> {
                         if !all_fit {
                             return Ok(None);
                         }
-                        let mut fit = fit.clone();
+                        let mut fit = fit;
                         if any_open {
                             fit.sure = false;
                         }
@@ -978,6 +1031,14 @@ impl<'a> Checker<'a> {
             }
         };
 
+        // Prewarm enum/struct headers for resolved generic parameter types paired with implicit members/variants/structs.
+        for (&(_, v), &ty) in args.iter().zip(&fit.params) {
+            if matches!(v, Val::Member(_) | Val::Variant(_) | Val::Struct(_))
+                && let Type::Nominal { entity, .. } = *self.s.types.get(ty)
+            {
+                self.header(entity)?;
+            }
+        }
         if let Some(flag) = sig_match.as_deref_mut()
             && args
                 .iter()
@@ -2569,18 +2630,17 @@ impl<'a> Checker<'a> {
                 }
                 // Otherwise check if the expression has a unique default type (e.g. `1 + 2` -> `i32`,
                 // `wrap(42)` -> `Box(i32)`) so `s: str = 1 + 2` reports `expected str, found i32`.
-                let found = {
+                let (found_ty, found_desc) = {
                     let defaults = self.match_deferred_candidates(call, pending, None, false)?;
                     if defaults.len() == 1 {
-                        self.ty_name(defaults[0].1.result)
+                        (Some(defaults[0].1.result), None)
                     } else {
                         let what_str = self.format_callee(pending.what);
-                        format!("a call of {what_str}")
+                        (None, Some(format!("a call of {what_str}")))
                     }
                 };
-                let exp_name = self.ty_name(expected);
                 self.side.set(call, NodeState::Poison, None);
-                self.problem(at, Problem::Mismatch { expected: exp_name, found })
+                self.emit_mismatch(at, expected, found_ty, found_desc, None)
             }
             _ => {
                 let what_str = self.format_callee(pending.what);

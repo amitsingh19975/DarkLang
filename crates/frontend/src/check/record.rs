@@ -412,7 +412,7 @@ impl<'a> Checker<'a> {
                             CtValue::Type(_) => Ok(self.s.types.type_type()),
                             CtValue::Bool(_) => self.default_type(super::DefaultType::Bool),
                             CtValue::Float(_) | CtValue::Float128(_) => self.default_type(super::DefaultType::Float),
-                            CtValue::Int(_) => Ok(self.s.types.intern(Type::Int { bits: 64, lanes: 1, signed: true })),
+                            CtValue::Int(_) => Ok(self.s.types.intern(Type::Int { bits: 64, lanes: 1, signed: true, scalable: false })),
                             CtValue::Bytes(_) => self.default_type(super::DefaultType::String),
                             _ => Ok(self.s.types.deferred()),
                         };

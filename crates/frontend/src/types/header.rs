@@ -584,14 +584,20 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             if tree.kind(supers_node) == K::Supers {
                 let mut s_env = Env::new(env.file);
                 extension_env(f, &mut s_env, e, target, &binders);
+                let prev_infer = f.allow_infer;
+                f.allow_infer = true;
                 for item in tree.nodes(supers_node) {
                     let before_t = f.problems.len();
                     match f.fold(&s_env, item) {
                         Ok(CtValue::Type(t)) => traits.push(t),
-                        Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                        Err(Stop::Wait(k)) => {
+                            f.allow_infer = prev_infer;
+                            return Err(Stop::Wait(k));
+                        }
                         _ => f.problems.truncate(before_t),
                     }
                 }
+                f.allow_infer = prev_infer;
             }
             // `extend T: A, B { ... }`: the members each trait asks for are written in this block
             Ok(Header::Extension { target, binders, where_, traits })
@@ -672,6 +678,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                             f.problems.push(Located {
                                 file: env.file,
                                 at,
+                                node: Some(p),
                                 problem: Problem::BadArguments {
                                     what: format!("duplicate spliced parameter `{dup}`"),
                                 },
@@ -782,6 +789,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                             f.problems.push(Located {
                                 file: env.file,
                                 at,
+                                node: Some(p),
                                 problem: Problem::BadArguments {
                                     what: "at most one variadic parameter per function".into(),
                                 },
@@ -794,6 +802,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                                 f.problems.push(Located {
                                     file: env.file,
                                     at,
+                                    node: Some(default_node),
                                     problem: Problem::BadArguments {
                                         what: "a variadic parameter cannot have a default value".into(),
                                     },
@@ -854,6 +863,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                                         f.problems.push(Located {
                                             file: env.file,
                                             at,
+                                            node: Some(count_node),
                                             problem: Problem::BadArguments {
                                                 what: "a non-negative compile-time integer count in `...[N]`".into(),
                                             },
@@ -999,6 +1009,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         f.problems.push(Located {
             file: env.file,
             at: tree.span(first).start_index(),
+            node: Some(first),
             problem: Problem::BadArguments {
                 what: "`@pure` attribute on the declaration instead of removed `fn.pure` flavour".into(),
             },
@@ -1093,6 +1104,7 @@ fn parse_pure_attr(f: &mut Folder<'_>, file: FileId, attrs: NodeId) -> bool {
         f.problems.push(Located {
             file,
             at,
+            node: None,
             problem: Problem::BadArguments {
                 what: "no arguments for `@pure`".into(),
             },
@@ -1142,6 +1154,7 @@ fn parse_inline_mode(f: &mut Folder<'_>, file: FileId, attrs: NodeId) -> InlineM
             f.problems.push(Located {
                 file,
                 at,
+                node: None,
                 problem: Problem::BadArguments {
                     what: "no arguments or one of `always`, `never`, or `hint` for `@inline`".into(),
                 },
@@ -1269,13 +1282,13 @@ fn export(
         || result.is_some_and(open);
     let at = tree.span(attrs).start_index();
     if generic {
-        f.problems.push(Located { file: env.file, at, problem: Problem::ExportGeneric(name) });
+        f.problems.push(Located { file: env.file, at, node: Some(attrs), problem: Problem::ExportGeneric(name) });
         return Ok(None);
     }
     let usage = "an optional symbol name, and optional `cc = .c` / `cc = .naked`";
     let help = |s: &str| format!("{s}: `@export(\"__start\", cc = .naked)` or `@export(cc = .c)`");
     let fail = |f: &mut Folder<'_>, at: TokenIndex, p: Problem| {
-        f.problems.push(Located { file: env.file, at, problem: p });
+        f.problems.push(Located { file: env.file, at, node: None, problem: p });
         Ok(None)
     };
     let mut symbol = name;
@@ -1341,8 +1354,9 @@ fn library(f: &mut Folder<'_>, env: &Env, directive: NodeId) -> Result<Header, S
     match name {
         Some(name) if !name.is_empty() => Ok(Header::Library(name)),
         _ => {
-            let at = tree.span(arg.or(attr).unwrap_or(directive)).start_index();
-            f.problems.push(Located { file: env.file, at, problem: Problem::LibraryName });
+            let target = arg.or(attr).unwrap_or(directive);
+            let at = tree.span(target).start_index();
+            f.problems.push(Located { file: env.file, at, node: Some(target), problem: Problem::LibraryName });
             let _ = tokens;
             Ok(Header::Library(String::new()))
         }
@@ -1496,7 +1510,7 @@ fn extern_(
     let name = entity.name.map(|n| f.text(n).to_string()).unwrap_or_default();
     let at = tree.span(attrs).start_index();
     let fail = |f: &mut Folder<'_>, at: TokenIndex, p: Problem| {
-        f.problems.push(Located { file: env.file, at, problem: p });
+        f.problems.push(Located { file: env.file, at, node: None, problem: p });
         Ok(None)
     };
     if tree.kind(tree.child(func, 4)) != K::None {
@@ -1602,6 +1616,7 @@ fn param_type(
             f.problems.push(Located {
                 file: env.file,
                 at,
+                node: Some(node),
                 problem: Problem::SomeNeedsBound {
                     ty: format!("${}", f.text(name)),
                 },
@@ -1637,6 +1652,7 @@ fn param_type(
         f.problems.push(Located {
             file: env.file,
             at,
+            node: Some(inner),
             problem: Problem::TraitParamNeedsSome { name, is_trait },
         });
         let binder = f.s.types.intern(Type::Param { owner: e, index: index as u16 });
@@ -1649,7 +1665,7 @@ fn param_type(
         if has_some {
             let at = tree.span(node).start_index();
             let ty = crate::types::display::name(f.s, t);
-            f.problems.push(Located { file: env.file, at, problem: Problem::SomeNeedsBound { ty } });
+            f.problems.push(Located { file: env.file, at, node: Some(node), problem: Problem::SomeNeedsBound { ty } });
             return Ok((f.s.types.error(), None, None));
         }
         return Ok((t, None, None));
@@ -1666,7 +1682,7 @@ fn param_type(
             if has_some && tree.kind(inner) != K::FnType {
                 let at = tree.span(node).start_index();
                 let ty = crate::types::display::name(f.s, t);
-                f.problems.push(Located { file: env.file, at, problem: Problem::SomeNeedsBound { ty } });
+                f.problems.push(Located { file: env.file, at, node: Some(node), problem: Problem::SomeNeedsBound { ty } });
                 return Ok((f.s.types.error(), None, None));
             }
             f.cache_type_name(env, inner, t);
@@ -1678,6 +1694,7 @@ fn param_type(
             f.problems.push(crate::comptime::fold::Located {
                 file: env.file,
                 at,
+                node: Some(inner),
                 problem: crate::comptime::fold::Problem::NotAType,
             });
             Ok((f.s.types.error(), None, None))
@@ -1762,6 +1779,7 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
                             f.problems.push(Located {
                                 file: env.file,
                                 at,
+                                node: Some(field),
                                 problem: Problem::BadArguments {
                                     what: format!("duplicate spliced field `{dup}`"),
                                 },
@@ -1837,7 +1855,7 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
                 .map(|n| f.s.stores.identifiers().get(n).to_owned())
                 .unwrap_or_else(|| "type".to_owned());
             let at = tree.span(decl).start_index();
-            f.problems.push(Located { file: env.file, at, problem: Problem::PinnedCopyConflict(name) });
+            f.problems.push(Located { file: env.file, at, node: Some(decl), problem: Problem::PinnedCopyConflict(name) });
         }
     }
     let has_fn_field = fields.iter().any(|fl| {
@@ -2021,7 +2039,7 @@ fn invariant_attrs(
     }
     for (at_node, what) in bad {
         let at = tree.span(at_node).start_index();
-        f.problems.push(Located { file, at, problem: Problem::BadArguments { what } });
+        f.problems.push(Located { file, at, node: Some(at_node), problem: Problem::BadArguments { what } });
     }
     out
 }
@@ -2121,7 +2139,7 @@ fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: 
                 .map(|n| f.s.stores.identifiers().get(n).to_owned())
                 .unwrap_or_else(|| "type".to_owned());
             let at = tree.span(decl).start_index();
-            f.problems.push(Located { file: env.file, at, problem: Problem::PinnedCopyConflict(name) });
+            f.problems.push(Located { file: env.file, at, node: Some(decl), problem: Problem::PinnedCopyConflict(name) });
         }
     }
     Ok(Header::Enum(EnumHeader { params, repr, tag, variant, copy, variants }))
@@ -2486,6 +2504,8 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             _ => {
                 if let Some(Some(t)) = of.binders.get(i) {
                     env.bind(p.name, CtValue::Type(*t));
+                } else if let Some((_, v)) = of.const_binders.iter().find(|&&(idx, _)| idx == i as u16) {
+                    env.bind_typed(p.name, v.clone(), ty);
                 }
             }
         }

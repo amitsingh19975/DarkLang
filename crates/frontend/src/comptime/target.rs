@@ -215,16 +215,16 @@ pub fn spec_from_target_record<'a>(s: &'a Session, fields: &[(IdentifierId, CtVa
 /// Recommended SIMD lane count for scalar element type `ty` on `spec`.
 pub fn simd_lanes(s: &Session, spec: &TargetSpec, ty: TypeId) -> u32 {
     let bits = match s.types.get(ty) {
-        Type::Int { bits, lanes: 1, .. } => u32::from(*bits),
+        Type::Int { bits, lanes: 1, scalable: false, .. } => u32::from(*bits),
         Type::Index { .. } => spec.pointer_width(),
         Type::Within { base, .. } => return simd_lanes(s, spec, *base),
-        Type::Float { format, lanes: 1 } => match format {
+        Type::Float { format, lanes: 1, scalable: false } => match format {
             FloatFormat::F16 | FloatFormat::BF16 => 16,
             FloatFormat::F32 => 32,
             FloatFormat::F64 => 64,
             FloatFormat::F128 => 128,
         },
-        Type::Mask { lanes: 1 } => 1,
+        Type::Mask { lanes: 1, scalable: false } => 1,
         _ => return 1,
     };
     spec.recommended_lanes(bits)
@@ -233,9 +233,9 @@ pub fn simd_lanes(s: &Session, spec: &TargetSpec, ty: TypeId) -> u32 {
 /// Checks whether a user-supplied `CtValue` from `BuildConfig::defines` can be returned as type `ty`.
 fn value_matches_type(s: &Session, v: &CtValue, ty: TypeId) -> bool {
     match (s.types.get(ty), v) {
-        (Type::Mask { lanes: 1 }, CtValue::Bool(_)) => true,
-        (Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }, CtValue::Int(_)) => true,
-        (Type::Float { lanes: 1, .. }, CtValue::Float(_)) => true,
+        (Type::Mask { lanes: 1, scalable: false }, CtValue::Bool(_)) => true,
+        (Type::Int { lanes: 1, scalable: false, .. } | Type::Index { .. } | Type::Within { .. }, CtValue::Int(_)) => true,
+        (Type::Float { lanes: 1, scalable: false, .. }, CtValue::Float(_)) => true,
         (Type::Tuple { elems, .. }, CtValue::Tuple(vs)) => {
             elems.len() == vs.len() && elems.iter().zip(vs.iter()).all(|(&t, x)| value_matches_type(s, x, t))
         }
@@ -243,7 +243,7 @@ fn value_matches_type(s: &Session, v: &CtValue, ty: TypeId) -> bool {
             if Some(*entity) == s.well_known.slice {
                 return matches!(
                     args.first(),
-                    Some(CtValue::Type(elem)) if matches!(s.types.get(*elem), Type::Int { bits: 8, lanes: 1, signed: false })
+                    Some(CtValue::Type(elem)) if matches!(s.types.get(*elem), Type::Int { bits: 8, lanes: 1, signed: false, scalable: false })
                 );
             }
             if let Some(default_str) = s.well_known.default_string

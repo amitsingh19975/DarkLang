@@ -281,6 +281,10 @@ pub fn zero_value(ctx: &Context, ty: TypeId, index_bits: u32) -> Result<Value, S
                 let lane = zero_value(ctx, elem, index_bits)?;
                 Ok(Value::Vector(Arc::new(vec![lane; n as usize])))
             }
+            [VecDim::Scalable(n)] => {
+                let lane = zero_value(ctx, elem, index_bits)?;
+                Ok(Value::Vector(Arc::new(vec![lane; n as usize * crate::vm::memory::vscale()])))
+            }
             _ => Err("a poison vector of this shape".into()),
         },
         _ => Err("a poison value of this type".into()),

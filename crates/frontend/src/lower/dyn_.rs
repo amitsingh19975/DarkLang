@@ -843,7 +843,7 @@ impl<'a> FnCx<'a> {
                     let ptr = self.place_ptr(lw, b, source, at, p)?;
                     call_ops.push(ptr);
                 }
-                Arg::Type(_) => {}
+                Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) => {}
             }
         }
         let ret_ir = self.ir(lw, at, result_ty)?;
@@ -979,7 +979,7 @@ impl<'a> FnCx<'a> {
                     Arg::Place(p) => {
                         call_vals.push(self.place_ptr(lw, b, source, at, p)?);
                     }
-                    Arg::Type(_) => {}
+                    Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) => {}
                 }
             }
             let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, result_ty)?.into_iter().collect();
@@ -1015,7 +1015,7 @@ impl<'a> FnCx<'a> {
                         fn_inputs.push(ptr.ty());
                         call_vals.push(ptr);
                     }
-                    Arg::Type(_) => {}
+                    Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) => {}
                 }
             }
             let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, result_ty)?.into_iter().collect();
@@ -1083,7 +1083,7 @@ impl<'a> FnCx<'a> {
                     fn_inputs.push(ptr.ty());
                     call_vals.push(ptr);
                 }
-                Arg::Type(_) => {}
+                Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) => {}
             }
         }
         let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, result_ty)?.into_iter().collect();

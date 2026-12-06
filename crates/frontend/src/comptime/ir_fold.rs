@@ -325,10 +325,10 @@ impl<'a> Folder<'a> {
     /// Fallback scalar `TypeId` for untyped compile-time literals (`i64` for ints, `bool` for bools, `f64` for floats).
     pub(super) fn default_scalar_ty(&self, v: &CtValue) -> Option<TypeId> {
         match v {
-            CtValue::Int(_) => Some(self.s.types.intern(Type::Int { bits: 64, lanes: 1, signed: true })),
-            CtValue::Bool(_) => Some(self.s.types.intern(Type::Mask { lanes: 1 })),
-            CtValue::Float(_) => Some(self.s.types.intern(Type::Float { format: FloatFormat::F64, lanes: 1 })),
-            CtValue::Float128(_) => Some(self.s.types.intern(Type::Float { format: FloatFormat::F128, lanes: 1 })),
+            CtValue::Int(_) => Some(self.s.types.intern(Type::Int { bits: 64, lanes: 1, signed: true, scalable: false })),
+            CtValue::Bool(_) => Some(self.s.types.intern(Type::Mask { lanes: 1, scalable: false })),
+            CtValue::Float(_) => Some(self.s.types.intern(Type::Float { format: FloatFormat::F64, lanes: 1, scalable: false })),
+            CtValue::Float128(_) => Some(self.s.types.intern(Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false })),
             _ => None,
         }
     }
@@ -337,17 +337,17 @@ impl<'a> Folder<'a> {
 /// Converts a pure compile-time scalar/vector/tuple [`CtValue`] of frontend type `ty` into a DIL [`VmValue`].
 fn ct_to_vm(s: &Session, ty: TypeId, v: &CtValue) -> Option<VmValue> {
     match (s.types.get(ty).clone(), v) {
-        (Type::Int { bits, lanes: 1, signed }, CtValue::Int(i)) => int_to_vm(*i, u32::from(bits), signed),
+        (Type::Int { bits, lanes: 1, signed, scalable: false }, CtValue::Int(i)) => int_to_vm(*i, u32::from(bits), signed),
         (Type::Index { signed }, CtValue::Int(i)) => int_to_vm(*i, s.rules.pointer_width, signed),
         (Type::Within { base, .. }, _) => ct_to_vm(s, base, v),
-        (Type::Mask { lanes: 1 }, CtValue::Bool(b)) => Some(VmValue::Int(i64::from(*b))),
-        (Type::Float { format: FloatFormat::F128, lanes: 1 }, CtValue::Float128(bits)) => {
+        (Type::Mask { lanes: 1, scalable: false }, CtValue::Bool(b)) => Some(VmValue::Int(i64::from(*b))),
+        (Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false }, CtValue::Float128(bits)) => {
             let raw = RawValue { lo: *bits as u64, hi: (*bits >> 64) as u64 };
             // SAFETY: `FfiKind::F128` decodes purely from `raw.lo`/`raw.hi` without pointer dereference.
             Some(unsafe { from_raw(FfiKind::F128, raw) })
         }
-        (Type::Float { lanes: 1, .. }, CtValue::Float(bits)) => Some(VmValue::Float(f64::from_bits(*bits))),
-        (Type::Float { lanes: 1, .. }, CtValue::Int(i)) => Some(VmValue::Float(*i as f64)),
+        (Type::Float { lanes: 1, scalable: false, .. }, CtValue::Float(bits)) => Some(VmValue::Float(f64::from_bits(*bits))),
+        (Type::Float { lanes: 1, scalable: false, .. }, CtValue::Int(i)) => Some(VmValue::Float(*i as f64)),
         (Type::Tuple { elems, .. }, CtValue::Tuple(vals)) if elems.len() == vals.len() => {
             let fields = elems
                 .iter()
@@ -356,18 +356,18 @@ fn ct_to_vm(s: &Session, ty: TypeId, v: &CtValue) -> Option<VmValue> {
                 .collect::<Option<Vec<_>>>()?;
             Some(VmValue::Struct(Arc::new(fields)))
         }
-        (Type::Int { bits, lanes, signed }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
-            let elem_ty = s.types.intern(Type::Int { bits, lanes: 1, signed });
+        (Type::Int { bits, lanes, signed, scalable: false }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
+            let elem_ty = s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false });
             let items = vals.iter().map(|x| ct_to_vm(s, elem_ty, x)).collect::<Option<Vec<_>>>()?;
             Some(VmValue::Vector(Arc::new(items)))
         }
-        (Type::Float { format, lanes }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
-            let elem_ty = s.types.intern(Type::Float { format, lanes: 1 });
+        (Type::Float { format, lanes, scalable: false }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
+            let elem_ty = s.types.intern(Type::Float { format, lanes: 1, scalable: false });
             let items = vals.iter().map(|x| ct_to_vm(s, elem_ty, x)).collect::<Option<Vec<_>>>()?;
             Some(VmValue::Vector(Arc::new(items)))
         }
-        (Type::Mask { lanes }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
-            let elem_ty = s.types.intern(Type::Mask { lanes: 1 });
+        (Type::Mask { lanes, scalable: false }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
+            let elem_ty = s.types.intern(Type::Mask { lanes: 1, scalable: false });
             let items = vals.iter().map(|x| ct_to_vm(s, elem_ty, x)).collect::<Option<Vec<_>>>()?;
             Some(VmValue::Vector(Arc::new(items)))
         }

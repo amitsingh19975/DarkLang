@@ -474,6 +474,9 @@ impl<'a> Desugarer<'a> {
                 }
             }
             Resolution::Entity(e) => match self.header(e) {
+                Some(Header::Constant(v @ CtValue::Type(_))) if ty == self.s.types.type_type() => {
+                    Ok(self.node(Kind::Const(v.clone()), ty, n))
+                }
                 Some(Header::Constant(v)) if !matches!(v, CtValue::Type(_) | CtValue::Function(_) | CtValue::Module(_)) => {
                     Ok(self.node(Kind::Const(v.clone()), ty, n))
                 }
@@ -806,7 +809,15 @@ impl<'a> Desugarer<'a> {
             // a method: the receiver first (a static member `T.f()` has none, nor a call through a trait `Add.add(a, b)`,
             // whose name the checker leaves unresolved)
             let named_trait = t.kind(base) == K::Name && self.side.res(base) == Resolution::None;
-            if matches!(self.side.state(base), NodeState::Done) && self.side.ty(base) != Some(self.s.types.type_type()) && !named_trait {
+            let type_alias = matches!(
+                self.side.res(base),
+                Resolution::Entity(e) if matches!(self.header(e), Some(Header::Constant(CtValue::Type(_))))
+            );
+            if matches!(self.side.state(base), NodeState::Done)
+                && self.ty(base).ok() != Some(self.s.types.type_type())
+                && !named_trait
+                && !type_alias
+            {
                 args.push(base);
             }
         }
@@ -1292,7 +1303,12 @@ impl<'a> Desugarer<'a> {
                         }
                     }
                 }
-                if let Some(def_core) = self.desugar_default_value(
+                if matches!(p.kind, ParamKind::Const | ParamKind::Bake) {
+                    if p.default.is_some() || p.default_val.is_some() {
+                        out.push(Arg::DefaultConst(i as u16));
+                        continue;
+                    }
+                } else if let Some(def_core) = self.desugar_default_value(
                     n,
                     p.default,
                     p.default_file.unwrap_or_else(|| self.s.entities.get(f).file),
@@ -1305,10 +1321,11 @@ impl<'a> Desugarer<'a> {
                 return Err(self.not_yet(n, "a call that leaves a parameter to its default"));
             };
             if matches!(p.kind, ParamKind::Const | ParamKind::Bake) {
-                if p.ty != type_ty {
-                    return Err(self.not_yet(a, &format!("a compile-time value argument (parameter {i})")));
+                if p.ty == type_ty {
+                    out.push(Arg::Type(a));
+                } else {
+                    out.push(Arg::Const { node: a, ty: p.ty });
                 }
-                out.push(Arg::Type(a));
             } else {
                 let inner = strip_ref(t, self.tokens, amp, a);
                 let arg_ty = self.ty(inner).ok();
@@ -1562,7 +1579,7 @@ impl<'a> Desugarer<'a> {
             Some(ty) => ty,
             None => {
                 let slice = self.s.well_known.slice.ok_or_else(|| self.not_yet(n, "a string without the library's `Slice`"))?;
-                let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false });
+                let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false, scalable: false });
                 let ty = self.s.types.intern(Type::Nominal { entity: slice, args: Box::new([CtValue::Type(u8_ty)]) });
                 self.slice_u8_ty = Some(ty);
                 ty
@@ -1820,10 +1837,10 @@ impl<'a> Desugarer<'a> {
                 return Ok(Some(self.node(Kind::Variant { index: idx, payload: CoreRange::EMPTY }, target_ty, at)));
             }
         }
-        // Compile-time foldable default (`8080`, `"localhost"`, `true`, `1 + 2`, etc.)
+        // Compile-time foldable default (`8080`, `"localhost"`, `true`, `1 + 2`, `.b(42)`, etc.)
         let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
         let env = crate::comptime::fold::Env::new(def_file);
-        if let Ok(val) = folder.fold(&env, def_node) {
+        if let Ok(val) = folder.fold_expected(&env, def_node, Some(target_ty)) {
             return Ok(Some(self.desugar_ct_default_val(at, &val, target_ty)?));
         }
         // Empty slice default (`labels: Slice(T) = []`)
@@ -2395,6 +2412,7 @@ impl<'a> Desugarer<'a> {
             fields: Vec::new(),
             exp_locs: Vec::new(),
             closures: Vec::new(),
+            local_consts: Vec::new(),
             closure_state: Some(super::ClosureState {
                 is_move,
                 escape_copy,
@@ -2645,6 +2663,7 @@ impl<'a> Desugarer<'a> {
             fields: child.fields,
             exp_locs: child.exp_locs,
             closures: child.closures,
+            local_consts: child.local_consts.into_boxed_slice(),
             root,
         };
         let closure_idx = self.closures.len() as u32;

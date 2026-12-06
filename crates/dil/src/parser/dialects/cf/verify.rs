@@ -185,8 +185,8 @@ fn leaf_misfit(
             return Some("a packed struct is written by a front end, as the integer it lowers to".into());
         }
         Some(Type::Vector { elem, dims }) => {
-            if !matches!(dims[..], [VecDim::Fixed(_)]) {
-                return Some("only a vector of one fixed dimension is written".into());
+            if !matches!(dims[..], [VecDim::Fixed(_) | VecDim::Scalable(_)]) {
+                return Some("only a vector of one dimension is written".into());
             }
             return leaf_misfit(cx, spec, *elem, depth + 1);
         }

@@ -91,6 +91,8 @@ pub enum Problem {
 pub struct Located {
     pub file: FileId,
     pub at: TokenIndex,
+    /// Optional CST node whose full single-line span should be underlined and inspected for rich context.
+    pub node: Option<NodeId>,
     pub problem: Problem,
 }
 
@@ -177,6 +179,9 @@ pub struct Folder<'a> {
     pub(crate) cycle_hit: bool,
     /// Temporary `(ty, name, value)` bindings active while folding trait requirement signatures against inferred assocs.
     pub(crate) assoc_overrides: SmallVec<[(TypeId, IdentifierId, CtValue); 4]>,
+    /// Optional caller file used when evaluating trait satisfaction inside a helper predicate or `fn.trait` condition
+    /// so caller-visible extensions on foreign/primitive types are respected.
+    pub(crate) call_site_file: Option<FileId>,
     /// Concrete `TypeId` produced by the most recent `fold` call (from suffixes, ascriptions, typed bindings, `#ir`, or typed calls).
     pub(crate) last_expr_ty: Option<TypeId>,
 }
@@ -199,6 +204,7 @@ impl<'a> Folder<'a> {
             checking_exts: SmallVec::new(),
             cycle_hit: false,
             assoc_overrides: SmallVec::new(),
+            call_site_file: None,
             last_expr_ty: None,
         }
     }
@@ -220,6 +226,7 @@ impl<'a> Folder<'a> {
             checking_exts: SmallVec::new(),
             cycle_hit: false,
             assoc_overrides: SmallVec::new(),
+            call_site_file: None,
             last_expr_ty: None,
         }
     }
@@ -355,7 +362,7 @@ impl<'a> Folder<'a> {
             K::Real => self.real(env, n),
             K::Bool => {
                 let at = tree.token(n).expect("a literal's token");
-                self.last_expr_ty = Some(self.s.types.intern(Type::Mask { lanes: 1 }));
+                self.last_expr_ty = Some(self.s.types.intern(Type::Mask { lanes: 1, scalable: false }));
                 Ok(CtValue::Bool(self.tokens(env.file).get_kind(at) == Tok::TrueLiteral))
             }
             K::Hole if self.allow_infer => Ok(CtValue::Type(self.s.types.deferred())),
@@ -448,7 +455,7 @@ impl<'a> Folder<'a> {
                         _ => None,
                     };
                     if let (Some(rt), CtValue::Int(i)) = (ret_ty, &res)
-                        && matches!(self.s.types.get(rt), Type::Float { lanes: 1, .. })
+                        && matches!(self.s.types.get(rt), Type::Float { lanes: 1, scalable: false, .. })
                     {
                         res = CtValue::float(*i as f64);
                     }
@@ -466,7 +473,7 @@ impl<'a> Folder<'a> {
                     }
                 };
                 if let (Some(ty), CtValue::Int(i)) = (suffix_ty, &val)
-                    && matches!(self.s.types.get(ty), Type::Float { lanes: 1, .. })
+                    && matches!(self.s.types.get(ty), Type::Float { lanes: 1, scalable: false, .. })
                 {
                     val = CtValue::float(*i as f64);
                 }
@@ -524,6 +531,164 @@ impl<'a> Folder<'a> {
             }
             K::Form if tree.builtin_form(n) == Some(BuiltinForm::IrSnippet) => self.fold_ir(env, n),
             _ => self.fail(env, n, Problem::NeedsVm),
+        }
+    }
+
+    /// Folds `n` with an optional expected type (`expected`), resolving implicit enum variants
+    /// (`.a` and `.b(args...)`) through parentheses, blocks, `if`/`#if`, and `match` arms.
+    pub(crate) fn fold_expected(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        expected: Option<TypeId>,
+    ) -> Result<CtValue, Stop> {
+        let Some(exp_ty) = expected else {
+            return self.fold(env, n);
+        };
+        let tree = self.tree(env.file);
+        match tree.kind(n) {
+            K::Paren => return self.fold_expected(env, tree.child(n, 0), Some(exp_ty)),
+            K::Block => {
+                let mut local = env.clone();
+                let v = match self.fold_block_flow_expected(&mut local, n, Some(exp_ty))? {
+                    BlockFlow::Value(v) | BlockFlow::Return(v) => v,
+                };
+                return self.resolve_expected_value(env, n, v, exp_ty);
+            }
+            K::Form if matches!(tree.builtin_form(n), Some(BuiltinForm::If | BuiltinForm::CtIf)) => {
+                let mut local = env.clone();
+                let v = match self.fold_if_flow_expected(&mut local, n, Some(exp_ty))? {
+                    BlockFlow::Value(v) | BlockFlow::Return(v) => v,
+                };
+                return self.resolve_expected_value(env, n, v, exp_ty);
+            }
+            K::Form if matches!(tree.builtin_form(n), Some(BuiltinForm::Match)) => {
+                let mut local = env.clone();
+                let v = match self.fold_match_flow_expected(&mut local, n, Some(exp_ty))? {
+                    BlockFlow::Value(v) | BlockFlow::Return(v) => v,
+                };
+                return self.resolve_expected_value(env, n, v, exp_ty);
+            }
+            _ => {}
+        }
+        if let Type::Nominal { entity, args: ty_args } = self.s.types.get(exp_ty).clone()
+            && self.s.entities.get(entity).kind == EntityKind::Enum
+        {
+            match tree.kind(n) {
+                K::ImplicitMember => {
+                    let at = tree
+                        .tokens(n)
+                        .find(|&t| self.tokens(env.file).get_kind(t) == Tok::Identifier);
+                    if let Some(at) = at {
+                        let mname = self.tokens(env.file).get_identifier(at);
+                        if let Some(v) = self.variant(env, n, entity, mname)? {
+                            self.last_expr_ty = Some(exp_ty);
+                            return Ok(v);
+                        }
+                    }
+                }
+                K::Call if tree.kind(tree.child(n, 0)) == K::ImplicitMember => {
+                    let callee = tree.child(n, 0);
+                    let at = tree
+                        .tokens(callee)
+                        .find(|&t| self.tokens(env.file).get_kind(t) == Tok::Identifier);
+                    if let Some(at) = at {
+                        let mname = self.tokens(env.file).get_identifier(at);
+                        if let Some(CtValue::Variant { ty, index }) = self.variant(env, n, entity, mname)? {
+                            let call_args: SmallVec<[NodeId; 4]> = tree.nodes(n).skip(1).collect();
+                            let v = self.call_variant(env, n, ty, &ty_args, index, &call_args)?;
+                            self.last_expr_ty = Some(exp_ty);
+                            return Ok(v);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let v = self.fold(env, n)?;
+        self.resolve_expected_value(env, n, v, exp_ty)
+    }
+
+    fn resolve_expected_value(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        v: CtValue,
+        exp_ty: TypeId,
+    ) -> Result<CtValue, Stop> {
+        if let CtValue::Member(mname) = v
+            && let Type::Nominal { entity, .. } = *self.s.types.get(exp_ty)
+            && let Some(resolved) = self.variant(env, n, entity, mname)?
+        {
+            self.last_expr_ty = Some(exp_ty);
+            return Ok(resolved);
+        }
+        Ok(v)
+    }
+
+    fn call_variant(
+        &mut self,
+        env: &Env,
+        _n: NodeId,
+        ty: EntityId,
+        ty_args: &[CtValue],
+        index: u32,
+        args: &[NodeId],
+    ) -> Result<CtValue, Stop> {
+        let payload_tys: SmallVec<[TypeId; 4]> = if let Header::Enum(h) = self.header(ty)?
+            && let Some(var) = h.variants.get(index as usize)
+        {
+            var.payload
+                .iter()
+                .map(|&pty| {
+                    if ty_args.is_empty() {
+                        pty
+                    } else {
+                        crate::types::subst::subst(self.s, pty, ty, ty_args)
+                    }
+                })
+                .collect()
+        } else {
+            SmallVec::new()
+        };
+        let mut values = Vec::with_capacity(args.len());
+        for (i, &a) in args.iter().enumerate() {
+            let expected = payload_tys.get(i).copied();
+            values.push(self.fold_expected(env, a, expected)?);
+        }
+        self.generic_stop(&values)?;
+        Ok(CtValue::VariantOf {
+            ty,
+            index,
+            payload: values.into_boxed_slice(),
+        })
+    }
+
+    fn is_implicit_enum_node(&self, file: FileId, mut n: NodeId) -> bool {
+        let tree = self.tree(file);
+        while tree.kind(n) == K::Paren {
+            n = tree.child(n, 0);
+        }
+        tree.kind(n) == K::ImplicitMember
+            || (tree.kind(n) == K::Call && tree.kind(tree.child(n, 0)) == K::ImplicitMember)
+    }
+
+    fn enum_type_of_val(&self, v: &CtValue, ty_hint: Option<TypeId>) -> Option<TypeId> {
+        match v {
+            CtValue::Variant { ty, .. } | CtValue::VariantOf { ty, .. } => {
+                if let Some(t) = ty_hint
+                    && matches!(self.s.types.get(t), Type::Nominal { entity, .. } if *entity == *ty)
+                {
+                    return Some(t);
+                }
+                Some(self.s.entities.nominal_type(*ty, &self.s.types))
+            }
+            _ => ty_hint.filter(|&t| {
+                matches!(
+                    self.s.types.get(t),
+                    Type::Nominal { entity, .. } if self.s.entities.get(*entity).kind == EntityKind::Enum
+                )
+            }),
         }
     }
 
@@ -977,34 +1142,46 @@ impl<'a> Folder<'a> {
                 }
                 self.builtin(env, n, &path, &values)
             }
-            CtValue::Function(f) => self.call_fn(env, n, f, args),
-            CtValue::Variant { ty, index } => {
+            CtValue::Function(f) if crate::types::traits::is_trait(self.s.entities.get(f).kind) => {
                 let mut values = Vec::with_capacity(args.len());
                 for &a in args {
                     values.push(self.fold(env, a)?);
                 }
-                self.generic_stop(&values)?;
-                if let Header::Enum(h) = self.header(ty)?
-                    && let Some(var) = h.variants.get(index as usize)
-                {
-                    let payload_tys: SmallVec<[TypeId; 4]> = var.payload.iter().copied().collect();
-                    for (val, &pty) in values.iter_mut().zip(payload_tys.iter()) {
-                        if let CtValue::Member(mname) = *val
-                            && let Type::Nominal { entity, .. } = self.s.types.get(pty)
-                        {
-                            let entity = *entity;
-                            if let Some(resolved) = self.variant(env, n, entity, mname)? {
-                                *val = resolved;
-                            }
-                        }
+                let param_count = match self.header(f)? {
+                    Header::Trait(th) => th.params.len(),
+                    _ => 0,
+                };
+                if values.len() == param_count + 1 {
+                    let CtValue::Type(subject) = values[0] else {
+                        return self.generic_stop(&values).and_then(|_| {
+                            self.fail(env, n, Problem::BadArguments { what: "a type as trait subject".to_owned() })
+                        });
+                    };
+                    if self.s.types.is_open(subject)
+                        || values[1..].iter().any(|v| match v {
+                            CtValue::Type(ty) => self.s.types.is_open(*ty),
+                            CtValue::Param { .. } => true,
+                            _ => false,
+                        })
+                    {
+                        return Err(Stop::Generic);
                     }
+                    let from = self.call_site_file.unwrap_or(env.file);
+                    let ok = crate::types::traits::satisfies_trait_args(self, from, f, &values[1..], subject)?;
+                    return Ok(CtValue::Bool(ok));
                 }
-                Ok(CtValue::VariantOf {
-                    ty,
-                    index,
-                    payload: values.into_boxed_slice(),
-                })
+                if values.len() == param_count {
+                    let ty = self.s.types.intern(Type::Nominal {
+                        entity: f,
+                        args: values.into_boxed_slice(),
+                    });
+                    return Ok(CtValue::Type(ty));
+                }
+                let what = format!("{} or {} argument(s), not {}", param_count, param_count + 1, values.len());
+                self.fail(env, n, Problem::BadArguments { what })
             }
+            CtValue::Function(f) => self.call_fn(env, n, f, args),
+            CtValue::Variant { ty, index } => self.call_variant(env, n, ty, &[], index, args),
             CtValue::Type(t) => match self.s.types.get(t) {
                 // a generic type applied to its arguments: `Pair(i32)`
                 Type::Nominal { entity, args: none } if none.is_empty() => {
@@ -1019,6 +1196,29 @@ impl<'a> Folder<'a> {
                         Header::Trait(t) => &t.params,
                         _ => &[],
                     };
+                    // A trait applied to `(Subject, Args...)` (`1 + params.len()` arguments) evaluates to a comptime
+                    // `bool` predicate (`From(i64, i32)`, `Iterator(T)`), while `params.len()` arguments instantiate
+                    // the parameterized trait type (`From(i32)` in `extend MyId: From(i32)`).
+                    if crate::types::traits::is_trait(self.s.entities.get(entity).kind)
+                        && values.len() == params.len() + 1
+                    {
+                        let CtValue::Type(subject) = values[0] else {
+                            self.generic_stop(&values)?;
+                            return self.fail(env, n, Problem::BadArguments { what: "a type as trait subject".to_owned() });
+                        };
+                        if self.s.types.is_open(subject)
+                            || values[1..].iter().any(|v| match v {
+                                CtValue::Type(ty) => self.s.types.is_open(*ty),
+                                CtValue::Param { .. } => true,
+                                _ => false,
+                            })
+                        {
+                            return Err(Stop::Generic);
+                        }
+                        let from = self.call_site_file.unwrap_or(env.file);
+                        let ok = crate::types::traits::satisfies_trait_args(self, from, entity, &values[1..], subject)?;
+                        return Ok(CtValue::Bool(ok));
+                    }
                     // A `fn.trait` passed to a `$Tr: type` generic argument (e.g. `Dyn(Identified)`) is its nominal trait type
                     let type_ty = self.s.types.type_type();
                     for (p, v) in params.iter().zip(values.iter_mut()) {
@@ -1221,43 +1421,12 @@ impl<'a> Folder<'a> {
                     };
                     (Some(v), None)
                 }
-                Some(a)
-                    if tree.kind(a) == K::Call
-                        && tree.kind(tree.child(a, 0)) == K::ImplicitMember
-                        && matches!(self.s.types.get(p.ty), Type::Nominal { .. }) =>
-                {
-                    let entity = match self.s.types.get(p.ty) {
-                        Type::Nominal { entity, .. } => *entity,
-                        _ => unreachable!(),
-                    };
-                    let callee = tree.child(a, 0);
-                    let mname = tree
-                        .tokens(callee)
-                        .find(|&t| self.tokens(env.file).get_kind(t) == Tok::Identifier)
-                        .map(|t| self.tokens(env.file).get_identifier(t));
-                    if let Some(mname) = mname
-                        && let Some(variant @ CtValue::Variant { .. }) = self.variant(env, a, entity, mname)?
-                    {
-                        let call_args: SmallVec<[NodeId; 4]> = tree.nodes(a).skip(1).collect();
-                        (Some(self.call_callee(env, a, variant, &call_args)?), Some(p.ty))
-                    } else {
-                        let v = self.fold(env, a)?;
-                        (Some(v), self.last_expr_ty)
-                    }
-                }
                 Some(a) => {
-                    let v = self.fold(env, a)?;
+                    let expected = matches!(self.s.types.get(p.ty), Type::Nominal { .. }).then_some(p.ty);
+                    let v = self.fold_expected(env, a, expected)?;
                     (Some(v), self.last_expr_ty)
                 }
                 None => (None, None),
-            };
-            // `.signed` for a parameter of an enum type is that enum's variant
-            let value = match (value, self.s.types.get(p.ty)) {
-                (Some(CtValue::Member(name)), Type::Nominal { entity, .. }) => {
-                    let entity = *entity;
-                    Some(self.variant(env, n, entity, name)?.unwrap_or(CtValue::Member(name)))
-                }
-                (v, _) => v,
             };
             given.push(value);
             given_tys.push(arg_ty);
@@ -1739,9 +1908,10 @@ impl<'a> Folder<'a> {
             let prev_diags = self.emitted_diags.len();
             self.depth += 1;
             let result = if let Some(body) = h.body {
-                self.fold(&inner, body)
+                self.fold_expected(&inner, body, inner.expected_ret_ty)
             } else {
-                match self.fold_block_flow(&mut inner, block_body.expect("checked")) {
+                let exp = inner.expected_ret_ty;
+                match self.fold_block_flow_expected(&mut inner, block_body.expect("checked"), exp) {
                     Ok(BlockFlow::Value(v) | BlockFlow::Return(v)) => Ok(v),
                     Err(e) => Err(e),
                 }
@@ -1843,7 +2013,15 @@ impl<'a> Folder<'a> {
         for (idx, (p, value)) in h.params.iter().zip(given).enumerate() {
             let value = match (value, p.default) {
                 (Some(v), _) => v.clone(),
-                (None, Some(d)) => self.fold(&inner, d)?,
+                (None, Some(d)) => {
+                    let expected = if p.ty == self.s.types.type_type() {
+                        None
+                    } else {
+                        self.resolve_sig_type(&inner, f, ext_owner, ext_args, &values, p.ty)?
+                            .or_else(|| matches!(self.s.types.get(p.ty), Type::Nominal { .. }).then_some(p.ty))
+                    };
+                    self.fold_expected(&inner, d, expected)?
+                }
                 (None, None) => {
                     let what = format!("an argument for `{}`", self.text(p.name));
                     return self.fail(env, n, Problem::BadArguments { what });
@@ -1942,9 +2120,10 @@ impl<'a> Folder<'a> {
         let prev_diags = self.emitted_diags.len();
         self.depth += 1;
         let result = if let Some(body) = h.body {
-            self.fold(&inner, body)
+            self.fold_expected(&inner, body, inner.expected_ret_ty)
         } else {
-            match self.fold_block_flow(&mut inner, block_body.expect("checked")) {
+            let exp = inner.expected_ret_ty;
+            match self.fold_block_flow_expected(&mut inner, block_body.expect("checked"), exp) {
                 Ok(BlockFlow::Value(v) | BlockFlow::Return(v)) => Ok(v),
                 Err(e) => Err(e),
             }
@@ -2028,9 +2207,28 @@ impl<'a> Folder<'a> {
             }
             if ns == c.memref {
                 return match args {
-                    [CtValue::Type(t)] => Ok(CtValue::Type(self.s.types.intern(Type::MemRef { elem: *t }))),
+                    [CtValue::Type(t)] => {
+                        if crate::types::layout::type_contains_scalable(self.s, *t) {
+                            return self.bad(
+                                env,
+                                n,
+                                "a sized element type (scalable SIMD vectors cannot be stored in a Slice; use a fixed width like `Simd(T, .fixed(N))`)",
+                            );
+                        }
+                        Ok(CtValue::Type(self.s.types.intern(Type::MemRef { elem: *t })))
+                    }
                     _ => self.bad(env, n, "memref.make(a type)"),
                 };
+            }
+            if ns == c.array
+                && let Some(CtValue::Type(t)) = args.first()
+                && crate::types::layout::type_contains_scalable(self.s, *t)
+            {
+                return self.bad(
+                    env,
+                    n,
+                    "a sized element type (scalable SIMD vectors cannot be stored in an array; use a fixed width like `Simd(T, .fixed(N))`)",
+                );
             }
             return match (ns == c.ptr, args) {
                 (true, [CtValue::Type(t)]) => Ok(CtValue::Type(self.s.types.intern(Type::Ptr { pointee: *t }))),
@@ -2074,12 +2272,16 @@ impl<'a> Folder<'a> {
         if let &[ns, op] = path {
             if ns == c.integer {
                 if op == c.is && let [t] = args {
+                    if self.is_generic(t) {
+                        return self.fail(env, n, Problem::NeedsVm);
+                    }
                     return Ok(CtValue::Bool(matches!(
                         of(t),
                         Some(Type::Int { .. } | Type::Index { .. } | Type::Within { .. })
                     )));
                 }
                 if op == c.base && let [t] = args {
+                    self.generic_stop(args)?;
                     return match of(t) {
                         Some(Type::Int { .. } | Type::Index { .. }) => Ok(t.clone()),
                         Some(Type::Within { base, .. }) => Ok(CtValue::Type(*base)),
@@ -2087,22 +2289,25 @@ impl<'a> Folder<'a> {
                     };
                 }
                 if op == c.spec && let [t] = args {
+                    self.generic_stop(args)?;
                     let unwrapped = match of(t) {
                         Some(Type::Within { base, .. }) => Some(self.s.types.get(*base)),
                         other => other,
                     };
-                    let (signed, bits, lanes) = match unwrapped {
-                        Some(Type::Int { bits, lanes, signed }) => (*signed, u32::from(*bits), *lanes),
-                        Some(Type::Index { signed }) => (*signed, self.s.rules.pointer_width, 1),
+                    let (signed, bits, lanes, scalable) = match unwrapped {
+                        Some(Type::Int { bits, lanes, signed, scalable }) => (*signed, u32::from(*bits), *lanes, *scalable),
+                        Some(Type::Index { signed }) => (*signed, self.s.rules.pointer_width, 1, false),
                         _ => return self.bad(env, n, "integer.spec(an integer type)"),
                     };
                     return Ok(CtValue::Record(Box::new([
                         (c.signed, CtValue::Bool(signed)),
                         (c.bits, CtValue::Int(i128::from(bits))),
                         (c.lanes, CtValue::Int(i128::from(lanes))),
+                        (c.scalable, CtValue::Bool(scalable)),
                     ])));
                 }
                 if (op == c.low || op == c.high) && let [CtValue::Type(t)] = args {
+                    self.generic_stop(args)?;
                     let Some((lo, hi)) = crate::types::ty::int_bounds(self.s, *t) else {
                         return self.bad(env, n, "a scalar integer type");
                     };
@@ -2114,9 +2319,15 @@ impl<'a> Folder<'a> {
                         Err(e) => self.bad(env, n, &e.to_string()),
                     };
                 }
-                if op == c.make && let [bits, lanes, sign] = args {
+                if op == c.make && (args.len() == 3 || args.len() == 4) {
+                    let (bits, lanes, sign) = (&args[0], &args[1], &args[2]);
+                    let scalable = match args.get(3) {
+                        None => false,
+                        Some(CtValue::Bool(b)) => *b,
+                        Some(_) => return self.bad(env, n, "integer.make(bits, lanes, sign[, scalable: bool])"),
+                    };
                     let (Some(bits), Some(lanes), Some(sign)) = (int(bits), int(lanes), self.word(sign)) else {
-                        return self.bad(env, n, "integer.make(bits, lanes, .signed or .unsigned)");
+                        return self.bad(env, n, "integer.make(bits, lanes, .signed or .unsigned[, scalable])");
                     };
                     let signed = match sign {
                         "signed" => true,
@@ -2124,27 +2335,61 @@ impl<'a> Folder<'a> {
                         _ => return self.bad(env, n, "a sign: .signed or .unsigned"),
                     };
                     let ty = match (u16::try_from(bits), u32::try_from(lanes)) {
-                        (Ok(bits @ 1..), Ok(lanes @ 1..)) => Type::Int { bits, lanes, signed },
+                        (Ok(bits @ 1..), Ok(lanes @ 1..)) => Type::Int { bits, lanes, signed, scalable },
                         _ => return self.bad(env, n, "at least 1 bit and 1 lane"),
                     };
                     return Ok(CtValue::Type(self.s.types.intern(ty)));
                 }
+            } else if self.text(ns) == "convert" && self.text(op) == "tryError" && let [CtValue::Type(dst), CtValue::Type(src)] = args {
+                if self.s.types.is_open(*dst) || self.s.types.is_open(*src) {
+                    return Err(Stop::Generic);
+                }
+                let from = self.call_site_file.unwrap_or(env.file);
+                let err_ty = match crate::types::traits::try_from_error(self, from, *dst, *src)? {
+                    Some(e) => e,
+                    None => self.s.types.intern(Type::Never),
+                };
+                return Ok(CtValue::Type(err_ty));
             } else if ns == c.mask {
                 if op == c.is && let [t] = args {
+                    if self.is_generic(t) {
+                        return self.fail(env, n, Problem::NeedsVm);
+                    }
                     return Ok(CtValue::Bool(matches!(of(t), Some(Type::Mask { .. }))));
                 }
-                if op == c.make && let [lanes] = args {
+                if op == c.lanes && let [t] = args {
+                    let Some(Type::Mask { lanes, .. }) = of(t) else {
+                        return self.bad(env, n, "mask.lanes(a mask type)");
+                    };
+                    return Ok(CtValue::Int(i128::from(*lanes)));
+                }
+                if op == c.scalable && let [t] = args {
+                    let Some(Type::Mask { scalable, .. }) = of(t) else {
+                        return self.bad(env, n, "mask.scalable(a mask type)");
+                    };
+                    return Ok(CtValue::Bool(*scalable));
+                }
+                if op == c.make && (args.len() == 1 || args.len() == 2) {
+                    let lanes = &args[0];
+                    let scalable = match args.get(1) {
+                        None => false,
+                        Some(CtValue::Bool(b)) => *b,
+                        Some(_) => return self.bad(env, n, "mask.make(lanes[, scalable: bool])"),
+                    };
                     return match int(lanes).and_then(|l| u32::try_from(l).ok()) {
-                        Some(lanes @ 1..) => Ok(CtValue::Type(self.s.types.intern(Type::Mask { lanes }))),
-                        _ => self.bad(env, n, "mask.make(lanes), at least 1 lane"),
+                        Some(lanes @ 1..) => Ok(CtValue::Type(self.s.types.intern(Type::Mask { lanes, scalable }))),
+                        _ => self.bad(env, n, "mask.make(lanes[, scalable]), at least 1 lane"),
                     };
                 }
             } else if ns == c.float {
                 if op == c.is && let [t] = args {
+                    if self.is_generic(t) {
+                        return self.fail(env, n, Problem::NeedsVm);
+                    }
                     return Ok(CtValue::Bool(matches!(of(t), Some(Type::Float { .. }))));
                 }
                 if op == c.spec && let [t] = args {
-                    let Some(Type::Float { format, lanes }) = of(t) else {
+                    let Some(Type::Float { format, lanes, scalable }) = of(t) else {
                         return self.bad(env, n, "float.spec(a float type)");
                     };
                     let format_id = match format {
@@ -2157,19 +2402,26 @@ impl<'a> Folder<'a> {
                     return Ok(CtValue::Record(Box::new([
                         (c.format, CtValue::Member(format_id)),
                         (c.lanes, CtValue::Int(i128::from(*lanes))),
+                        (c.scalable, CtValue::Bool(*scalable)),
                     ])));
                 }
-                if op == c.make && let [format, lanes] = args {
+                if op == c.make && (args.len() == 2 || args.len() == 3) {
+                    let (format, lanes) = (&args[0], &args[1]);
+                    let scalable = match args.get(2) {
+                        None => false,
+                        Some(CtValue::Bool(b)) => *b,
+                        Some(_) => return self.bad(env, n, "float.make(a format, lanes[, scalable: bool])"),
+                    };
                     let format = match self.word(format) {
                         Some("f16") => FloatFormat::F16,
                         Some("bf16") => FloatFormat::BF16,
                         Some("f32") => FloatFormat::F32,
                         Some("f64") => FloatFormat::F64,
                         Some("f128") => FloatFormat::F128,
-                        _ => return self.bad(env, n, "float.make(a format, lanes)"),
+                        _ => return self.bad(env, n, "float.make(a format, lanes[, scalable])"),
                     };
                     return match int(lanes).and_then(|l| u32::try_from(l).ok()) {
-                        Some(lanes @ 1..) => Ok(CtValue::Type(self.s.types.intern(Type::Float { format, lanes }))),
+                        Some(lanes @ 1..) => Ok(CtValue::Type(self.s.types.intern(Type::Float { format, lanes, scalable }))),
                         _ => self.bad(env, n, "at least 1 lane"),
                     };
                 }
@@ -2230,25 +2482,44 @@ impl<'a> Folder<'a> {
                 args: Box::new([CtValue::Type(ok_ty), CtValue::Type(err_ty)]),
             })));
         }
-        let a = self.fold(env, tree.child(n, 0))?;
-        let a_ty = self.last_expr_ty;
-        self.generic_stop(std::slice::from_ref(&a))?;
-        // `&&` and `||` look at their right side only when they must
-        match (op.as_ref(), &a) {
-            ("&&", CtValue::Bool(false)) => {
-                self.last_expr_ty = Some(self.s.types.intern(Type::Mask { lanes: 1 }));
-                return Ok(a);
+        let lhs_node = tree.child(n, 0);
+        let rhs_node = tree.child(n, 1);
+        let is_eq = matches!(op.as_ref(), "==" | "!=");
+        let (a, a_ty, b, b_ty) = if is_eq
+            && self.is_implicit_enum_node(env.file, lhs_node)
+            && !self.is_implicit_enum_node(env.file, rhs_node)
+        {
+            let b = self.fold(env, rhs_node)?;
+            let b_ty = self.last_expr_ty;
+            self.generic_stop(std::slice::from_ref(&b))?;
+            let exp = self.enum_type_of_val(&b, b_ty);
+            let a = self.fold_expected(env, lhs_node, exp)?;
+            let a_ty = self.last_expr_ty;
+            self.generic_stop(std::slice::from_ref(&a))?;
+            (a, a_ty, b, b_ty)
+        } else {
+            let a = self.fold(env, lhs_node)?;
+            let a_ty = self.last_expr_ty;
+            self.generic_stop(std::slice::from_ref(&a))?;
+            // `&&` and `||` look at their right side only when they must
+            match (op.as_ref(), &a) {
+                ("&&", CtValue::Bool(false)) => {
+                    self.last_expr_ty = Some(self.s.types.intern(Type::Mask { lanes: 1, scalable: false }));
+                    return Ok(a);
+                }
+                ("||", CtValue::Bool(true)) => {
+                    self.last_expr_ty = Some(self.s.types.intern(Type::Mask { lanes: 1, scalable: false }));
+                    return Ok(a);
+                }
+                _ => {}
             }
-            ("||", CtValue::Bool(true)) => {
-                self.last_expr_ty = Some(self.s.types.intern(Type::Mask { lanes: 1 }));
-                return Ok(a);
-            }
-            _ => {}
-        }
-        let b = self.fold(env, tree.child(n, 1))?;
-        let b_ty = self.last_expr_ty;
-        self.generic_stop(std::slice::from_ref(&b))?;
-        let bool_ty = || Some(self.s.types.intern(Type::Mask { lanes: 1 }));
+            let exp = if is_eq { self.enum_type_of_val(&a, a_ty) } else { None };
+            let b = self.fold_expected(env, rhs_node, exp)?;
+            let b_ty = self.last_expr_ty;
+            self.generic_stop(std::slice::from_ref(&b))?;
+            (a, a_ty, b, b_ty)
+        };
+        let bool_ty = || Some(self.s.types.intern(Type::Mask { lanes: 1, scalable: false }));
         let (v, res_ty) = match (op.as_ref(), a, b) {
             ("&&" | "||", _, CtValue::Bool(b)) => (CtValue::Bool(b), bool_ty()),
             ("==" | "!=", CtValue::Variant { ty, index }, CtValue::Member(name))
@@ -2256,6 +2527,11 @@ impl<'a> Folder<'a> {
                 let resolved = self.variant(env, n, ty, name)?;
                 let eq = resolved == Some(CtValue::Variant { ty, index });
                 (CtValue::Bool(if op.as_ref() == "==" { eq } else { !eq }), bool_ty())
+            }
+            ("==" | "!=", CtValue::VariantOf { ty, .. }, CtValue::Member(name))
+            | ("==" | "!=", CtValue::Member(name), CtValue::VariantOf { ty, .. }) => {
+                let _ = self.variant(env, n, ty, name)?;
+                (CtValue::Bool(op.as_ref() != "=="), bool_ty())
             }
             ("==", a, b) | ("!=", a, b)
                 if matches!(a, CtValue::Typed(_) | CtValue::Param { .. })
@@ -2266,7 +2542,16 @@ impl<'a> Folder<'a> {
             ("==", a, b) => (CtValue::Bool(a == b), bool_ty()),
             ("!=", a, b) => (CtValue::Bool(a != b), bool_ty()),
             (op, CtValue::Int(a), CtValue::Int(b)) => {
+                let is_u128 = |ty: Option<TypeId>| {
+                    ty.is_some_and(|t| matches!(self.s.types.get(t), Type::Int { bits: 128, lanes: 1, signed: false, scalable: false }))
+                };
+                let unsigned_128 = is_u128(a_ty) || is_u128(b_ty);
                 let arith = match op {
+                    "+" if unsigned_128 => Some((a as u128).checked_add(b as u128).map(|v| v as i128)),
+                    "-" if unsigned_128 => Some((a as u128).checked_sub(b as u128).map(|v| v as i128)),
+                    "*" if unsigned_128 => Some((a as u128).checked_mul(b as u128).map(|v| v as i128)),
+                    "/" if unsigned_128 => Some((a as u128).checked_div(b as u128).map(|v| v as i128)),
+                    "%" if unsigned_128 => Some((a as u128).checked_rem(b as u128).map(|v| v as i128)),
                     "+" => Some(a.checked_add(b)),
                     "-" => Some(a.checked_sub(b)),
                     "*" => Some(a.checked_mul(b)),
@@ -2275,15 +2560,29 @@ impl<'a> Folder<'a> {
                     "&" => Some(Some(a & b)),
                     "|" => Some(Some(a | b)),
                     "^" => Some(Some(a ^ b)),
+                    "<<" => Some(u32::try_from(b).ok().and_then(|s| {
+                        if unsigned_128 {
+                            (a as u128).checked_shl(s).map(|v| v as i128)
+                        } else {
+                            a.checked_shl(s)
+                        }
+                    })),
+                    ">>" => Some(u32::try_from(b).ok().and_then(|s| {
+                        if unsigned_128 {
+                            (a as u128).checked_shr(s).map(|v| v as i128)
+                        } else {
+                            a.checked_shr(s)
+                        }
+                    })),
                     _ => None,
                 };
                 match (arith, op) {
                     (Some(Some(v)), _) => (CtValue::Int(v), a_ty.or(b_ty)),
                     (Some(None), _) => return self.bad(env, n, "a result that fits in 128 bits (or a divisor that isn't 0)"),
-                    (None, "<") => (CtValue::Bool(a < b), bool_ty()),
-                    (None, "<=") => (CtValue::Bool(a <= b), bool_ty()),
-                    (None, ">") => (CtValue::Bool(a > b), bool_ty()),
-                    (None, ">=") => (CtValue::Bool(a >= b), bool_ty()),
+                    (None, "<") => (CtValue::Bool(if unsigned_128 { (a as u128) < (b as u128) } else { a < b }), bool_ty()),
+                    (None, "<=") => (CtValue::Bool(if unsigned_128 { (a as u128) <= (b as u128) } else { a <= b }), bool_ty()),
+                    (None, ">") => (CtValue::Bool(if unsigned_128 { (a as u128) > (b as u128) } else { a > b }), bool_ty()),
+                    (None, ">=") => (CtValue::Bool(if unsigned_128 { (a as u128) >= (b as u128) } else { a >= b }), bool_ty()),
                     _ => return self.fail(env, n, Problem::NeedsVm),
                 }
             }
@@ -2606,7 +2905,7 @@ impl<'a> Folder<'a> {
         .and_then(|v| v.float())
         {
             Ok(f) => {
-                self.last_expr_ty = Some(self.s.types.intern(Type::Float { format: FloatFormat::F64, lanes: 1 }));
+                self.last_expr_ty = Some(self.s.types.intern(Type::Float { format: FloatFormat::F64, lanes: 1, scalable: false }));
                 Ok(CtValue::float(f))
             }
             Err(_) => self.bad(env, n, "a finite floating-point literal"),
@@ -2668,6 +2967,7 @@ impl<'a> Folder<'a> {
         self.problems.push(Located {
             file: env.file,
             at,
+            node: Some(n),
             problem,
         });
         Err(Stop::Failed)

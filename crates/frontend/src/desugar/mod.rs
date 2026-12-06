@@ -83,6 +83,7 @@ fn run(
         fields: Vec::new(),
         exp_locs: Vec::new(),
         closures: Vec::new(),
+        local_consts: Vec::new(),
         closure_state: None,
         local_of: SmallVec::new(),
         ref_locals: SmallVec::new(),
@@ -125,6 +126,7 @@ fn run(
         fields: d.fields,
         exp_locs: d.exp_locs,
         closures: d.closures,
+        local_consts: d.local_consts.into_boxed_slice(),
         root,
     })
 }
@@ -211,6 +213,8 @@ pub(super) struct Desugarer<'a> {
     pub(super) exp_locs: Vec<(CoreId, ExpansionRange)>,
     /// Lambda-lifted closures defined inside this body.
     pub(super) closures: Vec<ClosureBody>,
+    /// Local compile-time constants declared in this body: `(name, value_node, ty)`.
+    pub(super) local_consts: Vec<(IdentifierId, NodeId, TypeId)>,
     /// Active closure capture & parameter context (present only while desugaring a closure body).
     pub(super) closure_state: Option<ClosureState>,
     /// Each declaration `(scope, decl_node)` -> its local (hygienic across quote expansions; inline for zero map allocs).
@@ -614,7 +618,7 @@ impl<'a> Desugarer<'a> {
         }
         let t = match self.s.well_known.default_bool.and_then(|e| self.header(e)) {
             Some(Header::Constant(CtValue::Type(t))) => *t,
-            _ => self.s.types.intern(Type::Mask { lanes: 1 }),
+            _ => self.s.types.intern(Type::Mask { lanes: 1, scalable: false }),
         };
         self.bool_ty = Some(t);
         t
@@ -791,7 +795,22 @@ impl<'a> Desugarer<'a> {
                 if t.kind(name) == K::Name && self.ident(name) == Some(self.s.common.wildcard) {
                     return Ok(self.node(Kind::Unit, unit, n));
                 }
-                Err(self.not_yet(n, "a local constant"))
+                let value = t.child(n, 3);
+                if t.kind(value) == K::None {
+                    return Ok(self.node(Kind::Unit, unit, n));
+                }
+                let ty = self.side.ty(n).ok_or_else(|| self.not_yet(n, "a local constant of no type"))?;
+                if t.kind(name) == K::Name
+                    && let Some(id) = self.ident(name)
+                {
+                    self.local_consts.push((id, value, ty));
+                }
+                if ty == self.s.types.type_type() {
+                    return Ok(self.node(Kind::Unit, unit, n));
+                }
+                let v = self.expr(value)?;
+                let local = self.local(n, ty);
+                Ok(self.node(Kind::Let { local, value: v }, unit, n))
             }
             K::Discard => self.expr(t.child(n, 0)),
             K::Return => {

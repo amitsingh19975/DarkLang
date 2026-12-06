@@ -622,6 +622,11 @@ no call names a function that was removed for the target.
 - **`aos-to-soa`**: transposes non-escaping local `memref.alloc`/`memref.alloca` and stack `llvm.alloca` arrays of `struct<reorder, ...>` (never `@repr(c)` or `packed`) into parallel per-field contiguous SoA arrays, dropping write-only cold fields to eliminate wasted cache traffic and unlock contiguous SIMD loads.
 - **`shaped-schedule`**: fuses producer-consumer `affine.for` nests (`affine-loop-fusion`), promotes fused temporary buffers to registers (`affine-scalrep`) and deletes dead intermediate `memref.alloc`s, then selects a cost-driven schedule: 1D CPU SIMD vectorization (`vector.load`/`vector.store`), 2D+ CPU loop interchange + cache tiling (`step 32`), or `gpu.launch` kernel dispatch on GPU targets / `schedule = "gpu"` functions.
 
+## Scalable Vector Lowering (`lower-scalable-vectors`, `flatten-scalable-aggregates`)
+
+- **`lower-scalable-vectors`**: runs early in `OPT`, `OPT_SPECULATE`, `FOR_MLIR`, and `FOR_MLIR_LIBRARY`. On fixed-SIMD targets (ARM64 NEON, x86-64 SSE2/AVX2/AVX-512, Wasm SIMD128, scalar targets), it specializes every `vector<[N]xT>` to `vector<(N * k)xT>` and rewrites `vector.vscale` / `llvm.intr.vscale` to constant `k` (`1` for 128-bit, `2` for 256-bit AVX2, `4` for 512-bit AVX-512) before downstream optimization passes run. On targets with native scalable SIMD (ARM SVE/SVE2, RISC-V RVV, or native hosts with `vscale() > 1`), scalable vectors are preserved verbatim.
+- **`flatten-scalable-aggregates`**: selective mode of `flatten-aggregates` that dissolves only structs containing scalable vectors (such as `Option(Simd(T))`, `(Simd(T), Simd(T))`, or register-only local structs) into leaf SSA values across calls, returns, and block arguments so LLVM never sees a heterogeneous struct containing `<vscale x N x T>`.
+
 ## Putting it together
 
 ```text

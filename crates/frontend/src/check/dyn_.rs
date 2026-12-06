@@ -28,7 +28,7 @@ impl<'a> Checker<'a> {
 
     /// `Ptr(u8)` (or raw `Type::Ptr { pointee: u8 }` if `Ptr` isn't bound).
     fn ptr_u8_ty(&self) -> TypeId {
-        let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false });
+        let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false, scalable: false });
         match self.s.well_known.ptr {
             Some(e) => self.s.types.intern(Type::Nominal {
                 entity: e,

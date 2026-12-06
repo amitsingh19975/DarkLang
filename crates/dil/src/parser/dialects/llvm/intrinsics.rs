@@ -120,8 +120,13 @@ fn lower(rw: &mut Rw, op: OpId, name: &str) -> Option<()> {
         }
         "vscale" => {
             let ty = result_ty(rw, op)?;
-            let one = int_c(rw, op, 1, ty);
-            rw.replace(op, &[one])
+            let idx_ty = index_ty(rw);
+            let vs = made(rw, op, OpSpec::new("vector.vscale").result(idx_ty));
+            if ty == idx_ty {
+                rw.replace(op, &[vs])
+            } else {
+                rw.replace_with(op, OpSpec::new("arith.index_cast").operand(vs).result(ty))
+            }
         }
         "stacksave" => {
             let ty = result_ty(rw, op)?;
@@ -217,13 +222,20 @@ fn lower(rw: &mut Rw, op: OpId, name: &str) -> Option<()> {
         }
         "stepvector" => {
             let ty = result_ty(rw, op)?;
-            let n = lanes_of(rw, ty)?;
-            let mut acc = int_c(rw, op, 0, ty);
-            for i in 0..n {
-                let value = int_c(rw, op, i as i128, elem_of(rw, ty));
-                acc = insert(rw, op, value, acc, i, ty);
+            let dims = match rw.ctx().get_type(ty.base())?.clone() {
+                Type::Vector { dims, .. } => dims,
+                _ => return None,
+            };
+            let idx_vec = rw.ctx().intern_type(Type::Vector {
+                elem: index_ty(rw),
+                dims,
+            });
+            let step = made(rw, op, OpSpec::new("vector.step").result(idx_vec));
+            if ty == idx_vec {
+                rw.replace(op, &[step])
+            } else {
+                rw.replace_with(op, OpSpec::new("arith.index_cast").operand(step).result(ty))
             }
-            rw.replace(op, &[acc])
         }
         "get.active.lane.mask" => {
             let [base, n] = rw.operands::<2>(op)?;

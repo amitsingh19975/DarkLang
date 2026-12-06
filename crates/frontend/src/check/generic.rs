@@ -142,10 +142,17 @@ impl<'a> Checker<'a> {
                     other => Ok(other),
                 };
             }
+            K::Binary if tree.token(w).is_some_and(|at| tokens.get_identifier(at) == self.s.common.or_or) => {
+                return match self.where_holds(folder, env, tree.child(w, 0))? {
+                    Ok(true) => Ok(Ok(true)),
+                    Ok(false) => self.where_holds(folder, env, tree.child(w, 1)),
+                    other => Ok(other),
+                };
+            }
             K::Call => {
                 let callee = tree.child(w, 0);
-                let args: SmallVec<[NodeId; 2]> = tree.nodes(w).skip(1).collect();
-                if tree.kind(callee) == K::Name && args.len() == 1 {
+                let args: SmallVec<[NodeId; 4]> = tree.nodes(w).skip(1).collect();
+                if tree.kind(callee) == K::Name && !args.is_empty() {
                     let id = tokens.get_identifier(tree.token(callee).expect("a name"));
                     let tr = if let Some(ids) = self.caches.lookups.get(&(file, id)) {
                         (ids.len() == 1 && crate::types::traits::is_trait(self.s.entities.get(ids[0]).kind))
@@ -168,9 +175,22 @@ impl<'a> Checker<'a> {
                             Ok(t) => t,
                             Err(e) => return Ok(Err(e)),
                         };
-                        return Ok(match self.satisfies(tr, t)? {
+                        let mut trait_args: SmallVec<[CtValue; 2]> = SmallVec::new();
+                        for &a in &args[1..] {
+                            match folder.fold(env, a) {
+                                Ok(v) => trait_args.push(v),
+                                Err(e) => return Ok(Err(e)),
+                            }
+                        }
+                        if trait_args.is_empty() {
+                            return Ok(match self.satisfies(tr, t)? {
+                                Some(b) => Ok(b),
+                                None if self.has_fact(tr, t)? => Ok(true),
+                                None => Err(Stop::Generic),
+                            });
+                        }
+                        return Ok(match self.satisfies_args(tr, t, &trait_args)? {
                             Some(b) => Ok(b),
-                            None if self.has_fact(tr, t)? => Ok(true),
                             None => Err(Stop::Generic),
                         });
                     }
@@ -178,11 +198,38 @@ impl<'a> Checker<'a> {
             }
             _ => {}
         }
-        Ok(match folder.fold(env, w) {
+        let prev_cs = folder.call_site_file;
+        folder.call_site_file = Some(self.walk.file);
+        let folded = folder.fold(env, w);
+        folder.call_site_file = prev_cs;
+        Ok(match folded {
             Ok(CtValue::Bool(b)) => Ok(b),
             Ok(_) => Ok(false),
             Err(e) => Err(e),
         })
+    }
+
+    /// Whether the type `t` satisfies the trait `tr` with `trait_args` (section 20). None when `t` or any
+    /// trait argument is open (a binder of a generic body).
+    pub(super) fn satisfies_args(&mut self, tr: EntityId, t: TypeId, trait_args: &[CtValue]) -> Result<Option<bool>, Visit> {
+        if trait_args.is_empty() {
+            return self.satisfies(tr, t);
+        }
+        if self.is_open(t)
+            || trait_args.iter().any(|v| match v {
+                CtValue::Type(ty) => self.is_open(*ty),
+                CtValue::Param { .. } => true,
+                _ => false,
+            })
+        {
+            return Ok(None);
+        }
+        let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+        match crate::types::traits::satisfies_trait_args(&mut folder, self.walk.file, tr, trait_args, t) {
+            Ok(b) => Ok(Some(b)),
+            Err(Stop::Wait(k)) => Err(Visit::Wait(k)),
+            Err(_) => Ok(Some(false)),
+        }
     }
 
     /// Whether the type `t` satisfies the trait `tr` structurally (section 20): it has a member of each name the trait (and

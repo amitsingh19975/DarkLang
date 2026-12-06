@@ -29,34 +29,47 @@ use crate::parser::{
 };
 
 #[derive(Clone, Copy, Default)]
-pub struct FlattenAggregatesPass;
+pub struct FlattenAggregatesPass {
+    /// When true, only structs containing scalable vectors (`VecDim::Scalable`) are flattened.
+    pub scalable_only: bool,
+}
 
-/// The scalars a value of type `ty` is passed as: the leaves of nested structs, in order.
-fn leaves(ctx: &Context, ty: TypeId, out: &mut Vec<TypeId>) {
-    match ctx.get_type(ty.base()) {
-        Some(Type::Struct { fields, .. }) => {
-            let fields = fields.clone();
-            for f in &fields {
-                leaves(ctx, f.ty, out);
-            }
-        }
-        _ => out.push(ty),
+impl FlattenAggregatesPass {
+    /// Flattens only structs that contain scalable vectors (leaving sized structs untouched).
+    pub const fn scalable_only() -> Self {
+        Self { scalable_only: true }
     }
 }
 
+/// The scalars a value of type `ty` is passed as: the leaves of nested structs, in order.
+fn leaves(ctx: &Context, ty: TypeId, scalable_only: bool, out: &mut Vec<TypeId>) {
+    if splits(ctx, ty, scalable_only) {
+        if let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()).cloned() {
+            for f in &fields {
+                leaves(ctx, f.ty, scalable_only, out);
+            }
+            return;
+        }
+    }
+    out.push(ty);
+}
+
 /// Whether `ty` is a struct, which is passed as its leaves.
-fn splits(ctx: &Context, ty: TypeId) -> bool {
-    matches!(ctx.get_type(ty.base()), Some(Type::Struct { .. }))
+fn splits(ctx: &Context, ty: TypeId, scalable_only: bool) -> bool {
+    if !matches!(ctx.get_type(ty.base()), Some(Type::Struct { .. })) {
+        return false;
+    }
+    !scalable_only || super::lower_scalable_vectors::has_scalable(ctx, ty)
 }
 
 /// What each type of a list is passed as.
-fn flat(ctx: &Context, types: &[TypeId]) -> Vec<Vec<TypeId>> {
+fn flat(ctx: &Context, types: &[TypeId], scalable_only: bool) -> Vec<Vec<TypeId>> {
     types
         .iter()
         .map(|&t| {
             let mut out = Vec::new();
-            if splits(ctx, t) {
-                leaves(ctx, t, &mut out);
+            if splits(ctx, t, scalable_only) {
+                leaves(ctx, t, scalable_only, &mut out);
                 out
             } else {
                 vec![t]
@@ -71,10 +84,11 @@ fn explode(
     ctx: &Context,
     anchor: OpId,
     value: ValueId,
+    scalable_only: bool,
     out: &mut Vec<ValueId>,
 ) {
     let ty = ed.module().value(value).ty;
-    if !splits(ctx, ty) {
+    if !splits(ctx, ty, scalable_only) {
         out.push(value);
         return;
     }
@@ -91,7 +105,7 @@ fn explode(
         .map(|(v, _)| *v)
         .collect();
     for part in parts {
-        explode(ed, ctx, anchor, part, out);
+        explode(ed, ctx, anchor, part, scalable_only, out);
     }
 }
 
@@ -101,9 +115,10 @@ fn rebuild(
     ctx: &Context,
     anchor: OpId,
     ty: TypeId,
+    scalable_only: bool,
     from: &mut std::vec::IntoIter<ValueId>,
 ) -> Option<ValueId> {
-    if !splits(ctx, ty) {
+    if !splits(ctx, ty, scalable_only) {
         return from.next();
     }
     let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()).cloned() else {
@@ -111,7 +126,7 @@ fn rebuild(
     };
     let mut parts = Vec::new();
     for f in &fields {
-        parts.push(rebuild(ed, ctx, anchor, f.ty, from)?);
+        parts.push(rebuild(ed, ctx, anchor, f.ty, scalable_only, from)?);
     }
     let made = ed.create_op_before(ctx, anchor, "struct.make", &parts, &[ty], &[]);
     Some(ed.module().op(made).results[0].0)
@@ -162,7 +177,11 @@ fn spread(ctx: &Context, module: &Module, f: OpId, key: &str, counts: &[usize]) 
 
 impl Pass for FlattenAggregatesPass {
     fn name(&self) -> &'static str {
-        "flatten-aggregates"
+        if self.scalable_only {
+            "flatten-scalable-aggregates"
+        } else {
+            "flatten-aggregates"
+        }
     }
 
     fn effect(&self) -> Effect {
@@ -170,6 +189,21 @@ impl Pass for FlattenAggregatesPass {
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        let scalable_only = self.scalable_only;
+        if scalable_only {
+            let (module, ctx) = (cx.module(), cx.ctx());
+            let has_any = module
+                .values
+                .iter()
+                .any(|(_, v)| splits(ctx, v.ty, true))
+                || module
+                    .regions
+                    .iter()
+                    .any(|(_, r)| r.params.iter().any(|p| splits(ctx, p.ty, true)));
+            if !has_any {
+                return Ok(());
+            }
+        }
         let ctx = cx.ctx_shared();
         let (func, call, ret, generics) = {
             let m = cx.module();
@@ -196,13 +230,13 @@ impl Pass for FlattenAggregatesPass {
                 if generic {
                     continue;
                 }
-                let (params, results) = (flat(ctx, &old.inputs), flat(ctx, &old.outputs));
+                let (params, results) = (flat(ctx, &old.inputs, scalable_only), flat(ctx, &old.outputs, scalable_only));
                 if params.iter().chain(&results).all(|l| l.len() == 1)
                     && old
                         .inputs
                         .iter()
                         .chain(&old.outputs)
-                        .all(|t| !splits(ctx, *t))
+                        .all(|t| !splits(ctx, *t, scalable_only))
                 {
                     continue;
                 }
@@ -287,8 +321,8 @@ impl Pass for FlattenAggregatesPass {
             for (i, old) in old_args.iter().enumerate() {
                 let Some(parts) = fresh.get(i) else { continue };
                 let ty = ed.module().value(*old).ty;
-                let value = if splits(ctx, ty) {
-                    rebuild(&mut ed, ctx, anchor, ty, &mut parts.clone().into_iter())
+                let value = if splits(ctx, ty, scalable_only) {
+                    rebuild(&mut ed, ctx, anchor, ty, scalable_only, &mut parts.clone().into_iter())
                 } else {
                     // passed on as it was: it keeps its name
                     if let Some(&only) = parts.first() {
@@ -317,7 +351,7 @@ impl Pass for FlattenAggregatesPass {
                     ed.module().op(r).operands.iter().map(|u| u.value).collect();
                 let mut flat_ops = Vec::new();
                 for v in operands {
-                    explode(&mut ed, ctx, r, v, &mut flat_ops);
+                    explode(&mut ed, ctx, r, v, scalable_only, &mut flat_ops);
                 }
                 ed.set_operands(r, &flat_ops);
             }
@@ -358,7 +392,7 @@ impl Pass for FlattenAggregatesPass {
             }
             let mut flat_ops = Vec::new();
             for v in operands {
-                explode(&mut ed, ctx, c, v, &mut flat_ops);
+                explode(&mut ed, ctx, c, v, scalable_only, &mut flat_ops);
             }
             let outputs: Vec<TypeId> = plan.results.iter().flatten().copied().collect();
             let attrs: Vec<(String, AttrId)> = match ctx.get_attr(ed.module().op(c).attrs) {
@@ -379,7 +413,7 @@ impl Pass for FlattenAggregatesPass {
                 .collect();
             let mut parts = parts.into_iter();
             for (old, ty) in old_results.iter().zip(&plan.old.outputs) {
-                if let Some(v) = rebuild(&mut ed, ctx, c, *ty, &mut parts) {
+                if let Some(v) = rebuild(&mut ed, ctx, c, *ty, scalable_only, &mut parts) {
                     ed.replace_all_uses(*old, v);
                 }
             }
@@ -407,11 +441,14 @@ impl Pass for FlattenAggregatesPass {
         let mut seen: AHashSet<BlockId> = AHashSet::new();
         for b in blocks {
             if seen.insert(b) {
-                flatten_block_args(&mut ed, ctx, b);
+                flatten_block_args(&mut ed, ctx, b, scalable_only);
             }
         }
 
         // 5. a struct read or written in memory is read or written a field at a time
+        if scalable_only {
+            return Ok(());
+        }
         let (load, store) = (
             ed.module().intern_string("llvm.load"),
             ed.module().intern_string("llvm.store"),
@@ -428,7 +465,7 @@ impl Pass for FlattenAggregatesPass {
                 } else {
                     None
                 };
-                ty.is_some_and(|t| splits(ctx, t))
+                ty.is_some_and(|t| splits(ctx, t, false))
             })
             .collect();
         while let Some(op) = work.pop() {
@@ -441,7 +478,7 @@ impl Pass for FlattenAggregatesPass {
 }
 
 /// Every struct argument of the non-entry block `b` is replaced by one argument for each leaf.
-fn flatten_block_args(ed: &mut Editor<'_>, ctx: &Context, b: BlockId) {
+fn flatten_block_args(ed: &mut Editor<'_>, ctx: &Context, b: BlockId, scalable_only: bool) {
     let region = ed.module().block(b).parent;
     // the branches into the block
     let mut branches: Vec<(OpId, usize)> = Vec::new();
@@ -463,21 +500,21 @@ fn flatten_block_args(ed: &mut Editor<'_>, ctx: &Context, b: BlockId) {
         index -= 1;
         let arg = ed.module().block(b).args[index];
         let ty = ed.module().value(arg).ty;
-        if !splits(ctx, ty) {
+        if !splits(ctx, ty, scalable_only) {
             continue;
         }
         let mut tys = Vec::new();
-        leaves(ctx, ty, &mut tys);
+        leaves(ctx, ty, scalable_only, &mut tys);
         let new_args: Vec<ValueId> = tys.iter().map(|&t| ed.add_block_arg(b, t)).collect();
         for &(branch, succ) in &branches {
             let incoming = ed.module().op(branch).successors[succ].args[index].value;
             let mut parts = Vec::new();
-            explode(ed, ctx, branch, incoming, &mut parts);
+            explode(ed, ctx, branch, incoming, scalable_only, &mut parts);
             for p in parts {
                 ed.append_successor_arg(branch, succ, p);
             }
         }
-        if let Some(v) = rebuild(ed, ctx, anchor, ty, &mut new_args.into_iter()) {
+        if let Some(v) = rebuild(ed, ctx, anchor, ty, scalable_only, &mut new_args.into_iter()) {
             ed.replace_all_uses(arg, v);
         }
         ed.remove_block_arg(b, index, &branches);
@@ -596,7 +633,7 @@ fn split_access(ed: &mut Editor<'_>, ctx: &Context, op: OpId) -> Option<Vec<OpId
                 } else {
                     m.value(m.op(o).results[0].0).ty
                 };
-                splits(ctx, t)
+                splits(ctx, t, false)
             })
             .collect(),
     )

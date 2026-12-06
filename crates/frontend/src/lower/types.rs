@@ -467,6 +467,8 @@ impl<'a> FnCx<'a> {
                 env.bind(p.name, CtValue::Typed(pt));
             } else if let Some(Some(t)) = self.inst.binders.get(i) {
                 env.bind(p.name, CtValue::Type(*t));
+            } else if let Some((_, v)) = self.inst.const_binders.iter().find(|&&(idx, _)| idx == i as u16) {
+                env.bind_typed(p.name, v.clone(), pt);
             }
             if let Some(crate::types::header::Variadic::Inferred { count_name: Some(count_name), count_binder, .. }) = p.variadic
                 && let Some((_, v)) = self.inst.const_binders.iter().find(|&&(idx, _)| idx == count_binder)
@@ -535,7 +537,34 @@ impl<'a> FnCx<'a> {
         folder.fold(&env, n).map_err(|_| self.not_yet(n, "a compile-time value its instance can't fold"))
     }
 
-    /// What a folded expression of the body sees: the parameters (types, the instance's binders), the extension's.
+    /// Like [`Self::fold_value`], recording any unreached stage dependency in `lw.need` so lowering retries once ready.
+    pub(super) fn fold_value_or_wait(&self, lw: &mut Lowerer, n: NodeId) -> Result<CtValue, String> {
+        self.fold_value_expected_or_wait(lw, n, None)
+    }
+
+    /// Like [`Self::fold_value_or_wait`], passing an optional expected type (e.g. for implicit enum arguments `.a`, `.b(x)`).
+    pub(super) fn fold_value_expected_or_wait(
+        &self,
+        lw: &mut Lowerer,
+        n: NodeId,
+        expected: Option<TypeId>,
+    ) -> Result<CtValue, String> {
+        let env = self.fold_env();
+        let mut folder = Folder::new(self.s, self.stages);
+        match folder.fold_expected(&env, n, expected) {
+            Ok(v) => Ok(v),
+            Err(crate::comptime::fold::Stop::Wait(key)) => {
+                if !lw.need.contains(&key) {
+                    lw.need.push(key);
+                }
+                Err(format!("waits on {key:?}"))
+            }
+            Err(_) => Err(self.not_yet(n, "a compile-time value its instance can't fold")),
+        }
+    }
+
+    /// What a folded expression of the body sees: the parameters (types, the instance's binders), the extension's,
+    /// and any local compile-time constants declared in this body.
     fn fold_env(&self) -> Env {
         let mut env = Env::new(self.file);
         for (i, p) in self.h.params.iter().enumerate() {
@@ -545,6 +574,8 @@ impl<'a> FnCx<'a> {
                 _ => {
                     if let Some(Some(t)) = self.inst.binders.get(i) {
                         env.bind(p.name, CtValue::Type(*t));
+                    } else if let Some((_, v)) = self.inst.const_binders.iter().find(|&&(idx, _)| idx == i as u16) {
+                        env.bind_typed(p.name, v.clone(), pt);
                     }
                 }
             }
@@ -572,6 +603,18 @@ impl<'a> FnCx<'a> {
             let idx = (crate::types::header::NESTED_BINDERS + k as u16) as usize;
             if let Some(Some(t)) = self.inst.binders.get(idx) {
                 env.bind(b, CtValue::Type(*t));
+            }
+        }
+        for &(cname, cnode, cty) in &self.core.local_consts {
+            let concrete_ty = self.concrete(cty);
+            let mut folder = Folder::new(self.s, self.stages);
+            let expected = (concrete_ty != self.s.types.type_type()).then_some(concrete_ty);
+            if let Ok(v) = folder.fold_expected(&env, cnode, expected) {
+                if concrete_ty == self.s.types.type_type() {
+                    env.bind(cname, v);
+                } else {
+                    env.bind_typed(cname, v, concrete_ty);
+                }
             }
         }
         env

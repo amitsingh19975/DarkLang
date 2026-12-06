@@ -471,3 +471,15 @@ fn constrained_conversions() {
 }");
     assert_eq!(r, Ok(Value::Float(2.5)));
 }
+
+#[test]
+fn packed_mask_bitcast_round_trip() {
+    let r = run("func.func @run() -> i64 {
+  %bits = arith.constant 42405 : i16
+  %m = llvm.bitcast %bits : i16 to vector<16xi1>
+  %back = llvm.bitcast %m : vector<16xi1> to i16
+  %ext = arith.extui %back : i16 to i64
+  func.return %ext : i64
+}");
+    assert_eq!(r, Ok(Value::Int(42405)));
+}

@@ -30,6 +30,7 @@ use dark_lang_diagnostics::annotated_string::AnnotatedString;
 use dark_lang_diagnostics::basic::DiagnosticBuilder;
 use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
 use dark_lang_diagnostics::consumer::{Consumer, ErrorTrackingConsumer};
+use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::Diag;
 use dark_lang_diagnostics::errors::diganostic_error::{
@@ -712,7 +713,9 @@ impl<'t> Parser<'t> {
     // MARK: Reports and recovery
 
     pub(super) fn report(&mut self, at: usize, diag: Diag) {
-        self.report_with(at, diag, |b| b);
+        let at_tok = self.tok(at.min(self.t.size() - 1));
+        let label = diag.message.clone();
+        self.report_with(at, diag, |b| b.found_at_loc(at_tok, label));
     }
 
     /// The one funnel for reports (one per statement); `enrich` adds labels and help, as the IR parser's `report`.
@@ -738,13 +741,15 @@ impl<'t> Parser<'t> {
         let forms = self.forms;
         let spelled = forms.at(cx.form).spelling();
         let kw = self.tok(cx.kw);
+        let at_tok = self.tok(self.pos.min(self.t.size() - 1));
         let note = AnnotatedString::builder()
             .plain("in this ")
             .code(spelled.clone())
             .build();
         let help = forms.help(cx.form, Some(item));
+        let found_label = diag_msg!("expected " expected(what) ", found " found(&found));
         self.report_with(self.pos, FormMismatch::diag(&spelled, what, &found), |b| {
-            b.note_at_loc(kw, note).help(help)
+            b.found_at_loc(at_tok, found_label).note_at_loc(kw, note).help(help)
         });
     }
 
@@ -758,7 +763,11 @@ impl<'t> Parser<'t> {
 
     pub(super) fn expected(&mut self, what: &str) {
         let found = self.found();
-        self.report(self.pos, ExpectedToken::diag(what, &found));
+        let at_tok = self.tok(self.pos.min(self.t.size() - 1));
+        let label = diag_msg!("expected " expected(what) " here, found " found(&found));
+        self.report_with(self.pos, ExpectedToken::diag(what, &found), |b| {
+            b.found_at_loc(at_tok, label)
+        });
     }
 
     /// Takes the tokens up to `to` into an `Error` node.

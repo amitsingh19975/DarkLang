@@ -379,7 +379,7 @@ pub fn infer_effects(
                         }
                     }
                     "memref.load" | "affine.load" | "vector.load" | "vector.maskedload"
-                    | "vector.transfer_read" => {
+                    | "vector.transfer_read" | "vector.gather" | "vector.expandload" => {
                         if let Some(u) = d.operands.first() {
                             match mem_origin(module, entry_blk, u.value) {
                                 MemOrigin::LocalStack => {}
@@ -740,7 +740,7 @@ fn allowed(
     let first = data.operands.first().map(|u| u.value);
     match name {
         "memref.load" | "affine.load" | "vector.load" | "vector.maskedload"
-        | "vector.transfer_read" | "memref.dim" | "memref.cast" | "memref.subview"
+        | "vector.transfer_read" | "vector.gather" | "vector.expandload" | "memref.dim" | "memref.cast" | "memref.subview"
         | "memref.view" | "memref.leak" | "memref.alloc" | "memref.alloca" | "memref.from_ptr"
         | "memref.as_ptr" | "llvm.alloca" | "llvm.getelementptr" => true,
         // what it writes must be its own
