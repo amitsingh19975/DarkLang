@@ -185,7 +185,7 @@ struct SymbolMap {
 }
 
 impl SymbolMap {
-    fn build(s: &Session, lw: &Lowerer, files: &[FileId]) -> Self {
+    fn build(s: &Session, lw: &Lowerer, files: &[FileId], facts: HashMap<String, String>) -> Self {
         let ids = s.stores.identifiers();
         let file_set: HashSet<FileId> = files.iter().copied().collect();
         let mut by_name: HashMap<String, Vec<LoweredFn>> = HashMap::new();
@@ -224,7 +224,6 @@ impl SymbolMap {
             }
             declared_plain.entry(name_str).or_insert(e);
         }
-        let facts = collect_facts(s, files);
         Self { by_name, declared_plain, facts }
     }
 
@@ -714,12 +713,23 @@ pub(super) fn demand_rhs_callees(s: &Session, lw: &mut Lowerer) -> Result<bool, 
     if files.is_empty() {
         return Ok(false);
     }
-    let syms = SymbolMap::build(s, lw, &files);
+    let mut all_rewrites: Vec<(FileId, Vec<FileRewrite>)> = Vec::new();
+    for &file in &files {
+        let rws = file_rewrites(s, file);
+        if !rws.is_empty() {
+            all_rewrites.push((file, rws));
+        }
+    }
+    if all_rewrites.is_empty() {
+        return Ok(false);
+    }
+    let facts = collect_facts(s, &files);
+    let syms = SymbolMap::build(s, lw, &files, facts);
     let mut enqueued = false;
 
-    for &file in &files {
+    for (file, rws) in all_rewrites {
         let tree = s.sources.tree(file);
-        for frw in file_rewrites(s, file) {
+        for frw in rws {
             let vars = rewrite_params(s, file, frw.node);
             let clauses: Vec<NodeId> = tree.nodes(frw.node).skip(3).collect();
             for cl in clauses {
@@ -924,10 +934,20 @@ pub(super) fn emit_rewrites(s: &Session, lw: &Lowerer, b: &mut Builder) {
     if files.is_empty() {
         return;
     }
-    let syms = SymbolMap::build(s, lw, &files);
+    let mut all_rewrites: Vec<(FileId, Vec<FileRewrite>)> = Vec::new();
+    for &file in &files {
+        let rws = file_rewrites(s, file);
+        if !rws.is_empty() {
+            all_rewrites.push((file, rws));
+        }
+    }
+    let facts = collect_facts(s, &files);
+    if all_rewrites.is_empty() && facts.is_empty() {
+        return;
+    }
 
     // 1. Emit `"rewrite.fact"` declarations (sorted for determinism).
-    let mut fact_list: Vec<(&String, &String)> = syms.facts.iter().collect();
+    let mut fact_list: Vec<(&String, &String)> = facts.iter().collect();
     fact_list.sort_by_key(|(k, _)| *k);
     for (name, join) in fact_list {
         b.op("rewrite.fact")
@@ -935,14 +955,19 @@ pub(super) fn emit_rewrites(s: &Session, lw: &Lowerer, b: &mut Builder) {
             .attr("join", Attr::str(join.as_str()))
             .build();
     }
+    if all_rewrites.is_empty() {
+        return;
+    }
+
+    let syms = SymbolMap::build(s, lw, &files, facts);
 
     // 2. Emit specialized `"rewrite.rule"` clauses for every `K::Rewrite` in touched files.
     let mut rule_idx = 0usize;
     let mut emitted: HashSet<(String, String, Option<String>)> = HashSet::new();
 
-    for &file in &files {
+    for (file, rws) in all_rewrites {
         let tree = s.sources.tree(file);
-        for frw in file_rewrites(s, file) {
+        for frw in rws {
             let vars = rewrite_params(s, file, frw.node);
             for cl in tree.nodes(frw.node).skip(3) {
                 if tree.kind(cl) != K::RewriteClause {

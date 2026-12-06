@@ -62,6 +62,7 @@ pub(super) fn add_patterns(patterns: &mut PatternSet) {
     patterns
         .on("func.func")
         .named("function-target")
+        .filter(|m, op| target_attribute(m.module, m.ctx, op).is_some())
         .run(|rw, op| {
             let dict = target_attribute(rw.module(), rw.ctx(), op)?;
             // a function that does not apply to this target is gone before anything looks at its body

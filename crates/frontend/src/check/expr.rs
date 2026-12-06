@@ -659,6 +659,9 @@ impl<'a> Checker<'a> {
         if concrete == expected || self.is_open(expected) || self.is_open(concrete) {
             return false;
         }
+        if let Some(views) = self.caches.view_coercions.get(&(self.walk.file, concrete, mutable)) {
+            return views.iter().any(|&(target, _)| target == expected);
+        }
         let mut folder = Folder::new(self.s, self.stages);
         match crate::types::traits::view_coercions_of(&mut folder, self.walk.file, concrete, mutable) {
             Ok(views) => views.iter().any(|&(target, _)| target == expected),
@@ -666,18 +669,33 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Ensures any `View` / `ViewMut` extension headers matching `ty` are ready before overload matching.
-    pub(super) fn prewarm_view_headers(&self, ty: TypeId) -> Result<(), Visit> {
-        if self.is_open(ty) || ty == self.s.types.error() || ty == self.s.types.never() || ty == self.s.types.type_type() {
+    /// Ensures any `View` / `ViewMut` extension headers matching `ty` are ready and cached before overload matching.
+    pub(super) fn prewarm_view_headers(&mut self, ty: TypeId, mutable: bool) -> Result<(), Visit> {
+        if self.s.well_known.view.is_none()
+            || (mutable && self.s.well_known.view_mut.is_none())
+            || self.is_open(ty)
+            || ty == self.s.types.error()
+            || ty == self.s.types.never()
+            || ty == self.s.types.type_type()
+        {
             return Ok(());
         }
-        let mut folder = Folder::new(self.s, self.stages);
-        for mutable in [false, true] {
-            if let Err(Stop::Wait(k)) = crate::types::traits::view_coercions_of(&mut folder, self.walk.file, ty, mutable) {
-                return Err(Visit::Wait(k));
-            }
+        let key = (self.walk.file, ty, mutable);
+        if self.caches.view_coercions.contains_key(&key) {
+            return Ok(());
         }
-        Ok(())
+        let res = {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            crate::types::traits::view_coercions_of(&mut folder, self.walk.file, ty, mutable)
+        };
+        match res {
+            Ok(views) => {
+                self.caches.view_coercions.insert(key, views);
+                Ok(())
+            }
+            Err(Stop::Wait(k)) => Err(Visit::Wait(k)),
+            Err(_) => Ok(()),
+        }
     }
 
     /// Attempts to coerce `concrete` at CST node `record_at` to `expected` via `View(expected)` / `ViewMut(expected)`.
@@ -691,15 +709,25 @@ impl<'a> Checker<'a> {
         if concrete == expected || self.is_open(expected) || self.is_open(concrete) {
             return Ok(false);
         }
-        let views = {
-            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
-            match crate::types::traits::view_coercions_of(&mut folder, self.walk.file, concrete, mutable) {
-                Ok(v) => v,
+        let key = (self.walk.file, concrete, mutable);
+        let method = if let Some(views) = self.caches.view_coercions.get(&key) {
+            views.iter().find(|&&(target, _)| target == expected).map(|&(_, m)| m)
+        } else {
+            let res = {
+                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                crate::types::traits::view_coercions_of(&mut folder, self.walk.file, concrete, mutable)
+            };
+            match res {
+                Ok(views) => {
+                    let m = views.iter().find(|&&(target, _)| target == expected).map(|&(_, m)| m);
+                    self.caches.view_coercions.insert(key, views);
+                    m
+                }
                 Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
                 Err(_) => return Ok(false),
             }
         };
-        let Some(&(_, method)) = views.iter().find(|&&(target, _)| target == expected) else {
+        let Some(method) = method else {
             return Ok(false);
         };
         self.header(method)?;

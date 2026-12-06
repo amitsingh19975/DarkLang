@@ -150,26 +150,162 @@ impl Words {
     }
 }
 
+/// Process-wide content + [`Forms`]-keyed parsed CST template (error/warning-free files only).
+struct ParsedTemplate {
+    source: Arc<dark_lang_common::lexer::source_manager::SourceManager>,
+    cst: dark_lang_common::cst::Cst<K>,
+    scopes: Vec<Scope>,
+    decls: Vec<LocalDecl>,
+    decl_names: Vec<Box<str>>,
+    prev_in_scope: Vec<u32>,
+    ir: Vec<(NodeId, dark_lang_dil::parser::cst::Cst)>,
+    ir_op_names: Vec<Vec<Box<str>>>,
+    has_run: bool,
+}
+
+struct ParseCountConsumer {
+    inner: Arc<dyn Consumer>,
+    count: std::sync::atomic::AtomicUsize,
+}
+
+impl Consumer for ParseCountConsumer {
+    fn consume(&self, d: dark_lang_diagnostics::basic::Diagnostic) -> std::io::Result<()> {
+        self.count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.consume(d)
+    }
+}
+
+fn instantiate_parsed(tpl: &ParsedTemplate, tokens: &Tokens, forms: Arc<Forms>) -> Tree {
+    let ids = tokens.value_store.identifiers();
+    let strs = tokens.value_store.string_literals();
+    let mut scopes = tpl.scopes.clone();
+    for sc in &mut scopes {
+        sc.bloom = 0;
+    }
+    let mut decls = tpl.decls.clone();
+    for (d, name) in decls.iter_mut().zip(&tpl.decl_names) {
+        let id = ids.intern(name.as_ref());
+        d.name = id;
+        scopes[d.scope as usize].bloom |= scope_bloom_bit(id);
+    }
+    let mut ir = tpl.ir.clone();
+    for ((_, ir_cst), op_names) in ir.iter_mut().zip(&tpl.ir_op_names) {
+        for (info, op_name) in ir_cst.extra.iter_mut().zip(op_names) {
+            let id = strs.intern(op_name.as_ref());
+            match &mut info.kind {
+                dark_lang_dil::parser::cst::node::OpKind::Known { name, .. }
+                | dark_lang_dil::parser::cst::node::OpKind::Unknown(name) => *name = id,
+            }
+        }
+    }
+    Tree {
+        cst: tpl.cst.clone(),
+        forms,
+        scopes,
+        decls,
+        prev_in_scope: tpl.prev_in_scope.clone(),
+        ir,
+        has_run: tpl.has_run,
+    }
+}
+
 /// Parses a lexed file into its tree. Errors are reported to `consumer`; the tree always comes back, with `Error` nodes
 /// where the source didn't fit. The flag says whether anything was reported.
 pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
+    static PARSE_CACHE: std::sync::OnceLock<
+        dark_lang_adt::map::ConcurrentMap<(usize, u64, u64), Arc<ParsedTemplate>>,
+    > = std::sync::OnceLock::new();
+
+    let text = tokens.source.source();
     let forms = cx.forms.clone();
+    let cache_key = if text.len() >= 128 {
+        let key = (
+            text.len(),
+            super::lex::content_hash(text.as_bytes()),
+            forms.fingerprint(),
+        );
+        let cache = PARSE_CACHE.get_or_init(dark_lang_adt::map::ConcurrentMap::default);
+        if let Some(entry) = cache.get(&key) {
+            let tpl = entry.value().clone();
+            drop(entry);
+            if Arc::ptr_eq(&tpl.source, &tokens.source) || tpl.source.source() == text {
+                return (instantiate_parsed(&tpl, tokens, forms), false);
+            }
+        }
+        (cache.len() < 512).then_some((cache, key))
+    } else {
+        None
+    };
+
+    let counter = cache_key.as_ref().map(|_| {
+        Arc::new(ParseCountConsumer {
+            inner: cx.consumer.clone(),
+            count: std::sync::atomic::AtomicUsize::new(0),
+        })
+    });
+    let mut cx = cx;
+    if let Some(ref c) = counter {
+        cx.consumer = c.clone();
+    }
     let mut p = Parser::new(tokens, cx);
     p.file();
     debug_assert!(p.open_scopes.is_empty(), "every scope opened closes");
     let had_errors = p.consumer.seen_error();
-    (
-        Tree {
-            cst: p.b.finish_tree(),
-            forms,
-            scopes: p.scopes,
-            decls: p.decls,
-            prev_in_scope: p.prev_in_scope,
-            ir: p.ir,
-            has_run: p.has_run,
-        },
-        had_errors,
-    )
+    let tree = Tree {
+        cst: p.b.finish_tree(),
+        forms,
+        scopes: p.scopes,
+        decls: p.decls,
+        prev_in_scope: p.prev_in_scope,
+        ir: p.ir,
+        has_run: p.has_run,
+    };
+    if let (Some((cache, key)), Some(c)) = (cache_key, counter)
+        && !had_errors
+        && c.count.load(std::sync::atomic::Ordering::Relaxed) == 0
+        && tree.ir.iter().all(|(_, ir_cst)| {
+            ir_cst.extra.iter().all(|info| {
+                !matches!(
+                    info.kind,
+                    dark_lang_dil::parser::cst::node::OpKind::Unknown(_)
+                )
+            })
+        })
+    {
+        let ids = tokens.value_store.identifiers();
+        let strs = tokens.value_store.string_literals();
+        let decl_names: Vec<Box<str>> = tree
+            .decls
+            .iter()
+            .map(|d| Box::from(ids.get(d.name)))
+            .collect();
+        let ir_op_names: Vec<Vec<Box<str>>> = tree
+            .ir
+            .iter()
+            .map(|(_, ir_cst)| {
+                ir_cst
+                    .extra
+                    .iter()
+                    .map(|info| Box::from(strs.get(info.kind.name())))
+                    .collect()
+            })
+            .collect();
+        cache.insert(
+            key,
+            Arc::new(ParsedTemplate {
+                source: tokens.source.clone(),
+                cst: tree.cst.clone(),
+                scopes: tree.scopes.clone(),
+                decls: tree.decls.clone(),
+                decl_names,
+                prev_in_scope: tree.prev_in_scope.clone(),
+                ir: tree.ir.clone(),
+                ir_op_names,
+                has_run: tree.has_run,
+            }),
+        );
+    }
+    (tree, had_errors)
 }
 
 /// What the parser works with besides the file's tokens: the session's grammar, forms and VM, and where errors go.

@@ -32,16 +32,40 @@ impl Pass for LoopRaisePass {
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        let while_name = cx.module().intern_string("scf.while");
+        let whiles: Vec<OpId> = {
+            let m = cx.module();
+            if !m.ops.iter().any(|(_, op)| op.name == while_name) {
+                cx.stat("raised", 0);
+                return Ok(());
+            }
+            ops_under(m, target)
+                .into_iter()
+                .filter(|&op| m.op(op).name == while_name)
+                .collect()
+        };
+        if whiles.is_empty() {
+            cx.stat("raised", 0);
+            return Ok(());
+        }
         let ctx = cx.ctx_shared();
         let mut ed = cx.edit()?;
         let mut raised = 0u64;
         loop {
-            let found = ops_under(ed.module(), target)
-                .into_iter()
-                .find_map(|op| match_counted_while(ed.module(), ctx, ed.uses(), op));
-            let Some(plan) = found else { break };
-            apply_raise(&mut ed, ctx, plan);
-            raised += 1;
+            let mut progress = false;
+            for &op in &whiles {
+                if !ed.module().ops.contains(op) || !ed.module().op(op).parent.is_valid() {
+                    continue;
+                }
+                if let Some(plan) = match_counted_while(ed.module(), ctx, ed.uses(), op) {
+                    apply_raise(&mut ed, ctx, plan);
+                    raised += 1;
+                    progress = true;
+                }
+            }
+            if !progress {
+                break;
+            }
         }
         drop(ed);
         cx.stat("raised", raised);

@@ -2,7 +2,7 @@
 // used yet.
 #![recursion_limit = "256"]
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use code_registry::DiagnosticCodeRegistry;
 use errors::diganostic_error::register_all_codes;
@@ -27,7 +27,10 @@ pub type Style = renderer::style::Style;
 pub type Color = renderer::style::Color;
 
 pub fn code_registry() -> Arc<DiagnosticCodeRegistry> {
-    let codes = Arc::new(DiagnosticCodeRegistry::new());
-    register_all_codes(&codes);
-    codes
+    static REGISTRY: OnceLock<Arc<DiagnosticCodeRegistry>> = OnceLock::new();
+    Arc::clone(REGISTRY.get_or_init(|| {
+        let codes = Arc::new(DiagnosticCodeRegistry::new());
+        register_all_codes(&codes);
+        codes
+    }))
 }

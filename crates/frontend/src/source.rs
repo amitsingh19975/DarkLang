@@ -20,6 +20,8 @@ pub struct SourceFile {
     pub tree: OnceLock<Tree>,
     /// Its names, set once by its `DeclareTask` (its `Declared` stage says they are there).
     pub scope: OnceLock<Scope>,
+    /// Cached transitive `visible_modules` closure once this file and all reachable scopes are declared.
+    pub(crate) visible_modules_cache: OnceLock<Box<[FileId]>>,
     /// What a scan of its tokens found, once they are lexed: whether it exports syntax, and its syntax imports.
     scan: OnceLock<Scan>,
 }
@@ -175,6 +177,7 @@ impl Sources {
             lexed: OnceLock::new(),
             tree: OnceLock::new(),
             scope: OnceLock::new(),
+            visible_modules_cache: OnceLock::new(),
             scan: OnceLock::new(),
         });
 

@@ -45,6 +45,9 @@ impl Pass for OwnershipVerifyPass {
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        if self.instances && cx.module().instances.is_empty() {
+            return Ok(());
+        }
         let (module, ctx) = (cx.module(), cx.ctx());
         // most programs name no mode: look in the arena before walking the tree
         let (func, alloc, alloca, global) = (

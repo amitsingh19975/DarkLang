@@ -210,7 +210,7 @@ impl ParallelDriver for Session {
     #[inline]
     fn min_chunk(&self, task: &AnyTask) -> usize {
         match task {
-            AnyTask::Lex(_) | AnyTask::Parse(_) | AnyTask::Declare(_) => 1,
+            AnyTask::Lex(_) | AnyTask::Parse(_) | AnyTask::Declare(_) => 4,
             AnyTask::Check(_) | AnyTask::Header(_) | AnyTask::Size(_) | AnyTask::Desugar(_) => 8,
             AnyTask::Run(_) => 1,
         }
@@ -327,7 +327,7 @@ impl ParallelDriver for Session {
                 }
             }
             if !missing.is_empty() {
-                let built: Vec<(FileId, Side)> = if missing.len() >= 2 {
+                let built: Vec<(FileId, Side)> = if missing.len() >= 16 {
                     missing.into_par_iter().map(|(f, len)| (f, Side::new(len))).collect()
                 } else {
                     missing.into_iter().map(|(f, len)| (f, Side::new(len))).collect()

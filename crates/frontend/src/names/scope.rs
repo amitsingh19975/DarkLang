@@ -287,24 +287,62 @@ fn try_expand_reexports(
     Ok(())
 }
 
+fn expand_reexports_tracked(
+    sources: &Sources,
+    module: FileId,
+    viewer: FileId,
+    out: &mut SmallVec<[FileId; 16]>,
+    complete: &mut bool,
+) {
+    if out.contains(&module) {
+        return;
+    }
+    out.push(module);
+    let Some(scope) = sources.get(module).scope.get() else {
+        *complete = false;
+        return;
+    };
+    let same_pkg = sources.get(module).package == sources.get(viewer).package;
+    for &(target, vis) in scope.reexport_globs() {
+        if vis_allows(vis, same_pkg) {
+            expand_reexports_tracked(sources, target, viewer, out, complete);
+        }
+    }
+}
+
 /// All modules visible from `from` for extension, trait, coercion, and method discovery:
 /// `from` itself, its direct globs and imported modules (each expanded transitively through `use.export`),
 /// and its automatic preludes (expanded transitively through `use.export`).
 pub fn visible_modules(sources: &Sources, from: FileId) -> SmallVec<[FileId; 16]> {
+    let sf = sources.get(from);
+    if let Some(cached) = sf.visible_modules_cache.get() {
+        return SmallVec::from_slice(cached);
+    }
     let mut out = SmallVec::new();
+    let mut complete = true;
     out.push(from);
-    if let Some(scope) = sources.get(from).scope.get() {
+    if let Some(scope) = sf.scope.get() {
         for &g in scope.globs() {
-            expand_reexports(sources, g, from, &mut out);
+            expand_reexports_tracked(sources, g, from, &mut out, &mut complete);
         }
         for &m in scope.imported_modules() {
-            expand_reexports(sources, m, from, &mut out);
+            expand_reexports_tracked(sources, m, from, &mut out, &mut complete);
         }
+        for &prelude in scope.preludes() {
+            expand_reexports_tracked(sources, prelude, from, &mut out, &mut complete);
+            if let Some(pscope) = sources.get(prelude).scope.get() {
+                for &m in pscope.globs().iter().chain(pscope.imported_modules().iter()) {
+                    expand_reexports_tracked(sources, m, from, &mut out, &mut complete);
+                }
+            } else {
+                complete = false;
+            }
+        }
+    } else {
+        complete = false;
     }
-    for m in prelude_modules(sources, from) {
-        if !out.contains(&m) {
-            out.push(m);
-        }
+    if complete {
+        let _ = sf.visible_modules_cache.set(out.as_slice().into());
     }
     out
 }

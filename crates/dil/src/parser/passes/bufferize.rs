@@ -75,32 +75,47 @@ impl Pass for BufferizePass {
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        // Single pre-scan over module ops to discover which high-level tensor/bufferization dialects are present.
+        let (mut has_dealloc, mut tosa_ops, mut shape_ops, mut has_buf_tensor, mut has_shard, mut has_pack, mut has_quant) =
+            (false, false, false, false, false, false, false);
+        {
+            let m = cx.module();
+            for (_, op) in m.ops.iter() {
+                let name = m.get_string(op.name);
+                if name == "bufferization.dealloc_tensor" {
+                    has_dealloc = true;
+                } else if matches!(name, "bufferization.to_tensor" | "bufferization.alloc_tensor") {
+                    has_buf_tensor = true;
+                } else if name.starts_with("tosa.") {
+                    tosa_ops = true;
+                } else if name.starts_with("shape.") {
+                    shape_ops = true;
+                } else if name.starts_with("shard.") {
+                    has_shard = true;
+                } else if matches!(name, "linalg.pack" | "linalg.unpack") {
+                    has_pack = true;
+                } else if name.starts_with("quant.") {
+                    has_quant = true;
+                }
+            }
+        }
         // a tensor is a value here, so freeing one is nothing
-        let dealloc = cx.module().intern_string("bufferization.dealloc_tensor");
-        if cx.module().ops.iter().any(|(_, op)| op.name == dealloc) {
+        if has_dealloc {
             let mut gone = PatternSet::new();
             gone.on("bufferization.dealloc_tensor").named("dealloc-tensor-is-nothing").run(|rw, op| rw.erase(op));
             apply_patterns_once(cx, target, gone)?;
         }
-        // `tosa` becomes `tensor.generate` before the tensors are buffers
-        let (tosa_ops, shape_ops) = {
-            let m = cx.module();
-            (
-                m.ops.iter().any(|(_, op)| m.get_string(op.name).starts_with("tosa.")),
-                m.ops.iter().any(|(_, op)| m.get_string(op.name).starts_with("shape.")),
-            )
-        };
-        if cx.module().ops.iter().any(|(_, op)| matches!(cx.module().get_string(op.name), "bufferization.to_tensor" | "bufferization.alloc_tensor")) {
+        if has_buf_tensor {
             apply_patterns_once(cx, target, crate::parser::dialects::tables::bufferization::lowering())?;
         }
-        if cx.module().ops.iter().any(|(_, op)| cx.module().get_string(op.name).starts_with("shard.")) {
+        if has_shard {
             apply_patterns_once(cx, target, crate::parser::dialects::tables::shard::lowering())?;
         }
-        if cx.module().ops.iter().any(|(_, op)| matches!(cx.module().get_string(op.name), "linalg.pack" | "linalg.unpack")) {
+        if has_pack {
             apply_patterns_once(cx, target, memref_pack())?;
             apply_patterns_once(cx, target, crate::parser::dialects::linalg::tensor_lowering())?;
         }
-        if cx.module().ops.iter().any(|(_, op)| cx.module().get_string(op.name).starts_with("quant.")) {
+        if has_quant {
             apply_patterns_once(cx, target, crate::parser::dialects::tables::quant::lowering())?;
         }
         if tosa_ops {

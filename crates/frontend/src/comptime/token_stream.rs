@@ -871,14 +871,14 @@ impl<'a> Folder<'a> {
             return Ok(None);
         }
         match (self.text(method_name), args) {
-            ("empty", []) => Ok(Some(CtValue::TokenStream(CtTokenStream::default()))),
+            ("empty", []) => Ok(Some(CtValue::TokenStream(Box::default()))),
             ("lex", &[a0]) => {
                 let v = self.fold(env, a0)?;
                 self.generic_stop(std::slice::from_ref(&v))?;
                 let Some(src) = v.text() else {
                     return self.bad(env, n, "a `str` for `TokenStream.lex`").map(Some);
                 };
-                Ok(Some(CtValue::TokenStream(lex_token_stream(&src))))
+                Ok(Some(CtValue::TokenStream(Box::new(lex_token_stream(&src)))))
             }
             ("fromCode", &[a0]) => {
                 let v = self.fold(env, a0)?;
@@ -886,15 +886,15 @@ impl<'a> Folder<'a> {
                 let CtValue::Code(code) = v else {
                     return self.bad(env, n, "a `Code` for `TokenStream.fromCode`").map(Some);
                 };
-                Ok(Some(CtValue::TokenStream(self.code_to_token_stream(&code))))
+                Ok(Some(CtValue::TokenStream(Box::new(self.code_to_token_stream(&code)))))
             }
             ("fromTrees", &[a0]) => {
                 let trees = self.eval_token_tree_list(env, n, a0)?;
-                Ok(Some(CtValue::TokenStream(CtTokenStream {
+                Ok(Some(CtValue::TokenStream(Box::new(CtTokenStream {
                     trees: Arc::from(trees),
                     trivia: Arc::from([]),
                     span: CtTokenSpan::Synthetic,
-                })))
+                }))))
             }
             _ => Ok(None),
         }
@@ -910,7 +910,7 @@ impl<'a> Folder<'a> {
     ) -> Result<Option<CtValue>, Stop> {
         let ts = &self.s.well_known.token_stream;
         if Some(f) == ts.empty && args.is_empty() {
-            return Ok(Some(CtValue::TokenStream(CtTokenStream::default())));
+            return Ok(Some(CtValue::TokenStream(Box::default())));
         }
         if Some(f) == ts.lex && args.len() == 1 {
             let v = self.fold(env, args[0])?;
@@ -918,7 +918,7 @@ impl<'a> Folder<'a> {
             let Some(src) = v.text() else {
                 return self.bad(env, n, "a `str` for `TokenStream.lex`").map(Some);
             };
-            return Ok(Some(CtValue::TokenStream(lex_token_stream(&src))));
+            return Ok(Some(CtValue::TokenStream(Box::new(lex_token_stream(&src)))));
         }
         if Some(f) == ts.from_code && args.len() == 1 {
             let v = self.fold(env, args[0])?;
@@ -926,15 +926,15 @@ impl<'a> Folder<'a> {
             let CtValue::Code(code) = v else {
                 return self.bad(env, n, "a `Code` for `TokenStream.fromCode`").map(Some);
             };
-            return Ok(Some(CtValue::TokenStream(self.code_to_token_stream(&code))));
+            return Ok(Some(CtValue::TokenStream(Box::new(self.code_to_token_stream(&code)))));
         }
         if Some(f) == ts.from_trees && args.len() == 1 {
             let trees = self.eval_token_tree_list(env, n, args[0])?;
-            return Ok(Some(CtValue::TokenStream(CtTokenStream {
+            return Ok(Some(CtValue::TokenStream(Box::new(CtTokenStream {
                 trees: Arc::from(trees),
                 trivia: Arc::from([]),
                 span: CtTokenSpan::Synthetic,
-            })));
+            }))));
         }
         if Some(f) == ts.token_new && matches!(args.len(), 2 | 3) {
             let kv = self.fold(env, args[0])?;
@@ -1044,11 +1044,11 @@ impl<'a> Folder<'a> {
                 let mut items = Vec::with_capacity(stream.trees.len() + 1);
                 items.extend(stream.trees.iter().cloned());
                 items.push(tt);
-                Ok(Some(CtValue::TokenStream(CtTokenStream {
+                Ok(Some(CtValue::TokenStream(Box::new(CtTokenStream {
                     trees: Arc::from(items),
                     trivia: stream.trivia.clone(),
                     span: stream.span,
-                })))
+                }))))
             }
             ("append", &[a0]) => {
                 let v = self.fold(env, a0)?;
@@ -1062,11 +1062,11 @@ impl<'a> Folder<'a> {
                 let mut trivia = Vec::with_capacity(stream.trivia.len() + other.trivia.len());
                 trivia.extend(stream.trivia.iter().cloned());
                 trivia.extend(other.trivia.iter().cloned());
-                Ok(Some(CtValue::TokenStream(CtTokenStream {
+                Ok(Some(CtValue::TokenStream(Box::new(CtTokenStream {
                     trees: Arc::from(items),
                     trivia: Arc::from(trivia),
                     span: stream.span,
-                })))
+                }))))
             }
             ("slice", &[a0, a1]) => {
                 let lo_v = self.fold(env, a0)?;
@@ -1078,11 +1078,11 @@ impl<'a> Folder<'a> {
                 let len = stream.trees.len();
                 let start = (lo.max(0) as usize).min(len);
                 let end = (hi.max(0) as usize).min(len).max(start);
-                Ok(Some(CtValue::TokenStream(CtTokenStream {
+                Ok(Some(CtValue::TokenStream(Box::new(CtTokenStream {
                     trees: Arc::from(&stream.trees[start..end]),
                     trivia: Arc::from([]),
                     span: stream.span,
-                })))
+                }))))
             }
             _ => Ok(None),
         }
@@ -1106,7 +1106,7 @@ impl<'a> Folder<'a> {
         match tt {
             CtTokenTree::Group { delim, stream } => {
                 let d_val = self.syntax_enum_variant("Delimiter", delimiter_name(*delim), Vec::new())?;
-                self.syntax_enum_variant("TokenTree", "group", vec![d_val, CtValue::TokenStream(stream.clone())])
+                self.syntax_enum_variant("TokenTree", "group", vec![d_val, CtValue::TokenStream(Box::new(stream.clone()))])
             }
             CtTokenTree::Ident(tok) => {
                 self.syntax_enum_variant("TokenTree", "ident", vec![CtValue::Token(Box::new(tok.clone()))])
@@ -1194,7 +1194,7 @@ impl<'a> Folder<'a> {
             ("literal", [CtValue::Token(tok)]) => Ok(CtTokenTree::Literal((**tok).clone())),
             ("group", [delim_v, CtValue::TokenStream(inner)]) => {
                 let delim = self.decode_delimiter(delim_v).ok_or(Stop::Failed)?;
-                Ok(CtTokenTree::Group { delim, stream: inner.clone() })
+                Ok(CtTokenTree::Group { delim, stream: (**inner).clone() })
             }
             _ => self.bad(env, n, "a valid `TokenTree` variant"),
         }

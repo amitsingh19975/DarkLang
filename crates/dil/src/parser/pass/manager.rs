@@ -625,6 +625,13 @@ fn collect_targets(
     target: &PassTarget,
     include_root: bool,
 ) -> Vec<OpId> {
+    if matches!(target, PassTarget::Module) {
+        return if include_root && root == module.root {
+            vec![root]
+        } else {
+            Vec::new()
+        };
+    }
     let mut found = Vec::new();
     if include_root && target.matches(module, root) {
         found.push(root);

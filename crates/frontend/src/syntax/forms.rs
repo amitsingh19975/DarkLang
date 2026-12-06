@@ -665,6 +665,78 @@ pub struct Forms {
     /// The file's syntax imports by the token their `use` is at: the group they activate, or none when the module
     /// they name doesn't exist.
     imports: Vec<(usize, Option<u8>)>,
+    /// Deterministic 64-bit semantic fingerprint of all forms + syntax imports in this table (store-independent).
+    fingerprint: u64,
+}
+
+#[inline]
+fn fnv_u64(mut h: u64, v: u64) -> u64 {
+    h ^= v;
+    h.wrapping_mul(0x0100_0000_01b3)
+}
+
+#[inline]
+fn fnv_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+    h = fnv_u64(h, bytes.len() as u64);
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+fn fnv_tok_pat(mut h: u64, tp: &TokPat) -> u64 {
+    h = fnv_u64(h, tp.kind as u64);
+    fnv_bytes(h, tp.text.as_bytes())
+}
+
+fn fnv_kind(mut h: u64, k: &Kind) -> u64 {
+    match k {
+        Kind::Leaf(l) => fnv_u64(fnv_u64(h, 1), *l as u64),
+        Kind::Form(idx) => fnv_u64(fnv_u64(h, 2), *idx as u64),
+        Kind::Opt(inner) => fnv_kind(fnv_u64(h, 3), inner),
+        Kind::Many(inner, sep) => {
+            h = fnv_kind(fnv_u64(h, 4), inner);
+            if let Some(s) = sep {
+                h = fnv_tok_pat(fnv_u64(h, 1), s);
+            }
+            h
+        }
+        Kind::AtLeastOne(inner, sep) => {
+            h = fnv_kind(fnv_u64(h, 5), inner);
+            if let Some(s) = sep {
+                h = fnv_tok_pat(fnv_u64(h, 1), s);
+            }
+            h
+        }
+        Kind::OneOf(ks) => {
+            h = fnv_u64(fnv_u64(h, 6), ks.len() as u64);
+            for sub in ks {
+                h = fnv_kind(h, sub);
+            }
+            h
+        }
+    }
+}
+
+fn fnv_form(mut h: u64, form: &Form) -> u64 {
+    h = fnv_bytes(h, form.name.as_bytes());
+    h = fnv_u64(h, u64::from(form.group));
+    h = fnv_u64(h, u64::from(form.namespaced));
+    h = fnv_u64(h, u64::from(form.shadow));
+    h = fnv_u64(h, form.category.map_or(255, |c| c as u64));
+    h = fnv_u64(h, form.items.len() as u64);
+    for item in &form.items {
+        match item {
+            Item::Tok(tp) => h = fnv_tok_pat(fnv_u64(h, 1), tp),
+            Item::Glued => h = fnv_u64(h, 2),
+            Item::Cap(name, kind) => {
+                h = fnv_bytes(fnv_u64(h, 3), name.as_bytes());
+                h = fnv_kind(h, kind);
+            }
+        }
+    }
+    h
 }
 
 /// The most import groups a file has (group 0 is the trusted packages'); later imports share the last.
@@ -733,6 +805,7 @@ impl Forms {
                     self.first_kinds |= 1 << first.kind as u8;
                 }
                 self.by_name.insert(form.name.clone(), index);
+                self.fingerprint = fnv_form(self.fingerprint, &form);
                 self.forms.push(form);
             }
         }
@@ -763,7 +836,18 @@ impl Forms {
 
     /// The file's syntax imports: the token each `use` is at, and the group it activates (none: unresolved).
     pub fn set_imports(&mut self, imports: Vec<(usize, Option<u8>)>) {
+        self.fingerprint = fnv_u64(self.fingerprint, imports.len() as u64);
+        for &(at, grp) in &imports {
+            self.fingerprint = fnv_u64(self.fingerprint, at as u64);
+            self.fingerprint = fnv_u64(self.fingerprint, grp.map_or(255, u64::from));
+        }
         self.imports = imports;
+    }
+
+    /// Deterministic store-independent fingerprint of this [`Forms`] table (forms + syntax imports).
+    #[inline]
+    pub fn fingerprint(&self) -> u64 {
+        self.fingerprint
     }
 
     /// The syntax import whose `use` is at token `at`: `Some(group)`, or `None` when its module doesn't exist.

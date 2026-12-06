@@ -128,6 +128,8 @@ pub(super) fn facts(module: &Module, ctx: &Context, target: OpId) -> Option<Fact
 /// (`scf.for` -> `memref.copy`): returns (loads/loops simplified, stores removed).
 pub(super) fn forward(ed: &mut Editor<'_>, ctx: &Context, facts: &Facts) -> (u64, u64) {
     let (mut forwarded, mut dead) = (0u64, 0u64);
+    // One DominanceInfo per round across all functions: its tables are module-sized, so allocating per function is O(F * M).
+    let dom = crate::parser::analysis::DominanceInfo::default();
     for &f in &facts.functions {
         let Some(&region) = ed.module().op(f).regions.first() else {
             continue;
@@ -140,7 +142,7 @@ pub(super) fn forward(ed: &mut Editor<'_>, ctx: &Context, facts: &Facts) -> (u64
         }
         let roots = roots_of(ed, ctx, f, region, &facts.modes);
         forwarded += recognize_copy_loops(ed, ctx, f, &roots);
-        let (fw, de) = function(ed, ctx, region, &roots, &facts.pure);
+        let (fw, de) = function(ed, ctx, &dom, region, &roots, &facts.pure);
         forwarded += fw;
         dead += de;
         dead += cross_block_dse(ed, ctx, region, &roots);
@@ -683,12 +685,15 @@ fn transfer_block_backward(
 fn load_pre(
     ed: &mut Editor<'_>,
     ctx: &Context,
+    dom: &crate::parser::analysis::DominanceInfo,
     region: RegionId,
     order: &[BlockId],
     outs: &AHashMap<BlockId, Known>,
 ) -> u64 {
     use crate::parser::ir::flags::OpFlags;
-    let dom = crate::parser::analysis::DominanceInfo::default();
+    if order.len() < 2 {
+        return 0;
+    }
     // every branch into each block: the op, which successor, the block it is in
     let mut edges: AHashMap<BlockId, Vec<(OpId, usize, BlockId)>> = AHashMap::new();
     let all: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
@@ -817,6 +822,7 @@ const ROUNDS: usize = 12;
 fn function(
     ed: &mut Editor<'_>,
     ctx: &Context,
+    dom: &crate::parser::analysis::DominanceInfo,
     region: RegionId,
     roots: &AHashMap<ValueId, Root>,
     pure: &AHashSet<IdentifierId>,
@@ -869,7 +875,7 @@ fn function(
     let (mut ins, mut outs, mut converged) = analyse(ed, &mut replaced);
     let mut partial = 0;
     if converged {
-        partial = load_pre(ed, ctx, region, &order, &outs);
+        partial = load_pre(ed, ctx, dom, region, &order, &outs);
         if partial > 0 {
             // the new loads and block arguments change what is known
             replaced.clear();

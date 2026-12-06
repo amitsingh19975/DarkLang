@@ -1387,6 +1387,63 @@ impl Vm {
         self.add_module(built.ctx.clone(), built.module.clone(), name)
     }
 
+    /// Fast path for a proven-pure, self-contained 1-function `#ir` fold module (no calls, globals,
+    /// externs, memory, or generic ops): skips `O(M^2)` symbol export, memory/ownership passes, and
+    /// libffi stub allocation.
+    pub fn add_pure_ir(
+        &self,
+        ctx: Arc<Context>,
+        mut module: Module,
+        name: &str,
+    ) -> Result<Vec<String>, String> {
+        module.target = host_target().clone();
+        run_passes(
+            &ctx,
+            &mut module,
+            "verify-structure, verify-types, lower-gen, lower-control-vm, lower-packed, simplify-cfg, lower-vm, verify-lowered",
+        )?;
+        let unit = Arc::new(Unit {
+            ctx,
+            module,
+            name: name.to_owned(),
+        });
+        let mut names = Vec::new();
+        for op in unit.module.block_ops(unit.module.module_block()) {
+            let data = unit.module.op(op);
+            let defined = unit.module.get_string(data.name) == "func.func"
+                && data
+                    .regions
+                    .iter()
+                    .any(|&r| !unit.module.region(r).blocks.is_empty());
+            if !defined {
+                continue;
+            }
+            let fn_name = unit.module.get_ident(data.sym_name).to_owned();
+            let id = self.inner.runtime.declare_function(&fn_name)?;
+            match self.inner.functions.entry(fn_name.clone()) {
+                ConcurrentEntry::Occupied(_) => {
+                    return Err(format!("`{fn_name}` is already defined"));
+                }
+                ConcurrentEntry::Vacant(slot) => {
+                    slot.insert(Arc::new(Callable::Ir {
+                        unit: unit.clone(),
+                        op,
+                        id,
+                        sig: None,
+                        stub: 0,
+                        code: Default::default(),
+                        owns_result: None,
+                    }));
+                }
+            }
+            if self.inner.runtime.entry(id) == 0 {
+                self.inner.runtime.set_entry(id, IN_VM, Tier::Vm);
+            }
+            names.push(fn_name);
+        }
+        Ok(names)
+    }
+
     /// Adds a module a front end made (its ops carry `Loc::Source` of the front end's tokens: the stack traces of errors point at that source, not at IR
     /// text). The standard checks are run on it here.
     pub fn add_module(
@@ -1395,7 +1452,7 @@ impl Vm {
         mut module: Module,
         name: &str,
     ) -> Result<Vec<String>, String> {
-        module.target = dark_lang_features::target::TargetSpec::host(true);
+        module.target = host_target().clone();
         module.export_symbols(self.exported_symbols().iter().map(|(n, s)| (n.as_str(), s.clone())));
         standard_checks(&ctx, &mut module, VM_CHECKS)?;
         self.add_checked(ctx, module, name)
@@ -2970,14 +3027,28 @@ fn lower(ctx: &Arc<Context>, module: &mut Module) -> Result<(), String> {
     run_passes(ctx, module, VM_LOWER)
 }
 
+/// Cached host target specification (avoids re-probing CPU vector extensions on every VM module load).
+fn host_target() -> &'static dark_lang_features::target::TargetSpec {
+    static HOST: std::sync::OnceLock<dark_lang_features::target::TargetSpec> = std::sync::OnceLock::new();
+    HOST.get_or_init(|| dark_lang_features::target::TargetSpec::host(true))
+}
+
+/// Cached standard DIL pass registry (avoids allocating ~85 boxed pass factories on every VM module load).
+fn standard_pass_registry() -> &'static PassRegistry {
+    static REG: std::sync::OnceLock<PassRegistry> = std::sync::OnceLock::new();
+    REG.get_or_init(|| {
+        let mut r = PassRegistry::new();
+        register_standard(&mut r);
+        r
+    })
+}
+
 /// Runs the passes of `pipeline` on a module, in place.
 fn run_passes(ctx: &Arc<Context>, module: &mut Module, pipeline: &str) -> Result<(), String> {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
     let codes = dark_lang_diagnostics::code_registry();
-    let mut registry = PassRegistry::new();
-    register_standard(&mut registry);
-    let pipeline = Pipeline::parse(pipeline, &registry).map_err(|e| format!("{e}"))?;
+    let pipeline = Pipeline::parse(pipeline, standard_pass_registry()).map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
     if manager.run(ctx, module, &consumer, &codes).is_err() {

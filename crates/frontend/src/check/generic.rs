@@ -96,13 +96,23 @@ impl<'a> Checker<'a> {
             _ => {
                 // Generalized `View(Target)` coercion in generic calls (e.g. `sum :: fn(xs: []$T)` called with `[3]i32` or `[..]i32`).
                 if self.holds_param_of(pattern, owner) && !self.is_open(ty) {
-                    let mut folder = Folder::new(self.s, self.stages);
-                    if let Ok(views) = crate::types::traits::view_coercions_of(&mut folder, self.walk.file, ty, false) {
-                        for (target_ty, _) in views {
+                    if let Some(views) = self.caches.view_coercions.get(&(self.walk.file, ty, false)) {
+                        for &(target_ty, _) in views {
                             let mut trial = binders.clone();
                             if self.bind_structural(pattern, target_ty, owner, &mut trial) {
                                 *binders = trial;
                                 return true;
+                            }
+                        }
+                    } else {
+                        let mut folder = Folder::new(self.s, self.stages);
+                        if let Ok(views) = crate::types::traits::view_coercions_of(&mut folder, self.walk.file, ty, false) {
+                            for (target_ty, _) in views {
+                                let mut trial = binders.clone();
+                                if self.bind_structural(pattern, target_ty, owner, &mut trial) {
+                                    *binders = trial;
+                                    return true;
+                                }
                             }
                         }
                     }
@@ -185,6 +195,10 @@ impl<'a> Checker<'a> {
         if let Some(&known) = self.caches.satisfies.get(&(self.walk.file, tr, t)) {
             return Ok(Some(known));
         }
+        if let Some(known) = self.s.trait_cache.satisfies.get(&(self.walk.file, tr, t)).map(|v| *v) {
+            self.caches.satisfies.insert((self.walk.file, tr, t), known);
+            return Ok(Some(known));
+        }
         let ok = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
             match crate::types::traits::satisfies_trait(&mut folder, self.walk.file, tr, t) {
@@ -193,6 +207,7 @@ impl<'a> Checker<'a> {
                 Err(_) => false,
             }
         };
+        self.s.trait_cache.satisfies.insert((self.walk.file, tr, t), ok);
         self.caches.satisfies.insert((self.walk.file, tr, t), ok);
         Ok(Some(ok))
     }

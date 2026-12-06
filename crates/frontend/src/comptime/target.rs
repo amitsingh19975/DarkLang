@@ -458,10 +458,12 @@ pub fn eval_build_method(
 
     // 2. `Os.family()`
     if let CtValue::Variant { ty, index } = base
+        && mname == "family"
+        && args.is_empty()
         && s.well_known.target_current.is_some()
     {
         let schema = target_schema(s, stages)?;
-        if *ty == schema.os.1 && mname == "family" && args.is_empty() {
+        if *ty == schema.os.1 {
             let fam_ty = os_family_entity(s, stages, schema.entity)?;
             return Ok(Some(CtValue::Variant {
                 ty: fam_ty,
@@ -475,7 +477,22 @@ pub fn eval_build_method(
         return Ok(None);
     };
 
-    if s.well_known.target_current.is_some() {
+    if s.well_known.target_current.is_some()
+        && matches!(
+            mname,
+            "family"
+                | "isUnix"
+                | "isApple"
+                | "isBsd"
+                | "isWindows"
+                | "isWasm"
+                | "isGpu"
+                | "requiresLibc"
+                | "isLittleEndian"
+                | "hasFeature"
+                | "simdLanes"
+        )
+    {
         let schema = target_schema(s, stages)?;
         if let (Some(arch_idx), Some(os_idx), Some(endian_idx)) = (
             record_variant_index(fields, schema.arch.0, schema.arch.1),
@@ -537,7 +554,9 @@ pub fn eval_build_method(
         }
     }
 
-    if s.well_known.target_build_info.is_some() {
+    if s.well_known.target_build_info.is_some()
+        && matches!(mname, "isDebug" | "isRelease" | "isProfile" | "isTest")
+    {
         let schema = build_info_schema(s, stages)?;
         if let Some(mode_idx) = record_variant_index(fields, schema.mode.0, schema.mode.1) {
             return match (mname, args) {

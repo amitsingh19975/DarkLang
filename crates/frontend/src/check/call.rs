@@ -502,10 +502,10 @@ impl<'a> Checker<'a> {
             // `DynDispatch(Tr)` receiver (e.g. `extend Dyn(Allocator)` adds typed `alloc`/`free`
             // overloads alongside `Allocator`'s vtable methods), fall through to virtual dispatch.
             if let Some(recv) = receiver {
-                let is_dyn = match crate::types::traits::dyn_container_info(self.s, self.stages, self.walk.file, recv) {
+                let is_dyn = match self.dyn_container_info_cached(recv) {
                     Ok(Some(i)) => i.dyn_data.is_some() && i.dyn_vtable.is_some(),
                     Ok(None) => false,
-                    Err(k) => return Visit::Wait(k),
+                    Err(v) => return v,
                 };
                 if is_dyn {
                     match self.any_method_fits(n, &methods, &args) {
@@ -747,21 +747,47 @@ impl<'a> Checker<'a> {
                 };
                 // its `where`, with them (`extend $T where Integer(T)` or `extend $T where IndexedIterator(T)`)
                 let w_opt = *where_;
-                let mut env_opt = None;
-                if w_opt.is_some() {
-                    let mut env = Env::new(s.entities.get(*ext).file);
-                    for (&b, a) in binders.iter().zip(args.iter()) {
-                        env.bind(b, a.clone());
-                    }
-                    env_opt = Some(env);
-                }
                 let has_binders = !binders.is_empty();
-                if let (Some(w), Some(env)) = (w_opt, env_opt) {
-                    let mut folder = Folder::new(s, self.stages);
-                    match self.where_holds(&mut folder, &env, w)? {
-                        Ok(true) => {}
-                        Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
-                        _ => continue,
+                if let Some(w) = w_opt {
+                    let concrete_ty = !self.is_open(ty);
+                    let cached_where = if concrete_ty {
+                        self.caches.ext_where.get(&(self.walk.file, *ext, ty)).copied().or_else(|| {
+                            s.trait_cache.ext_where.get(&(self.walk.file, *ext, ty)).map(|v| {
+                                let b = *v;
+                                self.caches.ext_where.insert((self.walk.file, *ext, ty), b);
+                                b
+                            })
+                        })
+                    } else {
+                        None
+                    };
+                    match cached_where {
+                        Some(true) => {}
+                        Some(false) => continue,
+                        None => {
+                            let mut env = Env::new(s.entities.get(*ext).file);
+                            for (&b, a) in binders.iter().zip(args.iter()) {
+                                env.bind(b, a.clone());
+                            }
+                            let mut folder = Folder::new(s, self.stages);
+                            match self.where_holds(&mut folder, &env, w)? {
+                                Ok(true) => {
+                                    if concrete_ty {
+                                        s.trait_cache.ext_where.insert((self.walk.file, *ext, ty), true);
+                                        self.caches.ext_where.insert((self.walk.file, *ext, ty), true);
+                                    }
+                                }
+                                Ok(false) => {
+                                    if concrete_ty {
+                                        s.trait_cache.ext_where.insert((self.walk.file, *ext, ty), false);
+                                        self.caches.ext_where.insert((self.walk.file, *ext, ty), false);
+                                    }
+                                    continue;
+                                }
+                                Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                                _ => continue,
+                            }
+                        }
                     }
                 }
                 let inst = has_binders.then(|| (*ext, args));

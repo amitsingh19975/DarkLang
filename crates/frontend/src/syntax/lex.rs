@@ -1,5 +1,10 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicUsize, Ordering},
+};
 
+use dark_lang_adt::bit_vec::BitVector;
+use dark_lang_adt::map::ConcurrentMap;
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::{
     char_utils::{is_op_char, scan_operator_prefix},
@@ -11,11 +16,67 @@ use dark_lang_common::lexer::{
 };
 use dark_lang_dil::lexer::lex::Ir;
 use dark_lang_common::value_store::SharedValueStores;
-use dark_lang_diagnostics::{code_registry::DiagnosticCodeRegistry, consumer::Consumer};
+use dark_lang_diagnostics::{basic::Diagnostic, code_registry::DiagnosticCodeRegistry, consumer::Consumer};
 
 use super::Tok;
 
 pub type Tokens = TokenizedBuffer<Tok>;
+
+/// Process-wide content-keyed lexed template (error/warning-free sources only).
+/// Remaps token store IDs into the caller's [`SharedValueStores`] via [`SharedValueStores::absorb`]
+/// so unchanged stdlib/source files skip lexing completely while producing identical tokens.
+struct LexTemplate {
+    source: Arc<SourceManager>,
+    tokens: Tokens,
+}
+
+#[inline]
+pub(crate) fn content_hash(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+struct CountingConsumer {
+    inner: Arc<dyn Consumer>,
+    count: AtomicUsize,
+}
+
+impl Consumer for CountingConsumer {
+    fn consume(&self, d: Diagnostic) -> std::io::Result<()> {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.inner.consume(d)
+    }
+}
+
+fn remap_tokens(tpl: &Tokens, stores: Arc<SharedValueStores>, source: Arc<SourceManager>) -> Tokens {
+    let map = stores.absorb(&tpl.value_store);
+    let mut token_infos = Vec::with_capacity(tpl.token_infos.len());
+    for &(mut t) in &tpl.token_infos {
+        let k = t.kind;
+        if k.is_identifier() || k.is_string_literal() || k.is_format_text() {
+            t.payload = map.strings[t.payload as usize];
+        } else if k.is_integer_literal() {
+            t.payload = map.ints[t.payload as usize];
+        } else if k.is_real_literal() {
+            t.payload = map.reals[t.payload as usize];
+        }
+        token_infos.push(t);
+    }
+    Tokens {
+        value_store: stores,
+        source,
+        token_infos,
+        line_infos: tpl.line_infos.clone(),
+        expected_parse_tree_size: tpl.expected_parse_tree_size,
+        has_errors: false,
+        recovery_tokens: BitVector::new(),
+        comments: tpl.comments.clone(),
+    }
+}
 
 pub fn lex(
     stores: Arc<SharedValueStores>,
@@ -23,6 +84,53 @@ pub fn lex(
     consumer: Arc<dyn Consumer>,
     codes: Arc<DiagnosticCodeRegistry>,
 ) -> Tokens {
+    static LEX_CACHE: OnceLock<ConcurrentMap<(usize, u64), Arc<LexTemplate>>> = OnceLock::new();
+    let text = source.source();
+    let use_cache = text.len() >= 128;
+    let key = if use_cache {
+        let key = (text.len(), content_hash(text.as_bytes()));
+        let cache = LEX_CACHE.get_or_init(ConcurrentMap::default);
+        if let Some(entry) = cache.get(&key) {
+            let tpl = entry.value().clone();
+            drop(entry);
+            if Arc::ptr_eq(&tpl.source, source) || tpl.source.source() == text {
+                return remap_tokens(&tpl.tokens, stores, source.clone());
+            }
+        }
+        Some((cache, key))
+    } else {
+        None
+    };
+
+    if let Some((cache, key)) = key
+        && cache.len() < 512
+    {
+        let local_stores = Arc::new(SharedValueStores::new());
+        let counter = Arc::new(CountingConsumer {
+            inner: consumer,
+            count: AtomicUsize::new(0),
+        });
+        let local_tokens = if let Some(tokens) =
+            lex_parallel::<Dark>(&local_stores, source, &codes, &ChunkConfig::default())
+        {
+            tokens
+        } else {
+            engine::lex::<Dark>(local_stores, source.clone(), counter.clone(), codes)
+        };
+        let clean = !local_tokens.has_errors && counter.count.load(Ordering::Relaxed) == 0;
+        let out = remap_tokens(&local_tokens, stores, source.clone());
+        if clean {
+            cache.insert(
+                key,
+                Arc::new(LexTemplate {
+                    source: source.clone(),
+                    tokens: local_tokens,
+                }),
+            );
+        }
+        return out;
+    }
+
     if let Some(tokens) = lex_parallel::<Dark>(&stores, source, &codes, &ChunkConfig::default()) {
         return tokens;
     }

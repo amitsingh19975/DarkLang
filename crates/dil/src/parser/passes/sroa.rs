@@ -153,6 +153,29 @@ impl Pass for SroaPass {
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let ctx = cx.ctx_shared();
+        // Fast pre-check before building UseIndex via `cx.edit()`: skip if there are no allocas,
+        // no `scf.for` ops with iter_args, and no aggregate block arguments anywhere under `target`.
+        let has_work = {
+            let m = cx.module();
+            let alloca_name = m.intern_string("llvm.alloca");
+            let for_name = m.intern_string("scf.for");
+            let has_op = m.ops.iter().any(|(_, op)| {
+                op.name == alloca_name || (op.name == for_name && op.operands.len() > 3)
+            });
+            has_op
+                || m.blocks.iter().any(|(_, blk)| {
+                    blk.args.iter().any(|&v| {
+                        matches!(
+                            ctx.get_type(m.value(v).ty.base()),
+                            Some(Type::Struct { .. } | Type::Array { .. })
+                        )
+                    })
+                })
+        };
+        if !has_work {
+            cx.stat("split", 0);
+            return Ok(());
+        }
         let mut editor = cx.edit()?;
         let mut split = 0u64;
         // 1. Multi-field `llvm.alloca` SROA: split non-escaping struct stack slots into scalar allocas.
@@ -628,10 +651,21 @@ fn erase_store_only_llvm_allocas(editor: &mut crate::parser::pass::Editor<'_>, t
 /// extracts fields from the carried struct (like `(Acc, usize)` tuples in `FastIterator` adapters).
 fn split_scf_for_iter_args(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Context, target: OpId) -> u64 {
     let mut split = 0u64;
-    loop {
-        let candidate = ops_under(editor.module(), target).into_iter().find_map(|op| {
+    let for_name = editor.module().intern_string("scf.for");
+    let mut worklist: std::collections::VecDeque<OpId> = ops_under(editor.module(), target)
+        .into_iter()
+        .filter(|&op| {
+            let data = editor.module().op(op);
+            data.name == for_name && data.operands.len() > 3
+        })
+        .collect();
+    while let Some(op) = worklist.pop_front() {
+        let candidate = (|| {
             let module = editor.module();
-            if module.get_string(module.op(op).name) != "scf.for" {
+            if !module.ops.contains(op) || !module.op(op).parent.is_valid() {
+                return None;
+            }
+            if module.op(op).name != for_name {
                 return None;
             }
             let data = module.op(op);
@@ -682,10 +716,10 @@ fn split_scf_for_iter_args(editor: &mut crate::parser::pass::Editor<'_>, ctx: &C
                 return Some((op, block, yield_op, k, ty, field_info, extracts));
             }
             None
-        });
+        })();
 
         let Some((for_op, body_blk, yield_op, k, struct_ty, field_info, extracts)) = candidate else {
-            break;
+            continue;
         };
 
         let field_attrs: Vec<AttrId> = field_info
@@ -815,6 +849,7 @@ fn split_scf_for_iter_args(editor: &mut crate::parser::pass::Editor<'_>, ctx: &C
             editor.replace_all_uses(old_results[i], new_for_results[i - 1 + field_info.len()]);
         }
         editor.erase_op(for_op);
+        worklist.push_back(new_for);
         split += 1;
     }
     split

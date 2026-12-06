@@ -331,8 +331,8 @@ pub enum CtValue {
     Default(Box<CtDefault>),
     /// A compile-time `core.syntax.Token` (from Dark `Code`, `TokenStream.lex`, or a custom lexer).
     Token(Box<CtToken>),
-    /// A compile-time `core.syntax.TokenStream` balanced sequence of token trees.
-    TokenStream(CtTokenStream),
+    /// A compile-time `core.syntax.TokenStream` balanced sequence of token trees (boxed to keep `CtValue` 32B).
+    TokenStream(Box<CtTokenStream>),
     /// A compile-time `core.diag.Diag` diagnostic builder.
     Diag(Box<CtDiag>),
 }

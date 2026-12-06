@@ -38,15 +38,16 @@ impl std::fmt::Display for DialectId {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DialectRegistry {
     uid: u32,
 
     /// All registered dialects in insertion order.
     dialects: Vec<ArcDialect>,
 
-    /// RadixTrie for O(prefix-length) cold lookup.
-    op_trie: RadixTrie<DialectId>,
+    /// RadixTrie for O(prefix-length) cold lookup (copy-on-write via `Arc` so cloning the builtin
+    /// registry for each new `Context` is O(1) and shares the built trie).
+    op_trie: Arc<RadixTrie<DialectId>>,
 }
 
 thread_local! {
@@ -64,7 +65,7 @@ impl DialectRegistry {
         Self {
             uid,
             dialects: Default::default(),
-            op_trie: RadixTrie::new(),
+            op_trie: Arc::new(RadixTrie::new()),
         }
     }
 
@@ -81,10 +82,11 @@ impl DialectRegistry {
         if !same {
             return None;
         }
-        let mut fork = DialectRegistry::new();
-        fork.uid = self.uid;
-        fork.register_all(dialects);
-        Some(fork)
+        Some(DialectRegistry {
+            uid: self.uid,
+            dialects,
+            op_trie: Arc::clone(&self.op_trie),
+        })
     }
 
     fn to_dialect_id(&self, id: u32) -> DialectId {
@@ -93,10 +95,11 @@ impl DialectRegistry {
 
     pub fn register(&mut self, handler: ArcDialect) {
         let idx = self.to_dialect_id(self.dialects.len() as u32);
+        let trie = Arc::make_mut(&mut self.op_trie);
 
         for rule in handler.match_rules() {
             for &key in rule.keys() {
-                self.op_trie.insert_str(key, idx);
+                trie.insert_str(key, idx);
             }
         }
 
@@ -110,7 +113,7 @@ impl DialectRegistry {
     }
 
     pub fn drain(&mut self) -> Vec<ArcDialect> {
-        self.op_trie = RadixTrie::new();
+        self.op_trie = Arc::new(RadixTrie::new());
         std::mem::take(&mut self.dialects)
     }
 
@@ -147,9 +150,7 @@ impl DialectRegistry {
     /// A registry that numbers the dialects of this one as it does (same uid, same ids, so the ids of the ops made with this one stay valid) and
     /// also holds `extra`, which come after them.
     pub fn extended(&self, extra: Vec<ArcDialect>) -> DialectRegistry {
-        let mut registry = DialectRegistry::new();
-        registry.uid = self.uid;
-        registry.register_all(self.dialects.clone());
+        let mut registry = self.clone();
         registry.register_all(extra);
         registry
     }

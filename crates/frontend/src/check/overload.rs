@@ -645,7 +645,7 @@ impl<'a> Checker<'a> {
             return Ok(None);
         }
         // `.allocates` against `f: Fact`: the enum's variants are read from its header, which may not be made yet.
-        // Also prewarm `View`/`ViewMut` extension headers for typed arguments that differ from the parameter type.
+        // Also prewarm `View`/`ViewMut` and `Dyn` extension headers for concrete mismatches.
         for (p, &(_, v)) in h.params.iter().zip(args) {
             if matches!(v, Val::Member(_) | Val::Variant(_) | Val::Struct(_))
                 && let Type::Nominal { entity, .. } = self.s.types.get(p.ty)
@@ -653,8 +653,27 @@ impl<'a> Checker<'a> {
                 self.header(*entity)?;
             } else if let Val::Typed(t) = v
                 && t != p.ty
+                && !matches!(self.s.types.get(p.ty), Type::Param { .. })
             {
-                self.prewarm_view_headers(t)?;
+                if matches!(
+                    p.mode,
+                    crate::types::header::Mode::Default
+                        | crate::types::header::Mode::In
+                        | crate::types::header::Mode::Inout
+                ) {
+                    let mutable = p.mode == crate::types::header::Mode::Inout;
+                    self.prewarm_view_headers(t, mutable)?;
+                    if mutable && self.is_open(p.ty) {
+                        self.prewarm_view_headers(t, false)?;
+                    }
+                }
+                if !self.is_open(p.ty)
+                    && (self.s.well_known.dyn_from_borrowed.is_some()
+                        || self.s.well_known.dyn_from_owned.is_some())
+                    && matches!(self.s.types.get(p.ty), Type::Nominal { .. })
+                {
+                    let _ = self.dyn_container_info_cached(p.ty)?;
+                }
             }
         }
         let inst_idx = if self.instances.is_empty() {

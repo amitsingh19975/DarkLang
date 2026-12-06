@@ -95,11 +95,45 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Cached lookup of [`DynContainerInfo`] for `ty` in the current file.
+    pub(super) fn dyn_container_info_cached(
+        &mut self,
+        ty: TypeId,
+    ) -> Result<Option<crate::types::traits::DynContainerInfo>, Visit> {
+        let wk = &self.s.well_known;
+        if wk.dyn_from_borrowed.is_none() && wk.dyn_from_owned.is_none() && wk.dyn_dispatch.is_none() {
+            return Ok(None);
+        }
+        if !matches!(self.s.types.get(ty), Type::Nominal { .. }) || self.is_open(ty) {
+            return Ok(None);
+        }
+        let key = (self.walk.file, ty);
+        if let Some(cached) = self.caches.dyn_containers.get(&key) {
+            return Ok(cached.clone());
+        }
+        match dyn_container_info(self.s, self.stages, self.walk.file, ty) {
+            Ok(info) => {
+                self.caches.dyn_containers.insert(key, info.clone());
+                Ok(info)
+            }
+            Err(k) => Err(Visit::Wait(k)),
+        }
+    }
+
     /// Fast candidate check for overload resolution: can concrete type `concrete` coerce to `expected`
     /// (where `expected` conforms to `FromDyn(Tr)` or `FromDynOwned(Tr)`)?
     pub(super) fn dyn_coerces_candidate(&self, concrete: TypeId, expected: TypeId) -> bool {
         if concrete == expected || self.is_open(expected) || self.is_open(concrete) {
             return false;
+        }
+        if self.s.well_known.dyn_from_borrowed.is_none() && self.s.well_known.dyn_from_owned.is_none() {
+            return false;
+        }
+        if !matches!(self.s.types.get(expected), Type::Nominal { .. }) {
+            return false;
+        }
+        if let Some(cached) = self.caches.dyn_containers.get(&(self.walk.file, expected)) {
+            return matches!(cached, Some(info) if info.from_borrowed.is_some() || info.from_owned.is_some());
         }
         matches!(
             dyn_container_info(self.s, self.stages, self.walk.file, expected),
@@ -114,10 +148,9 @@ impl<'a> Checker<'a> {
         if concrete == expected || self.is_open(expected) || self.is_open(concrete) {
             return Ok(false);
         }
-        let info = match dyn_container_info(self.s, self.stages, self.walk.file, expected) {
-            Ok(Some(i)) if i.from_borrowed.is_some() || i.from_owned.is_some() => i,
-            Ok(_) => return Ok(false),
-            Err(k) => return Err(Visit::Wait(k)),
+        let info = match self.dyn_container_info_cached(expected)? {
+            Some(i) if i.from_borrowed.is_some() || i.from_owned.is_some() => i,
+            _ => return Ok(false),
         };
         // Check object safety of `Tr`
         let _ = self.require_vtable_layout(n, info.trait_entity)?;
@@ -155,7 +188,7 @@ impl<'a> Checker<'a> {
         let callee = t.child(n, 0);
         t.kind(callee) == K::Member
             && t.token(t.child(callee, 1))
-                .is_some_and(|at| self.s.stores.identifiers().get(self.tokens.get_identifier(at)) == "asDyn")
+                .is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.as_dyn)
     }
 
     /// Resolves the default dynamic container type constructor declared by `@compiler(Dyn.default)` (e.g. `DefaultDynType :: Dyn`).
@@ -187,7 +220,7 @@ impl<'a> Checker<'a> {
             Err(v) => return v,
         };
         // Explicit container type (e.g. `r.asDyn(CustomDyn(Shape))` or `r.asDyn(FastCounter)`)
-        match dyn_container_info(self.s, self.stages, self.walk.file, arg_ty) {
+        match self.dyn_container_info_cached(arg_ty) {
             Ok(Some(info)) if info.from_borrowed.is_some() || info.from_owned.is_some() => {
                 return match self.fit_dyn(n, base_ty, arg_ty) {
                     Ok(true) => Visit::Done(arg_ty),
@@ -195,7 +228,7 @@ impl<'a> Checker<'a> {
                     Err(v) => v,
                 };
             }
-            Err(k) => return Visit::Wait(k),
+            Err(v) => return v,
             _ => {}
         }
         // Trait hint (e.g. `r.asDyn(Shape)`): check it is a valid object-safe trait, then defer target container to context/default.
@@ -224,14 +257,13 @@ impl<'a> Checker<'a> {
         let Val::Typed(base_ty) = self.value(base)? else {
             return Err(Visit::Error);
         };
-        let info = match dyn_container_info(self.s, self.stages, self.walk.file, expected) {
-            Ok(Some(i)) if i.from_borrowed.is_some() || i.from_owned.is_some() => i,
-            Ok(_) => {
+        let info = match self.dyn_container_info_cached(expected)? {
+            Some(i) if i.from_borrowed.is_some() || i.from_owned.is_some() => i,
+            _ => {
                 let exp_name = self.ty_name(expected);
                 let help = format!("`{exp_name}` does not implement `FromDyn` or `FromDynOwned`");
                 return self.problem(n, Problem::Mismatch { expected: exp_name, found: self.text(cast) }.help(help));
             }
-            Err(k) => return Err(Visit::Wait(k)),
         };
         // If a trait argument was written (`r.asDyn(Shape)`), verify it matches the expected container's trait!
         if let Some(tr_arg) = t.nodes(cast).nth(1) {
@@ -272,8 +304,11 @@ impl<'a> Checker<'a> {
 
     /// Fast overload check: can soft `x.asDyn(...)` fit parameter type `ty`?
     pub(super) fn dyn_cast_fits(&self, _cast: NodeId, ty: TypeId) -> bool {
-        if self.is_open(ty) {
+        if self.is_open(ty) || !matches!(self.s.types.get(ty), Type::Nominal { .. }) {
             return false;
+        }
+        if let Some(cached) = self.caches.dyn_containers.get(&(self.walk.file, ty)) {
+            return matches!(cached, Some(i) if i.from_borrowed.is_some() || i.from_owned.is_some());
         }
         matches!(
             dyn_container_info(self.s, self.stages, self.walk.file, ty),
@@ -352,10 +387,9 @@ impl<'a> Checker<'a> {
         name: IdentifierId,
         args: &[NodeId],
     ) -> Result<Option<TypeId>, Visit> {
-        let info = match dyn_container_info(self.s, self.stages, self.walk.file, base_ty) {
-            Ok(Some(i)) if i.dyn_data.is_some() && i.dyn_vtable.is_some() => i,
-            Ok(_) => return Ok(None),
-            Err(k) => return Err(Visit::Wait(k)),
+        let info = match self.dyn_container_info_cached(base_ty)? {
+            Some(i) if i.dyn_data.is_some() && i.dyn_vtable.is_some() => i,
+            _ => return Ok(None),
         };
         let layout = self.require_vtable_layout(field, info.trait_entity)?;
         let Some(method) = layout.methods.iter().find(|m| m.name == name) else {
@@ -437,10 +471,9 @@ impl<'a> Checker<'a> {
         base_ty: TypeId,
         name: IdentifierId,
     ) -> Result<Option<TypeId>, Visit> {
-        let info = match dyn_container_info(self.s, self.stages, self.walk.file, base_ty) {
-            Ok(Some(i)) if i.dyn_data.is_some() && i.dyn_vtable.is_some() => i,
-            Ok(_) => return Ok(None),
-            Err(k) => return Err(Visit::Wait(k)),
+        let info = match self.dyn_container_info_cached(base_ty)? {
+            Some(i) if i.dyn_data.is_some() && i.dyn_vtable.is_some() => i,
+            _ => return Ok(None),
         };
         let layout = self.require_vtable_layout(n, info.trait_entity)?;
         let Some(vf) = layout.fields.iter().find(|f| f.name == name) else {

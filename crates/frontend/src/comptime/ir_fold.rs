@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use dark_lang_common::index::Index;
 use dark_lang_common::value_store::IdentifierId;
 use dark_lang_diagnostics::basic::Diagnostic;
 use dark_lang_diagnostics::consumer::Consumer;
@@ -113,9 +114,29 @@ impl<'a> Folder<'a> {
             Some(self.ir_ty_for_fold(env, n, ret_ty)?)
         };
 
-        // 4. Collect runtime value bindings: typed `Env` bindings first, then explicit `%x = expr` overrides.
+        // 4. Collect runtime value bindings: only typed `Env` bindings actually referenced in `body_node`,
+        //    plus explicit `%x = expr` overrides. Filtering unused outer locals keeps `IrFoldKey` tight
+        //    so callers with different surrounding locals share one compiled VM function.
+        let mut referenced_ids: SmallVec<[IdentifierId; 8]> = SmallVec::new();
+        if !env.vars.is_empty() {
+            let span = tree.span(body_node);
+            let start = span.start_index().value();
+            let end = span.end_index().value();
+            for ti in start..=end {
+                let tok = dark_lang_common::lexer::token_buffer::TokenIndex::new(ti);
+                if tokens.get_kind(tok) == Tok::Identifier {
+                    let id = tokens.get_identifier(tok);
+                    if !referenced_ids.contains(&id) {
+                        referenced_ids.push(id);
+                    }
+                }
+            }
+        }
         let mut val_binds: SmallVec<[(IdentifierId, IrType, VmValue); 4]> = SmallVec::new();
         for (idx, (name, ct_val)) in env.vars.iter().enumerate() {
+            if !referenced_ids.contains(name) {
+                continue;
+            }
             // Keep only the latest shadowing binding for each name.
             if env.vars[idx + 1..].iter().any(|(later, _)| later == name) {
                 continue;
@@ -241,19 +262,20 @@ impl<'a> Folder<'a> {
                     return self.fail(env, n, Problem::NeedsVm);
                 }
 
-                let mut loaded = self.s.vm.loaded();
-                if let Some(existing) = loaded.ir_folds.get(&key).cloned() {
-                    existing
-                } else {
-                    let vm = self.s.vm.vm();
-                    vm.set_leak_report(false);
-                    if vm.add_built_named(&built, &sym).is_err() {
-                        return self.fail(env, n, Problem::NeedsVm);
-                    }
-                    let pair = (sym, Arc::new(built));
-                    loaded.ir_folds.insert(key, pair.clone());
-                    pair
+                // Compile & load the pure 1-function DIL module OUTSIDE the global `Mutex<Loaded>`
+                // so parallel header/body workers never serialize while lowering `#ir` snippets!
+                let vm = self.s.vm.vm();
+                vm.set_leak_report(false);
+                let built_arc = Arc::new(built);
+                if vm.add_pure_ir(built_arc.ctx.clone(), built_arc.module.clone(), &sym).is_err() {
+                    return self.fail(env, n, Problem::NeedsVm);
                 }
+                let mut loaded = self.s.vm.loaded();
+                loaded
+                    .ir_folds
+                    .entry(key)
+                    .or_insert_with(|| (sym, built_arc))
+                    .clone()
             }
         };
 

@@ -73,6 +73,25 @@ pub(crate) fn read_value(
     ty: TypeId,
     v: &Value,
 ) -> Result<CtValue, String> {
+    // Zero-allocation fast path for primitive scalars (covers >95% of `#ir` folds and scalar `#run`s).
+    let mut cur = ty;
+    loop {
+        match (s.types.get(cur), v) {
+            (Type::Int { bits, lanes: 1, signed }, Value::Int(i)) => {
+                return Ok(CtValue::Int(extend(i128::from(*i), u32::from(*bits), *signed)));
+            }
+            (Type::Index { signed }, Value::Int(i)) => {
+                return Ok(CtValue::Int(extend(i128::from(*i), s.rules.pointer_width, *signed)));
+            }
+            (Type::Mask { lanes: 1 }, Value::Int(i)) => return Ok(CtValue::Bool(*i != 0)),
+            (Type::Float { format, lanes: 1 }, Value::Float(f)) if *format != FloatFormat::F128 => {
+                return Ok(CtValue::float(*f));
+            }
+            (Type::Within { base, .. }, _) => cur = *base,
+            (Type::Unit, _) => return Ok(CtValue::Tuple(Box::new([]))),
+            _ => break,
+        }
+    }
     Reader::new(s, stages, vm, built).read_root(ty, v)
 }
 
@@ -220,30 +239,46 @@ struct Reader<'a> {
     vm: &'a Vm,
     built: &'a Built,
     arena: ArenaBuilder,
-    placeholder: Arc<ConstArena>,
+    placeholder: Option<Arc<ConstArena>>,
+    ir_types: std::cell::RefCell<FastMap<TypeId, IrType>>,
+    vm_ir_types: std::cell::RefCell<FastMap<IrType, IrType>>,
 }
 
 impl<'a> Reader<'a> {
     fn new(s: &'a Session, stages: &'a Stages, vm: &'a Vm, built: &'a Built) -> Self {
-        let placeholder = Arc::new(ConstArena {
-            bytes: Arc::new([]),
-            align: 1,
-            relocs: Box::new([]),
-        });
         Reader {
             s,
             stages,
             vm,
             built,
             arena: ArenaBuilder::new(),
-            placeholder,
+            placeholder: None,
+            ir_types: std::cell::RefCell::new(FastMap::default()),
+            vm_ir_types: std::cell::RefCell::new(FastMap::default()),
         }
     }
 
+    fn placeholder_arena(&mut self) -> Arc<ConstArena> {
+        self.placeholder
+            .get_or_insert_with(|| {
+                Arc::new(ConstArena {
+                    bytes: Arc::new([]),
+                    align: 1,
+                    relocs: Box::new([]),
+                })
+            })
+            .clone()
+    }
+
     fn ir_type(&self, ty: TypeId) -> Result<IrType, String> {
-        Sizer::eager(self.s, self.stages)
+        if let Some(&ir) = self.ir_types.borrow().get(&ty) {
+            return Ok(ir);
+        }
+        let ir = Sizer::eager(self.s, self.stages)
             .ir(ty)
-            .map_err(|_| format!("`{}` has no run-time memory layout", crate::types::display::name(self.s, ty)))
+            .map_err(|_| format!("`{}` has no run-time memory layout", crate::types::display::name(self.s, ty)))?;
+        self.ir_types.borrow_mut().insert(ty, ir);
+        Ok(ir)
     }
 
     fn ir_layout(&self, ir: IrType) -> Result<(usize, usize), String> {
@@ -254,9 +289,11 @@ impl<'a> Reader<'a> {
 
     fn read_root(mut self, ty: TypeId, v: &Value) -> Result<CtValue, String> {
         let mut ct = self.read(ty, v)?;
-        if !self.arena.bytes.is_empty() {
+        if !self.arena.bytes.is_empty()
+            && let Some(ref placeholder) = self.placeholder
+        {
             let final_arena = self.arena.finish();
-            bind_arena(&mut ct, &self.placeholder, &final_arena);
+            bind_arena(&mut ct, placeholder, &final_arena);
         }
         Ok(ct)
     }
@@ -343,7 +380,7 @@ impl<'a> Reader<'a> {
                 }
                 let offset = self.snapshot_pointee(addr, pointee)?;
                 Ok(CtValue::Ptr(CtPtr::Arena {
-                    arena: self.placeholder.clone(),
+                    arena: self.placeholder_arena(),
                     offset,
                 }))
             }
@@ -975,13 +1012,16 @@ impl<'a> Reader<'a> {
 
     /// Lowers any `Ir::Memref` inside `ir` to its runtime descriptor struct so `memory::load`/`store` can read/write it.
     fn vm_ir_type(&self, ir: IrType) -> IrType {
+        if let Some(&cached) = self.vm_ir_types.borrow().get(&ir) {
+            return cached;
+        }
         use dark_lang_dil::parser::ir::types::{Dim, Field, StructLayout};
         let ctx = &self.built.ctx;
         let module = &self.built.module;
         let Some(ty) = ctx.get_type(ir).cloned() else {
             return ir;
         };
-        match ty {
+        let out = match ty {
             Ir::Memref { dims, .. } => {
                 let ptr = ctx.intern_type(Ir::Ptr);
                 let index = ctx.intern_type(Ir::Index);
@@ -1009,7 +1049,9 @@ impl<'a> Reader<'a> {
                 if ne != elem { ctx.intern_type(Ir::Array { elem: ne, len }) } else { ir }
             }
             _ => ir,
-        }
+        };
+        self.vm_ir_types.borrow_mut().insert(ir, out);
+        out
     }
 
     unsafe fn vm_load(&self, addr: usize, ir: IrType) -> Result<Value, String> {

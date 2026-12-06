@@ -342,6 +342,9 @@ impl<'a> Folder<'a> {
         let Type::Nominal { entity, .. } = *self.s.types.get(ty) else {
             return Ok(None);
         };
+        if Some(entity) != sk.schema && Some(entity) != sk.default {
+            return Ok(None);
+        }
         let mname = self.s.stores.identifiers().get(method_name).to_owned();
         if Some(entity) == sk.schema {
             match mname.as_str() {

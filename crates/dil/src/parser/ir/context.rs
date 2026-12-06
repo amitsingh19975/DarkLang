@@ -6,10 +6,7 @@ use parking_lot::RwLock;
 
 use super::{
     attr::{AttrKey, AttrValue},
-    dialect::{
-        reg::{ArcDialect, DialectRegistry},
-        register_builtins,
-    },
+    dialect::reg::{ArcDialect, DialectRegistry},
     ids::{AttrId, BlobId, TypeId},
     types::Type,
 };
@@ -119,8 +116,7 @@ impl Context {
             value_store: store,
         };
 
-        let mut dialects = DialectRegistry::new();
-        register_builtins(&mut dialects, &ctx);
+        let dialects = crate::parser::ir::dialect::builtin_registry(&ctx);
         ctx.registry = RwLock::new(dialects);
 
         let pending = ctx.intern_type(Type::Pending);

@@ -466,6 +466,19 @@ impl Lacks {
 /// header builds, and redundant unifications across a trait's requirements.
 /// Evaluates an extension's `where` clause (`&&`, parens, `Trait(T)`, and ordinary comptime bools)
 /// with cycle protection on `(ext, ty)` so blanket extensions cannot circularly satisfy themselves.
+/// Cross-thread shared L2 caches for trait satisfaction, extension `where` clauses, inferred associated
+/// types/constants, and concrete extension members. Shared across parallel workers and hit by `Lowerer` (`Folder::new`).
+#[derive(Default)]
+pub struct TraitCache {
+    pub satisfies: dark_lang_adt::map::ConcurrentMap<(crate::ids::FileId, EntityId, TypeId), bool>,
+    pub ext_where: dark_lang_adt::map::ConcurrentMap<(crate::ids::FileId, EntityId, TypeId), bool>,
+    pub inferred_assocs: dark_lang_adt::map::ConcurrentMap<(crate::ids::FileId, TypeId, IdentifierId), Option<CtValue>>,
+    pub ext_members: dark_lang_adt::map::ConcurrentMap<
+        (crate::ids::FileId, TypeId, Option<IdentifierId>),
+        std::sync::Arc<[(EntityId, Vec<CtValue>)]>,
+    >,
+}
+
 fn extension_where_holds(
     f: &mut Folder<'_>,
     from: crate::ids::FileId,
@@ -475,9 +488,26 @@ fn extension_where_holds(
     args: &[CtValue],
     w: NodeId,
 ) -> Result<bool, Stop> {
+    let cacheable = !f.s.types.is_open(ty) && f.assoc_overrides.is_empty();
+    if cacheable {
+        if let Some(caches) = f.caches.as_deref()
+            && let Some(&known) = caches.ext_where.get(&(from, ext, ty))
+        {
+            return Ok(known);
+        }
+        if let Some(known) = f.s.trait_cache.ext_where.get(&(from, ext, ty)).map(|v| *v) {
+            if let Some(caches) = f.caches.as_deref_mut() {
+                caches.ext_where.insert((from, ext, ty), known);
+            }
+            return Ok(known);
+        }
+    }
     if f.checking_exts.contains(&(ext, ty)) {
+        f.cycle_hit = true;
         return Ok(false);
     }
+    let prev_cycle_hit = f.cycle_hit;
+    f.cycle_hit = false;
     f.checking_exts.push((ext, ty));
     let mut env = Env::new(f.s.entities.get(ext).file);
     for (&b, a) in binders.iter().zip(args.iter()) {
@@ -485,6 +515,17 @@ fn extension_where_holds(
     }
     let res = eval_where_node(f, from, &env, w);
     f.checking_exts.pop();
+    let hit = f.cycle_hit;
+    f.cycle_hit |= prev_cycle_hit;
+    if cacheable
+        && let Ok(val) = res
+        && (val || !hit)
+    {
+        f.s.trait_cache.ext_where.insert((from, ext, ty), val);
+        if let Some(caches) = f.caches.as_deref_mut() {
+            caches.ext_where.insert((from, ext, ty), val);
+        }
+    }
     res
 }
 
@@ -642,6 +683,12 @@ fn matching_extensions<'a>(
         }
         seen.push(file);
         let Some(scope) = s.sources.get(file).scope.get() else { continue };
+        if !h.has_drop
+            && !h.required.iter().any(|r| scope.may_have_ext_member(r.name))
+            && !h.ops.iter().any(|&op| scope.may_have_ext_member(op))
+        {
+            continue;
+        }
         for (ext, members) in scope.extensions() {
             if members.is_empty() {
                 continue;
@@ -684,44 +731,81 @@ fn matching_extensions<'a>(
 /// finds, read through a folder (waiting on headers).
 pub fn members_of(f: &mut Folder<'_>, from: crate::ids::FileId, ty: TypeId, name: Option<IdentifierId>) -> Result<Vec<(EntityId, Vec<CtValue>)>, Stop> {
     let s = f.s;
-    let mut files = crate::names::scope::visible_modules(&s.sources, from);
-    if let Type::Nominal { entity, .. } = s.types.get(ty) {
-        files.push(s.entities.get(*entity).file);
-    }
-    let mut out = Vec::new();
-    let mut seen: smallvec::SmallVec<[crate::ids::FileId; 8]> = smallvec::SmallVec::new();
-    for file in files {
-        if seen.contains(&file) {
-            continue;
+    let cacheable = !s.types.is_open(ty) && f.assoc_overrides.is_empty();
+    if cacheable {
+        if let Some(caches) = f.caches.as_deref()
+            && let Some(hit) = caches.ext_members.get(&(from, ty, name))
+        {
+            return Ok(hit.clone());
         }
-        seen.push(file);
-        let Some(scope) = s.sources.get(file).scope.get() else { continue };
-        for (ext, members) in scope.extensions() {
-            if name.is_some_and(|n| !members.iter().any(|&(m, _)| m == n)) {
+        if let Some(hit) = s.trait_cache.ext_members.get(&(from, ty, name)).map(|v| v.to_vec()) {
+            if let Some(caches) = f.caches.as_deref_mut() {
+                caches.ext_members.insert((from, ty, name), hit.clone());
+            }
+            return Ok(hit);
+        }
+    }
+    let prev_cycle_hit = f.cycle_hit;
+    f.cycle_hit = false;
+    let res = (|| -> Result<Vec<(EntityId, Vec<CtValue>)>, Stop> {
+        let mut files = crate::names::scope::visible_modules(&s.sources, from);
+        if let Type::Nominal { entity, .. } = s.types.get(ty) {
+            files.push(s.entities.get(*entity).file);
+        }
+        let mut out = Vec::new();
+        let mut seen: smallvec::SmallVec<[crate::ids::FileId; 8]> = smallvec::SmallVec::new();
+        for file in files {
+            if seen.contains(&file) {
                 continue;
             }
-            let Header::Extension { target, binders, where_, .. } = f.header(*ext)? else { continue };
-            let target = *target;
-            let binders = binders.clone();
-            let where_ = *where_;
-            let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
-            if !crate::types::subst::unify(s, target, ty, *ext, &mut binds) {
-                continue;
-            }
-            let Some(args) = binds.into_iter().collect::<Option<Vec<CtValue>>>() else { continue };
-            if let Some(w) = where_
-                && !extension_where_holds(f, from, *ext, ty, &binders, &args, w)?
+            seen.push(file);
+            let Some(scope) = s.sources.get(file).scope.get() else { continue };
+            if let Some(n) = name
+                && !scope.may_have_ext_member(n)
             {
                 continue;
             }
-            for &(m, e) in members.iter() {
-                if name.is_none_or(|n| n == m) {
-                    out.push((e, args.clone()));
+            for (ext, members) in scope.extensions() {
+                if name.is_some_and(|n| !members.iter().any(|&(m, _)| m == n)) {
+                    continue;
+                }
+                let Header::Extension { target, binders, where_, .. } = f.header(*ext)? else { continue };
+                let target = *target;
+                let binders = binders.clone();
+                let where_ = *where_;
+                let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
+                if !crate::types::subst::unify(s, target, ty, *ext, &mut binds) {
+                    continue;
+                }
+                let Some(args) = binds.into_iter().collect::<Option<Vec<CtValue>>>() else { continue };
+                if let Some(w) = where_
+                    && !extension_where_holds(f, from, *ext, ty, &binders, &args, w)?
+                {
+                    continue;
+                }
+                for &(m, e) in members.iter() {
+                    if name.is_none_or(|n| n == m) {
+                        out.push((e, args.clone()));
+                    }
                 }
             }
         }
+        Ok(out)
+    })();
+    let hit = f.cycle_hit;
+    f.cycle_hit |= prev_cycle_hit;
+    if cacheable
+        && !hit
+        && let Ok(ref out) = res
+    {
+        s.trait_cache
+            .ext_members
+            .insert((from, ty, name), std::sync::Arc::from(out.as_slice()));
+        if let Some(caches) = f.caches.as_deref_mut() {
+            caches.ext_members.insert((from, ty, name), out.clone());
+        }
     }
-    Ok(out)
+    res
 }
 
 /// Associated types and constants inferred from an extension's witness methods for a trait.
@@ -1084,6 +1168,9 @@ pub fn view_coercions_of(
         let Some(scope) = s.sources.get(file).scope.get() else {
             continue;
         };
+        if !scope.may_have_ext_member(want_method) {
+            continue;
+        }
         for (ext, members) in scope.extensions() {
             let ext_entity = *s.entities.get(*ext);
             let ext_tree = s.sources.tree(ext_entity.file);
@@ -1149,9 +1236,29 @@ pub fn inferred_assoc_of(
     name: IdentifierId,
 ) -> Result<Option<CtValue>, Stop> {
     let s = f.s;
-    if s.types.is_open(ty) || f.inferring_assocs.contains(&(ty, name)) {
+    if s.types.is_open(ty) {
         return Ok(None);
     }
+    if f.inferring_assocs.contains(&(ty, name)) {
+        f.cycle_hit = true;
+        return Ok(None);
+    }
+    let cacheable = f.assoc_overrides.is_empty();
+    if cacheable {
+        if let Some(caches) = f.caches.as_deref()
+            && let Some(cached) = caches.inferred_assocs.get(&(from, ty, name))
+        {
+            return Ok(cached.clone());
+        }
+        if let Some(cached) = s.trait_cache.inferred_assocs.get(&(from, ty, name)).map(|v| v.clone()) {
+            if let Some(caches) = f.caches.as_deref_mut() {
+                caches.inferred_assocs.insert((from, ty, name), cached.clone());
+            }
+            return Ok(cached);
+        }
+    }
+    let prev_cycle_hit = f.cycle_hit;
+    f.cycle_hit = false;
     f.inferring_assocs.push((ty, name));
     let result = (|| -> Result<Option<CtValue>, Stop> {
         let mut files = crate::names::scope::visible_modules(&s.sources, from);
@@ -1218,6 +1325,17 @@ pub fn inferred_assoc_of(
         Ok(found)
     })();
     f.inferring_assocs.pop();
+    let hit = f.cycle_hit;
+    f.cycle_hit |= prev_cycle_hit;
+    if cacheable
+        && !hit
+        && let Ok(ref val) = result
+    {
+        s.trait_cache.inferred_assocs.insert((from, ty, name), val.clone());
+        if let Some(caches) = f.caches.as_deref_mut() {
+            caches.inferred_assocs.insert((from, ty, name), val.clone());
+        }
+    }
     result
 }
 
@@ -1510,6 +1628,38 @@ fn explicit_assoc_value(f: &mut Folder<'_>, m: EntityId, args: &[CtValue]) -> Re
 /// Fast short-circuit structural satisfaction check (`lacks(f, from, tr, t)?.is_empty()`) with zero diagnostic
 /// `String` or stub allocations and a single extension-graph scan.
 pub fn satisfies_trait(f: &mut Folder<'_>, from: crate::ids::FileId, tr: EntityId, t: TypeId) -> Result<bool, Stop> {
+    let cacheable = !f.s.types.is_open(t) && f.assoc_overrides.is_empty();
+    if cacheable {
+        if let Some(caches) = f.caches.as_deref()
+            && let Some(&known) = caches.satisfies.get(&(from, tr, t))
+        {
+            return Ok(known);
+        }
+        if let Some(known) = f.s.trait_cache.satisfies.get(&(from, tr, t)).map(|v| *v) {
+            if let Some(caches) = f.caches.as_deref_mut() {
+                caches.satisfies.insert((from, tr, t), known);
+            }
+            return Ok(known);
+        }
+    }
+    let prev_cycle_hit = f.cycle_hit;
+    f.cycle_hit = false;
+    let res = satisfies_trait_inner(f, from, tr, t);
+    let hit = f.cycle_hit;
+    f.cycle_hit |= prev_cycle_hit;
+    if cacheable
+        && let Ok(val) = res
+        && (val || !hit)
+    {
+        f.s.trait_cache.satisfies.insert((from, tr, t), val);
+        if let Some(caches) = f.caches.as_deref_mut() {
+            caches.satisfies.insert((from, tr, t), val);
+        }
+    }
+    res
+}
+
+fn satisfies_trait_inner(f: &mut Folder<'_>, from: crate::ids::FileId, tr: EntityId, t: TypeId) -> Result<bool, Stop> {
     let s = f.s;
     let Header::Trait(h) = f.header(tr)? else { return Ok(true) };
     let need_exts = !h.required.is_empty() || !h.ops.is_empty() || h.has_drop;
@@ -2517,14 +2667,21 @@ pub fn dyn_container_info(
         files.push(def_file);
     }
 
-    let ids = s.stores.identifiers();
+    let c = &s.common;
     let mut info: Option<DynContainerInfo> = None;
 
     for file in files {
         let Some(scope) = s.sources.get(file).scope.get() else { continue };
+        if !(scope.may_have_ext_member(c.from_dyn)
+            || scope.may_have_ext_member(c.from_dyn_owned)
+            || scope.may_have_ext_member(c.dyn_data)
+            || scope.may_have_ext_member(c.dyn_vtable))
+        {
+            continue;
+        }
         for &(ext, ref members) in scope.extensions() {
             let has_dyn_member = members.iter().any(|&(m, _)| {
-                matches!(ids.get(m), "fromDyn" | "fromDynOwned" | "dynData" | "dynVTable")
+                m == c.from_dyn || m == c.from_dyn_owned || m == c.dyn_data || m == c.dyn_vtable
             });
             if !has_dyn_member {
                 continue;
@@ -2581,8 +2738,8 @@ pub fn dyn_container_info(
             };
 
             let inst = ext_args.as_ref().map(|a| (ext, a.clone()));
-            let find_member = |want: &str| -> Option<EntityId> {
-                members.iter().find(|&&(n, _)| ids.get(n) == want).map(|&(_, e)| e)
+            let find_member = |want: IdentifierId| -> Option<EntityId> {
+                members.iter().find(|&&(n, _)| n == want).map(|&(_, e)| e)
             };
 
             for &tr_ty in traits {
@@ -2616,23 +2773,23 @@ pub fn dyn_container_info(
                     continue;
                 }
                 if is_fb && entry.from_borrowed.is_none() {
-                    if let Some(m) = find_member("fromDyn") {
+                    if let Some(m) = find_member(c.from_dyn) {
                         entry.from_borrowed = Some((m, inst.clone()));
                     }
                 }
                 if is_fo && entry.from_owned.is_none() {
-                    if let Some(m) = find_member("fromDynOwned") {
+                    if let Some(m) = find_member(c.from_dyn_owned) {
                         entry.from_owned = Some((m, inst.clone()));
                     }
                 }
                 if is_dd {
                     if entry.dyn_data.is_none()
-                        && let Some(m) = find_member("dynData")
+                        && let Some(m) = find_member(c.dyn_data)
                     {
                         entry.dyn_data = Some((m, inst.clone()));
                     }
                     if entry.dyn_vtable.is_none()
-                        && let Some(m) = find_member("dynVTable")
+                        && let Some(m) = find_member(c.dyn_vtable)
                     {
                         entry.dyn_vtable = Some((m, inst.clone()));
                     }

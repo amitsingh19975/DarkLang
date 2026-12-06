@@ -648,7 +648,7 @@ impl<T> Scheduler<T> {
 
                     let uses_scratch = batch.iter().any(|(_, _, t)| d.uses_scratch(t));
                     let workers = rayon::current_num_threads().max(1);
-                    let w_count = workers.min(batch_len).max(1);
+                    let w_count = workers.min(batch_len / min_chunk).max(1);
                     let grain = d.work_grain(&batch[0].2).max(1) as u32;
 
                     if uses_scratch {

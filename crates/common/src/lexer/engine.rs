@@ -188,9 +188,13 @@ pub struct Lexer<'a, L: Language> {
     orphan_closers: Vec<TokenIndex>,
     /// The format strings being lexed, innermost last.
     format_stack: SmallVec<[FormatState; 2]>,
+    /// Direct O(1) lookup for 1-byte ASCII identifiers & operators (`+`, `-`, `*`, `x`, `i`, `_`, ...).
+    ascii_1_cache: [IdentifierId; 128],
+    /// Direct O(1) lookup for small non-negative integer literals `0..128` (`0`, `1`, `2`, `8`, `32`, `64`, ...).
+    small_int_cache: [IntId; 128],
     /// Names repeat; interning goes through a lock-free store, and this skips it.
     ident_cache: FastMap<&'a str, IdentifierId>,
-    /// Small integers repeat too, and skip `DashMap` and `rug::Integer`.
+    /// Larger integers repeat too, and skip `DashMap` and `rug::Integer`.
     int_cache: FastMap<i64, IntId>,
     /// The last `Language::SECTION` word seen and the depth it was at: a `{` at that depth may open a section.
     section_word: Option<(TokenIndex, usize)>,
@@ -235,6 +239,18 @@ impl<'a, L: Language> Lexer<'a, L> {
 
     #[inline(always)]
     pub fn intern(&mut self, text: &'a str) -> IdentifierId {
+        if text.len() == 1 {
+            let b = text.as_bytes()[0];
+            if b < 128 {
+                let cached = self.ascii_1_cache[b as usize];
+                if cached.is_valid() {
+                    return cached;
+                }
+                let id = self.buffer.value_store.identifiers().intern(text);
+                self.ascii_1_cache[b as usize] = id;
+                return id;
+            }
+        }
         if let Some(&id) = self.ident_cache.get(text) {
             return id;
         }
@@ -298,8 +314,10 @@ impl<'a, L: Language> Lexer<'a, L> {
             chunk_mode: false,
             orphan_closers: Vec::new(),
             format_stack: SmallVec::new(),
+            ascii_1_cache: [IdentifierId::INVALID; 128],
+            small_int_cache: [IntId::INVALID; 128],
             ident_cache: FastMap::with_capacity((byte_len / 64).clamp(16, 4096)),
-            int_cache: FastMap::with_capacity(64),
+            int_cache: FastMap::default(),
             section_word: None,
         }
     }
@@ -692,12 +710,23 @@ impl<'a, L: Language> Lexer<'a, L> {
             && !(next_b == b'.' && L::can_form_real(self, start, p));
         if likely(is_plain_int) {
             *position = p;
-            let id = match self.int_cache.get(&val) {
-                Some(&id) => id,
-                None => {
+            let id = if (0..128).contains(&val) {
+                let cached = self.small_int_cache[val as usize];
+                if cached.is_valid() {
+                    cached
+                } else {
                     let id = self.buffer.value_store.intern_int_i64(val);
-                    self.int_cache.insert(val, id);
+                    self.small_int_cache[val as usize] = id;
                     id
+                }
+            } else {
+                match self.int_cache.get(&val) {
+                    Some(&id) => id,
+                    None => {
+                        let id = self.buffer.value_store.intern_int_i64(val);
+                        self.int_cache.insert(val, id);
+                        id
+                    }
                 }
             };
             self.token_with(L::INT_LITERAL, start, id.value());

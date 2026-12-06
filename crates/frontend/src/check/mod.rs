@@ -194,6 +194,16 @@ pub struct CheckCaches {
     >,
     /// Whether a type satisfies a trait, as seen from a file (what it can see decides its members).
     pub(crate) satisfies: FastMap<(FileId, EntityId, TypeId), bool>,
+    /// Cached extension `where` clause results per `(from_file, ext_entity, concrete_ty)`.
+    pub(crate) ext_where: FastMap<(FileId, EntityId, TypeId), bool>,
+    /// Cached `traits::inferred_assoc_of` results per `(from_file, concrete_ty, assoc_name)`.
+    pub(crate) inferred_assocs: FastMap<(FileId, TypeId, IdentifierId), Option<CtValue>>,
+    /// Cached `traits::members_of` results per `(from_file, concrete_ty, opt_name)`.
+    pub(crate) ext_members: FastMap<(FileId, TypeId, Option<IdentifierId>), Vec<(EntityId, Vec<CtValue>)>>,
+    /// Cached `View` / `ViewMut` coercions per `(file, concrete_ty, mutable)`.
+    pub(crate) view_coercions: FastMap<(FileId, TypeId, bool), SmallVec<[(TypeId, EntityId); 2]>>,
+    /// Cached `DynContainerInfo` per `(file, ty)` (avoids rescanning extensions on every method call & `fits()`).
+    pub(crate) dyn_containers: FastMap<(FileId, TypeId), Option<crate::types::traits::DynContainerInfo>>,
     /// Cached top-level `K::Insert` splice nodes for each `#code { ... }` block (`(file, body)`).
     pub(crate) quote_inserts: FastMap<(FileId, NodeId), SmallVec<[NodeId; 4]>>,
     /// Cached `@compiler(Literal.default.int)` results keyed by `(bits, signed)` for O(1) literal defaulting.
@@ -454,6 +464,8 @@ pub struct Walk {
     pub(super) by_result: FastMap<NodeId, ByResult>,
     /// Generic calls and generic static methods waiting on the expected return type (`b: Box(i32) = Box.empty()`).
     pub(super) deferred_calls: FastMap<NodeId, DeferredCall>,
+    /// Reusable scratch set for structural `K::Block` nodes during [`Walk::reset`].
+    structural_blocks: dark_lang_adt::map::FastSet<NodeId>,
 }
 
 /// What a visit reads: the session, the stages, this body's file and its side tables, the function's header.
@@ -523,6 +535,7 @@ impl Walk {
             ct_conds: dark_lang_adt::map::FastSet::default(),
             by_result: FastMap::default(),
             deferred_calls: FastMap::default(),
+            structural_blocks: dark_lang_adt::map::FastSet::default(),
         }
     }
 
@@ -589,7 +602,8 @@ impl Walk {
 
         // Structural `K::Block` nodes (bodies of root fn, inner `fn`, `{ |...| }`, `if`, loops, `labeled`, `unsafe`,
         // `defer`, `else`) are never candidate shorthand closures or standalone value blocks.
-        let mut structural_blocks = dark_lang_adt::map::FastSet::<NodeId>::default();
+        self.structural_blocks.clear();
+        let structural_blocks = &mut self.structural_blocks;
         if tree.kind(body) == K::Block {
             structural_blocks.insert(body);
         }

@@ -51,6 +51,21 @@ pub fn builtins() -> Vec<ArcDialect> {
         .collect()
 }
 
+/// Returns a fresh clone of the process-wide pre-built builtin [`DialectRegistry`] (O(1) `Arc`
+/// clone of the shared `RadixTrie`) after initializing per-context dialect stores on `ctx`.
+pub fn builtin_registry(ctx: &Context) -> DialectRegistry {
+    static BUILTINS: std::sync::OnceLock<DialectRegistry> = std::sync::OnceLock::new();
+    let base = BUILTINS.get_or_init(|| {
+        let mut reg = DialectRegistry::new();
+        reg.register_all(builtins());
+        reg
+    });
+    for d in base.dialects() {
+        d.init_store(ctx);
+    }
+    base.clone()
+}
+
 pub fn register_builtins(registery: &mut DialectRegistry, ctx: &Context) {
     let tmp = builtins();
     tmp.iter().for_each(|d| d.init_store(ctx));

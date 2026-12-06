@@ -190,6 +190,7 @@ impl LowerSession {
                 queue: VecDeque::new(),
                 sources: FastMap::default(),
                 ir_types: FastMap::default(),
+                enum_layouts: FastMap::default(),
                 some_fn_layouts: FastMap::default(),
                 empty_ty: None,
                 next_capture: 0,
@@ -651,6 +652,8 @@ pub(super) struct Lowerer {
     pub(super) sources: FastMap<FileId, u32>,
     /// Cached concrete frontend `TypeId` -> DIL `Option<Ty>` (`None` for `()` / `never`), avoiding repeated eager sizing.
     pub(super) ir_types: FastMap<TypeId, Option<Ty>>,
+    /// Cached [`crate::types::layout::EnumLayout`] per concrete enum `TypeId`, avoiding repeated niche/layout analysis.
+    pub(super) enum_layouts: FastMap<TypeId, crate::types::layout::EnumLayout>,
     /// Cached resolved layouts for opaque concrete value-closure types (`Type::SomeFn`).
     pub(super) some_fn_layouts: FastMap<TypeId, SomeFnLayout>,
     /// Cached empty-struct IR type for `()` fields/elements.

@@ -172,6 +172,9 @@ pub struct Folder<'a> {
     /// `(ty, name)` currently being inferred by `traits::inferred_assoc_of` (guards against cyclic self-references).
     pub(crate) inferring_assocs: SmallVec<[(TypeId, IdentifierId); 4]>,
     pub(crate) checking_exts: SmallVec<[(EntityId, TypeId); 4]>,
+    /// Set whenever a cycle guard (`checking_exts` or `inferring_assocs`) forces an early conservative return;
+    /// prevents caching a cycle-dependent negative result while keeping non-cyclic sub-queries cached.
+    pub(crate) cycle_hit: bool,
     /// Temporary `(ty, name, value)` bindings active while folding trait requirement signatures against inferred assocs.
     pub(crate) assoc_overrides: SmallVec<[(TypeId, IdentifierId, CtValue); 4]>,
     /// Concrete `TypeId` produced by the most recent `fold` call (from suffixes, ascriptions, typed bindings, `#ir`, or typed calls).
@@ -194,6 +197,7 @@ impl<'a> Folder<'a> {
             binder_base: 0,
             inferring_assocs: SmallVec::new(),
             checking_exts: SmallVec::new(),
+            cycle_hit: false,
             assoc_overrides: SmallVec::new(),
             last_expr_ty: None,
         }
@@ -214,6 +218,7 @@ impl<'a> Folder<'a> {
             binder_base: 0,
             inferring_assocs: SmallVec::new(),
             checking_exts: SmallVec::new(),
+            cycle_hit: false,
             assoc_overrides: SmallVec::new(),
             last_expr_ty: None,
         }
@@ -501,13 +506,9 @@ impl<'a> Folder<'a> {
                 self.fail(env, n, Problem::NeedsVm)
             };
         }
-        // Never run Levenshtein did-you-mean on `type`, which is the compiler's own keyword when unshadowed.
-        let res = if name == s.common.type_kw {
-            lookup_fast(&s.sources, &s.entities, env.file, name)
-        } else {
-            lookup(&s.sources, &s.entities, env.file, name)
-        };
-        match res {
+        // Fast-path lookup without computing Levenshtein did-you-mean suggestions; only compute a suggestion
+        // if both scope lookup and `fn.ident` resolvers fail (avoids O(|scope|) edit distance on `f32x4`/`i24`/etc.).
+        match lookup_fast(&s.sources, &s.entities, env.file, name) {
             Lookup::Found(ids) => {
                 let len = ids.len();
                 let first = ids.first().copied();
@@ -526,7 +527,7 @@ impl<'a> Folder<'a> {
                 self.fail(env, n, Problem::AmbiguousName { name })
             }
             Lookup::Wait(f) => Err(self.wait_declared(f)),
-            Lookup::Missing { suggestion } => {
+            Lookup::Missing { .. } => {
                 // the compiler's own word for the type of types
                 if name == s.common.type_kw {
                     return Ok(CtValue::Type(s.types.type_type()));
@@ -534,6 +535,10 @@ impl<'a> Folder<'a> {
                 if let Some(v) = self.try_ident_resolver(env, n, name)? {
                     return Ok(v);
                 }
+                let suggestion = match lookup(&s.sources, &s.entities, env.file, name) {
+                    Lookup::Missing { suggestion } => suggestion,
+                    _ => None,
+                };
                 let text = self.text(name).to_string();
                 self.fail(env, n, Problem::UnknownName { name: text, suggestion })
             }
@@ -998,6 +1003,16 @@ impl<'a> Folder<'a> {
                         let what = format!("{} argument(s), not {}", params.len(), values.len());
                         return self.fail(env, n, Problem::BadArguments { what });
                     }
+                    // Fast path: if `(entity, values)` was already validated & interned, skip re-checking trait/`where` bounds!
+                    let inst_key: Option<(EntityId, SmallVec<[CtValue; 2]>)> = if let Some(caches) = self.caches.as_deref() {
+                        let key: (EntityId, SmallVec<[CtValue; 2]>) = (entity, values.iter().cloned().collect());
+                        if let Some(&ty) = caches.nominal_inst.get(&key) {
+                            return Ok(CtValue::Type(ty));
+                        }
+                        Some(key)
+                    } else {
+                        None
+                    };
                     // Enforce generic parameter bounds (`$T: Trait` / `$T: Predicate`) and inline `where` constraints
                     // when all arguments are concrete (no open `Type::Param` / `CtValue::Param` / `Deferred`).
                     let all_concrete = values.iter().all(|v| match v {
@@ -1064,19 +1079,14 @@ impl<'a> Folder<'a> {
                             }
                         }
                     }
-                    if let Some(caches) = self.caches.as_deref_mut() {
-                        let key: (EntityId, SmallVec<[CtValue; 2]>) = (entity, values.iter().cloned().collect());
-                        if let Some(&ty) = caches.nominal_inst.get(&key) {
-                            return Ok(CtValue::Type(ty));
-                        }
-                        let ty = self.s.types.intern(Type::Nominal { entity, args: values.into() });
-                        caches.nominal_inst.insert(key, ty);
-                        return Ok(CtValue::Type(ty));
-                    }
-                    Ok(CtValue::Type(self.s.types.intern(Type::Nominal {
+                    let ty = self.s.types.intern(Type::Nominal {
                         entity,
                         args: values.into(),
-                    })))
+                    });
+                    if let (Some(caches), Some(key)) = (self.caches.as_deref_mut(), inst_key) {
+                        caches.nominal_inst.insert(key, ty);
+                    }
+                    Ok(CtValue::Type(ty))
                 }
                 _ => self.fail(env, n, Problem::NeedsVm),
             },
@@ -1741,6 +1751,45 @@ impl<'a> Folder<'a> {
         let Header::Function(h) = self.header(f)? else {
             return Err(Stop::Failed);
         };
+        let memoize = !h.is_code_fn();
+        // Fast memo lookup BEFORE setting up `Env`, resolving every parameter type, or re-folding `where` clauses!
+        // Only hits for concrete, previously-validated calls with all arguments supplied (covers `SInt(32)`, `UInt(8)`,
+        // `Integer(T)`, scalar ext methods, etc.).
+        if memoize
+            && given.len() == h.params.len()
+            && given.iter().all(Option::is_some)
+            && Some(f) != self.s.well_known.loc_of
+            && !crate::comptime::target::is_target_binding(self.s, f)
+            && h.result.is_none_or(|rt| !self.s.types.has_param(rt) && !matches!(self.s.types.get(rt), Type::Dependent { .. }))
+        {
+            let mut fast_vals: SmallVec<[CtValue; 4]> = SmallVec::with_capacity(ext_bindings.len() + given.len());
+            for (_, val) in ext_bindings {
+                fast_vals.push(val.clone());
+            }
+            for g in given {
+                fast_vals.push(g.as_ref().unwrap().clone());
+            }
+            self.generic_stop(&fast_vals)?;
+            let key = (f, fast_vals);
+            if let Some(caches) = self.caches.as_deref()
+                && let Some(v) = caches.memo.get(&key)
+            {
+                if let Some(ret_ty) = h.result {
+                    self.last_expr_ty = Some(ret_ty);
+                }
+                return Ok(v.clone());
+            }
+            if let Some(v) = self.s.memo.results.get(&key) {
+                let v = v.clone();
+                if let Some(caches) = self.caches.as_deref_mut() {
+                    caches.memo.insert(key, v.clone());
+                }
+                if let Some(ret_ty) = h.result {
+                    self.last_expr_ty = Some(ret_ty);
+                }
+                return Ok(v);
+            }
+        }
         let fn_entity = self.s.entities.get(f);
         let mut inner = Env::new(fn_entity.file);
         let mut memo_vals: SmallVec<[CtValue; 4]> = SmallVec::with_capacity(ext_bindings.len() + h.params.len());

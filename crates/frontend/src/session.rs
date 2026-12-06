@@ -330,6 +330,8 @@ pub struct Session {
     pub types: TypeTable,
     /// The type functions' results, by (function, arguments).
     pub memo: CallMemo,
+    /// Cross-thread shared L2 cache for trait satisfaction, extension `where` clauses, and inferred assocs.
+    pub trait_cache: crate::types::traits::TraitCache,
     /// Cached module lookups, extension methods, and solved generic signatures (arch section 9).
     pub check_caches: CheckCaches,
     /// The places a compile-time problem was reported at: each is reported once.
@@ -395,6 +397,7 @@ impl Session {
             entities: Entities::default(),
             types: TypeTable::new(),
             memo: CallMemo::default(),
+            trait_cache: crate::types::traits::TraitCache::default(),
             check_caches: CheckCaches::default(),
             reported: FastSet::default(),
             reported_custom: FastSet::default(),
@@ -1146,25 +1149,71 @@ impl Frontend {
     }
 
     /// Adds every `.dk` file of the folder `dir` to `package`, in name order: how a driver loads a library (the stdlib
-    /// it bundles, or one it is told about).
+    /// it bundles, or one it is told about). Unchanged directories/files reuse cached [`SourceManager`] buffers across
+    /// sessions (verified against filesystem mtime and length).
     pub fn add_dir(&self, package: PackageId, dir: &Path) -> io::Result<Vec<FileId>> {
-        let mut paths: Vec<PathBuf> = fs::read_dir(dir)?
+        use std::sync::OnceLock;
+        use std::time::SystemTime;
+        use dark_lang_adt::map::ConcurrentMap;
+
+        struct CachedDir {
+            dir_mtime: Option<SystemTime>,
+            files: Vec<(String, PathBuf, Option<SystemTime>, u64, Arc<SourceManager>)>,
+        }
+
+        static DIR_CACHE: OnceLock<ConcurrentMap<PathBuf, Arc<CachedDir>>> = OnceLock::new();
+        let cache = DIR_CACHE.get_or_init(ConcurrentMap::default);
+
+        let dir_key = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let dir_mtime = fs::metadata(&dir_key).ok().and_then(|m| m.modified().ok());
+
+        if let Some(entry) = cache.get(&dir_key) {
+            let cached = entry.value().clone();
+            drop(entry);
+            if cached.dir_mtime == dir_mtime {
+                let all_fresh = cached.files.iter().all(|(_, p, mt, len, _)| {
+                    fs::metadata(p).ok().is_some_and(|m| m.len() == *len && m.modified().ok() == *mt)
+                });
+                if all_fresh {
+                    return Ok(cached
+                        .files
+                        .iter()
+                        .map(|(name, _, _, _, src)| self.add_file_source(package, name, src.clone()))
+                        .collect());
+                }
+            }
+        }
+
+        let mut paths: Vec<PathBuf> = fs::read_dir(&dir_key)?
             .map(|e| e.map(|e| e.path()))
             .collect::<io::Result<_>>()?;
         paths.retain(|p| p.extension().is_some_and(|e| e == "dk"));
         paths.sort();
-        paths
-            .iter()
-            .map(|p| {
-                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-                Ok(self.add_file(package, name, fs::read_to_string(p)?))
-            })
-            .collect()
+        let mut cached_files = Vec::with_capacity(paths.len());
+        let mut ids = Vec::with_capacity(paths.len());
+        for p in paths {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
+            let meta = fs::metadata(&p).ok();
+            let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+            let text = fs::read_to_string(&p)?;
+            let len = text.len() as u64;
+            let source = Arc::new(SourceManager::from_string(&name, text));
+            ids.push(self.add_file_source(package, &name, source.clone()));
+            cached_files.push((name, p, mtime, len, source));
+        }
+        if cache.len() < 128 {
+            cache.insert(dir_key, Arc::new(CachedDir { dir_mtime, files: cached_files }));
+        }
+        Ok(ids)
     }
 
     pub fn add_file(&self, package: PackageId, name: &str, text: impl Into<String>) -> FileId {
-        let id = self.sched.stages().add_file();
         let source = Arc::new(SourceManager::from_string(name, text.into()));
+        self.add_file_source(package, name, source)
+    }
+
+    fn add_file_source(&self, package: PackageId, name: &str, source: Arc<SourceManager>) -> FileId {
+        let id = self.sched.stages().add_file();
         self.session.sources.insert(id, package, name, source);
         id
     }

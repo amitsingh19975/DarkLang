@@ -209,8 +209,9 @@ impl Default for ConcurrentStringStore {
 thread_local! {
     /// Strings this thread interned lately, by store. Ids never change once given out, so a hit
     /// is always right, and it spares the shared map (whose lock word every thread would
-    /// otherwise bounce between cores for the same few names).
-    static RECENT: std::cell::RefCell<Vec<(u64, FastMap<Box<str>, u32>)>> =
+    /// otherwise bounce between cores for the same few names). Stores `Arc<str>` clones of the
+    /// backing `storage` entries so per-thread cache fills perform zero extra heap allocations.
+    static RECENT: std::cell::RefCell<Vec<(u64, FastMap<Arc<str>, u32>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -239,17 +240,23 @@ impl ConcurrentStringStore {
         if let Some(raw) = cached {
             return StringId::new(raw as i32);
         }
-        let id = self.intern_shared(value);
+        let (id, arc) = self.intern_shared(value);
         RECENT.with(|r| {
             let mut r = r.borrow_mut();
             let slot = match r.iter().rposition(|(uid, _)| *uid == self.uid) {
                 Some(i) => i,
                 None => {
                     if r.len() >= 8 {
-                        r.remove(0);
+                        // Reuse the oldest map's bucket allocation instead of freeing & reallocating it.
+                        r.rotate_left(1);
+                        let last = r.last_mut().expect("non-empty");
+                        last.0 = self.uid;
+                        last.1.clear();
+                        r.len() - 1
+                    } else {
+                        r.push((self.uid, FastMap::default()));
+                        r.len() - 1
                     }
-                    r.push((self.uid, FastMap::default()));
-                    r.len() - 1
                 }
             };
             let last = r.len() - 1;
@@ -260,22 +267,29 @@ impl ConcurrentStringStore {
             if map.len() >= RECENT_LIMIT {
                 map.clear();
             }
-            map.insert(value.into(), id.value() as u32);
+            map.insert(arc, id.value() as u32);
         });
         id
     }
 
-    fn intern_shared(&self, value: &str) -> StringId {
+    fn intern_shared(&self, value: &str) -> (StringId, Arc<str>) {
         if let Some(id) = self.index.get(value) {
-            return *id;
+            let id = *id;
+            let arc = Arc::clone(self.storage.get(id.value() as usize).expect("string id is live"));
+            return (id, arc);
         }
         let key: Arc<str> = Arc::from(value);
         // `entry` serialises racing first-inserts of the same string on one
         // shard, so the push runs at most once and both threads see one id.
-        *self
+        let id = *self
             .index
             .entry(Arc::clone(&key))
-            .or_insert_with(|| StringId::new(crate::index::checked_index(self.storage.push(key))))
+            .or_insert_with(|| {
+                StringId::new(crate::index::checked_index(
+                    self.storage.push(Arc::clone(&key)),
+                ))
+            });
+        (id, key)
     }
 
     pub fn get(&self, id: StringId) -> &str {

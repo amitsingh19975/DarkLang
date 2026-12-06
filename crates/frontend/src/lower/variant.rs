@@ -22,10 +22,16 @@ use crate::types::layout::{EnumLayout, NicheStep, SizeStop, Sizer};
 use crate::types::ty::Type;
 
 impl FnCx<'_> {
-    /// Computes the full [`EnumLayout`] for enum type `ty`, recording scheduler waits on `lw.need`.
+    /// Computes (and caches) the full [`EnumLayout`] for enum type `ty`, recording scheduler waits on `lw.need`.
     pub(super) fn enum_layout(&self, lw: &mut Lowerer, at: NodeId, ty: TypeId) -> Result<EnumLayout, String> {
+        if let Some(el) = lw.enum_layouts.get(&ty) {
+            return Ok(el.clone());
+        }
         match Sizer::eager(self.s, self.stages).enum_layout_of(ty) {
-            Ok(el) => Ok(el),
+            Ok(el) => {
+                lw.enum_layouts.insert(ty, el.clone());
+                Ok(el)
+            }
             Err(SizeStop::Wait(k)) => {
                 lw.need.push(k);
                 Err(self.not_yet(at, "an enum whose layout isn't ready yet"))
