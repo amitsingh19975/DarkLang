@@ -384,10 +384,21 @@ impl<'a> Folder<'a> {
                 }
             }
             K::Member => {
-                let base = self.fold(env, tree.child(n, 0))?;
-                let base_ty = self.last_expr_ty;
-                let (name, _) = self.ident(env.file, tree.child(n, 1));
-                self.member_with_ty(env, n, base, base_ty, name)
+                let base_node = tree.child(n, 0);
+                let field_node = tree.child(n, 1);
+                if let Some(ftok) = tree.token(field_node)
+                    && matches!(self.tokens(env.file).get_kind(ftok), Tok::Identifier | Tok::RawIdentifier)
+                {
+                    let name = self.tokens(env.file).get_identifier(ftok);
+                    if let Some(val) = self.try_trait_assoc_projection(env, n, base_node, name)? {
+                        return Ok(val);
+                    }
+                    let base = self.fold(env, base_node)?;
+                    let base_ty = self.last_expr_ty;
+                    self.member_with_ty(env, n, base, base_ty, name)
+                } else {
+                    self.fail(env, n, Problem::NeedsVm)
+                }
             }
             K::Call => self.call(env, n),
             K::FnType => self.fn_type(env, n, 0, 1),
@@ -855,6 +866,83 @@ impl<'a> Folder<'a> {
         }
     }
 
+    /// Handles trait-qualified associated type/constant projection (`Trait(Subject, Args...).Assoc`,
+    /// e.g. `TryFrom(Dst, Src).Error`, `Iterator(T).Item`, `Index(T).Rank`).
+    /// Returns `Ok(None)` when `base_node` is not a trait application.
+    fn try_trait_assoc_projection(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        mut base_node: NodeId,
+        name: IdentifierId,
+    ) -> Result<Option<CtValue>, Stop> {
+        let tree = self.tree(env.file);
+        while tree.kind(base_node) == K::Paren {
+            base_node = tree.child(base_node, 0);
+        }
+        if tree.kind(base_node) != K::Call {
+            return Ok(None);
+        }
+        let callee_node = tree.child(base_node, 0);
+        if !matches!(tree.kind(callee_node), K::Name | K::Member) {
+            return Ok(None);
+        }
+        let saved_probs = self.problems.len();
+        let callee = match self.fold(env, callee_node) {
+            Ok(v) => v,
+            Err(Stop::Wait(k)) => {
+                self.problems.truncate(saved_probs);
+                return Err(Stop::Wait(k));
+            }
+            Err(_) => {
+                self.problems.truncate(saved_probs);
+                return Ok(None);
+            }
+        };
+        let CtValue::Type(ct_ty) = callee else {
+            return Ok(None);
+        };
+        let Type::Nominal { entity: tr, args } = self.s.types.get(ct_ty) else {
+            return Ok(None);
+        };
+        if !args.is_empty() || !crate::types::traits::is_trait(self.s.entities.get(*tr).kind) {
+            return Ok(None);
+        }
+        let tr = *tr;
+        let Header::Trait(th) = self.header(tr)? else {
+            return Ok(None);
+        };
+        let expected_arity = 1 + th.params.len();
+        let arg_nodes: SmallVec<[NodeId; 4]> = tree.nodes(base_node).skip(1).collect();
+        if arg_nodes.len() != expected_arity {
+            return Ok(None);
+        }
+        let mut folded_args: SmallVec<[CtValue; 4]> = SmallVec::with_capacity(arg_nodes.len());
+        for &a in &arg_nodes {
+            folded_args.push(self.fold(env, a)?);
+        }
+        self.generic_stop(&folded_args)?;
+        let CtValue::Type(subject) = folded_args[0] else {
+            return self.fail(env, arg_nodes[0], Problem::NotAType);
+        };
+        let from = self.call_site_file.unwrap_or(env.file);
+        match crate::types::traits::assoc_of_trait(self, from, tr, &folded_args[1..], subject, name)? {
+            Some(val) => Ok(Some(val)),
+            None => {
+                let tr_name = self.s.entities.get(tr).name.map(|id| self.text(id)).unwrap_or("Trait");
+                let subj_name = crate::types::display::name(self.s, subject);
+                let mem_name = self.text(name);
+                self.fail(
+                    env,
+                    n,
+                    Problem::BadArguments {
+                        what: format!("a conformance of `{subj_name}` to `{tr_name}` defining `{mem_name}`"),
+                    },
+                )
+            }
+        }
+    }
+
     /// `base.name`: a path in `builtin`, a module's name, an enum's variant.
     fn member(&mut self, env: &Env, n: NodeId, base: CtValue, name: IdentifierId) -> Result<CtValue, Stop> {
         self.member_with_ty(env, n, base, None, name)
@@ -984,7 +1072,20 @@ impl<'a> Folder<'a> {
                             }
                         }
                     }
-                    if !conflict && let Some(v) = agreed {
+                    if conflict {
+                        let ty_name = crate::types::display::name(self.s, t);
+                        let mem_name = self.text(name);
+                        return self.fail(
+                            env,
+                            n,
+                            Problem::BadArguments {
+                                what: format!(
+                                    "an unambiguous `{mem_name}` on `{ty_name}` — qualify with `Trait({ty_name}, ...).{mem_name}`"
+                                ),
+                            },
+                        );
+                    }
+                    if let Some(v) = agreed {
                         return Ok(v);
                     }
                 }
@@ -2340,16 +2441,6 @@ impl<'a> Folder<'a> {
                     };
                     return Ok(CtValue::Type(self.s.types.intern(ty)));
                 }
-            } else if self.text(ns) == "convert" && self.text(op) == "tryError" && let [CtValue::Type(dst), CtValue::Type(src)] = args {
-                if self.s.types.is_open(*dst) || self.s.types.is_open(*src) {
-                    return Err(Stop::Generic);
-                }
-                let from = self.call_site_file.unwrap_or(env.file);
-                let err_ty = match crate::types::traits::try_from_error(self, from, *dst, *src)? {
-                    Some(e) => e,
-                    None => self.s.types.intern(Type::Never),
-                };
-                return Ok(CtValue::Type(err_ty));
             } else if ns == c.mask {
                 if op == c.is && let [t] = args {
                     if self.is_generic(t) {

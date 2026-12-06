@@ -67,8 +67,14 @@ RangeError :: struct {}
 /// same destination type to implement `TryFrom` for multiple sources with distinct error types).
 @explicit
 TryFrom :: trait($Src: type) {
+    /// Error type returned when converting from `Src` into `Self` fails.
+    ///
+    /// May be written explicitly (`Error :: MyErr`) inside `extend Dst: TryFrom(Src)`, or omitted
+    /// to be inferred automatically from `tryFrom`'s `Result(Self, Err)` return signature.
+    Error: type
+
     /// Attempts to convert `value` into `Self`, returning `.err(...)` if it cannot be represented.
-    tryFrom :: fn(value: move Src) -> Result(Self, _)
+    tryFrom :: fn(value: move Src) -> Result(Self, Self.Error)
 }
 
 /// Pure predicate satisfied iff `T` converts into `U`, either infallibly ([`Into`]) or fallibly ([`TryFrom`]).
@@ -76,8 +82,14 @@ TryInto :: fn.trait(r: Requires($T), $U: type) {
     r.require(Into(T, U) || TryFrom(U, T), "type cannot convert into target")
 }
 
-/// Returns the error type `E` of `Dst.tryFrom(Src) -> Result(Dst, E)`, or `never` for infallible [`Into`] conversions.
-TryError :: fn($Dst: type, $Src: type) -> type = builtin.convert.tryError(Dst, Src)
+/// Returns the error type `E` of `TryFrom(Dst, Src).Error`, or `never` for infallible [`Into`] conversions.
+TryError :: fn($Dst: type, $Src: type) -> type {
+    #if TryFrom(Dst, Src) {
+        return TryFrom(Dst, Src).Error
+    } else {
+        return never
+    }
+}
 
 // ---- Blanket `.into()` / `.into(U)` and `.tryInto()` / `.tryInto(U)` methods ----
 

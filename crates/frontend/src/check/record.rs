@@ -349,6 +349,77 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        // Trait-qualified associated type/constant projection (`TryFrom(Dst, Src).Error`, `Iterator(T).Item`, `Index(T).Rank`).
+        {
+            let mut call_node = base;
+            while t.kind(call_node) == K::Paren {
+                call_node = t.child(call_node, 0);
+            }
+            if t.kind(call_node) == K::Call {
+                let callee = t.child(call_node, 0);
+                let trait_ent = if t.kind(callee) == K::Name
+                    && let Some(ctok) = t.token(callee)
+                    && matches!(self.tokens.get_kind(ctok), Tok::Identifier | Tok::RawIdentifier)
+                {
+                    let cid = self.tokens.get_identifier(ctok);
+                    if t.local(cid, callee).is_none() {
+                        match self.lookup_module(cid, false) {
+                            Lookup::Found(ids)
+                                if ids.len() == 1
+                                    && crate::types::traits::is_trait(self.s.entities.get(ids[0]).kind) =>
+                            {
+                                Some(ids[0])
+                            }
+                            Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(tr) = trait_ent {
+                    let th = match self.header(tr) {
+                        Ok(Header::Trait(th)) => th,
+                        Ok(_) => return Visit::Error,
+                        Err(v) => return v,
+                    };
+                    let arg_count = t.nodes(call_node).skip(1).count();
+                    if arg_count == 1 + th.params.len() {
+                        if let Some(req) = th
+                            .required
+                            .iter()
+                            .find(|r| r.kind == crate::types::traits::ReqKind::AssocType && r.name == name)
+                        {
+                            let req_file = self.s.entities.get(req.of).file;
+                            let req_tree = self.s.sources.tree(req_file);
+                            let assoc_ty = if req_tree.kind(req.node) == K::Var {
+                                let ty_node = req_tree.child(req.node, 2);
+                                if req_tree.kind(ty_node) != K::None {
+                                    let mut folder = crate::comptime::fold::Folder::with_caches(
+                                        self.s,
+                                        self.stages,
+                                        self.caches,
+                                    );
+                                    let req_env = crate::comptime::fold::Env::new(req_file);
+                                    match folder.ty(&req_env, ty_node) {
+                                        Ok(ty) => ty,
+                                        Err(crate::comptime::fold::Stop::Wait(k)) => return Visit::Wait(k),
+                                        Err(_) => self.s.types.type_type(),
+                                    }
+                                } else {
+                                    self.s.types.type_type()
+                                }
+                            } else {
+                                self.s.types.type_type()
+                            };
+                            return Visit::Done(assoc_ty);
+                        }
+                    }
+                }
+            }
+        }
         let ty = match self.value(base) {
             Ok(Val::Typed(ty)) => ty,
             Ok(v @ Val::DeferredCall(_)) => match self.settle(base, v) {

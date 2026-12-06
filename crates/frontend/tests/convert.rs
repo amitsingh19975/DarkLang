@@ -342,3 +342,135 @@ main :: fn() -> i32 {
     );
     assert_eq!(got, Ok(Value::Int(42)));
 }
+
+#[test]
+fn trait_qualified_assoc_projection_explicit_inferred_and_generic() {
+    let src = "
+@copy ParseErr :: struct { pos: i32 }
+@copy WrapErr  :: struct { code: i32 }
+@copy TextTag  :: struct { raw: i32 }
+@copy Wrap     :: struct($T: type) { inner: T }
+
+// Explicit associated type `Error :: ParseErr` scoped to `TryFrom(TextTag)`
+extend i32: TryFrom(TextTag) {
+    Error :: ParseErr
+    tryFrom :: fn(value: move TextTag) -> Result(i32, ParseErr) {
+        if value.raw < 0i32 {
+            return .err(ParseErr.{ pos = -value.raw })
+        }
+        return .ok(value.raw)
+    }
+}
+
+// Omitted `Error` -> witness-inferred as `WrapErr` scoped to `TryFrom(Wrap(T))`
+extend $T: TryFrom(Wrap(T)) {
+    tryFrom :: fn(value: move Wrap(T)) -> Result(T, WrapErr) = .ok(value.inner)
+}
+
+// General parameterized trait with an associated `Output` type
+Combine :: trait($Rhs: type) {
+    Output: type
+    combine :: fn(self, rhs: Rhs) -> Self.Output
+}
+
+@copy Boxed :: struct { n: i32 }
+
+extend Boxed: Combine(i32) {
+    Output :: i64
+    combine :: fn(self, rhs: i32) -> i64 = self.n.to(i64) + rhs.to(i64)
+}
+
+extend Boxed: Combine(Boxed) {
+    combine :: fn(self, rhs: Boxed) -> Boxed = Boxed.{ n = self.n + rhs.n }
+}
+
+join :: fn(a: $A, b: $B) -> Combine(A, B).Output where Combine(A, B) = a.combine(b)
+
+// Zero-arg trait disambiguation: `Dual` conforms to both `Alpha` and `Beta` with distinct `Item` types
+Alpha :: trait {
+    Item: type
+    alpha :: fn(self) -> Self.Item
+}
+
+Beta :: trait {
+    Item: type
+    beta :: fn(self) -> Self.Item
+}
+
+@copy Dual :: struct { v: i32 }
+
+extend Dual: Alpha {
+    Item :: i32
+    alpha :: fn(self) -> i32 = self.v
+}
+
+extend Dual: Beta {
+    Item :: bool
+    beta :: fn(self) -> bool = self.v > 0i32
+}
+
+main :: fn() -> i32 {
+    // Same destination `i32`, three distinct `TryFrom(i32, Src).Error` types
+    e1: TryFrom(i32, TextTag).Error = ParseErr.{ pos = 7i32 }
+    e2: TryFrom(i32, Wrap(i32)).Error = WrapErr.{ code = 3i32 }
+    e3: TryFrom(i32, i64).Error = RangeError.{}
+    _ = e3
+
+    t_err := TextTag.{ raw = -5i32 }.tryInto(i32)
+    t_pos := match t_err { .ok(_) => 0i32, .err(p) => p.pos }
+    w_ok := Wrap(i32).{ inner = 10i32 }.tryInto(i32)
+    w_val := match w_ok { .ok(v) => v, .err(_) => 0i32 }
+
+    // Parameterized `Combine(A, B).Output` in generic return signature
+    b1 := Boxed.{ n = 4i32 }
+    b2 := Boxed.{ n = 6i32 }
+    sum64: Combine(Boxed, i32).Output = join(b1, 2i32)
+    sumBox: Combine(Boxed, Boxed).Output = join(b1, b2)
+
+    // Zero-arg trait disambiguation: `Alpha(Dual).Item` vs `Beta(Dual).Item`
+    d := Dual.{ v = 1i32 }
+    ai: Alpha(Dual).Item = d.alpha()
+    bi: Beta(Dual).Item = d.beta()
+
+    bonus := if bi { ai } else { 0i32 }
+    return e1.pos + e2.code + t_pos + w_val + sum64.to(i32) + sumBox.n + bonus
+}
+";
+    let got = run(src, &[]);
+    // 7 + 3 + 5 + 10 + 6 + 10 + 1 = 42
+    assert_eq!(got, Ok(Value::Int(42)));
+}
+
+#[test]
+fn ambiguous_unqualified_assoc_suggests_trait_qualification() {
+    let report = check_report(
+        "Alpha :: trait {
+    Item: type
+    alpha :: fn(self) -> Self.Item
+}
+
+Beta :: trait {
+    Item: type
+    beta :: fn(self) -> Self.Item
+}
+
+@copy Dual :: struct { v: i32 }
+
+extend Dual: Alpha {
+    Item :: i32
+    alpha :: fn(self) -> i32 = self.v
+}
+
+extend Dual: Beta {
+    Item :: bool
+    beta :: fn(self) -> bool = self.v > 0i32
+}
+
+bad :: fn(x: Dual.Item) { _ = x }
+",
+    );
+    assert!(
+        report.contains("E263") && report.contains("Trait(Dual, ...).Item"),
+        "expected ambiguity diagnostic suggesting trait qualification:\n{report}"
+    );
+}
