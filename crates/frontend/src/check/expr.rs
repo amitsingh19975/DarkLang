@@ -933,16 +933,11 @@ impl<'a> Checker<'a> {
             if step.is_unsafe || (mutable && !step.can_mut) {
                 break;
             }
-            deref_steps.push(super::side::DerefAction {
-                method: step.deref_method,
-                mode_binder: step.mode_binder,
-                target_ty: step.target,
-                mode: if mutable {
-                    super::side::DerefUseMode::Mut
-                } else {
-                    super::side::DerefUseMode::Read
-                },
-            });
+            deref_steps.push(step.action(if mutable {
+                super::side::DerefUseMode::Mut
+            } else {
+                super::side::DerefUseMode::Read
+            }));
             cur = step.target;
             if cur == expected {
                 self.side.set_view_coerce(
@@ -1490,12 +1485,7 @@ impl<'a> Checker<'a> {
                 self.side.set_deref_plan(
                     inner_node,
                     super::side::DerefPlan {
-                        steps: smallvec::smallvec![super::side::DerefAction {
-                            method: step.deref_method,
-                            mode_binder: step.mode_binder,
-                            target_ty: step.target,
-                            mode: super::side::DerefUseMode::Move,
-                        }],
+                        steps: smallvec::smallvec![step.action(super::side::DerefUseMode::Move)],
                     },
                 );
             }
@@ -1526,7 +1516,25 @@ impl<'a> Checker<'a> {
         use dark_lang_diagnostics::basic::{Applicability, Confidence};
         self.check_param_not_pinned_move(arg_node, mode, ty)?;
         // Defaulted parameter sentinel (`arg_node == call_node`), spliced pack (`..args`), or implicit method receiver (`a.push(1)`).
-        if arg_node == call_node || is_receiver || self.tree.kind(arg_node) == K::ArgSplice {
+        if arg_node == call_node || self.tree.kind(arg_node) == K::ArgSplice {
+            return Ok(());
+        }
+        if is_receiver {
+            // If an `inout self` method is called on a call result (`m.index(0, 1).bump()`, `m.index(0).x.bump()`),
+            // upgrade mode-polymorphic or mode-overloaded projection calls to `.inout` (skipping synthetic `for`-loop
+            // checks where `call_node` is not a `K::Call`, and non-projection temporary receivers).
+            if mode == Mode::Inout
+                && self.tree.kind(call_node) == K::Call
+                && self.side.deref_plan(call_node).is_none()
+            {
+                let mut cur = arg_node;
+                while matches!(self.tree.kind(cur), K::Paren | K::Member | K::Index) {
+                    cur = self.tree.child(cur, 0);
+                }
+                if self.tree.kind(cur) == K::Call && self.call_can_upgrade_to_inout(cur)? {
+                    self.place_in(arg_node, super::record::PlaceCtx::Assign)?;
+                }
+            }
             return Ok(());
         }
         let expr = if self.tree.kind(arg_node) == K::NamedArg {

@@ -553,11 +553,19 @@ impl Lacks {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DerefStep {
     pub target: TypeId,
-    /// Single `deref` witness (`fn(in self) -> in T`, `fn($m self) -> m T`, or `@unsafe fn(in self) -> $m T`).
+    /// Read (`Access.in`) `deref` witness (or unified `$m` witness).
     /// `None` only for the internal raw `Type::Ptr` primitive or generic `Type::Param`.
     pub deref_method: Option<EntityId>,
     /// Synthetic `MODE_BINDERS + slot` index when `deref_method` is mode-polymorphic (`$m`), else `None`.
     pub mode_binder: Option<u16>,
+    /// Optional separate mutable (`Access.inout`) `deref` witness when distinct from `deref_method`.
+    pub mut_method: Option<EntityId>,
+    /// Synthetic `MODE_BINDERS + slot` index when `mut_method` is mode-polymorphic (`$m`), else `None`.
+    pub mut_mode_binder: Option<u16>,
+    /// Optional separate move (`Access.move`) `deref` witness when distinct from `deref_method`.
+    pub move_method: Option<EntityId>,
+    /// Synthetic `MODE_BINDERS + slot` index when `move_method` is mode-polymorphic (`$m`), else `None`.
+    pub move_mode_binder: Option<u16>,
     /// Whether mutable deref (`Access.inout`) is supported.
     pub can_mut: bool,
     /// Whether owning move-out deref (`Access.move`) is supported.
@@ -568,6 +576,37 @@ pub struct DerefStep {
     pub mut_requires_inout_self: bool,
     /// True only for the compiler-internal raw `Type::Ptr { pointee }` primitive (`Ptr.raw`).
     pub is_raw_ptr: bool,
+}
+
+impl DerefStep {
+    /// Returns `(method, mode_binder)` to invoke for the requested `DerefUseMode`.
+    #[inline]
+    pub fn method_for(&self, mode: crate::check::side::DerefUseMode) -> (Option<EntityId>, Option<u16>) {
+        match mode {
+            crate::check::side::DerefUseMode::Read => (self.deref_method, self.mode_binder),
+            crate::check::side::DerefUseMode::Mut => {
+                if self.mut_method.is_some() {
+                    (self.mut_method, self.mut_mode_binder)
+                } else {
+                    (self.deref_method, self.mode_binder)
+                }
+            }
+            crate::check::side::DerefUseMode::Move => {
+                if self.move_method.is_some() {
+                    (self.move_method, self.move_mode_binder)
+                } else {
+                    (self.deref_method, self.mode_binder)
+                }
+            }
+        }
+    }
+
+    /// Builds a [`DerefAction`] for `mode` using the appropriate overload and mode binder.
+    #[inline]
+    pub fn action(&self, mode: crate::check::side::DerefUseMode) -> crate::check::side::DerefAction {
+        let (method, mode_binder) = self.method_for(mode);
+        crate::check::side::DerefAction { method, mode_binder, target_ty: self.target, mode }
+    }
 }
 
 /// Cross-thread shared L2 caches for trait satisfaction, extension `where` clauses, inferred associated
@@ -1440,9 +1479,10 @@ pub fn view_coercions_of(
             if ext_tree.kind(supers_node) == K::None {
                 continue;
             }
-            let Some(&(_, method_id)) = members.iter().find(|&&(m_name, _)| m_name == want_method) else {
+            let has_want = members.iter().any(|&(m_name, _)| m_name == want_method);
+            if !has_want {
                 continue;
-            };
+            }
             let Header::Extension { target, binders, where_, traits } = f.header(*ext)? else {
                 continue;
             };
@@ -1471,32 +1511,37 @@ pub fn view_coercions_of(
             {
                 continue;
             }
-            let Header::Function(mh) = f.header(method_id)? else {
-                continue;
-            };
-            let has_mode_poly = !mh.mode_binders.is_empty();
-            let self_mode = mh.params.first().map_or(Mode::In, |p| p.mode);
-            let self_mode_binder = mh.params.first().and_then(|p| p.mode_binder);
-            let mode_ok = if mutable {
-                if has_mode_poly {
-                    self_mode_binder.is_some()
-                        && witness_mode_where_holds(f, method_id, ty, *ext, &ext_args, 1)?
-                } else {
-                    self_mode == Mode::Inout
+            for &(m_name, method_id) in members.iter() {
+                if m_name != want_method {
+                    continue;
                 }
-            } else if has_mode_poly {
-                witness_mode_where_holds(f, method_id, ty, *ext, &ext_args, 0)?
-            } else {
-                matches!(self_mode, Mode::In | Mode::Default)
-            };
-            if !mode_ok {
-                continue;
-            }
-            let mode_binder = has_mode_poly.then_some(super::header::MODE_BINDERS);
-            for vt in matched_view_targets {
-                let concrete_target = crate::types::subst::subst(s, vt, *ext, &ext_args);
-                if concrete_target != ty && !out.iter().any(|&(t, _, _)| t == concrete_target) {
-                    out.push((concrete_target, method_id, mode_binder));
+                let Header::Function(mh) = f.header(method_id)? else {
+                    continue;
+                };
+                let has_mode_poly = !mh.mode_binders.is_empty();
+                let self_mode = mh.params.first().map_or(Mode::In, |p| p.mode);
+                let self_mode_binder = mh.params.first().and_then(|p| p.mode_binder);
+                let mode_ok = if mutable {
+                    if has_mode_poly {
+                        self_mode_binder.is_some()
+                            && witness_mode_where_holds(f, method_id, ty, *ext, &ext_args, 1)?
+                    } else {
+                        self_mode == Mode::Inout
+                    }
+                } else if has_mode_poly {
+                    witness_mode_where_holds(f, method_id, ty, *ext, &ext_args, 0)?
+                } else {
+                    matches!(self_mode, Mode::In | Mode::Default)
+                };
+                if !mode_ok {
+                    continue;
+                }
+                let mode_binder = has_mode_poly.then_some(super::header::MODE_BINDERS);
+                for &vt in &matched_view_targets {
+                    let concrete_target = crate::types::subst::subst(s, vt, *ext, &ext_args);
+                    if concrete_target != ty && !out.iter().any(|&(t, _, _)| t == concrete_target) {
+                        out.push((concrete_target, method_id, mode_binder));
+                    }
                 }
             }
         }
@@ -1565,6 +1610,10 @@ pub fn deref_step_of(
             target: pointee,
             deref_method: None,
             mode_binder: None,
+            mut_method: None,
+            mut_mode_binder: None,
+            move_method: None,
+            move_mode_binder: None,
             can_mut: true,
             can_move: false,
             is_unsafe: true,
@@ -1604,7 +1653,8 @@ pub fn deref_step_of(
     files.push(s.entities.get(deref_trait).file);
     let mut seen: smallvec::SmallVec<[crate::ids::FileId; 8]> = smallvec::SmallVec::new();
     let mut has_deref = false;
-    let mut deref_m: Option<(EntityId, EntityId, smallvec::SmallVec<[CtValue; 2]>)> = None;
+    let mut deref_ms: smallvec::SmallVec<[(EntityId, EntityId, smallvec::SmallVec<[CtValue; 2]>); 3]> =
+        smallvec::SmallVec::new();
 
     for file in files {
         if seen.contains(&file) {
@@ -1656,59 +1706,104 @@ pub fn deref_step_of(
             }
             has_deref = true;
             for &(m_name, m_id) in members.iter() {
-                if m_name == s.common.deref && deref_m.is_none() {
-                    deref_m = Some((m_id, *ext, ext_args.clone()));
+                if m_name == s.common.deref && !deref_ms.iter().any(|&(id, _, _)| id == m_id) {
+                    deref_ms.push((m_id, *ext, ext_args.clone()));
                 }
             }
         }
     }
 
     let step = if has_deref {
-        if deref_m.is_none() {
+        if deref_ms.is_empty() {
             let ms = members_of(f, from, ty, Some(s.common.deref))?;
-            if let Some((m_id, args)) = ms.into_iter().next()
-                && let Some(ext) = s.entities.get(m_id).owner
-            {
-                deref_m = Some((m_id, ext, args.into_iter().collect()));
+            for (m_id, args) in ms {
+                if let Some(ext) = s.entities.get(m_id).owner {
+                    deref_ms.push((m_id, ext, args.into_iter().collect()));
+                }
             }
         }
-        if let Some((dm, dm_ext, dm_args)) = deref_m {
-            if let Header::Function(fh) = f.header(dm)? {
-                let raw_target = fh.result.unwrap_or_else(|| s.types.unit());
-                let target = crate::types::subst::subst(s, raw_target, dm_ext, &dm_args);
-                let is_unsafe = fh.is_unsafe;
-                let has_mode_poly = !fh.mode_binders.is_empty();
-                let self_mode = fh.params.first().map_or(Mode::In, |p| p.mode);
-                let self_mode_binder = fh.params.first().and_then(|p| p.mode_binder);
-                let res_mode = fh.result_mode;
-                let res_mode_binder = fh.result_mode_binder;
-                let (can_mut, can_move, mut_requires_inout_self, mode_binder) = if has_mode_poly {
-                    let mut_ok = res_mode_binder.is_some()
-                        && witness_mode_where_holds(f, dm, ty, dm_ext, &dm_args, 1)?;
-                    let move_ok = self_mode_binder.is_some()
-                        && res_mode_binder.is_some()
-                        && witness_mode_where_holds(f, dm, ty, dm_ext, &dm_args, 2)?;
-                    let req_inout = self_mode_binder.is_some() || self_mode == Mode::Inout;
-                    (mut_ok, move_ok, req_inout, Some(super::header::MODE_BINDERS))
-                } else {
-                    let mut_ok = res_mode == Mode::Inout;
-                    let move_ok = self_mode == Mode::Move;
-                    let req_inout = self_mode == Mode::Inout;
-                    (mut_ok, move_ok, req_inout, None)
-                };
-                Some(DerefStep {
-                    target,
-                    deref_method: Some(dm),
-                    mode_binder,
-                    can_mut,
-                    can_move,
-                    is_unsafe,
-                    mut_requires_inout_self,
-                    is_raw_ptr: false,
-                })
-            } else {
-                None
+        let mut target_opt: Option<TypeId> = None;
+        let mut read_m: Option<(EntityId, Option<u16>)> = None;
+        let mut mut_m: Option<(EntityId, Option<u16>, bool)> = None;
+        let mut move_m: Option<(EntityId, Option<u16>)> = None;
+        let mut any_unsafe = false;
+        for (dm, dm_ext, dm_args) in &deref_ms {
+            let Header::Function(fh) = f.header(*dm)? else {
+                continue;
+            };
+            let raw_target = fh.result.unwrap_or_else(|| s.types.unit());
+            let target = crate::types::subst::subst(s, raw_target, *dm_ext, dm_args);
+            if target_opt.is_none() {
+                target_opt = Some(target);
             }
+            any_unsafe |= fh.is_unsafe;
+            let has_mode_poly = !fh.mode_binders.is_empty();
+            let self_mode = fh.params.first().map_or(Mode::In, |p| p.mode);
+            let self_mode_binder = fh.params.first().and_then(|p| p.mode_binder);
+            let res_mode = fh.result_mode;
+            let res_mode_binder = fh.result_mode_binder;
+            if has_mode_poly {
+                let mb = Some(super::header::MODE_BINDERS);
+                if read_m.is_none() && witness_mode_where_holds(f, *dm, ty, *dm_ext, dm_args, 0)? {
+                    read_m = Some((*dm, mb));
+                }
+                if mut_m.is_none()
+                    && res_mode_binder.is_some()
+                    && witness_mode_where_holds(f, *dm, ty, *dm_ext, dm_args, 1)?
+                {
+                    let req_inout = self_mode_binder.is_some() || self_mode == Mode::Inout;
+                    mut_m = Some((*dm, mb, req_inout));
+                }
+                if move_m.is_none()
+                    && self_mode_binder.is_some()
+                    && res_mode_binder.is_some()
+                    && witness_mode_where_holds(f, *dm, ty, *dm_ext, dm_args, 2)?
+                {
+                    move_m = Some((*dm, mb));
+                }
+            } else {
+                if read_m.is_none()
+                    && matches!(self_mode, Mode::In | Mode::Default)
+                    && matches!(res_mode, Mode::In | Mode::Default)
+                {
+                    read_m = Some((*dm, None));
+                }
+                if mut_m.is_none() && res_mode == Mode::Inout {
+                    mut_m = Some((*dm, None, self_mode == Mode::Inout));
+                }
+                if move_m.is_none() && self_mode == Mode::Move {
+                    move_m = Some((*dm, None));
+                }
+            }
+        }
+        if let Some(target) = target_opt {
+            let fallback = deref_ms.first().map(|&(dm, _, _)| (dm, None));
+            let (deref_method, mode_binder) = match read_m.or(fallback) {
+                Some((m, mb)) => (Some(m), mb),
+                None => (None, None),
+            };
+            let (mut_method, mut_mode_binder, can_mut, mut_requires_inout_self) = match mut_m {
+                Some((m, mb, req_inout)) => (Some(m), mb, true, req_inout),
+                None => (None, None, false, false),
+            };
+            let (move_method, move_mode_binder, can_move) = match move_m {
+                Some((m, mb)) => (Some(m), mb, true),
+                None => (None, None, false),
+            };
+            Some(DerefStep {
+                target,
+                deref_method,
+                mode_binder,
+                mut_method,
+                mut_mode_binder,
+                move_method,
+                move_mode_binder,
+                can_mut,
+                can_move,
+                is_unsafe: any_unsafe,
+                mut_requires_inout_self,
+                is_raw_ptr: false,
+            })
         } else {
             None
         }
@@ -3277,6 +3372,7 @@ fn check_trait_extension_members(
         .unwrap_or(&[]);
 
     let mut seen_counts: smallvec::SmallVec<[(IdentifierId, usize); 8]> = smallvec::SmallVec::new();
+    let mut seen_modes: smallvec::SmallVec<[(IdentifierId, u8); 4]> = smallvec::SmallVec::new();
     let mut seen_drop = false;
 
     for m in tree.nodes(entity.node).skip(3) {
@@ -3468,16 +3564,72 @@ fn check_trait_extension_members(
                 }
 
                 // Duplicate / extra overload check inside the same trait conformance block.
+                // Mode-parameterized trait methods (e.g. `Index`, `View`, `Deref`, `Iterable`) may be
+                // implemented either once with `$m self` or as separate overloads per distinct receiver mode
+                // (`in self`, `inout self`, `move self`).
                 if !is_op {
-                    let max_allowed = matching_reqs.len() + usize::from(is_provided);
-                    let count = if let Some((_, c)) = seen_counts.iter_mut().find(|(id, _)| *id == name_id) {
-                        *c += 1;
-                        *c
+                    let is_mode_trait_method = matching_reqs.iter().any(|k| matches!(k, ReqKind::Method | ReqKind::Function))
+                        && s.well_known.access_ty.is_some_and(|access_e| {
+                            let access_ty = s.types.intern(Type::Nominal { entity: access_e, args: Box::new([]) });
+                            required.iter().any(|r| {
+                                r.name == name_id
+                                    && matches!(r.kind, ReqKind::Method | ReqKind::Function)
+                                    && matches!(
+                                        s.entities.header(r.of),
+                                        Some(Header::Trait(th)) if th.params.iter().any(|p| p.ty == access_ty)
+                                    )
+                            })
+                        });
+                    let is_dup = if is_mode_trait_method && tree.kind(val_node) == K::Fn {
+                        let mode_bits = ext_members
+                            .iter()
+                            .find_map(|&(mn, me)| {
+                                (mn == name_id && s.entities.get(me).node == m).then_some(me)
+                            })
+                            .and_then(|me| match f.header(me) {
+                                Ok(Header::Function(fh)) => {
+                                    let p0 = fh.params.first()?;
+                                    if p0.mode_binder.is_some() {
+                                        let mut mask = 0u8;
+                                        for acc in 0u8..3 {
+                                            if witness_mode_where_holds(f, me, target, ext, &[], acc).unwrap_or(true) {
+                                                mask |= 1 << acc;
+                                            }
+                                        }
+                                        Some(if mask == 0 { 0b111 } else { mask })
+                                    } else {
+                                        let bit = match p0.mode {
+                                            Mode::In | Mode::Default => 1 << 0,
+                                            Mode::Inout => 1 << 1,
+                                            Mode::Move => 1 << 2,
+                                            Mode::Out => 1 << 3,
+                                        };
+                                        Some(bit)
+                                    }
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or(1 << 0);
+                        if let Some((_, mask)) = seen_modes.iter_mut().find(|(id, _)| *id == name_id) {
+                            let overlap = (*mask & mode_bits) != 0;
+                            *mask |= mode_bits;
+                            overlap
+                        } else {
+                            seen_modes.push((name_id, mode_bits));
+                            false
+                        }
                     } else {
-                        seen_counts.push((name_id, 1));
-                        1
+                        let max_allowed = matching_reqs.len() + usize::from(is_provided);
+                        let count = if let Some((_, c)) = seen_counts.iter_mut().find(|(id, _)| *id == name_id) {
+                            *c += 1;
+                            *c
+                        } else {
+                            seen_counts.push((name_id, 1));
+                            1
+                        };
+                        count > max_allowed
                     };
-                    if count > max_allowed {
+                    if is_dup {
                         let trs = fmt_traits();
                         let tgt = target_text();
                         f.problems.push(Located {
@@ -3487,7 +3639,7 @@ fn check_trait_extension_members(
                             problem: Problem::UnexpectedTraitMember {
                                 detail: format!("duplicate member `{name_str}` in conformance to {trs}"),
                                 help: format!(
-                                    "implement `{name_str}` once here, and move any extra overloads or helpers to a separate `extend {tgt} {{ ... }}` block"
+                                    "implement `{name_str}` once per receiver mode here, and move any extra overloads or helpers to a separate `extend {tgt} {{ ... }}` block"
                                 ),
                             },
                         });

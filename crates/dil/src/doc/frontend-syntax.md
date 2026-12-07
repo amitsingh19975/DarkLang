@@ -1427,7 +1427,9 @@ Drop :: fn.trait(r: Requires($T)) {                            // satisfied by a
   View               :: trait($Target: type, $mode: Access = .in) { asView :: fn(mode self) -> Target }
   Iterable           :: trait($mode: Access = .in) { Iter: type; iter :: fn(mode self) -> Self.Iter }
   ```
-  A single `extend T: Index` or `extend T: View(Target)` with a mode-polymorphic method (`fn($m self, ...) -> m Elem where m != .move`) satisfies both `.in` and `.inout`, while a plain `in self` witness satisfies only `.in`.
+  A single `extend T: Index` or `extend T: View(Target)` can satisfy multiple modes either with one mode-polymorphic method
+  (`fn($m self, ...) -> m Elem where m != .move`) or with separate overloads per receiver mode (`in self`, `inout self`,
+  `move self`, e.g. for dirty tracking or distinct read/mut implementations), while a plain `in self` witness satisfies only `.in`.
 - **Provided members** (a body in the sugar, `r.provide(name, function)` in the builder, the function written inside the
   trait body) attach to every satisfier, structural or declared, so a generic body bounded by the trait can always call
   them; they are visible where the trait's package is imported. A type's own member of the same name wins, and a same-name

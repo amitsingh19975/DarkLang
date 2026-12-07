@@ -6715,3 +6715,206 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run_with_std(src, &[]), Ok(Value::Int(10 + 22 + 60 + 123 + 10)));
 }
+
+#[test]
+fn mode_overloaded_trait_methods_end_to_end() {
+    let src = r#"
+use core.iter.{ Iterable, Shaped }
+
+@copy Cell :: struct { val: i64 }
+extend Cell {
+    bump :: fn(inout self) { self.val += 1 }
+}
+
+// 1. Separate `in` and `inout` overloads inside `extend TrackedMat: Index` (omitting `Elem` & `Rank`!)
+TrackedMat :: struct {
+    data: [4]Cell,
+    writes: i64,
+}
+
+extend TrackedMat: Index {
+    index :: fn(in self, r: usize, c: usize) -> in Cell = self.data[r * 2 + c]
+    index :: fn(inout self, r: usize, c: usize) -> inout Cell {
+        self.writes += 1
+        return self.data[r * 2 + c]
+    }
+}
+
+extend TrackedMat: Shaped {
+    Rank :: 2
+    shape :: fn(in self) -> [2]usize = [2, 2]
+}
+
+// 2. Separate `in` and `inout` overloads inside `extend TrackedView: View([]i64)`
+TrackedView :: struct {
+    data: [2]i64,
+    dirty: bool,
+}
+
+extend TrackedView: View([]i64) {
+    asView :: fn(in self) -> []i64 = unsafe { Slice(i64).fromRaw(self.data.asPtr(), 2) }
+    asView :: fn(inout self) -> []i64 {
+        self.dirty = true
+        return unsafe { Slice(i64).fromRaw(self.data.asPtr(), 2) }
+    }
+}
+
+// 3. Separate `in`, `inout`, and `move` overloads inside `extend TrackedBox($T): Deref`
+TrackedBox :: struct($T: type) {
+    inner: T,
+    mut_hits: i64,
+}
+
+extend TrackedBox($T): Deref {
+    deref :: fn(in self) -> in T = self.inner
+    deref :: fn(inout self) -> inout T {
+        self.mut_hits += 1
+        return self.inner
+    }
+    deref :: fn(move self) -> T = self.inner
+}
+
+// 4. Separate `in` and `inout` overloads inside `extend TrackedBag: Iterable`
+TrackedBag :: struct {
+    items: [3]i64,
+    mut_iters: i64,
+}
+
+extend TrackedBag: Iterable {
+    iter :: fn(in self) -> []i64 = unsafe { Slice(i64).fromRaw(self.items.asPtr(), 3) }
+    iter :: fn(inout self) -> []i64 {
+        self.mut_iters += 1
+        return unsafe { Slice(i64).fromRaw(self.items.asPtr(), 3) }
+    }
+}
+
+sumSlice :: fn(xs: []i64) -> i64 {
+    s: i64 = 0
+    for x in xs { s += x }
+    return s
+}
+
+incSlice :: fn(xs: inout []i64) {
+    for &x in xs { x += 10 }
+}
+
+takeCell :: fn(c: move Cell) -> i64 = c.val
+
+main :: fn() -> i64 {
+    // Index: reads hit `in` (writes unchanged), writes/mut-methods hit `inout` (writes incremented)
+    m := TrackedMat.{
+        data = [Cell.{ val = 1 }, Cell.{ val = 2 }, Cell.{ val = 3 }, Cell.{ val = 4 }],
+        writes = 0,
+    }
+    r0 := m[0, 1].val + m.index(1, 0).val
+    assert(r0 == 5 && m.writes == 0)
+
+    m[0, 0] = Cell.{ val = 10 }           // writes = 1
+    m.index(1, 1) = Cell.{ val = 40 }     // writes = 2
+    m.index(0, 1).bump()                  // writes = 3 (Cell(2) -> Cell(3))
+    assert(m.writes == 3)
+
+    // `for x in m` calls `in` (writes stays 3); `for &x in m` calls `inout` (4 cells -> writes = 7)
+    s_before: i64 = 0
+    for c in m { s_before += c.val }
+    assert(s_before == 10 + 3 + 3 + 40 && m.writes == 3)
+
+    for &c in m { c.val += 1 }
+    assert(m.writes == 7)
+    assert(m[0, 0].val == 11 && m[0, 1].val == 4 && m[1, 0].val == 4 && m[1, 1].val == 41)
+
+    // View: read coercion keeps `dirty == false`, mut coercion sets `dirty == true`
+    tv := TrackedView.{ data = [5, 7], dirty = false }
+    assert(sumSlice(tv) == 12 && !tv.dirty)
+    incSlice(&tv)
+    assert(tv.dirty && tv.data[0] == 15 && tv.data[1] == 17)
+
+    // Deref: read keeps `mut_hits == 0`, mut increments `mut_hits`, `move b.*` calls move overload
+    b := TrackedBox(Cell).{ inner = Cell.{ val = 50 }, mut_hits = 0 }
+    assert(b.*.val == 50 && b.val == 50 && b.mut_hits == 0)
+    b.val = 60                            // mut_hits = 1
+    b.bump()                              // mut_hits = 2 (61)
+    assert(b.mut_hits == 2 && b.val == 61)
+    moved := takeCell(move b.*)
+    assert(moved == 61)
+
+    // Iterable: `for x in bag` keeps `mut_iters == 0`, `for &x in bag` increments `mut_iters`
+    bag := TrackedBag.{ items = [1, 2, 3], mut_iters = 0 }
+    bs0: i64 = 0
+    for x in bag { bs0 += x }
+    assert(bs0 == 6 && bag.mut_iters == 0)
+    for &x in bag { x *= 2 }
+    assert(bag.mut_iters == 1 && bag.items[0] == 2 && bag.items[1] == 4 && bag.items[2] == 6)
+
+    // Comptime `#if` trait checks confirm all modes are satisfied
+    c0 := #if Index(TrackedMat, .in) { 1i64 } else { 0i64 }
+    c1 := #if Index(TrackedMat, .inout) { 1i64 } else { 0i64 }
+    c2 := #if View(TrackedView, []i64, .in) { 1i64 } else { 0i64 }
+    c3 := #if View(TrackedView, []i64, .inout) { 1i64 } else { 0i64 }
+    c4 := #if Deref(TrackedBox(Cell), .in) { 1i64 } else { 0i64 }
+    c5 := #if Deref(TrackedBox(Cell), .inout) { 1i64 } else { 0i64 }
+    c6 := #if Deref(TrackedBox(Cell), .move) { 1i64 } else { 0i64 }
+    c7 := #if Iterable(TrackedBag, .in) { 1i64 } else { 0i64 }
+    c8 := #if Iterable(TrackedBag, .inout) { 1i64 } else { 0i64 }
+    ok := c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
+    assert(ok == 9)
+
+    return m.writes + moved + tv.data[0] + bag.items[2] + ok
+}
+"#;
+    assert_eq!(run_with_std(src, &[]), Ok(Value::Int(7 + 61 + 15 + 6 + 9)));
+
+    // Duplicate same-mode overloads in a trait conformance block MUST still be rejected,
+    // and mutating through a read-only `in TrackedMat` MUST report E281.
+    let check_err = |code: &str| -> String {
+        let consumer = StringConsumer::new();
+        let mut fe = Frontend::new(consumer.clone());
+        let core = fe.add_package("core");
+        fe.set_workspace(Workspace::core(core));
+        fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+            .expect("core");
+        let app = fe.add_package("app");
+        let file = fe.add_file(app, "main.dk", code.to_owned());
+        fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]);
+        let mut roots = Vec::new();
+        for i in 0..fe.session.entities.len() {
+            let e = EntityId::new(i as i32);
+            let ent = fe.session.entities.get(e);
+            if ent.file == file {
+                match ent.kind {
+                    EntityKind::Function(_) | EntityKind::Extension => {
+                        roots.push(fe.key(UnitId::Entity(e), dark_lang_frontend::units::EntityStage::Body));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        fe.run(&roots);
+        consumer.take()
+    };
+
+    let dup_rep = check_err(
+        r#"
+Dup :: struct { data: [2]i64 }
+extend Dup: Index {
+    index :: fn(in self, i: usize) -> in i64 = self.data[i]
+    index :: fn(in self, i: usize) -> in i64 = self.data[i]
+}
+"#,
+    );
+    assert!(dup_rep.contains("duplicate member `index`"), "expected duplicate member error:\n{dup_rep}");
+
+    let ro_rep = check_err(
+        r#"
+Mat :: struct { data: [4]i64 }
+extend Mat: Index {
+    index :: fn(in self, r: usize, c: usize) -> in i64 = self.data[r * 2 + c]
+    index :: fn(inout self, r: usize, c: usize) -> inout i64 = self.data[r * 2 + c]
+}
+bad :: fn(m: in Mat) {
+    m.index(0, 1) = 99
+}
+"#,
+    );
+    assert!(ro_rep.contains("E281"), "expected E281 mutating read-only `in Mat` via `m.index(0, 1) = 99`:\n{ro_rep}");
+}

@@ -644,12 +644,7 @@ impl<'a> Checker<'a> {
                     Err(v) => v,
                 };
             }
-            deref_steps.push(super::side::DerefAction {
-                method: step.deref_method,
-                mode_binder: step.mode_binder,
-                target_ty: step.target,
-                mode: super::side::DerefUseMode::Read,
-            });
+            deref_steps.push(step.action(super::side::DerefUseMode::Read));
             cur_ty = step.target;
             if let Some(r) = self.tuple_field(cur_ty, field) {
                 return match r {
@@ -996,6 +991,42 @@ impl<'a> Checker<'a> {
         if failed { Err(Visit::Error) } else { Ok(()) }
     }
 
+    /// True if `call_node` (`K::Call`) currently resolves to a mode-polymorphic projection call (`result_mode_binder`)
+    /// or has a sibling `-> inout` overload on the same receiver type that `place_in` can upgrade it to.
+    pub(super) fn call_can_upgrade_to_inout(&mut self, call_node: NodeId) -> Result<bool, Visit> {
+        let t = self.tree;
+        let res = match self.side.res(call_node) {
+            Resolution::None => self.side.res(t.child(call_node, 0)),
+            r => r,
+        };
+        let Resolution::Entity(f) = res else { return Ok(false) };
+        match self.header(f)? {
+            Header::Function(h) if h.result_mode == Mode::Inout => Ok(false),
+            Header::Function(h) if h.result_mode_binder.is_some() => Ok(true),
+            Header::Function(_) => {
+                let callee = t.child(call_node, 0);
+                if t.kind(callee) == K::Member
+                    && let Some(mtok) = t.token(t.child(callee, 1))
+                    && let recv_node = t.child(callee, 0)
+                    && let Ok(Val::Typed(rty)) = self.value(recv_node)
+                {
+                    let mname = self.tokens.get_identifier(mtok);
+                    let ms = self.methods(rty, mname)?;
+                    for m in ms {
+                        if m.f != f
+                            && let Header::Function(mh) = self.header(m.f)?
+                            && mh.result_mode == Mode::Inout
+                        {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// What can be written: a local, a global, an `inout` or `out` parameter, or a field of one of them.
     pub(super) fn place(&mut self, n: NodeId) -> Result<TypeId, Visit> {
         self.place_in(n, PlaceCtx::Assign)
@@ -1181,12 +1212,7 @@ impl<'a> Checker<'a> {
                             if i == 0 && step.mut_requires_inout_self {
                                 self.place_in(base_node, ctx)?;
                             }
-                            deref_steps.push(super::side::DerefAction {
-                                method: step.deref_method,
-                                mode_binder: step.mode_binder,
-                                target_ty: step.target,
-                                mode: super::side::DerefUseMode::Mut,
-                            });
+                            deref_steps.push(step.action(super::side::DerefUseMode::Mut));
                             cur_ty = step.target;
                             if let Some(r) = self.tuple_field(cur_ty, field) {
                                 let fty = r?;
@@ -1272,7 +1298,20 @@ impl<'a> Checker<'a> {
                 };
                 let inout = match res {
                     Resolution::Entity(f) => match self.header(f)? {
-                        Header::Function(h) if h.result_mode == Mode::Inout => true,
+                        Header::Function(h) if h.result_mode == Mode::Inout => {
+                            if h.params.first().is_some_and(|p| p.mode == Mode::Inout) {
+                                let callee = t.child(n, 0);
+                                let recv_node = if t.kind(callee) == K::Member {
+                                    Some(t.child(callee, 0))
+                                } else {
+                                    t.nodes(n).nth(1)
+                                };
+                                if let Some(rn) = recv_node {
+                                    self.place_in(rn, ctx)?;
+                                }
+                            }
+                            true
+                        }
                         Header::Function(h) if h.result_mode_binder.is_some() => {
                             let self_has_mb = h.params.first().is_some_and(|p| p.mode_binder.is_some());
                             let callee = t.child(n, 0);
@@ -1320,6 +1359,53 @@ impl<'a> Checker<'a> {
                                 );
                             }
                             ok
+                        }
+                        Header::Function(_) => {
+                            // If a method call (`a.index(r, c).bump()`) initially resolved to a read-only overload
+                            // before its enclosing call demanded a mutable place, try upgrading to a sibling `-> inout` overload.
+                            let callee = t.child(n, 0);
+                            if t.kind(callee) == K::Member
+                                && let Some(mtok) = t.token(t.child(callee, 1))
+                                && let recv_node = t.child(callee, 0)
+                                && let Ok(Val::Typed(rty)) = self.value(recv_node)
+                            {
+                                let mname = self.tokens.get_identifier(mtok);
+                                let ms = self.methods(rty, mname)?;
+                                let mut mut_ms: SmallVec<[super::Method; 4]> = SmallVec::new();
+                                for m in ms {
+                                    if m.f != f
+                                        && let Header::Function(mh) = self.header(m.f)?
+                                        && mh.result_mode == Mode::Inout
+                                    {
+                                        mut_ms.push(m);
+                                    }
+                                }
+                                if !mut_ms.is_empty() {
+                                    let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
+                                    vals.push((recv_node, Val::Typed(rty)));
+                                    let mut args_ok = true;
+                                    for a in t.nodes(n).skip(1) {
+                                        match self.arg_value(a) {
+                                            Ok(v) => vals.push((a, v)),
+                                            Err(_) => {
+                                                args_ok = false;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if args_ok && self.any_method_fits_vals(n, &mut_ms, &vals)? {
+                                        self.place_in(recv_node, ctx)?;
+                                        let _ = self.resolve_methods(n, super::CalleeDesc::Method(mname), &mut_ms, &vals)?;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
                         }
                         _ => false,
                     },
@@ -1372,12 +1458,7 @@ impl<'a> Checker<'a> {
                         self.side.set_deref_plan(
                             n,
                             super::side::DerefPlan {
-                                steps: smallvec::smallvec![super::side::DerefAction {
-                                    method: step.deref_method,
-                                    mode_binder: step.mode_binder,
-                                    target_ty: step.target,
-                                    mode: super::side::DerefUseMode::Mut,
-                                }],
+                                steps: smallvec::smallvec![step.action(super::side::DerefUseMode::Mut)],
                             },
                         );
                     }

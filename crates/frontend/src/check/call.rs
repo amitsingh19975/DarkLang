@@ -613,6 +613,9 @@ impl<'a> Checker<'a> {
                         && arg_vals.iter().zip(&h.params[1..]).all(|(&(_, v), p)| self.fits_for_mode(v, p.ty, p.mode))
                     {
                         self.side.resolve(n, Resolution::Entity(f));
+                        if let Err(v) = self.check_call_arg_mode(n, base, h.params[0].mode, h.params[0].ty, true) {
+                            return v;
+                        }
                         for (&(node, v), p) in arg_vals.iter().zip(&h.params[1..]) {
                             if !matches!(v, Val::Typed(t) if t == p.ty)
                                 && let Err(v) = self.fit_call_arg_with_mode(node, v, p.ty, p.mode)
@@ -727,12 +730,7 @@ impl<'a> Checker<'a> {
                             {
                                 return v;
                             }
-                            plan_steps.push(super::side::DerefAction {
-                                method: step.deref_method,
-                                mode_binder: step.mode_binder,
-                                target_ty: step.target,
-                                mode: super::side::DerefUseMode::Mut,
-                            });
+                            plan_steps.push(step.action(super::side::DerefUseMode::Mut));
                         }
                     }
                     crate::types::header::Mode::Move => {
@@ -752,32 +750,17 @@ impl<'a> Checker<'a> {
                                         )),
                                     );
                                 }
-                                plan_steps.push(super::side::DerefAction {
-                                    method: step.deref_method,
-                                    mode_binder: step.mode_binder,
-                                    target_ty: step.target,
-                                    mode: super::side::DerefUseMode::Move,
-                                });
+                                plan_steps.push(step.action(super::side::DerefUseMode::Move));
                             }
                         } else {
                             for (_, step) in &raw_steps {
-                                plan_steps.push(super::side::DerefAction {
-                                    method: step.deref_method,
-                                    mode_binder: step.mode_binder,
-                                    target_ty: step.target,
-                                    mode: super::side::DerefUseMode::Read,
-                                });
+                                plan_steps.push(step.action(super::side::DerefUseMode::Read));
                             }
                         }
                     }
                     _ => {
                         for (_, step) in &raw_steps {
-                            plan_steps.push(super::side::DerefAction {
-                                method: step.deref_method,
-                                mode_binder: step.mode_binder,
-                                target_ty: step.target,
-                                mode: super::side::DerefUseMode::Read,
-                            });
+                            plan_steps.push(step.action(super::side::DerefUseMode::Read));
                         }
                     }
                 }
@@ -1193,7 +1176,10 @@ impl<'a> Checker<'a> {
             let self_mb = h.params.first().and_then(|p| p.mode_binder);
             let mode_ok = if !h.mode_binders.is_empty() {
                 let binder_ok = iter_access == 0 || self_mb.is_some();
-                if binder_ok && let Some((ext, ref ext_args)) = m.inst {
+                if binder_ok
+                    && let Some(ext) = m.inst.as_ref().map(|(e, _)| *e).or_else(|| self.s.entities.get(m.f).owner)
+                {
+                    let ext_args: &[CtValue] = m.inst.as_ref().map_or(&[], |(_, a)| a.as_slice());
                     let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
                     match crate::types::traits::witness_mode_where_holds(&mut folder, m.f, ty, ext, ext_args, iter_access) {
                         Ok(b) => b,
@@ -1237,7 +1223,10 @@ impl<'a> Checker<'a> {
                 let Header::Function(h) = this.header(m.f)? else { continue };
                 let ok = if !h.mode_binders.is_empty() {
                     let has_mb = h.result_mode_binder.is_some();
-                    if has_mb && let Some((ext, ref ext_args)) = m.inst {
+                    if has_mb
+                        && let Some(ext) = m.inst.as_ref().map(|(e, _)| *e).or_else(|| this.s.entities.get(m.f).owner)
+                    {
+                        let ext_args: &[CtValue] = m.inst.as_ref().map_or(&[], |(_, a)| a.as_slice());
                         let mut folder = Folder::with_caches(this.s, this.stages, this.caches);
                         match crate::types::traits::witness_mode_where_holds(&mut folder, m.f, iterator, ext, ext_args, 1) {
                             Ok(b) => b,

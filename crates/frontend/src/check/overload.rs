@@ -522,6 +522,9 @@ impl<'a> Checker<'a> {
         if fits.len() > 1 && fits.iter().any(|(_, fit, _)| !fit.used_unsigned_fallback) {
             fits.retain(|(_, fit, _)| !fit.used_unsigned_fallback);
         }
+        if fits.len() > 1 {
+            self.disambiguate_fits_by_mode(n, &mut fits);
+        }
         // in a generic body, what its binders decide and its bounds don't is the instance's (section 19)
         if fits.is_empty() && open {
             return Ok((self.s.types.deferred(), None));
@@ -589,6 +592,117 @@ impl<'a> Checker<'a> {
                 let fits = fits.into_iter().map(|(f, fit, _)| (f, fit.params, fit.result)).collect();
                 self.walk.by_result.insert(n, super::ByResult { what, fits, args });
                 Err(Visit::Soft)
+            }
+        }
+    }
+
+    /// Disambiguates multiple overloads that fit by parameter types when they differ by parameter/receiver/result mode
+    /// (e.g. `index(in self, ...) -> in T` vs `index(inout self, ...) -> inout T`, or `foo(in x)` vs `foo(inout x)`).
+    fn disambiguate_fits_by_mode(
+        &mut self,
+        n: NodeId,
+        fits: &mut SmallVec<[(EntityId, Fit, Arranged<'_>); 2]>,
+    ) {
+        use crate::types::header::Mode;
+        let eff_modes = |f: EntityId, fit: &Fit| -> Option<(Mode, Mode)> {
+            let Header::Function(h) = self.s.entities.header(f)? else { return None };
+            let self_mode = h.params.first().map_or(Mode::In, |p| {
+                if p.mode_binder.is_some()
+                    && let Some((_, super::side::ModeSource::Const(acc))) = fit.mode_access
+                {
+                    crate::types::header::access_to_param_mode(acc)
+                } else {
+                    p.mode
+                }
+            });
+            let res_mode = if h.result_mode_binder.is_some()
+                && let Some((_, super::side::ModeSource::Const(acc))) = fit.mode_access
+            {
+                crate::types::header::access_to_result_mode(acc)
+            } else {
+                h.result_mode
+            };
+            Some((self_mode, res_mode))
+        };
+
+        // 1. Explicit call-site mode markers (`&x`, `inout x`, `out x`, `move x`, `in x`).
+        let mut matches_markers: SmallVec<[bool; 4]> = SmallVec::with_capacity(fits.len());
+        let mut any_explicit = false;
+        for (f, fit, arranged) in fits.iter() {
+            let Some(Header::Function(h)) = self.s.entities.header(*f) else {
+                matches_markers.push(true);
+                continue;
+            };
+            let arg_slice: &[(NodeId, Val)] = match arranged {
+                Arranged::Borrowed(s) => s,
+                Arranged::Owned(s) => s.as_slice(),
+                Arranged::Variadic { pre, .. } => pre.as_slice(),
+            };
+            let mut ok = true;
+            for (i, &(anode, _)) in arg_slice.iter().enumerate() {
+                let Some((marker, _)) = self.arg_mode_marker(anode) else { continue };
+                any_explicit = true;
+                let Some(p) = h.params.get(i) else { continue };
+                let p_mode = if p.mode_binder.is_some()
+                    && let Some((_, super::side::ModeSource::Const(acc))) = fit.mode_access
+                {
+                    crate::types::header::access_to_param_mode(acc)
+                } else {
+                    p.mode
+                };
+                let good = match marker {
+                    super::expr::CallArgMarker::Amp => matches!(p_mode, Mode::Inout | Mode::Out),
+                    super::expr::CallArgMarker::Inout => p_mode == Mode::Inout,
+                    super::expr::CallArgMarker::Out => p_mode == Mode::Out,
+                    super::expr::CallArgMarker::Move => p_mode == Mode::Move,
+                    super::expr::CallArgMarker::In => matches!(p_mode, Mode::In | Mode::Default),
+                };
+                if !good {
+                    ok = false;
+                    break;
+                }
+            }
+            matches_markers.push(ok);
+        }
+        if any_explicit && matches_markers.iter().any(|&b| b) && matches_markers.iter().any(|&b| !b) {
+            let mut idx = 0;
+            fits.retain(|_| {
+                let keep = matches_markers[idx];
+                idx += 1;
+                keep
+            });
+        }
+        if fits.len() <= 1 {
+            return;
+        }
+
+        // 2. Mutating place / `-> inout` return context vs read-only context.
+        let mut_ctx = self.is_mut_place_context(n);
+        if mut_ctx {
+            let has_mut_ret = fits.iter().any(|(f, fit, _)| eff_modes(*f, fit).is_some_and(|(_, r)| r == Mode::Inout));
+            let has_non_mut_ret =
+                fits.iter().any(|(f, fit, _)| eff_modes(*f, fit).is_some_and(|(_, r)| r != Mode::Inout));
+            if has_mut_ret && has_non_mut_ret {
+                fits.retain(|(f, fit, _)| eff_modes(*f, fit).is_some_and(|(_, r)| r == Mode::Inout));
+                return;
+            }
+            let has_mut_self = fits.iter().any(|(f, fit, _)| eff_modes(*f, fit).is_some_and(|(s, _)| s == Mode::Inout));
+            let has_non_mut_self =
+                fits.iter().any(|(f, fit, _)| eff_modes(*f, fit).is_some_and(|(s, _)| s != Mode::Inout));
+            if has_mut_self && has_non_mut_self {
+                fits.retain(|(f, fit, _)| eff_modes(*f, fit).is_some_and(|(s, _)| s == Mode::Inout));
+            }
+        } else {
+            let is_read = |f: EntityId, fit: &Fit| {
+                eff_modes(f, fit).is_some_and(|(s, r)| matches!(s, Mode::In | Mode::Default) && r != Mode::Inout)
+            };
+            let is_mut_or_move = |f: EntityId, fit: &Fit| {
+                eff_modes(f, fit).is_some_and(|(s, r)| matches!(s, Mode::Inout | Mode::Move) || r == Mode::Inout)
+            };
+            if fits.iter().any(|(f, fit, _)| is_read(*f, fit))
+                && fits.iter().any(|(f, fit, _)| is_mut_or_move(*f, fit))
+            {
+                fits.retain(|(f, fit, _)| is_read(*f, fit));
             }
         }
     }

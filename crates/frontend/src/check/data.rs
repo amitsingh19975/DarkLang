@@ -601,23 +601,13 @@ impl<'a> Checker<'a> {
                         let help = "mutating through an `@unsafe` `Deref` type requires `unsafe`";
                         return self.needs_unsafe(n, "mutating through an unsafe dereference", help);
                     }
-                    deref_steps.push(super::side::DerefAction {
-                        method: step.deref_method,
-                        mode_binder: step.mode_binder,
-                        target_ty: step.target,
-                        mode: super::side::DerefUseMode::Mut,
-                    });
+                    deref_steps.push(step.action(super::side::DerefUseMode::Mut));
                 } else {
                     if step.is_unsafe && !self.in_unsafe(n) {
                         let help = "indexing through an `@unsafe` `Deref` type requires `unsafe`";
                         return self.needs_unsafe(n, "indexing through an unsafe dereference", help);
                     }
-                    deref_steps.push(super::side::DerefAction {
-                        method: step.deref_method,
-                        mode_binder: step.mode_binder,
-                        target_ty: step.target,
-                        mode: super::side::DerefUseMode::Read,
-                    });
+                    deref_steps.push(step.action(super::side::DerefUseMode::Read));
                 }
                 cur = step.target;
                 if matches!(self.s.types.get(cur), Type::Array { .. } | Type::MemRef { .. }) {
@@ -653,14 +643,16 @@ impl<'a> Checker<'a> {
         self.resolve_methods(n, CalleeDesc::Op(sub), &direct_chosen, &vals)
     }
 
-    /// Whether subscript node `n` appears in a mutating place position (`a[i] = v`, `a[i].x = v`, `a[i] += v`, `&a[i]`, `inout a[i]`).
-    fn is_mut_index_context(&mut self, mut n: NodeId) -> bool {
+    /// Whether expression `n` appears in a mutating place or `-> inout` return context
+    /// (`a[i] = v`, `a.index(i) = v`, `a[i].x = v`, `a[i] += v`, `&a[i]`, `inout a[i]`, or returning from `-> inout T`).
+    pub(super) fn is_mut_place_context(&mut self, mut n: NodeId) -> bool {
         let t = self.tree;
         let c = &self.s.common;
         while let Some(p) = self.parent(n) {
             match t.kind(p) {
-                K::Paren => n = p,
+                K::Paren | K::Unsafe => n = p,
                 K::Member | K::Index if t.child(p, 0) == n => n = p,
+                K::Block if t.nodes(p).last() == Some(n) => n = p,
                 K::Assign => return t.child(p, 0) == n,
                 K::Binary if t.child(p, 0) == n => {
                     if let Some(at) = t.token(p) {
@@ -685,10 +677,19 @@ impl<'a> Checker<'a> {
                 K::Return | K::ExprBody => {
                     return self.header.result_mode == crate::types::header::Mode::Inout;
                 }
+                K::Fn => {
+                    return t.child(p, 4) == n
+                        && self.header.result_mode == crate::types::header::Mode::Inout;
+                }
                 _ => return false,
             }
         }
         false
+    }
+
+    /// Whether subscript node `n` appears in a mutating place position (`a[i] = v`, `a[i].x = v`, `a[i] += v`, `&a[i]`, `inout a[i]`).
+    fn is_mut_index_context(&mut self, n: NodeId) -> bool {
+        self.is_mut_place_context(n)
     }
 
     /// An index into a fixed array or a pointer: an integer (a literal is a `usize`).
@@ -726,6 +727,10 @@ impl<'a> Checker<'a> {
                 target: self.s.types.deferred(),
                 deref_method: None,
                 mode_binder: None,
+                mut_method: None,
+                mut_mode_binder: None,
+                move_method: None,
+                move_mode_binder: None,
                 can_mut,
                 can_move,
                 is_unsafe,
@@ -739,7 +744,7 @@ impl<'a> Checker<'a> {
         };
         match res {
             Ok(Some(step)) => {
-                if let Some(m) = step.deref_method {
+                for m in [step.deref_method, step.mut_method, step.move_method].into_iter().flatten() {
                     self.header(m)?;
                 }
                 Ok(Some(step))
@@ -873,12 +878,7 @@ impl<'a> Checker<'a> {
                     self.side.set_deref_plan(
                         n,
                         super::side::DerefPlan {
-                            steps: smallvec::smallvec![super::side::DerefAction {
-                                method: step.deref_method,
-                                mode_binder: step.mode_binder,
-                                target_ty: step.target,
-                                mode: super::side::DerefUseMode::Mut,
-                            }],
+                            steps: smallvec::smallvec![step.action(super::side::DerefUseMode::Mut)],
                         },
                     );
                     return Ok(step.target);
@@ -892,12 +892,7 @@ impl<'a> Checker<'a> {
                     self.side.set_deref_plan(
                         n,
                         super::side::DerefPlan {
-                            steps: smallvec::smallvec![super::side::DerefAction {
-                                method: step.deref_method,
-                                mode_binder: step.mode_binder,
-                                target_ty: step.target,
-                                mode: super::side::DerefUseMode::Move,
-                            }],
+                            steps: smallvec::smallvec![step.action(super::side::DerefUseMode::Move)],
                         },
                     );
                     return Ok(step.target);
@@ -917,12 +912,7 @@ impl<'a> Checker<'a> {
                 self.side.set_deref_plan(
                     n,
                     super::side::DerefPlan {
-                        steps: smallvec::smallvec![super::side::DerefAction {
-                            method: step.deref_method,
-                            mode_binder: step.mode_binder,
-                            target_ty: step.target,
-                            mode: super::side::DerefUseMode::Read,
-                        }],
+                        steps: smallvec::smallvec![step.action(super::side::DerefUseMode::Read)],
                     },
                 );
                 Ok(step.target)
@@ -948,12 +938,7 @@ impl<'a> Checker<'a> {
                 let help = "reading through an `@unsafe` `Deref` type accesses memory the compiler can't check";
                 return self.needs_unsafe(n, "reading through a pointer", help);
             }
-            steps.push(super::side::DerefAction {
-                method: step.deref_method,
-                mode_binder: step.mode_binder,
-                target_ty: step.target,
-                mode: super::side::DerefUseMode::Read,
-            });
+            steps.push(step.action(super::side::DerefUseMode::Read));
             ty = step.target;
         }
         Ok((ty, super::side::DerefPlan { steps }))
