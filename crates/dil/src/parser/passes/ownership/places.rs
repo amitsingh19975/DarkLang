@@ -15,10 +15,9 @@ pub(super) fn place_of(
     ctx: &Context,
     mut v: ValueId,
 ) -> (ValueId, Path) {
-    use crate::parser::ir::value::ValueDef;
     let mut path = Vec::new();
     loop {
-        let ValueDef::OpResult { op } = module.value(v).def else {
+        let crate::parser::ir::value::ValueDef::OpResult { op } = module.value(v).def else {
             break;
         };
         let data = module.op(op);
@@ -35,7 +34,11 @@ pub(super) fn place_of(
             | "memref.reinterpret_cast"
             | "memref.view"
             | "memref.assume_alignment"
-            | "memref.extract_strided_metadata" => v = src,
+            | "memref.extract_strided_metadata"
+            | "memref.as_ptr"
+            | "llvm.getelementptr"
+            | "llvm.bitcast"
+            | "llvm.addrspacecast" => v = src,
             // a window onto part of the buffer: which part, when it is written in the op
             "memref.subview" => {
                 path.push(window_segment(module, ctx, op));
@@ -155,6 +158,72 @@ pub(super) fn window_segment(module: &Module, ctx: &Context, op: OpId) -> String
         })
         .collect();
     window_text(&dims)
+}
+
+/// Byte-range window segment `#{offset}:{size}:1` for static pointer GEPs/loads/stores.
+pub(super) fn byte_window_segment(offset: i64, size: i64) -> String {
+    window_text(&[Dim {
+        offset: Some(Off { base: 0, k: offset }),
+        size: Some(size),
+        stride: Some(1),
+    }])
+}
+
+/// Byte offset added by a single static 1-index `llvm.getelementptr` op (`operands.len() == 1`).
+pub(super) fn gep_step_bytes(module: &Module, ctx: &Context, op: OpId) -> Option<i64> {
+    use crate::parser::ir::layout::{Rules, layout_for};
+    let data = module.op(op);
+    if data.operands.len() != 1 {
+        return None;
+    }
+    let m = Matchers::new(module, ctx);
+    let AttrValue::List(indices, _) = m.attr(op, "rawConstantIndices")? else {
+        return None;
+    };
+    if indices.len() != 1 {
+        return None;
+    }
+    let AttrValue::Int(id, _) = indices[0] else {
+        return None;
+    };
+    let k = module.integer(id)?.to_i64()?;
+    if k == i64::from(i32::MIN) || k < 0 {
+        return None;
+    }
+    let AttrValue::Type(elem_ty, _) = m.attr(op, "elem_type")? else {
+        return None;
+    };
+    let elem_sz = i64::try_from(layout_for(Rules::of(&module.target), ctx, elem_ty.base())?.size).ok()?;
+    k.checked_mul(elem_sz)
+}
+
+/// If `v` is derived from a root pointer solely by static single-index `llvm.getelementptr` /
+/// `llvm.bitcast` / `llvm.addrspacecast`, returns `(base, total_byte_offset)`.
+pub(super) fn static_gep_offset(
+    module: &Module,
+    ctx: &Context,
+    mut v: ValueId,
+) -> Option<(ValueId, i64)> {
+    let mut total: i64 = 0;
+    loop {
+        let crate::parser::ir::value::ValueDef::OpResult { op } = module.value(v).def else {
+            return Some((v, total));
+        };
+        let data = module.op(op);
+        let Some(src) = data.operands.first().map(|u| u.value) else {
+            return Some((v, total));
+        };
+        match module.get_string(data.name) {
+            "llvm.bitcast" | "llvm.addrspacecast" => {
+                v = src;
+            }
+            "llvm.getelementptr" => {
+                total = total.checked_add(gep_step_bytes(module, ctx, op)?)?;
+                v = src;
+            }
+            _ => return Some((v, total)),
+        }
+    }
 }
 
 pub(super) fn window_dims(segment: &str) -> Option<Vec<Dim>> {

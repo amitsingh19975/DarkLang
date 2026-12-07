@@ -1081,7 +1081,7 @@ impl Lowerer {
             if let Some(arg_attrs) = fx.param_arg_attrs(&params) {
                 f.attr("arg_attrs", arg_attrs);
             }
-            if let Some(res_attrs) = fx.result_res_attrs(result) {
+            if let Some(res_attrs) = fx.result_res_attrs(&params, result) {
                 f.attr("res_attrs", res_attrs);
             }
             if crate::comptime::host::is_impure_compiler_binding(s, inst.f) {
@@ -1206,7 +1206,7 @@ impl Lowerer {
         if let Some(arg_attrs) = fx.param_arg_attrs(&params) {
             f.attr("arg_attrs", arg_attrs);
         }
-        if let Some(res_attrs) = fx.result_res_attrs(result) {
+        if let Some(res_attrs) = fx.result_res_attrs(&params, result) {
             f.attr("res_attrs", res_attrs);
         }
         if let Some(exp) = &h.export

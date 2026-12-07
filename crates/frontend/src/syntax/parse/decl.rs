@@ -16,8 +16,27 @@ impl Parser<'_> {
     /// A type. There is no type sugar (section 5): a type is an expression (`Option(T)`, `Map(K, V)`, `in Allocator`,
     /// `A | B`), read where `=` ends it (a default follows), `{` ends it (a body follows), and in a closure's
     /// parameters `|` ends it. Two forms are a type's own: `fn(params) -> R`, a function type with no body, and
-    /// `some Tr` in a result (section 20).
+    /// `some Tr` in a result (section 20). Any type may carry a trailing `from(...)` provenance/region clause
+    /// (`in Big from(a)`, `Slice(T) from(a, b)`, `in T from(.static)`, `Array(T) from(ctx)`).
     pub(super) fn ty(&mut self) -> NodeId {
+        let m = self.mark();
+        let inner = self.ty_inner();
+        if self.at_word(self.w.from)
+            && self.kind_at(self.pos + 1) == Tok::LParen
+            && !self.newline_before(self.pos)
+        {
+            self.bump();
+            self.within(true, |p| {
+                p.list(|p| {
+                    p.from_item();
+                });
+            });
+            return self.finish(m, K::WithFrom);
+        }
+        inner
+    }
+
+    fn ty_inner(&mut self) -> NodeId {
         if self.at(Tok::Identifier)
             && self.w.is_mode(self.t.get_identifier(self.tok(self.pos)))
             && self.starts_expr(self.pos + 1)
@@ -25,7 +44,7 @@ impl Parser<'_> {
         {
             let m = self.mark();
             self.bump();
-            self.ty();
+            self.ty_inner();
             return self.finish(m, K::WithMode);
         }
         if self.at_word(self.w.fn_) {
@@ -42,13 +61,31 @@ impl Parser<'_> {
         if self.at_word(self.w.some) {
             let m = self.mark();
             self.bump();
-            self.ty();
+            self.ty_inner();
             return self.finish(m, K::SomeType);
         }
         let saved = std::mem::replace(&mut self.no_brace, true);
         let t = pratt::expr_bp(self, &Expr, NO_ASSIGN);
         self.no_brace = saved;
         t
+    }
+
+    /// One target inside a `from(...)` clause: `.static`, `p.ctx`, or `p` / `ctx`.
+    fn from_item(&mut self) -> NodeId {
+        if self.at(Tok::Dot) {
+            let m = self.mark();
+            self.bump();
+            self.name("a provenance target after `.`");
+            return self.finish(m, K::ImplicitMember);
+        }
+        let m = self.mark();
+        let first = self.name("a parameter name or `.static` in `from(...)`");
+        if self.at(Tok::Dot) && self.glued(self.pos) {
+            self.bump();
+            self.name("a field name after `.`");
+            return self.finish(m, K::Field);
+        }
+        first
     }
 
     /// `$T`, `$$n`. A binder takes no bound here: in a parameter list the `:` is the parameter's type (`$T: Integer`),
@@ -340,6 +377,19 @@ impl Parser<'_> {
         }
         if self.eat(Tok::Colon) {
             self.ty();
+        } else if self.at_word(self.w.from)
+            && self.kind_at(self.pos + 1) == Tok::LParen
+            && !self.newline_before(self.pos)
+        {
+            let fm = self.mark();
+            self.none();
+            self.bump();
+            self.within(true, |p| {
+                p.list(|p| {
+                    p.from_item();
+                });
+            });
+            self.finish(fm, K::WithFrom);
         } else {
             self.none();
         }
@@ -438,6 +488,19 @@ impl Parser<'_> {
         self.variant_and_params();
         if self.eat(Tok::Colon) {
             self.ty();
+        } else if self.at_word(self.w.from)
+            && self.kind_at(self.pos + 1) == Tok::LParen
+            && !self.newline_before(self.pos)
+        {
+            let fm = self.mark();
+            self.none();
+            self.bump();
+            self.within(true, |p| {
+                p.list(|p| {
+                    p.from_item();
+                });
+            });
+            self.finish(fm, K::WithFrom);
         } else {
             self.none();
         }

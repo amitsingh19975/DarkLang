@@ -32,7 +32,8 @@ impl Checks<'_> {
             let Some(i) = index else { return false };
             let d = self.module.op(op);
             match self.module.get_string(d.name) {
-                "memref.load" | "memref.dim" | "memref.copy" => i == 0,
+                "memref.load" | "memref.dim" | "memref.copy" | "llvm.load" => i == 0,
+                "llvm.intr.memcpy" | "llvm.intr.memmove" => i == 1,
                 "func.call" => {
                     let mode = self
                         .sig_of(op)
@@ -49,7 +50,11 @@ impl Checks<'_> {
                 | "memref.reinterpret_cast"
                 | "memref.view"
                 | "memref.assume_alignment"
-                | "memref.extract_strided_metadata" => {
+                | "memref.extract_strided_metadata"
+                | "memref.as_ptr"
+                | "llvm.getelementptr"
+                | "llvm.bitcast"
+                | "llvm.addrspacecast" => {
                     i == 0
                         && d.results
                             .first()
@@ -58,6 +63,31 @@ impl Checks<'_> {
                 _ => false,
             }
         })
+    }
+
+    /// If `op` is a direct `func.call` whose callee declares `dereferenceable = N` on parameter `i`,
+    /// returns `Some(N)` (`N > 0`).
+    fn call_param_dereferenceable(&self, op: OpId, i: usize) -> Option<i64> {
+        let callee = self.callee_op(op)?;
+        let AttrValue::List(items, _) =
+            Matchers::new(self.module, self.ctx).attr(callee, "arg_attrs")?
+        else {
+            return None;
+        };
+        let AttrValue::Dict(entries, _) = items.get(i)? else {
+            return None;
+        };
+        let deref_k = self.module.attr_key("dereferenceable");
+        let (_, val_id) = entries.iter().find(|(k, _)| *k == deref_k)?;
+        let attr = match self.ctx.get_attr(*val_id)? {
+            AttrValue::Typed { value, .. } => self.ctx.get_attr(*value)?,
+            other => other,
+        };
+        let AttrValue::Int(int_id, _) = attr else {
+            return None;
+        };
+        let n = self.module.integer(*int_id)?.to_i64()?;
+        (n > 0).then_some(n)
     }
 
     /// The operands of the ops that end a region by yielding or forwarding (`scf.yield`, `scf.condition`),
@@ -257,7 +287,14 @@ impl Checks<'_> {
                 // a view brings its own loans: what the result is a view of is what that is a view of
                 Some(held) => found.extend(held.iter().map(|(_, l)| l.clone())),
                 None => {
-                    let (root, path) = flow.place(module, self.ctx, u.value);
+                    let (root, mut path) = flow.place(module, self.ctx, u.value);
+                    if path.is_empty()
+                        && let Some((base, off)) = static_gep_offset(module, self.ctx, u.value)
+                        && base == root
+                        && let Some(sz) = self.call_param_dereferenceable(op, j)
+                    {
+                        path.push(byte_window_segment(off, sz));
+                    }
                     found.push(Loan {
                         root,
                         path,
@@ -1001,6 +1038,35 @@ impl Checks<'_> {
                                 }
                             }
                         }
+                        // Pure pointer arithmetic / casts: propagate kind & parent so `llvm.load`,
+                        // `llvm.store`, `func.call`, and `func.return` see the root and kind via
+                        // `place_of`, without creating a persistent loan that breaks GVN CSE of GEPs.
+                        "memref.as_ptr"
+                        | "llvm.getelementptr"
+                        | "llvm.bitcast"
+                        | "llvm.addrspacecast" => {
+                            if let (Some(u), Some(&(r, _))) =
+                                (d.operands.first(), d.results.first())
+                            {
+                                if let Some(&k) = flow.kinds.get(&u.value) {
+                                    let view = if matches!(k, Kind::Owned | Kind::Out) {
+                                        Kind::Exclusive
+                                    } else {
+                                        k
+                                    };
+                                    flow.kind(
+                                        r,
+                                        view,
+                                        PassLoc::Op(op),
+                                        rep::Origin::Window {
+                                            from: u.value,
+                                            mode: view.label(),
+                                        },
+                                    );
+                                    flow.parent.entry(r).or_insert(u.value);
+                                }
+                            }
+                        }
                         // a window is a view of part of the buffer: written to like the whole, freed never
                         "memref.subview"
                         | "memref.collapse_shape"
@@ -1461,13 +1527,22 @@ impl Checks<'_> {
                         });
                         continue;
                     }
-                    found.push(match sig.and_then(|s| s.params.get(i).copied().flatten()) {
+                    let mut acc = match sig.and_then(|s| s.params.get(i).copied().flatten()) {
                         Some(Mode::Own) => at(i, true, "moved"),
                         Some(Mode::Mut | Mode::Out) => at(i, true, "written"),
                         Some(Mode::Borrow) | None => at(i, false, "read"),
                         // shared with others, and the callee promises nothing: there is nothing to hold it to
                         Some(Mode::Alias) => None,
-                    });
+                    };
+                    if let Some(ref mut a) = acc
+                        && a.place.1.is_empty()
+                        && let Some((base, off)) = static_gep_offset(module, self.ctx, a.value)
+                        && base == a.place.0
+                        && let Some(sz) = self.call_param_dereferenceable(op, i)
+                    {
+                        a.place.1.push(byte_window_segment(off, sz));
+                    }
+                    found.push(acc);
                 }
             }
             "memref.load" => found.push(match self.load_mode(op) {
@@ -1476,7 +1551,49 @@ impl Checks<'_> {
                 _ => element(0, 1, false, "read"),
             }),
             "vector.load" | "vector.transfer_read" => found.push(element(0, 1, false, "read")),
+            "llvm.load" => {
+                use crate::parser::ir::layout::{Rules, layout_for};
+                let mut acc = at(0, false, "read");
+                if let Some(ref mut a) = acc
+                    && a.place.1.is_empty()
+                    && let Some((base, off)) = static_gep_offset(module, self.ctx, a.value)
+                    && base == a.place.0
+                    && let Some(&(r, _)) = data.results.first()
+                    && let Some(sz) = layout_for(Rules::of(&module.target), self.ctx, module.value(r).ty.base())
+                        .and_then(|l| i64::try_from(l.size).ok())
+                    && sz > 0
+                {
+                    a.place.1.push(byte_window_segment(off, sz));
+                }
+                found.push(acc);
+            }
             "vector.store" | "vector.transfer_write" => found.push(element(1, 2, true, "written")),
+            "llvm.store" => {
+                use crate::parser::ir::layout::{Rules, layout_for};
+                found.push(if owned(0) {
+                    at(0, true, "moved")
+                } else {
+                    at(0, false, "read")
+                });
+                let mut acc = at(1, true, "written");
+                if let Some(ref mut a) = acc
+                    && a.place.1.is_empty()
+                    && let Some((base, off)) = static_gep_offset(module, self.ctx, a.value)
+                    && base == a.place.0
+                    && let Some(&val) = operands.first()
+                    && let Some(sz) = layout_for(Rules::of(&module.target), self.ctx, module.value(val).ty.base())
+                        .and_then(|l| i64::try_from(l.size).ok())
+                    && sz > 0
+                {
+                    a.place.1.push(byte_window_segment(off, sz));
+                }
+                found.push(acc);
+            }
+            "llvm.intr.memcpy" | "llvm.intr.memmove" => {
+                found.push(at(0, true, "written"));
+                found.push(at(1, false, "read"));
+            }
+            "llvm.intr.memset" => found.push(at(0, true, "written")),
             "memref.store" => {
                 found.push(if owned(0) {
                     at(0, true, "moved")
@@ -1520,7 +1637,11 @@ impl Checks<'_> {
             | "memref.reinterpret_cast"
             | "memref.view"
             | "memref.assume_alignment"
-            | "memref.extract_strided_metadata" => {
+            | "memref.extract_strided_metadata"
+            | "memref.as_ptr"
+            | "llvm.getelementptr"
+            | "llvm.bitcast"
+            | "llvm.addrspacecast" => {
                 if let (Some(&(r, _)), Some(u)) = (data.results.first(), operands.first()) {
                     if let Some((_, l)) = loans.get(&r).and_then(|l| l.first()) {
                         let what = if l.exclusive {

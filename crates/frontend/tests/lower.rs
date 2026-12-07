@@ -2385,7 +2385,7 @@ main :: fn() -> i64 {
     let ir_text = built.text();
     assert!(
         ir_text.contains("calleeRelRead")
-            && ir_text.contains("(%r: !llvm.ptr {readonly, nocapture, nonnull, noundef, dereferenceable = 4 : i64, align = 4 : i64}) -> i32"),
+            && ir_text.contains("(%r: !llvm.ptr {borrow, nonnull, noundef, dereferenceable = 4 : i64, align = 4 : i64}) -> i32"),
         "expected `calleeRelRead` to take `!llvm.ptr` for 4-byte `RelPtr(i32)`, got:\n{ir_text}"
     );
     assert_eq!(run(src, &[]).unwrap(), Value::Int(0));

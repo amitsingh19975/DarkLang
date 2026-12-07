@@ -20,7 +20,7 @@ use super::{Checker, Problem, first};
 use crate::ids::TypeId;
 use crate::syntax::forms::BuiltinForm;
 use crate::syntax::{NodeId, NodeKind as K};
-use crate::types::header::{Header, Mode, ParamKind, is_copy, is_pinned};
+use crate::types::header::{Header, Mode, ParamKind, ResultRegionResolution, is_copy, is_pinned, is_view_type};
 use crate::types::ty::Type;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -131,6 +131,7 @@ impl<'a> Checker<'a> {
                 state.vars.insert(pnode, VarState::Uninit);
             }
         }
+        self.check_return_region_ambiguity(body);
         self.mode_node(body, &mut state, &mut closures);
         if !state.diverged {
             self.check_out_params_initialized(body, &state);
@@ -249,25 +250,98 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_projection_return(&mut self, val_node: NodeId) {
+    fn returns_borrowed_view(&self) -> bool {
         let mode = self.header.result_mode;
-        if !matches!(mode, Mode::In | Mode::Inout) {
+        let res_ty = self.result();
+        mode == Mode::Inout
+            || (mode == Mode::In && (is_pinned(self.s, res_ty) || !is_copy(self.s, res_ty)))
+            || is_view_type(self.s, res_ty)
+    }
+
+    fn check_return_region_ambiguity(&mut self, body: NodeId) {
+        if !self.returns_borrowed_view() {
             return;
         }
         let res_ty = self.result();
-        // `-> inout T` always returns a pointer; `-> in T` returns a pointer for `@pinned` or non-copy/large types.
-        let check_escape = mode == Mode::Inout || is_pinned(self.s, res_ty) || !is_copy(self.s, res_ty);
-        if !check_escape {
+        if let ResultRegionResolution::Ambiguous(cands) =
+            self.header.resolve_result_regions(self.s, None, Some(res_ty))
+        {
+            let names: Vec<String> = cands
+                .iter()
+                .filter_map(|&idx| self.header.params.get(idx as usize))
+                .map(|p| self.s.stores.identifiers().get(p.name).to_owned())
+                .collect();
+            let list = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+            let first = names.first().map(String::as_str).unwrap_or("a");
+            let all = names.join(", ");
+            let err = Problem::BadArgMode(format!(
+                "ambiguous return region: returned view could borrow from any of {list}"
+            ))
+            .help(format!(
+                "write `from({first})` or `from({all})` after the return type to name which parameter it borrows from"
+            ));
+            self.mode_error(body, err);
+        }
+    }
+
+    fn check_projection_return(&mut self, val_node: NodeId) {
+        let mode = self.header.result_mode;
+        let res_ty = self.result();
+        let is_ptr_projection = mode == Mode::Inout
+            || (mode == Mode::In && (is_pinned(self.s, res_ty) || !is_copy(self.s, res_ty)));
+        let is_view = is_view_type(self.s, res_ty);
+        if !is_ptr_projection && !is_view {
             return;
         }
-        // Only reject expressions rooted at a local `K::Var` (not parameters, not `p.*` derefs, not projection calls).
-        if let Some((decl, _, None)) = self.root_decl(val_node)
-            && self.tree.kind(decl) == K::Var
-        {
+        let Some((decl, _, param_idx)) = self.root_decl(val_node) else {
+            return;
+        };
+        // 1. Reject returning a pointer projection rooted at a local variable (`K::Var`).
+        if is_ptr_projection && param_idx.is_none() && self.tree.kind(decl) == K::Var {
             let name = self.decl_name(decl);
             let err = Problem::BadArgMode(format!("cannot return reference to local variable `{name}`"))
                 .help("return a field/element borrowed from a parameter, or return by value instead");
             self.mode_error(val_node, err);
+            return;
+        }
+        // 2. When returning a projection/view rooted at a parameter, verify it belongs to the resolved region(s).
+        if let Some(p_idx) = param_idx {
+            match self.header.resolve_result_regions(self.s, None, Some(res_ty)) {
+                ResultRegionResolution::Params(allowed) => {
+                    if !allowed.contains(&(p_idx as u16)) {
+                        let pname = self.decl_name(decl);
+                        let allowed_names: Vec<String> = allowed
+                            .iter()
+                            .filter_map(|&i| self.header.params.get(i as usize))
+                            .map(|p| format!("`{}`", self.s.stores.identifiers().get(p.name)))
+                            .collect();
+                        let mut suggestion: Vec<String> = allowed
+                            .iter()
+                            .filter_map(|&i| self.header.params.get(i as usize))
+                            .map(|p| self.s.stores.identifiers().get(p.name).to_owned())
+                            .collect();
+                        suggestion.push(pname.clone());
+                        let err = Problem::BadArgMode(format!(
+                            "cannot return view borrowed from `{pname}`; return borrows from {}",
+                            allowed_names.join(", ")
+                        ))
+                        .help(format!(
+                            "write `from({pname})` or `from({})` after the return type",
+                            suggestion.join(", ")
+                        ));
+                        self.mode_error(val_node, err);
+                    }
+                }
+                ResultRegionResolution::None if self.header.has_explicit_result_from => {
+                    let pname = self.decl_name(decl);
+                    let err = Problem::BadArgMode(format!(
+                        "cannot return view borrowed from parameter `{pname}` when return provenance is not from a parameter"
+                    ))
+                    .help(format!("change the return clause to `from({pname})` or return an owned/static value"));
+                    self.mode_error(val_node, err);
+                }
+                _ => {}
+            }
         }
     }
 
@@ -284,7 +358,7 @@ impl<'a> Checker<'a> {
             return;
         }
         match t.kind(n) {
-            K::None | K::Int | K::Real | K::Bool | K::Str | K::Unit | K::KeyPath | K::ImplicitMember | K::Hole | K::Rest => {}
+            K::None | K::Int | K::Real | K::Bool | K::Char | K::Str | K::Unit | K::KeyPath | K::ImplicitMember | K::Hole | K::Rest => {}
             K::Quote => {
                 let body = t.child(n, 0);
                 if t.kind(body) == K::Block {
@@ -1081,7 +1155,7 @@ impl<'a> Checker<'a> {
             return;
         }
         match t.kind(n) {
-            K::None | K::Int | K::Real | K::Bool | K::Str | K::Unit | K::KeyPath | K::ImplicitMember | K::Hole | K::Rest => {}
+            K::None | K::Int | K::Real | K::Bool | K::Char | K::Str | K::Unit | K::KeyPath | K::ImplicitMember | K::Hole | K::Rest => {}
             K::Quote => {
                 let body = t.child(n, 0);
                 if t.kind(body) == K::Block {

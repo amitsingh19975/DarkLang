@@ -276,50 +276,136 @@ impl<'a> FnCx<'a> {
         Ok(out)
     }
 
-    /// Per-parameter LLVM optimization attributes (`arg_attrs`) for pointer-passed Dark parameters:
-    /// - `in` / `Default` (`!llvm.ptr`): `{readonly, nocapture}` (omitting `nocapture` if the function returns a pointer projection)
-    /// - `in` / default (`!llvm.ptr`): `{readonly, nocapture, nonnull, noundef}` (omitting `nocapture` if returning a pointer)
-    /// - `inout` / `out` (`!llvm.ptr`): `{noalias, nocapture, nonnull, noundef}`
-    /// - `move` (`!llvm.ptr`): `{noalias, nocapture, nonnull, noundef}`
-    /// - by-value scalars: `{lo, hi}` range metadata (for `Within`, closed `UnitTag` enums, scalar `Niche` enums),
-    ///   `nonnull` (for non-null `Ptr(T)`), and `noundef` (for always-defined scalars, never aggregates with `ub.poison` payloads).
+    /// Whether an IR type is ownable or holds a buffer/pointer in DIL's ownership system
+    /// (`memref`, unranked memref, `!llvm.ptr`, or a struct transitively containing one).
+    fn ir_ty_ownable_or_holds(ctx: &dark_lang_dil::parser::ir::context::Context, ty: dark_lang_dil::parser::ir::ids::TypeId, depth: u32) -> bool {
+        use dark_lang_dil::parser::ir::types::Type as Ir;
+        if depth > 8 {
+            return false;
+        }
+        match ctx.get_type(ty.base()) {
+            Some(Ir::Memref { .. } | Ir::Unranked { memref: true, .. } | Ir::Ptr) => true,
+            Some(Ir::Struct { fields, .. }) => fields
+                .iter()
+                .any(|f| Self::ir_ty_ownable_or_holds(ctx, f.ty, depth + 1)),
+            _ => false,
+        }
+    }
+
+    /// Computes which parameter indices carry DIL `region = "r{i}"`, which parameter regions each
+    /// parameter holds (`param_holds[j]`), and which parameter regions the return value holds (`result_sources`).
+    fn resolved_region_plan(
+        &self,
+        params: &[Option<Ty>],
+    ) -> (
+        smallvec::SmallVec<[u16; 4]>,
+        Vec<smallvec::SmallVec<[u16; 2]>>,
+        smallvec::SmallVec<[u16; 2]>,
+    ) {
+        use crate::types::header::{FromTarget, ResultRegionResolution};
+        let ctx = self.s.vm.context();
+        let can_region = |idx: usize| -> bool {
+            params.get(idx).copied().flatten().is_some_and(|ir_ty| {
+                self.param_by_ptr(idx as u16) || Self::ir_ty_ownable_or_holds(ctx, ir_ty.ir(), 0)
+            })
+        };
+        let resolved_params: Vec<TypeId> = self
+            .h
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| self.solve(p.ty, i).unwrap_or(p.ty))
+            .collect();
+        let resolved_result = self
+            .h
+            .result
+            .map(|r| self.solve(r, self.h.params.len()).unwrap_or(r));
+
+        let mut region_needed: smallvec::SmallVec<[u16; 4]> = smallvec::SmallVec::new();
+        let mut result_sources: smallvec::SmallVec<[u16; 2]> = smallvec::SmallVec::new();
+        if let ResultRegionResolution::Params(srcs) =
+            self.h.resolve_result_regions(self.s, Some(&resolved_params), resolved_result)
+        {
+            for src in srcs {
+                if can_region(src as usize) {
+                    if !result_sources.contains(&src) {
+                        result_sources.push(src);
+                    }
+                    if !region_needed.contains(&src) {
+                        region_needed.push(src);
+                    }
+                }
+            }
+        }
+        let mut param_holds: Vec<smallvec::SmallVec<[u16; 2]>> =
+            vec![smallvec::SmallVec::new(); self.h.params.len()];
+        for (j, p) in self.h.params.iter().enumerate() {
+            if !can_region(j) || p.from.is_empty() {
+                continue;
+            }
+            for &target in &p.from {
+                if let FromTarget::Param(src) = target
+                    && (src as usize) != j
+                    && can_region(src as usize)
+                {
+                    if !param_holds[j].contains(&src) {
+                        param_holds[j].push(src);
+                    }
+                    if !region_needed.contains(&src) {
+                        region_needed.push(src);
+                    }
+                }
+            }
+        }
+        (region_needed, param_holds, result_sources)
+    }
+
+    /// Per-parameter DIL ownership modes, synthesized regions (`region`/`holds`), and scalar/ABI
+    /// metadata (`arg_attrs`):
+    /// - Pointer-passed (`!llvm.ptr`) and slice (`memref<?xT>`) parameters emit DIL ownership modes
+    ///   (`borrow` for `in`/default, `mut` for `inout`/caller-stack `move`, `out` for `out`) plus
+    ///   `region = "r{i}"` / `holds = [...]` when referenced by a returned projection/view or `from(...)`.
+    /// - `strip-ownership` (in `LOWER` and `FOR_MLIR`) lowers these modes + regions into verified
+    ///   LLVM hints (`readonly`, `noalias`, `writeonly`, `nocapture`), preventing `writeonly` UB on
+    ///   write-then-read `out` bodies and preserving `nocapture` on non-source parameters.
+    /// - Orthogonal ABI/value metadata (`nonnull`, `noundef`, `dereferenceable`, `align`, `lo`/`hi`)
+    ///   is emitted alongside the ownership attributes.
     pub(super) fn param_arg_attrs(&self, params: &[Option<Ty>]) -> Option<dark_lang_dil::builder::prelude::Attr> {
         use crate::types::header::Mode;
         use dark_lang_dil::builder::prelude::Attr;
-        let returns_ptr = self.returns_ptr();
+        let (region_needed, param_holds, _) = self.resolved_region_plan(params);
         let sizer = self.sizer_self();
         let mut entries: Vec<Attr> = Vec::new();
         let mut any = false;
+        let mode_attr = |m: Mode| -> &'static str {
+            match m {
+                Mode::Default | Mode::In => "borrow",
+                // Caller-stack `move` ABI pointers remain owned by the caller's stack frame (`mut`:
+                // exclusive & non-captured, without requiring the callee to deallocate the slot).
+                Mode::Inout | Mode::Move => "mut",
+                Mode::Out => "out",
+            }
+        };
         for (i, (p, t)) in self.h.params.iter().zip(params.iter()).enumerate() {
             let Some(ir_ty) = *t else {
                 continue;
             };
+            let region_str = region_needed
+                .contains(&(i as u16))
+                .then(|| format!("r{i}"));
+            let holds_list: Vec<Attr> = param_holds
+                .get(i)
+                .map(|hs| hs.iter().map(|src| Attr::Str(format!("r{src}"))).collect())
+                .unwrap_or_default();
             if self.param_by_ptr(i as u16) {
                 any = true;
-                let mut attrs = match p.mode {
-                    Mode::Default | Mode::In => {
-                        if returns_ptr {
-                            vec![("readonly", Attr::Unit)]
-                        } else {
-                            vec![("readonly", Attr::Unit), ("nocapture", Attr::Unit)]
-                        }
-                    }
-                    Mode::Inout => {
-                        if returns_ptr {
-                            vec![("noalias", Attr::Unit)]
-                        } else {
-                            vec![("noalias", Attr::Unit), ("nocapture", Attr::Unit)]
-                        }
-                    }
-                    Mode::Out => {
-                        if returns_ptr {
-                            vec![("noalias", Attr::Unit), ("writeonly", Attr::Unit)]
-                        } else {
-                            vec![("noalias", Attr::Unit), ("writeonly", Attr::Unit), ("nocapture", Attr::Unit)]
-                        }
-                    }
-                    Mode::Move => vec![("noalias", Attr::Unit), ("nocapture", Attr::Unit)],
-                };
+                let mut attrs: Vec<(&str, Attr)> = vec![(mode_attr(p.mode), Attr::Unit)];
+                if let Some(reg) = region_str {
+                    attrs.push(("region", Attr::Str(reg)));
+                }
+                if !holds_list.is_empty() {
+                    attrs.push(("holds", Attr::List(holds_list)));
+                }
                 attrs.push(("nonnull", Attr::Unit));
                 attrs.push(("noundef", Attr::Unit));
                 if let Ok(pty) = self.solve(p.ty, i)
@@ -337,33 +423,16 @@ impl<'a> FnCx<'a> {
             } else if let Some(dark_lang_dil::parser::ir::types::Type::Memref { elem, .. }) =
                 self.s.vm.context().get_type(ir_ty.ir().base()).cloned()
             {
-                // `Slice(T)` (`memref<?xT>`) passes by SSA descriptor value; `func/mlir.rs` forwards
-                // these pointer hints onto the unpacked aligned-pointer argument in LLVM!
+                // `Slice(T)` (`memref<?xT>`) passes by SSA descriptor value; `strip-ownership` and
+                // `func/mlir.rs` forward its verified hints onto the unpacked aligned-pointer argument.
                 any = true;
-                let mut attrs = match p.mode {
-                    Mode::Default | Mode::In => {
-                        if returns_ptr {
-                            vec![("readonly", Attr::Unit)]
-                        } else {
-                            vec![("readonly", Attr::Unit), ("nocapture", Attr::Unit)]
-                        }
-                    }
-                    Mode::Inout => {
-                        if returns_ptr {
-                            vec![("noalias", Attr::Unit)]
-                        } else {
-                            vec![("noalias", Attr::Unit), ("nocapture", Attr::Unit)]
-                        }
-                    }
-                    Mode::Out => {
-                        if returns_ptr {
-                            vec![("noalias", Attr::Unit), ("writeonly", Attr::Unit)]
-                        } else {
-                            vec![("noalias", Attr::Unit), ("writeonly", Attr::Unit), ("nocapture", Attr::Unit)]
-                        }
-                    }
-                    Mode::Move => vec![("noalias", Attr::Unit), ("nocapture", Attr::Unit)],
-                };
+                let mut attrs: Vec<(&str, Attr)> = vec![(mode_attr(p.mode), Attr::Unit)];
+                if let Some(reg) = region_str {
+                    attrs.push(("region", Attr::Str(reg)));
+                }
+                if !holds_list.is_empty() {
+                    attrs.push(("holds", Attr::List(holds_list)));
+                }
                 attrs.push(("nonnull", Attr::Unit));
                 if let Some(elem_l) = dark_lang_dil::parser::ir::layout::layout_for(self.s.rules, self.s.vm.context(), elem)
                     && elem_l.align > 1
@@ -376,6 +445,12 @@ impl<'a> FnCx<'a> {
             } else if let Ok(pty) = self.solve(p.ty, i) {
                 let hints = sizer.scalar_hints(pty, ir_ty.ir());
                 let mut attrs: Vec<(&str, Attr)> = Vec::new();
+                if let Some(reg) = region_str {
+                    attrs.push(("region", Attr::Str(reg)));
+                }
+                if !holds_list.is_empty() {
+                    attrs.push(("holds", Attr::List(holds_list)));
+                }
                 if let Some((lo_u, hi_u, bits)) = hints.range {
                     let lo = crate::types::ty::pattern_to_i128(lo_u, bits, true);
                     let hi = crate::types::ty::pattern_to_i128(hi_u, bits, true);
@@ -393,18 +468,46 @@ impl<'a> FnCx<'a> {
                 }
                 entries.push(Attr::dict(attrs));
             } else {
-                entries.push(Attr::dict(Vec::<(&str, Attr)>::new()));
+                let mut attrs: Vec<(&str, Attr)> = Vec::new();
+                if let Some(reg) = region_str {
+                    attrs.push(("region", Attr::Str(reg)));
+                    any = true;
+                }
+                if !holds_list.is_empty() {
+                    attrs.push(("holds", Attr::List(holds_list)));
+                    any = true;
+                }
+                entries.push(Attr::dict(attrs));
             }
         }
         any.then_some(Attr::List(entries))
     }
 
-    /// Return-value metadata (`res_attrs`): range (`lo`/`hi`), `nonnull`, and `noundef` for scalar returns (and `nonnull`/`noundef` for reference returns).
-    pub(super) fn result_res_attrs(&self, result: Option<Ty>) -> Option<dark_lang_dil::builder::prelude::Attr> {
+    /// Return-value ownership/region metadata (`res_attrs`): emits `borrow`/`mut` + `holds = [...]`
+    /// for returned projections and views, plus `lo`/`hi`, `nonnull`, `noundef`, `dereferenceable`, `align`.
+    pub(super) fn result_res_attrs(
+        &self,
+        params: &[Option<Ty>],
+        result: Option<Ty>,
+    ) -> Option<dark_lang_dil::builder::prelude::Attr> {
+        use crate::types::header::Mode;
         use dark_lang_dil::builder::prelude::Attr;
         let ir_ty = result?;
+        let (_, _, result_sources) = self.resolved_region_plan(params);
+        let holds_list: Vec<Attr> = result_sources
+            .iter()
+            .map(|src| Attr::Str(format!("r{src}")))
+            .collect();
         if self.returns_ptr() {
-            let mut attrs = vec![("nonnull", Attr::Unit), ("noundef", Attr::Unit)];
+            let mut attrs: Vec<(&str, Attr)> = vec![(
+                if self.h.result_mode == Mode::Inout { "mut" } else { "borrow" },
+                Attr::Unit,
+            )];
+            if !holds_list.is_empty() {
+                attrs.push(("holds", Attr::List(holds_list)));
+            }
+            attrs.push(("nonnull", Attr::Unit));
+            attrs.push(("noundef", Attr::Unit));
             if let Some(res_raw) = self.h.result
                 && let Ok(rty) = self.solve(res_raw, self.h.params.len())
                 && let Ok(layout) = self.sizer_self().type_layout(rty)
@@ -419,21 +522,36 @@ impl<'a> FnCx<'a> {
             }
             return Some(Attr::List(vec![Attr::dict(attrs)]));
         }
-        let rty = self.solve(self.h.result?, self.h.params.len()).ok()?;
-        let sizer = self.sizer_self();
-        let hints = sizer.scalar_hints(rty, ir_ty.ir());
         let mut attrs: Vec<(&str, Attr)> = Vec::new();
-        if let Some((lo_u, hi_u, bits)) = hints.range {
-            let lo = crate::types::ty::pattern_to_i128(lo_u, bits, true);
-            let hi = crate::types::ty::pattern_to_i128(hi_u, bits, true);
-            attrs.push(("lo", Attr::int_of(ir_ty, lo)));
-            attrs.push(("hi", Attr::int_of(ir_ty, hi)));
+        if !holds_list.is_empty()
+            && Self::ir_ty_ownable_or_holds(self.s.vm.context(), ir_ty.ir(), 0)
+        {
+            match self.h.result_mode {
+                Mode::In => attrs.push(("borrow", Attr::Unit)),
+                Mode::Inout => attrs.push(("mut", Attr::Unit)),
+                // Plain `-> Slice(T)` / `-> str` carries `holds = [...]` for region & `nocapture` tracking
+                // without marking raw/mutable slice constructors (`asBytes`, `fromRaw`) read-only.
+                Mode::Default | Mode::Out | Mode::Move => {}
+            }
+            attrs.push(("holds", Attr::List(holds_list)));
         }
-        if hints.nonnull {
-            attrs.push(("nonnull", Attr::Unit));
-        }
-        if hints.noundef {
-            attrs.push(("noundef", Attr::Unit));
+        if let Some(res_raw) = self.h.result
+            && let Ok(rty) = self.solve(res_raw, self.h.params.len())
+        {
+            let sizer = self.sizer_self();
+            let hints = sizer.scalar_hints(rty, ir_ty.ir());
+            if let Some((lo_u, hi_u, bits)) = hints.range {
+                let lo = crate::types::ty::pattern_to_i128(lo_u, bits, true);
+                let hi = crate::types::ty::pattern_to_i128(hi_u, bits, true);
+                attrs.push(("lo", Attr::int_of(ir_ty, lo)));
+                attrs.push(("hi", Attr::int_of(ir_ty, hi)));
+            }
+            if hints.nonnull {
+                attrs.push(("nonnull", Attr::Unit));
+            }
+            if hints.noundef {
+                attrs.push(("noundef", Attr::Unit));
+            }
         }
         (!attrs.is_empty()).then_some(Attr::List(vec![Attr::dict(attrs)]))
     }

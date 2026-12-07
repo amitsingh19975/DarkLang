@@ -188,6 +188,12 @@ fn function_hints_inner(
         })
     };
 
+    let entry_block = module
+        .op(func)
+        .regions
+        .first()
+        .and_then(|&r| module.region(r).blocks.first().copied());
+
     let captured_by_result = |i: usize| -> bool {
         for k in 0..n_results {
             if res_from
@@ -214,7 +220,11 @@ fn function_hints_inner(
                     .paths
                     .iter()
                     .any(|(_, mode)| matches!(mode, Mode::Borrow | Mode::Mut | Mode::Alias));
-                let unannotated_ptr = res_decl[k].whole.is_none()
+                // For external declarations with no body, an unannotated pointer/memref return
+                // might return any parameter; for defined functions, `analyze_param_body` checks
+                // all `func.return` / escape uses directly.
+                let unannotated_ptr = entry_block.is_none()
+                    && res_decl[k].whole.is_none()
                     && res_decl[k].paths.is_empty()
                     && output_types
                         .and_then(|ts| ts.get(k))
@@ -229,11 +239,6 @@ fn function_hints_inner(
 
     // Only build the body use-map if `func` has a body and at least one parameter can emit
     // `writeonly` or `nocapture`.
-    let entry_block = module
-        .op(func)
-        .regions
-        .first()
-        .and_then(|&r| module.region(r).blocks.first().copied());
     let needs_body_scan = entry_block.is_some()
         && param_decl
             .iter()
@@ -471,6 +476,20 @@ fn analyze_param_body(
                     "memref.copy" => {
                         if pos == 0 {
                             may_read = true;
+                        }
+                    }
+                    "llvm.intr.memcpy" | "llvm.intr.memmove" => {
+                        if pos == 1 {
+                            may_read = true;
+                        } else if pos != 0 {
+                            may_read = true;
+                            may_capture = true;
+                        }
+                    }
+                    "llvm.intr.memset" => {
+                        if pos != 0 {
+                            may_read = true;
+                            may_capture = true;
                         }
                     }
                     // Pure read / RMW / free operations that do not capture the pointer.

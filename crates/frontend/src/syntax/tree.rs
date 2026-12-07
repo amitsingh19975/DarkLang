@@ -144,6 +144,8 @@ node_kinds! {
     Else,
     /// `move b`, `inout x` at a value, `in Allocator` as a type: the mode's token, then (expr).
     WithMode,
+    /// `in T from(a)`, `Slice(T) from(a, b)`, `Array(T) from(ctx)`, `T from(.static)`: (type | None, target...).
+    WithFrom,
     /// `@name(args)` as a value: (`Attr`).
     Directive,
     /// `@attr struct { ... }`: (`Attrs`, expr).

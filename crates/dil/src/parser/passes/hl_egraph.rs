@@ -3093,18 +3093,25 @@ fn collect_func_seeded_facts(
         return out;
     };
 
-    // 1. `{noalias}` in `arg_attrs` → `NoAlias` fact.
+    // 1. `{noalias}` (or ownership modes whose sound hints include `noalias`) in `arg_attrs` → `NoAlias` fact.
     let ak = module.attr_key("arg_attrs");
     if let Some((_, av)) = items.iter().find(|(k, _)| *k == ak)
         && let Some(AttrValue::List(entries, _)) = ctx.get_attr(*av)
+        && declared_facts.contains_key("NoAlias")
     {
         let na_k = module.attr_key("noalias");
         let llvm_na_k = module.attr_key("llvm.noalias");
-        for (&arg_v, entry_attr) in args.iter().zip(entries.iter()) {
-            if let AttrValue::Dict(ditems, _) = entry_attr
-                && ditems.iter().any(|(k, _)| *k == na_k || *k == llvm_na_k)
-                && declared_facts.contains_key("NoAlias")
-            {
+        let ownership_hints = super::ownership::function_hints(module, ctx, func);
+        for (i, (&arg_v, entry_attr)) in args.iter().zip(entries.iter()).enumerate() {
+            let explicit_noalias = matches!(
+                entry_attr,
+                AttrValue::Dict(ditems, _) if ditems.iter().any(|(k, _)| *k == na_k || *k == llvm_na_k)
+            );
+            let mode_noalias = ownership_hints
+                .params
+                .get(i)
+                .is_some_and(|hs| hs.contains(&"noalias"));
+            if explicit_noalias || mode_noalias {
                 out.push((arg_v, "NoAlias".to_owned(), FactVal::Bool(true)));
             }
         }

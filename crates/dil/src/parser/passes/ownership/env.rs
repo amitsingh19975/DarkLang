@@ -208,7 +208,7 @@ impl Env<'_, '_> {
                     Role::Touch
                 },
             ),
-            "memref.load" | "vector.load" | "vector.transfer_read" => {
+            "memref.load" | "vector.load" | "vector.transfer_read" | "llvm.load" => {
                 set(&mut roles, 0, Role::Read)
             }
             "vector.store" | "vector.transfer_write" => set(&mut roles, 1, Role::Write),
@@ -265,6 +265,14 @@ impl Env<'_, '_> {
                     0,
                     if view { Role::Touch } else { Role::Consume },
                 );
+                set(&mut roles, 1, Role::Write);
+            }
+            "llvm.intr.memcpy" | "llvm.intr.memmove" => {
+                set(&mut roles, 0, Role::Write);
+                set(&mut roles, 1, Role::Read);
+            }
+            "llvm.intr.memset" => {
+                set(&mut roles, 0, Role::Write);
             }
             // what a region yields leaves it: the value that receives it owns it
             "scf.yield"

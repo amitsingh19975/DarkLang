@@ -974,7 +974,7 @@ fn assoc_member_name(
     let tree = f.s.sources.tree(file);
     loop {
         match tree.kind(n) {
-            K::Paren | K::WithMode => n = tree.child(n, 0),
+            K::Paren | K::WithMode | K::WithFrom => n = tree.child(n, 0),
             _ => break,
         }
     }
@@ -1014,7 +1014,7 @@ fn unify_req_type(
     let tree = s.sources.tree(file);
     loop {
         match tree.kind(pat_node) {
-            K::Paren | K::WithMode => pat_node = tree.child(pat_node, 0),
+            K::Paren | K::WithMode | K::WithFrom => pat_node = tree.child(pat_node, 0),
             _ => break,
         }
     }
@@ -1168,8 +1168,10 @@ fn infer_assoc(
         let mut want_params = smallvec::SmallVec::<[TypeId; 4]>::new();
         if req_v_idx.is_none() {
             for &rp in &req_params {
-                let ty_node = tree.child(rp, 3);
-                let ty_node = if tree.kind(ty_node) == K::WithMode { tree.child(ty_node, 0) } else { ty_node };
+                let mut ty_node = tree.child(rp, 3);
+                while matches!(tree.kind(ty_node), K::WithFrom | K::WithMode) {
+                    ty_node = tree.child(ty_node, 0);
+                }
                 if matches!(tree.kind(ty_node), K::Binder | K::Wildcard)
                     || assoc_member_name(f, file, subject, ty_node).is_some_and(|a| missing.contains(&a))
                 {
@@ -1610,8 +1612,10 @@ fn required_sig_inner(
                     if tree.kind(name_node) == K::Name && f.ident(file, name_node).0 == s.common.self_ {
                         continue;
                     }
-                    let ty = tree.child(p, 3);
-                    let ty = if tree.kind(ty) == K::WithMode { tree.child(ty, 0) } else { ty };
+                    let mut ty = tree.child(p, 3);
+                    while matches!(tree.kind(ty), K::WithFrom | K::WithMode) {
+                        ty = tree.child(ty, 0);
+                    }
                     if matches!(tree.kind(ty), K::Binder | K::Wildcard) {
                         return Ok(None);
                     }
@@ -1622,8 +1626,10 @@ fn required_sig_inner(
                 }
                 K::VariadicParam => {
                     let count_node = tree.child(p, 2);
-                    let ty = tree.child(p, 4);
-                    let ty = if tree.kind(ty) == K::WithMode { tree.child(ty, 0) } else { ty };
+                    let mut ty = tree.child(p, 4);
+                    while matches!(tree.kind(ty), K::WithFrom | K::WithMode) {
+                        ty = tree.child(ty, 0);
+                    }
                     let Some(elem) = fold(f, ty)? else { return Ok(None) };
                     match tree.kind(count_node) {
                         K::None => params.push(super::header::slice_type(s, elem)),
@@ -1646,7 +1652,10 @@ fn required_sig_inner(
         let result = if tree.kind(result) == K::None {
             s.types.unit()
         } else {
-            let result = if tree.kind(result) == K::WithMode { tree.child(result, 0) } else { result };
+            let mut result = result;
+            while matches!(tree.kind(result), K::WithFrom | K::WithMode) {
+                result = tree.child(result, 0);
+            }
             match fold(f, result)? {
                 Some(t) => t,
                 None => return Ok(None),
@@ -3144,6 +3153,9 @@ pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLa
                     return Ok(Err(ObjectSafetyError::GenericMethod(req.name)));
                 }
                 let mut m = super::header::mode(f, of_file, mode_node);
+                if tree.kind(ty_node) == K::WithFrom {
+                    ty_node = tree.child(ty_node, 0);
+                }
                 if tree.kind(ty_node) == K::WithMode {
                     if m == Mode::Default {
                         m = super::header::mode(f, of_file, ty_node);

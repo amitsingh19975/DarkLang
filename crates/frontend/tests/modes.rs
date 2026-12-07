@@ -70,6 +70,32 @@ fn run(src: &str, args: &[Value]) -> (Value, String) {
     (val, ir_text)
 }
 
+fn strip_built(src: &str) -> String {
+    use dark_lang_diagnostics::consumer::Consumer;
+    use dark_lang_dil::parser::{
+        pass::{PassManager, PassRegistry, Pipeline},
+        passes::register_standard,
+    };
+    use std::sync::Arc;
+
+    let (built, report) = compile(src);
+    assert!(report.is_empty(), "unexpected diagnostics:\n{report}");
+    let (mut built, _) = built.expect("lowering succeeded");
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let mut manager = PassManager::new();
+    manager.set_pipeline(
+        Pipeline::parse("verify-ownership, strip-ownership, verify-structure", &registry).expect("pipeline"),
+    );
+    manager
+        .run(&built.ctx, &mut built.module, &consumer, &codes)
+        .unwrap_or_else(|_| panic!("verify/strip failed:\n{}\nIR:\n{}", capture.take(), built.text()));
+    built.text()
+}
+
 #[test]
 fn in_and_move_unified_pointer_abi_threshold_16_bytes() {
     let src = "\
@@ -129,29 +155,36 @@ main :: fn() -> i64 {
         "expected `takeSmall` (16 B) to pass by SSA value, got:\n{take_small_line}"
     );
 
-    // 2. Big (32 B) passes by `!llvm.ptr` with LLVM hints `{readonly, nocapture}` for `in` and `{noalias, nocapture}` for `move`.
+    // 2. Big (32 B) passes by `!llvm.ptr` with DIL ownership modes `{borrow}` for `in` and `{mut}` for caller-stack `move`.
     let read_big_line = ir
         .lines()
         .find(|l| l.starts_with("func.func") && l.contains("readBig$"))
         .expect("readBig in IR");
     assert!(
-        read_big_line.contains("%b: !llvm.ptr {readonly, nocapture, nonnull, noundef, dereferenceable = 32 : i64, align = 8 : i64}"),
-        "expected `readBig` (32 B) to pass by `!llvm.ptr {{readonly, nocapture, nonnull, noundef, dereferenceable = 32, align = 8}}`, got:\n{read_big_line}"
+        read_big_line.contains("%b: !llvm.ptr {borrow, nonnull, noundef, dereferenceable = 32 : i64, align = 8 : i64}"),
+        "expected `readBig` (32 B) to pass by `!llvm.ptr {{borrow, nonnull, noundef, dereferenceable = 32, align = 8}}`, got:\n{read_big_line}"
     );
     let take_big_line = ir
         .lines()
         .find(|l| l.starts_with("func.func") && l.contains("takeBig$"))
         .expect("takeBig in IR");
     assert!(
-        take_big_line.contains("%b: !llvm.ptr {noalias, nocapture, nonnull, noundef, dereferenceable = 32 : i64, align = 8 : i64}"),
-        "expected `takeBig` (32 B) to pass by `!llvm.ptr {{noalias, nocapture, nonnull, noundef, dereferenceable = 32, align = 8}}`, got:\n{take_big_line}"
+        take_big_line.contains("%b: !llvm.ptr {mut, nonnull, noundef, dereferenceable = 32 : i64, align = 8 : i64}"),
+        "expected `takeBig` (32 B) to pass by `!llvm.ptr {{mut, nonnull, noundef, dereferenceable = 32, align = 8}}`, got:\n{take_big_line}"
     );
 
-    // 3. Monomorphized `firstField`: one instance takes SSA struct (Small), one takes `!llvm.ptr {readonly, nocapture, nonnull, noundef, ...}` (Big).
+    // 3. Monomorphized `firstField`: one instance takes SSA struct (Small), one takes `!llvm.ptr {borrow, nonnull, noundef, ...}` (Big).
     let ff_lines: Vec<&str> = ir.lines().filter(|l| l.starts_with("func.func") && l.contains("firstField$")).collect();
     assert_eq!(ff_lines.len(), 2, "expected 2 monomorphized instances of firstField, got:\n{ff_lines:?}");
     assert!(ff_lines.iter().any(|l| l.contains("struct<") && !l.contains("!llvm.ptr")));
-    assert!(ff_lines.iter().any(|l| l.contains("!llvm.ptr {readonly, nocapture, nonnull, noundef, dereferenceable = 32 : i64, align = 8 : i64}")));
+    assert!(ff_lines.iter().any(|l| l.contains("!llvm.ptr {borrow, nonnull, noundef, dereferenceable = 32 : i64, align = 8 : i64}")));
+
+    // 4. After `verify-ownership, strip-ownership`, modes lower to verified LLVM hints (`readonly, nocapture` and `noalias, nocapture`).
+    let stripped = strip_built(src);
+    let read_big_s = stripped.lines().find(|l| l.starts_with("func.func") && l.contains("readBig$")).unwrap();
+    assert!(read_big_s.contains("readonly") && read_big_s.contains("nocapture"), "{read_big_s}");
+    let take_big_s = stripped.lines().find(|l| l.starts_with("func.func") && l.contains("takeBig$")).unwrap();
+    assert!(take_big_s.contains("noalias") && take_big_s.contains("nocapture"), "{take_big_s}");
 }
 
 #[test]
@@ -205,16 +238,30 @@ main :: fn() -> i64 {
         .find(|l| l.starts_with("func.func") && l.contains("initScalar$"))
         .expect("initScalar in IR");
     assert!(
-        init_scalar_line.contains("%dst: !llvm.ptr {noalias, writeonly, nocapture, nonnull, noundef, dereferenceable = 8 : i64, align = 8 : i64}"),
-        "expected `out` param to lower to `!llvm.ptr {{noalias, writeonly, nocapture, nonnull, noundef, dereferenceable = 8, align = 8}}`, got:\n{init_scalar_line}"
+        init_scalar_line.contains("%dst: !llvm.ptr {out, nonnull, noundef, dereferenceable = 8 : i64, align = 8 : i64}"),
+        "expected `out` param to lower to `!llvm.ptr {{out, nonnull, noundef, dereferenceable = 8, align = 8}}`, got:\n{init_scalar_line}"
     );
     let init_big_line = ir
         .lines()
         .find(|l| l.starts_with("func.func") && l.contains("initBig$"))
         .expect("initBig in IR");
     assert!(
-        init_big_line.contains("%dst: !llvm.ptr {noalias, writeonly, nocapture, nonnull, noundef, dereferenceable = 32 : i64, align = 8 : i64}"),
-        "expected large `out` param to lower to `!llvm.ptr {{noalias, writeonly, nocapture, nonnull, noundef, dereferenceable = 32, align = 8}}`, got:\n{init_big_line}"
+        init_big_line.contains("%dst: !llvm.ptr {out, nonnull, noundef, dereferenceable = 32 : i64, align = 8 : i64}"),
+        "expected large `out` param to lower to `!llvm.ptr {{out, nonnull, noundef, dereferenceable = 32, align = 8}}`, got:\n{init_big_line}"
+    );
+
+    // After `strip-ownership`: `initScalar` reads `dst` after writing it (`dst = dst + 1`), so it MUST
+    // omit `writeonly` (preventing LLVM UB), while pure write-only `initBig` keeps `writeonly`!
+    let stripped = strip_built(src);
+    let init_scalar_s = stripped.lines().find(|l| l.starts_with("func.func") && l.contains("initScalar$")).unwrap();
+    assert!(
+        init_scalar_s.contains("noalias") && init_scalar_s.contains("nocapture") && !init_scalar_s.contains("writeonly"),
+        "write-then-read `out` param must NOT emit LLVM `writeonly`, got:\n{init_scalar_s}"
+    );
+    let init_big_s = stripped.lines().find(|l| l.starts_with("func.func") && l.contains("initBig$")).unwrap();
+    assert!(
+        init_big_s.contains("noalias") && init_big_s.contains("writeonly") && init_big_s.contains("nocapture"),
+        "write-only `out` param should keep `writeonly`, got:\n{init_big_s}"
     );
 }
 
@@ -279,19 +326,21 @@ main :: fn() -> i64 {
     addTo(&b.c, 10) // b.c = 13
     if b.c != 13 { return 1 }
 
-    // Direct `FixedArray` `IndexMut` assignment, compound assignment, and `swap`.
+    // Direct `FixedArray` `IndexMut` assignment, compound assignment, and disjoint `swap`.
     arr := [10i64, 20, 30, 40]
+    arr2 := [100i64, 200, 300, 400]
     arr[1] = 25
     arr[2] += 5
-    swap(&arr[0], &arr[3])
-    if arr[0] != 40 || arr[1] != 25 || arr[2] != 35 || arr[3] != 10 { return 2 }
+    swap(&arr[0], &arr2[3])
+    if arr[0] != 400 || arr[1] != 25 || arr[2] != 35 || arr2[3] != 10 { return 2 }
 
-    // Custom 2D `Matrix2x2` lvalue assignment, compound assignment, and `swap(&m[r, c], &m[r2, c2])`.
+    // Custom 2D `Matrix2x2` lvalue assignment, compound assignment, and disjoint `swap`.
     m := Matrix2x2.{ data = [1, 2, 3, 4] }
+    m2 := Matrix2x2.{ data = [10, 20, 30, 40] }
     m[0, 1] = 20
     m[1, 0] += 30
-    swap(&m[0, 1], &m[1, 0])
-    if m[0, 0] != 1 || m[0, 1] != 33 || m[1, 0] != 20 || m[1, 1] != 4 { return 3 }
+    swap(&m[0, 1], &m2[1, 0])
+    if m[0, 0] != 1 || m[0, 1] != 30 || m[1, 0] != 33 || m[1, 1] != 4 || m2[1, 0] != 20 { return 3 }
 
     // Container of large (> 16 B) structs: `-> in Big` and `-> inout Big` zero-copy projections!
     pair := BigPair.{
@@ -314,29 +363,41 @@ main :: fn() -> i64 {
     let (val, ir) = run(src, &[]);
     assert_eq!(val, Value::Int(0));
 
-    // Verify `Matrix2x2.indexMut` returns `!llvm.ptr` and omits `nocapture` on `%self` (since return aliases `%self`)!
+    // Verify `Matrix2x2.indexMut` returns `!llvm.ptr` with synthesized region `r0` + `holds = ["r0"]`!
     let mut_lines: Vec<&str> = ir.lines().filter(|l| l.starts_with("func.func") && l.contains("indexMut$")).collect();
     assert!(!mut_lines.is_empty(), "expected indexMut in IR");
     for line in &mut_lines {
         assert!(
-            line.contains("-> !llvm.ptr"),
-            "expected `-> inout T` function to return `!llvm.ptr`, got:\n{line}"
-        );
-        assert!(
-            !line.contains("nocapture"),
-            "projection returning `!llvm.ptr` must NOT mark `%self` as `nocapture`, got:\n{line}"
+            line.contains("-> !llvm.ptr")
+                && line.contains("region = \"r0\"")
+                && line.contains("holds = [\"r0\"]"),
+            "expected `-> inout T` projection to lower with `region = \"r0\"` and `holds = [\"r0\"]`, got:\n{line}"
         );
     }
 
-    // Verify `BigPair.index` (`-> in Big`, 32 B) returns `!llvm.ptr` and marks `%self` `{readonly}` (without `nocapture`).
+    // Verify `BigPair.index` (`-> in Big`, 32 B) lowers with `{borrow, region = "r0", ...}` and `res_attrs = [{borrow, holds = ["r0"], ...}]`.
     let big_idx = ir
         .lines()
-        .find(|l| l.starts_with("func.func") && l.contains("index$") && l.contains("-> !llvm.ptr"))
+        .find(|l| l.starts_with("func.func") && l.contains("index$") && l.contains("-> !llvm.ptr") && l.contains("dereferenceable = 64"))
         .expect("expected large `-> in Big` projection returning `!llvm.ptr`");
     assert!(
-        big_idx.contains("{readonly, nonnull, noundef, dereferenceable = 64 : i64, align = 8 : i64}")
-            && !big_idx.contains("nocapture"),
-        "expected `-> in Big` projection to mark `%self` `{{readonly, nonnull, noundef, dereferenceable = 64, align = 8}}` without `nocapture`, got:\n{big_idx}"
+        big_idx.contains("{borrow, region = \"r0\", nonnull, noundef, dereferenceable = 64 : i64, align = 8 : i64}")
+            && big_idx.contains("borrow, holds = [\"r0\"]"),
+        "expected `-> in Big` projection to emit DIL region/holds, got:\n{big_idx}"
+    );
+
+    // After `strip-ownership`, `%self` on `indexMut` and `BigPair.index` omits `nocapture`!
+    let stripped = strip_built(src);
+    for line in stripped.lines().filter(|l| l.starts_with("func.func") && l.contains("indexMut$")) {
+        assert!(!line.contains("nocapture") && !line.contains("region ="), "{line}");
+    }
+    let big_idx_s = stripped
+        .lines()
+        .find(|l| l.starts_with("func.func") && l.contains("index$") && l.contains("dereferenceable = 64"))
+        .unwrap();
+    assert!(
+        big_idx_s.contains("readonly") && !big_idx_s.contains("nocapture") && !big_idx_s.contains("holds"),
+        "stripped `-> in Big` projection must mark `%self` readonly without `nocapture`, got:\n{big_idx_s}"
     );
 }
 
@@ -732,5 +793,124 @@ inlineParam :: fn() -> fn(i32) -> i32 {
         rep.contains("`a` is a parameter with no mode: the function reads it")
             && rep.contains("make `a` an `inout` parameter"),
         "missing rich diagnostic for inline fn parameter:\n{rep}"
+    );
+}
+
+#[test]
+fn automatic_regions_from_clauses_and_strip_ownership_end_to_end() {
+    let src = "\
+use core.base
+use core.ops
+use core.str.str
+
+Big :: struct { a: i64, b: i64, c: i64, d: i64 }
+
+// 1. Automatic single-source region (no `from(...)` syntax needed): borrows from `x`.
+firstOf :: fn(x: in Big, unused: i64) -> in Big {
+    if unused == 0 { return x }
+    return x
+}
+
+// 2. Explicit `from(a)`: only `a` is captured, so `b` keeps `nocapture` after `strip-ownership`!
+pickFirst :: fn(a: in Big, b: in Big) -> in Big from(a) {
+    _ = b.a
+    return a
+}
+
+// 3. Explicit `from(a, b)`: both `a` and `b` carry regions and both omit `nocapture`.
+pickEither :: fn(a: in Big, b: in Big, takeA: bool) -> in Big from(a, b) {
+    if takeA { return a }
+    return b
+}
+
+// 4. Explicit `from(.static)`: immortal string view borrows from no parameter.
+greeting :: fn(ignored: in Big) -> str from(.static) {
+    _ = ignored.a
+    return \"ok\"
+}
+
+main :: fn() -> i64 {
+    x := Big.{ a = 10, b = 20, c = 30, d = 40 }
+    y := Big.{ a = 1, b = 2, c = 3, d = 4 }
+    r1 := firstOf(x, 0)
+    r2 := pickFirst(x, y)
+    r3 := pickEither(x, y, false)
+    g := greeting(x)
+    bonus := if g.len() == 2 { 2i64 } else { 0i64 }
+    return r1.a + r2.b + r3.c + bonus
+}
+";
+    let (val, ir) = run(src, &[]);
+    assert_eq!(val, Value::Int(10 + 20 + 3 + 2));
+
+    // Check synthesized DIL regions before `strip-ownership`:
+    let first_of = ir.lines().find(|l| l.starts_with("func.func") && l.contains("firstOf$")).unwrap();
+    assert!(
+        first_of.contains("%x: !llvm.ptr {borrow, region = \"r0\"")
+            && first_of.contains("borrow, holds = [\"r0\"]"),
+        "expected automatic region on `firstOf`, got:\n{first_of}"
+    );
+    let pick_first = ir.lines().find(|l| l.starts_with("func.func") && l.contains("pickFirst$")).unwrap();
+    assert!(
+        pick_first.contains("%a: !llvm.ptr {borrow, region = \"r0\"")
+            && pick_first.contains("%b: !llvm.ptr {borrow, nonnull")
+            && pick_first.contains("borrow, holds = [\"r0\"]"),
+        "expected `region = \"r0\"` only on `%a` in `pickFirst`, got:\n{pick_first}"
+    );
+    let pick_either = ir.lines().find(|l| l.starts_with("func.func") && l.contains("pickEither$")).unwrap();
+    assert!(
+        pick_either.contains("%a: !llvm.ptr {borrow, region = \"r0\"")
+            && pick_either.contains("%b: !llvm.ptr {borrow, region = \"r1\"")
+            && pick_either.contains("holds = [\"r0\", \"r1\"]"),
+        "expected both regions on `pickEither`, got:\n{pick_either}"
+    );
+    let greeting = ir.lines().find(|l| l.starts_with("func.func") && l.contains("greeting$")).unwrap();
+    assert!(
+        !greeting.contains("region =") && !greeting.contains("holds ="),
+        "expected `from(.static)` to emit no region/holds, got:\n{greeting}"
+    );
+
+    // Check post-strip LLVM hints:
+    let stripped = strip_built(src);
+    let pf_s = stripped.lines().find(|l| l.starts_with("func.func") && l.contains("pickFirst$")).unwrap();
+    let (pf_a, pf_b) = pf_s.split_once("%b:").expect("%b in pickFirst");
+    assert!(pf_a.contains("readonly") && !pf_a.contains("nocapture"), "captured `%a` must omit nocapture:\n{pf_s}");
+    assert!(pf_b.contains("readonly") && pf_b.contains("nocapture"), "uncaptured `%b` must keep nocapture:\n{pf_s}");
+    let pe_s = stripped.lines().find(|l| l.starts_with("func.func") && l.contains("pickEither$")).unwrap();
+    assert!(!pe_s.contains("nocapture"), "both params captured in pickEither:\n{pe_s}");
+    let gr_s = stripped.lines().find(|l| l.starts_with("func.func") && l.contains("greeting$")).unwrap();
+    assert!(gr_s.contains("readonly") && gr_s.contains("nocapture"), "static return leaves param nocapture:\n{gr_s}");
+
+    // Check frontend diagnostics for ambiguous region, mismatched `from(...)`, and unknown param:
+    let diag_ambig = check_only(
+        "use core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\nambig :: fn(a: in Big, b: in Big) -> in Big { return a }\n",
+    );
+    assert!(
+        diag_ambig.contains("ambiguous return region") && diag_ambig.contains("from(a)"),
+        "expected ambiguity diagnostic:\n{diag_ambig}"
+    );
+
+    let diag_mismatch = check_only(
+        "use core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\nbad :: fn(a: in Big, b: in Big) -> in Big from(a) { return b }\n",
+    );
+    assert!(
+        diag_mismatch.contains("cannot return view borrowed from `b`"),
+        "expected region mismatch diagnostic:\n{diag_mismatch}"
+    );
+
+    let diag_static = check_only(
+        "use core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\nbadStatic :: fn(a: in Big) -> in Big from(.static) { return a }\n",
+    );
+    assert!(
+        diag_static.contains("cannot return view borrowed from parameter `a`"),
+        "expected static provenance diagnostic:\n{diag_static}"
+    );
+
+    let diag_unknown = check_only(
+        "use core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\nbadName :: fn(a: in Big) -> in Big from(nope) { return a }\n",
+    );
+    assert!(
+        diag_unknown.contains("unknown `nope`"),
+        "expected unknown `from(...)` target diagnostic:\n{diag_unknown}"
     );
 }
