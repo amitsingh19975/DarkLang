@@ -1,7 +1,7 @@
-//! Runtime and compile-time assertions and unrecoverable panics.
+//! Runtime and compile-time assertions, unrecoverable panics, and unreachable hints.
 //!
-//! [`assert`], [`debugAssert`], and [`panic`] attach source locations ([`Loc`]) and optional
-//! diagnostic [`Label`]s so failures highlight the exact failing sub-expressions.
+//! [`assert`], [`debugAssert`], [`panic`], and [`unreachable`] attach source locations ([`Loc`])
+//! and optional diagnostic [`Label`]s so failures highlight the exact failing sub-expressions.
 
 use .syntax.{ Code }
 use .str.{ str }
@@ -196,4 +196,40 @@ panic :: fn(
     // `cf.panic "..." label p "..." label c "..." ~t`, with `~t = [whole = ..., p = ..., c = ...]`: the report draws the source once, marks
     // each label, then the stack
     builtin.panic(msg, loc = at, labels = labels)
+}
+
+/// Marks a code path as unreachable.
+///
+/// When `info().safetyChecks` is enabled (debug/test builds), traps with [`panic`] at [`at`]
+/// so reaching this point produces a clear diagnostic instead of undefined behaviour.
+/// When `info().safetyChecks` is disabled (release builds), lowers directly to
+/// `llvm.unreachable`, allowing the optimizer to eliminate impossible branches.
+///
+/// > [!SAFETY]
+/// > Control flow must never reach a call to [`unreachable`].
+/// > Reaching it traps when safety checks are enabled and causes undefined behaviour in
+/// > release builds.
+///
+/// # Examples
+///
+/// ```dark check
+/// pick :: fn(flag: bool) -> i32 {
+///     if flag { return 1 }
+///     if !flag { return 2 }
+///     return unsafe { unreachable() }
+/// }
+/// ```
+@inline(.always)
+@unsafe
+unreachable :: fn(
+    /// Optional message reported when trapped under safety checks.
+    msg: str = "entered unreachable code",
+    /// Source location reported when trapped under safety checks (defaults to the call site).
+    at: Loc = #loc,
+) -> never {
+    #if info().safetyChecks {
+        panic(msg, at = at)
+    } else {
+        builtin.unreachable()
+    }
 }

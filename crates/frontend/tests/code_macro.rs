@@ -224,6 +224,73 @@ main :: fn(should_fail: i64) -> i64 {
 }
 
 #[test]
+fn unreachable_traps_in_debug_lowers_to_llvm_unreachable_in_release_and_requires_unsafe() {
+    // 1. Calling `unreachable()` outside an unsafe context is rejected with E294.
+    let err_report = check_report(
+        r#"
+use core.assert.{ unreachable }
+bad :: fn() -> i64 = unreachable()
+"#,
+    );
+    assert!(err_report.contains("E294"), "expected E294 for safe call to unreachable, got:\n{err_report}");
+
+    // 2. Works in `@unsafe` functions and `unsafe { ... }` blocks, coerces `never` to `i64`,
+    //    and satisfies `out` initialization on diverging paths.
+    let src = r#"
+use core.assert.{ unreachable }
+
+@unsafe
+initOrDiverge :: fn(dst: out i64, x: i64) {
+    if x < 0 {
+        unreachable("negative input")
+    }
+    dst = x * 2
+}
+
+main :: fn(x: i64) -> i64 {
+    if x == 99 {
+        return unsafe { unreachable() }
+    }
+    v: i64
+    unsafe { initOrDiverge(out v, x) }
+    return v
+}
+"#;
+    // Normal path works in both debug and release.
+    assert_eq!(run_mode(src, BuildMode::Debug, &[Value::Int(21)]).expect("debug ok"), Value::Int(42));
+    assert_eq!(run_mode(src, BuildMode::Release, &[Value::Int(21)]).expect("release ok"), Value::Int(42));
+
+    // Debug (`safety_checks = true`): traps cleanly with default and custom messages.
+    let err_default = run_mode(src, BuildMode::Debug, &[Value::Int(99)]).unwrap_err();
+    assert!(
+        err_default.contains("entered unreachable code"),
+        "expected default unreachable panic in debug, got:\n{err_default}"
+    );
+    let err_custom = run_mode(src, BuildMode::Debug, &[Value::Int(-1)]).unwrap_err();
+    assert!(
+        err_custom.contains("negative input"),
+        "expected custom unreachable panic in debug, got:\n{err_custom}"
+    );
+
+    // Release (`safety_checks = false`): lowers directly to `llvm.unreachable` with no `cf.panic`.
+    let (mut fe, consumer, file) = setup_with_config(src, BuildMode::Release, false);
+    let _ = fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]);
+    let main_entity = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let ent = fe.session.entities.get(e);
+            ent.file == file
+                && ent.name.map(|n| fe.session.stores.identifiers().get(n)) == Some("main")
+        })
+        .expect("main entity");
+    let prog = lower(&mut fe, &[main_entity])
+        .unwrap_or_else(|e| panic!("release lowering failed: {e}\n{}", consumer.take()));
+    let ir = prog.built.text();
+    assert!(ir.contains("llvm.unreachable"), "expected llvm.unreachable in release IR:\n{ir}");
+    assert!(!ir.contains("cf.panic"), "expected no cf.panic in release IR:\n{ir}");
+}
+
+#[test]
 fn user_defined_code_macros_hygiene_nesting_and_direct_insert() {
     let src = r#"
 twice :: fn(x: Code) -> Code {

@@ -4,7 +4,7 @@
 
 use .base
 use .array.{ FixedArray }
-use .assert.{ assert, debugAssert, panic }
+use .assert.{ assert, debugAssert, panic, unreachable }
 use .build.{ NativeSimd }
 use .char.{ char }
 use .cmp

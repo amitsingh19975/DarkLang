@@ -31,6 +31,12 @@ impl<'a> Checker<'a> {
                             if name == "assert" || name == "panic" {
                                 return self.check_builtin_trap(n, name == "assert");
                             }
+                            if name == "unreachable" {
+                                if t.nodes(n).skip(1).next().is_some() {
+                                    return self.report(n, Problem::Arguments("`builtin.unreachable` takes no arguments".into()));
+                                }
+                                return Visit::Done(self.never());
+                            }
                         }
                     }
                     if let Some(v) = self.check_builtin_integer(n, callee) {

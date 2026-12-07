@@ -1316,7 +1316,8 @@ impl Lowerer {
             if let Err(e) = out {
                 failed = Some(e);
             } else if !b.is_terminated() {
-                if result.is_none() {
+                let returns_never = h.result.is_some_and(|r| matches!(s.types.get(r), crate::types::ty::Type::Never));
+                if result.is_none() && !returns_never {
                     b.ret(&[]);
                 } else {
                     b.op("llvm.unreachable").build();

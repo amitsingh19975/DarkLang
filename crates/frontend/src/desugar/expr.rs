@@ -853,6 +853,10 @@ impl<'a> Desugarer<'a> {
             && let Some(field_id) = self.ident(t.child(callee, 1))
         {
             let name = self.s.stores.identifiers().get(field_id);
+            if name == "unreachable" {
+                let ty = self.ty(n)?;
+                return Ok(self.node(Kind::Unreachable, ty, n));
+            }
             if name == "assert" || name == "panic" {
                 let positional: SmallVec<[NodeId; 3]> =
                     t.nodes(n).skip(1).filter(|&a| t.kind(a) != K::NamedArg).collect();

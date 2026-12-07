@@ -611,14 +611,6 @@ impl<'a> Checker<'a> {
         }
         all_args.extend_from_slice(&raw_args);
 
-        let Resolution::Entity(f) = res else {
-            for a in all_args {
-                let inner = self.unwrap_call_arg(a);
-                self.mode_node(inner, state, closures);
-            }
-            return;
-        };
-
         let diverges = self.side.ty(n) == Some(self.s.types.never());
         if diverges {
             for a in all_args {
@@ -628,6 +620,14 @@ impl<'a> Checker<'a> {
             state.diverged = true;
             return;
         }
+
+        let Resolution::Entity(f) = res else {
+            for a in all_args {
+                let inner = self.unwrap_call_arg(a);
+                self.mode_node(inner, state, closures);
+            }
+            return;
+        };
 
         let Some(Header::Function(h)) = self.s.entities.header(f) else {
             for a in all_args {
