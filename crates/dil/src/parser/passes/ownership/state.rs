@@ -125,11 +125,17 @@ impl Flow {
     /// The loans `v` holds; like the leaves they only grow.
     pub(super) fn set_loans(&mut self, v: ValueId, from: Option<ValueId>, loans: Loans) {
         if let Some(from) = from {
-            self.parent.insert(v, from);
+            self.parent.entry(v).or_insert(from);
         }
-        if !loans.is_empty() && self.loans.get(&v) != Some(&loans) {
-            self.loans.insert(v, loans);
-            self.changed = true;
+        if loans.is_empty() {
+            return;
+        }
+        let entry = self.loans.entry(v).or_default();
+        for item in loans {
+            if !entry.contains(&item) {
+                entry.push(item);
+                self.changed = true;
+            }
         }
     }
 
@@ -141,9 +147,15 @@ impl Flow {
 
     /// The leaves of `v`: they only grow as more of the function is seen, so a change is progress.
     pub(super) fn set_leaves(&mut self, v: ValueId, leaves: Leaves) {
-        if !leaves.is_empty() && self.leaves.get(&v) != Some(&leaves) {
-            self.leaves.insert(v, leaves);
-            self.changed = true;
+        if leaves.is_empty() {
+            return;
+        }
+        let entry = self.leaves.entry(v).or_default();
+        for (path, kind) in leaves {
+            if !entry.iter().any(|(p, _)| *p == path) {
+                entry.push((path, kind));
+                self.changed = true;
+            }
         }
     }
 }
