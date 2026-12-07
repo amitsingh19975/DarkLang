@@ -161,6 +161,11 @@ impl<'a> Desugarer<'a> {
                 let at = t.token(n).expect("a literal's token");
                 Ok(self.node(Kind::Bool(self.tokens.get_kind(at) == Tok::TrueLiteral), ty, n))
             }
+            K::Char => {
+                let at = t.token(n).expect("a char literal's token");
+                let code = i128::from(self.tokens.get_char_literal(at) as u32);
+                Ok(self.node(Kind::Int(code), ty, n))
+            }
             K::Str => {
                 let at = t.token(n).expect("a literal's token");
                 let text = self.s.stores.string_literals().get(self.tokens.get_string_literal(at));

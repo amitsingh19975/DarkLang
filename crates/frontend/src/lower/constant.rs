@@ -170,6 +170,11 @@ impl<'a> FnCx<'a> {
                     return self.const_slice(lw, b, n, ty, ir, *elem_ty, elems).map(Some);
                 }
                 match (self.s.entities.get(entity).kind, self.s.entities.header(entity), v) {
+                    (EntityKind::Struct, Some(Header::Record(_)), CtValue::Int(code))
+                        if Some(entity) == self.s.well_known.char_type =>
+                    {
+                        Ok(Some(b.const_int(ir, *code)))
+                    }
                     (EntityKind::Struct, Some(Header::Record(h)), CtValue::Record(values)) => {
                         let mut fields = SmallVec::<[(TypeId, Value); 4]>::new();
                         for f in h.fields.iter().filter(|f| !f.compile_time) {
@@ -512,6 +517,12 @@ impl<'a> FnCx<'a> {
                     return self.serialize_slice_header(ir_ty.ir(), bytes, relocs, at, sym, elems.len());
                 }
                 match (self.s.entities.get(entity).kind, self.s.entities.header(entity), v) {
+                    (EntityKind::Struct, Some(Header::Record(_)), CtValue::Int(code))
+                        if Some(entity) == self.s.well_known.char_type =>
+                    {
+                        bytes[at..at + 4].copy_from_slice(&(*code as u32).to_le_bytes());
+                        return Ok(());
+                    }
                     (EntityKind::Struct, Some(Header::Record(h)), CtValue::Record(values)) => {
                         let rfields: SmallVec<[_; 4]> = h.fields.iter().filter(|f| !f.compile_time).collect();
                         if self.transparent(h) {

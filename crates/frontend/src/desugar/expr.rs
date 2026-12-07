@@ -205,6 +205,12 @@ impl<'a> Desugarer<'a> {
         match t.kind(n) {
             K::Paren => self.expr(t.child(n, 0)),
             K::Insert => self.desugar_splice(n),
+            K::Char => {
+                let at = t.token(n).expect("a char literal's token");
+                let ty = self.ty(n)?;
+                let code = i128::from(self.tokens.get_char_literal(at) as u32);
+                Ok(self.node(Kind::Int(code), ty, n))
+            }
             K::Int => {
                 let at = t.token(n).expect("a literal's token");
                 let ty = self.ty(n)?;

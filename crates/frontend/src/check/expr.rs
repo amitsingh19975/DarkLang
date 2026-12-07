@@ -66,6 +66,10 @@ impl<'a> Checker<'a> {
             K::Name => self.name(n),
             K::Int => self.int(n),
             K::Real => Ok(Val::Real(n)),
+            K::Char => {
+                let at = self.tree.token(n).expect("a char literal's token");
+                Ok(Val::Char(self.tokens.get_char_literal(at)))
+            }
             K::Paren => self.value(self.tree.child(n, 0)),
             K::Tuple if self.side.state(n) == NodeState::Soft => Ok(Val::Tuple(n)),
             K::Array if self.side.state(n) == NodeState::Soft => Ok(Val::Array(n)),
@@ -380,6 +384,10 @@ impl<'a> Checker<'a> {
                 Header::Variable(None) => self.unchecked_val(n, "a global whose type its value gives"),
                 // A top-level constant initialized by `#run e`: its type is the `#run` expression's checked type.
                 Header::Constant(_) => {
+                    if let Some(ty) = self.s.entities.const_type(e) {
+                        self.side.set(n, NodeState::Done, Some(ty));
+                        return Ok(Val::Typed(ty));
+                    }
                     let decl_tree = self.s.sources.tree(entity.file);
                     let rhs = decl_tree.child(entity.node, 3);
                     if decl_tree.kind(rhs) == K::Run {
@@ -448,7 +456,9 @@ impl<'a> Checker<'a> {
                 self.side.set(n, NodeState::Done, Some(expected));
                 Ok(())
             }
-            Val::Int(_) | Val::BigInt(_) | Val::Real(_) if matches!(self.s.types.get(expected), Type::Param { .. }) => {
+            Val::Int(_) | Val::BigInt(_) | Val::Real(_) | Val::Char(_)
+                if matches!(self.s.types.get(expected), Type::Param { .. }) =>
+            {
                 self.side.set(n, NodeState::Done, Some(expected));
                 Ok(())
             }
@@ -524,6 +534,19 @@ impl<'a> Checker<'a> {
                     Ok(())
                 }
                 _ => self.emit_mismatch(n, expected, None, Some("a float literal".into()), None),
+            },
+            Val::Char(ch) => match self.char_fits(ch, expected) {
+                Some(true) => {
+                    self.side.set(n, NodeState::Done, Some(expected));
+                    Ok(())
+                }
+                Some(false) => {
+                    let ty = self.ty_name(expected);
+                    let p = Problem::DoesntFit { value: format!("'{}'", ch.escape_default()), ty }
+                        .help("only ASCII characters (U+0000..=U+007F) fit in `u8`; use `char` for Unicode scalars");
+                    self.problem(n, p)
+                }
+                None => self.emit_mismatch(n, expected, None, Some("a character literal".into()), None),
             },
             Val::Tuple(tuple) => self.fit_tuple(n, tuple, expected),
             Val::Array(array) => self.fit_array(n, array, expected),
@@ -601,6 +624,34 @@ impl<'a> Checker<'a> {
         }
         self.side.set(o, NodeState::Done, Some(result));
         Ok(())
+    }
+
+    /// True if `ty` is the core `char` Unicode scalar type.
+    #[inline]
+    pub(super) fn is_char_ty(&self, ty: TypeId) -> bool {
+        matches!(
+            self.s.types.get(ty),
+            Type::Nominal { entity, args } if Some(*entity) == self.s.well_known.char_type && args.is_empty()
+        )
+    }
+
+    /// Whether the character literal `ch` fits `ty`: `Some(true)` for `char` or ASCII in `u8`,
+    /// `Some(false)` for non-ASCII in `u8`, and `None` when `ty` takes no character literal.
+    pub(super) fn char_fits(&self, ch: char, ty: TypeId) -> Option<bool> {
+        if self.is_char_ty(ty) {
+            return Some(true);
+        }
+        match self.s.types.get(ty) {
+            Type::Int { bits: 8, lanes: 1, signed: false, scalable: false } => Some(ch.is_ascii()),
+            Type::Within { .. } => match crate::types::ty::within_range(self.s, ty) {
+                Some((_, range, false)) if range.bits == 8 => {
+                    Some(ch.is_ascii() && range.holds(ch as u32 as u128))
+                }
+                _ => None,
+            },
+            Type::Error => Some(true),
+            _ => None,
+        }
     }
 
     /// Whether the integer literal `i` fits `ty`: none when `ty` takes no integer literal.
@@ -846,8 +897,13 @@ impl<'a> Checker<'a> {
                     || self.some_fn_coerces_to_fn(t, ty)
                     || self.dyn_coerces_candidate(t, ty)
             }
-            Val::Int(_) | Val::BigInt(_) | Val::Real(_) if matches!(self.s.types.get(ty), Type::Param { .. }) => true,
+            Val::Int(_) | Val::BigInt(_) | Val::Real(_) | Val::Char(_)
+                if matches!(self.s.types.get(ty), Type::Param { .. }) =>
+            {
+                true
+            }
             Val::Real(_) => matches!(self.s.types.get(ty), Type::Float { .. }),
+            Val::Char(ch) => self.char_fits(ch, ty) == Some(true),
             Val::Tuple(n) => self.tuple_shape_fits(n, ty),
             Val::Array(n) => {
                 self.array_parts(ty).is_some_and(|(_, len)| len as usize == self.tree.nodes(n).count())
@@ -940,6 +996,11 @@ impl<'a> Checker<'a> {
             }
             Val::Real(_) => {
                 let t = self.default_type(DefaultType::Float)?;
+                self.fit(n, v, t)?;
+                Ok(t)
+            }
+            Val::Char(_) => {
+                let t = self.default_type(DefaultType::Char)?;
                 self.fit(n, v, t)?;
                 Ok(t)
             }

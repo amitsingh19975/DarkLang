@@ -24,7 +24,7 @@ FUZZ_COUNT=200 FUZZ_SEED=42 cargo test -p dark-lang-frontend --test fuzz_vm -- -
 ### High-Impact Core Language
 - [ ] **Postfix `?` (error/option propagation)** and **half-open `a..` ranges** (`crates/frontend/src/desugar/expr.rs:2261`, `crates/frontend/src/check/data.rs:692`)
 - [ ] **`e else |err| { ... }` (`NodeKind::Else`)** error/option fallback expression (`crates/frontend/src/desugar/expr.rs:475`)
-- [ ] **Character literals `'a'` (`NodeKind::Char`)** (`crates/frontend/src/desugar/expr.rs:475`)
+- [x] **Character literals `'a'` (`NodeKind::Char`) & 4-byte Unicode scalar `char` (`core/char.dk`)** (`u32 within 0..=0x10FFFF` transparent struct with 4-byte `Option(char)` niche, ASCII-to-`u8` fitting, char methods, `#match`/runtime char & range patterns)
 - [ ] **Runtime interpolated strings `f"..."`** (currently comptime VM only; runtime fails at `crates/frontend/src/lower/expr.rs:456`)
 - [x] **Compile-time forms `#match` and `#for` (`BuiltinForm::CtMatch` / `CtFor`)** (implemented in `check/code.rs`, `comptime/code.rs`, `desugar/mod.rs`)
 - [x] **Standalone `fn.ir` functions** (`FuncBuilder::define_from_ir`, `lower/mod.rs`, `comptime/fold.rs` — supports plain, generic `$T: type`, and comptime VM)
@@ -35,7 +35,7 @@ FUZZ_COUNT=200 FUZZ_SEED=42 cargo test -p dark-lang-frontend --test fuzz_vm -- -
 - [ ] **Mutable `inout x` pattern bindings** (`crates/frontend/src/desugar/pattern.rs:21`)
 - [ ] **Binding or-patterns (`a(x) | b(x)`)** (`crates/frontend/src/desugar/pattern.rs:86`)
 - [ ] **Refutable `for` loop patterns** (`crates/frontend/src/desugar/control.rs:227`, `:460`)
-- [ ] **Float, char, and constant pattern literals** (`crates/frontend/src/desugar/pattern.rs:151`, `:162`)
+- [ ] **Float and constant pattern literals** (`crates/frontend/src/desugar/pattern.rs:151`, `:162`; char & range patterns now supported)
 - [ ] **Non-positive counted loop steps** (e.g. descending/negative step ranges at `crates/frontend/src/lower/control.rs:373`)
 
 ### Calls, Expressions, Macros & ABI Edge Cases

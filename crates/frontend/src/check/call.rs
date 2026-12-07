@@ -401,7 +401,7 @@ impl<'a> Checker<'a> {
         let s = self.s;
         let receiver = match self.value(base) {
             Ok(Val::Typed(t)) => Some(t),
-            Ok(v @ Val::DeferredCall(_)) => match self.settle(base, v) {
+            Ok(v @ (Val::DeferredCall(_) | Val::Char(_))) => match self.settle(base, v) {
                 Ok(t) => Some(t),
                 Err(v) => return v,
             },

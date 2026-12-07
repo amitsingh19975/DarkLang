@@ -6,6 +6,7 @@ use .base
 use .array.{ FixedArray }
 use .assert.{ assert, debugAssert, panic }
 use .build.{ NativeSimd }
+use .char
 use .cmp
 use .convert.{ From, Into, TryFrom, TryInto, RangeError }
 use .index

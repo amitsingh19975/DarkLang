@@ -169,7 +169,7 @@ fn gen_dk_case(rng: &mut Rng, idx: usize) -> (String, i64, i64) {
     let n_stmts = 3 + rng.range(5);
     for s in 0..n_stmts {
         let v = format!("v{s}");
-        match rng.range(20) {
+        match rng.range(21) {
             0 => {
                 // Value-position `if` without `else` -> Option(i64), with `break@if` + match unwrap.
                 let thresh = rng.i64_range(-10, 10);
@@ -306,11 +306,23 @@ fn gen_dk_case(rng: &mut Rng, idx: usize) -> (String, i64, i64) {
                     "    acc += ctTag(i64, x)\n    #for k in 0i64..4 {{\n        acc += k\n    }}\n"
                 ));
             }
-            _ => {
+            19 => {
                 // `for.parallel` + `for.reduce` + `with .{ ... }` options.
                 let lim = rng.i64_range(4, 16);
                 body.push_str(&format!(
                     "    ps_{s}: i64 = 0\n    for.parallel pi in 0i64..{lim} with .{{ deterministic = true }} {{\n        for.reduce {{ ps_{s} += pi + (x & 7) }}\n    }}\n    acc += ps_{s}\n"
+                ));
+            }
+            _ => {
+                // 4-byte Unicode scalar `char`: literals, `fromU32`/`toU32`/`lenUtf8`, niche `Option(char)`, char range `match`.
+                let code = match rng.range(4) {
+                    0 => 48 + (rng.range(10) as u32), // '0'..='9'
+                    1 => 97 + (rng.range(26) as u32), // 'a'..='z'
+                    2 => 0x1F600,                     // '😀'
+                    _ => 0xD800,                      // surrogate -> `.none`
+                };
+                body.push_str(&format!(
+                    "    ch_opt_{s} := char.fromU32({code}u32)\n    ch_v_{s} := match ch_opt_{s} {{\n        .some(ch) => {{\n            match ch {{\n                '0'..='9' => ch.toU32().to(i64) + ch.lenUtf8().to(i64),\n                'a'..='z' => ch.toAsciiUppercase().toU32().to(i64),\n                '\\u{{1F600}}' => ch.lenUtf8().to(i64) * 17,\n                _ => 3i64,\n            }}\n        }},\n        .none => 11i64,\n    }}\n    acc += ch_v_{s}\n"
                 ));
             }
         }

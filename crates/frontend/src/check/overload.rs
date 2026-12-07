@@ -603,6 +603,7 @@ impl<'a> Checker<'a> {
                 Val::Closure(_) => "a closure".into(),
                 Val::Block(_) => "a block".into(),
                 Val::Real(_) => "a float literal".into(),
+                Val::Char(_) => "a character literal".into(),
                 Val::Tuple(_) => "a tuple".into(),
                 Val::Array(_) => "an array literal".into(),
                 Val::Dict(_) => "a dictionary literal".into(),
@@ -796,7 +797,7 @@ impl<'a> Checker<'a> {
                         Some(b) if b != t => return Ok(None),
                         _ => binders[index] = Some(t),
                     },
-                    (Val::Int(_) | Val::BigInt(_) | Val::Real(_) | Val::DeferredCall(_), true)
+                    (Val::Int(_) | Val::BigInt(_) | Val::Real(_) | Val::Char(_) | Val::DeferredCall(_), true)
                         if binders[index].is_none() && !literal_only.contains(&index) =>
                     {
                         literal_only.push(index)
@@ -833,10 +834,12 @@ impl<'a> Checker<'a> {
             }
         }
         let mut wants_float = false;
+        let mut wants_char = false;
         for &(_, v) in args {
             match v {
                 Val::Typed(t) if !tries.contains(&t) => tries.push(t),
                 Val::Real(_) => wants_float = true,
+                Val::Char(_) => wants_char = true,
                 Val::DeferredCall(c) if self.deferred_call_has_real(c) => wants_float = true,
                 _ => {}
             }
@@ -870,6 +873,8 @@ impl<'a> Checker<'a> {
         let mut defaults: SmallVec<[(TypeId, bool); 2]> = SmallVec::new();
         if wants_float {
             defaults.push((self.default_type(DefaultType::Float)?, false));
+        } else if wants_char {
+            defaults.push((self.default_type(DefaultType::Char)?, false));
         } else {
             let mut max_s: u32 = 1;
             let mut max_u: Option<u32> = Some(1);
@@ -1535,7 +1540,7 @@ impl<'a> Checker<'a> {
                             Some(b) if b != t => return false,
                             _ => binders[idx] = Some(t),
                         },
-                        (Val::Int(_) | Val::BigInt(_) | Val::Real(_) | Val::DeferredCall(_), true)
+                        (Val::Int(_) | Val::BigInt(_) | Val::Real(_) | Val::Char(_) | Val::DeferredCall(_), true)
                             if binders[idx].is_none() && !literal_only.contains(&idx) =>
                         {
                             literal_only.push(idx);
@@ -1608,9 +1613,11 @@ impl<'a> Checker<'a> {
                 }
             }
             let mut wants_float = false;
+            let mut wants_char = false;
             for item in &pack_items {
                 match item {
                     PackItem::Elem(Val::Real(_)) => wants_float = true,
+                    PackItem::Elem(Val::Char(_)) => wants_char = true,
                     PackItem::Elem(Val::DeferredCall(c)) if self.deferred_call_has_real(*c) => wants_float = true,
                     PackItem::SoftArraySpread { elems } => {
                         for &(_, v) in elems {
@@ -1618,6 +1625,8 @@ impl<'a> Checker<'a> {
                                 || matches!(v, Val::DeferredCall(c) if self.deferred_call_has_real(c))
                             {
                                 wants_float = true;
+                            } else if matches!(v, Val::Char(_)) {
+                                wants_char = true;
                             }
                         }
                     }
@@ -1630,6 +1639,8 @@ impl<'a> Checker<'a> {
                 }
                 if matches!(v, Val::Real(_)) {
                     wants_float = true;
+                } else if matches!(v, Val::Char(_)) {
+                    wants_char = true;
                 }
             }
             let res_depends = h.result.is_some_and(|r| {
@@ -1639,6 +1650,11 @@ impl<'a> Checker<'a> {
             if allow_default_literals || !res_depends || expected_ret.is_some() {
                 if wants_float {
                     let def = self.default_type(DefaultType::Float)?;
+                    if !tries.contains(&def) {
+                        tries.push(def);
+                    }
+                } else if wants_char {
+                    let def = self.default_type(DefaultType::Char)?;
                     if !tries.contains(&def) {
                         tries.push(def);
                     }
@@ -2150,7 +2166,7 @@ impl<'a> Checker<'a> {
                 self.instances.iter().position(|(m, ..)| *m == f)
             };
             let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, args.len());
-            let mut literal_only: SmallVec<[(usize, bool, u32); 2]> = SmallVec::new();
+            let mut literal_only: SmallVec<[(usize, u8, u32); 2]> = SmallVec::new();
             // Bind `$U: type`, structural `Val::Typed`, plain `Val::Typed`, and literal-only fallback
             for (i, (p, &(node, _))) in h.params.iter().zip(args).enumerate() {
                 if p.kind != ParamKind::Run && p.ty == type_ty {
@@ -2187,21 +2203,22 @@ impl<'a> Checker<'a> {
                     Val::Typed(t) => binders[idx] = Some(t),
                     Val::Int(_) | Val::BigInt(_) if binders[idx].is_none() => {
                         let bits = self.int_val_bits(v, true).unwrap_or(1);
-                        literal_only.push((idx, false, bits));
+                        literal_only.push((idx, 0u8, bits));
                     }
-                    Val::Real(_) if binders[idx].is_none() => literal_only.push((idx, true, 1)),
+                    Val::Real(_) if binders[idx].is_none() => literal_only.push((idx, 1u8, 1)),
+                    Val::Char(_) if binders[idx].is_none() => literal_only.push((idx, 2u8, 1)),
                     Val::DeferredCall(c) if binders[idx].is_none() => {
-                        literal_only.push((idx, self.deferred_call_has_real(c), 1))
+                        literal_only.push((idx, u8::from(self.deferred_call_has_real(c)), 1))
                     }
                     _ => {}
                 }
             }
-            for (idx, is_real, bits) in literal_only {
+            for (idx, kind, bits) in literal_only {
                 if binders[idx].is_none() {
-                    let def = if is_real {
-                        self.default_type(DefaultType::Float)?
-                    } else {
-                        self.default_int_type(bits, true)?
+                    let def = match kind {
+                        1 => self.default_type(DefaultType::Float)?,
+                        2 => self.default_type(DefaultType::Char)?,
+                        _ => self.default_int_type(bits, true)?,
                     };
                     binders[idx] = Some(def);
                 }
@@ -2536,6 +2553,7 @@ impl<'a> Checker<'a> {
                             let def_ty = match v {
                                 Val::Int(_) | Val::BigInt(_) => Some(self.default_int_for(v)?),
                                 Val::Real(_) => Some(self.default_type(DefaultType::Float)?),
+                                Val::Char(_) => Some(self.default_type(DefaultType::Char)?),
                                 Val::DeferredCall(c) => Some(if self.deferred_call_has_real(c) {
                                     self.default_type(DefaultType::Float)?
                                 } else {

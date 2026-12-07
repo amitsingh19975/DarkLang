@@ -124,11 +124,17 @@ impl Parser<'_> {
             | Tok::CharLiteral
             | Tok::TrueLiteral
             | Tok::FalseLiteral => {
+                let saved = self.no_bar;
+                self.no_bar = true;
                 pratt::expr_bp(self, &Expr, RANGE);
+                self.no_bar = saved;
                 self.finish(m, K::PatValue)
             }
             Tok::Operator if self.op_is(self.pos, self.w.minus) || self.is_range_op(self.pos) => {
+                let saved = self.no_bar;
+                self.no_bar = true;
                 pratt::expr_bp(self, &Expr, RANGE);
+                self.no_bar = saved;
                 self.finish(m, K::PatValue)
             }
             _ => self.unexpected("a pattern"),

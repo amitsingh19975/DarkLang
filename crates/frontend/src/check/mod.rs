@@ -75,6 +75,8 @@ pub enum Val {
     Block(NodeId),
     /// `1.5`: a value of the float type it is given (the `Real` node).
     Real(NodeId),
+    /// `'a'`: a Unicode scalar literal (defaults to `char`, or fits `u8` when ASCII).
+    Char(char),
     /// `(1, x)` with a literal in it: a tuple its reader's type finishes (the `Tuple` node).
     Tuple(NodeId),
     /// `[1, 2]` with a literal in it: a fixed array its reader's type finishes (the `Array` node).
@@ -235,6 +237,7 @@ enum SuffixTarget {
 #[derive(Clone, Copy)]
 pub(super) enum DefaultType {
     Bool,
+    Char,
     String,
     Float,
     Interp,
@@ -245,6 +248,7 @@ impl DefaultType {
     const fn path(self) -> &'static str {
         match self {
             DefaultType::Bool => "Literal.default.bool",
+            DefaultType::Char => "Literal.default.char",
             DefaultType::String => "Literal.default.string",
             DefaultType::Float => "Literal.default.float",
             DefaultType::Interp => "Literal.default.interp",
@@ -1321,7 +1325,7 @@ impl<'a> Checker<'a> {
                 self.side.set(n, NodeState::Skipped, None);
                 Visit::Done(self.unit())
             }
-            K::Int => Visit::Soft,
+            K::Int | K::Char => Visit::Soft,
             K::Bool => match self.default_type(DefaultType::Bool) {
                 Ok(b) => Visit::Done(b),
                 Err(v) => v,
@@ -1533,6 +1537,7 @@ impl<'a> Checker<'a> {
     pub(super) fn default_type(&mut self, which: DefaultType) -> Result<TypeId, Visit> {
         let entity = match which {
             DefaultType::Bool => self.s.well_known.default_bool,
+            DefaultType::Char => self.s.well_known.default_char,
             DefaultType::String => self.s.well_known.default_string,
             DefaultType::Float => self.s.well_known.default_float,
             DefaultType::Interp => self.s.well_known.default_interp,
@@ -2065,6 +2070,7 @@ impl<'a> Checker<'a> {
                     }
                     let exact = match v {
                         Val::Real(_) => matches!(self.s.types.get(p.ty), Type::Float { lanes: 1, scalable: false, .. }),
+                        Val::Char(_) => self.is_char_ty(p.ty),
                         Val::Int(_) | Val::BigInt(_) => matches!(
                             self.s.types.get(p.ty),
                             Type::Int { lanes: 1, scalable: false, .. } | Type::Index { .. } | Type::Within { .. }

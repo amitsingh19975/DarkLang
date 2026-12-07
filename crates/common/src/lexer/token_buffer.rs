@@ -204,6 +204,12 @@ impl<K: TokenKind> TokenizedBuffer<K> {
         StringLiteralId::new(idx)
     }
 
+    pub fn get_char_literal(&self, index: TokenIndex) -> char {
+        let info = self.get_token_info(index);
+        debug_assert!(info.kind.is_char_literal());
+        char::from(info.char_literal())
+    }
+
     pub fn get_type_literal_size(&self, index: TokenIndex) -> IntId {
         debug_assert!(self.get_token_info(index).kind.is_sized_type_literal());
         let idx = self.get_token_info(index).payload;

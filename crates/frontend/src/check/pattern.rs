@@ -76,21 +76,7 @@ impl<'a> Checker<'a> {
             K::Wildcard | K::PatBind => {}
             K::PatValue => {
                 let lit = t.child(p, 0);
-                let fits = match t.kind(lit) {
-                    K::Int => match self.int(lit)? {
-                        Val::Int(i) => self.literal_fits(i, ty) == Some(true),
-                        Val::BigInt(b) => self.big_literal_fits(b, ty) == Some(true),
-                        _ => false,
-                    },
-                    K::Prefix => match self.negative_literal_val(lit) {
-                        Some(Val::Int(i)) => self.literal_fits(i, ty) == Some(true),
-                        Some(Val::BigInt(b)) => self.big_literal_fits(b, ty) == Some(true),
-                        _ => return Err(self.unchecked(p, "this pattern")),
-                    },
-                    K::Bool => self.default_type(DefaultType::Bool)? == ty,
-                    K::Str => self.default_type(DefaultType::String)? == ty,
-                    _ => return Err(self.unchecked(p, "this pattern")),
-                };
+                let fits = self.pat_value_fits(p, lit, ty)?;
                 if !fits {
                     let ty = self.ty_name(ty);
                     return self.problem(p, Problem::PatternMismatch(ty));
@@ -154,6 +140,52 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether `p` matches every value: `_`, a binding, or a tuple or struct pattern of such.
+    fn pat_value_fits(&mut self, pat: NodeId, mut lit: NodeId, ty: TypeId) -> Result<bool, Visit> {
+        let t = self.tree;
+        while t.kind(lit) == K::Paren {
+            lit = t.child(lit, 0);
+        }
+        match t.kind(lit) {
+            K::Int => Ok(match self.int(lit)? {
+                Val::Int(i) => self.literal_fits(i, ty) == Some(true),
+                Val::BigInt(b) => self.big_literal_fits(b, ty) == Some(true),
+                _ => false,
+            }),
+            K::Prefix => match self.negative_literal_val(lit) {
+                Some(Val::Int(i)) => Ok(self.literal_fits(i, ty) == Some(true)),
+                Some(Val::BigInt(b)) => Ok(self.big_literal_fits(b, ty) == Some(true)),
+                _ => Err(self.unchecked(pat, "this pattern")),
+            },
+            K::Char => {
+                let at = t.token(lit).expect("a char literal's token");
+                let ch = self.tokens.get_char_literal(at);
+                Ok(self.char_fits(ch, ty) == Some(true))
+            }
+            K::Bool => Ok(self.default_type(DefaultType::Bool)? == ty),
+            K::Str => Ok(self.default_type(DefaultType::String)? == ty),
+            K::Binary
+                if t.token(lit).is_some_and(|at| {
+                    let id = self.tokens.get_identifier(at);
+                    id == self.s.common.dot_dot || id == self.s.common.dot_dot_eq
+                }) =>
+            {
+                let lo = t.child(lit, 0);
+                let hi = t.child(lit, 1);
+                let is_range_bound = |mut n: NodeId| {
+                    while t.kind(n) == K::Paren {
+                        n = t.child(n, 0);
+                    }
+                    matches!(t.kind(n), K::Int | K::Prefix | K::Char)
+                };
+                if !is_range_bound(lo) || !is_range_bound(hi) {
+                    return Err(self.unchecked(pat, "this range pattern"));
+                }
+                Ok(self.pat_value_fits(pat, lo, ty)? && self.pat_value_fits(pat, hi, ty)?)
+            }
+            _ => Err(self.unchecked(pat, "this pattern")),
+        }
+    }
+
     fn irrefutable(&self, p: NodeId) -> bool {
         let t = self.tree;
         match t.kind(p) {
@@ -837,6 +869,8 @@ impl<'a> Checker<'a> {
             (None, Some(self.default_int_type(max_bits, true)?))
         } else if live.iter().all(|&(_, v)| matches!(v, Val::Real(_))) {
             (None, Some(self.default_type(DefaultType::Float)?))
+        } else if live.iter().all(|&(_, v)| matches!(v, Val::Char(_))) {
+            (None, Some(self.default_type(DefaultType::Char)?))
         } else if let Some(&(tail, v)) = live.iter().find(|&&(_, v)| {
             matches!(v, Val::DeferredCall(_) | Val::Tuple(_) | Val::Array(_) | Val::DynCast(_) | Val::Interp(_))
         }) {

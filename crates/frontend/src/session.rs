@@ -152,9 +152,11 @@ pub struct DiagBindings {
 pub struct WellKnownBindings {
     pub default_int: Option<EntityId>,
     pub default_bool: Option<EntityId>,
+    pub default_char: Option<EntityId>,
     pub default_string: Option<EntityId>,
     pub default_float: Option<EntityId>,
     pub default_interp: Option<EntityId>,
+    pub char_type: Option<EntityId>,
     pub text: Option<EntityId>,
     pub fixed_array: Option<EntityId>,
     pub fixed_array_as_ptr: Option<EntityId>,
@@ -693,9 +695,11 @@ impl Session {
         match path.as_str() {
             "Literal.default.int" => self.well_known.default_int = Some(id),
             "Literal.default.bool" => self.well_known.default_bool = Some(id),
+            "Literal.default.char" => self.well_known.default_char = Some(id),
             "Literal.default.string" => self.well_known.default_string = Some(id),
             "Literal.default.float" => self.well_known.default_float = Some(id),
             "Literal.default.interp" => self.well_known.default_interp = Some(id),
+            "Char" => self.well_known.char_type = Some(id),
             "Interp.Text" => self.well_known.text = Some(id),
             "Interp.writeTo" => {
                 if self.well_known.text.is_none() {

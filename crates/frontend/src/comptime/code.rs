@@ -487,6 +487,72 @@ impl<'a> Folder<'a> {
                 let b = tokens.get_token_text(at).as_ref() == "true";
                 Ok(matches!(val, CtValue::Bool(v) if *v == b))
             }
+            K::Char => {
+                let at = tree.token(pat).expect("a char literal");
+                let code = i128::from(tokens.get_char_literal(at) as u32);
+                Ok(match val {
+                    CtValue::Int(b) => *b == code,
+                    CtValue::Record(fields) => {
+                        matches!(fields.as_ref(), [(_, CtValue::Int(b))] if *b == code)
+                    }
+                    _ => false,
+                })
+            }
+            K::Binary
+                if tree.token(pat).is_some_and(|at| {
+                    let id = tokens.get_identifier(at);
+                    id == self.s.common.dot_dot || id == self.s.common.dot_dot_eq
+                }) =>
+            {
+                let op = tokens.get_identifier(tree.token(pat).expect("range op"));
+                let inclusive = op == self.s.common.dot_dot_eq;
+                let scalar_of = |mut node: NodeId| -> Option<i128> {
+                    while tree.kind(node) == K::Paren {
+                        node = tree.child(node, 0);
+                    }
+                    match tree.kind(node) {
+                        K::Int => {
+                            let at = tree.token(node)?;
+                            tokens.value_store.get_int(&tokens.get_int_literal(at)).to_i128()
+                        }
+                        K::Char => {
+                            let at = tree.token(node)?;
+                            Some(i128::from(tokens.get_char_literal(at) as u32))
+                        }
+                        K::Prefix => {
+                            let tok = tree.token(node)?;
+                            if tokens.get_token_text(tok).as_ref() == "-"
+                                && tree.kind(tree.child(node, 0)) == K::Int
+                            {
+                                let at = tree.token(tree.child(node, 0))?;
+                                tokens
+                                    .value_store
+                                    .get_int(&tokens.get_int_literal(at))
+                                    .to_i128()
+                                    .and_then(i128::checked_neg)
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    }
+                };
+                let val_scalar = match val {
+                    CtValue::Int(b) => Some(*b),
+                    CtValue::Record(fields) => match fields.as_ref() {
+                        [(_, CtValue::Int(b))] => Some(*b),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let (Some(v), Some(lo), Some(hi)) =
+                    (val_scalar, scalar_of(tree.child(pat, 0)), scalar_of(tree.child(pat, 1)))
+                {
+                    Ok(v >= lo && if inclusive { v <= hi } else { v < hi })
+                } else {
+                    Ok(false)
+                }
+            }
             K::Int => {
                 let at = tree.token(pat).expect("an int literal");
                 let n = tokens.value_store.get_int(&tokens.get_int_literal(at)).to_i128();

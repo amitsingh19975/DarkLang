@@ -4808,3 +4808,110 @@ main :: fn() -> i64 {
     vm.add_built(&built).unwrap();
     assert_eq!(vm.call(&main, &[]), Ok(Value::Int(0)));
 }
+
+#[test]
+fn char_unicode_scalar_niche_patterns_methods_and_comptime_run() {
+    let src = "
+use core.convert.{ From }
+use core.fmt.{ Format }
+use core.reflection.{ sizeOf, alignOf }
+
+SEP :: ','
+
+ctClassify :: fn($c: char) -> i64 {
+    return #match c {
+        'a'..='z' => 10i64,
+        '0'..='9' => 20i64,
+        '\\u{1F600}' => 30i64,
+        _ => 40i64,
+    }
+}
+
+classify :: fn(c: char) -> i64 {
+    return match c {
+        '0'..='9' => 1,
+        'a'..='z' => 2,
+        'A'..'G' => 3,
+        '\\n' | '\\t' => 4,
+        '\\u{1F600}' => 5,
+        _ => 6,
+    }
+}
+
+evalChars :: fn() -> i64 {
+    // 1. Default `char` type, escapes, Unicode scalars, top-level const, array & branch settling
+    a := 'a'
+    nl := '\\n'
+    smile := '\\u{1F600}'
+    lambda := 'λ'
+    kanji := '日'
+    if a.toU32() != 97u32 { return -1 }
+    if nl.toU32() != 10u32 { return -2 }
+    if smile.toU32() != 0x1F600u32 { return -3 }
+    if SEP != ',' { return -4 }
+
+    // 2. Niche layout: `char` is 4 bytes and `Option(char)` is ALSO 4 bytes (niche via `u32 within 0..=0x10FFFF`)!
+    if sizeOf(char) != 4usize || alignOf(char) != 4usize { return -5 }
+    if sizeOf(Option(char)) != 4usize || alignOf(Option(char)) != 4usize { return -6 }
+
+    // 3. Comparisons, ordering, and `From(char)` for `u32`
+    if !('a' < 'b' && 'a' <= 'a' && 'z' > 'a' && 'z' >= 'z' && 'a' == 'a' && 'a' != 'b') { return -7 }
+    if u32.from(smile) != 0x1F600u32 { return -8 }
+
+    // 4. `fromU32` validation (ASCII, max scalar, rejects UTF-16 surrogates & > 0x10FFFF)
+    okAscii := char.fromU32(65u32)
+    okMax := char.fromU32(0x10FFFFu32)
+    badSurLo := char.fromU32(0xD800u32)
+    badSurHi := char.fromU32(0xDFFFu32)
+    badOver := char.fromU32(0x110000u32)
+    if !(okAscii is .some('A')) { return -9 }
+    if !(okMax is .some(m) && m.toU32() == 0x10FFFFu32) { return -10 }
+    if !(badSurLo is .none && badSurHi is .none && badOver is .none) { return -11 }
+
+    // 5. Helper predicates, ASCII case conversion, and UTF-8 byte lengths
+    if !('5'.isAsciiDigit() && 'a'.isAsciiAlphabetic() && 'Z'.isAsciiUppercase() && ' '.isAsciiWhitespace()) { return -12 }
+    if smile.isAscii() || '5'.isAsciiAlphabetic() { return -13 }
+    if 'g'.toAsciiUppercase() != 'G' || 'M'.toAsciiLowercase() != 'm' || smile.toAsciiUppercase() != smile { return -14 }
+    if a.lenUtf8() != 1usize || lambda.lenUtf8() != 2usize || kanji.lenUtf8() != 3usize || smile.lenUtf8() != 4usize { return -15 }
+
+    // 6. ASCII char literals fit `u8` (including `core.fmt.Format`'s `$fill: u8 = ' '`)
+    spaceByte: u8 = ' '
+    if spaceByte != 32u8 { return -16 }
+    fmt := Format.{}
+    if fmt.width is .some(_) { return -17 }
+
+    // 7. Runtime `match` (single, or-pattern, inclusive & exclusive char ranges) + `is`
+    if classify('7') != 1 || classify('m') != 2 || classify('F') != 3 || classify('G') != 6 { return -18 }
+    if classify('\\t') != 4 || classify(smile) != 5 || classify('!') != 6 { return -19 }
+    if !('5' is '0'..='9') || ('a' is '0'..='9') { return -20 }
+
+    // 8. Soft array & branch settling to `char`
+    arr := ['x', 'y', 'z']
+    picked := if a < 'z' { arr[1] } else { arr[2] }
+    if picked != 'y' { return -21 }
+
+    // 9. Compile-time `#match` on `char` (single + range patterns)
+    ctSum := ctClassify('k') + ctClassify('4') + ctClassify('\\u{1F600}') + ctClassify('!')
+    if ctSum != 100 { return -22 }
+
+    return ctSum + a.toU32().to(i64) // 197
+}
+
+CT_CHARS :: evalChars()
+
+main :: fn() -> i64 {
+    if CT_CHARS != 197 { return 1 }
+    if evalChars() != 197 { return 2 }
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+
+    // Non-ASCII character literal must be rejected when assigned to `u8`.
+    let bad = "main :: fn() { b: u8 = '\\u{1F600}' }";
+    let err = lowered(bad).unwrap_err();
+    assert!(
+        err.contains("only ASCII characters") || err.contains("doesn't fit") || err.contains("u8"),
+        "expected ASCII range error for non-ASCII char in u8, got:\n{err}"
+    );
+}

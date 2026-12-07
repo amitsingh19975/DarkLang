@@ -381,6 +381,28 @@ impl<'a> Folder<'a> {
         Ok(())
     }
 
+    /// Folds a character literal into either `CtValue::Int` (when expected to be an integer like `u8`)
+    /// or `CtValue::Record([(raw, CtValue::Int(code))])` matching `core.char.char`'s transparent layout.
+    fn fold_char_value(&mut self, ch: char, expected: Option<TypeId>) -> CtValue {
+        let code = i128::from(ch as u32);
+        if let Some(exp) = expected
+            && matches!(
+                self.s.types.get(exp),
+                Type::Int { .. } | Type::Index { .. } | Type::Within { .. }
+            )
+        {
+            self.last_expr_ty = Some(exp);
+            return CtValue::Int(code);
+        }
+        if let Some(char_ent) = self.s.well_known.char_type {
+            let char_ty = self.s.entities.nominal_type(char_ent, &self.s.types);
+            self.last_expr_ty = Some(char_ty);
+            let raw_id = self.s.stores.identifiers().intern("raw");
+            return CtValue::Record(Box::new([(raw_id, CtValue::Int(code))]));
+        }
+        CtValue::Int(code)
+    }
+
     pub fn fold(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
         self.last_expr_ty = None;
         let tree = self.tree(env.file);
@@ -405,6 +427,15 @@ impl<'a> Folder<'a> {
                     .get(tokens.get_string_literal(at))
                     .to_string();
                 Ok(CtValue::Bytes(text.into_bytes().into()))
+            }
+            K::Char => {
+                let tokens = self.tokens(env.file);
+                let at = tree.token(n).expect("a char literal's token");
+                if tokens.get_kind(at) != Tok::CharLiteral {
+                    return self.fail(env, n, Problem::NeedsVm);
+                }
+                let ch = tokens.get_char_literal(at);
+                Ok(self.fold_char_value(ch, None))
             }
             K::Int => self.int(env, n),
             K::Real => self.real(env, n),
@@ -578,7 +609,7 @@ impl<'a> Folder<'a> {
             K::Run => self.fold(env, tree.child(n, 0)),
             K::Unit => Ok(CtValue::Type(self.s.types.unit())),
             // `inout Writer` in a function type: the mode is the parameter's, the type `Writer`
-            K::WithMode => self.fold(env, tree.child(n, 0)),
+            K::WithMode | K::WithFrom => self.fold(env, tree.child(n, 0)),
             K::Tuple => self.tuple_type(env, n),
             K::KeyPath => self.fold_keypath(env, n),
             K::PositionalParam => {
@@ -656,6 +687,15 @@ impl<'a> Folder<'a> {
         };
         let tree = self.tree(env.file);
         match tree.kind(n) {
+            K::Char => {
+                let tokens = self.tokens(env.file);
+                let at = tree.token(n).expect("a char literal's token");
+                if tokens.get_kind(at) != Tok::CharLiteral {
+                    return self.fail(env, n, Problem::NeedsVm);
+                }
+                let ch = tokens.get_char_literal(at);
+                return Ok(self.fold_char_value(ch, Some(exp_ty)));
+            }
             K::Paren => return self.fold_expected(env, tree.child(n, 0), Some(exp_ty)),
             K::Block => {
                 let mut local = env.clone();
