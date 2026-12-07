@@ -1,0 +1,141 @@
+//! Heap-allocated single-value smart pointer ([`Box`]) backed by its provenance [`Context`].
+//!
+//! [`Box`] owns a single value of type `T` on the heap (with zero allocation for zero-sized
+//! types) and implements [`Deref`] across `.in`, `.inout`, and `.move`:
+//! - `b.*` / `b.field` / `b.method()` borrows the boxed value read-only without `unsafe`.
+//! - `b.* = v` / `b.field = v` / `b.mutMethod()` / `&b` borrows the boxed value mutably.
+//! - `move b.*` (or [`Box.intoInner`]) moves `T` out of the box and frees its heap storage.
+
+use core.base
+use core.assert.{ panic }
+use core.deref.{ Deref }
+use core.dyn.{ Dyn }
+use core.loc.{ Loc }
+use core.mem.{ sizeOf, isZst }
+use core.option.{ Option }
+use core.ptr.{ Ptr }
+use core.slice.{ Slice }
+use .allocator.{ Align, Allocator }
+use .context.{ Context }
+
+/// Owned heap-allocated value of type `T`, allocated through its provenance [`Context`].
+Box :: struct($T: type) {
+    /// Non-null pointer to the heap-allocated `T` (or a dangling aligned pointer for ZSTs).
+    @private(file)
+    ptr: Ptr(T),
+    /// Provenance allocator captured from [`Context`].
+    @private(file)
+    alloc: Dyn(Allocator),
+}
+
+extend Box($T) {
+    /// Allocates space on the default heap [`Context`] and moves [`value`] into it,
+    /// panicking on out-of-memory.
+    @inline
+    new :: fn(value: move T, at: Loc = #loc) -> Self = Self.newIn(Context.default(), move value, at = at)
+
+    /// Allocates space through [`ctx`]'s allocator and moves [`value`] into it,
+    /// panicking on out-of-memory.
+    @inline
+    newIn :: fn(ctx: Context, value: move T, at: Loc = #loc) -> Self {
+        return match Self.tryNewIn(ctx, move value, at = at) {
+            .some(b) => b,
+            .none => panic("Box allocation failed (out of memory)", at = at),
+        }
+    }
+
+    /// Fallibly allocates space on the default heap [`Context`] and moves [`value`] into it,
+    /// returning `.none` on out-of-memory.
+    @inline
+    tryNew :: fn(value: move T, at: Loc = #loc) -> Option(Self) = Self.tryNewIn(Context.default(), move value, at = at)
+
+    /// Fallibly allocates space through [`ctx`]'s allocator and moves [`value`] into it,
+    /// returning `.none` on out-of-memory.
+    @inline
+    tryNewIn :: fn(ctx: Context, value: move T, at: Loc = #loc) -> Option(Self) {
+        if isZst(T) {
+            _ = value
+            return .some(.{
+                ptr = Ptr(T).dangling(),
+                alloc = ctx.allocator,
+            })
+        }
+        alloc := ctx.allocator
+        match alloc.alloc(sizeOf(T), Align.of(T), at = at) {
+            .some(buf) => {
+                p := buf.asPtr().cast(T)
+                unsafe { p.write(move value) }
+                return .some(.{ ptr = p, alloc = alloc })
+            },
+            .none => { return .none },
+        }
+    }
+
+    /// Returns the raw pointer to the boxed value without transferring ownership.
+    @inline(.always)
+    asPtr :: fn(in self) -> Ptr(T) = self.ptr
+
+    /// Reconstructs a [`Box`] from a raw pointer [`ptr`] previously returned by [`Box.intoRaw`]
+    /// and the [`ctx`] whose allocator owns the allocation.
+    ///
+    /// > [!SAFETY]
+    /// > [`ptr`] must point to a valid initialized `T` allocated with `sizeOf(T)` and `Align.of(T)`
+    /// > from `ctx.allocator` (or be dangling for ZSTs), and must not be aliased by another owner.
+    @inline(.always)
+    @unsafe
+    fromRaw :: fn(ptr: Ptr(T), ctx: Context = Context.default()) -> Self = .{
+        ptr = ptr,
+        alloc = ctx.allocator,
+    }
+
+    /// Consumes this [`Box`] and returns its raw pointer without freeing the heap allocation.
+    ///
+    /// Reclaim the allocation later with [`Box.fromRaw`] or free it manually through its allocator.
+    @inline(.always)
+    intoRaw :: fn(move self) -> Ptr(T) = self.ptr
+
+    /// Consumes this [`Box`], moves the inner `T` out, and frees the heap allocation.
+    @inline
+    intoInner :: fn(move self) -> T {
+        val := unsafe { self.ptr.read() }
+        if !isZst(T) {
+            alloc := self.alloc
+            unsafe {
+                buf := Slice(u8).fromRaw(self.ptr.cast(u8), sizeOf(T))
+                alloc.free(buf, Align.of(T))
+            }
+        }
+        return val
+    }
+
+    /// Runs `T`'s destructor (if any) and frees the heap allocation through this box's provenance allocator.
+    @inline
+    @drop
+    drop :: fn(move self) {
+        unsafe {
+            match T.Info.drop {
+                .some(glue) => glue(self.ptr.cast(u8)),
+                .none => {},
+            }
+            if !isZst(T) {
+                alloc := self.alloc
+                buf := Slice(u8).fromRaw(self.ptr.cast(u8), sizeOf(T))
+                alloc.free(buf, Align.of(T))
+            }
+        }
+    }
+}
+
+extend Box($T): Deref {
+    /// Borrows the boxed value immutably (`b.*`, `b.field`, `b.method()`).
+    @inline(.always)
+    deref :: fn(in self) -> in T = unsafe { self.ptr.* }
+
+    /// Borrows the boxed value mutably (`b.* = v`, `b.field = v`, `b.mutMethod()`, `&b`).
+    @inline(.always)
+    deref :: fn(inout self) -> inout T = unsafe { self.ptr.* }
+
+    /// Moves the owned value out of the box and frees its heap storage (`move b.*`).
+    @inline
+    deref :: fn(move self) -> T = self.intoInner()
+}

@@ -88,10 +88,10 @@ extend Dyn(Allocator) {
 
     /// Allocates space for a single value of type `T` and initializes it with [`value`], returning `*T`.
     @inline
-    new :: fn(inout self, value: $T, at: Loc = #loc) -> Option(Ptr(T)) {
+    new :: fn(inout self, value: move $T, at: Loc = #loc) -> Option(Ptr(T)) {
         match self.alloc(T, at) {
             .some(p) => {
-                unsafe { p.write(value) }
+                unsafe { p.write(move value) }
                 return .some(p)
             },
             .none => { return .none },
@@ -221,10 +221,10 @@ extend $A where Allocator(A) {
 
     /// Allocates space for a single value of type `T` and initializes it with [`value`], returning `*T`.
     @inline
-    new :: fn(inout self, value: $T, at: Loc = #loc) -> Option(Ptr(T)) {
+    new :: fn(inout self, value: move $T, at: Loc = #loc) -> Option(Ptr(T)) {
         match self.alloc(T, at) {
             .some(p) => {
-                unsafe { p.write(value) }
+                unsafe { p.write(move value) }
                 return .some(p)
             },
             .none => { return .none },

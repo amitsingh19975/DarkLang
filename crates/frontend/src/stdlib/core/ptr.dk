@@ -131,7 +131,7 @@ extend Ptr($T) {
     /// ```
     @inline
     @unsafe
-    write :: fn(self, v: T) {
+    write :: fn(self, v: move T) {
         #ir(!T = T, %p = self.raw, %v = v) -> () {
             llvm.store %v, %p : T, !llvm.ptr
         }

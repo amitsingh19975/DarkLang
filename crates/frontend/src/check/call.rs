@@ -103,19 +103,22 @@ impl<'a> Checker<'a> {
         // (`1 + params.len()` arguments, e.g. `From(U, T)`, `TryFrom(U, T)`, `Iterator(T)`) is a comptime `bool`.
         if crate::types::traits::is_trait(self.s.entities.get(f).kind) {
             let arg_count = t.nodes(n).skip(1).count();
-            if let Ok(Header::Trait(th)) = self.header(f) {
-                let required = th.params.iter().filter(|p| p.default.is_none()).count();
-                let first_arg = t.nodes(n).nth(1);
-                let first_is_subject = first_arg.is_some_and(|a| {
-                    !matches!(t.kind(a), K::NamedArg | K::ImplicitMember | K::Wildcard | K::Hole)
-                        && !(t.kind(a) == K::Name
-                            && t.token(a).is_some_and(|tok| self.tokens.get_identifier(tok) == self.s.common.wildcard))
-                });
-                if arg_count == th.params.len() + 1
-                    || (arg_count >= 1 + required && arg_count <= 1 + th.params.len() && first_is_subject)
-                {
-                    return Visit::Done(self.s.types.intern(Type::Mask { lanes: 1, scalable: false }));
-                }
+            let th = match self.header(f) {
+                Ok(Header::Trait(th)) => th,
+                Err(v) => return v,
+                Ok(_) => return Visit::Done(self.s.types.type_type()),
+            };
+            let required = th.params.iter().filter(|p| p.default.is_none()).count();
+            let first_arg = t.nodes(n).nth(1);
+            let first_is_subject = first_arg.is_some_and(|a| {
+                !matches!(t.kind(a), K::NamedArg | K::ImplicitMember | K::Wildcard | K::Hole)
+                    && !(t.kind(a) == K::Name
+                        && t.token(a).is_some_and(|tok| self.tokens.get_identifier(tok) == self.s.common.wildcard))
+            });
+            if arg_count == th.params.len() + 1
+                || (arg_count >= 1 + required && arg_count <= 1 + th.params.len() && first_is_subject)
+            {
+                return Visit::Done(self.s.types.intern(Type::Mask { lanes: 1, scalable: false }));
             }
             return Visit::Done(self.s.types.type_type());
         }

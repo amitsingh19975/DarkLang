@@ -481,6 +481,8 @@ impl<'a> Checker<'a> {
                     state.vars.insert(n, VarState::Uninit);
                 } else {
                     self.mode_node(value, state, closures);
+                    // Re-executing a local declaration inside a loop freshly initializes it.
+                    state.vars.remove(&n);
                     if let Some(cl) = self.resolve_closure_node(value, closures) {
                         closures.var_closures.insert(n, cl);
                     }

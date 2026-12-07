@@ -6918,3 +6918,132 @@ bad :: fn(m: in Mat) {
     );
     assert!(ro_rep.contains("E281"), "expected E281 mutating read-only `in Mat` via `m.index(0, 1) = 99`:\n{ro_rep}");
 }
+
+#[test]
+fn std_box_and_compound_ct_if_traits_end_to_end() {
+    let src = r#"
+use core.loc.{ Loc }
+use core.iter.{ Iterable }
+use std.allocator.{ Align, Allocator, HeapAllocator }
+use std.context.{ Context }
+
+@copy Point :: struct { x: i64, y: i64 }
+extend Point {
+    sum :: fn(in self) -> i64 = self.x + self.y
+    shift :: fn(inout self, dx: i64, dy: i64) {
+        self.x += dx
+        self.y += dy
+    }
+}
+
+Token :: struct { id: i64 }
+
+// Tracking allocator wrapping HeapAllocator to verify Box.newIn, intoInner, and drop free counts
+TrackAlloc :: struct {
+    allocs: i64,
+    frees: i64,
+}
+
+extend TrackAlloc: Allocator {
+    alloc :: fn(inout self, size: usize, align: Align, at: Loc = #loc) -> move Option([]u8) {
+        self.allocs += 1
+        h := HeapAllocator.{}
+        return h.alloc(size, align, at = at)
+    }
+    resize :: fn(inout self, buf: move []u8, newSize: usize, align: Align, at: Loc = #loc) -> move ([]u8, bool) {
+        h := HeapAllocator.{}
+        return h.resize(move buf, newSize, align, at = at)
+    }
+    free :: fn(inout self, buf: move []u8, align: Align) {
+        self.frees += 1
+        h := HeapAllocator.{}
+        h.free(move buf, align)
+    }
+}
+
+readPoint :: fn(p: in Point) -> i64 = p.x * 10 + p.y
+bumpPoint :: fn(p: inout Point) { p.x += 100 }
+takeToken :: fn(t: move Token) -> i64 = t.id
+sumSlice :: fn(xs: []i64) -> i64 {
+    s: i64 = 0
+    for x in xs { s += x }
+    return s
+}
+doubleSlice :: fn(xs: inout []i64) {
+    for &x in xs { x *= 2 }
+}
+
+main :: fn() -> i64 {
+    // 1. Default heap Box: deref read/write, field & method auto-deref, safe call-site deref coercion
+    b := Box(Point).new(Point.{ x = 3, y = 4 })
+    assert(b.*.x == 3 && b.y == 4 && b.sum() == 7)
+    b.x = 10
+    b.shift(5, 6)
+    assert(b.x == 15 && b.y == 10)
+    assert(readPoint(b) == 160)
+    bumpPoint(&b)
+    assert(b.x == 115)
+    pt := b.intoInner()
+    assert(pt.x == 115 && pt.y == 10)
+
+    // 2. Non-copy `move b.*` calls `Deref(.move)` -> `intoInner()`, freeing heap storage
+    ta := TrackAlloc.{ allocs = 0, frees = 0 }
+    ctx := Context.{ allocator = ta.asDyn(Allocator) }
+    tb := Box(Token).newIn(ctx, Token.{ id = 42 })
+    assert(tb.id == 42 && ta.allocs == 1 && ta.frees == 0)
+    tok := takeToken(move tb.*)
+    assert(tok == 42 && ta.allocs == 1 && ta.frees == 1)
+
+    // 3. `tryNewIn`, `intoRaw` / `fromRaw`, and explicit `@drop`
+    raw_box := match Box(i64).tryNewIn(ctx, 77) {
+        .some(x) => x,
+        .none => Box(i64).newIn(ctx, 0),
+    }
+    assert(raw_box.* == 77 && ta.allocs == 2 && ta.frees == 1)
+    raw_p := raw_box.intoRaw()
+    reclaimed := unsafe { Box(i64).fromRaw(raw_p, ctx = ctx) }
+    assert(reclaimed.* == 77)
+    reclaimed.drop()
+    assert(ta.allocs == 2 && ta.frees == 2)
+
+    // 4. ZST Box does zero allocations
+    zb := Box(()).newIn(ctx, ())
+    _ = zb.intoInner()
+    assert(ta.allocs == 2 && ta.frees == 2)
+
+    // 5. Nested `Box(Box(Point))` and `Box(Vec(i64))` auto-deref indexing + chained `Deref -> View`
+    nested := Box(Box(Point)).new(Box(Point).new(Point.{ x = 1, y = 2 }))
+    nested.shift(3, 4)
+    assert(nested.x == 4 && nested.y == 6)
+    inner_box := nested.intoInner()
+    assert(inner_box.intoInner().sum() == 10)
+
+    bv := Box(Vec(i64)).new([2i64, 3, 5])
+    bv[1] = 30
+    assert(sumSlice(bv) == 37)
+    doubleSlice(&bv)
+    assert(bv[0] == 4 && bv[1] == 60 && bv[2] == 10)
+    bv_inner := bv.intoInner()
+    bv_inner.drop()
+
+    // 6. Compound boolean `#if` trait queries (`&&`, `||`, `!`, and `_` mode holes)
+    ok_compound := #if Deref(Box(Point), .in)
+        && Deref(Box(Point), .inout)
+        && Deref(Box(Point), .move)
+        && Deref(Box(Point), _)
+        && Deref(Box(Point), .in, .safe)
+        && Deref(Box(Point), .in, .unsafe)
+        && Deref(Ptr(Point), _, .unsafe)
+        && !Deref(Ptr(Point), _, .safe)
+        && Index(Vec(i64), .in)
+        && Index(Vec(i64), .inout)
+        && View(Vec(i64), []i64, .inout)
+        && (Deref(i64) || Index(FixedArray(i64, 3), .inout))
+    { 10i64 } else { 0i64 }
+    assert(ok_compound == 10)
+
+    return pt.x + tok + ok_compound
+}
+"#;
+    assert_eq!(run_with_std(src, &[]), Ok(Value::Int(115 + 42 + 10)));
+}

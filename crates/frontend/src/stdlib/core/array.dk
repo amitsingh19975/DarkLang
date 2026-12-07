@@ -46,10 +46,6 @@ extend FixedArray($T, $N) {
     /// Returns a raw pointer to the first element of this inline array.
     @compiler(FixedArray.asPtr)
     asPtr :: fn(in self) -> Ptr(T)
-
-    /// Returns a raw mutable pointer to the first element of this inline array.
-    @compiler(FixedArray.asMutPtr)
-    asMutPtr :: fn(inout self) -> Ptr(T)
 }
 
 extend FixedArray($T, $N): Index {

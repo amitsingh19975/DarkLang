@@ -1634,8 +1634,7 @@ impl<'a> Desugarer<'a> {
             }
         }
         if (Some(f) == self.s.well_known.ptr_of
-            || Some(f) == self.s.well_known.fixed_array_as_ptr
-            || Some(f) == self.s.well_known.fixed_array_as_mut_ptr)
+            || Some(f) == self.s.well_known.fixed_array_as_ptr)
             && let Some(&recv) = args.first()
         {
             let ty = self.ty(n)?;

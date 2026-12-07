@@ -6,6 +6,7 @@
 use .string.{ String }
 use .vec.{ Vec }
 use .dict.{ Dict }
+use .box.{ Box }
 use .any.{ Any }
 use .allocator.{ Allocator, Align, HeapAllocator }
 use .context.{ Context }

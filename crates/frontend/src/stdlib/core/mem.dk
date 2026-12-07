@@ -540,9 +540,9 @@ extend UninitSlice($T) {
 
     /// Writes [`val`] into slot [`idx`], trapping if `idx >= self.len()`.
     @inline
-    writeAt :: fn(inout self, idx: usize, val: T) {
+    writeAt :: fn(inout self, idx: usize, val: move T) {
         assert(idx < self.len, "UninitSlice.writeAt index out of bounds")
-        unsafe { self.ptr.add(idx).write(val) }
+        unsafe { self.ptr.add(idx).write(move val) }
     }
 
     /// Assumes all `self.len()` slots have been initialized and returns them as a [`Slice`].
@@ -1379,14 +1379,14 @@ zeroed :: fn($T: type) -> T {
 /// ```
 @inline
 @unsafe
-transmute :: fn(val: $T, $U: type) -> U {
+transmute :: fn(val: move $T, $U: type) -> U {
     assert(sizeOf(T) == sizeOf(U) && sizeOf(T) > 0, "mem.transmute requires non-zero-sized types of equal size")
     slot: Ptr(T) = #ir(!T = T) {
         %one = arith.constant 1 : i64
         %p = llvm.alloca %one x T : (i64) -> !llvm.ptr
         scf.yield %p : !llvm.ptr
     }
-    slot.write(val)
+    slot.write(move val)
     return slot.cast(U).readUnaligned()
 }
 
@@ -1401,6 +1401,18 @@ transmute :: fn(val: $T, $U: type) -> U {
 /// ```
 @inline(.always)
 drop :: fn(val: move $T) {}
+
+/// Consumes [`val`] without running its `@drop` destructor (e.g. when transferring raw ownership).
+///
+/// # Examples
+///
+/// ```dark
+/// mem :: use core.mem
+/// x := 42
+/// mem.forget(move x)
+/// ```
+@inline(.always)
+forget :: fn(val: move $T) {}
 
 /// Safely returns an all-zero value of [`T`] when [`ZeroValid`]`(T)` holds.
 ///
@@ -1427,7 +1439,7 @@ zeroInit :: fn($T: type) -> T where ZeroValid(T) && sizeOf(T) > 0 = unsafe { zer
 /// assert(mem.bitCast(0x3F80_0000u32, f32) == 1.0f32)
 /// ```
 @inline
-bitCast :: fn(val: $T, $U: type) -> U where sizeOf(T) == sizeOf(U) && sizeOf(T) > 0 && AllBitPatternsValid(U) = unsafe { transmute(val, U) }
+bitCast :: fn(val: move $T, $U: type) -> U where sizeOf(T) == sizeOf(U) && sizeOf(T) > 0 && AllBitPatternsValid(U) = unsafe { transmute(move val, U) }
 
 /// Safely copies [`val`] into an owned fixed byte array (`[sizeOf(T)]u8`) when [`NoPadding`]`(T)` holds.
 ///
@@ -1439,8 +1451,8 @@ bitCast :: fn(val: $T, $U: type) -> U where sizeOf(T) == sizeOf(U) && sizeOf(T) 
 /// assert(bytes[0] == 0x02u8 && bytes[1] == 0x01u8)
 /// ```
 @inline
-toBytes :: fn(val: $T) -> FixedArray(u8, sizeOf(T)) where NoPadding(T) && sizeOf(T) > 0 {
-    return unsafe { transmute(val, FixedArray(u8, sizeOf(T))) }
+toBytes :: fn(val: in $T) -> FixedArray(u8, sizeOf(T)) where NoPadding(T) && sizeOf(T) > 0 {
+    return unsafe { Ptr.of(val).cast(FixedArray(u8, sizeOf(T))).readUnaligned() }
 }
 
 /// Safely decodes a value of [`T`] from the prefix of [`bytes`] (unaligned read) when

@@ -160,7 +160,6 @@ pub struct WellKnownBindings {
     pub text: Option<EntityId>,
     pub fixed_array: Option<EntityId>,
     pub fixed_array_as_ptr: Option<EntityId>,
-    pub fixed_array_as_mut_ptr: Option<EntityId>,
     pub ptr: Option<EntityId>,
     pub view: Option<EntityId>,
     pub access_ty: Option<EntityId>,
@@ -656,11 +655,11 @@ impl Session {
             .or_else(|| self.std_extension_method("dict", "insert"))
     }
 
-    /// True when `f` is `FixedArray.asPtr` / `FixedArray.asMutPtr`, or an `asView`
+    /// True when `f` is `FixedArray.asPtr`, or an `asView`
     /// witness on an extension conforming to `core.view.View`.
     /// Its `self` parameter is always passed by pointer so views over inline values never dangle.
     pub fn is_view_receiver_by_ptr(&self, f: EntityId) -> bool {
-        if Some(f) == self.well_known.fixed_array_as_ptr || Some(f) == self.well_known.fixed_array_as_mut_ptr {
+        if Some(f) == self.well_known.fixed_array_as_ptr {
             return true;
         }
         let ent = self.entities.get(f);
@@ -857,7 +856,6 @@ impl Session {
             "Pinned" => self.well_known.pinned = Some(id),
             "FixedArray" => self.well_known.fixed_array = Some(id),
             "FixedArray.asPtr" => self.well_known.fixed_array_as_ptr = Some(id),
-            "FixedArray.asMutPtr" => self.well_known.fixed_array_as_mut_ptr = Some(id),
             "View" => self.well_known.view = Some(id),
             "Access" => self.well_known.access_ty = Some(id),
             "Safety" => self.well_known.safety_ty = Some(id),
