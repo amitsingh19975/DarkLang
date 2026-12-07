@@ -430,4 +430,113 @@ theorem placesOverlap_sound {a b : Place} (h : placesOverlap a b = false) :
   simp only [hr, Bool.true_and] at h
   exact pathsOverlap_sound h ρ loc.path ⟨hpa, hpb⟩
 
+private theorem emod_neg_zero_iff (a m : Int) : (-a) % m = 0 ↔ a % m = 0 := by
+  constructor <;> intro h
+  · have hd : m ∣ (-a) := Int.dvd_of_emod_eq_zero h
+    have hd2 : m ∣ a := by
+      rcases hd with ⟨q, hq⟩
+      exact ⟨-q, by rw [Int.mul_neg, ← hq, Int.neg_neg]⟩
+    exact emod_zero_of_dvd hd2
+  · have hd : m ∣ a := Int.dvd_of_emod_eq_zero h
+    have hd2 : m ∣ (-a) := by
+      rcases hd with ⟨q, hq⟩
+      exact ⟨-q, by rw [Int.mul_neg, ← hq]⟩
+    exact emod_zero_of_dvd hd2
+
+private theorem beq_symm {α : Type} [DecidableEq α] [BEq α] [LawfulBEq α] (a b : α) :
+    (a == b) = (b == a) := by
+  by_cases h : a = b
+  · rw [h]
+  · rw [beq_false_of_ne h, beq_false_of_ne (Ne.symm h)]
+
+theorem dimDisjoint_symm (x y : Dim) : dimDisjoint x y = dimDisjoint y x := by
+  unfold dimDisjoint
+  cases x.offset with
+  | none => cases y.offset <;> rfl
+  | some xo =>
+  cases y.offset with
+  | none => rfl
+  | some yo =>
+  cases x.size with
+  | none => cases y.size <;> rfl
+  | some xs =>
+  cases y.size with
+  | none => rfl
+  | some ys =>
+  cases x.stride with
+  | none => cases y.stride <;> rfl
+  | some xt =>
+  cases y.stride with
+  | none => rfl
+  | some yt =>
+    have hbase : (xo.base != yo.base) = (yo.base != xo.base) := by
+      simp only [bne, beq_symm xo.base yo.base]
+    have hguard :
+        (xo.base != yo.base || decide (xs < 1) || decide (ys < 1) || xt == 0 || yt == 0) =
+        (yo.base != xo.base || decide (ys < 1) || decide (xs < 1) || yt == 0 || xt == 0) := by
+      rw [hbase]
+      cases (yo.base != xo.base) <;> cases decide (xs < 1) <;> cases decide (ys < 1) <;>
+        cases (xt == 0) <;> cases (yt == 0) <;> rfl
+    simp only [hguard]
+    split
+    · rfl
+    · have hmod :
+          (decide (xt.natAbs = yt.natAbs) && decide (xt.natAbs > 1) && decide ((xo.k - yo.k) % ↑xt.natAbs ≠ 0)) =
+          (decide (yt.natAbs = xt.natAbs) && decide (yt.natAbs > 1) && decide ((yo.k - xo.k) % ↑yt.natAbs ≠ 0)) := by
+        by_cases heq : xt.natAbs = yt.natAbs
+        · rw [heq]
+          have hsub : yo.k - xo.k = -(xo.k - yo.k) := by omega
+          rw [hsub]
+          by_cases hgt : yt.natAbs > 1
+          · by_cases hz : (xo.k - yo.k) % ↑yt.natAbs = 0
+            · have hz2 := (emod_neg_zero_iff (xo.k - yo.k) ↑yt.natAbs).mpr hz
+              simp [hgt, hz, hz2]
+            · have hz2 : (-(xo.k - yo.k)) % ↑yt.natAbs ≠ 0 :=
+                fun h => hz ((emod_neg_zero_iff (xo.k - yo.k) ↑yt.natAbs).mp h)
+              simp [hgt, hz, hz2]
+          · simp [hgt]
+        · have heq' : yt.natAbs ≠ xt.natAbs := Ne.symm heq
+          simp [heq, heq']
+      rw [hmod]
+      cases decide ((dimBounds xo.k xs xt).2 < (dimBounds yo.k ys yt).1) <;>
+        cases decide ((dimBounds yo.k ys yt).2 < (dimBounds xo.k xs xt).1) <;> rfl
+
+theorem windowsDisjoint_symm : ∀ a b : List Dim, windowsDisjoint a b = windowsDisjoint b a
+  | [], [] => rfl
+  | [], _ :: _ => rfl
+  | _ :: _, [] => rfl
+  | x :: xs, y :: ys => by
+      simp only [windowsDisjoint, dimDisjoint_symm x y, windowsDisjoint_symm xs ys]
+
+theorem segOverlap_symm (s₁ s₂ : Segment) : segOverlap s₁ s₂ = segOverlap s₂ s₁ := by
+  cases s₁ with
+  | field a =>
+    cases s₂ with
+    | field b => simp only [segOverlap, beq_symm a b]
+    | _ => rfl
+  | index a =>
+    cases s₂ with
+    | index b => simp only [segOverlap, beq_symm a b]
+    | _ => rfl
+  | symIndex b₁ k₁ =>
+    cases s₂ with
+    | symIndex b₂ k₂ => simp only [segOverlap, beq_symm b₁ b₂, beq_symm k₁ k₂]
+    | _ => rfl
+  | wildIndex => cases s₂ <;> rfl
+  | window a =>
+    cases s₂ with
+    | window b => simp only [segOverlap, windowsDisjoint_symm]
+    | _ => rfl
+
+theorem pathsOverlap_symm : ∀ a b : Path, pathsOverlap a b = pathsOverlap b a
+  | [], [] => rfl
+  | [], _ :: _ => rfl
+  | _ :: _, [] => rfl
+  | x :: xs, y :: ys => by
+      simp only [pathsOverlap, segOverlap_symm x y, pathsOverlap_symm xs ys]
+
+theorem placesOverlap_symm (a b : Place) : placesOverlap a b = placesOverlap b a := by
+  unfold placesOverlap
+  rw [pathsOverlap_symm a.path b.path, beq_symm a.root b.root]
+
 end DarkOwnership

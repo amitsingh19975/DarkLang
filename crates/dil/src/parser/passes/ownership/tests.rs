@@ -3039,3 +3039,42 @@ fn loan_conflict_and_slot_take_diagnostics_use_correct_grammar() {
     assert!(!ok && report.contains("cannot be taken out of its slot"), "{report}");
 }
 
+#[test]
+fn putting_an_exclusive_buffer_into_two_struct_fields_is_rejected() {
+    // Putting a `{mut}` parameter into two fields of one struct without `{borrow}` would allow
+    // two simultaneous mutable extracts of the same memory (`E182`).
+    fails(
+        "func.func @alias_mut_in_struct(%m: memref<4xi32> {mut}) {\n \
+         %c0 = arith.constant 0 : index\n \
+         %v1 = arith.constant 1 : i32\n \
+         %s = struct.make %m, %m : struct<a: memref<4xi32>, b: memref<4xi32>>\n \
+         %a = struct.extract %s, a {mut} : struct<a: memref<4xi32>, b: memref<4xi32>>\n \
+         %b = struct.extract %s, b {mut} : struct<a: memref<4xi32>, b: memref<4xi32>>\n \
+         memref.store %v1, %a[%c0] : memref<4xi32>\n \
+         memref.store %v1, %b[%c0] : memref<4xi32>\n \
+         memref.store %v1, %a[%c0] : memref<4xi32>\n \
+         func.return\n}",
+        "E182",
+    );
+    // Inserting `%m` into field `b` while field `a` already holds `%m` as `{mut}` is also `E182`.
+    fails(
+        "func.func @alias_mut_in_insert(%m: memref<4xi32> {mut}, %other: memref<4xi32> {mut}) {\n \
+         %s0 = struct.make %m, %other : struct<a: memref<4xi32>, b: memref<4xi32>>\n \
+         %s1 = struct.insert %m into %s0, b : struct<a: memref<4xi32>, b: memref<4xi32>>\n \
+         func.return\n}",
+        "E182",
+    );
+    // Lending `%m` read-only in BOTH fields is still allowed.
+    ok(
+        "func.func @shared_borrow_in_both_fields(%m: memref<4xi32> {mut}) -> i32 {\n \
+         %c0 = arith.constant 0 : index\n \
+         %s = struct.make %m, %m {borrow = [\"a\", \"b\"]} : struct<a: memref<4xi32>, b: memref<4xi32>>\n \
+         %a = struct.extract %s, a : struct<a: memref<4xi32>, b: memref<4xi32>>\n \
+         %b = struct.extract %s, b : struct<a: memref<4xi32>, b: memref<4xi32>>\n \
+         %x = memref.load %a[%c0] : memref<4xi32>\n \
+         %y = memref.load %b[%c0] : memref<4xi32>\n \
+         %r = arith.addi %x, %y : i32\n \
+         func.return %r : i32\n}",
+    );
+}
+

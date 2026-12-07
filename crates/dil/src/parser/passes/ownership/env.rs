@@ -327,28 +327,87 @@ impl Env<'_, '_> {
         }
         // one buffer put in twice, with a way to change it among them: the struct would hold two ways in
         if matches!(name, "struct.make" | "struct.insert") && !c.is_unchecked(op) {
-            let changes = |k: usize| matches!(roles[k], Role::Update | Role::Consume | Role::Write);
-            'pairs: for i in 1..operands.len() {
-                for first in 0..i {
-                    if (changes(i) || changes(first))
-                        && places_overlap(module, c.ctx, operands[first], operands[i])
-                    {
-                        let mut r = report(
-                            rep::Kind::AliasInAggregate {
-                                value: operands[i],
-                                op: name.to_owned(),
-                            },
-                            PassLoc::Operand { op, index: i },
-                        );
-                        r.labels.push((
-                            rep::Role::FirstUse {
-                                value: operands[first],
-                            },
-                            PassLoc::Operand { op, index: first },
-                        ));
-                        out.push(r);
-                        break 'pairs;
+            let changes = |k: usize| {
+                if matches!(roles[k], Role::Update | Role::Consume | Role::Write) {
+                    return true;
+                }
+                if roles[k] == Role::Read {
+                    return false;
+                }
+                let v = operands[k];
+                if matches!(
+                    self.kinds.get(&v),
+                    Some(Kind::Exclusive | Kind::Owned | Kind::Out)
+                ) {
+                    return true;
+                }
+                self.leaves.get(&v).is_some_and(|ls| {
+                    ls.iter()
+                        .any(|(_, kind)| matches!(kind, Kind::Exclusive | Kind::Owned | Kind::Out))
+                })
+            };
+            if name == "struct.make" {
+                'pairs: for i in 1..operands.len() {
+                    for first in 0..i {
+                        if (changes(i) || changes(first))
+                            && (places_overlap(module, c.ctx, operands[first], operands[i])
+                                || self.reaches_alike(operands[first], operands[i]))
+                        {
+                            let mut r = report(
+                                rep::Kind::AliasInAggregate {
+                                    value: operands[i],
+                                    op: name.to_owned(),
+                                },
+                                PassLoc::Operand { op, index: i },
+                            );
+                            r.labels.push((
+                                rep::Role::FirstUse {
+                                    value: operands[first],
+                                },
+                                PassLoc::Operand { op, index: first },
+                            ));
+                            out.push(r);
+                            break 'pairs;
+                        }
                     }
+                }
+            } else if let (Some(&val), Some(&agg)) = (operands.first(), operands.get(1)) {
+                let field = c.field_attr(op);
+                let val_mut = changes(0);
+                let val_reach = self.reach(val);
+                let conflict_other = self.loans.get(&agg).into_iter().flatten().any(|(leaf, l)| {
+                    if field.as_deref().is_some_and(|f| is_under(leaf, f)) {
+                        return false;
+                    }
+                    if st.taken.contains_key(&(agg, leaf.clone())) {
+                        return false;
+                    }
+                    let other_mut = l.exclusive
+                        || self
+                            .leaves
+                            .get(&agg)
+                            .and_then(|ls| ls.iter().find(|(p, _)| p == leaf))
+                            .is_some_and(|(_, k)| {
+                                matches!(k, Kind::Exclusive | Kind::Owned | Kind::Out)
+                            });
+                    (val_mut || other_mut)
+                        && val_reach
+                            .iter()
+                            .any(|(r, p)| *r == l.root && paths_overlap(p, &l.path))
+                });
+                if conflict_other {
+                    let mut r = report(
+                        rep::Kind::AliasInAggregate {
+                            value: val,
+                            op: name.to_owned(),
+                        },
+                        PassLoc::Operand { op, index: 0 },
+                    );
+                    r.labels.push((
+                        rep::Role::FirstUse { value: agg },
+                        PassLoc::Operand { op, index: 1 },
+                    ));
+                    out.push(r);
                 }
             }
         }
@@ -1227,6 +1286,7 @@ impl Env<'_, '_> {
             }
             let mut stray: Option<String> = None;
             // what is held now: a field's own loans, and the views that have been stored in memory by here
+            let root = place_with(self.loans, c.module, c.ctx, v).0;
             let now = self
                 .loans
                 .get(&v)
@@ -1236,7 +1296,7 @@ impl Env<'_, '_> {
                 .map(|(leaf, l)| (leaf.clone(), l.clone()))
                 .chain(
                     st.holding
-                        .get(&v)
+                        .get(&root)
                         .into_iter()
                         .flatten()
                         .map(|l| (String::new(), l.clone())),

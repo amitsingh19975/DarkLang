@@ -15,6 +15,8 @@ Kernel-verified Lean 4 (`v4.36.0`) formalization and mathematical soundness proo
 | `DarkOwnership/Checker.lean` | `parser/passes/ownership/{state,loans,checks}.rs` | `StaticState`, `StaticState.join`, `staticNoConflict`, `CheckInstr`, `BranchCompat`, `CheckProg`, `CheckReturn` |
 | `DarkOwnership/Soundness.lean` | End-to-end soundness | Simulation invariant `Consistent`, **`staticNoConflict_sound`**, **`consistent_join_left`**, **`consistent_join_right`**, **`step_soundness`**, **`prog_soundness`**, **`return_soundness`**, **`func_soundness`** |
 | `DarkOwnership/Drops.lean` | `parser/passes/ownership/drops.rs` | **`join_maybe_moved_not_surelyOwned`**, **`insert_drop_sound`**, plus verified strided-window & end-to-end program examples (`evenOddSplitProg_sound`) |
+| `DarkOwnership/Calls.lean` | `parser/passes/ownership/env.rs` (`call_regions`, `AliasInCall`) | **`call_safety`**, **`callee_entry_contracts`**, **`simpleCall_soundness`** (pairwise argument non-aliasing `E166`/`noalias`, `region`/`holds` contracts `E183`, interprocedural entry consistency, post-call preservation) |
+| `DarkOwnership/Aggregates.lean` | `parser/passes/ownership/{env,leaves}.rs` (`struct.*`) | **`distinct_field_extracts_disjoint`**, **`structMake_sound`**, **`structExtractOwn_sound`**, **`structInsert_sound`**, **`structUnpack_sound`**, **`structEscape_sound`** (per-field partial moves `E163`, `settle`, overwrite protection `E175`, aggregate non-aliasing `E182`, local/stack escape `E173`/`E177`) |
 
 ## Build & Verify
 
