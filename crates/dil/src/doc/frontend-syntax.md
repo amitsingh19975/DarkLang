@@ -162,7 +162,7 @@ S :: struct { a: i3, b: i5 }
   | `X(...)` | generic parameters of a type or function (strictly parameters, matching `fn(...)`) | `struct($T: type, $N: usize)`, `enum($T: type, $E: type)`, `struct.opaque($T: type = ())` |
   | `enum: T` | an enum's explicit backing discriminant integer type (matching `trait: Super`) | `enum: u8`, `enum: u2`, `enum($T: type): u8` |
   | `X.name` | a variant of the construct (its grammar or kind differs, and the checker enforces it), or a part valid only inside it | variants: `fn.syntax`, `fn.ir`, `fn.op`, `fn.trait`, `for.parallel`, `struct.opaque`, `struct.comptime`, `enum.comptime`; a part: `for.reduce` |
-  | `@attr` | a property, layout/ABI repr, or hint: the body grammar is unchanged | `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`, `@private`, `@inline`, `@inline(always)`, `@inline(never)`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@explicit`, `@unsafe`, `@deref`, `@drop`, `@typeInfo(...)` |
+  | `@attr` | a property, layout/ABI repr, or hint: the body grammar is unchanged | `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`, `@private`, `@inline`, `@inline(always)`, `@inline(never)`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@explicit`, `@unsafe`, `@unsafe(cond)`, `@drop`, `@typeInfo(...)` |
   | `#X`, `#[ ]` | compile time: a construct (a run, a quote, a splice), functions applied to a declaration | `#if`, `#match`, `#for`, `#ir`; `#run fib(30)`, `#code { x + 1 }`, `#insert(e)`, `#loc`, `#known(p)`, `price#p` (a capture); `#[flags]` (section 40) |
 
   Inside `X(...)` every item is a generic parameter (`$T: type`, `$N: usize`), matching `fn(...)`; memory layout and ABI choices live on `@repr(...)` (e.g. `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`), and an enum's backing integer type is written with `:` (`enum: u8`, `enum($T: type): u8`).
@@ -1418,7 +1418,16 @@ Drop :: fn.trait(r: Requires($T)) {                            // satisfied by a
   stubs). A use-site error says what is missing and suggests the declaration.
 - **`@explicit`** on a trait makes declaration mandatory: only an `extend T: Trait` satisfies it, and the orphan rule applies
   to that declaration (it lives in the trait's package or the type's). Use it for traits where accidental satisfaction is
-  wrong: `@unsafe` marker contracts (`Zeroable`, a thread-sharing marker). `Drop` doesn't need it: the `@drop` mark is the declaration.
+  wrong: `Deref`, `View`, and `@unsafe` marker contracts (`Zeroable`, a thread-sharing marker). `Drop` doesn't need it: the `@drop` mark is the declaration.
+- **Mode- and safety-polymorphic traits (built).** `core.trait` defines `Access :: enum { in, inout, move }` and `Safety :: enum { safe, unsafe }` so ordinary `trait(...)` declarations can parameterize over access mode and safety with zero `*Mut` / `Into*` / `Unsafe*` trait duplication. Trait methods accept conditional `@unsafe(cond)` (e.g. `@unsafe(safety == .unsafe)`), and bounds/queries accept `_` mode holes (`some Deref(_)`, `where Deref(P, _, .unsafe)`, `#if Index(T, _)`):
+  ```text
+  @explicit Deref    :: trait($mode: Access = .in, $safety: Safety = .safe) { Target: type; @unsafe(safety == .unsafe) deref :: fn(mode self) -> mode Self.Target }
+  Index              :: trait($mode: Access = .in) { Elem: type; Rank: usize; index :: fn(mode self, ...[Self.Rank] i: usize) -> mode Self.Elem }
+  @compiler(View)
+  View               :: trait($Target: type, $mode: Access = .in) { asView :: fn(mode self) -> Target }
+  Iterable           :: trait($mode: Access = .in) { Iter: type; iter :: fn(mode self) -> Self.Iter }
+  ```
+  A single `extend T: Index` or `extend T: View(Target)` with a mode-polymorphic method (`fn($m self, ...) -> m Elem where m != .move`) satisfies both `.in` and `.inout`, while a plain `in self` witness satisfies only `.in`.
 - **Provided members** (a body in the sugar, `r.provide(name, function)` in the builder, the function written inside the
   trait body) attach to every satisfier, structural or declared, so a generic body bounded by the trait can always call
   them; they are visible where the trait's package is imported. A type's own member of the same name wins, and a same-name
@@ -2017,7 +2026,7 @@ A Jai-style record per type, used for introspection at compile time and at run t
   extend Any {
       view :: fn(x: in $T) -> in Any { ... }                     // a view of x, no allocation
       box  :: fn(ctx, x: move $T) -> Any { ... }                    // an owner, allocated through the context (`from(ctx)`)
-      is   :: fn(self, $T: type) -> bool = self.type == ptrOf(T.Info)
+      is   :: fn(self, $T: type) -> bool = self.type == Ptr.of(T.Info)
       get  :: fn(self, $T: type) -> Option(in T) { ... }
   }
 
@@ -2111,7 +2120,7 @@ swap(inout x, inout y)                 // equivalent keyword form
 make(&buf, 16)                         // `&` or `out` marks `out` arguments (`make(out buf, 16)`)
 consume(move a)                        // `a` is dead from here
 ```
-- **Call-site mode markers (`&x`, `inout x`, `out x`, `in x`, `move x`) are markers, never values (`E324`).** They are valid only on call arguments (never `y := &x`), so `&x` can never produce a reference to store, keeping "no reference types"; the parser reads `&` by position and fixity, so it doesn't clash with bitwise `&`. A raw pointer is made with `ptrOf(x)`, which is safe (section 27: creating a pointer is; reading through it is not).
+- **Call-site mode markers (`&x`, `inout x`, `out x`, `in x`, `move x`) are markers, never values (`E324`).** They are valid only on call arguments (never `y := &x`), so `&x` can never produce a reference to store, keeping "no reference types"; the parser reads `&` by position and fixity, so it doesn't clash with bitwise `&`. A raw pointer is made with `Ptr.of(x)`, which is safe (section 27: creating a pointer is; reading through it is not).
 - **Mode-specific & interchangeable:** `&x` and `inout x` are interchangeable for `inout` parameters; `&x` and `out x` are interchangeable for `out` parameters; `in` / default parameters accept bare `x` or explicit `in x` and reject `&x` / `inout x` / `out x` (so `&` always signals mutation, as in Hylo).
 - **Relaxed forwarding (Rust-like):** Passing a local variable (`x := 1`, `p.x`) to an `inout` or `out` parameter always requires `&` or `inout`/`out`. Forwarding an expression that is *already* an `inout` place — an `inout` parameter (`w: inout Dyn(Writer)`, `inout self`), an `inout` loop binder (`for inout x in xs`), an `-> inout T` projection (`s.writer()`), a dereference (`p.*`), or a field/index projection of one — may omit the marker (`debugFields(self, w, f)`, `self.show(w, f)`), though `&w` / `inout w` remains accepted. Method receivers (`a.push(1)`) are always implicit.
 - A borrow lasts for the call or the block that made it; **nothing safe can hold one longer**. There are no reference
@@ -2142,6 +2151,13 @@ consume(move a)                        // `a` is dead from here
   place that is valid while the source is not changed. The checker needs no annotation because of one rule: the result
   borrows from `self`, or from the only borrowed parameter. If that is ambiguous it is an error, and the function returns
   an index or an owned copy instead. It lowers to a result with one `holds`.
+- **Mode polymorphism (`$m` / `_`) and safe projection soundness (built).** Functions and trait methods may bind a compile-time
+  `Access` mode in their signature (`index :: fn($m self, i: usize) -> m T where m != .move`, `deref :: fn(_ self) -> _ T`),
+  avoiding separate `get`/`getMut` or `index`/`indexMut` duplicates. At each call site, `$m` is inferred from call-site markers
+  (`&x`, `inout x`, `move x`), return context, lvalue place context (`xs.index(0) = v`), or forwarded from an enclosing `$m`
+  function (e.g. `Vec.index` calling `self.buf.getUnchecked(i)`), and monomorphized per concrete mode. Safe functions cannot
+  escalate a read-only `in` or `move` parameter into an `-> inout T` or `-> $m T` direct projection (`E324`); only `@unsafe`
+  methods (such as `Ptr.deref :: @unsafe fn(in self) -> _ T`, where a raw pointer value can project mutably) may opt in.
 - A **view type** (`Slice(T)`, an iterator over one) is an ordinary struct that holds a view, and is *contagiously borrowed*
   (the same propagation as the comptime-only marker): it can live in locals and be passed down but not stored in owned data
   and not returned except as a projection. `Option(in T)` is an optional view.
@@ -2176,11 +2192,16 @@ consume(move a)                        // `a` is dead from here
   @compiler(FixedArray)
   @repr(transparent)
   FixedArray :: struct($T: type, $N: usize) { raw: builtin.array.make(T, N) }
-  extend FixedArray($T, $N) { [] :: fn.op.subscript(self, i: usize) -> T = self.raw[i] }      // `a[i]`
+  extend FixedArray($T, $N): Index {
+      index :: fn($m self, i: usize) -> m T where m != .move = self.raw[i]       // powers `a[i]` (read & write)
+  }
 
   @compiler(Ptr)
   @repr(transparent)
-  Ptr :: struct($T: type) { raw: builtin.ptr.make(T) }               // `p.*` and auto-deref know it by its binding
+  Ptr :: struct($T: type) { raw: builtin.ptr.make(T) }
+  extend Ptr($T): Deref {
+      @unsafe deref :: fn(in self) -> _ T = ...                                  // powers `p.*` and auto-deref inside `unsafe`
+  }
   ```
   An array literal is a `FixedArray` (through its binding); indexing the storage itself (`self.raw[i]`) is the compiler's.
 - **Slice literals.** Where a `Slice(T)` is expected, an array literal is a `FixedArray(T, N)` and converts as any array does; no trait is involved. Where the
@@ -2247,13 +2268,15 @@ extend Box($T) {
         }
         panic("out of memory", at = at)
     }
-    @deref deref :: fn(inout self) -> inout T = unsafe { self.ptr.* }           // auto-deref is opt-in
     intoInner :: fn(move self) -> T {
         v := unsafe { self.ptr.read() }
         self.ctx.allocator.free(self.ptr.cast(u8), sizeOf(T), Align.of(T))
         forget(self)
         return v
     }
+}
+extend Box($T): Deref {
+    deref :: fn($m self) -> m T where m != .move = unsafe { self.ptr.* }        // safe auto-deref via `Deref`
 }
 extend Box($T) {
     @drop
@@ -2424,7 +2447,7 @@ Status: the block and function forms are decided; the rest is *proposed*.
 
 - **Raw pointers** `Ptr(T)` (non-null) and `Option(Ptr(T))` (nullable, so C-compatible: open, as niches are not taken by default, whether it is
   `?` of a `packed` pointer or a nullable pointer type of its own) are library types over
-  `!llvm.ptr`. `ptrOf(x)` makes one from a place; `p.cast(T)` is the same address as a `Ptr(T)`. They
+  `!llvm.ptr`. `Ptr.of(x)` makes one from a place; `p.cast(T)` is the same address as a `Ptr(T)`. They
   carry no ownership. `p.*` is the dereference (Zig's): a postfix operator whose result is an `inout` view, so `p.* = v` works and it
   chains left to right (`p.*.field`, `p.add(1).*`); pointer arithmetic is
   `fn.op` overloads on `Ptr`. `&x` is only the call-site marker for mutable arguments (section 26), never a reference or an address, and it stays the bitwise operator elsewhere.
@@ -2435,11 +2458,14 @@ Status: the block and function forms are decided; the rest is *proposed*.
   comparing, `isNull` and casts between pointer types are safe.
 - **Forms.** `unsafe { ... }` is a compiler-known block. `@unsafe` on a function makes callers call it inside an unsafe context (`unsafe { ... }` or another `@unsafe` function), and the **body of an `@unsafe` function is itself an unsafe context** (no redundant `unsafe { ... }` wrapper is required inside). `fn.ir`, `#ir` and `asm.block` are unsafe contexts by themselves; a safe function may wrap them and the author
   vouches for the interface.
-- **Auto-deref.** Member access and calls look through pointers: for `x.f` the walk is the type of `x`, then the pointee,
-  up to 8 steps; at each step own members first, then functions whose first parameter accepts that step. Only inside
-  `unsafe` for a raw pointer (outside it, a deref is an error). Not for `Option(Ptr(T))` (unwrap first), operators, assignment to the
-  pointer, or ordinary arguments. A pointer's own methods come first (`p.add(n)`); `p.*.add` reaches the pointee's.
-  Smart pointers opt in with `@deref` on a function whose result takes the receiver's mode.
+- **Auto-deref and `Deref` (built).** Both `p.*` and auto-deref (member access, method calls, and indexing up to 8 steps;
+  own members first, then pointee members) are driven uniformly by `@explicit Deref($mode: Access = .in, $safety: Safety = .safe)`
+  in `core.deref`. `Ptr(T)` is an ordinary `@unsafe` implementor (`@unsafe deref :: fn(in self) -> _ T`), so dereferencing or
+  auto-derefing a raw pointer requires `unsafe` and never coerces implicitly at call sites. Safe smart pointers (`Box`, guards,
+  handles) implement `extend T: Deref` with a safe `deref` (`in self -> in Target`, `$m self -> m Target where m != .move`, or
+  `_ self -> _ Target` including `.move`), supporting `.*`, auto-deref, and safe call-site deref coercion without `unsafe`.
+  Not for `Option(Ptr(T))` (unwrap first) or assignment to the pointer itself; `p.add(n)` calls `Ptr`'s method while `p.*.add`
+  reaches the pointee's.
 - **Checked while it runs in the VM.** Unsafe code run at compile time or in a debug run goes through the VM's memory
   checks (bounds, use after free, uninitialized reads, leak reports with stacks); unsafe means "not proved", not "never
   caught".
@@ -2455,8 +2481,8 @@ Status: the block and function forms are decided; the rest is *proposed*.
   ```text
   @repr(transparent) Volatile :: struct($T: type) { raw: T }
   extend Volatile($T) {
-      get :: fn(self) -> T = unsafe { ptrOf(self.raw).readVolatile() }
-      set :: fn(inout self, v: T) { unsafe { ptrOf(self.raw).writeVolatile(v) } }
+      get :: fn(self) -> T = unsafe { Ptr.of(self.raw).readVolatile() }
+      set :: fn(inout self, v: T) { unsafe { Ptr.of(self.raw).writeVolatile(v) } }
   }
 
   @repr(c) Uart :: struct { data: Volatile(u32), status: Volatile(u32) }
@@ -2561,7 +2587,7 @@ the full range); a bound method without a call (`a.add`; `a.add(..)`).
 Ownership and pointers: the keywords `inout x` and `out x` as call-site markers (`&x`), and modes in front of the parameter name
 (`inout x: T`; they are in front of the type); first-class references (`&T`, `&inout T`) with lifetimes, elision and `from` clauses (replaced by modes,
 projections and contagious view types; the provenance `from(...)` of section 26 is a different thing and is kept); `own` as the mode word (`move`); `&x` as
-raw address-of (`ptrOf`); C's prefix `*p` and Pascal's postfix `^` as the deref (`p.*`, Zig's, chains without parentheses); auto-deref of raw pointers outside `unsafe`; a
+raw address-of (`Ptr.of`); C's prefix `*p` and Pascal's postfix `^` as the deref (`p.*`, Zig's, chains without parentheses); auto-deref of raw pointers outside `unsafe`; a
 separate mutable slice type; the permission capability named `unsafe` (`native`).
 Traits: nominal-only traits and structural-only traits (the hybrid: structural satisfaction, the optional `extend T: Trait`
 declaration, `@explicit` where it must be declared); linking operators to traits (`trait:` on `@operator`); a trait record
@@ -2931,7 +2957,8 @@ sum      :: fn(...xs: i64) -> i64 { total: i64 = 0; for x in xs { total = total 
 dot3     :: fn(...[3] v: i64) -> i64 = v[0] + v[1] + v[2]                                               // `v` is `FixedArray(i64, 3)`
 sumFixed :: fn(...[$N] xs: i64) -> i64 { total: i64 = 0; for i in 0..N { total = total + xs[i] }; return total }  // `xs` is `FixedArray(i64, N)`
 sumWild  :: fn(...[_] xs: i64) -> i64 { total: i64 = 0; for i in 0..xs.len() { total = total + xs[i] }; return total }  // anonymous `FixedArray(i64, N)`
-[]       :: fn.op.subscript(item: some Index, ...[item.Type.Rank] i: usize) -> item.Type.Elem = item.at(...i)     // dependent fixed arity
+[]       :: fn.op.subscript(item: in some Index, ...[item.Type.Rank] i: usize) -> in item.Type.Elem = item.index(...i)         // read
+[]       :: fn.op.subscript(item: inout some Index(_), ...[item.Type.Rank] i: usize) -> inout item.Type.Elem = item.index(...i) // write
 ```
 
 Four homogeneous variadic spellings are supported (no brackets = `Slice`, brackets = `FixedArray`), and inside the body the parameter is a plain slice or fixed array with nothing special about it:
@@ -2960,15 +2987,15 @@ Four homogeneous variadic spellings are supported (no brackets = `Slice`, bracke
     time, and cannot be mixed with extra positional arguments in the same variadic pack.
   - Subscript calls support spreads identically: `grid[1, 2]`, `grid[...coords]`, `grid[1, ...tail]`.
 - **Trait conformance symmetry & associated inference**: when a trait requirement has a fixed-arity variadic whose count resolves to a known
-  constant `N` (such as `at :: fn(in self, ...[Self.Rank] i: usize) -> Self.Elem`), `...[N] xs: T` matches `N` scalar parameters
+  constant `N` (such as `index :: fn(mode self, ...[Self.Rank] i: usize) -> mode Self.Elem`), `...[N] xs: T` matches `N` scalar parameters
   `(x0: T, ..., xN-1: T)` symmetrically. Furthermore, omitted associated types (`Self.Elem`, `Option(Self.Item)`) and associated constants
   (`Self.Rank` in `...[Self.Rank]`) are inferred automatically from the extension's witness methods whenever uniquely determined (explicit
   declarations always take precedence, and conflicts across methods are reported):
   ```text
-  extend Slice($T): Index { at :: fn(in self, i: usize) -> T = ... }            // infers Rank :: 1, Elem :: T
-  extend Mat2: Index      { at :: fn(in self, r: usize, c: usize) -> i64 = ... } // infers Rank :: 2, Elem :: i64
+  extend Slice($T): Index { index :: fn($m self, i: usize) -> m T where m != .move = ... }            // infers Rank :: 1, Elem :: T
+  extend Mat2: Index      { index :: fn($m self, r: usize, c: usize) -> m i64 where m != .move = ... } // infers Rank :: 2, Elem :: i64
   ```
-  Generic callers (`item.at(...i)`) unpack `FixedArray(usize, Rank)` directly into those scalar parameters.
+  Generic callers (`item.index(...i)`) unpack `FixedArray(usize, Rank)` directly into those scalar parameters.
 - **Parameters after the variadic one** are given by name (section 21's rule), so a variadic parameter need not be last. The variadic one takes
   every positional argument left over, and what follows it is named or takes its default:
   ```text
@@ -3140,12 +3167,12 @@ for.parallel i in 0..n, j in 0..m { }        // independent iterations
 - **Labels**, as decided in section 31: `outer@ for ... { break@outer }`, `continue@outer`, `break@outer v`.
 - **`#for`** runs at compile time over a tuple, a pack (section 34) or a comptime array (`#for f in T.Info.members`), one copy of the body per
   element, each checked with its own type: `#` for the reason it is on `#if` and `#match`.
-- **Desugaring.** `for x in xs { body }` is
+- **Desugaring.** `for x in xs { body }` resolves `xs` through unified mode-polymorphic `Iterable($mode: Access = .in)` (`iter :: fn(mode self) -> Self.Iter`), `Shaped + Index` (counted loops over `0..shape[k]`, with `for &x in xs` / `for inout x in xs` using `Index(.inout)`), or directly as an `Iterator`:
   ```text
-  it := xs.iter()                                   // `inout x`: iterMut(); `move x`: intoIter()
+  it := xs.iter()                                   // unified `Iterable`: `.in` for `for x`, `.inout` for `for &x`/`for inout x`, `.move` for `for move x`
   for { match it.next() { .some(x) => body, .none => break } }
   ```
-  `next` returns `Option(in T)`, `Option(inout T)` or `Option(T)`, so the binder's mode picks the method. A product nests the loops.
+  A product nests the loops.
 
 ### Tensors
 

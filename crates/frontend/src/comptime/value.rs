@@ -22,7 +22,7 @@ pub struct ConstArena {
     pub relocs: Box<[(u32, u32)]>,
 }
 
-/// A compile-time pointer value: either null or an offset into a relocatable [`ConstArena`].
+/// A compile-time pointer value: null, arena offset, lowered static symbol, or comptime-only value ref.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum CtPtr {
     Null,
@@ -30,6 +30,13 @@ pub enum CtPtr {
         arena: Arc<ConstArena>,
         offset: u32,
     },
+    /// Static global symbol emitted during lowering (`@ti$...`, `@tid$...`, `@drop$...`).
+    Symbol {
+        name: Arc<str>,
+        offset: i64,
+    },
+    /// Compile-time pointer to an immutable folded value (e.g. `T.Info.detail` for `#match d.*` / `#for`).
+    Value(Arc<CtValue>),
 }
 
 /// One navigation step in a field/tuple [`CtKeyPath`].

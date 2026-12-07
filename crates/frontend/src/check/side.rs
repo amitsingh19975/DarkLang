@@ -87,12 +87,34 @@ impl PackedRes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Iteration {
     /// `next(inout self) -> Option(E)` until `.none`, on `iter(self)`'s iterator or the value itself.
-    Next { iter: Option<EntityId>, next: EntityId },
-    /// 1D counted loop: `len(self)` and `index`/`at`/`indexMut(self, i)` over `0..len`.
-    Indexed { iter: Option<EntityId>, len: EntityId, at: EntityId, by_ref: bool },
-    /// Rank-N counted loop: `shape(self) -> FixedArray(usize, R)` and `index`/`at`/`indexMut(self, ...[R] i)`
+    Next {
+        iter: Option<EntityId>,
+        iter_mode_binder: Option<u16>,
+        iter_access: u8,
+        next: EntityId,
+    },
+    /// 1D counted loop: `len(self)` and `index`/`at(self, i)` over `0..len`.
+    Indexed {
+        iter: Option<EntityId>,
+        iter_mode_binder: Option<u16>,
+        iter_access: u8,
+        len: EntityId,
+        at: EntityId,
+        at_mode_binder: Option<u16>,
+        by_ref: bool,
+    },
+    /// Rank-N counted loop: `shape(self) -> FixedArray(usize, R)` and `index`/`at(self, ...[R] i)`
     /// over `0..shape[0] × ... × 0..shape[R - 1]`.
-    IndexedNd { iter: Option<EntityId>, shape: EntityId, at: EntityId, rank: u32, by_ref: bool },
+    IndexedNd {
+        iter: Option<EntityId>,
+        iter_mode_binder: Option<u16>,
+        iter_access: u8,
+        shape: EntityId,
+        at: EntityId,
+        at_mode_binder: Option<u16>,
+        rank: u32,
+        by_ref: bool,
+    },
 }
 
 /// Resolved dynamic-dispatch operation at a CST node (`Dyn`, `FromDyn`, `DynDispatch`, section 20).
@@ -120,14 +142,58 @@ pub enum DynInfo {
     },
 }
 
-/// Resolved implicit `View(Target)` / `ViewMut(Target)` coercion recorded by the checker for desugaring.
+/// How a mode-polymorphic call binds its `$m` mode binder (`MODE_BINDERS + slot`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ViewCoerce {
-    /// Concrete `asView` or `asViewMut` witness entity to call on the source place/value.
-    pub method: EntityId,
-    /// Target view type (`Target`, e.g. `Slice(i32)` or `str`).
+pub enum ModeSource {
+    /// Concrete `Access` variant (`0 = .in`, `1 = .inout`, `2 = .move`).
+    Const(u8),
+    /// Forwarded from an enclosing mode-polymorphic function's binder (`MODE_BINDERS + caller_slot`).
+    Caller(u16),
+}
+
+/// How a deref step projects or consumes its operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DerefUseMode {
+    /// Read-only projection (`Deref.deref` / `UnsafeDeref.deref`, or raw `Type::Ptr` load/addr).
+    Read,
+    /// Mutable place projection (`DerefMut.derefMut` / `UnsafeDerefMut.derefMut`, or raw `Type::Ptr` addr).
+    Mut,
+    /// Owning move-out (`DerefMove.derefMove`).
+    Move,
+}
+
+/// One step in a resolved dereference chain (`.*`, field/method/index auto-deref, or safe call-site deref coercion).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DerefAction {
+    /// Concrete `deref` witness function, or `None` for the internal raw `Type::Ptr`.
+    pub method: Option<EntityId>,
+    /// Synthetic `MODE_BINDERS + slot` index when `method` is mode-polymorphic (`$m`), else `None`.
+    pub mode_binder: Option<u16>,
+    /// Type produced by this dereference step (`Self.Target`).
     pub target_ty: TypeId,
-    /// True when coercing for an `inout` parameter via `ViewMut.asViewMut`.
+    /// Whether this step borrows read-only, borrows mutably, or moves out.
+    pub mode: DerefUseMode,
+}
+
+/// Resolved chain of 1+ dereference steps recorded on a CST node (`K::Postfix .*`, `K::Member`, `K::Call`, `K::Index`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DerefPlan {
+    pub steps: smallvec::SmallVec<[DerefAction; 2]>,
+}
+
+/// Resolved implicit coercion (safe `Deref` chain, optional `View`, or both)
+/// recorded by the checker on a coerced expression/argument node for desugaring.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewCoerce {
+    /// Leading safe `Deref` steps before the optional view call (empty for pure `View`).
+    pub deref_steps: smallvec::SmallVec<[DerefAction; 2]>,
+    /// Concrete `asView` witness entity (`None` for pure safe `Deref` coercion).
+    pub method: Option<EntityId>,
+    /// Synthetic `MODE_BINDERS + slot` index when `method` is mode-polymorphic (`$m`), else `None`.
+    pub method_mode_binder: Option<u16>,
+    /// Target type after all deref + optional view steps.
+    pub target_ty: TypeId,
+    /// True when coercing for an `inout` parameter via `Deref(.inout)` / `View(_, .inout)`.
     pub mutable: bool,
 }
 
@@ -286,9 +352,15 @@ pub struct Side {
     /// Resolved dynamic-dispatch coercions, virtual method calls, and virtual field reads.
     pub dyn_ops: Vec<(NodeId, DynInfo)>,
     dyn_ops_sorted: bool,
-    /// Resolved implicit `View` / `ViewMut` coercions.
+    /// Resolved implicit `View` / `ViewMut` (and safe `Deref` / `DerefMut`) coercions.
     pub view_coerces: Vec<(NodeId, ViewCoerce)>,
     view_coerces_sorted: bool,
+    /// Resolved dereference chains (`p.*`, `p.field`, `p.method()`, `p[i]`).
+    pub deref_plans: Vec<(NodeId, DerefPlan)>,
+    deref_plans_sorted: bool,
+    /// Resolved compile-time mode binder `(MODE_BINDERS + slot, ModeSource)` for mode-polymorphic calls.
+    pub call_modes: Vec<(NodeId, (u16, ModeSource))>,
+    call_modes_sorted: bool,
     /// Resolved variadic call metadata (`...xs: T`, `...[N] xs: T`, `...[$N] xs: T`).
     pub variadic_calls: Vec<(NodeId, VariadicCall)>,
     variadic_calls_sorted: bool,
@@ -345,6 +417,10 @@ impl Side {
             dyn_ops_sorted: true,
             view_coerces: Vec::new(),
             view_coerces_sorted: true,
+            deref_plans: Vec::new(),
+            deref_plans_sorted: true,
+            call_modes: Vec::new(),
+            call_modes_sorted: true,
             variadic_calls: Vec::new(),
             variadic_calls_sorted: true,
             expansions: Vec::new(),
@@ -379,6 +455,10 @@ impl Side {
         self.dyn_ops_sorted = true;
         self.view_coerces.clear();
         self.view_coerces_sorted = true;
+        self.deref_plans.clear();
+        self.deref_plans_sorted = true;
+        self.call_modes.clear();
+        self.call_modes_sorted = true;
         self.variadic_calls.clear();
         self.variadic_calls_sorted = true;
         self.expansions.clear();
@@ -523,6 +603,76 @@ impl Side {
         }
     }
 
+    /// Records or updates a resolved dereference chain for CST node `n`.
+    #[inline]
+    pub(crate) fn set_deref_plan(&mut self, n: NodeId, plan: DerefPlan) {
+        if let Some(last) = self.deref_plans.last_mut() {
+            if last.0 == n {
+                last.1 = plan;
+                return;
+            }
+            if last.0 > n {
+                if self.deref_plans_sorted {
+                    if let Ok(i) = self.deref_plans.binary_search_by_key(&n, |&(k, _)| k) {
+                        self.deref_plans[i].1 = plan;
+                        return;
+                    }
+                } else if let Some((_, existing)) = self.deref_plans.iter_mut().rev().find(|(k, _)| *k == n) {
+                    *existing = plan;
+                    return;
+                }
+                self.deref_plans_sorted = false;
+            }
+        }
+        self.deref_plans.push((n, plan));
+    }
+
+    /// Appends a batch of `(NodeId, DerefPlan)` entries from a completed body.
+    #[inline]
+    pub(crate) fn extend_deref_plans(&mut self, items: impl IntoIterator<Item = (NodeId, DerefPlan)>) {
+        if self.deref_plans.is_empty() {
+            self.deref_plans.reserve(8);
+        }
+        for (k, v) in items {
+            self.set_deref_plan(k, v);
+        }
+    }
+
+    /// Records or updates a resolved mode binding `(binder_idx, ModeSource)` for a mode-polymorphic call at `n`.
+    #[inline]
+    pub(crate) fn set_call_mode(&mut self, n: NodeId, cm: (u16, ModeSource)) {
+        if let Some(last) = self.call_modes.last_mut() {
+            if last.0 == n {
+                last.1 = cm;
+                return;
+            }
+            if last.0 > n {
+                if self.call_modes_sorted {
+                    if let Ok(i) = self.call_modes.binary_search_by_key(&n, |&(k, _)| k) {
+                        self.call_modes[i].1 = cm;
+                        return;
+                    }
+                } else if let Some((_, existing)) = self.call_modes.iter_mut().rev().find(|(k, _)| *k == n) {
+                    *existing = cm;
+                    return;
+                }
+                self.call_modes_sorted = false;
+            }
+        }
+        self.call_modes.push((n, cm));
+    }
+
+    /// Appends a batch of `(NodeId, (u16, ModeSource))` call-mode entries from a completed body.
+    #[inline]
+    pub(crate) fn extend_call_modes(&mut self, items: impl IntoIterator<Item = (NodeId, (u16, ModeSource))>) {
+        if self.call_modes.is_empty() {
+            self.call_modes.reserve(8);
+        }
+        for (k, v) in items {
+            self.set_call_mode(k, v);
+        }
+    }
+
     /// Records resolved variadic call metadata for CST node `n`.
     #[inline]
     pub(crate) fn set_variadic_call(&mut self, n: NodeId, info: VariadicCall) {
@@ -611,6 +761,14 @@ impl Side {
         if !self.view_coerces.is_empty() {
             dst.extend_view_coerces(self.view_coerces.drain(..));
             self.view_coerces_sorted = true;
+        }
+        if !self.deref_plans.is_empty() {
+            dst.extend_deref_plans(self.deref_plans.drain(..));
+            self.deref_plans_sorted = true;
+        }
+        if !self.call_modes.is_empty() {
+            dst.extend_call_modes(self.call_modes.drain(..));
+            self.call_modes_sorted = true;
         }
         if !self.variadic_calls.is_empty() {
             dst.extend_variadic_calls(self.variadic_calls.drain(..));
@@ -860,7 +1018,7 @@ impl Side {
         }
     }
 
-    /// The resolved implicit `View` / `ViewMut` coercion at CST node `n`, if any.
+    /// The resolved implicit `View` / `ViewMut` / safe `Deref` coercion at CST node `n`, if any.
     #[inline]
     pub fn view_coerce(&self, n: NodeId) -> Option<&ViewCoerce> {
         if self.view_coerces.is_empty() {
@@ -873,6 +1031,38 @@ impl Side {
                 .map(|i| &self.view_coerces[i].1)
         } else {
             self.view_coerces.iter().rev().find(|(k, _)| *k == n).map(|(_, v)| v)
+        }
+    }
+
+    /// The resolved dereference chain at CST node `n`, if any.
+    #[inline]
+    pub fn deref_plan(&self, n: NodeId) -> Option<&DerefPlan> {
+        if self.deref_plans.is_empty() {
+            return None;
+        }
+        if self.deref_plans_sorted {
+            self.deref_plans
+                .binary_search_by_key(&n, |&(k, _)| k)
+                .ok()
+                .map(|i| &self.deref_plans[i].1)
+        } else {
+            self.deref_plans.iter().rev().find(|(k, _)| *k == n).map(|(_, v)| v)
+        }
+    }
+
+    /// The resolved `(binder_idx, access)` mode binding for a mode-polymorphic call at `n`, if any.
+    #[inline]
+    pub fn call_mode(&self, n: NodeId) -> Option<(u16, ModeSource)> {
+        if self.call_modes.is_empty() {
+            return None;
+        }
+        if self.call_modes_sorted {
+            self.call_modes
+                .binary_search_by_key(&n, |&(k, _)| k)
+                .ok()
+                .map(|i| self.call_modes[i].1)
+        } else {
+            self.call_modes.iter().rev().find(|(k, _)| *k == n).map(|&(_, v)| v)
         }
     }
 

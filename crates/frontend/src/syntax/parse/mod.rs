@@ -81,6 +81,7 @@ pub struct Words {
     pub(super) export: IdentifierId,
     pub(super) ident: IdentifierId,
     pub(super) wildcard: IdentifierId,
+    pub(super) self_: IdentifierId,
     // operator spellings the grammar checks itself (an operator token's payload is its spelling's id)
     pub(super) bar: IdentifierId,
     pub(super) bar_bar: IdentifierId,
@@ -133,6 +134,7 @@ impl Words {
             export: w("export"),
             ident: w("ident"),
             wildcard: w("_"),
+            self_: w("self"),
             bar: w("|"),
             bar_bar: w("||"),
             dot_dot: w(".."),

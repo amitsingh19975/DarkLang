@@ -24,6 +24,7 @@ const CORE_FILES: &[&str] = &[
     "simd.dk",
     "ops.dk",
     "index.dk",
+    "deref.dk",
     "ptr.dk",
     "mem.dk",
     "array.dk",
@@ -847,11 +848,7 @@ Mat2 :: struct {
 }
 
 extend Mat2: Index {
-    index :: fn(in self, r: usize, c: usize) -> in i64 = self.data[r * 2 + c]
-}
-
-extend Mat2: IndexMut {
-    indexMut :: fn(inout self, r: usize, c: usize) -> inout i64 = self.data[r * 2 + c]
+    index :: fn($m self, r: usize, c: usize) -> m i64 where m != .move = self.data[r * 2 + c]
 }
 
 main :: fn() -> i64 {
@@ -869,7 +866,7 @@ main :: fn() -> i64 {
     let res = run(src, &[]).expect("runs");
     assert_eq!(res, Value::Int(3 + 20 + 30 + 15));
 
-    // Mutating contexts (`m[r, c] = v`, `m[r, c] += 1`, `&m[r, c]`) select `IndexMut`'s `[]` cleanly
+    // Mutating contexts (`m[r, c] = v`, `m[r, c] += 1`, `&m[r, c]`) select `Index(.inout)`'s `[]` cleanly
     let r = check_report(
         r#"
 use core.index
@@ -879,11 +876,7 @@ Mat2 :: struct {
 }
 
 extend Mat2: Index {
-    index :: fn(in self, r: usize, c: usize) -> in i64 = self.data[r * 2 + c]
-}
-
-extend Mat2: IndexMut {
-    indexMut :: fn(inout self, r: usize, c: usize) -> inout i64 = self.data[r * 2 + c]
+    index :: fn($m self, r: usize, c: usize) -> m i64 where m != .move = self.data[r * 2 + c]
 }
 
 bump :: fn(x: inout i64) { x = x + 1 }
@@ -896,7 +889,7 @@ checkMut :: fn() {
 }
 "#,
     );
-    assert!(r.is_empty(), "expected IndexMut mutating subscripts to check cleanly:\n{r}");
+    assert!(r.is_empty(), "expected Index(.inout) mutating subscripts to check cleanly:\n{r}");
 
     // Read-only `Index` type cannot be assigned through `[]`
     let r = check_report(

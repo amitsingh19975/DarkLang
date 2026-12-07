@@ -13,7 +13,7 @@ use crate::types::header::Header;
 use crate::types::ty::Type;
 
 /// How many pointers auto-deref looks through (section 27).
-const DEREF_STEPS: usize = 8;
+pub(super) const DEREF_STEPS: usize = 8;
 
 impl<'a> Checker<'a> {
     // MARK: Tuples
@@ -525,15 +525,8 @@ impl<'a> Checker<'a> {
             };
             return self.problem(indices[0], Problem::IndexOutOfBounds { index: k, len }.help(help));
         }
-        let elem = match (self.s.types.get(ty), self.pointee(ty)) {
-            (Type::Array { elem, .. } | Type::MemRef { elem }, _) => Some(*elem),
-            (_, Some(pointee)) => {
-                if !self.in_unsafe(n) {
-                    let help = "`p[i]` reads memory the compiler can't check";
-                    return self.needs_unsafe(n, "indexing a pointer", help);
-                }
-                Some(pointee)
-            }
+        let elem = match self.s.types.get(ty) {
+            Type::Array { elem, .. } | Type::MemRef { elem } => Some(*elem),
             _ => None,
         };
         if let Some(elem) = elem {
@@ -552,41 +545,112 @@ impl<'a> Checker<'a> {
         }
         // `[]`'s overloads: the receiver type's extensions' members, the module's functions, and its type's module's
         let sub = self.s.common.subscript;
-        let overloads = self.overloads_of(sub, &[ty])?;
-        if overloads.is_empty() {
+        let is_mut_ctx = self.is_mut_index_context(n);
+        let mut idx_vals = SmallVec::<[(NodeId, Val); 2]>::new();
+        for &i in &indices {
+            idx_vals.push((i, self.arg_value(i)?));
+        }
+        let pick_overloads = |this: &mut Self, ops: &[super::Method]| -> Result<SmallVec<[super::Method; 4]>, Visit> {
+            let mut read_ops = SmallVec::<[super::Method; 4]>::new();
+            let mut mut_ops = SmallVec::<[super::Method; 4]>::new();
+            for m in ops.iter().cloned() {
+                let is_mut = matches!(
+                    this.header(m.f)?,
+                    Header::Function(h)
+                        if h.result_mode == crate::types::header::Mode::Inout
+                            || h.params.first().is_some_and(|p| p.mode == crate::types::header::Mode::Inout)
+                );
+                if is_mut {
+                    mut_ops.push(m);
+                } else {
+                    read_ops.push(m);
+                }
+            }
+            if !read_ops.is_empty() && !mut_ops.is_empty() {
+                Ok(if is_mut_ctx { mut_ops } else { read_ops })
+            } else {
+                Ok(ops.iter().cloned().collect())
+            }
+        };
+
+        let direct_overloads = self.overloads_of(sub, &[ty])?;
+        let direct_chosen = pick_overloads(self, &direct_overloads)?;
+        let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
+        vals.push((base, Val::Typed(ty)));
+        vals.extend(idx_vals.iter().copied());
+        let direct_fits = !direct_chosen.is_empty() && self.any_method_fits_vals(n, &direct_chosen, &vals)?;
+
+        if direct_fits {
+            return self.resolve_methods(n, CalleeDesc::Op(sub), &direct_chosen, &vals);
+        }
+
+        // Auto-deref through `Deref` / `UnsafeDeref` (or `DerefMut` / `UnsafeDerefMut` in mutating index context)
+        // so `b[i]` works on smart pointers like `Box(Vec(T))` and `Ptr(FixedArray(T, N))`.
+        if self.deref_step(ty)?.is_some() {
+            let mut cur = ty;
+            let mut deref_steps = SmallVec::<[super::side::DerefAction; 2]>::new();
+            for _ in 0..DEREF_STEPS {
+                let Some(step) = self.deref_step(cur)? else { break };
+                if is_mut_ctx {
+                    if !step.can_mut {
+                        let name = self.ty_name(cur);
+                        let help = format!("`{name}` only supports read-only `Deref`, not `.inout` mutable deref");
+                        return self.problem(n, Problem::NotAssignable(self.text(n)).help(help));
+                    }
+                    if step.is_unsafe && !self.in_unsafe(n) {
+                        let help = "mutating through an `@unsafe` `Deref` type requires `unsafe`";
+                        return self.needs_unsafe(n, "mutating through an unsafe dereference", help);
+                    }
+                    deref_steps.push(super::side::DerefAction {
+                        method: step.deref_method,
+                        mode_binder: step.mode_binder,
+                        target_ty: step.target,
+                        mode: super::side::DerefUseMode::Mut,
+                    });
+                } else {
+                    if step.is_unsafe && !self.in_unsafe(n) {
+                        let help = "indexing through an `@unsafe` `Deref` type requires `unsafe`";
+                        return self.needs_unsafe(n, "indexing through an unsafe dereference", help);
+                    }
+                    deref_steps.push(super::side::DerefAction {
+                        method: step.deref_method,
+                        mode_binder: step.mode_binder,
+                        target_ty: step.target,
+                        mode: super::side::DerefUseMode::Read,
+                    });
+                }
+                cur = step.target;
+                if matches!(self.s.types.get(cur), Type::Array { .. } | Type::MemRef { .. }) {
+                    let elem = match self.s.types.get(cur) {
+                        Type::Array { elem, .. } | Type::MemRef { elem } => *elem,
+                        _ => unreachable!(),
+                    };
+                    if indices.len() != 1 {
+                        let help = "one index: `a[i]`";
+                        return self.problem(n, Problem::Arguments(format!("1 index, not {}", indices.len())).help(help));
+                    }
+                    self.integer_index(indices[0])?;
+                    self.side.set_deref_plan(n, super::side::DerefPlan { steps: deref_steps });
+                    return Ok(elem);
+                }
+                let next_overloads = self.overloads_of(sub, &[cur])?;
+                let next_chosen = pick_overloads(self, &next_overloads)?;
+                let mut next_vals = SmallVec::<[(NodeId, Val); 4]>::new();
+                next_vals.push((base, Val::Typed(cur)));
+                next_vals.extend(idx_vals.iter().copied());
+                if !next_chosen.is_empty() && self.any_method_fits_vals(n, &next_chosen, &next_vals)? {
+                    self.side.set_deref_plan(n, super::side::DerefPlan { steps: deref_steps });
+                    return self.resolve_methods(n, CalleeDesc::Op(sub), &next_chosen, &next_vals);
+                }
+            }
+        }
+
+        if direct_chosen.is_empty() {
             let name = self.ty_name(ty);
             let help = "a type is indexed by an overload of `[]`, in its `extend`:\n    [] :: fn.op.subscript(self, i: usize) -> T { ... }";
             return self.problem(base, Problem::NotIndexable(name).help(help));
         }
-        // When both read (`in`/`Default`) and mutating (`inout`) `[]` overloads are in scope (e.g. `core.index`'s
-        // `Index` vs `IndexMut`), choose by context so `m[i]` reads via `Index` and `m[i] = v` / `&m[i]` writes via `IndexMut`.
-        let mut read_ops = SmallVec::<[super::Method; 4]>::new();
-        let mut mut_ops = SmallVec::<[super::Method; 4]>::new();
-        for m in overloads.iter().cloned() {
-            let is_mut = matches!(
-                self.header(m.f)?,
-                Header::Function(h)
-                    if h.result_mode == crate::types::header::Mode::Inout
-                        || h.params.first().is_some_and(|p| p.mode == crate::types::header::Mode::Inout)
-            );
-            if is_mut {
-                mut_ops.push(m);
-            } else {
-                read_ops.push(m);
-            }
-        }
-        let is_mut_ctx = !read_ops.is_empty() && !mut_ops.is_empty() && self.is_mut_index_context(n);
-        let chosen: &[super::Method] = if !read_ops.is_empty() && !mut_ops.is_empty() {
-            if is_mut_ctx { &mut_ops } else { &read_ops }
-        } else {
-            &overloads
-        };
-        let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
-        vals.push((base, Val::Typed(ty)));
-        for &i in &indices {
-            vals.push((i, self.arg_value(i)?));
-        }
-        self.resolve_methods(n, CalleeDesc::Op(sub), chosen, &vals)
+        self.resolve_methods(n, CalleeDesc::Op(sub), &direct_chosen, &vals)
     }
 
     /// Whether subscript node `n` appears in a mutating place position (`a[i] = v`, `a[i].x = v`, `a[i] += v`, `&a[i]`, `inout a[i]`).
@@ -650,17 +714,39 @@ impl<'a> Checker<'a> {
         }
     }
 
-    // MARK: Pointers
+    // MARK: Deref (`core.deref.Deref`)
 
-    /// What a pointer points to: the library's `Ptr(T)`, or the storage it holds.
-    pub(super) fn pointee(&self, ty: TypeId) -> Option<TypeId> {
-        match self.s.types.get(ty) {
-            Type::Ptr { pointee } => Some(*pointee),
-            Type::Nominal { entity, args } if Some(*entity) == self.s.well_known.ptr => match &args[..] {
-                [CtValue::Type(t)] => Some(*t),
-                _ => None,
-            },
-            _ => None,
+    /// Resolves single-step place indirection for `ty` via `core.deref.Deref` (or raw `Type::Ptr`, or generic bounds).
+    pub(super) fn deref_step(&mut self, ty: TypeId) -> Result<Option<crate::types::traits::DerefStep>, Visit> {
+        if let Type::Param { .. } = self.s.types.get(ty) {
+            let Some((can_mut, can_move, is_unsafe)) = self.deref_fact(ty)? else {
+                return Ok(None);
+            };
+            return Ok(Some(crate::types::traits::DerefStep {
+                target: self.s.types.deferred(),
+                deref_method: None,
+                mode_binder: None,
+                can_mut,
+                can_move,
+                is_unsafe,
+                mut_requires_inout_self: true,
+                is_raw_ptr: false,
+            }));
+        }
+        let res = {
+            let mut folder = crate::comptime::fold::Folder::with_caches(self.s, self.stages, self.caches);
+            crate::types::traits::deref_step_of(&mut folder, self.walk.file, ty)
+        };
+        match res {
+            Ok(Some(step)) => {
+                if let Some(m) = step.deref_method {
+                    self.header(m)?;
+                }
+                Ok(Some(step))
+            }
+            Ok(None) => Ok(None),
+            Err(crate::comptime::fold::Stop::Wait(k)) => Err(Visit::Wait(k)),
+            Err(_) => Ok(None),
         }
     }
 
@@ -678,7 +764,68 @@ impl<'a> Checker<'a> {
         self.problem(n, Problem::NeedsUnsafe(what).help(help).fixed(fix))
     }
 
-    /// `p.*`: what the pointer points to, in `unsafe`. Another postfix operator isn't checked yet.
+    /// True when `p.*` at `n` is in an explicit or implicit owning move-out position (not borrowed or mutated).
+    fn is_deref_move_context(&mut self, mut n: NodeId, target_ty: TypeId) -> (bool, bool) {
+        let t = self.tree;
+        let c = &self.s.common;
+        while let Some(p) = self.parent(n) {
+            if t.kind(p) == K::Paren {
+                n = p;
+                continue;
+            }
+            if t.kind(p) == K::WithMode {
+                let is_move = t.token(p).is_some_and(|at| self.tokens.get_identifier(at) == c.move_);
+                return (is_move, is_move);
+            }
+            let non_copy = target_ty != self.s.types.deferred()
+                && !crate::types::header::is_copy(self.s, target_ty);
+            if !non_copy {
+                return (false, false);
+            }
+            let implicit_move = match t.kind(p) {
+                K::Var => t.child(p, 3) == n,
+                K::Return | K::ExprBody => {
+                    !matches!(self.header.result_mode, crate::types::header::Mode::In | crate::types::header::Mode::Inout)
+                }
+                K::Assign => t.child(p, 1) == n,
+                K::FieldInit => t.child(p, 1) == n,
+                K::Tuple | K::Array => true,
+                _ => false,
+            };
+            return (implicit_move, false);
+        }
+        (false, false)
+    }
+
+    /// True when expression `n` is in the returned value position of the current function
+    /// (walking through parentheses, `unsafe { ... }`, and trailing block expressions).
+    pub(super) fn is_return_context(&mut self, mut n: NodeId) -> bool {
+        let t = self.tree;
+        while let Some(p) = self.parent(n) {
+            match t.kind(p) {
+                K::Paren | K::Unsafe => n = p,
+                K::Return | K::ExprBody => return true,
+                K::Block => {
+                    if t.nodes(p).last() == Some(n) {
+                        n = p;
+                    } else {
+                        return false;
+                    }
+                }
+                K::Fn => return t.child(p, 4) == n,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// True when expression `n` is in the returned value position of an `-> inout T` function
+    /// (e.g. `self.ptr.*`, `item.index(...i)`, or `self.buf.getUnchecked(i)` inside `-> inout T`).
+    pub(super) fn is_mut_return_context(&mut self, n: NodeId) -> bool {
+        self.header.result_mode == crate::types::header::Mode::Inout && self.is_return_context(n)
+    }
+
+    /// `p.*`: dereferences any type implementing `Deref` (handling `.in`, `.inout`, and `.move`).
     pub(super) fn postfix(&mut self, n: NodeId) -> Visit {
         match self.postfix_type(n) {
             Ok(t) => Visit::Done(t),
@@ -698,40 +845,120 @@ impl<'a> Checker<'a> {
             Val::Typed(ty) => ty,
             v @ Val::DeferredCall(_) => self.settle(operand, v)?,
             _ => {
-                let help = "`.*` reads what a `Ptr(T)` points to";
+                let help = "`.*` dereferences a type implementing `Deref`";
                 return self.problem(operand, Problem::NotAPointer("a literal".into()).help(help));
             }
         };
-        match self.pointee(ty) {
-            Some(pointee) => {
-                if !self.in_unsafe(n) {
-                    let help = "a dereference reads memory the compiler can't check";
+        if ty == self.s.types.error() {
+            return Err(Visit::Error);
+        }
+        if ty == self.s.types.deferred() {
+            return Ok(self.s.types.deferred());
+        }
+        match self.deref_step(ty)? {
+            Some(step) => {
+                if self.is_mut_return_context(n) {
+                    if step.is_unsafe && !self.in_unsafe(n) {
+                        let help = "a dereference through an `@unsafe` `Deref` type reads memory the compiler can't check";
+                        return self.needs_unsafe(n, "a dereference", help);
+                    }
+                    if !step.can_mut {
+                        let name = self.ty_name(ty);
+                        return self.problem(
+                            n,
+                            Problem::NotAssignable(self.text(n))
+                                .help(format!("`{name}` only supports read-only `Deref`, not `.inout` mutable deref")),
+                        );
+                    }
+                    self.side.set_deref_plan(
+                        n,
+                        super::side::DerefPlan {
+                            steps: smallvec::smallvec![super::side::DerefAction {
+                                method: step.deref_method,
+                                mode_binder: step.mode_binder,
+                                target_ty: step.target,
+                                mode: super::side::DerefUseMode::Mut,
+                            }],
+                        },
+                    );
+                    return Ok(step.target);
+                }
+                let (want_move, explicit_move) = self.is_deref_move_context(n, step.target);
+                if want_move && step.can_move {
+                    if step.is_unsafe && !self.in_unsafe(n) {
+                        let help = "moving out of an `@unsafe` `Deref` type requires `unsafe`";
+                        return self.needs_unsafe(n, "a dereference", help);
+                    }
+                    self.side.set_deref_plan(
+                        n,
+                        super::side::DerefPlan {
+                            steps: smallvec::smallvec![super::side::DerefAction {
+                                method: step.deref_method,
+                                mode_binder: step.mode_binder,
+                                target_ty: step.target,
+                                mode: super::side::DerefUseMode::Move,
+                            }],
+                        },
+                    );
+                    return Ok(step.target);
+                }
+                if explicit_move && !step.can_move {
+                    let name = self.ty_name(ty);
+                    return self.problem(
+                        n,
+                        Problem::BadArgMode(format!("cannot move out of `{name}` via `.*`"))
+                            .help(format!("allow `.move` in `{name}`'s `Deref.deref` (`fn($m self) -> m T`) to move its owned value out")),
+                    );
+                }
+                if step.is_unsafe && !self.in_unsafe(n) {
+                    let help = "a dereference through an `@unsafe` `Deref` type reads memory the compiler can't check";
                     return self.needs_unsafe(n, "a dereference", help);
                 }
-                Ok(pointee)
+                self.side.set_deref_plan(
+                    n,
+                    super::side::DerefPlan {
+                        steps: smallvec::smallvec![super::side::DerefAction {
+                            method: step.deref_method,
+                            mode_binder: step.mode_binder,
+                            target_ty: step.target,
+                            mode: super::side::DerefUseMode::Read,
+                        }],
+                    },
+                );
+                Ok(step.target)
             }
-            None if ty == self.s.types.error() => Err(Visit::Error),
             None => {
                 let name = self.ty_name(ty);
-                let help = "`.*` reads what a `Ptr(T)` points to; a value is read by its name";
+                let help = "`.*` requires `Deref`; a plain value is read by its name";
                 self.problem(operand, Problem::NotAPointer(name).help(help))
             }
         }
     }
 
-    /// What a member access or a method call reaches through pointers (section 27): the pointee, up to 8 steps, only
-    /// in `unsafe`. `ty` itself when it is no pointer.
-    pub(super) fn auto_deref(&mut self, n: NodeId, mut ty: TypeId) -> Result<TypeId, Visit> {
+    /// Walks up to `DEREF_STEPS` read-only `Deref` steps, checking `unsafe` as needed.
+    pub(super) fn auto_deref_read(
+        &mut self,
+        n: NodeId,
+        mut ty: TypeId,
+    ) -> Result<(TypeId, super::side::DerefPlan), Visit> {
+        let mut steps = SmallVec::<[super::side::DerefAction; 2]>::new();
         for _ in 0..DEREF_STEPS {
-            let Some(pointee) = self.pointee(ty) else { return Ok(ty) };
-            if !self.in_unsafe(n) {
-                let help = "`p.x` reads through the pointer, which the compiler can't check";
+            let Some(step) = self.deref_step(ty)? else { break };
+            if step.is_unsafe && !self.in_unsafe(n) {
+                let help = "reading through an `@unsafe` `Deref` type accesses memory the compiler can't check";
                 return self.needs_unsafe(n, "reading through a pointer", help);
             }
-            ty = pointee;
+            steps.push(super::side::DerefAction {
+                method: step.deref_method,
+                mode_binder: step.mode_binder,
+                target_ty: step.target,
+                mode: super::side::DerefUseMode::Read,
+            });
+            ty = step.target;
         }
-        Ok(ty)
+        Ok((ty, super::side::DerefPlan { steps }))
     }
+
 
     // MARK: Strings
 

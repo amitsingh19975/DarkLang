@@ -36,18 +36,20 @@ BoolLiteralType :: bool
 !  :: @operator(.prefix, name = \"logical not\")
 && :: @operator(.infix, group = .logicalAnd, lazy = .rhs, name = \"logical and\")
 
-IntSpec :: struct { @compiler(Spec.signed) signed: bool, @compiler(Spec.bits) bits: usize, @compiler(Spec.lanes) lanes: usize }
-intSpec :: fn(T: type) -> IntSpec = builtin.integer.spec(T)
+TypeFlags :: struct { signed: bool, scalable: bool }
+TypeInfo :: struct { bits: usize, lanes: usize, flags: TypeFlags }
+@compiler(Type.info)
+typeInfo :: fn($T: type) -> in TypeInfo
 Integer :: fn(T: type) -> bool = builtin.integer.is(T)
-Signed :: fn(T: type) -> bool = Integer(T) && intSpec(T).signed
-Unsigned :: fn(T: type) -> bool = Integer(T) && !intSpec(T).signed
+Signed :: fn(T: type) -> bool = Integer(T) && T.Info.flags.signed
+Unsigned :: fn(T: type) -> bool = Integer(T) && !T.Info.flags.signed
 Base :: fn(T: type) -> type = builtin.integer.base(T)
 
 + :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) = a
 + :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) = a
 - :: fn.op.prefix(a: some Signed) -> Base(a.Type) = a
-== :: fn.op(a: some Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 = true
-> :: fn.op(a: some Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 = true
+== :: fn.op(a: some Integer, b: Base(a.Type)) -> bool where a.Type.Info.lanes == 1 = true
+> :: fn.op(a: some Integer, b: Base(a.Type)) -> bool where a.Type.Info.lanes == 1 = true
 ! :: fn.op.prefix(a: bool) -> bool = a
 && :: fn.op(a: bool, b: bool) -> bool = a
 
@@ -67,9 +69,24 @@ FixedArray :: struct($T: type, $N: usize) { raw: builtin.array.make(T, N) }
 extend FixedArray($T, $N) {
     [] :: fn.op.subscript(self, i: usize) -> T = self.raw[i]
 }
+@compiler(Access)
+@copy
+Access :: enum { in, inout, move }
+@compiler(Safety)
+@copy
+Safety :: enum { safe, unsafe }
+@explicit @compiler(Deref)
+Deref :: trait($mode: Access = .in, $safety: Safety = .safe) {
+    Target: type
+    @unsafe(safety == .unsafe)
+    deref :: fn(mode self) -> mode Self.Target
+}
 @compiler(Ptr)
 @repr(transparent)
 Ptr :: struct($T: type) { raw: builtin.ptr.make(T) }
+extend Ptr($T): Deref {
+    @unsafe deref :: fn(in self) -> _ T = self.raw.*
+}
 
 str :: struct { len: usize }
 @compiler(Literal.default.string)
@@ -840,10 +857,10 @@ fn unsafe_fn_body_is_an_unsafe_context_and_safe_callers_need_unsafe() {
     let (_, _, ok_report) = checked(&format!(
         "{DATA}
 @unsafe
-rawHelper :: fn(p: Ptr($T), n: usize) -> T = p[n]
+rawHelper :: fn(p: Ptr($T)) -> T = p.*
 
 @unsafe
-rawWrap :: fn(p: Ptr($T), n: usize) -> T = rawHelper(p, n)
+rawWrap :: fn(p: Ptr($T)) -> T = rawHelper(p)
 
 extend Ptr($T) {{
     @unsafe
@@ -854,14 +871,13 @@ extend Ptr($T) {{
 inspectPoint :: fn(p: Ptr(Point)) -> i32 {{
     a := p.*
     b := p.x
-    c := p[0]
-    d := rawWrap(p, 0)
+    d := rawWrap(p)
     e := p.rawRead()
-    return a.x + b + c.y + d.x + e.y
+    return a.x + b + d.x + e.y
 }}
 
 safeCaller :: fn(p: Ptr(Point)) -> i32 {{
-    return unsafe {{ inspectPoint(p) + rawWrap(p, 0).x + p.rawRead().y }}
+    return unsafe {{ inspectPoint(p) + rawWrap(p).x + p.rawRead().y }}
 }}
 "
     ));
@@ -870,7 +886,7 @@ safeCaller :: fn(p: Ptr(Point)) -> i32 {{
     let (_, _, err_report) = checked(&format!(
         "{DATA}
 @unsafe
-rawHelper :: fn(p: Ptr($T), n: usize) -> T = p[n]
+rawHelper :: fn(p: Ptr($T)) -> T = p.*
 
 @unsafe
 rawConcrete :: fn(p: Ptr(Point)) -> i32 = p.x
@@ -881,7 +897,7 @@ extend Ptr($T) {{
 }}
 
 safeBad :: fn(p: Ptr(Point)) -> i32 {{
-    a := rawHelper(p, 0).x
+    a := rawHelper(p).x
     b := rawConcrete(p)
     c := p.rawRead().y
     return a + b + c
@@ -1340,7 +1356,7 @@ Bark :: fn.trait(r: Requires($T)) {
     r.extends(Named)
 }
 Wide :: fn.trait(r: Requires($T)) {
-    r.require(intSpec(T).bits > 16, \"needs more than 16 bits\")
+    r.require(T.Info.bits > 16, \"needs more than 16 bits\")
 }
 extend W: Bark { }
 extend i8: Wide { }
@@ -2178,7 +2194,7 @@ badCalls :: fn() {
         ["E324", "E281", "E324", "E324", "E324", "E281", "E324", "E324", "E324", "E324", "E324", "E324", "E324"],
         "{report}"
     );
-    assert!(report.contains("ptrOf(x)"), "standalone &x should hint ptrOf(x):\n{report}");
+    assert!(report.contains("Ptr.of(x)"), "standalone &x should hint Ptr.of(x):\n{report}");
     assert!(
         report.contains("temporary binding (`&value`) is only allowed for `in` parameters"),
         "expected temporary-binding note on `&4` for inout/out:\n{report}"
@@ -2193,7 +2209,7 @@ badCalls :: fn() {
             && report.contains("remove `inout`")
             && report.contains("replace `&` with `move`")
             && report.contains("replace `inout` with `move`")
-            && report.contains("take a pointer with `ptrOf(a)`")
+            && report.contains("take a pointer with `Ptr.of(a)`")
             && report.contains("remove `&`"),
         "expected rich mode fix-its in diagnostic output:\n{report}"
     );

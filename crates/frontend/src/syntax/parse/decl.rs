@@ -36,6 +36,35 @@ impl Parser<'_> {
         inner
     }
 
+    /// Whether token `i` starts a target type immediately following a mode binder (`$m T`) or mode ref (`m T`).
+    /// Rejects `{`, glued `(`, and contextual keywords (`where`, `from`, `within`, `is`, `else`, `in`) so
+    /// normal return types like `-> Point { ... }`, `-> Vec(T)`, and `-> Point from(x)` are never misparsed.
+    fn starts_mode_target_type(&self, i: usize) -> bool {
+        if i >= self.end || self.newline_before(i) {
+            return false;
+        }
+        match self.kind_at(i) {
+            Tok::Identifier => {
+                let w = self.t.get_identifier(self.tok(i));
+                w != self.w.where_
+                    && w != self.w.from
+                    && w != self.w.within
+                    && w != self.w.is
+                    && w != self.w.else_
+                    && w != self.w.in_
+            }
+            Tok::RawIdentifier | Tok::LBracket | Tok::Dollar => true,
+            Tok::LParen => !self.glued(i),
+            Tok::Operator => {
+                self.glued(i + 1) && {
+                    let txt = self.t.get_token_text(self.tok(i));
+                    !txt.is_empty() && txt.bytes().all(|b| b == b'?' || b == b'*')
+                }
+            }
+            _ => false,
+        }
+    }
+
     fn ty_inner(&mut self) -> NodeId {
         if self.at(Tok::Identifier)
             && self.w.is_mode(self.t.get_identifier(self.tok(self.pos)))
@@ -43,6 +72,17 @@ impl Parser<'_> {
             && !self.newline_before(self.pos + 1)
         {
             let m = self.mark();
+            self.bump();
+            self.ty_inner();
+            return self.finish(m, K::WithMode);
+        }
+        // Mode binder in type position: `-> $m T` or `x: $m T`.
+        if self.at(Tok::Dollar)
+            && self.kind_at(self.pos + 1) == Tok::Identifier
+            && self.starts_mode_target_type(self.pos + 2)
+        {
+            let m = self.mark();
+            self.bump();
             self.bump();
             self.ty_inner();
             return self.finish(m, K::WithMode);
@@ -63,6 +103,28 @@ impl Parser<'_> {
             self.bump();
             self.ty_inner();
             return self.finish(m, K::SomeType);
+        }
+        // Bound mode reference in type position: `-> m T` or `-> mode T.Target`.
+        if self.at(Tok::Identifier) && self.starts_mode_target_type(self.pos + 1) {
+            let w = self.t.get_identifier(self.tok(self.pos));
+            if w != self.w.struct_
+                && w != self.w.enum_
+                && w != self.w.union_
+                && w != self.w.trait_
+                && w != self.w.if_
+                && w != self.w.unsafe_
+                && w != self.w.return_
+                && w != self.w.break_
+                && w != self.w.continue_
+                && w != self.w.defer
+                && w != self.w.use_
+                && w != self.w.using
+            {
+                let m = self.mark();
+                self.bump();
+                self.ty_inner();
+                return self.finish(m, K::WithMode);
+            }
         }
         let saved = std::mem::replace(&mut self.no_brace, true);
         let t = pratt::expr_bp(self, &Expr, NO_ASSIGN);
@@ -325,12 +387,35 @@ impl Parser<'_> {
         } else {
             self.none();
         }
+        // Parameter mode prefix:
+        // - fixed mode (`in self`, `inout x: T`, `move x: T`)
+        // - mode binder (`$m self`, `$m x: T`)
+        // - bound mode reference (`mode self`, `m x: T`)
         if let Some(w) = self.word_at(self.pos)
             && self.w.is_mode(w)
             && matches!(
                 self.kind_at(self.pos + 1),
                 Tok::Identifier | Tok::RawIdentifier | Tok::Operator | Tok::LBracket
             )
+        {
+            self.leaf(K::Mode);
+        } else if self.at(Tok::Dollar)
+            && self.kind_at(self.pos + 1) == Tok::Identifier
+            && matches!(self.kind_at(self.pos + 2), Tok::Identifier | Tok::RawIdentifier)
+            && !self.newline_before(self.pos + 2)
+        {
+            let mm = self.mark();
+            self.bump();
+            self.bump();
+            self.finish(mm, K::Mode);
+        } else if let Some(w) = self.word_at(self.pos)
+            && w != self.w.some
+            && w != self.w.fn_
+            && w != self.w.using
+            && matches!(self.kind_at(self.pos + 1), Tok::Identifier | Tok::RawIdentifier)
+            && !self.newline_before(self.pos + 1)
+            && (self.kind_at(self.pos + 2) == Tok::Colon
+                || self.word_at(self.pos + 1) == Some(self.w.self_))
         {
             self.leaf(K::Mode);
         } else {

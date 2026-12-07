@@ -9,6 +9,7 @@ use .str.{ str }
 use .reflection
 use.syntax .syntax      // the forms: `if`, `for`, `match`
 use .slice.{ Slice }
+use .range
 use .option.{ Option }
 use .dyn.{ Dyn }
 builtin :: use @compiler(builtin)
@@ -77,26 +78,24 @@ Style :: enum: u8 {
 }
 
 /// Parsed format specification (`[fill][align][sign][#][0][width][,][.precision][type]`).
-///
-/// Compile-time (`$`) fields specialize `show` per format placeholder; only dynamic
-/// [`Format.width`] and [`Format.precision`] are passed at run time.
+@copy
 Format :: struct {
     /// Presentation [`Style`].
-    $style:     Style      = .display,
+    style:     Style      = .display,
     /// Pretty-print multiline debug output (`#?`).
-    $pretty:    bool       = false,
+    pretty:    bool       = false,
     /// Alternate prefix form (`#`, e.g., `0x` for hex or `0b` for binary).
-    $alternate: bool       = false,
+    alternate: bool       = false,
     /// Numeric [`Sign`] policy.
-    $sign:      Sign       = .minus,
+    sign:      Sign       = .minus,
     /// Padding fill byte.
-    $fill:      u8         = ' ',
+    fill:      u8         = ' ',
     /// Optional [`TextAlign`]; `.none` defaults to right for numbers and left for text.
-    $align:     Option(TextAlign) = .none,
+    align:     Option(TextAlign) = .none,
     /// Pad with leading zeros after the sign (`0`).
-    $zeroPad:   bool       = false,
+    zeroPad:   bool       = false,
     /// Insert thousands separators (`,`).
-    $thousands: bool       = false,
+    thousands: bool       = false,
     /// Optional minimum field width.
     width:      Option(usize)     = .none,
     /// Optional numeric precision or maximum string length.
@@ -157,25 +156,30 @@ debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
         builtin.fmt.address(x, w, f)
     } else #if T.Info.kind == .variants {
         builtin.fmt.debugVariant(x, w, f)
-    } else #if T.Info.detail is .some(d) {
-        #match d.* {
-            .record(r) => {
-                w.write(T.Info.name)
-                w.write(if f.pretty { " {\n" } else { " { " })
-                first := true
-                #for m in r.members {
-                    if !first {
-                        w.write(if f.pretty { ",\n" } else { ", " })
-                    }
-                    first = false
-                    w.write(m.name); w.write(": "); x.#insert(m.ident()).debug(w, f)
-                }
-                w.write(if f.pretty { "\n}" } else { " }" })
-            }
-            _ => builtin.fmt.debugAny(x, w, f),
-        }
     } else {
-        builtin.fmt.debugAny(x, w, f)
+        #match T.Info.detail {
+            .some(d) => {
+                #match d.* {
+                    .record(r) => {
+                        w.write(T.Info.name.asBytes())
+                        w.write(if f.pretty { " {\n".asBytes() } else { " { ".asBytes() })
+                        first := true
+                        #for m in r.members {
+                            if !first {
+                                w.write(if f.pretty { ",\n".asBytes() } else { ", ".asBytes() })
+                            }
+                            first = false
+                            w.write(m.name.asBytes())
+                            w.write(": ".asBytes())
+                            x.#insert(m.ident()).debug(w, f)
+                        }
+                        w.write(if f.pretty { "\n}".asBytes() } else { " }".asBytes() })
+                    }
+                    _ => builtin.fmt.debugAny(x, w, f),
+                }
+            }
+            .none => builtin.fmt.debugAny(x, w, f),
+        }
     }
 }
 
@@ -221,6 +225,50 @@ extend $T where Floating(T) {
     debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.show(w, f)
 }
 
+@private(file)
+@inline
+writePadded :: fn(w: inout Dyn(Writer), bytes: Slice(u8), f: Format) {
+    src := match f.precision {
+        .some(maxLen) => {
+            if maxLen < bytes.len() { bytes.slice(0, maxLen) } else { bytes }
+        }
+        .none => bytes,
+    }
+    match f.width {
+        .some(minW) => {
+            if minW <= src.len() {
+                w.write(src)
+            } else {
+                pad := minW -% src.len()
+                fillBuf: [1]u8 = [f.fill]
+                fillSlice := fillBuf.asView()
+                align := match f.align {
+                    .some(a) => a,
+                    .none => .left,
+                }
+                match align {
+                    .left => {
+                        w.write(src)
+                        for _ in 0..pad { w.write(fillSlice) }
+                    }
+                    .right => {
+                        for _ in 0..pad { w.write(fillSlice) }
+                        w.write(src)
+                    }
+                    .center => {
+                        left := pad / 2
+                        right := pad -% left
+                        for _ in 0..left { w.write(fillSlice) }
+                        w.write(src)
+                        for _ in 0..right { w.write(fillSlice) }
+                    }
+                }
+            }
+        }
+        .none => w.write(src),
+    }
+}
+
 extend bool {
     /// Formats `self` as `"true"` or `"false"`, padded according to [`f`].
     @inline
@@ -229,7 +277,7 @@ extend bool {
         if f.width.isNone() && f.precision.isNone() {
             w.write(s.asBytes())
         } else {
-            builtin.fmt.pad(w, s, f)
+            writePadded(w, s.asBytes(), f)
         }
     }
     /// Debug-formats a boolean using `show`.
@@ -244,7 +292,7 @@ extend str {
         if f.width.isNone() && f.precision.isNone() {
             w.write(self.asBytes())
         } else {
-            builtin.fmt.pad(w, self.asBytes(), f)
+            writePadded(w, self.asBytes(), f)
         }
     }
     /// Writes this string slice quoted and escaped (e.g. `"a\n\"b\""`).

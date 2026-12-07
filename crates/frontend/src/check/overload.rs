@@ -100,6 +100,16 @@ impl<'a> Checker<'a> {
         for &a in args {
             vals.push((a, self.arg_value(a)?));
         }
+        self.any_method_fits_vals(n, methods, &vals)
+    }
+
+    /// Read-only check: whether any candidate in `methods` can accept already-evaluated `vals` (no diagnostics).
+    pub(super) fn any_method_fits_vals(
+        &mut self,
+        n: NodeId,
+        methods: &[Method],
+        vals: &[(NodeId, Val)],
+    ) -> Result<bool, Visit> {
         let has_named = vals.iter().any(|&(a, _)| self.tree.kind(a) == K::NamedArg);
         let any_open = vals.iter().any(|&(_, v)| matches!(v, Val::Typed(t) if self.is_open(t)));
         let has_inst = methods.iter().any(|m| m.inst.is_some());
@@ -113,8 +123,8 @@ impl<'a> Checker<'a> {
         }
         let mut found = false;
         for m in methods {
-            if let Some((arranged, h)) = self.arrange(m.f, n, &vals, has_named)? {
-                let res = self.try_arranged(m.f, h, &arranged, any_open, None, true, false, None);
+            if let Some((arranged, h)) = self.arrange(m.f, n, vals, has_named)? {
+                let res = self.try_arranged(n, m.f, h, &arranged, any_open, None, true, false, None);
                 if matches!(res, Ok(Some(_))) {
                     found = true;
                     break;
@@ -492,6 +502,7 @@ impl<'a> Checker<'a> {
             let args_open = open || arranged.has_open(self);
             let mut matched_sig = false;
             let res = self.try_arranged(
+                n,
                 f,
                 h,
                 &arranged,
@@ -630,9 +641,81 @@ impl<'a> Checker<'a> {
     /// Separates binder-dependent signature instantiation (bounds, dependent parameter types, `where`, result — cached
     /// per `(f, binders)`) from argument fitting (`fits(v, ty)`), so repeated calls/operators on the same types avoid
     /// re-folding predicates, dependent types, and `where` clauses.
+    /// Returns the caller's mode binder (`MODE_BINDERS + slot`) if expression `n` is rooted
+    /// in an enclosing parameter that itself uses a `$m` mode binder (e.g., `self` or `self.buf` inside `fn($m self)`).
+    fn expr_caller_mode_binder(&self, mut n: NodeId) -> Option<u16> {
+        if self.header.mode_binders.is_empty() {
+            return None;
+        }
+        let t = self.tree;
+        loop {
+            match t.kind(n) {
+                K::Paren => n = t.child(n, 0),
+                K::Member | K::Index | K::Postfix => n = t.child(n, 0),
+                K::Name => {
+                    let id = self.tokens.get_identifier(t.token(n)?);
+                    let decl = t.local(id, n)?;
+                    let pi = self.param_nodes.iter().position(|&p| p == decl)?;
+                    let slot = self.header.params.get(pi)?.mode_binder?;
+                    return Some(crate::types::header::MODE_BINDERS + slot);
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// Infers `(MODE_BINDERS, ModeSource)` for a call to a mode-polymorphic function (`!h.mode_binders.is_empty()`).
+    fn infer_call_mode_access(
+        &mut self,
+        call: NodeId,
+        h: &FnHeader,
+        args: &[(NodeId, Val)],
+    ) -> Option<(u16, super::side::ModeSource)> {
+        use super::side::ModeSource;
+        if h.mode_binders.is_empty() {
+            return None;
+        }
+        // 1. Explicit call-site mode marker on any mode-polymorphic parameter (`&x`, `inout x`, `move x`, `in x`).
+        for (p, &(anode, _)) in h.params.iter().zip(args) {
+            if p.mode_binder.is_some()
+                && let Some((marker, _)) = self.arg_mode_marker(anode)
+            {
+                let acc = match marker {
+                    super::expr::CallArgMarker::Amp | super::expr::CallArgMarker::Inout => 1,
+                    super::expr::CallArgMarker::Move => 2,
+                    super::expr::CallArgMarker::In | super::expr::CallArgMarker::Out => 0,
+                };
+                return Some((crate::types::header::MODE_BINDERS, ModeSource::Const(acc)));
+            }
+        }
+        // 2. Return context of an `-> inout T` or `-> m T` function (e.g. `item.index(...i)`, `self.buf.getUnchecked(i)`).
+        if h.result_mode_binder.is_some() && self.is_return_context(call) {
+            if self.header.result_mode == crate::types::header::Mode::Inout {
+                return Some((crate::types::header::MODE_BINDERS, ModeSource::Const(1)));
+            }
+            if let Some(slot) = self.header.result_mode_binder {
+                return Some((
+                    crate::types::header::MODE_BINDERS,
+                    ModeSource::Caller(crate::types::header::MODE_BINDERS + slot),
+                ));
+            }
+        }
+        // 3. Forwarding caller's `$m` parameter into a mode-polymorphic parameter (e.g. `self.inner.asView()` inside `fn($m self)`).
+        for (p, &(anode, _)) in h.params.iter().zip(args) {
+            if p.mode_binder.is_some()
+                && let Some(caller_b) = self.expr_caller_mode_binder(anode)
+            {
+                return Some((crate::types::header::MODE_BINDERS, ModeSource::Caller(caller_b)));
+            }
+        }
+        // 4. Default to `.in` (upgraded to `.inout` by `place_in` if used as an assignment/mutable place).
+        Some((crate::types::header::MODE_BINDERS, ModeSource::Const(0)))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn try_candidate(
         &mut self,
+        call: NodeId,
         f: EntityId,
         h: &'a FnHeader,
         args: &[(NodeId, Val)],
@@ -714,6 +797,7 @@ impl<'a> Checker<'a> {
                 sure: true,
                 used_unsigned_fallback: false,
                 variadic: None,
+                mode_access: None,
             }));
         }
 
@@ -812,8 +896,9 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        let mode_access = self.infer_call_mode_access(call, h, args);
         if literal_only.is_empty() {
-            return self.fit_with(f, h, args, binders, inst_idx, any_open, ignore_int_range, sig_match);
+            return self.fit_with(f, h, args, binders, inst_idx, mode_access, any_open, ignore_int_range, sig_match);
         }
 
         // Phase 2: a literal's binder takes an expected return type (or its type args) first when pushed top-down
@@ -850,7 +935,7 @@ impl<'a> Checker<'a> {
                 b[i] = Some(t);
             }
             if let Some(fit) =
-                self.fit_with(f, h, args, b, inst_idx, any_open, ignore_int_range, sig_match.as_deref_mut())?
+                self.fit_with(f, h, args, b, inst_idx, mode_access, any_open, ignore_int_range, sig_match.as_deref_mut())?
             {
                 return Ok(Some(fit));
             }
@@ -901,6 +986,7 @@ impl<'a> Checker<'a> {
                     args,
                     b,
                     inst_idx,
+                    mode_access,
                     any_open,
                     ignore_int_range,
                     sig_match.as_deref_mut(),
@@ -923,11 +1009,27 @@ impl<'a> Checker<'a> {
         args: &[(NodeId, Val)],
         binders: SmallVec<[Option<TypeId>; 4]>,
         inst_idx: Option<usize>,
+        mode_access: Option<(u16, super::side::ModeSource)>,
         any_open: bool,
         ignore_int_range: bool,
         mut sig_match: Option<&mut bool>,
     ) -> Result<Option<Fit>, Visit> {
-        let fit = if let Some(idx) = inst_idx {
+        let eff_mode = |p: &crate::types::header::Param| {
+            if p.mode_binder.is_some()
+                && let Some((_, super::side::ModeSource::Const(acc))) = mode_access
+            {
+                crate::types::header::access_to_param_mode(acc)
+            } else {
+                p.mode
+            }
+        };
+        let fit = if mode_access.is_some() {
+            let (solved, _) = self.instantiate_candidate(f, h, &binders, inst_idx, mode_access)?;
+            match solved {
+                Some(fit) => fit,
+                None => return Ok(None),
+            }
+        } else if let Some(idx) = inst_idx {
             let (_, ext, ref ext_args) = self.instances[idx];
             let key = (f, ext, ext_args.iter().cloned().collect(), binders);
             if let Some(cached) = self.caches.inst_candidates.get(&key) {
@@ -973,7 +1075,7 @@ impl<'a> Checker<'a> {
                     None => return Ok(None),
                 }
             }
-            let (solved, clean) = self.instantiate_candidate(f, h, &key.3, Some(idx))?;
+            let (solved, clean) = self.instantiate_candidate(f, h, &key.3, Some(idx), None)?;
             if clean && solved.as_ref().is_none_or(|fit| fit.sure) {
                 self.caches.inst_candidates.insert(key, solved.clone());
             }
@@ -1026,7 +1128,7 @@ impl<'a> Checker<'a> {
                     None => return Ok(None),
                 }
             }
-            let (solved, clean) = self.instantiate_candidate(f, h, &key.1, None)?;
+            let (solved, clean) = self.instantiate_candidate(f, h, &key.1, None, None)?;
             if clean && solved.as_ref().is_none_or(|fit| fit.sure) {
                 self.caches.candidates.insert(key, solved.clone());
             }
@@ -1049,7 +1151,7 @@ impl<'a> Checker<'a> {
                 .iter()
                 .zip(&fit.params)
                 .zip(&h.params)
-                .all(|((&(_, v), &ty), p)| self.fits_ignoring_int_range_for_mode(v, ty, p.mode))
+                .all(|((&(_, v), &ty), p)| self.fits_ignoring_int_range_for_mode(v, ty, eff_mode(p)))
         {
             *flag = true;
         }
@@ -1057,12 +1159,12 @@ impl<'a> Checker<'a> {
             args.iter()
                 .zip(&fit.params)
                 .zip(&h.params)
-                .all(|((&(_, v), &ty), p)| self.fits_ignoring_int_range_for_mode(v, ty, p.mode))
+                .all(|((&(_, v), &ty), p)| self.fits_ignoring_int_range_for_mode(v, ty, eff_mode(p)))
         } else {
             args.iter()
                 .zip(&fit.params)
                 .zip(&h.params)
-                .all(|((&(_, v), &ty), p)| self.fits_for_mode(v, ty, p.mode))
+                .all(|((&(_, v), &ty), p)| self.fits_for_mode(v, ty, eff_mode(p)))
         };
         if !all_fit {
             return Ok(None);
@@ -1084,6 +1186,7 @@ impl<'a> Checker<'a> {
         h: &'a FnHeader,
         binders: &[Option<TypeId>],
         inst_idx: Option<usize>,
+        mode_access: Option<(u16, super::side::ModeSource)>,
     ) -> Result<(Option<Fit>, bool), Visit> {
         let entity = self.s.entities.get(f);
         let mut env = Env::new(entity.file);
@@ -1105,6 +1208,18 @@ impl<'a> Checker<'a> {
                 env.bind(b, CtValue::Type(*t));
             }
         }
+        if let Some((_, super::side::ModeSource::Const(acc))) = mode_access
+            && let Some(&mname) = h.mode_binders.first()
+            && mname != self.s.common.wildcard
+            && let Some(val) = crate::types::header::access_ct_value(self.s, acc)
+        {
+            if let Some(ae) = self.s.well_known.access_ty {
+                let aty = self.s.types.intern(Type::Nominal { entity: ae, args: Box::new([]) });
+                env.bind_typed(mname, val, aty);
+            } else {
+                env.bind(mname, val);
+            }
+        }
         let mut sure = true;
 
         // Check predicate/trait bounds (`a: some Integer`, `$T: Integer`, ...) for each bound generic parameter.
@@ -1123,9 +1238,9 @@ impl<'a> Checker<'a> {
             let Some(t) = binders.get(binder_idx).copied().flatten() else {
                 return Ok((None, true));
             };
-            // a trait: satisfied structurally (section 20)
+            // a trait: satisfied structurally or explicitly (with optional trait args like `some Deref(.inout)`)
             if crate::types::traits::is_trait(self.s.entities.get(pred).kind) {
-                match self.satisfies(pred, t)? {
+                match self.satisfies_args(pred, t, &p.bound_args)? {
                     Some(true) => {}
                     Some(false) => return Ok((None, true)),
                     None => {
@@ -1201,8 +1316,20 @@ impl<'a> Checker<'a> {
             params.push(ty);
         }
 
+        if let Some((_, super::side::ModeSource::Const(acc))) = mode_access
+            && let Some(&mname) = h.mode_binders.first()
+            && mname != self.s.common.wildcard
+            && let Some(val) = crate::types::header::access_ct_value(self.s, acc)
+        {
+            if let Some(ae) = self.s.well_known.access_ty {
+                let aty = self.s.types.intern(Type::Nominal { entity: ae, args: Box::new([]) });
+                env.bind_typed(mname, val, aty);
+            } else {
+                env.bind(mname, val);
+            }
+        }
         for &w in &h.where_ {
-            match self.where_holds(&mut folder, &env, w)? {
+            match self.where_holds(&mut folder, &env, w, Some(&h.params))? {
                 Ok(true) => {}
                 Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
                 Err(Stop::Generic) => sure = false,
@@ -1222,13 +1349,14 @@ impl<'a> Checker<'a> {
         if !clean {
             self.walk.foreign.append(&mut folder.problems);
         }
-        Ok((Some(Fit { params, result, sure, used_unsigned_fallback: false, variadic: None }), clean))
+        Ok((Some(Fit { params, result, sure, used_unsigned_fallback: false, variadic: None, mode_access }), clean))
     }
 
     /// Dispatches candidate matching for both ordinary and variadic arranged arguments.
     #[allow(clippy::too_many_arguments)]
     fn try_arranged(
         &mut self,
+        call: NodeId,
         f: EntityId,
         h: &'a FnHeader,
         arranged: &Arranged<'_>,
@@ -1240,6 +1368,7 @@ impl<'a> Checker<'a> {
     ) -> Result<Option<Fit>, Visit> {
         match arranged {
             Arranged::Borrowed(s) => self.try_candidate(
+                call,
                 f,
                 h,
                 s,
@@ -1250,6 +1379,7 @@ impl<'a> Checker<'a> {
                 sig_match,
             ),
             Arranged::Owned(v) => self.try_candidate(
+                call,
                 f,
                 h,
                 v.as_slice(),
@@ -1260,6 +1390,7 @@ impl<'a> Checker<'a> {
                 sig_match,
             ),
             Arranged::Variadic { v_idx, named_pack, pre, pack, post } => self.try_variadic_candidate(
+                call,
                 f,
                 h,
                 *v_idx,
@@ -1285,9 +1416,24 @@ impl<'a> Checker<'a> {
         fit: &Fit,
     ) -> Result<(), Visit> {
         self.side.resolve(call, Resolution::Entity(f));
+        if let Some(cm) = fit.mode_access {
+            self.side.set_call_mode(call, cm);
+        }
         self.check_unsafe_call(call, f)?;
         let modes: SmallVec<[crate::types::header::Mode; 4]> = match self.s.entities.header(f) {
-            Some(Header::Function(h)) => h.params.iter().map(|p| p.mode).collect(),
+            Some(Header::Function(h)) => h
+                .params
+                .iter()
+                .map(|p| {
+                    if p.mode_binder.is_some()
+                        && let Some((_, super::side::ModeSource::Const(acc))) = fit.mode_access
+                    {
+                        crate::types::header::access_to_param_mode(acc)
+                    } else {
+                        p.mode
+                    }
+                })
+                .collect(),
             _ => SmallVec::new(),
         };
         let has_implicit_receiver =
@@ -1426,6 +1572,7 @@ impl<'a> Checker<'a> {
     #[allow(clippy::too_many_arguments)]
     fn try_variadic_candidate(
         &mut self,
+        call: NodeId,
         f: EntityId,
         h: &'a FnHeader,
         v_idx: usize,
@@ -1438,6 +1585,7 @@ impl<'a> Checker<'a> {
         allow_default_literals: bool,
         ignore_int_range: bool,
     ) -> Result<Option<Fit>, Visit> {
+        let mode_access = self.infer_call_mode_access(call, h, pre);
         let Some(variadic) = h.params[v_idx].variadic else {
             return Ok(None);
         };
@@ -1706,6 +1854,7 @@ impl<'a> Checker<'a> {
                     &try_binders,
                     &const_binders,
                     inst_idx,
+                    mode_access,
                     any_open,
                     ignore_int_range,
                 )? {
@@ -1730,6 +1879,7 @@ impl<'a> Checker<'a> {
             &binders,
             &const_binders,
             inst_idx,
+            mode_access,
             any_open,
             ignore_int_range,
         )
@@ -1749,6 +1899,7 @@ impl<'a> Checker<'a> {
         binders: &[Option<TypeId>],
         const_binders: &[(u16, CtValue)],
         inst_idx: Option<usize>,
+        mode_access: Option<(u16, super::side::ModeSource)>,
         any_open: bool,
         ignore_int_range: bool,
     ) -> Result<Option<Fit>, Visit> {
@@ -1783,7 +1934,7 @@ impl<'a> Checker<'a> {
             };
             let Some(t) = binders.get(binder_idx).copied().flatten() else { return Ok(None) };
             if crate::types::traits::is_trait(self.s.entities.get(pred).kind) {
-                match self.satisfies(pred, t)? {
+                match self.satisfies_args(pred, t, &p.bound_args)? {
                     Some(true) => {}
                     Some(false) => return Ok(None),
                     None => {
@@ -1906,8 +2057,20 @@ impl<'a> Checker<'a> {
             }
         }
 
+        if let Some((_, super::side::ModeSource::Const(acc))) = mode_access
+            && let Some(&mname) = h.mode_binders.first()
+            && mname != self.s.common.wildcard
+            && let Some(val) = crate::types::header::access_ct_value(self.s, acc)
+        {
+            if let Some(ae) = self.s.well_known.access_ty {
+                let aty = self.s.types.intern(Type::Nominal { entity: ae, args: Box::new([]) });
+                env.bind_typed(mname, val, aty);
+            } else {
+                env.bind(mname, val);
+            }
+        }
         for &w in &h.where_ {
-            match self.where_holds(&mut folder, &env, w)? {
+            match self.where_holds(&mut folder, &env, w, Some(&h.params))? {
                 Ok(true) => {}
                 Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
                 Err(Stop::Generic) => sure = false,
@@ -1972,6 +2135,7 @@ impl<'a> Checker<'a> {
                 container_ty: resolved_container,
                 is_slice,
             }),
+            mode_access,
         }))
     }
 
@@ -2433,6 +2597,13 @@ impl<'a> Checker<'a> {
                     if ext_binds.iter().any(Option::is_none) {
                         crate::types::subst::unify(self.s, *target, ty, *ext, &mut ext_binds);
                     }
+                    if ext_binds.iter().any(Option::is_none) {
+                        for (p, &(_, v)) in h.params.iter().zip(pending.args.iter()) {
+                            if let Val::Typed(at) = v {
+                                crate::types::subst::unify(self.s, p.ty, at, *ext, &mut ext_binds);
+                            }
+                        }
+                    }
                     let Some(ext_args) = ext_binds.into_iter().collect::<Option<SmallVec<[CtValue; 2]>>>() else {
                         continue;
                     };
@@ -2580,7 +2751,7 @@ impl<'a> Checker<'a> {
                 }
                 None => {}
             }
-            let res = self.try_arranged(f, h, &arranged, open, expected, true, ignore_int_range, None);
+            let res = self.try_arranged(call, f, h, &arranged, open, expected, true, ignore_int_range, None);
             self.instances.truncate(saved_instances);
             if let Some(fit) = res?
                 && expected.is_none_or(|exp| fit.result == exp || exp == self.s.types.error())

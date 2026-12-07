@@ -729,6 +729,49 @@ impl<'a> Checker<'a> {
                 }
                 Ok(self.s.types.intern(Type::Tuple { elems: elems.into(), names: Box::new([]) }))
             }
+            CtValue::Ptr(crate::comptime::value::CtPtr::Value(inner)) => {
+                if let Some(ptr_e) = self.s.well_known.ptr {
+                    let pointee = if matches!(**inner, CtValue::Type(_)) {
+                        crate::lower::typeinfo::type_info_struct_ty(self.s).unwrap_or_else(|| self.unit())
+                    } else {
+                        self.ct_value_type(inner)?
+                    };
+                    return Ok(self.s.types.intern(Type::Nominal {
+                        entity: ptr_e,
+                        args: Box::new([CtValue::Type(pointee)]),
+                    }));
+                }
+                Ok(self.unit())
+            }
+            CtValue::Record(fields) => {
+                let ids = self.s.stores.identifiers();
+                let has = |k: &str| fields.iter().any(|(f, _)| ids.get(*f) == k);
+                let rname = if has("isPinned") && has("offset") {
+                    Some("Member")
+                } else if has("members") && has("isUnion") {
+                    Some("RecordInfo")
+                } else if has("payload") && has("value") {
+                    Some("Variant")
+                } else if has("variants") && has("tagBits") {
+                    Some("VariantsInfo")
+                } else if has("params") && has("isUnsafe") {
+                    Some("FunctionInfo")
+                } else if has("mode") && has("type") {
+                    Some("Param")
+                } else if has("elem") && has("len") {
+                    Some("ArrayInfo")
+                } else if has("lo") && has("hi") {
+                    Some("IntRangeInfo")
+                } else {
+                    None
+                };
+                if let Some(name) = rname
+                    && let Some(ent) = crate::lower::typeinfo::reflection_entity(self.s, name)
+                {
+                    return Ok(self.s.entities.nominal_type(ent, &self.s.types));
+                }
+                Ok(self.unit())
+            }
             CtValue::Variant { ty, .. } | CtValue::VariantOf { ty, .. } => {
                 Ok(self.s.entities.nominal_type(*ty, &self.s.types))
             }

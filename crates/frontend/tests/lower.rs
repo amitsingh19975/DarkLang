@@ -5919,3 +5919,799 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
 }
+
+#[test]
+fn runtime_type_info_detail_any_vtable_info_and_comptime_debug_fields() {
+    let run_with_std = |src: &str, info_level: dark_lang_frontend::workspace::InfoLevel| -> Result<Value, String> {
+        let consumer = StringConsumer::new();
+        let mut fe = Frontend::new(consumer.clone());
+        fe.session.build.info_level = info_level;
+        let core = fe.add_package("core");
+        let std_pkg = fe.add_package("std");
+        fe.set_workspace(Workspace::std(core, std_pkg));
+        fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+            .expect("core");
+        fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")))
+            .expect("std");
+        let app = fe.add_package("app");
+        let file = fe.add_file(app, "main.dk", src);
+        let imp = fe.key(UnitId::File(file), FileStage::Imported);
+        let _ = fe.run(&[imp]);
+        let main_id = fe.session.stores.identifiers().intern("main");
+        let main = fe.session.sources.get(file).scope.get().expect("scope").get(main_id)[0];
+        let program = lower(&mut fe, &[main]).map_err(|e| format!("{e}\n{}", consumer.take()))?;
+        let rep = consumer.take();
+        if !rep.is_empty() {
+            return Err(rep);
+        }
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_built(&program.built).map_err(|e| format!("loads: {e}"))?;
+        vm.call(&program.roots[0].1, &[])
+    };
+
+    let src = r#"
+use core.reflection.{ TypeInfo, TypeDetail, typeInfo }
+use core.dyn.{ Dyn }
+use core.fmt.{ Writer, Format, Debug, debugFields }
+use std.any.{ Any }
+use std.context.{ Context }
+use std.vec.{ Vec }
+
+@copy
+@repr(c)
+Point :: struct {
+    x: i64,
+    y: i64,
+}
+
+Color :: enum { red, green, blue }
+
+// Self-referential recursive struct: tests cycle-safe static `TypeInfo` emission!
+Node :: struct {
+    val: i64,
+    next: Option(Ptr(Node)),
+}
+
+// Type with `@drop` destructor to test `TypeInfo.drop` + `Any.box` destruction!
+DropTracker :: struct {
+    counter: Ptr(i64),
+    delta: i64,
+}
+
+extend DropTracker {
+    @drop
+    drop :: fn(move self) {
+        unsafe {
+            self.counter.write(self.counter.read() + self.delta)
+        }
+    }
+}
+
+Greet :: trait {
+    code :: fn(self) -> i64
+}
+
+extend Point: Greet {
+    code :: fn(self) -> i64 = self.x + self.y
+}
+
+// Custom Debug leaf + Writer sink for testing `core.fmt.debugFields` end-to-end
+@copy
+Flag :: struct { on: bool }
+extend Flag {
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) {
+        if self.on { w.write("ON".asBytes()) } else { w.write("OFF".asBytes()) }
+    }
+}
+
+Pair :: struct {
+    first: Flag,
+    second: bool,
+}
+
+BufWriter :: struct {
+    buf: Vec(u8),
+}
+extend BufWriter: Writer {
+    write :: fn(inout self, bytes: Slice(u8)) {
+        for b in bytes {
+            self.buf.push(b)
+        }
+    }
+}
+
+// Generic compile-time reflection sum using `#match T.Info.detail`, `#for m in r.members`, and `x.#insert(m.ident())`!
+sumStructFields :: fn(x: $T) -> i64 {
+    total: i64 = 0
+    #match T.Info.detail {
+        .some(d) => {
+            #match d.* {
+                .record(r) => {
+                    #for m in r.members {
+                        total = total + x.#insert(m.ident())
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    return total
+}
+
+inspectInfo :: fn(info: in TypeInfo) -> i64 {
+    if info.size != 16 || info.align.bytes() != 8 { return 1 }
+    if info.kind != .record || !info.flags.copy || info.flags.needsDrop { return 2 }
+    if info.name != "Point" { return 3 }
+    match info.detail {
+        .some(d) => {
+            match unsafe { d.read() } {
+                .record(r) => {
+                    if r.members.len() != 2 { return 4 }
+                    if r.members[0].name != "x" || r.members[0].offset != 0 { return 5 }
+                    if r.members[1].name != "y" || r.members[1].offset != 8 { return 6 }
+                    if unsafe { r.members[0].type.name } != "i64" { return 7 }
+                    if r.isUnion || r.isReordered { return 8 }
+                }
+                _ => return 9,
+            }
+        }
+        .none => return 10,
+    }
+    return 0
+}
+
+main :: fn() -> i64 {
+    // 1. Pass `T.Info` by `in TypeInfo` and read hot + cold `TypeDetail` fields at runtime
+    rc := inspectInfo(Point.Info)
+    if rc != 0 { return rc }
+    if Ptr.of(Point.Info) != Ptr.of(typeInfo(Point)) { return 11 }
+
+    // 2. Runtime `TypeDetail` for enums, pointers, slices, arrays, within ranges, recursive structs, and Dyn
+    colorInfo := Ptr.of(Color.Info)
+    if unsafe { colorInfo.kind } != .variants || unsafe { colorInfo.name } != "Color" { return 12 }
+    match unsafe { colorInfo.detail } {
+        .some(d) => match unsafe { d.read() } {
+            .variants(v) => {
+                if v.variants.len() != 3 || v.hasPayload { return 13 }
+                if v.variants[1].name != "green" || v.variants[1].value != 1 { return 14 }
+            }
+            _ => return 15,
+        },
+        .none => return 16,
+    }
+
+    // Recursive `Node` type terminates cleanly without infinite recursion
+    nodeInfo := Ptr.of(Node.Info)
+    if unsafe { nodeInfo.name } != "Node" || unsafe { nodeInfo.kind } != .record { return 17 }
+    match unsafe { nodeInfo.detail } {
+        .some(d) => match unsafe { d.read() } {
+            .record(r) => {
+                if r.members.len() != 2 || r.members[0].name != "val" || r.members[1].name != "next" { return 18 }
+            }
+            _ => return 19,
+        },
+        .none => return 20,
+    }
+
+    // `Ptr(i32)`, `FixedArray(i32, 4)`, `u8 within 1..=10`
+    match unsafe { Ptr.of(Ptr(i32).Info).detail } {
+        .some(d) => match unsafe { d.read() } {
+            .pointer(p) => { if p != Ptr.of(i32.Info) { return 21 } }
+            _ => return 22,
+        },
+        .none => return 23,
+    }
+    match unsafe { Ptr.of(FixedArray(i32, 4).Info).detail } {
+        .some(d) => match unsafe { d.read() } {
+            .array(a) => { if a.len != 4 || a.elem != Ptr.of(i32.Info) { return 24 } }
+            _ => return 25,
+        },
+        .none => return 26,
+    }
+    match unsafe { Ptr.of((u8 within 1..=10).Info).detail } {
+        .some(d) => match unsafe { d.read() } {
+            .intRange(ir) => { if ir.lo != 1 || ir.hi != 10 { return 27 } }
+            _ => return 28,
+        },
+        .none => return 29,
+    }
+
+    // 3. `VTable.info()` on `Dyn(Greet)` returns exact `Ptr.of(Point.Info)`!
+    pt := Point.{ x = 13, y = 29 }
+    g: Dyn(Greet) = pt.asDyn(Greet)
+    vtInfo := unsafe { g.dynVTable().info() }
+    if vtInfo != Ptr.of(Point.Info) || unsafe { vtInfo.name } != "Point" { return 30 }
+    if g.code() != 42 { return 31 }
+
+    // 4. `std.any.Any`: `Any.view` on 4-byte scalar + struct (no dangling ptr!), `is`, `get`, `asPtr`
+    n: i32 = 77
+    an := Any.view(n)
+    if !an.is(i32) || an.is(i64) || unsafe { an.typeInfo().name } != "i32" { return 32 }
+    match an.get(i32) {
+        .some(v) => { if v != 77 { return 33 } }
+        .none => return 34,
+    }
+    ap := Any.view(pt)
+    if !ap.is(Point) { return 35 }
+    match ap.asPtr(Point) {
+        .some(p) => { if unsafe { p.read().x } != 13 { return 36 } }
+        .none => return 37,
+    }
+
+    // 5. `Any.box` + dynamic `@drop` destructor via `TypeInfo.drop`!
+    dropped: i64 = 0
+    ctx := Context.default()
+    boxed := Any.box(ctx, DropTracker.{ counter = Ptr.of(dropped), delta = 55 })
+    if !boxed.is(DropTracker) || !unsafe { boxed.typeInfo().flags.needsDrop } { return 38 }
+    boxed.drop()
+    if dropped != 55 { return 39 }
+
+    // 6. Compile-time reflection `#for m in r.members` + `x.#insert(m.ident())`
+    if sumStructFields(pt) != 42 { return 40 }
+
+    // 7. `core.fmt.debugFields` end-to-end on `Pair`
+    bw := BufWriter.{ buf = Vec(u8).new() }
+    pair := Pair.{ first = Flag.{ on = true }, second = false }
+    debugFields(pair, &bw, Format.{})
+    gotStr := unsafe { str.fromBytesUnchecked(bw.buf.asView()) }
+    if gotStr != "Pair { first: ON, second: false }" { return 41 }
+
+    return 0
+}
+"#;
+    assert_eq!(
+        run_with_std(src, dark_lang_frontend::workspace::InfoLevel::Full).unwrap(),
+        Value::Int(0)
+    );
+
+    // 8. Under `InfoLevel::Minimal`, runtime `detail` is `.none` while hot fields still work!
+    let minimal_src = r#"
+use core.reflection.{ TypeInfo }
+Point :: struct { x: i64, y: i64 }
+main :: fn() -> i64 {
+    info := Ptr.of(Point.Info)
+    if unsafe { info.size } != 16 || unsafe { info.name } != "Point" { return 1 }
+    match unsafe { info.detail } {
+        .some(_) => return 2,
+        .none => return 0,
+    }
+}
+"#;
+    assert_eq!(
+        run_with_std(minimal_src, dark_lang_frontend::workspace::InfoLevel::Minimal).unwrap(),
+        Value::Int(0)
+    );
+}
+
+#[test]
+fn deref_traits_smart_pointers_unsafe_deref_deref_move_and_coercions() {
+    let src = r#"
+@copy
+Point :: struct {
+    x: i32,
+    y: i32,
+}
+
+extend Point {
+    sum :: fn(in self) -> i32 = self.x + self.y
+    scale :: fn(inout self, k: i32) {
+        self.x = self.x * k
+        self.y = self.y * k
+    }
+    tag :: fn(in self) -> i32 = 100 + self.x
+}
+
+// Non-Copy owning value to test `DerefMove`.
+Token :: struct {
+    id: i32,
+}
+
+// 1. Safe owning smart pointer: ONE mode-polymorphic `deref` handles `in`, `inout`, AND `move`!
+CellBox :: struct($T: type) {
+    @private(file)
+    val: T,
+}
+
+extend CellBox($T) {
+    new :: fn(v: move T) -> Self = Self.{ val = v }
+    tag :: fn(in self) -> i32 = 999
+}
+
+extend CellBox($T): Deref {
+    deref :: fn(_ self) -> _ T = self.val
+}
+
+// 2. Safe read+mut guard (no move) via `where m != .move`.
+Guard :: struct($T: type) {
+    @private(file)
+    val: T,
+}
+
+extend Guard($T): Deref {
+    deref :: fn($m self) -> m T where m != .move = self.val
+}
+
+// 3. Safe owning box using `#if m == .move` inside a single mode-polymorphic `deref`.
+TrackBox :: struct($T: type) {
+    @private(file)
+    val: T,
+}
+
+extend TrackBox($T): Deref {
+    deref :: fn($m self) -> m T {
+        #if m == .move {
+            return self.val
+        } else {
+            return self.val
+        }
+    }
+}
+
+// 4. Safe read-only wrapper implementing ONLY read-only `Deref` (`in self -> in T`).
+RoWrap :: struct($T: type) {
+    @private(file)
+    inner: T,
+}
+
+extend RoWrap($T): Deref {
+    deref :: fn(in self) -> in T = self.inner
+}
+
+// 5. Custom unsafe raw pointer: ONE `@unsafe deref` with `in self` handle projecting `$m T where m != .move`!
+@copy
+RawHandle :: struct($T: type) {
+    @private(file)
+    ptr: Ptr(T),
+}
+
+extend RawHandle($T): Deref {
+    @unsafe
+    deref :: fn(in self) -> _ T = self.ptr.*
+}
+
+// Type functions using `Deref` as a comptime predicate and associated type query.
+TargetOf :: fn($P: type) -> type = Deref(P).Target
+
+Unwrap :: fn($T: type) -> type {
+    #if Deref(T) {
+        return T.Target
+    } else {
+        return T
+    }
+}
+
+Innermost :: fn($T: type) -> type {
+    #if Deref(T) {
+        return Innermost(T.Target)
+    } else {
+        return T
+    }
+}
+
+// Call-site coercion helpers (`in Point`, `inout Point`, `[]i32`, `inout []i32`, `move Token`).
+readPoint :: fn(p: in Point) -> i32 = p.x * 10 + p.y
+
+bumpPoint :: fn(p: inout Point, dx: i32) {
+    p.x = p.x + dx
+}
+
+sumSlice :: fn(xs: []i32) -> i32 {
+    total: i32 = 0
+    for x in xs {
+        total = total + x
+    }
+    return total
+}
+
+zeroFirst :: fn(xs: inout []i32) {
+    xs[0] = 0
+}
+
+consumeToken :: fn(t: move Token) -> i32 = t.id
+
+// Generic functions bounded by single parameterized `Deref` (both `where` and `some`).
+readGeneric :: fn(p: in $P) -> i32 where Deref(P) {
+    return p.x + p.y
+}
+
+scaleGeneric :: fn(p: inout $P, k: i32) where Deref(P, _) {
+    p.scale(k)
+}
+
+readAnyPointer :: fn(p: in $P) -> i32 where Deref(P, _, .unsafe) {
+    return unsafe { p.x + p.y }
+}
+
+readSome :: fn(p: in some Deref) -> i32 = p.x + p.y
+
+scaleSome :: fn(p: inout some Deref(_), k: i32) {
+    p.scale(k)
+}
+
+readUnsafeSome :: fn(p: in some Deref(_, .unsafe)) -> i32 = unsafe { p.x + p.y }
+
+unwrapSome :: fn(p: move $P) -> P.Target where Deref(P, _) = p.*
+
+mutateThroughRawParam :: fn(p: Ptr(Point), h: RawHandle(Point)) {
+    unsafe {
+        p.x = p.x + 1
+        h.y = h.y + 2
+        p.scale(2)
+    }
+}
+
+main :: fn() -> i64 {
+    // 0. Comptime `Deref` predicates and type functions!
+    #if TargetOf(CellBox(Point)) != Point { return 90 }
+    #if Unwrap(i32) != i32 { return 91 }
+    #if Unwrap(CellBox(Point)) != Point { return 92 }
+    #if Innermost(CellBox(CellBox(Point))) != Point { return 93 }
+    #if !Deref(CellBox(Point)) || !Deref(CellBox(Point), .inout) || !Deref(CellBox(Point), .move) { return 94 }
+    #if !Deref(Guard(Point), .inout) || Deref(Guard(Point), .move) { return 95 }
+    #if !Deref(RoWrap(Point)) || Deref(RoWrap(Point), .inout) { return 96 }
+    #if Deref(Ptr(Point)) || !Deref(Ptr(Point), _, .unsafe) || !Deref(Ptr(Point), .inout, .unsafe) || Deref(Ptr(Point), .move, .unsafe) { return 97 }
+
+    // A. Safe `CellBox(Point)`: `.*`, field read/write, method auto-deref, wrapper shadowing + `b.*.tag()`.
+    b := CellBox(Point).new(Point.{ x = 3, y = 4 })
+    if b.*.x != 3 || b.y != 4 { return 1 }
+    if b.sum() != 7 { return 2 }
+    if b.tag() != 999 || b.*.tag() != 103 { return 3 }
+    b.x = 5
+    b.scale(2) // (10, 8)
+    if b.x != 10 || b.y != 8 { return 4 }
+    b.* = Point.{ x = 6, y = 7 }
+    if b.sum() != 13 { return 5 }
+
+    // B. Safe call-site `Deref` and `Deref(.inout)` coercion!
+    if readPoint(b) != 67 { return 6 }
+    bumpPoint(&b, 4) // (10, 7)
+    if b.x != 10 || b.y != 7 { return 7 }
+
+    // C. Multi-step safe `Deref` chain: `CellBox(CellBox(Point))`.
+    nested := CellBox(CellBox(Point)).new(CellBox(Point).new(Point.{ x = 2, y = 9 }))
+    if nested.x != 2 || nested.sum() != 11 { return 8 }
+    nested.y = 11
+    nested.scale(3) // (6, 33)
+    if readPoint(nested) != 93 { return 9 }
+    bumpPoint(&nested, 1) // (7, 33)
+    if nested.x != 7 || nested.y != 33 { return 10 }
+
+    // D. Index auto-deref AND chained `Deref -> View` / `Deref(.inout) -> ViewMut`!
+    arrBox := CellBox(FixedArray(i32, 3)).new([10, 20, 30])
+    if arrBox[1] != 20 { return 11 }
+    arrBox[2] = 35
+    if sumSlice(arrBox) != 65 { return 12 }
+    zeroFirst(&arrBox)
+    if arrBox[0] != 0 || sumSlice(arrBox) != 55 { return 13 }
+
+    // E. `Deref(.move)` (including `#if m == .move` in `TrackBox` and generic `unwrapSome`):
+    t1 := CellBox(Token).new(Token.{ id = 41 })
+    moved1 := t1.*
+    t2 := CellBox(Token).new(Token.{ id = 42 })
+    id2 := consumeToken(move t2.*)
+    t3 := CellBox(Token).new(Token.{ id = 43 })
+    id3 := consumeToken(t3.*)
+    tb := TrackBox(Token).{ val = Token.{ id = 44 } }
+    if tb.id != 44 { return 24 }
+    moved4 := unwrapSome(move tb)
+    if moved1.id != 41 || id2 != 42 || id3 != 43 || moved4.id != 44 { return 14 }
+
+    // F. Safe read-only `RoWrap(Point)` and read+mut `Guard(Point)`.
+    ro := RoWrap(Point).{ inner = Point.{ x = 8, y = 1 } }
+    if ro.*.x != 8 || ro.sum() != 9 || readPoint(ro) != 81 { return 15 }
+    g := Guard(Point).{ val = Point.{ x = 2, y = 3 } }
+    g.x = 4
+    scaleSome(&g, 2) // (8, 6)
+    if g.x != 8 || g.y != 6 { return 25 }
+
+    // G. `Ptr(T)` and custom `RawHandle(T)` via `@unsafe deref` (read-only handles mutate pointee!).
+    pt := Point.{ x = 4, y = 5 }
+    p := Ptr.of(pt)
+    h := RawHandle(Point).{ ptr = p }
+    mutateThroughRawParam(p, h) // (4+1=5, 5+2=7) * 2 = (10, 14)
+    if pt.x != 10 || pt.y != 14 { return 16 }
+    arr := [100, 200, 300]
+    ap := Ptr.of(arr)
+    if unsafe { ap[1] } != 200 { return 17 }
+    unsafe { ap[2] = 333 }
+    if arr[2] != 333 { return 18 }
+
+    // H. Generic functions over `where Deref(...)` and `some Deref(...)` (safe + unsafe)!
+    if readGeneric(b) != 17 || readGeneric(ro) != 9 || readSome(b) != 17 || readSome(ro) != 9 { return 19 }
+    scaleGeneric(&b, 3) // (30, 21)
+    if b.x != 30 || b.y != 21 { return 20 }
+    if readAnyPointer(p) != 24 || readAnyPointer(h) != 24 || readAnyPointer(b) != 51 { return 21 }
+    if readUnsafeSome(p) != 24 || readUnsafeSome(h) != 24 || readUnsafeSome(b) != 51 { return 22 }
+
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]), Ok(Value::Int(0)));
+}
+
+#[test]
+fn deref_safety_mutability_explicit_and_soundness_rejections() {
+    let check_err = |src: &str| -> String {
+        let consumer = StringConsumer::new();
+        let mut fe = Frontend::new(consumer.clone());
+        let core = fe.add_package("core");
+        fe.set_workspace(Workspace::core(core));
+        fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+            .expect("core");
+        let app = fe.add_package("app");
+        let file = fe.add_file(app, "main.dk", src.to_owned());
+        fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]);
+        let mut roots = Vec::new();
+        for i in 0..fe.session.entities.len() {
+            let e = EntityId::new(i as i32);
+            let ent = fe.session.entities.get(e);
+            if ent.file == file {
+                match ent.kind {
+                    EntityKind::Function(_) => {
+                        roots.push(fe.key(UnitId::Entity(e), dark_lang_frontend::units::EntityStage::Body))
+                    }
+                    EntityKind::Extension => {
+                        roots.push(fe.key(UnitId::Entity(e), dark_lang_frontend::units::EntityStage::Body))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        fe.run(&roots);
+        consumer.take()
+    };
+
+    // 1. `@explicit`: a struct with a `deref` method but NO `extend ...: Deref` cannot use `.*`.
+    let rep = check_err(
+        r#"
+Fake :: struct { x: i32 }
+extend Fake {
+    deref :: fn(in self) -> in i32 = self.x
+}
+bad :: fn(f: Fake) -> i32 = f.*
+"#,
+    );
+    assert!(rep.contains("E295"), "expected E295 for non-explicit Deref:\n{rep}");
+
+    // 2. Soundness: `@unsafe` method CANNOT satisfy a safe trait's method.
+    let rep = check_err(
+        r#"
+SafeOp :: trait { run :: fn(in self) -> i32 }
+BadOp :: struct { x: i32 }
+extend BadOp: SafeOp {
+    @unsafe run :: fn(in self) -> i32 = self.x
+}
+"#,
+    );
+    assert!(!rep.is_empty(), "expected conformance error when @unsafe method implements safe trait");
+
+    // 3. Soundness: `Ptr(T)` CANNOT satisfy safe `where Deref(P)` or `some Deref`!
+    let rep = check_err(
+        r#"
+safeRead :: fn(p: in $P) -> i32 where Deref(P) = p.*
+safeSome :: fn(p: in some Deref) -> i32 = p.*
+bad1 :: fn(p: Ptr(i32)) -> i32 = safeRead(p)
+bad2 :: fn(p: Ptr(i32)) -> i32 = safeSome(p)
+"#,
+    );
+    assert!(!rep.is_empty(), "expected Ptr(i32) rejected by safe Deref:\n{rep}");
+
+    // 4. Generic `where Deref(P, safety = .unsafe)` and `some Deref(safety = .unsafe)` require `unsafe`!
+    let rep = check_err(
+        r#"
+badGeneric :: fn(p: in $P) -> i32 where Deref(P, safety = .unsafe) = p.*
+badSome :: fn(p: in some Deref(safety = .unsafe)) -> i32 = p.*
+"#,
+    );
+    assert!(rep.contains("E294"), "expected E294 for unsafe Deref without unsafe block:\n{rep}");
+
+    // 5. `@unsafe deref` (`Ptr(T)`) NEVER coerces implicitly at call sites.
+    let rep = check_err(
+        r#"
+takeI32 :: fn(x: in i32) -> i32 = x
+bad :: fn(p: Ptr(i32)) -> i32 = unsafe { takeI32(p) }
+"#,
+    );
+    assert!(!rep.is_empty(), "expected Ptr(i32) NOT to coerce implicitly to in i32");
+
+    // 6. Read-only `Deref` rejects `.* =`, `.x =`, `inout self` method, `&r` -> `inout Target`, and `some Deref(.inout)`.
+    let rep = check_err(
+        r#"
+@copy Point :: struct { x: i32 }
+extend Point { bump :: fn(inout self) { self.x = self.x + 1 } }
+Ro :: struct($T: type) { v: T }
+extend Ro($T): Deref { deref :: fn(in self) -> in T = self.v }
+mutPt :: fn(p: inout Point) { p.x = 1 }
+mutSome :: fn(p: inout some Deref(.inout)) { p.x = 1 }
+bad :: fn() {
+    r := Ro(Point).{ v = Point.{ x = 1 } }
+    r.* = Point.{ x = 2 }
+    r.x = 3
+    r.bump()
+    mutPt(&r)
+    mutSome(&r)
+}
+"#,
+    );
+    assert!(
+        rep.contains("read-only `Deref`, not `.inout` mutable")
+            && rep.contains("only supports read-only Deref, not Deref(.inout)"),
+        "expected crisp read-only Deref(.inout) diagnostics, got:\n{rep}"
+    );
+
+    // 7. `in MyBox(Point)` (read-only handle where `deref` takes `$m self`) rejects mutations.
+    let rep = check_err(
+        r#"
+@copy Point :: struct { x: i32 }
+MyBox :: struct($T: type) { v: T }
+extend MyBox($T): Deref { deref :: fn($m self) -> m T = self.v }
+bad :: fn(b: in MyBox(Point)) {
+    b.x = 5
+}
+"#,
+    );
+    assert!(rep.contains("E281"), "expected E281 mutating through `in MyBox(Point)`:\n{rep}");
+
+    // 8. `move r.*` on read-only or `where m != .move` `Guard` is rejected, and use-after-move on `Deref(.move)` is rejected.
+    let rep = check_err(
+        r#"
+Tok :: struct { id: i32 }
+Guard :: struct($T: type) { v: T }
+extend Guard($T): Deref { deref :: fn($m self) -> m T where m != .move = self.v }
+MyBox :: struct($T: type) { v: T }
+extend MyBox($T): Deref { deref :: fn($m self) -> m T = self.v }
+takeTok :: fn(t: move Tok) -> i32 = t.id
+badNoMove :: fn() -> i32 {
+    g := Guard(Tok).{ v = Tok.{ id = 1 } }
+    return takeTok(move g.*)
+}
+badUseAfterMove :: fn() -> i32 {
+    b := MyBox(Tok).{ v = Tok.{ id = 2 } }
+    t := b.*
+    return t.id + b.id
+}
+"#,
+    );
+    assert!(
+        rep.contains("allow `.move`") && rep.contains("moved"),
+        "expected Deref(.move) rejection and use-after-move error, got:\n{rep}"
+    );
+
+    // 9. Soundness: safe code CANNOT escalate `in self` to `-> inout T` or `-> $m T` via direct field projection.
+    let rep = check_err(
+        r#"
+Box1 :: struct($T: type) { v: T }
+extend Box1($T) {
+    badMut :: fn(in self) -> inout T = self.v
+}
+Box2 :: struct($T: type) { v: T }
+extend Box2($T): Deref {
+    deref :: fn(in self) -> $m T where m != .move = self.v
+}
+"#,
+    );
+    assert!(
+        rep.matches("cannot return `inout` mutable projection from read-only parameter").count() == 2,
+        "expected 2 E324 in->inout projection rejections, got:\n{rep}"
+    );
+}
+
+#[test]
+fn unified_mode_polymorphic_index_view_iterable_end_to_end() {
+    let src = r#"
+use core.iter.{ Iterable }
+
+// 1. Read-only Index vs mode-polymorphic Index
+RoArr :: struct { data: [3]i64 }
+extend RoArr: Index {
+    index :: fn(in self, i: usize) -> in i64 = self.data[i]
+}
+
+RwArr :: struct { data: [3]i64 }
+extend RwArr: Index {
+    index :: fn($m self, i: usize) -> m i64 where m != .move = self.data[i]
+}
+
+// 2. Read-only View vs mode-polymorphic View
+RoView :: struct { data: [2]i64 }
+extend RoView: View([]i64) {
+    asView :: fn(in self) -> []i64 = unsafe { Slice(i64).fromRaw(self.data.asPtr(), 2) }
+}
+
+RwView :: struct { data: [2]i64 }
+extend RwView: View([]i64) {
+    asView :: fn($m self) -> []i64 where m != .move = unsafe { Slice(i64).fromRaw(self.data.asPtr(), 2) }
+}
+
+// 3. Mode-polymorphic Iterable (`for x in bag` and `for &x in bag` through a single `iter` method!)
+Bag :: struct { items: [3]i64 }
+extend Bag: Iterable {
+    iter :: fn($m self) -> Slice(i64) where m != .move = unsafe { Slice(i64).fromRaw(self.items.asPtr(), 3) }
+}
+
+RoBag :: struct { items: [3]i64 }
+extend RoBag: Iterable {
+    iter :: fn(in self) -> Slice(i64) = unsafe { Slice(i64).fromRaw(self.items.asPtr(), 3) }
+}
+
+// 4. User-defined normal `trait` with polymorphic `$mode: Access` and `$safety: Safety` + `@unsafe(safety == .unsafe)`
+Peek :: trait($mode: Access = .in, $safety: Safety = .safe) {
+    Item: type
+    @unsafe(safety == .unsafe)
+    peek :: fn(mode self) -> mode Self.Item
+}
+
+SafeCell :: struct { v: i64 }
+extend SafeCell: Peek {
+    peek :: fn($m self) -> m i64 where m != .move = self.v
+}
+
+UnsafeCell :: struct { p: Ptr(i64) }
+extend UnsafeCell: Peek {
+    @unsafe
+    peek :: fn(in self) -> _ i64 = self.p.*
+}
+
+addAll :: fn(xs: inout []i64, delta: i64) {
+    for &x in xs { x += delta }
+}
+
+main :: fn() -> i64 {
+    // Direct mode-polymorphic `index` calls as lvalues (without `[]` sugar)
+    rw := RwArr.{ data = [1, 2, 3] }
+    rw.index(0) = 10
+    rw.index(1) += 20
+    assert(rw.index(0) == 10 && rw.index(1) == 22 && rw.index(2) == 3)
+
+    // Vec.index forwards `$m` through `self.buf.getUnchecked(i)` for both read and write
+    arr := [4i64, 5, 6]
+    sl: []i64 = arr
+    sl.index(2) = 60
+    assert(arr[2] == 60)
+
+    v: [..]i64 = [7, 8, 9]
+    v.index(1) += 10
+    assert(v.index(0) == 7 && v.index(1) == 18 && v[2] == 9)
+
+    // Mode-polymorphic View coercion (`&rv` -> `inout []i64`)
+    rv := RwView.{ data = [5, 7] }
+    addAll(&rv, 3)
+    assert(rv.data[0] == 8 && rv.data[1] == 10)
+
+    // Mode-polymorphic Iterable (`for x in bag` and `for &x in bag`)
+    bag := Bag.{ items = [1, 2, 3] }
+    for &x in bag { x *= 10 }
+    bag_sum: i64 = 0
+    for x in bag { bag_sum += x }
+    assert(bag_sum == 60)
+
+    // Direct mode-polymorphic user trait `Peek`
+    cell := SafeCell.{ v = 100 }
+    cell.peek() = 123
+    assert(cell.peek() == 123)
+
+    // Comptime `#if` trait queries on unified normal traits
+    ok_index_rw := #if Index(RwArr, .inout) { 1i64 } else { 0i64 }
+    ok_index_ro := #if Index(RoArr, .inout) { 0i64 } else { 1i64 }
+    ok_index_hole := #if Index(RoArr, _) { 1i64 } else { 0i64 }
+    ok_view_rw := #if View(RwView, []i64, .inout) { 1i64 } else { 0i64 }
+    ok_view_ro := #if View(RoView, []i64, .inout) { 0i64 } else { 1i64 }
+    ok_iter_rw := #if Iterable(Bag, .inout) { 1i64 } else { 0i64 }
+    ok_iter_ro := #if Iterable(RoBag, .inout) { 0i64 } else { 1i64 }
+    ok_peek_safe := #if Peek(SafeCell, .inout) { 1i64 } else { 0i64 }
+    ok_peek_unsafe := #if Peek(UnsafeCell, .inout, .unsafe) { 1i64 } else { 0i64 }
+    ok_peek_unsafe_not_safe := #if Peek(UnsafeCell, .in, .safe) { 0i64 } else { 1i64 }
+
+    checks := ok_index_rw + ok_index_ro + ok_index_hole
+        + ok_view_rw + ok_view_ro
+        + ok_iter_rw + ok_iter_ro
+        + ok_peek_safe + ok_peek_unsafe + ok_peek_unsafe_not_safe
+    assert(checks == 10)
+
+    return rw.index(0) + rw.index(1) + bag_sum + cell.peek() + checks
+}
+"#;
+    assert_eq!(run_with_std(src, &[]), Ok(Value::Int(10 + 22 + 60 + 123 + 10)));
+}

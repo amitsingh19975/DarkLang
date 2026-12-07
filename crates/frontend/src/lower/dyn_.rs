@@ -453,7 +453,7 @@ impl<'a> FnCx<'a> {
 
     /// Interns (or looks up) the constant vtable global for `(concrete, trait_entity)`.
     pub(super) fn intern_vtable(
-        &self,
+        &mut self,
         lw: &mut Lowerer,
         at: NodeId,
         concrete: TypeId,
@@ -478,7 +478,7 @@ impl<'a> FnCx<'a> {
         let pw = (self.s.build.target.pointer_width() / 8) as usize;
         let total_words = crate::types::traits::VTABLE_HEADER_WORDS as usize + layout.methods.len() + layout.fields.len();
         let mut bytes = vec![0u8; total_words * pw];
-        let mut relocs = Vec::with_capacity(layout.methods.len());
+        let mut relocs = Vec::with_capacity(1 + layout.methods.len());
 
         let write_word = |buf: &mut [u8], slot: u32, val: u64| {
             let off = slot as usize * pw;
@@ -487,6 +487,10 @@ impl<'a> FnCx<'a> {
         };
         write_word(&mut bytes, 0, obj_layout.size);
         write_word(&mut bytes, 1, obj_layout.align);
+        if self.s.build.info_level != crate::workspace::InfoLevel::None {
+            let ti_sym = self.intern_type_info(lw, at, concrete)?;
+            relocs.push((2 * pw as u32, ti_sym, 0));
+        }
 
         for m in &layout.methods {
             let thunk_sym = self.intern_dyn_thunk(lw, at, concrete, trait_entity, m)?;
@@ -858,7 +862,7 @@ impl<'a> FnCx<'a> {
                     let ptr = self.place_ptr(lw, b, source, at, p)?;
                     call_ops.push(ptr);
                 }
-                Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) => {}
+                Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) | Arg::ModeBind { .. } | Arg::ModeForward { .. } => {}
             }
         }
         let ret_ir = self.ir(lw, at, result_ty)?;
@@ -994,7 +998,7 @@ impl<'a> FnCx<'a> {
                     Arg::Place(p) => {
                         call_vals.push(self.place_ptr(lw, b, source, at, p)?);
                     }
-                    Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) => {}
+                    Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) | Arg::ModeBind { .. } | Arg::ModeForward { .. } => {}
                 }
             }
             let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, result_ty)?.into_iter().collect();
@@ -1030,7 +1034,7 @@ impl<'a> FnCx<'a> {
                         fn_inputs.push(ptr.ty());
                         call_vals.push(ptr);
                     }
-                    Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) => {}
+                    Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) | Arg::ModeBind { .. } | Arg::ModeForward { .. } => {}
                 }
             }
             let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, result_ty)?.into_iter().collect();
@@ -1098,7 +1102,7 @@ impl<'a> FnCx<'a> {
                     fn_inputs.push(ptr.ty());
                     call_vals.push(ptr);
                 }
-                Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) => {}
+                Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) | Arg::ModeBind { .. } | Arg::ModeForward { .. } => {}
             }
         }
         let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, result_ty)?.into_iter().collect();
@@ -1124,7 +1128,7 @@ impl<'a> FnCx<'a> {
 
     /// Lowers `Kind::WitnessVTable`: returns `llvm.mlir.addressof @vtable_sym : !llvm.ptr`.
     pub(super) fn lower_witness_vtable(
-        &self,
+        &mut self,
         lw: &mut Lowerer,
         b: &mut Builder,
         at: NodeId,
@@ -1255,7 +1259,7 @@ impl<'a> FnCx<'a> {
         Ok(Some(b.const_int(b.index(), i128::from(val))))
     }
 
-    /// Lowers `Kind::VTableMeta`: loads word 0 (`size`) or word 1 (`align`) from a `Ptr(VTable(Tr))`.
+    /// Lowers `Kind::VTableMeta`: loads word 0 (`size`), word 1 (`align`), or word 2 (`info: Ptr(TypeInfo)`).
     pub(super) fn lower_vtable_meta(
         &mut self,
         lw: &mut Lowerer,
@@ -1263,7 +1267,7 @@ impl<'a> FnCx<'a> {
         source: u32,
         at: NodeId,
         vtable: CoreId,
-        align: bool,
+        slot: u32,
     ) -> Result<Option<Value>, String> {
         let vt_ty = self.concrete(self.core.node(vtable).ty);
         let inner = match self.s.types.get(vt_ty) {
@@ -1283,7 +1287,32 @@ impl<'a> FnCx<'a> {
         let vt_ptr = self
             .lower(lw, b, source, vtable)?
             .ok_or_else(|| self.not_yet(at, "`VTable` pointer of no value"))?;
-        let val = self.load_vtable_word(b, at, vt_ptr, trait_entity, u32::from(align))?;
+        if slot == 2 {
+            // Load `Ptr(TypeInfo)` directly as `!llvm.ptr` to preserve pointer provenance.
+            let ptr_ty = b.ptr();
+            let slot_ptr = b
+                .op("llvm.getelementptr")
+                .operand(vt_ptr)
+                .result(ptr_ty)
+                .attr("elem_type", Attr::ty(ptr_ty))
+                .attr("rawConstantIndices", Attr::List(vec![Attr::Int(2.into())]))
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "vtable info GEP"))?;
+            let info_ptr = b
+                .op("llvm.load")
+                .operand(slot_ptr)
+                .result(ptr_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "vtable info load"))?;
+            return Ok(Some(info_ptr));
+        }
+        let val = self.load_vtable_word(b, at, vt_ptr, trait_entity, slot)?;
         Ok(Some(val))
     }
 }

@@ -291,6 +291,79 @@ impl<'a> Checker<'a> {
     pub(super) fn member_read(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
         let (base, field) = t.children2(n);
+        // `x.#insert(ident_expr)`: compile-time spliced member/field name (e.g. `x.#insert(m.ident())`).
+        if t.kind(field) == K::Insert {
+            let expr = t.child(field, 0);
+            let env = self.env();
+            let folded = {
+                let mut folder = crate::comptime::fold::Folder::with_caches(self.s, self.stages, self.caches);
+                folder.generic = self.instance.is_none();
+                folder.fold(&env, expr)
+            };
+            let name = match folded {
+                Ok(CtValue::Member(id)) => id,
+                Ok(CtValue::Bytes(raw)) => match std::str::from_utf8(&raw) {
+                    Ok(s) if !s.is_empty() => self.s.stores.identifiers().intern(s),
+                    _ => return self.report(field, Problem::Arguments("`#insert(...)` member name must be a non-empty identifier".into())),
+                },
+                Ok(CtValue::Token(tok)) => self.s.stores.identifiers().intern(&tok.text),
+                Err(crate::comptime::fold::Stop::Wait(k)) => return Visit::Wait(k),
+                Err(crate::comptime::fold::Stop::Generic | crate::comptime::fold::Stop::Failed)
+                    if self.instance.is_none() =>
+                {
+                    return Visit::Done(self.s.types.deferred());
+                }
+                _ => {
+                    return self.report(
+                        field,
+                        Problem::Arguments("`x.#insert(...)` expects a compile-time `Ident`".into()),
+                    );
+                }
+            };
+            self.side.set_expansion(field, super::side::ExpandedCode::Const(CtValue::Member(name)));
+            let ty = match self.value(base) {
+                Ok(Val::Typed(ty)) => ty,
+                Ok(v @ Val::DeferredCall(_)) => match self.settle(base, v) {
+                    Ok(ty) => ty,
+                    Err(v) => return v,
+                },
+                Ok(_) => return self.unchecked(n, "a member of a literal"),
+                Err(v) => return v,
+            };
+            if ty == self.s.types.error() {
+                return Visit::Error;
+            }
+            if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Param { .. }) {
+                return Visit::Done(self.s.types.deferred());
+            }
+            match self.field_lookup(ty, name) {
+                Ok(FieldLookup::Found(f)) => return Visit::Done(f),
+                Ok(FieldLookup::Private { vis }) => {
+                    return self.report(field, self.private_field_problem(ty, name, vis));
+                }
+                Ok(FieldLookup::Missing) => {}
+                Err(v) => return v,
+            }
+            let (derefed, plan) = match self.auto_deref_read(n, ty) {
+                Ok(t) => t,
+                Err(v) => return v,
+            };
+            if derefed != ty {
+                match self.field_lookup(derefed, name) {
+                    Ok(FieldLookup::Found(f)) => {
+                        self.side.set_deref_plan(n, plan);
+                        return Visit::Done(f);
+                    }
+                    Ok(FieldLookup::Private { vis }) => {
+                        return self.report(field, self.private_field_problem(derefed, name, vis));
+                    }
+                    Ok(FieldLookup::Missing) => {}
+                    Err(v) => return v,
+                }
+            }
+            let p = self.no_field_problem(derefed, name);
+            return self.report(field, p);
+        }
         let Some(at) = t.token(field) else { return Visit::Error };
         // `t.0`: a tuple's element
         if self.tokens.get_kind(at) == Tok::IntLiteral {
@@ -303,15 +376,23 @@ impl<'a> Checker<'a> {
                 Ok(_) => return self.unchecked(n, "a member of a literal"),
                 Err(v) => return v,
             };
-            let ty = match self.auto_deref(n, ty) {
+            let (ty, plan) = match self.auto_deref_read(n, ty) {
                 Ok(t) => t,
                 Err(v) => return v,
             };
             if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Param { .. }) {
+                if !plan.steps.is_empty() {
+                    self.side.set_deref_plan(n, plan);
+                }
                 return Visit::Done(self.s.types.deferred());
             }
             return match self.tuple_field(ty, field) {
-                Some(Ok(t)) => Visit::Done(t),
+                Some(Ok(t)) => {
+                    if !plan.steps.is_empty() {
+                        self.side.set_deref_plan(n, plan);
+                    }
+                    Visit::Done(t)
+                }
                 Some(Err(v)) => v,
                 None if ty == self.s.types.error() => Visit::Error,
                 None => {
@@ -502,31 +583,105 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // Own fields come first (`p.x`, or `self.raw` in `Ptr`'s methods): return immediately on hit (one lookup, no auto_deref).
-        // If an own field exists but is private (e.g. `Ptr.raw`), only step through `auto_deref` when the pointee
-        // actually exposes a field of that name (so `p: Ptr(i64); p.raw` reports `E331` instead of `E294`).
+        // `a.Type`: the value's own type (never auto-derefs, never needs `unsafe`).
+        if name == self.s.common.type_field {
+            return Visit::Done(self.s.types.type_type());
+        }
+        // Own fields come first (`p.x`, or `self.raw` in `Ptr`'s methods): return immediately on hit (no deref).
+        // If an own field exists but is private (e.g. `Ptr.raw`, `Box.ptr`), transparently step through `Deref` /
+        // `UnsafeDeref` if a dereferenced target exposes a visible field of that name.
+        let mut own_private: Option<(TypeId, CtVisibility)> = None;
         match self.field_lookup(ty, name) {
             Ok(FieldLookup::Found(f)) => return Visit::Done(f),
             Ok(FieldLookup::Private { vis }) => {
-                let pointee_has_field = match self.pointee(ty) {
-                    Some(pt) => match self.field_lookup(pt, name) {
-                        Ok(FieldLookup::Found(_)) => true,
-                        Ok(_) => false,
-                        Err(v) => return v,
-                    },
-                    None => false,
-                };
-                if !pointee_has_field {
-                    return self.report(field, self.private_field_problem(ty, name, vis));
-                }
+                own_private = Some((ty, vis));
             }
             Ok(FieldLookup::Missing) => {}
             Err(v) => return v,
         }
-        let derefed = match self.auto_deref(n, ty) {
-            Ok(t) => t,
-            Err(v) => return v,
-        };
+        // Step through `Deref` / `UnsafeDeref` one step at a time, stopping at the first target exposing `field`.
+        let mut cur_ty = ty;
+        let mut deref_steps = SmallVec::<[super::side::DerefAction; 2]>::new();
+        for _ in 0..super::DEREF_STEPS {
+            let step = match self.deref_step(cur_ty) {
+                Ok(Some(s)) => s,
+                Ok(None) => break,
+                Err(v) => return v,
+            };
+            // If an outer wrapper had a private field with the same name, check whether any further deref target
+            // actually exposes a visible field before triggering `E294` (`unsafe` required) so `p: Ptr(i64); p.raw`
+            // still reports `E331` (private field).
+            if let Some((pty, vis)) = own_private {
+                let mut probe = step.target;
+                let mut found_visible = false;
+                for _ in 0..super::DEREF_STEPS {
+                    if self.tuple_field(probe, field).is_some() {
+                        found_visible = true;
+                        break;
+                    }
+                    match self.field_lookup(probe, name) {
+                        Ok(FieldLookup::Found(_)) => {
+                            found_visible = true;
+                            break;
+                        }
+                        Ok(_) => {}
+                        Err(v) => return v,
+                    }
+                    match self.deref_step(probe) {
+                        Ok(Some(ns)) => probe = ns.target,
+                        Ok(None) => break,
+                        Err(v) => return v,
+                    }
+                }
+                if !found_visible {
+                    return self.report(field, self.private_field_problem(pty, name, vis));
+                }
+            }
+            if step.is_unsafe && !self.in_unsafe(n) {
+                let help = "reading through an `@unsafe` `Deref` type accesses memory the compiler can't check";
+                return match self.needs_unsafe::<TypeId>(n, "reading through a pointer", help) {
+                    Ok(t) => Visit::Done(t),
+                    Err(v) => v,
+                };
+            }
+            deref_steps.push(super::side::DerefAction {
+                method: step.deref_method,
+                mode_binder: step.mode_binder,
+                target_ty: step.target,
+                mode: super::side::DerefUseMode::Read,
+            });
+            cur_ty = step.target;
+            if let Some(r) = self.tuple_field(cur_ty, field) {
+                return match r {
+                    Ok(t) => {
+                        self.side.set_deref_plan(n, super::side::DerefPlan { steps: deref_steps });
+                        Visit::Done(t)
+                    }
+                    Err(v) => v,
+                };
+            }
+            if cur_ty == self.s.types.deferred() || matches!(self.s.types.get(cur_ty), Type::Param { .. }) {
+                self.side.set_deref_plan(n, super::side::DerefPlan { steps: deref_steps });
+                return Visit::Done(self.s.types.deferred());
+            }
+            match self.field_lookup(cur_ty, name) {
+                Ok(FieldLookup::Found(f)) => {
+                    self.side.set_deref_plan(n, super::side::DerefPlan { steps: deref_steps });
+                    return Visit::Done(f);
+                }
+                Ok(FieldLookup::Private { vis }) => {
+                    if own_private.is_none() {
+                        own_private = Some((cur_ty, vis));
+                    }
+                }
+                Ok(FieldLookup::Missing) => {}
+                Err(v) => return v,
+            }
+        }
+        if let Some((pty, vis)) = own_private {
+            return self.report(field, self.private_field_problem(pty, name, vis));
+        }
+        let derefed = cur_ty;
         if let Some(r) = self.tuple_field(derefed, field) {
             return match r {
                 Ok(t) => Visit::Done(t),
@@ -534,25 +689,8 @@ impl<'a> Checker<'a> {
             };
         }
         // a member of what a generic body doesn't know yet is the instance's
-        if (derefed == self.s.types.deferred() || matches!(self.s.types.get(derefed), Type::Param { .. }))
-            && name != self.s.common.type_field
-        {
+        if derefed == self.s.types.deferred() || matches!(self.s.types.get(derefed), Type::Param { .. }) {
             return Visit::Done(self.s.types.deferred());
-        }
-        // Only re-check `field_lookup` if `auto_deref` actually stepped through a pointer.
-        if derefed != ty {
-            match self.field_lookup(derefed, name) {
-                Ok(FieldLookup::Found(f)) => return Visit::Done(f),
-                Ok(FieldLookup::Private { vis }) => {
-                    return self.report(field, self.private_field_problem(derefed, name, vis));
-                }
-                Ok(FieldLookup::Missing) => {}
-                Err(v) => return v,
-            }
-        }
-        // `a.Type`: the value's type, as a value of `type`
-        if name == self.s.common.type_field {
-            return Visit::Done(self.s.types.type_type());
         }
         // `T.Info`: a type's record (`@compiler(Type.info)`)
         if name == self.s.common.info {
@@ -572,7 +710,12 @@ impl<'a> Checker<'a> {
         }
         // Virtual field read (`r.field`) through `DynDispatch(Tr)`
         match self.dyn_field_read(n, derefed, name) {
-            Ok(Some(fty)) => return Visit::Done(fty),
+            Ok(Some(fty)) => {
+                if !deref_steps.is_empty() {
+                    self.side.set_deref_plan(n, super::side::DerefPlan { steps: deref_steps });
+                }
+                return Visit::Done(fty);
+            }
             Ok(None) => {}
             Err(v) => return v,
         }
@@ -994,25 +1137,90 @@ impl<'a> Checker<'a> {
                         });
                     }
                 }
-                // through a pointer the pointee is written, whatever holds the pointer
+                // Own fields write directly into `base_node`'s place; otherwise step through `DerefMut` / `UnsafeDerefMut`.
                 let mut own_private: Option<(TypeId, CtVisibility)> = None;
-                let base = match self.value(base_node)? {
-                    Val::Typed(ty) if self.pointee(ty).is_some() => {
-                        let own = t
-                            .token(field)
-                            .map(|at| self.field_lookup(ty, self.tokens.get_identifier(at)))
-                            .transpose()?;
-                        match own {
-                            Some(FieldLookup::Found(_)) => self.place_in(base_node, ctx)?,
-                            Some(FieldLookup::Private { vis }) => {
-                                own_private = Some((ty, vis));
-                                self.auto_deref(n, ty)?
-                            }
-                            _ => self.auto_deref(n, ty)?,
+                let base_val = self.value(base_node)?;
+                if let Val::Typed(ty) = base_val {
+                    let own = t
+                        .token(field)
+                        .map(|at| self.field_lookup(ty, self.tokens.get_identifier(at)))
+                        .transpose()?;
+                    let direct_tuple = self.tuple_field(ty, field).is_some();
+                    if matches!(own, Some(FieldLookup::Found(_))) || direct_tuple {
+                        let base = self.place_in(base_node, ctx)?;
+                        if let Some(r) = self.tuple_field(base, field) {
+                            return r;
                         }
+                        let name = self.tokens.get_identifier(t.token(field).expect("a name"));
+                        return match self.field_lookup(base, name)? {
+                            FieldLookup::Found(fty) => Ok(fty),
+                            FieldLookup::Private { vis } => self.problem(field, self.private_field_problem(base, name, vis)),
+                            FieldLookup::Missing => {
+                                let p = self.no_field_problem(base, name);
+                                self.problem(field, p)
+                            }
+                        };
                     }
-                    _ => self.place_in(base_node, ctx)?,
-                };
+                    if let Some(FieldLookup::Private { vis }) = own {
+                        own_private = Some((ty, vis));
+                    }
+                    if self.deref_step(ty)?.is_some() {
+                        let mut cur_ty = ty;
+                        let mut deref_steps = SmallVec::<[super::side::DerefAction; 2]>::new();
+                        for i in 0..super::DEREF_STEPS {
+                            let Some(step) = self.deref_step(cur_ty)? else { break };
+                            if !step.can_mut {
+                                let tname = self.ty_name(cur_ty);
+                                let help = format!("`{tname}` only supports read-only `Deref`, not `.inout` mutable deref");
+                                return self.problem(n, Problem::NotAssignable(self.text(n)).help(help));
+                            }
+                            if step.is_unsafe && !self.in_unsafe(n) {
+                                let help = "mutating through an `@unsafe` `Deref` type accesses memory the compiler can't check";
+                                return self.needs_unsafe(n, "mutating through a pointer", help);
+                            }
+                            if i == 0 && step.mut_requires_inout_self {
+                                self.place_in(base_node, ctx)?;
+                            }
+                            deref_steps.push(super::side::DerefAction {
+                                method: step.deref_method,
+                                mode_binder: step.mode_binder,
+                                target_ty: step.target,
+                                mode: super::side::DerefUseMode::Mut,
+                            });
+                            cur_ty = step.target;
+                            if let Some(r) = self.tuple_field(cur_ty, field) {
+                                let fty = r?;
+                                self.side.set_deref_plan(n, super::side::DerefPlan { steps: deref_steps });
+                                return Ok(fty);
+                            }
+                            if cur_ty == self.s.types.deferred() || matches!(self.s.types.get(cur_ty), Type::Param { .. }) {
+                                self.side.set_deref_plan(n, super::side::DerefPlan { steps: deref_steps });
+                                return Ok(self.s.types.deferred());
+                            }
+                            let name = self.tokens.get_identifier(t.token(field).expect("a name"));
+                            match self.field_lookup(cur_ty, name)? {
+                                FieldLookup::Found(fty) => {
+                                    self.side.set_deref_plan(n, super::side::DerefPlan { steps: deref_steps });
+                                    return Ok(fty);
+                                }
+                                FieldLookup::Private { vis } => {
+                                    if own_private.is_none() {
+                                        own_private = Some((cur_ty, vis));
+                                    }
+                                }
+                                FieldLookup::Missing => {}
+                            }
+                        }
+                        if let Some((pty, vis)) = own_private {
+                            let name = self.tokens.get_identifier(t.token(field).expect("a name"));
+                            return self.problem(field, self.private_field_problem(pty, name, vis));
+                        }
+                        let name = self.tokens.get_identifier(t.token(field).expect("a name"));
+                        let p = self.no_field_problem(cur_ty, name);
+                        return self.problem(field, p);
+                    }
+                }
+                let base = self.place_in(base_node, ctx)?;
                 if let Some(r) = self.tuple_field(base, field) {
                     return r;
                 }
@@ -1031,13 +1239,21 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            // `a[i] = v` writes the array's element (the array is the place); `p[i]`, `p.* = v` the pointee
+            // `a[i] = v` writes the array/container's element; auto-deref indexing (`b[i] = v`) checks `DerefMut` step 0.
             K::Index => {
                 let base = t.child(n, 0);
-                if let Val::Typed(ty) = self.value(base)?
-                    && self.pointee(ty).is_none()
-                {
-                    self.place_in(base, ctx)?;
+                if let Val::Typed(ty) = self.value(base)? {
+                    if let Some(plan) = self.side.deref_plan(n).cloned()
+                        && !plan.steps.is_empty()
+                    {
+                        if let Some(step0) = self.deref_step(ty)?
+                            && step0.mut_requires_inout_self
+                        {
+                            self.place_in(base, ctx)?;
+                        }
+                    } else {
+                        self.place_in(base, ctx)?;
+                    }
                 }
                 match self.side.state(n) {
                     NodeState::Done => Ok(self.side.ty(n).expect("a done node's type")),
@@ -1055,7 +1271,58 @@ impl<'a> Checker<'a> {
                     r => r,
                 };
                 let inout = match res {
-                    Resolution::Entity(f) => matches!(self.header(f)?, Header::Function(h) if h.result_mode == Mode::Inout),
+                    Resolution::Entity(f) => match self.header(f)? {
+                        Header::Function(h) if h.result_mode == Mode::Inout => true,
+                        Header::Function(h) if h.result_mode_binder.is_some() => {
+                            let self_has_mb = h.params.first().is_some_and(|p| p.mode_binder.is_some());
+                            let callee = t.child(n, 0);
+                            let recv_node = if t.kind(callee) == K::Member {
+                                Some(t.child(callee, 0))
+                            } else {
+                                t.nodes(n).nth(1)
+                            };
+                            let mut ok = true;
+                            if let Some(ext) = self.s.entities.get(f).owner
+                                && let Some(rn) = recv_node
+                                && let Ok(Val::Typed(rty)) = self.value(rn)
+                                && let Header::Extension { target, binders, .. } = self.header(ext)?
+                            {
+                                let (target, nb) = (*target, binders.len());
+                                let mut binds: SmallVec<[Option<CtValue>; 4]> = SmallVec::from_elem(None, nb);
+                                if crate::types::subst::unify(self.s, target, rty, ext, &mut binds)
+                                    && let Some(ext_args) =
+                                        binds.into_iter().collect::<Option<SmallVec<[CtValue; 2]>>>()
+                                {
+                                    let mut folder = crate::comptime::fold::Folder::with_caches(self.s, self.stages, self.caches);
+                                    ok = match crate::types::traits::witness_mode_where_holds(
+                                        &mut folder,
+                                        f,
+                                        rty,
+                                        ext,
+                                        &ext_args,
+                                        1,
+                                    ) {
+                                        Ok(b) => b,
+                                        Err(crate::comptime::fold::Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                                        Err(_) => false,
+                                    };
+                                }
+                            }
+                            if ok {
+                                if self_has_mb
+                                    && let Some(rn) = recv_node
+                                {
+                                    self.place_in(rn, ctx)?;
+                                }
+                                self.side.set_call_mode(
+                                    n,
+                                    (crate::types::header::MODE_BINDERS, super::side::ModeSource::Const(1)),
+                                );
+                            }
+                            ok
+                        }
+                        _ => false,
+                    },
                     _ => false,
                 };
                 match (inout, self.side.state(n)) {
@@ -1080,11 +1347,47 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            K::Postfix => match self.side.state(n) {
-                NodeState::Done => Ok(self.side.ty(n).expect("a done node's type")),
-                NodeState::Deferred | NodeState::Unvisited => Err(Visit::Blocked),
-                _ => Err(Visit::Error),
-            },
+            K::Postfix => {
+                let op = t.token(n).map(|at| self.tokens.get_identifier(at));
+                if op == Some(self.s.common.dot_star) {
+                    let operand = t.nodes(n).next().expect("an operand");
+                    let op_ty = match self.value(operand)? {
+                        Val::Typed(ty) => ty,
+                        v @ Val::DeferredCall(_) => self.settle(operand, v)?,
+                        _ => return Err(Visit::Error),
+                    };
+                    if let Some(step) = self.deref_step(op_ty)? {
+                        if !step.can_mut {
+                            let tname = self.ty_name(op_ty);
+                            let help = format!("`{tname}` only supports read-only `Deref`, not `.inout` mutable deref");
+                            return self.problem(n, Problem::NotAssignable(self.text(n)).help(help));
+                        }
+                        if step.is_unsafe && !self.in_unsafe(n) {
+                            let help = "mutating through an `@unsafe` `Deref` type accesses memory the compiler can't check";
+                            return self.needs_unsafe(n, "mutating through a pointer", help);
+                        }
+                        if step.mut_requires_inout_self {
+                            self.place_in(operand, ctx)?;
+                        }
+                        self.side.set_deref_plan(
+                            n,
+                            super::side::DerefPlan {
+                                steps: smallvec::smallvec![super::side::DerefAction {
+                                    method: step.deref_method,
+                                    mode_binder: step.mode_binder,
+                                    target_ty: step.target,
+                                    mode: super::side::DerefUseMode::Mut,
+                                }],
+                            },
+                        );
+                    }
+                }
+                match self.side.state(n) {
+                    NodeState::Done => Ok(self.side.ty(n).expect("a done node's type")),
+                    NodeState::Deferred | NodeState::Unvisited => Err(Visit::Blocked),
+                    _ => Err(Visit::Error),
+                }
+            }
             _ => {
                 if let PlaceCtx::AmpArg { expr, mode, param_loc } = ctx {
                     return self.not_assignable_amp_temp(expr, n, mode, param_loc);

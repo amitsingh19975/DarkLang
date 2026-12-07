@@ -240,6 +240,10 @@ pub enum Arg {
     Const { node: NodeId, ty: TypeId },
     /// Omitted `$` / `$$` compile-time parameter whose default expression (or default type) is folded per instance.
     DefaultConst(u16),
+    /// Synthesized compile-time mode binder (`MODE_BINDERS + slot`) bound to an `Access` variant (`0 = .in`, `1 = .inout`, `2 = .move`).
+    ModeBind { binder: u16, access: u8 },
+    /// Synthesized compile-time mode binder forwarded from the enclosing mode-polymorphic function's binder (`MODE_BINDERS + caller_slot`).
+    ModeForward { binder: u16, caller_binder: u16 },
 }
 
 /// A place assigned to: a local or a parameter, then fields (`p.x.y`).
@@ -300,14 +304,10 @@ pub enum AssertLabel {
 pub enum CtBuiltinOp {
     IntIs,
     IntBase,
-    IntSpec,
     IntMake,
     FloatIs,
-    FloatSpec,
     FloatMake,
     MaskIs,
-    MaskLanes,
-    MaskScalable,
     MaskMake,
     IndexMake,
     ArrayMake,
@@ -321,14 +321,10 @@ impl CtBuiltinOp {
         match self {
             CtBuiltinOp::IntIs => "__ct_int_is",
             CtBuiltinOp::IntBase => "__ct_int_base",
-            CtBuiltinOp::IntSpec => "__ct_int_spec",
             CtBuiltinOp::IntMake => "__ct_int_make",
             CtBuiltinOp::FloatIs => "__ct_float_is",
-            CtBuiltinOp::FloatSpec => "__ct_float_spec",
             CtBuiltinOp::FloatMake => "__ct_float_make",
             CtBuiltinOp::MaskIs => "__ct_mask_is",
-            CtBuiltinOp::MaskLanes => "__ct_mask_lanes",
-            CtBuiltinOp::MaskScalable => "__ct_mask_scalable",
             CtBuiltinOp::MaskMake => "__ct_mask_make",
             CtBuiltinOp::IndexMake => "__ct_index_make",
             CtBuiltinOp::ArrayMake => "__ct_array_make",
@@ -419,8 +415,8 @@ pub enum Kind {
     WitnessFieldOffset { concrete: TypeId, trait_ty: TypeId, name: IdentifierId },
     /// `w.size()` / `w.align()` on `Witness(T, Tr)` -> compile-time `usize`.
     WitnessLayout { concrete: TypeId, align: bool },
-    /// `vtable.size()` / `vtable.align()` on `Ptr(VTable(Tr))` -> load word 0 / word 1 from vtable.
-    VTableMeta { vtable: CoreId, align: bool },
+    /// `vtable.size()` (0) / `vtable.align()` (1) / `vtable.info()` (2) on `Ptr(VTable(Tr))`.
+    VTableMeta { vtable: CoreId, slot: u32 },
     /// `#ir(%x = v, !T = type) -> R { IR }` (the form node): the values and the types it binds.
     Ir { form: NodeId, values: Box<[(IdentifierId, CoreId)]>, types: Box<[(IdentifierId, NodeId)]> },
     /// Statements in order, then the value (none: `()`).
@@ -457,6 +453,8 @@ pub enum Kind {
     IntHolds { ty_node: NodeId, val: CoreId },
     /// Flat `T.Info.*` / `T.Info.flags.*` field read (folded statically via `TypeSummary`, or dispatched via host in VM).
     TypeInfoField { ty_node: NodeId, ty_expr: Option<CoreId>, field: IdentifierId },
+    /// Static `.rodata` `TypeInfo` descriptor for `ty_node` (or concrete `target_ty` when `ty_node` is `None`).
+    TypeInfo { ty_node: Option<NodeId>, target_ty: TypeId },
     Return(Option<CoreId>),
     /// Not reached (after an exhaustive `match`'s arms).
     Unreachable,

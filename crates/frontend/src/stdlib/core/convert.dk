@@ -2,7 +2,7 @@
 //!
 //! Dark separates conversions into four non-overlapping layers:
 //!
-//! 1. **Borrowed views** ([`core.view.View`] / [`core.view.ViewMut`]): implicit, zero-cost borrows (`String -> str`, `Vec(T) -> []T`).
+//! 1. **Borrowed views** ([`core.view.View`]): implicit, zero-cost borrows (`String -> str`, `Vec(T) -> []T`).
 //! 2. **Lossless value conversions** ([`From`] / [`Into`], `.into()` / `.into(U)`): explicit, infallible, pure,
 //!    and non-allocating. Only [`From`] is implemented (`@explicit`); [`Into`] is a pure predicate (`T == U || From(U, T)`).
 //! 3. **Fallible value-preserving conversions** ([`TryFrom`] / [`TryInto`], `.tryInto()` / `.tryInto(U)`):

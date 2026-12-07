@@ -101,7 +101,7 @@ Speak_{m} :: fn.trait(r: Requires($T)) {{
     r.extends(Named_{m})
 }}
 WideInt_{m} :: fn.trait(r: Requires($T)) {{
-    r.require(intSpec(T).bits >= 32, "needs at least 32 bits")
+    r.require(T.Info.bits >= 32, "needs at least 32 bits")
 }}
 Owned_{m} :: fn.trait(r: Requires($T)) {{
     r.hasDrop()

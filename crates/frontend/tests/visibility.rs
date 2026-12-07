@@ -642,21 +642,17 @@ sumFromInParam :: fn(a: in [3]i32) -> i32 = sumSlice(a)
 
 makeArr :: fn() -> [3]i32 = [10, 20, 30]
 
-// User-defined custom container opting into BOTH View and ViewMut:
+// User-defined custom container opting into BOTH View (.in) and mutable View (.inout):
 SmallBuf :: struct {
     data: [4]i32,
     count: usize,
 }
 
 extend SmallBuf: View([]i32) {
-    asView :: fn(in self) -> []i32 = unsafe { Slice(i32).fromRaw(self.data.asPtr(), self.count) }
+    asView :: fn($m self) -> []i32 where m != .move = unsafe { Slice(i32).fromRaw(self.data.asPtr(), self.count) }
 }
 
-extend SmallBuf: ViewMut([]i32) {
-    asViewMut :: fn(inout self) -> []i32 = unsafe { Slice(i32).fromRaw(self.data.asMutPtr(), self.count) }
-}
-
-// Read-only custom container opting into ONLY View (not ViewMut):
+// Read-only custom container opting into ONLY View (.in, not .inout):
 ReadOnlyBuf :: struct {
     data: [2]i32,
 }
@@ -712,9 +708,9 @@ main :: fn() -> i64 {
 ";
     assert_eq!(run_packages(&[("app", &[("main.dk", ok)])]), Ok(Value::Int(205)));
 
-    // 8. Mode & ViewMut safety checks:
+    // 8. Mode & View(.inout) safety checks:
     //    - Read-only `View` type (`ReadOnlyBuf`) MUST NOT coerce to `inout []i32`
-    //    - Missing `&` on `inout []i32` MUST report E327
+    //    - Missing `&` on `inout []i32` MUST report E324
     //    - Passing `in` param by `&` to `inout []i32` MUST fail
     let bad = "\
 mapI32 :: fn(x: inout []i32, f: fn(i32) -> i32) {
@@ -743,9 +739,9 @@ badStringCall :: fn() {
 }
 ";
     let report = check_packages(&[("app", &[("main.dk", bad)])]);
-    assert!(report.contains("ReadOnlyBuf") && report.contains("ViewMut"), "expected ReadOnlyBuf rejected for inout []i32 with ViewMut help, got:\n{report}");
+    assert!(report.contains("ReadOnlyBuf") && report.contains("View(") && report.contains(".inout"), "expected ReadOnlyBuf rejected for inout []i32 with View(..., .inout) help, got:\n{report}");
     assert!(report.contains("E324"), "expected E324 for missing `&` on inout []i32, got:\n{report}");
-    assert!(report.contains("String") && report.contains("ViewMut(str)"), "expected String rejected for inout str with ViewMut(str) help, got:\n{report}");
+    assert!(report.contains("String") && report.contains("View(str, .inout)"), "expected String rejected for inout str with View(str, .inout) help, got:\n{report}");
 }
 
 #[test]

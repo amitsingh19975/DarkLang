@@ -9,6 +9,7 @@ use .base
 use .ptr.{ Ptr }
 use .keypath.{ KeyPath, MemberPath }
 use .option.{ Option }
+use .reflection.{ TypeInfo }
 
 /// Opaque marker for the static read-only virtual dispatch table of a concrete type implementing `Tr`.
 ///
@@ -23,6 +24,10 @@ extend Ptr(VTable($Tr)) {
     /// Returns the runtime alignment in bytes of the concrete type behind this vtable.
     @compiler(VTable.align)
     align :: fn(self) -> usize
+
+    /// Returns the concrete type's static [`TypeInfo`] descriptor pointer.
+    @compiler(VTable.info)
+    info :: fn(self) -> Ptr(TypeInfo)
 }
 
 /// Compile-time witness handed to [`FromDyn`] and [`FromDynOwned`] hooks when concrete `T` satisfies `Tr`.

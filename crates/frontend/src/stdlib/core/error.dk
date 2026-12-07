@@ -57,7 +57,7 @@ extend $E: Display where Error(E) {
     }
 }
 
-/// Dynamic [`Dyn(Error)`] handles also conform to [`Display`].
+/// Dynamic `Dyn(Error)` handles also conform to [`Display`].
 extend Dyn(Error): Display {
     @inline
     show :: fn(self, w: inout Dyn(Writer), f: Format) {

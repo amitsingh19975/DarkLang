@@ -212,6 +212,32 @@ impl<'a> FnCx<'a> {
         type_pass_by_ptr_with(self.s, self.stages, ty, self.comptime_vm)
     }
 
+    /// The concrete parameter mode of `p` in this instance (resolving `$m` mode binders).
+    pub(super) fn inst_param_mode(&self, p: &crate::types::header::Param) -> crate::types::header::Mode {
+        if let Some(slot) = p.mode_binder {
+            let target = crate::types::header::MODE_BINDERS + slot;
+            if let Some((_, v)) = self.inst.const_binders.iter().find(|&&(idx, _)| idx == target)
+                && let Some(acc) = crate::types::header::access_variant_of(self.s, v)
+            {
+                return crate::types::header::access_to_param_mode(acc);
+            }
+        }
+        p.mode
+    }
+
+    /// The concrete result mode of `self.h` in this instance (resolving `$m` mode binders).
+    pub(super) fn inst_result_mode(&self) -> crate::types::header::Mode {
+        if let Some(slot) = self.h.result_mode_binder {
+            let target = crate::types::header::MODE_BINDERS + slot;
+            if let Some((_, v)) = self.inst.const_binders.iter().find(|&&(idx, _)| idx == target)
+                && let Some(acc) = crate::types::header::access_variant_of(self.s, v)
+            {
+                return crate::types::header::access_to_result_mode(acc);
+            }
+        }
+        self.h.result_mode
+    }
+
     /// Whether parameter `i` of `self.h` is passed by `!llvm.ptr`:
     /// - `inout` and `out`: always `!llvm.ptr` (zero-copy in-place mutation/initialization, supports fields & projections).
     /// - `@pinned` (`in`/`Default`): always `!llvm.ptr` (exact address stability).
@@ -228,7 +254,7 @@ impl<'a> FnCx<'a> {
             return true;
         }
         let Ok(ty) = self.solve(p.ty, i as usize) else { return false };
-        param_mode_by_ptr(self.s, self.stages, self.h, p.mode, ty, self.comptime_vm)
+        param_mode_by_ptr(self.s, self.stages, self.h, self.inst_param_mode(p), ty, self.comptime_vm)
     }
 
     /// Whether this function returns a borrowed `!llvm.ptr` projection (`-> inout T`, or `-> in T` when `T` passes by pointer).
@@ -238,7 +264,7 @@ impl<'a> FnCx<'a> {
         }
         let Some(r) = self.h.result else { return false };
         let Ok(ty) = self.solve(r, self.h.params.len()) else { return false };
-        result_mode_by_ptr(self.s, self.stages, self.h, ty, self.comptime_vm)
+        result_mode_by_ptr_with_mode(self.s, self.stages, self.h, self.inst_result_mode(), ty, self.comptime_vm)
     }
 
     /// Builds a positional `struct<reorder, 0: T0, 1: T1, ...>` DIL type (used for closure env structs and fat fn pairs).
@@ -399,7 +425,7 @@ impl<'a> FnCx<'a> {
                 .unwrap_or_default();
             if self.param_by_ptr(i as u16) {
                 any = true;
-                let mut attrs: Vec<(&str, Attr)> = vec![(mode_attr(p.mode), Attr::Unit)];
+                let mut attrs: Vec<(&str, Attr)> = vec![(mode_attr(self.inst_param_mode(p)), Attr::Unit)];
                 if let Some(reg) = region_str {
                     attrs.push(("region", Attr::Str(reg)));
                 }
@@ -426,7 +452,7 @@ impl<'a> FnCx<'a> {
                 // `Slice(T)` (`memref<?xT>`) passes by SSA descriptor value; `strip-ownership` and
                 // `func/mlir.rs` forward its verified hints onto the unpacked aligned-pointer argument.
                 any = true;
-                let mut attrs: Vec<(&str, Attr)> = vec![(mode_attr(p.mode), Attr::Unit)];
+                let mut attrs: Vec<(&str, Attr)> = vec![(mode_attr(self.inst_param_mode(p)), Attr::Unit)];
                 if let Some(reg) = region_str {
                     attrs.push(("region", Attr::Str(reg)));
                 }
@@ -500,7 +526,7 @@ impl<'a> FnCx<'a> {
             .collect();
         if self.returns_ptr() {
             let mut attrs: Vec<(&str, Attr)> = vec![(
-                if self.h.result_mode == Mode::Inout { "mut" } else { "borrow" },
+                if self.inst_result_mode() == Mode::Inout { "mut" } else { "borrow" },
                 Attr::Unit,
             )];
             if !holds_list.is_empty() {
@@ -526,7 +552,7 @@ impl<'a> FnCx<'a> {
         if !holds_list.is_empty()
             && Self::ir_ty_ownable_or_holds(self.s.vm.context(), ir_ty.ir(), 0)
         {
-            match self.h.result_mode {
+            match self.inst_result_mode() {
                 Mode::In => attrs.push(("borrow", Attr::Unit)),
                 Mode::Inout => attrs.push(("mut", Attr::Unit)),
                 // Plain `-> Slice(T)` / `-> str` carries `holds = [...]` for region & `nocapture` tracking
@@ -593,6 +619,20 @@ impl<'a> FnCx<'a> {
                 env.bind(b, CtValue::Type(*t));
             }
         }
+        let access_ty = self.s.well_known.access_ty.map(|e| self.s.types.intern(Type::Nominal { entity: e, args: Box::new([]) }));
+        for (k, &mname) in self.h.mode_binders.iter().enumerate() {
+            if mname == self.s.common.wildcard {
+                continue;
+            }
+            let idx = crate::types::header::MODE_BINDERS + k as u16;
+            if let Some((_, v)) = self.inst.const_binders.iter().find(|&&(bi, _)| bi == idx) {
+                if let Some(aty) = access_ty {
+                    env.bind_typed(mname, v.clone(), aty);
+                } else {
+                    env.bind(mname, v.clone());
+                }
+            }
+        }
         for (i, p) in self.h.params.iter().enumerate().take(upto.max(self.h.params.len())) {
             let pt = match self.s.types.get(p.ty) {
                 Type::Dependent { .. } if i >= upto => continue,
@@ -630,7 +670,16 @@ impl<'a> FnCx<'a> {
             Some(r) => {
                 let ty = self.solve(r, self.h.params.len())?;
                 let ir = self.ir(lw, at, ty)?;
-                if ir.is_some() && result_mode_by_ptr(self.s, self.stages, self.h, ty, self.comptime_vm) {
+                if ir.is_some()
+                    && result_mode_by_ptr_with_mode(
+                        self.s,
+                        self.stages,
+                        self.h,
+                        self.inst_result_mode(),
+                        ty,
+                        self.comptime_vm,
+                    )
+                {
                     let ctx = self.s.vm.context();
                     return Ok(Some(Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Ptr))));
                 }
@@ -739,6 +788,20 @@ impl<'a> FnCx<'a> {
             let idx = (crate::types::header::NESTED_BINDERS + k as u16) as usize;
             if let Some(Some(t)) = self.inst.binders.get(idx) {
                 env.bind(b, CtValue::Type(*t));
+            }
+        }
+        let access_ty = self.s.well_known.access_ty.map(|e| self.s.types.intern(Type::Nominal { entity: e, args: Box::new([]) }));
+        for (k, &mname) in self.h.mode_binders.iter().enumerate() {
+            if mname == self.s.common.wildcard {
+                continue;
+            }
+            let idx = crate::types::header::MODE_BINDERS + k as u16;
+            if let Some((_, v)) = self.inst.const_binders.iter().find(|&&(bi, _)| bi == idx) {
+                if let Some(aty) = access_ty {
+                    env.bind_typed(mname, v.clone(), aty);
+                } else {
+                    env.bind(mname, v.clone());
+                }
             }
         }
         for &(cname, cnode, cty) in &self.core.local_consts {
@@ -866,11 +929,23 @@ pub(crate) fn result_mode_by_ptr(
     ty: TypeId,
     comptime_vm: bool,
 ) -> bool {
+    result_mode_by_ptr_with_mode(s, stages, h, h.result_mode, ty, comptime_vm)
+}
+
+/// Free helper: like [`result_mode_by_ptr`], using an explicit resolved `result_mode` (for `$m`-polymorphic callees).
+pub(crate) fn result_mode_by_ptr_with_mode(
+    s: &crate::session::Session,
+    stages: &crate::units::Stages,
+    h: &crate::types::header::FnHeader,
+    result_mode: crate::types::header::Mode,
+    ty: TypeId,
+    comptime_vm: bool,
+) -> bool {
     use crate::types::header::Mode;
     if FnCx::uses_c_abi(h) {
         return false;
     }
-    match h.result_mode {
+    match result_mode {
         Mode::Inout => true,
         Mode::In => type_pass_by_ptr_with(s, stages, ty, comptime_vm),
         _ => false,

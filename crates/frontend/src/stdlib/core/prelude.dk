@@ -9,9 +9,10 @@ use .build.{ NativeSimd }
 use .char.{ char }
 use .cmp
 use .convert.{ From, Into, TryFrom, TryInto, RangeError }
+use .deref.{ Deref }
 use .error.{ Error }
 use .index
-use .iter.{ Iterator, Iterable, IterableMut, IntoIterable }
+use .iter.{ Iterator, Iterable }
 use .option.{ Option }
 use .ptr.{ Ptr }
 use .range
@@ -19,4 +20,5 @@ use .result.{ Result }
 use .simd.{ Simd, SimdLanes, SimdType, FixedSimd, ScalableSimd, SimdElem, SimdMask, simdLanes }
 use .slice.{ Slice }
 use .str.{ str, Utf8Error }
-use .view.{ View, ViewMut }
+use .trait.{ Access, Safety }
+use .view.{ View }

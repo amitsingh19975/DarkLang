@@ -170,6 +170,11 @@ impl<'a> FnCx<'a> {
                     return self.const_slice(lw, b, n, ty, ir, *elem_ty, elems).map(Some);
                 }
                 match (self.s.entities.get(entity).kind, self.s.entities.header(entity), v) {
+                    (EntityKind::Struct, Some(Header::Record(_)), CtValue::Ptr(ptr))
+                        if Some(entity) == self.s.well_known.ptr =>
+                    {
+                        return self.const_ptr(lw, b, n, ptr).map(Some);
+                    }
                     (EntityKind::Struct, Some(Header::Record(_)), CtValue::Int(code))
                         if Some(entity) == self.s.well_known.char_type =>
                     {
@@ -314,6 +319,44 @@ impl<'a> FnCx<'a> {
                     .build();
                 gep.iter().next().copied().ok_or_else(|| self.not_yet(n, "constant arena offset pointer"))
             }
+            CtPtr::Symbol { name, offset } => {
+                let base = b
+                    .op("llvm.mlir.addressof")
+                    .attr("global_name", Attr::sym(name.as_ref()))
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(n, "constant symbol address"))?;
+                if *offset == 0 {
+                    return Ok(base);
+                }
+                let i8_ty = b.i8();
+                let gep = b
+                    .op("llvm.getelementptr")
+                    .operand(base)
+                    .result(ptr_ty)
+                    .attr("elem_type", Attr::ty(i8_ty))
+                    .attr("rawConstantIndices", Attr::List(vec![Attr::Int((*offset).into())]))
+                    .build();
+                gep.iter().next().copied().ok_or_else(|| self.not_yet(n, "constant symbol offset pointer"))
+            }
+            CtPtr::Value(inner) => {
+                if let CtValue::Type(target_ty) = inner.as_ref() {
+                    let sym = self.intern_type_info(lw, n, *target_ty)?;
+                    return b
+                        .op("llvm.mlir.addressof")
+                        .attr("global_name", Attr::sym(sym))
+                        .result(ptr_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .ok_or_else(|| self.not_yet(n, "constant TypeInfo pointer"));
+                }
+                Err(self.not_yet(n, "comptime-only value pointer in runtime code"))
+            }
         }
     }
 
@@ -365,7 +408,7 @@ impl<'a> FnCx<'a> {
     /// Serializes a [`CtValue`] of type `ty` into `bytes[at..]` in target layout order, recording any pointer
     /// relocations `(patch_offset, target_symbol, addend)` into `relocs`.
     #[allow(clippy::too_many_arguments)]
-    fn serialize_ct_into_bytes(
+    pub(super) fn serialize_ct_into_bytes(
         &mut self,
         lw: &mut Lowerer,
         n: NodeId,
@@ -436,10 +479,21 @@ impl<'a> FnCx<'a> {
                 Ok(())
             }
             (Type::Ptr { .. }, CtValue::Ptr(ptr)) => {
-                if let CtPtr::Arena { arena, offset } = ptr {
-                    let sym = lw.intern_arena(arena);
-                    relocs.push((at as u32, sym, i64::from(*offset)));
+                match ptr {
+                    CtPtr::Arena { arena, offset } => {
+                        let sym = lw.intern_arena(arena);
+                        relocs.push((at as u32, sym, i64::from(*offset)));
+                    }
+                    CtPtr::Symbol { name, offset } => {
+                        relocs.push((at as u32, name.to_string(), *offset));
+                    }
+                    CtPtr::Null | CtPtr::Value(_) => {}
                 }
+                Ok(())
+            }
+            (Type::Fn { .. }, CtValue::Ptr(CtPtr::Symbol { name, offset })) => {
+                // Function value fat pointer: `{ fn_ptr: !llvm.ptr, env_ptr: null }`.
+                relocs.push((at as u32, name.to_string(), *offset));
                 Ok(())
             }
             (Type::Tuple { elems, .. }, CtValue::Tuple(values)) => {
@@ -521,6 +575,27 @@ impl<'a> FnCx<'a> {
                         if Some(entity) == self.s.well_known.char_type =>
                     {
                         bytes[at..at + 4].copy_from_slice(&(*code as u32).to_le_bytes());
+                        return Ok(());
+                    }
+                    (EntityKind::Struct, Some(Header::Record(_)), CtValue::Ptr(ptr))
+                        if Some(entity) == self.s.well_known.ptr =>
+                    {
+                        match ptr {
+                            CtPtr::Arena { arena, offset } => {
+                                let sym = lw.intern_arena(arena);
+                                relocs.push((at as u32, sym, i64::from(*offset)));
+                            }
+                            CtPtr::Symbol { name, offset } => {
+                                relocs.push((at as u32, name.to_string(), *offset));
+                            }
+                            CtPtr::Null | CtPtr::Value(_) => {}
+                        }
+                        return Ok(());
+                    }
+                    (EntityKind::Struct, Some(Header::Record(h)), CtValue::Int(bits))
+                        if h.repr.contains(&self.s.common.packed) =>
+                    {
+                        put_uint(&mut bytes[at..at + size], *bits as u128, little);
                         return Ok(());
                     }
                     (EntityKind::Struct, Some(Header::Record(h)), CtValue::Record(values)) => {

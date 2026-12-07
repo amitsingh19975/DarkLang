@@ -33,18 +33,20 @@ BoolLiteralType :: bool
 !  :: @operator(.prefix, name = "logical not")
 && :: @operator(.infix, group = .logicalAnd, lazy = .rhs, name = "logical and")
 
-IntSpec :: struct { @compiler(Spec.signed) signed: bool, @compiler(Spec.bits) bits: usize, @compiler(Spec.lanes) lanes: usize }
-intSpec :: fn(T: type) -> IntSpec = builtin.integer.spec(T)
+TypeFlags :: struct { signed: bool, scalable: bool }
+TypeInfo :: struct { bits: usize, lanes: usize, flags: TypeFlags }
+@compiler(Type.info)
+typeInfo :: fn($T: type) -> in TypeInfo
 Integer :: fn(T: type) -> bool = builtin.integer.is(T)
-Signed :: fn(T: type) -> bool = Integer(T) && intSpec(T).signed
-Unsigned :: fn(T: type) -> bool = Integer(T) && !intSpec(T).signed
+Signed :: fn(T: type) -> bool = Integer(T) && T.Info.flags.signed
+Unsigned :: fn(T: type) -> bool = Integer(T) && !T.Info.flags.signed
 Base :: fn(T: type) -> type = builtin.integer.base(T)
 
 + :: fn.op(a: Unsigned, b: Base(a.Type)) -> Base(a.Type) = a
 + :: fn.op(a: Signed, b: Base(a.Type)) -> Base(a.Type) = a
 - :: fn.op.prefix(a: Signed) -> Base(a.Type) = a
-== :: fn.op(a: Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 = true
-> :: fn.op(a: Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 = true
+== :: fn.op(a: Integer, b: Base(a.Type)) -> bool where a.Type.Info.lanes == 1 = true
+> :: fn.op(a: Integer, b: Base(a.Type)) -> bool where a.Type.Info.lanes == 1 = true
 ! :: fn.op.prefix(a: bool) -> bool = a
 && :: fn.op(a: bool, b: bool) -> bool = a
 "#;

@@ -1,5 +1,5 @@
-//! End-to-end tests for `core.iter` (`Iterator`, `IndexedIterator`, `IndexedIteratorMut`,
-//! `Iterable`, `IterableMut`, `.indices()`, `.enumerate()`, `.zip()`, `.rev()`),
+//! End-to-end tests for `core.iter` (`Iterator`, `IndexedIterator`,
+//! `Iterable`, `.indices()`, `.enumerate()`, `.zip()`, `.rev()`),
 //! `for inout` in-place mutation, Rank-N `Matrix`/`Tensor` loops, and DIL `OPT`
 //! loop bounds-check elimination & hoisting.
 
@@ -176,15 +176,7 @@ Mat2x3 :: struct {
 extend Mat2x3: Index {
     Elem :: i64
     Rank :: 2
-    index :: fn(in self, ...[2] i: usize) -> in i64 {
-        assert(i[0] < 2, \"row out of bounds\")
-        assert(i[1] < 3, \"col out of bounds\")
-        return self.data[i[0] * 3 + i[1]]
-    }
-}
-
-extend Mat2x3: IndexMut {
-    indexMut :: fn(inout self, ...[2] i: usize) -> inout i64 {
+    index :: fn($m self, ...[2] i: usize) -> m i64 where m != .move {
         assert(i[0] < 2, \"row out of bounds\")
         assert(i[1] < 3, \"col out of bounds\")
         return self.data[i[0] * 3 + i[1]]
@@ -196,7 +188,7 @@ extend Mat2x3: Shaped {
     shape :: fn(in self) -> FixedArray(usize, 2) = [2, 3]
 }
 
-// Notice: NO `IndexedIterator`, NO `IndexedIteratorMut`, NO `at` needed!
+// Notice: NO `IndexedIterator`, NO `at` needed!
 // `Shaped + Index` automatically bridges to `IndexedIterator` via `core.iter`.
 
 main :: fn() -> i64 {
@@ -560,17 +552,7 @@ Tensor3 :: struct {
 extend Tensor3: Index {
     Elem :: i64
     Rank :: 3
-    index :: fn(in self, ...[3] i: usize) -> in i64 {
-        assert(i[0] < self.dims[0], \"d0 oob\")
-        assert(i[1] < self.dims[1], \"d1 oob\")
-        assert(i[2] < self.dims[2], \"d2 oob\")
-        stride0 := self.dims[1] * self.dims[2]
-        return self.data[i[0] * stride0 + i[1] * self.dims[2] + i[2]]
-    }
-}
-
-extend Tensor3: IndexMut {
-    indexMut :: fn(inout self, ...[3] i: usize) -> inout i64 {
+    index :: fn($m self, ...[3] i: usize) -> m i64 where m != .move {
         assert(i[0] < self.dims[0], \"d0 oob\")
         assert(i[1] < self.dims[1], \"d1 oob\")
         assert(i[2] < self.dims[2], \"d2 oob\")

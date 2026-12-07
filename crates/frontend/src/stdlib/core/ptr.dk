@@ -7,6 +7,7 @@
 builtin :: use @compiler(builtin)
 use .base
 use .cmp.{ PartialEq, Eq, Ordering, PartialOrd }
+use .deref.{ Deref }
 use .option.{ Option }
 use .mem.{ alignOf }
 use.syntax .syntax
@@ -35,6 +36,10 @@ Ptr :: struct($T: type) {
 }
 
 extend Ptr($T) {
+    /// Returns a raw non-null [`Ptr`] pointing to the address of borrowed place [`x`].
+    @compiler(Ptr.of)
+    of :: fn(x: in T) -> Self
+
     /// Returns a well-aligned, non-null dangling pointer suitable for zero-capacity containers.
     @inline
     dangling :: fn() -> Self {
@@ -230,4 +235,16 @@ extend Ptr($T): PartialOrd {
 
     @inline(.always)
     ge :: fn(in self, other: in Self) -> bool = self.addr() >= other.addr()
+}
+
+/// Raw pointer place projection (`p.*`, `p.field`, `p.method()`, `p[i]` inside `unsafe`).
+extend Ptr($T): Deref {
+    /// Projects a shared (`in`) or mutable (`inout`) place to the pointee of `self`.
+    ///
+    /// > [!SAFETY]
+    /// > `self` must be valid for the requested access (`in` reads or `inout` exclusive
+    /// > reads/writes), properly aligned for `T`, and point to an initialized value of `T`.
+    @inline(.always)
+    @unsafe
+    deref :: fn(in self) -> _ T = self.raw.*
 }

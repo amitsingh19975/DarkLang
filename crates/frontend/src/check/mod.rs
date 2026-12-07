@@ -24,6 +24,8 @@ mod record;
 pub mod report;
 pub mod side;
 
+use data::DEREF_STEPS;
+
 use dark_lang_adt::map::FastMap;
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
@@ -143,6 +145,8 @@ pub struct Fit {
     pub(super) used_unsigned_fallback: bool,
     /// When the callee has a variadic parameter, its resolved element and container types.
     pub(super) variadic: Option<side::VariadicCall>,
+    /// When the callee is mode-polymorphic (`$m` / `_`), its resolved `(MODE_BINDERS + slot, ModeSource)`.
+    pub(super) mode_access: Option<(u16, side::ModeSource)>,
 }
 
 /// Key for the direct monomorphic operator resolution cache: `(file, op, t0, t1, shape)`.
@@ -203,8 +207,10 @@ pub struct CheckCaches {
     pub(crate) inferred_assocs: FastMap<(FileId, TypeId, IdentifierId), Option<CtValue>>,
     /// Cached `traits::members_of` results per `(from_file, concrete_ty, opt_name)`.
     pub(crate) ext_members: FastMap<(FileId, TypeId, Option<IdentifierId>), Vec<(EntityId, Vec<CtValue>)>>,
-    /// Cached `View` / `ViewMut` coercions per `(file, concrete_ty, mutable)`.
-    pub(crate) view_coercions: FastMap<(FileId, TypeId, bool), SmallVec<[(TypeId, EntityId); 2]>>,
+    /// Cached `View` coercions per `(file, concrete_ty, mutable)`.
+    pub(crate) view_coercions: FastMap<(FileId, TypeId, bool), SmallVec<[(TypeId, EntityId, Option<u16>); 2]>>,
+    /// Cached `Deref` / `UnsafeDeref` single-step info per `(file, concrete_ty)`.
+    pub(crate) deref_steps: FastMap<(FileId, TypeId), Option<crate::types::traits::DerefStep>>,
     /// Cached `DynContainerInfo` per `(file, ty)` (avoids rescanning extensions on every method call & `fits()`).
     pub(crate) dyn_containers: FastMap<(FileId, TypeId), Option<crate::types::traits::DynContainerInfo>>,
     /// Cached top-level `K::Insert` splice nodes for each `#code { ... }` block (`(file, body)`).
@@ -1024,6 +1030,20 @@ impl Walk {
             raw_holes.reverse();
             for h in raw_holes {
                 if side.state(h) == NodeState::Skipped {
+                    continue;
+                }
+                // `_` inside a `#if` compile-time condition (e.g. `#if Deref(T, _, .unsafe)`) is a trait/type hole, never a curried closure.
+                let mut in_ct_cond = false;
+                let mut anc = Some(h);
+                while let Some(a) = anc {
+                    if self.ct_conds.contains(&a) {
+                        in_ct_cond = true;
+                        break;
+                    }
+                    anc = parent_of(a);
+                }
+                if in_ct_cond {
+                    side.set(h, NodeState::Skipped, None);
                     continue;
                 }
                 let Some(p) = parent_of(h) else { continue };

@@ -223,6 +223,20 @@ impl<'a> Checker<'a> {
         if self.header.nested_binders.contains(&id) {
             return Ok(Some(type_ty));
         }
+        let has_mode_binder = id != self.s.common.wildcard
+            && (self.header.mode_binders.contains(&id)
+                || self.instance.as_ref().is_some_and(|of| {
+                    matches!(self.s.entities.header(of.f), Some(Header::Function(gh)) if gh.mode_binders.contains(&id))
+                }));
+        if has_mode_binder {
+            let access_ty = self
+                .s
+                .well_known
+                .access_ty
+                .map(|e| self.s.types.intern(Type::Nominal { entity: e, args: Box::new([]) }))
+                .unwrap_or_else(|| self.s.types.error());
+            return Ok(Some(access_ty));
+        }
         let Some(ext) = self.extension else { return Ok(None) };
         if id == self.s.common.self_type {
             return Ok(Some(type_ty));
@@ -321,7 +335,11 @@ impl<'a> Checker<'a> {
         let entity = self.s.entities.get(e);
         match entity.kind {
             // a type, as a value of `type` (`typeInfo(Point)`, `sizeOf(u8)`)
-            EntityKind::Struct | EntityKind::Enum | EntityKind::Union | EntityKind::Trait => {
+            EntityKind::Struct
+            | EntityKind::Enum
+            | EntityKind::Union
+            | EntityKind::Trait
+            | EntityKind::Function(crate::units::entity::Flavour::Trait) => {
                 let ty = self.s.types.type_type();
                 self.side.set(n, NodeState::Done, Some(ty));
                 Ok(Val::Typed(ty))
@@ -766,51 +784,122 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Fast candidate check: can `concrete` coerce to `expected` via `View(expected)` or `ViewMut(expected)`?
+    /// Fast candidate check: can `concrete` coerce to `expected` via `View`/`ViewMut`, safe `Deref`/`DerefMut`,
+    /// or a safe `Deref` chain followed by `View`/`ViewMut`?
     pub(super) fn view_coerces_candidate(&self, concrete: TypeId, expected: TypeId, mutable: bool) -> bool {
         if concrete == expected || self.is_open(expected) || self.is_open(concrete) {
             return false;
         }
-        if let Some(views) = self.caches.view_coercions.get(&(self.walk.file, concrete, mutable)) {
-            return views.iter().any(|&(target, _)| target == expected);
+        let has_view = |ty: TypeId| -> bool {
+            if let Some(views) = self.caches.view_coercions.get(&(self.walk.file, ty, mutable)) {
+                return views.iter().any(|&(target, _, _)| target == expected);
+            }
+            let mut folder = Folder::new(self.s, self.stages);
+            match crate::types::traits::view_coercions_of(&mut folder, self.walk.file, ty, mutable) {
+                Ok(views) => views.iter().any(|&(target, _, _)| target == expected),
+                Err(_) => false,
+            }
+        };
+        if has_view(concrete) {
+            return true;
         }
-        let mut folder = Folder::new(self.s, self.stages);
-        match crate::types::traits::view_coercions_of(&mut folder, self.walk.file, concrete, mutable) {
-            Ok(views) => views.iter().any(|&(target, _)| target == expected),
-            Err(_) => false,
+        // Walk safe `Deref` / `DerefMut` chain (never `UnsafeDeref`!).
+        let mut cur = concrete;
+        for _ in 0..super::DEREF_STEPS {
+            let step = if let Some(&cached) = self.caches.deref_steps.get(&(self.walk.file, cur)) {
+                cached
+            } else {
+                let mut folder = Folder::new(self.s, self.stages);
+                crate::types::traits::deref_step_of(&mut folder, self.walk.file, cur).ok().flatten()
+            };
+            let Some(step) = step else { break };
+            if step.is_unsafe || (mutable && !step.can_mut) {
+                break;
+            }
+            cur = step.target;
+            if cur == expected || has_view(cur) {
+                return true;
+            }
         }
+        false
     }
 
-    /// Ensures any `View` / `ViewMut` extension headers matching `ty` are ready and cached before overload matching.
+    /// Ensures any `View` / `ViewMut` and safe `Deref` / `DerefMut` extension headers matching `ty` are ready
+    /// and cached before overload matching.
     pub(super) fn prewarm_view_headers(&mut self, ty: TypeId, mutable: bool) -> Result<(), Visit> {
-        if self.s.well_known.view.is_none()
-            || (mutable && self.s.well_known.view_mut.is_none())
-            || self.is_open(ty)
+        if self.is_open(ty)
             || ty == self.s.types.error()
             || ty == self.s.types.never()
             || ty == self.s.types.type_type()
         {
             return Ok(());
         }
-        let key = (self.walk.file, ty, mutable);
-        if self.caches.view_coercions.contains_key(&key) {
-            return Ok(());
+        let mut cur = ty;
+        for step_idx in 0..=super::DEREF_STEPS {
+            if self.s.well_known.view.is_some() {
+                let key = (self.walk.file, cur, mutable);
+                if !self.caches.view_coercions.contains_key(&key) {
+                    let res = {
+                        let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                        crate::types::traits::view_coercions_of(&mut folder, self.walk.file, cur, mutable)
+                    };
+                    match res {
+                        Ok(views) => {
+                            self.caches.view_coercions.insert(key, views);
+                        }
+                        Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                        Err(_) => {}
+                    }
+                }
+            }
+            if step_idx == super::DEREF_STEPS {
+                break;
+            }
+            let Some(step) = self.deref_step(cur)? else { break };
+            if step.is_unsafe || (mutable && !step.can_mut) {
+                break;
+            }
+            cur = step.target;
+        }
+        Ok(())
+    }
+
+    fn lookup_direct_view(
+        &mut self,
+        concrete: TypeId,
+        expected: TypeId,
+        mutable: bool,
+    ) -> Result<Option<(EntityId, Option<u16>)>, Visit> {
+        if self.s.well_known.view.is_none() {
+            return Ok(None);
+        }
+        let key = (self.walk.file, concrete, mutable);
+        if let Some(views) = self.caches.view_coercions.get(&key) {
+            return Ok(views
+                .iter()
+                .find(|&&(target, _, _)| target == expected)
+                .map(|&(_, m, mb)| (m, mb)));
         }
         let res = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
-            crate::types::traits::view_coercions_of(&mut folder, self.walk.file, ty, mutable)
+            crate::types::traits::view_coercions_of(&mut folder, self.walk.file, concrete, mutable)
         };
         match res {
             Ok(views) => {
+                let m = views
+                    .iter()
+                    .find(|&&(target, _, _)| target == expected)
+                    .map(|&(_, m, mb)| (m, mb));
                 self.caches.view_coercions.insert(key, views);
-                Ok(())
+                Ok(m)
             }
             Err(Stop::Wait(k)) => Err(Visit::Wait(k)),
-            Err(_) => Ok(()),
+            Err(_) => Ok(None),
         }
     }
 
-    /// Attempts to coerce `concrete` at CST node `record_at` to `expected` via `View(expected)` / `ViewMut(expected)`.
+    /// Attempts to coerce `concrete` at CST node `record_at` to `expected` via `View`,
+    /// safe `Deref`, or a safe `Deref` chain followed by `View`.
     pub(super) fn fit_view(
         &mut self,
         record_at: NodeId,
@@ -821,37 +910,69 @@ impl<'a> Checker<'a> {
         if concrete == expected || self.is_open(expected) || self.is_open(concrete) {
             return Ok(false);
         }
-        let key = (self.walk.file, concrete, mutable);
-        let method = if let Some(views) = self.caches.view_coercions.get(&key) {
-            views.iter().find(|&&(target, _)| target == expected).map(|&(_, m)| m)
-        } else {
-            let res = {
-                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
-                crate::types::traits::view_coercions_of(&mut folder, self.walk.file, concrete, mutable)
-            };
-            match res {
-                Ok(views) => {
-                    let m = views.iter().find(|&&(target, _)| target == expected).map(|&(_, m)| m);
-                    self.caches.view_coercions.insert(key, views);
-                    m
-                }
-                Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
-                Err(_) => return Ok(false),
+        if let Some((method, method_mode_binder)) = self.lookup_direct_view(concrete, expected, mutable)? {
+            self.header(method)?;
+            self.side.set_view_coerce(
+                record_at,
+                super::side::ViewCoerce {
+                    deref_steps: SmallVec::new(),
+                    method: Some(method),
+                    method_mode_binder,
+                    target_ty: expected,
+                    mutable,
+                },
+            );
+            return Ok(true);
+        }
+        // Try safe `Deref` chain (and optional trailing `View`).
+        // `@unsafe deref` (`Ptr(T)`) never coerces implicitly at call sites.
+        let mut cur = concrete;
+        let mut deref_steps = SmallVec::<[super::side::DerefAction; 2]>::new();
+        for _ in 0..super::DEREF_STEPS {
+            let Some(step) = self.deref_step(cur)? else { break };
+            if step.is_unsafe || (mutable && !step.can_mut) {
+                break;
             }
-        };
-        let Some(method) = method else {
-            return Ok(false);
-        };
-        self.header(method)?;
-        self.side.set_view_coerce(
-            record_at,
-            super::side::ViewCoerce {
-                method,
-                target_ty: expected,
-                mutable,
-            },
-        );
-        Ok(true)
+            deref_steps.push(super::side::DerefAction {
+                method: step.deref_method,
+                mode_binder: step.mode_binder,
+                target_ty: step.target,
+                mode: if mutable {
+                    super::side::DerefUseMode::Mut
+                } else {
+                    super::side::DerefUseMode::Read
+                },
+            });
+            cur = step.target;
+            if cur == expected {
+                self.side.set_view_coerce(
+                    record_at,
+                    super::side::ViewCoerce {
+                        deref_steps,
+                        method: None,
+                        method_mode_binder: None,
+                        target_ty: expected,
+                        mutable,
+                    },
+                );
+                return Ok(true);
+            }
+            if let Some((method, method_mode_binder)) = self.lookup_direct_view(cur, expected, mutable)? {
+                self.header(method)?;
+                self.side.set_view_coerce(
+                    record_at,
+                    super::side::ViewCoerce {
+                        deref_steps,
+                        method: Some(method),
+                        method_mode_binder,
+                        target_ty: expected,
+                        mutable,
+                    },
+                );
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Mode-aware version of `fits`: allows `ViewMut(ty)` for `Mode::Inout` and `View(ty)` for `Mode::Default | Mode::In`.
@@ -1114,7 +1235,7 @@ impl<'a> Checker<'a> {
             let place_like = matches!(self.tree.kind(inner), K::Name | K::Member | K::Index | K::Paren);
             if place_like {
                 p = p.help(
-                    "`&x` is a call-site argument marker, never a standalone value; use `ptrOf(x)` for a `Ptr(T)` or remove `&` to read the value",
+                    "`&x` is a call-site argument marker, never a standalone value; use `Ptr.of(x)` for a `Ptr(T)` or remove `&` to read the value",
                 );
                 let n_span = self.tree.span(n);
                 if n_span.is_valid() && inner_span.is_valid() {
@@ -1129,8 +1250,8 @@ impl<'a> Checker<'a> {
                                 self.tokens,
                                 n_span.start_index(),
                                 n_span.end_index(),
-                                &format!("ptrOf({inner_src})"),
-                                format!("take a pointer with `ptrOf({inner_src})`"),
+                                &format!("Ptr.of({inner_src})"),
+                                format!("take a pointer with `Ptr.of({inner_src})`"),
                             )
                             .with_confidence(Confidence::Medium)
                             .with_applicability(Applicability::MaybeIncorrect),
@@ -1147,7 +1268,7 @@ impl<'a> Checker<'a> {
                 }
             } else {
                 p = p.help(
-                    "`&value` binds a temporary only on `in` call arguments, never as a standalone value; remove `&` to use the value directly, or bind to a local and use `ptrOf(x)` for a `Ptr(T)`",
+                    "`&value` binds a temporary only on `in` call arguments, never as a standalone value; remove `&` to use the value directly, or bind to a local and use `Ptr.of(x)` for a `Ptr(T)`",
                 );
                 if let (Some(mt), Some(it)) = (marker_tok, inner_start)
                     && let Some(del) = crate::report::delete_prefix(self.tokens, mt, it, "remove `&`".into())
@@ -1335,12 +1456,49 @@ impl<'a> Checker<'a> {
             }
             let (exp_name, found_name) = (self.ty_name(expected), self.ty_name(t));
             let help = self.view_coerces_candidate(t, expected, false).then(|| {
-                diag_msg!(
-                    code(&found_name) " implements " code(format!("View({exp_name})"))
-                    " (read-only), not " code(format!("ViewMut({exp_name})")) " required for " code("inout")
-                )
+                let is_deref = self.deref_step(t).ok().flatten().is_some_and(|st| !st.is_unsafe && st.target == expected);
+                if is_deref {
+                    diag_msg!(
+                        code(&found_name) " only supports read-only " code("Deref")
+                        ", not " code("Deref(.inout)") " required for " code("inout")
+                    )
+                } else {
+                    diag_msg!(
+                        code(&found_name) " implements " code(format!("View({exp_name})"))
+                        " (read-only), not " code(format!("View({exp_name}, .inout)")) " required for " code("inout")
+                    )
+                }
             });
             return self.emit_mismatch(expr, expected, Some(t), None, help);
+        }
+        // Upgrade `b.*` passed to a `move` parameter to `DerefUseMode::Move` when `b`'s `Deref` allows `.move`.
+        if mode == crate::types::header::Mode::Move {
+            let mut inner_node = expr;
+            if let Some((CallArgMarker::Move, inner)) = self.arg_mode_marker(expr) {
+                inner_node = inner;
+            }
+            while self.tree.kind(inner_node) == K::Paren {
+                inner_node = self.tree.child(inner_node, 0);
+            }
+            if self.tree.kind(inner_node) == K::Postfix
+                && self.tree.token(inner_node).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.dot_star)
+                && let Some(op) = self.tree.nodes(inner_node).next()
+                && let Ok(Val::Typed(op_ty)) = self.value(op)
+                && let Ok(Some(step)) = self.deref_step(op_ty)
+                && step.can_move
+            {
+                self.side.set_deref_plan(
+                    inner_node,
+                    super::side::DerefPlan {
+                        steps: smallvec::smallvec![super::side::DerefAction {
+                            method: step.deref_method,
+                            mode_binder: step.mode_binder,
+                            target_ty: step.target,
+                            mode: super::side::DerefUseMode::Move,
+                        }],
+                    },
+                );
+            }
         }
         if let Some((CallArgMarker::In | CallArgMarker::Move | CallArgMarker::Amp, inner)) = self.arg_mode_marker(expr) {
             self.fit(inner, v, expected)?;
@@ -2128,6 +2286,11 @@ impl<'a> Checker<'a> {
             let shadowed = (self.extension.is_some() && id == self.s.common.self_type)
                 || self.header.params.iter().any(|p| p.binder == Some(id) || p.name == id)
                 || self.header.nested_binders.contains(&id)
+                || (id != self.s.common.wildcard
+                    && (self.header.mode_binders.contains(&id)
+                        || self.instance.as_ref().is_some_and(|of| {
+                            matches!(self.s.entities.header(of.f), Some(Header::Function(gh)) if gh.mode_binders.contains(&id))
+                        })))
                 || self.extension.is_some_and(|ext| {
                     matches!(self.s.entities.header(ext), Some(Header::Extension { binders, .. }) if binders.contains(&id))
                 });
@@ -2147,7 +2310,11 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(e) = found_entity {
                     match self.s.entities.get(e).kind {
-                        EntityKind::Struct | EntityKind::Enum | EntityKind::Union | EntityKind::Trait => {
+                        EntityKind::Struct
+            | EntityKind::Enum
+            | EntityKind::Union
+            | EntityKind::Trait
+            | EntityKind::Function(crate::units::entity::Flavour::Trait) => {
                             let ty = self.s.entities.nominal_type(e, &self.s.types);
                             self.caches.type_names.insert((self.walk.file, id), ty);
                             return Ok(ty);
@@ -2311,6 +2478,30 @@ impl<'a> Checker<'a> {
                 None => self.s.types.intern(Type::Param { owner: self.me, index: idx }),
             };
             env.bind(b, CtValue::Type(t));
+        }
+        // Bind comptime mode binders (`$m` -> concrete `Access` on instances, or `CtValue::Param` on generic bodies).
+        let mode_binders_src: &[IdentifierId] = match self.instance.as_ref() {
+            Some(of) => match self.s.entities.header(of.f) {
+                Some(Header::Function(gh)) => &gh.mode_binders,
+                _ => &self.header.mode_binders,
+            },
+            None => &self.header.mode_binders,
+        };
+        let acc_ty_opt = self.s.well_known.access_ty.map(|e| {
+            self.s.types.intern(Type::Nominal { entity: e, args: Box::new([]) })
+        });
+        for (k, &mname) in mode_binders_src.iter().enumerate() {
+            let idx = crate::types::header::MODE_BINDERS + k as u16;
+            let val = self
+                .instance
+                .as_ref()
+                .and_then(|of| of.const_binders.iter().find(|&&(i, _)| i == idx).map(|(_, v)| v.clone()))
+                .unwrap_or(CtValue::Param { owner: self.me, index: idx });
+            if let Some(acc_ty) = acc_ty_opt {
+                env.bind_typed(mname, val, acc_ty);
+            } else {
+                env.bind(mname, val);
+            }
         }
         for &(cname, ref cval, cty) in &self.walk.local_consts {
             if cty == self.s.types.type_type() {

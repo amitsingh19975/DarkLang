@@ -141,15 +141,7 @@ extend Slice($T) {
     /// > Caller must guarantee `i < self.len()`.
     @inline
     @unsafe
-    getUnchecked :: fn(in self, i: usize) -> in T = self.raw[i]
-
-    /// Returns a mutable reference to element [`i`] without bounds checking.
-    ///
-    /// > [!SAFETY]
-    /// > Caller must guarantee `i < self.len()`.
-    @inline
-    @unsafe
-    getMutUnchecked :: fn(inout self, i: usize) -> inout T = self.raw[i]
+    getUnchecked :: fn($m self, i: usize) -> m T where m != .move = self.raw[i]
 
     /// Writes [`value`] directly into slot [`i`] without running a destructor on the previous contents.
     ///
@@ -381,7 +373,7 @@ extend Slice($T) {
 }
 
 extend Slice($T): Index {
-    /// Returns a borrowed view of the element at index [`i`], trapping if out of bounds.
+    /// Returns a shared (`in`) or mutable (`inout`) reference to the element at index [`i`], trapping if out of bounds.
     ///
     /// # Examples
     ///
@@ -389,16 +381,7 @@ extend Slice($T): Index {
     /// second :: fn(xs: Slice(i32)) -> i32 = xs[1]
     /// ```
     @inline
-    index :: fn(in self, i: usize) -> in T {
-        assert(i < self.len(), "index out of bounds")
-        return self.raw[i]
-    }
-}
-
-extend Slice($T): IndexMut {
-    /// Returns a mutable reference to the element at index [`i`], trapping if out of bounds.
-    @inline
-    indexMut :: fn(inout self, i: usize) -> inout T {
+    index :: fn($m self, i: usize) -> m T where m != .move {
         assert(i < self.len(), "index out of bounds")
         return self.raw[i]
     }

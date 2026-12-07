@@ -26,6 +26,7 @@ enum CountedAccess {
         /// Hidden iterator local when not using a direct caller place.
         it_local: Option<(LocalId, TypeId)>,
         at: EntityId,
+        at_mode_binder: Option<u16>,
         by_ref: bool,
     },
 }
@@ -302,10 +303,10 @@ impl<'a> Desugarer<'a> {
             return Ok(self.node(Kind::Block { stmts, value: None }, unit, n));
         }
         // any other iterator: `next` until it gives `.none`
-        let Some(Iteration::Next { iter, next }) = self.side.iteration(iterable) else {
+        let Some(Iteration::Next { iter, iter_mode_binder, iter_access, next }) = self.side.iteration(iterable) else {
             return Err(self.not_yet(iterable, "a `for` over a value the checker found no iteration for"));
         };
-        let (it_local, it_ty) = self.iterator(iterable, iter, true, &mut stmts)?;
+        let (it_local, it_ty) = self.iterator_with_mode(iterable, iter, iter_mode_binder, iter_access, true, &mut stmts)?;
         let option_ty = self.call_result(next).ok_or_else(|| self.not_yet(iterable, "a `next` of no result"))?;
         let option_ty = self.instance_of_option(option_ty, elem);
         let some = self
@@ -505,14 +506,15 @@ impl<'a> Desugarer<'a> {
             }
             let mut inner = SmallVec::<[CoreId; 4]>::new();
             let saved_refs = self.ref_locals.len();
-            if let CountedAccess::Indexed { it_place, it_local, at, by_ref } = access {
+            if let CountedAccess::Indexed { it_place, it_local, at, at_mode_binder, by_ref } = access {
                 let ity = self.ty_of(start);
                 let mut call_args = SmallVec::<[Arg; 4]>::new();
-                let at_self_inout = matches!(
-                    self.header(*at),
-                    Some(Header::Function(h))
-                        if h.params.first().is_some_and(|p| p.mode == crate::types::header::Mode::Inout)
-                );
+                let at_self_inout = (*by_ref && at_mode_binder.is_some())
+                    || matches!(
+                        self.header(*at),
+                        Some(Header::Function(h))
+                            if h.params.first().is_some_and(|p| p.mode == crate::types::header::Mode::Inout)
+                    );
                 if at_self_inout {
                     let place = match (it_place, it_local) {
                         (Some(p), _) => *p,
@@ -549,6 +551,9 @@ impl<'a> Desugarer<'a> {
                     for &cv in coord_vars.iter() {
                         call_args.push(Arg::Value(self.node(Kind::Local(cv), ity, pattern)));
                     }
+                }
+                if let Some(binder) = *at_mode_binder {
+                    call_args.push(Arg::ModeBind { binder, access: u8::from(*by_ref) });
                 }
                 let args = self.push_args(&call_args);
                 let x = self.node(Kind::Call { f: *at, args }, elem, pattern);
@@ -591,7 +596,16 @@ impl<'a> Desugarer<'a> {
     fn indexed(&mut self, it: NodeId) -> Result<Option<CountedBounds>, String> {
         let mut pre = SmallVec::<[CoreId; 4]>::new();
         match self.side.iteration(it) {
-            Some(Iteration::IndexedNd { iter, shape, at, rank, by_ref }) => {
+            Some(Iteration::IndexedNd {
+                iter,
+                iter_mode_binder,
+                iter_access,
+                shape,
+                at,
+                at_mode_binder,
+                rank,
+                by_ref,
+            }) => {
                 let at_mutates = by_ref
                     || matches!(
                         self.header(at),
@@ -603,7 +617,7 @@ impl<'a> Desugarer<'a> {
                     let read = self.read_place(&place, it);
                     (Some(place), None, read)
                 } else {
-                    self.indexed_receiver(it, iter, by_ref, at_mutates, &mut pre)?
+                    self.indexed_receiver(it, iter, iter_mode_binder, iter_access, at_mutates, &mut pre)?
                 };
                 let usize_ty = self.s.types.intern(Type::Index { signed: false });
                 let dims_ty = crate::types::header::fixed_array_type(self.s, usize_ty, CtValue::Int(i128::from(rank)));
@@ -621,10 +635,18 @@ impl<'a> Desugarer<'a> {
                 Ok(Some(CountedBounds {
                     axes,
                     pre,
-                    access: CountedAccess::Indexed { it_place, it_local, at, by_ref },
+                    access: CountedAccess::Indexed { it_place, it_local, at, at_mode_binder, by_ref },
                 }))
             }
-            Some(Iteration::Indexed { iter, len, at, by_ref }) => {
+            Some(Iteration::Indexed {
+                iter,
+                iter_mode_binder,
+                iter_access,
+                len,
+                at,
+                at_mode_binder,
+                by_ref,
+            }) => {
                 let at_mutates = by_ref
                     || matches!(
                         self.header(at),
@@ -636,7 +658,7 @@ impl<'a> Desugarer<'a> {
                     let read = self.read_place(&place, it);
                     (Some(place), None, read)
                 } else {
-                    self.indexed_receiver(it, iter, by_ref, at_mutates, &mut pre)?
+                    self.indexed_receiver(it, iter, iter_mode_binder, iter_access, at_mutates, &mut pre)?
                 };
                 let index_ty = self.call_result(len).ok_or_else(|| self.not_yet(it, "a `len` of no result"))?;
                 let args = self.push_args(&[Arg::Value(len_recv)]);
@@ -645,7 +667,7 @@ impl<'a> Desugarer<'a> {
                 Ok(Some(CountedBounds {
                     axes: smallvec::smallvec![(start, end, false)],
                     pre,
-                    access: CountedAccess::Indexed { it_place, it_local, at, by_ref },
+                    access: CountedAccess::Indexed { it_place, it_local, at, at_mode_binder, by_ref },
                 }))
             }
             _ => Ok(None),
@@ -659,7 +681,8 @@ impl<'a> Desugarer<'a> {
         &mut self,
         it: NodeId,
         iter: Option<EntityId>,
-        by_ref: bool,
+        iter_mode_binder: Option<u16>,
+        iter_access: u8,
         at_mutates: bool,
         pre: &mut SmallVec<[CoreId; 4]>,
     ) -> Result<(Option<Place>, Option<(LocalId, TypeId)>, CoreId), String> {
@@ -680,7 +703,7 @@ impl<'a> Desugarer<'a> {
             let read = self.node(Kind::Local(local), ty, it);
             return Ok((None, Some((local, ty)), read));
         }
-        let (local, ty) = self.iterator_with_mode(it, iter, by_ref, at_mutates, pre)?;
+        let (local, ty) = self.iterator_with_mode(it, iter, iter_mode_binder, iter_access, at_mutates, pre)?;
         let read = self.node(Kind::Local(local), ty, it);
         Ok((None, Some((local, ty)), read))
     }
@@ -690,14 +713,15 @@ impl<'a> Desugarer<'a> {
         &mut self,
         iterable: NodeId,
         iter: Option<EntityId>,
-        by_ref: bool,
+        iter_mode_binder: Option<u16>,
+        iter_access: u8,
         mutable: bool,
         stmts: &mut impl Extend<CoreId>,
     ) -> Result<(LocalId, TypeId), String> {
         let Some(f) = iter else {
             return self.iterator(iterable, None, mutable, stmts);
         };
-        let iter_takes_inout = by_ref
+        let iter_takes_inout = iter_access == 1
             || matches!(
                 self.header(f),
                 Some(Header::Function(h))
@@ -710,7 +734,11 @@ impl<'a> Desugarer<'a> {
         };
         let ty = self.call_result(f).ok_or_else(|| self.not_yet(iterable, "an `iter` of no result"))?;
         let ty = if self.s.types.is_open(ty) { self.ty(iterable)? } else { ty };
-        let args = self.push_args(&[recv_arg]);
+        let args = if let Some(binder) = iter_mode_binder {
+            self.push_args(&[recv_arg, Arg::ModeBind { binder, access: iter_access }])
+        } else {
+            self.push_args(&[recv_arg])
+        };
         let v = self.node(Kind::Call { f, args }, ty, iterable);
         let local = self.hidden(iterable, ty, mutable);
         stmts.extend(std::iter::once(self.node(Kind::Let { local, value: v }, self.unit(), iterable)));
@@ -783,8 +811,8 @@ impl<'a> Desugarer<'a> {
                             inner.push(self.node(Kind::Let { local, value: v }, unit, *pattern));
                         }
                     }
-                    CountedAccess::Indexed { it_place, it_local, at, by_ref } => {
-                        let mut call_args = SmallVec::<[Arg; 5]>::with_capacity(1 + coord_vars.len());
+                    CountedAccess::Indexed { it_place, it_local, at, at_mode_binder, by_ref } => {
+                        let mut call_args = SmallVec::<[Arg; 6]>::with_capacity(2 + coord_vars.len());
                         if let Some(place) = *it_place {
                             call_args.push(Arg::Place(place));
                         } else if let Some((it_l, it_ty)) = *it_local {
@@ -817,6 +845,9 @@ impl<'a> Desugarer<'a> {
                             call_args.push(Arg::Value(arr));
                         } else {
                             call_args.push(Arg::Value(self.node(Kind::Local(coord_vars[0]), ity, *pattern)));
+                        }
+                        if let Some(binder) = *at_mode_binder {
+                            call_args.push(Arg::ModeBind { binder, access: u8::from(*by_ref) });
                         }
                         let args = self.push_args(&call_args);
                         let x = self.node(Kind::Call { f: *at, args }, *elem, *pattern);

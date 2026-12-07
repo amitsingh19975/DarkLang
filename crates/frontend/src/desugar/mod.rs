@@ -428,7 +428,7 @@ impl<'a> Desugarer<'a> {
                 if !matches!(p.kind, crate::types::header::ParamKind::Run | crate::types::header::ParamKind::Pack) {
                     continue;
                 }
-                let addressable = matches!(p.mode, Mode::Inout | Mode::Out);
+                let addressable = matches!(p.mode, Mode::Inout | Mode::Out) || p.mode_binder.is_some();
                 push_unique(OuterSource { key: OuterKey::Param(i as u16), ty: p.ty, addressable });
             }
         }
@@ -698,7 +698,15 @@ impl<'a> Desugarer<'a> {
         let t = match self.tree.kind(n) {
             K::Paren => return self.ty(self.tree.child(n, 0)),
             K::Name => match self.side.res(n) {
-                Resolution::Local(decl) => self.side.ty(decl),
+                Resolution::Local(decl) => {
+                    if self.side.contains(decl) {
+                        self.side.ty(decl)
+                    } else if let Some(l) = self.local_of.iter().rev().find_map(|&(_, d, l)| (d == decl).then_some(l)) {
+                        Some(self.locals[l.0 as usize].ty)
+                    } else {
+                        self.side.ty(n)
+                    }
+                }
                 Resolution::Param(i) => self.h.params.get(i as usize).map(|p| p.ty),
                 _ => self.side.ty(n),
             },
@@ -719,6 +727,11 @@ impl<'a> Desugarer<'a> {
 
     #[inline]
     pub(super) fn ident(&self, n: NodeId) -> Option<IdentifierId> {
+        if self.tree.kind(n) == K::Insert
+            && let Some(crate::check::side::ExpandedCode::Const(CtValue::Member(id))) = self.side.expansion(n)
+        {
+            return Some(*id);
+        }
         self.tree
             .token(n)
             .filter(|&at| dark_lang_common::lexer::token_buffer::TokenKind::is_identifier(&self.tokens.get_kind(at)))
@@ -1006,6 +1019,7 @@ impl<'a> Desugarer<'a> {
     pub(super) fn place(&mut self, n: NodeId) -> Result<Place, String> {
         let mut fields = SmallVec::<[IdentifierId; 4]>::new();
         let mut cur = n;
+        let mut deref_root: Option<(CoreId, TypeId)> = None;
         loop {
             match self.tree.kind(cur) {
                 K::Paren => cur = self.tree.child(cur, 0),
@@ -1014,12 +1028,23 @@ impl<'a> Desugarer<'a> {
                         .ident(self.tree.child(cur, 1))
                         .ok_or_else(|| self.not_yet(cur, "a member with no name"))?;
                     fields.push(name);
+                    if let Some(plan) = self.side.deref_plan(cur).cloned()
+                        && !plan.steps.is_empty()
+                    {
+                        let base_node = self.tree.child(cur, 0);
+                        let derefed = self.apply_deref_steps_expr(base_node, &plan.steps, cur, false)?;
+                        let dty = self.ty_of(derefed);
+                        deref_root = Some((derefed, dty));
+                        break;
+                    }
                     cur = self.tree.child(cur, 0);
                 }
                 _ => break,
             }
         }
-        let (root, ty) = if let Some(idx) = self.side.hole_index(cur) {
+        let (root, ty) = if let Some((derefed, dty)) = deref_root {
+            (Root::Expr(derefed), dty)
+        } else if let Some(idx) = self.side.hole_index(cur) {
             (Root::Param(1 + idx), self.ty(cur)?)
         } else {
             match self.tree.kind(cur) {
@@ -1059,7 +1084,8 @@ impl<'a> Desugarer<'a> {
                         (Root::Expr(deref), cap_ty)
                     } else if self.closure_state.is_none()
                         && let Some(i) = self.param_of(decl)
-                        && matches!(self.h.params[i as usize].mode, Mode::Inout | Mode::Out)
+                        && (matches!(self.h.params[i as usize].mode, Mode::Inout | Mode::Out)
+                            || self.h.params[i as usize].mode_binder.is_some())
                     {
                         (Root::Param(i), self.h.params[i as usize].ty)
                     } else {
@@ -1080,7 +1106,7 @@ impl<'a> Desugarer<'a> {
                         .h
                         .params
                         .get(i as usize)
-                        .is_some_and(|p| matches!(p.mode, Mode::Inout | Mode::Out))
+                        .is_some_and(|p| matches!(p.mode, Mode::Inout | Mode::Out) || p.mode_binder.is_some())
                     {
                         (Root::Param(i), self.h.params[i as usize].ty)
                     } else {
@@ -1129,18 +1155,30 @@ impl<'a> Desugarer<'a> {
     pub(super) fn place_for_pinned(&mut self, n: NodeId) -> Option<Place> {
         let mut cur = n;
         let mut fields = SmallVec::<[IdentifierId; 4]>::new();
+        let mut deref_root: Option<(CoreId, TypeId)> = None;
         loop {
             match self.tree.kind(cur) {
                 K::Paren => cur = self.tree.child(cur, 0),
                 K::Member => {
                     let name = self.ident(self.tree.child(cur, 1))?;
                     fields.push(name);
+                    if let Some(plan) = self.side.deref_plan(cur).cloned()
+                        && !plan.steps.is_empty()
+                    {
+                        let base_node = self.tree.child(cur, 0);
+                        let derefed = self.apply_deref_steps_expr(base_node, &plan.steps, cur, false).ok()?;
+                        let dty = self.ty_of(derefed);
+                        deref_root = Some((derefed, dty));
+                        break;
+                    }
                     cur = self.tree.child(cur, 0);
                 }
                 _ => break,
             }
         }
-        let (root, ty) = if let Some(idx) = self.side.hole_index(cur) {
+        let (root, ty) = if let Some((derefed, dty)) = deref_root {
+            (Root::Expr(derefed), dty)
+        } else if let Some(idx) = self.side.hole_index(cur) {
             (Root::Param(1 + idx), self.ty(cur).ok()?)
         } else {
             match self.tree.kind(cur) {

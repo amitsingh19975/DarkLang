@@ -286,29 +286,18 @@ addTo :: fn(x: inout i64, delta: i64) {
     x += delta
 }
 
-// 1. Custom 2D matrix implementing `Index` and `IndexMut` (`-> in i64` and `-> inout i64`).
+// 1. Custom 2D matrix implementing unified mode-polymorphic `Index` (`$m self -> m i64`).
 Matrix2x2 :: struct { data: FixedArray(i64, 4) }
 
 extend Matrix2x2: Index {
-    index :: fn(in self, r: usize, c: usize) -> in i64 = self.data[r * 2 + c]
-}
-
-extend Matrix2x2: IndexMut {
-    indexMut :: fn(inout self, r: usize, c: usize) -> inout i64 = self.data[r * 2 + c]
+    index :: fn($m self, r: usize, c: usize) -> m i64 where m != .move = self.data[r * 2 + c]
 }
 
 // 2. Container of large (> 16 B) structs projecting `-> in Big` and `-> inout Big` by `!llvm.ptr` with zero copy.
 BigPair :: struct { first: Big, second: Big }
 
 extend BigPair: Index {
-    index :: fn(in self, i: usize) -> in Big {
-        if i == 0 { return self.first }
-        return self.second
-    }
-}
-
-extend BigPair: IndexMut {
-    indexMut :: fn(inout self, i: usize) -> inout Big {
+    index :: fn($m self, i: usize) -> m Big where m != .move {
         if i == 0 { return self.first }
         return self.second
     }
@@ -326,7 +315,7 @@ main :: fn() -> i64 {
     addTo(&b.c, 10) // b.c = 13
     if b.c != 13 { return 1 }
 
-    // Direct `FixedArray` `IndexMut` assignment, compound assignment, and disjoint `swap`.
+    // Direct `FixedArray` `Index(.inout)` assignment, compound assignment, and disjoint `swap`.
     arr := [10i64, 20, 30, 40]
     arr2 := [100i64, 200, 300, 400]
     arr[1] = 25
@@ -363,9 +352,12 @@ main :: fn() -> i64 {
     let (val, ir) = run(src, &[]);
     assert_eq!(val, Value::Int(0));
 
-    // Verify `Matrix2x2.indexMut` returns `!llvm.ptr` with synthesized region `r0` + `holds = ["r0"]`!
-    let mut_lines: Vec<&str> = ir.lines().filter(|l| l.starts_with("func.func") && l.contains("indexMut$")).collect();
-    assert!(!mut_lines.is_empty(), "expected indexMut in IR");
+    // Verify `Matrix2x2.index` (`.inout` instance) returns `!llvm.ptr` with synthesized region `r0` + `holds = ["r0"]`!
+    let mut_lines: Vec<&str> = ir
+        .lines()
+        .filter(|l| l.starts_with("func.func") && l.contains("index$") && l.contains("-> !llvm.ptr") && !l.contains("{borrow, region = \"r0\","))
+        .collect();
+    assert!(!mut_lines.is_empty(), "expected mutable index$ returning !llvm.ptr in IR");
     for line in &mut_lines {
         assert!(
             line.contains("-> !llvm.ptr")
@@ -378,7 +370,13 @@ main :: fn() -> i64 {
     // Verify `BigPair.index` (`-> in Big`, 32 B) lowers with `{borrow, region = "r0", ...}` and `res_attrs = [{borrow, holds = ["r0"], ...}]`.
     let big_idx = ir
         .lines()
-        .find(|l| l.starts_with("func.func") && l.contains("index$") && l.contains("-> !llvm.ptr") && l.contains("dereferenceable = 64"))
+        .find(|l| {
+            l.starts_with("func.func")
+                && l.contains("index$")
+                && l.contains("-> !llvm.ptr")
+                && l.contains("dereferenceable = 64")
+                && l.contains("{borrow, region = \"r0\",")
+        })
         .expect("expected large `-> in Big` projection returning `!llvm.ptr`");
     assert!(
         big_idx.contains("{borrow, region = \"r0\", nonnull, noundef, dereferenceable = 64 : i64, align = 8 : i64}")
@@ -386,15 +384,20 @@ main :: fn() -> i64 {
         "expected `-> in Big` projection to emit DIL region/holds, got:\n{big_idx}"
     );
 
-    // After `strip-ownership`, `%self` on `indexMut` and `BigPair.index` omits `nocapture`!
+    // After `strip-ownership`, `%self` on `index` projections omits `nocapture`!
     let stripped = strip_built(src);
-    for line in stripped.lines().filter(|l| l.starts_with("func.func") && l.contains("indexMut$")) {
+    for line in stripped.lines().filter(|l| l.starts_with("func.func") && l.contains("index$") && l.contains("-> !llvm.ptr")) {
         assert!(!line.contains("nocapture") && !line.contains("region ="), "{line}");
     }
     let big_idx_s = stripped
         .lines()
-        .find(|l| l.starts_with("func.func") && l.contains("index$") && l.contains("dereferenceable = 64"))
-        .unwrap();
+        .find(|l| {
+            l.starts_with("func.func")
+                && l.contains("index$")
+                && l.contains("dereferenceable = 64")
+                && l.contains("readonly")
+        })
+        .expect("stripped `-> in Big` projection must mark `%self` readonly");
     assert!(
         big_idx_s.contains("readonly") && !big_idx_s.contains("nocapture") && !big_idx_s.contains("holds"),
         "stripped `-> in Big` projection must mark `%self` readonly without `nocapture`, got:\n{big_idx_s}"

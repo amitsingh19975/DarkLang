@@ -782,6 +782,11 @@ impl<'a> FnCx<'a> {
                 Ok(Some(self.call_slice_from_raw(lw, b, at, elem_ty, slice_ir, data_ptr, len_val)?))
             }
             Kind::Field { base, name } => {
+                if let Kind::Const(CtValue::Record(fields)) = &core.node(*base).kind
+                    && let Some((_, fv)) = fields.iter().find(|(k, _)| *k == *name)
+                {
+                    return self.constant(lw, b, at, ty, fv);
+                }
                 let bty = self.concrete(core.node(*base).ty);
                 // In comptime VM mode, `Span` is an opaque `i64` handle: read `.file`/`.line`/`.col` via host intrinsics.
                 if lw.reuse
@@ -853,8 +858,8 @@ impl<'a> FnCx<'a> {
                     return Ok(Some(b.struct_make(field_ir, &[])));
                 }
                 let pure_base = matches!(core.node(*base).kind, Kind::Local(_) | Kind::Param(_));
-                // Zero-copy fast path: when `base` lives in memory (`!llvm.ptr`), GEP straight to the field and load only it.
-                if self.can_expr_ptr(*base) {
+                // Zero-copy fast path: when `base` lives in memory (`!llvm.ptr`) and is not bit-packed, GEP straight to the field and load only it.
+                if !h.repr.contains(&self.s.common.packed) && self.can_expr_ptr(*base) {
                     let base_ptr = self.expr_ptr(lw, b, source, *base)?;
                     let field_ptr = if self.transparent(h) {
                         base_ptr
@@ -1106,7 +1111,7 @@ impl<'a> FnCx<'a> {
                 self.lower_witness_field_offset(b, at, *concrete, *name)
             }
             Kind::WitnessLayout { concrete, align } => self.lower_witness_layout(lw, b, at, *concrete, *align),
-            Kind::VTableMeta { vtable, align } => self.lower_vtable_meta(lw, b, source, at, *vtable, *align),
+            Kind::VTableMeta { vtable, slot } => self.lower_vtable_meta(lw, b, source, at, *vtable, *slot),
             Kind::Unreachable => {
                 if !b.is_terminated() {
                     b.op("llvm.unreachable").build();
@@ -1497,6 +1502,27 @@ impl<'a> FnCx<'a> {
                 }
                 return Err(folded.unwrap_err());
             }
+            Kind::TypeInfo { ty_node, target_ty } => {
+                let resolved = match ty_node {
+                    Some(tn) => self.fold_type(*tn)?,
+                    None => self.concrete(*target_ty),
+                };
+                let sym = self.intern_type_info(lw, at, resolved)?;
+                let Some(ir) = self.ir(lw, at, ty)? else {
+                    return Ok(None);
+                };
+                let ptr_ty = b.ptr();
+                let ptr = b
+                    .op("llvm.mlir.addressof")
+                    .attr("global_name", Attr::sym(sym))
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "TypeInfo addressof"))?;
+                Ok(b.op("llvm.load").operand(ptr).result(ir).build().iter().next().copied())
+            }
             Kind::Return(v) => {
                 if self.returns_ptr() {
                     let values: SmallVec<[Value; 1]> = match v {
@@ -1823,8 +1849,26 @@ impl<'a> FnCx<'a> {
             let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, h.params.len());
             let mut consts: SmallVec<[(u16, CtValue); 2]> = SmallVec::new();
             let mut generic = false;
+            for a in args {
+                match *a {
+                    Arg::ModeBind { binder, access } => {
+                        if let Some(v) = crate::types::header::access_ct_value(self.s, access) {
+                            consts.push((binder, v));
+                            generic = true;
+                        }
+                    }
+                    Arg::ModeForward { binder, caller_binder } => {
+                        if let Some((_, v)) = self.inst.const_binders.iter().find(|&&(idx, _)| idx == caller_binder) {
+                            consts.push((binder, v.clone()));
+                            generic = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
             for (i, (p, a)) in h.params.iter().zip(args).enumerate() {
                 match a {
+                    Arg::ModeBind { .. } | Arg::ModeForward { .. } => {}
                     Arg::Value(_) | Arg::Place(_) => {
                         if let Some(t) = self.arg_ty(a) {
                             let pat = self.resolve_dep_pattern(f, h, &ext, p.ty, &binders);
@@ -1962,7 +2006,16 @@ impl<'a> FnCx<'a> {
                         });
                         values.push(self.coerce_some_fn_to_fn(lw, b, source, at, *v, target_ty, fn_ty)?);
                     } else if (arg_idx == 0 && self.s.is_view_receiver_by_ptr(f))
-                        || super::types::param_mode_by_ptr(self.s, self.stages, h, p_hdr.mode, target_ty, self.comptime_vm)
+                        || {
+                            let eff_mode = p_hdr
+                                .mode_binder
+                                .and_then(|slot| {
+                                    self.resolve_arg_mode_bind(args, crate::types::header::MODE_BINDERS + slot)
+                                        .map(crate::types::header::access_to_param_mode)
+                                })
+                                .unwrap_or(p_hdr.mode);
+                            super::types::param_mode_by_ptr(self.s, self.stages, h, eff_mode, target_ty, self.comptime_vm)
+                        }
                     {
                         if self.ir(lw, at, target_ty)?.is_none() {
                             continue;
@@ -1973,25 +2026,53 @@ impl<'a> FnCx<'a> {
                     }
                 }
                 // `inout`, `out`, and `@pinned` arguments always pass `!llvm.ptr` directly (zero copy).
+                // Mode-polymorphic (`$m`) place arguments pass `!llvm.ptr` when the concrete mode is by-ptr,
+                // or load the SSA value when the concrete mode is `in`/`move` for a small (`<= 16 B`) value.
                 Arg::Place(p) => {
                     let target_ty = self.arg_ty(a).unwrap_or_else(|| self.concrete(p.ty));
+                    let place_by_ptr = if p_hdr.mode_binder.is_some() {
+                        let eff_mode = p_hdr
+                            .mode_binder
+                            .and_then(|slot| {
+                                self.resolve_arg_mode_bind(args, crate::types::header::MODE_BINDERS + slot)
+                                    .map(crate::types::header::access_to_param_mode)
+                            })
+                            .unwrap_or(p_hdr.mode);
+                        (arg_idx == 0 && self.s.is_view_receiver_by_ptr(f))
+                            || super::types::param_mode_by_ptr(self.s, self.stages, h, eff_mode, target_ty, self.comptime_vm)
+                    } else {
+                        true
+                    };
                     if matches!(self.s.types.get(target_ty), Type::SomeFn { .. })
                         && matches!(self.s.types.get(p_hdr.ty), Type::Fn { .. })
                     {
                         values.push(self.coerce_some_fn_place_to_fn_ptr(lw, b, source, at, p, target_ty)?);
-                    } else if self.ir(lw, at, target_ty)?.is_none() {
-                        continue;
+                    } else if let Some(ir_ty) = self.ir(lw, at, target_ty)? {
+                        let ptr = self.place_ptr(lw, b, source, at, p)?;
+                        if place_by_ptr {
+                            values.push(ptr);
+                        } else if let Some(loaded) = b.op("llvm.load").operand(ptr).result(ir_ty).build().iter().next().copied() {
+                            values.push(loaded);
+                        }
                     } else {
-                        values.push(self.place_ptr(lw, b, source, at, p)?);
+                        continue;
                     }
                 }
-                Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) => {}
+                Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) | Arg::ModeBind { .. } | Arg::ModeForward { .. } => {}
             }
         }
         self.locate_core(b, source, id, at);
         let res_ty = self.concrete(core.node(id).ty);
         let res_ir = self.ir(lw, at, res_ty)?;
-        let returns_ptr = res_ir.is_some() && super::types::result_mode_by_ptr(self.s, self.stages, h, res_ty, self.comptime_vm);
+        let eff_res_mode = h
+            .result_mode_binder
+            .and_then(|slot| {
+                self.resolve_arg_mode_bind(args, crate::types::header::MODE_BINDERS + slot)
+                    .map(crate::types::header::access_to_result_mode)
+            })
+            .unwrap_or(h.result_mode);
+        let returns_ptr = res_ir.is_some()
+            && super::types::result_mode_by_ptr_with_mode(self.s, self.stages, h, eff_res_mode, res_ty, self.comptime_vm);
         let result: SmallVec<[Ty; 1]> = if returns_ptr {
             smallvec::smallvec![b.ptr()]
         } else {
@@ -2529,8 +2610,26 @@ impl<'a> FnCx<'a> {
                 }
                 Some(ty)
             }
-            Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) => None,
+            Arg::Type(_)
+            | Arg::Const { .. }
+            | Arg::DefaultConst(_)
+            | Arg::ModeBind { .. }
+            | Arg::ModeForward { .. } => None,
         }
+    }
+
+    /// Resolves the concrete `Access` variant (`0 = .in`, `1 = .inout`, `2 = .move`) for mode binder `target`
+    /// from a call's argument list (handling both `Arg::ModeBind` and `Arg::ModeForward`).
+    fn resolve_arg_mode_bind(&self, args: &[Arg], target: u16) -> Option<u8> {
+        args.iter().find_map(|arg| match *arg {
+            Arg::ModeBind { binder, access } if binder == target => Some(access),
+            Arg::ModeForward { binder, caller_binder } if binder == target => self
+                .inst
+                .const_binders
+                .iter()
+                .find_map(|&(idx, ref v)| (idx == caller_binder).then(|| crate::types::header::access_variant_of(self.s, v)).flatten()),
+            _ => None,
+        })
     }
 
     /// True if `ty` is a zero-sized marker struct (e.g. `Pinned`, 0 runtime fields).
@@ -2559,10 +2658,17 @@ impl<'a> FnCx<'a> {
                 let bty = self.concrete(self.core.node(*base).ty);
                 matches!(self.s.types.get(bty), Type::MemRef { .. }) || self.can_expr_ptr(*base)
             }
-            Kind::Call { f, .. } => {
+            Kind::Call { f, args } => {
                 if let Some(Header::Function(h)) = self.s.entities.header(*f) {
                     let res_ty = self.concrete(node.ty);
-                    super::types::result_mode_by_ptr(self.s, self.stages, h, res_ty, self.comptime_vm)
+                    let eff_res_mode = h
+                        .result_mode_binder
+                        .and_then(|slot| {
+                            self.resolve_arg_mode_bind(self.core.args(*args), crate::types::header::MODE_BINDERS + slot)
+                                .map(crate::types::header::access_to_result_mode)
+                        })
+                        .unwrap_or(h.result_mode);
+                    super::types::result_mode_by_ptr_with_mode(self.s, self.stages, h, eff_res_mode, res_ty, self.comptime_vm)
                 } else {
                     false
                 }
@@ -2585,9 +2691,41 @@ impl<'a> FnCx<'a> {
         let at = node.at;
         self.locate_core(b, source, id, at);
         match &node.kind {
+            Kind::TypeInfo { ty_node, target_ty } => {
+                let resolved = match ty_node {
+                    Some(tn) => self.fold_type(*tn)?,
+                    None => self.concrete(*target_ty),
+                };
+                let sym = self.intern_type_info(lw, at, resolved)?;
+                let ptr_ty = b.ptr();
+                b.op("llvm.mlir.addressof")
+                    .attr("global_name", Attr::sym(sym))
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "TypeInfo addressof"))
+            }
             Kind::Local(l) => match self.slots[l.0 as usize] {
                 Slot::Ptr(ptr, _) => Ok(ptr),
-                _ => Err(self.not_yet(at, "taking address of a local with no address slot")),
+                _ => {
+                    let lty = self.concrete(node.ty);
+                    if self.ir(lw, at, lty)?.is_none() {
+                        let ptr_ty = b.ptr();
+                        let one = b.const_int(b.i64(), 1);
+                        return b
+                            .op("llvm.inttoptr")
+                            .operand(one)
+                            .result(ptr_ty)
+                            .build()
+                            .iter()
+                            .next()
+                            .copied()
+                            .ok_or_else(|| self.not_yet(at, "ZST local dangling ptr"));
+                    }
+                    Err(self.not_yet(at, "taking address of a local with no address slot"))
+                }
             },
             Kind::Param(i) => {
                 let p_val = self
@@ -3441,7 +3579,11 @@ impl<'a> FnCx<'a> {
                             env_vals.push(v);
                         }
                     }
-                    Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) => {}
+                    Arg::Type(_)
+                    | Arg::Const { .. }
+                    | Arg::DefaultConst(_)
+                    | Arg::ModeBind { .. }
+                    | Arg::ModeForward { .. } => {}
                 }
             }
             if env_vals.is_empty() {
@@ -3508,7 +3650,11 @@ impl<'a> FnCx<'a> {
                             env_vals.push(v);
                         }
                     }
-                    Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) => {}
+                    Arg::Type(_)
+                    | Arg::Const { .. }
+                    | Arg::DefaultConst(_)
+                    | Arg::ModeBind { .. }
+                    | Arg::ModeForward { .. } => {}
                 }
             }
             if env_vals.is_empty() {

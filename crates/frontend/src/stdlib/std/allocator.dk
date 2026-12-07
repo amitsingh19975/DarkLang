@@ -145,6 +145,9 @@ extend Dyn(Allocator) {
     create :: fn(inout self, $T: type, at: Loc = #loc) -> Option(Ptr(T)) = self.alloc(T, at)
 
     /// Alias for `free(ptr)`: frees a single element pointer `*T`.
+    ///
+    /// > [!SAFETY]
+    /// > [`ptr`] must have been allocated by this allocator for type `T` and not yet freed.
     @inline
     @unsafe
     destroy :: fn(inout self, ptr: Ptr($T)) = self.free(ptr)
@@ -154,6 +157,9 @@ extend Dyn(Allocator) {
     allocSlice :: fn(inout self, $T: type, n: usize, at: Loc = #loc) -> move Option([]T) = self.alloc(T, n, at)
 
     /// Alias for `free(buf)`: frees a typed slice `[]T`.
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must have been allocated by this allocator for slice element type `T` and not yet freed.
     @inline
     @unsafe
     freeSlice :: fn(inout self, buf: move Slice($T)) = self.free(buf)
@@ -272,6 +278,9 @@ extend $A where Allocator(A) {
     create :: fn(inout self, $T: type, at: Loc = #loc) -> Option(Ptr(T)) = self.alloc(T, at)
 
     /// Alias for `free(ptr)`: frees a single element pointer `*T`.
+    ///
+    /// > [!SAFETY]
+    /// > [`ptr`] must have been allocated by this allocator for type `T` and not yet freed.
     @inline
     @unsafe
     destroy :: fn(inout self, ptr: Ptr($T)) = self.free(ptr)
@@ -281,6 +290,9 @@ extend $A where Allocator(A) {
     allocSlice :: fn(inout self, $T: type, n: usize, at: Loc = #loc) -> move Option([]T) = self.alloc(T, n, at)
 
     /// Alias for `free(buf)`: frees a typed slice `[]T`.
+    ///
+    /// > [!SAFETY]
+    /// > [`buf`] must have been allocated by this allocator for slice element type `T` and not yet freed.
     @inline
     @unsafe
     freeSlice :: fn(inout self, buf: move Slice($T)) = self.free(buf)

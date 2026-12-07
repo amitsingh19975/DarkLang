@@ -226,28 +226,6 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         })
     });
 
-    let _ = vm.add_host_function("__ct_int_spec", |args| {
-        with_cx(|s, _| {
-            let ty = arg_type(args, 0)?;
-            let unwrapped = match s.types.get(ty) {
-                Type::Within { base, .. } => s.types.get(*base),
-                other => other,
-            };
-            let (signed, bits, lanes, scalable) = match unwrapped {
-                Type::Int { bits, lanes, signed, scalable } => (*signed, u64::from(*bits), u64::from(*lanes), *scalable),
-                Type::Index { signed } => (*signed, u64::from(s.rules.pointer_width), 1, false),
-                _ => return Err("integer.spec expects an integer type".to_owned()),
-            };
-            // Matches `IntSpec` field order: `(signed: bool, bits: usize, lanes: usize, scalable: bool)`
-            Ok(Value::Struct(Arc::new(vec![
-                Value::Int(i64::from(signed)),
-                Value::Int(bits as i64),
-                Value::Int(lanes as i64),
-                Value::Int(i64::from(scalable)),
-            ])))
-        })
-    });
-
     let _ = vm.add_host_function("__ct_int_make", |args| {
         with_cx(|s, _| {
             let bits = arg_int(args, 0)?;
@@ -292,28 +270,6 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         })
     });
 
-    let _ = vm.add_host_function("__ct_float_spec", |args| {
-        with_cx(|s, _| {
-            let ty = arg_type(args, 0)?;
-            let Type::Float { format, lanes, scalable } = *s.types.get(ty) else {
-                return Err("float.spec expects a float type".to_owned());
-            };
-            let fmt_tag: i64 = match format {
-                FloatFormat::F16 => 0,
-                FloatFormat::BF16 => 1,
-                FloatFormat::F32 => 2,
-                FloatFormat::F64 => 3,
-                FloatFormat::F128 => 4,
-            };
-            // Matches `FloatSpec` field order: `(format: FloatFormat, lanes: usize, scalable: bool)`
-            Ok(Value::Struct(Arc::new(vec![
-                Value::Int(fmt_tag),
-                Value::Int(i64::from(lanes)),
-                Value::Int(i64::from(scalable)),
-            ])))
-        })
-    });
-
     let _ = vm.add_host_function("__ct_float_make", |args| {
         with_cx(|s, _| {
             let fmt_tag = arg_int(args, 0)?;
@@ -354,26 +310,6 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         with_cx(|s, _| {
             let ty = arg_type(args, 0)?;
             Ok(Value::Int(i64::from(matches!(s.types.get(ty), Type::Mask { .. }))))
-        })
-    });
-
-    let _ = vm.add_host_function("__ct_mask_lanes", |args| {
-        with_cx(|s, _| {
-            let ty = arg_type(args, 0)?;
-            let Type::Mask { lanes, .. } = *s.types.get(ty) else {
-                return Err("mask.lanes expects a mask type".to_owned());
-            };
-            Ok(Value::Int(i64::from(lanes)))
-        })
-    });
-
-    let _ = vm.add_host_function("__ct_mask_scalable", |args| {
-        with_cx(|s, _| {
-            let ty = arg_type(args, 0)?;
-            let Type::Mask { scalable, .. } = *s.types.get(ty) else {
-                return Err("mask.scalable expects a mask type".to_owned());
-            };
-            Ok(Value::Int(i64::from(scalable)))
         })
     });
 

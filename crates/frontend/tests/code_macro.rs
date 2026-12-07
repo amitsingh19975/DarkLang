@@ -22,6 +22,7 @@ const CORE_FILES: &[&str] = &[
     "simd.dk",
     "ops.dk",
     "index.dk",
+    "deref.dk",
     "ptr.dk",
     "mem.dk",
     "array.dk",

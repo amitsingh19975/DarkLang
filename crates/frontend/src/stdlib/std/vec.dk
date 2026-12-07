@@ -6,13 +6,13 @@ use core.base
 use core.assert.{ debugAssert, panic }
 use core.array.{ FixedArray }
 use core.dyn.{ Dyn }
-use core.index.{ Index, IndexMut }
+use core.index.{ Index }
 use core.iter.{ Shaped }
 use core.option.{ Option }
 use core.ptr.{ Ptr }
 use core.mem.{ UninitSlice, sizeOf, isZst }
 use core.slice.{ Slice }
-use core.view.{ View, ViewMut }
+use core.view.{ View }
 use .allocator.{ Align, Allocator }
 use .context.{ Context }
 
@@ -245,20 +245,11 @@ extend Vec($T) {
 }
 
 extend Vec($T): Index {
-    /// Returns a borrowed reference to element [`i`], trapping if out of bounds in debug/test builds.
+    /// Returns a shared (`in`) or mutable (`inout`) reference to element [`i`], trapping if out of bounds in debug/test builds.
     @inline
-    index :: fn(in self, i: usize) -> in T {
+    index :: fn($m self, i: usize) -> m T where m != .move {
         debugAssert(i < self.len, "Vec index out of bounds")
         return unsafe { self.buf.getUnchecked(i) }
-    }
-}
-
-extend Vec($T): IndexMut {
-    /// Returns a mutable reference to element [`i`], trapping if out of bounds in debug/test builds.
-    @inline
-    indexMut :: fn(inout self, i: usize) -> inout T {
-        debugAssert(i < self.len, "Vec index out of bounds")
-        return unsafe { self.buf.getMutUnchecked(i) }
     }
 }
 
@@ -269,13 +260,7 @@ extend Vec($T): Shaped {
 }
 
 extend Vec($T): View(Slice(T)) {
-    /// Borrows this vector as a read-only [`Slice`].
+    /// Borrows this vector as a read-only (`in`) or mutable (`inout`) [`Slice`].
     @inline(.always)
-    asView :: fn(in self) -> []T = self.asSlice()
-}
-
-extend Vec($T): ViewMut(Slice(T)) {
-    /// Borrows this vector as a mutable [`Slice`].
-    @inline(.always)
-    asViewMut :: fn(inout self) -> []T = self.asSlice()
+    asView :: fn($m self) -> []T where m != .move = self.asSlice()
 }

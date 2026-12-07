@@ -1,0 +1,37 @@
+//! Explicit, mode-polymorphic place indirection ([`Deref`]).
+//!
+//! Dark separates borrowed value views ([`core.view.View`], e.g. `Vec(T) -> []T`,
+//! `String -> str`) from place indirection (`Deref`). Rather than multiplying traits (`Deref`, `DerefMut`,
+//! `DerefMove`, `UnsafeDeref`, `UnsafeDerefMut`), Dark defines one [`Deref`] trait parameterized by
+//! comptime [`Access`] and [`Safety`] from [`core.trait`].
+//!
+//! Implement a single mode-polymorphic `deref` method whose signature declares its exact capabilities:
+//! - Read-only (`Rc`, `RoWrap`): `deref :: fn(in self) -> in T`
+//! - Read + Mut (`Guard`):       `deref :: fn($m self) -> m T where m != .move`
+//! - Read + Mut + Move (`Box`):  `deref :: fn(_ self) -> _ T` (or `fn($m self) -> m T`)
+//! - Unsafe raw pointer (`Ptr`): `@unsafe deref :: fn(in self) -> _ T`
+
+use .base
+use .ops
+use .trait.{ Access, Safety }
+
+/// Unified place-indirection trait (`p.*`, `p.field`, `p.method()`, `p[i]`, and safe call-site coercion).
+///
+/// Marked `@explicit`: a type only participates in dereferencing when an `extend T: Deref` block
+/// explicitly declares conformance.
+///
+/// Constrain in generics via:
+/// - `where Deref(P)` or `some Deref` — safe read (`Ptr` rejected)
+/// - `where Deref(P, .inout)` or `inout some Deref(_)` — safe read + mut
+/// - `where Deref(P, .move)` or `move some Deref(_)` — safe owning move-out
+/// - `where Deref(P, _, .unsafe)` or `some Deref(_, .unsafe)` — accepts safe and `@unsafe` pointers
+@explicit
+@compiler(Deref)
+Deref :: trait($mode: Access = .in, $safety: Safety = .safe) {
+    /// Pointee type produced by dereferencing `Self`.
+    Target: type
+
+    /// Projects `self` to its pointee with access [`mode`].
+    @unsafe(safety == .unsafe)
+    deref :: fn(mode self) -> mode Self.Target
+}

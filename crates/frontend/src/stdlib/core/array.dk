@@ -10,7 +10,7 @@ use .index
 use .iter.{ Shaped }
 use .ptr.{ Ptr }
 use .slice.{ Slice }
-use .view.{ View, ViewMut }
+use .view.{ View }
 
 /// `N` values of `T` stored inline (for example, `[1, 2, 3]` has type `FixedArray(i32, 3)`).
 ///
@@ -53,7 +53,7 @@ extend FixedArray($T, $N) {
 }
 
 extend FixedArray($T, $N): Index {
-    /// Returns a borrowed view of the element at index [`i`], trapping if out of bounds.
+    /// Returns a shared (`in`) or mutable (`inout`) reference to the element at index [`i`], trapping if out of bounds.
     ///
     /// # Examples
     ///
@@ -62,16 +62,7 @@ extend FixedArray($T, $N): Index {
     /// assert(values[1] == 10)
     /// ```
     @inline(.always)
-    index :: fn(in self, i: usize) -> in T {
-        debugAssert(i < N, "index out of bounds")
-        return self.raw[i]
-    }
-}
-
-extend FixedArray($T, $N): IndexMut {
-    /// Returns a mutable reference to the element at index [`i`], trapping if out of bounds.
-    @inline(.always)
-    indexMut :: fn(inout self, i: usize) -> inout T {
+    index :: fn($m self, i: usize) -> m T where m != .move {
         debugAssert(i < N, "index out of bounds")
         return self.raw[i]
     }
@@ -84,13 +75,7 @@ extend FixedArray($T, $N): Shaped {
 }
 
 extend FixedArray($T, $N): View(Slice(T)) {
-    /// Borrows this fixed array as a read-only [`Slice`].
+    /// Borrows this fixed array as a read-only (`in`) or mutable (`inout`) [`Slice`].
     @inline(.always)
-    asView :: fn(in self) -> Slice(T) = unsafe { Slice(T).fromRaw(self.asPtr(), N) }
-}
-
-extend FixedArray($T, $N): ViewMut(Slice(T)) {
-    /// Borrows this fixed array as a mutable [`Slice`].
-    @inline(.always)
-    asViewMut :: fn(inout self) -> Slice(T) = unsafe { Slice(T).fromRaw(self.asMutPtr(), N) }
+    asView :: fn($m self) -> Slice(T) where m != .move = unsafe { Slice(T).fromRaw(self.asPtr(), N) }
 }

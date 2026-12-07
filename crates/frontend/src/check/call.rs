@@ -103,10 +103,19 @@ impl<'a> Checker<'a> {
         // (`1 + params.len()` arguments, e.g. `From(U, T)`, `TryFrom(U, T)`, `Iterator(T)`) is a comptime `bool`.
         if crate::types::traits::is_trait(self.s.entities.get(f).kind) {
             let arg_count = t.nodes(n).skip(1).count();
-            if let Ok(Header::Trait(th)) = self.header(f)
-                && arg_count == th.params.len() + 1
-            {
-                return Visit::Done(self.s.types.intern(Type::Mask { lanes: 1, scalable: false }));
+            if let Ok(Header::Trait(th)) = self.header(f) {
+                let required = th.params.iter().filter(|p| p.default.is_none()).count();
+                let first_arg = t.nodes(n).nth(1);
+                let first_is_subject = first_arg.is_some_and(|a| {
+                    !matches!(t.kind(a), K::NamedArg | K::ImplicitMember | K::Wildcard | K::Hole)
+                        && !(t.kind(a) == K::Name
+                            && t.token(a).is_some_and(|tok| self.tokens.get_identifier(tok) == self.s.common.wildcard))
+                });
+                if arg_count == th.params.len() + 1
+                    || (arg_count >= 1 + required && arg_count <= 1 + th.params.len() && first_is_subject)
+                {
+                    return Visit::Done(self.s.types.intern(Type::Mask { lanes: 1, scalable: false }));
+                }
             }
             return Visit::Done(self.s.types.type_type());
         }
@@ -361,11 +370,50 @@ impl<'a> Checker<'a> {
                             Err(v) => return v,
                         };
                         if !generic_statics.is_empty() {
+                            let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();
                             let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
-                            for a in t.nodes(n).skip(1) {
+                            for &a in &args {
                                 match self.arg_value(a) {
                                     Ok(v) => vals.push((a, v)),
                                     Err(v) => return v,
+                                }
+                            }
+                            // Eagerly resolve when concrete argument types already determine every extension binder
+                            // (e.g. `Ptr.of(pt)`, `Slice.fromRaw(p, n)`), while keeping `Visit::Soft` for
+                            // return-type-driven calls like `Box.empty()` or untyped literals like `Box.new(42)`.
+                            let has_named = args.iter().any(|&a| t.kind(a) == K::NamedArg);
+                            let all_typed = !vals.is_empty()
+                                && !has_named
+                                && vals.iter().all(|&(_, v)| matches!(v, Val::Typed(_)));
+                            if all_typed {
+                                let mut eager: SmallVec<[super::Method; 4]> = SmallVec::new();
+                                let mut all_bound = true;
+                                for &(f, ext, _, nb) in &generic_statics {
+                                    let h = match self.header(f) {
+                                        Ok(Header::Function(h)) => h,
+                                        Ok(_) => {
+                                            all_bound = false;
+                                            break;
+                                        }
+                                        Err(v) => return v,
+                                    };
+                                    let mut ext_binds: SmallVec<[Option<CtValue>; 4]> = SmallVec::from_elem(None, nb);
+                                    for (p, &(_, v)) in h.params.iter().zip(vals.iter()) {
+                                        if let Val::Typed(at) = v {
+                                            crate::types::subst::unify(self.s, p.ty, at, ext, &mut ext_binds);
+                                        }
+                                    }
+                                    if let Some(ext_args) =
+                                        ext_binds.into_iter().collect::<Option<SmallVec<[CtValue; 2]>>>()
+                                    {
+                                        eager.push(super::Method { f, inst: Some((ext, ext_args)) });
+                                    } else {
+                                        all_bound = false;
+                                        break;
+                                    }
+                                }
+                                if all_bound && !eager.is_empty() {
+                                    return self.overload_methods(n, CalleeDesc::Static(base, name), &eager, &args);
                                 }
                             }
                             let candidates = generic_statics
@@ -583,49 +631,159 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let mut methods = match receiver.map(|t| self.methods(t, name)) {
+        let methods = match receiver.map(|t| self.methods(t, name)) {
             Some(Ok(m)) => m,
             Some(Err(v)) => return v,
             None => SmallVec::new(),
         };
-        // through a pointer (section 27): a pointer's own methods first, then the pointee's
+        // Auto-deref through `Deref` / `UnsafeDeref` (own methods win first, then step through target's methods).
         if methods.is_empty()
-            && let Some(ptr) = receiver
-            && self.pointee(ptr).is_some()
+            && let Some(recv_ty) = receiver
         {
-            let pointee = match self.auto_deref(n, ptr) {
-                Ok(t) => t,
+            let first_step = match self.deref_step(recv_ty) {
+                Ok(s) => s,
                 Err(v) => return v,
             };
-            methods = match self.methods(pointee, name) {
-                Ok(m) => m,
-                Err(v) => return v,
-            };
-            let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
-            vals.push((base, Val::Typed(pointee)));
-            for a in t.nodes(n).skip(1) {
-                match self.arg_value(a) {
-                    Ok(v) => vals.push((a, v)),
-                    Err(v) => return v,
+            if first_step.is_some() {
+                let mut cur_ty = recv_ty;
+                let mut raw_steps = SmallVec::<[(TypeId, crate::types::traits::DerefStep); 2]>::new();
+                let mut found_methods = SmallVec::<[super::Method; 4]>::new();
+                for _ in 0..super::DEREF_STEPS {
+                    let step = match self.deref_step(cur_ty) {
+                        Ok(Some(st)) => st,
+                        Ok(None) => break,
+                        Err(v) => return v,
+                    };
+                    if step.is_unsafe && !self.in_unsafe(n) {
+                        let help = "calling a method through an `@unsafe` `Deref` type accesses memory the compiler can't check";
+                        return match self.needs_unsafe::<TypeId>(n, "reading through a pointer", help) {
+                            Ok(t) => Visit::Done(t),
+                            Err(v) => v,
+                        };
+                    }
+                    raw_steps.push((cur_ty, step));
+                    cur_ty = step.target;
+                    let ms = match self.methods(cur_ty, name) {
+                        Ok(m) => m,
+                        Err(v) => return v,
+                    };
+                    if !ms.is_empty() {
+                        found_methods = ms;
+                        break;
+                    }
                 }
-            }
-            let r = if methods.is_empty() {
-                let candidates: SmallVec<[EntityId; 4]> = match self.lookup_module(name, false) {
-                    Lookup::Found(ids) => ids
-                        .into_iter()
-                        .filter(|&e| matches!(s.entities.get(e).kind, EntityKind::Function(_)))
-                        .collect(),
-                    Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
-                    _ => SmallVec::new(),
+                let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
+                vals.push((base, Val::Typed(cur_ty)));
+                for a in t.nodes(n).skip(1) {
+                    match self.arg_value(a) {
+                        Ok(v) => vals.push((a, v)),
+                        Err(v) => return v,
+                    }
+                }
+                let r = if found_methods.is_empty() {
+                    let candidates: SmallVec<[EntityId; 4]> = match self.lookup_module(name, false) {
+                        Lookup::Found(ids) => ids
+                            .into_iter()
+                            .filter(|&e| matches!(s.entities.get(e).kind, EntityKind::Function(_)))
+                            .collect(),
+                        Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
+                        _ => SmallVec::new(),
+                    };
+                    self.resolve_vals(n, CalleeDesc::Method(name), &candidates, &vals)
+                } else {
+                    self.resolve_methods(n, CalleeDesc::Method(name), &found_methods, &vals)
                 };
-                self.resolve_vals(n, CalleeDesc::Method(name), &candidates, &vals)
-            } else {
-                self.resolve_methods(n, CalleeDesc::Method(name), &methods, &vals)
-            };
-            return match r {
-                Ok(t) => Visit::Done(t),
-                Err(v) => v,
-            };
+                let ret_ty = match r {
+                    Ok(t) => t,
+                    Err(v) => return v,
+                };
+                // Choose `Read`, `Mut`, or `Move` deref steps based on the resolved method's `self` mode.
+                let self_mode = match self.side.res(n) {
+                    Resolution::Entity(f) => match self.header(f) {
+                        Ok(Header::Function(h)) => h.params.first().map_or(crate::types::header::Mode::In, |p| p.mode),
+                        _ => crate::types::header::Mode::In,
+                    },
+                    _ => crate::types::header::Mode::In,
+                };
+                let mut plan_steps = SmallVec::<[super::side::DerefAction; 2]>::new();
+                match self_mode {
+                    crate::types::header::Mode::Inout => {
+                        for (i, (src_ty, step)) in raw_steps.iter().enumerate() {
+                            if !step.can_mut {
+                                let tname = self.ty_name(*src_ty);
+                                let help = format!("`{tname}` only supports read-only `Deref`, not `.inout` mutable deref");
+                                return self.report(n, Problem::NotAssignable(self.text(base)).help(help));
+                            }
+                            if step.is_unsafe && !self.in_unsafe(n) {
+                                let help = "calling a mutating method through an `@unsafe` `Deref` type requires `unsafe`";
+                                return match self.needs_unsafe::<TypeId>(n, "mutating through a pointer", help) {
+                                    Ok(t) => Visit::Done(t),
+                                    Err(v) => v,
+                                };
+                            }
+                            if i == 0
+                                && step.mut_requires_inout_self
+                                && let Err(v) = self.place_in(base, super::record::PlaceCtx::Assign)
+                            {
+                                return v;
+                            }
+                            plan_steps.push(super::side::DerefAction {
+                                method: step.deref_method,
+                                mode_binder: step.mode_binder,
+                                target_ty: step.target,
+                                mode: super::side::DerefUseMode::Mut,
+                            });
+                        }
+                    }
+                    crate::types::header::Mode::Move => {
+                        let target_copy = cur_ty != self.s.types.deferred()
+                            && crate::types::header::is_copy(self.s, cur_ty);
+                        if !target_copy {
+                            for (src_ty, step) in &raw_steps {
+                                if !step.can_move {
+                                    let tname = self.ty_name(*src_ty);
+                                    return self.report(
+                                        n,
+                                        Problem::BadArgMode(format!(
+                                            "cannot call `move self` method through `{tname}`"
+                                        ))
+                                        .help(format!(
+                                            "allow `.move` in `{tname}`'s `Deref.deref` (`fn($m self) -> m T`) to consume it via auto-deref"
+                                        )),
+                                    );
+                                }
+                                plan_steps.push(super::side::DerefAction {
+                                    method: step.deref_method,
+                                    mode_binder: step.mode_binder,
+                                    target_ty: step.target,
+                                    mode: super::side::DerefUseMode::Move,
+                                });
+                            }
+                        } else {
+                            for (_, step) in &raw_steps {
+                                plan_steps.push(super::side::DerefAction {
+                                    method: step.deref_method,
+                                    mode_binder: step.mode_binder,
+                                    target_ty: step.target,
+                                    mode: super::side::DerefUseMode::Read,
+                                });
+                            }
+                        }
+                    }
+                    _ => {
+                        for (_, step) in &raw_steps {
+                            plan_steps.push(super::side::DerefAction {
+                                method: step.deref_method,
+                                mode_binder: step.mode_binder,
+                                target_ty: step.target,
+                                mode: super::side::DerefUseMode::Read,
+                            });
+                        }
+                    }
+                }
+                self.side.set_deref_plan(n, super::side::DerefPlan { steps: plan_steps });
+                return Visit::Done(ret_ty);
+            }
         }
         let mut args: SmallVec<[NodeId; 4]> = SmallVec::new();
         args.push(base);
@@ -949,7 +1107,7 @@ impl<'a> Checker<'a> {
                                 env.bind(b, a.clone());
                             }
                             let mut folder = Folder::new(s, self.stages);
-                            match self.where_holds(&mut folder, &env, w)? {
+                            match self.where_holds(&mut folder, &env, w, None)? {
                                 Ok(true) => {
                                     if concrete_ty {
                                         s.trait_cache.ext_where.insert((self.walk.file, *ext, ty), true);
@@ -999,14 +1157,21 @@ impl<'a> Checker<'a> {
             .then(|| t.token(t.child(root, 0)).map(|tok| self.tokens.get_identifier(tok)))
             .flatten();
         let is_mut = mode_id == Some(c.inout) || mode_id == Some(c.amp);
-        let iter_id = if is_mut {
-            c.iter_mut
+        let iter_access: u8 = if is_mut {
+            1
         } else if mode_id == Some(c.move_) {
-            c.into_iter
+            2
         } else {
-            c.iter
+            0
         };
-        let iter_cache_key = (!self.is_open(ty)).then_some((self.walk.file, ty, iter_id));
+        let iter_cache_tag = if is_mut {
+            c.inout
+        } else if iter_access == 2 {
+            c.move_
+        } else {
+            c.in_
+        };
+        let iter_cache_key = (!self.is_open(ty)).then_some((self.walk.file, ty, iter_cache_tag));
         if let Some(k) = iter_cache_key
             && let Some(&(iteration, elem)) = self.caches.iterations.get(&k)
         {
@@ -1019,19 +1184,79 @@ impl<'a> Checker<'a> {
         if is_mut {
             self.place_in(subject, super::record::PlaceCtx::MutIter { root })?;
         }
-        let iters = self.methods(ty, iter_id)?;
+        // Filter `iter` methods by required `Access` (`0 = .in`, `1 = .inout`, `2 = .move`).
+        let raw_iters = self.methods(ty, c.iter)?;
+        let mut iters = SmallVec::<[super::Method; 4]>::new();
+        for m in raw_iters {
+            let Header::Function(h) = self.header(m.f)? else { continue };
+            let self_mode = h.params.first().map_or(crate::types::header::Mode::In, |p| p.mode);
+            let self_mb = h.params.first().and_then(|p| p.mode_binder);
+            let mode_ok = if !h.mode_binders.is_empty() {
+                let binder_ok = iter_access == 0 || self_mb.is_some();
+                if binder_ok && let Some((ext, ref ext_args)) = m.inst {
+                    let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                    match crate::types::traits::witness_mode_where_holds(&mut folder, m.f, ty, ext, ext_args, iter_access) {
+                        Ok(b) => b,
+                        Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                        Err(_) => false,
+                    }
+                } else {
+                    binder_ok
+                }
+            } else {
+                match iter_access {
+                    0 => matches!(self_mode, crate::types::header::Mode::In | crate::types::header::Mode::Default),
+                    1 => self_mode == crate::types::header::Mode::Inout,
+                    2 => self_mode == crate::types::header::Mode::Move,
+                    _ => false,
+                }
+            };
+            if mode_ok {
+                iters.push(m);
+            }
+        }
         let before = self.side.res(root);
-        let (iterator, iter_fn) = if iters.is_empty() {
-            (ty, None)
+        let (iterator, iter_fn, iter_mode_binder) = if iters.is_empty() {
+            (ty, None, None)
         } else {
-            let it = self.resolve_methods(root, CalleeDesc::Method(iter_id), &iters, &[(subject, Val::Typed(ty))])?;
+            let it = self.resolve_methods(root, CalleeDesc::Method(c.iter), &iters, &[(subject, Val::Typed(ty))])?;
             let f = match self.side.res(root) {
                 crate::check::side::Resolution::Entity(f) => Some(f),
                 _ => None,
             };
-            (it, f)
+            let mb = f.and_then(|fe| match self.s.entities.header(fe) {
+                Some(Header::Function(h)) if !h.mode_binders.is_empty() => Some(crate::types::header::MODE_BINDERS),
+                _ => None,
+            });
+            (it, f, mb)
         };
-        // 1. Rank-N `shape() -> FixedArray(usize, R)` + `indexMut` (for `for inout`) or `index` / `at` (for `for`):
+        // Helper to filter `index` methods for `for inout` (requires `.inout` support on mode-polymorphic or `inout` `index`).
+        let filter_mut_index = |this: &mut Self, ms: SmallVec<[super::Method; 4]>| -> Result<SmallVec<[super::Method; 4]>, Visit> {
+            let mut out = SmallVec::new();
+            for m in ms {
+                let Header::Function(h) = this.header(m.f)? else { continue };
+                let ok = if !h.mode_binders.is_empty() {
+                    let has_mb = h.result_mode_binder.is_some();
+                    if has_mb && let Some((ext, ref ext_args)) = m.inst {
+                        let mut folder = Folder::with_caches(this.s, this.stages, this.caches);
+                        match crate::types::traits::witness_mode_where_holds(&mut folder, m.f, iterator, ext, ext_args, 1) {
+                            Ok(b) => b,
+                            Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                            Err(_) => false,
+                        }
+                    } else {
+                        has_mb
+                    }
+                } else {
+                    h.result_mode == crate::types::header::Mode::Inout
+                };
+                if ok {
+                    out.push(m);
+                }
+            }
+            Ok(out)
+        };
+        // 1. Rank-N `shape() -> FixedArray(usize, R)` + `index` (`.inout` for `for inout`, `.in` or `at` for `for`):
         //    lifts to R-deep nested counted `affine.for` loops!
         let shapes = self.methods(iterator, c.shape)?;
         if !shapes.is_empty() {
@@ -1050,7 +1275,8 @@ impl<'a> Checker<'a> {
             };
             if let (Some(shape_fn), Some(rank)) = (shape_fn, rank_opt) {
                 let (idx_id, ats) = if is_mut {
-                    (c.index_mut, self.methods(iterator, c.index_mut)?)
+                    let idxs = self.methods(iterator, c.index)?;
+                    (c.index, filter_mut_index(self, idxs)?)
                 } else {
                     let idxs = self.methods(iterator, c.index)?;
                     if !idxs.is_empty() {
@@ -1068,10 +1294,19 @@ impl<'a> Checker<'a> {
                     }
                     let elem = self.resolve_methods(root, CalleeDesc::Method(idx_id), &ats, &vals)?;
                     if let crate::check::side::Resolution::Entity(at) = self.side.res(root) {
+                        let at_mode_binder = match self.s.entities.header(at) {
+                            Some(Header::Function(h)) if !h.mode_binders.is_empty() => {
+                                Some(crate::types::header::MODE_BINDERS)
+                            }
+                            _ => None,
+                        };
                         let iteration = crate::check::side::Iteration::IndexedNd {
                             iter: iter_fn,
+                            iter_mode_binder,
+                            iter_access,
                             shape: shape_fn,
                             at,
+                            at_mode_binder,
                             rank,
                             by_ref: is_mut,
                         };
@@ -1085,10 +1320,11 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // 2. 1D `len` + `indexMut` / `index` / `at` fallback (types providing `len()` without `shape()`).
+        // 2. 1D `len` + `index` / `at` fallback (types providing `len()` without `shape()`).
         let lens = self.methods(iterator, c.len_field)?;
         let (idx_id, ats) = if is_mut {
-            (c.index_mut, self.methods(iterator, c.index_mut)?)
+            let idxs = self.methods(iterator, c.index)?;
+            (c.index, filter_mut_index(self, idxs)?)
         } else {
             let idxs = self.methods(iterator, c.index)?;
             if !idxs.is_empty() {
@@ -1109,10 +1345,19 @@ impl<'a> Checker<'a> {
             if let Some(index) = index {
                 let elem = self.resolve_methods(root, CalleeDesc::Method(idx_id), &ats, &[(subject, Val::Typed(iterator)), (subject, Val::Typed(index))])?;
                 if let crate::check::side::Resolution::Entity(at) = self.side.res(root) {
+                    let at_mode_binder = match self.s.entities.header(at) {
+                        Some(Header::Function(h)) if !h.mode_binders.is_empty() => {
+                            Some(crate::types::header::MODE_BINDERS)
+                        }
+                        _ => None,
+                    };
                     let iteration = crate::check::side::Iteration::Indexed {
                         iter: iter_fn,
+                        iter_mode_binder,
+                        iter_access,
                         len: len.f,
                         at,
+                        at_mode_binder,
                         by_ref: is_mut,
                     };
                     self.side.set_iteration(subject, iteration);
@@ -1126,16 +1371,18 @@ impl<'a> Checker<'a> {
         }
         let nexts = self.methods(iterator, c.next)?;
         if nexts.is_empty() {
-            let iter_name = self.s.stores.identifiers().get(iter_id);
             let ty = self.ty_name(ty);
-            let help = format!(
-                "a type iterates through `{iter_name}(self)` giving an iterator, or through `next(inout self) -> Option(T)` of its own"
-            );
+            let help = "a type iterates through `iter(self)` giving an iterator, or through `next(inout self) -> Option(T)` of its own";
             return self.problem(subject, Problem::NotIterable(ty).help(help));
         }
         let next = self.resolve_methods(root, CalleeDesc::Literal("`.next`"), &nexts, &[(subject, Val::Typed(iterator))])?;
         let next_iteration = if let crate::check::side::Resolution::Entity(f) = self.side.res(root) {
-            let iteration = crate::check::side::Iteration::Next { iter: iter_fn, next: f };
+            let iteration = crate::check::side::Iteration::Next {
+                iter: iter_fn,
+                iter_mode_binder,
+                iter_access,
+                next: f,
+            };
             self.side.set_iteration(subject, iteration);
             Some(iteration)
         } else {

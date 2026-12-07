@@ -13,6 +13,7 @@ mod dyn_;
 mod expr;
 mod rewrite;
 pub(crate) mod types;
+pub(crate) mod typeinfo;
 mod variant;
 
 use std::collections::VecDeque;
@@ -175,6 +176,8 @@ impl LowerSession {
                 globals: Vec::new(),
                 arenas: FastMap::default(),
                 vtables: FastMap::default(),
+                type_infos: FastMap::default(),
+                drop_thunks: FastMap::default(),
                 dyn_thunks: FastMap::default(),
                 pending_thunks: Vec::new(),
                 fn_wrappers: FastMap::default(),
@@ -641,6 +644,10 @@ pub(super) struct Lowerer {
     pub(super) arenas: FastMap<Arc<crate::comptime::value::ConstArena>, String>,
     /// Deduplicated constant vtable globals per `(concrete_type, trait_entity)`.
     pub(super) vtables: FastMap<(TypeId, EntityId), String>,
+    /// Deduplicated static `.rodata` `TypeInfo` globals per concrete `TypeId`.
+    pub(super) type_infos: FastMap<TypeId, String>,
+    /// Deduplicated type-erased drop glue wrappers (`(%env, %ptr) -> ()`) per concrete `TypeId`.
+    pub(super) drop_thunks: FastMap<TypeId, String>,
     /// Deduplicated erased dynamic-dispatch thunks per `(concrete_type, trait_entity, method_name)`.
     pub(super) dyn_thunks: FastMap<(TypeId, EntityId, dark_lang_common::value_store::IdentifierId), String>,
     /// Thunks queued during function lowering and emitted at module level before globals.
@@ -718,6 +725,17 @@ impl Lowerer {
         let name = format!("ct${}${}", self.module, self.globals.len());
         self.globals.push(ConstGlobal { name: name.clone(), bytes, align, relocs, vtable_trait: None });
         name
+    }
+
+    /// Adds a custom relocatable constant global blob under a pre-allocated symbol name.
+    pub(super) fn add_named_global(
+        &mut self,
+        name: String,
+        bytes: Vec<u8>,
+        align: u32,
+        relocs: Vec<(u32, String, i64)>,
+    ) {
+        self.globals.push(ConstGlobal { name, bytes, align, relocs, vtable_trait: None });
     }
 
     /// Adds a `private` constant trait vtable global tagged with `vtable_trait` and returns its symbol name.

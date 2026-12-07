@@ -36,11 +36,11 @@ char :: struct {
 }
 
 extend char {
-    /// Returns the Unicode scalar code point of this character as a [`u32`].
+    /// Returns the Unicode scalar code point of this character as a `u32`.
     @inline(.always)
     toU32 :: fn(self) -> u32 = self.raw.get()
 
-    /// Converts a [`u32`] code point to a [`char`], returning `.none` if it is a
+    /// Converts a `u32` code point to a [`char`], returning `.none` if it is a
     /// UTF-16 surrogate (`0xD800..=0xDFFF`) or exceeds `0x10FFFF`.
     @inline
     fromU32 :: fn(code: u32) -> Option(char) {
@@ -50,7 +50,7 @@ extend char {
         return .none
     }
 
-    /// Converts a [`u32`] code point to a [`char`] without checking scalar validity.
+    /// Converts a `u32` code point to a [`char`] without checking scalar validity.
     ///
     /// > [!SAFETY]
     /// > [`code`] must be in `0x0000..=0xD7FF` or `0xE000..=0x10FFFF`.
@@ -226,7 +226,7 @@ extend char: PartialOrd {
     ge :: fn(in self, other: in Self) -> bool = self.raw.get() >= other.raw.get()
 }
 
-/// Lossless widening from [`char`] to its [`u32`] Unicode scalar code point.
+/// Lossless widening from [`char`] to its `u32` Unicode scalar code point.
 extend u32: From(char) {
     @inline(.always)
     from :: fn(c: char) -> u32 = c.toU32()

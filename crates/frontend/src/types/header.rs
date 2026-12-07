@@ -2,6 +2,7 @@
 //! constant's value, a function's parameters and result, a struct's or union's fields, an enum's variants. Built by
 //! the entity's `HeaderTask` with the folder (`comptime::fold`); the `Header` stage says it is there.
 
+use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
@@ -39,6 +40,7 @@ pub use super::traits::{Condition, Requirement, ReqKind, TraitHeader};
 
 /// A generic declaration's `$` parameter: `$T: type`, `$T: Integer`, `$T: type where Copy(T)`, `$N: usize`.
 #[derive(Debug)]
+#[derive(Clone)]
 pub struct Generic {
     pub name: IdentifierId,
     pub ty: TypeId,
@@ -146,6 +148,8 @@ pub struct Param {
     pub name: IdentifierId,
     pub kind: ParamKind,
     pub mode: Mode,
+    /// When `mode` is polymorphic (`$m self`, `m self`), the slot index into `FnHeader::mode_binders`.
+    pub mode_binder: Option<u16>,
     /// Its type: a binder's (`Type::Param`) when the call decides it, `Type::Dependent` when the binders compute it.
     /// For variadic parameters, this is the container type seen inside the function (`Slice(T)` or `FixedArray(T, N)`).
     pub ty: TypeId,
@@ -154,8 +158,10 @@ pub struct Param {
     pub default_file: Option<FileId>,
     /// Compile-time value or quoted default synthesized by a `Schema` (`Default.of(...)` / `Default.code(...)`).
     pub default_val: Option<crate::comptime::value::CtDefault>,
-    /// `a: Integer`: the predicate its anonymous binder must satisfy (section 19).
+    /// `a: some Trait(...)` / `$T: Trait(...)`: the predicate/trait its binder must satisfy.
     pub bound: Option<EntityId>,
+    /// Trait arguments supplied on `some Trait(args...)` or `$T: Trait(args...)` (empty for unparameterized traits).
+    pub bound_args: Box<[CtValue]>,
     /// `x: $T`: the binder's name, which the rest of the signature uses.
     pub binder: Option<IdentifierId>,
     /// Variadic specification when `kind == ParamKind::Pack`.
@@ -205,6 +211,10 @@ pub struct FnHeader {
     pub result: Option<TypeId>,
     /// `-> in T`, `-> inout T`: a projection, a place in what the function borrows from (section 26).
     pub result_mode: Mode,
+    /// When `result_mode` is polymorphic (`-> m T` or `-> $m T`), the slot index into `FnHeader::mode_binders`.
+    pub result_mode_binder: Option<u16>,
+    /// Names of comptime mode binders (`$m` in `fn($m self) -> m T`), indexed at `MODE_BINDERS + k`.
+    pub mode_binders: SmallVec<[IdentifierId; 1]>,
     /// Explicit `from(...)` provenance/region targets written on the return type (`-> in Big from(a)`, `-> Slice(T) from(a, b)`).
     pub result_from: SmallVec<[FromTarget; 2]>,
     /// True when a `from(...)` clause was explicitly written on the return type (even `from(.static)` or `from(ctx)`).
@@ -307,7 +317,7 @@ impl FnHeader {
             && matches!(p0.mode, Mode::Default | Mode::In | Mode::Inout)
         {
             let ty0 = resolved_params.and_then(|rp| rp.first().copied()).unwrap_or(p0.ty);
-            if !for_mut || p0.mode == Mode::Inout || contains_memref(s, ty0) || matches!(s.types.get(ty0), Type::Ptr { .. }) {
+            if !for_mut || p0.mode == Mode::Inout || contains_memref_or_ptr(s, ty0) {
                 let mut out = SmallVec::new();
                 out.push(0u16);
                 return ResultRegionResolution::Params(out);
@@ -719,6 +729,8 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             packs: Vec::new(),
             result: None,
             result_mode: Mode::Default,
+            result_mode_binder: None,
+            mode_binders: SmallVec::new(),
             result_from: SmallVec::new(),
             has_explicit_result_from: false,
             body: Some(n),
@@ -759,6 +771,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     // binders written inside a parameter's type (`t: Tag($T)`): the function's parameters after its own, solved from
     // the argument's type at each call (section 19)
     let mut nested: Vec<IdentifierId> = Vec::new();
+    let mut mode_binders: SmallVec<[IdentifierId; 1]> = SmallVec::new();
     let mut seen_variadic = false;
     let is_ident_fn = f.s.entities.get(e).kind == EntityKind::Function(Flavour::Ident);
     let mut ident_parts: Vec<IdentPart> = Vec::new();
@@ -810,11 +823,13 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                             name: fs.name,
                             kind: ParamKind::Run,
                             mode: pmode,
+                            mode_binder: None,
                             ty: fs.ty,
                             default,
                             default_file,
                             default_val,
                             bound: None,
+                            bound_args: Box::new([]),
                             binder: None,
                             variadic: None,
                             from: SmallVec::new(),
@@ -845,7 +860,9 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                     } else {
                         (None, slot_after)
                     };
-                    let mut mode = mode(f, env.file, mode_node);
+                    let env_file = env.file;
+                    let (mut mode, mut mode_binder) =
+                        resolve_mode_spec(f, &mut env, env_file, mode_node, e, &mut mode_binders, false);
                     let (kind, name) = match tree.kind(name_node) {
                         K::Binder => (ParamKind::Const, tree.child(name_node, 0)),
                         K::BakeBinder => (ParamKind::Bake, tree.child(name_node, 0)),
@@ -864,21 +881,24 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                     } else {
                         None
                     };
-                    // `w: inout Writer`: the mode written with the type
+                    // `w: inout Writer` / `w: $m T`: the mode written with the type
                     if tree.kind(ty_node) == K::WithMode {
-                        if mode == Mode::Default {
-                            mode = self::mode(f, env.file, ty_node);
+                        if mode == Mode::Default && mode_binder.is_none() {
+                            let (tm, tmb) =
+                                resolve_mode_spec(f, &mut env, env_file, ty_node, e, &mut mode_binders, false);
+                            mode = tm;
+                            mode_binder = tmb;
                         }
                         ty_node = tree.child(ty_node, 0);
                     }
-                    let (raw_ty, bound, binder) = if tree.kind(ty_node) == K::None && name == c.self_ {
+                    let (raw_ty, bound, bound_args, binder) = if tree.kind(ty_node) == K::None && name == c.self_ {
                         // `self`: a value of the extended type
                         match env.get(c.self_type) {
-                            Some(CtValue::Type(t)) => (*t, None, None),
-                            _ => (f.s.types.error(), None, None),
+                            Some(CtValue::Type(t)) => (*t, None, Box::<[CtValue]>::default(), None),
+                            _ => (f.s.types.error(), None, Box::<[CtValue]>::default(), None),
                         }
                     } else if tree.kind(ty_node) == K::None {
-                        (f.s.types.error(), None, None)
+                        (f.s.types.error(), None, Box::<[CtValue]>::default(), None)
                     } else if tree.kind(ty_node) != K::Name
                         && tree.kind(ty_node) != K::Binder
                         && tree.kind(ty_node) != K::SomeType
@@ -897,13 +917,22 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                             env.bind(b, CtValue::Type(f.s.types.intern(Type::Param { owner: e, index })));
                         }
                         match folded {
-                            Ok(t) => (t, None, None),
-                            Err(Stop::Generic) => (f.s.types.intern(Type::Dependent { owner: e, node: ty_node }), None, None),
+                            Ok(t) => (t, None, Box::<[CtValue]>::default(), None),
+                            Err(Stop::Generic) => (f.s.types.intern(Type::Dependent { owner: e, node: ty_node }), None, Box::<[CtValue]>::default(), None),
                             Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
-                            Err(_) => (f.s.types.error(), None, None),
+                            Err(_) => (f.s.types.error(), None, Box::<[CtValue]>::default(), None),
                         }
                     } else {
-                        param_type(f, &mut env, e, index, kind, ty_node)?
+                        let prev_acc = f.inferred_access;
+                        f.inferred_access = match mode {
+                            Mode::Inout => Some(1),
+                            Mode::Move => Some(2),
+                            Mode::In => Some(0),
+                            _ => None,
+                        };
+                        let res = param_type(f, &mut env, e, index, kind, ty_node);
+                        f.inferred_access = prev_acc;
+                        res?
                     };
                     let default = Some(default_node).filter(|&d| tree.kind(d) != K::None);
                     let (ty, variadic) = if is_variadic {
@@ -1014,11 +1043,13 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         name,
                         kind,
                         mode,
+                        mode_binder,
                         ty,
                         default,
                         default_file: None,
                         default_val: None,
                         bound,
+                        bound_args,
                         binder,
                         variadic,
                         from: SmallVec::new(),
@@ -1036,11 +1067,13 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         name: tokens.get_identifier(at),
                         kind: ParamKind::Run,
                         mode: mode(f, env.file, tree.child(p, 1)),
+                        mode_binder: None,
                         ty,
                         default: None,
                         default_file: None,
                         default_val: None,
                         bound: None,
+                        bound_args: Box::new([]),
                         binder: None,
                         variadic: None,
                         from: SmallVec::new(),
@@ -1070,7 +1103,9 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         Some(wf) => resolve_from_clause(f, env.file, wf, &params),
         None => SmallVec::new(),
     };
-    let result_mode = mode(f, env.file, result_node);
+    let env_file = env.file;
+    let (result_mode, result_mode_binder) =
+        resolve_mode_spec(f, &mut env, env_file, result_node, e, &mut mode_binders, true);
     let result = match Some(result_node).filter(|&r| tree.kind(r) != K::None && !syntax) {
         // `-> in T`, `-> inout Writer`: a projection; its mode is the borrow's, its type `T`
         // `-> some fn(A) -> R`: concrete value-closure opaque return type (`Type::SomeFn`)
@@ -1178,7 +1213,8 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
             || p.binder.is_some()
             || matches!(f.s.types.get(p.ty), Type::Dependent { .. })
             || crate::types::subst::holds_param_of(f.s, p.ty, e)
-    }) || result.is_some_and(|r| crate::types::subst::holds_param_of(f.s, r, e));
+    }) || !mode_binders.is_empty()
+        || result.is_some_and(|r| crate::types::subst::holds_param_of(f.s, r, e));
     let is_code_ty = |ty: TypeId| {
         f.s.well_known.code.is_some_and(|code_e| {
             matches!(f.s.types.get(ty), Type::Nominal { entity, .. } if *entity == code_e)
@@ -1189,6 +1225,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let is_plain = !has_generic_params
         && !has_code_params
         && !returns_code
+        && mode_binders.is_empty()
         && !params.iter().any(|p| p.variadic.is_some())
         && where_.is_empty()
         && !params.iter().any(|p| matches!(f.s.types.get(p.ty), Type::Param { .. }))
@@ -1201,6 +1238,8 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         packs,
         result,
         result_mode,
+        result_mode_binder,
+        mode_binders,
         result_from,
         has_explicit_result_from,
         body,
@@ -1719,6 +1758,160 @@ pub const NESTED_BINDERS: u16 = 256;
 /// Binder index for a function's inferred variadic count (`...[$N] xs: T`) or dependent fixed count.
 pub const VARIADIC_COUNT_BINDER: u16 = 512;
 
+/// First synthetic binder index for comptime mode binders (`$m` in `fn($m self) -> m T`).
+pub const MODE_BINDERS: u16 = 528;
+
+/// Synthesizes an `Access` enum `CtValue` for `0 = .in`, `1 = .inout`, `2 = .move`.
+pub fn access_ct_value(s: &crate::session::Session, access: u8) -> Option<CtValue> {
+    let e = s.well_known.access_ty?;
+    Some(CtValue::Variant { ty: e, index: u32::from(access) })
+}
+
+/// Extracts `Access` variant index (`0 = .in`, `1 = .inout`, `2 = .move`) from a folded `CtValue`.
+pub fn access_variant_of(s: &crate::session::Session, v: &CtValue) -> Option<u8> {
+    let access_e = s.well_known.access_ty?;
+    match v {
+        CtValue::Variant { ty, index } if *ty == access_e && *index <= 2 => Some(*index as u8),
+        CtValue::Member(m) => {
+            if *m == s.common.in_ {
+                Some(0)
+            } else if *m == s.common.inout {
+                Some(1)
+            } else if *m == s.common.move_ {
+                Some(2)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Extracts `Safety` variant (`false = .safe`, `true = .unsafe`) from a folded `CtValue`.
+pub fn safety_variant_of(s: &crate::session::Session, v: &CtValue) -> Option<bool> {
+    let safety_e = s.well_known.safety_ty?;
+    match v {
+        CtValue::Variant { ty, index } if *ty == safety_e && *index <= 1 => Some(*index == 1),
+        CtValue::Member(m) => {
+            if *m == s.common.unsafe_ {
+                Some(true)
+            } else if s.stores.identifiers().get(*m) == "safe" {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Maps `Access` variant (`0 = .in`, `1 = .inout`, `2 = .move`) to a parameter `Mode`.
+#[inline]
+pub fn access_to_param_mode(access: u8) -> Mode {
+    match access {
+        0 => Mode::In,
+        1 => Mode::Inout,
+        2 => Mode::Move,
+        _ => Mode::In,
+    }
+}
+
+/// Maps `Access` variant (`0 = .in`, `1 = .inout`, `2 = .move`) to a return `Mode`.
+#[inline]
+pub fn access_to_result_mode(access: u8) -> Mode {
+    match access {
+        0 => Mode::In,
+        1 => Mode::Inout,
+        2 => Mode::Default,
+        _ => Mode::In,
+    }
+}
+
+/// Parsed mode specification on a parameter or return type: fixed keyword, binder (`$m`), or reference (`m`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeSpec {
+    Fixed(Mode),
+    Binder(IdentifierId),
+    Ref(IdentifierId),
+}
+
+/// Reads the mode specification from a `K::Mode` or `K::WithMode` CST node.
+pub fn mode_spec(f: &Folder<'_>, file: FileId, n: NodeId) -> ModeSpec {
+    let tree = f.tree(file);
+    if !matches!(tree.kind(n), K::Mode | K::WithMode) {
+        return ModeSpec::Fixed(Mode::Default);
+    }
+    let tokens = f.tokens(file);
+    let Some(at) = tree.token(n) else {
+        return ModeSpec::Fixed(Mode::Default);
+    };
+    if tokens.get_kind(at) == Tok::Dollar {
+        let next = dark_lang_common::lexer::token_buffer::TokenIndex::new(at.index() as i32 + 1);
+        return ModeSpec::Binder(tokens.get_identifier(next));
+    }
+    let c = &f.s.common;
+    let id = tokens.get_identifier(at);
+    if id == c.in_ {
+        ModeSpec::Fixed(Mode::In)
+    } else if id == c.inout {
+        ModeSpec::Fixed(Mode::Inout)
+    } else if id == c.out {
+        ModeSpec::Fixed(Mode::Out)
+    } else if id == c.move_ {
+        ModeSpec::Fixed(Mode::Move)
+    } else if id == c.wildcard {
+        ModeSpec::Binder(c.wildcard)
+    } else {
+        ModeSpec::Ref(id)
+    }
+}
+
+fn resolve_mode_spec(
+    f: &Folder<'_>,
+    env: &mut Env,
+    file: FileId,
+    n: NodeId,
+    owner: EntityId,
+    mode_binders: &mut SmallVec<[IdentifierId; 1]>,
+    is_result: bool,
+) -> (Mode, Option<u16>) {
+    match mode_spec(f, file, n) {
+        ModeSpec::Fixed(m) => (m, None),
+        ModeSpec::Binder(name) => {
+            let slot = match mode_binders.iter().position(|&b| b == name) {
+                Some(i) => i as u16,
+                None => {
+                    let i = mode_binders.len() as u16;
+                    mode_binders.push(name);
+                    i
+                }
+            };
+            if name != f.s.common.wildcard {
+                let param_idx = MODE_BINDERS + slot;
+                if let Some(acc_e) = f.s.well_known.access_ty {
+                    let acc_ty = f.s.types.intern(Type::Nominal { entity: acc_e, args: Box::new([]) });
+                    env.bind_typed(name, CtValue::Param { owner, index: param_idx }, acc_ty);
+                } else {
+                    env.bind(name, CtValue::Param { owner, index: param_idx });
+                }
+            }
+            (Mode::In, Some(slot))
+        }
+        ModeSpec::Ref(name) => {
+            if let Some(slot) = mode_binders.iter().position(|&b| b == name) {
+                return (Mode::In, Some(slot as u16));
+            }
+            if let Some(val) = env.get(name)
+                && let Some(acc) = access_variant_of(f.s, val)
+            {
+                let m = if is_result { access_to_result_mode(acc) } else { access_to_param_mode(acc) };
+                return (m, None);
+            }
+            (Mode::Default, None)
+        }
+    }
+}
+
 /// Whether the type written at `n` holds a binder (`Tag($T)`).
 fn holds_binder(tree: &crate::syntax::Tree, n: NodeId) -> bool {
     matches!(tree.kind(n), K::Binder | K::BakeBinder) || tree.nodes(n).any(|c| holds_binder(tree, c))
@@ -1753,7 +1946,7 @@ fn param_type(
     index: usize,
     kind: ParamKind,
     node: NodeId,
-) -> Result<(TypeId, Option<EntityId>, Option<IdentifierId>), Stop> {
+) -> Result<(TypeId, Option<EntityId>, Box<[CtValue]>, Option<IdentifierId>), Stop> {
     let tree = f.tree(env.file);
     let has_some = tree.kind(node) == K::SomeType;
     let inner = if has_some { tree.child(node, 0) } else { node };
@@ -1770,25 +1963,27 @@ fn param_type(
                     ty: format!("${}", f.text(name)),
                 },
             });
-            return Ok((f.s.types.error(), None, None));
+            return Ok((f.s.types.error(), None, Box::new([]), None));
         }
         let binder = f.s.types.intern(Type::Param { owner: e, index: index as u16 });
         let name = f.ident(env.file, tree.child(inner, 0)).0;
         env.bind(name, CtValue::Type(binder));
-        return Ok((binder, None, Some(name)));
+        return Ok((binder, None, Box::new([]), Some(name)));
     }
     let trait_of = |f: &Folder<'_>, t: TypeId| match f.s.types.get(t) {
-        Type::Nominal { entity, args } if args.is_empty() && f.s.entities.get(*entity).kind == EntityKind::Trait => Some(*entity),
+        Type::Nominal { entity, args } if super::traits::is_trait(f.s.entities.get(*entity).kind) => {
+            Some((*entity, args.clone()))
+        }
         _ => None,
     };
-    let finish_bound = |f: &mut Folder<'_>, pred: EntityId, is_trait: bool| -> (TypeId, Option<EntityId>, Option<IdentifierId>) {
+    let finish_bound = |f: &mut Folder<'_>, pred: EntityId, pred_args: Box<[CtValue]>, is_trait: bool| -> (TypeId, Option<EntityId>, Box<[CtValue]>, Option<IdentifierId>) {
         if has_some {
             let binder = f.s.types.intern(Type::Param { owner: e, index: index as u16 });
-            return (binder, Some(pred), None);
+            return (binder, Some(pred), pred_args, None);
         }
         if is_const_param {
-            // `$T: Integer` / `$T: Trait`: compile-time `type` parameter constrained by `pred`
-            return (f.s.types.type_type(), Some(pred), None);
+            // `$T: Integer` / `$T: Trait(...)`: compile-time `type` parameter constrained by `pred`
+            return (f.s.types.type_type(), Some(pred), pred_args, None);
         }
         let at = tree.span(inner).start_index();
         let name = f
@@ -1805,39 +2000,39 @@ fn param_type(
             problem: Problem::TraitParamNeedsSome { name, is_trait },
         });
         let binder = f.s.types.intern(Type::Param { owner: e, index: index as u16 });
-        (binder, Some(pred), None)
+        (binder, Some(pred), pred_args, None)
     };
     if let Some(t) = f.cached_type_name(env, inner) {
-        if let Some(tr) = trait_of(f, t) {
-            return Ok(finish_bound(f, tr, true));
+        if let Some((tr, tr_args)) = trait_of(f, t) {
+            return Ok(finish_bound(f, tr, tr_args, true));
         }
         if has_some {
             let at = tree.span(node).start_index();
             let ty = crate::types::display::name(f.s, t);
             f.problems.push(Located { file: env.file, at, node: Some(node), problem: Problem::SomeNeedsBound { ty } });
-            return Ok((f.s.types.error(), None, None));
+            return Ok((f.s.types.error(), None, Box::new([]), None));
         }
-        return Ok((t, None, None));
+        return Ok((t, None, Box::new([]), None));
     }
     f.generic = true;
     let folded = f.fold(env, inner);
     f.generic = false;
     match folded {
         Ok(CtValue::Type(t)) if trait_of(f, t).is_some() => {
-            let tr = trait_of(f, t).expect("trait");
-            Ok(finish_bound(f, tr, true))
+            let (tr, tr_args) = trait_of(f, t).expect("trait");
+            Ok(finish_bound(f, tr, tr_args, true))
         }
         Ok(CtValue::Type(t)) => {
             if has_some && tree.kind(inner) != K::FnType {
                 let at = tree.span(node).start_index();
                 let ty = crate::types::display::name(f.s, t);
                 f.problems.push(Located { file: env.file, at, node: Some(node), problem: Problem::SomeNeedsBound { ty } });
-                return Ok((f.s.types.error(), None, None));
+                return Ok((f.s.types.error(), None, Box::new([]), None));
             }
             f.cache_type_name(env, inner, t);
-            Ok((t, None, None))
+            Ok((t, None, Box::new([]), None))
         }
-        Ok(CtValue::Function(p)) => Ok(finish_bound(f, p, false)),
+        Ok(CtValue::Function(p)) => Ok(finish_bound(f, p, Box::new([]), super::traits::is_trait(f.s.entities.get(p).kind))),
         Ok(_) => {
             let at = tree.span(inner).start_index();
             f.problems.push(crate::comptime::fold::Located {
@@ -1846,10 +2041,10 @@ fn param_type(
                 node: Some(inner),
                 problem: crate::comptime::fold::Problem::NotAType,
             });
-            Ok((f.s.types.error(), None, None))
+            Ok((f.s.types.error(), None, Box::new([]), None))
         }
-        Err(Stop::Generic) => Ok((f.s.types.intern(Type::Dependent { owner: e, node: inner }), None, None)),
-        Err(Stop::Failed) => Ok((f.s.types.error(), None, None)),
+        Err(Stop::Generic) => Ok((f.s.types.intern(Type::Dependent { owner: e, node: inner }), None, Box::new([]), None)),
+        Err(Stop::Failed) => Ok((f.s.types.error(), None, Box::new([]), None)),
         Err(wait) => Err(wait),
     }
 }
@@ -2740,7 +2935,7 @@ pub(super) fn generic_params(f: &mut Folder<'_>, e: EntityId, env: &mut Env, dec
             let (ty, bound) = if tree.kind(ty_node) == K::None {
                 (f.s.types.type_type(), None)
             } else {
-                let (t, b, _) = param_type(f, env, e, params.len(), ParamKind::Const, ty_node)?;
+                let (t, b, _, _) = param_type(f, env, e, params.len(), ParamKind::Const, ty_node)?;
                 (t, b)
             };
             bind_param(f, env, e, params.len(), name, ParamKind::Const, ty);
@@ -2800,6 +2995,23 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         let idx = (NESTED_BINDERS + k as u16) as usize;
         if let Some(Some(t)) = of.binders.get(idx) {
             env.bind(b, CtValue::Type(*t));
+        }
+    }
+    // Bind concrete comptime mode arguments (`$m` -> `Access.{in, inout, move}`) for `#if m == ...` and mode substitution.
+    let mut resolved_mode_access: SmallVec<[Option<u8>; 2]> = SmallVec::with_capacity(g.mode_binders.len());
+    for (k, &mname) in g.mode_binders.iter().enumerate() {
+        let idx = MODE_BINDERS + k as u16;
+        if let Some((_, val)) = of.const_binders.iter().find(|&&(i, _)| i == idx) {
+            let acc = access_variant_of(s, val);
+            resolved_mode_access.push(acc);
+            if let Some(acc_e) = s.well_known.access_ty {
+                let acc_ty = s.types.intern(Type::Nominal { entity: acc_e, args: Box::new([]) });
+                env.bind_typed(mname, val.clone(), acc_ty);
+            } else {
+                env.bind(mname, val.clone());
+            }
+        } else {
+            resolved_mode_access.push(None);
         }
     }
     for (i, p) in g.params.iter().enumerate() {
@@ -2863,15 +3075,22 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             let bound_ty = variadic.map_or(ty, Variadic::elem);
             env.bind(b, CtValue::Type(bound_ty));
         }
+        let concrete_mode = p
+            .mode_binder
+            .and_then(|slot| resolved_mode_access.get(slot as usize).copied().flatten())
+            .map(access_to_param_mode)
+            .unwrap_or(p.mode);
         params.push(Param {
             name: p.name,
             kind: p.kind,
-            mode: p.mode,
+            mode: concrete_mode,
+            mode_binder: None,
             ty,
             default: p.default,
             default_file: p.default_file,
             default_val: p.default_val.clone(),
             bound: None,
+            bound_args: Box::new([]),
             binder: p.binder,
             variadic,
             from: p.from.clone(),
@@ -2887,11 +3106,18 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         }),
         None => None,
     };
+    let result_mode = g
+        .result_mode_binder
+        .and_then(|slot| resolved_mode_access.get(slot as usize).copied().flatten())
+        .map(access_to_result_mode)
+        .unwrap_or(g.result_mode);
     Ok(Header::Function(FnHeader {
         params,
         packs: g.packs.clone(),
         result,
-        result_mode: g.result_mode,
+        result_mode,
+        result_mode_binder: None,
+        mode_binders: SmallVec::new(),
         result_from: g.result_from.clone(),
         has_explicit_result_from: g.has_explicit_result_from,
         body: g.body,

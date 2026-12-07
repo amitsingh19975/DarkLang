@@ -409,6 +409,7 @@ fn resolve_member(
                 }
             }
             K::Trait => {
+                let mut midx = 0usize;
                 for c in tree.nodes(val) {
                     if tree.kind(c) == K::Const
                         || (tree.kind(c) == K::Var
@@ -417,8 +418,15 @@ fn resolve_member(
                     {
                         let name_node = tree.child(c, 1);
                         if let Some((mname, _)) = extract_ident_or_binder(tokens, tree, name_node) {
+                            if arg_sig.is_none() && mname == member {
+                                return ResolvedLink::Field {
+                                    owner,
+                                    index: midx,
+                                };
+                            }
                             available_names.push(mname);
                         }
+                        midx += 1;
                     }
                 }
             }
@@ -542,7 +550,24 @@ fn extension_targets_name(
         return false;
     }
     let target = tree.child(ext_node, 0);
-    leading_type_ident(tokens, tree, target) == Some(target_name)
+    if leading_type_ident(tokens, tree, target) == Some(target_name) {
+        return true;
+    }
+    // Blanket trait extension: `extend $I where Iterator(I) { fold :: ... }`
+    if matches!(tree.kind(target), K::Binder | K::BakeBinder) {
+        let where_node = tree.child(ext_node, 2);
+        if tree.kind(where_node) != K::None {
+            return node_mentions_call(tokens, tree, where_node, target_name);
+        }
+    }
+    false
+}
+
+fn node_mentions_call(tokens: &Tokens, tree: &Tree, node: NodeId, want: IdentifierId) -> bool {
+    if tree.kind(node) == K::Call && leading_type_ident(tokens, tree, tree.child(node, 0)) == Some(want) {
+        return true;
+    }
+    tree.nodes(node).any(|c| node_mentions_call(tokens, tree, c, want))
 }
 
 fn extension_mentions_trait(

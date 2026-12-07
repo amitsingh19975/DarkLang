@@ -555,7 +555,7 @@ fn checked_report<'e>(
             );
             if !has_help {
                 b = b.help(diag_msg!(
-                    code(".*") " only dereferences pointer types such as " code("Ptr(T)") " or " code("MutPtr(T)")
+                    code(".*") " requires a type implementing " code("Deref")
                 ));
             }
             b
@@ -567,7 +567,7 @@ fn checked_report<'e>(
             );
             if !has_help {
                 b = b.help(diag_msg!(
-                    "indexing requires an array, slice, string, or a type implementing " code("Index") " / " code("IndexMut")
+                    "indexing requires an array, slice, string, or a type implementing " code("Index")
                 ));
             }
             b

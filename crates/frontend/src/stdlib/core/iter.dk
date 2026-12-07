@@ -1,5 +1,4 @@
-//! Iteration traits ([`Iterator`], [`Shaped`], [`IndexedIterator`], [`IndexedIteratorMut`],
-//! [`Iterable`], [`IterableMut`], [`IntoIterable`]), rank-preserving adapters
+//! Iteration traits ([`Iterator`], [`Shaped`], [`IndexedIterator`], [`Iterable`]), rank-preserving adapters
 //! ([`Indices`], [`Enumerate`], [`Zip`], [`Rev`], [`Map`], [`Take`], [`Skip`], [`StepBy`], [`Chain`]),
 //! pull-based adapters ([`Filter`], [`FilterMap`], [`IterMap`], [`IterTake`], [`IterSkip`],
 //! [`IterStepBy`], [`TakeWhile`], [`SkipWhile`], [`IterEnumerate`], [`IterZip`], [`IterChain`]),
@@ -13,6 +12,7 @@ use .assert.{ debugAssert }
 use .option.{ Option }
 use .array.{ FixedArray }
 use .index
+use .trait.{ Access }
 use.syntax .syntax
 
 /// Pull-based sequential iterator yielding values one at a time via [`Iterator.next`].
@@ -58,32 +58,17 @@ IndexedIterator :: trait: Shaped {
     at :: fn(in self, ...[Self.Rank] i: usize) -> Self.Elem
 }
 
-/// Mutable random-access iteration space (`for inout x in xs`), combining [`Shaped`] with [`IndexMut`]
-/// for zero-copy in-place element mutation (works on `@pinned` elements too).
-IndexedIteratorMut :: trait: Shaped, IndexMut {}
-
-/// Types that can be iterated by shared borrow (`for x in xs`).
-Iterable :: trait {
+/// Mode-polymorphic iterable containers (`for x in xs`, `for inout x in xs`, `for move x in xs`).
+///
+/// Parameterized by [`Access`]:
+/// - `Iterable(T)` — shared borrow iteration (`iter :: fn(in self) -> Self.Iter`)
+/// - `Iterable(T, .inout)` — mutable iteration (`iter :: fn($m self) -> ... where m != .move`)
+/// - `Iterable(T, .move)` — owning consumption (`iter :: fn(_ self) -> ...` or `iter :: fn(move self) -> ...`)
+Iterable :: trait($mode: Access = .in) {
     /// Iterator type returned by [`Iterable.iter`].
     Iter: type
-    /// Returns a borrowing iterator over `self`.
-    iter :: fn(in self) -> Self.Iter
-}
-
-/// Types that can be iterated mutably (`for inout x in xs`).
-IterableMut :: trait {
-    /// Mutable iterator type returned by [`IterableMut.iterMut`].
-    IterMut: type
-    /// Returns a mutable iterator over `self`.
-    iterMut :: fn(inout self) -> Self.IterMut
-}
-
-/// Types that can be consumed by value during iteration (`for move x in xs`).
-IntoIterable :: trait {
-    /// Owning iterator type returned by [`IntoIterable.intoIter`].
-    IntoIter: type
-    /// Consumes `self` and returns an owning iterator.
-    intoIter :: fn(move self) -> Self.IntoIter
+    /// Returns an iterator over `self` with access [`mode`].
+    iter :: fn(mode self) -> Self.Iter
 }
 
 // ---- Blanket bridge: every `Shaped + Index` container is automatically an `IndexedIterator` ----

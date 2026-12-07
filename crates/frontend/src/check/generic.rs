@@ -97,7 +97,7 @@ impl<'a> Checker<'a> {
                 // Generalized `View(Target)` coercion in generic calls (e.g. `sum :: fn(xs: []$T)` called with `[3]i32` or `[..]i32`).
                 if self.holds_param_of(pattern, owner) && !self.is_open(ty) {
                     if let Some(views) = self.caches.view_coercions.get(&(self.walk.file, ty, false)) {
-                        for &(target_ty, _) in views {
+                        for &(target_ty, _, _) in views {
                             let mut trial = binders.clone();
                             if self.bind_structural(pattern, target_ty, owner, &mut trial) {
                                 *binders = trial;
@@ -107,7 +107,7 @@ impl<'a> Checker<'a> {
                     } else {
                         let mut folder = Folder::new(self.s, self.stages);
                         if let Ok(views) = crate::types::traits::view_coercions_of(&mut folder, self.walk.file, ty, false) {
-                            for (target_ty, _) in views {
+                            for (target_ty, _, _) in views {
                                 let mut trial = binders.clone();
                                 if self.bind_structural(pattern, target_ty, owner, &mut trial) {
                                     *binders = trial;
@@ -124,28 +124,34 @@ impl<'a> Checker<'a> {
 
     /// A `where` clause at a call: a trait applied to a type (`Ord(T)`) is the structural check, the rest folds; `&&` of
     /// both. `Err(Generic)` when a binder of this body decides it.
-    pub(super) fn where_holds(&mut self, folder: &mut Folder<'_>, env: &crate::comptime::fold::Env, w: NodeId) -> Result<Result<bool, Stop>, Visit> {
+    pub(super) fn where_holds(
+        &mut self,
+        folder: &mut Folder<'_>,
+        env: &crate::comptime::fold::Env,
+        w: NodeId,
+        callee_params: Option<&[crate::types::header::Param]>,
+    ) -> Result<Result<bool, Stop>, Visit> {
         let file = env.file;
         let tree = self.s.sources.tree(file);
         let tokens = self.s.sources.lexed(file);
         match tree.kind(w) {
-            K::Paren => return self.where_holds(folder, env, tree.child(w, 0)),
+            K::Paren => return self.where_holds(folder, env, tree.child(w, 0), callee_params),
             K::Prefix if tree.token(w).is_some_and(|at| tokens.get_identifier(at) == self.s.common.bang) => {
-                return match self.where_holds(folder, env, tree.child(w, 0))? {
+                return match self.where_holds(folder, env, tree.child(w, 0), callee_params)? {
                     Ok(b) => Ok(Ok(!b)),
                     other => Ok(other),
                 };
             }
             K::Binary if tree.token(w).is_some_and(|at| tokens.get_identifier(at) == self.s.common.and_and) => {
-                return match self.where_holds(folder, env, tree.child(w, 0))? {
-                    Ok(true) => self.where_holds(folder, env, tree.child(w, 1)),
+                return match self.where_holds(folder, env, tree.child(w, 0), callee_params)? {
+                    Ok(true) => self.where_holds(folder, env, tree.child(w, 1), callee_params),
                     other => Ok(other),
                 };
             }
             K::Binary if tree.token(w).is_some_and(|at| tokens.get_identifier(at) == self.s.common.or_or) => {
-                return match self.where_holds(folder, env, tree.child(w, 0))? {
+                return match self.where_holds(folder, env, tree.child(w, 0), callee_params)? {
                     Ok(true) => Ok(Ok(true)),
-                    Ok(false) => self.where_holds(folder, env, tree.child(w, 1)),
+                    Ok(false) => self.where_holds(folder, env, tree.child(w, 1), callee_params),
                     other => Ok(other),
                 };
             }
@@ -175,13 +181,29 @@ impl<'a> Checker<'a> {
                             Ok(t) => t,
                             Err(e) => return Ok(Err(e)),
                         };
-                        let mut trait_args: SmallVec<[CtValue; 2]> = SmallVec::new();
-                        for &a in &args[1..] {
-                            match folder.fold(env, a) {
-                                Ok(v) => trait_args.push(v),
+                        let trait_args: SmallVec<[CtValue; 2]> = if args.len() > 1 {
+                            let th_params = match folder.header(tr) {
+                                Ok(Header::Trait(th)) => th.params.clone(),
+                                Ok(_) => Vec::new(),
+                                Err(e) => return Ok(Err(e)),
+                            };
+                            let prev_acc = folder.inferred_access;
+                            if let Some(ps) = callee_params
+                                && tree.kind(args[0]) == K::Name
+                                && let Some(tok) = tree.token(args[0])
+                            {
+                                let subj_name = tokens.get_identifier(tok);
+                                folder.inferred_access = self.inferred_access_for_name(ps, subj_name);
+                            }
+                            let res = folder.resolve_trait_call_args(env, w, tr, &th_params, &args[1..]);
+                            folder.inferred_access = prev_acc;
+                            match res {
+                                Ok(vs) => vs.into_iter().collect(),
                                 Err(e) => return Ok(Err(e)),
                             }
-                        }
+                        } else {
+                            SmallVec::new()
+                        };
                         if trait_args.is_empty() {
                             return Ok(match self.satisfies(tr, t)? {
                                 Some(b) => Ok(b),
@@ -257,6 +279,178 @@ impl<'a> Checker<'a> {
         self.s.trait_cache.satisfies.insert((self.walk.file, tr, t), ok);
         self.caches.satisfies.insert((self.walk.file, tr, t), ok);
         Ok(Some(ok))
+    }
+
+    /// Resolves `Deref` capability facts `(can_mut, can_move, is_unsafe)` for a generic `Type::Param` `t`
+    /// from parameter bounds (`p: in some Deref(...)`, `$P: Deref(...)`) and `where Deref(P, ...)` clauses.
+    pub(super) fn deref_fact(&mut self, t: TypeId) -> Result<Option<(bool, bool, bool)>, Visit> {
+        let Some(deref_tr) = self.s.well_known.deref else {
+            return Ok(None);
+        };
+        let mut found = false;
+        let mut can_mut = false;
+        let mut can_move = false;
+        let mut any_safe = false;
+        let type_ty = self.s.types.type_type();
+        let mut apply_args = |args: &[CtValue]| {
+            found = true;
+            let acc = args
+                .first()
+                .and_then(|v| crate::types::header::access_variant_of(self.s, v))
+                .unwrap_or(0);
+            let is_unsafe = args
+                .get(1)
+                .and_then(|v| crate::types::header::safety_variant_of(self.s, v))
+                .unwrap_or(false);
+            if acc == 1 {
+                can_mut = true;
+            } else if acc == 2 {
+                can_move = true;
+            }
+            if !is_unsafe {
+                any_safe = true;
+            }
+        };
+        // 1. Parameter bounds (`p: in some Deref(...)`, `$P: Deref(...)`)
+        for (i, p) in self.header.params.iter().enumerate() {
+            if p.bound != Some(deref_tr) {
+                continue;
+            }
+            let bound_ty = if matches!(p.kind, crate::types::header::ParamKind::Const | crate::types::header::ParamKind::Bake)
+                && p.ty == type_ty
+            {
+                self.s.types.intern(Type::Param { owner: self.me, index: i as u16 })
+            } else {
+                p.variadic.map_or(p.ty, crate::types::header::Variadic::elem)
+            };
+            if bound_ty == t {
+                apply_args(&p.bound_args);
+            }
+        }
+        // 2. `where` clauses (`where Deref(P)`, `where Deref(P, .inout)`, `where Deref(P, safety = .unsafe)`, ...)
+        let mut where_items: SmallVec<[(crate::ids::FileId, NodeId); 2]> = SmallVec::new();
+        let owner_file = self.s.entities.get(self.me).file;
+        for &w in &self.header.where_ {
+            where_items.push((owner_file, w));
+        }
+        if let Some(ext) = self.extension
+            && let Header::Extension { where_: Some(w), .. } = self.header(ext)?
+        {
+            where_items.push((self.s.entities.get(ext).file, *w));
+        }
+        let deref_params: Vec<crate::types::header::Generic> = match self.header(deref_tr)? {
+            Header::Trait(th) => th.params.clone(),
+            _ => Vec::new(),
+        };
+        for (file, root) in where_items {
+            let mut stack: SmallVec<[NodeId; 4]> = smallvec::smallvec![root];
+            let tree = self.s.sources.tree(file);
+            let tokens = self.s.sources.lexed(file);
+            while let Some(n) = stack.pop() {
+                match tree.kind(n) {
+                    K::Paren => stack.push(tree.child(n, 0)),
+                    K::Binary if tree.token(n).is_some_and(|at| tokens.get_identifier(at) == self.s.common.and_and) => {
+                        stack.push(tree.child(n, 0));
+                        stack.push(tree.child(n, 1));
+                    }
+                    K::Call => {
+                        let callee = tree.child(n, 0);
+                        let args: SmallVec<[NodeId; 4]> = tree.nodes(n).skip(1).collect();
+                        if tree.kind(callee) != K::Name || args.is_empty() {
+                            continue;
+                        }
+                        let id = tokens.get_identifier(tree.token(callee).expect("a name"));
+                        let pred = match crate::names::scope::lookup_fast(&self.s.sources, &self.s.entities, file, id) {
+                            Lookup::Found(ids) if ids.len() == 1 => ids[0],
+                            Lookup::Wait(f) => return Err(Visit::Wait(self.declared_key(f))),
+                            _ => continue,
+                        };
+                        if pred != deref_tr {
+                            continue;
+                        }
+                        let subj_opt = if file == self.walk.file {
+                            self.fold_type_quiet(args[0])?
+                        } else {
+                            let mut env = self.env();
+                            env.file = file;
+                            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                            folder.generic = true;
+                            match folder.ty(&env, args[0]) {
+                                Ok(ty) => Some(ty),
+                                Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                                Err(_) => None,
+                            }
+                        };
+                        if subj_opt != Some(t) {
+                            continue;
+                        }
+                        let inf_acc = self.inferred_access_for_ty(&self.header.params, t);
+                        let mut env = self.env();
+                        env.file = file;
+                        let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                        folder.inferred_access = inf_acc;
+                        match folder.resolve_trait_call_args(&env, n, deref_tr, &deref_params, &args[1..]) {
+                            Ok(targs) => apply_args(&targs),
+                            Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                            Err(_) => apply_args(&[]),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(found.then_some((can_mut, can_move, !any_safe)))
+    }
+
+    /// Infers the strongest `Access` (`2 = .move` > `1 = .inout` > `0 = .in`) from parameters bound to type binder `subj_name`.
+    fn inferred_access_for_name(
+        &self,
+        params: &[crate::types::header::Param],
+        subj_name: dark_lang_common::value_store::IdentifierId,
+    ) -> Option<u8> {
+        let mut best: Option<u8> = None;
+        let const_param_idx = params.iter().position(|p| {
+            matches!(p.kind, crate::types::header::ParamKind::Const | crate::types::header::ParamKind::Bake)
+                && p.name == subj_name
+        });
+        for p in params {
+            if !matches!(p.kind, crate::types::header::ParamKind::Run | crate::types::header::ParamKind::Pack) {
+                continue;
+            }
+            let matches_subj = p.binder == Some(subj_name)
+                || const_param_idx.is_some_and(|ci| {
+                    matches!(self.s.types.get(p.ty), Type::Param { index, .. } if usize::from(*index) == ci)
+                });
+            if matches_subj {
+                let acc = match p.mode {
+                    crate::types::header::Mode::Move => 2,
+                    crate::types::header::Mode::Inout => 1,
+                    _ => 0,
+                };
+                best = Some(best.map_or(acc, |prev| prev.max(acc)));
+            }
+        }
+        best
+    }
+
+    /// Infers the strongest `Access` (`2 = .move` > `1 = .inout` > `0 = .in`) from parameters having type `t`.
+    fn inferred_access_for_ty(&self, params: &[crate::types::header::Param], t: TypeId) -> Option<u8> {
+        let mut best: Option<u8> = None;
+        for p in params {
+            if !matches!(p.kind, crate::types::header::ParamKind::Run | crate::types::header::ParamKind::Pack) {
+                continue;
+            }
+            let pty = p.variadic.map_or(p.ty, crate::types::header::Variadic::elem);
+            if pty == t {
+                let acc = match p.mode {
+                    crate::types::header::Mode::Move => 2,
+                    crate::types::header::Mode::Inout => 1,
+                    _ => 0,
+                };
+                best = Some(best.map_or(acc, |prev| prev.max(acc)));
+            }
+        }
+        best
     }
 
     /// Whether `t` holds a binder of `owner`. O(1) when `t` contains no generic parameters.

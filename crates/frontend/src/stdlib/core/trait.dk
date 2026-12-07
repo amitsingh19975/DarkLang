@@ -1,4 +1,4 @@
-//! Compile-time trait requirement builder ([`Requires`]).
+//! Compile-time trait requirement builder ([`Requires`]) and shared mode/safety parameters ([`Access`], [`Safety`]).
 //!
 //! `Name :: trait: A, B { ... }` desugars into a `fn.trait` function taking a
 //! [`Requires`] handle that registers methods, functions, fields, associated types,
@@ -7,6 +7,28 @@
 use .base
 use .str.{ str }
 use .syntax.{ Code }
+
+/// Access mode for mode-polymorphic traits and projections (`$m self -> m T`).
+@compiler(Access)
+@copy
+Access :: enum {
+    /// Read-only shared borrow (`in`).
+    in,
+    /// Exclusive mutable borrow (`inout`).
+    inout,
+    /// Owning value transfer (`move`).
+    move,
+}
+
+/// Safety level for traits that distinguish safe and `@unsafe` operations.
+@compiler(Safety)
+@copy
+Safety :: enum {
+    /// Safe operations usable without an `unsafe` context.
+    safe,
+    /// Operations that may require an `unsafe` context (accepts both safe and `@unsafe` witnesses).
+    unsafe,
+}
 
 /// Compile-time context used by `fn.trait` definitions to register and check requirements on `T`.
 ///
@@ -27,10 +49,10 @@ use .syntax.{ Code }
 Requires :: struct.opaque($T: type)
 
 extend Requires($T) {
-    /// Requires a method with receiver `self`, name [`name`], and signature [`sig`] (omitting `self`).
+    /// Requires a method with receiver `self`, name [`name`], and signature [`sig`].
     ///
-    /// Appears in a `dyn` vtable unless [`static`] is `true`.
-    @compiler(Requires.method)    method    :: fn(self, name: str, sig: type, static: bool = false)
+    /// Appears in a `dyn` vtable unless [`static`] is `true`. Set [`unsafe`] to `true` to accept `@unsafe` witnesses.
+    @compiler(Requires.method)    method    :: fn(self, name: str, sig: type, static: bool = false, unsafe: bool = false)
     /// Requires an associated function without a `self` receiver.
     @compiler(Requires.function)  function  :: fn(self, name: str, sig: type)
     /// Requires a struct field named [`name`] with type [`ty`].

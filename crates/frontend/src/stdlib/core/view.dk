@@ -1,26 +1,23 @@
-//! Generalized implicit view coercion traits ([`View`] and [`ViewMut`]).
+//! Mode-polymorphic implicit view coercion ([`View`]).
 //!
 //! Any type implementing `View(Target)` automatically coerces to `Target` when passed to
-//! `in Target` (or by-value `Target`) parameters and typed bindings. Any type implementing
-//! `ViewMut(Target)` automatically coerces from `&x` / `inout x` to `inout Target` so
-//! mutations through the view write directly into `x`'s backing storage.
+//! `in Target` (or by-value `Target`) parameters and typed bindings. When its `asView` method
+//! also accepts `.inout` (`asView :: fn($m self) -> Target where m != .move`), `&x` / `inout x`
+//! automatically coerces to `inout Target` so mutations through the view write directly into
+//! `x`'s backing storage.
 
-/// Implicit read-only view coercion (`in Self` -> `Target`).
+use .base
+use .ops
+use .trait.{ Access }
+
+/// Implicit borrowed view coercion (`mode Self` -> `Target`).
 ///
 /// Implement `View(Target)` to let a container or wrapper automatically coerce into a
-/// borrowed view type such as `[]T` (`Slice(T)`) or `str`.
+/// borrowed view type such as `[]T` (`Slice(T)`) or `str`:
+/// - Read-only (`String -> str`): `asView :: fn(in self) -> str`
+/// - Read + Mut (`Vec(T) -> []T`, `FixedArray(T, N) -> []T`): `asView :: fn($m self) -> []T where m != .move`
 @compiler(View)
-View :: trait($Target: type) {
-    /// Borrows a read-only view of `self` as [`Target`].
-    asView :: fn(in self) -> Target
-}
-
-/// Implicit mutable view coercion (`inout Self` -> `Target`).
-///
-/// Implement `ViewMut(Target)` alongside [`View`] to allow `&x` / `inout x` to coerce to
-/// `inout Target` (for example, passing `&arr` or `&vec` to `fn(xs: inout []i32)`).
-@compiler(ViewMut)
-ViewMut :: trait($Target: type): View(Target) {
-    /// Borrows a mutable view of `self` as [`Target`].
-    asViewMut :: fn(inout self) -> Target
+View :: trait($Target: type, $mode: Access = .in) {
+    /// Borrows a view of `self` as [`Target`] with access [`mode`].
+    asView :: fn(mode self) -> Target
 }

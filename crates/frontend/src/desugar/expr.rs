@@ -173,28 +173,252 @@ impl<'a> Desugarer<'a> {
             };
             return self.desugar_make_dyn(n, src, concrete, trait_entity, target_ty, owned);
         }
-        if let Some(&vc) = self.side.view_coerce(n)
+        if let Some(vc) = self.side.view_coerce(n).cloned()
             && !vc.mutable
         {
-            return self.desugar_view_coerce(n, vc);
+            return self.desugar_view_coerce(n, &vc);
         }
         self.expr_raw(n)
     }
 
-    fn desugar_view_coerce(&mut self, n: NodeId, vc: crate::check::side::ViewCoerce) -> Result<CoreId, String> {
-        if let Some(place) = self.place_for_view(n) {
-            let args = self.push_args(&[Arg::Place(place)]);
-            return Ok(self.node(Kind::Call { f: vc.method, args }, vc.target_ty, n));
+    /// Applies a resolved `DerefAction` chain starting from CST expression `base_node`, returning the
+    /// final dereferenced `CoreId` (and appending any temporary `Let` bindings to `prelude`).
+    pub(super) fn apply_deref_steps(
+        &mut self,
+        base_node: NodeId,
+        steps: &[crate::check::side::DerefAction],
+        at: NodeId,
+        use_expr_raw_on_first: bool,
+        prelude: &mut SmallVec<[CoreId; 2]>,
+    ) -> Result<CoreId, String> {
+        let mut cur_expr: Option<CoreId> = None;
+        let mut cur_ty = self.ty(base_node)?;
+        for (i, step) in steps.iter().enumerate() {
+            let Some(m) = step.method else {
+                // Internal raw `Type::Ptr` primitive (`self.raw.*` inside `core/ptr.dk`).
+                let ptr_val = match cur_expr {
+                    Some(e) => e,
+                    None if use_expr_raw_on_first => self.expr_raw(base_node)?,
+                    None => self.expr(base_node)?,
+                };
+                cur_expr = Some(self.node(Kind::Deref(ptr_val), step.target_ty, at));
+                cur_ty = step.target_ty;
+                continue;
+            };
+            let access: u8 = match step.mode {
+                crate::check::side::DerefUseMode::Read => 0,
+                crate::check::side::DerefUseMode::Mut => 1,
+                crate::check::side::DerefUseMode::Move => 2,
+            };
+            let self_mode = match self.s.entities.header(m) {
+                Some(Header::Function(h)) => h.params.first().map_or(Mode::In, |p| {
+                    if p.mode_binder.is_some() {
+                        crate::types::header::access_to_param_mode(access)
+                    } else {
+                        p.mode
+                    }
+                }),
+                _ => Mode::In,
+            };
+            let arg = match self_mode {
+                Mode::Inout | Mode::Out => {
+                    let place = if i == 0 {
+                        self.place(base_node)?
+                    } else {
+                        let prev = cur_expr.expect("prev step");
+                        Place { root: Root::Expr(prev), fields: CoreRange::EMPTY, ty: cur_ty }
+                    };
+                    Arg::Place(place)
+                }
+                Mode::Move => {
+                    let val = match cur_expr {
+                        Some(e) => e,
+                        None if use_expr_raw_on_first => self.expr_raw(base_node)?,
+                        None => self.expr(base_node)?,
+                    };
+                    Arg::Value(val)
+                }
+                Mode::In | Mode::Default => {
+                    let val = if i == 0 {
+                        // Mark addressable locals so `-> in T` projections borrow the real stack slot, not a copy.
+                        if let Some(p) = self.place_for_view(base_node)
+                            && let Root::Local(l) = p.root
+                        {
+                            self.locals[l.0 as usize].assigned = true;
+                        }
+                        if use_expr_raw_on_first {
+                            self.expr_raw(base_node)?
+                        } else {
+                            self.expr(base_node)?
+                        }
+                    } else {
+                        cur_expr.expect("prev step")
+                    };
+                    // If a non-place temporary is borrowed by an `in self` witness whose parameter passes by pointer,
+                    // `lower_as_ptr` spills it automatically; keep `Arg::Value(val)` so `@copy` pointers like `Ptr(T)`
+                    // pass by register value while large/non-copy wrappers pass by pointer.
+                    let _ = prelude;
+                    Arg::Value(val)
+                }
+            };
+            let args = if let Some(binder) = step.mode_binder {
+                self.push_args(&[arg, Arg::ModeBind { binder, access }])
+            } else {
+                self.push_args(&[arg])
+            };
+            cur_expr = Some(self.node(Kind::Call { f: m, args }, step.target_ty, at));
+            cur_ty = step.target_ty;
         }
-        let val = self.expr_raw(n)?;
-        let src_ty = self.ty(n)?;
-        let tmp = self.hidden(n, src_ty, true);
-        let let_n = self.node(Kind::Let { local: tmp, value: val }, self.unit(), n);
+        Ok(cur_expr.expect("non-empty deref plan"))
+    }
+
+    /// Convenience wrapper around [`apply_deref_steps`] wrapping any prelude bindings in a `Kind::Block`.
+    pub(super) fn apply_deref_steps_expr(
+        &mut self,
+        base_node: NodeId,
+        steps: &[crate::check::side::DerefAction],
+        at: NodeId,
+        use_expr_raw_on_first: bool,
+    ) -> Result<CoreId, String> {
+        let mut prelude = SmallVec::<[CoreId; 2]>::new();
+        let val = self.apply_deref_steps(base_node, steps, at, use_expr_raw_on_first, &mut prelude)?;
+        if prelude.is_empty() {
+            Ok(val)
+        } else {
+            let ty = self.ty_of(val);
+            let stmts = self.push_items(&prelude);
+            Ok(self.node(Kind::Block { stmts, value: Some(val) }, ty, at))
+        }
+    }
+
+    fn desugar_view_coerce(&mut self, n: NodeId, vc: &crate::check::side::ViewCoerce) -> Result<CoreId, String> {
+        let mut prelude = SmallVec::<[CoreId; 2]>::new();
+        let val = self.desugar_view_coerce_val(n, n, vc, true, &mut prelude)?;
+        if prelude.is_empty() {
+            Ok(val)
+        } else {
+            let stmts = self.push_items(&prelude);
+            Ok(self.node(Kind::Block { stmts, value: Some(val) }, vc.target_ty, n))
+        }
+    }
+
+    fn desugar_view_coerce_val(
+        &mut self,
+        at: NodeId,
+        src: NodeId,
+        vc: &crate::check::side::ViewCoerce,
+        use_expr_raw: bool,
+        prelude: &mut SmallVec<[CoreId; 2]>,
+    ) -> Result<CoreId, String> {
+        if !vc.deref_steps.is_empty() {
+            let derefed = self.apply_deref_steps(src, &vc.deref_steps, at, use_expr_raw, prelude)?;
+            let Some(view_m) = vc.method else {
+                return Ok(derefed);
+            };
+            let cur_ty = self.ty_of(derefed);
+            let returns_ptr = match &self.nodes[derefed.0 as usize].kind {
+                Kind::Deref(_) => true,
+                Kind::Call { f, args } => {
+                    let call_args = &self.args[args.start as usize..(args.start + args.len) as usize];
+                    match self.s.entities.header(*f) {
+                        Some(Header::Function(h)) => {
+                            let res_mode = if let Some(slot) = h.result_mode_binder {
+                                let target_b = crate::types::header::MODE_BINDERS + slot;
+                                call_args
+                                    .iter()
+                                    .find_map(|a| match *a {
+                                        Arg::ModeBind { binder, access } if binder == target_b => {
+                                            Some(crate::types::header::access_to_result_mode(access))
+                                        }
+                                        _ => None,
+                                    })
+                                    .unwrap_or(h.result_mode)
+                            } else {
+                                h.result_mode
+                            };
+                            res_mode == Mode::Inout
+                                || (res_mode == Mode::In
+                                    && (!crate::types::header::is_copy(self.s, cur_ty)
+                                        || crate::types::header::is_pinned(self.s, cur_ty)))
+                        }
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            let src_place = if returns_ptr {
+                Place { root: Root::Expr(derefed), fields: CoreRange::EMPTY, ty: cur_ty }
+            } else {
+                let tmp = self.hidden(at, cur_ty, true);
+                prelude.push(self.node(Kind::Let { local: tmp, value: derefed }, self.unit(), at));
+                Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: cur_ty }
+            };
+            let args = if let Some(binder) = vc.method_mode_binder {
+                self.push_args(&[Arg::Place(src_place), Arg::ModeBind { binder, access: u8::from(vc.mutable) }])
+            } else {
+                self.push_args(&[Arg::Place(src_place)])
+            };
+            return Ok(self.node(Kind::Call { f: view_m, args }, vc.target_ty, at));
+        }
+        let view_m = vc.method.expect("view coerce without deref steps has view method");
+        if let Some(place) = self.place_for_view(src) {
+            let args = if let Some(binder) = vc.method_mode_binder {
+                self.push_args(&[Arg::Place(place), Arg::ModeBind { binder, access: u8::from(vc.mutable) }])
+            } else {
+                self.push_args(&[Arg::Place(place)])
+            };
+            return Ok(self.node(Kind::Call { f: view_m, args }, vc.target_ty, at));
+        }
+        let val = if use_expr_raw { self.expr_raw(src)? } else { self.expr(src)? };
+        let src_ty = self.ty(src)?;
+        let tmp = self.hidden(at, src_ty, true);
+        prelude.push(self.node(Kind::Let { local: tmp, value: val }, self.unit(), at));
         let place = Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: src_ty };
-        let args = self.push_args(&[Arg::Place(place)]);
-        let call = self.node(Kind::Call { f: vc.method, args }, vc.target_ty, n);
-        let stmts = self.push_items(&[let_n]);
-        Ok(self.node(Kind::Block { stmts, value: Some(call) }, vc.target_ty, n))
+        let args = if let Some(binder) = vc.method_mode_binder {
+            self.push_args(&[Arg::Place(place), Arg::ModeBind { binder, access: u8::from(vc.mutable) }])
+        } else {
+            self.push_args(&[Arg::Place(place)])
+        };
+        Ok(self.node(Kind::Call { f: view_m, args }, vc.target_ty, at))
+    }
+
+    fn desugar_view_coerce_inout_place(
+        &mut self,
+        at: NodeId,
+        src: NodeId,
+        vc: &crate::check::side::ViewCoerce,
+        prelude: &mut SmallVec<[CoreId; 2]>,
+    ) -> Result<Place, String> {
+        if !vc.deref_steps.is_empty() {
+            let derefed = self.apply_deref_steps(src, &vc.deref_steps, at, false, prelude)?;
+            let cur_ty = self.ty_of(derefed);
+            let deref_place = Place { root: Root::Expr(derefed), fields: CoreRange::EMPTY, ty: cur_ty };
+            let Some(view_m) = vc.method else {
+                // Pure safe `Deref(.inout)` coercion: pass the projected `inout Target` place directly (zero copies)!
+                return Ok(deref_place);
+            };
+            // Chained `Deref(.inout)* -> View(.inout)` (e.g. `&box_vec` -> `inout []T`):
+            let view_args = if let Some(binder) = vc.method_mode_binder {
+                self.push_args(&[Arg::Place(deref_place), Arg::ModeBind { binder, access: 1 }])
+            } else {
+                self.push_args(&[Arg::Place(deref_place)])
+            };
+            let view_val = self.node(Kind::Call { f: view_m, args: view_args }, vc.target_ty, at);
+            let tmp = self.hidden(at, vc.target_ty, true);
+            prelude.push(self.node(Kind::Let { local: tmp, value: view_val }, self.unit(), at));
+            return Ok(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: vc.target_ty });
+        }
+        let view_m = vc.method.expect("View(.inout) coerce has view method");
+        let src_place = self.place(src)?;
+        let view_args = if let Some(binder) = vc.method_mode_binder {
+            self.push_args(&[Arg::Place(src_place), Arg::ModeBind { binder, access: 1 }])
+        } else {
+            self.push_args(&[Arg::Place(src_place)])
+        };
+        let view_val = self.node(Kind::Call { f: view_m, args: view_args }, vc.target_ty, at);
+        let tmp = self.hidden(at, vc.target_ty, true);
+        prelude.push(self.node(Kind::Let { local: tmp, value: view_val }, self.unit(), at));
+        Ok(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: vc.target_ty })
     }
 
     fn expr_raw(&mut self, n: NodeId) -> Result<CoreId, String> {
@@ -971,8 +1195,6 @@ impl<'a> Desugarer<'a> {
                         Some(super::core::CtBuiltinOp::IntIs)
                     } else if op_id == c.base {
                         Some(super::core::CtBuiltinOp::IntBase)
-                    } else if op_id == c.spec {
-                        Some(super::core::CtBuiltinOp::IntSpec)
                     } else if op_id == c.make {
                         Some(super::core::CtBuiltinOp::IntMake)
                     } else {
@@ -981,8 +1203,6 @@ impl<'a> Desugarer<'a> {
                 } else if ns_id == c.float {
                     if op_id == c.is {
                         Some(super::core::CtBuiltinOp::FloatIs)
-                    } else if op_id == c.spec {
-                        Some(super::core::CtBuiltinOp::FloatSpec)
                     } else if op_id == c.make {
                         Some(super::core::CtBuiltinOp::FloatMake)
                     } else {
@@ -991,10 +1211,6 @@ impl<'a> Desugarer<'a> {
                 } else if ns_id == c.mask {
                     if op_id == c.is {
                         Some(super::core::CtBuiltinOp::MaskIs)
-                    } else if op_id == c.lanes {
-                        Some(super::core::CtBuiltinOp::MaskLanes)
-                    } else if op_id == c.scalable {
-                        Some(super::core::CtBuiltinOp::MaskScalable)
                     } else if op_id == c.make {
                         Some(super::core::CtBuiltinOp::MaskMake)
                     } else {
@@ -1163,6 +1379,7 @@ impl<'a> Desugarer<'a> {
             let Some(Header::Function(h)) = self.header(f) else {
                 return Err(self.not_yet(n, "a partial call of something that is no function"));
             };
+            let call_mode = self.side.call_mode(n);
             let push_expr_arg = |this: &mut Self,
                                  out: &mut SmallVec<[Arg; 6]>,
                                  prelude: &mut SmallVec<[CoreId; 2]>,
@@ -1170,10 +1387,19 @@ impl<'a> Desugarer<'a> {
                                  a: NodeId|
              -> Result<(), String> {
                 let p = &h.params[param_idx];
+                let p_mode = if p.mode_binder.is_some()
+                    && let Some((_, crate::check::side::ModeSource::Const(acc))) = call_mode
+                {
+                    crate::types::header::access_to_param_mode(acc)
+                } else {
+                    p.mode
+                };
+                let p_mode_forwarded = p.mode_binder.is_some()
+                    && matches!(call_mode, Some((_, crate::check::side::ModeSource::Caller(_))));
                 let inner = strip_ref(t, this.tokens, amp, a);
                 let arg_ty = this.ty(inner).ok();
                 let pinned_by_ref = (param_idx == 0 && this.s.is_view_receiver_by_ptr(f))
-                    || (matches!(p.mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)
+                    || (matches!(p_mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)
                         && (crate::types::header::is_pinned(this.s, p.ty)
                             || arg_ty.is_some_and(|at| crate::types::header::is_pinned(this.s, at))));
                 if pinned_by_ref {
@@ -1186,32 +1412,24 @@ impl<'a> Desugarer<'a> {
                         prelude.push(this.node(Kind::Let { local: tmp, value: val }, this.unit(), a));
                         out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: aty }));
                     }
-                } else if matches!(p.mode, Mode::Inout | Mode::Out) {
-                    if p.mode == Mode::Inout
-                        && let Some(&vc) = this.side.view_coerce(a).or_else(|| this.side.view_coerce(inner))
+                } else if p_mode_forwarded {
+                    if let Some(place) = this.place_for_view(inner) {
+                        out.push(Arg::Place(place));
+                    } else {
+                        out.push(Arg::Value(this.expr(inner)?));
+                    }
+                } else if matches!(p_mode, Mode::Inout | Mode::Out) {
+                    if p_mode == Mode::Inout
+                        && let Some(vc) = this.side.view_coerce(a).or_else(|| this.side.view_coerce(inner)).cloned()
                     {
-                        let src_place = this.place(inner)?;
-                        let view_args = this.push_args(&[Arg::Place(src_place)]);
-                        let view_val = this.node(Kind::Call { f: vc.method, args: view_args }, vc.target_ty, a);
-                        let tmp = this.hidden(a, vc.target_ty, true);
-                        prelude.push(this.node(Kind::Let { local: tmp, value: view_val }, this.unit(), a));
-                        out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: vc.target_ty }));
+                        let place = this.desugar_view_coerce_inout_place(a, inner, &vc, prelude)?;
+                        out.push(Arg::Place(place));
                     } else {
                         out.push(Arg::Place(this.place(inner)?));
                     }
                 } else {
-                    let val = if let Some(&vc) = this.side.view_coerce(a).or_else(|| this.side.view_coerce(inner)) {
-                        let src_place = if let Some(p) = this.place_for_view(inner) {
-                            p
-                        } else {
-                            let aty = arg_ty.unwrap_or(p.ty);
-                            let v = this.expr(inner)?;
-                            let tmp = this.hidden(a, aty, true);
-                            prelude.push(this.node(Kind::Let { local: tmp, value: v }, this.unit(), a));
-                            Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: aty }
-                        };
-                        let view_args = this.push_args(&[Arg::Place(src_place)]);
-                        this.node(Kind::Call { f: vc.method, args: view_args }, vc.target_ty, a)
+                    let val = if let Some(vc) = this.side.view_coerce(a).or_else(|| this.side.view_coerce(inner)).cloned() {
+                        this.desugar_view_coerce_val(a, inner, &vc, false, prelude)?
                     } else {
                         this.expr(inner)?
                     };
@@ -1232,11 +1450,18 @@ impl<'a> Desugarer<'a> {
                     }
                     PartialSlot::Param(idx, ty) => {
                         let p = &h.params[pi];
+                        let p_mode = if p.mode_binder.is_some()
+                            && let Some((_, crate::check::side::ModeSource::Const(acc))) = call_mode
+                        {
+                            crate::types::header::access_to_param_mode(acc)
+                        } else {
+                            p.mode
+                        };
                         let pinned_by_ref = (pi == 0 && self.s.is_view_receiver_by_ptr(f))
-                            || (matches!(p.mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)
+                            || (matches!(p_mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)
                                 && (crate::types::header::is_pinned(self.s, p.ty)
                                     || crate::types::header::is_pinned(self.s, ty)));
-                        if pinned_by_ref || matches!(p.mode, Mode::Inout | Mode::Out) {
+                        if pinned_by_ref || matches!(p_mode, Mode::Inout | Mode::Out) {
                             out.push(Arg::Place(Place {
                                 root: Root::Param(1 + idx),
                                 fields: CoreRange::EMPTY,
@@ -1258,6 +1483,14 @@ impl<'a> Desugarer<'a> {
                             return Err(self.not_yet(n, "a partial call leaving a parameter to an unsupported default"));
                         };
                         out.push(Arg::Value(def_core));
+                    }
+                }
+            }
+            if let Some((binder, src)) = call_mode {
+                match src {
+                    crate::check::side::ModeSource::Const(access) => out.push(Arg::ModeBind { binder, access }),
+                    crate::check::side::ModeSource::Caller(caller_binder) => {
+                        out.push(Arg::ModeForward { binder, caller_binder });
                     }
                 }
             }
@@ -1328,11 +1561,93 @@ impl<'a> Desugarer<'a> {
         if let Some(special) = self.desugar_dyn_call(n, f, args)? {
             return Ok(special);
         }
-        if (Some(f) == self.s.well_known.fixed_array_as_ptr || Some(f) == self.s.well_known.fixed_array_as_mut_ptr)
+        if Some(f) == self.s.well_known.type_info
+            && let Some(&arg) = args.first()
+        {
+            let ty = self.ty(n)?;
+            return Ok(self.node(
+                Kind::TypeInfo { ty_node: Some(arg), target_ty: crate::ids::TypeId::INVALID },
+                ty,
+                n,
+            ));
+        }
+        if Some(f) == self.s.well_known.any_view
+            && let Some(&arg) = args.first()
+        {
+            let any_ty = self.ty(n)?;
+            let inner = strip_ref(t, self.tokens, self.s.common.amp, arg);
+            let arg_ty = self.ty(inner)?;
+            if let Some(ti_ty) = crate::lower::typeinfo::type_info_struct_ty(self.s)
+                && let Some(ptr_ent) = self.s.well_known.ptr
+                && let Type::Nominal { entity: any_ent, .. } = *self.s.types.get(any_ty)
+                && let Some(Header::Record(any_h)) = self.s.entities.header(any_ent)
+                && any_h.fields.len() >= 3
+            {
+                let ptr_ti_ty = self.s.types.intern(Type::Nominal {
+                    entity: ptr_ent,
+                    args: Box::new([CtValue::Type(ti_ty)]),
+                });
+                let u8_ty = self.s.types.intern(Type::Int {
+                    bits: 8,
+                    lanes: 1,
+                    signed: false,
+                    scalable: false,
+                });
+                let ptr_u8_ty = self.s.types.intern(Type::Nominal {
+                    entity: ptr_ent,
+                    args: Box::new([CtValue::Type(u8_ty)]),
+                });
+                let alloc_ty = any_h.fields[2].ty;
+                let ti_node = self.node(Kind::TypeInfo { ty_node: None, target_ty: arg_ty }, ti_ty, n);
+                let type_ptr = self.node(Kind::AddrOf(ti_node), ptr_ti_ty, n);
+                let (data_ptr, prelude) = if let Some(place) = self.place_for_view(inner) {
+                    let mut cur = match place.root {
+                        Root::Local(l) => self.node(Kind::Local(l), place.ty, inner),
+                        Root::Param(i) => self.node(Kind::Param(i), place.ty, inner),
+                        Root::Expr(e) => e,
+                    };
+                    let mut cur_ty = place.ty;
+                    let fields: SmallVec<[IdentifierId; 4]> = self.fields
+                        [place.fields.start as usize..(place.fields.start + place.fields.len) as usize]
+                        .into();
+                    for name in fields {
+                        let next_ty = self.field_type(cur_ty, name).unwrap_or(cur_ty);
+                        cur = self.node(Kind::Field { base: cur, name }, next_ty, inner);
+                        cur_ty = next_ty;
+                    }
+                    (self.node(Kind::AddrOf(cur), ptr_u8_ty, n), None)
+                } else {
+                    let val = self.expr(inner)?;
+                    let tmp = self.hidden(n, arg_ty, true);
+                    let let_n = self.node(Kind::Let { local: tmp, value: val }, self.unit(), n);
+                    let read = self.node(Kind::Local(tmp), arg_ty, n);
+                    (self.node(Kind::AddrOf(read), ptr_u8_ty, n), Some(let_n))
+                };
+                let alloc_none = self.node(Kind::Variant { index: 0, payload: CoreRange::EMPTY }, alloc_ty, n);
+                let fields = self.push_items(&[type_ptr, data_ptr, alloc_none]);
+                let any_struct = self.node(Kind::Struct(fields), any_ty, n);
+                if let Some(let_n) = prelude {
+                    let stmts = self.push_items(&[let_n]);
+                    return Ok(self.node(Kind::Block { stmts, value: Some(any_struct) }, any_ty, n));
+                }
+                return Ok(any_struct);
+            }
+        }
+        if (Some(f) == self.s.well_known.ptr_of
+            || Some(f) == self.s.well_known.fixed_array_as_ptr
+            || Some(f) == self.s.well_known.fixed_array_as_mut_ptr)
             && let Some(&recv) = args.first()
         {
             let ty = self.ty(n)?;
             let inner = strip_ref(t, self.tokens, self.s.common.amp, recv);
+            if Some(f) == self.s.well_known.ptr_of
+                && ((t.kind(inner) == K::Member && self.ident(t.child(inner, 1)) == Some(self.s.common.info))
+                    || (t.kind(inner) == K::Call
+                        && matches!(self.side.res(inner), Resolution::Entity(e) if Some(e) == self.s.well_known.type_info)))
+            {
+                let ti_expr = self.expr(inner)?;
+                return Ok(self.node(Kind::AddrOf(ti_expr), ty, n));
+            }
             if let Some(place) = self.place_for_view(inner) {
                 let mut cur = match place.root {
                     Root::Local(l) => self.node(Kind::Local(l), place.ty, inner),
@@ -1518,7 +1833,17 @@ impl<'a> Desugarer<'a> {
             None
         };
 
+        let call_mode = self.side.call_mode(n);
         for (i, p) in h.params.iter().enumerate() {
+            let p_mode = if p.mode_binder.is_some()
+                && let Some((_, crate::check::side::ModeSource::Const(acc))) = call_mode
+            {
+                crate::types::header::access_to_param_mode(acc)
+            } else {
+                p.mode
+            };
+            let p_mode_forwarded = p.mode_binder.is_some()
+                && matches!(call_mode, Some((_, crate::check::side::ModeSource::Caller(_))));
             if Some(i) == variadic_idx {
                 let vc = self.side.variadic_call(n).or_else(|| {
                     p.variadic.map(|v| crate::check::side::VariadicCall {
@@ -1545,7 +1870,7 @@ impl<'a> Desugarer<'a> {
             {
                 let read = self.node(Kind::Local(tmp), arr_ty, at);
                 let elem = self.node(Kind::ArrayElem { base: read, index: idx }, elem_ty, at);
-                let pinned_by_ref = matches!(p.mode, Mode::Default | Mode::In | Mode::Inout)
+                let pinned_by_ref = matches!(p_mode, Mode::Default | Mode::In | Mode::Inout)
                     && (crate::types::header::is_pinned(self.s, p.ty)
                         || crate::types::header::is_pinned(self.s, elem_ty));
                 if pinned_by_ref {
@@ -1604,7 +1929,7 @@ impl<'a> Desugarer<'a> {
                 if let Some(&(_, sa)) = spliced_named.iter().find(|&&(sname, _)| sname == p.name) {
                     match sa {
                         SplicedArg::PackParam { idx, ty: pty, at } => {
-                            if matches!(p.mode, Mode::Inout | Mode::Out) {
+                            if matches!(p_mode, Mode::Inout | Mode::Out) {
                                 out.push(Arg::Place(Place { root: Root::Param(idx), fields: CoreRange::EMPTY, ty: pty }));
                             } else {
                                 out.push(Arg::Value(self.node(Kind::Param(idx), pty, at)));
@@ -1650,9 +1975,31 @@ impl<'a> Desugarer<'a> {
                 }
             } else {
                 let inner = strip_ref(t, self.tokens, amp, a);
+                // Auto-deref receiver (`p.method(...)`, `b[i]` calling `[]` overload) recorded on call/index node `n`.
+                if i == 0
+                    && let Some(plan) = self.side.deref_plan(n).cloned()
+                    && !plan.steps.is_empty()
+                {
+                    let derefed = self.apply_deref_steps(inner, &plan.steps, n, false, &mut prelude)?;
+                    let deref_ty = self.ty_of(derefed);
+                    let pinned_by_ref = self.s.is_view_receiver_by_ptr(f)
+                        || (matches!(p_mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)
+                            && (crate::types::header::is_pinned(self.s, p.ty)
+                                || crate::types::header::is_pinned(self.s, deref_ty)));
+                    if pinned_by_ref || p_mode_forwarded || matches!(p_mode, Mode::Inout | Mode::Out) {
+                        out.push(Arg::Place(Place {
+                            root: Root::Expr(derefed),
+                            fields: CoreRange::EMPTY,
+                            ty: deref_ty,
+                        }));
+                    } else {
+                        out.push(Arg::Value(derefed));
+                    }
+                    continue;
+                }
                 let arg_ty = self.ty(inner).ok();
                 let pinned_by_ref = (i == 0 && self.s.is_view_receiver_by_ptr(f))
-                    || (matches!(p.mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)
+                    || (matches!(p_mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)
                         && (crate::types::header::is_pinned(self.s, p.ty)
                             || arg_ty.is_some_and(|at| crate::types::header::is_pinned(self.s, at))));
                 if pinned_by_ref {
@@ -1665,19 +2012,20 @@ impl<'a> Desugarer<'a> {
                         prelude.push(self.node(Kind::Let { local: tmp, value: val }, self.unit(), a));
                         out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: aty }));
                     }
-                } else if matches!(p.mode, Mode::Inout | Mode::Out) {
-                    // If an `inout Target` parameter received a `&x` implementing `ViewMut(Target)`, call `asViewMut(&x)`,
-                    // store the resulting view header in a temporary slot, and pass its address as `Arg::Place`.
-                    if p.mode == Mode::Inout
-                        && let Some(&vc) = self.side.view_coerce(a).or_else(|| self.side.view_coerce(inner))
+                } else if p_mode_forwarded {
+                    if let Some(place) = self.place_for_view(inner) {
+                        out.push(Arg::Place(place));
+                    } else {
+                        out.push(Arg::Value(self.expr(inner)?));
+                    }
+                } else if matches!(p_mode, Mode::Inout | Mode::Out) {
+                    // If an `inout Target` parameter received a `&x` implementing `View(Target, .inout)` or safe `Deref(.inout)`:
+                    if p_mode == Mode::Inout
+                        && let Some(vc) = self.side.view_coerce(a).or_else(|| self.side.view_coerce(inner)).cloned()
                     {
-                        let src_place = self.place(inner)?;
-                        let view_args = self.push_args(&[Arg::Place(src_place)]);
-                        let view_val = self.node(Kind::Call { f: vc.method, args: view_args }, vc.target_ty, a);
-                        let tmp = self.hidden(a, vc.target_ty, true);
-                        prelude.push(self.node(Kind::Let { local: tmp, value: view_val }, self.unit(), a));
-                        out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: vc.target_ty }));
-                    } else if p.mode == Mode::Inout
+                        let place = self.desugar_view_coerce_inout_place(a, inner, &vc, &mut prelude)?;
+                        out.push(Arg::Place(place));
+                    } else if p_mode == Mode::Inout
                         && let Some(&DynInfo::Coerce { concrete, trait_entity, target_ty, owned }) =
                             self.side.dyn_op(a).or_else(|| self.side.dyn_op(inner))
                     {
@@ -1685,7 +2033,7 @@ impl<'a> Desugarer<'a> {
                         let tmp = self.hidden(a, target_ty, true);
                         prelude.push(self.node(Kind::Let { local: tmp, value: dyn_val }, self.unit(), a));
                         out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: target_ty }));
-                    } else if p.mode == Mode::Inout
+                    } else if p_mode == Mode::Inout
                         && arg_ty.is_some_and(|at| matches!(self.s.types.get(at), Type::Fn { .. } | Type::SomeFn { .. }))
                         && matches!(t.kind(inner), K::Closure | K::MoveClosure | K::Fn | K::Block)
                     {
@@ -1700,23 +2048,21 @@ impl<'a> Desugarer<'a> {
                         // the callee reads/writes (or initializes for `out`) the caller's place (`&x`, `inout x`, `out x`, or receiver)
                         out.push(Arg::Place(self.place(inner)?));
                     }
-                } else if let Some(&vc) = self.side.view_coerce(a).or_else(|| self.side.view_coerce(inner))
+                } else if let Some(vc) = self.side.view_coerce(a).or_else(|| self.side.view_coerce(inner)).cloned()
                     && !vc.mutable
                 {
-                    let src_place = if let Some(place) = self.place_for_view(inner) {
-                        place
-                    } else {
-                        let aty = arg_ty.unwrap_or(p.ty);
-                        let val = self.expr_raw(inner)?;
-                        let tmp = self.hidden(a, aty, true);
-                        prelude.push(self.node(Kind::Let { local: tmp, value: val }, self.unit(), a));
-                        Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: aty }
-                    };
-                    let view_args = self.push_args(&[Arg::Place(src_place)]);
-                    let view_val = self.node(Kind::Call { f: vc.method, args: view_args }, vc.target_ty, a);
+                    let view_val = self.desugar_view_coerce_val(a, inner, &vc, true, &mut prelude)?;
                     out.push(Arg::Value(view_val));
                 } else {
                     out.push(Arg::Value(self.expr(inner)?));
+                }
+            }
+        }
+        if let Some((binder, src)) = call_mode {
+            match src {
+                crate::check::side::ModeSource::Const(access) => out.push(Arg::ModeBind { binder, access }),
+                crate::check::side::ModeSource::Caller(caller_binder) => {
+                    out.push(Arg::ModeForward { binder, caller_binder });
                 }
             }
         }
@@ -2287,6 +2633,42 @@ impl<'a> Desugarer<'a> {
         if self.ident(field) == Some(self.s.common.type_field) && ty == self.s.types.type_type() {
             return Ok(self.node(Kind::Const(CtValue::Type(bty)), ty, n));
         }
+        // `T.Info`: whole `TypeInfo` descriptor (for `ptrOf(T.Info)`, `T.Info.detail`, `T.Info.drop`, or `in TypeInfo`).
+        if self.ident(field) == Some(self.s.common.info) && bty == self.s.types.type_type() {
+            return Ok(self.node(
+                Kind::TypeInfo { ty_node: Some(base), target_ty: crate::ids::TypeId::INVALID },
+                ty,
+                n,
+            ));
+        }
+        // Auto-deref through `Deref` / `UnsafeDeref` (recorded by checker in `side.deref_plan(n)`).
+        if let Some(plan) = self.side.deref_plan(n).cloned()
+            && !plan.steps.is_empty()
+        {
+            let mut cur = self.apply_deref_steps_expr(base, &plan.steps, n, false)?;
+            let cur_ty = self.ty_of(cur);
+            if let Type::Tuple { names, .. } = self.s.types.get(cur_ty) {
+                let names: &'a [IdentifierId] = names;
+                let index = if t.kind(field) == K::Name
+                    && self.tokens.get_kind(t.token(field).expect("a name")) == Tok::IntLiteral
+                {
+                    let at = t.token(field).expect("a literal");
+                    self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_u32()
+                } else {
+                    let name = self.ident(field);
+                    names.iter().position(|&m| Some(m) == name).map(|i| i as u32)
+                };
+                let index = index.ok_or_else(|| self.not_yet(n, "a tuple member that is no element"))?;
+                return Ok(self.node(Kind::Element { base: cur, index }, ty, n));
+            }
+            let name = self.ident(field).ok_or_else(|| self.not_yet(n, "a member with no name"))?;
+            if let Some(path) = self.resolve_field_path(cur_ty, name) {
+                for (step, step_ty) in path {
+                    cur = self.node(Kind::Field { base: cur, name: step }, step_ty, n);
+                }
+                return Ok(cur);
+            }
+        }
         // a tuple's element, by its place or its name
         if let Type::Tuple { names, .. } = self.s.types.get(bty) {
             let names: &'a [IdentifierId] = names;
@@ -2426,26 +2808,44 @@ impl<'a> Desugarer<'a> {
             all.extend_from_slice(&indices);
             return self.call_resolved(n, n, &all);
         }
-        // Raw inline array or memref storage (`self.raw[i]` inside `FixedArray.[]` / `Slice.[]`)
-        if indices.len() == 1
-            && let Ok(bty) = self.ty(base)
-            && matches!(self.s.types.get(bty), Type::Array { .. } | Type::MemRef { .. })
-        {
-            let base_val = self.expr(base)?;
-            let idx_val = self.expr(indices[0])?;
-            let ty = self.ty(n)?;
-            return Ok(self.node(Kind::ArrayIndex { base: base_val, index: idx_val }, ty, n));
+        // Raw inline array or memref storage (`self.raw[i]` inside `FixedArray.[]` / `Slice.[]`),
+        // optionally reached through a `Deref` chain.
+        if indices.len() == 1 {
+            if let Some(plan) = self.side.deref_plan(n).cloned()
+                && !plan.steps.is_empty()
+            {
+                let base_val = self.apply_deref_steps_expr(base, &plan.steps, n, false)?;
+                let bty = self.ty_of(base_val);
+                if matches!(self.s.types.get(bty), Type::Array { .. } | Type::MemRef { .. }) {
+                    let idx_val = self.expr(indices[0])?;
+                    let ty = self.ty(n)?;
+                    return Ok(self.node(Kind::ArrayIndex { base: base_val, index: idx_val }, ty, n));
+                }
+            }
+            if let Ok(bty) = self.ty(base)
+                && matches!(self.s.types.get(bty), Type::Array { .. } | Type::MemRef { .. })
+            {
+                let base_val = self.expr(base)?;
+                let idx_val = self.expr(indices[0])?;
+                let ty = self.ty(n)?;
+                return Ok(self.node(Kind::ArrayIndex { base: base_val, index: idx_val }, ty, n));
+            }
         }
         Err(self.not_yet(n, "indexing"))
     }
 
-    /// `p.*`: raw pointer dereference.
+    /// `p.*`: place indirection via `core.deref` (`Deref`/`UnsafeDeref`/`DerefMut`/`UnsafeDerefMut`/`DerefMove`) or raw `Type::Ptr`.
     fn postfix(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         if self.ident(n) != Some(self.s.common.dot_star) {
             return Err(self.not_yet(n, "this postfix operator"));
         }
         let operand = t.nodes(n).next().ok_or_else(|| self.not_yet(n, "a postfix with no operand"))?;
+        if let Some(plan) = self.side.deref_plan(n).cloned()
+            && !plan.steps.is_empty()
+        {
+            return self.apply_deref_steps_expr(operand, &plan.steps, n, false);
+        }
         let ptr = self.expr(operand)?;
         let ty = self.ty(n)?;
         Ok(self.node(Kind::Deref(ptr), ty, n))
@@ -2710,10 +3110,17 @@ impl<'a> Desugarer<'a> {
         args: &[NodeId],
     ) -> Result<Option<CoreId>, String> {
         let wk = &self.s.well_known;
-        if (Some(f) == wk.vtable_size || Some(f) == wk.vtable_align) && args.len() == 1 {
+        if (Some(f) == wk.vtable_size || Some(f) == wk.vtable_align || Some(f) == wk.vtable_info) && args.len() == 1 {
             let vtable = self.expr(args[0])?;
             let ty = self.ty(n)?;
-            return Ok(Some(self.node(Kind::VTableMeta { vtable, align: Some(f) == wk.vtable_align }, ty, n)));
+            let slot = if Some(f) == wk.vtable_size {
+                0
+            } else if Some(f) == wk.vtable_align {
+                1
+            } else {
+                2
+            };
+            return Ok(Some(self.node(Kind::VTableMeta { vtable, slot }, ty, n)));
         }
         let is_witness = Some(f) == wk.witness_vtable
             || Some(f) == wk.witness_method

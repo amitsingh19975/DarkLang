@@ -163,7 +163,9 @@ pub struct WellKnownBindings {
     pub fixed_array_as_mut_ptr: Option<EntityId>,
     pub ptr: Option<EntityId>,
     pub view: Option<EntityId>,
-    pub view_mut: Option<EntityId>,
+    pub access_ty: Option<EntityId>,
+    pub safety_ty: Option<EntityId>,
+    pub deref: Option<EntityId>,
     pub code: Option<EntityId>,
     pub code_span: Option<EntityId>,
     pub code_text: Option<EntityId>,
@@ -215,6 +217,12 @@ pub struct WellKnownBindings {
     pub vtable: Option<EntityId>,
     pub vtable_size: Option<EntityId>,
     pub vtable_align: Option<EntityId>,
+    pub vtable_info: Option<EntityId>,
+    pub ptr_of: Option<EntityId>,
+    pub any_view: Option<EntityId>,
+    pub member_ident: Option<EntityId>,
+    pub variant_ident: Option<EntityId>,
+    pub param_ident: Option<EntityId>,
     pub witness: Option<EntityId>,
     pub witness_vtable: Option<EntityId>,
     pub witness_method: Option<EntityId>,
@@ -648,16 +656,15 @@ impl Session {
             .or_else(|| self.std_extension_method("dict", "insert"))
     }
 
-    /// True when `f` is `FixedArray.asPtr` / `FixedArray.asMutPtr`, or an `asView` / `asViewMut`
-    /// witness on an extension conforming to `core.view.View` / `ViewMut`.
+    /// True when `f` is `FixedArray.asPtr` / `FixedArray.asMutPtr`, or an `asView`
+    /// witness on an extension conforming to `core.view.View`.
     /// Its `self` parameter is always passed by pointer so views over inline values never dangle.
     pub fn is_view_receiver_by_ptr(&self, f: EntityId) -> bool {
         if Some(f) == self.well_known.fixed_array_as_ptr || Some(f) == self.well_known.fixed_array_as_mut_ptr {
             return true;
         }
         let ent = self.entities.get(f);
-        let is_view_name = ent.name == Some(self.common.as_view) || ent.name == Some(self.common.as_view_mut);
-        if !is_view_name {
+        if ent.name != Some(self.common.as_view) {
             return false;
         }
         let Some(ext) = ent.owner else { return false };
@@ -668,7 +675,7 @@ impl Session {
             matches!(
                 self.types.get(tr),
                 crate::types::ty::Type::Nominal { entity, .. }
-                    if Some(*entity) == self.well_known.view || Some(*entity) == self.well_known.view_mut
+                    if Some(*entity) == self.well_known.view
             )
         })
     }
@@ -824,6 +831,12 @@ impl Session {
                 }
             }
             "VTable.align" => self.well_known.vtable_align = Some(id),
+            "VTable.info" => self.well_known.vtable_info = Some(id),
+            "Ptr.of" => self.well_known.ptr_of = Some(id),
+            "Any.view" => self.well_known.any_view = Some(id),
+            "Member.ident" => self.well_known.member_ident = Some(id),
+            "Variant.ident" => self.well_known.variant_ident = Some(id),
+            "Param.ident" => self.well_known.param_ident = Some(id),
             "Witness" => self.well_known.witness = Some(id),
             "Witness.vtable" => {
                 self.well_known.witness_vtable = Some(id);
@@ -846,7 +859,9 @@ impl Session {
             "FixedArray.asPtr" => self.well_known.fixed_array_as_ptr = Some(id),
             "FixedArray.asMutPtr" => self.well_known.fixed_array_as_mut_ptr = Some(id),
             "View" => self.well_known.view = Some(id),
-            "ViewMut" => self.well_known.view_mut = Some(id),
+            "Access" => self.well_known.access_ty = Some(id),
+            "Safety" => self.well_known.safety_ty = Some(id),
+            "Deref" => self.well_known.deref = Some(id),
             "Ptr" => self.well_known.ptr = Some(id),
             "Code" => self.well_known.code = Some(id),
             "Code.span" => {

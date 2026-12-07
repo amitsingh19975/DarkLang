@@ -288,7 +288,8 @@ impl<'a> Checker<'a> {
         let mode = self.header.result_mode;
         let res_ty = self.result();
         let is_ptr_projection = mode == Mode::Inout
-            || (mode == Mode::In && (is_pinned(self.s, res_ty) || !is_copy(self.s, res_ty)));
+            || (mode == Mode::In && (is_pinned(self.s, res_ty) || !is_copy(self.s, res_ty)))
+            || self.header.result_mode_binder.is_some();
         let is_view = is_view_type(self.s, res_ty);
         if !is_ptr_projection && !is_view {
             return;
@@ -304,7 +305,48 @@ impl<'a> Checker<'a> {
             self.mode_error(val_node, err);
             return;
         }
-        // 2. When returning a projection/view rooted at a parameter, verify it belongs to the resolved region(s).
+        // 2. Reject escalating a read-only (`in` / default) or owned (`move`) parameter into an `-> inout`
+        //    (or mode-polymorphic `-> $m` without matching `$m` on that parameter) direct field/index projection.
+        if let Some(p_idx) = param_idx {
+            let param_has_mode_binder = self.header.params.get(p_idx).is_some_and(|p| p.mode_binder.is_some());
+            let returns_mut = mode == Mode::Inout || (self.header.result_mode_binder.is_some() && !param_has_mode_binder);
+            if returns_mut {
+                let mut cur = val_node;
+                let mut via_deref = false;
+                loop {
+                    if self.side.deref_plan(cur).is_some() {
+                        via_deref = true;
+                        break;
+                    }
+                    match self.tree.kind(cur) {
+                        K::Paren | K::Member | K::Index => cur = self.tree.child(cur, 0),
+                        _ => break,
+                    }
+                }
+                if !via_deref {
+                    let pmode = h_param_mode(self.header, p_idx);
+                    if pmode != Mode::Inout {
+                        let pname = self.decl_name(decl);
+                        let err = if pmode == Mode::Move {
+                            Problem::BadArgMode(format!(
+                                "cannot return `inout` mutable projection from `move` parameter `{pname}`"
+                            ))
+                            .help(format!("change `{pname}` to `inout`, or return by value instead"))
+                        } else {
+                            Problem::BadArgMode(format!(
+                                "cannot return `inout` mutable projection from read-only parameter `{pname}`"
+                            ))
+                            .help(format!(
+                                "change `{pname}` to `inout` (or `$m {pname}` to match `-> m`), or return `in` instead"
+                            ))
+                        };
+                        self.mode_error(val_node, err);
+                        return;
+                    }
+                }
+            }
+        }
+        // 3. When returning a projection/view rooted at a parameter, verify it belongs to the resolved region(s).
         if let Some(p_idx) = param_idx {
             match self.header.resolve_result_regions(self.s, None, Some(res_ty)) {
                 ResultRegionResolution::Params(allowed) => {
@@ -505,10 +547,39 @@ impl<'a> Checker<'a> {
                     self.mode_node(ops[1], state, closures);
                 }
             }
-            K::Prefix | K::Postfix | K::WithMode => {
+            K::Prefix | K::WithMode => {
                 let children: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
                 for c in children {
                     self.mode_node(c, state, closures);
+                }
+            }
+            K::Postfix => {
+                let children: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
+                for &c in &children {
+                    self.mode_node(c, state, closures);
+                }
+                if let Some(plan) = self.side.deref_plan(n)
+                    && plan.steps.first().is_some_and(|st| st.mode == super::side::DerefUseMode::Move)
+                    && let Some(&op) = children.first()
+                    && let Some((decl, true, param_idx)) = self.root_decl(op)
+                {
+                    let op_ty = self.expr_type(op).unwrap_or_else(|| self.s.types.unit());
+                    if !is_copy(self.s, op_ty) {
+                        if let Some(pi) = param_idx
+                            && matches!(h_param_mode(self.header, pi), Mode::Default | Mode::In | Mode::Inout)
+                        {
+                            let name = self.decl_name(decl);
+                            self.mode_error(
+                                n,
+                                Problem::BadArgMode(format!(
+                                    "cannot move out of borrowed parameter `{name}` via `DerefMove`"
+                                ))
+                                .help(format!("change parameter `{name}` to `move`")),
+                            );
+                        } else {
+                            state.vars.insert(decl, VarState::Moved(t.span(n).start_index()));
+                        }
+                    }
                 }
             }
             K::Member => {
@@ -670,7 +741,19 @@ impl<'a> Checker<'a> {
                 }
                 (p, self.unwrap_call_arg(a))
             };
-            let mode = param_opt.map_or(Mode::Default, |p| p.mode);
+            let call_mode_acc = self.side.call_mode(n).and_then(|(_, src)| match src {
+                super::side::ModeSource::Const(acc) => Some(acc),
+                super::side::ModeSource::Caller(_) => None,
+            });
+            let mode = param_opt.map_or(Mode::Default, |p| {
+                if p.mode_binder.is_some()
+                    && let Some(acc) = call_mode_acc
+                {
+                    crate::types::header::access_to_param_mode(acc)
+                } else {
+                    p.mode
+                }
+            });
             match mode {
                 Mode::Out => {
                     if let Some((decl, true, _)) = self.root_decl(inner) {
