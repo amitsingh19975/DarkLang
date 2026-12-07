@@ -4873,6 +4873,8 @@ evalChars :: fn() -> i64 {
     if smile.isAscii() || '5'.isAsciiAlphabetic() { return -13 }
     if 'g'.toAsciiUppercase() != 'G' || 'M'.toAsciiLowercase() != 'm' || smile.toAsciiUppercase() != smile { return -14 }
     if a.lenUtf8() != 1usize || lambda.lenUtf8() != 2usize || kanji.lenUtf8() != 3usize || smile.lenUtf8() != 4usize { return -15 }
+    if '\\u{7F}'.lenUtf8() != 1usize || '\\u{80}'.lenUtf8() != 2usize || '\\u{7FF}'.lenUtf8() != 2usize { return -23 }
+    if '\\u{800}'.lenUtf8() != 3usize || '\\u{FFFF}'.lenUtf8() != 3usize || '\\u{10000}'.lenUtf8() != 4usize || '\\u{10FFFF}'.lenUtf8() != 4usize { return -24 }
 
     // 6. ASCII char literals fit `u8` (including `core.fmt.Format`'s `$fill: u8 = ' '`)
     spaceByte: u8 = ' '

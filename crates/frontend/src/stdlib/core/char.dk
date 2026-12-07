@@ -118,13 +118,25 @@ extend char {
     }
 
     /// Returns the number of bytes needed to encode this character in UTF-8 (`1`, `2`, `3`, or `4`).
-    @inline
+    @inline(.always)
     lenUtf8 :: fn(self) -> usize {
-        c := self.raw.get()
-        if c <= 0x7F { return 1 }
-        if c <= 0x7FF { return 2 }
-        if c <= 0xFFFF { return 3 }
-        return 4
+        return #ir(%c = self.raw.get()) {
+            %c7f   = arith.constant 127 : i32
+            %c7ff  = arith.constant 2047 : i32
+            %cffff = arith.constant 65535 : i32
+            %one   = arith.constant 1 : i32
+            %b1 = arith.cmpi ugt, %c, %c7f : i32
+            %b2 = arith.cmpi ugt, %c, %c7ff : i32
+            %b3 = arith.cmpi ugt, %c, %cffff : i32
+            %s1 = arith.extui %b1 : i1 to i32
+            %s2 = arith.extui %b2 : i1 to i32
+            %s3 = arith.extui %b3 : i1 to i32
+            %a1 = arith.addi %one, %s1 : i32
+            %a2 = arith.addi %s2, %s3 : i32
+            %r  = arith.addi %a1, %a2 : i32
+            %u  = arith.index_castui %r : i32 to index
+            scf.yield %u : index
+        }
     }
 }
 
