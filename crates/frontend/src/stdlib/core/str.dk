@@ -7,9 +7,9 @@ use .base
 use.syntax .syntax
 use .cmp
 use .literal.{ FromStringLiteral }
+mem :: use .mem
 use .option.{ Option }
 use .range
-use .simd.{ Simd }
 use .slice.{ Slice }
 
 /// An immutable borrowed view of text (UTF-8 by convention).
@@ -56,44 +56,19 @@ extend str {
     fromBytesUnchecked :: fn(bytes: Slice(u8)) -> Self = .{ bytes = bytes }
 
     /// Finds the byte offset of the first occurrence of [`needle`] using scalable SIMD probing.
+    @inline
     @pure
-    findByte :: fn(self, needle: u8) -> Option(usize) {
-        n := self.bytes.len()
-        step := Simd(u8).lanes()
-        if n >= step {
-            needleVec := Simd(u8).splat(needle)
-            i: usize = 0
-            while i +% step <= n {
-                chunk := unsafe { Simd(u8).loadUnchecked(self.bytes, i) }
-                match (chunk .== needleVec).firstSet() {
-                    .some(off) => {
-                        return .some(i +% off)
-                    }
-                    .none => {}
-                }
-                i = i +% step
-            }
-            if i < n {
-                tailPos := n -% step
-                chunk := unsafe { Simd(u8).loadUnchecked(self.bytes, tailPos) }
-                match (chunk .== needleVec).firstSet() {
-                    .some(off) => {
-                        return .some(tailPos +% off)
-                    }
-                    .none => {}
-                }
-            }
-            return .none
-        }
-        i: usize = 0
-        while i < n {
-            if unsafe { self.bytes.getUnchecked(i) } == needle {
-                return .some(i)
-            }
-            i = i +% 1
-        }
-        return .none
-    }
+    findByte :: fn(self, needle: u8) -> Option(usize) = mem.findByte(self.bytes, needle)
+
+    /// Finds the byte offset of the last occurrence of [`needle`] using reverse SIMD probing.
+    @inline
+    @pure
+    rfindByte :: fn(self, needle: u8) -> Option(usize) = mem.rfindByte(self.bytes, needle)
+
+    /// Counts occurrences of [`needle`] in this string's UTF-8 bytes.
+    @inline
+    @pure
+    countByte :: fn(self, needle: u8) -> usize = mem.countByte(self.bytes, needle)
 }
 
 /// Structural UTF-8 byte equality for [`str`] (`==` and `!=` come from [`core.cmp`]).
@@ -106,97 +81,17 @@ extend str: PartialEq, Eq {
     /// assert("dark" == "dark")
     /// assert("dark" != "rust")
     /// ```
+    @inline
     @pure
-    eq :: fn(in self, other: in Self) -> bool {
-        n := self.bytes.len()
-        if n != other.bytes.len() {
-            return false
-        }
-        pa := self.bytes.asPtr()
-        pb := other.bytes.asPtr()
-        if n == 0 || pa.addr() == pb.addr() {
-            return true
-        }
-        step := Simd(u8).lanes()
-        if n >= step {
-            i: usize = 0
-            while i +% step < n {
-                va := unsafe { Simd(u8).loadUnchecked(self.bytes, i) }
-                vb := unsafe { Simd(u8).loadUnchecked(other.bytes, i) }
-                if (va .!= vb).any() {
-                    return false
-                }
-                i = i +% step
-            }
-            tail := n -% step
-            vaTail := unsafe { Simd(u8).loadUnchecked(self.bytes, tail) }
-            vbTail := unsafe { Simd(u8).loadUnchecked(other.bytes, tail) }
-            return !(vaTail .!= vbTail).any()
-        }
-        if n >= 16 {
-            va := unsafe { u8x16.loadUnchecked(self.bytes, 0) }
-            vb := unsafe { u8x16.loadUnchecked(other.bytes, 0) }
-            if (va .!= vb).any() {
-                return false
-            }
-            tail := n -% 16
-            vaTail := unsafe { u8x16.loadUnchecked(self.bytes, tail) }
-            vbTail := unsafe { u8x16.loadUnchecked(other.bytes, tail) }
-            return !(vaTail .!= vbTail).any()
-        }
-        if n >= 8 {
-            tail := n -% 8
-            pa1 := unsafe { pa.add(tail) }
-            pb1 := unsafe { pb.add(tail) }
-            return #ir(%p0 = pa, %q0 = pb, %p1 = pa1, %q1 = pb1) -> bool {
-                %a0_8 = "llvm.load"(%p0) <{alignment = 1 : i64}> : (!llvm.ptr) -> i64
-                %b0_8 = "llvm.load"(%q0) <{alignment = 1 : i64}> : (!llvm.ptr) -> i64
-                %d0_8 = arith.xori %a0_8, %b0_8 : i64
-                %a1_8 = "llvm.load"(%p1) <{alignment = 1 : i64}> : (!llvm.ptr) -> i64
-                %b1_8 = "llvm.load"(%q1) <{alignment = 1 : i64}> : (!llvm.ptr) -> i64
-                %d1_8 = arith.xori %a1_8, %b1_8 : i64
-                %d_8 = arith.ori %d0_8, %d1_8 : i64
-                %z_8 = arith.constant 0 : i64
-                %eq_8 = arith.cmpi eq, %d_8, %z_8 : i64
-                scf.yield %eq_8 : i1
-            }
-        }
-        if n >= 4 {
-            tail := n -% 4
-            pa1 := unsafe { pa.add(tail) }
-            pb1 := unsafe { pb.add(tail) }
-            return #ir(%p0 = pa, %q0 = pb, %p1 = pa1, %q1 = pb1) -> bool {
-                %a0_4 = "llvm.load"(%p0) <{alignment = 1 : i64}> : (!llvm.ptr) -> i32
-                %b0_4 = "llvm.load"(%q0) <{alignment = 1 : i64}> : (!llvm.ptr) -> i32
-                %d0_4 = arith.xori %a0_4, %b0_4 : i32
-                %a1_4 = "llvm.load"(%p1) <{alignment = 1 : i64}> : (!llvm.ptr) -> i32
-                %b1_4 = "llvm.load"(%q1) <{alignment = 1 : i64}> : (!llvm.ptr) -> i32
-                %d1_4 = arith.xori %a1_4, %b1_4 : i32
-                %d_4 = arith.ori %d0_4, %d1_4 : i32
-                %z_4 = arith.constant 0 : i32
-                %eq_4 = arith.cmpi eq, %d_4, %z_4 : i32
-                scf.yield %eq_4 : i1
-            }
-        }
-        if n >= 2 {
-            tail := n -% 2
-            pa1 := unsafe { pa.add(tail) }
-            pb1 := unsafe { pb.add(tail) }
-            return #ir(%p0 = pa, %q0 = pb, %p1 = pa1, %q1 = pb1) -> bool {
-                %a0_2 = "llvm.load"(%p0) <{alignment = 1 : i64}> : (!llvm.ptr) -> i16
-                %b0_2 = "llvm.load"(%q0) <{alignment = 1 : i64}> : (!llvm.ptr) -> i16
-                %d0_2 = arith.xori %a0_2, %b0_2 : i16
-                %a1_2 = "llvm.load"(%p1) <{alignment = 1 : i64}> : (!llvm.ptr) -> i16
-                %b1_2 = "llvm.load"(%q1) <{alignment = 1 : i64}> : (!llvm.ptr) -> i16
-                %d1_2 = arith.xori %a1_2, %b1_2 : i16
-                %d_2 = arith.ori %d0_2, %d1_2 : i16
-                %z_2 = arith.constant 0 : i16
-                %eq_2 = arith.cmpi eq, %d_2, %z_2 : i16
-                scf.yield %eq_2 : i1
-            }
-        }
-        return unsafe { self.bytes.getUnchecked(0) } == unsafe { other.bytes.getUnchecked(0) }
-    }
+    eq :: fn(in self, other: in Self) -> bool = mem.eqBytes(self.bytes, other.bytes)
+}
+
+/// Lexicographical UTF-8 byte ordering for [`str`] (`<`, `<=`, `>`, `>=` come from [`core.cmp`]).
+extend str: PartialOrd {
+    /// Compares `self` and [`other`] lexicographically by UTF-8 byte sequence.
+    @inline
+    @pure
+    partialCmp :: fn(in self, other: in Self) -> Option(Ordering) = .some(mem.cmpBytes(self.bytes, other.bytes))
 }
 
 /// Constructs a [`str`] directly from immortal read-only literal bytes with zero copies.

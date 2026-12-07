@@ -6,6 +6,8 @@
 
 builtin :: use @compiler(builtin)
 use .base
+use .cmp.{ PartialEq, Eq, Ordering, PartialOrd }
+use .option.{ Option }
 use .reflection.{ alignOf }
 use.syntax .syntax
 
@@ -129,4 +131,103 @@ extend Ptr($T) {
             llvm.store %v, %p : T, !llvm.ptr
         }
     }
+
+    /// Reads a value of type `T` from `self` without requiring natural alignment (`alignment = 1`).
+    ///
+    /// > [!SAFETY]
+    /// > `self` must be valid for reads of `sizeOf(T)` bytes and point to an initialized value of `T`.
+    @inline
+    @unsafe
+    readUnaligned :: fn(self) -> T {
+        return #ir(!T = T, %p = self.raw) {
+            %v = "llvm.load"(%p) <{alignment = 1 : i64}> : (!llvm.ptr) -> T
+            scf.yield %v : T
+        }
+    }
+
+    /// Overwrites the memory pointed to by `self` with [`v`] without requiring natural alignment (`alignment = 1`).
+    ///
+    /// > [!SAFETY]
+    /// > `self` must be valid for writes of `sizeOf(T)` bytes.
+    @inline
+    @unsafe
+    writeUnaligned :: fn(self, v: T) {
+        #ir(!T = T, %p = self.raw, %v = v) -> () {
+            "llvm.store"(%v, %p) <{alignment = 1 : i64}> : (T, !llvm.ptr) -> ()
+        }
+    }
+
+    /// Moves this pointer backward by [`n`] elements of type `T`.
+    ///
+    /// > [!SAFETY]
+    /// > The resulting address must remain within (or one past the end of) the same
+    /// > allocated object as `self`.
+    @inline
+    @unsafe
+    sub :: fn(self, n: usize) -> Self {
+        neg := 0usize -% n
+        return #ir(!T = T, %p = self.raw, %off = neg) {
+            %q = llvm.getelementptr inbounds %p[%off] : (!llvm.ptr, index) -> !llvm.ptr, T
+            scf.yield %q : !llvm.ptr
+        }
+    }
+
+    /// Advances this pointer by [`n`] bytes regardless of `T`'s size.
+    ///
+    /// > [!SAFETY]
+    /// > The resulting address must remain within (or one past the end of) the same
+    /// > allocated object as `self`.
+    @inline
+    @unsafe
+    byteAdd :: fn(self, n: usize) -> Self {
+        return #ir(%p = self.raw) {
+            %q = llvm.getelementptr inbounds %p[%n] : (!llvm.ptr, index) -> !llvm.ptr, i8
+            scf.yield %q : !llvm.ptr
+        }
+    }
+
+    /// Moves this pointer backward by [`n`] bytes regardless of `T`'s size.
+    ///
+    /// > [!SAFETY]
+    /// > The resulting address must remain within (or one past the end of) the same
+    /// > allocated object as `self`.
+    @inline
+    @unsafe
+    byteSub :: fn(self, n: usize) -> Self {
+        neg := 0usize -% n
+        return #ir(%p = self.raw, %off = neg) {
+            %q = llvm.getelementptr inbounds %p[%off] : (!llvm.ptr, index) -> !llvm.ptr, i8
+            scf.yield %q : !llvm.ptr
+        }
+    }
+}
+
+/// Pointer address equality for [`Ptr`] (`==` and `!=` come from [`core.cmp`]).
+extend Ptr($T): PartialEq, Eq {
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool = self.addr() == other.addr()
+}
+
+/// Pointer address ordering for [`Ptr`] (`<`, `<=`, `>`, `>=` come from [`core.cmp`]).
+extend Ptr($T): PartialOrd {
+    @inline
+    partialCmp :: fn(in self, other: in Self) -> Option(Ordering) {
+        a := self.addr()
+        b := other.addr()
+        if a < b { return .some(.less) }
+        if a > b { return .some(.greater) }
+        return .some(.equal)
+    }
+
+    @inline(.always)
+    lt :: fn(in self, other: in Self) -> bool = self.addr() < other.addr()
+
+    @inline(.always)
+    le :: fn(in self, other: in Self) -> bool = self.addr() <= other.addr()
+
+    @inline(.always)
+    gt :: fn(in self, other: in Self) -> bool = self.addr() > other.addr()
+
+    @inline(.always)
+    ge :: fn(in self, other: in Self) -> bool = self.addr() >= other.addr()
 }

@@ -4992,14 +4992,66 @@ evalMemAndSlice :: fn() -> i64 {
     fBytes.fill(-5i8)
     if fBytes[0] != -5i8 || fBytes[2] != -5i8 { return -12 }
 
+    // 6. `Ptr` equality/ordering + `sub`, `byteAdd`, `byteSub`, `readUnaligned`, `writeUnaligned`
+    p0 := s.asPtr()
+    p2 := unsafe { p0.add(2) }
+    if !(p0 == p0 && p0 != p2 && p0 < p2 && p2 > p0) { return -13 }
+    if unsafe { p2.sub(2) != p0 } { return -14 }
+    if unsafe { p0.byteAdd(16).byteSub(16) != p0 } { return -15 }
+    unalignedArr: [8]u8 = [0, 0, 0, 0, 0, 0, 0, 0]
+    unalignedSl: Slice(u8) = unalignedArr
+    unsafe {
+        uPtr := unalignedSl.asPtr().byteAdd(1).cast(u32)
+        uPtr.writeUnaligned(0x12345678u32)
+        if uPtr.readUnaligned() != 0x12345678u32 { return -16 }
+    }
+
+    // 7. SIMD byte ops: `eqBytes`, `cmpBytes`, `findByte`, `rfindByte`, `countByte` + `str` ordering
+    longA := \"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!\" // 63 bytes (crosses 16/32B SIMD + tail)
+    longB := \"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!\"
+    longC := \"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ?\"
+    if !mem.eqBytes(longA.asBytes(), longB.asBytes()) || mem.eqBytes(longA.asBytes(), longC.asBytes()) { return -17 }
+    if !(mem.cmpBytes(longA.asBytes(), longB.asBytes()) is .equal) { return -18 }
+    if !(mem.cmpBytes(longA.asBytes(), longC.asBytes()) is .less) { return -19 }
+    if !(mem.cmpBytes(longC.asBytes(), longA.asBytes()) is .greater) { return -20 }
+    if !(\"abc\" < \"abd\" && \"ab\" < \"abc\" && \"abd\" > \"abc\" && \"abc\" <= \"abc\") { return -21 }
+
+    // `findByte`, `rfindByte`, `countByte` across short (<16B) and long (>32B) inputs
+    rep := \"ab_cd_ef_gh_ij_kl_mn_op_qr_st_uv_wx_yz_01_23_45_67_89_ab\" // 56 bytes
+    if !(mem.findByte(rep.asBytes(), 'a') is .some(0)) { return -22 }
+    if !(mem.rfindByte(rep.asBytes(), 'a') is .some(54)) { return -23 }
+    if !(mem.findByte(rep.asBytes(), 'z') is .some(37)) { return -24 }
+    if !(mem.rfindByte(rep.asBytes(), 'z') is .some(37)) { return -25 }
+    if !(mem.findByte(rep.asBytes(), '~') is .none && mem.rfindByte(rep.asBytes(), '~') is .none) { return -26 }
+    if mem.countByte(rep.asBytes(), '_') != 18usize || mem.countByte(rep.asBytes(), 'a') != 2usize { return -27 }
+    if !(\"hello\".findByte('l') is .some(2) && \"hello\".rfindByte('l') is .some(3)) { return -28 }
+    if \"banana\".countByte('a') != 3usize || \"\".countByte('a') != 0usize { return -29 }
+
+    // Short 2..15B big-endian word `cmpBytes` + borrow-free SWAR `findByte`/`rfindByte` (incl. `a` followed by `` ` `` = `a ^ 1`!)
+    if !(mem.cmpBytes(\"abcdefghij\".asBytes(), \"abcdefghik\".asBytes()) is .less) { return -30 }
+    if !(mem.cmpBytes(\"abcdefghik\".asBytes(), \"abcdefghij\".asBytes()) is .greater) { return -31 }
+    if !(mem.cmpBytes(\"abcd\".asBytes(), \"abce\".asBytes()) is .less && mem.cmpBytes(\"ab\".asBytes(), \"ac\".asBytes()) is .less) { return -32 }
+    if !(\"a`xxxxxxxx\".findByte('a') is .some(0) && \"a`xxxxxxxx\".rfindByte('a') is .some(0)) { return -33 }
+    if !(\"a`xx\".findByte('a') is .some(0) && \"a`xx\".rfindByte('a') is .some(0)) { return -34 }
+    if !(\"0123456789abcd\".rfindByte('c') is .some(12) && \"0123456789abcd\".findByte('c') is .some(12)) { return -35 }
+
+    // 140-byte inputs to exercise the 2x-unrolled scalable `Simd(u8)` loop even on 64B (vscale=4) vectors!
+    bigA := \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaXa\" // 140 bytes ('X' at 138)
+    bigB := \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaYa\" // 140 bytes ('Y' at 138)
+    if !mem.eqBytes(bigA.asBytes(), bigA.asBytes()) || mem.eqBytes(bigA.asBytes(), bigB.asBytes()) { return -36 }
+    if !(mem.cmpBytes(bigA.asBytes(), bigB.asBytes()) is .less && mem.cmpBytes(bigB.asBytes(), bigA.asBytes()) is .greater) { return -37 }
+    if !(mem.findByte(bigA.asBytes(), 'X') is .some(138) && mem.rfindByte(bigA.asBytes(), 'X') is .some(138)) { return -38 }
+    if mem.countByte(bigA.asBytes(), 'a') != 139usize || mem.countByte(bigA.asBytes(), 'X') != 1usize { return -39 }
+
     return s[0] + s[1] + s[2] + s[3] + s[4] + buf[3] + dstSl[3] // 15 + 3 + 40 = 58
 }
 
 CT_MEM :: evalMemAndSlice()
 
 main :: fn() -> i64 {
-    if CT_MEM != 58 { return 1 }
-    if evalMemAndSlice() != 58 { return 2 }
+    if CT_MEM != 58 { return CT_MEM }
+    rt := evalMemAndSlice()
+    if rt != 58 { return 1000 + rt }
     return 0
 }
 ";

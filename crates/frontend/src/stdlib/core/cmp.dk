@@ -73,18 +73,30 @@ PartialOrd :: trait($Rhs: type = Self): PartialEq(Rhs) {
     }
 }
 
-/// Less-than operator (`a < b`) dispatching to [`PartialOrd.lt`].
+/// Less-than operator (`a < b`) dispatching to [`PartialOrd`].
 @inline(.always)
-< :: fn.op(a: in $T where PartialOrd(T), b: in T) -> bool = a.lt(b)
+< :: fn.op(a: in $T where PartialOrd(T), b: in T) -> bool = a.partialCmp(b) is .some(.less)
 
-/// Less-than-or-equal operator (`a <= b`) dispatching to [`PartialOrd.le`].
+/// Less-than-or-equal operator (`a <= b`) dispatching to [`PartialOrd`].
 @inline(.always)
-<= :: fn.op(a: in $T where PartialOrd(T), b: in T) -> bool = a.le(b)
+<= :: fn.op(a: in $T where PartialOrd(T), b: in T) -> bool {
+    return match a.partialCmp(b) {
+        .some(.less) => true,
+        .some(.equal) => true,
+        _ => false,
+    }
+}
 
-/// Greater-than operator (`a > b`) dispatching to [`PartialOrd.gt`].
+/// Greater-than operator (`a > b`) dispatching to [`PartialOrd`].
 @inline(.always)
-> :: fn.op(a: in $T where PartialOrd(T), b: in T) -> bool = a.gt(b)
+> :: fn.op(a: in $T where PartialOrd(T), b: in T) -> bool = a.partialCmp(b) is .some(.greater)
 
-/// Greater-than-or-equal operator (`a >= b`) dispatching to [`PartialOrd.ge`].
+/// Greater-than-or-equal operator (`a >= b`) dispatching to [`PartialOrd`].
 @inline(.always)
->= :: fn.op(a: in $T where PartialOrd(T), b: in T) -> bool = a.ge(b)
+>= :: fn.op(a: in $T where PartialOrd(T), b: in T) -> bool {
+    return match a.partialCmp(b) {
+        .some(.greater) => true,
+        .some(.equal) => true,
+        _ => false,
+    }
+}
