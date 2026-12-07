@@ -455,8 +455,8 @@ pub enum Kind {
     IntBase(CoreId),
     /// `builtin.integer.holds(Self, x)`: runtime `bool` test of whether `x` is within `ty_node`'s range.
     IntHolds { ty_node: NodeId, val: CoreId },
-    /// Compile-time header field read from `T.Info.head().{size, alignLog2}` via `Sizer`.
-    TypeInfoField { ty_node: NodeId, field: IdentifierId },
+    /// Flat `T.Info.*` / `T.Info.flags.*` field read (folded statically via `TypeSummary`, or dispatched via host in VM).
+    TypeInfoField { ty_node: NodeId, ty_expr: Option<CoreId>, field: IdentifierId },
     Return(Option<CoreId>),
     /// Not reached (after an exhaustive `match`'s arms).
     Unreachable,

@@ -1258,8 +1258,8 @@ extend Box: Ordered {
     gt :: fn(self, other: Box) -> bool = self.v > other.v
 }
 maxOf :: fn(a: $T where Ordered(T), b: T) -> T = if a.gt(b) { a } else { b }
-addWithDefault :: fn(a: $T where Integer(T) && intSpec(T).signed = 5, b: T) -> T = a + b
-bitsOf :: fn($T: Integer) -> usize = intSpec(T).bits
+addWithDefault :: fn(a: $T where Integer(T) && T.Info.flags.signed = 5, b: T) -> T = a + b
+bitsOf :: fn($T: Integer) -> usize = T.Info.bits
 tagOf :: fn($T: Ordered) -> i32 = 1
 
 IntWrap :: struct($T: Integer) { val: T }
@@ -1281,8 +1281,8 @@ ok :: fn() -> i64 {
     // 3. Violating inline `where` or `$T: Integer` / `struct($T: Integer, $N: usize where N > 0)` is rejected.
     let violated = "\
 use core.base
-bitsOf :: fn($T: Integer) -> usize = intSpec(T).bits
-onlySigned :: fn(a: $T where Integer(T) && intSpec(T).signed) -> T = a
+bitsOf :: fn($T: Integer) -> usize = T.Info.bits
+onlySigned :: fn(a: $T where Integer(T) && T.Info.flags.signed) -> T = a
 IntWrap :: struct($T: Integer) { val: T }
 NonEmpty :: struct($T: type where Integer(T), $N: usize where N > 0) { count: usize }
 
@@ -1939,11 +1939,26 @@ fn pinned_marker_enforces_no_move_no_copy_and_transitive_pinning() {
     // 1. Valid usage: in-place construction, passing by `in` / `inout`, projections, borrowed `in` fields, and `Ptr(Pinned)`
     let ok = "\
 use core.base
-use core.reflection.{ RelPtr, RelSlice }
 use core.slice.{ Slice }
 use core.dyn.{ Dyn }
 use core.fmt.{ Writer }
 use core.ptr.{ Ptr }
+
+@repr(transparent)
+RelPtr :: struct($T: type) {
+    @private(file) off: i32,
+    @private(file) _pin: Pinned = .{},
+}
+extend RelPtr($T) {
+    @unsafe fromOffset :: fn(off: i32) -> Self = .{ off = off }
+    offset :: fn(self) -> i32 = self.off
+}
+
+RelSlice :: struct($T: type) {
+    @private(file) off: i32,
+    @private(file) len: u32,
+    @private(file) _pin: Pinned = .{},
+}
 
 Outer :: struct {
     tag: i64,
@@ -1994,7 +2009,15 @@ test :: fn(rs: in RelSlice(u8), bytes: Slice(u8)) -> i32 {
     // 2. Moving/copying existing `Pinned` places (direct or transitive) is rejected with E322
     let bad_moves = "\
 use core.base
-use core.reflection.{ RelPtr }
+
+@repr(transparent)
+RelPtr :: struct($T: type) {
+    @private(file) off: i32,
+    @private(file) _pin: Pinned = .{},
+}
+extend RelPtr($T) {
+    @unsafe fromOffset :: fn(off: i32) -> Self = .{ off = off }
+}
 
 Outer :: struct {
     rel: RelPtr(i32),
@@ -2025,7 +2048,18 @@ bad :: fn() {
     // 3. `@copy` on a type containing `Pinned` (directly or transitively) is rejected with E323
     let bad_copy = "\
 use core.base
-use core.reflection.{ RelPtr, RelSlice }
+
+@repr(transparent)
+RelPtr :: struct($T: type) {
+    off: i32,
+    _pin: Pinned = .{},
+}
+
+RelSlice :: struct($T: type) {
+    off: i32,
+    len: u32,
+    _pin: Pinned = .{},
+}
 
 @copy
 Direct :: struct {

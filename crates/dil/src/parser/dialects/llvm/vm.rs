@@ -140,7 +140,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
         "llvm.atomicrmw" => return atomic_rmw(frame, op).map(|()| Some(Flow::Next)),
         "llvm.cmpxchg" => return atomic_cas(frame, op).map(|()| Some(Flow::Next)),
         // a definition: its data went into the runtime when the source was added
-        "llvm.mlir.global" => return Ok(Some(Flow::Next)),
+        "llvm.mlir.global" | "llvm.intr.prefetch" => return Ok(Some(Flow::Next)),
         _ => return Ok(None),
     };
     frame.set(op, 0, value)?;

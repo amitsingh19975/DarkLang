@@ -121,7 +121,7 @@ pub fn lowered() -> &'static [&'static str] {
             "llvm.cond_br", "llvm.switch", "llvm.return", "llvm.call", "llvm.intr.abs", "llvm.intr.memcpy", "llvm.intr.memset", "llvm.intr.expect", "llvm.intr.lifetime.start",
             "llvm.intr.lifetime.end", "llvm.intr.ctlz", "llvm.intr.cttz", "llvm.intr.memcpy.inline", "llvm.intr.memset.inline", "llvm.intr.smulh", "llvm.intr.umulh",
             "llvm.intr.lrint", "llvm.intr.llrint", "llvm.intr.lround", "llvm.intr.llround", "llvm.intr.ucmp", "llvm.intr.scmp", "llvm.intr.fshl", "llvm.intr.fshr", "llvm.intr.trap",
-            "llvm.intr.debugtrap", "llvm.intr.ubsantrap", "llvm.intr.prefetch", "llvm.intr.annotation", "llvm.intr.dbg.declare", "llvm.intr.dbg.value", "llvm.intr.dbg.label",
+            "llvm.intr.debugtrap", "llvm.intr.ubsantrap", "llvm.intr.annotation", "llvm.intr.dbg.declare", "llvm.intr.dbg.value", "llvm.intr.dbg.label",
             "llvm.intr.experimental.noalias.scope.decl", "llvm.intr.arithmetic.fence",
         ]);
         names.extend(super::intrinsics::NAMES.iter().copied());
@@ -476,12 +476,24 @@ pub fn more_patterns(set: &mut PatternSet) {
     for name in ["llvm.intr.memset", "llvm.intr.memset.inline"] {
         set.on(name).named("llvm-to-core").run(|rw, op| {
             let [dst, value, len] = rw.operands::<3>(op)?;
+            let is_volatile = matches!(
+                rw.ctx().get_attr(rw.module().op(op).attrs),
+                Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, v)| {
+                    rw.module().get_string(*k) == "isVolatile"
+                        && matches!(rw.ctx().get_attr(*v), Some(AttrValue::Bool(true, _)))
+                })
+            );
             let i8t = rw.ctx().intern_type(Type::Integer(8));
             let ptr = rw.module().value(dst).ty;
             let elem = byte_attr(rw, i8t);
+            let vol = is_volatile.then(|| rw.ctx().intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID)));
             byte_loop(rw, op, len, |rw, block, iv| {
                 let to = at_end(rw, block, OpSpec::new("llvm.getelementptr").operands(&[dst, iv]).result(ptr).attr("elem_type", elem).attr("rawConstantIndices", crate::parser::dialects::llvm::build::dynamic_index(rw.ctx(), rw.module())));
-                rw.create_at_end(block, OpSpec::new("llvm.store").operands(&[value, to]));
+                let mut store = OpSpec::new("llvm.store").operands(&[value, to]);
+                if let Some(v) = vol {
+                    store = store.attr("volatile", v);
+                }
+                rw.create_at_end(block, store);
                 Some(())
             })?;
             rw.erase(op)
@@ -552,7 +564,7 @@ pub fn more_patterns(set: &mut PatternSet) {
         set.on(name).named("llvm-to-core").run(|rw, op| rw.replace_with(op, OpSpec::new("llvm.unreachable")));
     }
     for name in [
-        "llvm.intr.prefetch", "llvm.intr.annotation", "llvm.intr.dbg.declare", "llvm.intr.dbg.value", "llvm.intr.dbg.label", "llvm.intr.experimental.noalias.scope.decl",
+        "llvm.intr.annotation", "llvm.intr.dbg.declare", "llvm.intr.dbg.value", "llvm.intr.dbg.label", "llvm.intr.experimental.noalias.scope.decl",
     ] {
         set.on(name).named("llvm-to-core").run(|rw, op| {
             // what the op produces (an annotation gives its value back) is the value it was given

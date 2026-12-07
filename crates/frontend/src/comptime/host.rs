@@ -190,6 +190,42 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         })
     });
 
+    let _ = vm.add_host_function("__ct_type_info_field", |args| {
+        with_cx(|s, stages| {
+            let ty = arg_type(args, 0)?;
+            let tag = arg_int(args, 1)?;
+            match crate::types::layout::eval_type_info_field(s, stages, ty, tag) {
+                Ok(v) => Ok(Value::Int(v as i64)),
+                Err(SizeStop::Wait(key)) => {
+                    WAIT_KEY.with(|w| w.set(Some(key)));
+                    Err(WAIT_SENTINEL.to_owned())
+                }
+                Err(SizeStop::Unsized(crate::types::layout::Unsized::Scalable, _)) => Err(
+                    "compile-time size/align of a scalable SIMD type (use `V.byteSize()` at runtime or `Simd(T, .fixed(N))`)"
+                        .to_owned(),
+                ),
+                Err(_) => Err("layout of an unsized type".to_owned()),
+            }
+        })
+    });
+
+    let _ = vm.add_host_function("__ct_type_info_name", |args| {
+        with_cx(|s, stages| {
+            let ty = arg_type(args, 0)?;
+            let display = crate::types::display::name(s, ty);
+            let str_ty = s
+                .well_known
+                .default_string
+                .and_then(|e| s.entities.header(e))
+                .and_then(|h| match h {
+                    crate::types::header::Header::Constant(CtValue::Type(t)) => Some(*t),
+                    _ => None,
+                })
+                .ok_or("missing default str type")?;
+            super::run::write_value_for_host(s, stages, str_ty, &CtValue::Bytes(Arc::from(display.as_bytes())))
+        })
+    });
+
     let _ = vm.add_host_function("__ct_int_spec", |args| {
         with_cx(|s, _| {
             let ty = arg_type(args, 0)?;

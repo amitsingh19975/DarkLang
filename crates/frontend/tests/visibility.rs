@@ -251,25 +251,24 @@ use core.str.{ str }
 use core.ptr.{ Ptr }
 use core.dyn.{ Dyn }
 use core.array.{ FixedArray }
-use core.reflection.{ RelPtr, RelSlice }
 use core.iter.{ StepBy }
 use std.allocator.{ Align }
 use std.string.{ String }
+use std.vec.{ Vec }
 use std.any.{ Any }
 
 T :: trait { f :: fn(self) -> i64 }
 
-bad :: fn(xs: Slice(i64), s: str, a: Align, rp: in RelPtr(i32), rs: in RelSlice(u8), d: Dyn(T), arr: FixedArray(i64, 2), st: String, any: in Any) {
+bad :: fn(xs: Slice(i64), s: str, a: Align, v: in Vec(i64), d: Dyn(T), arr: FixedArray(i64, 2), st: String, any: in Any) {
     _ = xs.raw
     _ = Slice(i64).{ raw = xs.raw }
     _ = s.bytes
     _ = str.{ bytes = s.asBytes() }
     _ = a.log2
     _ = Align.{ log2 = 3 }
-    _ = rp.off
-    _ = RelPtr(i32).{ off = 0 }
-    _ = rs.off
-    _ = rs.len
+    _ = v.buf
+    _ = v.len
+    _ = v.alloc
     _ = d.data
     _ = d.vtable
     _ = arr.raw
@@ -283,8 +282,8 @@ bad :: fn(xs: Slice(i64), s: str, a: Align, rp: in RelPtr(i32), rs: in RelSlice(
 ";
     let report = check_packages(&[("app", &[("main.dk", bad)])]);
     assert!(
-        report.matches("E331").count() >= 18,
-        "expected >= 18 E331 errors locking down stdlib fields, got:\n{report}"
+        report.matches("E331").count() >= 17,
+        "expected >= 17 E331 errors locking down stdlib fields, got:\n{report}"
     );
 
     // 2. Public safe getters, checked constructors, `@unsafe` raw constructors, and unified `.len()` run end-to-end.
@@ -293,7 +292,6 @@ use core.base
 use core.slice.{ Slice }
 use core.str.{ str }
 use core.array.{ FixedArray }
-use core.reflection.{ RelPtr, RelSlice }
 use core.iter
 use std.allocator.{ Align }
 
@@ -326,11 +324,6 @@ main :: fn() -> i64 {
         .none => return 8,
     }
     if a4.bytes() != 4 { return 9 }
-
-    rp := unsafe { RelPtr(i32).fromOffset(24) }
-    if rp.isNull() || rp.offset() != 24 { return 10 }
-    rs := unsafe { RelSlice(u8).fromRaw(8, 4) }
-    if rs.isEmpty() || rs.offset() != 8 || rs.len() != 4 { return 11 }
 
     iterSum := arr.take(2).sum()
     return arr.len().to(i64) + s.len().to(i64) + checkSlice(10, 20, 30) + iterSum

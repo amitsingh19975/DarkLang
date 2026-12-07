@@ -1654,6 +1654,566 @@ impl<'a> Sizer<'a> {
             _ => ScalarHints::default(),
         }
     }
+
+    /// Returns `true` iff `ty` contains zero uninitialized padding bytes (every byte of `sizeOf(ty)`
+    /// belongs to a live, initialized field/element).
+    pub fn no_padding(&self, ty: TypeId) -> Result<bool, SizeStop> {
+        if self.depth.get() > 64 {
+            return Ok(false);
+        }
+        self.depth.set(self.depth.get() + 1);
+        let out = self.no_padding_inner(ty);
+        self.depth.set(self.depth.get() - 1);
+        out
+    }
+
+    fn no_padding_inner(&self, ty: TypeId) -> Result<bool, SizeStop> {
+        let total = self.type_layout(ty)?.size;
+        match self.s.types.get(ty).clone() {
+            Type::Int { bits, lanes, scalable: false, .. } => {
+                let total_bits = u64::from(bits).saturating_mul(u64::from(lanes));
+                Ok(bits % 8 == 0 && total_bits == total.saturating_mul(8))
+            }
+            Type::Index { .. }
+            | Type::Float { scalable: false, .. }
+            | Type::Ptr { .. }
+            | Type::MemRef { .. }
+            | Type::Fn { .. }
+            | Type::Unit
+            | Type::Never => Ok(true),
+            Type::Mask { lanes: 1, scalable: false } => Ok(true),
+            Type::Within { base, .. } => self.no_padding(base),
+            Type::Array { elem, len: CtValue::Int(n) } if n >= 0 => {
+                let n = n as u64;
+                if n == 0 {
+                    return Ok(true);
+                }
+                if !self.no_padding(elem)? {
+                    return Ok(false);
+                }
+                let elem_sz = self.type_layout(elem)?.size;
+                Ok(elem_sz.checked_mul(n) == Some(total))
+            }
+            Type::Tuple { elems, .. } => {
+                let mut sum = 0u64;
+                for &e in elems.iter() {
+                    if !self.no_padding(e)? {
+                        return Ok(false);
+                    }
+                    sum = sum.saturating_add(self.type_layout(e)?.size);
+                }
+                Ok(sum == total)
+            }
+            Type::Nominal { entity, args } => {
+                let kind = self.s.entities.get(entity).kind;
+                let header = self.header_eager(entity)?;
+                let c = &self.s.common;
+                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, &args);
+                match (kind, header) {
+                    (EntityKind::Struct, Header::Record(h)) => {
+                        if (!h.params.is_empty() && args.is_empty())
+                            || h.variant == Some(c.comptime)
+                            || h.variant == Some(c.opaque)
+                        {
+                            return Ok(false);
+                        }
+                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
+                            Ok(f) => f,
+                            Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                            Err(_) => return Ok(false),
+                        };
+                        let mut sum = 0u64;
+                        for f in resolved.iter().filter(|f| !f.compile_time) {
+                            let fty = sub(f.ty);
+                            if f.mode != crate::types::header::Mode::Default {
+                                sum = sum.saturating_add(u64::from(self.rules.pointer_width / 8));
+                                continue;
+                            }
+                            if !self.no_padding(fty)? {
+                                return Ok(false);
+                            }
+                            sum = sum.saturating_add(self.type_layout(fty)?.size);
+                        }
+                        Ok(sum == total)
+                    }
+                    (EntityKind::Union, Header::Record(h)) => {
+                        if (!h.params.is_empty() && args.is_empty())
+                            || h.variant == Some(c.comptime)
+                            || h.variant == Some(c.opaque)
+                        {
+                            return Ok(false);
+                        }
+                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
+                            Ok(f) => f,
+                            Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                            Err(_) => return Ok(false),
+                        };
+                        let mut any = false;
+                        for f in resolved.iter().filter(|f| !f.compile_time) {
+                            any = true;
+                            let fty = sub(f.ty);
+                            if !self.no_padding(fty)? || self.type_layout(fty)?.size != total {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(any)
+                    }
+                    (EntityKind::Enum, Header::Enum(_)) => match self.enum_layout(entity, &args)? {
+                        EnumLayout::Empty { .. } => Ok(true),
+                        EnumLayout::UnitTag { tag_bits, .. } => {
+                            Ok(tag_bits % 8 == 0 && u64::from(tag_bits) == total.saturating_mul(8))
+                        }
+                        EnumLayout::SingleVariant { payload_tys, .. } => {
+                            let mut sum = 0u64;
+                            for &p in &payload_tys {
+                                if !self.no_padding(p)? {
+                                    return Ok(false);
+                                }
+                                sum = sum.saturating_add(self.type_layout(p)?.size);
+                            }
+                            Ok(sum == total)
+                        }
+                        _ => Ok(false),
+                    },
+                    _ => Ok(false),
+                }
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Returns `true` iff every arbitrary byte sequence of length `sizeOf(ty)` represents a valid
+    /// value of `ty` (no invalid niches/discriminants, no pointers, no padding, not pinned).
+    pub fn all_bits_valid(&self, ty: TypeId) -> Result<bool, SizeStop> {
+        if self.depth.get() > 64 {
+            return Ok(false);
+        }
+        self.depth.set(self.depth.get() + 1);
+        let out = self.all_bits_valid_inner(ty);
+        self.depth.set(self.depth.get() - 1);
+        out
+    }
+
+    fn all_bits_valid_inner(&self, ty: TypeId) -> Result<bool, SizeStop> {
+        let total = self.type_layout(ty)?.size;
+        match self.s.types.get(ty).clone() {
+            Type::Int { bits, lanes, scalable: false, .. } => {
+                let total_bits = u64::from(bits).saturating_mul(u64::from(lanes));
+                Ok(bits % 8 == 0 && total_bits == total.saturating_mul(8))
+            }
+            Type::Index { .. } | Type::Float { scalable: false, .. } | Type::Unit => Ok(true),
+            Type::Mask { .. }
+            | Type::Within { .. }
+            | Type::Ptr { .. }
+            | Type::MemRef { .. }
+            | Type::Fn { .. }
+            | Type::Never => Ok(false),
+            Type::Array { elem, len: CtValue::Int(n) } if n >= 0 => {
+                let n = n as u64;
+                if n == 0 {
+                    return Ok(true);
+                }
+                if !self.all_bits_valid(elem)? {
+                    return Ok(false);
+                }
+                let elem_sz = self.type_layout(elem)?.size;
+                Ok(elem_sz.checked_mul(n) == Some(total))
+            }
+            Type::Tuple { elems, .. } => {
+                let mut sum = 0u64;
+                for &e in elems.iter() {
+                    if !self.all_bits_valid(e)? {
+                        return Ok(false);
+                    }
+                    sum = sum.saturating_add(self.type_layout(e)?.size);
+                }
+                Ok(sum == total)
+            }
+            Type::Nominal { entity, args } => {
+                if Some(entity) == self.s.well_known.pinned
+                    || crate::types::header::is_pinned(self.s, ty)
+                {
+                    return Ok(false);
+                }
+                let kind = self.s.entities.get(entity).kind;
+                let header = self.header_eager(entity)?;
+                let c = &self.s.common;
+                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, &args);
+                match (kind, header) {
+                    (EntityKind::Struct, Header::Record(h)) => {
+                        if (!h.params.is_empty() && args.is_empty())
+                            || h.variant == Some(c.comptime)
+                            || h.variant == Some(c.opaque)
+                        {
+                            return Ok(false);
+                        }
+                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
+                            Ok(f) => f,
+                            Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                            Err(_) => return Ok(false),
+                        };
+                        let mut sum = 0u64;
+                        for f in resolved.iter().filter(|f| !f.compile_time) {
+                            if f.mode != crate::types::header::Mode::Default {
+                                return Ok(false);
+                            }
+                            let fty = sub(f.ty);
+                            if !self.all_bits_valid(fty)? {
+                                return Ok(false);
+                            }
+                            sum = sum.saturating_add(self.type_layout(fty)?.size);
+                        }
+                        Ok(sum == total)
+                    }
+                    (EntityKind::Union, Header::Record(h)) => {
+                        if (!h.params.is_empty() && args.is_empty())
+                            || h.variant == Some(c.comptime)
+                            || h.variant == Some(c.opaque)
+                        {
+                            return Ok(false);
+                        }
+                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
+                            Ok(f) => f,
+                            Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                            Err(_) => return Ok(false),
+                        };
+                        let mut any = false;
+                        for f in resolved.iter().filter(|f| !f.compile_time) {
+                            any = true;
+                            if f.mode != crate::types::header::Mode::Default {
+                                return Ok(false);
+                            }
+                            let fty = sub(f.ty);
+                            if !self.all_bits_valid(fty)? || self.type_layout(fty)?.size != total {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(any)
+                    }
+                    (EntityKind::Enum, Header::Enum(h)) => match self.enum_layout(entity, &args)? {
+                        EnumLayout::Empty { .. } => Ok(true),
+                        EnumLayout::UnitTag { tag_bits, .. } => {
+                            if tag_bits % 8 != 0 || u64::from(tag_bits) != total.saturating_mul(8) {
+                                return Ok(false);
+                            }
+                            if h.repr.contains(&c.open) {
+                                return Ok(true);
+                            }
+                            let full = if tag_bits >= 128 { u128::MAX } else { 1u128 << tag_bits };
+                            let mut vals = enum_tag_values_unsigned(h, tag_bits);
+                            vals.sort_unstable();
+                            vals.dedup();
+                            Ok((vals.len() as u128) == full)
+                        }
+                        EnumLayout::SingleVariant { payload_tys, .. } => {
+                            let mut sum = 0u64;
+                            for &p in &payload_tys {
+                                if !self.all_bits_valid(p)? {
+                                    return Ok(false);
+                                }
+                                sum = sum.saturating_add(self.type_layout(p)?.size);
+                            }
+                            Ok(sum == total)
+                        }
+                        _ => Ok(false),
+                    },
+                    _ => Ok(false),
+                }
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Returns `true` iff the all-zero byte pattern (`0u8` repeated `sizeOf(ty)` times) is a valid
+    /// value of `ty`.
+    pub fn zero_valid(&self, ty: TypeId) -> Result<bool, SizeStop> {
+        if self.depth.get() > 64 {
+            return Ok(false);
+        }
+        self.depth.set(self.depth.get() + 1);
+        let out = self.zero_valid_inner(ty);
+        self.depth.set(self.depth.get() - 1);
+        out
+    }
+
+    fn zero_valid_inner(&self, ty: TypeId) -> Result<bool, SizeStop> {
+        match self.s.types.get(ty).clone() {
+            Type::Int { scalable: false, .. }
+            | Type::Index { .. }
+            | Type::Float { scalable: false, .. }
+            | Type::Mask { scalable: false, .. }
+            | Type::Unit => Ok(true),
+            Type::Within { base, lo: CtValue::Int(lo), hi: CtValue::Int(hi) } => {
+                Ok(lo <= 0 && 0 <= hi && self.zero_valid(base)?)
+            }
+            Type::Ptr { .. } | Type::MemRef { .. } | Type::Fn { .. } | Type::Never => Ok(false),
+            Type::Array { elem, len: CtValue::Int(n) } if n >= 0 => {
+                Ok(n == 0 || self.zero_valid(elem)?)
+            }
+            Type::Tuple { elems, .. } => {
+                for &e in elems.iter() {
+                    if !self.zero_valid(e)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            Type::Nominal { entity, args } => {
+                if Some(entity) == self.s.well_known.pinned
+                    || crate::types::header::is_pinned(self.s, ty)
+                {
+                    return Ok(false);
+                }
+                let kind = self.s.entities.get(entity).kind;
+                let header = self.header_eager(entity)?;
+                let c = &self.s.common;
+                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, &args);
+                match (kind, header) {
+                    (EntityKind::Struct, Header::Record(h)) => {
+                        if (!h.params.is_empty() && args.is_empty())
+                            || h.variant == Some(c.comptime)
+                            || h.variant == Some(c.opaque)
+                        {
+                            return Ok(false);
+                        }
+                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
+                            Ok(f) => f,
+                            Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                            Err(_) => return Ok(false),
+                        };
+                        for f in resolved.iter().filter(|f| !f.compile_time) {
+                            if f.mode != crate::types::header::Mode::Default {
+                                return Ok(false);
+                            }
+                            if !self.zero_valid(sub(f.ty))? {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(true)
+                    }
+                    (EntityKind::Union, Header::Record(h)) => {
+                        if (!h.params.is_empty() && args.is_empty())
+                            || h.variant == Some(c.comptime)
+                            || h.variant == Some(c.opaque)
+                        {
+                            return Ok(false);
+                        }
+                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
+                            Ok(f) => f,
+                            Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                            Err(_) => return Ok(false),
+                        };
+                        for f in resolved.iter().filter(|f| !f.compile_time) {
+                            if f.mode == crate::types::header::Mode::Default && self.zero_valid(sub(f.ty))? {
+                                return Ok(true);
+                            }
+                        }
+                        Ok(false)
+                    }
+                    (EntityKind::Enum, Header::Enum(h)) => match self.enum_layout(entity, &args)? {
+                        EnumLayout::Empty { .. } => Ok(true),
+                        EnumLayout::SingleVariant { payload_tys, .. } => {
+                            for &p in &payload_tys {
+                                if !self.zero_valid(p)? {
+                                    return Ok(false);
+                                }
+                            }
+                            Ok(true)
+                        }
+                        EnumLayout::UnitTag { tag_bits, .. } => {
+                            if h.repr.contains(&c.open) {
+                                return Ok(true);
+                            }
+                            Ok(enum_tag_values_unsigned(h, tag_bits).contains(&0))
+                        }
+                        EnumLayout::Niche { unit_niches, payload_tys, .. } => {
+                            if unit_niches.iter().any(|&(_, pat)| pat == 0) {
+                                return Ok(true);
+                            }
+                            for &p in &payload_tys {
+                                if !self.zero_valid(p)? {
+                                    return Ok(false);
+                                }
+                            }
+                            Ok(true)
+                        }
+                        EnumLayout::SingleDataTagged { tag_bits, data_variant, payload_tys, .. } => {
+                            let tags = enum_tag_values_unsigned(h, tag_bits);
+                            for (vi, &tv) in tags.iter().enumerate() {
+                                if tv == 0 {
+                                    if vi as u32 == data_variant {
+                                        for &p in &payload_tys {
+                                            if !self.zero_valid(p)? {
+                                                return Ok(false);
+                                            }
+                                        }
+                                    }
+                                    return Ok(true);
+                                }
+                            }
+                            Ok(false)
+                        }
+                        EnumLayout::Tagged { tag_bits, .. } | EnumLayout::TaggedFlat { tag_bits, .. } => {
+                            let tags = enum_tag_values_unsigned(h, tag_bits);
+                            for (vi, &tv) in tags.iter().enumerate() {
+                                if tv == 0 {
+                                    for &p in &h.variants[vi].payload {
+                                        if !self.zero_valid(sub(p))? {
+                                            return Ok(false);
+                                        }
+                                    }
+                                    return Ok(true);
+                                }
+                            }
+                            Ok(false)
+                        }
+                    },
+                    _ => Ok(false),
+                }
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Returns `true` iff `ty` (or any owned field/element/variant payload transitively) has a
+    /// `@drop` destructor.
+    pub fn needs_drop(&self, ty: TypeId) -> Result<bool, SizeStop> {
+        let mut seen = SmallVec::<[EntityId; 8]>::new();
+        self.needs_drop_inner(ty, &mut seen)
+    }
+
+    fn needs_drop_inner(&self, ty: TypeId, seen: &mut SmallVec<[EntityId; 8]>) -> Result<bool, SizeStop> {
+        match self.s.types.get(ty).clone() {
+            Type::Int { .. }
+            | Type::Index { .. }
+            | Type::Float { .. }
+            | Type::Within { .. }
+            | Type::Mask { .. }
+            | Type::Ptr { .. }
+            | Type::MemRef { .. }
+            | Type::Fn { .. }
+            | Type::Unit
+            | Type::Never
+            | Type::Error
+            | Type::Type => Ok(false),
+            Type::Array { elem, len: CtValue::Int(n) } => {
+                if n <= 0 {
+                    return Ok(false);
+                }
+                self.needs_drop_inner(elem, seen)
+            }
+            Type::Tuple { elems, .. } => {
+                for &e in elems.iter() {
+                    if self.needs_drop_inner(e, seen)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            Type::Nominal { entity, args } => {
+                if Some(entity) == self.s.well_known.ptr
+                    || Some(entity) == self.s.well_known.slice
+                    || Some(entity) == self.s.well_known.default_string
+                    || Some(entity) == self.s.well_known.key_path
+                    || Some(entity) == self.s.well_known.field_path
+                    || Some(entity) == self.s.well_known.case_path
+                {
+                    return Ok(false);
+                }
+                if seen.contains(&entity) {
+                    return Ok(false);
+                }
+                if self.entity_has_drop(entity)? {
+                    return Ok(true);
+                }
+                seen.push(entity);
+                let kind = self.s.entities.get(entity).kind;
+                let header = self.header_eager(entity)?;
+                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, &args);
+                let res = match (kind, header) {
+                    (EntityKind::Struct, Header::Record(h)) => {
+                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
+                            Ok(f) => f,
+                            Err(crate::comptime::fold::Stop::Wait(k)) => {
+                                seen.pop();
+                                return Err(SizeStop::Wait(k));
+                            }
+                            Err(_) => {
+                                seen.pop();
+                                return Ok(false);
+                            }
+                        };
+                        let mut any = false;
+                        for f in resolved.iter().filter(|f| !f.compile_time) {
+                            if f.mode != crate::types::header::Mode::Default {
+                                continue;
+                            }
+                            if self.needs_drop_inner(sub(f.ty), seen)? {
+                                any = true;
+                                break;
+                            }
+                        }
+                        Ok(any)
+                    }
+                    (EntityKind::Enum, Header::Enum(h)) => {
+                        let mut any = false;
+                        'variants: for v in &h.variants {
+                            for &p in &v.payload {
+                                if self.needs_drop_inner(sub(p), seen)? {
+                                    any = true;
+                                    break 'variants;
+                                }
+                            }
+                        }
+                        Ok(any)
+                    }
+                    _ => Ok(false),
+                };
+                seen.pop();
+                res
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn entity_has_drop(&self, entity: EntityId) -> Result<bool, SizeStop> {
+        let file = self.s.entities.get(entity).file;
+        let Some(scope) = self.s.sources.get(file).scope.get() else {
+            return Ok(false);
+        };
+        for (ext, members) in scope.extensions() {
+            let has_drop_member = members.iter().any(|&(_, e)| {
+                let ent = self.s.entities.get(e);
+                let tree = self.s.sources.tree(ent.file);
+                tree.attr(self.s.sources.lexed(ent.file), tree.child(ent.node, 0), self.s.common.drop)
+                    .is_some()
+            });
+            if !has_drop_member {
+                continue;
+            }
+            let Header::Extension { target, .. } = self.header_eager(*ext)? else {
+                continue;
+            };
+            if matches!(self.s.types.get(*target), Type::Nominal { entity: te, .. } if *te == entity) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn header_eager(&self, e: EntityId) -> Result<&'a Header, SizeStop> {
+        match self.s.entities.header(e) {
+            Some(h) => Ok(h),
+            None => {
+                let key = self.stages.key(UnitId::Entity(e), EntityStage::Header);
+                Err(if self.stages.failed(key) {
+                    SizeStop::Unsized(Unsized::Error, None)
+                } else {
+                    SizeStop::Wait(key)
+                })
+            }
+        }
+    }
 }
 
 /// LLVM scalar parameter/return metadata derived from a frontend type's layout and niches.
@@ -1727,4 +2287,368 @@ fn largest_unused_gap(used: &[u128], bits: u32) -> Option<(u128, u128)> {
         best_start = last.wrapping_add(1) & mask;
     }
     (best_len > 0).then_some((best_start, best_len))
+}
+
+/// Discriminant tags matching `core.reflection.TypeKind` in exact declaration order.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeKindTag {
+    Unit = 0,
+    Never = 1,
+    Int = 2,
+    Float = 3,
+    Mask = 4,
+    Pointer = 5,
+    Slice = 6,
+    Array = 7,
+    Tuple = 8,
+    Record = 9,
+    Union = 10,
+    Variants = 11,
+    Function = 12,
+    Dyn = 13,
+    KeyPath = 14,
+    Opaque = 15,
+}
+
+bitflags::bitflags! {
+    /// Packed bitflags matching `core.reflection.TypeFlags`.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct TypeFlags: u16 {
+        const COPY           = 1 << 0;
+        const NEEDS_DROP     = 1 << 1;
+        const ZERO_VALID     = 1 << 2;
+        const NO_PADDING     = 1 << 3;
+        const ALL_BITS_VALID = 1 << 4;
+        const SIZED          = 1 << 5;
+        const PINNED         = 1 << 6;
+        const SIGNED         = 1 << 7;
+        const SCALABLE       = 1 << 8;
+        const IS_PACKED      = 1 << 9;
+        const IS_TRANSPARENT = 1 << 10;
+        const COMPTIME_ONLY  = 1 << 11;
+    }
+}
+
+/// Lightweight, O(1)-extractable primitive metadata for `ty` (needs no `Stages` / `Sizer` and works
+/// during early bootstrap and on scalable SIMD vectors).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TypePrimInfo {
+    pub kind: TypeKindTag,
+    /// `FloatFormat` variant index (`0=f16, 1=bf16, 2=f32, 3=f64, 4=f128`; `0` for non-floats).
+    pub format: u8,
+    pub bits: u32,
+    pub lanes: u32,
+    pub signed: bool,
+    pub scalable: bool,
+}
+
+/// Extracts primitive `TypeInfo` fields (`kind`, `bits`, `lanes`, `format`, `signed`, `scalable`)
+/// directly from `s.types.get(ty)` without invoking `Sizer` or waiting on record headers.
+pub fn type_prim_info(s: &Session, ty: TypeId) -> TypePrimInfo {
+    let ptr_bits = s.rules.pointer_width;
+    let empty = |kind: TypeKindTag| TypePrimInfo {
+        kind,
+        format: 0,
+        bits: 0,
+        lanes: 0,
+        signed: false,
+        scalable: false,
+    };
+    match s.types.get(ty).clone() {
+        Type::Unit => empty(TypeKindTag::Unit),
+        Type::Never => empty(TypeKindTag::Never),
+        Type::Int { bits, lanes, signed, scalable } => TypePrimInfo {
+            kind: TypeKindTag::Int,
+            format: 0,
+            bits: u32::from(bits),
+            lanes,
+            signed,
+            scalable,
+        },
+        Type::Index { signed } => TypePrimInfo {
+            kind: TypeKindTag::Int,
+            format: 0,
+            bits: ptr_bits,
+            lanes: 1,
+            signed,
+            scalable: false,
+        },
+        Type::Within { base, .. } => type_prim_info(s, base),
+        Type::Float { format, lanes, scalable } => {
+            let (fmt_idx, bits) = match format {
+                FloatFormat::F16 => (0, 16),
+                FloatFormat::BF16 => (1, 16),
+                FloatFormat::F32 => (2, 32),
+                FloatFormat::F64 => (3, 64),
+                FloatFormat::F128 => (4, 128),
+            };
+            TypePrimInfo {
+                kind: TypeKindTag::Float,
+                format: fmt_idx,
+                bits,
+                lanes,
+                signed: true,
+                scalable,
+            }
+        }
+        Type::Mask { lanes, scalable } => TypePrimInfo {
+            kind: TypeKindTag::Mask,
+            format: 0,
+            bits: 1,
+            lanes,
+            signed: false,
+            scalable,
+        },
+        Type::Ptr { .. } => empty(TypeKindTag::Pointer),
+        Type::MemRef { .. } => empty(TypeKindTag::Slice),
+        Type::Array { .. } => empty(TypeKindTag::Array),
+        Type::Tuple { .. } => empty(TypeKindTag::Tuple),
+        Type::Fn { .. } => empty(TypeKindTag::Function),
+        Type::Nominal { entity, .. } => {
+            let wk = &s.well_known;
+            let kind = if Some(entity) == wk.ptr {
+                TypeKindTag::Pointer
+            } else if Some(entity) == wk.slice {
+                TypeKindTag::Slice
+            } else if Some(entity) == wk.fixed_array {
+                TypeKindTag::Array
+            } else if Some(entity) == wk.dyn_ty {
+                TypeKindTag::Dyn
+            } else if Some(entity) == wk.key_path
+                || Some(entity) == wk.field_path
+                || Some(entity) == wk.case_path
+            {
+                TypeKindTag::KeyPath
+            } else {
+                match s.entities.get(entity).kind {
+                    EntityKind::Struct => {
+                        if matches!(
+                            s.entities.header(entity),
+                            Some(Header::Record(h)) if h.variant == Some(s.common.opaque)
+                        ) {
+                            TypeKindTag::Opaque
+                        } else {
+                            TypeKindTag::Record
+                        }
+                    }
+                    EntityKind::Union => TypeKindTag::Union,
+                    EntityKind::Enum => TypeKindTag::Variants,
+                    _ => TypeKindTag::Opaque,
+                }
+            };
+            empty(kind)
+        }
+        _ => empty(TypeKindTag::Opaque),
+    }
+}
+
+/// Cached hot `TypeInfo` summary for a concrete `TypeId`, computed at most once per session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TypeSummary {
+    pub size: u64,
+    pub align_log2: u8,
+    pub kind: TypeKindTag,
+    pub format: u8,
+    pub bits: u32,
+    pub lanes: u32,
+    pub flags: TypeFlags,
+    pub id: u64,
+}
+
+/// Thread-safe per-`TypeId` cache of [`TypeSummary`] stored on [`Session`].
+#[derive(Default)]
+pub struct TypeSummaryCache {
+    map: dark_lang_adt::map::ConcurrentMap<TypeId, TypeSummary>,
+}
+
+impl TypeSummaryCache {
+    #[inline]
+    pub fn get(&self, ty: TypeId) -> Option<TypeSummary> {
+        self.map.get(&ty).map(|r| *r)
+    }
+
+    #[inline]
+    pub fn insert(&self, ty: TypeId, summary: TypeSummary) {
+        self.map.insert(ty, summary);
+    }
+}
+
+/// Stable 64-bit FNV-1a structural hash of a canonical type display string.
+fn type_id_hash(s: &Session, ty: TypeId) -> u64 {
+    let name = crate::types::display::name(s, ty);
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// Computes (or returns the cached) [`TypeSummary`] for concrete type `ty`.
+pub fn type_summary(s: &Session, stages: &Stages, ty: TypeId) -> Result<TypeSummary, SizeStop> {
+    if let Some(hit) = s.type_summaries.get(ty) {
+        return Ok(hit);
+    }
+    let prim = type_prim_info(s, ty);
+    let sizer = Sizer::eager(s, stages);
+
+    let mut flags = TypeFlags::empty();
+    flags.set(TypeFlags::SIGNED, prim.signed);
+    flags.set(TypeFlags::SCALABLE, prim.scalable);
+
+    let (size, align_log2, sized) = match sizer.type_layout(ty) {
+        Ok(l) => (l.size, l.align.max(1).trailing_zeros() as u8, true),
+        Err(SizeStop::Wait(k)) => return Err(SizeStop::Wait(k)),
+        Err(SizeStop::Unsized(Unsized::Scalable, _)) => (0, 0, false),
+        Err(SizeStop::Unsized(_, _)) => (0, 0, false),
+    };
+    flags.set(TypeFlags::SIZED, sized);
+    flags.set(TypeFlags::COPY, crate::types::header::is_copy(s, ty));
+    flags.set(TypeFlags::PINNED, crate::types::header::is_pinned(s, ty));
+    flags.set(TypeFlags::NEEDS_DROP, sizer.needs_drop(ty)?);
+    if sized {
+        flags.set(TypeFlags::ZERO_VALID, sizer.zero_valid(ty)?);
+        flags.set(TypeFlags::NO_PADDING, sizer.no_padding(ty)?);
+        flags.set(TypeFlags::ALL_BITS_VALID, sizer.all_bits_valid(ty)?);
+    }
+    if let Type::Nominal { entity, .. } = *s.types.get(ty) {
+        let c = &s.common;
+        if let Some(Header::Record(h)) = s.entities.header(entity) {
+            flags.set(TypeFlags::IS_PACKED, h.repr.contains(&c.packed));
+            flags.set(TypeFlags::IS_TRANSPARENT, h.repr.contains(&c.transparent));
+            flags.set(TypeFlags::COMPTIME_ONLY, h.variant == Some(c.comptime));
+        }
+    } else if matches!(s.types.get(ty), Type::Type) {
+        flags.insert(TypeFlags::COMPTIME_ONLY);
+    }
+
+    let summary = TypeSummary {
+        size,
+        align_log2,
+        kind: prim.kind,
+        format: prim.format,
+        bits: prim.bits,
+        lanes: prim.lanes,
+        flags,
+        id: type_id_hash(s, ty),
+    };
+    s.type_summaries.insert(ty, summary);
+    Ok(summary)
+}
+
+/// Discriminant tags for `TypeInfo` scalar/flag fields shared between static lowering and VM host dispatch.
+pub mod type_info_field {
+    pub const SIZE: i64 = 0;
+    pub const ALIGN: i64 = 1;
+    pub const BITS: i64 = 2;
+    pub const LANES: i64 = 3;
+    pub const ID: i64 = 4;
+    pub const KIND: i64 = 5;
+    pub const FORMAT: i64 = 6;
+    pub const COPY: i64 = 7;
+    pub const NEEDS_DROP: i64 = 8;
+    pub const ZERO_VALID: i64 = 9;
+    pub const NO_PADDING: i64 = 10;
+    pub const ALL_BITS_VALID: i64 = 11;
+    pub const SIZED: i64 = 12;
+    pub const PINNED: i64 = 13;
+    pub const SIGNED: i64 = 14;
+    pub const SCALABLE: i64 = 15;
+    pub const IS_PACKED: i64 = 16;
+    pub const IS_TRANSPARENT: i64 = 17;
+    pub const COMPTIME_ONLY: i64 = 18;
+}
+
+/// Maps a `TypeInfo` / `TypeFlags` field identifier to its [`type_info_field`] tag.
+pub fn type_info_field_tag(c: &crate::ids::CommonIds, field: IdentifierId) -> Option<i64> {
+    use type_info_field as f;
+    Some(if field == c.size {
+        f::SIZE
+    } else if field == c.align {
+        f::ALIGN
+    } else if field == c.bits {
+        f::BITS
+    } else if field == c.lanes {
+        f::LANES
+    } else if field == c.id {
+        f::ID
+    } else if field == c.kind {
+        f::KIND
+    } else if field == c.format {
+        f::FORMAT
+    } else if field == c.copy {
+        f::COPY
+    } else if field == c.needs_drop {
+        f::NEEDS_DROP
+    } else if field == c.zero_valid {
+        f::ZERO_VALID
+    } else if field == c.no_padding {
+        f::NO_PADDING
+    } else if field == c.all_bits_valid {
+        f::ALL_BITS_VALID
+    } else if field == c.sized {
+        f::SIZED
+    } else if field == c.pinned {
+        f::PINNED
+    } else if field == c.signed {
+        f::SIGNED
+    } else if field == c.scalable {
+        f::SCALABLE
+    } else if field == c.is_packed {
+        f::IS_PACKED
+    } else if field == c.is_transparent {
+        f::IS_TRANSPARENT
+    } else if field == c.comptime_only {
+        f::COMPTIME_ONLY
+    } else {
+        return None;
+    })
+}
+
+/// Evaluates a scalar/flag `TypeInfo` field for concrete type `ty` (fast path for primitives, cached `TypeSummary` otherwise).
+pub fn eval_type_info_field(
+    s: &Session,
+    stages: &Stages,
+    ty: TypeId,
+    tag: i64,
+) -> Result<i128, SizeStop> {
+    use type_info_field as f;
+    match tag {
+        f::BITS | f::LANES | f::KIND | f::FORMAT | f::SIGNED | f::SCALABLE => {
+            let p = type_prim_info(s, ty);
+            Ok(match tag {
+                f::BITS => i128::from(p.bits),
+                f::LANES => i128::from(p.lanes),
+                f::KIND => i128::from(p.kind as u8),
+                f::FORMAT => i128::from(p.format),
+                f::SIGNED => i128::from(p.signed),
+                _ => i128::from(p.scalable),
+            })
+        }
+        _ => {
+            let summary = type_summary(s, stages, ty)?;
+            if (tag == f::SIZE || tag == f::ALIGN) && !summary.flags.contains(TypeFlags::SIZED) {
+                if summary.flags.contains(TypeFlags::SCALABLE) {
+                    return Err(SizeStop::Unsized(Unsized::Scalable, None));
+                }
+                return Err(SizeStop::Unsized(Unsized::Opaque, None));
+            }
+            Ok(match tag {
+                f::SIZE => i128::from(summary.size),
+                f::ALIGN => i128::from(summary.align_log2),
+                f::ID => i128::from(summary.id),
+                f::COPY => i128::from(summary.flags.contains(TypeFlags::COPY)),
+                f::NEEDS_DROP => i128::from(summary.flags.contains(TypeFlags::NEEDS_DROP)),
+                f::ZERO_VALID => i128::from(summary.flags.contains(TypeFlags::ZERO_VALID)),
+                f::NO_PADDING => i128::from(summary.flags.contains(TypeFlags::NO_PADDING)),
+                f::ALL_BITS_VALID => i128::from(summary.flags.contains(TypeFlags::ALL_BITS_VALID)),
+                f::SIZED => i128::from(summary.flags.contains(TypeFlags::SIZED)),
+                f::PINNED => i128::from(summary.flags.contains(TypeFlags::PINNED)),
+                f::IS_PACKED => i128::from(summary.flags.contains(TypeFlags::IS_PACKED)),
+                f::IS_TRANSPARENT => i128::from(summary.flags.contains(TypeFlags::IS_TRANSPARENT)),
+                _ => i128::from(summary.flags.contains(TypeFlags::COMPTIME_ONLY)),
+            })
+        }
+    }
 }

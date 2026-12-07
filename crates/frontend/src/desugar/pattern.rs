@@ -29,7 +29,10 @@ impl<'a> Desugarer<'a> {
                 let parts: SmallVec<[NodeId; 4]> = t.nodes(p).collect();
                 let path = parts[0];
                 let name = match t.kind(path) {
-                    K::ImplicitMember => t.tokens(path).find(|&at| self.tokens.get_kind(at) == Tok::Identifier).map(|at| self.tokens.get_identifier(at)),
+                    K::ImplicitMember => t
+                        .tokens(path)
+                        .find(|&at| matches!(self.tokens.get_kind(at), Tok::Identifier | Tok::RawIdentifier))
+                        .map(|at| self.tokens.get_identifier(at)),
                     K::Member => self.ident(t.child(path, 1)),
                     _ => self.ident(path),
                 };

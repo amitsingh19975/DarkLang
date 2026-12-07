@@ -1,102 +1,28 @@
-//! Runtime and compile-time type reflection metadata ([`TypeInfo`], [`BlobHeader`]).
+//! Runtime and compile-time type reflection metadata ([`TypeInfo`], [`TypeKind`], [`TypeFlags`],
+//! [`TypeDetail`]).
 //!
-//! `T.Info` (via [`typeInfo`]) exposes the canonical `@repr(c)` binary
-//! metadata format shared between the compiler's emitter and runtime/compile-time readers.
+//! `T.Info` (via [`typeInfo`]) exposes a flat, cache-friendly hot descriptor whose common fields
+//! (`size`, `align`, `kind`, `flags`, `bits`, `lanes`, `format`, `id`, `name`, `drop`) are O(1)
+//! direct reads with zero indirection or variant matching.
 //!
-//! # Examples
-//!
-//! ```dark ignore
-//! field_count :: fn($T: type) -> usize {
-//!     #match T.Info {
-//!         .record(r) => return r.members.len(),
-//!         _ => return 0,
-//!     }
-//! }
-//! ```
+//! Structural metadata (`fields`, `variants`, `params`, element/pointee types, `within` ranges)
+//! lives in cold [`TypeDetail`] behind `detail: Option(Ptr(TypeDetail))`:
+//! - At compile time, hot fields are served from a per-type cache and `detail` is materialized
+//!   lazily only when inspected.
+//! - At runtime, only types whose `TypeInfo` actually escapes (e.g. `Any`, trait-object vtables)
+//!   are emitted into `.rodata`, and under `InfoLevel.minimal` `detail` is `.none` so binaries
+//!   never carry unused field/variant tables.
 
 use .base
 use.syntax .syntax
-use .compiler.{ InfoLevel }
+use .mem.{ Align }
 use .option.{ Option }
-use .syntax.{ Ident }     // only the name type: syntax.dk has its own `Mode`
+use .ptr.{ Ptr }
 use .slice.{ Slice }
+use .str.{ str }
+use .syntax.{ Ident }     // only the name type: syntax.dk has its own `Mode`
 
-/// Self-relative 32-bit offset pointer into the reflection metadata blob.
-///
-/// Embeds [`Pinned`] so it can never be moved or copied and is always passed by pointer.
-@repr(transparent)
-RelPtr :: struct($T: type) {
-    /// Signed byte offset from the address of this pointer to the target `T`.
-    @private(file) off: i32,
-    @private(file) _pin: Pinned = .{},
-}
-
-extend RelPtr($T) {
-    /// Returns the signed byte offset from this pointer to its target `T` (`0` when null).
-    offset :: fn(in self) -> i32 = self.off
-
-    /// Returns `true` if this relative pointer is null (`offset == 0`).
-    isNull :: fn(in self) -> bool = self.off == 0
-
-    /// Constructs a [`RelPtr`] from a raw relative byte offset [`off`].
-    ///
-    /// > [!SAFETY]
-    /// > [`off`] must be `0` (null) or the exact signed byte distance from the pinned storage
-    /// > location of the returned `RelPtr` to a valid, aligned `T`.
-    @unsafe
-    fromOffset :: fn(off: i32) -> Self = .{ off = off }
-}
-
-/// Self-relative slice header inside the reflection metadata blob.
-///
-/// Embeds [`Pinned`] so it can never be moved or copied and is always passed by pointer.
-@repr(c)
-RelSlice :: struct($T: type) {
-    /// Signed byte offset from this header to the first element.
-    @private(file) off: i32,
-    /// Number of contiguous `T` elements.
-    @private(file) len: u32,
-    @private(file) _pin: Pinned = .{},
-}
-
-extend RelSlice($T) {
-    /// Returns the signed byte offset from this slice header to its first element.
-    offset :: fn(in self) -> i32 = self.off
-
-    /// Returns the number of elements in this relative slice.
-    len :: fn(in self) -> usize = self.len.to(usize)
-
-    /// Returns `true` if this relative slice contains zero elements.
-    isEmpty :: fn(in self) -> bool = self.len == 0
-
-    /// Constructs a [`RelSlice`] from a raw relative byte offset [`off`] and element count [`len`].
-    ///
-    /// > [!SAFETY]
-    /// > When [`len`] is non-zero, [`off`] must be the exact signed byte distance from the pinned
-    /// > storage location of the returned `RelSlice` to [`len`] contiguous valid, aligned `T` values.
-    @unsafe
-    fromRaw :: fn(off: i32, len: u32) -> Self = .{ off = off, len = len }
-}
-
-/// Length-prefixed UTF-8 string entry inside the reflection string pool.
-@repr(c)
-StrData :: struct {
-    /// Length of the UTF-8 string bytes immediately following this header.
-    len: u32,
-}
-/// Relative pointer to a [`StrData`] string entry.
-RelStr :: RelPtr(StrData)
-
-/// Compact 31-bit index of a [`TypeInfo`] record in [`BlobHeader.records`].
-///
-/// Leaves 1 spare bit so `Option(TypeRef)` fits in 32 bits via niche optimization.
-@repr(packed)
-TypeRef :: struct {
-    /// Zero-based index into the reflection type table.
-    index: u31,
-}
-
-/// Parameter or return value passing mode.
+/// Parameter, field, or return value passing mode.
 @copy
 ParamMode :: enum: u2 {
     /// Immutable borrow (`in`).
@@ -109,445 +35,243 @@ ParamMode :: enum: u2 {
     move,
 }
 
-/// Storage form of an array-family type in [`ArrayExtra`].
-ArrayForm :: enum: u2 {
-    /// Fixed-length inline array.
-    array,
-    /// Borrowed contiguous slice.
+/// Top-level category discriminant for [`TypeInfo.kind`].
+///
+/// Enables O(1) category checks (`T.Info.kind == .int`) without touching cold [`TypeDetail`].
+@copy
+@compiler(Type.kind)
+TypeKind :: enum: u8 {
+    /// Unit type `()`.
+    unit,
+    /// Bottom type `never`.
+    never,
+    /// Scalar or SIMD integer type (including `usize`, `isize`, and `within` restricted integers).
+    int,
+    /// Scalar or SIMD floating-point type.
+    float,
+    /// Boolean (`bool`) or SIMD boolean mask type.
+    mask,
+    /// Raw pointer type (`Ptr(T)`).
+    pointer,
+    /// Contiguous slice view (`Slice(T)` / `[]T`).
     slice,
-    /// SIMD vector.
-    vector,
+    /// Fixed-length inline array (`FixedArray(T, N)` / `[N]T`).
+    array,
+    /// Tuple type (`(A, B)` or named tuple).
+    tuple,
+    /// Nominal `struct` type.
+    record,
+    /// Nominal `union` type.
+    `union`,
+    /// Nominal `enum` type.
+    variants,
+    /// Function or closure type (`fn(...) -> R`).
+    function,
+    /// Trait object (`Dyn(T)`).
+    dyn,
+    /// Typed key/field/case path (`KeyPath`, `FieldPath`, `CasePath`).
+    keyPath,
+    /// Opaque compiler or FFI type.
+    opaque,
 }
 
-/// Struct layout modifier flags.
+/// Packed layout, ownership, validity, and representation flags on [`TypeInfo`].
+@copy
 @repr(packed)
-LayoutFlags :: struct {
-    /// Compiler may reorder fields to minimize padding (plain `struct`).
-    reorder: bool,
-    /// Bit-packed layout (`@repr(packed)`).
-    packed: bool,
-}
-
-/// Common boolean properties shared by all [`TypeInfo`] headers.
-@repr(packed)
-Flags :: struct {
-    /// Bit-packed representation.
-    isPacked: bool,
+TypeFlags :: struct {
+    /// Type is trivially copyable (`@copy`).
+    copy:          bool,
+    /// Type (or an owned field/element/variant payload) has a `@drop` destructor.
+    needsDrop:     bool,
+    /// All-zero byte pattern is a valid value of this type.
+    zeroValid:     bool,
+    /// Type contains zero uninitialized padding bytes.
+    noPadding:     bool,
+    /// Every arbitrary byte sequence of `size` bytes is a valid value of this type.
+    allBitsValid:  bool,
+    /// Type has a statically known byte size (false for scalable SIMD vectors and opaque types).
+    sized:         bool,
+    /// Type is address-pinned (`Pinned`) and cannot be moved after initialization.
+    pinned:        bool,
+    /// Integer or floating-point type is signed.
+    signed:        bool,
+    /// Type is a scalable SIMD vector or mask (`Simd(T)` / `vector<[N]xT>`).
+    scalable:      bool,
+    /// Bit-packed representation (`@repr(packed)`).
+    isPacked:      bool,
     /// Single-field transparent wrapper (`@repr(transparent)`).
     isTransparent: bool,
-    /// Type exists only at compile time.
-    comptimeOnly: bool,
-    /// Integer type is signed.
-    signed: bool,
-    /// Size or length overflows 32 bits (stored in [`BlobHeader.huge`]).
-    huge: bool,
-    /// Generic instantiation origin is recorded in [`BlobHeader.origins`].
-    hasOrigin: bool,
-    /// Type carries reflected attributes in [`BlobHeader.typeAttrs`].
-    hasAttrs: bool,
-    /// Type is trivially copyable (`@copy`).
-    copy: bool,
+    /// Type exists only at compile time (never emitted in runtime `TypeInfo`).
+    comptimeOnly:  bool,
 }
 
-/// Kind-specific flags for integer types.
-@repr(packed)
-IntExtra :: struct {
-    /// Integer has a `within` range narrower than its bit width (see [`BlobHeader.ranges`]).
-    restricted: bool,
-}
-/// Kind-specific flags for array/slice/vector types.
-@repr(packed)
-ArrayExtra :: struct {
-    /// Array family variant ([`ArrayForm`]).
-    form: ArrayForm,
-}
-/// Kind-specific flags for struct and union types.
-@repr(packed)
-RecordExtra :: struct {
-    /// Field layout flags ([`LayoutFlags`]).
-    layout: LayoutFlags,
-    /// `true` for a `union`, `false` for a `struct`.
-    isUnion: bool,
-    /// Instances are address-pinned and cannot be moved after initialization.
-    pinned: bool,
-}
-/// Kind-specific flags for function types.
-@repr(packed)
-FunctionExtra :: struct {
-    /// Passing [`ParamMode`] of the return value.
-    resultMode: ParamMode,
-    /// Function is marked `@unsafe`.
-    unsafe: bool,
-    /// Function accepts variadic arguments.
-    variadic: bool,
-}
-/// Kind-specific flags for enum types.
-@repr(packed)
-VariantsExtra :: struct {
-    /// At least one variant carries a payload.
-    hasPayload: bool,
-    /// Enum instances are address-pinned.
-    pinned: bool,
-    /// Open enum (`@repr(open)`) permitting values outside named variants.
-    open: bool,
-}
-
-/// Tagged-by-kind 16-bit union of per-category flags inside [`Header`].
-@repr(packed)
-Extra :: union {
-    /// Raw 16-bit bit pattern.
-    raw: u16,
-    /// Integer-specific flags.
-    integer: IntExtra,
-    /// Array-specific flags.
-    array: ArrayExtra,
-    /// Record-specific flags.
-    record: RecordExtra,
-    /// Function-specific flags.
-    function: FunctionExtra,
-    /// Enum-specific flags.
-    variants: VariantsExtra,
-}
-
-/// Common 24-byte header embedded in every [`TypeInfo`] variant.
+/// Flat, cache-friendly type reflection descriptor (`T.Info`).
+///
+/// Hot properties live directly on this struct for O(1) access without matching; cold structural
+/// metadata is stored behind `detail` and stripped at runtime when unused or under
+/// `InfoLevel.minimal`.
 @repr(c)
-Header :: struct {
-    /// Common type [`Flags`].
-    flags:      Flags,
-    /// Base-2 logarithm of the type's alignment in bytes.
-    alignLog2:  u8,
-    /// Category-specific [`Extra`] flags matching the enclosing [`TypeInfo`] tag.
-    extra:      Extra,
-    /// Stable record index in [`BlobHeader.records`].
-    index:      u32,
-    /// Size of the type in bytes.
-    size:       u32,
-    /// Relative pointer to the type's display name.
-    name:       RelStr,
-}
-
-/// Reflection record for an integer type.
-@repr(c)
-IntInfo :: struct {
-    /// Common type [`Header`].
-    using head: Header,
-    /// Bit width per lane.
-    bits: u32,
-    /// Number of SIMD lanes (`1` for scalar).
-    lanes: u32,
-}
-
-/// Reflection record for a floating-point type.
-@repr(c)
-FloatInfo :: struct {
-    /// Common type [`Header`].
-    using head: Header,
-    /// Floating-point binary [`FloatFormat`].
+TypeInfo :: struct {
+    /// Byte size of this type on the current target (`0` for ZSTs and unsized types).
+    size:   usize,
+    /// Bit width per lane (`1` for masks, bit width for ints/floats, `0` otherwise).
+    bits:   usize,
+    /// SIMD lane count (`1` for scalars, `N` for fixed/scalable vectors, `0` otherwise).
+    lanes:  usize,
+    /// Stable 64-bit structural type identity hash.
+    id:     u64,
+    /// Human-readable display name of this type.
+    name:   str,
+    /// Optional type-erased destructor thunk (`fn(Ptr(u8)) -> ()`), `.none` when `!flags.needsDrop`.
+    drop:   Option(fn(_: Ptr(u8)) -> ()),
+    /// Cold structural metadata (fields, variants, params, element/pointee types, `within` range).
+    detail: Option(Ptr(TypeDetail)),
+    /// Power-of-two alignment requirement (`1`-byte [`Align`]).
+    align:  Align,
+    /// Category discriminant ([`TypeKind`]).
+    kind:   TypeKind,
+    /// Floating-point encoding format (`FloatFormat.f32`, etc.; valid when `kind == .float`).
     format: FloatFormat,
-    /// Number of SIMD lanes (`1` for scalar).
-    lanes: u32,
+    /// Packed layout, ownership, and validity flags ([`TypeFlags`]).
+    flags:  TypeFlags,
 }
 
-/// Reflection record for a boolean or SIMD mask type.
+/// Inclusive value range metadata for a restricted integer (`T within lo..=hi`).
 @repr(c)
-MaskInfo :: struct {
-    /// Common type [`Header`].
-    using head: Header,
-    /// Number of 1-bit lanes.
-    lanes: u32,
+IntRangeInfo :: struct {
+    /// Inclusive lower bound.
+    lo: i128,
+    /// Inclusive upper bound.
+    hi: i128,
 }
 
-/// Reflection record for a raw pointer type.
-@repr(c)
-PointerInfo :: struct {
-    /// Common type [`Header`].
-    using head: Header,
-    /// Pointee type reference.
-    to: TypeRef,
-}
-
-/// Reflection record for an array, slice, or vector type.
+/// Fixed-length inline array metadata (`[N]T`).
 @repr(c)
 ArrayInfo :: struct {
-    /// Common type [`Header`].
-    using head: Header,
-    /// Fixed element count (`0` for slices).
-    len: u32,
-    /// Element type reference.
-    elem: TypeRef,
+    /// Element type descriptor.
+    elem: Ptr(TypeInfo),
+    /// Compile-time element count.
+    len:  usize,
 }
 
-/// Reflection record for a `struct` or `union` type.
-@repr(c)
-RecordInfo :: struct {
-    /// Common type [`Header`].
-    using head: Header,
-    /// Relative slice of field descriptors ([`Member`]).
-    members: RelSlice(Member),
-}
-
-/// Reflection record for an `enum` type.
-@repr(c)
-VariantsInfo :: struct {
-    /// Common type [`Header`].
-    using head: Header,
-    /// Relative slice of variant descriptors ([`Variant`]).
-    variants: RelSlice(Variant),
-    /// Backing discriminant integer type.
-    tagType: TypeRef,
-}
-
-/// Reflection record for a function type.
-@repr(c)
-FunctionInfo :: struct {
-    /// Common type [`Header`].
-    using head: Header,
-    /// Relative slice of parameter descriptors ([`Param`]).
-    params: RelSlice(Param),
-    /// Return type reference, or `.none` for void functions.
-    result: Option(TypeRef),
-}
-
-/// Complete discriminated type reflection record emitted for every reflected type.
-@repr(c)
-TypeInfo :: enum: u8 {
-    /// Scalar or SIMD integer type.
-    int(IntInfo),
-    /// Scalar or SIMD floating-point type.
-    float(FloatInfo),
-    /// Boolean or SIMD mask type.
-    mask(MaskInfo),
-    /// Raw pointer type.
-    pointer(PointerInfo),
-    /// Fixed array, slice, or vector type.
-    array(ArrayInfo),
-    /// Struct or union type.
-    record(RecordInfo),
-    /// Enum type.
-    variants(VariantsInfo),
-    /// Function type.
-    function(FunctionInfo),
-    /// Opaque compiler or FFI type.
-    opaque(Header),
-}
-
-/// Visibility and annotation flags for a struct field or enum variant.
-@repr(packed)
-MemberFlags :: struct {
-    /// Member is private to its package or file.
-    private: bool,
-    /// Member carries reflected attributes in [`BlobHeader.memberAttrs`].
-    hasAttrs: bool,
-    /// Member is address-pinned.
-    pinned: bool,
-}
-
-/// Reflected descriptor of a struct or union field.
+/// Reflected descriptor of a `struct`, `union`, or `tuple` field.
 @repr(c)
 Member :: struct {
-    /// Field name.
-    name: RelStr,
-    /// Field type reference.
-    type: TypeRef,
+    /// Field name (or positional index `"0"`, `"1"`, … for unnamed tuples).
+    name:      str,
+    /// Field type descriptor.
+    type:      Ptr(TypeInfo),
     /// Byte offset from the start of the enclosing record.
-    offset: u32,
-    /// Field [`MemberFlags`].
-    flags: MemberFlags,
+    offset:    usize,
+    /// Passing mode (`in` / `inout` for borrowed fields, `move` for owned embedded fields).
+    mode:      ParamMode,
+    /// Field is private to its file or package.
+    isPrivate: bool,
+    /// Field is address-pinned.
+    isPinned:  bool,
 }
 
-/// Reflected descriptor of an enum variant.
+/// Structural metadata for a `struct`, `union`, or `tuple` type.
+@repr(c)
+RecordInfo :: struct {
+    /// Contiguous slice of field descriptors ([`Member`]).
+    members:     Slice(Member),
+    /// `true` for a `union`, `false` for a `struct` or `tuple`.
+    isUnion:     bool,
+    /// `true` if the compiler may reorder fields to minimize padding.
+    isReordered: bool,
+}
+
+/// Reflected descriptor of an `enum` variant.
 @repr(c)
 Variant :: struct {
     /// Variant name.
-    name: RelStr,
+    name:    str,
     /// Integer discriminant value.
-    value: i64,
-    /// Payload type reference, or `.none` for unit variants.
-    payload: Option(TypeRef),
-    /// Variant [`MemberFlags`].
-    flags: MemberFlags,
+    value:   i64,
+    /// Payload field type descriptors (empty for unit variants, 1+ for payload variants).
+    payload: Slice(Ptr(TypeInfo)),
+}
+
+/// Structural metadata for an `enum` type.
+@repr(c)
+VariantsInfo :: struct {
+    /// Contiguous slice of variant descriptors ([`Variant`]).
+    variants:   Slice(Variant),
+    /// Backing discriminant bit width (`0` for empty or single-variant enums).
+    tagBits:    u8,
+    /// `true` if at least one variant carries a payload.
+    hasPayload: bool,
+    /// `true` if the enum is declared `@repr(open)`.
+    isOpen:     bool,
+    /// `true` if unit variants are niche-packed into the payload.
+    hasNiche:   bool,
 }
 
 /// Reflected descriptor of a function parameter.
 @repr(c)
 Param :: struct {
     /// Parameter name.
-    name: RelStr,
-    /// Parameter type reference.
-    type: TypeRef,
+    name: str,
+    /// Parameter type descriptor.
+    type: Ptr(TypeInfo),
     /// Parameter passing [`ParamMode`].
     mode: ParamMode,
 }
 
-/// Reflected attribute applied to a type or member.
+/// Structural metadata for a function type (`fn(...) -> R`).
 @repr(c)
-Attr :: struct {
-    /// Attribute name.
-    name: RelStr,
-    /// Attribute arguments ([`AttrArg`]).
-    args: RelSlice(AttrArg),
+FunctionInfo :: struct {
+    /// Contiguous slice of parameter descriptors ([`Param`]).
+    params:     Slice(Param),
+    /// Return type descriptor (`()` for void functions).
+    result:     Ptr(TypeInfo),
+    /// `true` if the function is marked `@unsafe`.
+    isUnsafe:   bool,
+    /// `true` if the function accepts variadic arguments.
+    isVariadic: bool,
 }
 
-/// Value kind of a reflected attribute argument.
-ArgKind :: enum: u8 {
-    /// Signed/unsigned integer constant.
-    int,
-    /// Boolean constant.
-    bool,
-    /// Floating-point constant (stored as raw bits).
-    float,
-    /// String constant (offset into [`BlobHeader.names`]).
-    string,
-    /// Type constant ([`TypeRef`] index).
-    type,
-}
-
-/// Single named or positional argument of a reflected [`Attr`].
+/// Cold structural metadata pointed to by [`TypeInfo.detail`].
+///
+/// Only emitted for types that carry structural metadata beyond the hot [`TypeInfo`] header and
+/// omitted completely under `InfoLevel.minimal`.
 @repr(c)
-AttrArg :: struct {
-    /// Argument name (empty if positional).
-    name: RelStr,
-    /// Payload [`ArgKind`].
-    kind: ArgKind,
-    /// Encoded argument value interpreted according to [`AttrArg.kind`].
-    value: u64,
+TypeDetail :: enum: u8 {
+    /// Restricted integer bounds (`T within lo..=hi`).
+    intRange(IntRangeInfo),
+    /// Pointee type of `Ptr(T)`.
+    pointer(Ptr(TypeInfo)),
+    /// Element type of `Slice(T)`.
+    slice(Ptr(TypeInfo)),
+    /// Element type and length of `[N]T`.
+    array(ArrayInfo),
+    /// Fields of a `struct`, `union`, or `tuple`.
+    record(RecordInfo),
+    /// Variants of an `enum`.
+    variants(VariantsInfo),
+    /// Parameters and return type of a function.
+    function(FunctionInfo),
+    /// Trait name of a `Dyn(T)` trait object.
+    dynTrait(str),
 }
 
-/// Associates an [`Attr`] with a type record index (sorted by [`TypeAttr.record`]).
-@repr(c)
-TypeAttr :: struct {
-    /// Index of the owning [`TypeInfo`] record.
-    record: u32,
-    /// Relative pointer to the [`Attr`].
-    attr: RelPtr(Attr),
-}
-
-/// Associates an [`Attr`] with a specific member of a type record.
-@repr(c)
-MemberAttr :: struct {
-    /// Index of the owning [`TypeInfo`] record.
-    record: u32,
-    /// Zero-based member index within the record.
-    member: u32,
-    /// Relative pointer to the [`Attr`].
-    attr: RelPtr(Attr),
-}
-
-/// Records the generic constructor and arguments that produced an instantiated type.
-@repr(c)
-Origin :: struct {
-    /// Index of the instantiated [`TypeInfo`] record.
-    index: u32,
-    /// Generic constructor descriptor ([`Ctor`]).
-    ctor: RelPtr(Ctor),
-    /// Compile-time arguments passed to the constructor.
-    args: RelSlice(Arg),
-}
-
-/// Name and module path of a generic type constructor.
-@repr(c)
-Ctor :: struct {
-    /// Unqualified constructor name.
-    name: RelStr,
-    /// Defining module path.
-    path: RelStr,
-}
-
-/// Single generic argument entry in [`Origin.args`].
-@repr(c)
-Arg :: struct {
-    /// `true` when this argument is a `type`, `false` for a compile-time value.
-    isType: bool,
-    /// Type of the argument (or the type itself when [`Arg.isType`] is `true`).
-    type: TypeRef,
-    /// Compile-time integer value when [`Arg.isType`] is `false`.
-    value: i64,
-}
-
-/// Value range entry for a restricted integer type (`T within lo..=hi`).
-@repr(c)
-RangeEntry :: struct {
-    /// Bit pattern of the inclusive lower bound.
-    lo: u128,
-    /// Bit pattern of the inclusive upper bound.
-    hi: u128,
-    /// Index of the owning integer [`TypeInfo`] record.
-    index: u32,
-}
-
-/// 64-bit size/length overflow entry for types exceeding 32-bit bounds.
-@repr(c)
-HugeEntry :: struct {
-    /// Index of the owning [`TypeInfo`] record.
-    index: u32,
-    /// Full 64-bit byte size.
-    size: u64,
-    /// Full 64-bit array length.
-    len: u64,
-}
-
-/// Top-level header of a serialized module type-reflection blob.
-@repr(c)
-BlobHeader :: struct {
-    /// Format magic bytes.
-    magic: u32,
-    /// Binary schema version.
-    version: u32,
-    /// Target ABI identifier hash.
-    target: u64,
-    /// Emitted [`InfoLevel`].
-    level: InfoLevel,
-    /// Table of all [`TypeInfo`] records in the module.
-    records: RelSlice(TypeInfo),
-    /// String pool holding all [`RelStr`] names.
-    names:   RelPtr(StrData),
-    /// Pool of field/variant/parameter descriptor arrays.
-    members: RelPtr(u8),
-    /// Sorted table of type-level attributes.
-    typeAttrs:   RelSlice(TypeAttr),
-    /// Sorted table of member-level attributes.
-    memberAttrs: RelSlice(MemberAttr),
-    /// Table of generic instantiation [`Origin`]s.
-    origins: RelSlice(Origin),
-    /// Table of restricted integer [`RangeEntry`] bounds.
-    ranges:  RelSlice(RangeEntry),
-    /// Table of 64-bit [`HugeEntry`] sizes/lengths.
-    huge:    RelSlice(HugeEntry),
-}
-
-/// Runtime vtable header preceding trait-object (`dyn`) method pointers.
+/// Runtime vtable header preceding trait-object (`Dyn`) method pointers.
 @repr(c)
 VTableHeader :: struct {
     /// Concrete type size in bytes.
-    size: u64,
-    /// Concrete type alignment in bytes.
-    align: u32,
-    /// Relative pointer to drop glue (if any).
-    drop: RelPtr(u8),
-    /// Concrete [`TypeRef`].
-    info: TypeRef,
+    size:  usize,
+    /// Concrete type power-of-two [`Align`].
+    align: Align,
+    /// Optional type-erased destructor thunk.
+    drop:  Option(fn(_: Ptr(u8)) -> ()),
+    /// Concrete [`TypeInfo`] descriptor pointer.
+    info:  Ptr(TypeInfo),
 }
 
-/// Returns an immutable reference to the [`TypeInfo`] record for compile-time type `T`.
+/// Returns an immutable reference to the [`TypeInfo`] descriptor for compile-time type `T`.
 @compiler(Type.info)
 typeInfo :: fn($T: type) -> in TypeInfo
-
-extend TypeInfo {
-    /// Returns the common [`Header`] embedded in every [`TypeInfo`] variant.
-    head :: fn(in self) -> in Header {
-        return match self {
-            .int(v)      => v.head,
-            .float(v)    => v.head,
-            .mask(v)     => v.head,
-            .pointer(v)  => v.head,
-            .array(v)    => v.head,
-            .record(v)   => v.head,
-            .variants(v) => v.head,
-            .function(v) => v.head,
-            .opaque(h)   => h,
-        }
-    }
-}
 
 extend Member {
     /// Returns this field's interned compile-time [`Ident`] for `#insert(...)` splicing.
@@ -567,14 +291,7 @@ extend Param {
     ident :: fn(self) -> Ident
 }
 
-extend VariantsInfo {
-    /// Returns `true` if any variant of this enum carries a payload.
-    hasPayload :: fn(self) -> bool = self.extra.variants.hasPayload
-    /// Returns `true` if this enum is declared `open`.
-    isOpen     :: fn(self) -> bool = self.extra.variants.open
-}
-
-extend $F where F.Info is .function(_) {
+extend $F where F.Info.kind == .function {
     /// Tuple type of the function's parameter types (usable with `...args: F.Params`).
     @compiler(Type.fn_params)
     Params : type
@@ -583,11 +300,3 @@ extend $F where F.Info is .function(_) {
     @compiler(Type.fn_result)
     Result : type
 }
-
-/** Implement after when we declare basic syntax like match
-extend TypeInfo {
-    fields :: (in self) -> [Member] {
-        
-    }
-}
-*/

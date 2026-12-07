@@ -591,6 +591,7 @@ dependencies = [
 name = "dark-lang-frontend"
 version = "0.1.0"
 dependencies = [
+ "bitflags 2.11.0",
  "dark-lang-adt",
  "dark-lang-common",
  "dark-lang-diagnostics",

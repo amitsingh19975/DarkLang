@@ -237,6 +237,7 @@ impl Pass for VerifyLoweredPass {
                         "llvm.inline_asm"
                             | "llvm.unreachable"
                             | "llvm.intr.assume"
+                            | "llvm.intr.prefetch"
                             | "llvm.load"
                             | "llvm.store"
                             | "llvm.getelementptr"

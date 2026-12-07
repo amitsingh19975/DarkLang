@@ -36,27 +36,8 @@ SimdLanes :: enum {
 }
 
 @private(file)
-elemBitWidth :: fn($Elem: type) -> usize {
-    #if Integer(Elem) {
-        return intSpec(Elem).bits
-    } else #if Floating(Elem) {
-        #if Elem == f16 || Elem == bf16 {
-            return 16
-        } else #if Elem == f32 {
-            return 32
-        } else #if Elem == f64 {
-            return 64
-        } else {
-            return 128
-        }
-    } else {
-        return 1
-    }
-}
-
-@private(file)
 autoBaseLanes :: fn($Elem: type) -> usize {
-    bits := elemBitWidth(Elem)
+    bits := Elem.Info.bits
     if bits >= 128 {
         return 1
     }
@@ -66,13 +47,13 @@ autoBaseLanes :: fn($Elem: type) -> usize {
 @private(file)
 makeSimdRaw :: fn($Elem: type, $lanes: usize, $scalable: bool) -> type {
     #if Integer(Elem) {
-        #if intSpec(Elem).signed {
-            return SInt(intSpec(Elem).bits, lanes, scalable)
+        #if Elem.Info.flags.signed {
+            return SInt(Elem.Info.bits, lanes, scalable)
         } else {
-            return UInt(intSpec(Elem).bits, lanes, scalable)
+            return UInt(Elem.Info.bits, lanes, scalable)
         }
     } else #if Floating(Elem) {
-        return Float(floatSpec(Elem).format, lanes, scalable)
+        return Float(Elem.Info.format, lanes, scalable)
     } else {
         return Mask(lanes, scalable)
     }
@@ -99,31 +80,31 @@ Simd :: fn($Elem: type, $lanes: SimdLanes = .auto) -> type {
 
 /// Compile-time predicate returning `true` iff `T` is a SIMD integer or floating-point vector
 /// (either fixed multi-lane or scalable).
-SimdType :: fn(T: type) -> bool = (Integer(T) && (intSpec(T).lanes > 1 || intSpec(T).scalable)) || (Floating(T) && (floatSpec(T).lanes > 1 || floatSpec(T).scalable))
+SimdType :: fn(T: type) -> bool = (Integer(T) || Floating(T)) && (T.Info.lanes > 1 || T.Info.flags.scalable)
 
 /// Compile-time predicate returning `true` iff `T` is a scalable SIMD vector or scalable mask.
-ScalableSimd :: fn(T: type) -> bool = (Integer(T) && intSpec(T).scalable) || (Floating(T) && floatSpec(T).scalable) || (MaskType(T) && maskScalable(T))
+ScalableSimd :: fn(T: type) -> bool = (Integer(T) || Floating(T) || MaskType(T)) && T.Info.flags.scalable
 
 /// Compile-time predicate returning `true` iff `T` is a fixed-width (`Sized`) SIMD vector.
 FixedSimd :: fn(T: type) -> bool = SimdType(T) && !ScalableSimd(T)
 
 /// Compile-time predicate returning `true` iff `M` is a SIMD boolean mask (fixed multi-lane or scalable).
-SimdMaskType :: fn(M: type) -> bool = MaskType(M) && (maskLanes(M) > 1 || maskScalable(M))
+SimdMaskType :: fn(M: type) -> bool = MaskType(M) && (M.Info.lanes > 1 || M.Info.flags.scalable)
 
 /// Compile-time predicate returning `true` iff `M` is a fixed-width SIMD boolean mask.
-FixedMask :: fn(M: type) -> bool = MaskType(M) && maskLanes(M) > 1 && !maskScalable(M)
+FixedMask :: fn(M: type) -> bool = MaskType(M) && M.Info.lanes > 1 && !M.Info.flags.scalable
 
 /// Extracts the scalar element type of SIMD vector or mask type `V`
 /// (`SimdElem(u8x16) == u8`, `SimdElem(Simd(f32)) == f32`, `SimdElem(boolx16) == bool`).
 SimdElem :: fn($V: type) -> type {
     #if Integer(V) {
-        #if intSpec(V).signed {
-            return SInt(intSpec(V).bits, 1)
+        #if V.Info.flags.signed {
+            return SInt(V.Info.bits, 1)
         } else {
-            return UInt(intSpec(V).bits, 1)
+            return UInt(V.Info.bits, 1)
         }
     } else #if Floating(V) {
-        return Float(floatSpec(V).format, 1)
+        return Float(V.Info.format, 1)
     } else {
         return bool
     }
@@ -131,15 +112,7 @@ SimdElem :: fn($V: type) -> type {
 
 /// Returns the compile-time minimum lane count of `V` (`N` for fixed `vector<NxT>`, `min` for
 /// scalable `vector<[min]xT>`, `1` for scalars).
-simdMinLanes :: fn($V: type) -> usize {
-    #if Integer(V) {
-        return intSpec(V).lanes
-    } else #if Floating(V) {
-        return floatSpec(V).lanes
-    } else {
-        return maskLanes(V)
-    }
-}
+simdMinLanes :: fn($V: type) -> usize = V.Info.lanes
 
 /// Returns the [`SimdLanes`] descriptor of SIMD vector or mask type `V` (`.fixed(N)` or `.scalable(min)`).
 ///
@@ -158,15 +131,7 @@ SimdMask :: fn($V: type) -> type = Mask(simdMinLanes(V), ScalableSimd(V))
 
 /// Returns the base bit width of any integer, floating-point, or mask type `V`
 /// (`u8x16 -> 128`, `Simd(u8) -> 128`, `Simd(f32) -> 128`).
-simdBits :: fn($V: type) -> usize {
-    #if Integer(V) {
-        return intSpec(V).bits * intSpec(V).lanes
-    } else #if Floating(V) {
-        return elemBitWidth(SimdElem(V)) * floatSpec(V).lanes
-    } else {
-        return maskLanes(V)
-    }
-}
+simdBits :: fn($V: type) -> usize = V.Info.bits * V.Info.lanes
 
 /// Returns the hardware scalable vector multiplier (`vector.vscale`).
 ///
@@ -303,15 +268,15 @@ maskAny :: fn(m: $M) -> bool where SimdMaskType(M) {
 @private(file)
 @inline(.always)
 maskCountOnes :: fn(m: $M) -> usize where SimdMaskType(M) {
-    #if !maskScalable(M) && maskLanes(M) <= 64 {
-        #if maskLanes(M) == 64 {
+    #if !M.Info.flags.scalable && M.Info.lanes <= 64 {
+        #if M.Info.lanes == 64 {
             bits: u64 = #ir(!T = M, %v = m) {
                 %b64 = llvm.bitcast %v : T to i64
                 scf.yield %b64 : i64
             }
             return bits.countOnes()
         } else {
-            bits: u64 = #ir(!T = M, !I = UInt(maskLanes(M)), %v = m) {
+            bits: u64 = #ir(!T = M, !I = UInt(M.Info.lanes), %v = m) {
                 %bn = llvm.bitcast %v : T to I
                 %ext = arith.extui %bn : I to i64
                 scf.yield %ext : i64
@@ -319,7 +284,7 @@ maskCountOnes :: fn(m: $M) -> usize where SimdMaskType(M) {
             return bits.countOnes()
         }
     } else {
-        cnt: u32 = #ir(!T = M, !U = UInt(32, maskLanes(M), maskScalable(M)), %v = m) {
+        cnt: u32 = #ir(!T = M, !U = UInt(32, M.Info.lanes, M.Info.flags.scalable), %v = m) {
             %e = arith.extui %v : T to U
             %s = vector.reduction <add>, %e : U into i32
             scf.yield %s : i32
@@ -331,8 +296,8 @@ maskCountOnes :: fn(m: $M) -> usize where SimdMaskType(M) {
 @private(file)
 @inline(.always)
 maskFirstSet :: fn(m: $M) -> Option(usize) where SimdMaskType(M) {
-    #if !maskScalable(M) && maskLanes(M) <= 64 {
-        #if maskLanes(M) == 64 {
+    #if !M.Info.flags.scalable && M.Info.lanes <= 64 {
+        #if M.Info.lanes == 64 {
             bits: u64 = #ir(!T = M, %v = m) {
                 %b64 = llvm.bitcast %v : T to i64
                 scf.yield %b64 : i64
@@ -342,7 +307,7 @@ maskFirstSet :: fn(m: $M) -> Option(usize) where SimdMaskType(M) {
             }
             return .some(bits.trailingZeros())
         } else {
-            bits: u64 = #ir(!T = M, !I = UInt(maskLanes(M)), %v = m) {
+            bits: u64 = #ir(!T = M, !I = UInt(M.Info.lanes), %v = m) {
                 %bn = llvm.bitcast %v : T to I
                 %ext = arith.extui %bn : I to i64
                 scf.yield %ext : i64
@@ -356,7 +321,7 @@ maskFirstSet :: fn(m: $M) -> Option(usize) where SimdMaskType(M) {
         if !maskAny(m) {
             return .none
         }
-        idx: u16 = #ir(!T = M, !U = UInt(16, maskLanes(M), maskScalable(M)), %v = m, %hi = u16.MAX) {
+        idx: u16 = #ir(!T = M, !U = UInt(16, M.Info.lanes, M.Info.flags.scalable), %v = m, %hi = u16.MAX) {
             %step = "llvm.intr.stepvector"() : () -> U
             %sentinel = vector.splat %hi : U
             %cand = arith.select %v, %step, %sentinel : U
@@ -370,8 +335,8 @@ maskFirstSet :: fn(m: $M) -> Option(usize) where SimdMaskType(M) {
 @private(file)
 @inline(.always)
 maskLastSet :: fn(m: $M) -> Option(usize) where SimdMaskType(M) {
-    #if !maskScalable(M) && maskLanes(M) <= 64 {
-        #if maskLanes(M) == 64 {
+    #if !M.Info.flags.scalable && M.Info.lanes <= 64 {
+        #if M.Info.lanes == 64 {
             bits: u64 = #ir(!T = M, %v = m) {
                 %b64 = llvm.bitcast %v : T to i64
                 scf.yield %b64 : i64
@@ -381,7 +346,7 @@ maskLastSet :: fn(m: $M) -> Option(usize) where SimdMaskType(M) {
             }
             return .some(63usize -% bits.leadingZeros())
         } else {
-            bits: u64 = #ir(!T = M, !I = UInt(maskLanes(M)), %v = m) {
+            bits: u64 = #ir(!T = M, !I = UInt(M.Info.lanes), %v = m) {
                 %bn = llvm.bitcast %v : T to I
                 %ext = arith.extui %bn : I to i64
                 scf.yield %ext : i64
@@ -395,7 +360,7 @@ maskLastSet :: fn(m: $M) -> Option(usize) where SimdMaskType(M) {
         if !maskAny(m) {
             return .none
         }
-        idx: u16 = #ir(!T = M, !U = UInt(16, maskLanes(M), maskScalable(M)), %v = m, %z = 0u16) {
+        idx: u16 = #ir(!T = M, !U = UInt(16, M.Info.lanes, M.Info.flags.scalable), %v = m, %z = 0u16) {
             %step = "llvm.intr.stepvector"() : () -> U
             %zeros = vector.splat %z : U
             %cand = arith.select %v, %step, %zeros : U
@@ -412,7 +377,7 @@ maskLastSet :: fn(m: $M) -> Option(usize) where SimdMaskType(M) {
 
 extend $M where SimdMaskType(M) {
     /// Minimum lane count (`N` for fixed masks, `min` for scalable masks).
-    MIN_LANES :: maskLanes(Self)
+    MIN_LANES :: Self.Info.lanes
 
     /// Returns the actual lane count (`N` for fixed masks, `min * vscale()` for scalable masks).
     ///
@@ -452,7 +417,7 @@ extend $M where SimdMaskType(M) {
 
     /// Lane-wise select: picks each lane from `onTrue` where `self` is `true`, else from `onFalse`.
     @inline(.always)
-    select :: fn(self, onTrue: $V, onFalse: V) -> V where SimdType(V) && simdMinLanes(V) == maskLanes(Self) && ScalableSimd(V) == maskScalable(Self) {
+    select :: fn(self, onTrue: $V, onFalse: V) -> V where SimdType(V) && V.Info.lanes == Self.Info.lanes && V.Info.flags.scalable == Self.Info.flags.scalable {
         return #ir(!T = V, %t = onTrue, %f = onFalse) {
             %r = arith.select %self, %t, %f : T
             scf.yield %r : T
@@ -530,20 +495,20 @@ extend $M where SimdMaskType(M) {
 /// Fixed-width-only SIMD mask operations (`<= 64` lanes).
 extend $M where FixedMask(M) {
     /// Compile-time exact lane count of this fixed mask.
-    LANES :: maskLanes(Self)
+    LANES :: Self.Info.lanes
 
     /// Packs `self` into a `u64` bitmask with lane `k` at bit `k` (zero-extended for `LANES < 64`).
     ///
     /// Lowers to `llvm.bitcast <N x i1> to iN` (`pmovmskb` on x86-64, `shrn` on ARM64 NEON).
     @inline(.always)
-    toBitmask :: fn(self) -> u64 where maskLanes(Self) <= 64 {
-        #if maskLanes(Self) == 64 {
+    toBitmask :: fn(self) -> u64 where Self.Info.lanes <= 64 {
+        #if Self.Info.lanes == 64 {
             return #ir(!T = Self) {
                 %b64 = llvm.bitcast %self : T to i64
                 scf.yield %b64 : i64
             }
         } else {
-            return #ir(!T = Self, !I = UInt(maskLanes(Self))) {
+            return #ir(!T = Self, !I = UInt(Self.Info.lanes)) {
                 %bn = llvm.bitcast %self : T to I
                 %ext = arith.extui %bn : I to i64
                 scf.yield %ext : i64
@@ -553,14 +518,14 @@ extend $M where FixedMask(M) {
 
     /// Unpacks the low `LANES` bits of `bits` into a mask where bit `k` becomes lane `k`.
     @inline(.always)
-    fromBitmask :: fn(bits: u64) -> Self where maskLanes(Self) <= 64 {
-        #if maskLanes(Self) == 64 {
+    fromBitmask :: fn(bits: u64) -> Self where Self.Info.lanes <= 64 {
+        #if Self.Info.lanes == 64 {
             return #ir(!T = Self, %b = bits) {
                 %m64 = llvm.bitcast %b : i64 to T
                 scf.yield %m64 : T
             }
         } else {
-            return #ir(!T = Self, !I = UInt(maskLanes(Self)), %b = bits) {
+            return #ir(!T = Self, !I = UInt(Self.Info.lanes), %b = bits) {
                 %tn = arith.trunci %b : i64 to I
                 %mn = llvm.bitcast %tn : I to T
                 scf.yield %mn : T
@@ -655,7 +620,7 @@ extend $V where SimdType(V) {
     /// (works across fixed vectors like `u8x16 -> u32x4` and scalable vectors like `Simd(f32) -> Simd(u32)`).
     @inline(.always)
     bitCast :: fn(self, $To: type) -> To where SimdType(To) && simdBits(Self) == simdBits(To) && ScalableSimd(Self) == ScalableSimd(To) {
-        #if Integer(Self) && Integer(To) && intSpec(Self).bits == intSpec(To).bits && intSpec(Self).lanes == intSpec(To).lanes {
+        #if Integer(Self) && Integer(To) && Self.Info.bits == To.Info.bits && Self.Info.lanes == To.Info.lanes {
             return #ir(!Dst = To) {
                 scf.yield %self : Dst
             }
@@ -674,8 +639,8 @@ extend $V where SimdType(V) {
         #if Self == To {
             return self
         } else #if Integer(Self) && Integer(To) {
-            #if intSpec(To).bits > intSpec(Self).bits {
-                #if intSpec(Self).signed {
+            #if To.Info.bits > Self.Info.bits {
+                #if Self.Info.flags.signed {
                     return #ir(!F = Self, !D = To) {
                         %r_sext = arith.extsi %self : F to D
                         scf.yield %r_sext : D
@@ -686,7 +651,7 @@ extend $V where SimdType(V) {
                         scf.yield %r_zext : D
                     }
                 }
-            } else #if intSpec(To).bits < intSpec(Self).bits {
+            } else #if To.Info.bits < Self.Info.bits {
                 return #ir(!F = Self, !D = To) {
                     %r_trunc = arith.trunci %self : F to D
                     scf.yield %r_trunc : D
@@ -695,7 +660,7 @@ extend $V where SimdType(V) {
                 return self.bitCast(To)
             }
         } else #if Integer(Self) && Floating(To) {
-            #if intSpec(Self).signed {
+            #if Self.Info.flags.signed {
                 return #ir(!F = Self, !D = To) {
                     %r_sitofp = arith.sitofp %self : F to D
                     scf.yield %r_sitofp : D
@@ -707,7 +672,7 @@ extend $V where SimdType(V) {
                 }
             }
         } else #if Floating(Self) && Integer(To) {
-            #if intSpec(To).signed {
+            #if To.Info.flags.signed {
                 return #ir(!F = Self, !D = To) {
                     %r_fptosi = arith.fptosi %self : F to D
                     scf.yield %r_fptosi : D
@@ -949,7 +914,7 @@ extend $V where SimdType(V) {
     @inline(.always)
     reduceMin :: fn(self) -> SimdElem(Self) {
         #if Integer(Self) {
-            #if intSpec(Self).signed {
+            #if Self.Info.flags.signed {
                 return #ir(!T = Self, !E = SimdElem(Self)) {
                     %r_smin = vector.reduction <minsi>, %self : T into E
                     scf.yield %r_smin : E
@@ -972,7 +937,7 @@ extend $V where SimdType(V) {
     @inline(.always)
     reduceMax :: fn(self) -> SimdElem(Self) {
         #if Integer(Self) {
-            #if intSpec(Self).signed {
+            #if Self.Info.flags.signed {
                 return #ir(!T = Self, !E = SimdElem(Self)) {
                     %r_smax = vector.reduction <maxsi>, %self : T into E
                     scf.yield %r_smax : E

@@ -225,9 +225,13 @@ pub struct WellKnownBindings {
     pub dyn_from_borrowed: Option<EntityId>,
     pub dyn_from_owned: Option<EntityId>,
     pub dyn_dispatch: Option<EntityId>,
+    pub dyn_ty: Option<EntityId>,
     pub default_dyn: Option<EntityId>,
     pub pinned: Option<EntityId>,
     pub type_info: Option<EntityId>,
+    pub type_kind: Option<EntityId>,
+    pub align_ty: Option<EntityId>,
+    pub float_format: Option<EntityId>,
     pub calling_convention: Option<EntityId>,
     pub target_current: Option<EntityId>,
     pub target_host: Option<EntityId>,
@@ -346,6 +350,8 @@ pub struct Session {
     pub trait_cache: crate::types::traits::TraitCache,
     /// Cached module lookups, extension methods, and solved generic signatures (arch section 9).
     pub check_caches: CheckCaches,
+    /// Per-`TypeId` cached hot `TypeInfo` summaries (`size`, `align`, `kind`, `flags`, `bits`, `lanes`, `format`, `id`).
+    pub type_summaries: crate::types::layout::TypeSummaryCache,
     /// The places a compile-time problem was reported at: each is reported once.
     pub reported: FastSet<(FileId, TokenIndex)>,
     /// Deduplication hashes for user-emitted compile-time `Diag`s (so retries never duplicate
@@ -413,6 +419,7 @@ impl Session {
             memo: CallMemo::default(),
             trait_cache: crate::types::traits::TraitCache::default(),
             check_caches: CheckCaches::default(),
+            type_summaries: crate::types::layout::TypeSummaryCache::default(),
             reported: FastSet::default(),
             reported_custom: FastSet::default(),
             rules,
@@ -832,6 +839,7 @@ impl Session {
             "Dyn.fromBorrowed" => self.well_known.dyn_from_borrowed = Some(id),
             "Dyn.fromOwned" => self.well_known.dyn_from_owned = Some(id),
             "Dyn.dispatch" => self.well_known.dyn_dispatch = Some(id),
+            "Dyn" => self.well_known.dyn_ty = Some(id),
             "Dyn.default" => self.well_known.default_dyn = Some(id),
             "Pinned" => self.well_known.pinned = Some(id),
             "FixedArray" => self.well_known.fixed_array = Some(id),
@@ -938,6 +946,9 @@ impl Session {
             "Range" => self.well_known.range = Some(id),
             "RangeInclusive" => self.well_known.range_inclusive = Some(id),
             "Type.info" => self.well_known.type_info = Some(id),
+            "Type.kind" => self.well_known.type_kind = Some(id),
+            "Type.align" => self.well_known.align_ty = Some(id),
+            "Float.Format" => self.well_known.float_format = Some(id),
             "CallingConvention" => self.well_known.calling_convention = Some(id),
             "Target.current" => self.well_known.target_current = Some(id),
             "Target.host" => self.well_known.target_host = Some(id),

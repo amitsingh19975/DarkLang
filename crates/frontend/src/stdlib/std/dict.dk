@@ -10,7 +10,7 @@ use core.assert.{ panic }
 use core.dyn.{ Dyn }
 use core.option.{ Option }
 use core.ptr.{ Ptr }
-use core.mem.{ sizeOf, alignOf }
+use core.mem.{ Layout, sizeOf, isZst }
 use core.simd
 use core.slice.{ Slice }
 use core.str.{ str }
@@ -159,27 +159,10 @@ matchEmptyOrDeleted :: fn(ctrl: []u8, pos: usize) -> u32 {
     return (grp .< i8x16.splat(0i8)).toBitmask().wrapTo(u32)
 }
 
-/// Rounds [`x`] up to a multiple of power-of-two [`align`].
-@private(file)
-@inline
-alignUpPow2 :: fn(x: usize, align: usize) -> usize {
-    m := align - 1
-    return (x + m) & ~m
-}
-
 /// Returns the maximum alignment needed for the single contiguous SwissTable backing buffer.
 @private(file)
 @inline
-tableAlign :: fn($K: type, $V: type) -> Align {
-    ka := alignOf(K)
-    va := alignOf(V)
-    a := if ka > va { ka } else { va }
-    b := if a > 16 { a } else { 16 }
-    return match Align.fromBytes(b) {
-        .some(al) => al,
-        .none => Align.of(u64),
-    }
-}
+tableAlign :: fn($K: type, $V: type) -> Align = Align.of(K).max(Align.of(V)).max(Align.of(u8x16))
 
 /// Rounds [`minBuckets`] up to a power of two `>= 16`.
 @private(file)
@@ -188,7 +171,7 @@ nextBucketCap :: fn(minBuckets: usize) -> usize {
     if minBuckets <= GROUP_WIDTH {
         return GROUP_WIDTH
     }
-    bits := intSpec(usize).bits
+    bits := usize.Info.bits
     shift := bits - (minBuckets - 1).leadingZeros()
     return 1usize << shift
 }
@@ -318,16 +301,29 @@ extend Dict($K, $V) {
     @inline(.never)
     rehash :: fn(inout self, newCap: usize) {
         ctrlBytes := newCap + GROUP_WIDTH
-        kSize := sizeOf(K)
-        vSize := sizeOf(V)
-        kAlign := alignOf(K)
-        vAlign := alignOf(V)
-        keysOff := alignUpPow2(ctrlBytes, kAlign)
-        keysBytes := newCap * kSize
-        valsOff := alignUpPow2(keysOff + keysBytes, vAlign)
-        valsBytes := newCap * vSize
-        totalBytes := valsOff + valsBytes
-        al := tableAlign(K, V)
+        ctrlLayout := Layout.fromSizeAlign(ctrlBytes, Align.of(u8x16))
+        keysLayout := match Layout.array(K, newCap) {
+            .some(l) => l,
+            .none => panic("Dict allocation failed (layout overflow)"),
+        }
+        valsLayout := match Layout.array(V, newCap) {
+            .some(l) => l,
+            .none => panic("Dict allocation failed (layout overflow)"),
+        }
+        withKeys := match ctrlLayout.extend(keysLayout) {
+            .some(r) => r,
+            .none => panic("Dict allocation failed (layout overflow)"),
+        }
+        withVals := match withKeys.0.extend(valsLayout) {
+            .some(r) => r,
+            .none => panic("Dict allocation failed (layout overflow)"),
+        }
+        keysOff := withKeys.1
+        valsOff := withVals.1
+        keysBytes := keysLayout.size
+        valsBytes := valsLayout.size
+        totalBytes := withVals.0.size
+        al := withVals.0.align
 
         newRaw: []u8 = match self.alloc.alloc(totalBytes, al, #loc) {
             .some(buf) => buf,
@@ -335,12 +331,12 @@ extend Dict($K, $V) {
         }
         newCtrl := unsafe { newRaw.sliceUnchecked(0, ctrlBytes) }
         newCtrl.fill(CTRL_EMPTY)
-        newKeys: []K = if kSize == 0 {
+        newKeys: []K = if isZst(K) {
             unsafe { Slice(K).fromRaw(Ptr(K).dangling(), newCap) }
         } else {
             unsafe { newRaw.sliceUnchecked(keysOff, keysOff +% keysBytes).castLen(K, newCap) }
         }
-        newVals: []V = if vSize == 0 {
+        newVals: []V = if isZst(V) {
             unsafe { Slice(V).fromRaw(Ptr(V).dangling(), newCap) }
         } else {
             unsafe { newRaw.sliceUnchecked(valsOff, valsOff +% valsBytes).castLen(V, newCap) }
@@ -376,10 +372,10 @@ extend Dict($K, $V) {
                             slot := (pos + emptyMask.trailingZeros().to(usize)) & capMask
                             self.setCtrl(slot, tag)
                             unsafe {
-                                if kSize > 0 {
+                                if !isZst(K) {
                                     self.keys.writeUninitUnchecked(slot, k)
                                 }
-                                if vSize > 0 {
+                                if !isZst(V) {
                                     self.vals.writeUninitUnchecked(slot, v)
                                 }
                             }

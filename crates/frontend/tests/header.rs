@@ -487,7 +487,9 @@ use core.option.{ Option }
 use core.ptr.{ Ptr }
 use core.slice.{ Slice }
 use core.str.{ str }
-use core.reflection.{ TypeRef }
+
+@repr(packed)
+TypeRef :: struct { index: u31 }
 
 Color :: enum { red, green, blue }
 @repr(open)
@@ -592,11 +594,11 @@ fn generic_extension_static_methods_and_constants_fold_at_comptime() {
 extend $T where Integer(T) {
     minVal :: fn() -> Base(T) = lowOf(Self)
     maxVal :: fn() -> Base(T) = highOf(Self)
-    bitWidth :: fn() -> usize = intSpec(T).bits
-    byteWidth :: fn() -> usize = intSpec(Self).bits / 8
+    bitWidth :: fn() -> usize = T.Info.bits
+    byteWidth :: fn() -> usize = Self.Info.bits / 8
     MIN_C :: lowOf(Self)
     MAX_C :: highOf(Self)
-    BITS_C :: intSpec(T).bits
+    BITS_C :: T.Info.bits
     pureIr :: fn() -> Base(T) {
         return #ir(!U = Base(T)) {
             %z = arith.constant 42 : U

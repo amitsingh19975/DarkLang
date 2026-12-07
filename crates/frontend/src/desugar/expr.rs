@@ -527,7 +527,10 @@ impl<'a> Desugarer<'a> {
             // `.blue`: a variant with no payload, of the enum it was given
             K::ImplicitMember => {
                 let ty = self.ty(n)?;
-                let name = t.tokens(n).find(|&at| self.tokens.get_kind(at) == Tok::Identifier).map(|at| self.tokens.get_identifier(at));
+                let name = t
+                    .tokens(n)
+                    .find(|&at| matches!(self.tokens.get_kind(at), Tok::Identifier | Tok::RawIdentifier))
+                    .map(|at| self.tokens.get_identifier(at));
                 let index = name.and_then(|name| self.variant_index(ty, name));
                 let index = index.ok_or_else(|| self.not_yet(n, "a `.name` that is no variant"))?;
                 Ok(self.node(Kind::Variant { index, payload: CoreRange::EMPTY }, ty, n))
@@ -817,7 +820,10 @@ impl<'a> Desugarer<'a> {
         }
         // a variant: `.some(x)`, `Shape.circle(r)`
         let variant_name = match t.kind(callee) {
-            K::ImplicitMember => t.tokens(callee).find(|&at| self.tokens.get_kind(at) == Tok::Identifier).map(|at| self.tokens.get_identifier(at)),
+            K::ImplicitMember => t
+                .tokens(callee)
+                .find(|&at| matches!(self.tokens.get_kind(at), Tok::Identifier | Tok::RawIdentifier))
+                .map(|at| self.tokens.get_identifier(at)),
             K::Member if self.side.ty(t.child(callee, 0)) == Some(self.s.types.type_type()) && !matches!(self.side.res(n), Resolution::Entity(_)) => {
                 self.ident(t.child(callee, 1))
             }
@@ -2156,7 +2162,12 @@ impl<'a> Desugarer<'a> {
         }
         // Implicit enum variant default (`.none`, `.ok`)
         if def_tree.kind(def_node) == K::ImplicitMember
-            && let Some(tok) = def_tree.tokens(def_node).find(|&tk| self.s.sources.lexed(def_file).get_kind(tk) == Tok::Identifier)
+            && let Some(tok) = def_tree.tokens(def_node).find(|&tk| {
+                matches!(
+                    self.s.sources.lexed(def_file).get_kind(tk),
+                    Tok::Identifier | Tok::RawIdentifier
+                )
+            })
         {
             let vname = self.s.sources.lexed(def_file).get_identifier(tok);
             if let Some(idx) = self.variant_index(target_ty, vname) {
@@ -2206,24 +2217,51 @@ impl<'a> Desugarer<'a> {
         if matches!(self.side.res(n), Resolution::Entity(_)) {
             return self.name(n);
         }
-        // `T.Info.head().size` / `T.Info.head().alignLog2`: fold directly from `T`'s target layout without needing a runtime blob.
-        if t.kind(base) == K::Call
-            && t.nodes(base).count() == 1
-            && let Some(fname) = self.ident(field)
-            && (fname == self.s.common.size || fname == self.s.common.align_log2)
-        {
-            let callee = t.child(base, 0);
-            if t.kind(callee) == K::Member
-                && self.ident(t.child(callee, 1)) == Some(self.s.common.head)
+        // `T.Info.{size, align, bits, lanes, id, kind, format, name}` and
+        // `T.Info.flags.{copy, needsDrop, zeroValid, noPadding, allBitsValid, sized, pinned, signed, scalable, isPacked, isTransparent, comptimeOnly}`:
+        // fold directly from the per-`TypeId` cached `TypeSummary` without needing a runtime blob.
+        if let Some(fname) = self.ident(field) {
+            let c = &self.s.common;
+            let info_node = if fname == c.size
+                || fname == c.align
+                || fname == c.bits
+                || fname == c.lanes
+                || fname == c.id
+                || fname == c.kind
+                || fname == c.format
+                || fname == c.name
             {
-                let info_node = t.child(callee, 0);
-                if t.kind(info_node) == K::Member
-                    && self.ident(t.child(info_node, 1)) == Some(self.s.common.info)
-                {
-                    let ty_node = t.child(info_node, 0);
-                    let ty = self.ty(n)?;
-                    return Ok(self.node(Kind::TypeInfoField { ty_node, field: fname }, ty, n));
-                }
+                Some(base)
+            } else if (fname == c.copy
+                || fname == c.needs_drop
+                || fname == c.zero_valid
+                || fname == c.no_padding
+                || fname == c.all_bits_valid
+                || fname == c.sized
+                || fname == c.pinned
+                || fname == c.signed
+                || fname == c.scalable
+                || fname == c.is_packed
+                || fname == c.is_transparent
+                || fname == c.comptime_only)
+                && t.kind(base) == K::Member
+                && self.ident(t.child(base, 1)) == Some(c.flags)
+            {
+                Some(t.child(base, 0))
+            } else {
+                None
+            };
+            if let Some(info_node) = info_node
+                && t.kind(info_node) == K::Member
+                && self.ident(t.child(info_node, 1)) == Some(c.info)
+            {
+                let ty_node = t.child(info_node, 0);
+                let ty = self.ty(n)?;
+                let type_ty = self.s.types.intern(Type::Type);
+                let ty_expr = (self.side.ty(ty_node) == Some(type_ty))
+                    .then(|| self.expr(ty_node).ok())
+                    .flatten();
+                return Ok(self.node(Kind::TypeInfoField { ty_node, ty_expr, field: fname }, ty, n));
             }
         }
         // Direct zero-copy parameter projection for `..pack: Schema` (`pack.field` -> `Kind::Param(idx)`).

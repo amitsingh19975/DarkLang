@@ -170,7 +170,7 @@ hasUnboundedIndex :: fn($T: type) -> bool where Integer(T) {
 
 @private(file)
 floatSigBits :: fn(F: type) -> usize where Floating(F) {
-    fmt := floatSpec(F).format
+    fmt := F.Info.format
     if fmt == .bf16 { return 8 }
     if fmt == .f16  { return 11 }
     if fmt == .f32  { return 24 }
@@ -222,12 +222,12 @@ segOverlaps :: fn(a: Bound, b: Bound, c: Bound, d: Bound) -> bool =
 
 @private(file)
 valToBound :: fn($T: type, x: T) -> Bound
-    where Integer(T) && intSpec(T).lanes == 1 && !intSpec(T).scalable && intSpec(T).bits <= 128
+    where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable && T.Info.bits <= 128
 {
     #if Signed(T) {
         if x < 0 {
             if x == lowOf(T) {
-                return Bound.{ kind = 1u8, val = 1u128 << (intSpec(T).bits - 1).to(u128) }
+                return Bound.{ kind = 1u8, val = 1u128 << (T.Info.bits - 1).to(u128) }
             }
             return Bound.{ kind = 1u8, val = (-x).to(u128) }
         }
@@ -247,44 +247,44 @@ valToBound :: fn($T: type, x: T) -> Bound
 
 @private(file)
 baseMinBound :: fn($T: type) -> Bound where Integer(T) {
-    spec := intSpec(T)
-    if !spec.signed {
+    if !T.Info.flags.signed {
         return Bound.{ kind = 2u8, val = 0u128 }
     }
-    if spec.bits <= 128 {
-        return Bound.{ kind = 1u8, val = 1u128 << (spec.bits - 1).to(u128) }
+    bits := T.Info.bits
+    if bits <= 128 {
+        return Bound.{ kind = 1u8, val = 1u128 << (bits - 1).to(u128) }
     }
-    return Bound.{ kind = 0u8, val = (spec.bits - 1).to(u128) }
+    return Bound.{ kind = 0u8, val = (bits - 1).to(u128) }
 }
 
 @private(file)
 baseMaxBound :: fn($T: type) -> Bound where Integer(T) {
-    spec := intSpec(T)
-    if spec.signed {
-        if spec.bits <= 128 {
-            return Bound.{ kind = 2u8, val = (1u128 << (spec.bits - 1).to(u128)) - 1u128 }
+    bits := T.Info.bits
+    if T.Info.flags.signed {
+        if bits <= 128 {
+            return Bound.{ kind = 2u8, val = (1u128 << (bits - 1).to(u128)) - 1u128 }
         }
-        if spec.bits == 129 {
+        if bits == 129 {
             return Bound.{ kind = 2u8, val = ~0u128 }
         }
-        return Bound.{ kind = 3u8, val = (spec.bits - 1).to(u128) }
+        return Bound.{ kind = 3u8, val = (bits - 1).to(u128) }
     }
-    if spec.bits < 128 {
-        return Bound.{ kind = 2u8, val = (1u128 << spec.bits.to(u128)) - 1u128 }
+    if bits < 128 {
+        return Bound.{ kind = 2u8, val = (1u128 << bits.to(u128)) - 1u128 }
     }
-    if spec.bits == 128 {
+    if bits == 128 {
         return Bound.{ kind = 2u8, val = ~0u128 }
     }
-    return Bound.{ kind = 3u8, val = spec.bits.to(u128) }
+    return Bound.{ kind = 3u8, val = bits.to(u128) }
 }
 
 @private(file)
-intSpan :: fn($T: type) -> IntSpan where Integer(T) && intSpec(T).lanes == 1 && !intSpec(T).scalable {
+intSpan :: fn($T: type) -> IntSpan where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
     bMin := baseMinBound(T)
     bMax := baseMaxBound(T)
     #if T == Base(T) {
         return IntSpan.{ lo1 = bMin, hi1 = bMax, has2 = false, lo2 = bMin, hi2 = bMin }
-    } else #if intSpec(T).bits <= 128 {
+    } else #if T.Info.bits <= 128 {
         lo := valToBound(Base(T), lowOf(T))
         hi := valToBound(Base(T), highOf(T))
         if boundLe(lo, hi) {
@@ -315,8 +315,8 @@ segOverlapsSpan :: fn(a: Bound, b: Bound, dst: IntSpan) -> bool {
 @private(file)
 intSubset :: fn($Src: type, $Dst: type) -> bool
     where Integer(Src) && Integer(Dst) &&
-          intSpec(Src).lanes == 1 && !intSpec(Src).scalable &&
-          intSpec(Dst).lanes == 1 && !intSpec(Dst).scalable
+          Src.Info.lanes == 1 && !Src.Info.flags.scalable &&
+          Dst.Info.lanes == 1 && !Dst.Info.flags.scalable
 {
     s := intSpan(Src)
     d := intSpan(Dst)
@@ -332,8 +332,8 @@ intSubset :: fn($Src: type, $Dst: type) -> bool
 @private(file)
 intOverlaps :: fn($Src: type, $Dst: type) -> bool
     where Integer(Src) && Integer(Dst) &&
-          intSpec(Src).lanes == 1 && !intSpec(Src).scalable &&
-          intSpec(Dst).lanes == 1 && !intSpec(Dst).scalable
+          Src.Info.lanes == 1 && !Src.Info.flags.scalable &&
+          Dst.Info.lanes == 1 && !Dst.Info.flags.scalable
 {
     s := intSpan(Src)
     d := intSpan(Dst)
@@ -345,7 +345,7 @@ intOverlaps :: fn($Src: type, $Dst: type) -> bool
 
 @private(file)
 intFitsFloat :: fn($Src: type, sig: usize) -> bool
-    where Integer(Src) && intSpec(Src).lanes == 1 && !intSpec(Src).scalable
+    where Integer(Src) && Src.Info.lanes == 1 && !Src.Info.flags.scalable
 {
     if sig >= 127 {
         return false
@@ -383,9 +383,11 @@ LosslessInt :: fn($Src: type, $Dst: type) -> bool {
         if Src == Dst {
             return false
         }
-        sSpec := intSpec(Src)
-        dSpec := intSpec(Dst)
-        if sSpec.lanes != dSpec.lanes || !(sSpec.scalable == dSpec.scalable) {
+        sBits := Src.Info.bits
+        dBits := Dst.Info.bits
+        sSigned := Src.Info.flags.signed
+        dSigned := Dst.Info.flags.signed
+        if Src.Info.lanes != Dst.Info.lanes || !(Src.Info.flags.scalable == Dst.Info.flags.scalable) {
             return false
         }
         // 1. Target-dependent source (`usize`, `isize`, `NonZero(usize)`, `NonZero(isize)`):
@@ -397,15 +399,15 @@ LosslessInt :: fn($Src: type, $Dst: type) -> bool {
                 return false
             }
             if Base(Src) == usize {
-                return dSpec.bits > 64
+                return dBits > 64
             }
-            return dSpec.signed && dSpec.bits > 64
+            return dSigned && dBits > 64
         }
         // 2. Target-dependent destination (`usize`, `isize`, `NonZero(usize)`, `NonZero(isize)`):
         if hasUnboundedIndex(Dst) {
             if Dst != Base(Dst) {
                 // Wrapping index destination (e.g. `NonZero(usize)`): require `Src` inside portable 16-bit non-zero range.
-                #if intSpec(Src).lanes == 1 && !intSpec(Src).scalable {
+                #if Src.Info.lanes == 1 && !Src.Info.flags.scalable {
                     if Base(Dst) == usize {
                         return intSubset(Src, NonZero(u16))
                     }
@@ -415,11 +417,11 @@ LosslessInt :: fn($Src: type, $Dst: type) -> bool {
             }
             if Src == Base(Src) {
                 if Base(Dst) == usize {
-                    return !sSpec.signed && sSpec.bits <= 16
+                    return !sSigned && sBits <= 16
                 }
-                return (sSpec.signed && sSpec.bits <= 16) || (!sSpec.signed && sSpec.bits < 16)
+                return (sSigned && sBits <= 16) || (!sSigned && sBits < 16)
             }
-            #if intSpec(Src).lanes == 1 && !intSpec(Src).scalable {
+            #if Src.Info.lanes == 1 && !Src.Info.flags.scalable {
                 if Base(Dst) == usize {
                     return intSubset(Src, u16)
                 }
@@ -429,19 +431,19 @@ LosslessInt :: fn($Src: type, $Dst: type) -> bool {
         }
         // 3. Fixed-width (or contiguous `within`-bounded) source and destination:
         if Src == Base(Src) && Dst == Base(Dst) {
-            if sSpec.signed && dSpec.signed {
-                return sSpec.bits <= dSpec.bits
+            if sSigned && dSigned {
+                return sBits <= dBits
             }
-            if !sSpec.signed && !dSpec.signed {
-                return sSpec.bits <= dSpec.bits
+            if !sSigned && !dSigned {
+                return sBits <= dBits
             }
-            if !sSpec.signed && dSpec.signed {
-                return sSpec.bits < dSpec.bits
+            if !sSigned && dSigned {
+                return sBits < dBits
             }
             return false
         }
-        #if intSpec(Src).lanes == 1 && !intSpec(Src).scalable &&
-            intSpec(Dst).lanes == 1 && !intSpec(Dst).scalable {
+        #if Src.Info.lanes == 1 && !Src.Info.flags.scalable &&
+            Dst.Info.lanes == 1 && !Dst.Info.flags.scalable {
             return intSubset(Src, Dst)
         }
         return false
@@ -458,13 +460,11 @@ LosslessFloat :: fn($Src: type, $Dst: type) -> bool {
         if Src == Dst {
             return false
         }
-        sSpec := floatSpec(Src)
-        dSpec := floatSpec(Dst)
-        if sSpec.lanes != dSpec.lanes || !(sSpec.scalable == dSpec.scalable) {
+        if Src.Info.lanes != Dst.Info.lanes || !(Src.Info.flags.scalable == Dst.Info.flags.scalable) {
             return false
         }
-        sf := sSpec.format
-        df := dSpec.format
+        sf := Src.Info.format
+        df := Dst.Info.format
         if sf == .f16 || sf == .bf16 {
             return df == .f32 || df == .f64 || df == .f128
         }
@@ -485,9 +485,7 @@ LosslessIntToFloat :: fn($Src: type, $Dst: type) -> bool {
     #if !Integer(Src) || !Floating(Dst) {
         return false
     } else {
-        sSpec := intSpec(Src)
-        dSpec := floatSpec(Dst)
-        if sSpec.lanes != dSpec.lanes || !(sSpec.scalable == dSpec.scalable) {
+        if Src.Info.lanes != Dst.Info.lanes || !(Src.Info.flags.scalable == Dst.Info.flags.scalable) {
             return false
         }
         sig := floatSigBits(Dst)
@@ -495,12 +493,12 @@ LosslessIntToFloat :: fn($Src: type, $Dst: type) -> bool {
             return sig > 64
         }
         if Src == Base(Src) {
-            if sSpec.signed {
-                return sSpec.bits <= sig + 1
+            if Src.Info.flags.signed {
+                return Src.Info.bits <= sig + 1
             }
-            return sSpec.bits <= sig
+            return Src.Info.bits <= sig
         }
-        #if intSpec(Src).lanes == 1 && !intSpec(Src).scalable {
+        #if Src.Info.lanes == 1 && !Src.Info.flags.scalable {
             return intFitsFloat(Src, sig)
         }
         return false
@@ -522,16 +520,14 @@ FallibleInt :: fn($Src: type, $Dst: type) -> bool {
         if Src == Dst {
             return false
         }
-        sSpec := intSpec(Src)
-        dSpec := intSpec(Dst)
-        if sSpec.lanes != 1 || sSpec.scalable || dSpec.lanes != 1 || dSpec.scalable {
+        if Src.Info.lanes != 1 || Src.Info.flags.scalable || Dst.Info.lanes != 1 || Dst.Info.flags.scalable {
             return false
         }
         if LosslessInt(Src, Dst) {
             return false
         }
-        #if intSpec(Src).lanes == 1 && !intSpec(Src).scalable &&
-            intSpec(Dst).lanes == 1 && !intSpec(Dst).scalable {
+        #if Src.Info.lanes == 1 && !Src.Info.flags.scalable &&
+            Dst.Info.lanes == 1 && !Dst.Info.flags.scalable {
             return intOverlaps(Src, Dst)
         }
         return false
@@ -561,7 +557,7 @@ extend $Dst: From(_) where Integer(Dst) || Floating(Dst) {
     @inline
     from :: fn(value: move $Src) -> Dst where LosslessNumeric(Src, Dst) {
         #if Integer(Src) && Integer(Dst) {
-            #if intSpec(Src).lanes == 1 && !intSpec(Src).scalable {
+            #if Src.Info.lanes == 1 && !Src.Info.flags.scalable {
                 v: Base(Src) = #if Src == Base(Src) { value } else { builtin.integer.baseValue(value) }
                 base: Base(Dst) = #if Base(Src) == Base(Dst) { v } else { v.to(Base(Dst)) }
                 #if Dst == Base(Dst) {
@@ -569,7 +565,7 @@ extend $Dst: From(_) where Integer(Dst) || Floating(Dst) {
                 } else {
                     return builtin.integer.assume(Dst, base)
                 }
-            } else #if intSpec(Dst).bits > intSpec(Src).bits {
+            } else #if Dst.Info.bits > Src.Info.bits {
                 #if Signed(Src) {
                     return #ir(!F = Base(Src), !D = Base(Dst)) {
                         %r = arith.extsi %value : F to D
@@ -601,7 +597,7 @@ extend $Dst: From(_) where Integer(Dst) || Floating(Dst) {
 
 // ---- Fallible scalar integer `TryFrom` (all widths `1..=65535`, `within`, `NonZero`, and `isize`/`usize`) ----
 
-extend $Dst: TryFrom(_) where Integer(Dst) && intSpec(Dst).lanes == 1 && !intSpec(Dst).scalable {
+extend $Dst: TryFrom(_) where Integer(Dst) && Dst.Info.lanes == 1 && !Dst.Info.flags.scalable {
     /// Attempts a value-preserving conversion from scalar integer `value` into `Dst`.
     ///
     /// Uses an exact round-trip check (`to(Base(Dst)).to(Base(Src)) == v` plus sign guard when
@@ -613,14 +609,14 @@ extend $Dst: TryFrom(_) where Integer(Dst) && intSpec(Dst).lanes == 1 && !intSpe
         base: Base(Dst) = v.to(Base(Dst))
         fits: bool = #if Signed(Src) {
             #if Signed(Dst) {
-                #if intSpec(Src).bits > intSpec(Dst).bits {
+                #if Src.Info.bits > Dst.Info.bits {
                     base.to(Base(Src)) == v
                 } else {
                     true
                 }
             } else {
                 // Signed Src -> Unsigned Dst
-                #if intSpec(Src).bits - 1 > intSpec(Dst).bits {
+                #if Src.Info.bits - 1 > Dst.Info.bits {
                     v >= 0 && base.to(Base(Src)) == v
                 } else {
                     v >= 0
@@ -629,14 +625,14 @@ extend $Dst: TryFrom(_) where Integer(Dst) && intSpec(Dst).lanes == 1 && !intSpe
         } else {
             #if Signed(Dst) {
                 // Unsigned Src -> Signed Dst
-                #if intSpec(Src).bits >= intSpec(Dst).bits {
+                #if Src.Info.bits >= Dst.Info.bits {
                     base >= 0 && base.to(Base(Src)) == v
                 } else {
                     true
                 }
             } else {
                 // Unsigned Src -> Unsigned Dst
-                #if intSpec(Src).bits > intSpec(Dst).bits {
+                #if Src.Info.bits > Dst.Info.bits {
                     base.to(Base(Src)) == v
                 } else {
                     true

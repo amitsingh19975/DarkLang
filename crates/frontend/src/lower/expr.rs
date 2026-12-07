@@ -1403,31 +1403,99 @@ impl<'a> FnCx<'a> {
                     .build();
                 Ok(res.iter().next().copied().or(Some(v)))
             }
-            Kind::TypeInfoField { ty_node, field } => {
-                let target_ty = self.fold_type(*ty_node)?;
-                let layout = self.sizer_self()
-                    .type_layout(target_ty)
-                    .map_err(|e| match e {
-                        crate::types::layout::SizeStop::Wait(key) => {
+            Kind::TypeInfoField { ty_node, ty_expr, field } => {
+                use crate::types::layout::{SizeStop, Unsized, eval_type_info_field, type_info_field_tag};
+                let c = &self.s.common;
+                let folded = self.fold_type(*ty_node);
+                if let Ok(target_ty) = folded {
+                    if *field == c.name {
+                        let display = crate::types::display::name(self.s, target_ty);
+                        let ct = CtValue::Bytes(std::sync::Arc::from(display.as_bytes()));
+                        return self.constant(lw, b, at, ty, &ct);
+                    }
+                    let Some(ir) = self.ir(lw, at, ty)? else {
+                        return Ok(None);
+                    };
+                    let Some(tag) = type_info_field_tag(c, *field) else {
+                        return Err(self.not_yet(at, "unknown TypeInfo field"));
+                    };
+                    let val = match eval_type_info_field(self.s, self.stages, target_ty, tag) {
+                        Ok(v) => v,
+                        Err(SizeStop::Wait(key)) => {
                             if !lw.need.contains(&key) {
                                 lw.need.push(key);
                             }
-                            format!("waits on {key:?}")
+                            return Err(format!("waits on {key:?}"));
                         }
-                        crate::types::layout::SizeStop::Unsized(crate::types::layout::Unsized::Scalable, _) => {
-                            self.not_yet(at, "compile-time size/align of a scalable SIMD type (use `V.byteSize()` at runtime or `Simd(T, .fixed(N))`)")
+                        Err(SizeStop::Unsized(Unsized::Scalable, _)) => {
+                            return Err(self.not_yet(
+                                at,
+                                "compile-time size/align of a scalable SIMD type (use `V.byteSize()` at runtime or `Simd(T, .fixed(N))`)",
+                            ));
                         }
-                        _ => self.not_yet(at, "layout of an unsized type"),
-                    })?;
-                let Some(ir) = self.ir(lw, at, ty)? else {
-                    return Ok(None);
-                };
-                let val = if *field == self.s.common.size {
-                    i128::from(layout.size)
-                } else {
-                    i128::from(layout.align.max(1).trailing_zeros())
-                };
-                Ok(Some(b.const_int(ir, val)))
+                        Err(_) => return Err(self.not_yet(at, "layout of an unsized type")),
+                    };
+                    return Ok(Some(b.const_int(ir, val)));
+                }
+                if lw.reuse
+                    && let Some(ty_cid) = *ty_expr
+                {
+                    let Some(ty_val) = self.lower(lw, b, source, ty_cid)? else {
+                        return Err(self.not_yet(at, "dynamic TypeInfo type expression produced no value"));
+                    };
+                    let i64_ty = b.i64();
+                    if *field == c.name {
+                        let ret_ty = self.ir(lw, at, ty)?;
+                        let sym = "__ct_type_info_name";
+                        if lw.ct_host_decls.insert(std::borrow::Cow::Borrowed(sym)) {
+                            lw.pending_ct_hosts.push((
+                                std::borrow::Cow::Borrowed(sym),
+                                smallvec::smallvec![i64_ty],
+                                ret_ty,
+                            ));
+                        }
+                        let rets: SmallVec<[Ty; 1]> = ret_ty.into_iter().collect();
+                        let res = b
+                            .op("func.call")
+                            .attr("callee", Attr::sym(sym))
+                            .operands(&[ty_val])
+                            .results(&rets)
+                            .build();
+                        return Ok(res.iter().next().copied());
+                    }
+                    let Some(ir) = self.ir(lw, at, ty)? else {
+                        return Ok(None);
+                    };
+                    let Some(tag) = type_info_field_tag(c, *field) else {
+                        return Err(self.not_yet(at, "unknown TypeInfo field"));
+                    };
+                    let tag_val = b.const_int(i64_ty, i128::from(tag));
+                    let sym = "__ct_type_info_field";
+                    if lw.ct_host_decls.insert(std::borrow::Cow::Borrowed(sym)) {
+                        lw.pending_ct_hosts.push((
+                            std::borrow::Cow::Borrowed(sym),
+                            smallvec::smallvec![i64_ty, i64_ty],
+                            Some(i64_ty),
+                        ));
+                    }
+                    let call_res = b
+                        .op("func.call")
+                        .attr("callee", Attr::sym(sym))
+                        .operands(&[ty_val, tag_val])
+                        .results(&[i64_ty])
+                        .build();
+                    let raw = call_res.iter().next().copied().ok_or_else(|| self.not_yet(at, "TypeInfo host call"))?;
+                    if ir == i64_ty {
+                        return Ok(Some(raw));
+                    }
+                    if ir == b.index() {
+                        let cast = b.op("arith.index_castui").operands(&[raw]).results(&[ir]).build();
+                        return Ok(cast.iter().next().copied());
+                    }
+                    let trunc = b.op("arith.trunci").operands(&[raw]).results(&[ir]).build();
+                    return Ok(trunc.iter().next().copied());
+                }
+                return Err(folded.unwrap_err());
             }
             Kind::Return(v) => {
                 if self.returns_ptr() {

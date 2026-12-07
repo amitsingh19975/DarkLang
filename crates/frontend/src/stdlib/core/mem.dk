@@ -1,23 +1,32 @@
-//! Low-level raw memory operations, alignment/layout types, uninitialized buffers,
-//! value primitives, and fixed-width SIMD byte/subslice search.
+//! Low-level raw memory operations, compile-time layout predicates, alignment/layout types,
+//! uninitialized buffers, safe zero-copy casting, volatile/security primitives, and target-native
+//! SIMD byte/subslice search.
 //!
+//! - **Type layout & property queries** ([`sizeOf`], [`alignOf`], [`strideOf`], [`offsetOf`],
+//!   [`isZst`], [`isCopy`], [`needsDrop`], [`ZeroValid`], [`NoPadding`], [`AllBitPatternsValid`])
+//!   read directly from `T.Info` with zero runtime overhead.
 //! - **Bulk transfer ops** ([`copy`], [`copyNonOverlapping`], [`writeBytes`], [`zeroBytes`],
-//!   [`fillBytes`], [`copyBytes`]) lower directly to LLVM memory intrinsics (`llvm.intr.memmove`,
-//!   `llvm.intr.memcpy`, `llvm.intr.memset`) so both the DIL VM and MLIR/LLVM optimizer retain
-//!   full alias, dead-store, and target-specific transfer optimizations.
+//!   [`fillBytes`], [`copyBytes`], [`secureZeroBytes`]) lower directly to LLVM memory intrinsics
+//!   (`llvm.intr.memmove`, `llvm.intr.memcpy`, `llvm.intr.memset`) so both the DIL VM and
+//!   MLIR/LLVM optimizer retain full alias, dead-store, and target-specific transfer optimizations.
 //! - **Alignment & Layout** ([`Align`], [`Layout`], [`alignUp`], [`alignDown`], [`isAligned`],
 //!   [`paddingFor`]) encode power-of-two alignments in a 1-byte `u8 within 0..=63` niche type so
 //!   invalid alignments are unrepresentable.
 //! - **Uninitialized buffer views** ([`UninitSlice`]) pair with Dark's `out` parameter mode to
 //!   initialize variable-length spare capacity safely and hand back a valid [`Slice`].
-//! - **Value primitives** ([`swap`], [`replace`], [`zeroed`], [`transmute`]) provide zero-cost
-//!   in-place swaps, replacements, zero initialization, and bit reinterpretation.
+//! - **Value & safe casting primitives** ([`swap`], [`replace`], [`drop`], [`zeroInit`],
+//!   [`bitCast`], [`toBytes`], [`fromBytes`], [`fromBytesExact`], [`sliceAsBytes`],
+//!   [`sliceFromBytes`], [`zeroed`], [`transmute`]) use compile-time `TypeInfo` layout flags so
+//!   safe bitcasting and zero-initialization require zero manual marker traits.
+//! - **Systems & security primitives** ([`volatileRead`], [`volatileWrite`], [`secureZeroBytes`],
+//!   [`eqBytesConstTime`], [`blackBox`], [`prefetchRead`], [`prefetchWrite`]).
 //! - **Byte and subslice ops** ([`eqBytes`], [`cmpBytes`], [`findByte`], [`findNotByte`],
 //!   [`rfindByte`], [`findByte2`], [`findByte3`], [`countByte`], [`findBytes`], [`rfindBytes`])
 //!   use 4x-unrolled [`NativeSimd`]`(u8)` SIMD loops (`128`-bit NEON/SSE2/Wasm, `256`-bit AVX2,
 //!   `512`-bit AVX-512, scalable SVE/RVV) for long buffers and branchless unaligned word / SWAR
 //!   operations for short buffers.
 
+use .array.{ FixedArray }
 use .assert.{ assert }
 use .base
 use .build.{ NativeSimd }
@@ -33,16 +42,56 @@ use .slice.{ Slice }
 use.syntax .syntax
 
 // =================================================================================================
-// Type Layout Queries (`sizeOf`, `alignOf`, `offsetOf`)
+// Type Layout & Property Queries (from flat `T.Info`)
 // =================================================================================================
 
-/// Byte size of type [`T`] on the current target (from `T.Info`).
+/// Byte size of type [`T`] on the current target (from `T.Info.size`).
 @inline(.always)
-sizeOf :: fn($T: type) -> usize = T.Info.head().size.to(usize)
+sizeOf :: fn($T: type) -> usize = T.Info.size
 
-/// Byte alignment of type [`T`] on the current target (from `T.Info`).
+/// Byte alignment of type [`T`] on the current target (from `T.Info.align`).
 @inline(.always)
-alignOf :: fn($T: type) -> usize = 1usize <<% T.Info.head().alignLog2.to(usize)
+alignOf :: fn($T: type) -> usize = T.Info.align.bytes()
+
+/// Array element stride of type [`T`] in bytes (`sizeOf(T)` rounded up to `alignOf(T)`).
+@inline(.always)
+strideOf :: fn($T: type) -> usize = Align.of(T).alignUp(sizeOf(T))
+
+/// Returns `true` if [`T`] is a zero-sized type (`sizeOf(T) == 0`).
+@inline(.always)
+isZst :: fn($T: type) -> bool = sizeOf(T) == 0
+
+/// Returns `true` if [`T`] is trivially copyable (`T.Info.flags.copy`).
+@inline(.always)
+isCopy :: fn($T: type) -> bool = T.Info.flags.copy
+
+/// Returns `true` if [`T`] (or any owned field, element, or variant payload) has a `@drop` destructor.
+@inline(.always)
+needsDrop :: fn($T: type) -> bool = T.Info.flags.needsDrop
+
+/// Compile-time layout predicate: `true` iff an all-zero byte pattern is a valid value of [`T`].
+///
+/// Automatically derived from `T.Info`: holds for integers, floats, `bool`, `char`, `Align`,
+/// `Option(Ptr(T))` / `Option(Slice(T))` / `Option(NonZero(T))` (where `0` is `.none`), arrays,
+/// and structs of zero-valid fields; `false` for non-null `Ptr`, `Slice`, `str`, `NonZero`, and
+/// pinned types.
+@inline(.always)
+ZeroValid :: fn($T: type) -> bool = T.Info.flags.zeroValid
+
+/// Compile-time layout predicate: `true` iff [`T`] contains zero uninitialized padding bytes.
+///
+/// Automatically derived from `T.Info` so [`toBytes`] and [`sliceAsBytes`] never expose
+/// uninitialized padding memory.
+@inline(.always)
+NoPadding :: fn($T: type) -> bool = T.Info.flags.noPadding
+
+/// Compile-time layout predicate: `true` iff every arbitrary byte sequence of length `sizeOf(T)`
+/// is a valid value of [`T`] (no niches, no invalid discriminants, no pointers, no padding).
+///
+/// Automatically derived from `T.Info` so [`bitCast`], [`fromBytes`], and [`sliceFromBytes`]
+/// require zero manual marker traits or `unsafe`.
+@inline(.always)
+AllBitPatternsValid :: fn($T: type) -> bool = T.Info.flags.allBitsValid
 
 // =================================================================================================
 // Bulk Raw Memory Transfers & Safe Byte-Slice Wrappers
@@ -180,6 +229,7 @@ AlignShift :: u8 within 0..=63
 /// assert(mem.alignUp(13, a) is .some(16))
 /// ```
 @copy
+@compiler(Type.align)
 @repr(transparent)
 Align :: struct {
     /// Base-2 logarithm of the alignment in bytes (`0..=63`), giving `Option(Align)` a 1-byte niche.
@@ -192,15 +242,15 @@ extend Align {
     @inline(.always)
     one :: fn() -> Self = .{ log2 = 0 }
 
-    /// Returns the compile-time ABI [`Align`] of type `T` from its [`TypeInfo`] header.
+    /// Returns the compile-time ABI [`Align`] of type `T` from `T.Info.align`.
     @inline(.always)
-    of :: fn($T: type) -> Self = .{ log2 = unsafe { AlignShift.newUnchecked(T.Info.head().alignLog2) } }
+    of :: fn($T: type) -> Self = T.Info.align
 
     /// Constructs an [`Align`] from its base-2 logarithm [`n`], returning `.none` if `1 << n`
     /// overflows `usize`.
     @inline
     fromLog2 :: fn(n: u8) -> Option(Self) {
-        if n.to(usize) >= intSpec(usize).bits {
+        if n.to(usize) >= usize.Info.bits {
             return .none
         }
         return .some(.{ log2 = unsafe { AlignShift.newUnchecked(n) } })
@@ -209,7 +259,7 @@ extend Align {
     /// Constructs an [`Align`] directly from its base-2 logarithm [`n`] without bounds checking.
     ///
     /// > [!SAFETY]
-    /// > [`n`] must be strictly less than `intSpec(usize).bits` so `1 << n` does not overflow `usize`.
+    /// > [`n`] must be strictly less than `usize.Info.bits` so `1 << n` does not overflow `usize`.
     @inline(.always)
     @unsafe
     fromLog2Unchecked :: fn(n: u8) -> Self = .{ log2 = AlignShift.newUnchecked(n) }
@@ -222,7 +272,7 @@ extend Align {
             return .none
         }
         tz := n.trailingZeros()
-        if tz >= intSpec(usize).bits {
+        if tz >= usize.Info.bits {
             return .none
         }
         return .some(.{ log2 = unsafe { AlignShift.newUnchecked(tz.wrapTo(u8)) } })
@@ -1338,6 +1388,233 @@ transmute :: fn(val: $T, $U: type) -> U {
     }
     slot.write(val)
     return slot.cast(U).readUnaligned()
+}
+
+/// Consumes [`val`] and runs its destructor immediately.
+///
+/// # Examples
+///
+/// ```dark
+/// mem :: use core.mem
+/// x := 42
+/// mem.drop(move x)
+/// ```
+@inline(.always)
+drop :: fn(val: move $T) {}
+
+/// Safely returns an all-zero value of [`T`] when [`ZeroValid`]`(T)` holds.
+///
+/// # Examples
+///
+/// ```dark
+/// mem :: use core.mem
+/// use core.option.{ Option }
+/// use core.ptr.{ Ptr }
+/// assert(mem.zeroInit(u64) == 0u64)
+/// assert(mem.zeroInit(Option(Ptr(i32))) is .none)
+/// ```
+@inline
+zeroInit :: fn($T: type) -> T where ZeroValid(T) && sizeOf(T) > 0 = unsafe { zeroed(T) }
+
+/// Safely reinterprets the raw bits of [`val`] as type [`U`] when both types have identical
+/// non-zero byte sizes and [`AllBitPatternsValid`]`(U)` holds.
+///
+/// # Examples
+///
+/// ```dark
+/// mem :: use core.mem
+/// assert(mem.bitCast(1.0f32, u32) == 0x3F80_0000u32)
+/// assert(mem.bitCast(0x3F80_0000u32, f32) == 1.0f32)
+/// ```
+@inline
+bitCast :: fn(val: $T, $U: type) -> U where sizeOf(T) == sizeOf(U) && sizeOf(T) > 0 && AllBitPatternsValid(U) = unsafe { transmute(val, U) }
+
+/// Safely copies [`val`] into an owned fixed byte array (`[sizeOf(T)]u8`) when [`NoPadding`]`(T)` holds.
+///
+/// # Examples
+///
+/// ```dark
+/// mem :: use core.mem
+/// bytes := mem.toBytes(0x0102u16.toLe())
+/// assert(bytes[0] == 0x02u8 && bytes[1] == 0x01u8)
+/// ```
+@inline
+toBytes :: fn(val: $T) -> FixedArray(u8, sizeOf(T)) where NoPadding(T) && sizeOf(T) > 0 {
+    return unsafe { transmute(val, FixedArray(u8, sizeOf(T))) }
+}
+
+/// Safely decodes a value of [`T`] from the prefix of [`bytes`] (unaligned read) when
+/// [`AllBitPatternsValid`]`(T)` holds, returning `.none` if `bytes.len() < sizeOf(T)`.
+///
+/// # Examples
+///
+/// ```dark
+/// mem :: use core.mem
+/// raw := [0x02u8, 0x01u8, 0xFFu8]
+/// assert(mem.fromBytes(raw, u16) is .some(v) && u16.fromLe(v) == 0x0102u16)
+/// ```
+@inline
+fromBytes :: fn(bytes: Slice(u8), $T: type) -> Option(T) where AllBitPatternsValid(T) && sizeOf(T) > 0 {
+    if bytes.len() < sizeOf(T) {
+        return .none
+    }
+    return .some(unsafe { bytes.asPtr().cast(T).readUnaligned() })
+}
+
+/// Safely decodes a value of [`T`] from [`bytes`] when `bytes.len() == sizeOf(T)` and
+/// [`AllBitPatternsValid`]`(T)` holds, returning `.none` if the length differs.
+@inline
+fromBytesExact :: fn(bytes: Slice(u8), $T: type) -> Option(T) where AllBitPatternsValid(T) && sizeOf(T) > 0 {
+    if bytes.len() != sizeOf(T) {
+        return .none
+    }
+    return .some(unsafe { bytes.asPtr().cast(T).readUnaligned() })
+}
+
+/// Safely reinterprets a slice of `T` as raw bytes when [`NoPadding`]`(T)` holds.
+@inline
+sliceAsBytes :: fn(s: Slice($T)) -> Slice(u8) where NoPadding(T) = unsafe { s.asBytes() }
+
+/// Safely reinterprets a byte slice as a `Slice(T)` when [`AllBitPatternsValid`]`(T)` holds,
+/// returning `.none` if [`bytes`] is not aligned to `Align.of(T)` or its length is not a multiple
+/// of `sizeOf(T)`.
+@inline
+sliceFromBytes :: fn(bytes: Slice(u8), $T: type) -> Option(Slice(T)) where AllBitPatternsValid(T) && sizeOf(T) > 0 {
+    n := bytes.len()
+    if n == 0 {
+        return .some(Slice(T).empty())
+    }
+    sz := sizeOf(T)
+    if n % sz != 0 {
+        return .none
+    }
+    p := bytes.asPtr()
+    if !Align.of(T).isAligned(p.addr().wrapTo(usize)) {
+        return .none
+    }
+    return .some(unsafe { Slice(T).fromRaw(p.cast(T), n / sz) })
+}
+
+// =================================================================================================
+// Systems, Volatile & Constant-Time Security Primitives
+// =================================================================================================
+
+/// Performs a volatile read of `T` from [`ptr`] (cannot be reordered, merged, or eliminated).
+///
+/// > [!SAFETY]
+/// > [`ptr`] must be valid for reads of `sizeOf(T)` bytes, properly aligned for `T`, and point
+/// > to a valid initialized value of `T`.
+@inline(.always)
+@unsafe
+volatileRead :: fn(ptr: Ptr($T)) -> T {
+    return #ir(!T = T, %p = ptr) {
+        %v = llvm.load %p {volatile} : !llvm.ptr -> T
+        scf.yield %v : T
+    }
+}
+
+/// Performs a volatile write of [`val`] to [`ptr`] (cannot be reordered, merged, or eliminated).
+///
+/// > [!SAFETY]
+/// > [`ptr`] must be valid for writes of `sizeOf(T)` bytes and properly aligned for `T`.
+@inline(.always)
+@unsafe
+volatileWrite :: fn(ptr: Ptr($T), val: T) {
+    #ir(!T = T, %p = ptr, %v = val) -> () {
+        llvm.store %v, %p {volatile} : T, !llvm.ptr
+    }
+}
+
+/// Overwrites every byte in [`dst`] with `0u8` using a volatile `memset` that the optimizer is
+/// forbidden from dead-store eliminating (suitable for scrubbing cryptographic keys and secrets).
+///
+/// # Examples
+///
+/// ```dark
+/// mem :: use core.mem
+/// secret := [0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8]
+/// mem.secureZeroBytes(inout secret)
+/// assert(secret[0] == 0u8 && secret[3] == 0u8)
+/// ```
+@inline
+secureZeroBytes :: fn(dst: inout Slice(u8)) {
+    n := dst.len()
+    if n == 0 {
+        return
+    }
+    p := dst.asPtr()
+    #ir(%p = p, %len = n) -> () {
+        %zero = arith.constant 0 : i8
+        %len64 = arith.index_castui %len : index to i64
+        "llvm.intr.memset"(%p, %zero, %len64) <{isVolatile = true}> : (!llvm.ptr, i8, i64) -> ()
+    }
+}
+
+/// Constant-time byte-slice equality (no early exit or data-dependent branches on byte contents).
+///
+/// Returns `false` immediately only when `a.len() != b.len()`. Suitable for comparing MACs,
+/// hashes, authentication tags, and secrets without timing side channels.
+///
+/// # Examples
+///
+/// ```dark
+/// mem :: use core.mem
+/// assert(mem.eqBytesConstTime("secret".asBytes(), "secret".asBytes()))
+/// assert(!mem.eqBytesConstTime("secret".asBytes(), "secreT".asBytes()))
+/// ```
+eqBytesConstTime :: fn(a: Slice(u8), b: Slice(u8)) -> bool {
+    n := a.len()
+    if n != b.len() {
+        return false
+    }
+    pa := a.asPtr()
+    pb := b.asPtr()
+    diff := 0u8
+    i := 0usize
+    while i < n {
+        diff = diff | (unsafe { pa.add(i).read() } ^ unsafe { pb.add(i).read() })
+        i = i +% 1
+    }
+    return blackBox(diff) == 0u8
+}
+
+/// Identity function that prevents the optimizer from constant-folding, forwarding, or eliminating
+/// computations producing [`val`] (useful for microbenchmarks and timing-resistant checks).
+///
+/// # Examples
+///
+/// ```dark
+/// mem :: use core.mem
+/// assert(mem.blackBox(42) == 42)
+/// ```
+@inline(.always)
+blackBox :: fn(val: $T) -> T {
+    if isZst(T) {
+        return val
+    }
+    return #ir(!T = T, %v = val) {
+        %c1 = arith.constant 1 : i64
+        %slot = llvm.alloca %c1 x T : (i64) -> !llvm.ptr
+        llvm.store %v, %slot {volatile} : T, !llvm.ptr
+        %r = llvm.load %slot {volatile} : !llvm.ptr -> T
+        scf.yield %r : T
+    }
+}
+
+/// Issues a non-faulting hardware cache prefetch hint for reading [`ptr`] into L1 data cache.
+@inline(.always)
+prefetchRead :: fn(ptr: Ptr($T)) {
+    #ir(%p = ptr) -> () {
+        "llvm.intr.prefetch"(%p) <{rw = 0 : i32, hint = 3 : i32, cache = 1 : i32}> : (!llvm.ptr) -> ()
+    }
+}
+
+/// Issues a non-faulting hardware cache prefetch hint for writing [`ptr`] into L1 data cache.
+@inline(.always)
+prefetchWrite :: fn(ptr: Ptr($T)) {
+    #ir(%p = ptr) -> () {
+        "llvm.intr.prefetch"(%p) <{rw = 1 : i32, hint = 3 : i32, cache = 1 : i32}> : (!llvm.ptr) -> ()
+    }
 }
 
 // =================================================================================================

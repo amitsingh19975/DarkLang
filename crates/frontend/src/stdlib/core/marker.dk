@@ -6,4 +6,4 @@ use .reflection
 /// Types with a statically known size at compile time.
 Sized :: trait {}
 
-extend $T: Sized where T.Info is .int(_) || T.Info is .float(_) || T.Info is .mask(_) {}
+extend $T: Sized where T.Info.flags.sized {}

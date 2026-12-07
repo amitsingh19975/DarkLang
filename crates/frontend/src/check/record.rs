@@ -66,7 +66,7 @@ impl<'a> Checker<'a> {
         let at = self
             .tree
             .tokens(n)
-            .find(|&t| self.tokens.get_kind(t) == Tok::Identifier)?;
+            .find(|&t| matches!(self.tokens.get_kind(t), Tok::Identifier | Tok::RawIdentifier))?;
         Some(self.tokens.get_identifier(at))
     }
 
@@ -345,7 +345,7 @@ impl<'a> Checker<'a> {
                 let s = self.s;
                 match self.lookup_module(base_id, false) {
                     Lookup::Found(ids) if ids.len() == 1 => match s.entities.get(ids[0]).kind {
-                        EntityKind::Enum => return self.enum_member(ids[0], field, name),
+                        EntityKind::Enum if name != s.common.info => return self.enum_member(ids[0], field, name),
                         _ => {}
                     },
                     Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),

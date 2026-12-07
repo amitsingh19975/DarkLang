@@ -43,7 +43,7 @@ extend Any {
     /// Creates a borrowed `in Any` view referencing [`x`] without allocating.
     @inline(.always)
     view :: fn(x: in $T) -> in Any
-    where !T.Info.head.flags.comptimeOnly {
+    where !T.Info.flags.comptimeOnly {
         return .{
             type = ptrOf(T.Info),
             data = ptrOf(x),
@@ -59,7 +59,7 @@ extend Any {
     /// > [!PANICS]
     /// > Panics at [`at`] with `"out of memory"` if `ctx.allocator` returns `.none`.
     box :: fn(ctx, x: move $T, at: Loc = #loc) -> Any
-    where !T.Info.head.flags.comptimeOnly {
+    where !T.Info.flags.comptimeOnly {
         if ctx.allocator.alloc(sizeOf(T), Align.of(T), at = at) is .some(buf) {
             p := buf.asPtr()
             unsafe { write(p.cast(T), move x) }
@@ -71,10 +71,9 @@ extend Any {
     /// Runs the boxed value's destructor (if any) and frees its storage via `self.ctx.allocator`.
     @drop
     drop :: fn(move self) {
-        if self.type.head.drop is .some(glue) { unsafe { glue(self.data) } }
-        size := self.type.head.size.to(usize)
-        buf := unsafe { Slice(u8).fromRaw(self.data, size) }
-        self.ctx.allocator.free(buf, unsafe { Align.fromLog2Unchecked(self.type.head.alignLog2) })
+        if self.type.drop is .some(glue) { unsafe { glue(self.data) } }
+        buf := unsafe { Slice(u8).fromRaw(self.data, self.type.size) }
+        self.ctx.allocator.free(buf, self.type.align)
     }
 
     /// Returns the pointer to the erased value's static [`TypeInfo`] record.

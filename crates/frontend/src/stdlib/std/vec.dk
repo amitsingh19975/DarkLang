@@ -10,7 +10,7 @@ use core.index.{ Index, IndexMut }
 use core.iter.{ Shaped }
 use core.option.{ Option }
 use core.ptr.{ Ptr }
-use core.mem.{ sizeOf }
+use core.mem.{ UninitSlice, sizeOf, isZst }
 use core.slice.{ Slice }
 use core.view.{ View, ViewMut }
 use .allocator.{ Align, Allocator }
@@ -69,7 +69,7 @@ extend Vec($T) {
     /// Returns the allocated capacity in elements.
     @inline
     cap :: fn(in self) -> usize {
-        if sizeOf(T) == 0 {
+        if isZst(T) {
             return ~0
         }
         return self.buf.len()
@@ -107,10 +107,19 @@ extend Vec($T) {
     /// Borrows all initialized elements as a contiguous [`Slice`].
     @inline
     asSlice :: fn(in self) -> []T {
-        if sizeOf(T) == 0 {
+        if isZst(T) {
             return unsafe { Slice(T).fromRaw(Ptr(T).dangling(), self.len) }
         }
         return unsafe { self.buf.sliceUnchecked(0, self.len) }
+    }
+
+    /// Returns the remaining uninitialized spare capacity as an [`UninitSlice`].
+    @inline
+    spareCapacity :: fn(inout self) -> UninitSlice(T) {
+        if isZst(T) || self.len >= self.buf.len() {
+            return UninitSlice(T).empty()
+        }
+        return unsafe { UninitSlice(T).fromRaw(self.buf.asPtr().add(self.len), self.buf.len() -% self.len) }
     }
 
     /// Removes all elements while keeping allocated capacity.
@@ -122,7 +131,7 @@ extend Vec($T) {
     /// Ensures capacity for at least [`additional`] more elements beyond `self.len`.
     @inline
     reserve :: fn(inout self, additional: usize) {
-        if sizeOf(T) == 0 {
+        if isZst(T) {
             return
         }
         needed := self.len + additional

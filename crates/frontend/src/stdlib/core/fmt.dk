@@ -153,23 +153,29 @@ Debug :: trait {
 /// Unrolls struct fields at compile time, prints enum variants and collections,
 /// and prints pointer addresses without dereferencing them.
 debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
-    #match T.Info {
-        .record(r) => {
-            w.write(T.Info.name)
-            w.write(if f.pretty { " {\n" } else { " { " })
-            first := true
-            #for m in r.members {
-                if !first {
-                    w.write(if f.pretty { ",\n" } else { ", " })
+    #if T.Info.kind == .pointer {
+        builtin.fmt.address(x, w, f)
+    } else #if T.Info.kind == .variants {
+        builtin.fmt.debugVariant(x, w, f)
+    } else #if T.Info.detail is .some(d) {
+        #match d.* {
+            .record(r) => {
+                w.write(T.Info.name)
+                w.write(if f.pretty { " {\n" } else { " { " })
+                first := true
+                #for m in r.members {
+                    if !first {
+                        w.write(if f.pretty { ",\n" } else { ", " })
+                    }
+                    first = false
+                    w.write(m.name); w.write(": "); x.#insert(m.ident()).debug(w, f)
                 }
-                first = false
-                w.write(m.name); w.write(": "); x.#insert(m.ident()).debug(w, f)
+                w.write(if f.pretty { "\n}" } else { " }" })
             }
-            w.write(if f.pretty { "\n}" } else { " }" })
+            _ => builtin.fmt.debugAny(x, w, f),
         }
-        .variants(_) => builtin.fmt.debugVariant(x, w, f),
-        .pointer(_)  => builtin.fmt.address(x, w, f),
-        _            => builtin.fmt.debugAny(x, w, f),       // arrays, tuples, functions: by their record
+    } else {
+        builtin.fmt.debugAny(x, w, f)
     }
 }
 

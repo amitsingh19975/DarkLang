@@ -41,12 +41,6 @@ Pinned :: struct {}
 /// Compile-time predicate returning `true` iff [`T`] is a [`Mask`] (or [`bool`]) type.
 MaskType :: fn(T: type) -> bool = builtin.mask.is(T)
 
-/// Returns the number of lanes of a [`Mask`] (or [`bool`]) type (`1` for `bool`, or min lanes for scalable masks).
-maskLanes :: fn(T: type) -> usize = builtin.mask.lanes(T)
-
-/// Returns `true` iff [`T`] is a scalable SIMD boolean mask.
-maskScalable :: fn(T: type) -> bool = builtin.mask.scalable(T)
-
 // ---- masks and bool ----
 
 /// Lane-wise logical AND of two boolean masks.

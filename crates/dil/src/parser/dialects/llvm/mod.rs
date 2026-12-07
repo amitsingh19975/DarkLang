@@ -431,7 +431,7 @@ impl IrDialect for LlvmDialect {
             return vm::exec(frame, op);
         }
         match frame.op_name() {
-            "llvm.intr.assume" => Ok(Some(crate::vm::Flow::Next)),
+            "llvm.intr.assume" | "llvm.intr.prefetch" => Ok(Some(crate::vm::Flow::Next)),
             "llvm.unreachable" => Err("reached an unreachable".into()),
             _ => Ok(None),
         }
@@ -494,6 +494,7 @@ impl IrDialect for LlvmDialect {
         }
         match name {
             "llvm.unreachable" => OpFlags::TERMINATOR | OpFlags::NORETURN,
+            "llvm.intr.prefetch" => OpFlags::MAY_STORE,
             "llvm.intr.uadd.sat"
             | "llvm.intr.sadd.sat"
             | "llvm.intr.uadd.with.overflow"

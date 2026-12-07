@@ -459,9 +459,12 @@ impl<'a> Folder<'a> {
                 Ok(val)
             }
             K::ImplicitMember => {
-                let at = tree
-                    .tokens(n)
-                    .find(|&t| self.tokens(env.file).get_kind(t) == Tok::Identifier);
+                let at = tree.tokens(n).find(|&t| {
+                    matches!(
+                        self.tokens(env.file).get_kind(t),
+                        Tok::Identifier | Tok::RawIdentifier
+                    )
+                });
                 match at {
                     Some(at) => Ok(CtValue::Member(self.tokens(env.file).get_identifier(at))),
                     None => self.fail(env, n, Problem::NeedsVm),
@@ -477,6 +480,9 @@ impl<'a> Folder<'a> {
                     )
                 {
                     let name = self.tokens(env.file).get_identifier(ftok);
+                    if let Some(val) = self.try_type_info_field(env, n, base_node, name)? {
+                        return Ok(val);
+                    }
                     if let Some(val) = self.try_trait_assoc_projection(env, n, base_node, name)? {
                         return Ok(val);
                     }
@@ -738,9 +744,12 @@ impl<'a> Folder<'a> {
         {
             match tree.kind(n) {
                 K::ImplicitMember => {
-                    let at = tree
-                        .tokens(n)
-                        .find(|&t| self.tokens(env.file).get_kind(t) == Tok::Identifier);
+                    let at = tree.tokens(n).find(|&t| {
+                        matches!(
+                            self.tokens(env.file).get_kind(t),
+                            Tok::Identifier | Tok::RawIdentifier
+                        )
+                    });
                     if let Some(at) = at {
                         let mname = self.tokens(env.file).get_identifier(at);
                         if let Some(v) = self.variant(env, n, entity, mname)? {
@@ -751,9 +760,12 @@ impl<'a> Folder<'a> {
                 }
                 K::Call if tree.kind(tree.child(n, 0)) == K::ImplicitMember => {
                     let callee = tree.child(n, 0);
-                    let at = tree
-                        .tokens(callee)
-                        .find(|&t| self.tokens(env.file).get_kind(t) == Tok::Identifier);
+                    let at = tree.tokens(callee).find(|&t| {
+                        matches!(
+                            self.tokens(env.file).get_kind(t),
+                            Tok::Identifier | Tok::RawIdentifier
+                        )
+                    });
                     if let Some(at) = at {
                         let mname = self.tokens(env.file).get_identifier(at);
                         if let Some(CtValue::Variant { ty, index }) =
@@ -2909,6 +2921,201 @@ impl<'a> Folder<'a> {
         }
     }
 
+    /// Folds `T.Info.{size, align, bits, lanes, id, kind, format, name}` and `T.Info.flags.*`
+    /// directly from `type_prim_info` / the cached `TypeSummary` in O(1) with zero blob construction.
+    fn try_type_info_field(
+        &mut self,
+        env: &Env,
+        _n: NodeId,
+        base_node: NodeId,
+        fname: IdentifierId,
+    ) -> Result<Option<CtValue>, Stop> {
+        use crate::types::layout::{SizeStop, TypeFlags, type_prim_info, type_summary};
+        let c = &self.s.common;
+        let is_direct = fname == c.size
+            || fname == c.align
+            || fname == c.bits
+            || fname == c.lanes
+            || fname == c.id
+            || fname == c.kind
+            || fname == c.format
+            || fname == c.name;
+        let is_flag = fname == c.copy
+            || fname == c.needs_drop
+            || fname == c.zero_valid
+            || fname == c.no_padding
+            || fname == c.all_bits_valid
+            || fname == c.sized
+            || fname == c.pinned
+            || fname == c.signed
+            || fname == c.scalable
+            || fname == c.is_packed
+            || fname == c.is_transparent
+            || fname == c.comptime_only;
+        if !is_direct && !is_flag {
+            return Ok(None);
+        }
+        let tree = self.tree(env.file);
+        let tok_ident = |node: NodeId| -> Option<IdentifierId> {
+            let tok = tree.token(node)?;
+            matches!(
+                self.tokens(env.file).get_kind(tok),
+                Tok::Identifier | Tok::RawIdentifier
+            )
+            .then(|| self.tokens(env.file).get_identifier(tok))
+        };
+        let info_node = if is_direct {
+            base_node
+        } else {
+            if tree.kind(base_node) != K::Member
+                || tok_ident(tree.child(base_node, 1)) != Some(c.flags)
+            {
+                return Ok(None);
+            }
+            tree.child(base_node, 0)
+        };
+        if tree.kind(info_node) != K::Member
+            || tok_ident(tree.child(info_node, 1)) != Some(c.info)
+        {
+            return Ok(None);
+        }
+        let ty_node = tree.child(info_node, 0);
+        let CtValue::Type(target_ty) = self.fold(env, ty_node)? else {
+            return Ok(None);
+        };
+        if self.s.types.has_param(target_ty)
+            || matches!(
+                self.s.types.get(target_ty),
+                Type::Dependent { .. } | Type::Deferred
+            )
+        {
+            if self.generic {
+                return Err(Stop::Generic);
+            }
+            return Err(Stop::Failed);
+        }
+
+        // Fast path: name & primitive fields need no `Sizer` and work during early core bootstrap.
+        if fname == c.name {
+            let display = crate::types::display::name(self.s, target_ty);
+            if let Some(wk) = self.s.well_known.default_string
+                && let Some(Header::Constant(CtValue::Type(str_ty))) = self.s.entities.header(wk)
+            {
+                self.last_expr_ty = Some(*str_ty);
+            }
+            return Ok(Some(CtValue::Bytes(std::sync::Arc::from(display.as_bytes()))));
+        }
+        if fname == c.bits
+            || fname == c.lanes
+            || fname == c.kind
+            || fname == c.format
+            || fname == c.signed
+            || fname == c.scalable
+        {
+            let p = type_prim_info(self.s, target_ty);
+            if fname == c.bits {
+                self.last_expr_ty = Some(self.s.types.intern(Type::Index { signed: false }));
+                return Ok(Some(CtValue::Int(i128::from(p.bits))));
+            }
+            if fname == c.lanes {
+                self.last_expr_ty = Some(self.s.types.intern(Type::Index { signed: false }));
+                return Ok(Some(CtValue::Int(i128::from(p.lanes))));
+            }
+            if fname == c.signed {
+                self.last_expr_ty = Some(self.s.types.intern(Type::Mask { lanes: 1, scalable: false }));
+                return Ok(Some(CtValue::Bool(p.signed)));
+            }
+            if fname == c.scalable {
+                self.last_expr_ty = Some(self.s.types.intern(Type::Mask { lanes: 1, scalable: false }));
+                return Ok(Some(CtValue::Bool(p.scalable)));
+            }
+            if fname == c.kind {
+                if let Some(tk) = self.s.well_known.type_kind {
+                    self.last_expr_ty = Some(self.s.entities.nominal_type(tk, &self.s.types));
+                    return Ok(Some(CtValue::Variant {
+                        ty: tk,
+                        index: u32::from(p.kind as u8),
+                    }));
+                }
+                return Err(Stop::Failed);
+            }
+            // `fname == c.format`
+            let fmt_id = match p.format {
+                0 => c.f16,
+                1 => c.bf16,
+                2 => c.f32,
+                3 => c.f64,
+                _ => c.f128,
+            };
+            if let Some(ff) = self.s.well_known.float_format {
+                self.last_expr_ty = Some(self.s.entities.nominal_type(ff, &self.s.types));
+                return Ok(Some(CtValue::Variant {
+                    ty: ff,
+                    index: u32::from(p.format),
+                }));
+            }
+            return Ok(Some(CtValue::Member(fmt_id)));
+        }
+
+        // Cached O(1) `TypeSummary` lookup for layout, alignment, hash id, and all remaining flags.
+        let summary = match type_summary(self.s, self.stages, target_ty) {
+            Ok(s) => s,
+            Err(SizeStop::Wait(k)) => return Err(Stop::Wait(k)),
+            Err(_) => return Err(Stop::Failed),
+        };
+        if (fname == c.size || fname == c.align) && !summary.flags.contains(TypeFlags::SIZED) {
+            return Err(Stop::Failed);
+        }
+        if fname == c.size {
+            self.last_expr_ty = Some(self.s.types.intern(Type::Index { signed: false }));
+            return Ok(Some(CtValue::Int(i128::from(summary.size))));
+        }
+        if fname == c.align {
+            if let Some(align_ent) = self.s.well_known.align_ty {
+                self.last_expr_ty = Some(self.s.entities.nominal_type(align_ent, &self.s.types));
+            }
+            return Ok(Some(CtValue::Record(Box::new([(
+                c.log2,
+                CtValue::Int(i128::from(summary.align_log2)),
+            )]))));
+        }
+        if fname == c.id {
+            self.last_expr_ty = Some(self.s.types.intern(Type::Int {
+                bits: 64,
+                lanes: 1,
+                signed: false,
+                scalable: false,
+            }));
+            return Ok(Some(CtValue::Int(i128::from(summary.id))));
+        }
+        self.last_expr_ty = Some(self.s.types.intern(Type::Mask {
+            lanes: 1,
+            scalable: false,
+        }));
+        let flag = if fname == c.copy {
+            TypeFlags::COPY
+        } else if fname == c.needs_drop {
+            TypeFlags::NEEDS_DROP
+        } else if fname == c.zero_valid {
+            TypeFlags::ZERO_VALID
+        } else if fname == c.no_padding {
+            TypeFlags::NO_PADDING
+        } else if fname == c.all_bits_valid {
+            TypeFlags::ALL_BITS_VALID
+        } else if fname == c.sized {
+            TypeFlags::SIZED
+        } else if fname == c.pinned {
+            TypeFlags::PINNED
+        } else if fname == c.is_packed {
+            TypeFlags::IS_PACKED
+        } else if fname == c.is_transparent {
+            TypeFlags::IS_TRANSPARENT
+        } else {
+            TypeFlags::COMPTIME_ONLY
+        };
+        Ok(Some(CtValue::Bool(summary.flags.contains(flag))))
+    }
+
     /// Tiny bootstrap fast path for `core`'s primitive 1-line type constructors and queries (`SInt`, `UInt`, `Float`,
     /// `Mask`, `Integer`, `Signed`, `Unsigned`, `Base`, `Floating`, `MaskType`, `intSpec`, `floatSpec`, `maskLanes`,
     /// `maskScalable`) so `core` headers fold with zero bootstrap cycles and zero lowering overhead.
@@ -2948,6 +3155,14 @@ impl<'a> Folder<'a> {
                 | "NonZero"
                 | "isIndexInt"
                 | "defaultIntType"
+                | "sizeOf"
+                | "alignOf"
+                | "isZst"
+                | "isCopy"
+                | "needsDrop"
+                | "ZeroValid"
+                | "NoPadding"
+                | "AllBitPatternsValid"
         )
     }
 

@@ -1072,7 +1072,7 @@ Bark :: fn.trait(r: Requires($T)) {
     r.extends(Named)
 }
 Wide :: fn.trait(r: Requires($T)) {
-    r.require(intSpec(T).bits >= 32, \"needs at least 32 bits\")
+    r.require(T.Info.bits >= 32, \"needs at least 32 bits\")
 }
 loud :: fn(a: some Bark) -> i32 = a.bark() + 1
 big :: fn(a: some Wide) -> i32 = 7
@@ -2277,11 +2277,20 @@ fn pinned_marker_guarantees_pointer_abi_and_address_stability() {
     let src = "\
 use core.base
 use core.ops
-use core.reflection.{ RelPtr, RelSlice }
 use core.slice.{ Slice }
 use core.str.{ str }
 use core.fmt.{ Writer }
 use core.dyn.{ Dyn }
+
+@repr(transparent)
+RelPtr :: struct($T: type) {
+    @private(file) off: i32,
+    @private(file) _pin: Pinned = .{},
+}
+extend RelPtr($T) {
+    @unsafe fromOffset :: fn(off: i32) -> Self = .{ off = off }
+    offset :: fn(self) -> i32 = self.off
+}
 
 // Real `core.fmt.Writer` trait conformance: movable struct, zero `Pinned`, zero `unsafe`!
 ByteCounter :: struct {
@@ -2604,7 +2613,9 @@ use core.base
 use core.ops
 use core.option.{ Option }
 use core.str.{ str }
-use core.reflection.{ TypeRef }
+
+@repr(packed)
+TypeRef :: struct { index: u31 }
 
 Color :: enum { red, green, blue }
 Tri :: enum { a, b, val(bool) }
@@ -2736,8 +2747,8 @@ main :: fn() -> i64 {
     sum := big1 + big2
     diff := sum - big2
 
-    w3: usize = intSpec(u3).bits
-    w1024: usize = intSpec(i1024).bits
+    w3: usize = u3.Info.bits
+    w1024: usize = i1024.Info.bits
 
     return c.to(i64) + z.to(i64) + min8.to(i64) + hex8.to(i64) + diff.to(i64) + w3.to(i64) + w1024.to(i64)
 }
@@ -3907,8 +3918,7 @@ widenInt :: fn(T: type) -> type {
     if !Integer(T) {
         return T
     }
-    spec := intSpec(T)
-    return nextPow2Int(spec.bits * 2, spec.signed)
+    return nextPow2Int(T.Info.bits * 2, T.Info.flags.signed)
 }
 
 // 3. `type == type` and `type != type` executed on the DIL VM as `i64` comparison
@@ -3918,15 +3928,13 @@ isFloatOrBool :: fn(T: type) -> bool {
     return false
 }
 
-// 4. `floatSpec`, `maskLanes`, and `builtin.array.make` on the DIL VM
+// 4. `T.Info.bits`, `T.Info.format`, `T.Info.lanes`, and `builtin.array.make` on the DIL VM
 typeScore :: fn(T: type) -> i64 {
     if Integer(T) {
-        s := intSpec(T)
-        return s.bits.to(i64)
+        return T.Info.bits.to(i64)
     }
     if Floating(T) {
-        fs := floatSpec(T)
-        return match fs.format {
+        return match T.Info.format {
             .f16 => 16,
             .bf16 => 17,
             .f32 => 32,
@@ -3935,7 +3943,7 @@ typeScore :: fn(T: type) -> i64 {
         }
     }
     if MaskType(T) {
-        return maskLanes(T).to(i64)
+        return T.Info.lanes.to(i64)
     }
     return -1
 }
@@ -5657,6 +5665,254 @@ CT_PART4 :: evalMemPart4()
 main :: fn() -> i64 {
     if CT_PART4 != 42 { return 1000 + CT_PART4 }
     rt := evalMemPart4()
+    if rt != 42 { return 2000 + rt }
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn core_mem_part5_typeinfo_predicates_safe_cast_and_security() {
+    let src = r#"
+mem :: use core.mem
+use core.mem.{ Align, ZeroValid, NoPadding, AllBitPatternsValid, isZst, isCopy, needsDrop, strideOf }
+use core.option.{ Option }
+use core.ptr.{ Ptr }
+use core.slice.{ Slice }
+use core.str.{ str }
+use core.char.{ char }
+
+@copy
+@repr(c)
+TightPair :: struct { a: u32, b: u32 }
+
+@copy
+@repr(c)
+PaddedPair :: struct { a: u8, b: u64 }
+
+@repr(open)
+OpenByte :: enum: u8 { a = 0, b = 1 }
+
+ClosedByte :: enum: u8 { a = 0, b = 1 }
+
+HasDtor :: struct { id: i64 }
+extend HasDtor {
+    @drop
+    drop :: fn(move self) {}
+}
+
+WrapsDtor :: struct { inner: HasDtor, tag: u8 }
+
+EmptyZst :: struct {}
+
+evalMemPart5 :: fn() -> i64 {
+    // 1. TypeInfo layout & property predicates
+    if !isZst(EmptyZst) || isZst(u8) { return -1 }
+    if strideOf(u8) != 1 || strideOf(TightPair) != 8 || strideOf(PaddedPair) != 16 { return -2 }
+    if !isCopy(u64) || !isCopy(TightPair) || isCopy(HasDtor) { return -3 }
+    if needsDrop(u64) || needsDrop(TightPair) || !needsDrop(HasDtor) || !needsDrop(WrapsDtor) { return -4 }
+
+    // ZeroValid
+    if !ZeroValid(u64) || !ZeroValid(f32) || !ZeroValid(bool) || !ZeroValid(char) || !ZeroValid(Align) { return -5 }
+    if !ZeroValid(Option(Ptr(i32))) || !ZeroValid(Option(Slice(u8))) || !ZeroValid(Option(NonZero(u64))) { return -6 }
+    if ZeroValid(Ptr(u8)) || ZeroValid(Slice(u8)) || ZeroValid(str) || ZeroValid(NonZero(u64)) { return -7 }
+
+    // NoPadding
+    if !NoPadding(u32) || !NoPadding(TightPair) || !NoPadding([4]u16) || NoPadding(PaddedPair) { return -8 }
+
+    // AllBitPatternsValid
+    if !AllBitPatternsValid(u32) || !AllBitPatternsValid(f32) || !AllBitPatternsValid(TightPair) || !AllBitPatternsValid(OpenByte) { return -9 }
+    if AllBitPatternsValid(bool) || AllBitPatternsValid(char) || AllBitPatternsValid(Ptr(u8)) || AllBitPatternsValid(PaddedPair) || AllBitPatternsValid(ClosedByte) { return -10 }
+
+    // 2. Safe zero-copy casting & zeroInit
+    if mem.zeroInit(u64) != 0u64 { return -11 }
+    if !(mem.zeroInit(Option(Ptr(i32))) is .none) { return -12 }
+    if mem.zeroInit(Align).bytes() != 1 { return -13 }
+    if mem.bitCast(1.0f32, u32) != 0x3F80_0000u32 { return -14 }
+    if mem.bitCast(0x3F80_0000u32, f32) != 1.0f32 { return -15 }
+
+    bytes := mem.toBytes(0x0102u16.toLe())
+    if bytes[0] != 0x02u8 || bytes[1] != 0x01u8 { return -16 }
+    raw: [4]u8 = [0x02u8, 0x01u8, 0x04u8, 0x03u8]
+    rawSl: Slice(u8) = raw
+    v16 := match mem.fromBytes(rawSl, u16) { .some(v) => u16.fromLe(v), .none => return -17 }
+    if v16 != 0x0102u16 { return -18 }
+    if !(mem.fromBytesExact(rawSl, u16) is .none) { return -19 }
+    if !(mem.fromBytesExact(rawSl, u32) is .some(_)) { return -20 }
+
+    pairs: [2]TightPair = [TightPair.{ a = 1u32, b = 2u32 }, TightPair.{ a = 3u32, b = 4u32 }]
+    pairSl: Slice(TightPair) = pairs
+    pBytes := mem.sliceAsBytes(pairSl)
+    if pBytes.len() != 16 { return -21 }
+    roundtrip := match mem.sliceFromBytes(pBytes, TightPair) { .some(s) => s, .none => return -22 }
+    if roundtrip.len() != 2 || roundtrip[0].a != 1u32 || roundtrip[1].b != 4u32 { return -23 }
+    // Misaligned or wrong-length byte slice rejected safely
+    if !(mem.sliceFromBytes(unsafe { pBytes.sliceUnchecked(1, 9) }, TightPair) is .none) { return -24 }
+    if !(mem.sliceFromBytes(unsafe { pBytes.sliceUnchecked(0, 10) }, TightPair) is .none) { return -25 }
+
+    // 3. Systems & security primitives (`drop`, `volatile`, `secureZeroBytes`, `eqBytesConstTime`, `blackBox`, `prefetch`)
+    tmp := HasDtor.{ id = 7 }
+    mem.drop(move tmp)
+
+    vbuf: [2]u64 = [11u64, 22u64]
+    vsl: Slice(u64) = vbuf
+    unsafe {
+        mem.volatileWrite(vsl.asPtr(), 99u64)
+        if mem.volatileRead(vsl.asPtr()) != 99u64 { return -26 }
+    }
+    mem.prefetchRead(vsl.asPtr())
+    mem.prefetchWrite(vsl.asPtr())
+
+    secret: [8]u8 = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
+    secSl: Slice(u8) = secret
+    same: [8]u8 = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
+    diff: [8]u8 = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 9u8]
+    if !mem.eqBytesConstTime(secSl, same) || mem.eqBytesConstTime(secSl, diff) { return -27 }
+    mem.secureZeroBytes(inout secSl)
+    if secret[0] != 0u8 || secret[7] != 0u8 { return -28 }
+
+    if mem.blackBox(123i64) != 123i64 { return -29 }
+
+    return 42
+}
+
+CT_PART5 :: evalMemPart5()
+
+main :: fn() -> i64 {
+    if CT_PART5 != 42 { return 1000 + CT_PART5 }
+    rt := evalMemPart5()
+    if rt != 42 { return 2000 + rt }
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+
+    // Compile-time safety rejections via flat `T.Info.flags.*` `where` clauses
+    let bad_bitcast = r#"
+mem :: use core.mem
+main :: fn() -> i64 {
+    _ = mem.bitCast(42u8, bool)
+    return 0
+}
+"#;
+    assert!(run(bad_bitcast, &[]).is_err(), "bitCast to bool must be rejected at compile time");
+
+    let bad_zeroinit = r#"
+mem :: use core.mem
+use core.ptr.{ Ptr }
+main :: fn() -> i64 {
+    _ = mem.zeroInit(Ptr(u8))
+    return 0
+}
+"#;
+    assert!(run(bad_zeroinit, &[]).is_err(), "zeroInit(Ptr(u8)) must be rejected at compile time");
+
+    let bad_tobytes = r#"
+mem :: use core.mem
+@copy
+@repr(c)
+Padded :: struct { a: u8, b: u64 }
+main :: fn() -> i64 {
+    _ = mem.toBytes(Padded.{ a = 1u8, b = 2u64 })
+    return 0
+}
+"#;
+    assert!(run(bad_tobytes, &[]).is_err(), "toBytes on padded struct must be rejected at compile time");
+}
+
+#[test]
+fn flat_type_info_fields_comptime_runtime_and_vm() {
+    let src = r#"
+use core.simd.{ Simd }
+use core.ptr.{ Ptr }
+use core.dyn.{ Dyn }
+
+@repr(packed)
+PackedPair :: struct { a: u8, b: u8, c: u16 }
+
+@repr(transparent)
+TransparentU64 :: struct { v: u64 }
+
+PinnedThing :: struct {
+    x: i32,
+    _pin: Pinned = .{},
+}
+
+Color :: enum { red, green, blue }
+RawUnion :: union { a: i32, b: f32 }
+Showable :: trait { show :: fn(self) -> i64 }
+
+// Dynamic (non-monomorphized) comptime `(T: type)` function reading flat `T.Info.*` on the DIL VM
+dynInspect :: fn(T: type) -> i64 {
+    acc: i64 = 0
+    if T.Info.flags.sized {
+        acc = acc + T.Info.size.to(i64) * 100 + T.Info.align.bytes().to(i64)
+    }
+    acc = acc + T.Info.bits.to(i64) * 10 + T.Info.lanes.to(i64)
+    if T.Info.flags.signed { acc = acc + 10000 }
+    if T.Info.flags.scalable { acc = acc + 20000 }
+    if T.Info.kind == .float && T.Info.format == .bf16 { acc = acc + 50000 }
+    if T.Info.kind == .record && T.Info.flags.isPacked { acc = acc + 100000 }
+    if T.Info.kind == .record && T.Info.flags.isTransparent { acc = acc + 200000 }
+    if T.Info.flags.pinned { acc = acc + 400000 }
+    return acc
+}
+
+CT_I32   :: dynInspect(i32)
+CT_BF16  :: dynInspect(bf16)
+CT_VEC   :: dynInspect(u8x16)
+CT_SCAL  :: dynInspect(Simd(f32))
+CT_PACK  :: dynInspect(PackedPair)
+CT_TRANS :: dynInspect(TransparentU64)
+CT_PIN   :: dynInspect(PinnedThing)
+
+checkAll :: fn() -> i64 {
+    // 1. Hot primitive & layout fields directly from `T.Info.*`
+    if i32.Info.size != 4 || i32.Info.align.bytes() != 4 { return 1 }
+    if i32.Info.bits != 32 || i32.Info.lanes != 1 { return 2 }
+    if i32.Info.kind != .int || !i32.Info.flags.signed || i32.Info.flags.scalable { return 3 }
+    if u8x16.Info.bits != 8 || u8x16.Info.lanes != 16 || u8x16.Info.flags.signed { return 4 }
+    if f64.Info.kind != .float || f64.Info.format != .f64 || f64.Info.bits != 64 { return 5 }
+    if Simd(f32).Info.kind != .float || !Simd(f32).Info.flags.scalable || Simd(f32).Info.flags.sized { return 6 }
+    if Simd(f32).Info.bits != 32 || Simd(f32).Info.lanes != 4 || Simd(f32).Info.format != .f32 { return 7 }
+    if boolx8.Info.kind != .mask || boolx8.Info.bits != 1 || boolx8.Info.lanes != 8 { return 8 }
+
+    // 2. Structural kinds, flags, id, and name
+    if PackedPair.Info.kind != .record || !PackedPair.Info.flags.isPacked { return 9 }
+    if TransparentU64.Info.kind != .record || !TransparentU64.Info.flags.isTransparent { return 10 }
+    if !PinnedThing.Info.flags.pinned || PinnedThing.Info.flags.copy { return 11 }
+    if Color.Info.kind != .variants || !Color.Info.flags.copy { return 12 }
+    if RawUnion.Info.kind != .`union` { return 23 }
+    if Dyn(Showable).Info.kind != .dyn { return 24 }
+    if Ptr(u8).Info.kind != .pointer || Ptr(u8).Info.flags.zeroValid { return 13 }
+    if i32.Info.id == u32.Info.id || i32.Info.id != i32.Info.id { return 14 }
+    if i32.Info.name != "i32" || f64.Info.name != "f64" { return 15 }
+
+    // 3. Dynamic VM `fn(T: type)` results
+    // i32: size=4*100 + align=4 + bits=32*10 + lanes=1 + signed=10000 = 10725
+    if CT_I32 != 10725 { return 16 }
+    // bf16: size=2*100 + align=2 + bits=16*10 + lanes=1 + signed=10000 + bf16=50000 = 60363
+    if CT_BF16 != 60363 { return 17 }
+    // u8x16: size=16*100 + align=16 + bits=8*10 + lanes=16 = 1712
+    if CT_VEC != 1712 { return 18 }
+    // Simd(f32): !sized + bits=32*10 + lanes=4 + signed=10000 + scalable=20000 = 30324
+    if CT_SCAL != 30324 { return 19 }
+    // PackedPair (i32 packed): size=4*100 + align=4 + isPacked=100000 = 100404
+    if CT_PACK != 100404 { return 20 }
+    // TransparentU64: size=8*100 + align=8 + isTransparent=200000 = 200808
+    if CT_TRANS != 200808 { return 21 }
+    // PinnedThing: size=4*100 + align=4 + pinned=400000 = 400404
+    if CT_PIN != 400404 { return 22 }
+
+    return 42
+}
+
+CT_CHECK :: checkAll()
+
+main :: fn() -> i64 {
+    if CT_CHECK != 42 { return 1000 + CT_CHECK }
+    rt := checkAll()
     if rt != 42 { return 2000 + rt }
     return 0
 }
