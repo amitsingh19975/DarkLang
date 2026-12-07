@@ -2244,10 +2244,19 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 /// Masked left shift (masks shift amount by `bits - 1`).
 @inline
 <<% :: fn.op(a: some Integer, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type), %mask = (intSpec(a.Type).bits -% 1).wrapTo(Base(a.Type))) {
-        %m = arith.andi %b, %mask : T
-        %r = arith.shli %a, %m : T
-        scf.yield %r : T
+    #if intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
+        return #ir(!T = Base(a.Type), %mask = (intSpec(a.Type).bits -% 1).wrapTo(Base(a.Type))) {
+            %m = arith.andi %b, %mask : T
+            %r = arith.shli %a, %m : T
+            scf.yield %r : T
+        }
+    } else {
+        return #ir(!T = Base(a.Type), %ms = (intSpec(a.Type).bits -% 1).wrapTo(UInt(intSpec(a.Type).bits))) {
+            %mask = vector.splat %ms : T
+            %m = arith.andi %b, %mask : T
+            %r = arith.shli %a, %m : T
+            scf.yield %r : T
+        }
     }
 }
 
@@ -2308,20 +2317,38 @@ extend $T where Integer(T) && intSpec(T).lanes == 1 {
 /// Masked logical right shift (masks shift amount by `bits - 1`).
 @inline
 >>% :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type), %mask = (intSpec(a.Type).bits -% 1).wrapTo(Base(a.Type))) {
-        %m = arith.andi %b, %mask : T
-        %r = arith.shrui %a, %m : T
-        scf.yield %r : T
+    #if intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
+        return #ir(!T = Base(a.Type), %mask = (intSpec(a.Type).bits -% 1).wrapTo(Base(a.Type))) {
+            %m = arith.andi %b, %mask : T
+            %r = arith.shrui %a, %m : T
+            scf.yield %r : T
+        }
+    } else {
+        return #ir(!T = Base(a.Type), %ms = (intSpec(a.Type).bits -% 1).wrapTo(UInt(intSpec(a.Type).bits))) {
+            %mask = vector.splat %ms : T
+            %m = arith.andi %b, %mask : T
+            %r = arith.shrui %a, %m : T
+            scf.yield %r : T
+        }
     }
 }
 
 /// Masked arithmetic right shift (masks shift amount by `bits - 1`).
 @inline
 >>% :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type), %mask = (intSpec(a.Type).bits -% 1).wrapTo(Base(a.Type))) {
-        %m = arith.andi %b, %mask : T
-        %r = arith.shrsi %a, %m : T
-        scf.yield %r : T
+    #if intSpec(a.Type).lanes == 1 && !intSpec(a.Type).scalable {
+        return #ir(!T = Base(a.Type), %mask = (intSpec(a.Type).bits -% 1).wrapTo(Base(a.Type))) {
+            %m = arith.andi %b, %mask : T
+            %r = arith.shrsi %a, %m : T
+            scf.yield %r : T
+        }
+    } else {
+        return #ir(!T = Base(a.Type), %ms = (intSpec(a.Type).bits -% 1).wrapTo(UInt(intSpec(a.Type).bits))) {
+            %mask = vector.splat %ms : T
+            %m = arith.andi %b, %mask : T
+            %r = arith.shrsi %a, %m : T
+            scf.yield %r : T
+        }
     }
 }
 

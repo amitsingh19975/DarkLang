@@ -151,6 +151,7 @@ const NAMES: &[&str] = &[
     "vector.transfer_read",
     "vector.transfer_write",
     "vector.shuffle",
+    "vector.swizzle",
     "vector.shape_cast",
     "vector.bitcast",
     "vector.transpose",
@@ -386,6 +387,7 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for VectorDialect {
             "vector.transfer_read" => "Reads a vector slice from a `memref`/`tensor` with padding and optional mask.",
             "vector.transfer_write" => "Writes a vector slice into a `memref`/`tensor`.",
             "vector.shuffle" => "Permutes lanes from two input vectors using a constant mask.",
+            "vector.swizzle" => "Dynamic table lookup per lane: `result[i] = indices[i] < N ? table[indices[i]] : 0` (lowers to `tbl`/`vtbl2`/`pshufb`/`i8x16.swizzle`/`vrgather.vv`/`vperm`/`vshuf.b` or a portable mux tree).",
             "vector.extract" => "Extracts a scalar or sub-vector at constant positions.",
             "vector.insert" => "Inserts a scalar or sub-vector at constant positions.",
             "vector.contract" => "General vector contraction (dot product, matmul) with affine indexing maps.",
@@ -431,16 +433,34 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for VectorDialect {
             LspSignature, active_comma_index, line_op_and_rest,
         };
         let (op, rest) = line_op_and_rest(line_prefix)?;
-        if rest.is_empty() || op != "vector.reduction" {
+        if rest.is_empty() {
             return None;
         }
-        let params = vec!["kind".to_owned(), "%vec".to_owned()];
-        let active = active_comma_index(rest).min(1);
-        Some(LspSignature {
-            label: "vector.reduction <kind>, %vec : vector<NxT> into T".to_owned(),
-            documentation: Some("Reduces all lanes of a vector to a scalar.".to_owned()),
-            parameters: params,
-            active_parameter: Some(active),
-        })
+        match op {
+            "vector.reduction" => {
+                let params = vec!["kind".to_owned(), "%vec".to_owned()];
+                let active = active_comma_index(rest).min(1);
+                Some(LspSignature {
+                    label: "vector.reduction <kind>, %vec : vector<NxT> into T".to_owned(),
+                    documentation: Some("Reduces all lanes of a vector to a scalar.".to_owned()),
+                    parameters: params,
+                    active_parameter: Some(active),
+                })
+            }
+            "vector.swizzle" => {
+                let params = vec!["%table".to_owned(), "%indices".to_owned()];
+                let active = active_comma_index(rest).min(1);
+                Some(LspSignature {
+                    label: "vector.swizzle %table, %indices : vector<NxT>".to_owned(),
+                    documentation: Some(
+                        "Dynamic lane lookup: `result[i] = indices[i] < N ? table[indices[i]] : 0`."
+                            .to_owned(),
+                    ),
+                    parameters: params,
+                    active_parameter: Some(active),
+                })
+            }
+            _ => None,
+        }
     }
 }

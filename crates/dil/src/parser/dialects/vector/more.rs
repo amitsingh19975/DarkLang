@@ -6,6 +6,7 @@
 //! %v = vector.transfer_read %m[%i], %pad : memref<?xf32>, vector<4xf32>      (out of bounds lanes are %pad)
 //! vector.transfer_write %v, %m[%i] : vector<4xf32>, memref<?xf32>            (out of bounds lanes are not written)
 //! %r = vector.shuffle %a, %b [0, 5, 1] : vector<4xf32>, vector<4xf32>        (-> vector<3xf32>)
+//! %r = vector.swizzle %table, %indices : vector<16xi8>                       (idx < N ? table[idx] : 0)
 //! %r = vector.shape_cast %v : vector<2x4xf32> to vector<8xf32>               %r = vector.bitcast %v : vector<4xi32> to vector<4xf32>
 //! %r = vector.transpose %v, [1, 0] : vector<2x3xf32> to vector<3x2xf32>
 //! %r = vector.outerproduct %a, %b : vector<4xf32>, vector<8xf32>             (-> vector<4x8xf32>)
@@ -48,6 +49,7 @@ pub(super) const OPS: &[&str] = &[
     "vector.transfer_read",
     "vector.transfer_write",
     "vector.shuffle",
+    "vector.swizzle",
     "vector.shape_cast",
     "vector.bitcast",
     "vector.transpose",
@@ -92,6 +94,12 @@ pub(super) fn parse(p: &mut Parser, name: &str) -> Option<CstParserResult> {
             p.expect(Comma);
             p.value_use();
             parse_flat_list(p);
+            p.colon_types();
+        }
+        "vector.swizzle" => {
+            p.value_use();
+            p.expect(Comma);
+            p.value_use();
             p.colon_types();
         }
         "vector.shape_cast" | "vector.bitcast" => {
@@ -328,6 +336,32 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
                 }
             }
             cx.results(&[]);
+        }
+        // %r = vector.swizzle %table, %indices : vector<16xi8>
+        "vector.swizzle" => {
+            let tys = cx.colon_types();
+            let [ty] = tys[..] else {
+                return arity(cx, name, 1, tys.len());
+            };
+            let uses = op_uses(cx);
+            if let (Some(&t), Some(&idx)) = (uses.first(), uses.get(1)) {
+                cx.operand(t, Some(ty));
+                cx.operand(idx, Some(ty));
+            }
+            let Some((elem, dims)) = require_vector(cx, name, ty) else {
+                return Some(ConvertResult::Success);
+            };
+            let valid_shape = matches!(dims.as_slice(), [VecDim::Fixed(n)] if *n > 0);
+            let valid_elem = matches!(cx.ctx().get_type(elem.base()), Some(Type::Integer(_)));
+            if !valid_shape || !valid_elem {
+                mismatch(
+                    cx,
+                    name,
+                    ty,
+                    "a 1D fixed integer vector (such as vector<16xi8>)",
+                );
+            }
+            cx.results(&[ty]);
         }
         // %r = vector.shuffle %a, %b [mask] : vector<n x T>, vector<m x T>
         "vector.shuffle" => {
@@ -720,6 +754,12 @@ pub(super) fn dump(
             write_ints(w, ctx, module, op, "mask")?;
             w.write_str(" : ")?;
             types(w, &[ty(0), ty(1)])
+        }
+        "vector.swizzle" if n == 2 => {
+            w.write_str("vector.swizzle ")?;
+            w.write_uses(module, &op.operands)?;
+            w.write_str(" : ")?;
+            w.write_type(ctx, module, ty(0))
         }
         "vector.shape_cast" | "vector.bitcast" if n == 1 => {
             write!(w, "{name} ")?;

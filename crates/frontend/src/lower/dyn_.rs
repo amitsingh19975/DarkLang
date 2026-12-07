@@ -314,22 +314,29 @@ impl<'a> FnCx<'a> {
         let trait_file = self.s.entities.get(trait_entity).file;
         let mut search_files: SmallVec<[FileId; 4]> = SmallVec::new();
         search_files.push(self.file);
-        if !search_files.contains(&trait_file) {
-            search_files.push(trait_file);
-        }
         if let Type::Nominal { entity, .. } = self.s.types.get(concrete) {
             let def_file = self.s.entities.get(*entity).file;
             if !search_files.contains(&def_file) {
                 search_files.push(def_file);
             }
         }
+        if !search_files.contains(&trait_file) {
+            search_files.push(trait_file);
+        }
+        let mut generic_fallback: Option<(EntityId, Vec<CtValue>)> = None;
         for &from in &search_files {
             let mut folder = Folder::new(self.s, self.stages);
             match members_of(&mut folder, from, concrete, Some(method_name)) {
                 Ok(found) => {
                     for (cand, ext_args) in found {
                         if self.matches_vtable_method(lw, cand, &ext_args, method)? {
-                            return Ok((cand, ext_args));
+                            // Prefer concrete `extend T` overrides over generic blanket `extend $E where ...` defaults.
+                            if ext_args.is_empty() {
+                                return Ok((cand, ext_args));
+                            }
+                            if generic_fallback.is_none() {
+                                generic_fallback = Some((cand, ext_args));
+                            }
                         }
                     }
                 }
@@ -353,7 +360,12 @@ impl<'a> FnCx<'a> {
                 Ok(found) => {
                     for (cand, ext_args) in found {
                         if self.matches_vtable_method(lw, cand, &ext_args, method)? {
-                            return Ok((cand, ext_args));
+                            if ext_args.is_empty() {
+                                return Ok((cand, ext_args));
+                            }
+                            if generic_fallback.is_none() {
+                                generic_fallback = Some((cand, ext_args));
+                            }
                         }
                     }
                 }
@@ -365,6 +377,9 @@ impl<'a> FnCx<'a> {
                 }
                 Err(_) => {}
             }
+        }
+        if let Some(found) = generic_fallback {
+            return Ok(found);
         }
         let mname = self.s.stores.identifiers().get(method_name);
         let tname = crate::types::display::name(self.s, concrete);

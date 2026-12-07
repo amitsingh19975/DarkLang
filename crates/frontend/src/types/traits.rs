@@ -32,6 +32,8 @@ pub struct TraitHeader {
     pub required: Vec<Requirement>,
     /// Members every satisfier gets (a body in the sugar, `r.provide`).
     pub provided: Vec<IdentifierId>,
+    /// Defaulted trait methods (`foo :: fn(self, ...) { ... }`) eligible for vtable dispatch.
+    pub provided_methods: Vec<Requirement>,
     /// `r.field(name, T)`: a field it must have, with its type as written (folded with the subject bound).
     pub fields: Vec<(IdentifierId, NodeId, EntityId)>,
     /// `r.op(+, sig)`: operators it must have an overload of, by spelling.
@@ -79,6 +81,7 @@ pub struct Condition {
 enum Reg {
     Required(Requirement),
     Provide(IdentifierId),
+    ProvideMethod(Requirement),
     Field(IdentifierId, NodeId),
     Op(IdentifierId),
     Extends(EntityId),
@@ -152,7 +155,7 @@ pub(super) fn sugar(f: &mut Folder<'_>, e: EntityId, env: &Env, value: NodeId) -
                 }
                 let name = f.ident(env.file, name).0;
                 let v = tree.child(m, 3);
-                if tree.kind(v) != K::Fn || tree.kind(tree.child(v, 4)) != K::None {
+                if tree.kind(v) != K::Fn {
                     regs.push(Reg::Provide(name));
                     continue;
                 }
@@ -161,6 +164,13 @@ pub(super) fn sugar(f: &mut Folder<'_>, e: EntityId, env: &Env, value: NodeId) -
                     .next()
                     .is_some_and(|p| tree.kind(p) == K::Param && f.ident(env.file, tree.child(p, 2)).0 == f.s.common.self_);
                 let kind = if receiver { ReqKind::Method } else { ReqKind::Function };
+                if tree.kind(tree.child(v, 4)) != K::None {
+                    regs.push(Reg::Provide(name));
+                    if receiver {
+                        regs.push(Reg::ProvideMethod(Requirement { name, kind, of: e, node: m }));
+                    }
+                    continue;
+                }
                 regs.push(Reg::Required(Requirement { name, kind, of: e, node: m }));
             }
             // `Elem: type`, `Rank: usize` (`r.assocType` / associated constant requirement)
@@ -334,6 +344,7 @@ fn assemble(f: &mut Folder<'_>, e: EntityId, params: Vec<Generic>, regs: Vec<Reg
         supers: Vec::new(),
         required: Vec::new(),
         provided: Vec::new(),
+        provided_methods: Vec::new(),
         fields: Vec::new(),
         ops: Vec::new(),
         conditions: Vec::new(),
@@ -347,6 +358,8 @@ fn assemble(f: &mut Folder<'_>, e: EntityId, params: Vec<Generic>, regs: Vec<Reg
             Reg::Required(_) => {}
             Reg::Provide(n) if !h.provided.contains(&n) => h.provided.push(n),
             Reg::Provide(_) => {}
+            Reg::ProvideMethod(r) if !h.provided_methods.iter().any(|q| q.name == r.name) => h.provided_methods.push(r),
+            Reg::ProvideMethod(_) => {}
             Reg::Field(n, ty) => h.fields.push((n, ty, e)),
             Reg::Op(op) if !h.ops.contains(&op) => h.ops.push(op),
             Reg::Op(_) => {}
@@ -368,6 +381,11 @@ fn assemble(f: &mut Folder<'_>, e: EntityId, params: Vec<Generic>, regs: Vec<Reg
         for &p in &sh.provided {
             if !h.provided.contains(&p) {
                 h.provided.push(p);
+            }
+        }
+        for r in &sh.provided_methods {
+            if !h.provided_methods.iter().any(|q| q.name == r.name) {
+                h.provided_methods.push(*r);
             }
         }
         h.fields.extend(sh.fields.iter().copied());
@@ -3117,15 +3135,27 @@ pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLa
         return Ok(Err(ObjectSafetyError::Incomplete));
     }
     let required = th.required.clone();
+    let provided_methods = th.provided_methods.clone();
     let fields = th.fields.clone();
     let s = f.s;
     let c = &s.common;
-    let self_marker = s.entities.nominal_type(tr, &s.types);
+    // Dedicated sentinel for `Self` so mentioning `Dyn(Tr)` (which references `nominal_type(tr)`)
+    // is never confused with mentioning concrete `Self` in a trait method signature.
+    let self_marker = s.types.intern(Type::Param { owner: tr, index: u16::MAX });
 
     let mut methods = Vec::new();
-    for req in &required {
+    let all_reqs = required
+        .iter()
+        .map(|r| (*r, false))
+        .chain(provided_methods.iter().map(|r| (*r, true)));
+    'req_loop: for (req, is_provided) in all_reqs {
         match req.kind {
-            ReqKind::Function => return Ok(Err(ObjectSafetyError::StaticMethod(req.name))),
+            ReqKind::Function => {
+                if is_provided {
+                    continue;
+                }
+                return Ok(Err(ObjectSafetyError::StaticMethod(req.name)));
+            }
             ReqKind::AssocType => continue,
             ReqKind::Method => {}
         }
@@ -3150,6 +3180,9 @@ pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLa
                 }
                 let (_, mode_node, name_node, mut ty_node) = tree.children4(p);
                 if matches!(tree.kind(name_node), K::Binder | K::BakeBinder) {
+                    if is_provided {
+                        continue 'req_loop;
+                    }
                     return Ok(Err(ObjectSafetyError::GenericMethod(req.name)));
                 }
                 let mut m = super::header::mode(f, of_file, mode_node);
@@ -3167,10 +3200,16 @@ pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLa
                     continue;
                 }
                 if tree.kind(ty_node) == K::Binder {
+                    if is_provided {
+                        continue 'req_loop;
+                    }
                     return Ok(Err(ObjectSafetyError::GenericMethod(req.name)));
                 }
                 let pty = f.ty(&env, ty_node)?;
                 if mentions_type(s, pty, self_marker) {
+                    if is_provided {
+                        continue 'req_loop;
+                    }
                     return Ok(Err(ObjectSafetyError::SelfInSignature(req.name)));
                 }
                 p_tys.push(pty);
@@ -3181,6 +3220,9 @@ pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLa
             } else {
                 let r = f.ty(&env, ret_node)?;
                 if mentions_type(s, r, self_marker) {
+                    if is_provided {
+                        continue 'req_loop;
+                    }
                     return Ok(Err(ObjectSafetyError::SelfInSignature(req.name)));
                 }
                 r

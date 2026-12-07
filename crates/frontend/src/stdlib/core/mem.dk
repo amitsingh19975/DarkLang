@@ -1,14 +1,19 @@
-//! Low-level raw memory operations and SIMD-accelerated byte primitives.
+//! Low-level raw memory operations, value primitives, and SIMD-accelerated byte/subslice search.
 //!
 //! Bulk transfer ops ([`copy`], [`copyNonOverlapping`], [`writeBytes`], [`zeroBytes`])
 //! lower directly to LLVM memory intrinsics (`llvm.intr.memmove`, `llvm.intr.memcpy`,
 //! `llvm.intr.memset`) so both the DIL VM and MLIR/LLVM optimizer retain full alias,
 //! dead-store, and target-specific transfer optimizations.
 //!
-//! Byte comparison and search ops ([`eqBytes`], [`cmpBytes`], [`findByte`],
-//! [`rfindByte`], [`countByte`]) use 2x-unrolled portable [`Simd`] vectors for long
-//! buffers and branchless unaligned word / SWAR operations for short buffers.
+//! Value primitives ([`swap`], [`replace`], [`zeroed`], [`transmute`]) provide zero-cost
+//! in-place swaps, replacements, zero initialization, and bit reinterpretation.
+//!
+//! Byte and subslice ops ([`eqBytes`], [`cmpBytes`], [`findByte`], [`rfindByte`],
+//! [`findByte2`], [`findByte3`], [`countByte`], [`findBytes`], [`rfindBytes`]) use
+//! 2x-unrolled portable [`Simd`] vectors for long buffers and branchless unaligned
+//! word / SWAR operations for short buffers.
 
+use .assert.{ assert }
 use .base
 use .cmp
 use .option.{ Option }
@@ -596,4 +601,479 @@ countByte :: fn(haystack: Slice(u8), needle: u8) -> usize {
         i = i +% 1
     }
     return total
+}
+
+// ---- value primitives ----
+
+/// Swaps the values stored in [`a`] and [`b`] in place.
+///
+/// # Examples
+///
+/// ```dark
+/// mem :: use core.mem
+/// x := 10
+/// y := 20
+/// mem.swap(inout x, inout y)
+/// assert(x == 20 && y == 10)
+/// ```
+@inline
+swap :: fn(inout a: $T, inout b: T) {
+    if sizeOf(T) == 0 {
+        return
+    }
+    tmp := a
+    a = b
+    b = tmp
+}
+
+/// Replaces the value at [`dst`] with [`src`], returning the previous value.
+///
+/// # Examples
+///
+/// ```dark
+/// mem :: use core.mem
+/// x := 42
+/// prev := mem.replace(inout x, 99)
+/// assert(prev == 42 && x == 99)
+/// ```
+@inline
+replace :: fn(inout dst: $T, src: T) -> T {
+    old := dst
+    dst = src
+    return old
+}
+
+/// Returns a value of type `T` whose memory representation is all zero bytes.
+///
+/// > [!SAFETY]
+/// > An all-zero bit pattern must be a valid value of `T` (e.g., integers, floats,
+/// > `bool`, arrays/structs of zero-valid fields — never `Ptr`, `NonZero`, or enums
+/// > whose zero bit pattern is an invalid discriminant/niche).
+///
+/// # Examples
+///
+/// ```dark
+/// mem :: use core.mem
+/// z := unsafe { mem.zeroed(u64) }
+/// assert(z == 0u64)
+/// ```
+@inline
+@unsafe
+zeroed :: fn($T: type) -> T {
+    assert(sizeOf(T) > 0, "mem.zeroed requires a non-zero-sized type")
+    slot: Ptr(T) = #ir(!T = T) {
+        %one = arith.constant 1 : i64
+        %p = llvm.alloca %one x T : (i64) -> !llvm.ptr
+        scf.yield %p : !llvm.ptr
+    }
+    zeroBytes(slot, 1)
+    return slot.read()
+}
+
+/// Reinterprets the raw bits of [`val`] (of type `T`) as a value of type `U` with identical size.
+///
+/// > [!SAFETY]
+/// > The bit representation of [`val`] must be a valid value of `U`. Both types must
+/// > have identical non-zero byte sizes.
+///
+/// # Examples
+///
+/// ```dark
+/// mem :: use core.mem
+/// bits := unsafe { mem.transmute(1.0f32, u32) }
+/// assert(bits == 0x3F80_0000u32)
+/// ```
+@inline
+@unsafe
+transmute :: fn(val: $T, $U: type) -> U {
+    assert(sizeOf(T) == sizeOf(U) && sizeOf(T) > 0, "mem.transmute requires non-zero-sized types of equal size")
+    slot: Ptr(T) = #ir(!T = T) {
+        %one = arith.constant 1 : i64
+        %p = llvm.alloca %one x T : (i64) -> !llvm.ptr
+        scf.yield %p : !llvm.ptr
+    }
+    slot.write(val)
+    return slot.cast(U).readUnaligned()
+}
+
+// ---- multi-needle SIMD byte search & subslice search ----
+
+/// Returns the index of the first occurrence of either [`b0`] or [`b1`] in [`haystack`], or `.none`.
+///
+/// Uses 2x-unrolled scalable [`Simd`] probing for long slices and branchless SWAR word
+/// probing for 4..15 byte slices.
+@pure
+findByte2 :: fn(haystack: Slice(u8), b0: u8, b1: u8) -> Option(usize) {
+    n := haystack.len()
+    if n == 0 {
+        return .none
+    }
+    simdT :: Simd(u8)
+    step := simdT.lanes()
+    if n >= step {
+        v0 := simdT.splat(b0)
+        v1 := simdT.splat(b1)
+        twoStep := step *% 2
+        i := 0usize
+        while i +% twoStep <= n {
+            c0 := unsafe { simdT.loadUnchecked(haystack, i) }
+            c1 := unsafe { simdT.loadUnchecked(haystack, i +% step) }
+            m0 := (c0 .== v0) .| (c0 .== v1)
+            m1 := (c1 .== v0) .| (c1 .== v1)
+            if (m0 .| m1).any() {
+                if m0.firstSet() is .some(off) {
+                    return .some(i +% off)
+                }
+                if m1.firstSet() is .some(off) {
+                    return .some(i +% step +% off)
+                }
+            }
+            i = i +% twoStep
+        }
+        if i +% step <= n {
+            c0 := unsafe { simdT.loadUnchecked(haystack, i) }
+            m0 := (c0 .== v0) .| (c0 .== v1)
+            if m0.firstSet() is .some(off) {
+                return .some(i +% off)
+            }
+            i = i +% step
+        }
+        if i < n {
+            tail := n -% step
+            ct := unsafe { simdT.loadUnchecked(haystack, tail) }
+            mt := (ct .== v0) .| (ct .== v1)
+            if mt.firstSet() is .some(off) {
+                return .some(tail +% off)
+            }
+        }
+        return .none
+    }
+    if n >= 16 {
+        v0 := u8x16.splat(b0)
+        v1 := u8x16.splat(b1)
+        i := 0usize
+        while i +% 16 <= n {
+            c := unsafe { u8x16.loadUnchecked(haystack, i) }
+            m := (c .== v0) .| (c .== v1)
+            if m.firstSet() is .some(off) {
+                return .some(i +% off)
+            }
+            i = i +% 16
+        }
+        if i < n {
+            tail := n -% 16
+            ct := unsafe { u8x16.loadUnchecked(haystack, tail) }
+            mt := (ct .== v0) .| (ct .== v1)
+            if mt.firstSet() is .some(off) {
+                return .some(tail +% off)
+            }
+        }
+        return .none
+    }
+    p := haystack.asPtr()
+    if n >= 8 {
+        w0 := unsafe { p.cast(u64).readUnaligned() }.toLe()
+        m0 := swarEqMask64(w0, b0) | swarEqMask64(w0, b1)
+        if m0 != 0u64 {
+            return .some(m0.trailingZeros() >>% 3)
+        }
+        tail := n -% 8
+        w1 := unsafe { p.add(tail).cast(u64).readUnaligned() }.toLe()
+        m1 := swarEqMask64(w1, b0) | swarEqMask64(w1, b1)
+        if m1 != 0u64 {
+            return .some(tail +% (m1.trailingZeros() >>% 3))
+        }
+        return .none
+    }
+    if n >= 4 {
+        w0 := unsafe { p.cast(u32).readUnaligned() }.toLe()
+        m0 := swarEqMask32(w0, b0) | swarEqMask32(w0, b1)
+        if m0 != 0u32 {
+            return .some(m0.trailingZeros() >>% 3)
+        }
+        tail := n -% 4
+        w1 := unsafe { p.add(tail).cast(u32).readUnaligned() }.toLe()
+        m1 := swarEqMask32(w1, b0) | swarEqMask32(w1, b1)
+        if m1 != 0u32 {
+            return .some(tail +% (m1.trailingZeros() >>% 3))
+        }
+        return .none
+    }
+    i := 0usize
+    while i < n {
+        c := unsafe { haystack.getUnchecked(i) }
+        if c == b0 || c == b1 {
+            return .some(i)
+        }
+        i = i +% 1
+    }
+    return .none
+}
+
+/// Returns the index of the first occurrence of [`b0`], [`b1`], or [`b2`] in [`haystack`], or `.none`.
+///
+/// Uses scalable [`Simd`] probing for long slices and branchless SWAR word probing
+/// for 4..15 byte slices.
+@pure
+findByte3 :: fn(haystack: Slice(u8), b0: u8, b1: u8, b2: u8) -> Option(usize) {
+    n := haystack.len()
+    if n == 0 {
+        return .none
+    }
+    simdT :: Simd(u8)
+    step := simdT.lanes()
+    if n >= step {
+        v0 := simdT.splat(b0)
+        v1 := simdT.splat(b1)
+        v2 := simdT.splat(b2)
+        i := 0usize
+        while i +% step <= n {
+            c := unsafe { simdT.loadUnchecked(haystack, i) }
+            m := (c .== v0) .| (c .== v1) .| (c .== v2)
+            if m.firstSet() is .some(off) {
+                return .some(i +% off)
+            }
+            i = i +% step
+        }
+        if i < n {
+            tail := n -% step
+            ct := unsafe { simdT.loadUnchecked(haystack, tail) }
+            mt := (ct .== v0) .| (ct .== v1) .| (ct .== v2)
+            if mt.firstSet() is .some(off) {
+                return .some(tail +% off)
+            }
+        }
+        return .none
+    }
+    if n >= 16 {
+        v0 := u8x16.splat(b0)
+        v1 := u8x16.splat(b1)
+        v2 := u8x16.splat(b2)
+        i := 0usize
+        while i +% 16 <= n {
+            c := unsafe { u8x16.loadUnchecked(haystack, i) }
+            m := (c .== v0) .| (c .== v1) .| (c .== v2)
+            if m.firstSet() is .some(off) {
+                return .some(i +% off)
+            }
+            i = i +% 16
+        }
+        if i < n {
+            tail := n -% 16
+            ct := unsafe { u8x16.loadUnchecked(haystack, tail) }
+            mt := (ct .== v0) .| (ct .== v1) .| (ct .== v2)
+            if mt.firstSet() is .some(off) {
+                return .some(tail +% off)
+            }
+        }
+        return .none
+    }
+    p := haystack.asPtr()
+    if n >= 8 {
+        w0 := unsafe { p.cast(u64).readUnaligned() }.toLe()
+        m0 := swarEqMask64(w0, b0) | swarEqMask64(w0, b1) | swarEqMask64(w0, b2)
+        if m0 != 0u64 {
+            return .some(m0.trailingZeros() >>% 3)
+        }
+        tail := n -% 8
+        w1 := unsafe { p.add(tail).cast(u64).readUnaligned() }.toLe()
+        m1 := swarEqMask64(w1, b0) | swarEqMask64(w1, b1) | swarEqMask64(w1, b2)
+        if m1 != 0u64 {
+            return .some(tail +% (m1.trailingZeros() >>% 3))
+        }
+        return .none
+    }
+    if n >= 4 {
+        w0 := unsafe { p.cast(u32).readUnaligned() }.toLe()
+        m0 := swarEqMask32(w0, b0) | swarEqMask32(w0, b1) | swarEqMask32(w0, b2)
+        if m0 != 0u32 {
+            return .some(m0.trailingZeros() >>% 3)
+        }
+        tail := n -% 4
+        w1 := unsafe { p.add(tail).cast(u32).readUnaligned() }.toLe()
+        m1 := swarEqMask32(w1, b0) | swarEqMask32(w1, b1) | swarEqMask32(w1, b2)
+        if m1 != 0u32 {
+            return .some(tail +% (m1.trailingZeros() >>% 3))
+        }
+        return .none
+    }
+    i := 0usize
+    while i < n {
+        c := unsafe { haystack.getUnchecked(i) }
+        if c == b0 || c == b1 || c == b2 {
+            return .some(i)
+        }
+        i = i +% 1
+    }
+    return .none
+}
+
+/// Returns the starting index of the first occurrence of [`needle`] in [`haystack`], or `.none`.
+///
+/// An empty [`needle`] always matches at index `0`. For needles of length `>= 2`, uses
+/// SIMD first-and-last byte prefiltering to reject non-matching windows in parallel before
+/// verifying the interior bytes with [`eqBytes`].
+@pure
+findBytes :: fn(haystack: Slice(u8), needle: Slice(u8)) -> Option(usize) {
+    n := haystack.len()
+    m := needle.len()
+    if m == 0 {
+        return .some(0)
+    }
+    if m > n {
+        return .none
+    }
+    if m == 1 {
+        return findByte(haystack, unsafe { needle.getUnchecked(0) })
+    }
+    if m == n {
+        return if eqBytes(haystack, needle) { .some(0) } else { .none }
+    }
+
+    lastOff := m -% 1
+    first := unsafe { needle.getUnchecked(0) }
+    last := unsafe { needle.getUnchecked(lastOff) }
+    midNeedle := unsafe { needle.sliceUnchecked(1, lastOff) }
+    limit := n -% m +% 1
+
+    simdT :: Simd(u8)
+    step := simdT.lanes()
+    i := 0usize
+    if limit >= step {
+        firstVec := simdT.splat(first)
+        lastVec := simdT.splat(last)
+        while i +% step <= limit {
+            vf := unsafe { simdT.loadUnchecked(haystack, i) }
+            vl := unsafe { simdT.loadUnchecked(haystack, i +% lastOff) }
+            cand := (vf .== firstVec) .& (vl .== lastVec)
+            if cand.any() {
+                while cand.firstSet() is .some(off) {
+                    pos := i +% off
+                    if m == 2 || eqBytes(unsafe { haystack.sliceUnchecked(pos +% 1, pos +% lastOff) }, midNeedle) {
+                        return .some(pos)
+                    }
+                    cand = unsafe { cand.withUnchecked(off, false) }
+                }
+            }
+            i = i +% step
+        }
+    }
+    if i +% 16 <= limit {
+        firstVec16 := u8x16.splat(first)
+        lastVec16 := u8x16.splat(last)
+        while i +% 16 <= limit {
+            vf := unsafe { u8x16.loadUnchecked(haystack, i) }
+            vl := unsafe { u8x16.loadUnchecked(haystack, i +% lastOff) }
+            cand := (vf .== firstVec16) .& (vl .== lastVec16)
+            if cand.any() {
+                while cand.firstSet() is .some(off) {
+                    pos := i +% off
+                    if m == 2 || eqBytes(unsafe { haystack.sliceUnchecked(pos +% 1, pos +% lastOff) }, midNeedle) {
+                        return .some(pos)
+                    }
+                    cand = unsafe { cand.withUnchecked(off, false) }
+                }
+            }
+            i = i +% 16
+        }
+    }
+    while i < limit {
+        if findByte(unsafe { haystack.sliceUnchecked(i, limit) }, first) is .some(rel) {
+            pos := i +% rel
+            if unsafe { haystack.getUnchecked(pos +% lastOff) } == last
+                && (m == 2 || eqBytes(unsafe { haystack.sliceUnchecked(pos +% 1, pos +% lastOff) }, midNeedle))
+            {
+                return .some(pos)
+            }
+            i = pos +% 1
+        } else {
+            return .none
+        }
+    }
+    return .none
+}
+
+/// Returns the starting index of the last occurrence of [`needle`] in [`haystack`], or `.none`.
+///
+/// An empty [`needle`] always matches at index `haystack.len()`. For needles of length `>= 2`,
+/// scans backwards using SIMD first-and-last byte prefiltering before verifying the interior
+/// bytes with [`eqBytes`].
+@pure
+rfindBytes :: fn(haystack: Slice(u8), needle: Slice(u8)) -> Option(usize) {
+    n := haystack.len()
+    m := needle.len()
+    if m == 0 {
+        return .some(n)
+    }
+    if m > n {
+        return .none
+    }
+    if m == 1 {
+        return rfindByte(haystack, unsafe { needle.getUnchecked(0) })
+    }
+    if m == n {
+        return if eqBytes(haystack, needle) { .some(0) } else { .none }
+    }
+
+    lastOff := m -% 1
+    first := unsafe { needle.getUnchecked(0) }
+    last := unsafe { needle.getUnchecked(lastOff) }
+    midNeedle := unsafe { needle.sliceUnchecked(1, lastOff) }
+    pos := n -% m +% 1
+
+    simdT :: Simd(u8)
+    step := simdT.lanes()
+    if pos >= step {
+        firstVec := simdT.splat(first)
+        lastVec := simdT.splat(last)
+        while pos >= step {
+            base := pos -% step
+            vf := unsafe { simdT.loadUnchecked(haystack, base) }
+            vl := unsafe { simdT.loadUnchecked(haystack, base +% lastOff) }
+            cand := (vf .== firstVec) .& (vl .== lastVec)
+            if cand.any() {
+                while cand.lastSet() is .some(off) {
+                    start := base +% off
+                    if m == 2 || eqBytes(unsafe { haystack.sliceUnchecked(start +% 1, start +% lastOff) }, midNeedle) {
+                        return .some(start)
+                    }
+                    cand = unsafe { cand.withUnchecked(off, false) }
+                }
+            }
+            pos = base
+        }
+    }
+    if pos >= 16 {
+        firstVec16 := u8x16.splat(first)
+        lastVec16 := u8x16.splat(last)
+        while pos >= 16 {
+            base := pos -% 16
+            vf := unsafe { u8x16.loadUnchecked(haystack, base) }
+            vl := unsafe { u8x16.loadUnchecked(haystack, base +% lastOff) }
+            cand := (vf .== firstVec16) .& (vl .== lastVec16)
+            if cand.any() {
+                while cand.lastSet() is .some(off) {
+                    start := base +% off
+                    if m == 2 || eqBytes(unsafe { haystack.sliceUnchecked(start +% 1, start +% lastOff) }, midNeedle) {
+                        return .some(start)
+                    }
+                    cand = unsafe { cand.withUnchecked(off, false) }
+                }
+            }
+            pos = base
+        }
+    }
+    while pos > 0 {
+        if rfindByte(unsafe { haystack.sliceUnchecked(0, pos) }, first) is .some(start) {
+            if unsafe { haystack.getUnchecked(start +% lastOff) } == last
+                && (m == 2 || eqBytes(unsafe { haystack.sliceUnchecked(start +% 1, start +% lastOff) }, midNeedle))
+            {
+                return .some(start)
+            }
+            pos = start
+        } else {
+            return .none
+        }
+    }
+    return .none
 }

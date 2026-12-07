@@ -323,9 +323,37 @@ struct Args {
     #[arg(long, value_enum, requires = "run")]
     accounting: Option<AccountingArg>,
 
-    /// With `--run`: a release build, which keeps no account of memory (`--accounting off`, unless `--accounting` says otherwise) and disables `safetyChecks` (unless `--safety-checks` is passed).
-    #[arg(long, default_value_t = false, requires = "run")]
+    /// With `--run` or AOT (`-o`/`--emit-obj`): release build (`-O3`, `--accounting off`, disables `safetyChecks` unless `--safety-checks` is passed).
+    #[arg(long, default_value_t = false)]
     release: bool,
+
+    /// AOT-compile the program via MLIR + LLVM to a standalone native executable at `PATH`.
+    #[arg(short = 'o', long = "output", value_name = "PATH")]
+    output: Option<String>,
+
+    /// AOT-compile and write the native object file (`.o`) to `PATH`.
+    #[arg(long, value_name = "PATH")]
+    emit_obj: Option<String>,
+
+    /// AOT-compile and write the optimized LLVM IR (`.ll`) to `PATH`.
+    #[arg(long, value_name = "PATH")]
+    emit_llvm: Option<String>,
+
+    /// AOT-compile and write the target assembly (`.s`) to `PATH`.
+    #[arg(long, value_name = "PATH")]
+    emit_asm: Option<String>,
+
+    /// Entry function name for AOT executable compilation (default: `main`).
+    #[arg(long, value_name = "FUNCTION")]
+    entry: Option<String>,
+
+    /// Extra libraries to link when producing an AOT executable (`-l<LIB>`, repeatable).
+    #[arg(short = 'l', long = "link", value_name = "LIB")]
+    link_libs: Vec<String>,
+
+    /// Extra raw arguments passed to the system linker when producing an AOT executable (repeatable).
+    #[arg(long = "link-arg", value_name = "ARG", allow_hyphen_values = true)]
+    link_args: Vec<String>,
 
     /// Enable runtime safety checks (`info().safetyChecks = true`, turning on `assert` even in `--release`).
     #[arg(long, default_value_t = false, conflicts_with = "no_safety_checks")]
@@ -722,7 +750,14 @@ fn run_frontend(args: &Args) {
     }
     fe.set_build_config(build);
     let mut files = Vec::new();
-    let lib_dir = args.lib_dir.clone().or_else(|| std::env::var("DARK_LIB_DIR").ok());
+    let lib_dir = args
+        .lib_dir
+        .clone()
+        .or_else(|| std::env::var("DARK_LIB_DIR").ok())
+        .or_else(|| {
+            let candidate = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib"));
+            candidate.is_dir().then(|| candidate.to_string_lossy().into_owned())
+        });
     let mut load = |fe: &mut Frontend, name: &str| {
         let Some(dir) = &lib_dir else {
             eprintln!("error: no library folder: pass `--lib-dir DIR` or set `DARK_LIB_DIR` (or `--lib none`)");
@@ -856,6 +891,123 @@ fn run_frontend(args: &Args) {
         }
         std::process::exit(1);
     }
+    let wants_aot = args.output.is_some()
+        || args.emit_obj.is_some()
+        || args.emit_llvm.is_some()
+        || args.emit_asm.is_some();
+
+    if wants_aot {
+        #[cfg(not(feature = "run"))]
+        {
+            eprintln!("error: AOT compilation requires the `run` (LLVM/MLIR) feature");
+            std::process::exit(1);
+        }
+        #[cfg(feature = "run")]
+        {
+            use dark_lang_frontend::types::header::Header;
+            use dark_lang_mlir::aot::{AotOptions, EntryReturn, compile_aot};
+            use dark_lang_mlir::frontend::Program;
+
+            let entry_name = args.entry.as_deref().unwrap_or("main");
+            let mut roots: Vec<EntityId> = Vec::new();
+            let mut entry_entity: Option<EntityId> = None;
+
+            for i in 0..fe.session.entities.len() {
+                let e = EntityId::new(i as i32);
+                let entity = fe.session.entities.get(e);
+                if entity.file != program || !matches!(entity.kind, EntityKind::Function(_)) {
+                    continue;
+                }
+                let is_entry = entity
+                    .name
+                    .is_some_and(|n| fe.session.stores.identifiers().get(n) == entry_name);
+                let is_exported = matches!(
+                    fe.session.entities.header(e),
+                    Some(Header::Function(h)) if h.export.is_some()
+                );
+                if is_entry {
+                    entry_entity = Some(e);
+                }
+                if is_entry || is_exported {
+                    roots.push(e);
+                }
+            }
+            if roots.is_empty() {
+                eprintln!("error: the program has no `{entry_name}` or `@export` function to compile");
+                std::process::exit(1);
+            }
+            let mut lowered = match dark_lang_frontend::lower::lower(&mut fe, &roots) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            };
+            let target_spec: Option<dark_lang_features::target::TargetSpec> =
+                args.target.as_deref().map(|t| match t.parse() {
+                    Ok(spec) => spec,
+                    Err(e) => {
+                        eprintln!("error: invalid --target `{t}`: {e}");
+                        std::process::exit(1);
+                    }
+                });
+            if let Some(ref spec) = target_spec {
+                lowered.built.module.target = spec.clone();
+            }
+            if let Err(e) = fe.write_expansion_file() {
+                eprintln!("warning: failed to write expansion file: {e}");
+            }
+            if args.dump_expansions && !fe.expansion_source().is_empty() {
+                println!("{}", fe.expansion_source());
+            }
+            if consumer.seen_error() {
+                std::process::exit(1);
+            }
+            if args.dump_ir {
+                println!("{}", lowered.built.text());
+            }
+
+            let entry_symbol = entry_entity.and_then(|ent| {
+                lowered
+                    .roots
+                    .iter()
+                    .find(|(e, _)| *e == ent)
+                    .map(|(_, sym)| sym.clone())
+            });
+            let entry_return = entry_entity
+                .and_then(|ent| match fe.session.entities.header(ent) {
+                    Some(Header::Function(h)) => h.result.map(|r| match fe.session.types.get(r) {
+                        dark_lang_frontend::types::ty::Type::Unit => EntryReturn::Void,
+                        dark_lang_frontend::types::ty::Type::Int { bits: 32, .. } => EntryReturn::I32,
+                        _ => EntryReturn::I64,
+                    }),
+                    _ => None,
+                })
+                .unwrap_or(EntryReturn::Void);
+
+            let level = if args.release { args.opt.max(3) } else { args.opt };
+            let aot_opts = AotOptions {
+                opt_level: level,
+                target: target_spec,
+                emit_llvm: args.emit_llvm.as_ref().map(Into::into),
+                emit_asm: args.emit_asm.as_ref().map(Into::into),
+                emit_obj: args.emit_obj.as_ref().map(Into::into),
+                output: args.output.as_ref().map(Into::into),
+                entry_symbol,
+                entry_return,
+                link_libs: args.link_libs.clone(),
+                link_args: args.link_args.clone(),
+                ..AotOptions::default()
+            };
+            let program_ir = Program::Built(lowered.built);
+            if let Err(e) = compile_aot(&program_ir, &aot_opts) {
+                eprintln!("error: AOT compilation failed:\n{e}");
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
+
     // `--run f`: the program lowered to DIL (as IR, through the builder) and `f` run on the VM
     if let Some(function) = &args.run {
         let Some(main) = (0..fe.session.entities.len()).map(|i| EntityId::new(i as i32)).find(|&e| {

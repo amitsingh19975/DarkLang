@@ -1,0 +1,573 @@
+//! Ahead-of-time (AOT) native compilation: DIL → MLIR → LLVM IR → optimized `.o` / `.s` / `.ll` → native executable.
+
+use std::ffi::{CStr, CString, c_char};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use llvm_sys::core::{
+    LLVMAddGlobal, LLVMArrayType2, LLVMConstInt, LLVMConstStringInContext2, LLVMConstStructInContext,
+    LLVMContextDispose, LLVMDeleteGlobal, LLVMDisposeMemoryBuffer, LLVMDisposeMessage,
+    LLVMDisposeModule, LLVMGetBufferSize, LLVMGetBufferStart, LLVMGetNamedFunction,
+    LLVMGetNamedGlobal, LLVMInt8TypeInContext, LLVMInt64TypeInContext, LLVMPointerTypeInContext,
+    LLVMPrintModuleToString, LLVMReplaceAllUsesWith, LLVMSetAlignment, LLVMSetDataLayout,
+    LLVMSetGlobalConstant, LLVMSetInitializer, LLVMSetLinkage, LLVMSetTarget, LLVMSetValueName2,
+};
+use llvm_sys::LLVMLinkage;
+use llvm_sys::prelude::{LLVMMemoryBufferRef, LLVMModuleRef, LLVMContextRef, LLVMValueRef};
+use llvm_sys::target::{
+    LLVM_InitializeAllAsmPrinters, LLVM_InitializeAllTargetInfos, LLVM_InitializeAllTargetMCs,
+    LLVM_InitializeAllTargets, LLVM_InitializeNativeAsmPrinter, LLVM_InitializeNativeTarget,
+    LLVMCopyStringRepOfTargetData, LLVMDisposeTargetData,
+};
+use llvm_sys::target_machine::{
+    LLVMCodeGenFileType, LLVMCodeGenOptLevel, LLVMCodeModel, LLVMCreateTargetDataLayout,
+    LLVMCreateTargetMachine, LLVMDisposeTargetMachine, LLVMGetDefaultTargetTriple,
+    LLVMGetHostCPUFeatures, LLVMGetHostCPUName, LLVMGetTargetFromTriple, LLVMRelocMode,
+    LLVMTargetMachineEmitToMemoryBuffer,
+};
+use llvm_sys::transforms::pass_builder::{
+    LLVMCreatePassBuilderOptions, LLVMDisposePassBuilderOptions, LLVMRunPasses,
+};
+
+use crate::frontend::Program;
+use crate::orc::{
+    LtoMode, TARGET_REGISTRATION, keep_frame_pointers, llvm_pass_pipeline_with_lto, mark_streaming,
+    message, translate,
+};
+
+/// Return kind of the Dark entry function when synthesizing a C `main` wrapper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryReturn {
+    Void,
+    I32,
+    I64,
+}
+
+/// Configuration for ahead-of-time compilation.
+#[derive(Clone, Debug)]
+pub struct AotOptions {
+    /// LLVM optimization level (`0..=3`).
+    pub opt_level: u8,
+    /// LTO pipeline mode (`None`, `Thin`, `Full`).
+    pub lto: LtoMode,
+    /// Optional target spec override for cross-compilation (defaults to host native target).
+    pub target: Option<dark_lang_features::target::TargetSpec>,
+    /// Optional target CPU override (defaults to `target.cpu`, host native CPU, or `"generic"` when cross-compiling).
+    pub cpu: Option<String>,
+    /// Optional target feature string override (defaults to host native features).
+    pub features: Option<String>,
+    /// Write optimized LLVM IR text to this path.
+    pub emit_llvm: Option<PathBuf>,
+    /// Write target assembly text to this path.
+    pub emit_asm: Option<PathBuf>,
+    /// Write the compiled native object file (`.o`) to this path.
+    pub emit_obj: Option<PathBuf>,
+    /// Link a standalone native executable at this path.
+    pub output: Option<PathBuf>,
+    /// Lowered entry symbol name (e.g. `"main"` or `"main$0"`) for linking an executable.
+    pub entry_symbol: Option<String>,
+    /// Return convention of [`Self::entry_symbol`].
+    pub entry_return: EntryReturn,
+    /// Additional libraries to link (`-l<name>`).
+    pub link_libs: Vec<String>,
+    /// Raw linker arguments passed to `cc` (`-L...`, `-Wl,...`, extra `.o`/`.c` files, etc.).
+    pub link_args: Vec<String>,
+}
+
+impl Default for AotOptions {
+    fn default() -> Self {
+        Self {
+            opt_level: 2,
+            lto: LtoMode::None,
+            target: None,
+            cpu: None,
+            features: None,
+            emit_llvm: None,
+            emit_asm: None,
+            emit_obj: None,
+            output: None,
+            entry_symbol: None,
+            entry_return: EntryReturn::I64,
+            link_libs: Vec::new(),
+            link_args: Vec::new(),
+        }
+    }
+}
+
+/// Artifacts produced by [`compile_aot`].
+pub struct AotArtifacts {
+    pub object_bytes: Vec<u8>,
+    pub llvm_ir: Option<String>,
+    pub asm: Option<String>,
+}
+
+/// Compiles `program` ahead of time through DIL → MLIR → LLVM IR → native object code,
+/// writing any requested `.ll` / `.s` / `.o` / linked executable outputs.
+pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts, String> {
+    let mut compiled = program.compile_for_target(opts.target.as_ref(), false)?;
+    // If any struct/load/store carries a `memref` (e.g. `Result(str, E)`, `Chars`), lower memref
+    // values to LLVM descriptor structs upfront so MLIR never sees a `memref` inside `llvm.insertvalue`.
+    if needs_memref_descriptor_lowering(&compiled) {
+        compiled.lower_for_vm()?;
+    }
+    let mlir_ctx = crate::jit::context();
+    let mut mlir_mod = crate::build::build(&mlir_ctx, &compiled)?;
+    let globals = crate::build::static_data(&mlir_ctx, &compiled)?;
+    crate::jit::lower(&mlir_ctx, &mut mlir_mod)?;
+
+    let artifacts = emit_native_from_llvm_dialect(&mlir_mod, &globals, opts)?;
+
+    if let Some(ll_path) = &opts.emit_llvm
+        && let Some(ir) = &artifacts.llvm_ir
+    {
+        std::fs::write(ll_path, ir)
+            .map_err(|e| format!("failed to write LLVM IR to {}: {e}", ll_path.display()))?;
+    }
+    if let Some(asm_path) = &opts.emit_asm
+        && let Some(asm) = &artifacts.asm
+    {
+        std::fs::write(asm_path, asm)
+            .map_err(|e| format!("failed to write assembly to {}: {e}", asm_path.display()))?;
+    }
+    if let Some(obj_path) = &opts.emit_obj {
+        std::fs::write(obj_path, &artifacts.object_bytes)
+            .map_err(|e| format!("failed to write object file to {}: {e}", obj_path.display()))?;
+    }
+    if let Some(out_exe) = &opts.output {
+        link_executable(&artifacts.object_bytes, out_exe, opts)?;
+    }
+
+    Ok(artifacts)
+}
+
+/// Translates an MLIR module already in the `llvm` dialect to optimized native object bytes
+/// (and optionally optimized LLVM IR text and target assembly).
+pub fn emit_native_from_llvm_dialect(
+    module: &melior::ir::Module<'_>,
+    globals: &[dark_lang_dil::parser::ir::mlir::MlirData],
+    opts: &AotOptions,
+) -> Result<AotArtifacts, String> {
+    unsafe {
+        let is_cross = opts.target.is_some();
+        {
+            let _lock = TARGET_REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
+            if is_cross {
+                LLVM_InitializeAllTargetInfos();
+                LLVM_InitializeAllTargets();
+                LLVM_InitializeAllTargetMCs();
+                LLVM_InitializeAllAsmPrinters();
+            } else {
+                if LLVM_InitializeNativeTarget() != 0 {
+                    return Err("failed to initialize native LLVM target".to_owned());
+                }
+                if LLVM_InitializeNativeAsmPrinter() != 0 {
+                    return Err("failed to initialize native LLVM asm printer".to_owned());
+                }
+            }
+        }
+
+        let (context, ir) = translate(module)?;
+        materialize_static_data(context, ir, globals);
+        keep_frame_pointers(context, ir);
+
+        let triple = match &opts.target {
+            Some(t) => CString::new(t.triple.llvm_string())
+                .map_err(|_| "invalid target triple".to_owned())?,
+            None => {
+                let triple_ptr = LLVMGetDefaultTargetTriple();
+                let owned = CStr::from_ptr(triple_ptr).to_owned();
+                LLVMDisposeMessage(triple_ptr);
+                owned
+            }
+        };
+
+        let mut target = std::ptr::null_mut();
+        let mut failure: *mut c_char = std::ptr::null_mut();
+        if LLVMGetTargetFromTriple(triple.as_ptr(), &mut target, &mut failure) != 0 {
+            let why = CStr::from_ptr(failure).to_string_lossy().into_owned();
+            LLVMDisposeMessage(failure);
+            LLVMDisposeModule(ir);
+            LLVMContextDispose(context);
+            return Err(why);
+        }
+
+        let cpu_c = match &opts.cpu {
+            Some(c) => CString::new(c.as_str()).map_err(|_| "invalid cpu string".to_owned())?,
+            None => match &opts.target {
+                Some(spec) => match spec.cpu {
+                    dark_lang_features::cpu::CpuModel::Generic
+                    | dark_lang_features::cpu::CpuModel::Native => CString::new("generic").unwrap(),
+                    _ => CString::new(spec.cpu.as_str()).map_err(|_| "invalid cpu string".to_owned())?,
+                },
+                None => {
+                    let ptr = LLVMGetHostCPUName();
+                    let owned = CStr::from_ptr(ptr).to_owned();
+                    LLVMDisposeMessage(ptr);
+                    owned
+                }
+            },
+        };
+        let features_c = match &opts.features {
+            Some(f) => CString::new(f.as_str()).map_err(|_| "invalid features string".to_owned())?,
+            None => match &opts.target {
+                Some(spec) => {
+                    let mut feats: Vec<String> = Vec::new();
+                    let ext = spec.vec_ext.llvm_features();
+                    if !ext.is_empty() {
+                        feats.push(ext.to_owned());
+                    }
+                    for f in &spec.features {
+                        feats.push(f.clone());
+                    }
+                    CString::new(feats.join(","))
+                        .map_err(|_| "invalid features string".to_owned())?
+                }
+                None => {
+                    let ptr = LLVMGetHostCPUFeatures();
+                    let owned = CStr::from_ptr(ptr).to_owned();
+                    LLVMDisposeMessage(ptr);
+                    owned
+                }
+            },
+        };
+
+        let codegen = match opts.opt_level {
+            0 => LLVMCodeGenOptLevel::LLVMCodeGenLevelNone,
+            1 => LLVMCodeGenOptLevel::LLVMCodeGenLevelLess,
+            2 => LLVMCodeGenOptLevel::LLVMCodeGenLevelDefault,
+            _ => LLVMCodeGenOptLevel::LLVMCodeGenLevelAggressive,
+        };
+        let machine = LLVMCreateTargetMachine(
+            target,
+            triple.as_ptr(),
+            cpu_c.as_ptr(),
+            features_c.as_ptr(),
+            codegen,
+            LLVMRelocMode::LLVMRelocPIC,
+            LLVMCodeModel::LLVMCodeModelDefault,
+        );
+        if machine.is_null() {
+            LLVMDisposeModule(ir);
+            LLVMContextDispose(context);
+            return Err("LLVMCreateTargetMachine returned null".to_owned());
+        }
+
+        let data_layout = LLVMCreateTargetDataLayout(machine);
+        let layout_str = LLVMCopyStringRepOfTargetData(data_layout);
+        LLVMSetTarget(ir, triple.as_ptr());
+        LLVMSetDataLayout(ir, layout_str);
+        LLVMDisposeMessage(layout_str);
+        LLVMDisposeTargetData(data_layout);
+
+        let passes = llvm_pass_pipeline_with_lto(opts.opt_level, opts.lto);
+        let pass_opts = LLVMCreatePassBuilderOptions();
+        let pass_err = LLVMRunPasses(ir, passes.as_ptr(), machine, pass_opts);
+        LLVMDisposePassBuilderOptions(pass_opts);
+        if !pass_err.is_null() {
+            LLVMDisposeTargetMachine(machine);
+            LLVMDisposeModule(ir);
+            LLVMContextDispose(context);
+            return Err(message(pass_err));
+        }
+        // Re-scan after LLVM optimization/inlining in case `llvm.vscale` or scalable vectors
+        // were inlined into callers on Apple Silicon SME hosts.
+        if !is_cross {
+            mark_streaming(context, ir);
+        }
+
+        let llvm_ir = if opts.emit_llvm.is_some() {
+            let text = LLVMPrintModuleToString(ir);
+            let s = CStr::from_ptr(text).to_string_lossy().into_owned();
+            LLVMDisposeMessage(text);
+            Some(s)
+        } else {
+            None
+        };
+
+        let asm = if opts.emit_asm.is_some() {
+            let mut buf: LLVMMemoryBufferRef = std::ptr::null_mut();
+            let mut fail: *mut c_char = std::ptr::null_mut();
+            let failed = LLVMTargetMachineEmitToMemoryBuffer(
+                machine,
+                ir,
+                LLVMCodeGenFileType::LLVMAssemblyFile,
+                &mut fail,
+                &mut buf,
+            ) != 0;
+            if failed {
+                let why = CStr::from_ptr(fail).to_string_lossy().into_owned();
+                LLVMDisposeMessage(fail);
+                LLVMDisposeTargetMachine(machine);
+                LLVMDisposeModule(ir);
+                LLVMContextDispose(context);
+                return Err(why);
+            }
+            let start = LLVMGetBufferStart(buf) as *const u8;
+            let len = LLVMGetBufferSize(buf);
+            let text = String::from_utf8_lossy(std::slice::from_raw_parts(start, len)).into_owned();
+            LLVMDisposeMemoryBuffer(buf);
+            Some(text)
+        } else {
+            None
+        };
+
+        let mut obj_buf: LLVMMemoryBufferRef = std::ptr::null_mut();
+        let mut obj_fail: *mut c_char = std::ptr::null_mut();
+        let obj_failed = LLVMTargetMachineEmitToMemoryBuffer(
+            machine,
+            ir,
+            LLVMCodeGenFileType::LLVMObjectFile,
+            &mut obj_fail,
+            &mut obj_buf,
+        ) != 0;
+        LLVMDisposeTargetMachine(machine);
+        if obj_failed {
+            let why = CStr::from_ptr(obj_fail).to_string_lossy().into_owned();
+            LLVMDisposeMessage(obj_fail);
+            LLVMDisposeModule(ir);
+            LLVMContextDispose(context);
+            return Err(why);
+        }
+        let start = LLVMGetBufferStart(obj_buf) as *const u8;
+        let len = LLVMGetBufferSize(obj_buf);
+        let object_bytes = std::slice::from_raw_parts(start, len).to_vec();
+        LLVMDisposeMemoryBuffer(obj_buf);
+        LLVMDisposeModule(ir);
+        LLVMContextDispose(context);
+
+        Ok(AotArtifacts {
+            object_bytes,
+            llvm_ir,
+            asm,
+        })
+    }
+}
+
+/// Materializes static globals (`llvm.mlir.global` string literals, lookup tables, vtables)
+/// directly into the LLVM IR module so AOT `.o` files are completely self-contained and LLVM
+/// can constant-fold and devirtualize through them.
+unsafe fn materialize_static_data(
+    context: LLVMContextRef,
+    ir: LLVMModuleRef,
+    globals: &[dark_lang_dil::parser::ir::mlir::MlirData],
+) {
+    unsafe {
+        let i8_ty = LLVMInt8TypeInContext(context);
+        let ptr_ty = LLVMPointerTypeInContext(context, 0);
+        let i64_ty = LLVMInt64TypeInContext(context);
+        let pw = std::mem::size_of::<usize>();
+
+        for item in globals {
+            let Ok(cname) = CString::new(item.name.as_str()) else {
+                continue;
+            };
+            let existing = LLVMGetNamedGlobal(ir, cname.as_ptr());
+            let (init_ty, init_val): (_, LLVMValueRef) = if item.relocs.is_empty() {
+                let len = item.bytes.len();
+                let ty = LLVMArrayType2(i8_ty, len as u64);
+                let val = LLVMConstStringInContext2(
+                    context,
+                    item.bytes.as_ptr() as *const c_char,
+                    len,
+                    1, // DontNullTerminate
+                );
+                (ty, val)
+            } else {
+                let mut relocs = item.relocs.clone();
+                relocs.sort_by_key(|(off, _, _)| *off);
+                let mut elems: Vec<LLVMValueRef> = Vec::new();
+                let mut cursor = 0usize;
+                for (off, sym, addend) in &relocs {
+                    if *off > cursor {
+                        let slice = &item.bytes[cursor..*off];
+                        elems.push(LLVMConstStringInContext2(
+                            context,
+                            slice.as_ptr() as *const c_char,
+                            slice.len(),
+                            1,
+                        ));
+                    }
+                    let csym = CString::new(sym.as_str()).unwrap_or_default();
+                    let mut target = LLVMGetNamedFunction(ir, csym.as_ptr());
+                    if target.is_null() {
+                        target = LLVMGetNamedGlobal(ir, csym.as_ptr());
+                    }
+                    if target.is_null() {
+                        target = LLVMAddGlobal(ir, i8_ty, csym.as_ptr());
+                    }
+                    if *addend != 0 {
+                        let idx = LLVMConstInt(i64_ty, *addend as u64, 1);
+                        target = llvm_sys::core::LLVMConstGEP2(i8_ty, target, &mut [idx][0], 1);
+                    }
+                    elems.push(target);
+                    cursor = off + pw;
+                }
+                if cursor < item.bytes.len() {
+                    let slice = &item.bytes[cursor..];
+                    elems.push(LLVMConstStringInContext2(
+                        context,
+                        slice.as_ptr() as *const c_char,
+                        slice.len(),
+                        1,
+                    ));
+                }
+                let val = LLVMConstStructInContext(
+                    context,
+                    elems.as_mut_ptr(),
+                    elems.len() as u32,
+                    1, // Packed
+                );
+                let ty = llvm_sys::core::LLVMTypeOf(val);
+                let _ = ptr_ty;
+                (ty, val)
+            };
+
+            let tmp_name = CString::new(format!("{}.__aot_def", item.name)).unwrap();
+            let def = LLVMAddGlobal(ir, init_ty, tmp_name.as_ptr());
+            LLVMSetInitializer(def, init_val);
+            LLVMSetGlobalConstant(def, i32::from(item.constant));
+            if item.align > 0 {
+                LLVMSetAlignment(def, item.align as u32);
+            }
+            LLVMSetLinkage(def, LLVMLinkage::LLVMInternalLinkage);
+            if !existing.is_null() {
+                LLVMReplaceAllUsesWith(existing, def);
+                LLVMDeleteGlobal(existing);
+            }
+            LLVMSetValueName2(def, item.name.as_ptr() as *const c_char, item.name.len());
+        }
+    }
+}
+
+/// True when `compiled` contains a struct or `llvm.load`/`llvm.store` holding a `memref` value.
+fn needs_memref_descriptor_lowering(compiled: &crate::frontend::Compiled) -> bool {
+    use dark_lang_dil::parser::ir::types::Type;
+    fn has_memref(ctx: &dark_lang_dil::parser::ir::context::Context, ty: dark_lang_dil::parser::ir::ids::TypeId) -> bool {
+        match ctx.get_type(ty.base()) {
+            Some(Type::Memref { .. }) => true,
+            Some(Type::Struct { fields, .. }) => fields.iter().any(|f| has_memref(ctx, f.ty)),
+            Some(Type::Array { elem, .. }) => has_memref(ctx, *elem),
+            _ => false,
+        }
+    }
+    let ctx = &compiled.ctx;
+    let m = &compiled.module;
+    for (_, op) in m.ops.iter() {
+        match m.get_string(op.name) {
+            "struct.make" | "struct.extract" | "struct.insert" | "llvm.load" | "llvm.store" => {
+                for &(r, _) in &op.results {
+                    if has_memref(ctx, m.value(r).ty) {
+                        return true;
+                    }
+                }
+                for u in &op.operands {
+                    if has_memref(ctx, m.value(u.value).ty) {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Links an emitted object file with a minimal C runtime shim into a standalone native executable.
+fn link_executable(object_bytes: &[u8], out_exe: &Path, opts: &AotOptions) -> Result<(), String> {
+    let pid = std::process::id();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_dir = std::env::temp_dir();
+    let tmp_obj = tmp_dir.join(format!("dark_aot_{pid}_{stamp}.o"));
+    let tmp_rt = tmp_dir.join(format!("dark_aot_rt_{pid}_{stamp}.c"));
+
+    std::fs::write(&tmp_obj, object_bytes)
+        .map_err(|e| format!("failed to write temporary object {}: {e}", tmp_obj.display()))?;
+
+    let mut shim = String::from(
+        r#"#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+void __internal_dark_panic(uint64_t code, const char* msg, uint64_t len) {
+    (void)code;
+    if (msg && len > 0) {
+        fprintf(stderr, "dark panic: %.*s\n", (int)len, msg);
+    } else {
+        fprintf(stderr, "dark panic\n");
+    }
+    exit(101);
+}
+
+void __internal_dark_bounds(const void* ptr, const void* base, uint64_t off, uint64_t len, uint64_t size) {
+    (void)ptr; (void)base; (void)off; (void)len; (void)size;
+}
+void __internal_dark_index(uint64_t idx, uint64_t len, uint64_t a, uint64_t b) {
+    (void)idx; (void)len; (void)a; (void)b;
+}
+void __internal_dark_escape(const void* ptr) { (void)ptr; }
+void __internal_dark_check(const void* ptr, uint64_t a, uint64_t b, uint64_t c) {
+    (void)ptr; (void)a; (void)b; (void)c;
+}
+"#,
+    );
+
+    if let Some(entry) = &opts.entry_symbol
+        && entry != "main"
+    {
+        // Escape C symbol name via `__asm__` so mangled Dark symbols like `main$0` link directly.
+        let asm_sym = if cfg!(target_os = "macos") {
+            format!("_{entry}")
+        } else {
+            entry.clone()
+        };
+        match opts.entry_return {
+            EntryReturn::Void => {
+                shim.push_str(&format!(
+                    "extern void dark_entry(void) __asm__(\"{asm_sym}\");\nint main(void) {{ dark_entry(); return 0; }}\n"
+                ));
+            }
+            EntryReturn::I32 => {
+                shim.push_str(&format!(
+                    "extern int32_t dark_entry(void) __asm__(\"{asm_sym}\");\nint main(void) {{ return (int)dark_entry(); }}\n"
+                ));
+            }
+            EntryReturn::I64 => {
+                shim.push_str(&format!(
+                    "extern int64_t dark_entry(void) __asm__(\"{asm_sym}\");\nint main(void) {{ return (int)dark_entry(); }}\n"
+                ));
+            }
+        }
+    }
+
+    std::fs::write(&tmp_rt, &shim)
+        .map_err(|e| format!("failed to write temporary runtime shim {}: {e}", tmp_rt.display()))?;
+
+    let cc = if Path::new("/usr/bin/cc").exists() {
+        "/usr/bin/cc"
+    } else {
+        "cc"
+    };
+    let mut cmd = Command::new(cc);
+    cmd.arg("-O2").arg(&tmp_obj).arg(&tmp_rt);
+    for arg in &opts.link_args {
+        cmd.arg(arg);
+    }
+    for lib in &opts.link_libs {
+        cmd.arg(format!("-l{lib}"));
+    }
+    cmd.arg("-o").arg(out_exe);
+
+    let output = cmd.output();
+    let _ = std::fs::remove_file(&tmp_obj);
+    let _ = std::fs::remove_file(&tmp_rt);
+
+    let output = output.map_err(|e| format!("failed to invoke linker `{cc}`: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("linker `{cc}` failed:\n{stderr}"));
+    }
+    Ok(())
+}

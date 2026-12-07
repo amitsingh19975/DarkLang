@@ -193,10 +193,407 @@ pub(super) fn convert(
         "vector.multi_reduction" | "vector.scan" => return unroll_folds(ctx, module, op, emit),
         "vector.reshape" => emit.op("vector.shape_cast", &operands[..1], &[result_type(module, op, 0).ok_or("no result")?], vec![]),
         "vector.contract" => return unroll_contract(ctx, module, op, emit),
+        "vector.swizzle" => return convert_swizzle(ctx, module, op, emit),
+        "vector.load" | "vector.store" => {
+            if convert_lowered_vector_mem(ctx, module, op, emit)? {
+                return Ok(true);
+            }
+            return Ok(false);
+        }
         "vector.print" => return crate::vm::emu::convert_print(ctx, module, op, emit),
         _ => return Ok(false),
     };
     emit.replace_with(&made);
+    Ok(true)
+}
+
+/// Lowers `vector.swizzle %table, %indices : vector<N x T>` (`result[i] = idx[i] < N ? table[idx[i]] : 0`)
+/// to native hardware SIMD byte-table lookup instructions on every architecture that provides one,
+/// and falls back to a pure-SSA `log2(N)`-depth vectorized binary mux tree on all other targets and
+/// vector shapes (so it works everywhere with zero stack allocation and exact out-of-range zeroing).
+fn convert_swizzle(
+    ctx: &Context,
+    module: &Module,
+    op: OpId,
+    emit: &mut crate::parser::ir::mlir::MlirEmit,
+) -> Result<bool, String> {
+    use crate::parser::ir::{
+        ids::TypeId,
+        mlir::{MlirValue, operands_of, result_type},
+        types::{Type, VecDim},
+    };
+    use dark_lang_features::cpu::CpuArch;
+
+    let operands = operands_of(module, op);
+    let (table, indices) = (operands[0], operands[1]);
+    let ty = result_type(module, op, 0).ok_or("vector.swizzle without result")?;
+    let Some(Type::Vector { dims, elem }) = ctx.get_type(ty.base()).cloned() else {
+        return Err("vector.swizzle requires a fixed 1-D vector type".to_owned());
+    };
+    let [VecDim::Fixed(len)] = dims[..] else {
+        return Err("vector.swizzle requires a fixed 1-D vector type".to_owned());
+    };
+    let elem_bits = match ctx.get_type(elem.base()) {
+        Some(Type::Integer(bits)) => *bits,
+        _ => return Err("vector.swizzle requires an integer vector type".to_owned()),
+    };
+
+    let call_intrin = |emit: &mut crate::parser::ir::mlir::MlirEmit,
+                       intrin: &str,
+                       args: &[MlirValue],
+                       ret_ty: TypeId|
+     -> MlirValue {
+        emit.op(
+            "llvm.call_intrinsic",
+            args,
+            &[ret_ty],
+            vec![
+                ("intrin", MlirAttr::Str(intrin.to_owned())),
+                ("operandSegmentSizes", MlirAttr::DenseI32(vec![args.len() as i32, 0])),
+                ("op_bundle_sizes", MlirAttr::DenseI32(vec![])),
+            ],
+        )[0]
+    };
+
+    let splat_const = |emit: &mut crate::parser::ir::mlir::MlirEmit,
+                       val: i64,
+                       scalar_ty: TypeId,
+                       vec_ty: TypeId|
+     -> MlirValue {
+        let c = emit.op(
+            "arith.constant",
+            &[],
+            &[scalar_ty],
+            vec![("value", MlirAttr::Int(val, Some(scalar_ty)))],
+        )[0];
+        emit.op("vector.broadcast", &[c], &[vec_ty], vec![])[0]
+    };
+
+    // Clamps any lane with `indices[i] >= 16` to `oob_val` (for hardware shuffles whose out-of-range
+    // convention differs from `>= 16 -> 0`, e.g. x86 `pshufb` needs bit 7 set and `vperm`/`vshuf.b`
+    // select lane 16 from a zero vector). LLVM folds this away whenever `indices < 16` is provable.
+    let clamp_v16i8 = |emit: &mut crate::parser::ir::mlir::MlirEmit, oob_val: i64| -> MlirValue {
+        let i1_ty = ctx.intern_type(Type::Integer(1));
+        let mask_ty = ctx.intern_type(Type::Vector {
+            dims: smallvec::smallvec![VecDim::Fixed(16)],
+            elem: i1_ty,
+        });
+        let v16 = splat_const(emit, 16, elem, ty);
+        let voob = splat_const(emit, oob_val, elem, ty);
+        // `arith.cmpi` predicate 9 = `uge`.
+        let oob = emit.op(
+            "arith.cmpi",
+            &[indices, v16],
+            &[mask_ty],
+            vec![("predicate", MlirAttr::Int(9, None))],
+        )[0];
+        emit.op("arith.select", &[oob, voob, indices], &[ty], vec![])[0]
+    };
+
+    if len == 16 && elem_bits == 8 {
+        let target = &module.target;
+        let arch = target.triple.arch;
+        match arch {
+            CpuArch::AArch64 | CpuArch::AArch64Be | CpuArch::Arm64_32
+                if target.feature("neon") != Some(false) =>
+            {
+                let res = call_intrin(emit, "llvm.aarch64.neon.tbl1.v16i8", &[table, indices], ty);
+                emit.replace_with(&[res]);
+                return Ok(true);
+            }
+            CpuArch::AArch32 | CpuArch::AArch32Be if target.has_feature("neon") => {
+                let half_ty = ctx.intern_type(Type::Vector {
+                    dims: smallvec::smallvec![VecDim::Fixed(8)],
+                    elem,
+                });
+                let lo_mask = MlirAttr::DenseI64((0..8).collect());
+                let hi_mask = MlirAttr::DenseI64((8..16).collect());
+                let join_mask = MlirAttr::DenseI64((0..16).collect());
+                let t_lo = emit.op("vector.shuffle", &[table, table], &[half_ty], vec![("mask", lo_mask.clone())])[0];
+                let t_hi = emit.op("vector.shuffle", &[table, table], &[half_ty], vec![("mask", hi_mask.clone())])[0];
+                let i_lo = emit.op("vector.shuffle", &[indices, indices], &[half_ty], vec![("mask", lo_mask)])[0];
+                let i_hi = emit.op("vector.shuffle", &[indices, indices], &[half_ty], vec![("mask", hi_mask)])[0];
+                let r_lo = call_intrin(emit, "llvm.arm.neon.vtbl2", &[t_lo, t_hi, i_lo], half_ty);
+                let r_hi = call_intrin(emit, "llvm.arm.neon.vtbl2", &[t_lo, t_hi, i_hi], half_ty);
+                let res = emit.op("vector.shuffle", &[r_lo, r_hi], &[ty], vec![("mask", join_mask)])[0];
+                emit.replace_with(&[res]);
+                return Ok(true);
+            }
+            CpuArch::X86_64 | CpuArch::X86_32
+                if target.has_feature("ssse3")
+                    || target.has_feature("sse4.1")
+                    || target.has_feature("sse4.2")
+                    || target.has_feature("avx")
+                    || target.has_feature("avx2")
+                    || target.has_feature("avx512f")
+                    || target.has_feature("avx512bw") =>
+            {
+                // `pshufb` zeroes when bit 7 is set (`0x80` = `-128i8`) and wraps `0..=127` mod 16.
+                let safe = clamp_v16i8(emit, -128);
+                let res = call_intrin(emit, "llvm.x86.ssse3.pshuf.b.128", &[table, safe], ty);
+                emit.replace_with(&[res]);
+                return Ok(true);
+            }
+            CpuArch::Wasm32 | CpuArch::Wasm64 if target.has_feature("simd128") => {
+                let res = call_intrin(emit, "llvm.wasm.swizzle", &[table, indices], ty);
+                emit.replace_with(&[res]);
+                return Ok(true);
+            }
+            CpuArch::RiscV64 | CpuArch::RiscV32
+                if target.has_feature("v") || target.has_feature("zvl128b") =>
+            {
+                let nxv_ty = ctx.intern_type(Type::Vector {
+                    dims: smallvec::smallvec![VecDim::Scalable(16)],
+                    elem,
+                });
+                let i64_ty = ctx.intern_type(Type::Integer(64));
+                let vl_ty = if arch == CpuArch::RiscV64 {
+                    i64_ty
+                } else {
+                    ctx.intern_type(Type::Integer(32))
+                };
+                let c0_64 = emit.op(
+                    "arith.constant",
+                    &[],
+                    &[i64_ty],
+                    vec![("value", MlirAttr::Int(0, Some(i64_ty)))],
+                )[0];
+                let vl16 = emit.op(
+                    "arith.constant",
+                    &[],
+                    &[vl_ty],
+                    vec![("value", MlirAttr::Int(16, Some(vl_ty)))],
+                )[0];
+                let zero_nxv = splat_const(emit, 0, elem, nxv_ty);
+                let safe = clamp_v16i8(emit, 16);
+                let st = call_intrin(
+                    emit,
+                    "llvm.vector.insert.nxv16i8.v16i8",
+                    &[zero_nxv, table, c0_64],
+                    nxv_ty,
+                );
+                let si = call_intrin(
+                    emit,
+                    "llvm.vector.insert.nxv16i8.v16i8",
+                    &[zero_nxv, safe, c0_64],
+                    nxv_ty,
+                );
+                let vrgather = if arch == CpuArch::RiscV64 {
+                    "llvm.riscv.vrgather.vv.nxv16i8.i64"
+                } else {
+                    "llvm.riscv.vrgather.vv.nxv16i8.i32"
+                };
+                let sr = call_intrin(emit, vrgather, &[zero_nxv, st, si, vl16], nxv_ty);
+                let res = call_intrin(
+                    emit,
+                    "llvm.vector.extract.v16i8.nxv16i8",
+                    &[sr, c0_64],
+                    ty,
+                );
+                emit.replace_with(&[res]);
+                return Ok(true);
+            }
+            CpuArch::Ppc64 | CpuArch::Ppc32
+                if target.has_feature("altivec") || target.has_feature("vsx") =>
+            {
+                let i32_ty = ctx.intern_type(Type::Integer(32));
+                let v4i32_ty = ctx.intern_type(Type::Vector {
+                    dims: smallvec::smallvec![VecDim::Fixed(4)],
+                    elem: i32_ty,
+                });
+                let safe = clamp_v16i8(emit, 16);
+                let zero32 = splat_const(emit, 0, i32_ty, v4i32_ty);
+                let table32 = emit.op("vector.bitcast", &[table], &[v4i32_ty], vec![])[0];
+                let r32 = if target.is_little_endian() {
+                    // On little-endian PowerPC, `vperm` indexes bytes in big-endian register order:
+                    // `31 - k` for `k in 0..16` addresses LE lane `k` of the second operand (`table32`),
+                    // and `31 - 16 = 15` addresses byte 15 of the first operand (`zero32`).
+                    let v31 = splat_const(emit, 31, elem, ty);
+                    let le_idx = emit.op("arith.xori", &[safe, v31], &[ty], vec![])[0];
+                    call_intrin(emit, "llvm.ppc.altivec.vperm", &[zero32, table32, le_idx], v4i32_ty)
+                } else {
+                    call_intrin(emit, "llvm.ppc.altivec.vperm", &[table32, zero32, safe], v4i32_ty)
+                };
+                let res = emit.op("vector.bitcast", &[r32], &[ty], vec![])[0];
+                emit.replace_with(&[res]);
+                return Ok(true);
+            }
+            CpuArch::SystemZ if target.has_feature("vector") => {
+                let zero = splat_const(emit, 0, elem, ty);
+                let safe = clamp_v16i8(emit, 16);
+                let res = call_intrin(emit, "llvm.s390.vperm", &[table, zero, safe], ty);
+                emit.replace_with(&[res]);
+                return Ok(true);
+            }
+            CpuArch::LoongArch64 | CpuArch::LoongArch32
+                if target.has_feature("lsx") || target.has_feature("lasx") =>
+            {
+                let zero = splat_const(emit, 0, elem, ty);
+                let safe = clamp_v16i8(emit, 16);
+                let res = call_intrin(emit, "llvm.loongarch.lsx.vshuf.b", &[zero, table, safe], ty);
+                emit.replace_with(&[res]);
+                return Ok(true);
+            }
+            _ => {}
+        }
+    }
+
+    // Universal portable lowering for every remaining target (x86 SSE2 baseline, scalar RISC-V,
+    // scalar ARM, scalar Wasm, MIPS, SPARC, AVR, MSP430, Hexagon, BPF, GPUs, ...) and any vector
+    // width `N`: a pure-SSA `ceil(log2(N))`-depth vectorized binary mux tree.
+    let i1_ty = ctx.intern_type(Type::Integer(1));
+    let mask_ty = ctx.intern_type(Type::Vector {
+        dims: smallvec::smallvec![VecDim::Fixed(len)],
+        elem: i1_ty,
+    });
+    let zero = splat_const(emit, 0, elem, ty);
+    let mut level: Vec<MlirValue> = (0..len)
+        .map(|k| {
+            let lane = emit.op(
+                "vector.extract",
+                &[table],
+                &[elem],
+                vec![("static_position", MlirAttr::DenseI64(vec![k as i64]))],
+            )[0];
+            emit.op("vector.broadcast", &[lane], &[ty], vec![])[0]
+        })
+        .collect();
+
+    let mut bit = 0u32;
+    while level.len() > 1 {
+        let mask_val = 1i64 << bit;
+        let bit_vec = splat_const(emit, mask_val, elem, ty);
+        let masked = emit.op("arith.andi", &[indices, bit_vec], &[ty], vec![])[0];
+        // `arith.cmpi` predicate 1 = `ne`.
+        let is_set = emit.op(
+            "arith.cmpi",
+            &[masked, zero],
+            &[mask_ty],
+            vec![("predicate", MlirAttr::Int(1, None))],
+        )[0];
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        let mut j = 0;
+        while j + 1 < level.len() {
+            let sel = emit.op("arith.select", &[is_set, level[j + 1], level[j]], &[ty], vec![])[0];
+            next.push(sel);
+            j += 2;
+        }
+        if j < level.len() {
+            next.push(level[j]);
+        }
+        level = next;
+        bit += 1;
+    }
+
+    let mut res = level.into_iter().next().unwrap_or(zero);
+    // Zero any lane with `indices[i] >= len` (skip if `len` cannot be exceeded by unsigned `elem_bits`).
+    if elem_bits >= 64 || (len as u128) < (1u128 << elem_bits) {
+        let len_vec = splat_const(emit, len as i64, elem, ty);
+        // `arith.cmpi` predicate 6 = `ult`.
+        let in_bounds = emit.op(
+            "arith.cmpi",
+            &[indices, len_vec],
+            &[mask_ty],
+            vec![("predicate", MlirAttr::Int(6, None))],
+        )[0];
+        res = emit.op("arith.select", &[in_bounds, res, zero], &[ty], vec![])[0];
+    }
+    emit.replace_with(&[res]);
+    Ok(true)
+}
+
+/// Lowers `vector.load` / `vector.store` whose base operand has already been converted from
+/// `memref<...>` to its LLVM descriptor struct (`convert-memref-types`) directly into GEP +
+/// unaligned `llvm.load` / `llvm.store` of the vector type.
+fn convert_lowered_vector_mem(
+    ctx: &Context,
+    module: &Module,
+    op: OpId,
+    emit: &mut crate::parser::ir::mlir::MlirEmit,
+) -> Result<bool, String> {
+    use crate::parser::ir::{
+        mlir::{operands_of, result_type},
+        types::Type,
+    };
+    let is_load = module.get_string(module.op(op).name) == "vector.load";
+    let base_idx = if is_load { 0 } else { 1 };
+    let ops = operands_of(module, op);
+    let base_op = match module.op(op).operands.get(base_idx) {
+        Some(u) => u.value,
+        None => return Ok(false),
+    };
+    let base_ty = module.value(base_op).ty;
+    let Some(Type::Struct { fields, .. }) = ctx.get_type(base_ty.base()).cloned() else {
+        return Ok(false);
+    };
+    // Lowered memref descriptor has `(alloc: ptr, aligned: ptr, offset: i64[, sizes, strides])`.
+    if fields.len() < 3 {
+        return Ok(false);
+    }
+    let vec_ty = if is_load {
+        result_type(module, op, 0).ok_or("vector.load without result")?
+    } else {
+        module.value(module.op(op).operands[0].value).ty
+    };
+    let elem_ty = match ctx.get_type(vec_ty.base()) {
+        Some(Type::Vector { elem, .. }) => *elem,
+        _ => return Ok(false),
+    };
+    let word = ctx.intern_type(Type::Integer(module.target.pointer_width()));
+    let ptr_ty = ctx.intern_type(Type::Ptr);
+    let desc = ops[base_idx];
+
+    let aligned = emit.op(
+        "llvm.extractvalue",
+        &[desc],
+        &[ptr_ty],
+        vec![("position", MlirAttr::DenseI64(vec![1]))],
+    )[0];
+    let mut linear = emit.op(
+        "llvm.extractvalue",
+        &[desc],
+        &[word],
+        vec![("position", MlirAttr::DenseI64(vec![2]))],
+    )[0];
+    let indices = &ops[base_idx + 1..];
+    for (dim, &idx_val) in indices.iter().enumerate() {
+        let idx_w = emit.op("arith.index_cast", &[idx_val], &[word], vec![])[0];
+        let stride = emit.op(
+            "llvm.extractvalue",
+            &[desc],
+            &[word],
+            vec![("position", MlirAttr::DenseI64(vec![4, dim as i64]))],
+        )[0];
+        let term = emit.op("arith.muli", &[idx_w, stride], &[word], vec![])[0];
+        linear = emit.op("arith.addi", &[linear, term], &[word], vec![])[0];
+    }
+    let addr = emit.op(
+        "llvm.getelementptr",
+        &[aligned, linear],
+        &[ptr_ty],
+        vec![
+            ("elem_type", MlirAttr::Type(elem_ty)),
+            ("rawConstantIndices", MlirAttr::DenseI32(vec![i32::MIN])),
+        ],
+    )[0];
+    let i64t = ctx.intern_type(Type::Integer(64));
+    if is_load {
+        let loaded = emit.op(
+            "llvm.load",
+            &[addr],
+            &[vec_ty],
+            vec![("alignment", MlirAttr::Int(1, Some(i64t)))],
+        );
+        emit.replace_with(&loaded);
+    } else {
+        emit.op(
+            "llvm.store",
+            &[ops[0], addr],
+            &[],
+            vec![("alignment", MlirAttr::Int(1, Some(i64t)))],
+        );
+        emit.replace_with(&[]);
+    }
     Ok(true)
 }
 

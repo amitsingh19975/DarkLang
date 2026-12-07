@@ -3864,7 +3864,7 @@ mod vector {
             " %l = vector.load %m[%i] : memref<?xf32>, vector<4xf32>\n vector.store %l, %m[%i] : memref<?xf32>, vector<4xf32>\n \
              %t = vector.transfer_read %m[%i], %pad : memref<?xf32>, vector<4xf32>\n vector.transfer_write %t, %m[%i] : vector<4xf32>, memref<?xf32>\n \
              %s = vector.shuffle %a, %b [0, 5, 1] : vector<4xf32>, vector<4xf32>\n %c = vector.shape_cast %q : vector<2x3xf32> to vector<6xf32>\n \
-             %x = vector.bitcast %a : vector<4xf32> to vector<4xi32>\n %r = vector.transpose %q, [1, 0] : vector<2x3xf32> to vector<3x2xf32>\n \
+             %x = vector.bitcast %a : vector<4xf32> to vector<4xi32>\n %sw = vector.swizzle %x, %x : vector<4xi32>\n %r = vector.transpose %q, [1, 0] : vector<2x3xf32> to vector<3x2xf32>\n \
              %o = vector.outerproduct %a, %b : vector<4xf32>, vector<4xf32>\n %e = vector.extract %q[1, 2] : f32 from vector<2x3xf32>\n \
              %w = vector.insert %e, %q[0, 1] : f32 into vector<2x3xf32>\n %k = vector.create_mask %n : vector<4xi1>\n vector.print %w : vector<2x3xf32>\n \
              %p = vector.contract {iterator_types = [\"reduction\"]} %a, %b, %acc : vector<4xf32>, vector<4xf32> into vector<4xf32>",
@@ -3875,6 +3875,7 @@ mod vector {
             "%t = vector.transfer_read %m[%i], %pad : memref<?xf32>, vector<4xf32>",
             "vector.transfer_write %t, %m[%i] : vector<4xf32>, memref<?xf32>",
             "%s = vector.shuffle %a, %b [0, 5, 1] : vector<4xf32>, vector<4xf32>",
+            "%sw = vector.swizzle %x, %x : vector<4xi32>",
             "%c = vector.shape_cast %q : vector<2x3xf32> to vector<6xf32>",
             "%r = vector.transpose %q, [1, 0] : vector<2x3xf32> to vector<3x2xf32>",
             "%o = vector.outerproduct %a, %b : vector<4xf32>, vector<4xf32>",
@@ -3894,6 +3895,13 @@ mod vector {
         assert!(
             run(&memory(
                 " %s = vector.shuffle %a, %b [9] : vector<4xf32>, vector<4xf32>"
+            ))
+            .has_error
+        );
+        // vector.swizzle requires a 1D fixed integer vector (rejects floats & 2D vectors)
+        assert!(
+            run(&memory(
+                " %s = vector.swizzle %a, %b : vector<4xf32>"
             ))
             .has_error
         );

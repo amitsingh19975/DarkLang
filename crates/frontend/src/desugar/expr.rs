@@ -2650,11 +2650,8 @@ impl<'a> Desugarer<'a> {
         let amp = self.s.common.amp;
         let inner = strip_ref(self.tree, self.tokens, amp, src);
         let source = if !owned
-            && crate::types::header::is_pinned(self.s, concrete)
-            && let Some(place) = self.place_for_pinned(inner)
+            && let Some(place) = self.place(inner).ok().or_else(|| self.place_for_pinned(inner))
         {
-            DynSource::Place(place)
-        } else if !owned && let Ok(place) = self.place(inner) {
             DynSource::Place(place)
         } else {
             let val = if inner == at { self.expr_raw(inner)? } else { self.expr(inner)? };

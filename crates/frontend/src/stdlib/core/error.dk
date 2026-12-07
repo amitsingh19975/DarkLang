@@ -1,0 +1,66 @@
+//! Standard error trait ([`Error`]).
+//!
+//! [`Error`] is object-safe (`Dyn(Error)` works with zero heap allocation via Dark's
+//! two-word fat pointer) and automatically implements [`Display`] via a blanket
+//! extension so any error can be formatted directly with `f"{err}"`.
+
+use .base
+use .dyn.{ Dyn }
+use .fmt.{ Display, Format, Writer }
+use .option.{ Option }
+use.syntax .syntax
+
+/// Standard trait for recoverable error values.
+///
+/// Types implementing [`Error`] stream a human-readable description into any [`Writer`]
+/// via [`Error.writeError`] (requiring no allocator) and may optionally expose a
+/// lower-level cause via [`Error.source`] for error chains.
+///
+/// # Examples
+///
+/// ```dark
+/// use core.dyn.{ Dyn }
+/// use core.fmt.{ Writer }
+///
+/// MyError :: struct {}
+///
+/// extend MyError: Error {
+///     writeError :: fn(in self, w: inout Dyn(Writer)) {
+///         w.write("something went wrong".asBytes())
+///     }
+/// }
+///
+/// err := MyError.{}
+/// assert(err.source() is .none)
+/// ```
+Error :: trait {
+    /// Streams a human-readable description of this error into [`w`].
+    writeError :: fn(in self, w: inout Dyn(Writer))
+
+    /// Returns the lower-level underlying cause of this error, if any.
+    source :: fn(in self) -> Option(Dyn(Error)) {
+        return .none
+    }
+}
+
+/// Default [`Error.source`] method for any concrete [`Error`] type that does not override it.
+extend $E where Error(E) {
+    @inline(.always)
+    source :: fn(in self) -> Option(Dyn(Error)) = .none
+}
+
+/// Every [`Error`] automatically conforms to [`Display`] so `f"{err}"` formats via [`Error.writeError`].
+extend $E: Display where Error(E) {
+    @inline
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        self.writeError(inout w)
+    }
+}
+
+/// Dynamic [`Dyn(Error)`] handles also conform to [`Display`].
+extend Dyn(Error): Display {
+    @inline
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        self.writeError(inout w)
+    }
+}

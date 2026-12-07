@@ -3222,6 +3222,7 @@ fn more_vector_ops_work() {
         "func.func @sum(%a: vector<4xi32>) -> i32 {\n %r = vector.reduction add, %a : vector<4xi32> into i32\n func.return %r : i32\n}\n\
          func.func @biggest(%a: vector<4xi32>) -> i32 {\n %r = vector.reduction maxsi, %a : vector<4xi32> into i32\n func.return %r : i32\n}\n\
          func.func @mix(%a: vector<4xi32>, %b: vector<4xi32>) -> vector<3xi32> {\n %r = vector.shuffle %a, %b [0, 5, 1] : vector<4xi32>, vector<4xi32>\n func.return %r : vector<3xi32>\n}\n\
+         func.func @swz(%t: vector<4xi8>, %idx: vector<4xi8>) -> vector<4xi8> {\n %r = vector.swizzle %t, %idx : vector<4xi8>\n func.return %r : vector<4xi8>\n}\n\
          func.func @row() -> vector<3xi32> {\n %m = arith.constant dense<[[1, 2, 3], [4, 5, 6]]> : vector<2x3xi32>\n %r = vector.extract %m[1] : vector<3xi32> from vector<2x3xi32>\n func.return %r : vector<3xi32>\n}\n\
          func.func @one() -> i32 {\n %m = arith.constant dense<[[1, 2, 3], [4, 5, 6]]> : vector<2x3xi32>\n %r = vector.extract %m[1, 2] : i32 from vector<2x3xi32>\n func.return %r : i32\n}\n\
          func.func @flip() -> vector<3x2xi32> {\n %m = arith.constant dense<[[1, 2, 3], [4, 5, 6]]> : vector<2x3xi32>\n %r = vector.transpose %m, [1, 0] : vector<2x3xi32> to vector<3x2xi32>\n func.return %r : vector<3x2xi32>\n}")
@@ -3236,6 +3237,10 @@ fn more_vector_ops_work() {
     assert_eq!(
         vm.call("mix", &[lanes(&[10, 11, 12, 13]), lanes(&[20, 21, 22, 23])]),
         Ok(lanes(&[10, 21, 11]))
+    );
+    assert_eq!(
+        vm.call("swz", &[lanes(&[10, 20, 30, 40]), lanes(&[3, 0, 4, 255])]),
+        Ok(lanes(&[40, 10, 0, 0]))
     );
     assert_eq!(vm.call("row", &[]), Ok(lanes(&[4, 5, 6])));
     assert_eq!(vm.call("one", &[]), Ok(Value::Int(6)));

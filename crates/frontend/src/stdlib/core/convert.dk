@@ -12,6 +12,10 @@
 
 builtin :: use @compiler(builtin)
 use .base
+use .cmp.{ PartialEq, Eq }
+use .dyn.{ Dyn }
+use .error.{ Error }
+use .fmt.{ Writer }
 use .ops
 use .option.{ Option }
 use .result.{ Result }
@@ -57,6 +61,17 @@ Into :: fn.trait(r: Requires($T), $U: type) {
 /// lies outside the destination type's representable range.
 @copy
 RangeError :: struct {}
+
+extend RangeError: PartialEq, Eq {
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool = true
+}
+
+extend RangeError: Error {
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        w.write("out of range numeric conversion attempted".asBytes())
+    }
+}
 
 /// Explicit, fallible, value-preserving conversion from `Src` to `Self`.
 ///

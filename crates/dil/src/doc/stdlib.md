@@ -181,7 +181,7 @@ One index per dimension (`E052`), indices are `index` (`E051`), an allocation is
 ## `vector`
 
 ```text
-%v = vector.from_elements %a, %b : vector<2xf32>    vector.splat / broadcast / extract / insert / shuffle / bitcast
+%v = vector.from_elements %a, %b : vector<2xf32>    vector.splat / broadcast / extract / insert / shuffle / swizzle / bitcast
 %s = vector.extract_strided_slice %v {offsets = [1], sizes = [2], strides = [1]} : vector<4xf32> to vector<2xf32>
 vector.insert_strided_slice, interleave, deinterleave, step, vscale, flat_transpose, matrix_multiply
 vector.reduction <add>, %v : vector<4xf32> into f32     multi_reduction, scan, outerproduct, contract

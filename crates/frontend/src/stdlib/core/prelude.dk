@@ -9,6 +9,7 @@ use .build.{ NativeSimd }
 use .char.{ char }
 use .cmp
 use .convert.{ From, Into, TryFrom, TryInto, RangeError }
+use .error.{ Error }
 use .index
 use .iter.{ Iterator, Iterable, IterableMut, IntoIterable }
 use .option.{ Option }
@@ -17,5 +18,5 @@ use .range
 use .result.{ Result }
 use .simd.{ Simd, SimdLanes, SimdType, FixedSimd, ScalableSimd, SimdElem, SimdMask, simdLanes }
 use .slice.{ Slice }
-use .str.{ str }
+use .str.{ str, Utf8Error }
 use .view.{ View, ViewMut }

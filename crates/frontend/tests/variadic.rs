@@ -33,6 +33,7 @@ const CORE_FILES: &[&str] = &[
     "str.dk",
     "cmp.dk",
     "convert.dk",
+    "error.dk",
     "option.dk",
     "result.dk",
     "range.dk",

@@ -162,11 +162,26 @@ impl Program {
 
     /// The program through the checks and the passes of the MLIR path, for the machine this runs on.
     pub fn compile(&self, check: bool) -> Result<Compiled, String> {
+        self.compile_for_target(None, check)
+    }
+
+    /// Like [`Self::compile`], targeting an explicit [`dark_lang_features::target::TargetSpec`]
+    /// when `target` is `Some(...)` (or the host machine when `None`).
+    pub fn compile_for_target(
+        &self,
+        target: Option<&dark_lang_features::target::TargetSpec>,
+        check: bool,
+    ) -> Result<Compiled, String> {
         match self {
-            Program::Text(text) => compile_checked(text, check),
+            Program::Text(text) => match target {
+                Some(t) => compile_with(text, Some(&t.to_string()), check),
+                None => compile_checked(text, check),
+            },
             Program::Built(built) => {
                 let mut module = built.module.clone();
-                module.target = dark_lang_features::target::TargetSpec::host(true);
+                module.target = target
+                    .cloned()
+                    .unwrap_or_else(|| dark_lang_features::target::TargetSpec::host(true));
                 run_pipeline(built.ctx.clone(), module, check)
             }
         }

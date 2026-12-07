@@ -366,6 +366,7 @@ fn vector_cases() -> Vec<(String, String)> {
         raw("vector.transfer_read", "func.func @f(%m: memref<4xf32>, %i: index, %pad: f32) -> vector<4xf32> {\n %r = vector.transfer_read %m[%i], %pad : memref<4xf32>, vector<4xf32>\n func.return %r : vector<4xf32>\n}"),
         raw("vector.transfer_write", "func.func @f(%m: memref<4xf32>, %v: vector<4xf32>, %i: index) {\n vector.transfer_write %v, %m[%i] : vector<4xf32>, memref<4xf32>\n func.return\n}"),
         raw("vector.shuffle", "func.func @f(%a: vector<4xi32>, %b: vector<4xi32>) -> vector<3xi32> {\n %r = vector.shuffle %a, %b [0, 5, 1] : vector<4xi32>, vector<4xi32>\n func.return %r : vector<3xi32>\n}"),
+        raw("vector.swizzle", "func.func @f(%t: vector<16xi8>, %i: vector<16xi8>) -> vector<16xi8> {\n %r = vector.swizzle %t, %i : vector<16xi8>\n func.return %r : vector<16xi8>\n}"),
         raw("vector.shape_cast", "func.func @f(%v: vector<2x3xi32>) -> vector<6xi32> {\n %r = vector.shape_cast %v : vector<2x3xi32> to vector<6xi32>\n func.return %r : vector<6xi32>\n}"),
         raw("vector.bitcast", "func.func @f(%v: vector<4xi32>) -> vector<4xf32> {\n %r = vector.bitcast %v : vector<4xi32> to vector<4xf32>\n func.return %r : vector<4xf32>\n}"),
         raw("vector.transpose", "func.func @f(%v: vector<2x3xi32>) -> vector<3x2xi32> {\n %r = vector.transpose %v, [1, 0] : vector<2x3xi32> to vector<3x2xi32>\n func.return %r : vector<3x2xi32>\n}"),
@@ -895,4 +896,140 @@ fn every_case_is_accepted_by_the_vm_too() {
         })
         .collect();
     assert!(failures.is_empty(), "the VM does not take:\n{}", failures.join("\n"));
+}
+
+/// Verifies `vector.swizzle` lowers cleanly through MLIR → LLVM dialect on every supported
+/// architecture (hardware fast paths AND portable binary-mux fallback) and agrees with the VM.
+#[test]
+fn vector_swizzle_lowers_across_all_architectures() {
+    use std::sync::Arc;
+    use crate::tier::{Policy, Tiering};
+
+    let src16 = "func.func @f(%t: vector<16xi8>, %i: vector<16xi8>) -> vector<16xi8> {\n  %r = vector.swizzle %t, %i : vector<16xi8>\n  func.return %r : vector<16xi8>\n}";
+    let targets: &[(&str, Option<&str>)] = &[
+        ("aarch64-apple-darwin", Some("llvm.aarch64.neon.tbl1.v16i8")),
+        ("aarch64_be-unknown-linux-gnu", Some("llvm.aarch64.neon.tbl1.v16i8")),
+        ("aarch64-unknown-none:generic,-neon", None),
+        ("x86_64-unknown-linux-gnu:generic,+ssse3", Some("llvm.x86.ssse3.pshuf.b.128")),
+        ("x86_64-unknown-linux-gnu:generic,+avx2", Some("llvm.x86.ssse3.pshuf.b.128")),
+        ("x86_64-unknown-linux-gnu", None),
+        ("wasm64-unknown-unknown:generic,+simd128", Some("llvm.wasm.swizzle")),
+        ("wasm64-unknown-unknown:generic,-simd128", None),
+        ("riscv64-unknown-linux-gnu:generic,+v", Some("llvm.riscv.vrgather.vv.nxv16i8.i64")),
+        ("riscv64-unknown-linux-gnu", None),
+        ("powerpc64le-unknown-linux-gnu:generic,+altivec", Some("llvm.ppc.altivec.vperm")),
+        ("powerpc64-unknown-linux-gnu:generic,+altivec", Some("llvm.ppc.altivec.vperm")),
+        ("s390x-unknown-linux-gnu:generic,+vector", Some("llvm.s390.vperm")),
+        ("loongarch64-unknown-linux-gnu:generic,+lsx", Some("llvm.loongarch.lsx.vshuf.b")),
+        ("mips64-unknown-linux-gnuabi64", None),
+        ("sparcv9-unknown-linux-gnu", None),
+        ("nvptx64-nvidia-cuda", None),
+    ];
+
+    for (spec_str, want_intrin) in targets {
+        let compiled = frontend::compile_for(src16, spec_str)
+            .unwrap_or_else(|e| panic!("compile {spec_str}: {e}"));
+        let mlir_ctx = jit::context();
+        let mut mlir_mod = crate::build::build(&mlir_ctx, &compiled)
+            .unwrap_or_else(|e| panic!("mlir build {spec_str}: {e}"));
+        let before_lower = mlir_mod.as_operation().to_string();
+        if let Some(intrin) = want_intrin {
+            assert!(
+                before_lower.contains(intrin),
+                "{spec_str}: expected `{intrin}` in MLIR:\n{before_lower}"
+            );
+        } else {
+            assert!(
+                !before_lower.contains("llvm.call_intrinsic"),
+                "{spec_str}: expected portable lowering without target intrinsic:\n{before_lower}"
+            );
+        }
+        jit::lower(&mlir_ctx, &mut mlir_mod)
+            .unwrap_or_else(|e| panic!("mlir lower {spec_str}: {e}"));
+    }
+
+    // Verify portable binary-mux lowering runs natively on host JIT and matches the DIL VM
+    // across in-bounds AND out-of-bounds indices (including `16..=127` and `128..=255`).
+    let runtime_src = "
+func.func @test_swizzle_v8() -> i64 {
+  %c10 = arith.constant 10 : i8
+  %c20 = arith.constant 20 : i8
+  %c30 = arith.constant 30 : i8
+  %c40 = arith.constant 40 : i8
+  %c50 = arith.constant 50 : i8
+  %c60 = arith.constant 60 : i8
+  %c70 = arith.constant 70 : i8
+  %c80 = arith.constant 80 : i8
+  %t = vector.from_elements %c10, %c20, %c30, %c40, %c50, %c60, %c70, %c80 : vector<8xi8>
+  %i0 = arith.constant 7 : i8
+  %i1 = arith.constant 0 : i8
+  %i2 = arith.constant 3 : i8
+  %i3 = arith.constant 8 : i8
+  %i4 = arith.constant 17 : i8
+  %i5 = arith.constant 255 : i8
+  %i6 = arith.constant 5 : i8
+  %i7 = arith.constant 1 : i8
+  %idx = vector.from_elements %i0, %i1, %i2, %i3, %i4, %i5, %i6, %i7 : vector<8xi8>
+  %r = vector.swizzle %t, %idx : vector<8xi8>
+  %s = vector.reduction <add>, %r : vector<8xi8> into i8
+  %out = arith.extui %s : i8 to i64
+  func.return %out : i64
+}
+func.func @test_swizzle_v16() -> i64 {
+  %c1 = arith.constant 1 : i8
+  %c2 = arith.constant 2 : i8
+  %c3 = arith.constant 3 : i8
+  %c4 = arith.constant 4 : i8
+  %c5 = arith.constant 5 : i8
+  %c6 = arith.constant 6 : i8
+  %c7 = arith.constant 7 : i8
+  %c8 = arith.constant 8 : i8
+  %c9 = arith.constant 9 : i8
+  %c10 = arith.constant 10 : i8
+  %c11 = arith.constant 11 : i8
+  %c12 = arith.constant 12 : i8
+  %c13 = arith.constant 13 : i8
+  %c14 = arith.constant 14 : i8
+  %c15 = arith.constant 15 : i8
+  %c16 = arith.constant 16 : i8
+  %t = vector.from_elements %c1, %c2, %c3, %c4, %c5, %c6, %c7, %c8, %c9, %c10, %c11, %c12, %c13, %c14, %c15, %c16 : vector<16xi8>
+  %z = arith.constant 0 : i8
+  %oob1 = arith.constant 16 : i8
+  %oob2 = arith.constant 127 : i8
+  %oob3 = arith.constant 200 : i8
+  %idx = vector.from_elements %c15, %z, %c3, %oob1, %oob2, %oob3, %c7, %c1, %z, %z, %z, %z, %z, %z, %z, %z : vector<16xi8>
+  %r = vector.swizzle %t, %idx : vector<16xi8>
+  %s = vector.reduction <add>, %r : vector<16xi8> into i8
+  %out = arith.extui %s : i8 to i64
+  func.return %out : i64
+}";
+    use dark_lang_dil::vm::{Value, Vm};
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_source(runtime_src).unwrap();
+    let vm_v8 = vm.call("test_swizzle_v8", &[]).unwrap();
+    let vm_v16 = vm.call("test_swizzle_v16", &[]).unwrap();
+    assert_eq!(vm_v8, Value::Int(80 + 10 + 40 + 0 + 0 + 0 + 60 + 20));
+    assert_eq!(vm_v16, Value::Int(16 + 1 + 4 + 0 + 0 + 0 + 8 + 2 + 8));
+
+    let tiering = Arc::new(
+        Tiering::start(
+            vm.runtime().clone(),
+            runtime_src,
+            Policy {
+                threshold: 1,
+                level: 2,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(30));
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    assert_eq!(vm.call("test_swizzle_v8", &[]).unwrap(), vm_v8);
+    assert_eq!(vm.call("test_swizzle_v16", &[]).unwrap(), vm_v16);
 }

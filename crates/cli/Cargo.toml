@@ -17,9 +17,10 @@ dark-lang-dil = { path = "../dil/" }
 dark-lang-frontend = { path = "../frontend/" }
 clap.workspace = true
 dark-lang-debugger = { path = "../debugger/", optional = true }
+dark-lang-mlir = { path = "../mlir/", optional = true }
 mimalloc = "0.1.52"
 
 [features]
-# `dark FILE --run FUNCTION [--debug | --diff | --native]`: run a function, in the terminal debugger, against the JIT, or for lldb (needs LLVM/MLIR)
+# `dark FILE --run FUNCTION [--debug | --diff | --native]` and AOT `-o/--emit-obj/--emit-llvm/--emit-asm` (needs LLVM/MLIR)
 default = ["run"]
-run = ["dep:dark-lang-debugger"]
+run = ["dep:dark-lang-debugger", "dep:dark-lang-mlir"]

@@ -327,7 +327,7 @@ unsafe fn apply_facts(context: LLVMContextRef, ir: LLVMModuleRef, facts: &[Facts
 
 /// Every function keeps a frame pointer so native stacks can be walked by the heap report and debugger backtraces.
 /// Skips `naked` functions, which must have no prologue or epilogue.
-unsafe fn keep_frame_pointers(context: LLVMContextRef, ir: LLVMModuleRef) {
+pub(crate) unsafe fn keep_frame_pointers(context: LLVMContextRef, ir: LLVMModuleRef) {
     use llvm_sys::core::{
         LLVMAddAttributeAtIndex, LLVMCreateStringAttribute, LLVMGetEnumAttributeAtIndex,
         LLVMGetEnumAttributeKindForName, LLVMGetFirstFunction, LLVMGetNextFunction,
@@ -361,7 +361,7 @@ unsafe fn keep_frame_pointers(context: LLVMContextRef, ir: LLVMModuleRef) {
 
 /// On hosts whose scalable vectors use SME streaming mode (Apple Silicon), mark any function
 /// referencing scalable vectors with `aarch64_pstate_sm_body` and SME/SVE target features.
-unsafe fn mark_streaming(context: LLVMContextRef, ir: LLVMModuleRef) {
+pub(crate) unsafe fn mark_streaming(context: LLVMContextRef, ir: LLVMModuleRef) {
     use llvm_sys::LLVMTypeKind::LLVMScalableVectorTypeKind;
     use llvm_sys::core::{
         LLVMAddAttributeAtIndex, LLVMCountParams, LLVMCreateStringAttribute,
@@ -371,6 +371,17 @@ unsafe fn mark_streaming(context: LLVMContextRef, ir: LLVMModuleRef) {
         LLVMTypeOf,
     };
     if !dark_lang_dil::vm::memory::streaming_sve() {
+        return;
+    }
+    let target = unsafe {
+        let raw = llvm_sys::core::LLVMGetTarget(ir);
+        if raw.is_null() {
+            ""
+        } else {
+            CStr::from_ptr(raw).to_str().unwrap_or("")
+        }
+    };
+    if !target.is_empty() && !target.starts_with("aarch64") && !target.starts_with("arm64") {
         return;
     }
     let scalable = |t: llvm_sys::prelude::LLVMTypeRef| unsafe {
@@ -390,6 +401,19 @@ unsafe fn mark_streaming(context: LLVMContextRef, ir: LLVMModuleRef) {
                 let mut instruction = LLVMGetFirstInstruction(block);
                 while !instruction.is_null() && !found {
                     found |= scalable(LLVMTypeOf(instruction));
+                    if !llvm_sys::core::LLVMIsACallInst(instruction).is_null() {
+                        let callee = llvm_sys::core::LLVMGetCalledValue(instruction);
+                        if !callee.is_null() {
+                            let mut len = 0usize;
+                            let ptr = llvm_sys::core::LLVMGetValueName2(callee, &mut len);
+                            if !ptr.is_null() && len >= 11 {
+                                let name = std::slice::from_raw_parts(ptr as *const u8, len);
+                                if name.starts_with(b"llvm.vscale") {
+                                    found = true;
+                                }
+                            }
+                        }
+                    }
                     for k in 0..LLVMGetNumOperands(instruction).max(0) as u32 {
                         found |= scalable(LLVMTypeOf(LLVMGetOperand(instruction, k)));
                     }
@@ -474,7 +498,6 @@ unsafe fn supports_swiftcc(ir: LLVMModuleRef) -> bool {
         "arm",
         "thumb",
         "riscv32",
-        "riscv64",
         "powerpc64",
         "ppc64",
         "s390x",
@@ -674,7 +697,7 @@ unsafe fn propagate_call_conventions(context: LLVMContextRef, ir: LLVMModuleRef)
 }
 
 /// Translates `module` (in the `llvm` dialect) to LLVM IR in a context of its own, with the facts of its functions on them.
-fn translate(module: &Module) -> Result<(LLVMContextRef, LLVMModuleRef), String> {
+pub(crate) fn translate(module: &Module) -> Result<(LLVMContextRef, LLVMModuleRef), String> {
     unsafe {
         let context: LLVMContextRef = LLVMContextCreate();
         let ir: LLVMModuleRef =
@@ -953,7 +976,7 @@ pub(crate) type Sink = std::sync::Mutex<Vec<String>>;
 unsafe impl Send for OrcJit {}
 unsafe impl Sync for OrcJit {}
 
-fn message(error: LLVMErrorRef) -> String {
+pub(crate) fn message(error: LLVMErrorRef) -> String {
     unsafe {
         let text = LLVMGetErrorMessage(error);
         let out = CStr::from_ptr(text).to_string_lossy().into_owned();

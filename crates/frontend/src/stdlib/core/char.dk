@@ -5,11 +5,13 @@
 //! underlying field (`u32 within 0..=0x10FFFF`) gives `Option(char)` automatic
 //! 4-byte niche optimization with zero tag overhead.
 
+use .assert.{ assert }
 use .base
 use .cmp.{ PartialEq, Eq, Ordering, PartialOrd }
 use .convert.{ From }
 use .ops
 use .option.{ Option }
+use .slice.{ Slice }
 use.syntax .syntax
 
 @private(file)
@@ -137,6 +139,60 @@ extend char {
             %u  = arith.index_castui %r : i32 to index
             scf.yield %u : index
         }
+    }
+
+    /// Returns the number of 16-bit code units needed to encode this character in UTF-16 (`1` or `2`).
+    @inline(.always)
+    lenUtf16 :: fn(self) -> usize = if self.raw.get() <= 0xFFFFu32 { 1 } else { 2 }
+
+    /// Encodes this character as UTF-8 into [`dst`] and returns the written byte count (`1..=4`).
+    ///
+    /// Traps if `dst.len() < self.lenUtf8()`.
+    @inline
+    encodeUtf8 :: fn(self, dst: inout Slice(u8)) -> usize {
+        c := self.raw.get()
+        if c < 0x80u32 {
+            assert(dst.len() >= 1, "char.encodeUtf8 destination buffer too small")
+            dst[0] = c.wrapTo(u8)
+            return 1
+        }
+        if c < 0x800u32 {
+            assert(dst.len() >= 2, "char.encodeUtf8 destination buffer too small")
+            dst[0] = (0xC0u32 | (c >>% 6u32)).wrapTo(u8)
+            dst[1] = (0x80u32 | (c & 0x3Fu32)).wrapTo(u8)
+            return 2
+        }
+        if c < 0x10000u32 {
+            assert(dst.len() >= 3, "char.encodeUtf8 destination buffer too small")
+            dst[0] = (0xE0u32 | (c >>% 12u32)).wrapTo(u8)
+            dst[1] = (0x80u32 | ((c >>% 6u32) & 0x3Fu32)).wrapTo(u8)
+            dst[2] = (0x80u32 | (c & 0x3Fu32)).wrapTo(u8)
+            return 3
+        }
+        assert(dst.len() >= 4, "char.encodeUtf8 destination buffer too small")
+        dst[0] = (0xF0u32 | (c >>% 18u32)).wrapTo(u8)
+        dst[1] = (0x80u32 | ((c >>% 12u32) & 0x3Fu32)).wrapTo(u8)
+        dst[2] = (0x80u32 | ((c >>% 6u32) & 0x3Fu32)).wrapTo(u8)
+        dst[3] = (0x80u32 | (c & 0x3Fu32)).wrapTo(u8)
+        return 4
+    }
+
+    /// Encodes this character as UTF-16 into [`dst`] and returns the written code unit count (`1` or `2`).
+    ///
+    /// Traps if `dst.len() < self.lenUtf16()`.
+    @inline
+    encodeUtf16 :: fn(self, dst: inout Slice(u16)) -> usize {
+        c := self.raw.get()
+        if c <= 0xFFFFu32 {
+            assert(dst.len() >= 1, "char.encodeUtf16 destination buffer too small")
+            dst[0] = c.wrapTo(u16)
+            return 1
+        }
+        assert(dst.len() >= 2, "char.encodeUtf16 destination buffer too small")
+        adj := c -% 0x10000u32
+        dst[0] = (0xD800u32 | (adj >>% 10u32)).wrapTo(u16)
+        dst[1] = (0xDC00u32 | (adj & 0x3FFu32)).wrapTo(u16)
+        return 2
     }
 }
 

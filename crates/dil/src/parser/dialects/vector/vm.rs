@@ -200,6 +200,36 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
                 .collect::<Result<Vec<_>, _>>()?;
             make(frame, picked)
         }
+        "vector.swizzle" => {
+            let table = vector(frame.operand(op, 0)?)?;
+            let indices = vector(frame.operand(op, 1)?)?;
+            let ty = frame.operand_type(op, 0)?;
+            let elem_bits = match frame.ctx.get_type(ty.base()) {
+                Some(Type::Vector { elem, .. }) => match frame.ctx.get_type(elem.base()) {
+                    Some(Type::Integer(bits)) => *bits,
+                    _ => 64,
+                },
+                _ => 64,
+            };
+            let mask: u64 = if elem_bits >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << elem_bits) - 1
+            };
+            let zero = Value::Int(0);
+            let out: Vec<Value> = indices
+                .iter()
+                .map(|idx| {
+                    let k = (idx.int().unwrap_or(-1) as u64) & mask;
+                    if (k as usize) < table.len() {
+                        table[k as usize].clone()
+                    } else {
+                        zero.clone()
+                    }
+                })
+                .collect();
+            make(frame, out)
+        }
         // the lanes are flat: a new shape is the same lanes
         "vector.shape_cast" => make(frame, vector(frame.operand(op, 0)?)?),
         "vector.transpose" => {

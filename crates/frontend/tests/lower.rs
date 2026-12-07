@@ -5057,3 +5057,501 @@ main :: fn() -> i64 {
 ";
     assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
 }
+
+#[test]
+fn core_mem_part3_and_str_utf8_run_at_runtime_and_comptime() {
+    let src = "
+mem :: use core.mem
+
+Pair :: struct { a: i64, b: u32 }
+Empty :: struct {}
+
+evalPart3AndStr :: fn() -> i64 {
+    // 1. `mem.swap`, `mem.replace`, `mem.zeroed`, `mem.transmute`
+    x := 11i64
+    y := 22i64
+    mem.swap(inout x, inout y)
+    if x != 22 || y != 11 { return -1 }
+
+    p1: Pair = .{ a = 1, b = 2 }
+    p2: Pair = .{ a = 3, b = 4 }
+    mem.swap(inout p1, inout p2)
+    if p1.a != 3 || p1.b != 4 || p2.a != 1 || p2.b != 2 { return -2 }
+
+    e1: Empty = .{}
+    e2: Empty = .{}
+    mem.swap(inout e1, inout e2)
+
+    old := mem.replace(inout x, 99)
+    if old != 22 || x != 99 { return -3 }
+
+    zp := unsafe { mem.zeroed(Pair) }
+    if zp.a != 0 || zp.b != 0u32 { return -4 }
+
+    bits := unsafe { mem.transmute(1.0f32, u32) }
+    if bits != 0x3F80_0000u32 { return -5 }
+    back := unsafe { mem.transmute(bits, f32) }
+    if back != 1.0f32 { return -6 }
+
+    // 2. `mem.findByte2` & `mem.findByte3` across scalar, SWAR 4B/8B, u8x16, and 140B SIMD
+    if !(mem.findByte2(\"ab\".asBytes(), 'x', 'b') is .some(1)) { return -7 }
+    if !(mem.findByte2(\"hello\".asBytes(), 'o', 'l') is .some(2)) { return -8 }
+    if !(mem.findByte2(\"0123456789\".asBytes(), '9', '7') is .some(7)) { return -9 }
+    if !(mem.findByte2(\"0123456789abcdef0123456789abcdefZ\".asBytes(), '!', 'Z') is .some(32)) { return -10 }
+    if !(mem.findByte3(\"abcd\".asBytes(), 'z', 'd', 'b') is .some(1)) { return -11 }
+    if !(mem.findByte3(\"0123456789\".asBytes(), 'x', 'y', '8') is .some(8)) { return -12 }
+    big := \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaX\\n\" // 140 bytes
+    if !(mem.findByte2(big.asBytes(), '\\r', '\\n') is .some(139)) { return -13 }
+    if !(mem.findByte3(big.asBytes(), '\\r', 'X', '\\n') is .some(138)) { return -14 }
+    if !(mem.findByte2(big.asBytes(), 'Q', 'W') is .none && mem.findByte3(big.asBytes(), 'Q', 'W', 'E') is .none) { return -15 }
+
+    // 3. `mem.findBytes` & `mem.rfindBytes` (empty, 1B, 2B overlapping, false-prefix SIMD candidates, 140B+)
+    if !(mem.findBytes(\"abc\".asBytes(), \"\".asBytes()) is .some(0)) { return -16 }
+    if !(mem.rfindBytes(\"abc\".asBytes(), \"\".asBytes()) is .some(3)) { return -17 }
+    if !(mem.findBytes(\"ab\".asBytes(), \"abc\".asBytes()) is .none && mem.rfindBytes(\"ab\".asBytes(), \"abc\".asBytes()) is .none) { return -18 }
+    if !(mem.findBytes(\"aaaa\".asBytes(), \"aa\".asBytes()) is .some(0) && mem.rfindBytes(\"aaaa\".asBytes(), \"aa\".asBytes()) is .some(2)) { return -19 }
+    hay := \"aX_aY_aZ_aaaa_needle_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_nXXXXe_needle_end\"
+    if !(hay.find(\"needle\") is .some(14)) { return -20 }
+    if !(hay.rfind(\"needle\") is .some(125)) { return -21 }
+    if !(hay.find(\"missing\") is .none && hay.rfind(\"missing\") is .none) { return -22 }
+
+    // 4. `str.fromUtf8` / `str.isValidUtf8` / `str.isAscii` (valid 1/2/3/4-byte + RFC 3629 rejections)
+    // Valid: 'a' (0x61), 'é' (0xC3 0xA9), '☃' (0xE2 0x98 0x83), '🚀' (0xF0 0x9F 0x9A 0x80) = 10 bytes
+    validUtf8Arr: [10]u8 = [0x61, 0xC3, 0xA9, 0xE2, 0x98, 0x83, 0xF0, 0x9F, 0x9A, 0x80]
+    validUtf8Sl: Slice(u8) = validUtf8Arr
+    utf8Str := match str.fromUtf8(validUtf8Sl) {
+        .ok(v) => v,
+        .err(_) => return -23,
+    }
+    if utf8Str.len() != 10 || utf8Str.isAscii() { return -24 }
+    if !big.isAscii() || !str.isValidUtf8(big.asBytes()) { return -25 }
+
+    // Overlong 2-byte (0xC0 0xAF) -> validUpTo=0, errorLen=.some(1)
+    overlongArr: [2]u8 = [0xC0, 0xAF]
+    overlongSl: Slice(u8) = overlongArr
+    if !(str.fromUtf8(overlongSl) is .err(e) && e.validUpTo == 0 && e.errorLen is .some(1)) { return -26 }
+
+    // UTF-16 surrogate U+D800 (0xED 0xA0 0x80) -> validUpTo=0, errorLen=.some(1)
+    surrogateArr: [3]u8 = [0xED, 0xA0, 0x80]
+    surrogateSl: Slice(u8) = surrogateArr
+    if !(str.fromUtf8(surrogateSl) is .err(e) && e.validUpTo == 0 && e.errorLen is .some(1)) { return -27 }
+
+    // Out-of-range > U+10FFFF (0xF4 0x90 0x80 0x80) -> validUpTo=0, errorLen=.some(1)
+    tooHighArr: [4]u8 = [0xF4, 0x90, 0x80, 0x80]
+    tooHighSl: Slice(u8) = tooHighArr
+    if !(str.fromUtf8(tooHighSl) is .err(e) && e.validUpTo == 0 && e.errorLen is .some(1)) { return -28 }
+
+    // Invalid 3rd byte after valid prefix ('a', 0xE2, 0x98, 'b') -> validUpTo=1, errorLen=.some(2)
+    badContArr: [4]u8 = [0x61, 0xE2, 0x98, 0x62]
+    badContSl: Slice(u8) = badContArr
+    if !(str.fromUtf8(badContSl) is .err(e) && e.validUpTo == 1 && e.errorLen is .some(2)) { return -29 }
+
+    // Truncated 4-byte at EOF ('a', 0xF0, 0x9F) -> validUpTo=1, errorLen=.none
+    truncArr: [3]u8 = [0x61, 0xF0, 0x9F]
+    truncSl: Slice(u8) = truncArr
+    if !(str.fromUtf8(truncSl) is .err(e) && e.validUpTo == 1 && e.errorLen is .none) { return -30 }
+
+    // 5. Char boundaries, `slice`, `get`, `splitAt`
+    if !utf8Str.isCharBoundary(0) || !utf8Str.isCharBoundary(1) || utf8Str.isCharBoundary(2) { return -31 }
+    if !utf8Str.isCharBoundary(3) || utf8Str.isCharBoundary(4) || !utf8Str.isCharBoundary(6) || !utf8Str.isCharBoundary(10) { return -32 }
+    if !(utf8Str.get(1, 2) is .none) { return -33 }
+    s0 := match utf8Str.get(0, 3) {
+        .some(v) => v,
+        .none => return -34,
+    }
+    if s0.len() != 3 { return -34 }
+    parts := utf8Str.splitAt(3)
+    if parts.0.len() != 3 || parts.1.len() != 7 { return -35 }
+
+    // 6. `startsWith`, `endsWith`, `stripPrefix`, `stripSuffix`, `contains`, `trim*`
+    if !\"dark-lang\".startsWith(\"dark\") || !\"dark-lang\".endsWith(\"lang\") || !\"dark-lang\".contains(\"k-l\") { return -36 }
+    sp := match \"dark-lang\".stripPrefix(\"dark-\") {
+        .some(v) => v,
+        .none => return -37,
+    }
+    if sp != \"lang\" { return -37 }
+    ss := match \"dark-lang\".stripSuffix(\"-lang\") {
+        .some(v) => v,
+        .none => return -38,
+    }
+    if ss != \"dark\" { return -38 }
+    if !(\"dark-lang\".stripPrefix(\"rust\") is .none) { return -39 }
+    if \"  \\t\\nhello world\\r\\n \".trimAscii() != \"hello world\" { return -40 }
+
+    // Unicode whitespace trimming: U+00A0 (0xC2 0xA0) + \"hi\" + U+3000 (0xE3 0x80 0x80)
+    wsArr: [7]u8 = [0xC2, 0xA0, 0x68, 0x69, 0xE3, 0x80, 0x80]
+    wsSl: Slice(u8) = wsArr
+    wsStr := match str.fromUtf8(wsSl) {
+        .ok(v) => v,
+        .err(_) => return -41,
+    }
+    if wsStr.trim() != \"hi\" { return -42 }
+
+    // 7. Iterators: `chars()`, `charIndices()`, `lines()`, `split()`, `splitAsciiWhitespace()`
+    chIt := utf8Str.chars()
+    c0 := chIt.next()
+    c1 := chIt.next()
+    c2 := chIt.next()
+    c3 := chIt.next()
+    c4 := chIt.next()
+    if !(c0 is .some(v0) && v0.toU32() == 0x61u32) { return -43 }
+    if !(c1 is .some(v1) && v1.toU32() == 0xE9u32) { return -44 }
+    if !(c2 is .some(v2) && v2.toU32() == 0x2603u32) { return -45 }
+    if !(c3 is .some(v3) && v3.toU32() == 0x1F680u32 && c4 is .none) { return -46 }
+
+    idxSum := 0usize
+    for pair in utf8Str.charIndices() {
+        idxSum = idxSum +% pair.0
+    }
+    if idxSum != 0usize + 1usize + 3usize + 6usize { return -47 }
+
+    lineCount := 0i64
+    for line in \"one\\ntwo\\r\\nthree\\n\".lines() {
+        if lineCount == 0 && line != \"one\" { return -48 }
+        if lineCount == 1 && line != \"two\" { return -49 }
+        if lineCount == 2 && line != \"three\" { return -50 }
+        lineCount = lineCount + 1
+    }
+    if lineCount != 3 { return -51 }
+    emptyLineCount := 0i64
+    for _ in \"\".lines() {
+        emptyLineCount = emptyLineCount + 1
+    }
+    if emptyLineCount != 0 { return -52 }
+
+    splitCount := 0i64
+    for tok in \"core::mem::findBytes\".split(\"::\") {
+        if splitCount == 0 && tok != \"core\" { return -53 }
+        if splitCount == 1 && tok != \"mem\" { return -54 }
+        if splitCount == 2 && tok != \"findBytes\" { return -55 }
+        splitCount = splitCount + 1
+    }
+    if splitCount != 3 { return -56 }
+
+    emptyPatCount := 0i64
+    for tok in utf8Str.slice(0, 3).split(\"\") {
+        // \"aé\" split on \"\" -> \"\", \"a\", \"é\", \"\"
+        if emptyPatCount == 0 && tok != \"\" { return -57 }
+        if emptyPatCount == 1 && tok != \"a\" { return -58 }
+        if emptyPatCount == 2 && tok.len() != 2 { return -59 }
+        if emptyPatCount == 3 && tok != \"\" { return -60 }
+        emptyPatCount = emptyPatCount + 1
+    }
+    if emptyPatCount != 4 { return -61 }
+
+    wsWords := 0i64
+    for w in \"  hello\\t\\nworld  \".splitAsciiWhitespace() {
+        if wsWords == 0 && w != \"hello\" { return -62 }
+        if wsWords == 1 && w != \"world\" { return -63 }
+        wsWords = wsWords + 1
+    }
+    if wsWords != 2 { return -64 }
+
+    return 77
+}
+
+CT_PART3 :: evalPart3AndStr()
+
+main :: fn() -> i64 {
+    if CT_PART3 != 77 { return CT_PART3 }
+    rt := evalPart3AndStr()
+    if rt != 77 { return 1000 + rt }
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn core_error_trait_utf8_range_and_dyn_dispatch() {
+    let src = "
+use core.dyn.{ Dyn }
+use core.fmt.{ Writer }
+mem :: use core.mem
+
+BufWriter :: struct {
+    buf: [128]u8,
+    len: usize,
+}
+
+extend BufWriter {
+    new :: fn() -> Self = .{ buf = unsafe { mem.zeroed([128]u8) }, len = 0 }
+    asStr :: fn(in self) -> str {
+        sl: Slice(u8) = self.buf
+        return unsafe { str.fromBytesUnchecked(sl.sliceUnchecked(0, self.len)) }
+    }
+    clear :: fn(inout self) { self.len = 0 }
+}
+
+extend BufWriter: Writer {
+    write :: fn(inout self, bytes: Slice(u8)) {
+        sl: Slice(u8) = self.buf
+        dst := unsafe { sl.sliceUnchecked(self.len, self.len +% bytes.len()) }
+        dst.copyFrom(bytes)
+        self.len = self.len +% bytes.len()
+    }
+}
+
+WrappedError :: struct {
+    inner: Utf8Error,
+}
+
+extend WrappedError: Error {
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        w.write(\"decode failed\".asBytes())
+    }
+
+    source :: fn(in self) -> Option(Dyn(Error)) {
+        return .some(self.inner.asDyn(Error))
+    }
+}
+
+renderDynError :: fn(e: in Dyn(Error), w: inout BufWriter) {
+    dw: Dyn(Writer) = w.asDyn(Writer)
+    e.writeError(inout dw)
+}
+
+evalErrors :: fn() -> i64 {
+    w := BufWriter.new()
+
+    // 1. `str: TryFrom(Slice(u8))` via `.tryInto(str)`
+    okArr: [4]u8 = [0x64, 0x61, 0x72, 0x6B] // \"dark\"
+    okSl: Slice(u8) = okArr
+    okStr := match okSl.tryInto(str) {
+        .ok(v) => v,
+        .err(_) => return -1,
+    }
+    if okStr != \"dark\" { return -2 }
+
+    // 2. Invalid UTF-8 -> `Utf8Error` via concrete & `Dyn(Error)` dispatch
+    badArr: [4]u8 = [0x61, 0xE2, 0x98, 0x62]
+    badSl: Slice(u8) = badArr
+    utf8Err := match badSl.tryInto(str) {
+        .ok(_) => return -3,
+        .err(e) => e,
+    }
+    renderDynError(utf8Err.asDyn(Error), inout w)
+    if w.asStr() != \"invalid utf-8 sequence of 2 byte(s) from index 1\" { return -4 }
+    if !(utf8Err.source() is .none) { return -5 }
+
+    // 3. Truncated UTF-8 -> `incomplete utf-8 byte sequence from index 1`
+    truncArr: [3]u8 = [0x61, 0xF0, 0x9F]
+    truncSl: Slice(u8) = truncArr
+    truncErr := match str.fromUtf8(truncSl) {
+        .ok(_) => return -6,
+        .err(e) => e,
+    }
+    w.clear()
+    renderDynError(truncErr.asDyn(Error), inout w)
+    if w.asStr() != \"incomplete utf-8 byte sequence from index 1\" { return -7 }
+
+    // 4. `RangeError: Error` via `Dyn(Error)`
+    rangeErr := RangeError.{}
+    w.clear()
+    renderDynError(rangeErr.asDyn(Error), inout w)
+    if w.asStr() != \"out of range numeric conversion attempted\" { return -8 }
+    if !(rangeErr.source() is .none) { return -9 }
+
+    // 5. Error chaining through `Error.source()` returning `Option(Dyn(Error))`
+    wrapped := WrappedError.{ inner = utf8Err }
+    w.clear()
+    renderDynError(wrapped.asDyn(Error), inout w)
+    if w.asStr() != \"decode failed\" { return -10 }
+
+    wd: Dyn(Error) = wrapped.asDyn(Error)
+    cause := match wd.source() {
+        .some(c) => c,
+        .none => return -11,
+    }
+    w.clear()
+    renderDynError(cause, inout w)
+    if w.asStr() != \"invalid utf-8 sequence of 2 byte(s) from index 1\" { return -12 }
+    if !(cause.source() is .none) { return -13 }
+
+    return 42
+}
+
+main :: fn() -> i64 {
+    rt := evalErrors()
+    if rt != 42 { return 1000 + rt }
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn core_str_simd_utf_codecs_runtime() {
+    let src = r#"
+use core.char.{ char }
+mem :: use core.mem
+use core.option.{ Option }
+use core.result.{ Result }
+use core.simd
+use core.slice.{ Slice }
+use core.str.{ str, Utf8Error }
+
+checkBadUtf8 :: fn(bytes: Slice(u8), expectedPos: usize, expectedLen: Option(usize)) -> bool {
+    return match str.fromUtf8(bytes) {
+        .ok(_) => false,
+        .err(e) => e == Utf8Error.{ validUpTo = expectedPos, errorLen = expectedLen },
+    }
+}
+
+main :: fn() -> i64 {
+    // 1. `u8x16.swizzle`, `subSat`, `ext15/14/13`
+    tbl := u8x16.fromArray([10u8, 20u8, 30u8, 40u8, 50u8, 60u8, 70u8, 80u8, 90u8, 100u8, 110u8, 120u8, 130u8, 140u8, 150u8, 160u8])
+    idx := u8x16.fromArray([3u8, 0u8, 15u8, 16u8, 255u8, 1u8, 2u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8])
+    sw := tbl.swizzle(idx)
+    if sw.get(0) != 40u8 || sw.get(1) != 10u8 || sw.get(2) != 160u8 || sw.get(3) != 0u8 || sw.get(4) != 0u8 { return 1 }
+    sat := u8x16.splat(10u8).subSat(u8x16.splat(25u8))
+    if sat.reduceMax() != 0u8 { return 2 }
+    a := u8x16.iota()
+    b := u8x16.splat(100u8)
+    if u8x16.ext15(a, b).get(0) != 15u8 || u8x16.ext15(a, b).get(1) != 100u8 { return 3 }
+    if u8x16.ext14(a, b).get(0) != 14u8 || u8x16.ext14(a, b).get(2) != 100u8 { return 4 }
+    if u8x16.ext13(a, b).get(0) != 13u8 || u8x16.ext13(a, b).get(3) != 100u8 { return 5 }
+
+    // 2. `char.lenUtf16`, `encodeUtf8`, `encodeUtf16`
+    cAscii := match char.fromU32(0x41u32) { .some(c) => c, .none => return 60 }
+    cRocket := match char.fromU32(0x1F680u32) { .some(c) => c, .none => return 61 }
+    if cAscii.lenUtf16() != 1 || cRocket.lenUtf16() != 2 { return 6 }
+    eb8: [4]u8 = [0, 0, 0, 0]
+    es8: Slice(u8) = eb8
+    if cRocket.encodeUtf8(inout es8) != 4 { return 7 }
+    if eb8[0] != 0xF0u8 || eb8[1] != 0x9Fu8 || eb8[2] != 0x9Au8 || eb8[3] != 0x80u8 { return 8 }
+    eb16: [2]u16 = [0, 0]
+    es16: Slice(u16) = eb16
+    if cRocket.encodeUtf16(inout es16) != 2 { return 9 }
+    if eb16[0] != 0xD83Du16 || eb16[1] != 0xDE80u16 { return 10 }
+
+    // 3. Long ASCII + Multi-byte Keiser-Lemire `fromUtf8`, `isAscii`, `countChars` across 64B boundaries
+    asciiLong := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    if !asciiLong.isAscii() || !str.isValidUtf8(asciiLong.asBytes()) || asciiLong.countChars() != 80 { return 11 }
+
+    // Cyrillic (2B), CJK (3B), Mixed 1-4B crossing 16B and 64B boundaries
+    cyr := "ПриветмирКириллицабыстраяпроверкаЮникодаПриветмирКириллицабыстрая"
+    if cyr.isAscii() || !str.isValidUtf8(cyr.asBytes()) { return 12 }
+    if cyr.countChars() != 65 { return 13 }
+
+    cjk := "高速ユニコード検証と変換ベンチマーク漢字仮名交じり文高速ユニコード検証"
+    if cjk.isAscii() || !str.isValidUtf8(cjk.asBytes()) { return 14 }
+    if cjk.countChars() != 35 { return 15 }
+
+    mixed := "Hello, 世界! Café 🚀 Dark-lang — Привет 🌍 12345 Hello, 世界! Café 🚀 Dark-lang — Привет 🌍"
+    if mixed.isAscii() || !str.isValidUtf8(mixed.asBytes()) { return 16 }
+    // Verify countChars matches chars() iterator
+    iterCnt := 0usize
+    for _ in mixed.chars() { iterCnt = iterCnt +% 1 }
+    if mixed.countChars() != iterCnt { return 17 }
+
+    // 4. Invalid UTF-8 inside SIMD 64B+ path (overlong, surrogate, >10FFFF, stray cont, truncated at boundary)
+    buf: [80]u8 = unsafe { mem.zeroed([80]u8) }
+    sl: Slice(u8) = buf
+    unsafe { mem.writeBytes(sl.asPtr(), 0x61u8, 80) }
+    // Surrogate at offset 66 (in 2nd block)
+    buf[66] = 0xEDu8; buf[67] = 0xA0u8; buf[68] = 0x80u8
+    if !checkBadUtf8(sl, 66, .some(1)) { return 18 }
+    // Overlong 2-byte at offset 66
+    buf[66] = 0xC0u8; buf[67] = 0xAFu8; buf[68] = 0x61u8
+    if !checkBadUtf8(sl, 66, .some(1)) { return 19 }
+    // Overlong 3-byte at offset 66
+    buf[66] = 0xE0u8; buf[67] = 0x80u8; buf[68] = 0xAFu8
+    if !checkBadUtf8(sl, 66, .some(1)) { return 20 }
+    // Overlong 4-byte at offset 66
+    buf[66] = 0xF0u8; buf[67] = 0x80u8; buf[68] = 0x80u8; buf[69] = 0xAFu8
+    if !checkBadUtf8(sl, 66, .some(1)) { return 21 }
+    // > U+10FFFF at offset 66
+    buf[66] = 0xF4u8; buf[67] = 0x90u8; buf[68] = 0x80u8; buf[69] = 0x80u8
+    if !checkBadUtf8(sl, 66, .some(1)) { return 22 }
+    // Stray continuation at offset 66
+    buf[66] = 0x80u8; buf[67] = 0x61u8; buf[68] = 0x61u8; buf[69] = 0x61u8
+    if !checkBadUtf8(sl, 66, .some(1)) { return 23 }
+    // Truncated 3-byte sequence at the very end (offset 78..80)
+    buf[66] = 0x61u8; buf[78] = 0xE2u8; buf[79] = 0x82u8
+    if !checkBadUtf8(sl, 78, .none) { return 24 }
+    // Truncated 2-byte lead at exact 16B boundary (len = 16, byte 15 = 0xC2)
+    b16: [16]u8 = unsafe { mem.zeroed([16]u8) }
+    s16: Slice(u8) = b16
+    unsafe { mem.writeBytes(s16.asPtr(), 0x61u8, 16) }
+    b16[15] = 0xC2u8
+    if !checkBadUtf8(s16, 15, .none) { return 25 }
+
+    // 5. Bulk UTF-16 & UTF-32 round-trip codecs across ASCII, 2B, 3B, and Mixed 1-4B
+    u16Buf: [256]u16 = unsafe { mem.zeroed([256]u16) }
+    u32Buf: [256]u32 = unsafe { mem.zeroed([256]u32) }
+    rtBuf: [256]u8 = unsafe { mem.zeroed([256]u8) }
+    u16Sl: Slice(u16) = u16Buf
+    u32Sl: Slice(u32) = u32Buf
+    rtSl: Slice(u8) = rtBuf
+
+    // ASCII round-trip
+    n16 := asciiLong.encodeUtf16(inout u16Sl)
+    if n16 != 80 || !str.isValidUtf16(unsafe { u16Sl.sliceUnchecked(0, n16) }) { return 26 }
+    r16 := str.decodeUtf16(unsafe { u16Sl.sliceUnchecked(0, n16) }, inout rtSl)
+    if !(r16 is .ok(80)) || unsafe { str.fromBytesUnchecked(rtSl.sliceUnchecked(0, 80)) } != asciiLong { return 27 }
+
+    n32 := asciiLong.encodeUtf32(inout u32Sl)
+    if n32 != 80 || !str.isValidUtf32(unsafe { u32Sl.sliceUnchecked(0, n32) }) { return 28 }
+    r32 := str.decodeUtf32(unsafe { u32Sl.sliceUnchecked(0, n32) }, inout rtSl)
+    if !(r32 is .ok(80)) || unsafe { str.fromBytesUnchecked(rtSl.sliceUnchecked(0, 80)) } != asciiLong { return 29 }
+
+    // 2B Cyrillic round-trip
+    n16 = cyr.encodeUtf16(inout u16Sl)
+    if n16 != 65 || !str.isValidUtf16(unsafe { u16Sl.sliceUnchecked(0, n16) }) { return 30 }
+    r16 = str.decodeUtf16(unsafe { u16Sl.sliceUnchecked(0, n16) }, inout rtSl)
+    if match r16 { .ok(m) => m != cyr.len() || unsafe { str.fromBytesUnchecked(rtSl.sliceUnchecked(0, m)) } != cyr, .err(_) => true } { return 31 }
+
+    n32 = cyr.encodeUtf32(inout u32Sl)
+    if n32 != 65 || !str.isValidUtf32(unsafe { u32Sl.sliceUnchecked(0, n32) }) { return 32 }
+    r32 = str.decodeUtf32(unsafe { u32Sl.sliceUnchecked(0, n32) }, inout rtSl)
+    if match r32 { .ok(m) => m != cyr.len() || unsafe { str.fromBytesUnchecked(rtSl.sliceUnchecked(0, m)) } != cyr, .err(_) => true } { return 33 }
+
+    // 3B CJK round-trip
+    n16 = cjk.encodeUtf16(inout u16Sl)
+    if n16 != 35 || !str.isValidUtf16(unsafe { u16Sl.sliceUnchecked(0, n16) }) { return 34 }
+    r16 = str.decodeUtf16(unsafe { u16Sl.sliceUnchecked(0, n16) }, inout rtSl)
+    if match r16 { .ok(m) => m != cjk.len() || unsafe { str.fromBytesUnchecked(rtSl.sliceUnchecked(0, m)) } != cjk, .err(_) => true } { return 35 }
+
+    n32 = cjk.encodeUtf32(inout u32Sl)
+    if n32 != 35 || !str.isValidUtf32(unsafe { u32Sl.sliceUnchecked(0, n32) }) { return 36 }
+    r32 = str.decodeUtf32(unsafe { u32Sl.sliceUnchecked(0, n32) }, inout rtSl)
+    if match r32 { .ok(m) => m != cjk.len() || unsafe { str.fromBytesUnchecked(rtSl.sliceUnchecked(0, m)) } != cjk, .err(_) => true } { return 37 }
+
+    // Mixed 1-4B round-trip (with surrogate pairs in UTF-16)
+    n16 = mixed.encodeUtf16(inout u16Sl)
+    if !str.isValidUtf16(unsafe { u16Sl.sliceUnchecked(0, n16) }) { return 38 }
+    r16 = str.decodeUtf16(unsafe { u16Sl.sliceUnchecked(0, n16) }, inout rtSl)
+    if match r16 { .ok(m) => m != mixed.len() || unsafe { str.fromBytesUnchecked(rtSl.sliceUnchecked(0, m)) } != mixed, .err(_) => true } { return 39 }
+
+    n32 = mixed.encodeUtf32(inout u32Sl)
+    if n32 != iterCnt || !str.isValidUtf32(unsafe { u32Sl.sliceUnchecked(0, n32) }) { return 40 }
+    r32 = str.decodeUtf32(unsafe { u32Sl.sliceUnchecked(0, n32) }, inout rtSl)
+    if match r32 { .ok(m) => m != mixed.len() || unsafe { str.fromBytesUnchecked(rtSl.sliceUnchecked(0, m)) } != mixed, .err(_) => true } { return 41 }
+
+    // 6. Negative UTF-16 & UTF-32 validation/decode errors
+    badU16: [4]u16 = [0x0041u16, 0xD800u16, 0x0042u16, 0x0043u16]
+    badU16Sl: Slice(u16) = badU16
+    if str.isValidUtf16(badU16Sl) { return 42 }
+    if match str.decodeUtf16(badU16Sl, inout rtSl) { .ok(_) => true, .err(e) => e != Utf8Error.{ validUpTo = 1, errorLen = .some(1) } } { return 43 }
+
+    truncU16: [2]u16 = [0x0041u16, 0xD83Du16]
+    truncU16Sl: Slice(u16) = truncU16
+    if str.isValidUtf16(truncU16Sl) { return 44 }
+    if match str.decodeUtf16(truncU16Sl, inout rtSl) { .ok(_) => true, .err(e) => e != Utf8Error.{ validUpTo = 1, errorLen = .none } } { return 45 }
+
+    badU32: [4]u32 = [0x41u32, 0xD800u32, 0x42u32, 0x43u32]
+    badU32Sl: Slice(u32) = badU32
+    if str.isValidUtf32(badU32Sl) { return 46 }
+    if match str.decodeUtf32(badU32Sl, inout rtSl) { .ok(_) => true, .err(e) => e != Utf8Error.{ validUpTo = 1, errorLen = .some(1) } } { return 47 }
+
+    bigU32: [2]u32 = [0x41u32, 0x110000u32]
+    bigU32Sl: Slice(u32) = bigU32
+    if str.isValidUtf32(bigU32Sl) { return 48 }
+    if match str.decodeUtf32(bigU32Sl, inout rtSl) { .ok(_) => true, .err(e) => e != Utf8Error.{ validUpTo = 1, errorLen = .some(1) } } { return 49 }
+
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}

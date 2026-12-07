@@ -1170,3 +1170,117 @@ extend $V where FixedSimd(V) {
         return res
     }
 }
+
+extend u8x16 {
+    /// Dynamic 16-byte table lookup: `result[i] = indices[i] < 16 ? self[indices[i]] : 0`.
+    ///
+    /// Lowers to native SIMD byte-table instructions where available (`tbl` on AArch64, `vtbl2`
+    /// on ARMv7 NEON, `pshufb` on x86 SSSE3+, `i8x16.swizzle` on Wasm simd128, `vrgather.vv` on
+    /// RISC-V V, `vperm` on PowerPC AltiVec & SystemZ, `vshuf.b` on LoongArch LSX) and a portable
+    /// vectorized binary mux tree on all other targets.
+    @inline(.always)
+    swizzle :: fn(self, indices: u8x16) -> u8x16 {
+        return #ir(%idx = indices) {
+            %r = vector.swizzle %self, %idx : vector<16xi8>
+            scf.yield %r : vector<16xi8>
+        }
+    }
+
+    /// Unsigned saturating subtraction (`max(self[i] - other[i], 0)` per lane; NEON `uqsub` / x86 `psubusb`).
+    @inline(.always)
+    subSat :: fn(self, other: u8x16) -> u8x16 {
+        return #ir(%b = other) {
+            %r = llvm.intr.usub.sat %self, %b : vector<16xi8>
+            scf.yield %r : vector<16xi8>
+        }
+    }
+
+    /// Concatenates `prev` and `self` and extracts 16 bytes starting at offset 15 (`[prev[15], self[0..15]]`).
+    ///
+    /// Lowers to a single `ext` instruction on ARM64 NEON and `palignr` on x86 SSSE3.
+    @inline(.always)
+    ext15 :: fn(prev: u8x16, curr: u8x16) -> u8x16 {
+        return #ir(%a = prev, %b = curr) {
+            %r = vector.shuffle %a, %b [15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30] : vector<16xi8>, vector<16xi8>
+            scf.yield %r : vector<16xi8>
+        }
+    }
+
+    /// Concatenates `prev` and `curr` and extracts 16 bytes starting at offset 14 (`[prev[14..16], curr[0..14]]`).
+    @inline(.always)
+    ext14 :: fn(prev: u8x16, curr: u8x16) -> u8x16 {
+        return #ir(%a = prev, %b = curr) {
+            %r = vector.shuffle %a, %b [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29] : vector<16xi8>, vector<16xi8>
+            scf.yield %r : vector<16xi8>
+        }
+    }
+
+    /// Concatenates `prev` and `curr` and extracts 16 bytes starting at offset 13 (`[prev[13..16], curr[0..13]]`).
+    @inline(.always)
+    ext13 :: fn(prev: u8x16, curr: u8x16) -> u8x16 {
+        return #ir(%a = prev, %b = curr) {
+            %r = vector.shuffle %a, %b [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28] : vector<16xi8>, vector<16xi8>
+            scf.yield %r : vector<16xi8>
+        }
+    }
+
+    /// Extracts the low 8 lanes (`[0..8]`) using a direct `vector.shuffle`.
+    @inline(.always)
+    lo8 :: fn(self) -> u8x8 {
+        return #ir() {
+            %r = vector.shuffle %self, %self [0, 1, 2, 3, 4, 5, 6, 7] : vector<16xi8>, vector<16xi8>
+            scf.yield %r : vector<8xi8>
+        }
+    }
+
+    /// Extracts the high 8 lanes (`[8..16]`) using a direct `vector.shuffle`.
+    @inline(.always)
+    hi8 :: fn(self) -> u8x8 {
+        return #ir() {
+            %r = vector.shuffle %self, %self [8, 9, 10, 11, 12, 13, 14, 15] : vector<16xi8>, vector<16xi8>
+            scf.yield %r : vector<8xi8>
+        }
+    }
+}
+
+extend u8x8 {
+    /// Joins two `u8x8` vectors into a `u8x16` using a direct `vector.shuffle`.
+    @inline(.always)
+    join16 :: fn(self, hi: u8x8) -> u8x16 {
+        return #ir(%b = hi) {
+            %r = vector.shuffle %self, %b [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] : vector<8xi8>, vector<8xi8>
+            scf.yield %r : vector<16xi8>
+        }
+    }
+}
+
+extend u16x8 {
+    /// Extracts the low 4 lanes (`[0..4]`) using a direct `vector.shuffle`.
+    @inline(.always)
+    lo4 :: fn(self) -> u16x4 {
+        return #ir() {
+            %r = vector.shuffle %self, %self [0, 1, 2, 3] : vector<8xi16>, vector<8xi16>
+            scf.yield %r : vector<4xi16>
+        }
+    }
+
+    /// Extracts the high 4 lanes (`[4..8]`) using a direct `vector.shuffle`.
+    @inline(.always)
+    hi4 :: fn(self) -> u16x4 {
+        return #ir() {
+            %r = vector.shuffle %self, %self [4, 5, 6, 7] : vector<8xi16>, vector<8xi16>
+            scf.yield %r : vector<4xi16>
+        }
+    }
+}
+
+extend u16x4 {
+    /// Joins two `u16x4` vectors into a `u16x8` using a direct `vector.shuffle`.
+    @inline(.always)
+    join8 :: fn(self, hi: u16x4) -> u16x8 {
+        return #ir(%b = hi) {
+            %r = vector.shuffle %self, %b [0, 1, 2, 3, 4, 5, 6, 7] : vector<4xi16>, vector<4xi16>
+            scf.yield %r : vector<8xi16>
+        }
+    }
+}

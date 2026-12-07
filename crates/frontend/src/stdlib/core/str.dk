@@ -1,28 +1,342 @@
-//! Borrowed UTF-8 string slices ([`str`]).
+//! Borrowed UTF-8 string slices ([`str`]), UTF-8 validation ([`Utf8Error`]),
+//! and zero-allocation string iterators ([`Chars`], [`CharIndices`], [`Lines`],
+//! [`Split`], [`SplitAsciiWhitespace`]).
 //!
-//! [`str`] lives in `core` because viewing text requires no allocator. For an owned,
-//! growable string type, see `std.string.String`.
+//! [`str`] lives in `core` because viewing and validating text requires no allocator.
+//! For an owned, growable string type, see `std.string.String`.
 
+use .assert.{ assert }
 use .base
-use.syntax .syntax
+use .char.{ char }
 use .cmp
+use .cmp.{ PartialEq, Eq, Ordering, PartialOrd }
+use .convert.{ TryFrom }
+use .dyn.{ Dyn }
+use .error.{ Error }
+use .fmt.{ Writer }
+use .iter.{ Iterator }
 use .literal.{ FromStringLiteral }
 mem :: use .mem
 use .option.{ Option }
+use .ptr.{ Ptr }
 use .range
+use .result.{ Result }
+use .simd
 use .slice.{ Slice }
+use.syntax .syntax
 
-/// An immutable borrowed view of text (UTF-8 by convention).
+/// Error returned by [`str.fromUtf8`] when a byte slice contains invalid UTF-8.
+///
+/// Matches RFC 3629 UTF-8 validation semantics:
+/// - `validUpTo` is the byte index where the first invalid sequence starts.
+/// - `errorLen` is `.some(k)` (`1..=3`) for an invalid sequence, or `.none` when a
+///   multi-byte sequence was truncated at the end of the input slice.
+@copy
+Utf8Error :: struct {
+    /// Byte offset up to which valid UTF-8 was verified.
+    validUpTo: usize,
+    /// Length in bytes of the invalid sequence, or `.none` on unexpected end of input.
+    errorLen: Option(usize),
+}
+
+extend Utf8Error: PartialEq, Eq {
+    @inline
+    eq :: fn(in self, other: in Self) -> bool {
+        if self.validUpTo != other.validUpTo {
+            return false
+        }
+        if self.errorLen is .some(a) {
+            if other.errorLen is .some(b) {
+                return a == b
+            }
+            return false
+        }
+        return other.errorLen is .none
+    }
+}
+
+@private(file)
+writeDecimalUsize :: fn(w: inout Dyn(Writer), value: usize) {
+    if value == 0 {
+        w.write("0".asBytes())
+        return
+    }
+    buf: [20]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    sl: Slice(u8) = buf
+    n := value
+    pos := 20usize
+    while n > 0 {
+        pos = pos -% 1
+        sl[pos] = 48u8 +% (n % 10usize).wrapTo(u8)
+        n = n / 10usize
+    }
+    w.write(unsafe { sl.sliceUnchecked(pos, 20) })
+}
+
+/// Conforms [`Utf8Error`] to the standard [`Error`] contract.
+extend Utf8Error: Error {
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        if self.errorLen is .some(len) {
+            w.write("invalid utf-8 sequence of ".asBytes())
+            writeDecimalUsize(inout w, len)
+            w.write(" byte(s) from index ".asBytes())
+            writeDecimalUsize(inout w, self.validUpTo)
+        } else {
+            w.write("incomplete utf-8 byte sequence from index ".asBytes())
+            writeDecimalUsize(inout w, self.validUpTo)
+        }
+    }
+}
+
+// ---- private UTF-8 & whitespace helpers ----
+
+@private(file)
+@inline(.always)
+isContByte :: fn(b: u8) -> bool = (b & 0xC0u8) == 0x80u8
+
+@private(file)
+@inline(.always)
+isAsciiWsByte :: fn(b: u8) -> bool = b == 32u8 || b == 9u8 || b == 10u8 || b == 12u8 || b == 13u8
+
+/// Returns `true` if Unicode scalar code point [`code`] has the Unicode `White_Space` property.
+@private(file)
+@inline
+@pure
+isUnicodeWhitespaceCodePoint :: fn(code: u32) -> bool {
+    if code <= 0x7Fu32 {
+        return code == 0x20u32 || (code >= 0x09u32 && code <= 0x0Du32)
+    }
+    return code == 0x0085u32
+        || code == 0x00A0u32
+        || code == 0x1680u32
+        || (code >= 0x2000u32 && code <= 0x200Au32)
+        || code == 0x2028u32
+        || code == 0x2029u32
+        || code == 0x202Fu32
+        || code == 0x205Fu32
+        || code == 0x3000u32
+}
+
+/// Decodes one valid UTF-8 scalar code point starting at [`i`] in [`bytes`], returning `(codePoint, nextIdx)`.
+///
+/// > [!SAFETY]
+/// > [`bytes`] must be valid UTF-8 and [`i`] must be a char boundary with `i < bytes.len()`.
+@private(file)
+@inline
+@pure
+@unsafe
+decodeNextCodePoint :: fn(bytes: Slice(u8), i: usize) -> (u32, usize) {
+    b0 := bytes.getUnchecked(i)
+    if b0 < 0x80u8 {
+        return (b0.to(u32), i +% 1)
+    }
+    if b0 < 0xE0u8 {
+        b1 := bytes.getUnchecked(i +% 1)
+        cp := ((b0 & 0x1Fu8).to(u32) <<% 6u32) | (b1 & 0x3Fu8).to(u32)
+        return (cp, i +% 2)
+    }
+    if b0 < 0xF0u8 {
+        b1 := bytes.getUnchecked(i +% 1)
+        b2 := bytes.getUnchecked(i +% 2)
+        cp := ((b0 & 0x0Fu8).to(u32) <<% 12u32)
+            | ((b1 & 0x3Fu8).to(u32) <<% 6u32)
+            | (b2 & 0x3Fu8).to(u32)
+        return (cp, i +% 3)
+    }
+    b1 := bytes.getUnchecked(i +% 1)
+    b2 := bytes.getUnchecked(i +% 2)
+    b3 := bytes.getUnchecked(i +% 3)
+    cp := ((b0 & 0x07u8).to(u32) <<% 18u32)
+        | ((b1 & 0x3Fu8).to(u32) <<% 12u32)
+        | ((b2 & 0x3Fu8).to(u32) <<% 6u32)
+        | (b3 & 0x3Fu8).to(u32)
+    return (cp, i +% 4)
+}
+
+/// Decodes one valid UTF-8 scalar code point ending immediately before [`end`] in [`bytes`],
+/// returning `(codePoint, startIdx)`.
+///
+/// > [!SAFETY]
+/// > [`bytes`] must be valid UTF-8 and [`end`] must be a char boundary with `0 < end <= bytes.len()`.
+@private(file)
+@inline
+@pure
+@unsafe
+decodePrevCodePoint :: fn(bytes: Slice(u8), end: usize) -> (u32, usize) {
+    pos := end -% 1
+    b := bytes.getUnchecked(pos)
+    if b < 0x80u8 {
+        return (b.to(u32), pos)
+    }
+    while isContByte(bytes.getUnchecked(pos)) {
+        pos = pos -% 1
+    }
+    decoded := decodeNextCodePoint(bytes, pos)
+    return (decoded.0, pos)
+}
+
+/// Decodes one valid UTF-8 scalar value starting at [`i`] in [`bytes`], returning `(ch, nextIdx)`.
+///
+/// > [!SAFETY]
+/// > [`bytes`] must be valid UTF-8 and [`i`] must be a char boundary with `i < bytes.len()`.
+@private(file)
+@inline
+@unsafe
+decodeNextChar :: fn(bytes: Slice(u8), i: usize) -> (char, usize) {
+    decoded := decodeNextCodePoint(bytes, i)
+    return (char.fromU32Unchecked(decoded.0), decoded.1)
+}
+
+/// Returns the byte length (`1..=4`) of a valid UTF-8 sequence starting with lead byte [`b0`].
+@private(file)
+@inline(.always)
+utf8LeadLen :: fn(b0: u8) -> usize {
+    if b0 < 0x80u8 { return 1 }
+    if b0 < 0xE0u8 { return 2 }
+    if b0 < 0xF0u8 { return 3 }
+    return 4
+}
+
+/// Keiser-Lemire 16-byte SIMD UTF-8 validation step (`tbl`/`pshufb` + `ext`/`palignr` + `uqsub`).
+///
+/// Returns a `u8x16` error vector whose lanes are all `0` iff all transitions across
+/// `prevInput` -> `curr` satisfy RFC 3629 UTF-8 rules.
+@private(file)
+@inline(.always)
+@pure
+checkUtf8Block :: fn(
+    prevInput: u8x16,
+    curr: u8x16,
+    byte1High: u8x16,
+    byte1Low: u8x16,
+    byte2High: u8x16,
+    splat0F: u8x16,
+    splat80: u8x16,
+    splatDF: u8x16,
+    splatEF: u8x16,
+    zero: u8x16,
+) -> u8x16 {
+    prev1 := u8x16.ext15(prevInput, curr)
+    prev2 := u8x16.ext14(prevInput, curr)
+    prev3 := u8x16.ext13(prevInput, curr)
+
+    sc := byte1High.swizzle(prev1 >>% u8x16.splat(4u8))
+        & byte1Low.swizzle(prev1 & splat0F)
+        & byte2High.swizzle(curr >>% u8x16.splat(4u8))
+
+    is3 := prev2.subSat(splatDF)
+    is4 := prev3.subSat(splatEF)
+    must23 := ((is3 | is4) .!= zero).select(splat80, zero)
+    return sc ^ must23
+}
+
+/// Cold RFC 3629 scalar validator used for short non-ASCII inputs and exact `Utf8Error` location.
+@private(file)
+@inline(.never)
+@pure
+validateUtf8Scalar :: fn(bytes: Slice(u8), start: usize) -> Result(str, Utf8Error) {
+    n := bytes.len()
+    p := bytes.asPtr()
+    i := start
+    while i < n {
+        b0 := unsafe { p.add(i).read() }
+        if b0 < 0x80u8 {
+            i = i +% 1
+            continue
+        }
+
+        // 2-byte sequence: 0xC2..=0xDF, 0x80..=0xBF
+        if b0 >= 0xC2u8 && b0 <= 0xDFu8 {
+            if i +% 1 >= n {
+                return .err(.{ validUpTo = i, errorLen = .none })
+            }
+            b1 := unsafe { p.add(i +% 1).read() }
+            if !isContByte(b1) {
+                return .err(.{ validUpTo = i, errorLen = .some(1) })
+            }
+            i = i +% 2
+            continue
+        }
+
+        // 3-byte sequence: 0xE0..=0xEF
+        if b0 >= 0xE0u8 && b0 <= 0xEFu8 {
+            if i +% 1 >= n {
+                return .err(.{ validUpTo = i, errorLen = .none })
+            }
+            b1 := unsafe { p.add(i +% 1).read() }
+            b1Ok := if b0 == 0xE0u8 {
+                b1 >= 0xA0u8 && b1 <= 0xBFu8
+            } else if b0 == 0xEDu8 {
+                b1 >= 0x80u8 && b1 <= 0x9Fu8
+            } else {
+                isContByte(b1)
+            }
+            if !b1Ok {
+                return .err(.{ validUpTo = i, errorLen = .some(1) })
+            }
+            if i +% 2 >= n {
+                return .err(.{ validUpTo = i, errorLen = .none })
+            }
+            b2 := unsafe { p.add(i +% 2).read() }
+            if !isContByte(b2) {
+                return .err(.{ validUpTo = i, errorLen = .some(2) })
+            }
+            i = i +% 3
+            continue
+        }
+
+        // 4-byte sequence: 0xF0..=0xF4
+        if b0 >= 0xF0u8 && b0 <= 0xF4u8 {
+            if i +% 1 >= n {
+                return .err(.{ validUpTo = i, errorLen = .none })
+            }
+            b1 := unsafe { p.add(i +% 1).read() }
+            b1Ok := if b0 == 0xF0u8 {
+                b1 >= 0x90u8 && b1 <= 0xBFu8
+            } else if b0 == 0xF4u8 {
+                b1 >= 0x80u8 && b1 <= 0x8Fu8
+            } else {
+                isContByte(b1)
+            }
+            if !b1Ok {
+                return .err(.{ validUpTo = i, errorLen = .some(1) })
+            }
+            if i +% 2 >= n {
+                return .err(.{ validUpTo = i, errorLen = .none })
+            }
+            b2 := unsafe { p.add(i +% 2).read() }
+            if !isContByte(b2) {
+                return .err(.{ validUpTo = i, errorLen = .some(2) })
+            }
+            if i +% 3 >= n {
+                return .err(.{ validUpTo = i, errorLen = .none })
+            }
+            b3 := unsafe { p.add(i +% 3).read() }
+            if !isContByte(b3) {
+                return .err(.{ validUpTo = i, errorLen = .some(3) })
+            }
+            i = i +% 4
+            continue
+        }
+
+        // Invalid lead byte (0x80..=0xC1 or 0xF5..=0xFF).
+        return .err(.{ validUpTo = i, errorLen = .some(1) })
+    }
+    return .ok(unsafe { str.fromBytesUnchecked(bytes) })
+}
+
+/// An immutable borrowed view of valid UTF-8 text.
 ///
 /// # Examples
 ///
 /// ```dark
 /// greeting: str = "hello"
 /// assert(greeting.len() == 5)
+/// assert(greeting.startsWith("hel"))
 /// ```
 @repr(transparent)
 str :: struct {
-    /// Underlying read-only byte slice.
+    /// Underlying read-only UTF-8 byte slice.
     @private(file)
     bytes: Slice(u8)
 }
@@ -55,6 +369,1047 @@ extend str {
     @unsafe
     fromBytesUnchecked :: fn(bytes: Slice(u8)) -> Self = .{ bytes = bytes }
 
+    /// Validates [`bytes`] as RFC 3629 UTF-8 and returns a borrowed [`str`] view, or a [`Utf8Error`].
+    ///
+    /// Uses 4x-unrolled 128-bit SIMD ASCII fast-skipping followed by a 4x-unrolled Keiser-Lemire
+    /// SIMD table-lookup validator (`tbl`/`pshufb`) for multi-byte UTF-8, falling back to an exact
+    /// scalar scanner only when an error is detected.
+    @pure
+    fromUtf8 :: fn(bytes: Slice(u8)) -> Result(str, Utf8Error) {
+        n := bytes.len()
+        p := bytes.asPtr()
+
+        if n < 16 {
+            if n >= 8 {
+                w0 := unsafe { p.cast(u64).readUnaligned() }
+                w1 := unsafe { p.add(n -% 8).cast(u64).readUnaligned() }
+                if ((w0 | w1) & 0x8080_8080_8080_8080u64) == 0u64 {
+                    return .ok(unsafe { str.fromBytesUnchecked(bytes) })
+                }
+            }
+            i := 0usize
+            while i < n {
+                if unsafe { p.add(i).read() } >= 0x80u8 {
+                    return validateUtf8Scalar(bytes, i)
+                }
+                i = i +% 1
+            }
+            return .ok(unsafe { str.fromBytesUnchecked(bytes) })
+        }
+
+        // Phase 1: 4x-unrolled pure-ASCII fast prefix scan (64 bytes/iter).
+        i := 0usize
+        while i +% 64 <= n {
+            v0 := unsafe { u8x16.loadPtr(p.add(i)) }
+            v1 := unsafe { u8x16.loadPtr(p.add(i +% 16)) }
+            v2 := unsafe { u8x16.loadPtr(p.add(i +% 32)) }
+            v3 := unsafe { u8x16.loadPtr(p.add(i +% 48)) }
+            if ((v0 | v1) | (v2 | v3)).reduceMax() >= 0x80u8 {
+                break
+            }
+            i = i +% 64
+        }
+        while i +% 16 <= n {
+            v := unsafe { u8x16.loadPtr(p.add(i)) }
+            if v.reduceMax() >= 0x80u8 {
+                break
+            }
+            i = i +% 16
+        }
+        if i == n {
+            return .ok(unsafe { str.fromBytesUnchecked(bytes) })
+        }
+        if i +% 16 > n {
+            if unsafe { u8x16.loadPtr(p.add(n -% 16)) }.reduceMax() < 0x80u8 {
+                return .ok(unsafe { str.fromBytesUnchecked(bytes) })
+            }
+        }
+
+        // Phase 2: 4x-unrolled Keiser-Lemire SIMD UTF-8 validation from first non-ASCII block.
+        nonAsciiStart := i
+        byte1High := u8x16.fromArray([
+            0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8,
+            0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x03u8, 0x01u8, 0x0Du8, 0x71u8,
+        ])
+        byte1Low := u8x16.fromArray([
+            0x97u8, 0x83u8, 0x81u8, 0x81u8, 0xA1u8, 0xC1u8, 0xC1u8, 0xC1u8,
+            0xC1u8, 0xC1u8, 0xC1u8, 0xC1u8, 0xC1u8, 0xC9u8, 0xC1u8, 0xC1u8,
+        ])
+        byte2High := u8x16.fromArray([
+            0x41u8, 0x41u8, 0x41u8, 0x41u8, 0x41u8, 0x41u8, 0x41u8, 0x41u8,
+            0xD6u8, 0xE6u8, 0xEAu8, 0xEAu8, 0x41u8, 0x41u8, 0x41u8, 0x41u8,
+        ])
+        maxVal := u8x16.fromArray([
+            0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8,
+            0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xEFu8, 0xDFu8, 0xBFu8,
+        ])
+        splat0F := u8x16.splat(0x0Fu8)
+        splat80 := u8x16.splat(0x80u8)
+        splatDF := u8x16.splat(0xDFu8)
+        splatEF := u8x16.splat(0xEFu8)
+        zero := u8x16.zero()
+
+        prevInput := zero
+        prevIncomplete := zero
+        error := zero
+
+        while i +% 64 <= n {
+            v0 := unsafe { u8x16.loadPtr(p.add(i)) }
+            v1 := unsafe { u8x16.loadPtr(p.add(i +% 16)) }
+            v2 := unsafe { u8x16.loadPtr(p.add(i +% 32)) }
+            v3 := unsafe { u8x16.loadPtr(p.add(i +% 48)) }
+            if ((v0 | v1) | (v2 | v3)).reduceMax() < 0x80u8 {
+                error = error | prevIncomplete
+                prevInput = v3
+                prevIncomplete = zero
+            } else {
+                e0 := checkUtf8Block(prevInput, v0, byte1High, byte1Low, byte2High, splat0F, splat80, splatDF, splatEF, zero)
+                e1 := checkUtf8Block(v0, v1, byte1High, byte1Low, byte2High, splat0F, splat80, splatDF, splatEF, zero)
+                e2 := checkUtf8Block(v1, v2, byte1High, byte1Low, byte2High, splat0F, splat80, splatDF, splatEF, zero)
+                e3 := checkUtf8Block(v2, v3, byte1High, byte1Low, byte2High, splat0F, splat80, splatDF, splatEF, zero)
+                error = error | ((e0 | e1) | (e2 | e3))
+                prevInput = v3
+                prevIncomplete = v3.subSat(maxVal)
+            }
+            i = i +% 64
+        }
+
+        while i +% 16 <= n {
+            v := unsafe { u8x16.loadPtr(p.add(i)) }
+            if v.reduceMax() < 0x80u8 {
+                error = error | prevIncomplete
+                prevInput = v
+                prevIncomplete = zero
+            } else {
+                error = error | checkUtf8Block(prevInput, v, byte1High, byte1Low, byte2High, splat0F, splat80, splatDF, splatEF, zero)
+                prevInput = v
+                prevIncomplete = v.subSat(maxVal)
+            }
+            i = i +% 16
+        }
+
+        if i < n {
+            vt := zero
+            rem := n -% i
+            k := 0usize
+            while k < rem {
+                vt = unsafe { vt.withUnchecked(k, p.add(i +% k).read()) }
+                k = k +% 1
+            }
+            error = error | checkUtf8Block(prevInput, vt, byte1High, byte1Low, byte2High, splat0F, splat80, splatDF, splatEF, zero)
+            prevIncomplete = vt.subSat(maxVal)
+        }
+
+        if (error | prevIncomplete).reduceMax() != 0u8 {
+            return validateUtf8Scalar(bytes, nonAsciiStart)
+        }
+        return .ok(unsafe { str.fromBytesUnchecked(bytes) })
+    }
+
+    /// Returns `true` if [`bytes`] contains valid RFC 3629 UTF-8.
+    @inline
+    @pure
+    isValidUtf8 :: fn(bytes: Slice(u8)) -> bool = str.fromUtf8(bytes) is .ok(_)
+
+    /// Returns `true` if every byte in this string is ASCII (`< 0x80`).
+    ///
+    /// Uses 4x-unrolled 128-bit SIMD pointer loads for long strings and unaligned word loads for short strings.
+    @pure
+    isAscii :: fn(self) -> bool {
+        bytes := self.bytes
+        n := bytes.len()
+        p := bytes.asPtr()
+        i := 0usize
+        if n >= 64 {
+            while i +% 64 <= n {
+                v0 := unsafe { u8x16.loadPtr(p.add(i)) }
+                v1 := unsafe { u8x16.loadPtr(p.add(i +% 16)) }
+                v2 := unsafe { u8x16.loadPtr(p.add(i +% 32)) }
+                v3 := unsafe { u8x16.loadPtr(p.add(i +% 48)) }
+                if ((v0 | v1) | (v2 | v3)).reduceMax() >= 0x80u8 {
+                    return false
+                }
+                i = i +% 64
+            }
+            while i +% 16 <= n {
+                if unsafe { u8x16.loadPtr(p.add(i)) }.reduceMax() >= 0x80u8 {
+                    return false
+                }
+                i = i +% 16
+            }
+            if i < n {
+                return unsafe { u8x16.loadPtr(p.add(n -% 16)) }.reduceMax() < 0x80u8
+            }
+            return true
+        }
+        if n >= 16 {
+            while i +% 16 <= n {
+                if unsafe { u8x16.loadPtr(p.add(i)) }.reduceMax() >= 0x80u8 {
+                    return false
+                }
+                i = i +% 16
+            }
+            if i < n {
+                return unsafe { u8x16.loadPtr(p.add(n -% 16)) }.reduceMax() < 0x80u8
+            }
+            return true
+        }
+        if n >= 8 {
+            w0 := unsafe { p.cast(u64).readUnaligned() }
+            w1 := unsafe { p.add(n -% 8).cast(u64).readUnaligned() }
+            return ((w0 | w1) & 0x8080_8080_8080_8080u64) == 0u64
+        }
+        while i < n {
+            if unsafe { p.add(i).read() } >= 0x80u8 {
+                return false
+            }
+            i = i +% 1
+        }
+        return true
+    }
+
+    /// Counts the number of Unicode scalar values (`char`s) in this string using 4x-unrolled SIMD.
+    ///
+    /// Equivalent to `self.chars().count()` in O(n/64) vector iterations instead of decoding code points.
+    @pure
+    countChars :: fn(self) -> usize {
+        bytes := self.bytes
+        n := bytes.len()
+        p := bytes.asPtr()
+        total := 0usize
+        i := 0usize
+        neg64 := i8x16.splat(-64i8)
+        one := u8x16.splat(1u8)
+        zero := u8x16.zero()
+
+        while i +% 64 <= n {
+            acc0 := zero
+            acc1 := zero
+            acc2 := zero
+            acc3 := zero
+            iters := 0usize
+            while iters < 252 && i +% 64 <= n {
+                v0 := unsafe { u8x16.loadPtr(p.add(i)) }.bitCast(i8x16)
+                v1 := unsafe { u8x16.loadPtr(p.add(i +% 16)) }.bitCast(i8x16)
+                v2 := unsafe { u8x16.loadPtr(p.add(i +% 32)) }.bitCast(i8x16)
+                v3 := unsafe { u8x16.loadPtr(p.add(i +% 48)) }.bitCast(i8x16)
+                acc0 = acc0 +% (v0 .>= neg64).select(one, zero)
+                acc1 = acc1 +% (v1 .>= neg64).select(one, zero)
+                acc2 = acc2 +% (v2 .>= neg64).select(one, zero)
+                acc3 = acc3 +% (v3 .>= neg64).select(one, zero)
+                i = i +% 64
+                iters = iters +% 1
+            }
+            sum16 := (acc0.lo8().castTo(u16x8) +% acc0.hi8().castTo(u16x8))
+                +% (acc1.lo8().castTo(u16x8) +% acc1.hi8().castTo(u16x8))
+                +% (acc2.lo8().castTo(u16x8) +% acc2.hi8().castTo(u16x8))
+                +% (acc3.lo8().castTo(u16x8) +% acc3.hi8().castTo(u16x8))
+            total = total +% sum16.reduceAdd().to(usize)
+        }
+
+        accTail := zero
+        while i +% 16 <= n {
+            v := unsafe { u8x16.loadPtr(p.add(i)) }.bitCast(i8x16)
+            accTail = accTail +% (v .>= neg64).select(one, zero)
+            i = i +% 16
+        }
+        sumTail := accTail.lo8().castTo(u16x8) +% accTail.hi8().castTo(u16x8)
+        total = total +% sumTail.reduceAdd().to(usize)
+
+        while i < n {
+            if !isContByte(unsafe { p.add(i).read() }) {
+                total = total +% 1
+            }
+            i = i +% 1
+        }
+        return total
+    }
+
+    /// Encodes this UTF-8 string into UTF-16 code units in [`dst`], returning the number of `u16`
+    /// code units written.
+    ///
+    /// Uses SIMD fast paths for ASCII (16B -> 16×`u16`), 2-byte UTF-8 (16B -> 8×`u16`), and
+    /// 3-byte BMP UTF-8 (12B -> 4×`u16`), falling back to scalar for 4-byte surrogate pairs and mixed runs.
+    /// Traps if [`dst`] does not have enough space for the encoded output.
+    encodeUtf16 :: fn(self, dst: inout Slice(u16)) -> usize {
+        srcPtr := self.bytes.asPtr()
+        n := self.bytes.len()
+        dstPtr := dst.asPtr()
+        dstLen := dst.len()
+        i := 0usize
+        out := 0usize
+
+        maskE0 := u8x8.splat(0xE0u8)
+        tagC0 := u8x8.splat(0xC0u8)
+        mask1F := u8x8.splat(0x1Fu8)
+        mask3F_8 := u8x8.splat(0x3Fu8)
+        mask0F_8 := u8x8.splat(0x0Fu8)
+        maskF0_16 := u8x16.splat(0xF0u8)
+        tagE0_16 := u8x16.splat(0xE0u8)
+        shuf3b0 := u8x16.fromArray([0u8, 3u8, 6u8, 9u8, 0u8, 3u8, 6u8, 9u8, 0u8, 3u8, 6u8, 9u8, 0u8, 3u8, 6u8, 9u8])
+        shuf3b1 := u8x16.fromArray([1u8, 4u8, 7u8, 10u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+        shuf3b2 := u8x16.fromArray([2u8, 5u8, 8u8, 11u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+
+        while i +% 16 <= n {
+            v := unsafe { u8x16.loadPtr(srcPtr.add(i)) }
+            if v.reduceMax() < 0x80u8 {
+                if out +% 16 > dstLen {
+                    break
+                }
+                unsafe {
+                    v.lo8().castTo(u16x8).storePtr(dstPtr.add(out))
+                    v.hi8().castTo(u16x8).storePtr(dstPtr.add(out +% 8))
+                }
+                i = i +% 16
+                out = out +% 16
+                continue
+            }
+
+            b0 := unsafe { srcPtr.add(i).read() }
+            if b0 >= 0xC0u8 && b0 < 0xE0u8 && out +% 8 <= dstLen {
+                even := v.deinterleaveEven()
+                if ((even & maskE0) .== tagC0).all() {
+                    odd := v.deinterleaveOdd()
+                    cp := ((even & mask1F).castTo(u16x8) <<% u16x8.splat(6u16))
+                        | (odd & mask3F_8).castTo(u16x8)
+                    unsafe { cp.storePtr(dstPtr.add(out)) }
+                    i = i +% 16
+                    out = out +% 8
+                    continue
+                }
+            } else if b0 >= 0xE0u8 && b0 < 0xF0u8 && out +% 4 <= dstLen {
+                l0 := v.swizzle(shuf3b0)
+                if ((l0 & maskF0_16) ^ tagE0_16).reduceMax() == 0u8 {
+                    l1 := v.swizzle(shuf3b1)
+                    l2 := v.swizzle(shuf3b2)
+                    p0 := (l0.lo8() & mask0F_8).castTo(u16x8).lo4() <<% u16x4.splat(12u16)
+                    p1 := (l1.lo8() & mask3F_8).castTo(u16x8).lo4() <<% u16x4.splat(6u16)
+                    p2 := (l2.lo8() & mask3F_8).castTo(u16x8).lo4()
+                    unsafe { (p0 | p1 | p2).storePtr(dstPtr.add(out)) }
+                    i = i +% 12
+                    out = out +% 4
+                    continue
+                }
+            }
+
+            // Mixed / 4-byte block: drain up to 16 input bytes in scalar before re-probing SIMD.
+            blockEnd := i +% 16
+            if blockEnd > n {
+                blockEnd = n
+            }
+            while i < blockEnd {
+                c0 := unsafe { srcPtr.add(i).read() }
+                if c0 < 0x80u8 {
+                    assert(out < dstLen, "str.encodeUtf16 destination buffer too small")
+                    unsafe { dstPtr.add(out).write(c0.to(u16)) }
+                    i = i +% 1
+                    out = out +% 1
+                } else if c0 < 0xE0u8 {
+                    assert(out < dstLen, "str.encodeUtf16 destination buffer too small")
+                    c1 := unsafe { srcPtr.add(i +% 1).read() }
+                    cp := ((c0 & 0x1Fu8).to(u16) <<% 6u16) | (c1 & 0x3Fu8).to(u16)
+                    unsafe { dstPtr.add(out).write(cp) }
+                    i = i +% 2
+                    out = out +% 1
+                } else if c0 < 0xF0u8 {
+                    assert(out < dstLen, "str.encodeUtf16 destination buffer too small")
+                    c1 := unsafe { srcPtr.add(i +% 1).read() }
+                    c2 := unsafe { srcPtr.add(i +% 2).read() }
+                    cp := ((c0 & 0x0Fu8).to(u16) <<% 12u16)
+                        | ((c1 & 0x3Fu8).to(u16) <<% 6u16)
+                        | (c2 & 0x3Fu8).to(u16)
+                    unsafe { dstPtr.add(out).write(cp) }
+                    i = i +% 3
+                    out = out +% 1
+                } else {
+                    assert(out +% 2 <= dstLen, "str.encodeUtf16 destination buffer too small")
+                    c1 := unsafe { srcPtr.add(i +% 1).read() }
+                    c2 := unsafe { srcPtr.add(i +% 2).read() }
+                    c3 := unsafe { srcPtr.add(i +% 3).read() }
+                    cp := ((c0 & 0x07u8).to(u32) <<% 18u32)
+                        | ((c1 & 0x3Fu8).to(u32) <<% 12u32)
+                        | ((c2 & 0x3Fu8).to(u32) <<% 6u32)
+                        | (c3 & 0x3Fu8).to(u32)
+                    adj := cp -% 0x10000u32
+                    unsafe {
+                        dstPtr.add(out).write((0xD800u32 | (adj >>% 10u32)).wrapTo(u16))
+                        dstPtr.add(out +% 1).write((0xDC00u32 | (adj & 0x3FFu32)).wrapTo(u16))
+                    }
+                    i = i +% 4
+                    out = out +% 2
+                }
+            }
+        }
+
+        // Scalar tail (< 16 bytes or tight dst buffer)
+        while i < n {
+            b0 := unsafe { srcPtr.add(i).read() }
+            if b0 < 0x80u8 {
+                assert(out < dstLen, "str.encodeUtf16 destination buffer too small")
+                unsafe { dstPtr.add(out).write(b0.to(u16)) }
+                i = i +% 1
+                out = out +% 1
+            } else if b0 < 0xE0u8 {
+                assert(out < dstLen, "str.encodeUtf16 destination buffer too small")
+                b1 := unsafe { srcPtr.add(i +% 1).read() }
+                cp := ((b0 & 0x1Fu8).to(u16) <<% 6u16) | (b1 & 0x3Fu8).to(u16)
+                unsafe { dstPtr.add(out).write(cp) }
+                i = i +% 2
+                out = out +% 1
+            } else if b0 < 0xF0u8 {
+                assert(out < dstLen, "str.encodeUtf16 destination buffer too small")
+                b1 := unsafe { srcPtr.add(i +% 1).read() }
+                b2 := unsafe { srcPtr.add(i +% 2).read() }
+                cp := ((b0 & 0x0Fu8).to(u16) <<% 12u16)
+                    | ((b1 & 0x3Fu8).to(u16) <<% 6u16)
+                    | (b2 & 0x3Fu8).to(u16)
+                unsafe { dstPtr.add(out).write(cp) }
+                i = i +% 3
+                out = out +% 1
+            } else {
+                assert(out +% 2 <= dstLen, "str.encodeUtf16 destination buffer too small")
+                b1 := unsafe { srcPtr.add(i +% 1).read() }
+                b2 := unsafe { srcPtr.add(i +% 2).read() }
+                b3 := unsafe { srcPtr.add(i +% 3).read() }
+                cp := ((b0 & 0x07u8).to(u32) <<% 18u32)
+                    | ((b1 & 0x3Fu8).to(u32) <<% 12u32)
+                    | ((b2 & 0x3Fu8).to(u32) <<% 6u32)
+                    | (b3 & 0x3Fu8).to(u32)
+                adj := cp -% 0x10000u32
+                unsafe {
+                    dstPtr.add(out).write((0xD800u32 | (adj >>% 10u32)).wrapTo(u16))
+                    dstPtr.add(out +% 1).write((0xDC00u32 | (adj & 0x3FFu32)).wrapTo(u16))
+                }
+                i = i +% 4
+                out = out +% 2
+            }
+        }
+        return out
+    }
+
+    /// Encodes this UTF-8 string into UTF-32 Unicode scalar values (`u32`) in [`dst`], returning the
+    /// number of `u32` code points written.
+    ///
+    /// Uses SIMD fast paths for ASCII (16B -> 16×`u32`), 2-byte UTF-8 (16B -> 8×`u32`), and
+    /// 3-byte UTF-8 (12B -> 4×`u32`). Traps if [`dst`] is too small.
+    encodeUtf32 :: fn(self, dst: inout Slice(u32)) -> usize {
+        srcPtr := self.bytes.asPtr()
+        n := self.bytes.len()
+        dstPtr := dst.asPtr()
+        dstLen := dst.len()
+        i := 0usize
+        out := 0usize
+
+        maskE0 := u8x8.splat(0xE0u8)
+        tagC0 := u8x8.splat(0xC0u8)
+        mask1F := u8x8.splat(0x1Fu8)
+        mask3F_8 := u8x8.splat(0x3Fu8)
+        mask0F_8 := u8x8.splat(0x0Fu8)
+        maskF0_16 := u8x16.splat(0xF0u8)
+        tagE0_16 := u8x16.splat(0xE0u8)
+        shuf3b0 := u8x16.fromArray([0u8, 3u8, 6u8, 9u8, 0u8, 3u8, 6u8, 9u8, 0u8, 3u8, 6u8, 9u8, 0u8, 3u8, 6u8, 9u8])
+        shuf3b1 := u8x16.fromArray([1u8, 4u8, 7u8, 10u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+        shuf3b2 := u8x16.fromArray([2u8, 5u8, 8u8, 11u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+
+        while i +% 16 <= n {
+            v := unsafe { u8x16.loadPtr(srcPtr.add(i)) }
+            if v.reduceMax() < 0x80u8 {
+                if out +% 16 > dstLen {
+                    break
+                }
+                w0 := v.lo8().castTo(u16x8)
+                w1 := v.hi8().castTo(u16x8)
+                unsafe {
+                    w0.lo4().castTo(u32x4).storePtr(dstPtr.add(out))
+                    w0.hi4().castTo(u32x4).storePtr(dstPtr.add(out +% 4))
+                    w1.lo4().castTo(u32x4).storePtr(dstPtr.add(out +% 8))
+                    w1.hi4().castTo(u32x4).storePtr(dstPtr.add(out +% 12))
+                }
+                i = i +% 16
+                out = out +% 16
+                continue
+            }
+
+            b0 := unsafe { srcPtr.add(i).read() }
+            if b0 >= 0xC0u8 && b0 < 0xE0u8 && out +% 8 <= dstLen {
+                even := v.deinterleaveEven()
+                if ((even & maskE0) .== tagC0).all() {
+                    odd := v.deinterleaveOdd()
+                    cp := ((even & mask1F).castTo(u16x8) <<% u16x8.splat(6u16))
+                        | (odd & mask3F_8).castTo(u16x8)
+                    unsafe {
+                        cp.lo4().castTo(u32x4).storePtr(dstPtr.add(out))
+                        cp.hi4().castTo(u32x4).storePtr(dstPtr.add(out +% 4))
+                    }
+                    i = i +% 16
+                    out = out +% 8
+                    continue
+                }
+            } else if b0 >= 0xE0u8 && b0 < 0xF0u8 && out +% 4 <= dstLen {
+                l0 := v.swizzle(shuf3b0)
+                if ((l0 & maskF0_16) ^ tagE0_16).reduceMax() == 0u8 {
+                    l1 := v.swizzle(shuf3b1)
+                    l2 := v.swizzle(shuf3b2)
+                    p0 := (l0.lo8() & mask0F_8).castTo(u16x8).lo4() <<% u16x4.splat(12u16)
+                    p1 := (l1.lo8() & mask3F_8).castTo(u16x8).lo4() <<% u16x4.splat(6u16)
+                    p2 := (l2.lo8() & mask3F_8).castTo(u16x8).lo4()
+                    unsafe { (p0 | p1 | p2).castTo(u32x4).storePtr(dstPtr.add(out)) }
+                    i = i +% 12
+                    out = out +% 4
+                    continue
+                }
+            }
+
+            // Mixed / 4-byte block: drain up to 16 input bytes in scalar before re-probing SIMD.
+            blockEnd := i +% 16
+            if blockEnd > n {
+                blockEnd = n
+            }
+            while i < blockEnd {
+                assert(out < dstLen, "str.encodeUtf32 destination buffer too small")
+                decoded := unsafe { decodeNextCodePoint(self.bytes, i) }
+                unsafe { dstPtr.add(out).write(decoded.0) }
+                i = decoded.1
+                out = out +% 1
+            }
+        }
+
+        while i < n {
+            assert(out < dstLen, "str.encodeUtf32 destination buffer too small")
+            decoded := unsafe { decodeNextCodePoint(self.bytes, i) }
+            unsafe { dstPtr.add(out).write(decoded.0) }
+            i = decoded.1
+            out = out +% 1
+        }
+        return out
+    }
+
+    /// Validates [`src`] as well-formed UTF-16 (no unpaired surrogates) using 4x-unrolled SIMD.
+    @pure
+    isValidUtf16 :: fn(src: Slice(u16)) -> bool {
+        n := src.len()
+        p := src.asPtr()
+        surrMask := u16x8.splat(0xF800u16)
+        surrTag := u16x8.splat(0xD800u16)
+        i := 0usize
+
+        while i < n {
+            while i +% 32 <= n {
+                v0 := unsafe { u16x8.loadPtr(p.add(i)) }
+                v1 := unsafe { u16x8.loadPtr(p.add(i +% 8)) }
+                v2 := unsafe { u16x8.loadPtr(p.add(i +% 16)) }
+                v3 := unsafe { u16x8.loadPtr(p.add(i +% 24)) }
+                m0 := (v0 & surrMask) .== surrTag
+                m1 := (v1 & surrMask) .== surrTag
+                m2 := (v2 & surrMask) .== surrTag
+                m3 := (v3 & surrMask) .== surrTag
+                if ((m0 .| m1) .| (m2 .| m3)).any() {
+                    break
+                }
+                i = i +% 32
+            }
+            while i +% 8 <= n {
+                v := unsafe { u16x8.loadPtr(p.add(i)) }
+                if ((v & surrMask) .== surrTag).any() {
+                    break
+                }
+                i = i +% 8
+            }
+            if i >= n {
+                return true
+            }
+            u := unsafe { p.add(i).read() }
+            if (u & 0xF800u16) != 0xD800u16 {
+                i = i +% 1
+                continue
+            }
+            // High surrogate must be followed by a low surrogate.
+            if u >= 0xDC00u16 || i +% 1 >= n {
+                return false
+            }
+            lo := unsafe { p.add(i +% 1).read() }
+            if lo < 0xDC00u16 || lo > 0xDFFFu16 {
+                return false
+            }
+            i = i +% 2
+        }
+        return true
+    }
+
+    /// Validates [`src`] as well-formed UTF-32 (every element is a valid Unicode scalar value)
+    /// using 4x-unrolled SIMD.
+    @pure
+    isValidUtf32 :: fn(src: Slice(u32)) -> bool {
+        n := src.len()
+        p := src.asPtr()
+        maxScalar := u32x4.splat(0x10FFFFu32)
+        surrMask := u32x4.splat(0xFFFF_F800u32)
+        surrTag := u32x4.splat(0xD800u32)
+        i := 0usize
+
+        while i +% 16 <= n {
+            v0 := unsafe { u32x4.loadPtr(p.add(i)) }
+            v1 := unsafe { u32x4.loadPtr(p.add(i +% 4)) }
+            v2 := unsafe { u32x4.loadPtr(p.add(i +% 8)) }
+            v3 := unsafe { u32x4.loadPtr(p.add(i +% 12)) }
+            b0 := (v0 .> maxScalar) .| ((v0 & surrMask) .== surrTag)
+            b1 := (v1 .> maxScalar) .| ((v1 & surrMask) .== surrTag)
+            b2 := (v2 .> maxScalar) .| ((v2 & surrMask) .== surrTag)
+            b3 := (v3 .> maxScalar) .| ((v3 & surrMask) .== surrTag)
+            if ((b0 .| b1) .| (b2 .| b3)).any() {
+                return false
+            }
+            i = i +% 16
+        }
+        while i +% 4 <= n {
+            v := unsafe { u32x4.loadPtr(p.add(i)) }
+            if ((v .> maxScalar) .| ((v & surrMask) .== surrTag)).any() {
+                return false
+            }
+            i = i +% 4
+        }
+        while i < n {
+            c := unsafe { p.add(i).read() }
+            if c > 0x10FFFFu32 || (c & 0xFFFF_F800u32) == 0xD800u32 {
+                return false
+            }
+            i = i +% 1
+        }
+        return true
+    }
+
+    /// Decodes UTF-16 code units from [`src`] into UTF-8 bytes in [`dst`], returning the number of
+    /// UTF-8 bytes written or a [`Utf8Error`] (with `validUpTo` set to the offending code-unit index
+    /// in [`src`]) on unpaired surrogates.
+    ///
+    /// Uses SIMD fast paths for ASCII (16×`u16` -> 16B), 2-byte UTF-8 (8×`u16` -> 16B), and
+    /// 3-byte BMP UTF-8 (8×`u16` -> 24B via `tbl`/`pshufb`). Traps if [`dst`] is too small.
+    decodeUtf16 :: fn(src: Slice(u16), dst: inout Slice(u8)) -> Result(usize, Utf8Error) {
+        srcPtr := src.asPtr()
+        n := src.len()
+        dstPtr := dst.asPtr()
+        dstLen := dst.len()
+        i := 0usize
+        out := 0usize
+
+        off80 := u16x8.splat(0x80u16)
+        surrMask := u16x8.splat(0xF800u16)
+        surrTag := u16x8.splat(0xD800u16)
+        tagC0 := u8x8.splat(0xC0u8)
+        tagE0 := u8x8.splat(0xE0u8)
+        tag80 := u8x8.splat(0x80u8)
+        mask3F := u8x8.splat(0x3Fu8)
+        pack3Lo := u8x16.fromArray([0u8, 1u8, 8u8, 2u8, 3u8, 9u8, 4u8, 5u8, 10u8, 6u8, 7u8, 11u8, 0u8, 0u8, 0u8, 0u8])
+        pack3Hi := u8x16.fromArray([0u8, 1u8, 12u8, 2u8, 3u8, 13u8, 4u8, 5u8, 14u8, 6u8, 7u8, 15u8, 0u8, 0u8, 0u8, 0u8])
+
+        while i +% 16 <= n {
+            v0 := unsafe { u16x8.loadPtr(srcPtr.add(i)) }
+            v1 := unsafe { u16x8.loadPtr(srcPtr.add(i +% 8)) }
+            if (v0 | v1).reduceMax() < 0x80u16 {
+                if out +% 16 > dstLen {
+                    break
+                }
+                packed := v0.castTo(u8x8).join16(v1.castTo(u8x8))
+                unsafe { packed.storePtr(dstPtr.add(out)) }
+                i = i +% 16
+                out = out +% 16
+                continue
+            }
+
+            if (v0 -% off80).reduceMax() < 0x780u16 && out +% 16 <= dstLen {
+                lead := (v0 >>% u16x8.splat(6u16)).castTo(u8x8) | tagC0
+                cont := (v0.castTo(u8x8) & mask3F) | tag80
+                unsafe { lead.interleave(cont).storePtr(dstPtr.add(out)) }
+                i = i +% 8
+                out = out +% 16
+                continue
+            }
+
+            if v0.reduceMin() >= 0x800u16 && ((v0 & surrMask) .!= surrTag).all() && out +% 28 <= dstLen {
+                b0 := (v0 >>% u16x8.splat(12u16)).castTo(u8x8) | tagE0
+                b1 := ((v0 >>% u16x8.splat(6u16)).castTo(u8x8) & mask3F) | tag80
+                b2 := (v0.castTo(u8x8) & mask3F) | tag80
+                b01 := b0.interleave(b1)
+                w0 := b01.lo8().join16(b2).swizzle(pack3Lo)
+                w1 := b01.hi8().join16(b2).swizzle(pack3Hi)
+                unsafe {
+                    w0.storePtr(dstPtr.add(out))
+                    w1.storePtr(dstPtr.add(out +% 12))
+                }
+                i = i +% 8
+                out = out +% 24
+                continue
+            }
+
+            // Mixed / surrogate block: drain 8 UTF-16 code units before re-probing SIMD.
+            blockEnd := i +% 8
+            while i < blockEnd {
+                u := unsafe { srcPtr.add(i).read() }
+                if u < 0x80u16 {
+                    assert(out < dstLen, "str.decodeUtf16 destination buffer too small")
+                    unsafe { dstPtr.add(out).write(u.wrapTo(u8)) }
+                    i = i +% 1
+                    out = out +% 1
+                } else if u < 0x800u16 {
+                    assert(out +% 2 <= dstLen, "str.decodeUtf16 destination buffer too small")
+                    unsafe {
+                        dstPtr.add(out).write((0xC0u16 | (u >>% 6u16)).wrapTo(u8))
+                        dstPtr.add(out +% 1).write((0x80u16 | (u & 0x3Fu16)).wrapTo(u8))
+                    }
+                    i = i +% 1
+                    out = out +% 2
+                } else if (u & 0xF800u16) != 0xD800u16 {
+                    assert(out +% 3 <= dstLen, "str.decodeUtf16 destination buffer too small")
+                    unsafe {
+                        dstPtr.add(out).write((0xE0u16 | (u >>% 12u16)).wrapTo(u8))
+                        dstPtr.add(out +% 1).write((0x80u16 | ((u >>% 6u16) & 0x3Fu16)).wrapTo(u8))
+                        dstPtr.add(out +% 2).write((0x80u16 | (u & 0x3Fu16)).wrapTo(u8))
+                    }
+                    i = i +% 1
+                    out = out +% 3
+                } else if u <= 0xDBFFu16 {
+                    lo := unsafe { srcPtr.add(i +% 1).read() }
+                    if lo < 0xDC00u16 || lo > 0xDFFFu16 {
+                        return .err(.{ validUpTo = i, errorLen = .some(1) })
+                    }
+                    assert(out +% 4 <= dstLen, "str.decodeUtf16 destination buffer too small")
+                    cp := 0x10000u32 +% (((u -% 0xD800u16).to(u32) <<% 10u32) | (lo -% 0xDC00u16).to(u32))
+                    unsafe {
+                        dstPtr.add(out).write((0xF0u32 | (cp >>% 18u32)).wrapTo(u8))
+                        dstPtr.add(out +% 1).write((0x80u32 | ((cp >>% 12u32) & 0x3Fu32)).wrapTo(u8))
+                        dstPtr.add(out +% 2).write((0x80u32 | ((cp >>% 6u32) & 0x3Fu32)).wrapTo(u8))
+                        dstPtr.add(out +% 3).write((0x80u32 | (cp & 0x3Fu32)).wrapTo(u8))
+                    }
+                    i = i +% 2
+                    out = out +% 4
+                } else {
+                    return .err(.{ validUpTo = i, errorLen = .some(1) })
+                }
+            }
+        }
+
+        // Scalar tail
+        while i < n {
+            u := unsafe { srcPtr.add(i).read() }
+            if u < 0x80u16 {
+                assert(out < dstLen, "str.decodeUtf16 destination buffer too small")
+                unsafe { dstPtr.add(out).write(u.wrapTo(u8)) }
+                i = i +% 1
+                out = out +% 1
+            } else if u < 0x800u16 {
+                assert(out +% 2 <= dstLen, "str.decodeUtf16 destination buffer too small")
+                unsafe {
+                    dstPtr.add(out).write((0xC0u16 | (u >>% 6u16)).wrapTo(u8))
+                    dstPtr.add(out +% 1).write((0x80u16 | (u & 0x3Fu16)).wrapTo(u8))
+                }
+                i = i +% 1
+                out = out +% 2
+            } else if (u & 0xF800u16) != 0xD800u16 {
+                assert(out +% 3 <= dstLen, "str.decodeUtf16 destination buffer too small")
+                unsafe {
+                    dstPtr.add(out).write((0xE0u16 | (u >>% 12u16)).wrapTo(u8))
+                    dstPtr.add(out +% 1).write((0x80u16 | ((u >>% 6u16) & 0x3Fu16)).wrapTo(u8))
+                    dstPtr.add(out +% 2).write((0x80u16 | (u & 0x3Fu16)).wrapTo(u8))
+                }
+                i = i +% 1
+                out = out +% 3
+            } else if u <= 0xDBFFu16 {
+                if i +% 1 >= n {
+                    return .err(.{ validUpTo = i, errorLen = .none })
+                }
+                lo := unsafe { srcPtr.add(i +% 1).read() }
+                if lo < 0xDC00u16 || lo > 0xDFFFu16 {
+                    return .err(.{ validUpTo = i, errorLen = .some(1) })
+                }
+                assert(out +% 4 <= dstLen, "str.decodeUtf16 destination buffer too small")
+                cp := 0x10000u32 +% (((u -% 0xD800u16).to(u32) <<% 10u32) | (lo -% 0xDC00u16).to(u32))
+                unsafe {
+                    dstPtr.add(out).write((0xF0u32 | (cp >>% 18u32)).wrapTo(u8))
+                    dstPtr.add(out +% 1).write((0x80u32 | ((cp >>% 12u32) & 0x3Fu32)).wrapTo(u8))
+                    dstPtr.add(out +% 2).write((0x80u32 | ((cp >>% 6u32) & 0x3Fu32)).wrapTo(u8))
+                    dstPtr.add(out +% 3).write((0x80u32 | (cp & 0x3Fu32)).wrapTo(u8))
+                }
+                i = i +% 2
+                out = out +% 4
+            } else {
+                return .err(.{ validUpTo = i, errorLen = .some(1) })
+            }
+        }
+        return .ok(out)
+    }
+
+    /// Decodes UTF-32 Unicode scalar values from [`src`] into UTF-8 bytes in [`dst`], returning
+    /// the number of UTF-8 bytes written or a [`Utf8Error`] (with `validUpTo` set to the offending
+    /// code-point index in [`src`]) on invalid scalars (surrogates or `> U+10FFFF`).
+    ///
+    /// Uses SIMD fast paths for ASCII (16×`u32` -> 16B), 2-byte UTF-8 (8×`u32` -> 16B), and
+    /// 3-byte BMP UTF-8 (8×`u32` -> 24B via `tbl`/`pshufb`). Traps if [`dst`] is too small.
+    decodeUtf32 :: fn(src: Slice(u32), dst: inout Slice(u8)) -> Result(usize, Utf8Error) {
+        srcPtr := src.asPtr()
+        n := src.len()
+        dstPtr := dst.asPtr()
+        dstLen := dst.len()
+        i := 0usize
+        out := 0usize
+
+        off80_32 := u32x4.splat(0x80u32)
+        surrMask := u16x8.splat(0xF800u16)
+        surrTag := u16x8.splat(0xD800u16)
+        tagC0 := u8x8.splat(0xC0u8)
+        tagE0 := u8x8.splat(0xE0u8)
+        tag80 := u8x8.splat(0x80u8)
+        mask3F := u8x8.splat(0x3Fu8)
+        pack3Lo := u8x16.fromArray([0u8, 1u8, 8u8, 2u8, 3u8, 9u8, 4u8, 5u8, 10u8, 6u8, 7u8, 11u8, 0u8, 0u8, 0u8, 0u8])
+        pack3Hi := u8x16.fromArray([0u8, 1u8, 12u8, 2u8, 3u8, 13u8, 4u8, 5u8, 14u8, 6u8, 7u8, 15u8, 0u8, 0u8, 0u8, 0u8])
+
+        while i +% 16 <= n {
+            v0 := unsafe { u32x4.loadPtr(srcPtr.add(i)) }
+            v1 := unsafe { u32x4.loadPtr(srcPtr.add(i +% 4)) }
+            v2 := unsafe { u32x4.loadPtr(srcPtr.add(i +% 8)) }
+            v3 := unsafe { u32x4.loadPtr(srcPtr.add(i +% 12)) }
+            if ((v0 | v1) | (v2 | v3)).reduceMax() < 0x80u32 {
+                if out +% 16 > dstLen {
+                    break
+                }
+                w0 := v0.castTo(u16x4).join8(v1.castTo(u16x4)).castTo(u8x8)
+                w1 := v2.castTo(u16x4).join8(v3.castTo(u16x4)).castTo(u8x8)
+                unsafe { w0.join16(w1).storePtr(dstPtr.add(out)) }
+                i = i +% 16
+                out = out +% 16
+                continue
+            }
+
+            if ((v0 -% off80_32) | (v1 -% off80_32)).reduceMax() < 0x780u32 && out +% 16 <= dstLen {
+                v16 := v0.castTo(u16x4).join8(v1.castTo(u16x4))
+                lead := (v16 >>% u16x8.splat(6u16)).castTo(u8x8) | tagC0
+                cont := (v16.castTo(u8x8) & mask3F) | tag80
+                unsafe { lead.interleave(cont).storePtr(dstPtr.add(out)) }
+                i = i +% 8
+                out = out +% 16
+                continue
+            }
+
+            if (v0 | v1).reduceMax() <= 0xFFFFu32 && out +% 28 <= dstLen {
+                v16 := v0.castTo(u16x4).join8(v1.castTo(u16x4))
+                if v16.reduceMin() >= 0x800u16 && ((v16 & surrMask) .!= surrTag).all() {
+                    b0 := (v16 >>% u16x8.splat(12u16)).castTo(u8x8) | tagE0
+                    b1 := ((v16 >>% u16x8.splat(6u16)).castTo(u8x8) & mask3F) | tag80
+                    b2 := (v16.castTo(u8x8) & mask3F) | tag80
+                    b01 := b0.interleave(b1)
+                    w0 := b01.lo8().join16(b2).swizzle(pack3Lo)
+                    w1 := b01.hi8().join16(b2).swizzle(pack3Hi)
+                    unsafe {
+                        w0.storePtr(dstPtr.add(out))
+                        w1.storePtr(dstPtr.add(out +% 12))
+                    }
+                    i = i +% 8
+                    out = out +% 24
+                    continue
+                }
+            }
+
+            // Mixed / 4-byte block: drain 8 UTF-32 code points before re-probing SIMD.
+            blockEnd := i +% 8
+            while i < blockEnd {
+                c := unsafe { srcPtr.add(i).read() }
+                if c < 0x80u32 {
+                    assert(out < dstLen, "str.decodeUtf32 destination buffer too small")
+                    unsafe { dstPtr.add(out).write(c.wrapTo(u8)) }
+                    i = i +% 1
+                    out = out +% 1
+                } else if c < 0x800u32 {
+                    assert(out +% 2 <= dstLen, "str.decodeUtf32 destination buffer too small")
+                    unsafe {
+                        dstPtr.add(out).write((0xC0u32 | (c >>% 6u32)).wrapTo(u8))
+                        dstPtr.add(out +% 1).write((0x80u32 | (c & 0x3Fu32)).wrapTo(u8))
+                    }
+                    i = i +% 1
+                    out = out +% 2
+                } else if c <= 0xFFFFu32 {
+                    if (c & 0xFFFF_F800u32) == 0xD800u32 {
+                        return .err(.{ validUpTo = i, errorLen = .some(1) })
+                    }
+                    assert(out +% 3 <= dstLen, "str.decodeUtf32 destination buffer too small")
+                    unsafe {
+                        dstPtr.add(out).write((0xE0u32 | (c >>% 12u32)).wrapTo(u8))
+                        dstPtr.add(out +% 1).write((0x80u32 | ((c >>% 6u32) & 0x3Fu32)).wrapTo(u8))
+                        dstPtr.add(out +% 2).write((0x80u32 | (c & 0x3Fu32)).wrapTo(u8))
+                    }
+                    i = i +% 1
+                    out = out +% 3
+                } else if c <= 0x10FFFFu32 {
+                    assert(out +% 4 <= dstLen, "str.decodeUtf32 destination buffer too small")
+                    unsafe {
+                        dstPtr.add(out).write((0xF0u32 | (c >>% 18u32)).wrapTo(u8))
+                        dstPtr.add(out +% 1).write((0x80u32 | ((c >>% 12u32) & 0x3Fu32)).wrapTo(u8))
+                        dstPtr.add(out +% 2).write((0x80u32 | ((c >>% 6u32) & 0x3Fu32)).wrapTo(u8))
+                        dstPtr.add(out +% 3).write((0x80u32 | (c & 0x3Fu32)).wrapTo(u8))
+                    }
+                    i = i +% 1
+                    out = out +% 4
+                } else {
+                    return .err(.{ validUpTo = i, errorLen = .some(1) })
+                }
+            }
+        }
+
+        while i < n {
+            c := unsafe { srcPtr.add(i).read() }
+            if c < 0x80u32 {
+                assert(out < dstLen, "str.decodeUtf32 destination buffer too small")
+                unsafe { dstPtr.add(out).write(c.wrapTo(u8)) }
+                i = i +% 1
+                out = out +% 1
+            } else if c < 0x800u32 {
+                assert(out +% 2 <= dstLen, "str.decodeUtf32 destination buffer too small")
+                unsafe {
+                    dstPtr.add(out).write((0xC0u32 | (c >>% 6u32)).wrapTo(u8))
+                    dstPtr.add(out +% 1).write((0x80u32 | (c & 0x3Fu32)).wrapTo(u8))
+                }
+                i = i +% 1
+                out = out +% 2
+            } else if c <= 0xFFFFu32 {
+                if (c & 0xFFFF_F800u32) == 0xD800u32 {
+                    return .err(.{ validUpTo = i, errorLen = .some(1) })
+                }
+                assert(out +% 3 <= dstLen, "str.decodeUtf32 destination buffer too small")
+                unsafe {
+                    dstPtr.add(out).write((0xE0u32 | (c >>% 12u32)).wrapTo(u8))
+                    dstPtr.add(out +% 1).write((0x80u32 | ((c >>% 6u32) & 0x3Fu32)).wrapTo(u8))
+                    dstPtr.add(out +% 2).write((0x80u32 | (c & 0x3Fu32)).wrapTo(u8))
+                }
+                i = i +% 1
+                out = out +% 3
+            } else if c <= 0x10FFFFu32 {
+                assert(out +% 4 <= dstLen, "str.decodeUtf32 destination buffer too small")
+                unsafe {
+                    dstPtr.add(out).write((0xF0u32 | (c >>% 18u32)).wrapTo(u8))
+                    dstPtr.add(out +% 1).write((0x80u32 | ((c >>% 12u32) & 0x3Fu32)).wrapTo(u8))
+                    dstPtr.add(out +% 2).write((0x80u32 | ((c >>% 6u32) & 0x3Fu32)).wrapTo(u8))
+                    dstPtr.add(out +% 3).write((0x80u32 | (c & 0x3Fu32)).wrapTo(u8))
+                }
+                i = i +% 1
+                out = out +% 4
+            } else {
+                return .err(.{ validUpTo = i, errorLen = .some(1) })
+            }
+        }
+        return .ok(out)
+    }
+
+    /// Returns `true` if [`index`] lies on a UTF-8 character boundary (including `0` and `self.len()`).
+    @inline
+    @pure
+    isCharBoundary :: fn(self, index: usize) -> bool {
+        n := self.bytes.len()
+        if index == 0 || index == n {
+            return true
+        }
+        if index > n {
+            return false
+        }
+        return !isContByte(unsafe { self.bytes.getUnchecked(index) })
+    }
+
+    /// Returns a UTF-8 sub-slice spanning byte offsets `start..end`.
+    ///
+    /// Traps if `start > end`, `end > self.len()`, or either bound is not a UTF-8 char boundary.
+    @inline
+    slice :: fn(self, start: usize, end: usize) -> str {
+        assert(start <= end && end <= self.bytes.len(), "str slice range out of bounds")
+        assert(self.isCharBoundary(start) && self.isCharBoundary(end), "str slice index is not a UTF-8 char boundary")
+        return unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(start, end)) }
+    }
+
+    /// Returns a UTF-8 sub-slice spanning byte offsets `start..end` without bounds or boundary checks.
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee `start <= end <= self.len()` and both are UTF-8 char boundaries.
+    @inline
+    @unsafe
+    sliceUnchecked :: fn(self, start: usize, end: usize) -> str = str.fromBytesUnchecked(self.bytes.sliceUnchecked(start, end))
+
+    /// Returns `.some(subslice)` if `start..end` is in bounds and on UTF-8 char boundaries, else `.none`.
+    @inline
+    @pure
+    get :: fn(in self, start: usize, end: usize) -> Option(str) from(self) {
+        if start <= end && end <= self.bytes.len() && self.isCharBoundary(start) && self.isCharBoundary(end) {
+            return .some(unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(start, end)) })
+        }
+        return .none
+    }
+
+    /// Splits this string into two non-overlapping views at byte offset [`mid`].
+    ///
+    /// Traps if `mid > self.len()` or [`mid`] is not a UTF-8 char boundary.
+    @inline
+    splitAt :: fn(self, mid: usize) -> (str, str) {
+        n := self.bytes.len()
+        assert(mid <= n && self.isCharBoundary(mid), "str splitAt index is not a valid UTF-8 char boundary")
+        return (
+            unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(0, mid)) },
+            unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(mid, n)) },
+        )
+    }
+
+    /// Returns `true` if this string begins with [`pat`].
+    @inline
+    @pure
+    startsWith :: fn(self, pat: str) -> bool {
+        m := pat.bytes.len()
+        if m > self.bytes.len() {
+            return false
+        }
+        return mem.eqBytes(unsafe { self.bytes.sliceUnchecked(0, m) }, pat.bytes)
+    }
+
+    /// Returns `true` if this string ends with [`pat`].
+    @inline
+    @pure
+    endsWith :: fn(self, pat: str) -> bool {
+        n := self.bytes.len()
+        m := pat.bytes.len()
+        if m > n {
+            return false
+        }
+        return mem.eqBytes(unsafe { self.bytes.sliceUnchecked(n -% m, n) }, pat.bytes)
+    }
+
+    /// Returns the remainder after removing prefix [`pat`], or `.none` if `self` does not start with [`pat`].
+    @inline
+    @pure
+    stripPrefix :: fn(in self, pat: in str) -> Option(str) from(self) {
+        if self.startsWith(pat) {
+            return .some(unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(pat.bytes.len(), self.bytes.len())) })
+        }
+        return .none
+    }
+
+    /// Returns the remainder after removing suffix [`pat`], or `.none` if `self` does not end with [`pat`].
+    @inline
+    @pure
+    stripSuffix :: fn(in self, pat: in str) -> Option(str) from(self) {
+        if self.endsWith(pat) {
+            return .some(unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(0, self.bytes.len() -% pat.bytes.len())) })
+        }
+        return .none
+    }
+
+    /// Returns `true` if [`pat`] occurs anywhere inside this string.
+    @inline
+    @pure
+    contains :: fn(self, pat: str) -> bool = mem.findBytes(self.bytes, pat.bytes) is .some(_)
+
+    /// Finds the byte offset of the first occurrence of [`pat`] using SIMD subslice probing.
+    @inline
+    @pure
+    find :: fn(self, pat: str) -> Option(usize) = mem.findBytes(self.bytes, pat.bytes)
+
+    /// Finds the byte offset of the last occurrence of [`pat`] using reverse SIMD subslice probing.
+    @inline
+    @pure
+    rfind :: fn(self, pat: str) -> Option(usize) = mem.rfindBytes(self.bytes, pat.bytes)
+
     /// Finds the byte offset of the first occurrence of [`needle`] using scalable SIMD probing.
     @inline
     @pure
@@ -69,6 +1424,251 @@ extend str {
     @inline
     @pure
     countByte :: fn(self, needle: u8) -> usize = mem.countByte(self.bytes, needle)
+
+    /// Returns a view with leading ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\x0C'`, `'\r'`) removed.
+    @pure
+    trimAsciiStart :: fn(self) -> str {
+        bytes := self.bytes
+        n := bytes.len()
+        i := 0usize
+        while i < n && isAsciiWsByte(unsafe { bytes.getUnchecked(i) }) {
+            i = i +% 1
+        }
+        return unsafe { str.fromBytesUnchecked(bytes.sliceUnchecked(i, n)) }
+    }
+
+    /// Returns a view with trailing ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\x0C'`, `'\r'`) removed.
+    @pure
+    trimAsciiEnd :: fn(self) -> str {
+        bytes := self.bytes
+        end := bytes.len()
+        while end > 0 && isAsciiWsByte(unsafe { bytes.getUnchecked(end -% 1) }) {
+            end = end -% 1
+        }
+        return unsafe { str.fromBytesUnchecked(bytes.sliceUnchecked(0, end)) }
+    }
+
+    /// Returns a view with leading and trailing ASCII whitespace removed.
+    @inline
+    @pure
+    trimAscii :: fn(self) -> str = self.trimAsciiStart().trimAsciiEnd()
+
+    /// Returns a view with leading Unicode `White_Space` characters removed.
+    @pure
+    trimStart :: fn(self) -> str {
+        bytes := self.bytes
+        n := bytes.len()
+        i := 0usize
+        while i < n {
+            decoded := unsafe { decodeNextCodePoint(bytes, i) }
+            if !isUnicodeWhitespaceCodePoint(decoded.0) {
+                break
+            }
+            i = decoded.1
+        }
+        return unsafe { str.fromBytesUnchecked(bytes.sliceUnchecked(i, n)) }
+    }
+
+    /// Returns a view with trailing Unicode `White_Space` characters removed.
+    @pure
+    trimEnd :: fn(self) -> str {
+        bytes := self.bytes
+        end := bytes.len()
+        while end > 0 {
+            decoded := unsafe { decodePrevCodePoint(bytes, end) }
+            if !isUnicodeWhitespaceCodePoint(decoded.0) {
+                break
+            }
+            end = decoded.1
+        }
+        return unsafe { str.fromBytesUnchecked(bytes.sliceUnchecked(0, end)) }
+    }
+
+    /// Returns a view with leading and trailing Unicode `White_Space` characters removed.
+    @inline
+    @pure
+    trim :: fn(self) -> str = self.trimStart().trimEnd()
+
+    /// Returns an iterator over the Unicode scalar values ([`char`]) of this string.
+    @inline
+    chars :: fn(self) -> Chars = .{ bytes = self.bytes, pos = 0 }
+
+    /// Returns an iterator over `(byteOffset, char)` pairs of this string.
+    @inline
+    charIndices :: fn(self) -> CharIndices = .{ bytes = self.bytes, pos = 0 }
+
+    /// Returns an iterator over the lines of this string (`\n` and `\r\n` endings stripped).
+    @inline
+    lines :: fn(self) -> Lines = .{ rem = self.bytes }
+
+    /// Returns an iterator over substrings separated by [`pat`].
+    @inline
+    split :: fn(in self, pat: in str) -> Split from(self, pat) = .{
+        rem = self.bytes,
+        pat = pat.bytes,
+        finished = false,
+        emptyStart = false,
+    }
+
+    /// Returns an iterator over non-empty substrings separated by runs of ASCII whitespace.
+    @inline
+    splitAsciiWhitespace :: fn(self) -> SplitAsciiWhitespace = .{ bytes = self.bytes, pos = 0 }
+}
+
+// ---- String Iterators ----
+
+/// Iterator over the Unicode scalar values ([`char`]) of a [`str`].
+Chars :: struct {
+    @private(file) bytes: Slice(u8),
+    @private(file) pos: usize,
+}
+
+extend Chars {
+    /// Returns the remaining unconsumed tail of the string.
+    @inline
+    asStr :: fn(in self) -> str = unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(self.pos, self.bytes.len())) }
+}
+
+extend Chars: Iterator {
+    Item :: char
+
+    @inline
+    next :: fn(inout self) -> Option(char) {
+        if self.pos >= self.bytes.len() {
+            return .none
+        }
+        decoded := unsafe { decodeNextChar(self.bytes, self.pos) }
+        self.pos = decoded.1
+        return .some(decoded.0)
+    }
+}
+
+/// Iterator over `(byteOffset, char)` pairs of a [`str`].
+CharIndices :: struct {
+    @private(file) bytes: Slice(u8),
+    @private(file) pos: usize,
+}
+
+extend CharIndices {
+    /// Returns the remaining unconsumed tail of the string.
+    @inline
+    asStr :: fn(in self) -> str = unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(self.pos, self.bytes.len())) }
+}
+
+extend CharIndices: Iterator {
+    Item :: (usize, char)
+
+    @inline
+    next :: fn(inout self) -> Option((usize, char)) {
+        if self.pos >= self.bytes.len() {
+            return .none
+        }
+        start := self.pos
+        decoded := unsafe { decodeNextChar(self.bytes, start) }
+        self.pos = decoded.1
+        return .some((start, decoded.0))
+    }
+}
+
+/// Iterator over lines of a [`str`], splitting on `\n` and stripping a preceding `\r`.
+Lines :: struct {
+    @private(file) rem: Slice(u8),
+}
+
+extend Lines: Iterator {
+    Item :: str
+
+    @inline
+    next :: fn(inout self) -> Option(str) {
+        n := self.rem.len()
+        if n == 0 {
+            return .none
+        }
+        if mem.findByte(self.rem, 10u8) is .some(nl) {
+            end := if nl > 0 && unsafe { self.rem.getUnchecked(nl -% 1) } == 13u8 {
+                nl -% 1
+            } else {
+                nl
+            }
+            line := unsafe { str.fromBytesUnchecked(self.rem.sliceUnchecked(0, end)) }
+            self.rem = unsafe { self.rem.sliceUnchecked(nl +% 1, n) }
+            return .some(line)
+        }
+        line := unsafe { str.fromBytesUnchecked(self.rem) }
+        self.rem = Slice(u8).empty()
+        return .some(line)
+    }
+}
+
+/// Iterator over substrings of a [`str`] separated by a delimiter string.
+Split :: struct {
+    @private(file) rem: Slice(u8),
+    @private(file) pat: Slice(u8),
+    @private(file) finished: bool,
+    @private(file) emptyStart: bool,
+}
+
+extend Split: Iterator {
+    Item :: str
+
+    @inline
+    next :: fn(inout self) -> Option(str) {
+        if self.finished {
+            return .none
+        }
+        m := self.pat.len()
+        if m == 0 {
+            if !self.emptyStart {
+                self.emptyStart = true
+                return .some("")
+            }
+            n := self.rem.len()
+            if n == 0 {
+                self.finished = true
+                return .some("")
+            }
+            step := utf8LeadLen(unsafe { self.rem.getUnchecked(0) })
+            part := unsafe { str.fromBytesUnchecked(self.rem.sliceUnchecked(0, step)) }
+            self.rem = unsafe { self.rem.sliceUnchecked(step, n) }
+            return .some(part)
+        }
+        if mem.findBytes(self.rem, self.pat) is .some(idx) {
+            part := unsafe { str.fromBytesUnchecked(self.rem.sliceUnchecked(0, idx)) }
+            self.rem = unsafe { self.rem.sliceUnchecked(idx +% m, self.rem.len()) }
+            return .some(part)
+        }
+        self.finished = true
+        return .some(unsafe { str.fromBytesUnchecked(self.rem) })
+    }
+}
+
+/// Iterator over non-empty substrings separated by runs of ASCII whitespace.
+SplitAsciiWhitespace :: struct {
+    @private(file) bytes: Slice(u8),
+    @private(file) pos: usize,
+}
+
+extend SplitAsciiWhitespace: Iterator {
+    Item :: str
+
+    @inline
+    next :: fn(inout self) -> Option(str) {
+        n := self.bytes.len()
+        i := self.pos
+        while i < n && isAsciiWsByte(unsafe { self.bytes.getUnchecked(i) }) {
+            i = i +% 1
+        }
+        if i >= n {
+            self.pos = n
+            return .none
+        }
+        start := i
+        while i < n && !isAsciiWsByte(unsafe { self.bytes.getUnchecked(i) }) {
+            i = i +% 1
+        }
+        self.pos = i
+        return .some(unsafe { str.fromBytesUnchecked(self.bytes.sliceUnchecked(start, i)) })
+    }
 }
 
 /// Structural UTF-8 byte equality for [`str`] (`==` and `!=` come from [`core.cmp`]).
@@ -99,6 +1699,14 @@ extend str: FromStringLiteral {
     /// Wraps literal [`bytes`] as a [`str`].
     @inline
     fromString :: fn(bytes: Slice(u8)) -> Self = .{ bytes }
+}
+
+/// Fallible UTF-8 conversion from a raw byte slice (`bytes.tryInto(str)`).
+extend str: TryFrom(Slice(u8)) {
+    Error :: Utf8Error
+
+    @inline
+    tryFrom :: fn(value: move Slice(u8)) -> Result(str, Utf8Error) = str.fromUtf8(value)
 }
 
 /// Default type of an unconstrained string literal (`s := "abc"`).

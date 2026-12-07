@@ -834,6 +834,32 @@ func.func @multi(%a: i64, %b: index, %m: memref<4xf32>, %v: vector<4xf32>) -> i6
     let vitems = completion_items(vc);
     assert!(vitems.iter().any(|i| i.label == "minnumf"));
 
+    // `VectorDialect` hover, completion, and signature help cover `vector.swizzle`.
+    let swz_src = "\
+func.func @swz(%t: vector<16xi8>, %i: vector<16xi8>) -> vector<16xi8> {
+  %r = vector.swizzle %t, %i : vector<16xi8>
+  func.return %r : vector<16xi8>
+}
+";
+    let swz_analysis = Analysis::analyze(test_uri("swz.dil"), swz_src, AnalysisConfig::default());
+    let swz_pos = find_pos(swz_src, "vector.swizzle");
+    let sh = handlers::hover::handle(&swz_analysis, Position::new(swz_pos.line, swz_pos.character + 2))
+        .expect("hover on vector.swizzle");
+    let HoverContents::Markup(sm) = sh.contents else { panic!("markup") };
+    assert!(sm.value.contains("Dynamic table lookup"), "got: {}", sm.value);
+    let vdot = handlers::completion::handle(
+        &swz_analysis,
+        &ws,
+        Position::new(swz_pos.line, swz_pos.character + "vector.".len() as u32),
+    )
+    .expect("vector. completion");
+    assert!(completion_items(vdot).iter().any(|i| i.label == "vector.swizzle"));
+    let swz_arg2 = find_pos(swz_src, "%i : vector<16xi8>");
+    let sig = handlers::signature_help::handle(&swz_analysis, swz_arg2)
+        .expect("signature help for vector.swizzle");
+    assert_eq!(sig.active_parameter, Some(1));
+    assert!(sig.signatures[0].label.contains("vector.swizzle"));
+
     // `struct.` dot completion resolves `AggregateDialect` via match rules.
     let sdot = handlers::completion::handle(
         &analysis,

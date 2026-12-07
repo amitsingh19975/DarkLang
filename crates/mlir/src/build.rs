@@ -736,6 +736,9 @@ fn build_impl_data<'c>(
         return Err(errors.join("\n"));
     }
     if !module.as_operation().verify() {
+        if std::env::var_os("DARK_DUMP_MLIR").is_some() {
+            eprintln!("{}", module.as_operation());
+        }
         return Err("MLIR rejected the module it was built (see its diagnostics)".into());
     }
     if let Some(out) = data_out {
@@ -1489,7 +1492,11 @@ impl<'c, 'm> Builder<'c, 'm> {
     // ── attributes ──────────────────────────────────────────────────────────────────────────────────────────────
     fn int_of(&self, value: &AttrValue) -> Option<i64> {
         match value {
-            AttrValue::Int(id, _) => self.ours.get_int(*id).and_then(|n| i64::try_from(n).ok()),
+            AttrValue::Int(id, _) => self.ours.get_int(*id).and_then(|n| {
+                i64::try_from(n)
+                    .ok()
+                    .or_else(|| u64::try_from(n).ok().map(|u| u as i64))
+            }),
             AttrValue::Typed { value, .. } => {
                 self.dil.get_attr(*value).and_then(|v| self.int_of(v))
             }
