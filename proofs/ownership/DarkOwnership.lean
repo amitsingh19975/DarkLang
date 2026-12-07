@@ -7,6 +7,8 @@ import DarkOwnership.Soundness
 import DarkOwnership.Drops
 import DarkOwnership.Calls
 import DarkOwnership.Aggregates
+import DarkOwnership.Loops
+import DarkOwnership.ArraySlots
 
 /-!
 # Dark DIL Ownership System — Formal Soundness Proof in Lean 4

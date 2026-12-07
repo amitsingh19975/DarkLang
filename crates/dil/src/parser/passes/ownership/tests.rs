@@ -3078,3 +3078,76 @@ fn putting_an_exclusive_buffer_into_two_struct_fields_is_rejected() {
     );
 }
 
+#[test]
+fn dynamic_index_load_cannot_double_take_or_load_maybe_empty_array_slot() {
+    // Loading at a runtime index when only `[0]` was stored may hit an empty slot (`E179`)
+    // and must not permit taking `{own}` twice (which would double-free `%b`).
+    fails(
+        "func.func @dyn_array_double_free(%i: index) {\n \
+         %c0 = arith.constant 0 : index\n \
+         %arr = memref.alloc() : memref<4xmemref<4xi32>>\n \
+         %b = memref.alloc() : memref<4xi32>\n \
+         memref.store %b, %arr[%c0] : memref<4xmemref<4xi32>>\n \
+         %x1 = memref.load %arr[%i] {own} : memref<4xmemref<4xi32>>\n \
+         %x2 = memref.load %arr[%i] {own} : memref<4xmemref<4xi32>>\n \
+         memref.dealloc %x1 : memref<4xi32>\n \
+         memref.dealloc %x2 : memref<4xi32>\n \
+         %rest = memref.load %arr[%c0] {own} : memref<4xmemref<4xi32>>\n \
+         memref.dealloc %rest : memref<4xi32>\n \
+         memref.dealloc %arr : memref<4xmemref<4xi32>>\n \
+         func.return\n}",
+        "E179",
+    );
+    // Storing at a dynamic index then overwriting an already-materialized constant index is `E175`.
+    fails(
+        "func.func @dyn_then_const_overwrite(%i: index) -> memref<4xmemref<4xi32>> attributes {res_attrs = [{own}]} {\n \
+         %c0 = arith.constant 0 : index\n \
+         %arr = memref.alloc() : memref<4xmemref<4xi32>>\n \
+         %a = memref.alloc() : memref<4xi32>\n \
+         memref.store %a, %arr[%c0] : memref<4xmemref<4xi32>>\n \
+         %a2 = memref.load %arr[%c0] {own} : memref<4xmemref<4xi32>>\n \
+         memref.dealloc %a2 : memref<4xi32>\n \
+         %b = memref.alloc() : memref<4xi32>\n \
+         memref.store %b, %arr[%i] : memref<4xmemref<4xi32>>\n \
+         %c = memref.alloc() : memref<4xi32>\n \
+         memref.store %c, %arr[%c0] : memref<4xmemref<4xi32>>\n \
+         func.return %arr : memref<4xmemref<4xi32>>\n}",
+        "E175",
+    );
+}
+
+#[test]
+fn cfg_back_edge_reallocating_live_owner_is_rejected_and_freed_loop_is_accepted() {
+    // Re-executing `memref.alloc` on a CFG back-edge without freeing the previous iteration's buffer leaks (`E169`).
+    fails(
+        "func.func @cf_loop_leak(%n: i32) {\n \
+         %c0 = arith.constant 0 : i32\n \
+         %c1 = arith.constant 1 : i32\n \
+         cf.br ^loop(%c0 : i32)\n\
+         ^loop(%i: i32):\n \
+         %x = memref.alloc() : memref<4xi32>\n \
+         %next = arith.addi %i, %c1 : i32\n \
+         %more = arith.cmpi slt, %next, %n : i32\n \
+         cf.cond_br %more, ^loop(%next : i32), ^exit\n\
+         ^exit:\n \
+         memref.dealloc %x : memref<4xi32>\n \
+         func.return\n}",
+        "E169",
+    );
+    // Freeing `%x` inside each iteration before looping back is accepted.
+    ok(
+        "func.func @cf_loop_ok(%n: i32) {\n \
+         %c0 = arith.constant 0 : i32\n \
+         %c1 = arith.constant 1 : i32\n \
+         cf.br ^loop(%c0 : i32)\n\
+         ^loop(%i: i32):\n \
+         %x = memref.alloc() : memref<4xi32>\n \
+         memref.dealloc %x : memref<4xi32>\n \
+         %next = arith.addi %i, %c1 : i32\n \
+         %more = arith.cmpi slt, %next, %n : i32\n \
+         cf.cond_br %more, ^loop(%next : i32), ^exit\n\
+         ^exit:\n \
+         func.return\n}",
+    );
+}
+

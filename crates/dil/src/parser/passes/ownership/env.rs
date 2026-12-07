@@ -442,10 +442,42 @@ impl Env<'_, '_> {
         }
         for &(r, _) in &data.results {
             if self.kinds.get(&r) == Some(&Kind::Owned) {
+                if c.leaks && st.live.contains(&r) {
+                    out.push(self.with_origin(
+                        r,
+                        report(rep::Kind::OwnershipLeak { value: r }, PassLoc::Op(op)),
+                    ));
+                }
+                st.moved.remove(&r);
+                if name != "struct.insert" {
+                    st.taken.retain(|k, _| k.0 != r);
+                }
                 st.live.insert(r);
             }
-            // memory that can hold buffers is allocated holding none
+            // memory that can hold buffers is allocated holding none; re-executing an allocation
+            // on a CFG back-edge while one of its slots still owns a buffer leaks that buffer
             if matches!(name, "memref.alloc" | "memref.alloca") {
+                if c.leaks && !st.opaque.contains(&r) {
+                    let mut full: Vec<String> = st
+                        .slots
+                        .keys()
+                        .filter(|k| k.0 == r)
+                        .map(|k| k.1.clone())
+                        .collect();
+                    full.sort();
+                    for key in full {
+                        let kind = rep::Kind::SlotStillOwns {
+                            value: r,
+                            place: place_text(&key),
+                            how: "allocated again",
+                        };
+                        out.push(self.with_origin(r, report(kind, PassLoc::Op(op))));
+                    }
+                }
+                st.slots.retain(|k, _| k.0 != r);
+                st.maybe_empty.retain(|k| k.0 != r);
+                st.viewed.retain(|k| k.0 != r);
+                st.opaque.remove(&r);
                 if let Some((root, keys)) = c.container_keys(r) {
                     for key in keys {
                         st.maybe_empty.insert((root, key));
@@ -1115,18 +1147,31 @@ impl Env<'_, '_> {
                     ),
                 ));
             }
-            for p in owned {
-                st.slots
-                    .insert((slot.root, join(&base, &p)), stored.clone());
+            if owned.is_empty() {
+                for p in &leaves {
+                    st.viewed.insert((slot.root, join(&base, p)));
+                }
+            } else {
+                for p in owned {
+                    st.slots
+                        .insert((slot.root, join(&base, &p)), stored.clone());
+                }
             }
             return;
         }
         self.materialize(&slot, &leaves, st);
-        if let Some(key) = leaves
-            .iter()
-            .map(|p| join(&base, p))
-            .find(|k| st.slots.contains_key(&(slot.root, k.clone())))
-        {
+        let summary = slot.summary();
+        if let Some(key) = leaves.iter().find_map(|p| {
+            let k = join(&base, p);
+            let s = join(&summary, p);
+            if st.slots.contains_key(&(slot.root, k.clone()))
+                || (slot.element() && st.slots.contains_key(&(slot.root, s)))
+            {
+                Some(k)
+            } else {
+                None
+            }
+        }) {
             let field = if key.is_empty() {
                 "slot".to_owned()
             } else {
@@ -1197,19 +1242,31 @@ impl Env<'_, '_> {
             .map(|p| join(&base, p))
             .collect();
         if slot.dynamic() {
-            // any element: only an array nothing was ever stored in is surely empty
-            let nothing_stored = !st.slots.keys().any(|k| k.0 == slot.root);
-            if nothing_stored
-                && keys
-                    .iter()
-                    .any(|k| st.maybe_empty.contains(&(slot.root, k.clone())))
-            {
+            // any element: if any element of the array may be empty, a runtime index may hit it
+            if st.maybe_empty.iter().any(|k| k.0 == slot.root) {
+                let certain = !st.slots.keys().any(|k| k.0 == slot.root)
+                    && !st.viewed.iter().any(|k| k.0 == slot.root);
                 let kind = rep::Kind::EmptySlot {
                     value: slot.root,
                     place: place_text(&base),
-                    certain: true,
+                    certain,
                 };
                 out.push(self.with_origin(slot.root, report(kind, loc)));
+            }
+            if mode == Mode::Own {
+                if st.viewed.iter().any(|k| k.0 == slot.root) {
+                    let wrong = rep::Kind::ConsumeBorrowed {
+                        value: slot.root,
+                        mode: "view",
+                        action: rep::Action::Take {
+                            field: place_text(&base),
+                        },
+                    };
+                    out.push(self.with_origin(slot.root, report(wrong, loc)));
+                }
+                for key in keys {
+                    st.maybe_empty.insert((slot.root, key));
+                }
             }
             return;
         }

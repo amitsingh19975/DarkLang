@@ -17,6 +17,8 @@ Kernel-verified Lean 4 (`v4.36.0`) formalization and mathematical soundness proo
 | `DarkOwnership/Drops.lean` | `parser/passes/ownership/drops.rs` | **`join_maybe_moved_not_surelyOwned`**, **`insert_drop_sound`**, plus verified strided-window & end-to-end program examples (`evenOddSplitProg_sound`) |
 | `DarkOwnership/Calls.lean` | `parser/passes/ownership/env.rs` (`call_regions`, `AliasInCall`) | **`call_safety`**, **`callee_entry_contracts`**, **`simpleCall_soundness`** (pairwise argument non-aliasing `E166`/`noalias`, `region`/`holds` contracts `E183`, interprocedural entry consistency, post-call preservation) |
 | `DarkOwnership/Aggregates.lean` | `parser/passes/ownership/{env,leaves}.rs` (`struct.*`) | **`distinct_field_extracts_disjoint`**, **`structMake_sound`**, **`structExtractOwn_sound`**, **`structInsert_sound`**, **`structUnpack_sound`**, **`structEscape_sound`** (per-field partial moves `E163`, `settle`, overwrite protection `E175`, aggregate non-aliasing `E182`, local/stack escape `E173`/`E177`) |
+| `DarkOwnership/Loops.lean` | `parser/passes/ownership/env.rs` (`run_cfg`, `region_op`) | **`consistent_mono`**, **`join_le_left`**, **`join_le_right`**, **`loop_soundness`**, **`loop_iteration_safe`**, **`cfg_soundness`**, **`cfg_return_soundness`** (arbitrary loop iteration counts `n : Nat`, general CFG traces with back-edges) |
+| `DarkOwnership/ArraySlots.lean` | `parser/passes/ownership/env.rs` (`materialize`, `store_effects`, `load_effects`) | **`arrStoreConst_sound`**, **`arrStoreDyn_sound`**, **`arrLoadConst_sound`**, **`arrLoadDyn_sound`**, **`arrDealloc_sound`**, **`viewOutlives_sound`** (array slots, `[*]` summary, dynamic double-free protection, `E175`/`E179`/`E180`/`E181`) |
 
 ## Build & Verify
 
