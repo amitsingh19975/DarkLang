@@ -146,7 +146,7 @@ extend char: PartialEq, Eq {
     eq :: fn(in self, other: in Self) -> bool = self.raw.get() == other.raw.get()
 }
 
-/// Ordering for [`char`] by Unicode scalar value.
+/// Ordering for [`char`] by Unicode scalar value (`<`, `<=`, `>`, `>=` come from [`core.cmp`]).
 extend char: PartialOrd {
     @inline
     partialCmp :: fn(in self, other: in Self) -> Option(Ordering) {
@@ -156,6 +156,18 @@ extend char: PartialOrd {
         if a > b { return .some(.greater) }
         return .some(.equal)
     }
+
+    @inline(.always)
+    lt :: fn(in self, other: in Self) -> bool = self.raw.get() < other.raw.get()
+
+    @inline(.always)
+    le :: fn(in self, other: in Self) -> bool = self.raw.get() <= other.raw.get()
+
+    @inline(.always)
+    gt :: fn(in self, other: in Self) -> bool = self.raw.get() > other.raw.get()
+
+    @inline(.always)
+    ge :: fn(in self, other: in Self) -> bool = self.raw.get() >= other.raw.get()
 }
 
 /// Lossless widening from [`char`] to its [`u32`] Unicode scalar code point.
@@ -163,22 +175,6 @@ extend u32: From(char) {
     @inline(.always)
     from :: fn(c: char) -> u32 = c.toU32()
 }
-
-/// Scalar less-than (`a < b`) for [`char`].
-@inline(.always)
-< :: fn.op(a: char, b: char) -> bool = a.toU32() < b.toU32()
-
-/// Scalar less-than-or-equal (`a <= b`) for [`char`].
-@inline(.always)
-<= :: fn.op(a: char, b: char) -> bool = a.toU32() <= b.toU32()
-
-/// Scalar greater-than (`a > b`) for [`char`].
-@inline(.always)
-> :: fn.op(a: char, b: char) -> bool = a.toU32() > b.toU32()
-
-/// Scalar greater-than-or-equal (`a >= b`) for [`char`].
-@inline(.always)
->= :: fn.op(a: char, b: char) -> bool = a.toU32() >= b.toU32()
 
 /// Default type of an unconstrained character literal (`c := 'a'`).
 @doc(hidden)

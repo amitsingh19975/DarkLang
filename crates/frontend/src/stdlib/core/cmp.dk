@@ -72,3 +72,19 @@ PartialOrd :: trait($Rhs: type = Self): PartialEq(Rhs) {
         }
     }
 }
+
+/// Less-than operator (`a < b`) dispatching to [`PartialOrd.lt`].
+@inline(.always)
+< :: fn.op(a: in $T where PartialOrd(T), b: in T) -> bool = a.lt(b)
+
+/// Less-than-or-equal operator (`a <= b`) dispatching to [`PartialOrd.le`].
+@inline(.always)
+<= :: fn.op(a: in $T where PartialOrd(T), b: in T) -> bool = a.le(b)
+
+/// Greater-than operator (`a > b`) dispatching to [`PartialOrd.gt`].
+@inline(.always)
+> :: fn.op(a: in $T where PartialOrd(T), b: in T) -> bool = a.gt(b)
+
+/// Greater-than-or-equal operator (`a >= b`) dispatching to [`PartialOrd.ge`].
+@inline(.always)
+>= :: fn.op(a: in $T where PartialOrd(T), b: in T) -> bool = a.ge(b)
