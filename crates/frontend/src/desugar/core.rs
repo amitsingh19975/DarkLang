@@ -85,6 +85,61 @@ pub struct CtInterpData {
     pub args: Box<[(CoreId, TypeId)]>,
 }
 
+/// Optimization and execution hints extracted from a loop's `with .{ ... }` options struct.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LoopHints {
+    pub unroll: Option<u32>,
+    pub vectorize: Option<u32>,
+    pub deterministic: bool,
+    pub gpu: bool,
+}
+
+impl LoopHints {
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.unroll.is_none() && self.vectorize.is_none() && !self.deterministic && !self.gpu
+    }
+}
+
+/// Associative reduction combiner for `for.reduce { target op= expr }` inside `for.parallel`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReduceOp {
+    Add,
+    Mul,
+    BitAnd,
+    BitOr,
+    BitXor,
+}
+
+/// One counted axis of a `for.parallel` loop.
+#[derive(Clone, Debug)]
+pub struct ParallelAxis {
+    pub var: LocalId,
+    pub start: CoreId,
+    pub end: CoreId,
+    pub step: i128,
+    pub inclusive: bool,
+}
+
+/// One reduced outer variable inside a `for.parallel` loop.
+#[derive(Clone, Debug)]
+pub struct ParallelReduction {
+    pub target: LocalId,
+    pub ty: TypeId,
+    pub op: ReduceOp,
+    pub contrib_local: LocalId,
+}
+
+/// Desugared `for.parallel` loop with optional reductions, thread-private body locals, and hints.
+#[derive(Clone, Debug)]
+pub struct ParallelLoop {
+    pub axes: Box<[ParallelAxis]>,
+    pub reductions: Box<[ParallelReduction]>,
+    pub body_locals: Box<[LocalId]>,
+    pub body: CoreId,
+    pub hints: LoopHints,
+}
+
 /// A function's core body.
 pub struct Body {
     pub file: FileId,
@@ -106,11 +161,19 @@ pub struct Body {
     pub ct_interps: Vec<CtInterpData>,
     /// Local compile-time constants declared in this body: `(name, value_node, ty)`.
     pub local_consts: Box<[(IdentifierId, NodeId, TypeId)]>,
+    /// Sparse loop optimization hints (`with .{ unroll = ..., vectorize = ... }`) keyed by `CoreId`.
+    pub loop_hints: Box<[(CoreId, LoopHints)]>,
     /// The body: a `Block` that returns with `Return`, or a `Return` of the value (an expression body, a computed one).
     pub root: CoreId,
 }
 
 impl Body {
+    /// Returns the loop hints attached to `id`, if any.
+    #[inline]
+    pub fn loop_hint(&self, id: CoreId) -> Option<LoopHints> {
+        self.loop_hints.iter().find(|&&(k, _)| k == id).map(|&(_, h)| h)
+    }
+
     /// Returns the expansion-file range for `id` if it was emitted from a `Code` expansion.
     #[inline]
     pub fn exp_loc(&self, id: CoreId) -> Option<ExpansionRange> {
@@ -372,6 +435,8 @@ pub enum Kind {
     While { id: LoopId, cond: Option<CoreId>, body: CoreId, exits: bool },
     /// `for v in start..end` (`..=`: `inclusive`), counting by `step`: the bounds are read once, before the loop.
     Counted { id: LoopId, var: LocalId, start: CoreId, end: CoreId, step: i128, inclusive: bool, body: CoreId, exits: bool },
+    /// `for.parallel` loop lowered to `scf.parallel` + optional `scf.reduce`.
+    Parallel(Box<ParallelLoop>),
     Break { to: LoopId, value: Option<CoreId> },
     Continue(LoopId),
     /// `builtin.assert(cond, msg, loc = ..., labels = [...])` — traps when `cond` is false (`cf.assert`).

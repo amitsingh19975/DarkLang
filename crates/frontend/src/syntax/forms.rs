@@ -142,8 +142,14 @@ pub enum BuiltinForm {
     IrTypeBind,
     /// `#if`: an `if` whose condition is known at compile time; only the arm it picks is checked and lowered.
     CtIf,
-    /// `#match`, `#for`: chosen or unrolled at compile time.
-    CompileTime,
+    /// `#match`: a `match` evaluated at compile time; only the matching arm is checked and lowered.
+    CtMatch,
+    /// `#for`: a loop unrolled at compile time over a compile-time array, tuple, bytes, or range.
+    CtFor,
+    /// `for.parallel`: a data-parallel loop lowered to `scf.parallel` / `scf.reduce`.
+    ForParallel,
+    /// `for.reduce`: a reduction block inside `for.parallel`.
+    ForReduce,
     Other,
 }
 
@@ -162,7 +168,10 @@ impl BuiltinForm {
             "irBind" => BuiltinForm::IrBind,
             "irTypeBind" => BuiltinForm::IrTypeBind,
             "ctIf" => BuiltinForm::CtIf,
-            "ctMatch" | "ctFor" => BuiltinForm::CompileTime,
+            "ctMatch" => BuiltinForm::CtMatch,
+            "ctFor" => BuiltinForm::CtFor,
+            "forParallel" => BuiltinForm::ForParallel,
+            "forReduce" => BuiltinForm::ForReduce,
             _ => BuiltinForm::Other,
         }
     }

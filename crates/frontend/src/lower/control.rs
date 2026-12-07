@@ -6,7 +6,7 @@ use smallvec::SmallVec;
 
 use super::{FnCx, Lowerer, Slot};
 use crate::comptime::value::CtValue;
-use crate::desugar::core::{Arg, CoreId, Kind, LocalId, LoopId};
+use crate::desugar::core::{Arg, CoreId, Kind, LocalId, LoopHints, LoopId, ParallelLoop, ReduceOp};
 use crate::ids::TypeId;
 use crate::syntax::NodeId;
 use crate::types::ty::Type;
@@ -445,6 +445,269 @@ impl<'a> FnCx<'a> {
         }
         (self.single_block, self.top, self.affine_preheader) = saved;
         failed.map_or(Ok(None), Err)
+    }
+
+    /// Stamps compile-time loop hint attributes (`dark.unroll`, `dark.vectorize`, `dark.deterministic`,
+    /// `dark.device`) onto the most recently emitted loop op.
+    pub(super) fn stamp_loop_hints(&self, b: &mut Builder, hints: LoopHints) {
+        if let Some(u) = hints.unroll {
+            b.set_last_op_attr("dark.unroll", Attr::int(i64::from(u)));
+        }
+        if let Some(v) = hints.vectorize {
+            b.set_last_op_attr("dark.vectorize", Attr::int(i64::from(v)));
+        }
+        if hints.deterministic {
+            b.set_last_op_attr("dark.deterministic", Attr::bool(true));
+        }
+        if hints.gpu {
+            b.set_last_op_attr("dark.device", Attr::str("gpu"));
+        }
+    }
+
+    /// Lowers `for.parallel` with optional `for.reduce` clauses directly to `scf.parallel` + `scf.reduce`,
+    /// allocating thread-private stack slots for all body-local variables inside the parallel region.
+    pub(super) fn parallel_loop(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        pl: &ParallelLoop,
+    ) -> Result<Option<Value>, String> {
+        let index = b.index();
+        let mut lowers: SmallVec<[Value; 4]> = SmallVec::with_capacity(pl.axes.len());
+        let mut uppers: SmallVec<[Value; 4]> = SmallVec::with_capacity(pl.axes.len());
+        let mut steps: SmallVec<[Value; 4]> = SmallVec::with_capacity(pl.axes.len());
+        let mut axis_info: SmallVec<[(LocalId, Ty, bool); 4]> = SmallVec::with_capacity(pl.axes.len());
+
+        for ax in pl.axes.iter() {
+            let var_ty = self.concrete(self.core.local(ax.var).ty);
+            let signed = crate::types::ty::int_base_info(self.s, var_ty).is_some_and(|(_, _, s)| s);
+            let var_ir = self.ir(lw, at, var_ty)?.ok_or_else(|| self.not_yet(at, "a parallel counter of no run-time value"))?;
+            let step = i64::try_from(ax.step)
+                .ok()
+                .filter(|s| *s > 0)
+                .ok_or_else(|| self.not_yet(at, "a parallel loop counting by other than a positive step"))?;
+            let start = self.bound(lw, b, source, ax.start, signed)?;
+            let mut end = self.bound(lw, b, source, ax.end, signed)?;
+            if ax.inclusive {
+                end = match end {
+                    Bound::Const(v) => Bound::Const(v + 1),
+                    Bound::Value(v) => {
+                        let one = b.const_index(1);
+                        Bound::Value(b.addi(v, one))
+                    }
+                };
+            }
+            lowers.push(self.index_value(b, start));
+            uppers.push(self.index_value(b, end));
+            steps.push(b.const_index(step));
+            axis_info.push((ax.var, var_ir, signed));
+        }
+
+        // Read initial accumulator values from each reduced outer local before entering `scf.parallel`.
+        let mut inits: SmallVec<[Value; 4]> = SmallVec::with_capacity(pl.reductions.len());
+        let mut red_info: SmallVec<[(LocalId, LocalId, ReduceOp, Ty, bool); 4]> =
+            SmallVec::with_capacity(pl.reductions.len());
+        for r in pl.reductions.iter() {
+            let rty = self.concrete(r.ty);
+            let is_float = matches!(self.s.types.get(rty), Type::Float { .. });
+            let ir_ty = self.ir(lw, at, rty)?.ok_or_else(|| self.not_yet(at, "a reduction of no run-time value"))?;
+            let init_val = match self.slots[r.target.0 as usize] {
+                Slot::Mem(m) => b.load(m, &[]),
+                Slot::Ptr(p, t) => b
+                    .op("llvm.load")
+                    .operand(p)
+                    .result(t)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON),
+                Slot::Value(v) => v,
+                Slot::None => return Err(self.not_yet(at, "uninitialized reduction target")),
+            };
+            inits.push(init_val);
+            red_info.push((r.target, r.contrib_local, r.op, ir_ty, is_float));
+        }
+
+        let mut attrs: SmallVec<[(&str, Attr); 4]> = SmallVec::new();
+        if let Some(u) = pl.hints.unroll {
+            attrs.push(("dark.unroll", Attr::int(i64::from(u))));
+        }
+        if let Some(v) = pl.hints.vectorize {
+            attrs.push(("dark.vectorize", Attr::int(i64::from(v))));
+        }
+        if pl.hints.deterministic {
+            attrs.push(("dark.deterministic", Attr::bool(true)));
+        }
+        if pl.hints.gpu {
+            attrs.push(("dark.device", Attr::str("gpu")));
+        }
+
+        let saved_flags = (self.single_block, self.top);
+        (self.single_block, self.top) = (true, false);
+        let mut failed: Option<String> = None;
+
+        // Snapshot outer slots for all body-private locals so we can replace them with fresh
+        // per-iteration allocas inside the `scf.parallel` region (preventing cross-thread data races).
+        let saved_slots: SmallVec<[(LocalId, Slot); 8]> = pl
+            .body_locals
+            .iter()
+            .map(|&l| (l, self.slots[l.0 as usize]))
+            .collect();
+
+        let results = b.parallel_reduce(
+            &lowers,
+            &uppers,
+            &steps,
+            &inits,
+            &attrs,
+            |b, ivs| {
+                // Allocate thread-private slots for body locals inside the parallel body.
+                for &(l, old_slot) in &saved_slots {
+                    self.slots[l.0 as usize] = match old_slot {
+                        Slot::Ptr(_, ty) => {
+                            let one = b.const_int(b.i64(), 1);
+                            let ptr_ty = b.ptr();
+                            let ptr = b
+                                .op("llvm.alloca")
+                                .operand(one)
+                                .attr("elem_type", Attr::ty(ty))
+                                .result(ptr_ty)
+                                .build()
+                                .iter()
+                                .next()
+                                .copied()
+                                .unwrap_or(Value::POISON);
+                            Slot::Ptr(ptr, ty)
+                        }
+                        Slot::Mem(_) => {
+                            let lty = self.concrete(self.core.local(l).ty);
+                            match self.ir(lw, self.core.local(l).at, lty) {
+                                Ok(Some(ty)) => {
+                                    let m = b.memref::<i64>(&[], ty);
+                                    Slot::Mem(b.alloca(m, &[]))
+                                }
+                                _ => Slot::None,
+                            }
+                        }
+                        other => other,
+                    };
+                }
+
+                // Bind induction variables.
+                for (&(var, var_ir, signed), &iv) in axis_info.iter().zip(ivs.iter()) {
+                    let v = if var_ir == index {
+                        iv
+                    } else if signed {
+                        b.index_cast(iv, var_ir)
+                    } else {
+                        b.index_castui(iv, var_ir)
+                    };
+                    self.slots[var.0 as usize] = Slot::Value(v);
+                    self.ivs.insert(var, iv);
+                }
+
+                // Initialize each per-iteration reduction accumulator to its algebraic identity.
+                for &(_, contrib, op, ir_ty, is_float) in &red_info {
+                    let id_val = if is_float {
+                        match op {
+                            ReduceOp::Add => b.const_float(ir_ty, 0.0),
+                            ReduceOp::Mul => b.const_float(ir_ty, 1.0),
+                            _ => b.const_float(ir_ty, 0.0),
+                        }
+                    } else {
+                        match op {
+                            ReduceOp::Add | ReduceOp::BitOr | ReduceOp::BitXor => b.const_int(ir_ty, 0),
+                            ReduceOp::Mul => b.const_int(ir_ty, 1),
+                            ReduceOp::BitAnd => b.const_int(ir_ty, -1),
+                        }
+                    };
+                    match self.slots[contrib.0 as usize] {
+                        Slot::Mem(m) => b.store(id_val, m, &[]),
+                        Slot::Ptr(p, _) => {
+                            b.op("llvm.store").operand(id_val).operand(p).build();
+                        }
+                        _ => self.slots[contrib.0 as usize] = Slot::Value(id_val),
+                    }
+                }
+
+                if let Err(e) = self.lower(lw, b, source, pl.body) {
+                    failed = Some(e);
+                }
+
+                for &(var, _, _) in &axis_info {
+                    self.ivs.remove(&var);
+                }
+
+                // Read per-iteration reduction contributions to pass to `scf.reduce(...)`.
+                let mut contribs = Vec::with_capacity(red_info.len());
+                for &(_, contrib, _, ir_ty, is_float) in &red_info {
+                    let v = match self.slots[contrib.0 as usize] {
+                        Slot::Mem(m) => b.load(m, &[]),
+                        Slot::Ptr(p, t) => b
+                            .op("llvm.load")
+                            .operand(p)
+                            .result(t)
+                            .build()
+                            .iter()
+                            .next()
+                            .copied()
+                            .unwrap_or(Value::POISON),
+                        Slot::Value(v) => v,
+                        Slot::None => {
+                            if is_float {
+                                b.const_float(ir_ty, 0.0)
+                            } else {
+                                b.const_int(ir_ty, 0)
+                            }
+                        }
+                    };
+                    contribs.push(v);
+                }
+                contribs
+            },
+            |rb, idx, lhs, rhs| {
+                let (_, _, op, _, is_float) = red_info[idx];
+                if is_float {
+                    match op {
+                        ReduceOp::Add => rb.addf(lhs, rhs),
+                        ReduceOp::Mul => rb.mulf(lhs, rhs),
+                        _ => rb.addf(lhs, rhs),
+                    }
+                } else {
+                    match op {
+                        ReduceOp::Add => rb.addi(lhs, rhs),
+                        ReduceOp::Mul => rb.muli(lhs, rhs),
+                        ReduceOp::BitAnd => rb.andi(lhs, rhs),
+                        ReduceOp::BitOr => rb.ori(lhs, rhs),
+                        ReduceOp::BitXor => rb.xori(lhs, rhs),
+                    }
+                }
+            },
+        );
+
+        for (l, old_slot) in saved_slots {
+            self.slots[l.0 as usize] = old_slot;
+        }
+        (self.single_block, self.top) = saved_flags;
+
+        if let Some(e) = failed {
+            return Err(e);
+        }
+
+        // Write reduced results back into each outer target local's slot.
+        for (&(target, _, _, _, _), &res_val) in red_info.iter().zip(results.iter()) {
+            match self.slots[target.0 as usize] {
+                Slot::Mem(m) => b.store(res_val, m, &[]),
+                Slot::Ptr(p, _) => {
+                    b.op("llvm.store").operand(res_val).operand(p).build();
+                }
+                _ => self.slots[target.0 as usize] = Slot::Value(res_val),
+            }
+        }
+        Ok(None)
     }
 
     /// True when `id` is a side-effect-free expression depending only on compile-time constants,

@@ -65,8 +65,15 @@ impl<'a> Desugarer<'a> {
             K::PatStruct => {
                 for f in t.nodes(p).skip(1).collect::<SmallVec<[NodeId; 4]>>() {
                     let name = self.ident(t.child(f, 0)).ok_or_else(|| self.not_yet(f, "a field pattern with no name"))?;
-                    let fty = self.field_type(ty, name).ok_or_else(|| self.not_yet(f, "a field pattern of no field"))?;
-                    let v = self.node(Kind::Field { base: value, name }, fty, f);
+                    let path = self
+                        .resolve_field_path(ty, name)
+                        .ok_or_else(|| self.not_yet(f, "a field pattern of no field"))?;
+                    let mut v = value;
+                    let mut fty = ty;
+                    for (step_name, step_ty) in path {
+                        v = self.node(Kind::Field { base: v, name: step_name }, step_ty, f);
+                        fty = step_ty;
+                    }
                     let sub = t.child(f, 1);
                     if t.kind(sub) == K::None {
                         let local = self.local(f, fty);

@@ -38,7 +38,10 @@ impl<'a> FnCx<'a> {
                 self.const_vector(lw, b, n, ir, elem_ty, vals)
             }
             (Type::Mask { lanes: 1, scalable: false }, CtValue::Bool(x)) => Ok(Some(b.const_bool(*x))),
-            (Type::Type, CtValue::Type(t)) => Ok(Some(b.const_int(ir, i64::from(t.value())))),
+            (Type::Type, CtValue::Type(t)) => {
+                let t = self.concrete(*t);
+                Ok(Some(b.const_int(ir, i64::from(t.value()))))
+            }
             (Type::Mask { lanes, scalable: false }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
                 let elem_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
                 self.const_vector(lw, b, n, ir, elem_ty, vals)

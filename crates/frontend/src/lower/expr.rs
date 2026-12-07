@@ -112,6 +112,11 @@ impl<'a> FnCx<'a> {
                 Kind::Counted { var, exits: true, .. } => {
                     need[var.0 as usize] = true;
                 }
+                Kind::Parallel(pl) => {
+                    for r in pl.reductions.iter() {
+                        need[r.target.0 as usize] = true;
+                    }
+                }
                 Kind::MakeDyn { source: DynSource::Place(p), .. } => {
                     if let Root::Local(l) = p.root {
                         need_ptr[l.0 as usize] = true;
@@ -334,6 +339,21 @@ impl<'a> FnCx<'a> {
             }
             Kind::TypeCmp { lhs, rhs, eq } => {
                 if !lw.reuse {
+                    let resolve_ty = |fx: &mut Self, lw: &mut Lowerer, cid: CoreId| -> Result<Option<TypeId>, String> {
+                        match &fx.core.node(cid).kind {
+                            Kind::Const(CtValue::Type(t)) => Ok(Some(fx.concrete(*t))),
+                            Kind::Fold(fn_node) => match fx.fold_value_or_wait(lw, *fn_node) {
+                                Ok(CtValue::Type(t)) => Ok(Some(fx.concrete(t))),
+                                Ok(_) => Ok(None),
+                                Err(e) if !lw.need.is_empty() => Err(e),
+                                Err(_) => Ok(None),
+                            },
+                            _ => Ok(None),
+                        }
+                    };
+                    if let (Some(lt), Some(rt)) = (resolve_ty(self, lw, *lhs)?, resolve_ty(self, lw, *rhs)?) {
+                        return Ok(Some(b.const_bool(if *eq { lt == rt } else { lt != rt })));
+                    }
                     let ty = self.concrete(ty);
                     let v = self.fold_value_or_wait(lw, at)?;
                     return self.constant(lw, b, at, ty, &v);
@@ -1095,20 +1115,29 @@ impl<'a> FnCx<'a> {
             }
             Kind::If { cond, then, otherwise } => self.if_(lw, b, source, at, ty, *cond, *then, *otherwise),
             Kind::While { id: loop_id, cond, body, exits } => {
-                if *exits {
+                let res = if *exits {
                     self.cf_loop(lw, b, source, at, ty, *loop_id, None, *cond, *body)
                 } else {
                     self.scf_while(lw, b, source, *cond, *body)
+                };
+                if let Some(hints) = self.core.loop_hint(id) {
+                    self.stamp_loop_hints(b, hints);
                 }
+                res
             }
             Kind::Counted { id: loop_id, var, start, end, step, inclusive, body, exits } => {
                 let counted = Counted { var: *var, start: *start, end: *end, step: *step, inclusive: *inclusive };
-                if *exits {
+                let res = if *exits {
                     self.cf_loop(lw, b, source, at, ty, *loop_id, Some(counted), None, *body)
                 } else {
                     self.counted(lw, b, source, at, counted, *body)
+                };
+                if let Some(hints) = self.core.loop_hint(id) {
+                    self.stamp_loop_hints(b, hints);
                 }
+                res
             }
+            Kind::Parallel(pl) => self.parallel_loop(lw, b, source, at, pl),
             Kind::Break { to, value } => {
                 let targets = self.loops.get(to).copied().ok_or_else(|| self.not_yet(at, "a jump out of a structured loop"))?;
                 if let (Some(dst_ptr), Some(v_id)) = (targets.dst_ptr, value) {

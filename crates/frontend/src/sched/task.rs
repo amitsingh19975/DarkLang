@@ -733,6 +733,8 @@ impl CheckTask {
                 instance: instance.clone(),
                 walk: &mut walk,
                 quote_splices: None,
+                outer_sides: SmallVec::new(),
+                ct_locals: &[],
             };
             let keys = Walk::resume(&mut c);
             // a computed argument's value, settled: a literal takes its default type

@@ -85,6 +85,9 @@ fn run(
         ct_quotes: Vec::new(),
         ct_interps: Vec::new(),
         local_consts: Vec::new(),
+        loop_hints: Vec::new(),
+        parallel_reduces: SmallVec::new(),
+        in_reduce: false,
         closure_state: None,
         local_of: SmallVec::new(),
         ref_locals: SmallVec::new(),
@@ -115,6 +118,7 @@ fn run(
                 d.node(Kind::Return(Some(v)), s.types.unit(), body_node)
             }
             K::Block => d.block(body_node)?,
+            K::IrBody => d.node(Kind::Unit, s.types.unit(), body_node),
             _ => return Err(d.not_yet(body_node, "a function with no body")),
         }
     };
@@ -130,6 +134,7 @@ fn run(
         ct_quotes: d.ct_quotes,
         ct_interps: d.ct_interps,
         local_consts: d.local_consts.into_boxed_slice(),
+        loop_hints: d.loop_hints.into_boxed_slice(),
         root,
     })
 }
@@ -229,6 +234,12 @@ pub(super) struct Desugarer<'a> {
     pub(super) ct_interps: Vec<core::CtInterpData>,
     /// Local compile-time constants declared in this body: `(name, value_node, ty)`.
     pub(super) local_consts: Vec<(IdentifierId, NodeId, TypeId)>,
+    /// Sparse loop optimization hints recorded for `for`/`while` nodes with `with .{ ... }`.
+    pub(super) loop_hints: Vec<(CoreId, core::LoopHints)>,
+    /// Active `for.parallel` reduction targets: `(target_decl, target_local, contrib_local, op, ty)`.
+    pub(super) parallel_reduces: SmallVec<[(NodeId, LocalId, LocalId, core::ReduceOp, TypeId); 4]>,
+    /// True while desugaring statements directly inside a `for.reduce` block.
+    pub(super) in_reduce: bool,
     /// Active closure capture & parameter context (present only while desugaring a closure body).
     pub(super) closure_state: Option<ClosureState>,
     /// Each declaration `(scope, decl_node)` -> its local (hygienic across quote expansions; inline for zero map allocs).
@@ -346,7 +357,7 @@ impl<'a> Desugarer<'a> {
     #[inline]
     pub(super) fn lookup_local(&self, decl: NodeId) -> Option<LocalId> {
         let scope = self.current_scope;
-        self.local_of.iter().find(|&&(sc, d, _)| sc == scope && d == decl).map(|&(_, _, id)| id)
+        self.local_of.iter().rev().find(|&&(sc, d, _)| sc == scope && d == decl).map(|&(_, _, id)| id)
     }
 
     /// Looks up a closure's own explicit parameter declaration (`|x|` or `fn(x)`) -> `(param_index, ty)`.
@@ -518,6 +529,40 @@ impl<'a> Desugarer<'a> {
                 Ok(self.node(Kind::Const(v.clone()), ty, n))
             }
             ExpandedCode::Quote(q) => self.desugar_checked_quote(n, q),
+            ExpandedCode::Unrolled(arms) => {
+                let is_ct_match = self.tree.builtin_form(n) == Some(crate::syntax::forms::BuiltinForm::CtMatch);
+                let saved_side = self.side;
+                let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::with_capacity(arms.len());
+                let res: Result<CoreId, String> = (|| {
+                    for arm in arms.iter() {
+                        let local_mark = self.local_of.len();
+                        let ref_mark = self.ref_locals.len();
+                        let const_mark = self.local_consts.len();
+                        self.side = &arm.side;
+                        let part = if self.tree.kind(arm.body) == K::Block {
+                            self.block(arm.body)
+                        } else {
+                            self.expr(arm.body)
+                        };
+                        self.side = saved_side;
+                        self.local_of.truncate(local_mark);
+                        self.ref_locals.truncate(ref_mark);
+                        self.local_consts.truncate(const_mark);
+                        stmts.push(part?);
+                    }
+                    if is_ct_match && stmts.len() == 1 {
+                        return Ok(stmts[0]);
+                    }
+                    let unit = self.unit();
+                    if stmts.is_empty() {
+                        return Ok(self.node(Kind::Unit, unit, n));
+                    }
+                    let range = self.push_items(&stmts);
+                    Ok(self.node(Kind::Block { stmts: range, value: None }, unit, n))
+                })();
+                self.side = saved_side;
+                res
+            }
         }
     }
 
@@ -1053,7 +1098,8 @@ impl<'a> Desugarer<'a> {
             }
         };
         fields.reverse();
-        let fields = self.push_fields(&fields);
+        let expanded = self.expand_place_fields(ty, &fields);
+        let fields = self.push_fields(&expanded);
         Ok(Place { root, fields, ty })
     }
 
@@ -1178,7 +1224,8 @@ impl<'a> Desugarer<'a> {
             }
         };
         fields.reverse();
-        let fields = self.push_fields(&fields);
+        let expanded = self.expand_place_fields(ty, &fields);
+        let fields = self.push_fields(&expanded);
         Some(Place { root, fields, ty })
     }
 

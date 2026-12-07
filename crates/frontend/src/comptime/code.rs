@@ -418,9 +418,43 @@ impl<'a> Folder<'a> {
         Ok(BlockFlow::Value(CtValue::Tuple(Box::new([]))))
     }
 
-    fn match_ct_pattern(&mut self, env: &mut Env, pat: NodeId, val: &CtValue) -> Result<bool, Stop> {
+    pub(crate) fn match_ct_pattern(&mut self, env: &mut Env, pat: NodeId, val: &CtValue) -> Result<bool, Stop> {
         let tree = self.tree(env.file);
         let tokens = self.tokens(env.file);
+        // When matching against a compile-time `type` value (`#match T { i32 => ..., Option(i64) => ... }`),
+        // unwrap `PatBind`/`PatValue`/`Paren` and try resolving non-wildcard type expressions before
+        // treating a pattern name as a fresh variable binding.
+        if let CtValue::Type(actual_ty) = val {
+            let mut inner_pat = pat;
+            loop {
+                match tree.kind(inner_pat) {
+                    K::Paren | K::PatValue => inner_pat = tree.child(inner_pat, 0),
+                    K::PatBind if tree.kind(tree.child(inner_pat, 0)) == K::None => {
+                        inner_pat = tree.child(inner_pat, 1);
+                    }
+                    _ => break,
+                }
+            }
+            if matches!(
+                tree.kind(inner_pat),
+                K::Name | K::Call | K::Member | K::Tuple | K::Array | K::FnType
+            ) {
+                let is_wild = tree.kind(inner_pat) == K::Name
+                    && self.ident(env.file, inner_pat).0 == self.s.common.wildcard;
+                if !is_wild {
+                    let saved_problems = self.problems.len();
+                    let saved_diags = self.emitted_diags.len();
+                    match self.fold(env, inner_pat) {
+                        Ok(CtValue::Type(pat_ty)) => return Ok(*actual_ty == pat_ty),
+                        Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                        _ => {
+                            self.problems.truncate(saved_problems);
+                            self.emitted_diags.truncate(saved_diags);
+                        }
+                    }
+                }
+            }
+        }
         match tree.kind(pat) {
             K::Paren => self.match_ct_pattern(env, tree.child(pat, 0), val),
             K::Wildcard | K::Hole => Ok(true),
@@ -439,6 +473,9 @@ impl<'a> Folder<'a> {
                 Ok(true)
             }
             K::PatValue => self.match_ct_pattern(env, tree.child(pat, 0), val),
+            K::Suffixed if tree.kind(tree.child(pat, 0)) == K::Int => {
+                self.match_ct_pattern(env, tree.child(pat, 0), val)
+            }
             K::Str => {
                 let at = tree.token(pat).expect("a string literal");
                 let lit = tokens.get_string_literal(at);
@@ -558,8 +595,121 @@ impl<'a> Folder<'a> {
                     _ => Ok(false),
                 }
             }
+            K::PatStruct => {
+                let CtValue::Record(fields) = val else { return Ok(false) };
+                for f in tree.nodes(pat).skip(1).collect::<SmallVec<[NodeId; 4]>>() {
+                    let (fname, _) = self.ident(env.file, tree.child(f, 0));
+                    let Some((_, fv)) = fields.iter().find(|(k, _)| *k == fname) else {
+                        return Ok(false);
+                    };
+                    let sub = tree.child(f, 1);
+                    if tree.kind(sub) == K::None {
+                        if fname != self.s.common.wildcard {
+                            env.bind(fname, fv.clone());
+                        }
+                    } else if !self.match_ct_pattern(env, sub, fv)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
             _ => Ok(false),
         }
+    }
+
+    /// Evaluates a compile-time `#for` iterable (`a..b`, `a..=b`, array, tuple, bytes, or range record)
+    /// into its concrete element sequence.
+    pub(crate) fn fold_ct_iter(&mut self, env: &Env, iter_node: NodeId) -> Result<Vec<CtValue>, Stop> {
+        const MAX_CT_FOR_ITERS: usize = 4096;
+        let tree = self.tree(env.file);
+        let tokens = self.tokens(env.file);
+        // Direct range literal `lo..hi` / `lo..=hi`
+        if tree.kind(iter_node) == K::Binary
+            && let Some(op_tok) = tree.token(iter_node)
+        {
+            let op_txt = tokens.get_token_text(op_tok);
+            if matches!(op_txt.as_ref(), ".." | "..=") {
+                let inclusive = op_txt.as_ref() == "..=";
+                let lhs = self.fold(env, tree.child(iter_node, 0))?;
+                let rhs = self.fold(env, tree.child(iter_node, 1))?;
+                self.generic_stop(&[lhs.clone(), rhs.clone()])?;
+                if let (CtValue::Int(lo), CtValue::Int(hi)) = (lhs, rhs) {
+                    let end = if inclusive { hi.saturating_add(1) } else { hi };
+                    let count = if end > lo { (end - lo) as usize } else { 0 };
+                    if count > MAX_CT_FOR_ITERS {
+                        return self.bad(env, iter_node, "`#for` range with at most 4096 iterations");
+                    }
+                    return Ok((0..count).map(|k| CtValue::Int(lo + k as i128)).collect());
+                }
+            }
+        }
+        let val = self.fold(env, iter_node)?;
+        self.generic_stop(std::slice::from_ref(&val))?;
+        match val {
+            CtValue::Array(items) | CtValue::Tuple(items) => Ok(items.into_vec()),
+            CtValue::Bytes(bs) => Ok(bs.iter().map(|&b| CtValue::Int(i128::from(b))).collect()),
+            CtValue::Record(fields) => {
+                let start = fields
+                    .iter()
+                    .find(|(k, _)| self.text(*k) == "start")
+                    .and_then(|(_, v)| match v { CtValue::Int(n) => Some(*n), _ => None });
+                let end = fields
+                    .iter()
+                    .find(|(k, _)| self.text(*k) == "end")
+                    .and_then(|(_, v)| match v { CtValue::Int(n) => Some(*n), _ => None });
+                if let (Some(lo), Some(hi)) = (start, end) {
+                    let inclusive = fields
+                        .iter()
+                        .find(|(k, _)| self.text(*k) == "inclusive")
+                        .is_some_and(|(_, v)| matches!(v, CtValue::Bool(true)));
+                    let stop = if inclusive { hi.saturating_add(1) } else { hi };
+                    let count = if stop > lo { (stop - lo) as usize } else { 0 };
+                    if count > MAX_CT_FOR_ITERS {
+                        return self.bad(env, iter_node, "`#for` range with at most 4096 iterations");
+                    }
+                    Ok((0..count).map(|k| CtValue::Int(lo + k as i128)).collect())
+                } else {
+                    self.bad(env, iter_node, "a compile-time array, tuple, bytes, or range in `#for`")
+                }
+            }
+            _ => self.bad(env, iter_node, "a compile-time array, tuple, bytes, or range in `#for`"),
+        }
+    }
+
+    /// Evaluates `#for p in it { body }` at compile time by unrolling `body` for each element.
+    pub(crate) fn fold_ct_for_flow(&mut self, env: &mut Env, n: NodeId) -> Result<BlockFlow, Stop> {
+        let tree = self.tree(env.file);
+        let captures: SmallVec<[NodeId; 2]> = tree.nodes(n).collect();
+        if captures.len() < 2 {
+            return self.fail(env, n, Problem::NeedsVm);
+        }
+        let clauses: SmallVec<[NodeId; 2]> = tree.nodes(captures[0]).collect();
+        if clauses.len() != 1 {
+            return self.fail(env, n, Problem::NeedsVm);
+        }
+        let parts: SmallVec<[NodeId; 2]> = tree.nodes(clauses[0]).collect();
+        if parts.len() < 2 {
+            return self.fail(env, n, Problem::NeedsVm);
+        }
+        let (pat, iter_node, body) = (parts[0], parts[1], captures[1]);
+        let elems = self.fold_ct_iter(env, iter_node)?;
+        for elem in elems {
+            let mark = env.vars.len();
+            let ty_mark = env.var_types.len();
+            let matched = self.match_ct_pattern(env, pat, &elem)?;
+            if matched {
+                let res = self.fold_branch_flow_expected(env, body, None);
+                env.vars.truncate(mark);
+                env.var_types.truncate(ty_mark);
+                if let BlockFlow::Return(v) = res? {
+                    return Ok(BlockFlow::Return(v));
+                }
+            } else {
+                env.vars.truncate(mark);
+                env.var_types.truncate(ty_mark);
+            }
+        }
+        Ok(BlockFlow::Value(CtValue::Tuple(Box::new([]))))
     }
 
     /// Evaluates `if` / `#if` (`else if` / `else`) at compile time, visiting only the selected branch.
@@ -708,11 +858,19 @@ impl<'a> Folder<'a> {
                             }
                         }
                     }
-                    K::Form if matches!(tree.builtin_form(stmt), Some(BuiltinForm::Match)) => {
+                    K::Form if matches!(tree.builtin_form(stmt), Some(BuiltinForm::Match | BuiltinForm::CtMatch)) => {
                         match self.fold_match_flow_expected(env, stmt, tail_expected)? {
                             BlockFlow::Return(v) => return Ok(BlockFlow::Return(v)),
                             BlockFlow::Value(v) => {
                                 last_val = if is_discard { CtValue::Tuple(Box::new([])) } else { v };
+                            }
+                        }
+                    }
+                    K::Form if tree.builtin_form(stmt) == Some(BuiltinForm::CtFor) => {
+                        match self.fold_ct_for_flow(env, stmt)? {
+                            BlockFlow::Return(v) => return Ok(BlockFlow::Return(v)),
+                            BlockFlow::Value(_) => {
+                                last_val = CtValue::Tuple(Box::new([]));
                             }
                         }
                     }

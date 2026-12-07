@@ -522,6 +522,10 @@ pub struct Checker<'a> {
     pub walk: &'a mut Walk,
     /// Active splice table while checking an expanded `#code { ... }` quote (`None` for ordinary bodies).
     pub(crate) quote_splices: Option<&'a [(NodeId, side::SpliceValue)]>,
+    /// Enclosing function/block `Side` tables when checking an unrolled `#match` / `#for` body in the same file.
+    pub(crate) outer_sides: SmallVec<[&'a Side; 2]>,
+    /// Compile-time variables bound by enclosing `#match` arms or `#for` clauses (`(name, value, ty)`).
+    pub(crate) ct_locals: &'a [(IdentifierId, CtValue, TypeId)],
 }
 
 impl Walk {
@@ -933,7 +937,13 @@ impl Walk {
                             }
                         }
                     }
-                    Some(BuiltinForm::For | BuiltinForm::While | BuiltinForm::Loop) => {
+                    Some(
+                        BuiltinForm::For
+                        | BuiltinForm::While
+                        | BuiltinForm::Loop
+                        | BuiltinForm::ForParallel
+                        | BuiltinForm::ForReduce,
+                    ) => {
                         if let Some(blk) = tree.nodes(n).last()
                             && tree.kind(blk) == K::Block
                         {
@@ -947,7 +957,7 @@ impl Walk {
                         }
                     }
                     // `#match`, `#for`: a branch is chosen (a body unrolled) per instance at compile time
-                    Some(BuiltinForm::CompileTime) => skip_descendants(tree, side, n),
+                    Some(BuiltinForm::CtMatch | BuiltinForm::CtFor) => skip_descendants(tree, side, n),
                     Some(BuiltinForm::IrSnippet) => {
                         for c in tree.nodes(n).skip(1) {
                             if tree.kind(c) != K::None {

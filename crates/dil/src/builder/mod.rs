@@ -974,6 +974,17 @@ impl Builder {
         (!failed).then_some(out)
     }
 
+    /// Attaches an attribute `(key, value)` to the most recently appended op in the current block.
+    #[track_caller]
+    pub fn set_last_op_attr(&mut self, key: &str, value: Attr) {
+        let op = self.module.block(self.block).tail;
+        if op.is_valid() {
+            let k = self.attr_key_id(key);
+            let a = self.attr_id(&value, Location::caller());
+            self.set_attrs_batch(op, &[(k, a)]);
+        }
+    }
+
     /// Makes the (empty) op node in the current block and returns it.
     pub(crate) fn create_op(&mut self, name: &str, at: &'static Location<'static>) -> OpId {
         let (name_id, dialect_id, flags) = if let Some(&cached) = self.op_meta.get(name) {

@@ -18,12 +18,111 @@ use crate::types::ty::Type;
 use crate::units::entity::EntityKind;
 
 impl<'a> Desugarer<'a> {
-    /// The type of field `name` of the struct type `ty`.
+    /// The type of direct field `name` of the record type `ty` (including spliced fields).
     pub(super) fn field_type(&self, ty: TypeId, name: IdentifierId) -> Option<TypeId> {
         let Type::Nominal { entity, args } = self.s.types.get(ty) else { return None };
         let Some(Header::Record(h)) = self.header(*entity) else { return None };
-        let f = h.fields.iter().find(|f| f.name == name)?;
+        let fields = self
+            .s
+            .resolve_record_fields_cached(self.stages, *entity, args, h)
+            .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
+        let f = fields.iter().find(|f| f.name == name)?;
         Some(crate::types::subst::subst(self.s, f.ty, *entity, args))
+    }
+
+    /// Resolves a runtime field `name` on record type `ty`, searching direct fields first and then
+    /// recursively through `using` promoted fields (Jai-style). Returns the chain of `(field_name, field_ty)`
+    /// steps from `ty` down to the target runtime field.
+    pub(super) fn resolve_field_path(
+        &self,
+        ty: TypeId,
+        name: IdentifierId,
+    ) -> Option<SmallVec<[(IdentifierId, TypeId); 4]>> {
+        self.resolve_field_path_depth(ty, name, 0)
+    }
+
+    fn resolve_field_path_depth(
+        &self,
+        ty: TypeId,
+        name: IdentifierId,
+        depth: u8,
+    ) -> Option<SmallVec<[(IdentifierId, TypeId); 4]>> {
+        if depth >= 16 {
+            return None;
+        }
+        let Type::Nominal { entity, args } = self.s.types.get(ty).clone() else { return None };
+        let kind = self.s.entities.get(entity).kind;
+        if !matches!(kind, EntityKind::Struct | EntityKind::Union) {
+            return None;
+        }
+        let Some(Header::Record(h)) = self.header(entity) else { return None };
+        let fields = self
+            .s
+            .resolve_record_fields_cached(self.stages, entity, &args, h)
+            .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
+        if let Some(f) = fields.iter().find(|f| f.name == name && !f.compile_time) {
+            let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
+            let mut out = SmallVec::new();
+            out.push((f.name, fty));
+            return Some(out);
+        }
+        for f in fields.iter().filter(|f| f.using && !f.compile_time) {
+            let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
+            if let Some(rest) = self.resolve_field_path_depth(fty, name, depth + 1) {
+                let mut out = SmallVec::with_capacity(1 + rest.len());
+                out.push((f.name, fty));
+                out.extend(rest);
+                return Some(out);
+            }
+        }
+        None
+    }
+
+    /// Whether `name` names a compile-time (`$`) field on `ty` (directly or through `using` fields).
+    fn has_compile_time_field(&self, ty: TypeId, name: IdentifierId, depth: u8) -> bool {
+        if depth >= 16 {
+            return false;
+        }
+        let Type::Nominal { entity, args } = self.s.types.get(ty).clone() else { return false };
+        let Some(Header::Record(h)) = self.header(entity) else { return false };
+        let fields = self
+            .s
+            .resolve_record_fields_cached(self.stages, entity, &args, h)
+            .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
+        if fields.iter().any(|f| f.name == name && f.compile_time) {
+            return true;
+        }
+        for f in fields.iter().filter(|f| f.using) {
+            let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
+            if self.has_compile_time_field(fty, name, depth + 1) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Expands a sequence of source-level place field accesses into concrete runtime struct/union
+    /// field steps (expanding any `using` promoted fields along the path).
+    pub(super) fn expand_place_fields(
+        &self,
+        mut cur_ty: TypeId,
+        raw: &[IdentifierId],
+    ) -> SmallVec<[IdentifierId; 4]> {
+        let mut out = SmallVec::with_capacity(raw.len());
+        for &name in raw {
+            if let Some(path) = self.resolve_field_path(cur_ty, name) {
+                for (step, step_ty) in path {
+                    out.push(step);
+                    cur_ty = step_ty;
+                }
+            } else {
+                out.push(name);
+                if let Some(next_ty) = self.field_type(cur_ty, name) {
+                    cur_ty = next_ty;
+                }
+            }
+        }
+        out
     }
 
     /// The place of variant `name` in the enum type `ty`.
@@ -462,13 +561,22 @@ impl<'a> Desugarer<'a> {
                 Some(BuiltinForm::Match) => self.match_(n),
                 Some(BuiltinForm::While) => {
                     let captures: SmallVec<[NodeId; 3]> = t.nodes(n).collect();
-                    self.while_loop(n, Some(captures[0]), captures[2])
+                    self.while_loop(n, Some(captures[0]), Some(captures[1]), captures[2])
                 }
                 Some(BuiltinForm::Loop) => {
                     let body = t.nodes(n).last().expect("a loop's body");
-                    self.while_loop(n, None, body)
+                    self.while_loop(n, None, None, body)
                 }
                 Some(BuiltinForm::For) => self.for_loop(n),
+                Some(BuiltinForm::ForParallel) => self.for_parallel(n),
+                Some(BuiltinForm::ForReduce) => self.for_reduce(n),
+                Some(BuiltinForm::CtMatch | BuiltinForm::CtFor) => {
+                    if let Some(exp) = self.side.expansion(n) {
+                        self.desugar_expansion(n, exp)
+                    } else {
+                        Ok(self.node(Kind::Unit, self.unit(), n))
+                    }
+                }
                 _ => Err(self.not_yet(n, "this form")),
             },
             K::Var | K::Const | K::Discard | K::Return | K::Break | K::Continue | K::Labeled | K::Assign => self.stmt(n),
@@ -478,6 +586,9 @@ impl<'a> Desugarer<'a> {
 
     /// A name read: a local, a parameter, or a constant's value.
     fn name(&mut self, n: NodeId) -> Result<CoreId, String> {
+        if let Some(exp) = self.side.expansion(n) {
+            return self.desugar_expansion(n, exp);
+        }
         let ty = self.ty(n)?;
         match self.side.res(n) {
             Resolution::Local(decl) => {
@@ -635,7 +746,16 @@ impl<'a> Desugarer<'a> {
         if !compound {
             return self.call_resolved(n, n, &operands);
         }
-        let mut place = self.place(operands[0])?;
+        let mut place = if self.in_reduce
+            && t.kind(super::strip_parens(t, operands[0])) == K::Name
+            && let Resolution::Local(decl) = self.side.res(super::strip_parens(t, operands[0]))
+            && let Some(&(_, _, contrib_local, _, rty)) =
+                self.parallel_reduces.iter().rev().find(|&&(d, _, _, _, _)| d == decl)
+        {
+            Place { root: Root::Local(contrib_local), fields: CoreRange::EMPTY, ty: rty }
+        } else {
+            self.place(operands[0])?
+        };
         let mut prelude = SmallVec::<[CoreId; 2]>::new();
         if let Root::Expr(e) = place.root {
             // Evaluate `Root::Expr` once (`m[f()] += 1`, `p.* += 1`) into a hidden pointer local
@@ -2106,6 +2226,10 @@ impl<'a> Desugarer<'a> {
         }
         let bty = self.ty(base)?;
         let ty = self.ty(n)?;
+        // `x.Type` reads the static type of `x` as a compile-time `type` value.
+        if self.ident(field) == Some(self.s.common.type_field) && ty == self.s.types.type_type() {
+            return Ok(self.node(Kind::Const(CtValue::Type(bty)), ty, n));
+        }
         // a tuple's element, by its place or its name
         if let Type::Tuple { names, .. } = self.s.types.get(bty) {
             let names: &'a [IdentifierId] = names;
@@ -2139,19 +2263,21 @@ impl<'a> Desugarer<'a> {
             return Ok(self.node(Kind::Variant { index, payload: CoreRange::EMPTY }, ty, n));
         }
         // a member of a compile-time value (`intSpec(a.Type).bits`): folded per instance
-        let Some((entity, args, h)) = rec_info else {
+        let Some((_entity, _args, _h)) = rec_info else {
             return Ok(self.node(Kind::Fold(n), ty, n));
         };
         let name = self.ident(field).ok_or_else(|| self.not_yet(n, "a member with no name"))?;
-        let rec_fields = self
-            .s
-            .resolve_record_fields_cached(self.stages, entity, &args, h)
-            .unwrap_or(std::borrow::Cow::Borrowed(&h.fields));
-        if !rec_fields.iter().any(|f| f.name == name && !f.compile_time) {
-            return Err(self.not_yet(n, "a member that is no run-time field (a `using` field's, `.Type`)"));
+        if let Some(path) = self.resolve_field_path(bty, name) {
+            let mut cur = self.expr(base)?;
+            for (step, step_ty) in path {
+                cur = self.node(Kind::Field { base: cur, name: step }, step_ty, n);
+            }
+            return Ok(cur);
         }
-        let b = self.expr(base)?;
-        Ok(self.node(Kind::Field { base: b, name }, ty, n))
+        if self.has_compile_time_field(bty, name, 0) {
+            return Ok(self.node(Kind::Fold(n), ty, n));
+        }
+        Err(self.not_yet(n, "a member that is no run-time field"))
     }
 
     /// `#ir(%x = v, !T = type) -> R { IR }`.
@@ -2206,11 +2332,13 @@ impl<'a> Desugarer<'a> {
                 for &step in steps.iter() {
                     match step {
                         KeyPathStep::Field(name) => {
-                            let next_ty = self
-                                .field_type(cur_ty, name)
+                            let path = self
+                                .resolve_field_path(cur_ty, name)
                                 .ok_or_else(|| self.not_yet(idx, "a key path field step"))?;
-                            cur_val = self.node(Kind::Field { base: cur_val, name }, next_ty, n);
-                            cur_ty = next_ty;
+                            for (step_name, next_ty) in path {
+                                cur_val = self.node(Kind::Field { base: cur_val, name: step_name }, next_ty, n);
+                                cur_ty = next_ty;
+                            }
                         }
                         KeyPathStep::TupleIndex(ti) => {
                             let next_ty = match self.s.types.get(cur_ty) {
@@ -2617,6 +2745,9 @@ impl<'a> Desugarer<'a> {
             ct_quotes: Vec::new(),
             ct_interps: Vec::new(),
             local_consts: Vec::new(),
+            loop_hints: Vec::new(),
+            parallel_reduces: SmallVec::new(),
+            in_reduce: false,
             closure_state: Some(super::ClosureState {
                 is_move,
                 escape_copy,
@@ -2870,6 +3001,7 @@ impl<'a> Desugarer<'a> {
             ct_quotes: child.ct_quotes,
             ct_interps: child.ct_interps,
             local_consts: child.local_consts.into_boxed_slice(),
+            loop_hints: child.loop_hints.into_boxed_slice(),
             root,
         };
         let closure_idx = self.closures.len() as u32;

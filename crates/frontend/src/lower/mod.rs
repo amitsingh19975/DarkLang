@@ -1121,7 +1121,7 @@ impl Lowerer {
             f.declare();
             return Ok(());
         }
-        if !comptime && !matches!(tree.kind(body), K::Block | K::ExprBody) {
+        if !comptime && !matches!(tree.kind(body), K::Block | K::ExprBody | K::IrBody) {
             // In comptime VM mode, bodyless `@compiler(...)` bindings (Diag.*, TokenStream.*, Token.*, Code.*,
             // Schema.*, Target.*, Loc.of) declare and register as zero-FFI DIL VM host functions on demand!
             if self.reuse && crate::comptime::host::is_vm_compiler_binding(s, inst.f) {
@@ -1254,6 +1254,59 @@ impl Lowerer {
             if h.hot {
                 f.attr("hot", Attr::unit());
             }
+        }
+        if !comptime && tree.kind(body) == K::IrBody {
+            let param_idents: smallvec::SmallVec<[dark_lang_common::value_store::IdentifierId; 8]> = h
+                .params
+                .iter()
+                .zip(&params)
+                .filter_map(|(p, t)| t.map(|_| p.name))
+                .collect();
+            let mut ir_types: smallvec::SmallVec<[(&str, Ty); 4]> = smallvec::SmallVec::new();
+            for (i, p) in h.params.iter().enumerate() {
+                if let Some(Some(t)) = inst.binders.get(i) {
+                    let concrete = fx.concrete(*t);
+                    if let Ok(Some(ir_t)) = fx.ir(self, func, concrete) {
+                        ir_types.push((ids.get(p.name), ir_t));
+                    }
+                }
+            }
+            if let Some(ext_e) = entity.owner
+                && let Some(Header::Extension { target, binders: eb, .. }) = s.entities.header(ext_e)
+            {
+                let self_ty = if !inst.ext.is_empty() {
+                    crate::types::subst::subst(s, *target, ext_e, &inst.ext)
+                } else {
+                    *target
+                };
+                if let Ok(Some(ir_t)) = fx.ir(self, func, self_ty) {
+                    ir_types.push(("Self", ir_t));
+                }
+                for (k, &b_name) in eb.iter().enumerate() {
+                    if let Some(CtValue::Type(bt)) = inst.ext.get(k)
+                        && let Ok(Some(ir_t)) = fx.ir(self, func, *bt)
+                    {
+                        ir_types.push((ids.get(b_name), ir_t));
+                    }
+                }
+            }
+            let tokens = s.sources.lexed_arc(file).clone();
+            let open = dark_lang_common::lexer::token_buffer::TokenIndex::new(
+                tree.span(body).start_index().value() + 1,
+            );
+            let cst = tree
+                .ir_section(body)
+                .ok_or_else(|| FnFail::Fail(format!("the IR at {} didn't parse", place(s, file, open))))?;
+            let consumer = s.consumer.clone();
+            let section = dark_lang_dil::parser::convert::Section {
+                buf: tokens,
+                cst,
+                source,
+            };
+            if f.define_from_ir(section, &param_idents, &ir_types, &consumer, s.codes.clone()).is_none() {
+                return Err(FnFail::Fail(format!("the IR at {} doesn't convert", place(s, file, open))));
+            }
+            return Ok(());
         }
         f.define(|b, values| {
             // each run-time parameter's value, by its place in the signature
@@ -1554,6 +1607,7 @@ static EMPTY: std::sync::LazyLock<crate::desugar::core::Body> = std::sync::LazyL
     ct_quotes: Vec::new(),
     ct_interps: Vec::new(),
     local_consts: Box::new([]),
+    loop_hints: Box::new([]),
     root: crate::desugar::core::CoreId(0),
 });
 

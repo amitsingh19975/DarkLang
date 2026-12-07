@@ -4646,3 +4646,165 @@ main :: fn() -> i64 {
 ";
     assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
 }
+
+#[test]
+fn promoted_using_structs_dot_type_fn_ir_ct_match_ct_for_and_for_parallel_run() {
+    let src = "\
+use core.ops
+use core.range
+use core.iter
+use core.option.{ Option }
+use core.loop.{ LoopOptions, ParallelOptions }
+
+// 1. Promoted `using` structs (single + nested) & `.Type`
+Base2D :: struct { x: i64, y: i64 }
+WithZ :: struct { using pos: Base2D, z: i64 }
+Entity :: struct { using loc: WithZ, id: i64 }
+
+bump :: fn(v: inout i64, d: i64) { v += d }
+
+isI64 :: fn($T: type, val: T) -> bool = val.Type == i64
+
+// 2. Standalone `fn.ir` (plain + generic)
+irMix :: fn.ir(%a: i64, %b: i64) -> i64 {
+    %c3 = arith.constant 3 : i64
+    %m = arith.muli %a, %c3 : i64
+    %r = arith.addi %m, %b : i64
+    func.return %r : i64
+}
+
+irAdd :: fn.ir($T: type, %a: T, %b: T) -> T {
+    %r = arith.addi %a, %b : T
+    func.return %r : T
+}
+
+// 3. `#match` (dead arm skipped, type patterns, variant payload bindings) & `#for` (range, tuple, array)
+OpMode :: enum { add(i64), mul(i64) }
+
+typeWeight :: fn($T: type, v: T) -> i64 {
+    return #match T {
+        i64 => v + 100i64,
+        i32 => 50i64,
+        _ => 1i64,
+    }
+}
+
+applyMode :: fn($M: OpMode, x: i64) -> i64 {
+    return #match M {
+        .add(k) => x + k,
+        .mul(k) => x * k,
+    }
+}
+
+evalAll :: fn() -> i64 {
+    score := 0i64
+
+    // 1. `using` promoted fields: read, write, compound assign, inout borrow, `.Type`
+    e := Entity.{ loc = WithZ.{ pos = Base2D.{ x = 10, y = 20 }, z = 30 }, id = 7 }
+    e.x = 12
+    e.y += 5
+    bump(&e.z, 4)
+    // 12 + 25 + 34 + 7 = 78
+    if e.x != 12 || e.y != 25 || e.z != 34 || e.id != 7 { return -1 }
+    if !isI64(i64, e.x) || isI64(i32, 3i32) { return -2 }
+    if e.x.Type != i64 { return -3 }
+    score += e.x + e.y + e.z + e.id // 78
+
+    // 2. `fn.ir`: plain + generic (i64 and i32)
+    ir1 := irMix(4, 5) // 17
+    ir2 := irAdd(i64, 10i64, 20i64) // 30
+    ir3 := irAdd(i32, 3i32, 4i32) // 7
+    if ir1 != 17 || ir2 != 30 || ir3 != 7i32 { return -4 }
+    score += ir1 + ir2 // 125
+
+    // 3. `#match` + `#for`
+    tw1 := typeWeight(i64, 7i64) // 107
+    tw2 := typeWeight(i32, 7i32) // 50
+    tw3 := typeWeight(bool, true) // 1
+    am1 := applyMode(.add(9), 11) // 20
+    am2 := applyMode(.mul(3), 7) // 21
+    if tw1 != 107 || tw2 != 50 || tw3 != 1 || am1 != 20 || am2 != 21 { return -5 }
+    score += tw1 + tw2 + tw3 + am1 + am2 // 324
+
+    ctSum := 0i64
+    #for k in 0i64..5 {
+        ctSum += k
+    } // 0+1+2+3+4 = 10
+    #for k in 1i64..=3 {
+        ctSum += k * 2
+    } // 2+4+6 = 12 => 22
+    #for elem in (3i64, 4i64, 5i64) {
+        ctSum += elem
+    } // +12 => 34
+    if ctSum != 34 { return -6 }
+    score += ctSum // 358
+
+    // 4. `for ... with .{ ... }`, `while ... with .{ ... }`, `for.parallel` + `for.reduce`
+    hintSum := 0i64
+    for i in 0i64..5 with .{ unroll = .some(4), vectorize = .some(2) } {
+        hintSum += i
+    } // 10
+    w := 0i64
+    while w < 3 with .{ unroll = .some(2) } {
+        w += 1
+        hintSum += w
+    } // +6 => 16
+    if hintSum != 16 { return -7 }
+    score += hintSum // 374
+
+    parSum := 0i64
+    parXor := 0i64
+    for.parallel i in 0i64..100 with .{ deterministic = true, loop = .{ unroll = .some(4) } } {
+        v := i + 1
+        for.reduce {
+            parSum += v
+            parXor ^= v
+        }
+    }
+    // sum 1..=100 = 5050; xor 1..=100 = 100
+    if parSum != 5050 || parXor != 100 { return -8 }
+
+    // 2D `for.parallel` with conditional `for.reduce`
+    gridSum := 0i64
+    for.parallel r in 0i64..5, c in 0i64..4 {
+        if c >= 2 {
+            for.reduce { gridSum += r * 10 + c }
+        }
+    }
+    // r in 0..5, c in {2, 3}: sum_r (20*r + 5) = 20*10 + 25 = 225
+    if gridSum != 225 { return -9 }
+
+    // `for.parallel` over a `Slice(i64)`
+    arr: [4]i64 = [10, 20, 30, 40]
+    sl: Slice(i64) = arr
+    slSum := 0i64
+    for.parallel x in sl {
+        for.reduce { slSum += x }
+    }
+    if slSum != 100 { return -10 }
+
+    return score + parSum + parXor + gridSum + slSum // 374 + 5050 + 100 + 225 + 100 = 5849
+}
+
+CT_ALL :: evalAll()
+
+main :: fn() -> i64 {
+    if CT_ALL != 5849 { return 1 }
+    if evalAll() != 5849 { return 2 }
+    return 0
+}
+";
+    let (built, main) = lowered(src).unwrap();
+    let mut dumped = String::new();
+    dark_lang_dil::parser::ir::dumper::Writer::new(&mut dumped)
+        .write_module(&built.ctx, &built.module)
+        .unwrap();
+    assert!(dumped.contains("scf.parallel"), "expected scf.parallel in IR:\n{dumped}");
+    assert!(dumped.contains("scf.reduce"), "expected scf.reduce in IR:\n{dumped}");
+    assert!(dumped.contains("dark.unroll"), "expected dark.unroll hint in IR:\n{dumped}");
+    assert!(dumped.contains("dark.deterministic"), "expected dark.deterministic hint in IR:\n{dumped}");
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&built).unwrap();
+    assert_eq!(vm.call(&main, &[]), Ok(Value::Int(0)));
+}

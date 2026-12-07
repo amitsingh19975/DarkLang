@@ -179,6 +179,19 @@ pub trait ScfOps {
         step: &[Value],
         body: impl FnOnce(&mut Builder, &Values),
     );
+
+    /// `scf.parallel (%i, …) = (lbs) to (ubs) step (steps) init (inits) -> (T…) { … scf.reduce(…) … }`.
+    #[allow(clippy::too_many_arguments)]
+    fn parallel_reduce(
+        &mut self,
+        lower: &[Value],
+        upper: &[Value],
+        step: &[Value],
+        inits: &[Value],
+        attrs: &[(&str, Attr)],
+        body: impl FnOnce(&mut Builder, &Values) -> Vec<Value>,
+        combine: impl FnMut(&mut Builder, usize, Value, Value) -> Value,
+    ) -> Values;
 }
 
 impl ScfOps for Builder {
@@ -416,5 +429,64 @@ impl ScfOps for Builder {
             }
         });
         op.build();
+    }
+
+    #[track_caller]
+    fn parallel_reduce(
+        &mut self,
+        lower: &[Value],
+        upper: &[Value],
+        step: &[Value],
+        inits: &[Value],
+        attrs: &[(&str, Attr)],
+        body: impl FnOnce(&mut Builder, &Values) -> Vec<Value>,
+        mut combine: impl FnMut(&mut Builder, usize, Value, Value) -> Value,
+    ) -> Values {
+        let at = Location::caller();
+        let poison = || inits.iter().map(|_| Value::POISON).collect::<Values>();
+        if lower
+            .iter()
+            .chain(upper)
+            .chain(step)
+            .chain(inits)
+            .any(|v| v.is_poison())
+        {
+            return poison();
+        }
+        if lower.len() != upper.len() || lower.len() != step.len() {
+            self.fail(
+                Some("scf.parallel"),
+                "one lower bound, upper bound and step for each induction variable".to_owned(),
+                at,
+            );
+            return poison();
+        }
+        let index = self.index();
+        let entry: Vec<_> = lower.iter().map(|_| (None, index)).collect();
+        let res_tys: Vec<Ty> = inits.iter().map(|&v| v.ty).collect();
+        let mut op = OpBuilder::start(self, "scf.parallel", at)
+            .operands(lower)
+            .operands(upper)
+            .operands(step)
+            .operands(inits)
+            .results(&res_tys);
+        for (k, v) in attrs {
+            op = op.attr(k, v.clone());
+        }
+        op.with_region(RegionKind::SsaCfg, &entry, |b, args| {
+            let contribs = body(b, &args.iter().copied().collect::<Values>());
+            if !b.is_terminated() {
+                let mut red = OpBuilder::start(b, "scf.reduce", at).operands(&contribs);
+                for (idx, &cval) in contribs.iter().enumerate() {
+                    let cty = cval.ty;
+                    red.with_region(RegionKind::SsaCfg, &[(None, cty), (None, cty)], |rb, rargs| {
+                        let out = combine(rb, idx, rargs[0], rargs[1]);
+                        OpBuilder::start(rb, "scf.reduce.return", at).operand(out).build();
+                    });
+                }
+                red.build();
+            }
+        });
+        op.build()
     }
 }

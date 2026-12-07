@@ -168,11 +168,28 @@ pub fn convert_region_into(
         .child_nodes(section.cst.root)
         .into_iter()
         .find(|&n| c.kind(n) == NodeKind::Region);
+    let was_isolated = c
+        .module
+        .op(parent)
+        .flags
+        .contains(crate::parser::ir::flags::OpFlags::ISOLATED_FROM_ABOVE);
+    if was_isolated {
+        c.module
+            .op_mut(parent)
+            .flags
+            .remove(crate::parser::ir::flags::OpFlags::ISOLATED_FROM_ABOVE);
+    }
     let region = region_node.map(|node| {
         let r = c.region(node, parent);
         c.module.op_mut(parent).regions.push(r);
         r
     });
+    if was_isolated {
+        c.module
+            .op_mut(parent)
+            .flags
+            .insert(crate::parser::ir::flags::OpFlags::ISOLATED_FROM_ABOVE);
+    }
     c.local_types.pop();
     c.scopes.pop();
     c.resolve_symbols();

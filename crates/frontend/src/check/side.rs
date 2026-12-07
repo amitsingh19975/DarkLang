@@ -233,13 +233,26 @@ pub(crate) fn register_side_expansions(
         }
     }
     for (_, exp) in items.iter_mut() {
-        if let ExpandedCode::Quote(q) = exp {
-            visit_quote(s, caller_file, &caller_name, &caller_tokens, q);
+        match exp {
+            ExpandedCode::Quote(q) => visit_quote(s, caller_file, &caller_name, &caller_tokens, q),
+            ExpandedCode::Unrolled(arms) => {
+                for arm in arms.iter_mut() {
+                    register_side_expansions(s, caller_file, &mut arm.side.expansions);
+                }
+            }
+            _ => {}
         }
     }
 }
 
-/// Compile-time `Code` expansion attached to a macro call or `#insert(...)` CST node.
+/// One checked instance of a `#match` arm or `#for` unrolled iteration in the same file.
+pub struct UnrolledArm {
+    pub body: NodeId,
+    pub side: Side,
+    pub result_ty: TypeId,
+}
+
+/// Compile-time `Code` expansion attached to a macro call, `#insert(...)`, or `#match`/`#for` CST node.
 pub enum ExpandedCode {
     /// Expanded to nothing (`Code.empty()` / `#code {}`): type `()`, desugars to `Kind::Unit`.
     Empty,
@@ -249,6 +262,8 @@ pub enum ExpandedCode {
     Const(CtValue),
     /// Expanded to a checked `#code { ... }` quote with hygienic splices.
     Quote(Box<CheckedQuote>),
+    /// Expanded to 0 or more checked instances of an in-file body (`#match` chosen arm or `#for` unrolled loop).
+    Unrolled(Box<[UnrolledArm]>),
 }
 
 pub struct Side {
@@ -742,6 +757,12 @@ impl SideSlab {
 }
 
 impl Side {
+
+    #[inline(always)]
+    pub fn contains(&self, n: NodeId) -> bool {
+        let i = n.index();
+        i >= self.base && i < self.base + self.state.len()
+    }
 
     #[inline(always)]
     fn slot(&self, n: NodeId) -> usize {

@@ -577,6 +577,87 @@ impl<'b> FuncBuilder<'b> {
         self.b.scopes.pop();
         self.reference()
     }
+
+    /// Defines the function body directly from a parsed DIL IR section (`fn.ir(%a: T) -> R { ... }`).
+    /// Binds each parameter's `IdentifierId` to a `BlockArg` of the converted region's entry block,
+    /// and makes `types` available as local type aliases inside the IR body.
+    pub fn define_from_ir(
+        &mut self,
+        section: crate::parser::convert::Section<'_>,
+        param_idents: &[dark_lang_common::value_store::IdentifierId],
+        types: &[(&str, Ty)],
+        consumer: &std::sync::Arc<dyn dark_lang_diagnostics::consumer::Consumer>,
+        codes: std::sync::Arc<dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry>,
+    ) -> Option<FuncRef> {
+        use crate::parser::ir::ids::ValueId;
+        use crate::parser::ir::module::Module;
+        use dark_lang_features::triple::TargetTriple;
+
+        self.set_attributes();
+        let mut param_vals: SmallVec<[(dark_lang_common::value_store::IdentifierId, ValueId); 8]> =
+            SmallVec::with_capacity(self.params.len());
+        for (i, ((name, ty), &ident)) in self.params.iter().zip(param_idents.iter()).enumerate() {
+            let v = self.b.new_value(
+                *ty,
+                ValueDef::BlockArg {
+                    block: BlockId::INVALID,
+                    index: i as u32,
+                },
+            );
+            let ir_name = self.b.module.intern_ident(name);
+            self.b.module.value_mut(v.id).name = ir_name;
+            param_vals.push((ident, v.id));
+        }
+
+        let placeholder = Module::new(
+            self.b.module.buf.clone(),
+            self.b.registry.clone(),
+            TargetTriple::default(),
+        );
+        let module = std::mem::replace(&mut self.b.module, placeholder);
+        let ir_types: Vec<(&str, TypeId)> = types.iter().map(|&(n, t)| (n, t.0)).collect();
+        let (module, region, failed) = crate::parser::convert::convert_region_into(
+            &self.b.ctx,
+            module,
+            self.op,
+            section,
+            &param_vals,
+            &ir_types,
+            consumer,
+            codes,
+        );
+        self.b.module = module;
+
+        if !failed
+            && let Some(r) = region
+        {
+            if let Some(&entry) = self.b.module.region(r).blocks.first()
+                && self.b.module.block(entry).args.is_empty()
+                && !param_vals.is_empty()
+            {
+                for (idx, &(_, vid)) in param_vals.iter().enumerate() {
+                    self.b.module.value_mut(vid).def = ValueDef::BlockArg {
+                        block: entry,
+                        index: idx as u32,
+                    };
+                    self.b.module.block_mut(entry).args.push(vid);
+                }
+            }
+            if self.rets.is_empty() {
+                let blocks: SmallVec<[BlockId; 2]> =
+                    self.b.module.region(r).blocks.iter().copied().collect();
+                let at = self.at;
+                for blk in blocks {
+                    if !self.b.block_terminated(blk) {
+                        self.b.in_block(Block(blk), |b| {
+                            b.ret_impl(&[], at);
+                        });
+                    }
+                }
+            }
+        }
+        (!failed).then(|| self.reference())
+    }
 }
 
 fn _uses(_: (Block, TypeId, OpFlags, Use, ValueDef)) {}

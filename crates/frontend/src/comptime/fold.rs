@@ -621,9 +621,20 @@ impl<'a> Folder<'a> {
                     BlockFlow::Value(v) | BlockFlow::Return(v) => Ok(v),
                 }
             }
-            K::Form if matches!(tree.builtin_form(n), Some(BuiltinForm::Match)) => {
+            K::Form
+                if matches!(
+                    tree.builtin_form(n),
+                    Some(BuiltinForm::Match | BuiltinForm::CtMatch)
+                ) =>
+            {
                 let mut local = env.clone();
                 match self.fold_match_flow(&mut local, n)? {
+                    BlockFlow::Value(v) | BlockFlow::Return(v) => Ok(v),
+                }
+            }
+            K::Form if tree.builtin_form(n) == Some(BuiltinForm::CtFor) => {
+                let mut local = env.clone();
+                match self.fold_ct_for_flow(&mut local, n)? {
                     BlockFlow::Value(v) | BlockFlow::Return(v) => Ok(v),
                 }
             }
@@ -665,7 +676,12 @@ impl<'a> Folder<'a> {
                 };
                 return self.resolve_expected_value(env, n, v, exp_ty);
             }
-            K::Form if matches!(tree.builtin_form(n), Some(BuiltinForm::Match)) => {
+            K::Form
+                if matches!(
+                    tree.builtin_form(n),
+                    Some(BuiltinForm::Match | BuiltinForm::CtMatch)
+                ) =>
+            {
                 let mut local = env.clone();
                 let v = match self.fold_match_flow_expected(&mut local, n, Some(exp_ty))? {
                     BlockFlow::Value(v) | BlockFlow::Return(v) => v,
@@ -1092,6 +1108,55 @@ impl<'a> Folder<'a> {
         }
     }
 
+    /// Looks up field `name` on a compile-time `CtValue::Record`, searching direct fields first and
+    /// recursively through `using` promoted fields when `base_ty` is known.
+    fn lookup_record_field(
+        &mut self,
+        fields: &[(IdentifierId, CtValue)],
+        base_ty: Option<TypeId>,
+        name: IdentifierId,
+        depth: u8,
+    ) -> Result<Option<(CtValue, Option<TypeId>)>, Stop> {
+        if depth >= 16 {
+            return Ok(None);
+        }
+        let rec_header = if let Some(bt) = base_ty
+            && let Type::Nominal { entity, args } = self.s.types.get(bt).clone()
+        {
+            match self.header(entity)? {
+                Header::Record(h) => Some((entity, args, h)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some((_, v)) = fields.iter().find(|(f, _)| *f == name) {
+            let fty = rec_header.as_ref().and_then(|(entity, args, h)| {
+                h.fields
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map(|f| crate::types::subst::subst(self.s, f.ty, *entity, args))
+            });
+            return Ok(Some((v.clone(), fty)));
+        }
+        if let Some((entity, args, h)) = rec_header {
+            let using_fields: SmallVec<[(IdentifierId, TypeId); 4]> = h
+                .fields
+                .iter()
+                .filter(|f| f.using)
+                .map(|f| (f.name, crate::types::subst::subst(self.s, f.ty, entity, &args)))
+                .collect();
+            for (uname, uty) in using_fields {
+                if let Some((_, CtValue::Record(sub_fields))) = fields.iter().find(|(f, _)| *f == uname)
+                    && let Some(hit) = self.lookup_record_field(sub_fields, Some(uty), name, depth + 1)?
+                {
+                    return Ok(Some(hit));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// `base.name`: a path in `builtin`, a module's name, an enum's variant.
     fn member(
         &mut self,
@@ -1118,42 +1183,28 @@ impl<'a> Folder<'a> {
             }
             return self.fail(env, n, Problem::NeedsVm);
         }
+        if name == self.s.common.type_field
+            && let Some(bt) = base_ty
+        {
+            return Ok(CtValue::Type(bt));
+        }
         if let Some(v) = self.eval_value_member(&base, name) {
             return Ok(v);
         }
         if let CtValue::Record(fields) = &base {
-            let field_ty = if let Some(bt) = base_ty
-                && let Type::Nominal { entity, args } = self.s.types.get(bt)
-            {
-                let (entity, args) = (*entity, args.clone());
-                if let Header::Record(h) = self.header(entity)? {
-                    h.fields
-                        .iter()
-                        .find(|f| f.name == name)
-                        .map(|f| crate::types::subst::subst(self.s, f.ty, entity, &args))
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            return match fields.iter().find(|(f, _)| *f == name) {
-                Some((_, v)) => {
-                    self.last_expr_ty = field_ty;
-                    Ok(v.clone())
-                }
-                None => {
-                    let name = self.text(name);
-                    self.fail(
-                        env,
-                        n,
-                        Problem::UnknownName {
-                            name: format!(".{name}"),
-                            suggestion: None,
-                        },
-                    )
-                }
-            };
+            if let Some((val, fty)) = self.lookup_record_field(fields, base_ty, name, 0)? {
+                self.last_expr_ty = fty;
+                return Ok(val);
+            }
+            let name = self.text(name);
+            return self.fail(
+                env,
+                n,
+                Problem::UnknownName {
+                    name: format!(".{name}"),
+                    suggestion: None,
+                },
+            );
         }
         match base {
             CtValue::Builtin(path) => {
@@ -2315,15 +2366,15 @@ impl<'a> Folder<'a> {
                 }
             }
             let fn_entity = self.s.entities.get(f);
-            let block_body =
+            let (block_body, is_ir_body) =
                 if h.body.is_none() && matches!(fn_entity.kind, EntityKind::Function(_)) {
                     let fn_tree = self.tree(fn_entity.file);
                     let b = fn_tree.child(fn_tree.child(fn_entity.node, 3), 4);
-                    (fn_tree.kind(b) == K::Block).then_some(b)
+                    ((fn_tree.kind(b) == K::Block).then_some(b), fn_tree.kind(b) == K::IrBody)
                 } else {
-                    None
+                    (None, false)
                 };
-            if h.body.is_none() && block_body.is_none() {
+            if h.body.is_none() && block_body.is_none() && !is_ir_body {
                 return self.fail(env, n, Problem::NeedsVm);
             }
             if self.depth >= MAX_DEPTH {
@@ -2367,6 +2418,9 @@ impl<'a> Folder<'a> {
                     }
                 }
                 return Ok(v);
+            }
+            if is_ir_body {
+                return self.fail(env, n, Problem::NeedsVm);
             }
             let prev_diags = self.emitted_diags.len();
             self.depth += 1;
@@ -2572,14 +2626,15 @@ impl<'a> Folder<'a> {
             }
             return Ok(v);
         }
-        let block_body = if h.body.is_none() && matches!(fn_entity.kind, EntityKind::Function(_)) {
-            let fn_tree = self.tree(fn_entity.file);
-            let b = fn_tree.child(fn_tree.child(fn_entity.node, 3), 4);
-            (fn_tree.kind(b) == K::Block).then_some(b)
-        } else {
-            None
-        };
-        if h.body.is_none() && block_body.is_none() {
+        let (block_body, is_ir_body) =
+            if h.body.is_none() && matches!(fn_entity.kind, EntityKind::Function(_)) {
+                let fn_tree = self.tree(fn_entity.file);
+                let b = fn_tree.child(fn_tree.child(fn_entity.node, 3), 4);
+                ((fn_tree.kind(b) == K::Block).then_some(b), fn_tree.kind(b) == K::IrBody)
+            } else {
+                (None, false)
+            };
+        if h.body.is_none() && block_body.is_none() && !is_ir_body {
             return self.fail(env, n, Problem::NeedsVm);
         }
         let memoize = !h.is_code_fn();
@@ -2627,6 +2682,9 @@ impl<'a> Folder<'a> {
             }
             return Ok(v);
         }
+        if is_ir_body {
+            return self.fail(env, n, Problem::NeedsVm);
+        }
         let prev_diags = self.emitted_diags.len();
         self.depth += 1;
         let result = if let Some(body) = h.body {
@@ -2672,7 +2730,9 @@ impl<'a> Folder<'a> {
         let fn_entity = *self.s.entities.get(f);
         if !matches!(
             fn_entity.kind,
-            EntityKind::Function(Flavour::Plain | Flavour::Op | Flavour::Suffix | Flavour::Prefix)
+            EntityKind::Function(
+                Flavour::Plain | Flavour::Op | Flavour::Suffix | Flavour::Prefix | Flavour::Ir
+            )
         ) {
             return Ok(None);
         }

@@ -135,6 +135,24 @@ impl<'a> Checker<'a> {
     fn name(&mut self, n: NodeId) -> Result<Val, Visit> {
         let at = self.tree.token(n).expect("a name's token");
         let id = self.tokens.get_identifier(at);
+        if let Some((_, cval, cty)) = self.ct_locals.iter().rev().find(|&&(cid, _, _)| cid == id) {
+            let (cval, cty) = (cval.clone(), *cty);
+            self.side.set_expansion(n, super::side::ExpandedCode::Const(cval.clone()));
+            if let CtValue::Int(v) = cval
+                && cty != self.s.types.type_type()
+            {
+                if self.side.state(n) == NodeState::Done
+                    && let Some(fitted) = self.side.ty(n)
+                    && fitted != self.unit()
+                {
+                    return Ok(Val::Typed(fitted));
+                }
+                self.side.set(n, NodeState::Soft, None);
+                return Ok(Val::Int(v));
+            }
+            self.side.set(n, NodeState::Done, Some(cty));
+            return Ok(Val::Typed(cty));
+        }
         if let Some(decl) = self.tree.local(id, n) {
             return self.local(n, decl);
         }
@@ -278,8 +296,15 @@ impl<'a> Checker<'a> {
             let p = Problem::IsBindingHere { name: name.clone(), where_ }.help(help).note(at, format!("`{name}` is bound here"));
             return self.problem(n, p);
         }
-        match self.side.state(decl) {
-            NodeState::Done => Ok(Val::Typed(self.side.ty(decl).expect("a local's type"))),
+        let (decl_state, decl_ty) = if self.side.contains(decl) {
+            (self.side.state(decl), self.side.ty(decl))
+        } else if let Some(outer) = self.outer_sides.iter().rev().find(|s| s.contains(decl)) {
+            (outer.state(decl), outer.ty(decl))
+        } else {
+            (NodeState::Unvisited, None)
+        };
+        match decl_state {
+            NodeState::Done => Ok(Val::Typed(decl_ty.expect("a local's type"))),
             NodeState::Deferred | NodeState::Unvisited => Err(Visit::Blocked),
             // a pattern's binding: its pattern is checked at its root, which may still wait
             NodeState::Skipped if self.is_binding(decl) => Err(Visit::Blocked),
@@ -2226,6 +2251,13 @@ impl<'a> Checker<'a> {
             env.bind(b, CtValue::Type(t));
         }
         for &(cname, ref cval, cty) in &self.walk.local_consts {
+            if cty == self.s.types.type_type() {
+                env.bind(cname, cval.clone());
+            } else {
+                env.bind_typed(cname, cval.clone(), cty);
+            }
+        }
+        for &(cname, ref cval, cty) in self.ct_locals {
             if cty == self.s.types.type_type() {
                 env.bind(cname, cval.clone());
             } else {

@@ -208,7 +208,15 @@ impl Parser<'_> {
             self.finish(m, K::Params);
             return;
         }
-        self.within(true, |p| p.list(|p| p.ir_param()));
+        self.within(true, |p| {
+            p.list(|p| {
+                if p.at(Tok::Dollar) {
+                    p.param(false);
+                } else {
+                    p.ir_param();
+                }
+            })
+        });
         self.finish(m, K::Params);
     }
 

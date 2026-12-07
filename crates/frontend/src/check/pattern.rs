@@ -930,6 +930,16 @@ impl<'a> Checker<'a> {
                 if let Err(v) = self.expect(captures[0], bool_ty) {
                     return v;
                 }
+                if builtin == BuiltinForm::While
+                    && let Some(&opts) = captures.get(1)
+                    && self.tree.kind(opts) != K::None
+                    && let Some(lo_e) = self.s.well_known.loop_options
+                {
+                    let lo_ty = self.s.entities.nominal_type(lo_e, &self.s.types);
+                    if let Err(v) = self.expect(opts, lo_ty) {
+                        return v;
+                    }
+                }
                 // `if` with an `else`: its value is its branches' (frontend-syntax.md section 31)
                 if matches!(builtin, BuiltinForm::If | BuiltinForm::CtIf) && self.tree.kind(captures[3]) != K::None {
                     // the arms a known condition rules out are not checked (an instance's `if T == i32`)
@@ -1076,10 +1086,55 @@ impl<'a> Checker<'a> {
             }
             BuiltinForm::Match => self.match_(n, captures[0], captures[1]),
             // its clauses' patterns are checked at their roots; its value is its `break`s'
-            BuiltinForm::Loop | BuiltinForm::For => self.loop_value(n, builtin),
+            BuiltinForm::Loop | BuiltinForm::For => {
+                if builtin == BuiltinForm::For
+                    && let Some(&opts) = captures.get(1)
+                    && self.tree.kind(opts) != K::None
+                    && let Some(lo_e) = self.s.well_known.loop_options
+                {
+                    let lo_ty = self.s.entities.nominal_type(lo_e, &self.s.types);
+                    if let Err(v) = self.expect(opts, lo_ty) {
+                        return v;
+                    }
+                }
+                self.loop_value(n, builtin)
+            }
             BuiltinForm::LoopClause => Visit::Done(self.unit()),
-            // its value is the chosen branch's, known per instance
-            BuiltinForm::CompileTime => Visit::Soft,
+            BuiltinForm::CtMatch => self.check_ct_match(n, captures[0], captures[1]),
+            BuiltinForm::CtFor => self.check_ct_for(n, captures[0], captures[1]),
+            BuiltinForm::ForParallel => {
+                if let Some(&opts) = captures.get(1)
+                    && self.tree.kind(opts) != K::None
+                    && let Some(po_e) = self.s.well_known.parallel_options
+                {
+                    let po_ty = self.s.entities.nominal_type(po_e, &self.s.types);
+                    if let Err(v) = self.expect(opts, po_ty) {
+                        return v;
+                    }
+                }
+                if let Some(&body) = captures.get(2)
+                    && self.tree.kind(body) == K::Block
+                    && let Err(v) = self.settle_block_statements(body, true)
+                {
+                    return v;
+                }
+                Visit::Done(self.unit())
+            }
+            BuiltinForm::ForReduce => {
+                if let Some(&body) = captures.first() {
+                    if self.tree.kind(body) == K::Block {
+                        if let Err(v) = self.settle_block_statements(body, true) {
+                            return v;
+                        }
+                    } else if self.side.state(body) == NodeState::Soft
+                        && let Ok(v) = self.value(body)
+                        && let Err(vis) = self.settle(body, v)
+                    {
+                        return vis;
+                    }
+                }
+                Visit::Done(self.unit())
+            }
             // `!T = type`: folded with the parameters (`Base(a.Type)`)
             BuiltinForm::IrTypeBind => match self.fold_type(captures[1]) {
                 Ok(_) => Visit::Done(self.unit()),

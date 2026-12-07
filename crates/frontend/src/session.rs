@@ -188,6 +188,8 @@ pub struct WellKnownBindings {
     pub range_inclusive: Option<EntityId>,
     pub option: Option<EntityId>,
     pub result: Option<EntityId>,
+    pub loop_options: Option<EntityId>,
+    pub parallel_options: Option<EntityId>,
     pub vec: Option<EntityId>,
     pub vec_from_slice: Option<EntityId>,
     pub dict: Option<EntityId>,
@@ -702,6 +704,8 @@ impl Session {
             }
             "Option" => self.well_known.option = Some(id),
             "Result" => self.well_known.result = Some(id),
+            "LoopOptions" => self.well_known.loop_options = Some(id),
+            "ParallelOptions" => self.well_known.parallel_options = Some(id),
             "Vec" => self.well_known.vec = Some(id),
             "Vec.new" => {
                 if self.well_known.vec.is_none() {

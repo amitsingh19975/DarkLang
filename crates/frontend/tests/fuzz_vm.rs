@@ -67,11 +67,31 @@ use core.range
 use core.iter
 use core.convert
 use core.option.{ Option }
+use core.loop.{ LoopOptions, ParallelOptions }
 use core.dyn.{ Dyn, VTable, Witness, FromDyn, FromDynOwned, DynDispatch }
 
 Pair :: struct {
     a: i64,
     b: i64,
+}
+
+OuterUsing :: struct {
+    using inner: Pair,
+    extra: i64,
+}
+
+irTripleAdd :: fn.ir(%u: i64, %v: i64) -> i64 {
+    %c3 = arith.constant 3 : i64
+    %m = arith.muli %u, %c3 : i64
+    %r = arith.addi %m, %v : i64
+    func.return %r : i64
+}
+
+ctTag :: fn($T: type, x: T) -> i64 {
+    return #match T {
+        i64 => x + 7i64,
+        _ => 3i64,
+    }
 }
 
 WordUnion :: union {
@@ -149,7 +169,7 @@ fn gen_dk_case(rng: &mut Rng, idx: usize) -> (String, i64, i64) {
     let n_stmts = 3 + rng.range(5);
     for s in 0..n_stmts {
         let v = format!("v{s}");
-        match rng.range(17) {
+        match rng.range(20) {
             0 => {
                 // Value-position `if` without `else` -> Option(i64), with `break@if` + match unwrap.
                 let thresh = rng.i64_range(-10, 10);
@@ -267,11 +287,30 @@ fn gen_dk_case(rng: &mut Rng, idx: usize) -> (String, i64, i64) {
                     "    xi_{s} := (x & 31).to(i32)\n    yi_{s} := (y & 31).to(i32)\n    sv_{s} := i32x4.fromArray([xi_{s}, yi_{s}, xi_{s} + 1i32, yi_{s} + 2i32])\n    sm_{s} := sv_{s} .> i32x4.splat(5i32)\n    acc += sv_{s}.reduceAdd().to(i64) + sm_{s}.countOnes().to(i64)\n"
                 ));
             }
-            _ => {
+            16 => {
                 // `defer` inside a nested block (runs on block exit).
                 let k = rng.i64_range(1, 11);
                 body.push_str(&format!(
                     "    d_{s}: i64 = 0\n    {{\n        defer {{ d_{s} += {k} }}\n        d_{s} += x & 7\n    }}\n    acc += d_{s}\n"
+                ));
+            }
+            17 => {
+                // Promoted `using` struct fields (read + write) + `.Type` + standalone `fn.ir`.
+                body.push_str(&format!(
+                    "    ou_{s} := OuterUsing.{{ inner = Pair.{{ a = x, b = y }}, extra = 5 }}\n    ou_{s}.a += 3\n    if ou_{s}.a.Type == i64 {{ acc += irTripleAdd(ou_{s}.a, ou_{s}.b) + ou_{s}.extra }}\n"
+                ));
+            }
+            18 => {
+                // Compile-time `#match` and `#for` unrolling.
+                body.push_str(&format!(
+                    "    acc += ctTag(i64, x)\n    #for k in 0i64..4 {{\n        acc += k\n    }}\n"
+                ));
+            }
+            _ => {
+                // `for.parallel` + `for.reduce` + `with .{ ... }` options.
+                let lim = rng.i64_range(4, 16);
+                body.push_str(&format!(
+                    "    ps_{s}: i64 = 0\n    for.parallel pi in 0i64..{lim} with .{{ deterministic = true }} {{\n        for.reduce {{ ps_{s} += pi + (x & 7) }}\n    }}\n    acc += ps_{s}\n"
                 ));
             }
         }

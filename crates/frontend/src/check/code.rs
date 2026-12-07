@@ -1,9 +1,10 @@
 //! Compile-time `Code` macro expansion and hygienic quote checking in [`Checker`].
 
 use dark_lang_common::index::Index;
+use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
-use super::side::{CheckedQuote, ExpandedCode, NodeState, Side, SpliceValue};
+use super::side::{CheckedQuote, ExpandedCode, NodeState, Side, SpliceValue, UnrolledArm};
 use super::{Checker, DefaultType, Problem, Val, Visit, Walk, first};
 use crate::comptime::expansion::render_quote_expansion;
 use crate::comptime::fold::{Folder, Stop};
@@ -292,6 +293,8 @@ impl<'a> Checker<'a> {
                 instance: None,
                 walk: &mut quote_walk,
                 quote_splices: Some(&checked_splices),
+                outer_sides: SmallVec::new(),
+                ct_locals: &[],
             };
             let keys = Walk::resume(&mut sub);
             if keys.is_empty() {
@@ -360,6 +363,279 @@ impl<'a> Checker<'a> {
             rendered,
             span_map,
             exp_loc: None,
+        })
+    }
+
+    /// Evaluates `#match scrutinee { arms... }` at compile time, checking only the first matching arm
+    /// with its pattern bindings injected as compile-time constants (`ExpandedCode::Unrolled`).
+    pub(super) fn check_ct_match(&mut self, n: NodeId, scrutinee_node: NodeId, arms_node: NodeId) -> Visit {
+        let env = self.env();
+        let generic = self.instance.is_none()
+            && (self.header.has_generic_params
+                || self.extension.is_some_and(|x| {
+                    matches!(self.s.entities.header(x), Some(crate::types::header::Header::Extension { binders, .. }) if !binders.is_empty())
+                }));
+        let (scrutinee_res, emitted) = {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            folder.generic = self.instance.is_none();
+            let res = folder.fold(&env, scrutinee_node);
+            (res, folder.emitted_diags)
+        };
+        if !matches!(scrutinee_res, Err(Stop::Wait(_))) {
+            self.drain_emitted_diags(scrutinee_node, emitted);
+        }
+        let scrutinee = match scrutinee_res {
+            Ok(v) => v,
+            Err(Stop::Wait(k)) => return Visit::Wait(k),
+            Err(Stop::Generic | Stop::Failed) if generic => return Visit::Soft,
+            Err(_) => {
+                return self.report(
+                    scrutinee_node,
+                    Problem::Arguments("`#match` scrutinee must be known at compile time".into()),
+                );
+            }
+        };
+        if matches!(scrutinee, CtValue::Param { .. }) {
+            return if generic {
+                Visit::Soft
+            } else {
+                self.report(
+                    scrutinee_node,
+                    Problem::Arguments("`#match` scrutinee must be known at compile time".into()),
+                )
+            };
+        }
+        let arms: SmallVec<[NodeId; 8]> = self.tree.nodes(arms_node).collect();
+        for arm in arms {
+            let pat = self.tree.child(arm, 0);
+            let guard = self.tree.child(arm, 1);
+            let body = self.tree.child(arm, 2);
+            let mut arm_env = env.clone();
+            let mark = arm_env.vars.len();
+            let (matched_res, guard_res, emitted_arm) = {
+                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                folder.generic = self.instance.is_none();
+                let m = folder.match_ct_pattern(&mut arm_env, pat, &scrutinee);
+                let g = match &m {
+                    Ok(true) if self.tree.kind(guard) != K::None => Some(folder.fold(&arm_env, guard)),
+                    _ => None,
+                };
+                (m, g, folder.emitted_diags)
+            };
+            if !matches!(matched_res, Err(Stop::Wait(_))) && !matches!(guard_res, Some(Err(Stop::Wait(_)))) {
+                self.drain_emitted_diags(arm, emitted_arm);
+            }
+            let matched = match matched_res {
+                Ok(b) => b,
+                Err(Stop::Wait(k)) => return Visit::Wait(k),
+                Err(Stop::Generic | Stop::Failed) if generic => return Visit::Soft,
+                Err(_) => false,
+            };
+            if !matched {
+                continue;
+            }
+            if let Some(gr) = guard_res {
+                match gr {
+                    Ok(CtValue::Bool(true)) => {}
+                    Ok(CtValue::Bool(false)) => continue,
+                    Err(Stop::Wait(k)) => return Visit::Wait(k),
+                    Err(Stop::Generic | Stop::Failed) if generic => return Visit::Soft,
+                    _ => {
+                        return self.report(
+                            guard,
+                            Problem::Arguments("`#match` guard must evaluate to a compile-time `bool`".into()),
+                        );
+                    }
+                }
+            }
+            let mut bindings: SmallVec<[(IdentifierId, CtValue, TypeId); 4]> = SmallVec::new();
+            for (bname, bval) in &arm_env.vars[mark..] {
+                let bty = match arm_env.var_types.iter().rev().find(|&&(k, _)| k == *bname) {
+                    Some(&(_, t)) => t,
+                    None => match self.ct_value_type(bval) {
+                        Ok(t) => t,
+                        Err(v) => return v,
+                    },
+                };
+                bindings.push((*bname, bval.clone(), bty));
+            }
+            match self.check_unrolled_body(body, &bindings) {
+                Ok(checked) => {
+                    let ty = checked.result_ty;
+                    self.side.set_expansion(n, ExpandedCode::Unrolled(Box::new([checked])));
+                    return Visit::Done(ty);
+                }
+                Err(v) => return v,
+            }
+        }
+        self.report(n, Problem::Arguments("no arm of `#match` matched this compile-time value".into()))
+    }
+
+    /// Evaluates `#for p in it { body }` at compile time, unrolling `body` once per element with `p`
+    /// bound to each compile-time element (`ExpandedCode::Unrolled`).
+    pub(super) fn check_ct_for(&mut self, n: NodeId, clauses_node: NodeId, body: NodeId) -> Visit {
+        let generic = self.instance.is_none()
+            && (self.header.has_generic_params
+                || self.extension.is_some_and(|x| {
+                    matches!(self.s.entities.header(x), Some(crate::types::header::Header::Extension { binders, .. }) if !binders.is_empty())
+                }));
+        let clauses: SmallVec<[NodeId; 2]> = self.tree.nodes(clauses_node).collect();
+        if clauses.len() != 1 {
+            return self.report(n, Problem::Arguments("`#for` expects a single `pat in iterable` clause".into()));
+        }
+        let parts: SmallVec<[NodeId; 2]> = self.tree.nodes(clauses[0]).collect();
+        if parts.len() < 2 {
+            return Visit::Error;
+        }
+        let (pat, iter_node) = (parts[0], parts[1]);
+        let env = self.env();
+        let (elems_res, problems, emitted) = {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            folder.generic = self.instance.is_none();
+            let res = folder.fold_ct_iter(&env, iter_node);
+            (res, folder.problems, folder.emitted_diags)
+        };
+        if !matches!(elems_res, Err(Stop::Wait(_))) {
+            self.drain_emitted_diags(iter_node, emitted);
+        }
+        let elems = match elems_res {
+            Ok(v) => v,
+            Err(Stop::Wait(k)) => return Visit::Wait(k),
+            Err(Stop::Generic | Stop::Failed) if generic => return Visit::Done(self.unit()),
+            Err(_) => return self.report_fold_errors(iter_node, problems),
+        };
+        let mut unrolled = Vec::with_capacity(elems.len());
+        for elem in elems {
+            let mut iter_env = env.clone();
+            let mark = iter_env.vars.len();
+            let matched = {
+                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                folder.generic = self.instance.is_none();
+                folder.match_ct_pattern(&mut iter_env, pat, &elem)
+            };
+            match matched {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(Stop::Wait(k)) => return Visit::Wait(k),
+                Err(Stop::Generic | Stop::Failed) if generic => return Visit::Done(self.unit()),
+                Err(_) => return Visit::Error,
+            }
+            let mut bindings: SmallVec<[(IdentifierId, CtValue, TypeId); 4]> = SmallVec::new();
+            for (bname, bval) in &iter_env.vars[mark..] {
+                let bty = match iter_env.var_types.iter().rev().find(|&&(k, _)| k == *bname) {
+                    Some(&(_, t)) => t,
+                    None => match self.ct_value_type(bval) {
+                        Ok(t) => t,
+                        Err(v) => return v,
+                    },
+                };
+                bindings.push((*bname, bval.clone(), bty));
+            }
+            match self.check_unrolled_body(body, &bindings) {
+                Ok(checked) => unrolled.push(checked),
+                Err(v) => return v,
+            }
+        }
+        self.side.set_expansion(n, ExpandedCode::Unrolled(unrolled.into_boxed_slice()));
+        Visit::Done(self.unit())
+    }
+
+    /// Type-checks an in-file CST subtree (`#match` chosen arm or one `#for` iteration) into its own
+    /// `Side::slice`, keeping access to enclosing runtime locals, parameters, and compile-time bindings.
+    fn check_unrolled_body(
+        &mut self,
+        body: NodeId,
+        new_bindings: &[(IdentifierId, CtValue, TypeId)],
+    ) -> Result<UnrolledArm, Visit> {
+        let mut all_ct: SmallVec<[(IdentifierId, CtValue, TypeId); 8]> =
+            SmallVec::with_capacity(self.ct_locals.len() + new_bindings.len());
+        all_ct.extend(self.ct_locals.iter().cloned());
+        all_ct.extend(new_bindings.iter().cloned());
+
+        let start = first(self.tree, body).index();
+        let end = body.index();
+        let mut sub_side = Side::slice(start, end - start + 1);
+        let mut sub_walk = self.caches.quote_walk.take().unwrap_or_else(|| Box::new(Walk::empty()));
+        sub_walk.reset(
+            self.walk.file,
+            self.tree,
+            self.tokens,
+            &mut sub_side,
+            body,
+            self.instance.is_some(),
+        );
+        sub_walk.local_consts.extend(self.walk.local_consts.iter().cloned());
+
+        let keys = {
+            let mut outer_sides: SmallVec<[&Side; 2]> = SmallVec::with_capacity(self.outer_sides.len() + 1);
+            outer_sides.extend(self.outer_sides.iter().copied());
+            outer_sides.push(&*self.side);
+            let mut sub = Checker {
+                s: self.s,
+                stages: self.stages,
+                side: &mut sub_side,
+                caches: self.caches,
+                tree: self.tree,
+                tokens: self.tokens,
+                header: self.header,
+                me: self.me,
+                params: self.params,
+                param_nodes: self.param_nodes.clone(),
+                extension: self.extension,
+                instances: self.instances.clone(),
+                has_builtin: self.has_builtin,
+                instance: self.instance.clone(),
+                walk: &mut sub_walk,
+                quote_splices: self.quote_splices,
+                outer_sides,
+                ct_locals: &all_ct,
+            };
+            let keys = Walk::resume(&mut sub);
+            if keys.is_empty() {
+                if self.tree.kind(body) == K::Block {
+                    if let Some(last) = self.tree.nodes(body).last()
+                        && is_value_stmt(self.tree.kind(last))
+                        && sub.side.state(last) == NodeState::Soft
+                    {
+                        sub.settle_root(last);
+                    }
+                } else if sub.side.state(body) == NodeState::Soft {
+                    sub.settle_root(body);
+                }
+            }
+            keys
+        };
+
+        let foreign = std::mem::take(&mut sub_walk.foreign);
+        let problems = std::mem::take(&mut sub_walk.problems);
+        if self.caches.quote_walk.is_none() {
+            self.caches.quote_walk = Some(sub_walk);
+        }
+        if !keys.is_empty() {
+            return Err(Visit::Wait(keys[0]));
+        }
+        if !foreign.is_empty() {
+            self.walk.foreign.extend(foreign);
+        }
+        if !problems.is_empty() {
+            self.walk.problems.extend(problems);
+            return Err(Visit::Error);
+        }
+        let result_ty = if self.tree.kind(body) == K::Block {
+            match self.tree.nodes(body).last() {
+                Some(last) if is_value_stmt(self.tree.kind(last)) => {
+                    sub_side.ty(last).unwrap_or_else(|| self.unit())
+                }
+                _ => self.unit(),
+            }
+        } else {
+            sub_side.ty(body).unwrap_or_else(|| self.unit())
+        };
+        sub_side.set(body, NodeState::Done, Some(result_ty));
+        Ok(UnrolledArm {
+            body,
+            side: sub_side,
+            result_ty,
         })
     }
 

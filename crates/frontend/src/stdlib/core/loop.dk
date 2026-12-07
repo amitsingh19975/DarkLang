@@ -3,6 +3,9 @@
 //! Sequential `for` and `while` loops accept [`LoopOptions`], while `for.parallel`
 //! accepts [`ParallelOptions`]. None of these options alter loop semantics.
 
+use .base
+use .option.{ Option }
+
 /// Optimization hints for sequential `for` and `while` loops.
 ///
 /// Compile-time (`$`) fields must be literals or constants and have zero runtime storage.
@@ -15,6 +18,7 @@
 ///     total = total + i
 /// }
 /// ```
+@compiler(LoopOptions)
 LoopOptions :: struct {
     /// Requested unroll factor; `.none` leaves unrolling to the optimizer.
     $unroll:    Option(u32) = .none,
@@ -53,9 +57,10 @@ Device :: enum: u8 {
 ///     out[i] = input[i] * 2
 /// }
 /// ```
+@compiler(ParallelOptions)
 ParallelOptions :: struct {
     /// Per-worker loop unroll and vectorize hints.
-    using loop: LoopOptions,
+    using loop: LoopOptions = .{},
     /// Minimum iterations per parallel task; `.none` uses adaptive splitting.
     grain:          Option(usize)   = .none,
     /// Work distribution [`Schedule`].

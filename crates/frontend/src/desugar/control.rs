@@ -2,11 +2,15 @@
 
 use smallvec::SmallVec;
 
-use super::core::{Arg, CoreId, CoreRange, Kind, LocalId, Place, Root};
+use super::core::{
+    Arg, CoreId, CoreRange, Kind, LocalId, LoopHints, ParallelAxis, ParallelLoop, ParallelReduction,
+    Place, ReduceOp, Root,
+};
 use super::{Desugarer, Tests, strip_parens};
-use crate::check::side::Iteration;
+use crate::check::side::{Iteration, Resolution};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, TypeId};
+use crate::syntax::forms::BuiltinForm;
 use crate::syntax::{NodeId, NodeKind as K};
 use crate::types::header::Header;
 use crate::types::ty::Type;
@@ -119,8 +123,93 @@ impl<'a> Desugarer<'a> {
         body
     }
 
-    /// `while c { }`, `for { }`.
-    pub(super) fn while_loop(&mut self, n: NodeId, cond: Option<NodeId>, body: NodeId) -> Result<CoreId, String> {
+    /// Extracts compile-time loop optimization hints (`unroll`, `vectorize`, `deterministic`, `device`)
+    /// from a loop's optional `with opts` expression (`LoopOptions` / `ParallelOptions`).
+    fn extract_loop_hints(&self, opts: NodeId) -> LoopHints {
+        let mut hints = LoopHints::default();
+        self.collect_loop_hints(opts, &mut hints);
+        hints
+    }
+
+    fn collect_loop_hints(&self, opts: NodeId, hints: &mut LoopHints) {
+        let t = self.tree;
+        if t.kind(opts) == K::None {
+            return;
+        }
+        let opts = strip_parens(t, opts);
+        if !matches!(t.kind(opts), K::ImplicitStruct | K::StructLit) {
+            return;
+        }
+        let ids = self.s.stores.identifiers();
+        for init in t.nodes(opts) {
+            if t.kind(init) != K::FieldInit {
+                continue;
+            }
+            let Some(fname) = self.ident(t.child(init, 0)) else { continue };
+            let val = strip_parens(t, t.child(init, 1));
+            if t.kind(val) == K::None {
+                continue;
+            }
+            match ids.get(fname) {
+                "loop" => self.collect_loop_hints(val, hints),
+                "unroll" => {
+                    if let Some(n) = self.extract_opt_u32(val) {
+                        hints.unroll = Some(n);
+                    }
+                }
+                "vectorize" => {
+                    if let Some(n) = self.extract_opt_u32(val) {
+                        hints.vectorize = Some(n);
+                    }
+                }
+                "deterministic" => {
+                    if t.kind(val) == K::Bool
+                        && let Some(tok) = t.token(val)
+                    {
+                        hints.deterministic = self.tokens.get_token_text(tok).as_ref() == "true";
+                    }
+                }
+                "device" => {
+                    if t.kind(val) == K::ImplicitMember
+                        && let Some(tok) = t.tokens(val).find(|&tk| self.tokens.get_kind(tk) == crate::syntax::Tok::Identifier)
+                    {
+                        hints.gpu = self.tokens.get_token_text(tok).as_ref() == "gpu";
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn extract_opt_u32(&self, n: NodeId) -> Option<u32> {
+        let t = self.tree;
+        let n = strip_parens(t, n);
+        if t.kind(n) == K::Call {
+            let callee = t.child(n, 0);
+            if t.kind(callee) == K::ImplicitMember
+                && let Some(tok) = t.tokens(callee).find(|&tk| self.tokens.get_kind(tk) == crate::syntax::Tok::Identifier)
+                && self.tokens.get_token_text(tok).as_ref() == "some"
+                && let Some(arg) = t.nodes(n).nth(1)
+            {
+                let arg = strip_parens(t, arg);
+                if t.kind(arg) == K::Int
+                    && let Some(at) = t.token(arg)
+                {
+                    return self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_u32();
+                }
+            }
+        }
+        None
+    }
+
+    /// `while c [with opts] { }`, `for { }`.
+    pub(super) fn while_loop(
+        &mut self,
+        n: NodeId,
+        cond: Option<NodeId>,
+        opts: Option<NodeId>,
+        body: NodeId,
+    ) -> Result<CoreId, String> {
         let kw = if cond.is_some() { self.s.common.while_ } else { self.s.common.for_ };
         let unit = self.unit();
         let ty = self.side.ty(n).unwrap_or(unit);
@@ -130,23 +219,40 @@ impl<'a> Desugarer<'a> {
             Some(c) => Some(self.expr(c)?),
             None => None,
         };
+        let hints = opts.map(|o| self.extract_loop_hints(o)).unwrap_or_default();
         let body = self.unwrap_loop_body(body);
         let id = self.enter_loop(true, true, Some(kw), opt_ty);
         let body = self.block(body);
         let exits = self.leave();
         let body = body?;
         // a loop with a value (`break v`) is left by its `break`s
-        Ok(self.node(Kind::While { id, cond, body, exits: exits || ty != unit }, ty, n))
+        let node = self.node(Kind::While { id, cond, body, exits: exits || ty != unit }, ty, n);
+        if !hints.is_empty() {
+            self.loop_hints.push((node, hints));
+        }
+        Ok(node)
     }
 
-    /// `for p in it, q in jt { }`: a loop per clause, the later inside the earlier; a `break` leaves them all.
+    /// `for p in it, q in jt [with opts] { }`: a loop per clause, the later inside the earlier; a `break` leaves them all.
     pub(super) fn for_loop(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         let captures: SmallVec<[NodeId; 3]> = t.nodes(n).collect();
-        let (clauses, body) = (captures[0], captures[2]);
+        let (clauses, opts, body) = (captures[0], captures[1], captures[2]);
+        let hints = self.extract_loop_hints(opts);
         let body = self.unwrap_loop_body(body);
         let clauses: SmallVec<[NodeId; 2]> = t.nodes(clauses).collect();
-        self.clauses(n, &clauses, body, true)
+        let out = self.clauses(n, &clauses, body, true)?;
+        if !hints.is_empty() {
+            // Attach hints to the outermost Counted/While loop node (which may sit inside a Block of pre-stmts).
+            let target = match &self.nodes[out.0 as usize].kind {
+                Kind::Block { stmts, value } => {
+                    value.or_else(|| self.items[stmts.as_usize_range()].last().copied()).unwrap_or(out)
+                }
+                _ => out,
+            };
+            self.loop_hints.push((target, hints));
+        }
+        Ok(out)
     }
 
     fn clauses(&mut self, n: NodeId, clauses: &[NodeId], body: NodeId, head: bool) -> Result<CoreId, String> {
@@ -609,5 +715,255 @@ impl<'a> Desugarer<'a> {
         let local = self.hidden(iterable, ty, mutable);
         stmts.extend(std::iter::once(self.node(Kind::Let { local, value: v }, self.unit(), iterable)));
         Ok((local, ty))
+    }
+
+    /// Desugars `for.parallel p in it, ... [with opts] { ... [for.reduce { ... }] ... }` into
+    /// `Kind::Parallel`, collecting reduction targets (`+=`, `*=`, `&=`, `|=`, `^=`) and allocating
+    /// thread-private per-iteration accumulators.
+    pub(super) fn for_parallel(&mut self, n: NodeId) -> Result<CoreId, String> {
+        let t = self.tree;
+        let unit = self.unit();
+        let captures: SmallVec<[NodeId; 3]> = t.nodes(n).collect();
+        let (clauses_node, opts_node, raw_body) = (captures[0], captures[1], captures[2]);
+        let hints = self.extract_loop_hints(opts_node);
+        let body = self.unwrap_loop_body(raw_body);
+        let clauses: SmallVec<[NodeId; 4]> = t.nodes(clauses_node).collect();
+
+        let mut pre_stmts: SmallVec<[CoreId; 4]> = SmallVec::new();
+        let mut axes: Vec<ParallelAxis> = Vec::new();
+        let mut clause_binds: SmallVec<[(NodeId, TypeId, CountedAccess, SmallVec<[LocalId; 4]>); 4]> =
+            SmallVec::new();
+
+        for &clause in &clauses {
+            let parts: SmallVec<[NodeId; 2]> = t.nodes(clause).collect();
+            let (pattern, iterable) = (parts[0], parts[1]);
+            let elem = self.side.ty(pattern).ok_or_else(|| self.not_yet(pattern, "a parallel loop pattern of no type"))?;
+            let counted = match self.range(iterable)? {
+                Some(r) => Some(r),
+                None => self.indexed(iterable)?,
+            };
+            let Some(CountedBounds { axes: caxes, pre, access }) = counted else {
+                return Err(self.not_yet(iterable, "a `for.parallel` over a non-counted iterator"));
+            };
+            pre_stmts.extend(pre);
+            let mut coord_vars: SmallVec<[LocalId; 4]> = SmallVec::new();
+            for (start, end, inclusive) in caxes {
+                let var_ty = self.ty_of(start);
+                let var = self.hidden(pattern, var_ty, false);
+                axes.push(ParallelAxis { var, start, end, step: 1, inclusive });
+                coord_vars.push(var);
+            }
+            clause_binds.push((pattern, elem, access, coord_vars));
+        }
+
+        // Snapshot local count BEFORE allocating per-iteration locals & reduction accumulators so
+        // lowering allocates all body-private locals inside the `scf.parallel` region (thread-private).
+        let body_local_start = self.locals.len();
+
+        // Pre-scan `for.reduce` blocks inside `body` to discover all reduced outer locals.
+        let reduce_mark = self.parallel_reduces.len();
+        let mut reductions: Vec<ParallelReduction> = Vec::new();
+        self.scan_parallel_reductions(body, &mut reductions)?;
+
+        // Desugar body preamble (binding each clause's pattern from its induction variables) + body.
+        let saved_refs = self.ref_locals.len();
+        let body_res: Result<CoreId, String> = (|| {
+            let mut inner: SmallVec<[CoreId; 8]> = SmallVec::new();
+            for (pattern, elem, access, coord_vars) in &clause_binds {
+                match access {
+                    CountedAccess::Range => {
+                        let var = coord_vars[0];
+                        let x = self.node(Kind::Local(var), *elem, *pattern);
+                        let mut tests = Tests::default();
+                        self.pattern(*pattern, x, *elem, &mut tests)?;
+                        if !tests.conds.is_empty() {
+                            return Err(self.not_yet(*pattern, "a `for.parallel` pattern that can fail"));
+                        }
+                        for (local, v) in tests.binds {
+                            inner.push(self.node(Kind::Let { local, value: v }, unit, *pattern));
+                        }
+                    }
+                    CountedAccess::Indexed { it_place, it_local, at, by_ref } => {
+                        let mut call_args = SmallVec::<[Arg; 5]>::with_capacity(1 + coord_vars.len());
+                        if let Some(place) = *it_place {
+                            call_args.push(Arg::Place(place));
+                        } else if let Some((it_l, it_ty)) = *it_local {
+                            let recv_is_place = *by_ref
+                                || matches!(
+                                    self.header(*at),
+                                    Some(Header::Function(h))
+                                        if h.params.first().is_some_and(|p| p.mode == crate::types::header::Mode::Inout)
+                                );
+                            if recv_is_place {
+                                let p = Place { root: Root::Local(it_l), fields: CoreRange::EMPTY, ty: it_ty };
+                                call_args.push(Arg::Place(p));
+                            } else {
+                                call_args.push(Arg::Value(self.node(Kind::Local(it_l), it_ty, *pattern)));
+                            }
+                        }
+                        let ity = self.locals[coord_vars[0].0 as usize].ty;
+                        if coord_vars.len() > 1 {
+                            let mut coord_nodes = SmallVec::<[CoreId; 4]>::with_capacity(coord_vars.len());
+                            for &cv in coord_vars.iter() {
+                                coord_nodes.push(self.node(Kind::Local(cv), ity, *pattern));
+                            }
+                            let items = self.push_items(&coord_nodes);
+                            let arr_ty = crate::types::header::fixed_array_type(
+                                self.s,
+                                ity,
+                                CtValue::Int(coord_vars.len() as i128),
+                            );
+                            let arr = self.node(Kind::Array(items), arr_ty, *pattern);
+                            call_args.push(Arg::Value(arr));
+                        } else {
+                            call_args.push(Arg::Value(self.node(Kind::Local(coord_vars[0]), ity, *pattern)));
+                        }
+                        let args = self.push_args(&call_args);
+                        let x = self.node(Kind::Call { f: *at, args }, *elem, *pattern);
+                        if *by_ref {
+                            let ptr_ty = self.s.types.intern(Type::Ptr { pointee: *elem });
+                            let addr = self.node(Kind::AddrOf(x), ptr_ty, *pattern);
+                            let ptr_local = self.hidden(*pattern, ptr_ty, false);
+                            inner.push(self.node(Kind::Let { local: ptr_local, value: addr }, unit, *pattern));
+                            self.ref_locals.push((self.current_scope, *pattern, ptr_local, *elem));
+                        } else {
+                            let mut tests = Tests::default();
+                            self.pattern(*pattern, x, *elem, &mut tests)?;
+                            if !tests.conds.is_empty() {
+                                return Err(self.not_yet(*pattern, "a `for.parallel` pattern that can fail"));
+                            }
+                            for (local, v) in tests.binds {
+                                inner.push(self.node(Kind::Let { local, value: v }, unit, *pattern));
+                            }
+                        }
+                    }
+                }
+            }
+            inner.push(self.block(body)?);
+            let stmts = self.push_items(&inner);
+            Ok(self.node(Kind::Block { stmts, value: None }, unit, n))
+        })();
+        self.ref_locals.truncate(saved_refs);
+        self.parallel_reduces.truncate(reduce_mark);
+        let body_core = body_res?;
+
+        let body_locals: Box<[LocalId]> = (body_local_start..self.locals.len())
+            .map(|i| LocalId(i as u32))
+            .collect();
+        let par_node = self.node(
+            Kind::Parallel(Box::new(ParallelLoop {
+                axes: axes.into_boxed_slice(),
+                reductions: reductions.into_boxed_slice(),
+                body_locals,
+                body: body_core,
+                hints,
+            })),
+            unit,
+            n,
+        );
+        if pre_stmts.is_empty() {
+            Ok(par_node)
+        } else {
+            pre_stmts.push(par_node);
+            let stmts = self.push_items(&pre_stmts);
+            Ok(self.node(Kind::Block { stmts, value: None }, unit, n))
+        }
+    }
+
+    /// Recursively scans `node` for `for.reduce` blocks belonging to the current `for.parallel` loop
+    /// (stopping at nested `for.parallel` loops) and registers each reduced outer local.
+    fn scan_parallel_reductions(
+        &mut self,
+        node: NodeId,
+        out: &mut Vec<ParallelReduction>,
+    ) -> Result<(), String> {
+        let t = self.tree;
+        if t.kind(node) == K::Form {
+            match t.builtin_form(node) {
+                Some(BuiltinForm::ForParallel) => return Ok(()),
+                Some(BuiltinForm::ForReduce) => {
+                    if let Some(body) = t.nodes(node).next() {
+                        let stmts: SmallVec<[NodeId; 4]> = if t.kind(body) == K::Block {
+                            t.nodes(body).collect()
+                        } else {
+                            smallvec::smallvec![body]
+                        };
+                        for st in stmts {
+                            self.register_reduction_stmt(st, out)?;
+                        }
+                    }
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        let children: SmallVec<[NodeId; 4]> = t.nodes(node).collect();
+        for c in children {
+            self.scan_parallel_reductions(c, out)?;
+        }
+        Ok(())
+    }
+
+    fn register_reduction_stmt(
+        &mut self,
+        st: NodeId,
+        out: &mut Vec<ParallelReduction>,
+    ) -> Result<(), String> {
+        let t = self.tree;
+        let st = strip_parens(t, st);
+        // Compound assignment `acc += expr`, `acc *= expr`, `acc &= expr`, `acc |= expr`, `acc ^= expr`.
+        if t.kind(st) == K::Binary
+            && let Some(op_tok) = t.token(st)
+        {
+            let op_txt = self.tokens.get_token_text(op_tok);
+            let op = match op_txt.as_ref() {
+                "+=" => Some(ReduceOp::Add),
+                "*=" => Some(ReduceOp::Mul),
+                "&=" => Some(ReduceOp::BitAnd),
+                "|=" => Some(ReduceOp::BitOr),
+                "^=" => Some(ReduceOp::BitXor),
+                _ => None,
+            };
+            if let Some(op) = op {
+                let lhs = strip_parens(t, t.child(st, 0));
+                if t.kind(lhs) == K::Name
+                    && let Resolution::Local(decl) = self.side.res(lhs)
+                    && let Some(target) = self.lookup_local(decl)
+                {
+                    if let Some(&(_, _, _, existing_op, _)) =
+                        self.parallel_reduces.iter().find(|&&(d, _, _, _, _)| d == decl)
+                    {
+                        if existing_op != op {
+                            return Err(self.not_yet(st, "conflicting reduction operators on the same variable"));
+                        }
+                        return Ok(());
+                    }
+                    let ty = self.locals[target.0 as usize].ty;
+                    self.locals[target.0 as usize].assigned = true;
+                    let contrib_local = self.hidden(st, ty, true);
+                    self.parallel_reduces.push((decl, target, contrib_local, op, ty));
+                    out.push(ParallelReduction { target, ty, op, contrib_local });
+                    return Ok(());
+                }
+            }
+        }
+        Err(self.not_yet(st, "a `for.reduce` statement other than `+=`, `*=`, `&=`, `|=`, or `^=` on an outer local"))
+    }
+
+    /// Desugars `for.reduce { ... }` inside `for.parallel`, redirecting compound updates of reduced
+    /// outer locals onto their per-iteration accumulator slots.
+    pub(super) fn for_reduce(&mut self, n: NodeId) -> Result<CoreId, String> {
+        let Some(body) = self.tree.nodes(n).next() else {
+            return Ok(self.node(Kind::Unit, self.unit(), n));
+        };
+        let saved = self.in_reduce;
+        self.in_reduce = true;
+        let res = if self.tree.kind(body) == K::Block {
+            self.block(body)
+        } else {
+            self.stmt(body)
+        };
+        self.in_reduce = saved;
+        res
     }
 }
