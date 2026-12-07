@@ -4921,38 +4921,38 @@ main :: fn() -> i64 {
 #[test]
 fn core_mem_and_slice_bulk_ops_run_at_runtime_and_comptime() {
     let src = "
-use core.mem.{ copy, copyNonOverlapping, writeBytes, zeroBytes }
+mem :: use core.mem
 use core.ptr.{ Ptr }
 
 Empty :: struct {}
 
 evalMemAndSlice :: fn() -> i64 {
-    // 1. ZST and count == 0 with dangling pointers are safe no-ops
+    // 1. ZST and count == 0 with dangling pointers are safe no-ops (via module-qualified `mem.*` calls!)
     unsafe {
-        copy(Ptr(Empty).dangling(), Ptr(Empty).dangling(), 10)
-        copyNonOverlapping(Ptr(i64).dangling(), Ptr(i64).dangling(), 0)
-        writeBytes(Ptr(i64).dangling(), 0xAAu8, 0)
-        zeroBytes(Ptr(Empty).dangling(), 5)
+        mem.copy(Ptr(Empty).dangling(), Ptr(Empty).dangling(), 10)
+        mem.copyNonOverlapping(Ptr(i64).dangling(), Ptr(i64).dangling(), 0)
+        mem.writeBytes(Ptr(i64).dangling(), 0xAAu8, 0)
+        mem.zeroBytes(Ptr(Empty).dangling(), 5)
     }
 
-    // 2. `copyNonOverlapping`, `writeBytes`, `zeroBytes`
+    // 2. `mem.copyNonOverlapping`, `mem.writeBytes`, `mem.zeroBytes`
     srcArr: [4]i64 = [10, 20, 30, 40]
     dstArr: [4]i64 = [0, 0, 0, 0]
     srcSl: Slice(i64) = srcArr
     dstSl: Slice(i64) = dstArr
     unsafe {
-        copyNonOverlapping(dstSl.asPtr(), srcSl.asPtr(), 4)
+        mem.copyNonOverlapping(dstSl.asPtr(), srcSl.asPtr(), 4)
     }
     if dstSl[0] != 10 || dstSl[1] != 20 || dstSl[2] != 30 || dstSl[3] != 40 { return -1 }
 
     bytesArr: [4]u8 = [1, 2, 3, 4]
     bytesSl: Slice(u8) = bytesArr
     unsafe {
-        writeBytes(bytesSl.asPtr(), 7u8, 4)
+        mem.writeBytes(bytesSl.asPtr(), 7u8, 4)
     }
     if bytesSl[0] != 7u8 || bytesSl[3] != 7u8 { return -2 }
     unsafe {
-        zeroBytes(bytesSl.asPtr(), 2)
+        mem.zeroBytes(bytesSl.asPtr(), 2)
     }
     if bytesSl[0] != 0u8 || bytesSl[1] != 0u8 || bytesSl[2] != 7u8 || bytesSl[3] != 7u8 { return -3 }
 

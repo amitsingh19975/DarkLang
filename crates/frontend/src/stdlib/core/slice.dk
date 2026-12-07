@@ -13,7 +13,7 @@ use .assert.{ assert }
 use .base
 use .index
 use .iter.{ Shaped }
-use .mem.{ copy, writeBytes }
+mem :: use .mem
 use .option.{ Option }
 use .ptr.{ Ptr }
 use .range
@@ -193,11 +193,11 @@ extend Slice($T) {
 
     /// Copies all elements from [`src`] into `self`, safely handling overlapping backing storage.
     ///
-    /// Uses [`copy`] (`llvm.intr.memmove`). Traps if `self.len() != src.len()`.
+    /// Uses [`mem.copy`] (`llvm.intr.memmove`). Traps if `self.len() != src.len()`.
     @inline
     copyFromOverlapping :: fn(inout self, src: Slice(T)) {
         assert(self.len() == src.len(), "slice copy length mismatch")
-        unsafe { copy(self.asPtr(), src.asPtr(), self.len()) }
+        unsafe { mem.copy(self.asPtr(), src.asPtr(), self.len()) }
     }
 
     /// Copies elements in `srcStart..srcEnd` to the range starting at `dstStart` within `self`.
@@ -214,7 +214,7 @@ extend Slice($T) {
             return
         }
         base := self.asPtr()
-        unsafe { copy(base.add(dstStart), base.add(srcStart), count) }
+        unsafe { mem.copy(base.add(dstStart), base.add(srcStart), count) }
     }
 
     /// Swaps the elements at indices [`i`] and [`j`] in place.
@@ -302,7 +302,7 @@ extend Slice($T) {
 
     /// Fills every element of `self` with [`value`].
     ///
-    /// Uses `llvm.intr.memset` (via [`writeBytes`]) for 1-byte scalar types (`u8`, `i8`, `bool`)
+    /// Uses `llvm.intr.memset` (via [`mem.writeBytes`]) for 1-byte scalar types (`u8`, `i8`, `bool`)
     /// and a counted loop otherwise.
     @inline
     fill :: fn(inout self, value: T) {
@@ -314,16 +314,16 @@ extend Slice($T) {
             return
         }
         #if T == u8 {
-            unsafe { writeBytes(self.asPtr(), value, n) }
+            unsafe { mem.writeBytes(self.asPtr(), value, n) }
             return
         }
         #if T == i8 {
-            unsafe { writeBytes(self.asPtr(), value.wrapTo(u8), n) }
+            unsafe { mem.writeBytes(self.asPtr(), value.wrapTo(u8), n) }
             return
         }
         #if T == bool {
             b: u8 = if value { 1u8 } else { 0u8 }
-            unsafe { writeBytes(self.asPtr(), b, n) }
+            unsafe { mem.writeBytes(self.asPtr(), b, n) }
             return
         }
         for i in 0..n {
