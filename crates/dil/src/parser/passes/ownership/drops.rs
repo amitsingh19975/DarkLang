@@ -91,8 +91,13 @@ impl DropPlan {
         if let Some(values) = queries.get(&op) {
             let mut answers = self.answers.borrow_mut();
             for &v in values {
-                // surely owned: some path owns it and none has moved it
-                answers.insert((op, v), st.live.contains(&v) && !st.moved.contains_key(&v));
+                // surely owned: some path owns it, none has moved it, and none of its slots still
+                // owns a buffer (memory that holds owners is not auto-dropped; see module doc)
+                let holds_owned_slot = st.slots.keys().any(|k| k.0 == v);
+                answers.insert(
+                    (op, v),
+                    st.live.contains(&v) && !st.moved.contains_key(&v) && !holds_owned_slot,
+                );
             }
         }
     }

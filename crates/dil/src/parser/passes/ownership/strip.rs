@@ -1,7 +1,7 @@
 use super::*;
 
 /// Replaces the modes by the hints a backend can use (`noalias`, `readonly`, `writeonly`, `nocapture`;
-/// see `hints_for`): the modes say what the program may do and are checked before this runs, the
+/// see `function_hints`): the modes say what the program may do and are checked before this runs, the
 /// hints say what the code can rely on. `--lower` runs it.
 #[derive(Clone, Copy, Default)]
 pub struct StripOwnershipPass;
@@ -51,31 +51,499 @@ impl Pass for StripOwnershipPass {
     }
 }
 
-/// The hints for a backend that a mode stands for, as attribute keys on the parameter (the memory
-/// its buffer refers to, for a memref):
+/// Sound backend pointer hints computed for a single `func.func` (matching the Lean 4
+/// preconditions proved in `proofs/ownership/DarkOwnership/BackendHints.lean`):
 ///
-/// | mode | hints |
-/// |---|---|
-/// | `own` | `noalias`: nothing else reaches it |
-/// | `borrow` | `readonly`, `nocapture`: it is only read, and not kept after the call |
-/// | `mut` | `noalias`, `nocapture`: exclusive for the call, and not kept |
-/// | `out` | `noalias`, `writeonly`, `nocapture`: written before it is read, and not kept |
-pub(in crate::parser::passes) fn hints_for(mode: &str) -> &'static [&'static str] {
-    match mode {
-        "own" => &["noalias"],
-        "borrow" => &["readonly", "nocapture"],
-        "mut" => &["noalias", "nocapture"],
-        "out" => &["noalias", "writeonly", "nocapture"],
-        _ => &[],
+/// * `noalias` on `{own}`/`{mut}`/`{out}` parameter `i` only when no sibling parameter `j != i` is
+///   `{alias}` and no `holds`-`region` pair relates `i` and `j`.
+/// * `readonly` on `{borrow}` parameter `i`.
+/// * `writeonly` on `{out}` parameter `i` only when the function is an external declaration or its
+///   body never reads through parameter `i` (or any handle derived from it).
+/// * `nocapture` on `{borrow}`/`{mut}`/`{out}` parameter `i` only when parameter `i` is not
+///   captured by any result (`from`, `holds`, or unannotated view return), by any sibling
+///   parameter's `holds`, or by the function body (storing/returning/escaping the handle).
+/// * On `res_attrs`, only `{own}` emits `noalias` (`readonly`/`writeonly`/`nocapture` are invalid
+///   on return values).
+pub(in crate::parser::passes) struct FuncHints {
+    pub(in crate::parser::passes) params: Vec<Vec<&'static str>>,
+    pub(in crate::parser::passes) results: Vec<Vec<&'static str>>,
+}
+
+/// Ownership-only metadata keys stripped from `arg_attrs` / `res_attrs` by `strip-ownership`.
+const OWNERSHIP_META_KEYS: [&str; 3] = ["region", "holds", "from"];
+
+fn is_ownership_attr_key(key: &str) -> bool {
+    Mode::KEYS.iter().any(|(name, _)| *name == key) || OWNERSHIP_META_KEYS.contains(&key)
+}
+
+fn holds_all(d: &Declared) -> impl Iterator<Item = &str> {
+    d.holds
+        .iter()
+        .map(String::as_str)
+        .chain(d.holds_paths.iter().flat_map(|(_, ns)| ns.iter().map(String::as_str)))
+}
+
+fn can_carry_pointer(module: &Module, ctx: &Context, ty: TypeId) -> bool {
+    ownable(module, ctx, ty.base())
+        || holds(module, ctx, ty)
+        || matches!(ctx.get_type(ty.base()), Some(Type::Ptr))
+}
+
+fn dict_has_key(module: &Module, list: Option<&AttrValue>, index: usize, key: &str) -> bool {
+    let Some(AttrValue::List(items, _)) = list else {
+        return false;
+    };
+    let Some(AttrValue::Dict(entries, _)) = items.get(index) else {
+        return false;
+    };
+    entries.iter().any(|(k, _)| module.get_string(*k) == key)
+}
+
+fn find_callee(module: &Module, ctx: &Context, call_op: OpId) -> Option<OpId> {
+    let m = Matchers::new(module, ctx);
+    let AttrValue::SymbolRef(parts, _) = m.attr(call_op, "callee")? else {
+        return None;
+    };
+    if parts.len() != 1 {
+        return None;
+    }
+    let sym = parts[0];
+    let func_name = module.intern_string("func.func");
+    module
+        .ops
+        .iter()
+        .find(|(_, op)| op.name == func_name && op.sym_name == sym)
+        .map(|(id, _)| id)
+}
+
+/// Computes the sound LLVM/MLIR hints for all parameters and results of `func`.
+pub(in crate::parser::passes) fn function_hints(
+    module: &Module,
+    ctx: &Context,
+    func: OpId,
+) -> FuncHints {
+    let mut visited = AHashSet::new();
+    function_hints_inner(module, ctx, func, &mut visited)
+}
+
+fn function_hints_inner(
+    module: &Module,
+    ctx: &Context,
+    func: OpId,
+    visited: &mut AHashSet<OpId>,
+) -> FuncHints {
+    let m = Matchers::new(module, ctx);
+    let arg_attrs = m.attr(func, "arg_attrs");
+    let res_attrs = m.attr(func, "res_attrs");
+
+    let func_ty = match m.attr(func, "function_type") {
+        Some(AttrValue::Type(ty, _)) => match ctx.get_type(ty.base()) {
+            Some(Type::Func(sig)) => Some(sig),
+            _ => None,
+        },
+        _ => None,
+    };
+
+    let n_params = func_ty.map_or_else(
+        || match arg_attrs {
+            Some(AttrValue::List(items, _)) => items.len(),
+            _ => 0,
+        },
+        |sig| sig.inputs.len(),
+    );
+    let n_results = func_ty.map_or_else(
+        || match res_attrs {
+            Some(AttrValue::List(items, _)) => items.len(),
+            _ => 0,
+        },
+        |sig| sig.outputs.len(),
+    );
+    let output_types = func_ty.map(|sig| sig.outputs.as_slice());
+
+    let mut ignored = Vec::new();
+    let param_decl = declared(module, ctx, arg_attrs, n_params, &mut ignored);
+    let res_decl = declared(module, ctx, res_attrs, n_results, &mut ignored);
+    let res_from = froms(module, ctx, res_attrs, n_results);
+
+    let pair_declared = |i: usize, j: usize| -> bool {
+        let i_holds_j = param_decl[j]
+            .region
+            .as_deref()
+            .is_some_and(|r| holds_all(&param_decl[i]).any(|h| h == r));
+        let j_holds_i = param_decl[i]
+            .region
+            .as_deref()
+            .is_some_and(|r| holds_all(&param_decl[j]).any(|h| h == r));
+        i_holds_j || j_holds_i
+    };
+
+    let may_alias_other_param = |i: usize| -> bool {
+        (0..n_params)
+            .any(|j| j != i && (param_decl[j].whole == Some(Mode::Alias) || pair_declared(i, j)))
+    };
+
+    let region_held_by_other_param = |i: usize| -> bool {
+        param_decl[i].region.as_deref().is_some_and(|r| {
+            (0..n_params).any(|j| j != i && holds_all(&param_decl[j]).any(|h| h == r))
+        })
+    };
+
+    let captured_by_result = |i: usize| -> bool {
+        for k in 0..n_results {
+            if res_from
+                .get(k)
+                .and_then(|o| o.as_ref())
+                .is_some_and(|v| v.contains(&i))
+            {
+                return true;
+            }
+            if param_decl[i]
+                .region
+                .as_deref()
+                .is_some_and(|r| holds_all(&res_decl[k]).any(|h| h == r))
+            {
+                return true;
+            }
+            let has_explicit_source = res_from.get(k).and_then(|o| o.as_ref()).is_some()
+                || holds_all(&res_decl[k]).next().is_some();
+            if !has_explicit_source {
+                let is_view_mode = matches!(
+                    res_decl[k].whole,
+                    Some(Mode::Borrow | Mode::Mut | Mode::Alias)
+                ) || res_decl[k]
+                    .paths
+                    .iter()
+                    .any(|(_, mode)| matches!(mode, Mode::Borrow | Mode::Mut | Mode::Alias));
+                let unannotated_ptr = res_decl[k].whole.is_none()
+                    && res_decl[k].paths.is_empty()
+                    && output_types
+                        .and_then(|ts| ts.get(k))
+                        .is_some_and(|t| can_carry_pointer(module, ctx, *t));
+                if is_view_mode || unannotated_ptr {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+
+    // Only build the body use-map if `func` has a body and at least one parameter can emit
+    // `writeonly` or `nocapture`.
+    let entry_block = module
+        .op(func)
+        .regions
+        .first()
+        .and_then(|&r| module.region(r).blocks.first().copied());
+    let needs_body_scan = entry_block.is_some()
+        && param_decl
+            .iter()
+            .any(|d| matches!(d.whole, Some(Mode::Borrow | Mode::Mut | Mode::Out)));
+
+    let users: Option<AHashMap<ValueId, Vec<OpId>>> = needs_body_scan.then(|| {
+        let ops = ops_under(module, func);
+        let mut map: AHashMap<ValueId, Vec<OpId>> = AHashMap::new();
+        for &op in &ops {
+            let d = module.op(op);
+            for u in d
+                .operands
+                .iter()
+                .chain(d.successors.iter().flat_map(|s| s.args.iter()))
+            {
+                let list = map.entry(u.value).or_default();
+                if list.last() != Some(&op) {
+                    list.push(op);
+                }
+            }
+        }
+        map
+    });
+
+    visited.insert(func);
+    let mut param_hints = Vec::with_capacity(n_params);
+    for i in 0..n_params {
+        let Some(mode) = param_decl[i].whole else {
+            // Per-field struct modes or unannotated params produce no pointer-level hints.
+            param_hints.push(Vec::new());
+            continue;
+        };
+
+        let (body_may_read, body_may_capture) =
+            if let (Some(entry), Some(users)) = (entry_block, users.as_ref()) {
+                if matches!(mode, Mode::Borrow | Mode::Mut | Mode::Out) {
+                    if let Some(&arg) = module.block(entry).args.get(i) {
+                        analyze_param_body(module, ctx, users, arg, visited)
+                    } else {
+                        (false, false)
+                    }
+                } else {
+                    (false, false)
+                }
+            } else {
+                // External declaration (no body): rely on the declared ownership signature.
+                (false, false)
+            };
+
+        let mut hints = Vec::with_capacity(3);
+        if matches!(mode, Mode::Own | Mode::Mut | Mode::Out) && !may_alias_other_param(i) {
+            hints.push("noalias");
+        }
+        if mode == Mode::Borrow {
+            hints.push("readonly");
+        }
+        if mode == Mode::Out && !body_may_read {
+            hints.push("writeonly");
+        }
+        if matches!(mode, Mode::Borrow | Mode::Mut | Mode::Out)
+            && !region_held_by_other_param(i)
+            && !captured_by_result(i)
+            && !body_may_capture
+        {
+            hints.push("nocapture");
+        }
+        param_hints.push(hints);
+    }
+    visited.remove(&func);
+
+    let mut result_hints = Vec::with_capacity(n_results);
+    for res in &res_decl {
+        if res.whole == Some(Mode::Own) {
+            result_hints.push(vec!["noalias"]);
+        } else {
+            // `readonly`, `writeonly`, and `nocapture` are parameter-only attributes in LLVM.
+            result_hints.push(Vec::new());
+        }
+    }
+
+    FuncHints {
+        params: param_hints,
+        results: result_hints,
     }
 }
 
-/// The dictionaries of `list` with each mode key replaced by the hints it stands for, and whether
-/// anything is left in them (hints are, so it is always true once a mode was there).
-pub(super) fn modes_to_hints(
+/// Walks all handles derived from `arg` inside the function body and returns
+/// `(may_read, may_capture)` — conservatively `true` on any unrecognized or escaping op.
+fn analyze_param_body(
+    module: &Module,
+    ctx: &Context,
+    users: &AHashMap<ValueId, Vec<OpId>>,
+    arg: ValueId,
+    visited: &mut AHashSet<OpId>,
+) -> (bool, bool) {
+    let mut derived: AHashSet<ValueId> = AHashSet::new();
+    derived.insert(arg);
+    let mut work = vec![arg];
+    let mut may_read = false;
+    let mut may_capture = false;
+
+    let push_derived = |v: ValueId, derived: &mut AHashSet<ValueId>, work: &mut Vec<ValueId>| {
+        if derived.insert(v) {
+            work.push(v);
+        }
+    };
+
+    while let Some(x) = work.pop() {
+        for &op in users.get(&x).map_or(&[][..], |u| u.as_slice()) {
+            let d = module.op(op);
+            let name = module.get_string(d.name);
+
+            // Propagate through block-argument edges (`cf.br`, `cf.cond_br`, etc.).
+            for succ in &d.successors {
+                for (b_arg, used) in module.block(succ.block).args.iter().zip(&succ.args) {
+                    if used.value == x {
+                        push_derived(*b_arg, &mut derived, &mut work);
+                    }
+                }
+            }
+
+            for (pos, u) in d.operands.iter().enumerate() {
+                if u.value != x {
+                    continue;
+                }
+                match name {
+                    // Pure view derivation: neither reads buffer contents nor captures.
+                    "memref.subview"
+                    | "memref.cast"
+                    | "memref.reinterpret_cast"
+                    | "memref.expand_shape"
+                    | "memref.collapse_shape"
+                    | "memref.transpose"
+                    | "memref.view"
+                    | "memref.reshape"
+                    | "memref.memory_space_cast"
+                    | "llvm.getelementptr"
+                    | "llvm.bitcast"
+                    | "llvm.addrspacecast"
+                        if pos == 0 =>
+                    {
+                        for &(r, _) in &d.results {
+                            push_derived(r, &mut derived, &mut work);
+                        }
+                    }
+                    // Descriptor metadata only (does not read buffer memory or capture pointer).
+                    "memref.dim" | "memref.rank" => {}
+                    // Aggregate packing/unpacking: propagate to results; escape/store checked there.
+                    "struct.make" | "struct.insert" | "struct.extract" | "struct.unpack" => {
+                        for &(r, _) in &d.results {
+                            push_derived(r, &mut derived, &mut work);
+                        }
+                    }
+                    // Structured control-flow propagation.
+                    "scf.yield" => {
+                        let parent_block = d.parent;
+                        if parent_block.is_valid() {
+                            let parent_region = module.block(parent_block).parent;
+                            let parent_op = module.region(parent_region).parent;
+                            if parent_op.is_valid() {
+                                if let Some(&(r, _)) = module.op(parent_op).results.get(pos) {
+                                    push_derived(r, &mut derived, &mut work);
+                                }
+                                // If yielding inside `scf.for` / `scf.while`, also feed back to iter_arg.
+                                let pname = module.get_string(module.op(parent_op).name);
+                                if pname == "scf.for" {
+                                    if let Some(&r0) = module.op(parent_op).regions.first() {
+                                        if let Some(&b0) = module.region(r0).blocks.first() {
+                                            if let Some(&ba) = module.block(b0).args.get(pos + 1) {
+                                                push_derived(ba, &mut derived, &mut work);
+                                            }
+                                        }
+                                    }
+                                } else if pname == "scf.while" {
+                                    if let Some(&r0) = module.op(parent_op).regions.first() {
+                                        if let Some(&b0) = module.region(r0).blocks.first() {
+                                            if let Some(&ba) = module.block(b0).args.get(pos) {
+                                                push_derived(ba, &mut derived, &mut work);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "scf.condition" if pos >= 1 => {
+                        let parent_block = d.parent;
+                        if parent_block.is_valid() {
+                            let parent_region = module.block(parent_block).parent;
+                            let parent_op = module.region(parent_region).parent;
+                            if parent_op.is_valid() {
+                                if let Some(&(r, _)) = module.op(parent_op).results.get(pos - 1) {
+                                    push_derived(r, &mut derived, &mut work);
+                                }
+                                if let Some(&after_r) = module.op(parent_op).regions.get(1) {
+                                    if let Some(&b0) = module.region(after_r).blocks.first() {
+                                        if let Some(&ba) = module.block(b0).args.get(pos - 1) {
+                                            push_derived(ba, &mut derived, &mut work);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "scf.for" if pos >= 3 => {
+                        let iter_idx = pos - 3;
+                        if let Some(&(r, _)) = d.results.get(iter_idx) {
+                            push_derived(r, &mut derived, &mut work);
+                        }
+                        if let Some(&r0) = d.regions.first() {
+                            if let Some(&b0) = module.region(r0).blocks.first() {
+                                if let Some(&ba) = module.block(b0).args.get(iter_idx + 1) {
+                                    push_derived(ba, &mut derived, &mut work);
+                                }
+                            }
+                        }
+                    }
+                    "scf.while" => {
+                        if let Some(&r0) = d.regions.first() {
+                            if let Some(&b0) = module.region(r0).blocks.first() {
+                                if let Some(&ba) = module.block(b0).args.get(pos) {
+                                    push_derived(ba, &mut derived, &mut work);
+                                }
+                            }
+                        }
+                    }
+                    // Pure write-only memory operations on destination operand 1.
+                    "memref.store" | "vector.store" | "vector.transfer_write" | "llvm.store" => {
+                        if pos != 1 {
+                            // Storing the pointer/handle itself into memory captures it.
+                            may_read = true;
+                            may_capture = true;
+                        }
+                    }
+                    "memref.copy" => {
+                        if pos == 0 {
+                            may_read = true;
+                        }
+                    }
+                    // Pure read / RMW / free operations that do not capture the pointer.
+                    "memref.load" | "vector.load" | "vector.transfer_read" | "llvm.load"
+                    | "memref.generic_atomic_rmw" | "memref.dma_start" | "memref.dealloc" => {
+                        may_read = true;
+                    }
+                    "memref.atomic_rmw" => {
+                        may_read = true;
+                        if pos == 0 {
+                            may_capture = true;
+                        }
+                    }
+                    // Returning a derived handle captures it.
+                    "func.return" => {
+                        may_read = true;
+                        may_capture = true;
+                    }
+                    // Direct function call: inspect callee's hints (cycle-safe).
+                    "func.call" => {
+                        if let Some(callee) = find_callee(module, ctx, op) {
+                            let callee_args = Matchers::new(module, ctx).attr(callee, "arg_attrs");
+                            let explicit_wo = dict_has_key(module, callee_args, pos, "writeonly");
+                            let explicit_nc = dict_has_key(module, callee_args, pos, "nocapture");
+                            if explicit_wo && explicit_nc {
+                                // Already stripped or explicitly annotated: neither reads nor captures.
+                            } else if visited.contains(&callee) {
+                                // Recursive call cycle: be conservative.
+                                if !explicit_wo {
+                                    may_read = true;
+                                }
+                                if !explicit_nc {
+                                    may_capture = true;
+                                }
+                            } else {
+                                let ch = function_hints_inner(module, ctx, callee, visited);
+                                let ph = ch.params.get(pos).map_or(&[][..], |v| v.as_slice());
+                                if !explicit_wo && !ph.contains(&"writeonly") {
+                                    may_read = true;
+                                }
+                                if !explicit_nc && !ph.contains(&"nocapture") {
+                                    may_capture = true;
+                                }
+                            }
+                        } else {
+                            may_read = true;
+                            may_capture = true;
+                        }
+                    }
+                    // Any other op (raw pointer extraction, ptrtoint, indirect call, asm, etc.).
+                    _ => {
+                        may_read = true;
+                        may_capture = true;
+                    }
+                }
+            }
+
+            if may_read && may_capture {
+                return (true, true);
+            }
+        }
+    }
+
+    (may_read, may_capture)
+}
+
+/// Replaces ownership mode/region keys in `list` with the precomputed sound hints `per_item`,
+/// returning the updated attribute list and whether any non-empty dictionary remains.
+fn replace_modes_with_hints(
     module: &Module,
     ctx: &Context,
     list: &AttrValue,
+    per_item: &[Vec<&'static str>],
 ) -> Option<(AttrValue, bool)> {
     let AttrValue::List(items, span) = list else {
         return None;
@@ -83,36 +551,29 @@ pub(super) fn modes_to_hints(
     let mut changed = false;
     let mut left = false;
     let mut out = Vec::with_capacity(items.len());
-    for item in items {
+    let unit = ctx.intern_attr(AttrValue::Unit(
+        crate::parser::ir::loc::TokenSpanIndex::INVALID,
+    ));
+    for (i, item) in items.iter().enumerate() {
         match item {
             AttrValue::Dict(entries, s) => {
                 let mut kept: Vec<_> = Vec::with_capacity(entries.len());
-                let mut hints: Vec<&'static str> = Vec::new();
+                let mut had_ownership_key = false;
                 for entry in entries {
                     let key = module.get_string(entry.0);
-                    if Mode::KEYS.iter().any(|(name, _)| *name == key) {
-                        // a mode on some fields of a struct has no hint to give: the struct is not a pointer
-                        let per_field = matches!(
-                            ctx.get_attr(entry.1),
-                            Some(AttrValue::List(..) | AttrValue::Str(..))
-                        );
-                        for h in hints_for(key).iter().filter(|_| !per_field) {
-                            if !hints.contains(h) {
-                                hints.push(h);
-                            }
-                        }
+                    if is_ownership_attr_key(key) {
+                        had_ownership_key = true;
                         changed = true;
                     } else {
                         kept.push(entry.clone());
                     }
                 }
-                let unit = ctx.intern_attr(AttrValue::Unit(
-                    crate::parser::ir::loc::TokenSpanIndex::INVALID,
-                ));
-                for h in hints {
-                    let key = module.attr_key(h);
-                    if !kept.iter().any(|(k, _)| *k == key) {
-                        kept.push((key, unit));
+                if had_ownership_key {
+                    for &h in per_item.get(i).map_or(&[][..], |v| v.as_slice()) {
+                        let key = module.attr_key(h);
+                        if !kept.iter().any(|(k, _)| *k == key) {
+                            kept.push((key, unit));
+                        }
                     }
                 }
                 left |= !kept.is_empty();
@@ -165,12 +626,13 @@ pub(super) fn strip_function(
     rw: &mut crate::parser::rewrite::Rewriter<'_, '_>,
     op: OpId,
 ) -> crate::parser::rewrite::Outcome {
+    let hints = function_hints(rw.module(), rw.ctx(), op);
     let mut edits: Vec<(&'static str, Option<AttrValue>)> = Vec::new();
-    for key in ["arg_attrs", "res_attrs"] {
+    for (key, per_item) in [("arg_attrs", &hints.params), ("res_attrs", &hints.results)] {
         let Some(list) = rw.m().attr(op, key) else {
             continue;
         };
-        if let Some((new, left)) = modes_to_hints(rw.module(), rw.ctx(), list) {
+        if let Some((new, left)) = replace_modes_with_hints(rw.module(), rw.ctx(), list, per_item) {
             edits.push((key, left.then_some(new)));
         }
     }

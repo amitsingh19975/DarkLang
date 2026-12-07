@@ -1,6 +1,6 @@
 # Dark DIL Ownership System — Lean 4 Formalization & Soundness Proof
 
-Kernel-verified Lean 4 (`v4.36.0`) formalization and mathematical soundness proof of Dark's DIL ownership verifier (`verify-ownership`) and automatic drop inserter (`insert-drops`), proved against the dynamic reference semantics (`crates/dil/src/testing/oracle.rs`).
+Kernel-verified Lean 4 (`v4.36.0`) formalization and mathematical soundness proof of Dark's DIL ownership verifier (`verify-ownership`), automatic drop inserter (`insert-drops`), and backend hint lowering (`strip-ownership`), proved against the dynamic reference semantics (`crates/dil/src/testing/oracle.rs`).
 
 **Zero external dependencies, zero `sorry`s, zero custom axioms.**
 
@@ -19,6 +19,8 @@ Kernel-verified Lean 4 (`v4.36.0`) formalization and mathematical soundness proo
 | `DarkOwnership/Aggregates.lean` | `parser/passes/ownership/{env,leaves}.rs` (`struct.*`) | **`distinct_field_extracts_disjoint`**, **`structMake_sound`**, **`structExtractOwn_sound`**, **`structInsert_sound`**, **`structUnpack_sound`**, **`structEscape_sound`** (per-field partial moves `E163`, `settle`, overwrite protection `E175`, aggregate non-aliasing `E182`, local/stack escape `E173`/`E177`) |
 | `DarkOwnership/Loops.lean` | `parser/passes/ownership/env.rs` (`run_cfg`, `region_op`) | **`consistent_mono`**, **`join_le_left`**, **`join_le_right`**, **`loop_soundness`**, **`loop_iteration_safe`**, **`cfg_soundness`**, **`cfg_return_soundness`** (arbitrary loop iteration counts `n : Nat`, general CFG traces with back-edges) |
 | `DarkOwnership/ArraySlots.lean` | `parser/passes/ownership/env.rs` (`materialize`, `store_effects`, `load_effects`) | **`arrStoreConst_sound`**, **`arrStoreDyn_sound`**, **`arrLoadConst_sound`**, **`arrLoadDyn_sound`**, **`arrDealloc_sound`**, **`viewOutlives_sound`** (array slots, `[*]` summary, dynamic double-free protection, `E175`/`E179`/`E180`/`E181`) |
+| `DarkOwnership/LivenessDrops.lean` | `parser/passes/ownership/{loans,drops}.rs` | **`liveAfter_of_future_use`**, **`no_use_after_last_use`**, **`liveLoansAt_catches_future_use`**, **`liveAfter_backward_continuous`**, **`edgeSplit_drop_sound`** (backward last-use loan inference & CFG edge-splitting drop insertion) |
+| `DarkOwnership/BackendHints.lean` | `parser/passes/ownership/strip.rs` → `crates/mlir/src/orc.rs` | **`noalias_hint_sound`**, **`readonly_step_sound`**, **`writeonly_hint_sound`**, **`nocapture_hint_sound`** (exact necessary & sufficient preconditions for LLVM `noalias`, `readonly`, `writeonly`, `captures(none)`) |
 
 ## Build & Verify
 

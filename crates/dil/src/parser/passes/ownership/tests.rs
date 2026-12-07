@@ -3151,3 +3151,140 @@ fn cfg_back_edge_reallocating_live_owner_is_rejected_and_freed_loop_is_accepted(
     );
 }
 
+fn strip_text(src: &str) -> String {
+    let mut c = run(src);
+    assert!(!c.has_error, "{}", c.diagnostics);
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let pipeline = Pipeline::parse("verify-ownership, strip-ownership, verify-structure", &registry)
+        .expect("pipeline");
+    let mut manager = PassManager::new();
+    manager.set_pipeline(pipeline);
+    manager
+        .run(&c.ctx, &mut c.module, &consumer, &codes)
+        .unwrap_or_else(|_| panic!("{}", capture.take()));
+    let mut text = String::new();
+    crate::parser::ir::dumper::Writer::new(&mut text)
+        .write_module(&c.ctx, &c.module)
+        .expect("prints");
+    text
+}
+
+#[test]
+fn strip_omits_nocapture_when_parameter_is_captured_or_returned() {
+    // 1. `from = [0]` captures param 0, not param 1; return value must not get `readonly`/`nocapture`.
+    let t1 = strip_text(
+        "func.func private @pick(memref<?xi32> {borrow}, memref<?xi32> {borrow}) -> memref<?xi32> attributes {res_attrs = [{borrow, from = [0]}]}",
+    );
+    assert!(
+        t1.contains("memref<?xi32> {readonly}, memref<?xi32> {readonly, nocapture}"),
+        "{t1}"
+    );
+    assert!(!t1.contains("res_attrs"), "{t1}");
+
+    // 2. `holds = ["a"]` on result captures param with `region = "a"`, not `"b"`.
+    let t2 = strip_text(
+        "func.func private @pick_reg(memref<?xi32> {borrow, region = \"a\"}, memref<?xi32> {borrow, region = \"b\"}) -> memref<?xi32> attributes {res_attrs = [{borrow, holds = [\"a\"]}]}",
+    );
+    assert!(
+        t2.contains("memref<?xi32> {readonly}, memref<?xi32> {readonly, nocapture}"),
+        "{t2}"
+    );
+    assert!(!t2.contains("res_attrs"), "{t2}");
+
+    // 3. Unqualified `{borrow}` return can alias any borrowed param → omit `nocapture`.
+    let t3 = strip_text(
+        "func.func @id(%a: memref<?xi32> {borrow}) -> memref<?xi32> attributes {res_attrs = [{borrow}]} {\n func.return %a : memref<?xi32>\n}",
+    );
+    assert!(t3.contains("%a: memref<?xi32> {readonly}"), "{t3}");
+    assert!(!t3.contains("nocapture") && !t3.contains("res_attrs"), "{t3}");
+
+    // 4. Sibling param `holds = ["a"]`: `%dst` omits `noalias`, `%src` omits `nocapture`.
+    let t4 = strip_text(
+        "func.func @stash(%dst: memref<memref<?xi32>> {mut, holds = [\"a\"]}, %src: memref<?xi32> {borrow, region = \"a\"}) {\n memref.store %src, %dst[] : memref<memref<?xi32>>\n func.return\n}",
+    );
+    assert!(
+        t4.contains("%dst: memref<memref<?xi32>> {nocapture}")
+            && t4.contains("%src: memref<?xi32> {readonly}"),
+        "{t4}"
+    );
+    assert!(!t4.contains("noalias"), "{t4}");
+
+    // 5. Body storing `%src` into `%dst` even without `holds` still omits `nocapture` on `%src`.
+    let t5 = strip_text(
+        "func.func @sneaky(%dst: memref<memref<?xi32>> {mut}, %src: memref<?xi32> {borrow}) {\n memref.store %src, %dst[] : memref<memref<?xi32>>\n func.return\n}",
+    );
+    assert!(t5.contains("%src: memref<?xi32> {readonly}"), "{t5}");
+}
+
+#[test]
+fn strip_omits_noalias_when_sibling_is_alias() {
+    let t1 = strip_text(
+        "func.func private @f(memref<?xi32> {mut}, memref<?xi32> {alias})",
+    );
+    assert!(t1.contains("memref<?xi32> {nocapture}"), "{t1}");
+    assert!(!t1.contains("noalias"), "{t1}");
+
+    let t2 = strip_text(
+        "func.func private @g(memref<?xi32> {own}, memref<?xi32> {alias})",
+    );
+    assert!(!t2.contains("noalias"), "{t2}");
+}
+
+#[test]
+fn strip_omits_writeonly_when_out_param_is_read_after_write() {
+    // Body writes `%o` then reads `%o` → valid in DIL, but LLVM `writeonly` would be UB!
+    let t1 = strip_text(
+        "func.func @write_then_read(%o: memref<4xf32> {out}, %v: f32) -> f32 {\n \
+         %c0 = arith.constant 0 : index\n \
+         memref.store %v, %o[%c0] : memref<4xf32>\n \
+         %r = memref.load %o[%c0] : memref<4xf32>\n \
+         func.return %r : f32\n}",
+    );
+    assert!(t1.contains("%o: memref<4xf32> {noalias, nocapture}"), "{t1}");
+    assert!(!t1.contains("writeonly"), "{t1}");
+
+    // Pure write-only `{out}` body still receives `writeonly`.
+    let t2 = strip_text(
+        "func.func @write_only(%o: memref<4xf32> {out}, %v: f32) {\n \
+         %c0 = arith.constant 0 : index\n \
+         memref.store %v, %o[%c0] : memref<4xf32>\n \
+         func.return\n}",
+    );
+    assert!(
+        t2.contains("%o: memref<4xf32> {noalias, writeonly, nocapture}"),
+        "{t2}"
+    );
+}
+
+#[test]
+fn insert_drops_does_not_dealloc_container_holding_owned_slot() {
+    let src = "func.func @full_slot() {\n \
+         %arr = memref.alloc() : memref<memref<4xi32>>\n \
+         %inner = memref.alloc() : memref<4xi32>\n \
+         memref.store %inner, %arr[] : memref<memref<4xi32>>\n \
+         func.return\n}";
+    let mut c = run(src);
+    assert!(!c.has_error, "{}", c.diagnostics);
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let pipeline = Pipeline::parse("insert-drops", &registry).expect("pipeline");
+    let mut manager = PassManager::new();
+    manager.set_pipeline(pipeline).keep_going(true);
+    let _ = manager.run(&c.ctx, &mut c.module, &consumer, &codes);
+    let mut text = String::new();
+    crate::parser::ir::dumper::Writer::new(&mut text)
+        .write_module(&c.ctx, &c.module)
+        .expect("prints");
+    assert!(
+        !text.contains("memref.dealloc"),
+        "must not auto-dealloc a container whose slot still owns a buffer:\n{text}"
+    );
+}
+

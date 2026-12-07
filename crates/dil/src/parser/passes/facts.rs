@@ -29,7 +29,7 @@ use crate::parser::{
     pass::{Effect, Pass, PassCx, PassResult},
     passes::{
         mem_opt::{Alias, Root, roots_of},
-        ownership::{hints_for, parameter_modes},
+        ownership::{function_hints, parameter_modes},
         purity::pure_functions,
     },
 };
@@ -50,13 +50,14 @@ fn points_at_memory(ctx: &Context, ty: crate::parser::ir::ids::TypeId) -> bool {
     )
 }
 
-/// `list` (a `arg_attrs` or `res_attrs`) with the hints of the modes in each entry added, for the entries of `types` that
-/// point at memory. `None` when nothing is added.
+/// `list` (a `arg_attrs` or `res_attrs`) with the precomputed sound hints `per_item` added, for
+/// entries of `types` that point at memory. `None` when nothing is added.
 fn with_hints(
     module: &Module,
     ctx: &Context,
     list: &AttrValue,
     types: &[crate::parser::ir::ids::TypeId],
+    per_item: &[Vec<&'static str>],
 ) -> Option<AttrValue> {
     let AttrValue::List(items, span) = list else {
         return None;
@@ -71,14 +72,11 @@ fn with_hints(
         };
         let mut entries = entries.clone();
         if types.get(i).is_some_and(|t| points_at_memory(ctx, *t)) {
-            let modes: Vec<&str> = entries.iter().map(|(k, _)| module.get_string(*k)).collect();
-            for mode in modes {
-                for hint in hints_for(mode) {
-                    let key = module.attr_key(hint);
-                    if !entries.iter().any(|(k, _)| *k == key) {
-                        entries.push((key, unit));
-                        changed = true;
-                    }
+            for &hint in per_item.get(i).map_or(&[][..], |v| v.as_slice()) {
+                let key = module.attr_key(hint);
+                if !entries.iter().any(|(k, _)| *k == key) {
+                    entries.push((key, unit));
+                    changed = true;
                 }
             }
         }
@@ -133,15 +131,16 @@ impl Pass for ExportFactsPass {
                 }
             };
             let Some(sig) = signature else { continue };
-            // the hints of the modes
-            for (key, types) in [
-                ("arg_attrs", sig.inputs.to_vec()),
-                ("res_attrs", sig.outputs.to_vec()),
+            // the hints of the modes (computed with the sound preconditions from `strip.rs`)
+            let hints = function_hints(ed.module(), ctx, f);
+            for (key, types, per_item) in [
+                ("arg_attrs", sig.inputs.to_vec(), &hints.params),
+                ("res_attrs", sig.outputs.to_vec(), &hints.results),
             ] {
                 let new = {
                     let m = crate::parser::rewrite::Matchers::new(ed.module(), ctx);
                     m.attr(f, key)
-                        .and_then(|list| with_hints(ed.module(), ctx, list, &types))
+                        .and_then(|list| with_hints(ed.module(), ctx, list, &types, per_item))
                 };
                 if let Some(new) = new {
                     let id: AttrId = ctx.intern_attr(new);

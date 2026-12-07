@@ -160,5 +160,5 @@ use self::modes::*;
 use self::places::*;
 use self::state::*;
 pub use self::strip::StripOwnershipPass;
-pub(in crate::parser::passes) use self::strip::hints_for;
+pub(in crate::parser::passes) use self::strip::function_hints;
 use self::verify::*;
