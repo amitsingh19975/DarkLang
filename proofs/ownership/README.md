@@ -1,0 +1,39 @@
+# Dark DIL Ownership System — Lean 4 Formalization & Soundness Proof
+
+Kernel-verified Lean 4 (`v4.36.0`) formalization and mathematical soundness proof of Dark's DIL ownership verifier (`verify-ownership`) and automatic drop inserter (`insert-drops`), proved against the dynamic reference semantics (`crates/dil/src/testing/oracle.rs`).
+
+**Zero external dependencies, zero `sorry`s, zero custom axioms.**
+
+## Module Map
+
+| Lean Module | Rust Counterpart (`crates/dil/src/`) | Contents & Key Theorems |
+|---|---|---|
+| `DarkOwnership/Basic.lean` | `parser/passes/ownership/modes.rs` | `Mode`, `Kind`, `AccessKind`, `LoanKind`, `LoanKind.forbids`, `Sig` |
+| `DarkOwnership/Place.lean` | `parser/passes/ownership/places.rs` | Symbolic offsets `Off`, strided windows `Dim`, `Segment`, `Path`, `Place`; **`dimDisjoint_sound`**, **`windowsDisjoint_sound`**, **`dimHas_sound`**, **`windowHas_sound`**, **`segOverlap_sound`**, **`pathsOverlap_sound`**, **`placesOverlap_sound`** |
+| `DarkOwnership/IR.lean` | `doc/ownership-design.md` | Core ownership IR (`alloc`, `alloca`, `moveVal`, `lend`, `endLoan`, `read`, `write`, `initOut`, `storeOwn`, `loadOwn`, `dealloc`, `leak`, `branch`) |
+| `DarkOwnership/Semantics.lean` | `testing/oracle.rs` | Concrete heap & loan semantics (`DynState`, `DynNoConflict`, `SafeInstr`, `Step`, `Steps`, `SafeReturn`) |
+| `DarkOwnership/Checker.lean` | `parser/passes/ownership/{state,loans,checks}.rs` | `StaticState`, `StaticState.join`, `staticNoConflict`, `CheckInstr`, `BranchCompat`, `CheckProg`, `CheckReturn` |
+| `DarkOwnership/Soundness.lean` | End-to-end soundness | Simulation invariant `Consistent`, **`staticNoConflict_sound`**, **`consistent_join_left`**, **`consistent_join_right`**, **`step_soundness`**, **`prog_soundness`**, **`return_soundness`**, **`func_soundness`** |
+| `DarkOwnership/Drops.lean` | `parser/passes/ownership/drops.rs` | **`join_maybe_moved_not_surelyOwned`**, **`insert_drop_sound`**, plus verified strided-window & end-to-end program examples (`evenOddSplitProg_sound`) |
+
+## Build & Verify
+
+```bash
+cd proofs/ownership
+lake build
+```
+
+To audit all theorem axioms directly via the Lean kernel:
+
+```bash
+cd proofs/ownership
+lake env lean --stdin <<'EOF'
+import DarkOwnership
+#print axioms DarkOwnership.placesOverlap_sound
+#print axioms DarkOwnership.step_soundness
+#print axioms DarkOwnership.prog_soundness
+#print axioms DarkOwnership.return_soundness
+#print axioms DarkOwnership.func_soundness
+#print axioms DarkOwnership.insert_drop_sound
+EOF
+```

@@ -501,6 +501,31 @@ impl Env<'_, '_> {
             return;
         }
         let tail = c.module.block_tail(b);
+        let mut stacked: Vec<(ValueId, String)> = st
+            .slots
+            .keys()
+            .filter(|k| {
+                !st.opaque.contains(&k.0)
+                    && inner.contains(&k.0)
+                    && self.kinds.get(&k.0) == Some(&Kind::Stack)
+            })
+            .cloned()
+            .collect();
+        stacked.sort_by(|a, b| {
+            c.module
+                .value(a.0)
+                .name_span
+                .cmp(&c.module.value(b.0).name_span)
+                .then(a.1.cmp(&b.1))
+        });
+        for (root, key) in stacked {
+            let kind = rep::Kind::SlotStillOwns {
+                value: root,
+                place: place_text(&key),
+                how: "gone with its frame",
+            };
+            out.push(self.with_origin(root, report(kind, PassLoc::Op(tail))));
+        }
         let mut live: Vec<ValueId> = st
             .live
             .iter()
@@ -875,12 +900,13 @@ impl Env<'_, '_> {
         }
     }
 
-    /// Memory that is freed, given away or leaked takes what its slots own with it: freeing it while a
-    /// slot owns a buffer leaks that buffer. Nothing is followed after.
+    /// Memory that is freed, given away or leaked takes what its slots own with it: freeing it, or
+    /// moving it into a local slot, aggregate, cast or branch where its slots are no longer followed,
+    /// while a slot still owns a buffer leaks that buffer. Nothing is followed after.
     pub(super) fn leave_slots(
         &self,
         v: ValueId,
-        freed: bool,
+        how: Option<&'static str>,
         loc: PassLoc,
         st: &mut State,
         out: &mut Vec<rep::Report>,
@@ -892,12 +918,14 @@ impl Env<'_, '_> {
             .map(|k| k.1.clone())
             .collect();
         full.sort();
-        if freed && !st.opaque.contains(&v) {
+        if let Some(how) = how
+            && !st.opaque.contains(&v)
+        {
             for key in full {
                 let kind = rep::Kind::SlotStillOwns {
                     value: v,
                     place: place_text(&key),
-                    how: "freed",
+                    how,
                 };
                 out.push(self.with_origin(v, report(kind, loc)));
             }
@@ -1577,7 +1605,7 @@ impl Env<'_, '_> {
                 let action = c.action(op, index);
                 st.live.remove(&v);
                 st.moved.insert(v, Moved { op, index, action });
-                self.leave_slots(v, false, loc, st, out);
+                self.leave_slots(v, None, loc, st, out);
             }
             return;
         }
@@ -1614,10 +1642,17 @@ impl Env<'_, '_> {
         match role {
             Role::Touch => {}
             Role::Read => {
-                if st.uninit.contains(&v) {
-                    out.push(
-                        self.with_origin(v, report(rep::Kind::ReadUninitialized { value: v }, loc)),
-                    );
+                let root = place_with(self.loans, c.module, c.ctx, v).0;
+                if let Some(uninit_val) = st
+                    .uninit
+                    .contains(&v)
+                    .then_some(v)
+                    .or_else(|| st.uninit.contains(&root).then_some(root))
+                {
+                    out.push(self.with_origin(
+                        uninit_val,
+                        report(rep::Kind::ReadUninitialized { value: uninit_val }, loc),
+                    ));
                 }
             }
             Role::Write | Role::Update => {
@@ -1629,12 +1664,24 @@ impl Env<'_, '_> {
                         ),
                     );
                 }
-                if role == Role::Update && st.uninit.contains(&v) {
-                    out.push(
-                        self.with_origin(v, report(rep::Kind::ReadUninitialized { value: v }, loc)),
-                    );
+                let (root, path) = place_with(self.loans, c.module, c.ctx, v);
+                if role == Role::Update {
+                    if let Some(uninit_val) = st
+                        .uninit
+                        .contains(&v)
+                        .then_some(v)
+                        .or_else(|| st.uninit.contains(&root).then_some(root))
+                    {
+                        out.push(self.with_origin(
+                            uninit_val,
+                            report(rep::Kind::ReadUninitialized { value: uninit_val }, loc),
+                        ));
+                    }
                 }
                 st.uninit.remove(&v);
+                if path.is_empty() {
+                    st.uninit.remove(&root);
+                }
             }
             Role::Escape => {
                 if kind == Some(Kind::Stack) {
@@ -1652,12 +1699,23 @@ impl Env<'_, '_> {
             }
             Role::Pass | Role::Consume | Role::Free => {
                 let action = c.action(op, index);
-                let freed = matches!(action, rep::Action::Free);
+                let slot_how = match &action {
+                    rep::Action::Free => Some("freed"),
+                    rep::Action::Store(_) => Some("stored"),
+                    rep::Action::Pack(_) => Some("put in a struct"),
+                    rep::Action::PassOn { .. } => Some("passed to another block"),
+                    rep::Action::Carry(_) => Some("carried by a loop"),
+                    rep::Action::Cast => Some("cast"),
+                    rep::Action::GiveToParam { .. }
+                    | rep::Action::Return
+                    | rep::Action::Leak
+                    | rep::Action::Take { .. } => None,
+                };
                 match kind {
                     Some(Kind::Owned) => {
                         st.live.remove(&v);
                         st.moved.insert(v, Moved { op, index, action });
-                        self.leave_slots(v, freed, loc, st, out);
+                        self.leave_slots(v, slot_how, loc, st, out);
                     }
                     // a stack slot goes along a branch inside the frame; every other way out of it is an escape
                     Some(Kind::Stack) if role == Role::Pass => {}

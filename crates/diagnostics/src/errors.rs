@@ -621,7 +621,7 @@ pub mod diganostic_error {
             , class: User
         };
         LoanConflict("E176", name: &str, holder: &str, loan: &str, access: &str) {
-            msg: [code(name) " is " val(access) " while " code(holder) " still holds an " val(loan) " loan of it"]
+            msg: [code(name) " is " val(access) " while " code(holder) " still holds " val(loan) " loan of it"]
             , help: [code(holder) " borrowed from " code(name) " and is used again after this, so the loan has not ended"
                      "\nfinish with " code(holder) " first, or borrow again after this"]
             , class: User

@@ -804,7 +804,13 @@ fn action_verb(cx: &MapCx<'_>, action: &Action) -> String {
         Action::Cast => "be moved by memref.cast".into(),
         Action::Leak => "be leaked by memref.leak".into(),
         Action::Pack(op) => format!("be put in an aggregate by {op}"),
-        Action::Take { field } => format!("be taken out of the field {field}"),
+        Action::Take { field } => {
+            if field.starts_with("its ") {
+                format!("be taken out of {field}")
+            } else {
+                format!("be taken out of the field {field}")
+            }
+        }
         Action::Carry(op) => format!("be carried by {op}"),
     }
 }
@@ -994,7 +1000,11 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
         } => LoanConflict::diag(
             &cx.value_name(*value),
             &cx.value_name(*holder),
-            if *exclusive { "exclusive" } else { "read only" },
+            if *exclusive {
+                "an exclusive"
+            } else {
+                "a read-only"
+            },
             access,
         ),
         Kind::Raw(diag) => diag.clone(),

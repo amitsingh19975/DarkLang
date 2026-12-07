@@ -1,0 +1,6 @@
+name = "dark_ownership"
+version = "0.1.0"
+defaultTargets = ["DarkOwnership"]
+
+[[lean_lib]]
+name = "DarkOwnership"

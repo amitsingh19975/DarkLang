@@ -2921,3 +2921,121 @@ fn a_buffer_lent_to_a_function_with_an_owned_result_is_dropped_after_the_call() 
     assert!(ok && !report.contains("E169"), "{report}");
 }
 
+#[test]
+fn moving_a_container_with_a_full_slot_into_local_storage_or_a_branch_is_rejected() {
+    // Storing an owner whose own slot is full into an outer slot would hide the inner buffer after load {own}.
+    fails(
+        "func.func @nested_slot_leak() {\n \
+         %outer = memref.alloc() : memref<memref<memref<4xi32>>>\n \
+         %mid = memref.alloc() : memref<memref<4xi32>>\n \
+         %inner = memref.alloc() : memref<4xi32>\n \
+         memref.store %inner, %mid[] : memref<memref<4xi32>>\n \
+         memref.store %mid, %outer[] : memref<memref<memref<4xi32>>>\n \
+         %m = memref.load %outer[] {own} : memref<memref<memref<4xi32>>>\n \
+         memref.dealloc %m : memref<memref<4xi32>>\n \
+         memref.dealloc %outer : memref<memref<memref<4xi32>>>\n \
+         func.return\n}",
+        "E180",
+    );
+    // Packing a full-slot container into a struct would hide the inner buffer after struct.extract {own}.
+    fails(
+        "func.func @struct_slot_leak() {\n \
+         %mid = memref.alloc() : memref<memref<4xi32>>\n \
+         %inner = memref.alloc() : memref<4xi32>\n \
+         memref.store %inner, %mid[] : memref<memref<4xi32>>\n \
+         %s = struct.make %mid : struct<f: memref<memref<4xi32>>>\n \
+         %m = struct.extract %s, f {own} : struct<f: memref<memref<4xi32>>>\n \
+         memref.dealloc %m : memref<memref<4xi32>>\n \
+         func.return\n}",
+        "E180",
+    );
+    // Passing a full-slot container as a block argument would hide the inner buffer in the target block.
+    fails(
+        "func.func @br_slot_leak() {\n \
+         %mid = memref.alloc() : memref<memref<4xi32>>\n \
+         %inner = memref.alloc() : memref<4xi32>\n \
+         memref.store %inner, %mid[] : memref<memref<4xi32>>\n \
+         cf.br ^bb1(%mid : memref<memref<4xi32>>)\n\
+         ^bb1(%m: memref<memref<4xi32>>):\n \
+         memref.dealloc %m : memref<memref<4xi32>>\n \
+         func.return\n}",
+        "E180",
+    );
+    // Empty-slot containers may still move freely into outer slots, structs, or branches.
+    ok(
+        "func.func @empty_container_moves() {\n \
+         %outer = memref.alloc() : memref<memref<memref<4xi32>>>\n \
+         %mid = memref.alloc() : memref<memref<4xi32>>\n \
+         memref.store %mid, %outer[] : memref<memref<memref<4xi32>>>\n \
+         %m = memref.load %outer[] {own} : memref<memref<memref<4xi32>>>\n \
+         memref.dealloc %m : memref<memref<4xi32>>\n \
+         memref.dealloc %outer : memref<memref<memref<4xi32>>>\n \
+         func.return\n}",
+    );
+}
+
+#[test]
+fn stack_slot_inside_a_loop_cannot_leak_its_owned_buffer() {
+    fails(
+        "func.func @loop_alloca_slot_leak() {\n \
+         %c0 = arith.constant 0 : index\n \
+         %c1 = arith.constant 1 : index\n \
+         %c2 = arith.constant 2 : index\n \
+         scf.for %i = %c0 to %c2 step %c1 {\n \
+           %s = memref.alloca() : memref<memref<4xi32>>\n \
+           %inner = memref.alloc() : memref<4xi32>\n \
+           memref.store %inner, %s[] : memref<memref<4xi32>>\n \
+           scf.yield\n \
+         }\n \
+         func.return\n}",
+        "E180",
+    );
+}
+
+#[test]
+fn reading_an_uninitialized_out_parameter_through_a_subview_is_rejected() {
+    fails(
+        "func.func @read_uninit_via_subview(%dst: memref<4xi32> {out}) -> i32 {\n \
+         %c0 = arith.constant 0 : index\n \
+         %v0 = arith.constant 0 : i32\n \
+         %v = memref.subview %dst[0][2][1] : memref<4xi32> to memref<2xi32, strided<[1], offset: ?>>\n \
+         %x = memref.load %v[%c0] : memref<2xi32, strided<[1], offset: ?>>\n \
+         memref.store %v0, %dst[%c0] : memref<4xi32>\n \
+         func.return %x : i32\n}",
+        "E168",
+    );
+    // Writing only a subview does not initialize the whole {out} parameter.
+    fails(
+        "func.func @partial_subview_write_does_not_init_out(%dst: memref<4xi32> {out}) {\n \
+         %c0 = arith.constant 0 : index\n \
+         %v0 = arith.constant 0 : i32\n \
+         %v = memref.subview %dst[0][2][1] : memref<4xi32> to memref<2xi32, strided<[1], offset: ?>>\n \
+         memref.store %v0, %v[%c0] : memref<2xi32, strided<[1], offset: ?>>\n \
+         func.return\n}",
+        "E167",
+    );
+}
+
+#[test]
+fn loan_conflict_and_slot_take_diagnostics_use_correct_grammar() {
+    let (report, ok) = check(
+        "func.func @f() -> i32 {\n \
+         %c0 = arith.constant 0 : index\n \
+         %buf = memref.alloc() : memref<4xi32>\n \
+         %v = memref.subview %buf[0][2][1] : memref<4xi32> to memref<2xi32, strided<[1], offset: ?>>\n \
+         memref.dealloc %buf : memref<4xi32>\n \
+         %x = memref.load %v[%c0] : memref<2xi32, strided<[1], offset: ?>>\n \
+         func.return %x : i32\n}",
+        "verify-ownership",
+    );
+    assert!(!ok && report.contains("still holds a read-only loan of it"), "{report}");
+    let (report, ok) = check(
+        "func.func @g(%slot: memref<memref<4xi32>> {mut}) {\n \
+         %m = memref.load %slot[] {own} : memref<memref<4xi32>>\n \
+         memref.dealloc %m : memref<4xi32>\n \
+         func.return\n}",
+        "verify-ownership",
+    );
+    assert!(!ok && report.contains("cannot be taken out of its slot"), "{report}");
+}
+
