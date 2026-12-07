@@ -17,7 +17,7 @@ mem :: use .mem
 use .option.{ Option }
 use .ptr.{ Ptr }
 use .range
-use .reflection.{ sizeOf }
+use .mem.{ sizeOf }
 
 /// A borrowed view of contiguous values of type `T` (type shorthand: `[]T`).
 ///

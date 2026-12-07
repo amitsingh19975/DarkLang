@@ -1080,7 +1080,7 @@ main :: fn() -> i64 {
 #[test]
 fn tier3_swisstable_dict_vec_str_align_and_bit_intrinsics_end_to_end() {
     let src = r#"
-use core.reflection.{ sizeOf }
+use core.mem.{ sizeOf }
 use std.allocator.{ Align }
 
 UnitTag :: struct {}

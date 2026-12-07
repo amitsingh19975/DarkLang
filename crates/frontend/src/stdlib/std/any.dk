@@ -4,6 +4,7 @@
 //! through `ctx.allocator` and drops it via its static allocator provenance.
 
 use core.base
+use core.mem.{ sizeOf }
 use core.reflection
 use .allocator.{ Align }
 use core.loc.{ Loc }

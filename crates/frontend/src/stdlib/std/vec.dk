@@ -10,7 +10,7 @@ use core.index.{ Index, IndexMut }
 use core.iter.{ Shaped }
 use core.option.{ Option }
 use core.ptr.{ Ptr }
-use core.reflection.{ sizeOf }
+use core.mem.{ sizeOf }
 use core.slice.{ Slice }
 use core.view.{ View, ViewMut }
 use .allocator.{ Align, Allocator }

@@ -10,7 +10,7 @@ use core.assert.{ panic }
 use core.dyn.{ Dyn }
 use core.option.{ Option }
 use core.ptr.{ Ptr }
-use core.reflection.{ sizeOf, alignOf }
+use core.mem.{ sizeOf, alignOf }
 use core.simd
 use core.slice.{ Slice }
 use core.str.{ str }

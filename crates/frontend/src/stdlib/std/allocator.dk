@@ -6,107 +6,12 @@
 
 use core.base
 use core.loc.{ Loc }
+use.export core.mem.{ Align }
+use core.mem.{ sizeOf }
 use core.option.{ Option }
 use core.ptr.{ Ptr }
-use core.reflection.{ sizeOf }
 use core.slice.{ Slice }
 use core.dyn.{ Dyn }
-
-/// Power-of-two memory alignment stored compactly as its base-2 logarithm (`log2`).
-///
-/// # Examples
-///
-/// ```dark ignore
-/// if Align.fromBytes(16) is .some(a) {
-///     assert(a.bytes() == 16)
-///     assert(a.alignUp(18) == 32)
-///     assert(a.isAligned(32))
-///     assert(!a.isAligned(18))
-/// }
-/// ```
-@repr(transparent)
-Align :: struct {
-    /// Base-2 logarithm of the alignment in bytes (`0..=63`), giving `Option(Align)` a 1-byte niche.
-    @private(file)
-    log2: u8 within 0..=63,
-}
-
-extend Align {
-    /// Returns the required [`Align`] for type `T` from its [`TypeInfo`] header.
-    @inline
-    of :: fn($T: type) -> Self = .{ log2 = unsafe { (u8 within 0..=63).newUnchecked(T.Info.head().alignLog2) } }
-
-    /// Returns the base-2 logarithm of this alignment.
-    @inline
-    log2 :: fn(self) -> u8 = self.log2.get()
-
-    /// Constructs an [`Align`] from its base-2 logarithm [`n`], returning `.none` if `1 << n` overflows `usize`.
-    @inline
-    fromLog2 :: fn(n: u8) -> Option(Self) {
-        if n.to(usize) >= intSpec(usize).bits {
-            return .none
-        }
-        return .some(.{ log2 = unsafe { (u8 within 0..=63).newUnchecked(n) } })
-    }
-
-    /// Constructs an [`Align`] from a power-of-two byte count [`n`], returning `.none` if [`n`] is zero or not a power of two.
-    @inline
-    fromBytes :: fn(n: usize) -> Option(Self) {
-        if n == 0 || (n & (n - 1)) != 0 {
-            return .none
-        }
-        return .some(.{ log2 = unsafe { (u8 within 0..=63).newUnchecked(n.trailingZeros().wrapTo(u8)) } })
-    }
-
-    /// Constructs an [`Align`] directly from its base-2 logarithm [`n`] without bounds checking.
-    ///
-    /// > [!SAFETY]
-    /// > [`n`] must be strictly less than `intSpec(usize).bits` so `1 << n` does not overflow `usize`.
-    @inline
-    @unsafe
-    fromLog2Unchecked :: fn(n: u8) -> Self = .{ log2 = (u8 within 0..=63).newUnchecked(n) }
-
-    /// Returns this alignment as a power-of-two byte count.
-    ///
-    /// # Examples
-    ///
-    /// ```dark ignore
-    /// if Align.fromLog2(3) is .some(a) {
-    ///     assert(a.bytes() == 8)
-    /// }
-    /// ```
-    @inline
-    bytes :: fn(self) -> usize = 1usize <<% self.log2.get().to(usize)
-
-    /// Rounds [`x`] upward to the nearest multiple of this alignment.
-    ///
-    /// # Examples
-    ///
-    /// ```dark ignore
-    /// if Align.fromBytes(8) is .some(a) {
-    ///     assert(a.alignUp(0) == 0)
-    ///     assert(a.alignUp(9) == 16)
-    /// }
-    /// ```
-    @inline
-    alignUp :: fn(self, x: usize) -> usize {
-        m := self.bytes() -% 1
-        return (x + m) & ~m
-    }
-
-    /// Returns `true` if [`x`] is a multiple of this alignment.
-    ///
-    /// # Examples
-    ///
-    /// ```dark ignore
-    /// if Align.fromBytes(8) is .some(a) {
-    ///     assert(a.isAligned(24))
-    ///     assert(!a.isAligned(20))
-    /// }
-    /// ```
-    @inline
-    isAligned :: fn(self, x: usize) -> bool = x & (self.bytes() -% 1) == 0
-}
 
 /// Memory allocator trait for heap, arena, bump, pool, and tracking allocators.
 ///

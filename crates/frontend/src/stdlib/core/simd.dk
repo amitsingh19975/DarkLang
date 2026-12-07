@@ -21,7 +21,7 @@ use .base
 use .option.{ Option }
 use .ptr.{ Ptr }
 use .range
-use .reflection.{ sizeOf }
+use .mem.{ sizeOf }
 use .slice.{ Slice }
 use.syntax .syntax
 

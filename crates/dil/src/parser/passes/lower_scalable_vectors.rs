@@ -18,12 +18,13 @@ use crate::parser::{
     ir::{
         attr::AttrValue,
         context::Context,
-        ids::{AttrId, OpId, TypeId},
+        ids::{AttrId, OpId, TypeId, ValueId},
         loc::TokenSpanIndex,
         types::{Field, GenericArg, Type, TypeSig, VecDim},
+        value::ValueDef,
     },
     pass::{Effect, Pass, PassCx, PassResult},
-    rewrite::{OpSpec, PatternSet, apply_patterns_once},
+    rewrite::{OpSpec, PatternSet, Rewriter, apply_patterns_once},
 };
 
 /// Rewrites scalable vectors and `vector.vscale` to fixed-width equivalents when the target does
@@ -187,9 +188,245 @@ impl Pass for LowerScalableVectorsPass {
                         .attr("value", typed),
                 )
             });
+        // Lower scalable-fallback mask reductions (`countOnes`, `firstSet`, `lastSet`) to native
+        // bitmask ops (`llvm.bitcast <N x i1> -> iN` + `math.ctpop`/`cttz`/`ctlz`) when `N <= 64`.
+        patterns
+            .on("vector.reduction")
+            .named("lower-fixed-mask-reduction")
+            .run(rewrite_fixed_mask_reduction);
         apply_patterns_once(cx, target, patterns)?;
         Ok(())
     }
+}
+
+fn dict_kind_str<'a>(
+    ctx: &Context,
+    module: &'a crate::parser::ir::module::Module,
+    op: OpId,
+    key: &str,
+) -> Option<&'a str> {
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else {
+        return None;
+    };
+    for (k, v) in items {
+        if module.get_string(*k) == key {
+            return match ctx.get_attr(*v)? {
+                AttrValue::Str(s, _) => Some(module.get_string(*s)),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+/// If `ty` is a fixed 1D mask vector `vector<Nxi1>` with `1 <= N <= 64`, returns `Some(N)`.
+fn fixed_mask_lanes(ctx: &Context, ty: TypeId) -> Option<u32> {
+    let Type::Vector { elem, dims } = ctx.get_type(ty.base())? else {
+        return None;
+    };
+    if dims.len() != 1 {
+        return None;
+    }
+    let VecDim::Fixed(n) = dims[0] else {
+        return None;
+    };
+    if n == 0 || n > 64 {
+        return None;
+    }
+    match ctx.get_type(elem.base())? {
+        Type::Integer(1) => Some(n),
+        _ => None,
+    }
+}
+
+fn int_bits(ctx: &Context, ty: TypeId) -> Option<u32> {
+    match ctx.get_type(ty.base())? {
+        Type::Integer(bits) => Some(*bits),
+        _ => None,
+    }
+}
+
+fn emit_mask_to_u64(rw: &mut Rewriter<'_, '_>, anchor: OpId, mask: ValueId, lanes: u32) -> ValueId {
+    let i_n = rw.ctx().intern_type(Type::Integer(lanes));
+    let bc = rw.create_before(
+        anchor,
+        OpSpec::new("llvm.bitcast").operand(mask).result(i_n),
+    );
+    let bits = rw.results(bc)[0];
+    if lanes == 64 {
+        bits
+    } else {
+        let i64_ty = rw.ctx().intern_type(Type::Integer(64));
+        let ext = rw.create_before(
+            anchor,
+            OpSpec::new("arith.extui").operand(bits).result(i64_ty),
+        );
+        rw.results(ext)[0]
+    }
+}
+
+fn emit_u64_to_int(rw: &mut Rewriter<'_, '_>, anchor: OpId, val: ValueId, dst_ty: TypeId, dst_bits: u32) -> ValueId {
+    if dst_bits == 64 {
+        val
+    } else if dst_bits < 64 {
+        let tr = rw.create_before(
+            anchor,
+            OpSpec::new("arith.trunci").operand(val).result(dst_ty),
+        );
+        rw.results(tr)[0]
+    } else {
+        let ext = rw.create_before(
+            anchor,
+            OpSpec::new("arith.extui").operand(val).result(dst_ty),
+        );
+        rw.results(ext)[0]
+    }
+}
+
+fn emit_int_const(rw: &mut Rewriter<'_, '_>, anchor: OpId, ty: TypeId, val: i128) -> ValueId {
+    let iid = rw.module().intern_int(val);
+    let inner = rw.ctx().intern_attr(AttrValue::Int(iid, TokenSpanIndex::INVALID));
+    let typed = rw.ctx().intern_attr(AttrValue::Typed {
+        value: inner,
+        ty,
+        span: TokenSpanIndex::INVALID,
+    });
+    let c = rw.create_before(
+        anchor,
+        OpSpec::new("arith.constant").result(ty).attr("value", typed),
+    );
+    rw.results(c)[0]
+}
+
+fn rewrite_fixed_mask_reduction(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+    let (kind, src_val, res_ty, res_bits) = {
+        let m = rw.module();
+        let data = m.op(op);
+        if data.operands.len() != 1 || data.results.len() != 1 {
+            return None;
+        }
+        let kind = dict_kind_str(rw.ctx(), m, op, "kind")?.to_owned();
+        let src_val = data.operands[0].value;
+        let res_ty = m.value(data.results[0].0).ty;
+        let res_bits = int_bits(rw.ctx(), res_ty)?;
+        (kind, src_val, res_ty, res_bits)
+    };
+
+    // Pattern 1: `maskCountOnes` -> `vector.reduction <add> (arith.extui %m : vector<Nxi1> to vector<NxiK>)`
+    if kind == "add" {
+        let (mask_val, lanes) = {
+            let m = rw.module();
+            let ValueDef::OpResult { op: def_op } = m.value(src_val).def else {
+                return None;
+            };
+            let def = m.op(def_op);
+            if m.get_string(def.name) != "arith.extui" || def.operands.len() != 1 {
+                return None;
+            }
+            let mv = def.operands[0].value;
+            let lanes = fixed_mask_lanes(rw.ctx(), m.value(mv).ty)?;
+            (mv, lanes)
+        };
+        let i64_ty = rw.ctx().intern_type(Type::Integer(64));
+        let bits64 = emit_mask_to_u64(rw, op, mask_val, lanes);
+        let cnt_op = rw.create_before(
+            op,
+            OpSpec::new("math.ctpop").operand(bits64).result(i64_ty),
+        );
+        let cnt = rw.results(cnt_op)[0];
+        let out = emit_u64_to_int(rw, op, cnt, res_ty, res_bits);
+        return rw.replace(op, &[out]);
+    }
+
+    // Pattern 2 & 3: `maskFirstSet` / `maskLastSet` ->
+    //   `vector.reduction <minui|maxui> (arith.select %m, llvm.intr.stepvector, vector.splat %fallback)`
+    if kind == "minui" || kind == "maxui" {
+        let (mask_val, fallback_scalar, lanes) = {
+            let m = rw.module();
+            let ValueDef::OpResult { op: sel_op } = m.value(src_val).def else {
+                return None;
+            };
+            let sel = m.op(sel_op);
+            if m.get_string(sel.name) != "arith.select" || sel.operands.len() != 3 {
+                return None;
+            }
+            let mv = sel.operands[0].value;
+            let tv = sel.operands[1].value;
+            let fv = sel.operands[2].value;
+            let lanes = fixed_mask_lanes(rw.ctx(), m.value(mv).ty)?;
+            let ValueDef::OpResult { op: step_op } = m.value(tv).def else {
+                return None;
+            };
+            if !matches!(m.get_string(m.op(step_op).name), "llvm.intr.stepvector" | "vector.step") {
+                return None;
+            }
+            let ValueDef::OpResult { op: splat_op } = m.value(fv).def else {
+                return None;
+            };
+            let splat = m.op(splat_op);
+            if !matches!(m.get_string(splat.name), "vector.splat" | "vector.broadcast")
+                || splat.operands.len() != 1
+            {
+                return None;
+            }
+            let fb = splat.operands[0].value;
+            if m.value(fb).ty.base() != res_ty.base() {
+                return None;
+            }
+            (mv, fb, lanes)
+        };
+
+        let i64_ty = rw.ctx().intern_type(Type::Integer(64));
+        let i1_ty = rw.ctx().intern_type(Type::Integer(1));
+        let bits64 = emit_mask_to_u64(rw, op, mask_val, lanes);
+        let idx64 = if kind == "minui" {
+            let tz = rw.create_before(
+                op,
+                OpSpec::new("math.cttz").operand(bits64).result(i64_ty),
+            );
+            rw.results(tz)[0]
+        } else {
+            let lz = rw.create_before(
+                op,
+                OpSpec::new("math.ctlz").operand(bits64).result(i64_ty),
+            );
+            let lz_val = rw.results(lz)[0];
+            let c63 = emit_int_const(rw, op, i64_ty, 63);
+            let sub = rw.create_before(
+                op,
+                OpSpec::new("arith.subi")
+                    .operand(c63)
+                    .operand(lz_val)
+                    .result(i64_ty),
+            );
+            rw.results(sub)[0]
+        };
+        let idx_res = emit_u64_to_int(rw, op, idx64, res_ty, res_bits);
+        let c0 = emit_int_const(rw, op, i64_ty, 0);
+        let eq_s = rw.module().intern_string("eq");
+        let eq_attr = rw.ctx().intern_attr(AttrValue::Str(eq_s, TokenSpanIndex::INVALID));
+        let is_zero = rw.create_before(
+            op,
+            OpSpec::new("arith.cmpi")
+                .operand(bits64)
+                .operand(c0)
+                .result(i1_ty)
+                .attr("predicate", eq_attr),
+        );
+        let is_zero_val = rw.results(is_zero)[0];
+        let sel = rw.create_before(
+            op,
+            OpSpec::new("arith.select")
+                .operand(is_zero_val)
+                .operand(fallback_scalar)
+                .operand(idx_res)
+                .result(res_ty),
+        );
+        let out = rw.results(sel)[0];
+        return rw.replace(op, &[out]);
+    }
+
+    None
 }
 
 /// Returns `true` if `ty` is or recursively contains a scalable vector dimension.
@@ -530,5 +767,34 @@ func.func @pair(%a: vector<[4]xf32>) -> struct<tag: i1, val: vector<[4]xf32>> {
         let ir = run_for_target(src, target, "lower-scalable-vectors, verify-structure, verify-types");
         assert!(ir.contains("struct<tag: i1, val: vector<8xf32>>"), "struct field not lowered:\n{ir}");
         assert!(!ir.contains("vector<[4]xf32>"), "scalable vector remained:\n{ir}");
+    }
+
+    #[test]
+    fn optimizes_lowered_mask_count_first_last_to_bitmask_ops() {
+        let src = "\
+func.func @mask_ops(%m: vector<[16]xi1>) -> (i32, i16, i16) {
+  %e = arith.extui %m : vector<[16]xi1> to vector<[16]xi32>
+  %cnt = vector.reduction <add>, %e : vector<[16]xi32> into i32
+  %hi = arith.constant 65535 : i16
+  %step1 = \"llvm.intr.stepvector\"() : () -> vector<[16]xi16>
+  %sent = vector.splat %hi : vector<[16]xi16>
+  %c1 = arith.select %m, %step1, %sent : vector<[16]xi16>
+  %first = vector.reduction <minui>, %c1 : vector<[16]xi16> into i16
+  %z = arith.constant 0 : i16
+  %step2 = \"llvm.intr.stepvector\"() : () -> vector<[16]xi16>
+  %zeros = vector.splat %z : vector<[16]xi16>
+  %c2 = arith.select %m, %step2, %zeros : vector<[16]xi16>
+  %last = vector.reduction <maxui>, %c2 : vector<[16]xi16> into i16
+  func.return %cnt, %first, %last : i32, i16, i16
+}
+";
+        let mut target = TargetSpec::new(TargetTriple::new(CpuArch::X86_64, OperatingSystem::Linux));
+        target.vec_ext = VecExt::Avx2;
+        let ir = run_for_target(src, target, "lower-scalable-vectors, verify-structure, verify-types");
+        assert!(ir.contains("llvm.bitcast") && ir.contains("to i32"), "expected 32-bit AVX2 bitmask:\n{ir}");
+        assert!(ir.contains("math.ctpop"), "expected math.ctpop:\n{ir}");
+        assert!(ir.contains("math.cttz"), "expected math.cttz:\n{ir}");
+        assert!(ir.contains("math.ctlz"), "expected math.ctlz:\n{ir}");
+        assert!(!ir.contains("vector.reduction"), "slow vector.reduction remained:\n{ir}");
     }
 }

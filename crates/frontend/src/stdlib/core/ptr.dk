@@ -8,7 +8,7 @@ builtin :: use @compiler(builtin)
 use .base
 use .cmp.{ PartialEq, Eq, Ordering, PartialOrd }
 use .option.{ Option }
-use .reflection.{ alignOf }
+use .mem.{ alignOf }
 use.syntax .syntax
 
 /// A raw, non-null memory address of a value of type `T` with no ownership semantics.

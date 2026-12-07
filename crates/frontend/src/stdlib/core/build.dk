@@ -349,10 +349,17 @@ extend Target {
     simdLanes :: fn(self, $T: type) -> usize
 }
 
-/// Builds a SIMD vector of scalar element type `T` sized to the current target's native SIMD register width
-/// (for example `u8x16` on NEON/SSE2, `u8x32` on AVX2, `u8x64` on AVX-512).
-/// Returns the target-native SIMD vector type for scalar element type `T` (alias for scalable `Simd(T)`).
-NativeSimd :: fn($T: type) -> type = Simd(T)
+/// Builds a SIMD vector of scalar element type `T` sized to the current target's native SIMD register width:
+/// - On fixed-width SIMD targets (NEON, SSE2/SSE4.2, AVX2, AVX-512, Wasm SIMD128), resolves to an
+///   exact fixed vector (`u8x16` on NEON/SSE2/Wasm, `u8x32` on AVX2, `u8x64` on AVX-512).
+/// - On native scalable SIMD targets (ARM SVE/SVE2, RISC-V RVV), resolves to scalable `Simd(T)`.
+NativeSimd :: fn($T: type) -> type {
+    #if info().target.simdLanes(T) > 1 {
+        return Simd(T, .fixed(info().target.simdLanes(T).wrapTo(u30)))
+    } else {
+        return Simd(T)
+    }
+}
 
 /// Active build configuration for the current compilation unit.
 ///

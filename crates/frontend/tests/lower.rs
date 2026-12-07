@@ -2892,7 +2892,7 @@ use core.ops
 use core.option.{ Option }
 use core.slice.{ Slice }
 use core.str.{ str }
-use core.reflection.{ sizeOf }
+use core.mem.{ sizeOf }
 
 Op :: enum { add, sub, mul, div }
 
@@ -3077,7 +3077,7 @@ use core.base
 use core.ops
 use core.option
 use core.str
-use core.reflection.{ sizeOf }
+use core.mem.{ sizeOf }
 
 Big :: struct { a: i64, b: i64, c: i64 }
 
@@ -3220,7 +3220,7 @@ use core.ops
 use core.option.{ Option }
 use core.ptr.{ Ptr }
 use core.slice.{ Slice }
-use core.reflection.{ sizeOf }
+use core.mem.{ sizeOf }
 
 PtrState :: enum {
     some(Ptr(i64)),
@@ -3400,7 +3400,7 @@ main :: fn() -> i64 {
     if boolx16.lanes() != 16 || boolx16.LANES != 16 { return 3 }
     if simdBits(u8x16) != 128 || simdBits(f64x2) != 128 { return 4 }
     if !SimdType(u8x16) || !SimdType(f32x8) || SimdType(i32) { return 5 }
-    if !ScalableSimd(NativeSimd(u8)) || !ScalableSimd(Simd(u8)) || FixedSimd(Simd(u8)) { return 6 }
+    if !SimdType(NativeSimd(u8)) || NativeSimd(u8).lanes() < 16 || !ScalableSimd(Simd(u8)) || FixedSimd(Simd(u8)) { return 6 }
 
     // 2. Construction, lane access, fromArray / toArray, iota
     v := i32x4.iota()
@@ -3614,7 +3614,7 @@ main :: fn() -> i64 {
 
     let bad_sizeof = "\
 use core.base
-use core.reflection.{ sizeOf }
+use core.mem.{ sizeOf }
 use core.simd.{ Simd }
 main :: fn() -> i64 = sizeOf(Simd(f32)).wrapTo(i64)
 ";
@@ -4023,7 +4023,7 @@ use core.str.{ str }
 use core.simd
 use core.dyn.{ Dyn }
 use core.ptr.{ Ptr }
-use core.reflection.{ sizeOf, alignOf }
+use core.mem.{ sizeOf, alignOf }
 use core.syntax.{ Code, TokenStream }
 use core.loc.{ Loc }
 use core.schema.{ Schema, FieldSpec, fieldsOf, paramsOf }
@@ -4814,7 +4814,7 @@ fn char_unicode_scalar_niche_patterns_methods_and_comptime_run() {
     let src = "
 use core.convert.{ From }
 use core.fmt.{ Format }
-use core.reflection.{ sizeOf, alignOf }
+use core.mem.{ sizeOf, alignOf }
 
 SEP :: ','
 
@@ -5550,6 +5550,114 @@ main :: fn() -> i64 {
     if str.isValidUtf32(bigU32Sl) { return 48 }
     if match str.decodeUtf32(bigU32Sl, inout rtSl) { .ok(_) => true, .err(e) => e != Utf8Error.{ validUpTo = 1, errorLen = .some(1) } } { return 49 }
 
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn core_mem_part4_align_layout_uninit_slice_and_find_not_byte() {
+    let src = r#"
+mem :: use core.mem
+use core.mem.{ Align, Layout, UninitSlice, sizeOf, alignOf, offsetOf }
+use core.option.{ Option }
+use core.slice.{ Slice }
+
+@repr(c)
+PairOff :: struct { a: u32, b: u64 }
+
+evalMemPart4 :: fn() -> i64 {
+    // 1. `Align`: 1-byte representation + 1-byte `Option(Align)` niche + power-of-two validation
+    if sizeOf(Align) != 1 || sizeOf(Option(Align)) != 1 { return -1 }
+    a1 := Align.one()
+    a8 := Align.of(u64)
+    a16 := match Align.fromBytes(16) { .some(a) => a, .none => return -2 }
+    if a1.bytes() != 1 || a8.bytes() != 8 || a8.log2() != 3u8 || a16.mask() != 15 { return -3 }
+    if !(Align.fromBytes(0) is .none) || !(Align.fromBytes(3) is .none) || !(Align.fromBytes(12) is .none) { return -4 }
+    if a16.alignUp(18) != 32 || !a16.isAligned(32) || a16.alignDown(31) != 16 { return -40 }
+    if alignOf(u64) != 8 || offsetOf(\PairOff.b) != 8 { return -41 }
+    if a8.max(a16) != a16 || !(a8 < a16) || !(a16 > a1) { return -5 }
+
+    // 2. Total alignment arithmetic (`alignDown`, `alignUp`, `isAligned`, `paddingFor`)
+    if mem.alignDown(19, a8) != 16 || mem.alignDown(16, a8) != 16 { return -6 }
+    if !(mem.alignUp(13, a8) is .some(16)) || !(mem.alignUp(16, a8) is .some(16)) { return -7 }
+    if !(mem.alignUp(usize.MAX, a8) is .none) { return -8 }
+    if mem.alignUpUnchecked(17, a16) != 32 { return -9 }
+    if !mem.isAligned(32, a16) || mem.isAligned(33, a16) { return -10 }
+    if mem.paddingFor(0, a8) != 0 || mem.paddingFor(1, a8) != 7 || mem.paddingFor(5, a8) != 3 || mem.paddingFor(8, a8) != 0 { return -11 }
+
+    // 3. `Layout`: comptime `of`, `array`, `fromSizeAlign`, `padToAlign`, `extend`, `repeat`
+    lU8 := Layout.of(u8)
+    lU64 := Layout.of(u64)
+    if lU8.size != 1 || lU8.align != a1 || lU64.size != 8 || lU64.align != a8 { return -12 }
+    if !(Layout.fromSizeAlignBytes(10, 6) is .none) { return -13 }
+    lArr := match Layout.array(u32, 10) { .some(l) => l, .none => return -14 }
+    if lArr.size != 40 || lArr.align.bytes() != 4 { return -15 }
+    if !(Layout.array(u64, usize.MAX) is .none) { return -16 }
+
+    ext := match lU8.extend(lU64) { .some(pair) => pair, .none => return -17 }
+    if ext.1 != 8 || ext.0.size != 16 || ext.0.align != a8 { return -18 }
+
+    unpadded := Layout.fromSizeAlign(9, a8)
+    padded := match unpadded.padToAlign() { .some(l) => l, .none => return -19 }
+    if padded.size != 16 || padded.align != a8 { return -20 }
+
+    rep := match unpadded.repeat(4) { .some(pair) => pair, .none => return -21 }
+    if rep.1 != 16 || rep.0.size != 64 || rep.0.align != a8 { return -22 }
+
+    // 4. `UninitSlice(T)`: safe initialization returning `Slice(T)` without caller `unsafe`
+    rawInts: [16]i64 = unsafe { mem.zeroed([16]i64) }
+    rawIntSl: Slice(i64) = rawInts
+    uInts := unsafe { UninitSlice(i64).fromRaw(rawIntSl.asPtr(), 16) }
+    if uInts.len() != 16 || uInts.isEmpty() { return -23 }
+
+    // Split + `initFill` + `initWith` closure
+    halves := uInts.splitAt(6)
+    filled := halves.0.initFill(7i64)
+    if filled.len() != 6 || filled[0] != 7 || filled[5] != 7 { return -24 }
+
+    gen := halves.1.initWith({ |idx| idx.to(i64) * 10 + 1 })
+    if gen.len() != 10 || gen[0] != 1 || gen[9] != 91 { return -25 }
+
+    // `initPrefixCopy` + `initPrefixFill` + `initZeroed`
+    rawBytes: [16]u8 = unsafe { mem.zeroed([16]u8) }
+    rawByteSl: Slice(u8) = rawBytes
+    uBytes := unsafe { UninitSlice(u8).fromRaw(rawByteSl.asPtr(), 16) }
+    srcBytes: [4]u8 = [10u8, 20u8, 30u8, 40u8]
+    srcSl: Slice(u8) = srcBytes
+    p1 := uBytes.initPrefixCopy(srcSl)
+    if p1.0.len() != 4 || p1.0[0] != 10u8 || p1.0[3] != 40u8 || p1.1.len() != 12 { return -26 }
+    p2 := p1.1.initPrefixFill(4, 0xFFu8)
+    if p2.0.len() != 4 || p2.0[0] != 0xFFu8 || p2.0[3] != 0xFFu8 || p2.1.len() != 8 { return -27 }
+    zRest := unsafe { p2.1.initZeroed() }
+    if zRest.len() != 8 || zRest[0] != 0u8 || zRest[7] != 0u8 { return -28 }
+
+    // 5. `fillBytes`, `copyBytes`, and `findNotByte` across short (<8), 8..15, 16..63, and 64+ buffers
+    buf80: [80]u8 = unsafe { mem.zeroed([80]u8) }
+    sl80: Slice(u8) = buf80
+    mem.fillBytes(inout sl80, 0x55u8)
+    if !(mem.findNotByte(sl80, 0x55u8) is .none) { return -29 }
+    buf80[73] = 0xAAu8
+    if !(mem.findNotByte(sl80, 0x55u8) is .some(73)) { return -30 }
+    // Test short 10B and 5B slices
+    if !(mem.findNotByte(unsafe { sl80.sliceUnchecked(68, 78) }, 0x55u8) is .some(5)) { return -31 }
+    if !(mem.findNotByte(unsafe { sl80.sliceUnchecked(71, 76) }, 0x55u8) is .some(2)) { return -32 }
+
+    dst80: [80]u8 = unsafe { mem.zeroed([80]u8) }
+    dstSl80: Slice(u8) = dst80
+    mem.copyBytes(inout dstSl80, sl80)
+    if !mem.eqBytes(dstSl80, sl80) || dst80[73] != 0xAAu8 { return -33 }
+
+    return 42
+}
+
+CT_PART4 :: evalMemPart4()
+
+main :: fn() -> i64 {
+    if CT_PART4 != 42 { return 1000 + CT_PART4 }
+    rt := evalMemPart4()
+    if rt != 42 { return 2000 + rt }
     return 0
 }
 "#;
