@@ -115,7 +115,10 @@ fn words_of(v: &Value, ty: Ty) -> Option<(i64, i64)> {
             let x = n.to_u128_wrapping();
             Some((x as u64 as i64, (x >> 64) as u64 as i64))
         }
-        (Value::Wide(_) | Value::BigFloat(_), Ty::Boxed) => Some((0, 0)),
+        (
+            Value::Wide(_) | Value::BigFloat(_) | Value::Vector(_) | Value::Simd(_),
+            Ty::Boxed,
+        ) => Some((0, 0)),
         (Value::Struct(_), Ty::Agg(_)) => Some((0, 0)),
         _ => None,
     }

@@ -167,6 +167,20 @@ pub fn float_value(kind: FloatKind, big: Float) -> Result<Value, String> {
     }
 }
 
+/// Converts an `f64` into a VM float value of `kind` (`Value::BigFloat` for `f80`/`f128`).
+pub fn float_from_f64(kind: FloatKind, x: f64) -> Result<Value, String> {
+    if is_big(kind) {
+        Ok(Value::BigFloat(Arc::new(Float::with_val(precision(kind)?, x))))
+    } else {
+        Ok(Value::Float(round(kind, x)))
+    }
+}
+
+/// Converts a signed 128-bit integer into a VM float value of `kind` with single rounding.
+pub fn float_from_i128(kind: FloatKind, x: i128) -> Result<Value, String> {
+    float_value(kind, Float::with_val(precision(kind)?, x))
+}
+
 /// The float a literal `mantissa * 10^exponent` (or `* 2^exponent`) is, in `kind`.
 pub fn literal(
     kind: FloatKind,

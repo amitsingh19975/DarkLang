@@ -1582,9 +1582,9 @@ impl<'a, L: Language> Lexer<'a, L> {
                 continue;
             };
 
-            // every group opened after it has no closer: one is inserted before this token
+            // every group opened after it has no closer: close them innermost-first (LIFO) before this token
             let unmatched: SmallVec<[TokenIndex; 2]> =
-                self.open_groups[opening_pos + 1..].iter().copied().collect();
+                self.open_groups[opening_pos + 1..].iter().copied().rev().collect();
             for &unclosed in &unmatched {
                 Self::diagnose(&consumer, fixes.buffer, &codes, unclosed, true);
                 let closing = fixes

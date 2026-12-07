@@ -654,8 +654,14 @@ impl<'a> Checker<'a> {
                 base = Some((value, self.value(value)?));
                 continue;
             }
+            if t.kind(init) != K::FieldInit {
+                continue;
+            }
             let name_node = t.child(init, 0);
             let Some(at) = t.token(name_node) else { continue };
+            if !dark_lang_common::lexer::token_buffer::TokenKind::is_identifier(&self.tokens.get_kind(at)) {
+                continue;
+            }
             let value = t.child(init, 1);
             // `y` alone: the local `y`
             let value = if t.kind(value) == K::None { name_node } else { value };

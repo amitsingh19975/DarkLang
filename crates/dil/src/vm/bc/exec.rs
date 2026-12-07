@@ -474,22 +474,35 @@ impl Vm {
                 kind,
             } => {
                 let x = rd!(*s);
-                let v = if *signed {
-                    let n = sext(x, *bits);
-                    if matches!(kind, FloatKind::F32) {
-                        n as f32 as f64
-                    } else {
-                        n as f64
+                let out = match kind {
+                    FloatKind::F16 | FloatKind::BF16 => {
+                        // Avoid double rounding (`i64 -> f64 -> f16/bf16`) by rounding directly
+                        // to the target significand precision like `arith.sitofp`/`uitofp`.
+                        let p = crate::vm::num::precision(*kind).unwrap_or(53);
+                        let f = if *signed {
+                            rug::Float::with_val(p, sext(x, *bits))
+                        } else {
+                            rug::Float::with_val(p, x as u64 & mask(*bits))
+                        };
+                        crate::vm::num::round(*kind, f.to_f64())
                     }
-                } else {
-                    let n = x as u64 & mask(*bits);
-                    if matches!(kind, FloatKind::F32) {
-                        n as f32 as f64
-                    } else {
-                        n as f64
+                    FloatKind::F32 => {
+                        if *signed {
+                            sext(x, *bits) as f32 as f64
+                        } else {
+                            (x as u64 & mask(*bits)) as f32 as f64
+                        }
+                    }
+                    _ => {
+                        let v = if *signed {
+                            sext(x, *bits) as f64
+                        } else {
+                            (x as u64 & mask(*bits)) as f64
+                        };
+                        crate::vm::num::round(*kind, v)
                     }
                 };
-                wr!(*d, crate::vm::num::round(*kind, v).to_bits() as i64);
+                wr!(*d, out.to_bits() as i64);
             }
             ExtraOp::AllocaConst { d, bytes } => {
                 wr!(*d, crate::vm::bump_alloc(*bytes as usize) as i64);

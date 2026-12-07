@@ -2352,7 +2352,10 @@ impl<'a> Folder<'a> {
             {
                 inner.expected_ret_ty = Some(ret_ty);
             }
-            if let Some(ret_ty) = inner.expected_ret_ty
+            let vm_ret_ty = inner
+                .expected_ret_ty
+                .or_else(|| h.result.is_none().then(|| self.s.types.unit()));
+            if let Some(ret_ty) = vm_ret_ty
                 && let Some((v, pure)) =
                     self.try_run_on_vm(env, n, f, h, &param_tys, args, &[], ret_ty)?
             {
@@ -2608,7 +2611,10 @@ impl<'a> Folder<'a> {
         if self.depth >= MAX_DEPTH {
             return self.fail(env, n, Problem::TooDeep);
         }
-        if let Some(ret_ty) = inner.expected_ret_ty
+        let vm_ret_ty = inner
+            .expected_ret_ty
+            .or_else(|| h.result.is_none().then(|| self.s.types.unit()));
+        if let Some(ret_ty) = vm_ret_ty
             && let Some((v, pure)) =
                 self.try_run_on_vm(env, n, f, h, &param_tys, &values, ext_args, ret_ty)?
         {
@@ -3634,7 +3640,12 @@ impl<'a> Folder<'a> {
         let tree = self.tree(env.file);
         let mut params = Vec::new();
         for p in tree.nodes(tree.child(n, params_slot)) {
-            let ty = tree.child(p, 3);
+            if tree.kind(p) != K::Param {
+                return self.fail(env, p, Problem::NotAType);
+            }
+            let Some(ty) = tree.nodes(p).nth(3) else {
+                return self.fail(env, p, Problem::NotAType);
+            };
             let ty = if tree.kind(ty) != K::None {
                 ty
             } else {

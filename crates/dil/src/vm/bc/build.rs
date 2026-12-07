@@ -177,11 +177,15 @@ fn analyze_uses(
                     Fast::Bin { a, b, .. }
                     | Fast::Cmp { a, b, .. }
                     | Fast::FCmp { a, b, .. }
-                    | Fast::Shift { a, b, .. }
-                    | Fast::Div { a, b, .. }
                     | Fast::Float { a, b, .. } => {
                         bump(*a, false);
                         bump(*b, false);
+                    }
+                    // Shift/Div may fall back to `ExtraOp::Slow` when the shift amount or divisor
+                    // is dynamic (or zero / -1), which reads raw `fc.slot` indices directly.
+                    Fast::Shift { a, b, .. } | Fast::Div { a, b, .. } => {
+                        bump(*a, true);
+                        bump(*b, true);
                     }
                     Fast::Cast { src, .. }
                     | Fast::Load { addr: src, .. }

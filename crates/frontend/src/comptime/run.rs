@@ -1663,6 +1663,18 @@ impl<'a> Writer<'a> {
                 // SAFETY: `FfiKind::F128` decodes purely from `raw.lo`/`raw.hi`.
                 Ok(unsafe { from_raw(FfiKind::F128, raw) })
             }
+            (Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false }, CtValue::Float(bits)) => {
+                dark_lang_dil::vm::num::float_from_f64(
+                    dark_lang_dil::parser::ir::types::FloatKind::F128,
+                    f64::from_bits(*bits),
+                )
+            }
+            (Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false }, CtValue::Int(i)) => {
+                dark_lang_dil::vm::num::float_from_i128(
+                    dark_lang_dil::parser::ir::types::FloatKind::F128,
+                    *i,
+                )
+            }
             (Type::Float { lanes: 1, scalable: false, .. }, CtValue::Float(bits)) => {
                 Ok(Value::Float(f64::from_bits(*bits)))
             }

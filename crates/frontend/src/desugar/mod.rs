@@ -790,13 +790,19 @@ impl<'a> Desugarer<'a> {
     }
 
     /// The deferred statements of the blocks opened since `depth`, innermost first: what leaving them runs.
+    /// Temporarily removes the running defers from `self.defers` so a `return`/`break` inside a `defer`
+    /// body cannot recursively re-trigger the same `defer`s infinitely.
     fn run_defers(&mut self, depth: usize, out: &mut SmallVec<[CoreId; 8]>) -> Result<(), String> {
-        let pending: SmallVec<[NodeId; 4]> =
-            self.defers.iter().rev().take_while(|&&(d, _)| d > depth).map(|&(_, n)| n).collect();
-        for d in pending {
-            out.push(self.stmt(d)?);
-        }
-        Ok(())
+        let keep = self.defers.iter().take_while(|&&(d, _)| d <= depth).count();
+        let saved: SmallVec<[(usize, NodeId); 4]> = self.defers.drain(keep..).collect();
+        let res = (|| {
+            for &(_, d) in saved.iter().rev() {
+                out.push(self.stmt(d)?);
+            }
+            Ok(())
+        })();
+        self.defers.extend(saved);
+        res
     }
 
     pub(super) fn stmt(&mut self, n: NodeId) -> Result<CoreId, String> {

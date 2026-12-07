@@ -4053,3 +4053,396 @@ func.func @sum_stack_array(%n: index) -> i64 {
     assert_eq!(vm.call("sum_stack_array", &[Value::Int(10)]).unwrap(), Value::Int(135));
     assert_eq!(stack_stats().used, before, "nested bytecode allocas must unwind cleanly in LIFO order");
 }
+
+/// Regression: block-local copy elimination (`index_cast 64->64`, `muli x, 1`) must NOT leave
+/// an uninitialized slot when consumed by `Fast::Shift` or `Fast::Div` falling back to `ExtraOp::Slow`.
+#[test]
+fn bytecode_local_alias_survives_slow_shift_and_div() {
+    let src = "\
+func.func @alias_shift_div(%a: i64, %sh: i64, %d: i64) -> i64 {
+  %idx = arith.index_cast %a : i64 to index
+  %a1 = arith.index_cast %idx : index to i64
+  %c1 = arith.constant 1 : i64
+  %a2 = arith.muli %a1, %c1 : i64
+  %sh1 = arith.muli %sh, %c1 : i64
+  %d1 = arith.muli %d, %c1 : i64
+  %s1 = arith.shli %a2, %sh1 : i64
+  %s2 = arith.shrsi %s1, %sh1 : i64
+  %q = arith.divsi %s2, %d1 : i64
+  %r = arith.remsi %a2, %d1 : i64
+  %out = arith.addi %q, %r : i64
+  func.return %out : i64
+}";
+    let (on, off) = (Vm::new(), Vm::new());
+    on.set_bytecode(true);
+    off.set_bytecode(false);
+    on.add_source(src).unwrap();
+    off.add_source(src).unwrap();
+    assert!(on.runs_on_bytecode("alias_shift_div"));
+    for &(a, sh, d) in &[(42i64, 2i64, 5i64), (-1000, 3, 7), (123456, 0, -3), (99, 5, 11)] {
+        let args = [Value::Int(a), Value::Int(sh), Value::Int(d)];
+        assert_eq!(on.call("alias_shift_div", &args), off.call("alias_shift_div", &args));
+    }
+}
+
+/// Regression: `ExtraOp::IToF` for `bf16`/`f16` must use single rounding like `arith.sitofp`/`uitofp`.
+#[test]
+fn bytecode_itof_matches_tree_single_rounding_bf16_f16() {
+    let src = "\
+func.func @si_bf16(%x: i64) -> bf16 {
+  %r = arith.sitofp %x : i64 to bf16
+  func.return %r : bf16
+}
+func.func @ui_bf16(%x: i64) -> bf16 {
+  %r = arith.uitofp %x : i64 to bf16
+  func.return %r : bf16
+}
+func.func @si_f16(%x: i64) -> f16 {
+  %r = arith.sitofp %x : i64 to f16
+  func.return %r : f16
+}";
+    let (on, off) = (Vm::new(), Vm::new());
+    on.set_bytecode(true);
+    off.set_bytecode(false);
+    on.add_source(src).unwrap();
+    off.add_source(src).unwrap();
+    assert!(on.runs_on_bytecode("si_bf16"));
+    assert!(on.runs_on_bytecode("ui_bf16"));
+    assert!(on.runs_on_bytecode("si_f16"));
+    // `0x403f_ffff_ffff_ffff` lies strictly below the bf16 midpoint `2^62 + 2^54`,
+    // so single rounding rounds down whereas `i64 -> f64 -> bf16` double-rounds up.
+    let cases = [
+        0i64,
+        1,
+        -1,
+        0x403f_ffff_ffff_ffff_u64 as i64,
+        0x4040_0000_0000_0000_u64 as i64,
+        0x4040_0000_0000_0001_u64 as i64,
+        0x80bf_ffff_ffff_ffff_u64 as i64,
+        65519,
+        65520,
+        i64::MAX,
+        i64::MIN,
+    ];
+    for func in ["si_bf16", "ui_bf16", "si_f16"] {
+        for &x in &cases {
+            let a = on.call(func, &[Value::Int(x)]).unwrap();
+            let b = off.call(func, &[Value::Int(x)]).unwrap();
+            match (a, b) {
+                (Value::Float(fa), Value::Float(fb)) => {
+                    assert_eq!(fa.to_bits(), fb.to_bits(), "{func}({x:#x}): bc={fa} tree={fb}");
+                }
+                (x, y) => panic!("unexpected values {x:?} vs {y:?}"),
+            }
+        }
+    }
+}
+
+/// Regression: top-level bytecode entry accepts `Value::Vector` parameters.
+#[test]
+fn bytecode_accepts_vector_params() {
+    let src = "\
+func.func @vsum(%v: vector<4xi32>) -> i32 {
+  %s = vector.reduction <add>, %v : vector<4xi32> into i32
+  func.return %s : i32
+}";
+    let (on, off) = (Vm::new(), Vm::new());
+    on.set_bytecode(true);
+    off.set_bytecode(false);
+    on.add_source(src).unwrap();
+    off.add_source(src).unwrap();
+    assert!(on.runs_on_bytecode("vsum"));
+    let v = Value::Vector(Arc::new(vec![Value::Int(3), Value::Int(7), Value::Int(-2), Value::Int(10)]));
+    assert_eq!(on.call("vsum", &[v.clone()]), off.call("vsum", &[v]));
+}
+
+fn value_bitwise_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => x == y,
+        (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()),
+        (Value::Wide(x), Value::Wide(y)) => x == y,
+        (Value::BigFloat(x), Value::BigFloat(y)) => x == y || (x.is_nan() && y.is_nan()),
+        (Value::Struct(xs), Value::Struct(ys)) | (Value::Vector(xs), Value::Vector(ys)) => {
+            xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(x, y)| value_bitwise_eq(x, y))
+        }
+        _ => a == b,
+    }
+}
+
+fn run_dil_vm_differential_fuzz(count: usize, seed: u64) {
+    let mut state = if seed == 0 { 0xD1B5_4A32_D192_ED03 } else { seed };
+    let mut next = move |n: u64| -> u64 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+
+    let mut on_engine = 0usize;
+    for case in 0..count {
+        let mut fresh = 0usize;
+        let mut next_id = |prefix: &str| -> String {
+            fresh += 1;
+            format!("{prefix}_{fresh}")
+        };
+        let mut body = String::new();
+        let mut i64_pool: Vec<String> = vec!["a".into(), "b".into()];
+
+        // Optionally allocate a small stack array and store/load through GEP.
+        let use_stack = next(2) == 0;
+        if use_stack {
+            let c4 = next_id("c");
+            let c0 = next_id("i");
+            let c1 = next_id("i");
+            let buf = next_id("buf");
+            let p0 = next_id("p");
+            let p1 = next_id("p");
+            body.push_str(&format!(
+                "  %{c4} = arith.constant 4 : i64\n  %{buf} = llvm.alloca %{c4} x i64 : (i64) -> !llvm.ptr\n  %{c0} = arith.constant 0 : index\n  %{c1} = arith.constant 1 : index\n  %{p0} = llvm.getelementptr %{buf}[%{c0}] : (!llvm.ptr, index) -> !llvm.ptr, i64\n  %{p1} = llvm.getelementptr %{buf}[%{c1}] : (!llvm.ptr, index) -> !llvm.ptr, i64\n  llvm.store %a, %{p0} : i64, !llvm.ptr\n  llvm.store %b, %{p1} : i64, !llvm.ptr\n"
+            ));
+            let l0 = next_id("ld");
+            let l1 = next_id("ld");
+            body.push_str(&format!(
+                "  %{l0} = llvm.load %{p0} : !llvm.ptr -> i64\n  %{l1} = llvm.load %{p1} : !llvm.ptr -> i64\n"
+            ));
+            i64_pool.push(l0);
+            i64_pool.push(l1);
+        }
+
+        // Emit random ops in entry block: aliases, dynamic shifts/divs, structs, narrow/wide ints, floats.
+        let n_ops = 4 + next(8) as usize;
+        for _ in 0..n_ops {
+            let x = i64_pool[next(i64_pool.len() as u64) as usize].clone();
+            let y = i64_pool[next(i64_pool.len() as u64) as usize].clone();
+            match next(11) {
+                0 => {
+                    // Identity aliases (`index_cast` 64->64, `muli x, 1`) stressing `local_alias`.
+                    let idx = next_id("ix");
+                    let back = next_id("al");
+                    let one = next_id("one");
+                    let mul1 = next_id("m1");
+                    body.push_str(&format!(
+                        "  %{idx} = arith.index_cast %{x} : i64 to index\n  %{back} = arith.index_cast %{idx} : index to i64\n  %{one} = arith.constant 1 : i64\n  %{mul1} = arith.muli %{back}, %{one} : i64\n"
+                    ));
+                    i64_pool.push(mul1);
+                }
+                1 => {
+                    // Dynamic shift (forces `ExtraOp::Slow` fallback on `Fast::Shift`).
+                    let m = next_id("m");
+                    let sh = next_id("sh");
+                    let r = next_id("r");
+                    let op = ["shli", "shrui", "shrsi"][next(3) as usize];
+                    body.push_str(&format!(
+                        "  %{m} = arith.constant 63 : i64\n  %{sh} = arith.andi %{y}, %{m} : i64\n  %{r} = arith.{op} %{x}, %{sh} : i64\n"
+                    ));
+                    i64_pool.push(r);
+                }
+                2 => {
+                    // Dynamic div/rem with non-zero, non-(-1) divisor (forces `ExtraOp::Slow` on `Fast::Div`).
+                    let mask_c = next_id("dm");
+                    let masked = next_id("dv");
+                    let c2 = next_id("c2");
+                    let den = next_id("den");
+                    let r = next_id("q");
+                    let op = ["divsi", "divui", "remsi", "remui"][next(4) as usize];
+                    body.push_str(&format!(
+                        "  %{mask_c} = arith.constant 31 : i64\n  %{masked} = arith.andi %{y}, %{mask_c} : i64\n  %{c2} = arith.constant 2 : i64\n  %{den} = arith.addi %{masked}, %{c2} : i64\n  %{r} = arith.{op} %{x}, %{den} : i64\n"
+                    ));
+                    i64_pool.push(r);
+                }
+                3 => {
+                    // Struct aggregate make + insert + extract.
+                    let s0 = next_id("s");
+                    let s1 = next_id("s");
+                    let ex = next_id("ex");
+                    body.push_str(&format!(
+                        "  %{s0} = struct.make %{x}, %{y} : struct<p: i64, q: i64>\n  %{s1} = struct.insert %{y} into %{s0}, p : struct<p: i64, q: i64>\n  %{ex} = struct.extract %{s1}, p : struct<p: i64, q: i64>\n"
+                    ));
+                    i64_pool.push(ex);
+                }
+                4 => {
+                    // Wide integer roundtrip (`i96` / `i128`).
+                    let wty = if next(2) == 0 { "i128" } else { "i96" };
+                    let wx = next_id("wx");
+                    let wy = next_id("wy");
+                    let wr = next_id("wr");
+                    let tr = next_id("tr");
+                    let op = ["addi", "subi", "muli", "xori"][next(4) as usize];
+                    body.push_str(&format!(
+                        "  %{wx} = arith.extsi %{x} : i64 to {wty}\n  %{wy} = arith.extui %{y} : i64 to {wty}\n  %{wr} = arith.{op} %{wx}, %{wy} : {wty}\n  %{tr} = arith.trunci %{wr} : {wty} to i64\n"
+                    ));
+                    i64_pool.push(tr);
+                }
+                5 => {
+                    // Float conversion & arithmetic (`bf16`/`f16`/`f32`/`f64`) -> cmpf -> select.
+                    let fty = ["bf16", "f16", "f32", "f64"][next(4) as usize];
+                    let conv = if next(2) == 0 { "sitofp" } else { "uitofp" };
+                    let fx = next_id("fx");
+                    let fy = next_id("fy");
+                    let fz = next_id("fz");
+                    let cmp = next_id("fc");
+                    let sel = next_id("sel");
+                    let fop = ["addf", "subf", "mulf"][next(3) as usize];
+                    body.push_str(&format!(
+                        "  %{fx} = arith.{conv} %{x} : i64 to {fty}\n  %{fy} = arith.{conv} %{y} : i64 to {fty}\n  %{fz} = arith.{fop} %{fx}, %{fy} : {fty}\n  %{cmp} = arith.cmpf olt, %{fz}, %{fx} : {fty}\n  %{sel} = arith.select %{cmp}, %{x}, %{y} : i64\n"
+                    ));
+                    i64_pool.push(sel);
+                }
+                6 => {
+                    // Narrow integer (`i7` / `i13` / `i32`) arithmetic & sign/zero extension.
+                    let nty = ["i7", "i13", "i32"][next(3) as usize];
+                    let tx = next_id("tx");
+                    let ty_v = next_id("ty");
+                    let nr = next_id("nr");
+                    let ex = next_id("ex");
+                    let ext = if next(2) == 0 { "extsi" } else { "extui" };
+                    body.push_str(&format!(
+                        "  %{tx} = arith.trunci %{x} : i64 to {nty}\n  %{ty_v} = arith.trunci %{y} : i64 to {nty}\n  %{nr} = arith.addi %{tx}, %{ty_v} : {nty}\n  %{ex} = arith.{ext} %{nr} : {nty} to i64\n"
+                    ));
+                    i64_pool.push(ex);
+                }
+                7 => {
+                    // Constant power-of-two div/rem (`DivPow2` fast path).
+                    let k = 1u64 << (1 + next(5));
+                    let kc = next_id("kc");
+                    let r = next_id("dp");
+                    let op = ["divsi", "divui", "remsi", "remui"][next(4) as usize];
+                    body.push_str(&format!(
+                        "  %{kc} = arith.constant {k} : i64\n  %{r} = arith.{op} %{x}, %{kc} : i64\n"
+                    ));
+                    i64_pool.push(r);
+                }
+                8 => {
+                    // Call helper function.
+                    let r = next_id("call");
+                    body.push_str(&format!(
+                        "  %{r} = func.call @mix(%{x}, %{y}) : (i64, i64) -> i64\n"
+                    ));
+                    i64_pool.push(r);
+                }
+                9 => {
+                    // Cmp + select.
+                    let pred = ["eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ugt"][next(8) as usize];
+                    let c = next_id("cmp");
+                    let r = next_id("sel");
+                    body.push_str(&format!(
+                        "  %{c} = arith.cmpi {pred}, %{x}, %{y} : i64\n  %{r} = arith.select %{c}, %{x}, %{y} : i64\n"
+                    ));
+                    i64_pool.push(r);
+                }
+                _ => {
+                    let op = ["addi", "subi", "muli", "andi", "ori", "xori"][next(6) as usize];
+                    let r = next_id("bin");
+                    body.push_str(&format!("  %{r} = arith.{op} %{x}, %{y} : i64\n"));
+                    i64_pool.push(r);
+                }
+            }
+        }
+
+        // Multi-block CFG: a bounded loop with swapped block arguments (stresses parallel moves + Cmp64JmpIf)
+        // followed by a diamond branch and return.
+        let init_a = i64_pool[next(i64_pool.len() as u64) as usize].clone();
+        let init_b = i64_pool[next(i64_pool.len() as u64) as usize].clone();
+        let trips = 1 + next(8);
+        let loop_pred = ["slt", "sle"][next(2) as usize];
+        let src = format!(
+            "\
+func.func @mix(%u: i64, %v: i64) -> i64 {{
+  %c3 = arith.constant 3 : i64
+  %m = arith.muli %u, %c3 : i64
+  %x = arith.xori %m, %v : i64
+  func.return %x : i64
+}}
+func.func @f(%a: i64, %b: i64) -> i64 {{
+{body}  %z0 = arith.constant 0 : i64
+  %lim = arith.constant {trips} : i64
+  %step = arith.constant 1 : i64
+  cf.br ^head(%z0, %{init_a}, %{init_b} : i64, i64, i64)
+^head(%iv: i64, %p: i64, %q: i64):
+  %keep = arith.cmpi {loop_pred}, %iv, %lim : i64
+  cf.cond_br %keep, ^body(%iv, %p, %q : i64, i64, i64), ^after(%p, %q : i64, i64)
+^body(%bi: i64, %bp: i64, %bq: i64):
+  %t1 = arith.addi %bp, %bq : i64
+  %t2 = arith.xori %bq, %bi : i64
+  %ni = arith.addi %bi, %step : i64
+  cf.br ^head(%ni, %t2, %t1 : i64, i64, i64)
+^after(%ap: i64, %aq: i64):
+  %c = arith.cmpi slt, %ap, %aq : i64
+  cf.cond_br %c, ^left(%ap : i64), ^right(%aq : i64)
+^left(%lv: i64):
+  %lr = arith.addi %lv, %aq : i64
+  cf.br ^done(%lr : i64)
+^right(%rv: i64):
+  %rr = arith.subi %rv, %ap : i64
+  cf.br ^done(%rr : i64)
+^done(%out: i64):
+  func.return %out : i64
+}}"
+        );
+
+        let (on, off) = (Vm::new(), Vm::new());
+        on.set_bytecode(true);
+        off.set_bytecode(false);
+        if case % 2 == 0 {
+            on.set_check_memory(true);
+            off.set_check_memory(true);
+        }
+        on.add_source(&src).unwrap_or_else(|e| panic!("seed={seed} case={case}: {e}\n{src}"));
+        off.add_source(&src).unwrap();
+        on_engine += usize::from(on.runs_on_bytecode("f"));
+
+        let inputs = [
+            (0i64, 1i64),
+            (-1, 7),
+            (0x403f_ffff_ffff_ffff_u64 as i64, -42),
+            (next(1 << 62) as i64, (next(1 << 62) as i64).wrapping_neg()),
+        ];
+        for (a, b) in inputs {
+            let args = [Value::Int(a), Value::Int(b)];
+            let r_bc = on.call("f", &args);
+            let r_tree = off.call("f", &args);
+            match (&r_bc, &r_tree) {
+                (Ok(vb), Ok(vt)) => {
+                    assert!(
+                        value_bitwise_eq(vb, vt),
+                        "MISMATCH seed={seed} case={case} args=({a}, {b}): bc={vb:?} vs tree={vt:?}\n{src}"
+                    );
+                }
+                _ => {
+                    assert_eq!(
+                        r_bc, r_tree,
+                        "ERROR MISMATCH seed={seed} case={case} args=({a}, {b})\n{src}"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(on_engine, count, "every generated CFG function should run on bytecode");
+}
+
+#[test]
+fn fuzz_dil_vm_cfg_and_memory_differential() {
+    let seed = std::env::var("FUZZ_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0xCAFE_BABE_1234_5678);
+    let count = std::env::var("FUZZ_COUNT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(80);
+    run_dil_vm_differential_fuzz(count, seed);
+}
+
+#[test]
+#[ignore]
+fn fuzz_dil_vm_long() {
+    let seed = std::env::var("FUZZ_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0xF00D_FACE_DEAD_BEEF);
+    let count = std::env::var("FUZZ_COUNT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(500);
+    run_dil_vm_differential_fuzz(count, seed);
+}
