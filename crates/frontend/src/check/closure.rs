@@ -1121,6 +1121,9 @@ impl<'a> Checker<'a> {
         }
 
         if let Some(f) = target_entity {
+            if let Err(v) = self.check_unsafe_call(call, f) {
+                return Some(v);
+            }
             if t.kind(callee) == K::Name {
                 self.side.resolve(callee, Resolution::Entity(f));
             }

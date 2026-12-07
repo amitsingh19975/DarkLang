@@ -54,7 +54,7 @@ extend char {
     /// > [`code`] must be in `0x0000..=0xD7FF` or `0xE000..=0x10FFFF`.
     @inline(.always)
     @unsafe
-    fromU32Unchecked :: fn(code: u32) -> char = .{ raw = unsafe { ScalarCode.newUnchecked(code) } }
+    fromU32Unchecked :: fn(code: u32) -> char = .{ raw = ScalarCode.newUnchecked(code) }
 
     /// Returns `true` if this character is within the ASCII range (`U+0000..=U+007F`).
     @inline(.always)

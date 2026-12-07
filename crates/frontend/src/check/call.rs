@@ -8,7 +8,7 @@ use super::{CalleeDesc, Checker, DefaultType, Method, OpKey, Problem, ResolvedOp
 use crate::comptime::fold::{Env, Folder, Problem as FoldProblem, Stop};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
-use crate::names::scope::{Lookup, suggest};
+use crate::names::scope::{Lookup, Offered, offered, offered_fast, suggest};
 use crate::syntax::{NodeId, NodeKind as K};
 use crate::types::header::Header;
 use crate::types::ty::Type;
@@ -85,6 +85,13 @@ impl<'a> Checker<'a> {
                 }
             }
         };
+        self.call_entity(n, callee, f)
+    }
+
+    /// Checks a direct call `n` whose callee resolved to entity `f` (used by both unqualified `f(...)`
+    /// and module-qualified `mod.f(...)` calls).
+    pub(super) fn call_entity(&mut self, n: NodeId, callee: NodeId, f: EntityId) -> Visit {
+        let t = self.tree;
         self.side.resolve(callee, Resolution::Entity(f));
         // `Declared(K)`, `Pair(i32)`: a type, as a value of `type`; a trait applied to `(Subject, Args...)`
         // (`1 + params.len()` arguments, e.g. `From(U, T)`, `TryFrom(U, T)`, `Iterator(T)`) is a comptime `bool`.
@@ -199,6 +206,9 @@ impl<'a> Checker<'a> {
         if failed {
             return Visit::Error;
         }
+        if let Err(v) = self.check_unsafe_call(n, f) {
+            return v;
+        }
         Visit::Done(h.result.unwrap_or_else(|| self.unit()))
     }
 
@@ -232,12 +242,92 @@ impl<'a> Checker<'a> {
         self.overload_methods(n, CalleeDesc::Static(base, name), &methods, &args)
     }
 
+    /// Resolves a module path expression (`m` or nested `a.b`) to its target [`FileId`].
+    pub(super) fn resolve_module_path(&mut self, node: NodeId) -> Result<Option<FileId>, Visit> {
+        let t = self.tree;
+        match t.kind(node) {
+            K::Name => {
+                let Some(tok) = t.token(node) else { return Ok(None) };
+                let id = self.tokens.get_identifier(tok);
+                if t.local(id, node).is_some() {
+                    return Ok(None);
+                }
+                match self.lookup_module(id, false) {
+                    Lookup::Found(ids) if ids.len() == 1 => match self.s.entities.get(ids[0]).kind {
+                        EntityKind::Import(Import::Module(m)) => Ok(Some(m)),
+                        _ => Ok(None),
+                    },
+                    Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
+                    _ => Ok(None),
+                }
+            }
+            K::Member => {
+                let (base, field) = t.children2(node);
+                let Some(parent_mod) = self.resolve_module_path(base)? else {
+                    return Ok(None);
+                };
+                let Some(at) = t.token(field) else { return Ok(None) };
+                let name = self.tokens.get_identifier(at);
+                match offered_fast(&self.s.sources, &self.s.entities, parent_mod, name, self.walk.file) {
+                    Offered::Found(ids) if ids.len() == 1 => match self.s.entities.get(ids[0]).kind {
+                        EntityKind::Import(Import::Module(m)) => Ok(Some(m)),
+                        _ => Ok(None),
+                    },
+                    Offered::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
+                    _ => Ok(None),
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// `m.f(a, b)`: calls a function, overloaded function set, type constructor, or trait exported by module `m`.
+    fn module_call(&mut self, n: NodeId, callee: NodeId, field: NodeId, m: FileId, name: IdentifierId) -> Visit {
+        let s = self.s;
+        match offered_fast(&s.sources, &s.entities, m, name, self.walk.file) {
+            Offered::Found(ids) if ids.len() == 1 => self.call_entity(n, callee, ids[0]),
+            Offered::Found(ids) => {
+                let candidates: SmallVec<[EntityId; 4]> = ids
+                    .into_iter()
+                    .filter(|&e| matches!(s.entities.get(e).kind, EntityKind::Function(_)))
+                    .collect();
+                if candidates.is_empty() {
+                    let text = self.text(callee);
+                    return self.report(callee, Problem::NotCallable(text));
+                }
+                self.overloaded_call(n, &candidates)
+            }
+            Offered::Wait(w) => Visit::Wait(self.declared_key(w)),
+            Offered::Private(vis) => {
+                let fname = s.stores.identifiers().get(name).to_string();
+                let scope = match vis {
+                    crate::units::entity::Visibility::File => "file",
+                    _ => "package",
+                };
+                self.report(field, Problem::PrivateField(format!("`{fname}` is private to its {scope}")))
+            }
+            Offered::Missing { .. } => {
+                let suggestion = match offered(&s.sources, &s.entities, m, name, self.walk.file) {
+                    Offered::Missing { suggestion } => suggestion,
+                    _ => None,
+                };
+                let fname = s.stores.identifiers().get(name).to_string();
+                self.report(field, Problem::Fold(FoldProblem::UnknownName { name: fname, suggestion }))
+            }
+        }
+    }
+
     /// `Shape.circle(r)`: a variant with its payload. `a.f(x)`: a method call, the module's `f` with `a` first.
     fn member_call(&mut self, n: NodeId, callee: NodeId) -> Visit {
         let t = self.tree;
         let (base, field) = t.children2(callee);
         let Some(at) = t.token(field) else { return Visit::Error };
         let name = self.tokens.get_identifier(at);
+        match self.resolve_module_path(base) {
+            Ok(Some(m)) => return self.module_call(n, callee, field, m, name),
+            Err(v) => return v,
+            Ok(None) => {}
+        }
         if t.kind(base) == K::Name {
             let base_id = self.tokens.get_identifier(t.token(base).expect("a name"));
             if t.local(base_id, base).is_none() {
@@ -300,11 +390,6 @@ impl<'a> Checker<'a> {
                     // `Add.add(a, b)`: the member the trait names, of the first argument's type (Rust's `Add::add(a, b)`)
                     Lookup::Found(ids) if ids.len() == 1 && crate::types::traits::is_trait(s.entities.get(ids[0]).kind) => {
                         return self.trait_call(n, ids[0], base, field, name);
-                    }
-                    Lookup::Found(ids) if ids.len() == 1 => {
-                        if let EntityKind::Import(Import::Module(_)) = s.entities.get(ids[0]).kind {
-                            return self.unchecked(n, "a call of a module's member");
-                        }
                     }
                     Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
                     _ => {}
@@ -483,6 +568,9 @@ impl<'a> Checker<'a> {
                             if let Err(v) = self.check_call_arg_mode(n, node, p.mode, p.ty, false) {
                                 return v;
                             }
+                        }
+                        if let Err(v) = self.check_unsafe_call(n, f) {
+                            return v;
                         }
                         return Visit::Done(h.result.unwrap_or_else(|| self.unit()));
                     }
@@ -1204,6 +1292,9 @@ impl<'a> Checker<'a> {
             };
             if int_ok {
                 self.side.resolve(n, Resolution::Entity(hit.f));
+                if let Err(v) = self.check_unsafe_call(n, hit.f) {
+                    return v;
+                }
                 if !hit.compound {
                     return Visit::Done(hit.result);
                 }

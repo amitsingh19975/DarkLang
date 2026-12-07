@@ -13,6 +13,7 @@ use .assert.{ assert }
 use .base
 use .index
 use .iter.{ Shaped }
+use .mem.{ copy, writeBytes }
 use .option.{ Option }
 use .ptr.{ Ptr }
 use .range
@@ -190,9 +191,119 @@ extend Slice($T) {
         }
     }
 
+    /// Copies all elements from [`src`] into `self`, safely handling overlapping backing storage.
+    ///
+    /// Uses [`copy`] (`llvm.intr.memmove`). Traps if `self.len() != src.len()`.
+    @inline
+    copyFromOverlapping :: fn(inout self, src: Slice(T)) {
+        assert(self.len() == src.len(), "slice copy length mismatch")
+        unsafe { copy(self.asPtr(), src.asPtr(), self.len()) }
+    }
+
+    /// Copies elements in `srcStart..srcEnd` to the range starting at `dstStart` within `self`.
+    ///
+    /// Safely handles overlapping source and destination ranges (`llvm.intr.memmove`).
+    /// Traps if `srcStart > srcEnd`, `srcEnd > self.len()`, or `dstStart + (srcEnd - srcStart) > self.len()`.
+    @inline
+    copyWithin :: fn(inout self, srcStart: usize, srcEnd: usize, dstStart: usize) {
+        n := self.len()
+        assert(srcStart <= srcEnd && srcEnd <= n, "copyWithin source range out of bounds")
+        count := srcEnd -% srcStart
+        assert(dstStart <= n && count <= n -% dstStart, "copyWithin destination range out of bounds")
+        if count == 0 || sizeOf(T) == 0 || srcStart == dstStart {
+            return
+        }
+        base := self.asPtr()
+        unsafe { copy(base.add(dstStart), base.add(srcStart), count) }
+    }
+
+    /// Swaps the elements at indices [`i`] and [`j`] in place.
+    ///
+    /// Traps if either index is `>= self.len()`.
+    @inline
+    swap :: fn(inout self, i: usize, j: usize) {
+        n := self.len()
+        assert(i < n && j < n, "swap index out of bounds")
+        if i == j || sizeOf(T) == 0 {
+            return
+        }
+        base := self.asPtr()
+        unsafe {
+            pa := base.add(i)
+            pb := base.add(j)
+            tmp := pa.read()
+            pa.write(pb.read())
+            pb.write(tmp)
+        }
+    }
+
+    /// Reverses the order of elements in `self` in place.
+    @inline
+    reverse :: fn(inout self) {
+        n := self.len()
+        if n <= 1 || sizeOf(T) == 0 {
+            return
+        }
+        base := self.asPtr()
+        lo: usize = 0
+        hi: usize = n -% 1
+        while lo < hi {
+            unsafe {
+                pa := base.add(lo)
+                pb := base.add(hi)
+                tmp := pa.read()
+                pa.write(pb.read())
+                pb.write(tmp)
+            }
+            lo = lo +% 1
+            hi = hi -% 1
+        }
+    }
+
+    /// Rotates `self` in place so that the element at [`mid`] becomes the first element.
+    ///
+    /// Traps if `mid > self.len()`.
+    @inline
+    rotateLeft :: fn(inout self, mid: usize) {
+        n := self.len()
+        assert(mid <= n, "rotateLeft index out of bounds")
+        if mid == 0 || mid == n || sizeOf(T) == 0 {
+            return
+        }
+        left := unsafe { self.sliceUnchecked(0, mid) }
+        right := unsafe { self.sliceUnchecked(mid, n) }
+        left.reverse()
+        right.reverse()
+        self.reverse()
+    }
+
+    /// Rotates `self` in place so that the last [`k`] elements move to the front.
+    ///
+    /// Traps if `k > self.len()`.
+    @inline
+    rotateRight :: fn(inout self, k: usize) {
+        n := self.len()
+        assert(k <= n, "rotateRight count out of bounds")
+        self.rotateLeft(n -% k)
+    }
+
+    /// Splits `self` at [`mid`], returning `(self[0..mid], self[mid..len])`.
+    ///
+    /// Traps if `mid > self.len()`.
+    @inline
+    splitAt :: fn(in self, mid: usize) -> (Self, Self) {
+        n := self.len()
+        assert(mid <= n, "splitAt index out of bounds")
+        return (
+            unsafe { self.sliceUnchecked(0, mid) },
+            unsafe { self.sliceUnchecked(mid, n) },
+        )
+    }
+
     /// Fills every element of `self` with [`value`].
     ///
-    /// Uses `llvm.intr.memset` for 1-byte scalar types (`u8`, `i8`, `bool`) and a counted loop otherwise.
+    /// Uses `llvm.intr.memset` (via [`writeBytes`]) for 1-byte scalar types (`u8`, `i8`, `bool`)
+    /// and a counted loop otherwise.
     @inline
     fill :: fn(inout self, value: T) {
         if sizeOf(T) == 0 {
@@ -202,19 +313,17 @@ extend Slice($T) {
         if n == 0 {
             return
         }
-        #if T == u8 || T == i8 {
-            #ir(%p = self.asPtr(), %val = value, %len = n) -> () {
-                %len64 = arith.index_castui %len : index to i64
-                "llvm.intr.memset"(%p, %val, %len64) <{isVolatile = false}> : (!llvm.ptr, i8, i64) -> ()
-            }
+        #if T == u8 {
+            unsafe { writeBytes(self.asPtr(), value, n) }
+            return
+        }
+        #if T == i8 {
+            unsafe { writeBytes(self.asPtr(), value.wrapTo(u8), n) }
             return
         }
         #if T == bool {
             b: u8 = if value { 1u8 } else { 0u8 }
-            #ir(%p = self.asPtr(), %val = b, %len = n) -> () {
-                %len64 = arith.index_castui %len : index to i64
-                "llvm.intr.memset"(%p, %val, %len64) <{isVolatile = false}> : (!llvm.ptr, i8, i64) -> ()
-            }
+            unsafe { writeBytes(self.asPtr(), b, n) }
             return
         }
         for i in 0..n {
@@ -253,7 +362,7 @@ extend Slice($T) {
         } else {
             (self.len() *% srcSize) / dstSize
         }
-        return unsafe { self.castLen(U, count) }
+        return self.castLen(U, count)
     }
 
     /// Reinterprets this slice as a slice of [`count`] elements of [`U`] with zero runtime division.

@@ -223,6 +223,8 @@ pub struct FnHeader {
     pub pure: bool,
     /// `@noexit` (or `@pure`, which implies `@noexit`): promises not to terminate the host process (`exit`/`abort`).
     pub noexit: bool,
+    /// `@unsafe`: function has safety preconditions; callers must be in an unsafe context, and the body itself is an unsafe context.
+    pub is_unsafe: bool,
     /// `@inline`, `@inline(always)`, `@inline(never)`, `@inline(hint)`: controls DIL/MLIR/LLVM inlining.
     pub inline: InlineMode,
     /// `@cold`: marks the function cold for branch-prediction and code-layout optimization.
@@ -725,6 +727,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             extern_: None,
             pure: false,
             noexit: false,
+            is_unsafe: false,
             inline: InlineMode::Default,
             cold: false,
             hot: false,
@@ -1162,6 +1165,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let pure = if has_attrs { parse_pure_attr(f, env.file, attrs) } else { false };
     let noexit = pure
         || (has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.noexit).is_some());
+    let is_unsafe = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.unsafe_).is_some();
     let inline = if has_attrs { parse_inline_mode(f, env.file, attrs) } else { InlineMode::Default };
     let cold = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.cold).is_some();
     let hot = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.hot).is_some();
@@ -1205,6 +1209,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         extern_,
         pure,
         noexit,
+        is_unsafe,
         inline,
         cold,
         hot,
@@ -2895,6 +2900,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         extern_: None,
         pure: g.pure,
         noexit: g.noexit,
+        is_unsafe: g.is_unsafe,
         inline: g.inline,
         cold: g.cold,
         hot: g.hot,

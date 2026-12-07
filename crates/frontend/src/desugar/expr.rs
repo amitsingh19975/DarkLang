@@ -1113,6 +1113,10 @@ impl<'a> Desugarer<'a> {
             // a method: the receiver first (a static member `T.f()` has none, nor a call through a trait `Add.add(a, b)`,
             // whose name the checker leaves unresolved)
             let named_trait = t.kind(base) == K::Name && self.side.res(base) == Resolution::None;
+            let is_module = matches!(
+                self.side.res(base),
+                Resolution::Entity(e) if matches!(self.s.entities.get(e).kind, EntityKind::Import(crate::units::entity::Import::Module(_)))
+            );
             let type_alias = matches!(
                 self.side.res(base),
                 Resolution::Entity(e) if matches!(self.header(e), Some(Header::Constant(CtValue::Type(_))))
@@ -1120,6 +1124,7 @@ impl<'a> Desugarer<'a> {
             if matches!(self.side.state(base), NodeState::Done)
                 && self.ty(base).ok() != Some(self.s.types.type_type())
                 && !named_trait
+                && !is_module
                 && !type_alias
             {
                 args.push(base);
@@ -2196,6 +2201,10 @@ impl<'a> Desugarer<'a> {
         if let Some(&DynInfo::Field { trait_entity, slot, ty }) = self.side.dyn_op(n) {
             let receiver = self.expr(base)?;
             return Ok(self.node(Kind::DynField { receiver, trait_entity, slot }, ty, n));
+        }
+        // Module-qualified entity read (`mod.CONST`, `mod.Type`, `mod.fnVal`)
+        if matches!(self.side.res(n), Resolution::Entity(_)) {
+            return self.name(n);
         }
         // `T.Info.head().size` / `T.Info.head().alignLog2`: fold directly from `T`'s target layout without needing a runtime blob.
         if t.kind(base) == K::Call

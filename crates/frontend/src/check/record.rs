@@ -334,6 +334,11 @@ impl<'a> Checker<'a> {
                 Err(v) => return v,
             }
         }
+        match self.resolve_module_path(base) {
+            Ok(Some(m)) => return self.module_member(n, field, m, name),
+            Err(v) => return v,
+            Ok(None) => {}
+        }
         if t.kind(base) == K::Name {
             let base_id = self.tokens.get_identifier(t.token(base).expect("a name"));
             if t.local(base_id, base).is_none() {
@@ -341,7 +346,6 @@ impl<'a> Checker<'a> {
                 match self.lookup_module(base_id, false) {
                     Lookup::Found(ids) if ids.len() == 1 => match s.entities.get(ids[0]).kind {
                         EntityKind::Enum => return self.enum_member(ids[0], field, name),
-                        EntityKind::Import(Import::Module(m)) => return self.module_member(n, field, m, name),
                         _ => {}
                     },
                     Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
@@ -608,14 +612,32 @@ impl<'a> Checker<'a> {
     fn module_member(&mut self, n: NodeId, field: NodeId, m: FileId, name: IdentifierId) -> Visit {
         let s = self.s;
         match offered_fast(&s.sources, &s.entities, m, name, self.walk.file) {
-            Offered::Found(ids) if ids.len() == 1 => match self.entity_value(n, ids[0]).and_then(|v| self.settle(n, v)) {
-                Ok(ty) => Visit::Done(ty),
-                Err(v) => v,
-            },
+            Offered::Found(ids) if ids.len() == 1 => {
+                if matches!(s.entities.get(ids[0]).kind, EntityKind::Import(Import::Module(_))) {
+                    self.side.resolve(n, Resolution::Entity(ids[0]));
+                    return Visit::Soft;
+                }
+                match self.entity_value(n, ids[0]).and_then(|v| self.settle(n, v)) {
+                    Ok(ty) => Visit::Done(ty),
+                    Err(v) => v,
+                }
+            }
             Offered::Wait(w) => Visit::Wait(self.declared_key(w)),
+            Offered::Private(vis) => {
+                let fname = s.stores.identifiers().get(name).to_string();
+                let scope = match vis {
+                    crate::units::entity::Visibility::File => "file",
+                    _ => "package",
+                };
+                self.report(field, Problem::PrivateField(format!("`{fname}` is private to its {scope}")))
+            }
             _ => {
+                let suggestion = match crate::names::scope::offered(&s.sources, &s.entities, m, name, self.walk.file) {
+                    Offered::Missing { suggestion } => suggestion,
+                    _ => None,
+                };
                 let name = s.stores.identifiers().get(name).to_string();
-                self.report(field, Problem::Fold(FoldProblem::UnknownName { name, suggestion: None }))
+                self.report(field, Problem::Fold(FoldProblem::UnknownName { name, suggestion }))
             }
         }
     }

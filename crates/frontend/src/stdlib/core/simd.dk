@@ -625,7 +625,7 @@ extend $V where SimdType(V) {
     /// > Caller must guarantee `i < Self.lanes()`.
     @inline(.always)
     @unsafe
-    getUnchecked :: fn(self, i: usize) -> SimdElem(Self) = unsafe { extractLaneUnchecked(self, i) }
+    getUnchecked :: fn(self, i: usize) -> SimdElem(Self) = extractLaneUnchecked(self, i)
 
     /// Extracts lane `i`, trapping if `i >= Self.lanes()`.
     @inline(.always)
@@ -640,7 +640,7 @@ extend $V where SimdType(V) {
     /// > Caller must guarantee `i < Self.lanes()`.
     @inline(.always)
     @unsafe
-    withUnchecked :: fn(self, i: usize, value: SimdElem(Self)) -> Self = unsafe { insertLaneUnchecked(self, i, value) }
+    withUnchecked :: fn(self, i: usize, value: SimdElem(Self)) -> Self = insertLaneUnchecked(self, i, value)
 
     /// Returns a copy of `self` with lane `i` replaced by `value`, trapping if `i >= Self.lanes()`.
     @inline(.always)
@@ -794,7 +794,7 @@ extend $V where SimdType(V) {
         mask: SimdMask(Self),
         fallback: Self,
     ) -> Self {
-        return unsafe { loadVecMaskedUnchecked(Self, slice, offset, mask, fallback) }
+        return loadVecMaskedUnchecked(Self, slice, offset, mask, fallback)
     }
 
     /// Masked store into `slice[offset..]`, writing only lanes where `mask` is `true`.
@@ -885,7 +885,7 @@ extend $V where SimdType(V) {
     @inline(.always)
     @unsafe
     loadPtr :: fn(ptr: Ptr(SimdElem(Self))) -> Self {
-        return unsafe { loadVecPtr(Self, ptr) }
+        return loadVecPtr(Self, ptr)
     }
 
     /// Naturally-aligned load of `lanes()` elements starting at raw pointer `ptr`.

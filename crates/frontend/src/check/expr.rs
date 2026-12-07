@@ -617,6 +617,7 @@ impl<'a> Checker<'a> {
             return self.problem(o, Problem::Mismatch { expected: self.ty_name(expected), found: format!("a call of {what_str}") }.help(help));
         };
         self.side.resolve(o, super::side::Resolution::Entity(f));
+        self.check_unsafe_call(o, f)?;
         for (&(node, v), &ty) in pending.args.iter().zip(&params) {
             if !matches!(v, Val::Typed(t) if t == ty) {
                 self.fit(node, v, ty)?;

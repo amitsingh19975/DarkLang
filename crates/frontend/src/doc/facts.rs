@@ -95,8 +95,7 @@ pub fn extract_facts(session: &Session, entity: EntityId) -> CompilerFacts {
     if matches!(tree.kind(e.node), K::Const | K::Var) {
         let attrs = tree.child(e.node, 0);
         if tree.kind(attrs) == K::Attrs {
-            let unsafe_id = session.stores.identifiers().intern("unsafe");
-            if tree.attr(tokens, attrs, unsafe_id).is_some() {
+            if tree.attr(tokens, attrs, session.common.unsafe_).is_some() {
                 facts.unsafe_item = true;
             }
             if tree.attr(tokens, attrs, session.common.noexit).is_some() {

@@ -64,7 +64,7 @@ extend Align {
     /// > [`n`] must be strictly less than `intSpec(usize).bits` so `1 << n` does not overflow `usize`.
     @inline
     @unsafe
-    fromLog2Unchecked :: fn(n: u8) -> Self = .{ log2 = unsafe { (u8 within 0..=63).newUnchecked(n) } }
+    fromLog2Unchecked :: fn(n: u8) -> Self = .{ log2 = (u8 within 0..=63).newUnchecked(n) }
 
     /// Returns this alignment as a power-of-two byte count.
     ///
@@ -204,7 +204,7 @@ extend Dyn(Allocator) {
         if sz == 0 {
             return
         }
-        buf := unsafe { Slice(u8).fromRaw(ptr.cast(u8), sz) }
+        buf := Slice(u8).fromRaw(ptr.cast(u8), sz)
         self.free(buf, Align.of(T))
     }
 
@@ -231,7 +231,7 @@ extend Dyn(Allocator) {
         if size == 0 {
             return
         }
-        buf := unsafe { Slice(u8).fromRaw(ptr, size) }
+        buf := Slice(u8).fromRaw(ptr, size)
         self.free(buf, align)
     }
 
@@ -242,7 +242,7 @@ extend Dyn(Allocator) {
     /// Alias for `free(ptr)`: frees a single element pointer `*T`.
     @inline
     @unsafe
-    destroy :: fn(inout self, ptr: Ptr($T)) = unsafe { self.free(ptr) }
+    destroy :: fn(inout self, ptr: Ptr($T)) = self.free(ptr)
 
     /// Alias for `alloc(T, n, at)`: allocates an uninitialized slice `[]T` of [`n`] elements.
     @inline
@@ -251,7 +251,7 @@ extend Dyn(Allocator) {
     /// Alias for `free(buf)`: frees a typed slice `[]T`.
     @inline
     @unsafe
-    freeSlice :: fn(inout self, buf: move Slice($T)) = unsafe { self.free(buf) }
+    freeSlice :: fn(inout self, buf: move Slice($T)) = self.free(buf)
 
     /// Fallback resize helper for allocators without in-place growth: allocates, copies, and frees [`buf`].
     resizeByCopy :: fn(inout self, buf: move []u8, newSize: usize, align: Align, at: Loc) -> move ([]u8, bool) {
@@ -331,7 +331,7 @@ extend $A where Allocator(A) {
         if sz == 0 {
             return
         }
-        buf := unsafe { Slice(u8).fromRaw(ptr.cast(u8), sz) }
+        buf := Slice(u8).fromRaw(ptr.cast(u8), sz)
         self.free(buf, Align.of(T))
     }
 
@@ -358,7 +358,7 @@ extend $A where Allocator(A) {
         if size == 0 {
             return
         }
-        buf := unsafe { Slice(u8).fromRaw(ptr, size) }
+        buf := Slice(u8).fromRaw(ptr, size)
         self.free(buf, align)
     }
 
@@ -369,7 +369,7 @@ extend $A where Allocator(A) {
     /// Alias for `free(ptr)`: frees a single element pointer `*T`.
     @inline
     @unsafe
-    destroy :: fn(inout self, ptr: Ptr($T)) = unsafe { self.free(ptr) }
+    destroy :: fn(inout self, ptr: Ptr($T)) = self.free(ptr)
 
     /// Alias for `alloc(T, n, at)`: allocates an uninitialized slice `[]T` of [`n`] elements.
     @inline
@@ -378,7 +378,7 @@ extend $A where Allocator(A) {
     /// Alias for `free(buf)`: frees a typed slice `[]T`.
     @inline
     @unsafe
-    freeSlice :: fn(inout self, buf: move Slice($T)) = unsafe { self.free(buf) }
+    freeSlice :: fn(inout self, buf: move Slice($T)) = self.free(buf)
 }
 
 /// Zero-sized default system [`Allocator`] backed by DIL `memref.alloc` / `memref.realloc` / `memref.dealloc`.

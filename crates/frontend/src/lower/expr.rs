@@ -1408,6 +1408,12 @@ impl<'a> FnCx<'a> {
                 let layout = self.sizer_self()
                     .type_layout(target_ty)
                     .map_err(|e| match e {
+                        crate::types::layout::SizeStop::Wait(key) => {
+                            if !lw.need.contains(&key) {
+                                lw.need.push(key);
+                            }
+                            format!("waits on {key:?}")
+                        }
                         crate::types::layout::SizeStop::Unsized(crate::types::layout::Unsized::Scalable, _) => {
                             self.not_yet(at, "compile-time size/align of a scalable SIMD type (use `V.byteSize()` at runtime or `Simd(T, .fixed(N))`)")
                         }

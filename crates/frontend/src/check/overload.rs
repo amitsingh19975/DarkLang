@@ -1285,6 +1285,7 @@ impl<'a> Checker<'a> {
         fit: &Fit,
     ) -> Result<(), Visit> {
         self.side.resolve(call, Resolution::Entity(f));
+        self.check_unsafe_call(call, f)?;
         let modes: SmallVec<[crate::types::header::Mode; 4]> = match self.s.entities.header(f) {
             Some(Header::Function(h)) => h.params.iter().map(|p| p.mode).collect(),
             _ => SmallVec::new(),

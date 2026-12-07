@@ -1,0 +1,91 @@
+//! Low-level raw memory operations ([`copy`], [`copyNonOverlapping`], [`writeBytes`], [`zeroBytes`]).
+//!
+//! Backed directly by LLVM memory intrinsics (`llvm.intr.memmove`, `llvm.intr.memcpy`,
+//! `llvm.intr.memset`) so both the DIL VM and MLIR/LLVM optimizer retain full alias,
+//! dead-store, and target-specific bulk transfer optimizations.
+
+use .base
+use .ptr.{ Ptr }
+use .reflection.{ sizeOf }
+use.syntax .syntax
+
+/// Copies [`count`] elements of type `T` from [`src`] to [`dst`].
+///
+/// The source and destination regions may overlap (lowers to `llvm.intr.memmove`).
+/// Returns immediately without touching memory when `count == 0` or `sizeOf(T) == 0`.
+///
+/// > [!SAFETY]
+/// > - [`src`] must be valid for reads of `count * sizeOf(T)` bytes.
+/// > - [`dst`] must be valid for writes of `count * sizeOf(T)` bytes.
+/// > - Both pointers must be properly aligned for `T`.
+/// > - If `T` is not `@copy`, using the original values after copying may cause double-drops
+/// >   unless ownership is carefully transferred.
+@inline
+@unsafe
+copy :: fn(dst: Ptr($T), src: Ptr(T), count: usize) {
+    if count == 0 || sizeOf(T) == 0 {
+        return
+    }
+
+    #ir(%bytes = sizeOf(T) * count) -> () {
+        %len64 = arith.index_castui %bytes : index to i64
+        "llvm.intr.memmove"(%dst, %src, %len64) <{isVolatile = false}> : (!llvm.ptr, !llvm.ptr, i64) -> ()
+    }
+}
+
+/// Copies [`count`] elements of type `T` from [`src`] to [`dst`], assuming the two
+/// memory regions do not overlap.
+///
+/// Lowers to `llvm.intr.memcpy`, which allows stronger alias optimizations than [`copy`].
+/// Returns immediately without touching memory when `count == 0` or `sizeOf(T) == 0`.
+///
+/// > [!SAFETY]
+/// > - [`src`] must be valid for reads of `count * sizeOf(T)` bytes.
+/// > - [`dst`] must be valid for writes of `count * sizeOf(T)` bytes.
+/// > - Both pointers must be properly aligned for `T`.
+/// > - The `[src, src + count)` and `[dst, dst + count)` ranges must **not** overlap.
+@inline
+@unsafe
+copyNonOverlapping :: fn(dst: Ptr($T), src: Ptr(T), count: usize) {
+    if count == 0 || sizeOf(T) == 0 {
+        return
+    }
+
+    #ir(%bytes = sizeOf(T) * count) -> () {
+        %len64 = arith.index_castui %bytes : index to i64
+        "llvm.intr.memcpy"(%dst, %src, %len64) <{isVolatile = false}> : (!llvm.ptr, !llvm.ptr, i64) -> ()
+    }
+}
+
+/// Sets `count * sizeOf(T)` contiguous bytes starting at [`dst`] to [`val`].
+///
+/// Lowers to `llvm.intr.memset`.
+/// Returns immediately without touching memory when `count == 0` or `sizeOf(T) == 0`.
+///
+/// > [!SAFETY]
+/// > - [`dst`] must be valid for writes of `count * sizeOf(T)` bytes and properly aligned for `T`.
+/// > - Writing arbitrary repeated bytes does not necessarily produce a valid value of `T`
+/// >   (e.g., `bool`, `char`, `NonZero`, `Ptr`, or enums with niches).
+@inline
+@unsafe
+writeBytes :: fn(dst: Ptr($T), val: u8, count: usize) {
+    if count == 0 || sizeOf(T) == 0 {
+        return
+    }
+
+    #ir(%bytes = sizeOf(T) * count) -> () {
+        %len64 = arith.index_castui %bytes : index to i64
+        "llvm.intr.memset"(%dst, %val, %len64) <{isVolatile = false}> : (!llvm.ptr, i8, i64) -> ()
+    }
+}
+
+/// Sets `count * sizeOf(T)` contiguous bytes starting at [`dst`] to `0`.
+///
+/// Convenience wrapper around [`writeBytes`] with `val = 0`.
+///
+/// > [!SAFETY]
+/// > - [`dst`] must be valid for writes of `count * sizeOf(T)` bytes and properly aligned for `T`.
+/// > - All-zero bytes must be a valid bit pattern before reading the memory as `T`.
+@inline
+@unsafe
+zeroBytes :: fn(dst: Ptr($T), count: usize) = writeBytes(dst, 0u8, count)

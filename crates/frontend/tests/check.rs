@@ -836,6 +836,62 @@ fn pointers_need_unsafe_and_values_need_their_shape() {
 }
 
 #[test]
+fn unsafe_fn_body_is_an_unsafe_context_and_safe_callers_need_unsafe() {
+    let (_, _, ok_report) = checked(&format!(
+        "{DATA}
+@unsafe
+rawHelper :: fn(p: Ptr($T), n: usize) -> T = p[n]
+
+@unsafe
+rawWrap :: fn(p: Ptr($T), n: usize) -> T = rawHelper(p, n)
+
+extend Ptr($T) {{
+    @unsafe
+    rawRead :: fn(self) -> T = self.*
+}}
+
+@unsafe
+inspectPoint :: fn(p: Ptr(Point)) -> i32 {{
+    a := p.*
+    b := p.x
+    c := p[0]
+    d := rawWrap(p, 0)
+    e := p.rawRead()
+    return a.x + b + c.y + d.x + e.y
+}}
+
+safeCaller :: fn(p: Ptr(Point)) -> i32 {{
+    return unsafe {{ inspectPoint(p) + rawWrap(p, 0).x + p.rawRead().y }}
+}}
+"
+    ));
+    assert!(ok_report.is_empty(), "expected @unsafe bodies and unsafe blocks to check cleanly:\n{ok_report}");
+
+    let (_, _, err_report) = checked(&format!(
+        "{DATA}
+@unsafe
+rawHelper :: fn(p: Ptr($T), n: usize) -> T = p[n]
+
+@unsafe
+rawConcrete :: fn(p: Ptr(Point)) -> i32 = p.x
+
+extend Ptr($T) {{
+    @unsafe
+    rawRead :: fn(self) -> T = self.*
+}}
+
+safeBad :: fn(p: Ptr(Point)) -> i32 {{
+    a := rawHelper(p, 0).x
+    b := rawConcrete(p)
+    c := p.rawRead().y
+    return a + b + c
+}}
+"
+    ));
+    assert_eq!(codes(&err_report), ["E294", "E294", "E294"], "{err_report}");
+}
+
+#[test]
 fn an_interpolated_string_is_what_it_lands_in() {
     let (fe, f, report) = checked(
         "g :: fn(n: i32) {

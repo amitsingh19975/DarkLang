@@ -2433,9 +2433,7 @@ Status: the block and function forms are decided; the rest is *proposed*.
   function, reinterpretation to a type with invalid values or reading a variant the tag doesn't name, unchecked operations
   (`uncheckedAdd`, `assume`, `unreachable`), moving a pinned type and forging a view's source. Creating a pointer,
   comparing, `isNull` and casts between pointer types are safe.
-- **Forms.** `unsafe { ... }` is a compiler-known block. `@unsafe` on a function makes callers write a block; the **body of
-  an `@unsafe` function is not unsafe by itself** (each operation sits in its own block, so a search for `unsafe {` is an
-  audit). `fn.ir`, `#ir` and `asm.block` are unsafe contexts by themselves; a safe function may wrap them and the author
+- **Forms.** `unsafe { ... }` is a compiler-known block. `@unsafe` on a function makes callers call it inside an unsafe context (`unsafe { ... }` or another `@unsafe` function), and the **body of an `@unsafe` function is itself an unsafe context** (no redundant `unsafe { ... }` wrapper is required inside). `fn.ir`, `#ir` and `asm.block` are unsafe contexts by themselves; a safe function may wrap them and the author
   vouches for the interface.
 - **Auto-deref.** Member access and calls look through pointers: for `x.f` the walk is the type of `x`, then the pointee,
   up to 8 steps; at each step own members first, then functions whose first parameter accepts that step. Only inside

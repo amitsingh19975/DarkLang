@@ -4917,3 +4917,91 @@ main :: fn() -> i64 {
         "expected ASCII range error for non-ASCII char in u8, got:\n{err}"
     );
 }
+
+#[test]
+fn core_mem_and_slice_bulk_ops_run_at_runtime_and_comptime() {
+    let src = "
+use core.mem.{ copy, copyNonOverlapping, writeBytes, zeroBytes }
+use core.ptr.{ Ptr }
+
+Empty :: struct {}
+
+evalMemAndSlice :: fn() -> i64 {
+    // 1. ZST and count == 0 with dangling pointers are safe no-ops
+    unsafe {
+        copy(Ptr(Empty).dangling(), Ptr(Empty).dangling(), 10)
+        copyNonOverlapping(Ptr(i64).dangling(), Ptr(i64).dangling(), 0)
+        writeBytes(Ptr(i64).dangling(), 0xAAu8, 0)
+        zeroBytes(Ptr(Empty).dangling(), 5)
+    }
+
+    // 2. `copyNonOverlapping`, `writeBytes`, `zeroBytes`
+    srcArr: [4]i64 = [10, 20, 30, 40]
+    dstArr: [4]i64 = [0, 0, 0, 0]
+    srcSl: Slice(i64) = srcArr
+    dstSl: Slice(i64) = dstArr
+    unsafe {
+        copyNonOverlapping(dstSl.asPtr(), srcSl.asPtr(), 4)
+    }
+    if dstSl[0] != 10 || dstSl[1] != 20 || dstSl[2] != 30 || dstSl[3] != 40 { return -1 }
+
+    bytesArr: [4]u8 = [1, 2, 3, 4]
+    bytesSl: Slice(u8) = bytesArr
+    unsafe {
+        writeBytes(bytesSl.asPtr(), 7u8, 4)
+    }
+    if bytesSl[0] != 7u8 || bytesSl[3] != 7u8 { return -2 }
+    unsafe {
+        zeroBytes(bytesSl.asPtr(), 2)
+    }
+    if bytesSl[0] != 0u8 || bytesSl[1] != 0u8 || bytesSl[2] != 7u8 || bytesSl[3] != 7u8 { return -3 }
+
+    // 3. `Slice.copyWithin` (overlapping forward & backward) + `Slice.copyFromOverlapping`
+    bufArr: [6]i64 = [1, 2, 3, 4, 5, 6]
+    buf: Slice(i64) = bufArr
+    buf.copyWithin(0, 4, 2) // [1, 2, 1, 2, 3, 4]
+    if buf[0] != 1 || buf[1] != 2 || buf[2] != 1 || buf[3] != 2 || buf[4] != 3 || buf[5] != 4 { return -4 }
+    buf.copyWithin(2, 6, 0) // [1, 2, 3, 4, 3, 4]
+    if buf[0] != 1 || buf[1] != 2 || buf[2] != 3 || buf[3] != 4 || buf[4] != 3 || buf[5] != 4 { return -5 }
+
+    overSrc := buf.slice(0, 4) // [1, 2, 3, 4]
+    overDst := buf.slice(1, 5)
+    overDst.copyFromOverlapping(overSrc) // buf -> [1, 1, 2, 3, 4, 4]
+    if buf[0] != 1 || buf[1] != 1 || buf[2] != 2 || buf[3] != 3 || buf[4] != 4 || buf[5] != 4 { return -6 }
+
+    // 4. `Slice.swap`, `Slice.reverse`, `Slice.rotateLeft`, `Slice.rotateRight`, `Slice.splitAt`
+    sArr: [5]i64 = [1, 2, 3, 4, 5]
+    s: Slice(i64) = sArr
+    s.swap(0, 4) // [5, 2, 3, 4, 1]
+    if s[0] != 5 || s[4] != 1 { return -7 }
+    s.swap(0, 4) // [1, 2, 3, 4, 5]
+    s.reverse()  // [5, 4, 3, 2, 1]
+    if s[0] != 5 || s[1] != 4 || s[2] != 3 || s[3] != 2 || s[4] != 1 { return -8 }
+    s.reverse()  // [1, 2, 3, 4, 5]
+    s.rotateLeft(2) // [3, 4, 5, 1, 2]
+    if s[0] != 3 || s[1] != 4 || s[2] != 5 || s[3] != 1 || s[4] != 2 { return -9 }
+    s.rotateRight(2) // [1, 2, 3, 4, 5]
+    if s[0] != 1 || s[1] != 2 || s[2] != 3 || s[3] != 4 || s[4] != 5 { return -10 }
+
+    parts := s.splitAt(2)
+    if parts.0.len() != 2 || parts.1.len() != 3 || parts.0[1] != 2 || parts.1[0] != 3 { return -11 }
+
+    // 5. `Slice.fill` delegating to `mem.writeBytes` for `u8`, `i8`, `bool`
+    fBytesArr: [3]i8 = [0, 0, 0]
+    fBytes: Slice(i8) = fBytesArr
+    fBytes.fill(-5i8)
+    if fBytes[0] != -5i8 || fBytes[2] != -5i8 { return -12 }
+
+    return s[0] + s[1] + s[2] + s[3] + s[4] + buf[3] + dstSl[3] // 15 + 3 + 40 = 58
+}
+
+CT_MEM :: evalMemAndSlice()
+
+main :: fn() -> i64 {
+    if CT_MEM != 58 { return 1 }
+    if evalMemAndSlice() != 58 { return 2 }
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}

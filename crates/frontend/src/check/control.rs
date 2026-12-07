@@ -49,8 +49,11 @@ impl<'a> Checker<'a> {
         p.is_valid().then_some(p)
     }
 
-    /// Whether `n` is inside an `unsafe { }` block.
+    /// Whether `n` is inside an unsafe context: an `@unsafe` function body or an `unsafe { }` block.
     pub(super) fn in_unsafe(&mut self, n: NodeId) -> bool {
+        if self.header.is_unsafe {
+            return true;
+        }
         let mut at = n;
         while let Some(p) = self.parent(at) {
             if self.tree.kind(p) == K::Unsafe {
@@ -59,6 +62,28 @@ impl<'a> Checker<'a> {
             at = p;
         }
         false
+    }
+
+    /// Calling an `@unsafe` function requires an `unsafe { ... }` block or an enclosing `@unsafe` function.
+    pub(super) fn check_unsafe_call(&mut self, call: NodeId, f: crate::ids::EntityId) -> Result<(), Visit> {
+        let is_unsafe = match self.s.entities.header(f) {
+            Some(crate::types::header::Header::Function(h)) => h.is_unsafe,
+            _ => false,
+        };
+        if is_unsafe && !self.in_unsafe(call) {
+            let name = self
+                .s
+                .entities
+                .get(f)
+                .name
+                .map(|id| self.s.stores.identifiers().get(id))
+                .unwrap_or("function");
+            let help = format!(
+                "`{name}` is marked `@unsafe`; verify its safety contract before calling it, or mark the enclosing function `@unsafe`"
+            );
+            return self.needs_unsafe(call, "calling an `@unsafe` function", &help);
+        }
+        Ok(())
     }
 
     #[inline]
