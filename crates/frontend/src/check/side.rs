@@ -324,6 +324,8 @@ pub enum ExpandedCode {
     Empty,
     /// Expanded directly to an existing node in the caller's own tree (e.g. `fn(c: Code) -> Code = c`).
     CallerNode(NodeId),
+    /// Name inside a synthetic `Code.parse` / `TokenStream.toCode` fragment resolved to a caller local declaration.
+    CallerLocal(NodeId),
     /// Expanded to a compile-time constant value.
     Const(CtValue),
     /// Expanded to a checked `#code { ... }` quote with hygienic splices.

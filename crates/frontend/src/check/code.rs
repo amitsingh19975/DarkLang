@@ -275,6 +275,24 @@ impl<'a> Checker<'a> {
         quote_walk.reset(quote_file, quote_tree, quote_tokens, &mut quote_side, quote_body, false);
 
         let has_builtin = quote_scope.has_builtin();
+        let is_synthetic_code = self.s.sources.get(quote_file).module.starts_with("<code_parse_");
+        let callsite_scope = if is_synthetic_code {
+            self.callsite_scope.or_else(|| {
+                let lo = first(self.tree, call_node).index();
+                let hi = call_node.index();
+                let scope_node = (lo..=hi)
+                    .map(|i| NodeId::new(i as i32))
+                    .find(|&nid| self.tree.scope_of(nid).is_some())?;
+                Some(super::CallsiteScope {
+                    tree: self.tree,
+                    side: &*self.side,
+                    call_node: scope_node,
+                    param_nodes: &self.param_nodes,
+                })
+            })
+        } else {
+            None
+        };
         let keys = {
             let mut sub = Checker {
                 s: self.s,
@@ -295,6 +313,7 @@ impl<'a> Checker<'a> {
                 quote_splices: Some(&checked_splices),
                 outer_sides: SmallVec::new(),
                 ct_locals: &[],
+                callsite_scope,
             };
             let keys = Walk::resume(&mut sub);
             if keys.is_empty() {
@@ -589,6 +608,7 @@ impl<'a> Checker<'a> {
                 quote_splices: self.quote_splices,
                 outer_sides,
                 ct_locals: &all_ct,
+                callsite_scope: self.callsite_scope,
             };
             let keys = Walk::resume(&mut sub);
             if keys.is_empty() {

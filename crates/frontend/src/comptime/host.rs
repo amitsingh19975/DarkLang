@@ -644,6 +644,7 @@ pub(crate) fn is_vm_compiler_binding(s: &Session, f: EntityId) -> bool {
         || some == ts.all_tokens
         || some == ts.semantic_tokens
         || some == ts.text
+        || some == ts.to_code
         || super::target::is_target_binding(s, f)
 }
 
@@ -898,80 +899,17 @@ fn dispatch_compiler_binding(
             return Err("Code.parse expects (Slice(u8))".into());
         };
         let src = sv.text().ok_or("Code.parse: expected UTF-8 bytes")?;
-        if src.trim().is_empty() {
+        return parse_code_fragment(s, stages, call_file, src, "Code.parse");
+    }
+    if some == wk.token_stream.to_code {
+        let [CtValue::TokenStream(stream)] = args else {
+            return Err("TokenStream.toCode expects (self)".into());
+        };
+        if stream.trees.is_empty() {
             return Ok(CtValue::Code(Box::new(super::value::CtCode::Empty)));
         }
-        if let Some((syn_file, body)) = s.sources.cached_synthetic_code(call_file, &src) {
-            return Ok(CtValue::Code(Box::new(super::value::CtCode::Quote {
-                file: syn_file,
-                body,
-                splices: Box::new([]),
-            })));
-        }
-        let imported_key = stages.key(crate::units::UnitId::File(call_file), crate::units::FileStage::Imported);
-        let Some(call_scope) = stages
-            .reached(imported_key)
-            .then(|| s.sources.get(call_file).scope.get())
-            .flatten()
-        else {
-            WAIT_KEY.with(|w| w.set(Some(imported_key)));
-            return Err(WAIT_SENTINEL.to_owned());
-        };
-        let wrapped = format!("_ :: #code {{\n{src}\n}}");
-        let text = Arc::new(dark_lang_common::lexer::source_manager::SourceManager::from_string(
-            "<code_parse>".to_owned(),
-            wrapped,
-        ));
-        let silent: Arc<dyn dark_lang_diagnostics::consumer::Consumer> = Arc::new(SilentHostConsumer);
-        let lexed = Arc::new(crate::syntax::lex::lex(
-            s.stores.clone(),
-            &text,
-            silent.clone(),
-            s.codes.clone(),
-        ));
-        let forms = s.sources.tree(call_file).forms.clone();
-        let (tree, had_err) = crate::syntax::parse(
-            &lexed,
-            crate::syntax::ParseCx {
-                ops: &s.ops,
-                words: &s.words,
-                forms: &forms,
-                vm: &s.vm,
-                consumer: silent,
-                codes: s.codes.clone(),
-            },
-        );
-        if had_err {
-            return Err(format!("Code.parse: syntax error in `{src}`"));
-        }
-        let mut quote_body = None;
-        for idx in (0..tree.len()).rev() {
-            let nid = crate::syntax::NodeId::new(idx as i32);
-            if tree.kind(nid) == crate::syntax::NodeKind::Quote {
-                quote_body = Some(tree.child(nid, 0));
-                break;
-            }
-        }
-        let Some(body) = quote_body else {
-            return Err("Code.parse: failed to extract parsed quote block".into());
-        };
-        let pkg = s.sources.get(call_file).package;
-        let (syn_file, body) = s.sources.add_synthetic_parsed(
-            stages,
-            call_file,
-            src,
-            body,
-            pkg,
-            text,
-            lexed,
-            tree,
-            call_scope.clone(),
-        );
-        return Ok(CtValue::Code(Box::new(super::value::CtCode::Quote {
-            file: syn_file,
-            body,
-            splices: Box::new([]),
-        })));
+        let src = super::token_stream::render_token_stream_for_code(s, stream);
+        return parse_code_fragment(s, stages, call_file, src, "TokenStream.toCode");
     }
     if some == wk.code_span {
         return match args {
@@ -1193,6 +1131,89 @@ fn token_tree_to_ct(tt: &super::value::CtTokenTree) -> CtValue {
             payload: Box::new([CtValue::Token(Box::new(tok.clone()))]),
         },
     }
+}
+
+fn parse_code_fragment(
+    s: &Session,
+    stages: &Stages,
+    call_file: FileId,
+    src: String,
+    origin: &str,
+) -> Result<CtValue, String> {
+    if src.trim().is_empty() {
+        return Ok(CtValue::Code(Box::new(super::value::CtCode::Empty)));
+    }
+    if let Some((syn_file, body)) = s.sources.cached_synthetic_code(call_file, &src) {
+        return Ok(CtValue::Code(Box::new(super::value::CtCode::Quote {
+            file: syn_file,
+            body,
+            splices: Box::new([]),
+        })));
+    }
+    let imported_key = stages.key(crate::units::UnitId::File(call_file), crate::units::FileStage::Imported);
+    let Some(call_scope) = stages
+        .reached(imported_key)
+        .then(|| s.sources.get(call_file).scope.get())
+        .flatten()
+    else {
+        WAIT_KEY.with(|w| w.set(Some(imported_key)));
+        return Err(WAIT_SENTINEL.to_owned());
+    };
+    let wrapped = format!("_ :: #code {{\n{src}\n}}");
+    let text = Arc::new(dark_lang_common::lexer::source_manager::SourceManager::from_string(
+        "<code_parse>".to_owned(),
+        wrapped,
+    ));
+    let silent: Arc<dyn dark_lang_diagnostics::consumer::Consumer> = Arc::new(SilentHostConsumer);
+    let lexed = Arc::new(crate::syntax::lex::lex(
+        s.stores.clone(),
+        &text,
+        silent.clone(),
+        s.codes.clone(),
+    ));
+    let forms = s.sources.tree(call_file).forms.clone();
+    let (tree, had_err) = crate::syntax::parse(
+        &lexed,
+        crate::syntax::ParseCx {
+            ops: &s.ops,
+            words: &s.words,
+            forms: &forms,
+            vm: &s.vm,
+            consumer: silent,
+            codes: s.codes.clone(),
+        },
+    );
+    if had_err {
+        return Err(format!("{origin}: syntax error in `{src}`"));
+    }
+    let mut quote_body = None;
+    for idx in (0..tree.len()).rev() {
+        let nid = crate::syntax::NodeId::new(idx as i32);
+        if tree.kind(nid) == crate::syntax::NodeKind::Quote {
+            quote_body = Some(tree.child(nid, 0));
+            break;
+        }
+    }
+    let Some(body) = quote_body else {
+        return Err(format!("{origin}: failed to extract parsed quote block"));
+    };
+    let pkg = s.sources.get(call_file).package;
+    let (syn_file, body) = s.sources.add_synthetic_parsed(
+        stages,
+        call_file,
+        src,
+        body,
+        pkg,
+        text,
+        lexed,
+        tree,
+        call_scope.clone(),
+    );
+    Ok(CtValue::Code(Box::new(super::value::CtCode::Quote {
+        file: syn_file,
+        body,
+        splices: Box::new([]),
+    })))
 }
 
 fn ct_to_token_tree(val: &CtValue) -> Result<super::value::CtTokenTree, String> {

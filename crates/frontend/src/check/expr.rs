@@ -160,6 +160,28 @@ impl<'a> Checker<'a> {
         if let Some(decl) = self.tree.local(id, n) {
             return self.local(n, decl);
         }
+        // Synthetic `Code.parse` / `TokenStream.toCode` fragments can refer to caller locals and parameters.
+        if let Some(cs) = self.callsite_scope
+            && let Some(decl) = cs.tree.local(id, cs.call_node)
+        {
+            if let Some(index) = cs.param_nodes.iter().position(|&p| p == decl) {
+                self.side.resolve(n, Resolution::Param(index as u16));
+                return match self.header.params.get(index) {
+                    Some(p) => {
+                        self.side.set(n, NodeState::Done, Some(p.ty));
+                        Ok(Val::Typed(p.ty))
+                    }
+                    None => Err(Visit::Error),
+                };
+            }
+            if cs.side.state(decl) == NodeState::Done
+                && let Some(ty) = cs.side.ty(decl)
+            {
+                self.side.set_expansion(n, super::side::ExpandedCode::CallerLocal(decl));
+                self.side.set(n, NodeState::Done, Some(ty));
+                return Ok(Val::Typed(ty));
+            }
+        }
         // a binder (`T` of `x: $T`, `$N: usize`, an extension's `$T`, or an instance's bound `T`): a compile-time value
         if (self.header.has_generic_params || self.extension.is_some() || self.instance.is_some())
             && let Some(t) = self.binder_value(id)?

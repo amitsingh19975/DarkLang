@@ -741,6 +741,7 @@ impl CheckTask {
                 quote_splices: None,
                 outer_sides: SmallVec::new(),
                 ct_locals: &[],
+                callsite_scope: None,
             };
             let keys = Walk::resume(&mut c);
             // a computed argument's value, settled: a literal takes its default type

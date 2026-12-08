@@ -982,6 +982,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
             quote_splices: None,
             outer_sides: SmallVec::new(),
             ct_locals: &[],
+            callsite_scope: None,
         };
         let keys = Walk::resume(&mut c);
         if comptime && keys.is_empty() && c.walk.is_done() {

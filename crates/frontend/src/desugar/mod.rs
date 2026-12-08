@@ -556,6 +556,33 @@ impl<'a> Desugarer<'a> {
         match exp {
             ExpandedCode::Empty => Ok(self.node(Kind::Unit, self.unit(), n)),
             ExpandedCode::CallerNode(arg) => self.expr(*arg),
+            ExpandedCode::CallerLocal(decl) => {
+                let caller_scope = self.quote_frames.first().map(|f| f.scope).unwrap_or(self.current_scope);
+                let ty = self.ty(n)?;
+                if let Some((ptr_local, elem_ty)) = self
+                    .ref_locals
+                    .iter()
+                    .rev()
+                    .find(|&&(scope, d, _, _)| scope == caller_scope && d == *decl)
+                    .map(|&(_, _, l, ty)| (l, ty))
+                {
+                    let ptr_ty = self.s.types.intern(Type::Ptr { pointee: elem_ty });
+                    let p = self.node(Kind::Local(ptr_local), ptr_ty, n);
+                    Ok(self.node(Kind::Deref(p), elem_ty, n))
+                } else if let Some(l) = self
+                    .local_of
+                    .iter()
+                    .rev()
+                    .find(|&&(sc, d, _)| sc == caller_scope && d == *decl)
+                    .map(|&(_, _, id)| id)
+                {
+                    Ok(self.node(Kind::Local(l), ty, n))
+                } else if ty == self.unit() {
+                    Ok(self.node(Kind::Unit, ty, n))
+                } else {
+                    Err(self.not_yet(n, "a caller local declared where this can't see it"))
+                }
+            }
             ExpandedCode::Const(v) => {
                 let ty = self.ty(n)?;
                 Ok(self.node(Kind::Const(v.clone()), ty, n))

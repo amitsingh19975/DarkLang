@@ -909,3 +909,63 @@ main :: fn(x: i64) -> i64 {
         Value::Int(44)
     );
 }
+
+#[test]
+fn token_stream_to_code_converts_exprs_multiline_stmts_and_c_macro_rewrites() {
+    let src = r#"
+use core.syntax.{ Token, TokenStream, TokenTree }
+
+// 1. C-style macro `MAX(a, b)` built directly by transforming `TokenStream` -> `Code`!
+cMax :: fn(a: Code, b: Code) -> Code {
+    ta := a.tokenStream()
+    tb := b.tokenStream()
+    cond := TokenStream.empty()
+        .push(.group(.parenthesis, ta))
+        .push(.punct(Token.punct(">", .alone)))
+        .push(.group(.parenthesis, tb))
+    ts := TokenStream.empty()
+        .push(.ident(Token.keyword("if")))
+        .append(cond)
+        .push(.group(.brace, ta))
+        .push(.ident(Token.keyword("else")))
+        .push(.group(.brace, tb))
+    return ts.toCode()
+}
+
+// 2. Multi-line `TokenStream.lex` preserving statement boundaries -> `Code.fromTokenStream`.
+multiLineBlock :: fn() -> Code {
+    ts := TokenStream.lex("a := 10i64\nb := a + 5i64\nb * 2i64")
+    return Code.fromTokenStream(ts)
+}
+
+// 3. Round-trip `Code -> TokenStream -> Code` preserving calls and field access (`p.x`).
+roundTripCode :: fn(expr: Code) -> Code = expr.tokenStream().toCode()
+
+// 4. Empty `TokenStream` converts to empty `Code`.
+noopTokens :: fn() -> Code = TokenStream.empty().toCode()
+
+Pair :: struct { x: i64, y: i64 }
+
+addOne :: fn(v: i64) -> i64 = v + 1i64
+
+main :: fn(n: i64) -> i64 {
+    #insert(noopTokens())
+    p := Pair.{ x = n, y = 7i64 }
+    m := cMax(p.x, p.y)
+    mp := cMax(n, 10i64)
+    blk := { #insert(multiLineBlock()) }
+    rt := roundTripCode(addOne(p.x) + p.y)
+    return m + mp + blk + rt
+}
+"#;
+    // n = 5: m = 7; mp = 10; blk = 30; rt = 13 => 60
+    assert_eq!(
+        run_mode(src, BuildMode::Debug, &[Value::Int(5)]).expect("TokenStream.toCode must run"),
+        Value::Int(60)
+    );
+    // n = 12: m = 12; mp = 12; blk = 30; rt = 20 => 74
+    assert_eq!(
+        run_mode(src, BuildMode::Debug, &[Value::Int(12)]).expect("TokenStream.toCode must run"),
+        Value::Int(74)
+    );
+}

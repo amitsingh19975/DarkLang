@@ -506,6 +506,16 @@ pub struct Walk {
     structural_blocks: dark_lang_adt::map::FastSet<NodeId>,
 }
 
+/// Caller lexical scope exposed to synthetic `Code.parse` / `TokenStream.toCode` fragments
+/// so dynamically constructed token streams can reference caller locals and parameters.
+#[derive(Clone, Copy)]
+pub(crate) struct CallsiteScope<'a> {
+    pub tree: &'a Tree,
+    pub side: &'a Side,
+    pub call_node: NodeId,
+    pub param_nodes: &'a [NodeId],
+}
+
 /// What a visit reads: the session, the stages, this body's file and its side tables, the function's header.
 pub struct Checker<'a> {
     pub s: &'a Session,
@@ -537,6 +547,8 @@ pub struct Checker<'a> {
     pub(crate) outer_sides: SmallVec<[&'a Side; 2]>,
     /// Compile-time variables bound by enclosing `#match` arms or `#for` clauses (`(name, value, ty)`).
     pub(crate) ct_locals: &'a [(IdentifierId, CtValue, TypeId)],
+    /// Caller lexical scope for synthetic `Code.parse` / `TokenStream.toCode` quotes (`None` for hygienic `#code`).
+    pub(crate) callsite_scope: Option<CallsiteScope<'a>>,
 }
 
 impl Walk {

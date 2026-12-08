@@ -423,6 +423,191 @@ fn write_token_stream(stream: &CtTokenStream, out: &mut String) {
     }
 }
 
+/// Source position summary of a [`CtTokenTree`] used to preserve newlines and exact adjacency
+/// when rendering a [`CtTokenStream`] back into parseable Dark source (`TokenStream.toCode`).
+#[derive(Clone, Copy)]
+struct TreeLoc {
+    file: Option<FileId>,
+    start_line: u32,
+    end_line: u32,
+    start_byte: u32,
+    end_byte: u32,
+}
+
+fn token_loc(s: &crate::session::Session, span: CtTokenSpan) -> Option<TreeLoc> {
+    match span {
+        CtTokenSpan::ByteRange { file, byte_start, byte_len, line, .. } => Some(TreeLoc {
+            file,
+            start_line: line,
+            end_line: line,
+            start_byte: byte_start,
+            end_byte: byte_start.saturating_add(byte_len),
+        }),
+        CtTokenSpan::FileToken { file, index } => {
+            let tokens = s.sources.lexed(file);
+            let line = tokens.get_line_number_from_token_index(index) as u32 + 1;
+            let start_byte = tokens.get_token_offset(index) as u32;
+            let byte_len = tokens.get_token_text(index).len() as u32;
+            Some(TreeLoc {
+                file: Some(file),
+                start_line: line,
+                end_line: line,
+                start_byte,
+                end_byte: start_byte.saturating_add(byte_len),
+            })
+        }
+        CtTokenSpan::FileRange { file, start, end } => {
+            let tokens = s.sources.lexed(file);
+            let start_line = tokens.get_line_number_from_token_index(start) as u32 + 1;
+            let end_line = tokens.get_line_number_from_token_index(end) as u32 + 1;
+            let start_byte = tokens.get_token_offset(start) as u32;
+            let end_byte = tokens.get_token_offset(end) as u32 + tokens.get_token_text(end).len() as u32;
+            Some(TreeLoc { file: Some(file), start_line, end_line, start_byte, end_byte })
+        }
+        CtTokenSpan::Synthetic => None,
+    }
+}
+
+fn tree_loc(s: &crate::session::Session, tt: &CtTokenTree) -> Option<TreeLoc> {
+    match tt {
+        CtTokenTree::Ident(tok) | CtTokenTree::Punct(tok) | CtTokenTree::Literal(tok) => token_loc(s, tok.span),
+        CtTokenTree::Group { stream, .. } => {
+            let outer = token_loc(s, stream.span);
+            let first = stream.trees.first().and_then(|t| tree_loc(s, t));
+            let last = stream.trees.last().and_then(|t| tree_loc(s, t));
+            match (outer, first, last) {
+                (Some(mut o), Some(f), Some(l)) if o.file == f.file && o.file == l.file => {
+                    o.start_line = o.start_line.min(f.start_line);
+                    o.end_line = o.end_line.max(l.end_line);
+                    o.end_byte = o.end_byte.max(l.end_byte);
+                    Some(o)
+                }
+                (Some(o), _, _) => Some(o),
+                (None, Some(f), Some(l)) if f.file == l.file => Some(TreeLoc {
+                    file: f.file,
+                    start_line: f.start_line,
+                    end_line: l.end_line,
+                    start_byte: f.start_byte,
+                    end_byte: l.end_byte,
+                }),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// Renders a [`CtTokenStream`] into parseable Dark source for `TokenStream.toCode()`,
+/// preserving multi-line statement newlines, original token adjacency, and Dark punctuation rules.
+pub(crate) fn render_token_stream_for_code(s: &crate::session::Session, stream: &CtTokenStream) -> String {
+    let mut out = String::new();
+    write_token_stream_for_code(s, stream, &mut out);
+    out
+}
+
+fn write_token_stream_for_code(s: &crate::session::Session, stream: &CtTokenStream, out: &mut String) {
+    let mut prev: Option<&CtTokenTree> = None;
+    let mut prev_loc: Option<TreeLoc> = None;
+    for tt in stream.trees.iter() {
+        let curr_loc = tree_loc(s, tt);
+        if let Some(p) = prev {
+            let sep = decide_separator(p, tt, prev_loc, curr_loc);
+            out.push_str(sep);
+        }
+        match tt {
+            CtTokenTree::Ident(tok) | CtTokenTree::Literal(tok) | CtTokenTree::Punct(tok) => {
+                out.push_str(&tok.text);
+            }
+            CtTokenTree::Group { delim, stream: inner } => {
+                let (open, close) = match delim {
+                    CtDelimiter::Parenthesis => ("(", ")"),
+                    CtDelimiter::Bracket => ("[", "]"),
+                    CtDelimiter::Brace => ("{", "}"),
+                    CtDelimiter::None => ("", ""),
+                };
+                out.push_str(open);
+                if *delim == CtDelimiter::Brace && !inner.trees.is_empty() {
+                    let multiline = inner
+                        .trees
+                        .first()
+                        .and_then(|t| tree_loc(s, t))
+                        .zip(inner.trees.last().and_then(|t| tree_loc(s, t)))
+                        .is_some_and(|(a, b)| a.file == b.file && b.end_line > a.start_line);
+                    if multiline {
+                        out.push('\n');
+                        write_token_stream_for_code(s, inner, out);
+                        out.push('\n');
+                    } else {
+                        out.push(' ');
+                        write_token_stream_for_code(s, inner, out);
+                        out.push(' ');
+                    }
+                } else {
+                    write_token_stream_for_code(s, inner, out);
+                }
+                out.push_str(close);
+            }
+        }
+        prev = Some(tt);
+        prev_loc = curr_loc;
+    }
+}
+
+fn decide_separator(
+    prev: &CtTokenTree,
+    curr: &CtTokenTree,
+    prev_loc: Option<TreeLoc>,
+    curr_loc: Option<TreeLoc>,
+) -> &'static str {
+    // 1. Explicit `Spacing::Joint` punctuation always glues to the next token.
+    if let CtTokenTree::Punct(tok) = prev
+        && tok.spacing == CtSpacing::Joint
+    {
+        return "";
+    }
+    // 2. Preserve source newlines and exact byte adjacency when both tokens share a source.
+    if let (Some(p), Some(c)) = (prev_loc, curr_loc)
+        && p.file == c.file
+    {
+        if c.start_line > p.end_line {
+            return "\n";
+        }
+        if p.end_byte == c.start_byte {
+            return "";
+        }
+    }
+    // 3. Dark-specific gluing for synthetic tokens: `@attr`, `#code`, `a.b`, `p.*`, `a[i]`, `f(x)`.
+    match (prev, curr) {
+        (CtTokenTree::Punct(p), CtTokenTree::Ident(_))
+            if matches!(p.text.as_ref(), "@" | "#" | ".") =>
+        {
+            ""
+        }
+        (CtTokenTree::Punct(p), CtTokenTree::Literal(_)) if p.text.as_ref() == "." => "",
+        (CtTokenTree::Punct(p), CtTokenTree::Punct(c))
+            if p.text.as_ref() == "." && c.text.as_ref() == "*" =>
+        {
+            ""
+        }
+        (CtTokenTree::Ident(_) | CtTokenTree::Group { .. } | CtTokenTree::Literal(_), CtTokenTree::Punct(c))
+            if c.text.as_ref() == "." =>
+        {
+            ""
+        }
+        (CtTokenTree::Ident(_) | CtTokenTree::Group { .. }, CtTokenTree::Group { delim: CtDelimiter::Bracket, .. }) => {
+            ""
+        }
+        (CtTokenTree::Ident(p), CtTokenTree::Group { delim: CtDelimiter::Parenthesis, .. })
+            if !matches!(
+                p.text.as_ref(),
+                "if" | "else" | "while" | "for" | "match" | "return" | "in" | "is" | "fn" | "using" | "unsafe"
+            ) =>
+        {
+            ""
+        }
+        _ => " ",
+    }
+}
+
 /// Flattens every leaf token (including nested groups and comment trivia) in source order.
 pub fn collect_all_tokens(stream: &CtTokenStream) -> Vec<CtToken> {
     fn go(stream: &CtTokenStream, out: &mut Vec<CtToken>) {

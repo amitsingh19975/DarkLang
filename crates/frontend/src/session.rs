@@ -130,6 +130,7 @@ pub struct TokenStreamBindings {
     pub all_tokens: Option<EntityId>,
     pub semantic_tokens: Option<EntityId>,
     pub text: Option<EntityId>,
+    pub to_code: Option<EntityId>,
 }
 
 /// Cached `@compiler(Diag.*)` and `@compiler(Meta.report)` bindings.
@@ -927,6 +928,7 @@ impl Session {
             "TokenStream.allTokens" => self.well_known.token_stream.all_tokens = Some(id),
             "TokenStream.semanticTokens" => self.well_known.token_stream.semantic_tokens = Some(id),
             "TokenStream.text" => self.well_known.token_stream.text = Some(id),
+            "TokenStream.toCode" => self.well_known.token_stream.to_code = Some(id),
             "Diag.new" => {
                 self.well_known.diag.new = Some(id);
                 if self.well_known.diag.diag.is_none() {

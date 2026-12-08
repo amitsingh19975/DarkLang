@@ -367,6 +367,11 @@ extend TokenStream {
     /// Renders this [`TokenStream`] back to UTF-8 source text.
     @compiler(TokenStream.text)
     text :: fn(self) -> str
+
+    /// Converts this [`TokenStream`] into a Dark [`Code`] fragment, preserving multi-line
+    /// statement boundaries and Dark token adjacency (`@attr`, `#code`, `a.b`, `f(x)`, `a[i]`).
+    @compiler(TokenStream.toCode)
+    toCode :: fn(self) -> Code
 }
 
 /// Repetition quantifier for a syntax pattern ([`Rep`]).
@@ -609,6 +614,9 @@ extend Code {
 
     /// Converts this [`Code`] fragment into a balanced [`TokenStream`].
     tokenStream :: fn(self) -> TokenStream = TokenStream.fromCode(self)
+
+    /// Converts a balanced [`TokenStream`] into a Dark [`Code`] fragment.
+    fromTokenStream :: fn(stream: TokenStream) -> Code = stream.toCode()
 
     /// Classifies this unchecked syntax fragment into a curated [`Form`].
     ///
