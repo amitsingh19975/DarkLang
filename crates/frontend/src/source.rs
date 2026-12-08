@@ -1,4 +1,5 @@
-use std::sync::{Arc, OnceLock};
+use std::ops::Deref;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use dark_lang_adt::map::{AppendVec, ConcurrentMap};
 use dark_lang_common::index::Index;
@@ -20,6 +21,8 @@ pub struct SourceFile {
     pub tree: OnceLock<Tree>,
     /// Its names, set once by its `DeclareTask` (its `Declared` stage says they are there).
     pub scope: OnceLock<Scope>,
+    /// Temporary partial scope visible only to this file's own lookups while expanding top-level `using #if` blocks.
+    pub(crate) staging_scope: RwLock<Option<Arc<Scope>>>,
     /// Cached transitive `visible_modules` closure once this file and all reachable scopes are declared.
     pub(crate) visible_modules_cache: OnceLock<Box<[FileId]>>,
     /// Cached compiled `Forms` exported by this file for `(group=1, namespaced=false)` (reused by all files importing
@@ -47,7 +50,49 @@ struct Scan {
     imports: Vec<SyntaxImport>,
 }
 
+/// Borrowed finalized scope (zero overhead) or staging `Arc<Scope>` while a file expands top-level `using #if`.
+pub(crate) enum ScopeRef<'a> {
+    Final(&'a Scope),
+    Staging(Arc<Scope>),
+}
+
+impl ScopeRef<'_> {
+    #[inline]
+    pub(crate) fn is_final(&self) -> bool {
+        matches!(self, ScopeRef::Final(_))
+    }
+}
+
+impl Deref for ScopeRef<'_> {
+    type Target = Scope;
+
+    #[inline]
+    fn deref(&self) -> &Scope {
+        match self {
+            ScopeRef::Final(s) => s,
+            ScopeRef::Staging(s) => s,
+        }
+    }
+}
+
 impl SourceFile {
+    /// Returns the finalized scope if declared, else the temporary staging scope while expanding top-level `using #if`.
+    #[inline]
+    pub(crate) fn lookup_scope(&self) -> Option<ScopeRef<'_>> {
+        if let Some(s) = self.scope.get() {
+            return Some(ScopeRef::Final(s));
+        }
+        self.staging_scope
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|s| ScopeRef::Staging(Arc::clone(s)))
+    }
+
+    pub(crate) fn set_staging_scope(&self, scope: Option<Arc<Scope>>) {
+        *self.staging_scope.write().unwrap_or_else(|e| e.into_inner()) = scope;
+    }
+
     /// Parent submodule namespace of this file (`"core"` for `"core.fmt"`, `None` for `"io"`).
     #[inline]
     pub fn parent_module(&self) -> Option<&str> {
@@ -205,6 +250,7 @@ impl Sources {
             lexed: OnceLock::new(),
             tree: OnceLock::new(),
             scope: OnceLock::new(),
+            staging_scope: RwLock::new(None),
             visible_modules_cache: OnceLock::new(),
             exported_forms_g1: OnceLock::new(),
             scan: OnceLock::new(),
@@ -260,6 +306,7 @@ impl Sources {
             lexed: lexed_cell,
             tree: tree_cell,
             scope: scope_cell,
+            staging_scope: RwLock::new(None),
             visible_modules_cache: OnceLock::new(),
             exported_forms_g1: OnceLock::new(),
             scan: OnceLock::new(),

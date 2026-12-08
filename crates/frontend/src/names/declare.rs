@@ -6,6 +6,7 @@
 //! Not declared here yet: what a `using #if` item block declares (decided by a compile-time condition, section 31),
 //! declarations inside bodies (a block's scope, checked with the body) and an extension's members (its type's).
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use dark_lang_adt::map::FastMap;
@@ -35,12 +36,19 @@ pub struct ImportCheck {
     pub reexport_at: Option<TokenIndex>,
 }
 
-/// What declaring a file gives: its scope, the item imports to check, and its declarations' compiler bindings
-/// (`@compiler(Literal.default.int)`, by path).
+/// Pending top-level `using #if` item blocks waiting for compile-time condition folding.
+pub struct PendingCtIfs {
+    pub queue: VecDeque<NodeId>,
+    pub first: FastMap<IdentifierId, (TokenIndex, EntityKind)>,
+}
+
+/// What declaring a file gives: its scope, the item imports to check, its declarations' compiler bindings
+/// (`@compiler(Literal.default.int)`, by path), and any pending top-level `using #if` blocks to expand.
 pub struct Declared {
     pub scope: Scope,
     pub checks: Vec<ImportCheck>,
     pub bindings: Vec<(String, EntityId)>,
+    pub pending: Option<Box<PendingCtIfs>>,
 }
 
 /// Declares the file `file`; `make` adds an entity and gives its id; `resolve_c` materializes `use @c(...)` modules.
@@ -70,6 +78,7 @@ pub fn declare(
         first: FastMap::default(),
         checks: Vec::new(),
         bindings: Vec::new(),
+        pending_ct_ifs: VecDeque::new(),
         resolve_c,
     };
     for item in tree.nodes(tree.root()) {
@@ -93,10 +102,67 @@ pub fn declare(
             }
         }
     }
+    let pending = if d.pending_ct_ifs.is_empty() {
+        None
+    } else {
+        Some(Box::new(PendingCtIfs {
+            queue: d.pending_ct_ifs,
+            first: d.first,
+        }))
+    };
     Declared {
         scope: d.scope,
         checks: d.checks,
         bindings: d.bindings,
+        pending,
+    }
+}
+
+/// Declares the items inside a chosen top-level `using #if` branch (`branch`), updating `declared` in place.
+/// Any nested `using #if` blocks found inside `branch` are pushed to the front of `pending.queue` in source order.
+#[allow(clippy::too_many_arguments)]
+pub fn declare_branch_items(
+    sources: &Sources,
+    common: &CommonIds,
+    file: FileId,
+    branch: NodeId,
+    declared: &mut Declared,
+    consumer: Arc<dyn Consumer>,
+    codes: Arc<DiagnosticCodeRegistry>,
+    mut make: impl FnMut(Entity) -> EntityId,
+    resolve_c: &mut dyn FnMut(dark_lang_clang_import::CImportSpec) -> Result<FileId, String>,
+) {
+    let source = sources.get(file);
+    let tokens = source.lexed.get().expect("the file is lexed");
+    let tree = source.tree.get().expect("the file is parsed");
+    let converter = TokenDiagnosticConverter::new(tokens);
+    let emitter = Emitter::with_registry(&consumer, &converter, codes);
+    let pending = declared.pending.as_mut().expect("pending ct-ifs");
+    let mut d = Declarer {
+        sources,
+        common,
+        file,
+        package: source.package,
+        tokens,
+        tree,
+        emitter: &emitter,
+        scope: std::mem::take(&mut declared.scope),
+        first: std::mem::take(&mut pending.first),
+        checks: std::mem::take(&mut declared.checks),
+        bindings: std::mem::take(&mut declared.bindings),
+        pending_ct_ifs: VecDeque::new(),
+        resolve_c,
+    };
+    for item in tree.nodes(branch) {
+        d.item(item, &mut make);
+    }
+    declared.scope = d.scope;
+    declared.checks = d.checks;
+    declared.bindings = d.bindings;
+    pending.first = d.first;
+    // Prepend nested `using #if` blocks in source order so they expand before subsequent siblings.
+    for nested in d.pending_ct_ifs.into_iter().rev() {
+        pending.queue.push_front(nested);
     }
 }
 
@@ -113,6 +179,7 @@ struct Declarer<'a> {
     first: FastMap<IdentifierId, (TokenIndex, EntityKind)>,
     checks: Vec<ImportCheck>,
     bindings: Vec<(String, EntityId)>,
+    pending_ct_ifs: VecDeque<NodeId>,
     resolve_c: &'a mut dyn FnMut(dark_lang_clang_import::CImportSpec) -> Result<FileId, String>,
 }
 
@@ -216,6 +283,9 @@ impl Declarer<'_> {
             }
             K::Use => self.use_line(n, make),
             K::UseExport => self.use_export_line(n, make),
+            K::Form if t.builtin_form(n) == Some(crate::syntax::forms::BuiltinForm::CtIf) => {
+                self.pending_ct_ifs.push_back(n);
+            }
             _ => {}
         }
     }

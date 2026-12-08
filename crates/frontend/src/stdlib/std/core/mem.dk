@@ -12,8 +12,9 @@
 //! - **Alignment & Layout** ([`Align`], [`Layout`], [`alignUp`], [`alignDown`], [`isAligned`],
 //!   [`paddingFor`]) encode power-of-two alignments in a 1-byte `u8 within 0..=63` niche type so
 //!   invalid alignments are unrepresentable.
-//! - **Uninitialized buffer views** ([`UninitSlice`]) pair with Dark's `out` parameter mode to
-//!   initialize variable-length spare capacity safely and hand back a valid [`Slice`].
+//! - **Uninitialized buffers & views** ([`UninitBuffer`], [`UninitSlice`]) pair with Dark's `out`
+//!   parameter mode to reserve stack buffers without zero-initialization and initialize variable-length
+//!   spare capacity safely, handing back a valid [`Slice`].
 //! - **Value & safe casting primitives** ([`swap`], [`replace`], [`drop`], [`zeroInit`],
 //!   [`bitCast`], [`toBytes`], [`fromBytes`], [`fromBytesExact`], [`sliceAsBytes`],
 //!   [`sliceFromBytes`], [`zeroed`], [`transmute`]) use compile-time `TypeInfo` layout flags so
@@ -622,6 +623,85 @@ extend UninitSlice($T) {
         parts := self.splitAt(count)
         return (parts.0.initFill(val), parts.1)
     }
+}
+
+// =================================================================================================
+// Inline Uninitialized Stack Buffer (`UninitBuffer`)
+// =================================================================================================
+
+/// Inline uninitialized stack storage for `N` elements of type `T`.
+///
+/// Reserves `N * sizeOf(T)` bytes in the caller's stack frame without writing or zero-initializing
+/// them, and lends mutable [`UninitSlice`] views via [`UninitBuffer.asUninit`]. Safe initialization
+/// methods populate the storage and return an initialized [`Slice`] without caller `#ir` or `unsafe`.
+///
+/// # Examples
+///
+/// ```dark check
+/// use std.core.mem.{ UninitBuffer }
+///
+/// buf := UninitBuffer(u8, 64).new()
+/// filled := buf.initFill(0u8)
+/// assert(filled.len() == 64)
+/// ```
+@repr(transparent)
+UninitBuffer :: struct($T: type, $N: usize) {
+    @private(file)
+    raw: FixedArray(T, N),
+}
+
+extend UninitBuffer($T, $N) {
+    /// Reserves uninitialized inline storage for `N` elements of type `T` without writing memory.
+    @inline(.always)
+    new :: fn() -> Self {
+        return #ir(!S = Self) {
+            %u = "llvm.mlir.undef"() : () -> S
+            scf.yield %u : S
+        }
+    }
+
+    /// Returns the compile-time element capacity `N`.
+    @inline(.always)
+    len :: fn(in self) -> usize = N
+
+    /// Returns the raw base pointer to the first uninitialized slot.
+    @inline(.always)
+    asPtr :: fn(in self) -> Ptr(T) = self.raw.asPtr()
+
+    /// Borrows this buffer as a mutable [`UninitSlice`] of capacity `N`.
+    @inline(.always)
+    asUninit :: fn(inout self) -> UninitSlice(T) = unsafe { UninitSlice(T).fromRaw(self.raw.asPtr(), N) }
+
+    /// Initializes every slot with [`val`] and returns the initialized [`Slice`].
+    @inline
+    initFill :: fn(inout self, val: T) -> Slice(T) = self.asUninit().initFill(val)
+
+    /// Copies all elements from [`src`] into `self` and returns the initialized [`Slice`].
+    ///
+    /// Traps if `src.len() != N`.
+    @inline
+    initCopyFrom :: fn(inout self, src: Slice(T)) -> Slice(T) = self.asUninit().initCopyFrom(src)
+
+    /// Copies [`src`] into the prefix of `self`, returning `(initializedPrefix, remainingUninit)`.
+    ///
+    /// Traps if `src.len() > N`.
+    @inline
+    initPrefixCopy :: fn(inout self, src: Slice(T)) -> (Slice(T), UninitSlice(T)) = self.asUninit().initPrefixCopy(src)
+
+    /// Initializes the first [`count`] slots with [`val`], returning `(initializedPrefix, remainingUninit)`.
+    ///
+    /// Traps if `count > N`.
+    @inline
+    initPrefixFill :: fn(inout self, count: usize, val: T) -> (Slice(T), UninitSlice(T)) = self.asUninit().initPrefixFill(count, val)
+
+    /// Assumes all `N` slots have been initialized and returns them as a [`Slice`].
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee every element in `0..N` has been validly initialized (or that any
+    /// > uninitialized element is never read before being written).
+    @inline(.always)
+    @unsafe
+    assumeInitSlice :: fn(inout self) -> Slice(T) = Slice(T).fromRaw(self.raw.asPtr(), N)
 }
 
 // =================================================================================================

@@ -1,0 +1,260 @@
+//! Shared POSIX C-library ABI bindings common across Unix targets (macOS/Darwin, Linux, Android, and *BSD).
+//!
+//! Platform-specific symbols (`open`, `openat`, `fcntl`, `errnoPtr`) and constants (`O_*`, `F_*`, `E*`)
+//! live in `std.os.raw.apple`, `std.os.raw.linux`, and `std.os.raw.bsd`, and are re-exported together
+//! by `std.os.raw`.
+
+use std.core.base
+use std.core.ptr.{ Ptr }
+
+// MARK: Native Library
+
+@private(file)
+libc :: @library("c")
+
+// MARK: Standard File Descriptors
+
+/// Standard input file descriptor (`0`).
+STDIN_FILENO :: 0i32
+
+/// Standard output file descriptor (`1`).
+STDOUT_FILENO :: 1i32
+
+/// Standard error file descriptor (`2`).
+STDERR_FILENO :: 2i32
+
+// MARK: Seek Origins
+
+/// Seek relative to the beginning of the file (`SEEK_SET`).
+SEEK_SET :: 0i32
+
+/// Seek relative to the current file offset (`SEEK_CUR`).
+SEEK_CUR :: 1i32
+
+/// Seek relative to the end of the file (`SEEK_END`).
+SEEK_END :: 2i32
+
+// MARK: ABI Structs
+
+/// POSIX scatter/gather I/O buffer descriptor (`struct iovec`).
+@repr(C)
+IoVec :: struct {
+    /// Starting address of the byte buffer.
+    base: Ptr(u8),
+    /// Length of the byte buffer in bytes.
+    len: usize,
+}
+
+// MARK: Core POSIX I/O Calls
+
+/// Reads up to [`count`] bytes from file descriptor [`fd`] into [`buf`].
+///
+/// Returns the number of bytes read (`0` on end-of-file), or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`buf`] must be valid for writes of at least [`count`] bytes for the duration of the call.
+@unsafe
+@extern(libc, name = "read", cc = .c)
+read :: fn(fd: i32, buf: Ptr(u8), count: usize) -> isize
+
+/// Writes up to [`count`] bytes from [`buf`] to file descriptor [`fd`].
+///
+/// Returns the number of bytes written, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`buf`] must be valid for reads of at least [`count`] bytes for the duration of the call.
+@unsafe
+@extern(libc, name = "write", cc = .c)
+write :: fn(fd: i32, buf: Ptr(u8), count: usize) -> isize
+
+/// Scatter-reads from file descriptor [`fd`] into [`iovcnt`] buffers described by [`iov`].
+///
+/// Returns the total number of bytes read (`0` on end-of-file), or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`iov`] must point to at least [`iovcnt`] readable [`IoVec`] entries, and each entry's buffer
+/// > must be valid for writes of its declared `len`.
+@unsafe
+@extern(libc, name = "readv", cc = .c)
+readv :: fn(fd: i32, iov: Ptr(IoVec), iovcnt: i32) -> isize
+
+/// Gather-writes [`iovcnt`] buffers described by [`iov`] to file descriptor [`fd`].
+///
+/// Returns the total number of bytes written, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`iov`] must point to at least [`iovcnt`] readable [`IoVec`] entries, and each entry's buffer
+/// > must be valid for reads of its declared `len`.
+@unsafe
+@extern(libc, name = "writev", cc = .c)
+writev :: fn(fd: i32, iov: Ptr(IoVec), iovcnt: i32) -> isize
+
+/// Reads up to [`count`] bytes from [`fd`] at byte [`offset`] without changing the file offset.
+///
+/// Returns the number of bytes read (`0` on end-of-file), or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`buf`] must be valid for writes of at least [`count`] bytes for the duration of the call.
+@unsafe
+@extern(libc, name = "pread", cc = .c)
+pread :: fn(fd: i32, buf: Ptr(u8), count: usize, offset: i64) -> isize
+
+/// Writes up to [`count`] bytes from [`buf`] to [`fd`] at byte [`offset`] without changing the file offset.
+///
+/// Returns the number of bytes written, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`buf`] must be valid for reads of at least [`count`] bytes for the duration of the call.
+@unsafe
+@extern(libc, name = "pwrite", cc = .c)
+pwrite :: fn(fd: i32, buf: Ptr(u8), count: usize, offset: i64) -> isize
+
+/// Closes file descriptor [`fd`].
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`fd`] must not be concurrently used or closed again by another owner after this call.
+@unsafe
+@extern(libc, name = "close", cc = .c)
+close :: fn(fd: i32) -> i32
+
+/// Repositions the read/write file offset of [`fd`] by [`offset`] relative to [`whence`].
+///
+/// Returns the resulting offset from the start of the file, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`fd`] must refer to a valid open file descriptor.
+@unsafe
+@extern(libc, name = "lseek", cc = .c)
+lseek :: fn(fd: i32, offset: i64, whence: i32) -> i64
+
+/// Flushes modified data and metadata of [`fd`] to stable storage.
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`fd`] must refer to a valid open file descriptor.
+@unsafe
+@extern(libc, name = "fsync", cc = .c)
+fsync :: fn(fd: i32) -> i32
+
+/// Truncates or extends the file referenced by [`fd`] to [`length`] bytes.
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`fd`] must refer to a valid open writable file descriptor.
+@unsafe
+@extern(libc, name = "ftruncate", cc = .c)
+ftruncate :: fn(fd: i32, length: i64) -> i32
+
+/// Tests whether file descriptor [`fd`] refers to a terminal device.
+///
+/// Returns `1` if [`fd`] is a terminal, or `0` otherwise (with `errno` set).
+///
+/// > [!SAFETY]
+/// > [`fd`] must refer to an open file descriptor or a known invalid descriptor.
+@unsafe
+@extern(libc, name = "isatty", cc = .c)
+isatty :: fn(fd: i32) -> i32
+
+/// Creates a unidirectional pipe, writing the read and write descriptors into `fds[0..2]`.
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`fds`] must be valid for writes of two contiguous `i32` values.
+@unsafe
+@extern(libc, name = "pipe", cc = .c)
+pipe :: fn(fds: Ptr(i32)) -> i32
+
+/// Duplicates file descriptor [`oldfd`] to the lowest-numbered unused descriptor.
+///
+/// Returns the new descriptor on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`oldfd`] must refer to a valid open file descriptor.
+@unsafe
+@extern(libc, name = "dup", cc = .c)
+dup :: fn(oldfd: i32) -> i32
+
+/// Duplicates file descriptor [`oldfd`] onto descriptor number [`newfd`], atomically closing [`newfd`] if open.
+///
+/// Returns [`newfd`] on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`newfd`] must not be owned by another live handle that expects it to remain open.
+@unsafe
+@extern(libc, name = "dup2", cc = .c)
+dup2 :: fn(oldfd: i32, newfd: i32) -> i32
+
+// MARK: Core POSIX Filesystem Calls
+
+/// Removes the directory entry at NUL-terminated [`path`].
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`path`] must point to a valid NUL-terminated byte string.
+@unsafe
+@extern(libc, name = "unlink", cc = .c)
+unlink :: fn(path: Ptr(u8)) -> i32
+
+/// Renames or moves the directory entry from [`oldpath`] to [`newpath`].
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`oldpath`] and [`newpath`] must point to valid NUL-terminated byte strings.
+@unsafe
+@extern(libc, name = "rename", cc = .c)
+rename :: fn(oldpath: Ptr(u8), newpath: Ptr(u8)) -> i32
+
+/// Creates a new directory at NUL-terminated [`path`] with permission bits [`mode`].
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`path`] must point to a valid NUL-terminated byte string.
+@unsafe
+@extern(libc, name = "mkdir", cc = .c)
+mkdir :: fn(path: Ptr(u8), mode: u32) -> i32
+
+/// Removes the empty directory at NUL-terminated [`path`].
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`path`] must point to a valid NUL-terminated byte string.
+@unsafe
+@extern(libc, name = "rmdir", cc = .c)
+rmdir :: fn(path: Ptr(u8)) -> i32
+
+/// Writes the NUL-terminated current working directory path into [`buf`] of capacity [`size`].
+///
+/// Returns [`buf`] on success, or null on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`buf`] must be valid for writes of at least [`size`] bytes.
+@unsafe
+@extern(libc, name = "getcwd", cc = .c)
+getcwd :: fn(buf: Ptr(u8), size: usize) -> Ptr(u8)
+
+/// Changes the calling process's current working directory to NUL-terminated [`path`].
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`path`] must point to a valid NUL-terminated byte string.
+@unsafe
+@extern(libc, name = "chdir", cc = .c)
+chdir :: fn(path: Ptr(u8)) -> i32
+
+/// Terminates the calling process immediately with exit [`status`] without running `atexit` handlers.
+///
+/// > [!SAFETY]
+/// > Skips destructors and stdio buffer flushes; callers must flush pending output first.
+@unsafe
+@extern(libc, name = "_exit", cc = .c)
+exitImmediate :: fn(status: i32)

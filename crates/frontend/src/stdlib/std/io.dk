@@ -1,6 +1,7 @@
 //! Standard output streaming ([`Stdout`], [`stdout`], and [`print`]).
 
 use std.core.base
+use std.core.mem.{ UninitBuffer }
 use std.core.slice.{ Slice }
 use std.core.fmt.{ Writer, Text }
 
@@ -77,12 +78,8 @@ stdout :: fn() -> Stdout = .{}
 /// print(f"loaded {count} modules\n")
 /// ```
 print :: fn(t: Text) {
-    storage: Slice(u8) = #ir() {
-        %a = memref.alloca() : memref<512xi8>
-        %s = memref.cast %a : memref<512xi8> to memref<?xi8>
-        scf.yield %s : memref<?xi8>
-    }
-    buf := StackStdout.{ buf = storage, len = 0 }
+    storage := UninitBuffer(u8, 512).new()
+    buf := StackStdout.{ buf = unsafe { storage.assumeInitSlice() }, len = 0 }
     t.writeTo(&buf)
     buf.flush()
 }

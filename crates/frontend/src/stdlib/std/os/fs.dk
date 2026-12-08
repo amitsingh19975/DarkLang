@@ -1,0 +1,284 @@
+//! Safe filesystem operations ([`AccessMode`], [`OpenFlags`], [`open`], [`openAt`], [`removeFile`], [`rename`], [`createDir`], [`removeDir`], [`currentDir`], and [`setCurrentDir`]).
+//!
+//! `std.os.fs` eliminates classic C filesystem footguns:
+//! - Paths are ordinary `str` slices — validated against interior NUL bytes (`OsErrorKind.invalidInput`)
+//!   and NUL-terminated on the stack via `UninitBuffer` with zero heap allocation.
+//! - [`OpenFlags`] enables `O_CLOEXEC` by default so descriptors do not silently leak across `exec`.
+//! - Every operation returns `Result(T, OsError)` and retries `EINTR` automatically.
+
+use std.core.base
+use std.core.build.{ target, info }
+use std.core.mem.{ UninitBuffer, UninitSlice }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.os.error.{ OsError, OsErrorKind }
+use std.os.fd.{ BorrowedFd, OwnedFd }
+raw :: use std.os.raw
+
+/// Read/write access mode for opening a file with [`OpenFlags`].
+AccessMode :: enum: u8 {
+    /// Open for reading only (`O_RDONLY`).
+    readOnly,
+    /// Open for writing only (`O_WRONLY`).
+    writeOnly,
+    /// Open for both reading and writing (`O_RDWR`).
+    readWrite,
+}
+
+/// Type-safe options for [`open`] and [`openAt`], with `O_CLOEXEC` enabled by default.
+OpenFlags :: struct {
+    /// Read/write access mode.
+    access: AccessMode = .readOnly,
+    /// Create the file if it does not already exist (`O_CREAT`).
+    create: bool = false,
+    /// Truncate an existing file to zero bytes on open (`O_TRUNC`).
+    truncate: bool = false,
+    /// Fail with `alreadyExists` when `create` is set and the file already exists (`O_EXCL`).
+    exclusive: bool = false,
+    /// Atomically append every write to the end of the file (`O_APPEND`).
+    append: bool = false,
+    /// Enable non-blocking I/O (`O_NONBLOCK`).
+    nonBlock: bool = false,
+    /// Synchronize file data and metadata on every write (`O_SYNC`).
+    sync: bool = false,
+    /// Fail instead of following a trailing symbolic link (`O_NOFOLLOW`).
+    noFollow: bool = false,
+    /// Fail if the path is not a directory (`O_DIRECTORY`).
+    directory: bool = false,
+    /// Close the descriptor automatically on `exec` (`O_CLOEXEC`); `true` by default.
+    closeOnExec: bool = true,
+}
+
+extend OpenFlags {
+    /// Opens an existing file for reading only (`O_RDONLY | O_CLOEXEC`).
+    @inline
+    readOnly :: fn() -> Self = OpenFlags.{}
+
+    /// Opens an existing file for writing only (`O_WRONLY | O_CLOEXEC`).
+    @inline
+    writeOnly :: fn() -> Self = OpenFlags.{ access = .writeOnly }
+
+    /// Opens an existing file for reading and writing (`O_RDWR | O_CLOEXEC`).
+    @inline
+    readWrite :: fn() -> Self = OpenFlags.{ access = .readWrite }
+
+    /// Creates or truncates a file for writing (`O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC`).
+    @inline
+    createWrite :: fn() -> Self = OpenFlags.{ access = .writeOnly, create = true, truncate = true }
+
+    /// Creates or truncates a file for reading and writing (`O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC`).
+    @inline
+    createReadWrite :: fn() -> Self = OpenFlags.{ access = .readWrite, create = true, truncate = true }
+
+    /// Atomically creates a brand-new file for writing, failing if it already exists (`O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC`).
+    @inline
+    createNew :: fn() -> Self = OpenFlags.{ access = .writeOnly, create = true, exclusive = true }
+
+    /// Creates or opens a file in append mode (`O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC`).
+    @inline
+    appendOnly :: fn() -> Self = OpenFlags.{ access = .writeOnly, create = true, append = true }
+
+    /// Enables `O_CREAT`.
+    @inline
+    withCreate :: fn(self) -> Self = OpenFlags.{ create = true, ..self }
+
+    /// Enables `O_TRUNC`.
+    @inline
+    withTruncate :: fn(self) -> Self = OpenFlags.{ truncate = true, ..self }
+
+    /// Enables `O_EXCL` (also implies `create = true`).
+    @inline
+    withExclusive :: fn(self) -> Self = OpenFlags.{ create = true, exclusive = true, ..self }
+
+    /// Enables `O_APPEND`.
+    @inline
+    withAppend :: fn(self) -> Self = OpenFlags.{ append = true, ..self }
+
+    /// Enables `O_NONBLOCK`.
+    @inline
+    withNonBlock :: fn(self) -> Self = OpenFlags.{ nonBlock = true, ..self }
+
+    /// Enables `O_SYNC`.
+    @inline
+    withSync :: fn(self) -> Self = OpenFlags.{ sync = true, ..self }
+
+    /// Enables `O_NOFOLLOW`.
+    @inline
+    withNoFollow :: fn(self) -> Self = OpenFlags.{ noFollow = true, ..self }
+
+    /// Enables `O_DIRECTORY`.
+    @inline
+    withDirectory :: fn(self) -> Self = OpenFlags.{ directory = true, ..self }
+
+    /// Explicitly opts out of `O_CLOEXEC` so child processes inherit the descriptor.
+    @inline
+    withInherit :: fn(self) -> Self = OpenFlags.{ closeOnExec = false, ..self }
+}
+
+/// Validates [`path`] (rejecting empty paths, interior NUL bytes, and paths `>= dst.len()`) and
+/// writes a NUL-terminated copy into [`dst`], returning the initialized slice including the NUL byte.
+@private(file)
+writeCStr :: fn(path: str, dst: UninitSlice(u8)) -> Result(Slice(u8), OsError) from(dst) {
+    bytes := path.asBytes()
+    n := bytes.len()
+    if n == 0 {
+        return .err(OsError.invalidPath())
+    }
+    if n >= dst.len() {
+        return .err(OsError.ofKind(.nameTooLong))
+    }
+    i := 0usize
+    while i < n {
+        if bytes[i] == 0u8 {
+            return .err(OsError.invalidPath())
+        }
+        i = i +% 1usize
+    }
+    parts := dst.initPrefixCopy(bytes)
+    tail := parts.1
+    tail.writeAt(0usize, 0u8)
+    return .ok(unsafe { dst.slice(0usize, n +% 1usize).assumeInit() })
+}
+
+using #if target().isUnix() && info().linkLibc {
+    extend OpenFlags {
+        /// Encodes these flags as a platform-native POSIX `O_*` bitmask.
+        toRawFlags :: fn(in self) -> i32 {
+            bits: i32 = match self.access {
+                .readOnly => raw.O_RDONLY,
+                .writeOnly => raw.O_WRONLY,
+                .readWrite => raw.O_RDWR,
+            }
+            if self.create { bits = bits | raw.O_CREAT }
+            if self.truncate { bits = bits | raw.O_TRUNC }
+            if self.exclusive { bits = bits | raw.O_EXCL }
+            if self.append { bits = bits | raw.O_APPEND }
+            if self.nonBlock { bits = bits | raw.O_NONBLOCK }
+            if self.sync { bits = bits | raw.O_SYNC }
+            if self.noFollow { bits = bits | raw.O_NOFOLLOW }
+            if self.directory { bits = bits | raw.O_DIRECTORY }
+            if self.closeOnExec { bits = bits | raw.O_CLOEXEC }
+            return bits
+        }
+    }
+
+    /// Opens the file at [`path`] with [`flags`] and creation permission [`mode`] (default `0o666` = `438`, masked by umask).
+    ///
+    /// Retries automatically on `EINTR` and rejects paths containing interior NUL bytes.
+    open :: fn(path: str, flags: OpenFlags = OpenFlags.readOnly(), mode: u32 = 438u32) -> Result(OwnedFd, OsError) {
+        buf := UninitBuffer(u8, 4096).new()
+        cpath := writeCStr(path, buf.asUninit())?
+        rawFlags := flags.toRawFlags()
+        while true {
+            fd := unsafe { raw.open(cpath.asPtr(), rawFlags, mode) }
+            if fd >= 0 {
+                return .ok(unsafe { OwnedFd.fromRaw(fd) })
+            }
+            err := raw.errno()
+            if err != raw.EINTR {
+                return .err(OsError.fromRaw(err))
+            }
+        }
+        return .err(OsError.ofKind(.other))
+    }
+
+    /// Opens [`path`] relative to directory descriptor [`dir`] with [`flags`] and creation permission [`mode`].
+    ///
+    /// Retries automatically on `EINTR` and rejects paths containing interior NUL bytes.
+    openAt :: fn(dir: BorrowedFd, path: str, flags: OpenFlags = OpenFlags.readOnly(), mode: u32 = 438u32) -> Result(OwnedFd, OsError) {
+        buf := UninitBuffer(u8, 4096).new()
+        cpath := writeCStr(path, buf.asUninit())?
+        rawFlags := flags.toRawFlags()
+        while true {
+            fd := unsafe { raw.openat(dir.raw(), cpath.asPtr(), rawFlags, mode) }
+            if fd >= 0 {
+                return .ok(unsafe { OwnedFd.fromRaw(fd) })
+            }
+            err := raw.errno()
+            if err != raw.EINTR {
+                return .err(OsError.fromRaw(err))
+            }
+        }
+        return .err(OsError.ofKind(.other))
+    }
+
+    /// Removes the file (or symbolic link) at [`path`] (`unlink`).
+    removeFile :: fn(path: str) -> Result((), OsError) {
+        buf := UninitBuffer(u8, 4096).new()
+        cpath := writeCStr(path, buf.asUninit())?
+        rc := unsafe { raw.unlink(cpath.asPtr()) }
+        if rc < 0 {
+            return .err(OsError.last())
+        }
+        return .ok(())
+    }
+
+    /// Renames or moves a filesystem entry from [`from`] to [`to`] (`rename`).
+    rename :: fn(from: str, to: str) -> Result((), OsError) {
+        bufA := UninitBuffer(u8, 4096).new()
+        bufB := UninitBuffer(u8, 4096).new()
+        cFrom := writeCStr(from, bufA.asUninit())?
+        cTo := writeCStr(to, bufB.asUninit())?
+        rc := unsafe { raw.rename(cFrom.asPtr(), cTo.asPtr()) }
+        if rc < 0 {
+            return .err(OsError.last())
+        }
+        return .ok(())
+    }
+
+    /// Creates a new directory at [`path`] with permission [`mode`] (default `0o777` = `511`, masked by umask).
+    createDir :: fn(path: str, mode: u32 = 511u32) -> Result((), OsError) {
+        buf := UninitBuffer(u8, 4096).new()
+        cpath := writeCStr(path, buf.asUninit())?
+        rc := unsafe { raw.mkdir(cpath.asPtr(), mode) }
+        if rc < 0 {
+            return .err(OsError.last())
+        }
+        return .ok(())
+    }
+
+    /// Removes the empty directory at [`path`] (`rmdir`).
+    removeDir :: fn(path: str) -> Result((), OsError) {
+        buf := UninitBuffer(u8, 4096).new()
+        cpath := writeCStr(path, buf.asUninit())?
+        rc := unsafe { raw.rmdir(cpath.asPtr()) }
+        if rc < 0 {
+            return .err(OsError.last())
+        }
+        return .ok(())
+    }
+
+    /// Changes the calling process's current working directory to [`path`] (`chdir`).
+    setCurrentDir :: fn(path: str) -> Result((), OsError) {
+        buf := UninitBuffer(u8, 4096).new()
+        cpath := writeCStr(path, buf.asUninit())?
+        rc := unsafe { raw.chdir(cpath.asPtr()) }
+        if rc < 0 {
+            return .err(OsError.last())
+        }
+        return .ok(())
+    }
+
+    /// Writes the current working directory path into uninitialized [`dst`] and returns the initialized path slice (excluding NUL).
+    ///
+    /// Fails with `OsErrorKind.invalidInput` if `dst` is empty, or the OS `ERANGE` error if `dst` is too small.
+    currentDir :: fn(dst: UninitSlice(u8)) -> Result(Slice(u8), OsError) {
+        if dst.len() == 0 {
+            return .err(OsError.ofKind(.invalidInput))
+        }
+        p := unsafe { raw.getcwd(dst.asPtr(), dst.len()) }
+        if p.addr() == 0u64 {
+            return .err(OsError.last())
+        }
+        i := 0usize
+        n := dst.len()
+        while i < n {
+            if unsafe { dst.asPtr().add(i).read() } == 0u8 {
+                return .ok(unsafe { dst.slice(0usize, i).assumeInit() })
+            }
+            i = i +% 1usize
+        }
+        return .ok(unsafe { dst.assumeInit() })
+    }
+}

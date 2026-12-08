@@ -1,0 +1,194 @@
+//! BSD-family (FreeBSD, OpenBSD, NetBSD, DragonFly BSD) raw `libc` ABI bindings and constants.
+
+use std.core.base
+use std.core.build.{ target }
+use std.core.ptr.{ Ptr }
+
+@private(file)
+libc :: @library("c")
+
+// MARK: BSD Syscall & Errno Stubs
+
+/// Opens NUL-terminated [`path`] with [`flags`] and creation [`mode`].
+///
+/// > [!SAFETY]
+/// > [`path`] must point to a valid NUL-terminated byte string.
+@unsafe
+@extern(libc, name = "open", cc = .c)
+open :: fn(path: Ptr(u8), flags: i32, mode: u32) -> i32
+
+/// Opens NUL-terminated [`path`] relative to directory descriptor [`dirfd`] with [`flags`] and [`mode`].
+///
+/// > [!SAFETY]
+/// > [`path`] must point to a valid NUL-terminated byte string.
+@unsafe
+@extern(libc, name = "openat", cc = .c)
+openat :: fn(dirfd: i32, path: Ptr(u8), flags: i32, mode: u32) -> i32
+
+/// Performs file descriptor control command [`cmd`] with integer argument [`arg`] on [`fd`].
+///
+/// > [!SAFETY]
+/// > [`cmd`] and [`arg`] must form a valid `fcntl` request for [`fd`].
+@unsafe
+@extern(libc, name = "fcntl", cc = .c)
+fcntl :: fn(fd: i32, cmd: i32, arg: isize) -> i32
+
+using #if target().os == .netbsd || target().os == .openbsd {
+    /// Returns a pointer to the calling thread's `errno` storage (`__errno`).
+    ///
+    /// > [!SAFETY]
+    /// > The returned pointer is thread-local and must not be shared across threads.
+    @unsafe
+    @extern(libc, name = "__errno", cc = .c)
+    errnoPtr :: fn() -> Ptr(i32)
+} else {
+    /// Returns a pointer to the calling thread's `errno` storage (`__error`).
+    ///
+    /// > [!SAFETY]
+    /// > The returned pointer is thread-local and must not be shared across threads.
+    @unsafe
+    @extern(libc, name = "__error", cc = .c)
+    errnoPtr :: fn() -> Ptr(i32)
+}
+
+/// Reads the calling thread's current POSIX `errno` value.
+@inline
+errno :: fn() -> i32 {
+    return unsafe { errnoPtr().read() }
+}
+
+/// Sets the calling thread's POSIX `errno` value to [`code`].
+@inline
+setErrno :: fn(code: i32) {
+    unsafe { errnoPtr().write(code) }
+}
+
+// MARK: Open Flags & fcntl Commands
+
+/// Special `dirfd` value indicating the current working directory (`AT_FDCWD`).
+AT_FDCWD :: -100i32
+
+/// Open for reading only (`O_RDONLY`).
+O_RDONLY :: 0x0000i32
+/// Open for writing only (`O_WRONLY`).
+O_WRONLY :: 0x0001i32
+/// Open for reading and writing (`O_RDWR`).
+O_RDWR :: 0x0002i32
+/// Non-blocking I/O (`O_NONBLOCK`).
+O_NONBLOCK :: 0x0004i32
+/// Append on each write (`O_APPEND`).
+O_APPEND :: 0x0008i32
+/// Synchronized I/O file integrity (`O_SYNC`).
+O_SYNC :: 0x0080i32
+/// Do not follow symbolic links (`O_NOFOLLOW`).
+O_NOFOLLOW :: 0x0100i32
+/// Create file if it does not exist (`O_CREAT`).
+O_CREAT :: 0x0200i32
+/// Truncate existing file to zero length (`O_TRUNC`).
+O_TRUNC :: 0x0400i32
+/// Fail if `O_CREAT` and the file already exists (`O_EXCL`).
+O_EXCL :: 0x0800i32
+/// Do not assign controlling terminal (`O_NOCTTY`).
+O_NOCTTY :: 0x8000i32
+/// Fail if path is not a directory (`O_DIRECTORY`).
+O_DIRECTORY :: 0x2_0000i32
+/// Close descriptor automatically on `exec` (`O_CLOEXEC`).
+O_CLOEXEC :: 0x10_0000i32
+/// Synchronized I/O data integrity (`O_DSYNC`).
+O_DSYNC :: 0x0080i32
+
+/// Duplicate file descriptor (`F_DUPFD`).
+F_DUPFD :: 0i32
+/// Get file descriptor flags (`F_GETFD`).
+F_GETFD :: 1i32
+/// Set file descriptor flags (`F_SETFD`).
+F_SETFD :: 2i32
+/// Get file status flags (`F_GETFL`).
+F_GETFL :: 3i32
+/// Set file status flags (`F_SETFL`).
+F_SETFL :: 4i32
+/// Duplicate file descriptor with `FD_CLOEXEC` set atomically (`F_DUPFD_CLOEXEC`).
+F_DUPFD_CLOEXEC :: 17i32
+/// Close-on-exec descriptor flag (`FD_CLOEXEC`).
+FD_CLOEXEC :: 1i32
+
+// MARK: Errno Constants
+
+/// Operation not permitted (`EPERM`).
+EPERM :: 1i32
+/// No such file or directory (`ENOENT`).
+ENOENT :: 2i32
+/// No such process (`ESRCH`).
+ESRCH :: 3i32
+/// Interrupted system call (`EINTR`).
+EINTR :: 4i32
+/// Input/output error (`EIO`).
+EIO :: 5i32
+/// Device not configured (`ENXIO`).
+ENXIO :: 6i32
+/// Bad file descriptor (`EBADF`).
+EBADF :: 9i32
+/// Resource deadlock avoided (`EDEADLK`).
+EDEADLK :: 11i32
+/// Cannot allocate memory (`ENOMEM`).
+ENOMEM :: 12i32
+/// Permission denied (`EACCES`).
+EACCES :: 13i32
+/// Bad address (`EFAULT`).
+EFAULT :: 14i32
+/// Resource busy (`EBUSY`).
+EBUSY :: 16i32
+/// File exists (`EEXIST`).
+EEXIST :: 17i32
+/// Cross-device link (`EXDEV`).
+EXDEV :: 18i32
+/// Operation not supported by device (`ENODEV`).
+ENODEV :: 19i32
+/// Not a directory (`ENOTDIR`).
+ENOTDIR :: 20i32
+/// Is a directory (`EISDIR`).
+EISDIR :: 21i32
+/// Invalid argument (`EINVAL`).
+EINVAL :: 22i32
+/// Too many open files in system (`ENFILE`).
+ENFILE :: 23i32
+/// Too many open files (`EMFILE`).
+EMFILE :: 24i32
+/// Inappropriate ioctl for device (`ENOTTY`).
+ENOTTY :: 25i32
+/// File too large (`EFBIG`).
+EFBIG :: 27i32
+/// No space left on device (`ENOSPC`).
+ENOSPC :: 28i32
+/// Illegal seek (`ESPIPE`).
+ESPIPE :: 29i32
+/// Read-only file system (`EROFS`).
+EROFS :: 30i32
+/// Too many links (`EMLINK`).
+EMLINK :: 31i32
+/// Broken pipe (`EPIPE`).
+EPIPE :: 32i32
+/// Result too large (`ERANGE`).
+ERANGE :: 34i32
+/// Resource temporarily unavailable (`EAGAIN`).
+EAGAIN :: 35i32
+/// Operation would block (`EWOULDBLOCK`).
+EWOULDBLOCK :: 35i32
+/// Operation not supported (`EOPNOTSUPP`).
+EOPNOTSUPP :: 45i32
+/// Connection reset by peer (`ECONNRESET`).
+ECONNRESET :: 54i32
+/// Operation timed out (`ETIMEDOUT`).
+ETIMEDOUT :: 60i32
+/// Connection refused (`ECONNREFUSED`).
+ECONNREFUSED :: 61i32
+/// Too many levels of symbolic links (`ELOOP`).
+ELOOP :: 62i32
+/// File name too long (`ENAMETOOLONG`).
+ENAMETOOLONG :: 63i32
+/// Directory not empty (`ENOTEMPTY`).
+ENOTEMPTY :: 66i32
+/// Function not implemented (`ENOSYS`).
+ENOSYS :: 78i32
+/// Operation canceled (`ECANCELED`).
+ECANCELED :: 85i32

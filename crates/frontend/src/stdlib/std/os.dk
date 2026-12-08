@@ -1,0 +1,13 @@
+//! Safe, ownership-tracked operating system primitives for Dark.
+//!
+//! `std.os` reimagines POSIX/Win32 system interfaces for Dark:
+//! - Structured `Result(T, OsError)` errors instead of ambient thread-local `errno` (`std.os.error`).
+//! - Linear `@drop(.explicit)` `OwnedFd` handles and non-owning `BorrowedFd` views instead of raw integer fds (`std.os.fd`).
+//! - Slice-based I/O (`read`, `write`, `writeAll`, `writev`, `pread`, `pwrite`) with automatic `EINTR` retry and zero raw `Ptr` exposure.
+//! - `O_CLOEXEC` / `FD_CLOEXEC` enabled by default and interior-NUL path validation (`std.os.fs`).
+//!
+//! For direct `@unsafe` access to host C/Win32 ABI bindings, import `std.os.raw` explicitly.
+
+use.export std.os.error
+use.export std.os.fd
+use.export std.os.fs

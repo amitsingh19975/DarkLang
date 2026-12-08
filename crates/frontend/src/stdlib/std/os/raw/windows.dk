@@ -1,0 +1,101 @@
+//! Microsoft Windows raw `kernel32` ABI bindings and constants.
+
+use std.core.base
+use std.core.ptr.{ Ptr }
+
+@private(file)
+kernel32 :: @library("kernel32")
+
+// MARK: Standard Handle Constants
+
+/// Standard input handle selector (`STD_INPUT_HANDLE`, `(DWORD)-10`).
+STD_INPUT_HANDLE :: 0xFFFF_FFF6u32
+
+/// Standard output handle selector (`STD_OUTPUT_HANDLE`, `(DWORD)-11`).
+STD_OUTPUT_HANDLE :: 0xFFFF_FFF5u32
+
+/// Standard error handle selector (`STD_ERROR_HANDLE`, `(DWORD)-12`).
+STD_ERROR_HANDLE :: 0xFFFF_FFF4u32
+
+/// Character device file type returned by [`GetFileType`] (`FILE_TYPE_CHAR`).
+FILE_TYPE_CHAR :: 2u32
+
+// MARK: Core Win32 Handle & I/O Calls
+
+/// Retrieves a standard device handle (`STD_INPUT_HANDLE`, `STD_OUTPUT_HANDLE`, or `STD_ERROR_HANDLE`).
+///
+/// > [!SAFETY]
+/// > The returned handle is owned by the process and must not be closed unless replaced.
+@unsafe
+@extern(kernel32, name = "GetStdHandle", cc = .c)
+GetStdHandle :: fn(nStdHandle: u32) -> Ptr(u8)
+
+/// Reads up to [`nNumberOfBytesToRead`] bytes from [`hFile`] into [`lpBuffer`].
+///
+/// Returns non-zero on success, or `0` on failure (check [`GetLastError`]).
+///
+/// > [!SAFETY]
+/// > [`lpBuffer`] must be valid for writes of [`nNumberOfBytesToRead`] bytes, and [`lpNumberOfBytesRead`]
+/// > must be valid for writing a `u32` (or null only when [`lpOverlapped`] is non-null).
+@unsafe
+@extern(kernel32, name = "ReadFile", cc = .c)
+ReadFile :: fn(
+    hFile: Ptr(u8),
+    lpBuffer: Ptr(u8),
+    nNumberOfBytesToRead: u32,
+    lpNumberOfBytesRead: Ptr(u32),
+    lpOverlapped: Ptr(u8),
+) -> i32
+
+/// Writes up to [`nNumberOfBytesToWrite`] bytes from [`lpBuffer`] to [`hFile`].
+///
+/// Returns non-zero on success, or `0` on failure (check [`GetLastError`]).
+///
+/// > [!SAFETY]
+/// > [`lpBuffer`] must be valid for reads of [`nNumberOfBytesToWrite`] bytes, and [`lpNumberOfBytesWritten`]
+/// > must be valid for writing a `u32` (or null only when [`lpOverlapped`] is non-null).
+@unsafe
+@extern(kernel32, name = "WriteFile", cc = .c)
+WriteFile :: fn(
+    hFile: Ptr(u8),
+    lpBuffer: Ptr(u8),
+    nNumberOfBytesToWrite: u32,
+    lpNumberOfBytesWritten: Ptr(u32),
+    lpOverlapped: Ptr(u8),
+) -> i32
+
+/// Closes an open Win32 kernel object handle [`hObject`].
+///
+/// Returns non-zero on success, or `0` on failure.
+///
+/// > [!SAFETY]
+/// > [`hObject`] must be a valid owned handle and must not be used or closed again afterwards.
+@unsafe
+@extern(kernel32, name = "CloseHandle", cc = .c)
+CloseHandle :: fn(hObject: Ptr(u8)) -> i32
+
+/// Flushes cached buffers of [`hFile`] to the underlying storage device.
+///
+/// Returns non-zero on success, or `0` on failure.
+///
+/// > [!SAFETY]
+/// > [`hFile`] must be a valid open file handle.
+@unsafe
+@extern(kernel32, name = "FlushFileBuffers", cc = .c)
+FlushFileBuffers :: fn(hFile: Ptr(u8)) -> i32
+
+/// Retrieves the file type of [`hFile`] (for example [`FILE_TYPE_CHAR`] for consoles).
+///
+/// > [!SAFETY]
+/// > [`hFile`] must be a valid open handle.
+@unsafe
+@extern(kernel32, name = "GetFileType", cc = .c)
+GetFileType :: fn(hFile: Ptr(u8)) -> u32
+
+/// Returns the calling thread's last Win32 error code (`GetLastError`).
+///
+/// > [!SAFETY]
+/// > Only meaningful immediately after a failing Win32 API call on the same thread.
+@unsafe
+@extern(kernel32, name = "GetLastError", cc = .c)
+GetLastError :: fn() -> u32

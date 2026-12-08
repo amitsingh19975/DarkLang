@@ -346,7 +346,10 @@ pub fn visible_modules(sources: &Sources, from: FileId) -> SmallVec<[FileId; 16]
     let mut out = SmallVec::new();
     let mut complete = true;
     out.push(from);
-    if let Some(scope) = sf.scope.get() {
+    if let Some(scope) = sf.lookup_scope() {
+        if !scope.is_final() {
+            complete = false;
+        }
         for &g in scope.globs() {
             expand_reexports_tracked(sources, g, from, &mut out, &mut complete);
         }
@@ -380,7 +383,7 @@ pub fn visible_ident_resolvers(
     entities: &Entities,
     from: FileId,
 ) -> Result<SmallVec<[EntityId; 8]>, FileId> {
-    let Some(scope) = sources.get(from).scope.get() else {
+    let Some(scope) = sources.get(from).lookup_scope() else {
         return Err(from);
     };
     let mut out: SmallVec<[EntityId; 8]> = SmallVec::new();
@@ -439,7 +442,7 @@ pub fn visible_ident_resolvers(
             out.push(e);
         }
     }
-    push_item_imports(scope, &mut out)?;
+    push_item_imports(&scope, &mut out)?;
     for &module in scope.globs() {
         push_module_tree(module, &mut out)?;
     }
@@ -482,7 +485,7 @@ fn is_affix(entities: &Entities, e: EntityId) -> bool {
 /// Every declaration of `name` `from` sees: its own and each imported module's together, not the nearest hiding the rest.
 /// What an operator's (or suffix/prefix's) overloads are: a file that adds a `+` for its type keeps the library's `+` for integers.
 pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: FileId, name: IdentifierId) -> Lookup {
-    let Some(scope) = sources.get(from).scope.get() else {
+    let Some(scope) = sources.get(from).lookup_scope() else {
         return Lookup::Wait(from);
     };
     let mut found: SmallVec<[EntityId; 4]> = SmallVec::new();
@@ -653,7 +656,7 @@ fn lookup_inner(
     name: IdentifierId,
     want_suggestion: bool,
 ) -> Lookup {
-    let Some(scope) = sources.get(from).scope.get() else {
+    let Some(scope) = sources.get(from).lookup_scope() else {
         return Lookup::Wait(from);
     };
     let own = scope.get(name);

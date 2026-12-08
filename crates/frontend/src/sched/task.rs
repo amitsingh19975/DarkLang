@@ -12,9 +12,10 @@ use smallvec::SmallVec;
 use crate::check::report::report_checked;
 use crate::check::side::Side;
 use crate::check::{Checker, Walk};
-use crate::comptime::fold::{Folder, Stop};
+use crate::comptime::fold::{Env, Folder, Located, Problem, Stop};
+use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId};
-use crate::names::declare::{self, ImportCheck};
+use crate::names::declare::{self, Declared, ImportCheck};
 use crate::names::scope::{Offered, offered};
 use crate::report::{did_you_mean, report_fold_problems};
 use crate::sched::{Cx, Need, Step};
@@ -232,25 +233,200 @@ impl ParseTask {
     }
 }
 
+/// Internal phase of `DeclareTask` (kept behind a single `Option<Box<_>>` so `AnyTask` stays `<= 24` bytes).
+pub(crate) enum DeclarePhase {
+    /// Expanding top-level `using #if` item blocks before finalizing the file's scope and advancing `FileStage::Declared`.
+    CtIfs(Declared),
+    /// File is `Declared`; waiting on imported modules to check explicit item imports and reach `FileStage::Imported`.
+    Checks(Vec<ImportCheck>),
+}
+
 /// Declares one parsed file (frontend-arch.md section 9): an entity per top-level declaration, the file's scope, and its
-/// `use` paths resolved to modules. That needs nothing from other files, so the file and its entities reach `Declared`
-/// at once. Then each item import (`use m.{x}`, `x :: use m.y`) is checked against its module, which waits for that
-/// module's `Declared` (never its `Imported`, so modules that import from each other don't wait in a cycle), and the
-/// file reaches `Imported`.
+/// `use` paths resolved to modules. When the file has no top-level `using #if` blocks, that needs nothing from other
+/// files, so the file and its entities reach `Declared` at once. When it has top-level `using #if` blocks, their
+/// compile-time conditions are folded first (waiting on any imported compile-time definitions as needed), their chosen
+/// branches' items are declared into the file's scope, and only then does the file reach `Declared`.
+/// Finally, each item import (`use m.{x}`, `x :: use m.y`) is checked against its module to reach `Imported`.
 pub struct DeclareTask {
     pub file: FileId,
-    /// The item imports to check, once declared (boxed to keep `AnyTask` compact).
-    pub(crate) checks: Option<Box<Vec<ImportCheck>>>,
+    /// Current post-Phase-1 state (boxed to keep `AnyTask` compact).
+    pub(crate) state: Option<Box<DeclarePhase>>,
+}
+
+enum CtIfEval {
+    Wait(Key),
+    Chosen(Option<crate::syntax::NodeId>, Vec<Located>),
+}
+
+fn eval_ct_if_branch(
+    s: &Session,
+    stages: &crate::units::Stages,
+    file: FileId,
+    ct_if: crate::syntax::NodeId,
+) -> CtIfEval {
+    let mut folder = Folder::new(s, stages);
+    let env = Env::new(file);
+    let tree = s.sources.tree(file);
+    let captures: SmallVec<[crate::syntax::NodeId; 4]> = tree.nodes(ct_if).collect();
+    if captures.len() < 4 {
+        return CtIfEval::Chosen(None, folder.problems);
+    }
+    match folder.fold(&env, captures[0]) {
+        Ok(CtValue::Bool(true)) => return CtIfEval::Chosen(Some(captures[1]), folder.problems),
+        Ok(CtValue::Bool(false)) => {}
+        Ok(_) => {
+            folder.problems.push(Located {
+                file,
+                at: tree.span(captures[0]).start_index(),
+                node: Some(captures[0]),
+                problem: Problem::NeedsVm,
+            });
+            return CtIfEval::Chosen(None, folder.problems);
+        }
+        Err(Stop::Wait(k)) => return CtIfEval::Wait(k),
+        Err(Stop::Failed | Stop::Generic) => return CtIfEval::Chosen(None, folder.problems),
+    }
+    let elifs: SmallVec<[crate::syntax::NodeId; 4]> = tree.nodes(captures[2]).collect();
+    for arm in elifs {
+        let parts: SmallVec<[crate::syntax::NodeId; 2]> = tree.nodes(arm).collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        match folder.fold(&env, parts[0]) {
+            Ok(CtValue::Bool(true)) => return CtIfEval::Chosen(Some(parts[1]), folder.problems),
+            Ok(CtValue::Bool(false)) => {}
+            Ok(_) => {
+                folder.problems.push(Located {
+                    file,
+                    at: tree.span(parts[0]).start_index(),
+                    node: Some(parts[0]),
+                    problem: Problem::NeedsVm,
+                });
+                return CtIfEval::Chosen(None, folder.problems);
+            }
+            Err(Stop::Wait(k)) => return CtIfEval::Wait(k),
+            Err(Stop::Failed | Stop::Generic) => return CtIfEval::Chosen(None, folder.problems),
+        }
+    }
+    if tree.kind(captures[3]) != NodeKind::None {
+        CtIfEval::Chosen(Some(captures[3]), folder.problems)
+    } else {
+        CtIfEval::Chosen(None, folder.problems)
+    }
 }
 
 impl DeclareTask {
     pub fn new(file: FileId) -> Self {
-        DeclareTask { file, checks: None }
+        DeclareTask { file, state: None }
+    }
+
+    #[inline]
+    pub(crate) fn has_pending_ct_ifs(&self) -> bool {
+        matches!(self.state.as_deref(), Some(DeclarePhase::CtIfs(_)))
+    }
+
+    #[inline]
+    pub(crate) fn checks_slice(&self) -> Option<&[ImportCheck]> {
+        match self.state.as_deref() {
+            Some(DeclarePhase::Checks(checks)) => Some(checks.as_slice()),
+            _ => None,
+        }
+    }
+
+    /// Commits a finalized `Declared` (with no remaining `using #if` blocks) into `s`, advancing `FileStage::Declared`.
+    pub(crate) fn finalize_declared(&mut self, s: &mut Session, cx: &mut Cx<'_>, declared: Declared) {
+        s.sources.get(self.file).set_staging_scope(None);
+        if declared.scope.has_explicit_drop() {
+            s.has_any_explicit_drop
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if s.sources.get(self.file).scope.set(declared.scope).is_err() {
+            unreachable!("{} declared twice", self.file);
+        }
+        // `@compiler` counts in the trusted packages only (the compiler tree, section 14); the first one wins
+        if s.workspace.trusted.contains(&s.sources.get(self.file).package) {
+            for (path, id) in declared.bindings {
+                s.register_binding(path, id);
+            }
+        }
+        cx.advance(cx.stages().key(UnitId::File(self.file), FileStage::Declared));
+        self.state = Some(Box::new(DeclarePhase::Checks(declared.checks)));
+    }
+
+    /// Expands pending top-level `using #if` item blocks; returns `Some(Step::Wait(..))` if a condition needs another
+    /// unit, or `None` once all `using #if` blocks are expanded and `FileStage::Declared` has been advanced.
+    pub(crate) fn step_ct_ifs(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Option<Step> {
+        loop {
+            let next_ct_if = match self.state.as_deref() {
+                Some(DeclarePhase::CtIfs(d)) => d.pending.as_ref().and_then(|p| p.queue.front().copied()),
+                _ => return None,
+            };
+            let Some(ct_if) = next_ct_if else {
+                let Some(box_state) = self.state.take() else { return None };
+                let DeclarePhase::CtIfs(declared) = *box_state else { unreachable!() };
+                self.finalize_declared(s, cx, declared);
+                return None;
+            };
+            match eval_ct_if_branch(s, cx.stages(), self.file, ct_if) {
+                CtIfEval::Wait(key) => {
+                    match cx.need(key) {
+                        Need::Ready => continue,
+                        Need::Wait => return Some(Step::wait(key)),
+                        Need::Failed => {
+                            if let Some(DeclarePhase::CtIfs(d)) = self.state.as_deref_mut()
+                                && let Some(p) = d.pending.as_mut()
+                            {
+                                p.queue.pop_front();
+                            }
+                            continue;
+                        }
+                    }
+                }
+                CtIfEval::Chosen(branch, problems) => {
+                    if !problems.is_empty() {
+                        report_fold_problems(s, problems);
+                    }
+                    let Some(DeclarePhase::CtIfs(declared)) = self.state.as_deref_mut() else {
+                        unreachable!();
+                    };
+                    if let Some(p) = declared.pending.as_mut() {
+                        p.queue.pop_front();
+                    }
+                    if let Some(branch_node) = branch {
+                        let mut made = Vec::new();
+                        let file_pkg = s.sources.get(self.file).package;
+                        let stages = cx.stages();
+                        declare::declare_branch_items(
+                            &s.sources,
+                            &s.common,
+                            self.file,
+                            branch_node,
+                            declared,
+                            s.consumer.clone(),
+                            s.codes.clone(),
+                            |entity| {
+                                let id = stages.add_entity();
+                                s.entities.push(id, entity);
+                                made.push(id);
+                                id
+                            },
+                            &mut |spec| s.resolve_c_import(stages, file_pkg, spec),
+                        );
+                        for id in made {
+                            cx.advance(cx.stages().key(UnitId::Entity(id), EntityStage::Declared));
+                        }
+                        s.sources
+                            .get(self.file)
+                            .set_staging_scope(Some(Arc::new(declared.scope.clone())));
+                    }
+                }
+            }
+        }
     }
 
     fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
         let unit = UnitId::File(self.file);
-        if self.checks.is_none() {
+        if self.state.is_none() {
             let parsed = cx.stages().key(unit, FileStage::Parsed);
             match cx.need(parsed) {
                 Need::Ready => {}
@@ -274,28 +450,26 @@ impl DeclareTask {
                 },
                 &mut |spec| s.resolve_c_import(stages, file_pkg, spec),
             );
-            if declared.scope.has_explicit_drop() {
-                s.has_any_explicit_drop
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            if s.sources.get(self.file).scope.set(declared.scope).is_err() {
-                unreachable!("{} declared twice", self.file);
-            }
-            // `@compiler` counts in the trusted packages only (the compiler tree, section 14); the first one wins
-            if s.workspace.trusted.contains(&s.sources.get(self.file).package) {
-                for (path, id) in declared.bindings {
-                    s.register_binding(path, id);
-                }
-            }
-            let checks = declared.checks;
             for id in made {
                 cx.advance(cx.stages().key(UnitId::Entity(id), EntityStage::Declared));
             }
-            cx.advance(cx.stages().key(unit, FileStage::Declared));
-            self.checks = Some(Box::new(checks));
+            if declared.pending.is_some() {
+                s.sources
+                    .get(self.file)
+                    .set_staging_scope(Some(Arc::new(declared.scope.clone())));
+                self.state = Some(Box::new(DeclarePhase::CtIfs(declared)));
+            } else {
+                self.finalize_declared(s, cx, declared);
+            }
         }
 
-        let checks = self.checks.as_deref().expect("declared");
+        if self.has_pending_ct_ifs()
+            && let Some(step) = self.step_ct_ifs(s, cx)
+        {
+            return step;
+        }
+
+        let checks = self.checks_slice().expect("declared");
         let mut wait: SmallVec<[Key; 4]> = SmallVec::new();
         let mut queue: SmallVec<[FileId; 16]> = SmallVec::new();
         let mut seen: SmallVec<[FileId; 16]> = SmallVec::new();
@@ -379,7 +553,7 @@ impl DeclareTask {
     }
 
     pub(crate) fn check_imports_into(&self, s: &Session, consumer: &Arc<dyn dark_lang_diagnostics::consumer::Consumer>) {
-        let checks = self.checks.as_deref().map(Vec::as_slice).unwrap_or_default();
+        let checks = self.checks_slice().unwrap_or_default();
         if checks.is_empty() {
             return;
         }

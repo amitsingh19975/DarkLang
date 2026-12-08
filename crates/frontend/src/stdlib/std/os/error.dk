@@ -1,0 +1,248 @@
+//! Structured, portable operating system error values ([`OsErrorKind`] and [`OsError`]).
+//!
+//! Unlike C's ambient thread-local `errno`, every fallible function in `std.os` captures the
+//! OS error code immediately at the syscall boundary and returns `Result(T, OsError)`.
+//! [`OsError`] conforms to `std.core.error.Error` (and therefore `Display`) with zero allocation.
+
+use std.core.base
+use std.core.build.{ target, info }
+use std.core.cmp.{ PartialEq, Eq }
+use std.core.dyn.{ Dyn }
+use std.core.error.{ Error }
+use std.core.fmt.{ Writer }
+use std.core.slice.{ Slice }
+raw :: use std.os.raw
+
+/// Portable category for an operating system error returned by `std.os`.
+OsErrorKind :: enum: u8 {
+    /// Target file, directory, or path component does not exist (`ENOENT`).
+    notFound,
+    /// Caller lacks permission for the requested operation (`EACCES`, `EPERM`).
+    permissionDenied,
+    /// Target file or directory already exists (`EEXIST`).
+    alreadyExists,
+    /// Non-blocking operation would block (`EAGAIN`, `EWOULDBLOCK`).
+    wouldBlock,
+    /// Invalid argument, malformed path (e.g. interior NUL byte), or out-of-range value (`EINVAL`).
+    invalidInput,
+    /// Invalid or already-closed file descriptor / handle (`EBADF`).
+    invalidFd,
+    /// Write to a pipe or socket with no reader (`EPIPE`).
+    brokenPipe,
+    /// Operation was interrupted by a signal (`EINTR`).
+    interrupted,
+    /// Expected a non-directory, but found a directory (`EISDIR`).
+    isDirectory,
+    /// A path component is not a directory (`ENOTDIR`).
+    notDirectory,
+    /// Directory is not empty (`ENOTEMPTY`).
+    directoryNotEmpty,
+    /// Process or system open-file limit reached (`EMFILE`, `ENFILE`).
+    tooManyOpenFiles,
+    /// No space left on device (`ENOSPC`).
+    noSpace,
+    /// Attempted write on a read-only filesystem (`EROFS`).
+    readOnlyFilesystem,
+    /// Path or filename exceeds OS limits (`ENAMETOOLONG`).
+    nameTooLong,
+    /// File descriptor does not support seeking (`ESPIPE`, e.g. pipe or FIFO).
+    notSeekable,
+    /// Cross-device link or rename (`EXDEV`).
+    crossDevice,
+    /// Resource or device is currently busy (`EBUSY`).
+    busy,
+    /// Out of kernel or process memory (`ENOMEM`).
+    outOfMemory,
+    /// Operation is not supported on this platform or object (`ENOSYS`, `EOPNOTSUPP`, `ENOTTY`).
+    unsupported,
+    /// Operation timed out (`ETIMEDOUT`).
+    timedOut,
+    /// Connection reset by peer (`ECONNRESET`).
+    connectionReset,
+    /// Connection refused (`ECONNREFUSED`).
+    connectionRefused,
+    /// Low-level hardware or filesystem I/O error (`EIO`).
+    io,
+    /// Any platform-specific error code not mapped to a dedicated category.
+    other,
+}
+
+extend OsErrorKind {
+    /// Returns a static human-readable message describing this error kind.
+    description :: fn(in self) -> str = match self {
+        .notFound => "entity not found",
+        .permissionDenied => "permission denied",
+        .alreadyExists => "entity already exists",
+        .wouldBlock => "operation would block",
+        .invalidInput => "invalid input",
+        .invalidFd => "bad file descriptor",
+        .brokenPipe => "broken pipe",
+        .interrupted => "operation interrupted",
+        .isDirectory => "is a directory",
+        .notDirectory => "not a directory",
+        .directoryNotEmpty => "directory not empty",
+        .tooManyOpenFiles => "too many open files",
+        .noSpace => "no space left on device",
+        .readOnlyFilesystem => "read-only filesystem",
+        .nameTooLong => "file name too long",
+        .notSeekable => "descriptor is not seekable",
+        .crossDevice => "cross-device link",
+        .busy => "resource busy",
+        .outOfMemory => "out of memory",
+        .unsupported => "operation not supported",
+        .timedOut => "operation timed out",
+        .connectionReset => "connection reset",
+        .connectionRefused => "connection refused",
+        .io => "I/O error",
+        .other => "operating system error",
+    }
+}
+
+/// An operating system error pairing a portable [`OsErrorKind`] with the raw platform error code.
+OsError :: struct {
+    @private(file)
+    kindVal: OsErrorKind,
+    @private(file)
+    rawVal: i32,
+}
+
+extend OsError: PartialEq, Eq {
+    /// Returns `true` when both errors have the same kind and raw OS error code.
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = self.kindVal == other.kindVal && self.rawVal == other.rawVal
+}
+
+@private(file)
+writeDecimalI32 :: fn(w: inout Dyn(Writer), value: i32) {
+    if value == 0 {
+        w.write("0".asBytes())
+        return
+    }
+    n: i64 = value.to(i64)
+    if n < 0 {
+        w.write("-".asBytes())
+        n = 0i64 - n
+    }
+    buf: [12]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    sl: Slice(u8) = buf
+    pos := 12usize
+    while n > 0 {
+        pos = pos -% 1
+        sl[pos] = 48u8 +% (n % 10i64).to(u8, .wrap)
+        n = n / 10i64
+    }
+    w.write(unsafe { sl.sliceUnchecked(pos, 12) })
+}
+
+extend OsError: Error {
+    /// Streams a human-readable error message (including the raw OS error code when present) into [`w`].
+    writeError :: fn(in self, w: inout Dyn(Writer)) {
+        w.write(self.kindVal.description().asBytes())
+        if self.rawVal != 0 {
+            w.write(" (os error ".asBytes())
+            writeDecimalI32(inout w, self.rawVal)
+            w.write(")".asBytes())
+        }
+    }
+}
+
+extend OsError {
+    /// Returns the portable [`OsErrorKind`] category of this error.
+    @inline
+    kind :: fn(in self) -> OsErrorKind = self.kindVal
+
+    /// Returns the raw platform error code (`errno` on Unix, `GetLastError` on Windows), or `0` for synthetic errors.
+    @inline
+    rawCode :: fn(in self) -> i32 = self.rawVal
+
+    /// Returns `true` if the operation may succeed if retried (`wouldBlock` or `interrupted`).
+    @inline
+    isRetryable :: fn(in self) -> bool = self.kindVal == .wouldBlock || self.kindVal == .interrupted
+
+    /// Constructs a synthetic [`OsError`] with [`kind`] and raw code `0` (for pre-syscall validation errors).
+    @inline
+    ofKind :: fn(kind: OsErrorKind) -> Self = OsError.{ kindVal = kind, rawVal = 0i32 }
+
+    /// Constructs an [`OsError`] representing an invalid path (for example containing an interior NUL byte).
+    @inline
+    invalidPath :: fn() -> Self = OsError.{ kindVal = .invalidInput, rawVal = 0i32 }
+}
+
+using #if target().isUnix() && info().linkLibc {
+    @private(file)
+    classifyErrno :: fn(code: i32) -> OsErrorKind {
+        if code == raw.ENOENT { return .notFound }
+        if code == raw.EACCES || code == raw.EPERM { return .permissionDenied }
+        if code == raw.EEXIST { return .alreadyExists }
+        if code == raw.EAGAIN || code == raw.EWOULDBLOCK { return .wouldBlock }
+        if code == raw.EINVAL { return .invalidInput }
+        if code == raw.EBADF { return .invalidFd }
+        if code == raw.EPIPE { return .brokenPipe }
+        if code == raw.EINTR { return .interrupted }
+        if code == raw.EISDIR { return .isDirectory }
+        if code == raw.ENOTDIR { return .notDirectory }
+        if code == raw.ENOTEMPTY { return .directoryNotEmpty }
+        if code == raw.EMFILE || code == raw.ENFILE { return .tooManyOpenFiles }
+        if code == raw.ENOSPC { return .noSpace }
+        if code == raw.EROFS { return .readOnlyFilesystem }
+        if code == raw.ENAMETOOLONG { return .nameTooLong }
+        if code == raw.ESPIPE { return .notSeekable }
+        if code == raw.EXDEV { return .crossDevice }
+        if code == raw.EBUSY { return .busy }
+        if code == raw.ENOMEM { return .outOfMemory }
+        if code == raw.ENOSYS || code == raw.EOPNOTSUPP || code == raw.ENOTTY { return .unsupported }
+        if code == raw.ETIMEDOUT { return .timedOut }
+        if code == raw.ECONNRESET { return .connectionReset }
+        if code == raw.ECONNREFUSED { return .connectionRefused }
+        if code == raw.EIO { return .io }
+        return .other
+    }
+
+    extend OsError {
+        /// Wraps a raw POSIX `errno` value [`code`] into a structured [`OsError`].
+        @inline
+        fromRaw :: fn(code: i32) -> Self {
+            k := classifyErrno(code)
+            return OsError.{
+                kindVal = k,
+                rawVal = code,
+            }
+        }
+
+        /// Captures the calling thread's current POSIX `errno` as an [`OsError`].
+        @inline
+        last :: fn() -> Self = Self.fromRaw(raw.errno())
+    }
+} else #if target().isWindows() {
+    @private(file)
+    classifyWin32 :: fn(code: u32) -> OsErrorKind {
+        if code == 2u32 || code == 3u32 { return .notFound }
+        if code == 5u32 { return .permissionDenied }
+        if code == 6u32 { return .invalidFd }
+        if code == 8u32 || code == 14u32 { return .outOfMemory }
+        if code == 17u32 { return .crossDevice }
+        if code == 19u32 { return .readOnlyFilesystem }
+        if code == 32u32 || code == 33u32 { return .busy }
+        if code == 80u32 || code == 183u32 { return .alreadyExists }
+        if code == 87u32 { return .invalidInput }
+        if code == 109u32 || code == 232u32 { return .brokenPipe }
+        if code == 112u32 { return .noSpace }
+        if code == 145u32 { return .directoryNotEmpty }
+        if code == 206u32 { return .nameTooLong }
+        if code == 267u32 { return .notDirectory }
+        return .other
+    }
+
+    extend OsError {
+        /// Wraps a raw Win32 error code [`code`] into a structured [`OsError`].
+        @inline
+        fromRaw :: fn(code: i32) -> Self = OsError.{
+            kindVal = classifyWin32(code.to(u32, .wrap)),
+            rawVal = code,
+        }
+
+        /// Captures the calling thread's last Win32 error (`GetLastError`) as an [`OsError`].
+        @inline
+        last :: fn() -> Self = Self.fromRaw((unsafe { raw.GetLastError() }).to(i32, .wrap))
+    }
+}

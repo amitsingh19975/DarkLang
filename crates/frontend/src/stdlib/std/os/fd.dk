@@ -1,0 +1,596 @@
+//! Safe, ownership-tracked OS file descriptors ([`BorrowedFd`], [`OwnedFd`], [`AsFd`], [`SeekFrom`], and [`pipe`]).
+//!
+//! `std.os.fd` eliminates classic C file-descriptor footguns:
+//! - [`OwnedFd`] uses linear `@drop(.explicit)` ownership, so descriptors cannot be forgotten or double-closed.
+//! - [`BorrowedFd`] represents a non-owning descriptor handle (`stdin`, `stdout`, `stderr`, or borrowed from an [`OwnedFd`]).
+//! - All safe I/O operations take `Slice(u8)` instead of raw pointers, retry `EINTR` automatically, and return `Result(T, OsError)` instead of relying on ambient `errno`.
+//! - New descriptors created by [`pipe`] and [`BorrowedFd.dup`] enable close-on-exec (`FD_CLOEXEC`) by default.
+
+use std.core.base
+use std.core.build.{ target, info }
+use std.core.mem.{ UninitBuffer, UninitSlice }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+use std.core.view.{ View }
+use std.os.error.{ OsError, OsErrorKind }
+raw :: use std.os.raw
+
+using #if target().isUnix() && info().linkLibc {
+    /// Platform-native raw file descriptor type (`i32` on Unix).
+    RawFd :: i32
+} else #if target().isWindows() {
+    /// Platform-native raw OS handle type (`Ptr(u8)` / `HANDLE` on Windows).
+    RawFd :: Ptr(u8)
+}
+
+/// Origin and byte offset for [`BorrowedFd.seek`] and [`OwnedFd.seek`].
+SeekFrom :: enum {
+    /// Absolute byte offset from the beginning of the file (`SEEK_SET`).
+    start(u64),
+    /// Signed byte offset relative to the current file position (`SEEK_CUR`).
+    current(i64),
+    /// Signed byte offset relative to the end of the file (`SEEK_END`).
+    end(i64),
+}
+
+/// Trait for types that can lend a non-owning [`BorrowedFd`].
+AsFd :: trait {
+    /// Borrows the underlying OS file descriptor without transferring ownership.
+    asFd :: fn(in self) -> BorrowedFd
+}
+
+/// A non-owning handle to an open operating system file descriptor.
+///
+/// Unlike [`OwnedFd`], a [`BorrowedFd`] does not close the descriptor when dropped.
+@repr(transparent)
+BorrowedFd :: struct {
+    @private(file)
+    rawVal: RawFd,
+}
+
+/// A linearly owned operating system file descriptor.
+///
+/// [`OwnedFd`] is marked `@drop(.explicit)`: every code path must explicitly consume it via
+/// [`OwnedFd.close`] (which surfaces close errors such as `EIO`/`ENOSPC`),
+/// [`OwnedFd.closeIgnore`] (ideal with auto-disarming `defer fd.closeIgnore()`), or
+/// [`OwnedFd.intoRaw`].
+@repr(transparent)
+OwnedFd :: struct {
+    @private(file)
+    rawVal: RawFd,
+}
+
+extend BorrowedFd: AsFd {
+    /// Returns `self` unchanged.
+    @inline
+    asFd :: fn(in self) -> BorrowedFd = self
+}
+
+extend OwnedFd: AsFd {
+    /// Borrows this owned descriptor as a non-owning [`BorrowedFd`].
+    @inline
+    asFd :: fn(in self) -> BorrowedFd = BorrowedFd.{ rawVal = self.rawVal }
+}
+
+extend OwnedFd: View(BorrowedFd) {
+    /// Implicitly coerces a borrowed [`OwnedFd`] to [`BorrowedFd`].
+    @inline
+    asView :: fn(in self) -> BorrowedFd = BorrowedFd.{ rawVal = self.rawVal }
+}
+
+extend BorrowedFd {
+    /// Returns the underlying platform-native raw descriptor value.
+    @inline
+    raw :: fn(in self) -> RawFd = self.rawVal
+
+    /// Wraps a raw OS descriptor [`fd`] as a non-owning [`BorrowedFd`].
+    ///
+    /// > [!SAFETY]
+    /// > [`fd`] must be a valid open file descriptor that remains open for the entire lifetime of the returned [`BorrowedFd`].
+    @inline
+    @unsafe
+    fromRaw :: fn(fd: RawFd) -> Self = BorrowedFd.{ rawVal = fd }
+}
+
+extend OwnedFd {
+    /// Returns the underlying platform-native raw descriptor value without releasing ownership.
+    @inline
+    raw :: fn(in self) -> RawFd = self.rawVal
+
+    /// Takes ownership of a raw OS descriptor [`fd`].
+    ///
+    /// > [!SAFETY]
+    /// > [`fd`] must be a valid open descriptor not owned by any other [`OwnedFd`], and must be safe to close when this [`OwnedFd`] is consumed.
+    @inline
+    @unsafe
+    fromRaw :: fn(fd: RawFd) -> Self = OwnedFd.{ rawVal = fd }
+
+    /// Transfers ownership out of this [`OwnedFd`] and returns the raw OS descriptor without closing it.
+    @inline
+    @drop(.explicit, "transfer ownership to a raw OS descriptor")
+    intoRaw :: fn(move self) -> RawFd = self.rawVal
+}
+
+using #if target().isUnix() && info().linkLibc {
+    extend BorrowedFd {
+        /// Returns a borrowed handle to standard input (`fd 0`).
+        @inline
+        stdin :: fn() -> Self = BorrowedFd.{ rawVal = raw.STDIN_FILENO }
+
+        /// Returns a borrowed handle to standard output (`fd 1`).
+        @inline
+        stdout :: fn() -> Self = BorrowedFd.{ rawVal = raw.STDOUT_FILENO }
+
+        /// Returns a borrowed handle to standard error (`fd 2`).
+        @inline
+        stderr :: fn() -> Self = BorrowedFd.{ rawVal = raw.STDERR_FILENO }
+
+        /// Reads up to `buf.len()` bytes into [`buf`], retrying automatically on `EINTR`.
+        ///
+        /// Returns the number of bytes read (`0` indicates end-of-file, or that `buf` is empty).
+        read :: fn(in self, buf: inout Slice(u8)) -> Result(usize, OsError) {
+            if buf.len() == 0 {
+                return .ok(0usize)
+            }
+            while true {
+                n := unsafe { raw.read(self.rawVal, buf.asPtr(), buf.len()) }
+                if n >= 0 {
+                    return .ok(n.to(usize, .wrap))
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(OsError.fromRaw(err))
+                }
+            }
+            return .err(OsError.ofKind(.other))
+        }
+
+        /// Reads up to `dst.len()` bytes into uninitialized [`dst`], retrying automatically on `EINTR`,
+        /// and returns the initialized prefix slice (length `0` on EOF).
+        readUninit :: fn(in self, dst: UninitSlice(u8)) -> Result(Slice(u8), OsError) {
+            if dst.len() == 0 {
+                return .ok(Slice(u8).empty())
+            }
+            while true {
+                n := unsafe { raw.read(self.rawVal, dst.asPtr(), dst.len()) }
+                if n >= 0 {
+                    return .ok(unsafe { dst.slice(0usize, n.to(usize, .wrap)).assumeInit() })
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(OsError.fromRaw(err))
+                }
+            }
+            return .err(OsError.ofKind(.other))
+        }
+
+        /// Writes up to `bytes.len()` bytes from [`bytes`], retrying automatically on `EINTR`.
+        ///
+        /// Returns the number of bytes written (which may be less than `bytes.len()`).
+        write :: fn(in self, bytes: Slice(u8)) -> Result(usize, OsError) {
+            if bytes.len() == 0 {
+                return .ok(0usize)
+            }
+            while true {
+                n := unsafe { raw.write(self.rawVal, bytes.asPtr(), bytes.len()) }
+                if n >= 0 {
+                    return .ok(n.to(usize, .wrap))
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(OsError.fromRaw(err))
+                }
+            }
+            return .err(OsError.ofKind(.other))
+        }
+
+        /// Writes every byte in [`bytes`], looping over partial writes and retrying `EINTR`.
+        writeAll :: fn(in self, bytes: Slice(u8)) -> Result((), OsError) {
+            offset := 0usize
+            total := bytes.len()
+            while offset < total {
+                rem := unsafe { bytes.sliceUnchecked(offset, total) }
+                n := self.write(rem)?
+                if n == 0 {
+                    return .err(OsError.ofKind(.io))
+                }
+                offset = offset +% n
+            }
+            return .ok(())
+        }
+
+        /// Gather-writes up to 16 byte slices from [`bufs`] in a single `writev` syscall (zero heap allocation),
+        /// retrying automatically on `EINTR`.
+        writev :: fn(in self, bufs: Slice(Slice(u8))) -> Result(usize, OsError) {
+            total := bufs.len()
+            if total == 0 {
+                return .ok(0usize)
+            }
+            count := if total > 16usize { 16usize } else { total }
+            iovs := UninitBuffer(raw.IoVec, 16).new()
+            iovView := iovs.asUninit()
+            i := 0usize
+            while i < count {
+                sl := bufs[i]
+                iovView.writeAt(i, raw.IoVec.{ base = sl.asPtr(), len = sl.len() })
+                i = i +% 1usize
+            }
+            while true {
+                n := unsafe { raw.writev(self.rawVal, iovs.asPtr(), count.to(i32, .wrap)) }
+                if n >= 0 {
+                    return .ok(n.to(usize, .wrap))
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(OsError.fromRaw(err))
+                }
+            }
+            return .err(OsError.ofKind(.other))
+        }
+
+        /// Reads up to `buf.len()` bytes starting at byte [`offset`] without changing the file offset.
+        pread :: fn(in self, buf: inout Slice(u8), offset: u64) -> Result(usize, OsError) {
+            if buf.len() == 0 {
+                return .ok(0usize)
+            }
+            if offset > 0x7FFF_FFFF_FFFF_FFFFu64 {
+                return .err(OsError.ofKind(.invalidInput))
+            }
+            while true {
+                n := unsafe { raw.pread(self.rawVal, buf.asPtr(), buf.len(), offset.to(i64, .wrap)) }
+                if n >= 0 {
+                    return .ok(n.to(usize, .wrap))
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(OsError.fromRaw(err))
+                }
+            }
+            return .err(OsError.ofKind(.other))
+        }
+
+        /// Writes up to `bytes.len()` bytes starting at byte [`offset`] without changing the file offset.
+        pwrite :: fn(in self, bytes: Slice(u8), offset: u64) -> Result(usize, OsError) {
+            if bytes.len() == 0 {
+                return .ok(0usize)
+            }
+            if offset > 0x7FFF_FFFF_FFFF_FFFFu64 {
+                return .err(OsError.ofKind(.invalidInput))
+            }
+            while true {
+                n := unsafe { raw.pwrite(self.rawVal, bytes.asPtr(), bytes.len(), offset.to(i64, .wrap)) }
+                if n >= 0 {
+                    return .ok(n.to(usize, .wrap))
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(OsError.fromRaw(err))
+                }
+            }
+            return .err(OsError.ofKind(.other))
+        }
+
+        /// Repositions the file offset according to [`pos`] and returns the new absolute offset from start.
+        seek :: fn(in self, pos: SeekFrom) -> Result(u64, OsError) {
+            off: i64 = 0i64
+            whence: i32 = raw.SEEK_SET
+            match pos {
+                .start(n) => {
+                    if n > 0x7FFF_FFFF_FFFF_FFFFu64 {
+                        return .err(OsError.ofKind(.invalidInput))
+                    }
+                    off = n.to(i64, .wrap)
+                    whence = raw.SEEK_SET
+                },
+                .current(delta) => {
+                    off = delta
+                    whence = raw.SEEK_CUR
+                },
+                .end(delta) => {
+                    off = delta
+                    whence = raw.SEEK_END
+                },
+            }
+            res := unsafe { raw.lseek(self.rawVal, off, whence) }
+            if res < 0 {
+                return .err(OsError.last())
+            }
+            return .ok(res.to(u64, .wrap))
+        }
+
+        /// Flushes modified file data and metadata to stable storage (`fsync`), retrying on `EINTR`.
+        sync :: fn(in self) -> Result((), OsError) {
+            while true {
+                rc := unsafe { raw.fsync(self.rawVal) }
+                if rc == 0 {
+                    return .ok(())
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(OsError.fromRaw(err))
+                }
+            }
+            return .err(OsError.ofKind(.other))
+        }
+
+        /// Truncates or extends the underlying file to [`length`] bytes (`ftruncate`), retrying on `EINTR`.
+        truncate :: fn(in self, length: u64) -> Result((), OsError) {
+            if length > 0x7FFF_FFFF_FFFF_FFFFu64 {
+                return .err(OsError.ofKind(.invalidInput))
+            }
+            while true {
+                rc := unsafe { raw.ftruncate(self.rawVal, length.to(i64, .wrap)) }
+                if rc == 0 {
+                    return .ok(())
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(OsError.fromRaw(err))
+                }
+            }
+            return .err(OsError.ofKind(.other))
+        }
+
+        /// Returns `true` if this file descriptor refers to an interactive terminal (`isatty`).
+        @inline
+        isTerminal :: fn(in self) -> bool = unsafe { raw.isatty(self.rawVal) } != 0
+
+        /// Duplicates this descriptor with `FD_CLOEXEC` set atomically (`F_DUPFD_CLOEXEC`).
+        dup :: fn(in self) -> Result(OwnedFd, OsError) {
+            while true {
+                fd := unsafe { raw.fcntl(self.rawVal, raw.F_DUPFD_CLOEXEC, 0isize) }
+                if fd >= 0 {
+                    return .ok(OwnedFd.{ rawVal = fd })
+                }
+                err := raw.errno()
+                if err != raw.EINTR {
+                    return .err(OsError.fromRaw(err))
+                }
+            }
+            return .err(OsError.ofKind(.other))
+        }
+
+        /// Returns whether the close-on-exec flag (`FD_CLOEXEC`) is currently set on this descriptor.
+        closeOnExec :: fn(in self) -> Result(bool, OsError) {
+            flags := unsafe { raw.fcntl(self.rawVal, raw.F_GETFD, 0isize) }
+            if flags < 0 {
+                return .err(OsError.last())
+            }
+            return .ok((flags & raw.FD_CLOEXEC) != 0)
+        }
+
+        /// Sets or clears the close-on-exec flag (`FD_CLOEXEC`) on this descriptor.
+        setCloseOnExec :: fn(in self, enabled: bool) -> Result((), OsError) {
+            flags := unsafe { raw.fcntl(self.rawVal, raw.F_GETFD, 0isize) }
+            if flags < 0 {
+                return .err(OsError.last())
+            }
+            next: i32 = if enabled { flags | raw.FD_CLOEXEC } else { flags & (~raw.FD_CLOEXEC) }
+            rc := unsafe { raw.fcntl(self.rawVal, raw.F_SETFD, next.to(isize)) }
+            if rc < 0 {
+                return .err(OsError.last())
+            }
+            return .ok(())
+        }
+    }
+
+    extend OwnedFd {
+        /// Closes the file descriptor and returns any OS error (such as deferred write failure `EIO`/`ENOSPC`).
+        ///
+        /// Does not retry on `EINTR` (on Linux and Darwin the descriptor is already closed on return).
+        @drop(.explicit, "close descriptor and check for I/O errors")
+        close :: fn(move self) -> Result((), OsError) {
+            rc := unsafe { raw.close(self.rawVal) }
+            if rc < 0 {
+                return .err(OsError.last())
+            }
+            return .ok(())
+        }
+
+        /// Closes the file descriptor, discarding any close error.
+        ///
+        /// Pair with `defer fd.closeIgnore()` before fallible `?` calls: Dark automatically disarms the
+        /// deferred cleanup once `fd.close()?` consumes `fd` on the success path.
+        @drop(.explicit, "close descriptor, ignoring any close error")
+        closeIgnore :: fn(move self) {
+            _ = unsafe { raw.close(self.rawVal) }
+        }
+
+        /// Reads up to `buf.len()` bytes into [`buf`], retrying automatically on `EINTR`.
+        @inline
+        read :: fn(in self, buf: inout Slice(u8)) -> Result(usize, OsError) = self.asFd().read(inout buf)
+
+        /// Reads up to `dst.len()` bytes into uninitialized [`dst`], returning the initialized prefix slice.
+        @inline
+        readUninit :: fn(in self, dst: UninitSlice(u8)) -> Result(Slice(u8), OsError) = self.asFd().readUninit(dst)
+
+        /// Writes up to `bytes.len()` bytes from [`bytes`], retrying automatically on `EINTR`.
+        @inline
+        write :: fn(in self, bytes: Slice(u8)) -> Result(usize, OsError) = self.asFd().write(bytes)
+
+        /// Writes every byte in [`bytes`], looping over partial writes and retrying `EINTR`.
+        @inline
+        writeAll :: fn(in self, bytes: Slice(u8)) -> Result((), OsError) = self.asFd().writeAll(bytes)
+
+        /// Gather-writes byte slices from [`bufs`] in a single `writev` syscall.
+        @inline
+        writev :: fn(in self, bufs: Slice(Slice(u8))) -> Result(usize, OsError) = self.asFd().writev(bufs)
+
+        /// Reads up to `buf.len()` bytes starting at byte [`offset`] without changing the file offset.
+        @inline
+        pread :: fn(in self, buf: inout Slice(u8), offset: u64) -> Result(usize, OsError) = self.asFd().pread(inout buf, offset)
+
+        /// Writes up to `bytes.len()` bytes starting at byte [`offset`] without changing the file offset.
+        @inline
+        pwrite :: fn(in self, bytes: Slice(u8), offset: u64) -> Result(usize, OsError) = self.asFd().pwrite(bytes, offset)
+
+        /// Repositions the file offset according to [`pos`] and returns the new absolute offset.
+        @inline
+        seek :: fn(in self, pos: SeekFrom) -> Result(u64, OsError) = self.asFd().seek(pos)
+
+        /// Flushes modified file data and metadata to stable storage (`fsync`).
+        @inline
+        sync :: fn(in self) -> Result((), OsError) = self.asFd().sync()
+
+        /// Truncates or extends the underlying file to [`length`] bytes (`ftruncate`).
+        @inline
+        truncate :: fn(in self, length: u64) -> Result((), OsError) = self.asFd().truncate(length)
+
+        /// Returns `true` if this file descriptor refers to an interactive terminal (`isatty`).
+        @inline
+        isTerminal :: fn(in self) -> bool = self.asFd().isTerminal()
+
+        /// Duplicates this descriptor with `FD_CLOEXEC` set atomically.
+        @inline
+        dup :: fn(in self) -> Result(OwnedFd, OsError) = self.asFd().dup()
+
+        /// Returns whether `FD_CLOEXEC` is currently set on this descriptor.
+        @inline
+        closeOnExec :: fn(in self) -> Result(bool, OsError) = self.asFd().closeOnExec()
+
+        /// Sets or clears `FD_CLOEXEC` on this descriptor.
+        @inline
+        setCloseOnExec :: fn(in self, enabled: bool) -> Result((), OsError) = self.asFd().setCloseOnExec(enabled)
+    }
+
+    /// Creates a unidirectional OS pipe, returning `(reader, writer)` with `FD_CLOEXEC` enabled on both ends.
+    pipe :: fn() -> Result((OwnedFd, OwnedFd), OsError) {
+        fds := [0i32, 0i32]
+        rc := unsafe { raw.pipe(fds.asPtr()) }
+        if rc < 0 {
+            return .err(OsError.last())
+        }
+        r := OwnedFd.{ rawVal = fds[0] }
+        w := OwnedFd.{ rawVal = fds[1] }
+        if r.setCloseOnExec(true) is .err(e) {
+            r.closeIgnore()
+            w.closeIgnore()
+            return .err(e)
+        }
+        if w.setCloseOnExec(true) is .err(e) {
+            r.closeIgnore()
+            w.closeIgnore()
+            return .err(e)
+        }
+        return .ok((r, w))
+    }
+} else #if target().isWindows() {
+    @private(file)
+    @inline
+    nullPtr :: fn() -> Ptr(u8) {
+        return #ir() {
+            %c0 = arith.constant 0 : i64
+            %z = llvm.inttoptr %c0 : i64 to !llvm.ptr
+            scf.yield %z : !llvm.ptr
+        }
+    }
+
+    extend BorrowedFd {
+        /// Returns a borrowed handle to standard input (`STD_INPUT_HANDLE`).
+        @inline
+        stdin :: fn() -> Self = BorrowedFd.{ rawVal = unsafe { raw.GetStdHandle(raw.STD_INPUT_HANDLE) } }
+
+        /// Returns a borrowed handle to standard output (`STD_OUTPUT_HANDLE`).
+        @inline
+        stdout :: fn() -> Self = BorrowedFd.{ rawVal = unsafe { raw.GetStdHandle(raw.STD_OUTPUT_HANDLE) } }
+
+        /// Returns a borrowed handle to standard error (`STD_ERROR_HANDLE`).
+        @inline
+        stderr :: fn() -> Self = BorrowedFd.{ rawVal = unsafe { raw.GetStdHandle(raw.STD_ERROR_HANDLE) } }
+
+        /// Reads up to `buf.len()` bytes from this Win32 handle into [`buf`].
+        read :: fn(in self, buf: inout Slice(u8)) -> Result(usize, OsError) {
+            if buf.len() == 0 {
+                return .ok(0usize)
+            }
+            req: u32 = if buf.len() > 0x7FFF_FFFFusize { 0x7FFF_FFFFu32 } else { buf.len().to(u32, .wrap) }
+            got := [0u32]
+            ok := unsafe { raw.ReadFile(self.rawVal, buf.asPtr(), req, got.asPtr(), nullPtr()) }
+            if ok == 0 {
+                return .err(OsError.last())
+            }
+            return .ok(got[0].to(usize))
+        }
+
+        /// Writes up to `bytes.len()` bytes from [`bytes`] to this Win32 handle.
+        write :: fn(in self, bytes: Slice(u8)) -> Result(usize, OsError) {
+            if bytes.len() == 0 {
+                return .ok(0usize)
+            }
+            req: u32 = if bytes.len() > 0x7FFF_FFFFusize { 0x7FFF_FFFFu32 } else { bytes.len().to(u32, .wrap) }
+            written := [0u32]
+            ok := unsafe { raw.WriteFile(self.rawVal, bytes.asPtr(), req, written.asPtr(), nullPtr()) }
+            if ok == 0 {
+                return .err(OsError.last())
+            }
+            return .ok(written[0].to(usize))
+        }
+
+        /// Writes every byte in [`bytes`] to this Win32 handle.
+        writeAll :: fn(in self, bytes: Slice(u8)) -> Result((), OsError) {
+            offset := 0usize
+            total := bytes.len()
+            while offset < total {
+                rem := unsafe { bytes.sliceUnchecked(offset, total) }
+                n := self.write(rem)?
+                if n == 0 {
+                    return .err(OsError.ofKind(.io))
+                }
+                offset = offset +% n
+            }
+            return .ok(())
+        }
+
+        /// Flushes cached buffers of this handle (`FlushFileBuffers`).
+        sync :: fn(in self) -> Result((), OsError) {
+            ok := unsafe { raw.FlushFileBuffers(self.rawVal) }
+            if ok == 0 {
+                return .err(OsError.last())
+            }
+            return .ok(())
+        }
+
+        /// Returns `true` if this handle refers to a character device / console (`FILE_TYPE_CHAR`).
+        @inline
+        isTerminal :: fn(in self) -> bool = unsafe { raw.GetFileType(self.rawVal) } == raw.FILE_TYPE_CHAR
+    }
+
+    extend OwnedFd {
+        /// Closes the Win32 handle and returns any OS error.
+        @drop(.explicit, "close handle and check for errors")
+        close :: fn(move self) -> Result((), OsError) {
+            ok := unsafe { raw.CloseHandle(self.rawVal) }
+            if ok == 0 {
+                return .err(OsError.last())
+            }
+            return .ok(())
+        }
+
+        /// Closes the Win32 handle, discarding any close error.
+        @drop(.explicit, "close handle, ignoring any close error")
+        closeIgnore :: fn(move self) {
+            _ = unsafe { raw.CloseHandle(self.rawVal) }
+        }
+
+        /// Reads up to `buf.len()` bytes into [`buf`].
+        @inline
+        read :: fn(in self, buf: inout Slice(u8)) -> Result(usize, OsError) = self.asFd().read(inout buf)
+
+        /// Writes up to `bytes.len()` bytes from [`bytes`].
+        @inline
+        write :: fn(in self, bytes: Slice(u8)) -> Result(usize, OsError) = self.asFd().write(bytes)
+
+        /// Writes every byte in [`bytes`].
+        @inline
+        writeAll :: fn(in self, bytes: Slice(u8)) -> Result((), OsError) = self.asFd().writeAll(bytes)
+
+        /// Flushes cached buffers of this handle.
+        @inline
+        sync :: fn(in self) -> Result((), OsError) = self.asFd().sync()
+
+        /// Returns `true` if this handle refers to a console / character device.
+        @inline
+        isTerminal :: fn(in self) -> bool = self.asFd().isTerminal()
+    }
+}
