@@ -8,9 +8,10 @@ use core.array.{ FixedArray }
 use core.dyn.{ Dyn }
 use core.index.{ Index }
 use core.iter.{ Shaped }
+use core.marker.{ Move }
 use core.option.{ Option }
 use core.ptr.{ Ptr }
-use core.mem.{ UninitSlice, sizeOf, isZst }
+use core.mem.{ UninitSlice, sizeOf, isZst, forget }
 use core.slice.{ Slice }
 use core.view.{ View }
 use .allocator.{ Align, Allocator }
@@ -36,11 +37,13 @@ extend Vec($T) {
     /// Creates an empty [`Vec`] using the default heap [`Context`] without allocating memory.
     @inline
     @compiler(Vec.new)
-    new :: fn() -> Self = Self.withContext(Context.default())
+    new :: fn() -> Self
+    where !T.Info.flags.explicitDrop && Move(T) = Self.withContext(Context.default())
 
     /// Creates an empty [`Vec`] bound to [`ctx`]'s allocator without allocating memory.
     @inline
-    withContext :: fn(ctx: Context) -> Self {
+    withContext :: fn(ctx: Context) -> Self
+    where !T.Info.flags.explicitDrop && Move(T) {
         return .{
             buf = Slice(T).empty(),
             len = 0,
@@ -50,11 +53,13 @@ extend Vec($T) {
 
     /// Creates an empty [`Vec`] with space for at least [`cap`] elements using the default [`Context`].
     @inline
-    withCapacity :: fn(cap: usize) -> Self = Self.withCapacityIn(Context.default(), cap)
+    withCapacity :: fn(cap: usize) -> Self
+    where !T.Info.flags.explicitDrop && Move(T) = Self.withCapacityIn(Context.default(), cap)
 
     /// Creates an empty [`Vec`] bound to [`ctx`]'s allocator with space for at least [`cap`] elements.
     @inline
-    withCapacityIn :: fn(ctx: Context, cap: usize) -> Self {
+    withCapacityIn :: fn(ctx: Context, cap: usize) -> Self
+    where !T.Info.flags.explicitDrop && Move(T) {
         v := Self.withContext(ctx)
         if cap > 0 {
             v.reserve(cap)
@@ -179,16 +184,20 @@ extend Vec($T) {
 
     /// Appends [`value`] to the end of this vector, growing capacity if needed.
     @inline
-    push :: fn(inout self, value: T) {
+    push :: fn(inout self, value: move T) {
         if sizeOf(T) == 0 {
-            _ = value
+            forget(move value)
             self.len += 1
             return
         }
         if self.len == self.buf.len() {
             self.grow()
         }
-        unsafe { self.buf.writeUninitUnchecked(self.len, value) }
+        #if T.Info.flags.needsDrop {
+            unsafe { self.buf.asPtr().add(self.len).write(move value) }
+        } else {
+            unsafe { self.buf.writeUninitUnchecked(self.len, value) }
+        }
         self.len += 1
     }
 
@@ -208,7 +217,8 @@ extend Vec($T) {
     /// `Vec(T).fromSlice([1, 2, 3, 4])`.
     @inline
     @compiler(Vec.fromSlice)
-    fromSlice :: fn(slice: []T) -> Self {
+    fromSlice :: fn(slice: []T) -> Self
+    where !T.Info.flags.explicitDrop && Move(T) {
         n := slice.len()
         if n == 0 {
             return Self.new()
@@ -233,10 +243,25 @@ extend Vec($T) {
         }
     }
 
-    /// Frees the backing buffer through this vector's provenance allocator if any capacity was allocated.
+    /// Drops all initialized elements (when `T` needs drop) and frees the backing buffer.
     @inline
     @drop
     drop :: fn(move self) {
+        #if T.Info.flags.needsDrop {
+            match T.Info.drop {
+                .some(glue) => {
+                    i: usize = 0
+                    while i < self.len {
+                        unsafe {
+                            p := if isZst(T) { Ptr(T).dangling() } else { self.buf.asPtr().add(i) }
+                            glue(p.cast(u8))
+                        }
+                        i = i +% 1
+                    }
+                }
+                .none => {}
+            }
+        }
         if sizeOf(T) > 0 && self.buf.len() > 0 {
             alloc := self.alloc
             alloc.free(unsafe { self.buf.asBytes() }, Align.of(T))

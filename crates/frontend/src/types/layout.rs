@@ -2928,6 +2928,7 @@ bitflags::bitflags! {
         const IS_PACKED      = 1 << 9;
         const IS_TRANSPARENT = 1 << 10;
         const COMPTIME_ONLY  = 1 << 11;
+        const EXPLICIT_DROP  = 1 << 12;
     }
 }
 
@@ -3108,6 +3109,7 @@ pub fn type_summary(s: &Session, stages: &Stages, ty: TypeId) -> Result<TypeSumm
     flags.set(TypeFlags::COPY, crate::types::header::is_copy(s, ty));
     flags.set(TypeFlags::PINNED, crate::types::header::is_pinned(s, ty));
     flags.set(TypeFlags::NEEDS_DROP, sizer.needs_drop(ty)?);
+    flags.set(TypeFlags::EXPLICIT_DROP, has_explicit_drop_ty(s, stages, ty)?);
     if sized {
         flags.set(TypeFlags::ZERO_VALID, sizer.zero_valid(ty)?);
         flags.set(TypeFlags::NO_PADDING, sizer.no_padding(ty)?);
@@ -3159,6 +3161,7 @@ pub mod type_info_field {
     pub const IS_PACKED: i64 = 16;
     pub const IS_TRANSPARENT: i64 = 17;
     pub const COMPTIME_ONLY: i64 = 18;
+    pub const EXPLICIT_DROP: i64 = 19;
 }
 
 /// Maps a `TypeInfo` / `TypeFlags` field identifier to its [`type_info_field`] tag.
@@ -3202,6 +3205,8 @@ pub fn type_info_field_tag(c: &crate::ids::CommonIds, field: IdentifierId) -> Op
         f::IS_TRANSPARENT
     } else if field == c.comptime_only {
         f::COMPTIME_ONLY
+    } else if field == c.explicit_drop {
+        f::EXPLICIT_DROP
     } else {
         return None;
     })
@@ -3248,6 +3253,7 @@ pub fn eval_type_info_field(
                 f::PINNED => i128::from(summary.flags.contains(TypeFlags::PINNED)),
                 f::IS_PACKED => i128::from(summary.flags.contains(TypeFlags::IS_PACKED)),
                 f::IS_TRANSPARENT => i128::from(summary.flags.contains(TypeFlags::IS_TRANSPARENT)),
+                f::EXPLICIT_DROP => i128::from(summary.flags.contains(TypeFlags::EXPLICIT_DROP)),
                 _ => i128::from(summary.flags.contains(TypeFlags::COMPTIME_ONLY)),
             })
         }

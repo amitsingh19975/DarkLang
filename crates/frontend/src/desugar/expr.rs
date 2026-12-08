@@ -1593,7 +1593,7 @@ impl<'a> Desugarer<'a> {
                 n,
             ));
         }
-        if Some(f) == self.s.well_known.any_view
+        if (Some(f) == self.s.well_known.any_view || Some(f) == self.s.well_known.any_view_of)
             && let Some(&arg) = args.first()
         {
             let any_ty = self.ty(n)?;
@@ -1603,7 +1603,7 @@ impl<'a> Desugarer<'a> {
                 && let Some(ptr_ent) = self.s.well_known.ptr
                 && let Type::Nominal { entity: any_ent, .. } = *self.s.types.get(any_ty)
                 && let Some(Header::Record(any_h)) = self.s.entities.header(any_ent)
-                && any_h.fields.len() >= 3
+                && any_h.fields.len() == 2
             {
                 let ptr_ti_ty = self.s.types.intern(Type::Nominal {
                     entity: ptr_ent,
@@ -1619,7 +1619,6 @@ impl<'a> Desugarer<'a> {
                     entity: ptr_ent,
                     args: Box::new([CtValue::Type(u8_ty)]),
                 });
-                let alloc_ty = any_h.fields[2].ty;
                 let ti_node = self.node(Kind::TypeInfo { ty_node: None, target_ty: arg_ty }, ti_ty, n);
                 let type_ptr = self.node(Kind::AddrOf(ti_node), ptr_ti_ty, n);
                 let (data_ptr, prelude) = if let Some(place) = self.place_for_view(inner) {
@@ -1645,8 +1644,8 @@ impl<'a> Desugarer<'a> {
                     let read = self.node(Kind::Local(tmp), arg_ty, n);
                     (self.node(Kind::AddrOf(read), ptr_u8_ty, n), Some(let_n))
                 };
-                let alloc_none = self.node(Kind::Variant { index: 0, payload: CoreRange::EMPTY }, alloc_ty, n);
-                let fields = self.push_items(&[type_ptr, data_ptr, alloc_none]);
+                // `AnyView :: struct { data: Ptr(u8), info: Ptr(TypeInfo) }`
+                let fields = self.push_items(&[data_ptr, type_ptr]);
                 let any_struct = self.node(Kind::Struct(fields), any_ty, n);
                 if let Some(let_n) = prelude {
                     let stmts = self.push_items(&[let_n]);
@@ -1654,6 +1653,13 @@ impl<'a> Desugarer<'a> {
                 }
                 return Ok(any_struct);
             }
+        }
+        if Some(f) == self.s.well_known.any_drop_thunk
+            && let Some(&arg) = args.last()
+        {
+            let ty = self.ty(n)?;
+            let drop_node = self.unwrap_parens(arg);
+            return Ok(self.node(Kind::MemberDropThunk { drop_node }, ty, n));
         }
         if (Some(f) == self.s.well_known.ptr_of
             || Some(f) == self.s.well_known.fixed_array_as_ptr)
@@ -2618,7 +2624,8 @@ impl<'a> Desugarer<'a> {
                 || fname == c.scalable
                 || fname == c.is_packed
                 || fname == c.is_transparent
-                || fname == c.comptime_only)
+                || fname == c.comptime_only
+                || fname == c.explicit_drop)
                 && t.kind(base) == K::Member
                 && self.ident(t.child(base, 1)) == Some(c.flags)
             {

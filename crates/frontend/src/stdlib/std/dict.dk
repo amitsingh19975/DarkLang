@@ -8,6 +8,7 @@ use core.base
 use core.cmp
 use core.assert.{ panic }
 use core.dyn.{ Dyn }
+use core.marker.{ Move }
 use core.option.{ Option }
 use core.ptr.{ Ptr }
 use core.mem.{ Layout, sizeOf, isZst }
@@ -216,11 +217,14 @@ extend Dict($K, $V) {
     /// Creates an empty [`Dict`] using the default heap [`Context`] without allocating memory.
     @inline
     @compiler(Dict.new)
-    new :: fn() -> Self = Self.withContext(Context.default())
+    new :: fn() -> Self
+    where !K.Info.flags.explicitDrop && !V.Info.flags.explicitDrop && Move(K) && Move(V) =
+        Self.withContext(Context.default())
 
     /// Creates an empty [`Dict`] bound to [`ctx`]'s allocator without allocating memory.
     @inline
-    withContext :: fn(ctx: Context) -> Self {
+    withContext :: fn(ctx: Context) -> Self
+    where !K.Info.flags.explicitDrop && !V.Info.flags.explicitDrop && Move(K) && Move(V) {
         return .{
             raw = Slice(u8).empty(),
             ctrl = Slice(u8).empty(),
@@ -234,11 +238,14 @@ extend Dict($K, $V) {
 
     /// Creates an empty [`Dict`] with capacity for at least [`cap`] entries using the default [`Context`].
     @inline
-    withCapacity :: fn(cap: usize) -> Self = Self.withCapacityIn(Context.default(), cap)
+    withCapacity :: fn(cap: usize) -> Self
+    where !K.Info.flags.explicitDrop && !V.Info.flags.explicitDrop && Move(K) && Move(V) =
+        Self.withCapacityIn(Context.default(), cap)
 
     /// Creates an empty [`Dict`] bound to [`ctx`]'s allocator with capacity for at least [`cap`] entries.
     @inline
-    withCapacityIn :: fn(ctx: Context, cap: usize) -> Self {
+    withCapacityIn :: fn(ctx: Context, cap: usize) -> Self
+    where !K.Info.flags.explicitDrop && !V.Info.flags.explicitDrop && Move(K) && Move(V) {
         d := Self.withContext(ctx)
         if cap > 0 {
             d.reserve(cap)
@@ -528,10 +535,43 @@ extend Dict($K, $V) {
         return .some(prev)
     }
 
-    /// Frees the single contiguous backing buffer through this dictionary's provenance allocator.
+    /// Drops all live keys/values (when needed) and frees the contiguous backing buffer.
     @inline
     @drop
     drop :: fn(move self) {
+        #if K.Info.flags.needsDrop || V.Info.flags.needsDrop {
+            if self.len > 0 {
+                cap := self.keys.len()
+                i: usize = 0
+                while i < cap {
+                    if unsafe { self.ctrl.getUnchecked(i) } < CTRL_EMPTY {
+                        #if K.Info.flags.needsDrop {
+                            match K.Info.drop {
+                                .some(glue) => {
+                                    unsafe {
+                                        p := if isZst(K) { Ptr(K).dangling() } else { self.keys.asPtr().add(i) }
+                                        glue(p.cast(u8))
+                                    }
+                                }
+                                .none => {}
+                            }
+                        }
+                        #if V.Info.flags.needsDrop {
+                            match V.Info.drop {
+                                .some(glue) => {
+                                    unsafe {
+                                        p := if isZst(V) { Ptr(V).dangling() } else { self.vals.asPtr().add(i) }
+                                        glue(p.cast(u8))
+                                    }
+                                }
+                                .none => {}
+                            }
+                        }
+                    }
+                    i = i +% 1
+                }
+            }
+        }
         if self.raw.len() > 0 {
             alloc := self.alloc
             alloc.free(self.raw, tableAlign(K, V))

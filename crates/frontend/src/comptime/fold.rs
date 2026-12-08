@@ -774,6 +774,24 @@ impl<'a> Folder<'a> {
                 };
                 return self.resolve_expected_value(env, n, v, exp_ty);
             }
+            K::KeyPath => {
+                let wk = &self.s.well_known;
+                let inferred_root = match self.s.types.get(exp_ty) {
+                    Type::Nominal { entity, args }
+                        if Some(*entity) == wk.key_path
+                            || Some(*entity) == wk.field_path
+                            || Some(*entity) == wk.member_path
+                            || Some(*entity) == wk.case_path =>
+                    {
+                        match args.first() {
+                            Some(CtValue::Type(r)) => Some(*r),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                return self.fold_keypath_with_root(env, n, inferred_root);
+            }
             _ => {}
         }
         if let Type::Nominal {
@@ -2351,6 +2369,25 @@ impl<'a> Folder<'a> {
                 })));
             }
         }
+        // Single-step method fallback (`\Tx.rollback` / `\.rollback` -> `MemberPath(Root, Sig)`):
+        // check before record field failure when `raw.len() == 1`.
+        if raw.len() == 1
+            && let Ok(name) = raw[0]
+        {
+            let is_record_field = if let Type::Nominal { entity, .. } = self.s.types.get(root) {
+                let entity = *entity;
+                matches!(self.header(entity).ok(), Some(Header::Record(h)) if h.fields.iter().any(|f| f.name == name))
+            } else if let Type::Tuple { names, .. } = self.s.types.get(root) {
+                names.contains(&name)
+            } else {
+                false
+            };
+            if !is_record_field
+                && let Some(m_ct) = self.fold_member_path_method(env, root, name)?
+            {
+                return Ok(m_ct);
+            }
+        }
         // Field / tuple chain
         let mut cur = root;
         let mut steps = Vec::with_capacity(raw.len());
@@ -2397,6 +2434,47 @@ impl<'a> Folder<'a> {
             value: cur,
             steps: steps.into_boxed_slice(),
         })))
+    }
+
+    /// Resolves a single-step method keypath (`\Tx.rollback` / `\.rollback`) into `CtKeyPath::Member`.
+    fn fold_member_path_method(
+        &mut self,
+        env: &Env,
+        root: TypeId,
+        name: IdentifierId,
+    ) -> Result<Option<CtValue>, Stop> {
+        let members = crate::types::traits::members_of(self, env.file, root, Some(name))?;
+        let Some((m, ext_args)) = members
+            .into_iter()
+            .find(|&(m, _)| matches!(self.s.entities.get(m).kind, EntityKind::Function(_)))
+        else {
+            return Ok(None);
+        };
+        let Header::Function(fh) = self.header(m)? else {
+            return Ok(None);
+        };
+        let ext_owner = self.s.entities.get(m).owner;
+        let sub_ty = |t: TypeId| {
+            if let Some(ext) = ext_owner {
+                crate::types::subst::subst(self.s, t, ext, &ext_args)
+            } else {
+                t
+            }
+        };
+        let params: Box<[TypeId]> = fh
+            .params
+            .iter()
+            .filter(|p| p.kind == crate::types::header::ParamKind::Run)
+            .map(|p| sub_ty(p.ty))
+            .collect();
+        let result = sub_ty(fh.result.unwrap_or_else(|| self.s.types.unit()));
+        let sig = self.s.types.intern(Type::Fn { params, result });
+        Ok(Some(CtValue::KeyPath(Box::new(CtKeyPath::Member {
+            root,
+            sig,
+            name,
+            entity: Some(m),
+        }))))
     }
 
     /// Evaluates compile-time methods on a [`CtKeyPath`] (`offset`, `name`, `path`, `index`, `then`).
@@ -3075,7 +3153,8 @@ impl<'a> Folder<'a> {
             || fname == c.scalable
             || fname == c.is_packed
             || fname == c.is_transparent
-            || fname == c.comptime_only;
+            || fname == c.comptime_only
+            || fname == c.explicit_drop;
         if !is_direct && !is_flag {
             return Ok(None);
         }
@@ -3292,6 +3371,8 @@ impl<'a> Folder<'a> {
             TypeFlags::IS_PACKED
         } else if fname == c.is_transparent {
             TypeFlags::IS_TRANSPARENT
+        } else if fname == c.explicit_drop {
+            TypeFlags::EXPLICIT_DROP
         } else {
             TypeFlags::COMPTIME_ONLY
         };

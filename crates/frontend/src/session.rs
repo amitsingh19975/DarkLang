@@ -220,7 +220,10 @@ pub struct WellKnownBindings {
     pub vtable_info: Option<EntityId>,
     pub ptr_of: Option<EntityId>,
     pub mem_forget: Option<EntityId>,
+    pub any_view_ty: Option<EntityId>,
     pub any_view: Option<EntityId>,
+    pub any_view_of: Option<EntityId>,
+    pub any_drop_thunk: Option<EntityId>,
     pub member_ident: Option<EntityId>,
     pub variant_ident: Option<EntityId>,
     pub param_ident: Option<EntityId>,
@@ -872,7 +875,15 @@ impl Session {
             "VTable.info" => self.well_known.vtable_info = Some(id),
             "Ptr.of" => self.well_known.ptr_of = Some(id),
             "mem.forget" => self.well_known.mem_forget = Some(id),
+            "AnyView" => self.well_known.any_view_ty = Some(id),
             "Any.view" => self.well_known.any_view = Some(id),
+            "AnyView.of" => {
+                self.well_known.any_view_of = Some(id);
+                if self.well_known.any_view_ty.is_none() {
+                    self.well_known.any_view_ty = self.extend_target_entity(id);
+                }
+            }
+            "Any.dropThunk" => self.well_known.any_drop_thunk = Some(id),
             "Member.ident" => self.well_known.member_ident = Some(id),
             "Variant.ident" => self.well_known.variant_ident = Some(id),
             "Param.ident" => self.well_known.param_ident = Some(id),

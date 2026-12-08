@@ -29,8 +29,8 @@ use crate::session::Session;
 use crate::syntax::forms::BuiltinForm;
 use crate::syntax::{NodeId, NodeKind as K, Tokens, Tree};
 use crate::types::header::{
-    DropAttr, FnHeader, Header, Mode, ParamKind, ResultRegionResolution, has_explicit_no_copy, is_copy_with_bounds,
-    is_pinned, is_view_type,
+    DropAttr, FnHeader, Header, Mode, ParamKind, ResultRegionResolution, has_explicit_no_copy, is_any_view_type,
+    is_copy_with_bounds, is_pinned, is_view_type,
 };
 use crate::types::layout::{ExplicitDropper, LinearFieldKey, format_explicit_drop_help};
 use crate::types::ty::Type;
@@ -1078,6 +1078,9 @@ impl<'a> Checker<'a> {
                 _ => break,
             }
         }
+        if self.side.view_coerce(expr).is_some() || self.side.view_coerce(inner).is_some() {
+            return;
+        }
         let Some((decl, is_whole, param_idx)) = self.root_decl(inner) else {
             return;
         };
@@ -1404,6 +1407,212 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn is_static_view_root(&self, n: NodeId) -> bool {
+        let t = self.tree;
+        match t.kind(n) {
+            K::Str => true,
+            K::Name => matches!(
+                self.side.res(n),
+                Resolution::Entity(e)
+                    if matches!(
+                        self.s.entities.get(e).kind,
+                        crate::units::entity::EntityKind::Constant | crate::units::entity::EntityKind::Variable
+                    )
+            ),
+            _ => false,
+        }
+    }
+
+    fn check_view_value_escape(&mut self, val_node: NodeId, report_at: NodeId, res_ty: TypeId, depth: u8) -> bool {
+        let t = self.tree;
+        let mut cur = val_node;
+        loop {
+            match t.kind(cur) {
+                K::Paren | K::WithMode => cur = t.child(cur, 0),
+                _ => break,
+            }
+        }
+        let is_any_view = is_any_view_type(self.s, res_ty);
+
+        // 1. Implicit `View` coercion on the returned expression (`Any -> AnyView`, `String -> str`, `Vec -> Slice`, etc.).
+        if self.side.view_coerce(cur).is_some() {
+            if let Some((decl, _, param_idx)) = self.root_decl(cur) {
+                if param_idx.is_none() && t.kind(decl) == K::Var {
+                    let name = self.decl_name(decl);
+                    let err = Problem::BadArgMode(format!(
+                        "cannot return borrowed view of local variable `{name}`"
+                    ))
+                    .help(if is_any_view {
+                        "return an owned `Any` instead, or borrow from a parameter"
+                    } else {
+                        "return the owned value instead, or borrow from a parameter"
+                    });
+                    self.mode_error(report_at, err);
+                    return true;
+                }
+                if let Some(pi) = param_idx
+                    && h_param_mode(self.header, pi) == Mode::Move
+                {
+                    let name = self.decl_name(decl);
+                    let err = Problem::BadArgMode(format!(
+                        "cannot return borrowed view of `move` parameter `{name}`"
+                    ))
+                    .help(format!(
+                        "change parameter `{name}` to `in` (or default read-only), or return the owned value instead"
+                    ));
+                    self.mode_error(report_at, err);
+                    return true;
+                }
+                return false;
+            }
+            if !self.is_static_view_root(cur) {
+                let err = Problem::BadArgMode("cannot return borrowed view of temporary value".to_string()).help(
+                    if is_any_view {
+                        "return `Any` instead of `AnyView`, or borrow from a parameter"
+                    } else {
+                        "return the owned value instead, or bind it in the caller and pass it as a parameter"
+                    },
+                );
+                self.mode_error(report_at, err);
+                return true;
+            }
+            return false;
+        }
+
+        // 2. Direct call to `AnyView.of(...)` / `Any.view(...)` or `.asView()` borrowing a local/temporary/`move` param.
+        if t.kind(cur) == K::Call {
+            let callee = t.child(cur, 0);
+            let res = match self.side.res(cur) {
+                Resolution::None => self.side.res(callee),
+                r => r,
+            };
+            let is_any_view_ctor = matches!(
+                res,
+                Resolution::Entity(e)
+                    if Some(e) == self.s.well_known.any_view || Some(e) == self.s.well_known.any_view_of
+            );
+            if is_any_view_ctor {
+                if let Some(raw_arg) = t.nodes(cur).nth(1) {
+                    let arg = self.unwrap_call_arg(raw_arg);
+                    if let Some((decl, _, param_idx)) = self.root_decl(arg) {
+                        if param_idx.is_none() && t.kind(decl) == K::Var {
+                            let name = self.decl_name(decl);
+                            let err = Problem::BadArgMode(format!(
+                                "cannot return `AnyView` borrowing local variable `{name}`"
+                            ))
+                            .help(format!(
+                                "return an owned `Any` via `Any.new(move {name})` instead, or borrow from a parameter"
+                            ));
+                            self.mode_error(report_at, err);
+                            return true;
+                        }
+                        if let Some(pi) = param_idx {
+                            let pmode = h_param_mode(self.header, pi);
+                            if pmode == Mode::Move {
+                                let name = self.decl_name(decl);
+                                let err = Problem::BadArgMode(format!(
+                                    "cannot return `AnyView` borrowing `move` parameter `{name}`"
+                                ))
+                                .help(format!(
+                                    "change parameter `{name}` to `in` (or `inout`), or return `Any` via `Any.new(move {name})`"
+                                ));
+                                self.mode_error(report_at, err);
+                                return true;
+                            }
+                            if let Some(p) = self.header.params.get(pi)
+                                && !self.s.types.has_param(p.ty)
+                                && !crate::lower::types::param_mode_by_ptr(
+                                    self.s,
+                                    self.stages,
+                                    self.header,
+                                    pmode,
+                                    p.ty,
+                                    false,
+                                )
+                            {
+                                let name = self.decl_name(decl);
+                                let err = Problem::BadArgMode(format!(
+                                    "cannot return `AnyView` borrowing by-value parameter `{name}`"
+                                ))
+                                .help(format!(
+                                    "parameter `{name}` is passed by value; take `inout {name}` or return an owned `Any` via `Any.new({name})`"
+                                ));
+                                self.mode_error(report_at, err);
+                                return true;
+                            }
+                        }
+                    } else if !self.is_static_view_root(arg) {
+                        let err =
+                            Problem::BadArgMode("cannot return `AnyView` borrowing temporary value".to_string()).help(
+                                "return an owned `Any` via `Any.new(...)` instead, or borrow from a parameter",
+                            );
+                        self.mode_error(report_at, err);
+                        return true;
+                    }
+                }
+                return false;
+            }
+            // Explicit `x.asView()` method call on a local, temporary, or `move` parameter.
+            if t.kind(callee) == K::Member
+                && t.token(t.child(callee, 1))
+                    .is_some_and(|tok| self.tokens.get_identifier(tok) == self.s.common.as_view)
+            {
+                let base = self.unwrap_call_arg(t.child(callee, 0));
+                if let Some((decl, _, param_idx)) = self.root_decl(base) {
+                    if param_idx.is_none() && t.kind(decl) == K::Var {
+                        let name = self.decl_name(decl);
+                        let err = Problem::BadArgMode(format!(
+                            "cannot return borrowed view of local variable `{name}`"
+                        ))
+                        .help(if is_any_view {
+                            "return an owned `Any` instead, or borrow from a parameter"
+                        } else {
+                            "return the owned value instead, or borrow from a parameter"
+                        });
+                        self.mode_error(report_at, err);
+                        return true;
+                    }
+                    if let Some(pi) = param_idx
+                        && h_param_mode(self.header, pi) == Mode::Move
+                    {
+                        let name = self.decl_name(decl);
+                        let err = Problem::BadArgMode(format!(
+                            "cannot return borrowed view of `move` parameter `{name}`"
+                        ))
+                        .help(format!(
+                            "change parameter `{name}` to `in` (or default read-only), or return the owned value instead"
+                        ));
+                        self.mode_error(report_at, err);
+                        return true;
+                    }
+                } else if !self.is_static_view_root(base) {
+                    let err = Problem::BadArgMode("cannot return borrowed view of temporary value".to_string()).help(
+                        if is_any_view {
+                            "return `Any` instead of `AnyView`, or borrow from a parameter"
+                        } else {
+                            "return the owned value instead, or bind it in the caller and pass it as a parameter"
+                        },
+                    );
+                    self.mode_error(report_at, err);
+                    return true;
+                }
+                return false;
+            }
+        }
+
+        // 3. Local variable holding a view (`v := AnyView.of(x); return v` or `v: AnyView = a; return v`).
+        if depth < 4
+            && let Some((decl, true, None)) = self.root_decl(cur)
+            && t.kind(decl) == K::Var
+        {
+            let init = t.child(decl, 3);
+            if init.is_valid() && t.kind(init) != K::None {
+                return self.check_view_value_escape(init, report_at, res_ty, depth + 1);
+            }
+        }
+        false
+    }
+
     fn check_projection_return(&mut self, val_node: NodeId) {
         let mode = self.header.result_mode;
         let res_ty = self.result();
@@ -1416,6 +1625,13 @@ impl<'a> Checker<'a> {
         let is_view = is_view_type(self.s, res_ty);
         if !is_ptr_projection && !is_view {
             return;
+        }
+        // 0. Check borrowed-view escapes (`AnyView.of(local)`, `View`-coerced local/temporary like
+        //    `return Any.new(42)` into `-> AnyView` or `return String.from("hi")` into `-> str`).
+        if is_view {
+            if self.check_view_value_escape(val_node, val_node, res_ty, 0) {
+                return;
+            }
         }
         let Some((decl, _, param_idx)) = self.root_decl(val_node) else {
             return;
@@ -1510,6 +1726,65 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn mode_block(
+        &mut self,
+        n: NodeId,
+        force_yields: bool,
+        state: &mut ModeState,
+        closures: &mut ClosureTracker,
+        linear: &mut LinearTracker,
+    ) {
+        let t = self.tree;
+        let is_root_body = n.index() == self.walk.end;
+        let block_ty = self.side.ty(n);
+        let yields_value = force_yields
+            || if is_root_body {
+                let res = self.result();
+                res != self.s.types.unit() && res != self.s.types.never() && res != self.s.types.error()
+            } else {
+                block_ty.is_some_and(|ty| {
+                    ty != self.s.types.unit() && ty != self.s.types.never() && ty != self.s.types.error()
+                })
+            };
+        linear.scopes.push(SmallVec::new());
+        linear.defers.push(SmallVec::new());
+        let stmts: SmallVec<[NodeId; 8]> = t.nodes(n).collect();
+        let count = stmts.len();
+        for (si, s) in stmts.into_iter().enumerate() {
+            if state.diverged {
+                break;
+            }
+            self.mode_node(s, state, closures, linear);
+            if state.diverged {
+                break;
+            }
+            let is_trailing = yields_value && si + 1 == count;
+            if is_trailing {
+                if !is_root_body || self.returns_by_value() {
+                    self.mark_expr_moved(s, s, state, linear);
+                }
+            } else if !matches!(
+                t.kind(s),
+                K::Var | K::Assign | K::Return | K::Break | K::Continue | K::Defer | K::Discard
+            ) && let Some(sty) = self.expr_type(s)
+                && self.explicit_drop_of(sty).is_some()
+                && self.root_decl(s).is_none()
+            {
+                self.report_unconsumed_linear(s, None, None, sty, "is discarded");
+            }
+        }
+        let scope_defers = linear.defers.pop().unwrap_or_default();
+        let scope_vars = linear.scopes.pop().unwrap_or_default();
+        if !state.diverged {
+            for d in scope_defers.into_iter().rev() {
+                self.run_defer_entry(d, state, closures, linear);
+            }
+            for b in scope_vars.iter().rev() {
+                self.check_binding_consumed(b.decl, b, state, "goes out of scope");
+            }
+        }
+    }
+
     fn mode_node(
         &mut self,
         n: NodeId,
@@ -1595,53 +1870,7 @@ impl<'a> Checker<'a> {
                     self.analyze_closure(n, state, closures);
                     return;
                 }
-                let is_root_body = n.index() == self.walk.end;
-                let block_ty = self.side.ty(n);
-                let yields_value = if is_root_body {
-                    let res = self.result();
-                    res != self.s.types.unit() && res != self.s.types.never() && res != self.s.types.error()
-                } else {
-                    block_ty.is_some_and(|ty| {
-                        ty != self.s.types.unit() && ty != self.s.types.never() && ty != self.s.types.error()
-                    })
-                };
-                linear.scopes.push(SmallVec::new());
-                linear.defers.push(SmallVec::new());
-                let stmts: SmallVec<[NodeId; 8]> = t.nodes(n).collect();
-                let count = stmts.len();
-                for (si, s) in stmts.into_iter().enumerate() {
-                    if state.diverged {
-                        break;
-                    }
-                    self.mode_node(s, state, closures, linear);
-                    if state.diverged {
-                        break;
-                    }
-                    let is_trailing = yields_value && si + 1 == count;
-                    if is_trailing {
-                        if !is_root_body || self.returns_by_value() {
-                            self.mark_expr_moved(s, s, state, linear);
-                        }
-                    } else if !matches!(
-                        t.kind(s),
-                        K::Var | K::Assign | K::Return | K::Break | K::Continue | K::Defer | K::Discard
-                    ) && let Some(sty) = self.expr_type(s)
-                        && self.explicit_drop_of(sty).is_some()
-                        && self.root_decl(s).is_none()
-                    {
-                        self.report_unconsumed_linear(s, None, None, sty, "is discarded");
-                    }
-                }
-                let scope_defers = linear.defers.pop().unwrap_or_default();
-                let scope_vars = linear.scopes.pop().unwrap_or_default();
-                if !state.diverged {
-                    for d in scope_defers.into_iter().rev() {
-                        self.run_defer_entry(d, state, closures, linear);
-                    }
-                    for b in scope_vars.iter().rev() {
-                        self.check_binding_consumed(b.decl, b, state, "goes out of scope");
-                    }
-                }
+                self.mode_block(n, false, state, closures, linear);
             }
             K::Discard => {
                 let children: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
@@ -1671,7 +1900,18 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            K::Unsafe | K::Paren | K::Ascribe | K::Suffixed | K::Prefixed | K::Spread => {
+            K::Unsafe => {
+                let inner = t.child(n, 0);
+                if t.kind(inner) == K::Block {
+                    let u_yields = self.side.ty(n).is_some_and(|ty| {
+                        ty != self.s.types.unit() && ty != self.s.types.never() && ty != self.s.types.error()
+                    });
+                    self.mode_block(inner, u_yields, state, closures, linear);
+                } else {
+                    self.mode_node(inner, state, closures, linear);
+                }
+            }
+            K::Paren | K::Ascribe | K::Suffixed | K::Prefixed | K::Spread => {
                 let children: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
                 for c in children {
                     self.mode_node(c, state, closures, linear);
@@ -2032,9 +2272,22 @@ impl<'a> Checker<'a> {
         if t.kind(callee) == K::Member {
             let base = t.child(callee, 0);
             let named_trait = t.kind(base) == K::Name && self.side.res(base) == Resolution::None;
+            let base_is_type_or_mod = matches!(
+                self.side.res(base),
+                Resolution::Entity(te)
+                    if matches!(
+                        self.s.entities.get(te).kind,
+                        crate::units::entity::EntityKind::Struct
+                            | crate::units::entity::EntityKind::Enum
+                            | crate::units::entity::EntityKind::Union
+                            | crate::units::entity::EntityKind::Trait
+                            | crate::units::entity::EntityKind::Library
+                    )
+            );
             if matches!(self.side.state(base), NodeState::Done)
                 && self.side.ty(base) != Some(self.s.types.type_type())
                 && !named_trait
+                && !base_is_type_or_mod
             {
                 all_args.push(base);
             }
@@ -2120,10 +2373,12 @@ impl<'a> Checker<'a> {
                                         | crate::units::entity::EntityKind::Trait
                                 )
                         ));
+                let arg_is_keypath = self.side.contains(inner) && self.side.keypath(inner).is_some();
                 let rem_args = all_args.len() - arg_i;
                 while h.params.get(pos_idx).is_some_and(|p| {
                     matches!(p.kind, ParamKind::Const | ParamKind::Bake)
                         && !(p.ty == self.s.types.type_type() && arg_is_type)
+                        && !arg_is_keypath
                         && h.params[pos_idx + 1..]
                             .iter()
                             .filter(|q| !matches!(q.kind, ParamKind::Const | ParamKind::Bake))
@@ -2211,6 +2466,36 @@ impl<'a> Checker<'a> {
             }
             // Enforce closure capture mutability (`in` / `inout` / `move`) against the callee parameter's mode.
             self.check_closure_arg_mode(a, inner, mode, closures);
+            // Enforce that a `$drop: MemberPath(T, fn(T) -> ())` passed to `Any.dropThunk` or a
+            // `drop` parameter targets a consuming `fn(move self)` method.
+            if let Some(p) = param_opt
+                && (Some(f) == self.s.well_known.any_drop_thunk || p.name == self.s.common.drop)
+                && let Some(crate::comptime::value::CtKeyPath::Member {
+                    entity: Some(method_ent),
+                    name,
+                    ..
+                }) = self.side.keypath(inner).cloned()
+                && let Some(Header::Function(mh)) = self.s.entities.header(method_ent)
+            {
+                let runtime_params: SmallVec<[&crate::types::header::Param; 4]> = mh
+                    .params
+                    .iter()
+                    .filter(|mp| !matches!(mp.kind, ParamKind::Const | ParamKind::Bake))
+                    .collect();
+                let ok = runtime_params.len() == 1
+                    && runtime_params[0].mode == Mode::Move
+                    && mh.result.is_none_or(|r| r == self.s.types.unit());
+                if !ok {
+                    let mname = self.s.stores.identifiers().get(name);
+                    let err = Problem::BadArgMode(format!(
+                        "custom destructor `\\.{mname}` must take `move self` and return `()`"
+                    ))
+                    .help(format!(
+                        "pass a consuming method with signature `fn(move self)` (for example `\\.{mname}` taking `move self`)"
+                    ));
+                    self.mode_error(a, err);
+                }
+            }
             // Reject capturing closures passed as thin C (`cc = .c`) function pointers.
             let callee_is_c_abi = h.extern_.as_ref().is_some_and(|e| e.cc == "c")
                 || h.export.as_ref().is_some_and(|e| e.cc == "c");
@@ -3879,6 +4164,7 @@ pub(crate) fn check_linear_instance(
         body_root: body,
         errors: Vec::new(),
         nested_calls: SmallVec::new(),
+        in_generic_ct_if: false,
     };
     inst.run()?;
 
@@ -3921,6 +4207,7 @@ struct LinearInstChecker<'a> {
     body_root: NodeId,
     errors: Vec<LinearInstError>,
     nested_calls: SmallVec<[(EntityId, LinearSubst); 2]>,
+    in_generic_ct_if: bool,
 }
 
 impl<'a> LinearInstChecker<'a> {
@@ -4071,18 +4358,32 @@ impl<'a> LinearInstChecker<'a> {
                 _ => break,
             }
         }
-        if t.kind(n) != K::Name || !self.side.contains(n) {
+        if t.kind(n) != K::Name {
             return None;
         }
-        let decl = match self.side.res(n) {
-            Resolution::Local(d) => d,
-            Resolution::Param(i) => *self.param_nodes.get(i as usize)?,
-            _ => {
+        let resolved = if self.side.contains(n) {
+            match self.side.res(n) {
+                Resolution::Local(d) => Some(d),
+                Resolution::Param(i) => self.param_nodes.get(i as usize).copied(),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let decl = match resolved {
+            Some(d) => d,
+            None => {
                 let at = t.token(n)?;
                 if !self.tokens.get_kind(at).is_identifier() {
                     return None;
                 }
-                t.local(self.tokens.get_identifier(at), n)?
+                let id = self.tokens.get_identifier(at);
+                if let Some(d) = t.local(id, n) {
+                    d
+                } else {
+                    let pi = self.header.params.iter().position(|p| p.name == id)?;
+                    *self.param_nodes.get(pi)?
+                }
             }
         };
         Some((decl, whole))
@@ -4168,6 +4469,11 @@ impl<'a> LinearInstChecker<'a> {
                 K::Paren | K::WithMode | K::Ascribe => inner = t.child(inner, 0),
                 _ => break,
             }
+        }
+        if (self.side.contains(expr) && self.side.view_coerce(expr).is_some())
+            || (self.side.contains(inner) && self.side.view_coerce(inner).is_some())
+        {
+            return;
         }
         let Some(ty) = self.expr_ty(inner) else {
             return;
@@ -4298,12 +4604,65 @@ impl<'a> LinearInstChecker<'a> {
         }
     }
 
+    fn walk_block(&mut self, n: NodeId, force_yields: bool, state: &mut ModeState, linear: &mut LinearTracker) {
+        let t = self.tree;
+        let is_root = n == self.body_root;
+        let res_ty = if is_root {
+            self.header.result.map(|r| self.sub(r)).unwrap_or_else(|| self.s.types.unit())
+        } else {
+            self.expr_ty(n).unwrap_or_else(|| self.s.types.unit())
+        };
+        let yields = force_yields
+            || (res_ty != self.s.types.unit()
+                && res_ty != self.s.types.never()
+                && res_ty != self.s.types.error());
+        linear.scopes.push(SmallVec::new());
+        linear.defers.push(SmallVec::new());
+        let stmts: SmallVec<[NodeId; 8]> = t.nodes(n).collect();
+        let count = stmts.len();
+        for (si, st) in stmts.into_iter().enumerate() {
+            if state.diverged {
+                break;
+            }
+            self.walk(st, state, linear);
+            if state.diverged {
+                break;
+            }
+            let is_trailing = yields && si + 1 == count;
+            if is_trailing {
+                self.mark_moved(st, st, state, linear);
+            } else if !matches!(
+                t.kind(st),
+                K::Var | K::Assign | K::Return | K::Break | K::Continue | K::Defer | K::Discard
+            ) && let Some(sty) = self.expr_ty(st)
+                && self.explicit_drop_of(sty).is_some()
+                && self.root_decl(st).is_none()
+            {
+                self.push_unconsumed(st, None, None, sty, "is discarded");
+            }
+        }
+        let defers = linear.defers.pop().unwrap_or_default();
+        let vars = linear.scopes.pop().unwrap_or_default();
+        if !state.diverged {
+            for d in defers.into_iter().rev() {
+                self.run_defer(d, state, linear);
+            }
+            for b in vars.iter().rev() {
+                self.check_consumed(b.decl, b, state, "goes out of scope");
+            }
+        }
+    }
+
     fn walk(&mut self, n: NodeId, state: &mut ModeState, linear: &mut LinearTracker) {
         let t = self.tree;
         if state.diverged || t.kind(n) == K::None {
             return;
         }
-        if self.side.contains(n) && self.side.state(n) == NodeState::Skipped && !matches!(t.kind(n), K::Name) {
+        if !self.in_generic_ct_if
+            && self.side.contains(n)
+            && self.side.state(n) == NodeState::Skipped
+            && !matches!(t.kind(n), K::Name)
+        {
             return;
         }
         match t.kind(n) {
@@ -4314,52 +4673,7 @@ impl<'a> LinearInstChecker<'a> {
                     self.mark_moved(inner, n, state, linear);
                 }
             }
-            K::Block => {
-                let is_root = n == self.body_root;
-                let res_ty = if is_root {
-                    self.header.result.map(|r| self.sub(r)).unwrap_or_else(|| self.s.types.unit())
-                } else {
-                    self.expr_ty(n).unwrap_or_else(|| self.s.types.unit())
-                };
-                let yields = res_ty != self.s.types.unit()
-                    && res_ty != self.s.types.never()
-                    && res_ty != self.s.types.error();
-                linear.scopes.push(SmallVec::new());
-                linear.defers.push(SmallVec::new());
-                let stmts: SmallVec<[NodeId; 8]> = t.nodes(n).collect();
-                let count = stmts.len();
-                for (si, st) in stmts.into_iter().enumerate() {
-                    if state.diverged {
-                        break;
-                    }
-                    self.walk(st, state, linear);
-                    if state.diverged {
-                        break;
-                    }
-                    let is_trailing = yields && si + 1 == count;
-                    if is_trailing {
-                        self.mark_moved(st, st, state, linear);
-                    } else if !matches!(
-                        t.kind(st),
-                        K::Var | K::Assign | K::Return | K::Break | K::Continue | K::Defer | K::Discard
-                    ) && let Some(sty) = self.expr_ty(st)
-                        && self.explicit_drop_of(sty).is_some()
-                        && self.root_decl(st).is_none()
-                    {
-                        self.push_unconsumed(st, None, None, sty, "is discarded");
-                    }
-                }
-                let defers = linear.defers.pop().unwrap_or_default();
-                let vars = linear.scopes.pop().unwrap_or_default();
-                if !state.diverged {
-                    for d in defers.into_iter().rev() {
-                        self.run_defer(d, state, linear);
-                    }
-                    for b in vars.iter().rev() {
-                        self.check_consumed(b.decl, b, state, "goes out of scope");
-                    }
-                }
-            }
+            K::Block => self.walk_block(n, false, state, linear),
             K::Defer => {
                 let inner = t.child(n, 0);
                 let drop_target = self.detect_deferred_drop(inner).map(|d| (d, None));
@@ -4493,7 +4807,18 @@ impl<'a> LinearInstChecker<'a> {
                 }
             }
             K::Form => self.walk_form(n, state, linear),
-            K::Unsafe | K::Paren | K::Ascribe | K::Suffixed | K::Prefixed | K::Spread | K::Binary | K::Prefix | K::WithMode | K::Postfix | K::Index | K::Interp => {
+            K::Unsafe => {
+                let inner = t.child(n, 0);
+                if t.kind(inner) == K::Block {
+                    let u_yields = self.expr_ty(n).is_some_and(|ty| {
+                        ty != self.s.types.unit() && ty != self.s.types.never() && ty != self.s.types.error()
+                    });
+                    self.walk_block(inner, u_yields, state, linear);
+                } else {
+                    self.walk(inner, state, linear);
+                }
+            }
+            K::Paren | K::Ascribe | K::Suffixed | K::Prefixed | K::Spread | K::Binary | K::Prefix | K::WithMode | K::Postfix | K::Index | K::Interp => {
                 let cs: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
                 for c in cs {
                     self.walk(c, state, linear);
@@ -4520,9 +4845,28 @@ impl<'a> LinearInstChecker<'a> {
         let mut all_args: SmallVec<[NodeId; 6]> = SmallVec::new();
         if t.kind(callee) == K::Member {
             let base = t.child(callee, 0);
+            let base_is_type_or_mod = self.side.contains(base)
+                && matches!(
+                    self.side.res(base),
+                    Resolution::Entity(te)
+                        if matches!(
+                            self.s.entities.get(te).kind,
+                            crate::units::entity::EntityKind::Struct
+                                | crate::units::entity::EntityKind::Enum
+                                | crate::units::entity::EntityKind::Union
+                                | crate::units::entity::EntityKind::Trait
+                                | crate::units::entity::EntityKind::Library
+                        )
+                );
+            let named_non_value = t.kind(base) == K::Name
+                && self.side.contains(base)
+                && self.side.res(base) == Resolution::None
+                && self.root_decl(base).is_none();
             if self.side.contains(base)
                 && matches!(self.side.state(base), NodeState::Done)
                 && self.side.ty(base) != Some(self.s.types.type_type())
+                && !base_is_type_or_mod
+                && !named_non_value
             {
                 all_args.push(base);
             }
@@ -4530,7 +4874,11 @@ impl<'a> LinearInstChecker<'a> {
             self.walk(callee, state, linear);
         }
         all_args.extend_from_slice(&raw_args);
-        if self.expr_ty(n) == Some(self.s.types.never()) {
+        let is_skipped_panic = self.in_generic_ct_if
+            && matches!(res, Resolution::None)
+            && t.kind(callee) == K::Name
+            && t.token(callee).is_some_and(|tok| self.tokens.get_token_text(tok) == "panic");
+        if self.expr_ty(n) == Some(self.s.types.never()) || is_skipped_panic {
             for a in all_args {
                 self.walk(self.unwrap_arg(a), state, linear);
             }
@@ -4541,11 +4889,17 @@ impl<'a> LinearInstChecker<'a> {
             matches!(self.s.types.get(ty), Type::Nominal { entity, .. }
                 if matches!(self.s.entities.header(*entity), Some(Header::Enum(_) | Header::Record(_))))
         });
+        let is_explicit_move = |a: NodeId| {
+            let arg = if t.kind(a) == K::NamedArg { t.child(a, 1) } else { a };
+            t.kind(arg) == K::WithMode
+                && t.token(arg)
+                    .is_some_and(|tok| self.tokens.get_identifier(tok) == self.s.common.move_)
+        };
         let Resolution::Entity(f) = res else {
             for a in all_args {
                 let inner = self.unwrap_arg(a);
                 self.walk(inner, state, linear);
-                if is_ctor {
+                if is_ctor || is_explicit_move(a) {
                     self.mark_moved(inner, a, state, linear);
                 }
             }
@@ -4583,10 +4937,12 @@ impl<'a> LinearInstChecker<'a> {
                                         | crate::units::entity::EntityKind::Trait
                                 )
                         ));
+                let arg_is_keypath = self.side.contains(inner) && self.side.keypath(inner).is_some();
                 let rem_args = all_args.len() - arg_i;
                 while h.params.get(pos_idx).is_some_and(|p| {
                     matches!(p.kind, ParamKind::Const | ParamKind::Bake)
                         && !(p.ty == self.s.types.type_type() && arg_is_type)
+                        && !arg_is_keypath
                         && h.params[pos_idx + 1..]
                             .iter()
                             .filter(|q| !matches!(q.kind, ParamKind::Const | ParamKind::Bake))
@@ -4702,9 +5058,14 @@ impl<'a> LinearInstChecker<'a> {
         });
         match t.builtin_form(n) {
             Some(BuiltinForm::If | BuiltinForm::CtIf) => {
+                let is_ct_if = t.builtin_form(n) == Some(BuiltinForm::CtIf);
                 let caps: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
                 if caps.len() < 4 {
                     return;
+                }
+                let saved_in_ct = self.in_generic_ct_if;
+                if is_ct_if && self.side.known(caps[0]).is_none() {
+                    self.in_generic_ct_if = true;
                 }
                 let mut arms: SmallVec<[(NodeId, NodeId); 4]> = SmallVec::new();
                 arms.push((caps[0], caps[1]));
@@ -4732,6 +5093,7 @@ impl<'a> LinearInstChecker<'a> {
                         Some(acc) => ModeState::merge(&acc, &branch),
                     });
                     if self.side.known(cond) == Some(true) {
+                        self.in_generic_ct_if = saved_in_ct;
                         *state = merged.expect("set");
                         return;
                     }
@@ -4746,6 +5108,7 @@ impl<'a> LinearInstChecker<'a> {
                 } else {
                     fallthrough
                 };
+                self.in_generic_ct_if = saved_in_ct;
                 *state = match merged {
                     None => tail,
                     Some(acc) => ModeState::merge(&acc, &tail),

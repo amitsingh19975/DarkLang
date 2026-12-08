@@ -1,13 +1,19 @@
-//! Dynamically typed owned and borrowed values ([`Any`]).
+//! Dynamically typed owned ([`Any`]) and borrowed ([`AnyView`]) values.
 //!
-//! `Any.view(x)` creates a non-owning handle referencing `x` without allocating, while
-//! `Any.box(ctx, move x)` moves `x` onto `ctx.allocator` and runs its destructor and frees
-//! storage when dropped.
+//! - [`Any`] is an owned dynamically typed value with 2-word Small-Value Optimization
+//!   (`<= sizeOf([2]usize)` and `<= alignOf([2]usize)` values live inline with zero heap
+//!   allocation; larger or over-aligned values spill onto `ctx.allocator`).
+//! - [`AnyView`] is a non-owning, `Copy`, zero-allocation borrowed view (`16B` on 64-bit)
+//!   created via [`AnyView.of`] / [`Any.view`] or implicitly coerced from [`Any`] via [`View`].
 
 use core.base
-use core.mem.{ sizeOf, isZst, forget }
+use core.mem.{ sizeOf, alignOf, isZst, forget }
+use core.marker.{ Copy, Move }
 use core.reflection
 use core.dyn.{ Dyn }
+use core.keypath.{ MemberPath }
+use core.result.{ Result }
+use core.view.{ View }
 use .allocator.{ Align, Allocator }
 use .context.{ Context }
 use core.loc.{ Loc }
@@ -16,114 +22,74 @@ use core.option.{ Option }
 use core.ptr.{ Ptr }
 use core.slice.{ Slice }
 
-/// Dynamically typed handle pairing a [`TypeInfo`] pointer with erased data bytes and optional allocator.
-///
-/// Created non-owning via [`Any.view`] (`alloc = .none`) or heap-boxed via [`Any.box`]
-/// (`alloc = .some(ctx.allocator)`).
-///
-/// # Examples
-///
-/// ```dark ignore
-/// n: i32 = 42
-/// v := Any.view(n)
-/// assert(v.is(i32))
-/// assert(!v.is(str))
-///
-/// if v.get(i32) is .some(val) {
-///     assert(val == 42)
-/// }
-/// ```
-Any :: struct {
-    /// Pointer to the value's unique static [`TypeInfo`] record.
-    @private(file)
-    type: Ptr(TypeInfo),
-    /// Pointer to the type-erased value storage.
-    @private(file)
-    data: Ptr(u8),
-    /// Owning allocator when created via [`Any.box`], or `.none` for borrowed [`Any.view`].
-    @private(file)
-    alloc: Option(Dyn(Allocator)),
+/// Maximum byte size stored inline inside [`Any`] (two target pointer words).
+@private(file)
+INLINE_SIZE :: sizeOf([2]usize)
+
+/// Maximum alignment stored inline inside [`Any`] (target pointer alignment).
+@private(file)
+INLINE_ALIGN :: alignOf([2]usize)
+
+/// Compile-time check for whether non-ZST type [`T`] fits in [`Any`]'s inline storage.
+@private(file)
+fitsInline :: fn($T: type) -> bool = sizeOf(T) <= INLINE_SIZE && alignOf(T) <= INLINE_ALIGN
+
+/// Runtime check for whether the erased type described by [`info`] is stored inline.
+@inline(.always)
+@private(file)
+isInlineInfo :: fn(info: Ptr(TypeInfo)) -> bool = unsafe {
+    info.size > 0 && info.size <= INLINE_SIZE && info.align.bytes() <= INLINE_ALIGN
 }
 
-extend Any {
-    /// Creates a borrowed [`Any`] view referencing [`x`] without allocating.
-    @compiler(Any.view)
-    view :: fn(x: in $T) -> Any
+/// Two-word inline buffer or heap pointer backing an owned [`Any`].
+@private(file)
+AnyStorage :: union {
+    inline: [2]usize,
+    heap:   Ptr(u8),
+}
+
+/// Non-owning, `Copy`, zero-allocation dynamically typed borrowed view.
+///
+/// Created from any runtime value via [`AnyView.of`] or [`Any.view`] (including `~Copy`,
+/// `~Move`, and `@drop(.explicit)` values), or implicitly borrowed from an owned [`Any`]
+/// via [`View`]. Cannot escape the scope of a local or temporary it borrows from.
+@compiler(AnyView)
+AnyView :: struct {
+    /// Pointer to the borrowed value's storage.
+    @private(file)
+    data: Ptr(u8),
+    /// Pointer to the value's unique static [`TypeInfo`] record.
+    @private(file)
+    info: Ptr(TypeInfo),
+}
+
+extend AnyView {
+    /// Creates a borrowed [`AnyView`] referencing [`x`] without allocating or moving [`x`].
+    @compiler(AnyView.of)
+    of :: fn(x: in $T) -> AnyView
     where !T.Info.flags.comptimeOnly {
         return .{
-            type = Ptr.of(T.Info),
             data = Ptr.of(x).cast(u8),
-            alloc = .none,
-        }
-    }
-
-    /// Moves [`x`] onto the allocator of [`ctx`], returning an owning [`Any`].
-    ///
-    /// > [!PANICS]
-    /// > Panics at [`at`] with `"out of memory"` if `ctx.allocator` returns `.none`.
-    box :: fn(ctx: Context, x: move $T, at: Loc = #loc) -> Any
-    where !T.Info.flags.comptimeOnly {
-        #if isZst(T) {
-            forget(move x)
-            return .{
-                type = Ptr.of(T.Info),
-                data = Ptr(u8).dangling(),
-                alloc = .some(ctx.allocator),
-            }
-        } else {
-            alloc := ctx.allocator
-            match alloc.alloc(sizeOf(T), Align.of(T), at = at) {
-                .some(buf) => {
-                    p := buf.asPtr()
-                    unsafe { p.cast(T).write(move x) }
-                    return .{
-                        type = Ptr.of(T.Info),
-                        data = p,
-                        alloc = .some(alloc),
-                    }
-                }
-                .none => panic("out of memory", at = at),
-            }
-        }
-    }
-
-    /// Runs the boxed value's destructor (if any) and frees its storage when owned.
-    @drop
-    drop :: fn(move self) {
-        match self.alloc {
-            .some(a) => {
-                alloc := a
-                unsafe {
-                    match self.type.drop {
-                        .some(glue) => glue(self.data),
-                        .none => {}
-                    }
-                    if self.type.size > 0 {
-                        buf := Slice(u8).fromRaw(self.data, self.type.size)
-                        alloc.free(buf, self.type.align)
-                    }
-                }
-            }
-            .none => {}
+            info = Ptr.of(T.Info),
         }
     }
 
     /// Returns the pointer to the erased value's static [`TypeInfo`] record.
     @inline(.always)
-    typeInfo :: fn(self) -> Ptr(TypeInfo) = self.type
+    typeInfo :: fn(self) -> Ptr(TypeInfo) = self.info
 
-    /// Returns the raw type-erased data pointer of this value.
+    /// Returns the raw type-erased data pointer of this view.
     ///
     /// > [!SAFETY]
-    /// > The returned pointer is valid only while `self` remains alive and unmoved, and must
-    /// > only be accessed according to the type described by [`Any.typeInfo`].
+    /// > The returned pointer is valid only while the borrowed value remains alive and unmoved,
+    /// > and must only be accessed according to the type described by [`AnyView.typeInfo`].
     @inline(.always)
     @unsafe
     dataPtr :: fn(self) -> Ptr(u8) = self.data
 
     /// Returns `true` if the erased value has concrete type `T` (single pointer comparison).
     @inline(.always)
-    is :: fn(self, $T: type) -> bool = self.type == Ptr.of(T.Info)
+    is :: fn(self, $T: type) -> bool = self.info == Ptr.of(T.Info)
 
     /// Downcasts `self` to a typed raw pointer `Ptr(T)` if its dynamic type is `T`, else `.none`.
     @inline(.always)
@@ -132,11 +98,273 @@ extend Any {
         return .some(self.data.cast(T))
     }
 
-    /// Copies out the erased value as `T` if its dynamic type is `T` and `T` is copyable, else `.none`.
+    /// Copies out the erased value as `T` if its dynamic type is `T` and `T` is `Copy`, else `.none`.
     @inline(.always)
     get :: fn(self, $T: type) -> Option(T)
-    where T.Info.flags.copy {
+    where Copy(T) {
         if !self.is(T) { return .none }
         return .some(unsafe { self.data.cast(T).read() })
+    }
+}
+
+/// Owned dynamically typed value with Small-Value Optimization.
+///
+/// Values of size `<= sizeOf([2]usize)` and alignment `<= alignOf([2]usize)` (as well as all
+/// zero-sized types) are stored inline with zero heap allocation. Larger or over-aligned values
+/// are allocated through `ctx.allocator`.
+///
+/// Types with `@drop(.explicit)` require passing a consuming destructor method path
+/// (e.g. `Any.new(move tx, \.rollback)`) so the linear resource is always disposed of when dropped.
+///
+/// # Examples
+///
+/// ```dark ignore
+/// a := Any.new(42)
+/// assert(a.is(i32))
+/// assert(!a.is(str))
+///
+/// if a.get(i32) is .some(val) {
+///     assert(val == 42)
+/// }
+/// ```
+Any :: struct {
+    /// Inline 2-word payload when `isInlineInfo(info)`, otherwise heap (or ZST dangling) pointer.
+    @private(file)
+    storage: AnyStorage,
+    /// Pointer to the value's unique static [`TypeInfo`] record.
+    @private(file)
+    info: Ptr(TypeInfo),
+    /// Destructor thunk (`T.Info.drop` or a custom consuming [`MemberPath`] thunk), or `.none`.
+    @private(file)
+    drop: Option(fn(_: Ptr(u8)) -> ()),
+    /// Owning allocator when heap-allocated (`!isInlineInfo(info) && info.size > 0`), else `.none`.
+    @private(file)
+    alloc: Option(Dyn(Allocator)),
+}
+
+extend Any {
+    /// Creates a borrowed [`AnyView`] referencing [`x`] without allocating.
+    @compiler(Any.view)
+    view :: fn(x: in $T) -> AnyView
+    where !T.Info.flags.comptimeOnly {
+        return AnyView.of(x)
+    }
+
+    /// Synthesizes a type-erased destructor thunk from a compile-time consuming method path.
+    @compiler(Any.dropThunk)
+    @private(file)
+    dropThunk :: fn($T: type, $drop: MemberPath(T, fn(T) -> ())) -> fn(_: Ptr(u8)) -> ()
+
+    /// Internal constructor shared by [`Any.new`] and [`Any.box`].
+    @private(file)
+    @inline
+    newWithDrop :: fn(
+        x: move $T,
+        drop: Option(fn(_: Ptr(u8)) -> ()),
+        ctx: Context,
+        at: Loc,
+    ) -> Any
+    where !T.Info.flags.comptimeOnly && Move(T) {
+        #if isZst(T) {
+            forget(move x)
+            return .{
+                storage = AnyStorage.{ heap = Ptr(T).dangling().cast(u8) },
+                info = Ptr.of(T.Info),
+                drop = drop,
+                alloc = .none,
+            }
+        } else #if fitsInline(T) {
+            s := AnyStorage.{ inline = [0usize, 0usize] }
+            unsafe { Ptr.of(s).cast(T).write(move x) }
+            return .{
+                storage = s,
+                info = Ptr.of(T.Info),
+                drop = drop,
+                alloc = .none,
+            }
+        } else {
+            alloc := ctx.allocator
+            match alloc.alloc(sizeOf(T), Align.of(T), at = at) {
+                .some(buf) => {
+                    p := buf.asPtr()
+                    unsafe { p.cast(T).write(move x) }
+                    return .{
+                        storage = AnyStorage.{ heap = p },
+                        info = Ptr.of(T.Info),
+                        drop = drop,
+                        alloc = .some(alloc),
+                    }
+                }
+                .none => panic("out of memory", at = at),
+            }
+        }
+    }
+
+    /// Moves [`x`] into an owned [`Any`] using the default heap [`Context`] when spilling.
+    ///
+    /// Values of size `<= sizeOf([2]usize)` and alignment `<= alignOf([2]usize)` are stored
+    /// inline with zero allocation. Rejects `@drop(.explicit)` types at compile time; use
+    /// `Any.new(move x, \.cleanup)` to supply an explicit consuming destructor for linear types.
+    ///
+    /// > [!PANICS]
+    /// > Panics at [`at`] with `"out of memory"` if heap allocation is needed and fails.
+    @inline
+    new :: fn(x: move $T, at: Loc = #loc) -> Any
+    where !T.Info.flags.comptimeOnly && !T.Info.flags.explicitDrop && Move(T) {
+        return Any.newIn(Context.default(), move x, at = at)
+    }
+
+    /// Moves [`x`] into an owned [`Any`] with a custom consuming destructor [`drop`] (e.g. `\.rollback`),
+    /// using the default heap [`Context`] when spilling.
+    ///
+    /// Enables storing `@drop(.explicit)` linear types or overriding disposal behavior inside [`Any`].
+    ///
+    /// > [!PANICS]
+    /// > Panics at [`at`] with `"out of memory"` if heap allocation is needed and fails.
+    @inline
+    new :: fn(x: move $T, $drop: MemberPath(T, fn(T) -> ()), at: Loc = #loc) -> Any
+    where !T.Info.flags.comptimeOnly && Move(T) {
+        return Any.newIn(Context.default(), move x, drop, at = at)
+    }
+
+    /// Moves [`x`] into an owned [`Any`] using [`ctx`] when heap allocation is required.
+    ///
+    /// > [!PANICS]
+    /// > Panics at [`at`] with `"out of memory"` if heap allocation is needed and fails.
+    @inline
+    newIn :: fn(ctx: Context, x: move $T, at: Loc = #loc) -> Any
+    where !T.Info.flags.comptimeOnly && !T.Info.flags.explicitDrop && Move(T) {
+        return Any.newWithDrop(move x, T.Info.drop, ctx, at)
+    }
+
+    /// Moves [`x`] into an owned [`Any`] with custom destructor [`drop`] using [`ctx`] when heap-allocated.
+    ///
+    /// > [!PANICS]
+    /// > Panics at [`at`] with `"out of memory"` if heap allocation is needed and fails.
+    @inline
+    newIn :: fn(
+        ctx: Context,
+        x: move $T,
+        $drop: MemberPath(T, fn(T) -> ()),
+        at: Loc = #loc,
+    ) -> Any
+    where !T.Info.flags.comptimeOnly && Move(T) {
+        return Any.newWithDrop(move x, .some(Any.dropThunk(T, drop)), ctx, at)
+    }
+
+    /// Alias for [`Any.newIn`] moving [`x`] into an owned [`Any`] backed by [`ctx`].
+    @inline
+    box :: fn(ctx: Context, x: move $T, at: Loc = #loc) -> Any
+    where !T.Info.flags.comptimeOnly && !T.Info.flags.explicitDrop && Move(T) {
+        return Any.newIn(ctx, move x, at = at)
+    }
+
+    /// Alias for [`Any.newIn`] with a custom consuming destructor [`drop`] backed by [`ctx`].
+    @inline
+    box :: fn(
+        ctx: Context,
+        x: move $T,
+        $drop: MemberPath(T, fn(T) -> ()),
+        at: Loc = #loc,
+    ) -> Any
+    where !T.Info.flags.comptimeOnly && Move(T) {
+        return Any.newIn(ctx, move x, drop, at = at)
+    }
+
+    /// Returns the raw data pointer to the stored value (inline buffer or heap/dangling pointer).
+    @inline(.always)
+    @private(file)
+    rawDataPtr :: fn(in self) -> Ptr(u8) {
+        if isInlineInfo(self.info) {
+            return Ptr.of(self.storage).cast(u8)
+        }
+        return unsafe { self.storage.heap }
+    }
+
+    /// Runs the erased value's destructor (if any) and frees heap storage if spilled.
+    @drop
+    drop :: fn(move self) {
+        match self.drop {
+            .some(glue) => {
+                unsafe { glue(self.rawDataPtr()) }
+            }
+            .none => {}
+        }
+        match self.alloc {
+            .some(a) => {
+                alloc := a
+                unsafe {
+                    buf := Slice(u8).fromRaw(self.storage.heap, self.info.size)
+                    alloc.free(buf, self.info.align)
+                }
+            }
+            .none => {}
+        }
+    }
+
+    /// Returns the pointer to the erased value's static [`TypeInfo`] record.
+    @inline(.always)
+    typeInfo :: fn(in self) -> Ptr(TypeInfo) = self.info
+
+    /// Returns the raw type-erased data pointer of this value.
+    ///
+    /// > [!SAFETY]
+    /// > The returned pointer is valid only while `self` remains alive and unmoved, and must
+    /// > only be accessed according to the type described by [`Any.typeInfo`].
+    @inline(.always)
+    @unsafe
+    dataPtr :: fn(in self) -> Ptr(u8) = self.rawDataPtr()
+
+    /// Returns `true` if the erased value has concrete type `T` (single pointer comparison).
+    @inline(.always)
+    is :: fn(in self, $T: type) -> bool = self.info == Ptr.of(T.Info)
+
+    /// Downcasts `self` to a typed raw pointer `Ptr(T)` if its dynamic type is `T`, else `.none`.
+    @inline(.always)
+    asPtr :: fn(in self, $T: type) -> Option(Ptr(T)) {
+        if !self.is(T) { return .none }
+        return .some(self.rawDataPtr().cast(T))
+    }
+
+    /// Copies out the erased value as `T` if its dynamic type is `T` and `T` is `Copy`, else `.none`.
+    @inline(.always)
+    get :: fn(in self, $T: type) -> Option(T)
+    where Copy(T) {
+        if !self.is(T) { return .none }
+        return .some(unsafe { self.rawDataPtr().cast(T).read() })
+    }
+
+    /// Moves out the owned value as `T` if its dynamic type is `T`, returning `.err(self)` on mismatch.
+    ///
+    /// On `.ok(val)`, the erased destructor is **not** run because ownership of `val` transfers
+    /// to the caller (and any heap buffer is freed without dropping `val`).
+    @inline
+    take :: fn(move self, $T: type) -> Result(T, Any)
+    where Move(T) {
+        if !self.is(T) {
+            return .err(self)
+        }
+        val := unsafe { self.rawDataPtr().cast(T).read() }
+        match self.alloc {
+            .some(a) => {
+                alloc := a
+                unsafe {
+                    buf := Slice(u8).fromRaw(self.storage.heap, self.info.size)
+                    alloc.free(buf, self.info.align)
+                }
+            }
+            .none => {}
+        }
+        forget(move self)
+        return .ok(val)
+    }
+}
+
+extend Any: View(AnyView) {
+    /// Borrows this owned [`Any`] as a non-owning [`AnyView`] without copying or allocating.
+    @inline(.always)
+    asView :: fn(in self) -> AnyView = .{
+        data = self.rawDataPtr(),
+        info = self.info,
     }
 }

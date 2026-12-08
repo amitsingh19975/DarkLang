@@ -4132,10 +4132,28 @@ fn contains_memref_inner(
     res
 }
 
-/// True if `ty` is a contagiously borrowed view type (`Slice(T)`, `str`, or any aggregate holding a `memref`).
+/// True if `ty` is `AnyView` (or an Option/Tuple/Array containing `AnyView`).
+#[inline]
+pub fn is_any_view_type(s: &crate::session::Session, ty: TypeId) -> bool {
+    let Some(av) = s.well_known.any_view_ty else {
+        return false;
+    };
+    match s.types.get(ty) {
+        Type::Nominal { entity, args } => {
+            *entity == av
+                || (Some(*entity) == s.well_known.option
+                    && matches!(args.first(), Some(CtValue::Type(inner)) if is_any_view_type(s, *inner)))
+        }
+        Type::Tuple { elems, .. } => elems.iter().any(|&e| is_any_view_type(s, e)),
+        Type::Array { elem, .. } => is_any_view_type(s, *elem),
+        _ => false,
+    }
+}
+
+/// True if `ty` is a contagiously borrowed view type (`Slice(T)`, `str`, `AnyView`, or any aggregate holding a `memref`).
 #[inline]
 pub fn is_view_type(s: &crate::session::Session, ty: TypeId) -> bool {
-    contains_memref(s, ty)
+    contains_memref(s, ty) || is_any_view_type(s, ty)
 }
 
 /// Whether a runtime parameter with `(mode, ty)` can act as an automatic borrow/view source for a

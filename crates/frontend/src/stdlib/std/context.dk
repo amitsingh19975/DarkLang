@@ -24,6 +24,9 @@ Context :: struct {
 
 extend Context {
     /// Returns the default execution context backed by the system [`HeapAllocator`].
+    ///
+    /// `HeapAllocator` is zero-sized, so `h.asDyn(Allocator)` lowers to a constant
+    /// non-null dangling data pointer + static vtable (no stack reference).
     @inline
     default :: fn() -> Self {
         h := HeapAllocator.{}

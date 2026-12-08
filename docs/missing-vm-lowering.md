@@ -22,46 +22,48 @@ FUZZ_COUNT=200 FUZZ_SEED=42 cargo test -p dark-lang-frontend --test fuzz_vm -- -
 ## 1. Frontend Language Constructs (Unlowered / Partially Lowered)
 
 ### High-Impact Core Language
-- [ ] **Postfix `?` (error/option propagation)** and **half-open `a..` ranges** (`crates/frontend/src/desugar/expr.rs:2261`, `crates/frontend/src/check/data.rs:692`)
-- [ ] **`e else |err| { ... }` (`NodeKind::Else`)** error/option fallback expression (`crates/frontend/src/desugar/expr.rs:475`)
+- [ ] **Postfix `?` (error/option propagation)** and **half-open `a..` ranges** (`crates/frontend/src/desugar/expr.rs:2844`, `crates/frontend/src/check/data.rs:834`)
+- [ ] **`e else |err| { ... }` (`NodeKind::Else`)** error/option fallback expression (`crates/frontend/src/desugar/expr.rs:818`)
 - [x] **Character literals `'a'` (`NodeKind::Char`) & 4-byte Unicode scalar `char` (`core/char.dk`)** (`u32 within 0..=0x10FFFF` transparent struct with 4-byte `Option(char)` niche, ASCII-to-`u8` fitting, char methods, `#match`/runtime char & range patterns)
-- [ ] **Runtime interpolated strings `f"..."`** (currently comptime VM only; runtime fails at `crates/frontend/src/lower/expr.rs:456`)
+- [ ] **Runtime interpolated strings `f"..."`** (currently comptime VM only; runtime fails at `crates/frontend/src/lower/expr.rs:565`)
 - [x] **Compile-time forms `#match` and `#for` (`BuiltinForm::CtMatch` / `CtFor`)** (implemented in `check/code.rs`, `comptime/code.rs`, `desugar/mod.rs`)
 - [x] **Standalone `fn.ir` functions** (`FuncBuilder::define_from_ir`, `lower/mod.rs`, `comptime/fold.rs` — supports plain, generic `$T: type`, and comptime VM)
 - [x] **`using` promoted struct fields & `.Type` reads** (`desugar/expr.rs`, `desugar/mod.rs`, `desugar/pattern.rs`, `comptime/fold.rs`)
 - [x] **`for.parallel`, `for.reduce`, and loop `with opts`** (`scf.parallel` + `scf.reduce`, thread-private body allocas, `LoopOptions` / `ParallelOptions`, `dark.unroll` / `dark.vectorize` / `dark.deterministic` / `dark.device` attrs)
+- [x] **Automatic last-use `@drop`, recursive drop glue, `@drop(.explicit)` linear types, move-aware `defer`, and structural `Copy`/`Move` marker traits** (`desugar/drops.rs`, `lower/typeinfo.rs`, `check/modes.rs`, `core/marker.dk`, `std/box.dk`)
 
 ### Patterns & Control Flow Edge Cases
 - [ ] **Mutable `inout x` pattern bindings** (`crates/frontend/src/desugar/pattern.rs:21`)
-- [ ] **Binding or-patterns (`a(x) | b(x)`)** (`crates/frontend/src/desugar/pattern.rs:86`)
-- [ ] **Refutable `for` loop patterns** (`crates/frontend/src/desugar/control.rs:227`, `:460`)
-- [ ] **Float and constant pattern literals** (`crates/frontend/src/desugar/pattern.rs:151`, `:162`; char & range patterns now supported)
-- [ ] **Non-positive counted loop steps** (e.g. descending/negative step ranges at `crates/frontend/src/lower/control.rs:373`)
+- [ ] **Binding or-patterns (`a(x) | b(x)`)** (`crates/frontend/src/desugar/pattern.rs:96`)
+- [ ] **Refutable `for` loop patterns** (`crates/frontend/src/desugar/control.rs:334`, `:571`)
+- [ ] **Float and constant pattern literals** (`crates/frontend/src/desugar/pattern.rs:161`, `:177`; char & range patterns now supported)
+- [ ] **Non-positive counted loop steps** (e.g. descending/negative step ranges at `crates/frontend/src/lower/control.rs:422`)
 
 ### Calls, Expressions, Macros & ABI Edge Cases
-- [ ] **Spreading non-fixed-size values (`Slice` / `Tuple`) into calls** (`crates/frontend/src/desugar/expr.rs:1363`, `:1700`)
-- [ ] **Default arguments in indirect partial calls** (`crates/frontend/src/desugar/expr.rs:1165`)
-- [ ] **Runtime `KeyPath` into `@repr(packed)` structs** (`crates/frontend/src/lower/expr.rs:3144`)
-- [ ] **`f128` in constant slices, `assert`, and `Dyn` ABI** (`crates/frontend/src/lower/constant.rs:397`, `crates/frontend/src/lower/expr.rs:1524`, `crates/frontend/src/lower/dyn_.rs:28`)
-- [ ] **Runtime `#code` quotes & `#run` inside `#code`** (`crates/frontend/src/lower/expr.rs:386`, `crates/frontend/src/desugar/expr.rs:261`)
-- [ ] **Custom `fn.syntax` (`Builds::Itself`)**, `NodeKind::Capture` (`e#name`), `NodeKind::Directive`, `NodeKind::Attributed`, and `#known` (`K::HashName` only lowers `#loc` to dummy `0` at `crates/frontend/src/desugar/expr.rs:175`)
+- [ ] **Spreading non-fixed-size values (`Slice` / `Tuple`) into calls** (`crates/frontend/src/desugar/expr.rs:1821`, `:2192`)
+- [ ] **Default arguments in indirect partial calls** (`crates/frontend/src/desugar/expr.rs:1542`)
+- [ ] **Runtime `KeyPath` into `@repr(packed)` structs** (`crates/frontend/src/lower/expr.rs:3683`)
+- [ ] **`f128` in constant slices, `assert`, and `Dyn` ABI** (`crates/frontend/src/lower/constant.rs:444`, `crates/frontend/src/lower/expr.rs:1836`, `crates/frontend/src/lower/dyn_.rs:28`)
+- [ ] **Runtime `#code` quotes & `#run` inside `#code`** (`crates/frontend/src/lower/expr.rs:506`, `crates/frontend/src/desugar/expr.rs:590`)
+- [ ] **Custom `fn.syntax` (`Builds::Itself`)**, `NodeKind::Capture` (`e#name`), `NodeKind::Directive`, `NodeKind::Attributed`, and `#known` (`K::HashName` only lowers `#loc` to dummy `0` at `crates/frontend/src/desugar/expr.rs:504`)
 
 ---
 
 ## 2. Missing Runtime `@compiler(...)` Bindings
 
-These currently fail lowering with `"a function with no body (a compiler binding or fn.ir)"` (`crates/frontend/src/lower/mod.rs:1162`):
+These currently fail lowering with `"a function with no body (a compiler binding or fn.ir)"` (`crates/frontend/src/lower/mod.rs:1249`):
 
 ### Formatting, I/O & Diagnostics
-- [ ] **`Fmt.{int, float, quoted, typeName, stringWrite}`** (`crates/frontend/src/stdlib/core/fmt.dk`)
-- [ ] **`Interp.writeTo`** (`crates/frontend/src/stdlib/std/string.dk`)
-- [ ] **`Runtime.stdoutWrite`** (`crates/frontend/src/stdlib/std/io.dk`)
+- [ ] **`Fmt.{int, float, quoted, typeName, stringWrite}`** (`crates/frontend/src/stdlib/core/fmt.dk:213-303`, `crates/frontend/src/stdlib/std/string.dk:136`)
+- [ ] **`Interp.writeTo`** (`crates/frontend/src/stdlib/core/fmt.dk:197`)
+- [ ] **`Runtime.stdoutWrite`** (`crates/frontend/src/stdlib/std/io.dk:12`)
 - [ ] **Runtime `Loc.{of, file, line, col}`** (wired on comptime VM host; missing runtime lowering)
 
 ### Reflection, Dyn & KeyPath
-- [ ] **`Witness.dropFn`** (`crates/frontend/src/stdlib/core/dyn.dk:56`)
-- [ ] **`KeyPath.info` and `FieldPath.info`** (`crates/frontend/src/stdlib/core/keypath.dk:50`, `:89`)
-- [ ] **`Type.info`, `Member.ident`, `Variant.ident`, `Param.ident`, `Type.fn_params`, `Type.fn_result`** (`crates/frontend/src/stdlib/core/reflection.dk:532-592`)
+- [x] **Runtime `Type.info` & `VTable.info`** (flat hot/cold `TypeInfo` schema, `TypeFlags`, static rodata `intern_type_info` in `lower/typeinfo.rs`, and scalar/flag `TypeInfoField` fast-path in `lower/expr.rs:1595-1693`)
+- [ ] **`Witness.dropFn`** (`crates/frontend/src/stdlib/core/dyn.dk:61` — recursive drop glue `intern_drop_glue` now exists in `lower/typeinfo.rs`; needs intrinsic wiring in `lower/dyn_.rs`)
+- [ ] **`KeyPath.info` and `FieldPath.info`** (`crates/frontend/src/stdlib/core/keypath.dk:49`, `:87`)
+- [ ] **`Member.ident`, `Variant.ident`, `Param.ident`, `Type.fn_params`, `Type.fn_result`** (`crates/frontend/src/stdlib/core/reflection.dk:275-297`)
 
 ### Procedural Traits, Syntax, Meta & Build
 - [ ] **`Requires.*`** procedural trait bindings (`crates/frontend/src/stdlib/core/trait.dk:26-49`)
@@ -73,20 +75,20 @@ These currently fail lowering with `"a function with no body (a compiler binding
 
 ## 3. Comptime DIL VM Gaps (`crates/frontend/src/comptime/`)
 
-- [ ] **Allow `inout`/`out` params, `variadic`, and `ParamKind::Pack` in `try_run_on_vm`** (`crates/frontend/src/comptime/fold.rs:2686-2739`; `Flavour::Ir` now enabled)
-- [ ] **Allow zero-run-param generic `$T: type` functions on VM where beneficial** (`crates/frontend/src/comptime/fold.rs:2693`)
-- [ ] **Expand `is_vm_runtime_type`** (`crates/frontend/src/comptime/fold.rs:2849-2954`):
+- [ ] **Allow `inout`/`out` params, `variadic`, and `ParamKind::Pack` in `try_run_on_vm`** (`crates/frontend/src/comptime/fold.rs:2889-2960`; `Flavour::Ir` now enabled)
+- [ ] **Allow zero-run-param generic `$T: type` functions on VM where beneficial** (`crates/frontend/src/comptime/fold.rs:2932`)
+- [ ] **Expand `is_vm_runtime_type`** (`crates/frontend/src/comptime/fold.rs:3346-3452`):
   - [ ] Recursive pointer types (currently cut off at depth >= 12)
   - [ ] `Type::Never`
   - [ ] `Type::SomeFn`
   - [ ] Scalable SIMD types (if VM adds scalable vector support)
   - [ ] Structs with deferred `..Schema` splices
 - [ ] **Expand `Writer::write` & `Reader::read` marshaling** (`crates/frontend/src/comptime/run.rs:1647-1760`):
-  - [ ] `CtPtr::Arena` in `Writer::write` (currently only `CtPtr::Null`)
+  - [ ] `CtPtr::Arena` in `Writer::write` (currently only `CtPtr::Null` at `:1721`)
   - [ ] `CtValue::Function(EntityId)` for `Type::Fn` in `Writer::write`
-  - [ ] Wide integers > 128 bits in `Reader::read` (`crates/frontend/src/comptime/run.rs:544`)
+  - [ ] Wide integers > 128 bits in `Reader::read` (`crates/frontend/src/comptime/run.rs:543`)
   - [ ] `Type::SomeFn` in `Reader`/`Writer`
-  - [ ] `write_value_into_arena` support for `MemRef`, `Fn`, `SomeFn`, `Type`, and `Union`
+  - [ ] `write_value_into_arena` support for `MemRef`, `Fn`, `SomeFn`, `Type`, and `Union` (`crates/frontend/src/comptime/run.rs:922`)
 
 ---
 
@@ -108,8 +110,16 @@ These currently fail lowering with `"a function with no body (a compiler binding
 
 ---
 
-## Already Fixed (Commit `2f6335d`)
+## Recently Completed & Fixed
 
+### Commits `a47d4ecb`–`e92ee9f3`
+- [x] Runtime `Type.info` & `VTable.info` with flat hot/cold `TypeInfo` schema, `TypeFlags`, and static rodata `intern_type_info` (`crates/frontend/src/lower/typeinfo.rs`)
+- [x] Automatic last-use `@drop`, recursive drop glue (with `DropGlueKind::Enum` early return fix), method-only `@drop(.explicit)` linear checking, move-aware `defer`, and `std.box.Box(T)` (`crates/frontend/src/desugar/drops.rs`, `crates/frontend/src/check/modes.rs`, `crates/frontend/src/lower/typeinfo.rs`)
+- [x] Structural `Copy`/`Move` (`: ~Copy`, `: ~Move`) and basic marker traits (`Sized`, `NeedsDrop`, `Pod`, `Zst`, `Clone`, `ZeroValid`, `NoPadding`, `AllBitPatternsValid`) (`crates/frontend/src/stdlib/core/marker.dk`, `crates/frontend/src/types/header.rs`, `crates/frontend/src/types/layout.rs`)
+- [x] Mode-polymorphic traits (`Deref`/`Index`/`View`/`Iterable`), `Ptr.of`, `builtin.unreachable`, `core.mem` safe cast/bulk/SIMD ops, `core.error`, and AOT CLI compilation
+- [x] Fixed infinite fixed-point oscillation in DIL ownership `Flow::set_loans`/`set_leaves` (`5f7246cf`), LLVM hint UB & full-slot drop guard (`50792878`), and compiler performance audit across `BufferizePass`, `TypeTable` caches, `drops.rs`, `modes.rs`, and `typeinfo.rs` (`e92ee9f3`)
+
+### Commit `2f6335d`
 - [x] Bytecode `local_alias` miscompilation when `Fast::Shift`/`Fast::Div` falls back to `ExtraOp::Slow` (`crates/dil/src/vm/bc/build.rs`)
 - [x] Bytecode `ExtraOp::IToF` double rounding for `bf16`/`f16` (`crates/dil/src/vm/bc/exec.rs`)
 - [x] Bytecode top-level `words_of` entry for `Value::Vector` / `Value::Simd` (`crates/dil/src/vm/bc/mod.rs`)

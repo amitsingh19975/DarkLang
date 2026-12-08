@@ -1017,6 +1017,118 @@ impl<'a> FnCx<'a> {
         Ok(Some(wrap_sym))
     }
 
+    /// Lowers `Kind::MemberDropThunk` (`Any.dropThunk($drop)`): folds `drop_node` into a concrete
+    /// `MemberPath(T, fn(T) -> ())`, synthesizes a static `(%env, %ptr) -> ()` wrapper calling that
+    /// consuming method (or `intern_drop_glue` if the method is an automatic `@drop`), and returns
+    /// the `{ fn_ptr, null_env }` closure value of type `fn(_: Ptr(u8)) -> ()`.
+    pub(super) fn lower_member_drop_thunk(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        at: NodeId,
+        drop_node: NodeId,
+    ) -> Result<Option<Value>, String> {
+        let val = self.fold_value_expected_or_wait(lw, drop_node, None)?;
+        let CtValue::KeyPath(kp) = val else {
+            return Err(self.not_yet(at, "`Any.dropThunk` requires a compile-time `MemberPath`"));
+        };
+        let crate::comptime::value::CtKeyPath::Member { root, entity: Some(method_ent), .. } = *kp else {
+            return Err(self.not_yet(at, "`Any.dropThunk` requires a resolved method `MemberPath`"));
+        };
+        let target_ty = self.concrete(root);
+        let Some(Header::Function(mh)) = self.s.entities.header(method_ent) else {
+            let k = self.stages.key(UnitId::Entity(method_ent), EntityStage::Header);
+            if !lw.need.contains(&k) {
+                lw.need.push(k);
+            }
+            return Err(format!("waits on {k:?}"));
+        };
+        let glue_sym = if matches!(mh.drop_attr, crate::types::header::DropAttr::Auto) {
+            self.intern_drop_glue(lw, at, target_ty)?
+                .ok_or_else(|| self.not_yet(at, "`Any.dropThunk` on auto-drop type with no glue"))?
+        } else {
+            let ext_args: Box<[CtValue]> = match self.s.types.get(target_ty) {
+                Type::Nominal { args, .. } => args.clone(),
+                _ => Box::new([]),
+            };
+            let runtime_params: Vec<&crate::types::header::Param> = mh
+                .params
+                .iter()
+                .filter(|p| !matches!(p.kind, crate::types::header::ParamKind::Const | crate::types::header::ParamKind::Bake))
+                .collect();
+            let receiver_mode = runtime_params.first().map_or(Mode::Default, |p| p.mode);
+            if runtime_params.len() != 1
+                || receiver_mode != Mode::Move
+                || !mh.result.is_none_or(|r| r == self.s.types.unit())
+            {
+                return Err(self.not_yet(at, "`Any.dropThunk` requires a consuming `fn(move self)` method"));
+            }
+            let receiver_by_ptr = super::types::param_mode_by_ptr(
+                self.s,
+                self.stages,
+                mh,
+                receiver_mode,
+                target_ty,
+                self.comptime_vm,
+            );
+            let inst = Instance {
+                f: method_ent,
+                binders: Box::new([]),
+                const_binders: Box::new([]),
+                ext: ext_args,
+            };
+            let target_symbol = lw.name(self.s, inst)?;
+            lw.private_fns.insert(target_symbol.clone());
+            let concrete_ir = self.ir(lw, at, target_ty)?;
+            if receiver_by_ptr && concrete_ir.is_some() && !FnCx::uses_c_abi(mh) {
+                target_symbol
+            } else {
+                let id = lw.next_drop_glue;
+                lw.next_drop_glue += 1;
+                let sym = format!("drop_glue$member${}${id}", lw.module);
+                lw.pending_drop_glues.push(DropGluePlan {
+                    name: sym.clone(),
+                    kind: DropGlueKind::Fields {
+                        own_drop: Some((target_symbol, receiver_by_ptr, concrete_ir)),
+                        fields: Vec::new(),
+                    },
+                });
+                sym
+            }
+        };
+        let ptr_ty = b.ptr();
+        let wrap_sym = lw.intern_fn_env_wrapper(&glue_sym, &[ptr_ty], &[]);
+        let fn_ty = self.fn_ir_type(&[ptr_ty, ptr_ty], &[]);
+        let fn_val = b
+            .op("func.constant")
+            .attr("value", Attr::sym(&wrap_sym))
+            .result(fn_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "member drop thunk func.constant"))?;
+        let raw_ptr = b
+            .op("builtin.unrealized_conversion_cast")
+            .operand(fn_val)
+            .result(ptr_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "member drop thunk ptr cast"))?;
+        let null_env = b
+            .op("llvm.mlir.zero")
+            .result(ptr_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "member drop thunk null env"))?;
+        let fn_pair_ty = self.tuple_ir_type(&[ptr_ty, ptr_ty]);
+        Ok(Some(b.struct_make(fn_pair_ty, &[raw_ptr, null_env])))
+    }
+
     /// Interns (or looks up) the deduplicated static `.rodata` `TypeInfo` global for `target_ty`.
     ///
     /// Cycle-safe for self-referential types: reserves `@ti$...` in `lw.type_infos` before

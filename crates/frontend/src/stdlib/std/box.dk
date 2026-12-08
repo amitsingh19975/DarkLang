@@ -11,6 +11,7 @@ use core.assert.{ panic }
 use core.deref.{ Deref }
 use core.dyn.{ Dyn }
 use core.loc.{ Loc }
+use core.marker.{ Move }
 use core.mem.{ sizeOf, isZst, forget }
 use core.option.{ Option }
 use core.ptr.{ Ptr }
@@ -32,12 +33,14 @@ extend Box($T) {
     /// Allocates space on the default heap [`Context`] and moves [`value`] into it,
     /// panicking on out-of-memory.
     @inline
-    new :: fn(value: move T, at: Loc = #loc) -> Self = Self.newIn(Context.default(), move value, at = at)
+    new :: fn(value: move T, at: Loc = #loc) -> Self
+    where !T.Info.flags.explicitDrop && Move(T) = Self.newIn(Context.default(), move value, at = at)
 
     /// Allocates space through [`ctx`]'s allocator and moves [`value`] into it,
     /// panicking on out-of-memory.
     @inline
-    newIn :: fn(ctx: Context, value: move T, at: Loc = #loc) -> Self {
+    newIn :: fn(ctx: Context, value: move T, at: Loc = #loc) -> Self
+    where !T.Info.flags.explicitDrop && Move(T) {
         return match Self.tryNewIn(ctx, move value, at = at) {
             .some(b) => b,
             .none => panic("Box allocation failed (out of memory)", at = at),
@@ -47,12 +50,14 @@ extend Box($T) {
     /// Fallibly allocates space on the default heap [`Context`] and moves [`value`] into it,
     /// returning `.none` on out-of-memory.
     @inline
-    tryNew :: fn(value: move T, at: Loc = #loc) -> Option(Self) = Self.tryNewIn(Context.default(), move value, at = at)
+    tryNew :: fn(value: move T, at: Loc = #loc) -> Option(Self)
+    where !T.Info.flags.explicitDrop && Move(T) = Self.tryNewIn(Context.default(), move value, at = at)
 
     /// Fallibly allocates space through [`ctx`]'s allocator and moves [`value`] into it,
     /// returning `.none` on out-of-memory.
     @inline
-    tryNewIn :: fn(ctx: Context, value: move T, at: Loc = #loc) -> Option(Self) {
+    tryNewIn :: fn(ctx: Context, value: move T, at: Loc = #loc) -> Option(Self)
+    where !T.Info.flags.explicitDrop && Move(T) {
         if isZst(T) {
             forget(move value)
             return .some(.{

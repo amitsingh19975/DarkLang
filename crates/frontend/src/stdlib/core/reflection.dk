@@ -100,6 +100,8 @@ TypeFlags :: struct {
     isTransparent: bool,
     /// Type exists only at compile time (never emitted in runtime `TypeInfo`).
     comptimeOnly:  bool,
+    /// Type (or an owned field/element/variant payload) requires explicit consumption via `@drop(.explicit)`.
+    explicitDrop:  bool,
 }
 
 /// Flat, cache-friendly type reflection descriptor (`T.Info`).

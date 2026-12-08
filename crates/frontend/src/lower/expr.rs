@@ -1396,6 +1396,7 @@ impl<'a> FnCx<'a> {
             }
             Kind::WitnessLayout { concrete, align } => self.lower_witness_layout(lw, b, at, *concrete, *align),
             Kind::VTableMeta { vtable, slot } => self.lower_vtable_meta(lw, b, source, at, *vtable, *slot),
+            Kind::MemberDropThunk { drop_node } => self.lower_member_drop_thunk(lw, b, at, *drop_node),
             Kind::Unreachable => {
                 if !b.is_terminated() {
                     b.op("llvm.unreachable").build();
@@ -2168,7 +2169,24 @@ impl<'a> FnCx<'a> {
                     }
                     // `$n: usize` / `$e: E` / `$$n: usize`: fold the compile-time value argument into `const_binders`.
                     Arg::Const { node, ty } => {
-                        let resolved_ty = self.resolve_dep_pattern(f, h, &ext, *ty, &binders);
+                        let mut resolved_ty = self.resolve_dep_pattern(f, h, &ext, *ty, &binders);
+                        if let Some(x) = self.s.entities.get(f).owner
+                            && !ext.is_empty()
+                        {
+                            resolved_ty = crate::types::subst::subst(self.s, resolved_ty, x, &ext);
+                        }
+                        if binders.iter().any(Option::is_some) {
+                            let sub_args: SmallVec<[CtValue; 4]> = binders
+                                .iter()
+                                .enumerate()
+                                .map(|(j, b)| {
+                                    CtValue::Type(b.unwrap_or_else(|| {
+                                        self.s.types.intern(Type::Param { owner: f, index: j as u16 })
+                                    }))
+                                })
+                                .collect();
+                            resolved_ty = crate::types::subst::subst(self.s, resolved_ty, f, &sub_args);
+                        }
                         let expected = (resolved_ty != self.s.types.type_type()
                             && !self.s.types.has_param(resolved_ty))
                             .then_some(resolved_ty);

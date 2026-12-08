@@ -2001,3 +2001,391 @@ touch :: fn(
         "expected E276 generic Pod/Zst bound failures:\n{rep}"
     );
 }
+
+fn compile_std(src: &str) -> (Result<(dark_lang_dil::builder::Built, String), String>, String) {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    let std_pkg = fe.add_package("std");
+    fe.set_workspace(Workspace::std(core, std_pkg));
+    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .expect("the core library");
+    fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")))
+        .expect("the std library");
+    let app = fe.add_package("app");
+    let file = fe.add_file(app, "main.dk", src);
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == file
+                && matches!(entity.kind, EntityKind::Function(_))
+                && entity.name.is_some_and(|n| fe.session.stores.identifiers().get(n) == "main")
+        })
+        .expect("`main` declared");
+    let lowered = lower(&mut fe, &[main]);
+    let report = consumer.take();
+    let res = lowered.map(|p| (p.built, p.roots[0].1.clone()));
+    (res, report)
+}
+
+fn check_only_std(src: &str) -> String {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    let std_pkg = fe.add_package("std");
+    fe.set_workspace(Workspace::std(core, std_pkg));
+    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .expect("the core library");
+    fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")))
+        .expect("the std library");
+    let app = fe.add_package("app");
+    let file = fe.add_file(app, "main.dk", src);
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
+    fe.check_type_decls(&[file]);
+    let fns: Vec<_> = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .filter(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == file && matches!(entity.kind, EntityKind::Function(_))
+        })
+        .map(|f| fe.key(UnitId::Entity(f), EntityStage::Body))
+        .collect();
+    let _ = fe.run(&fns);
+    consumer.take()
+}
+
+#[test]
+fn any_svo_inline_heap_custom_drop_take_and_any_view_end_to_end() {
+    let src = r#"
+use core.ptr.{ Ptr }
+use core.slice.{ Slice }
+use core.option.{ Option }
+use core.loc.{ Loc }
+
+CountingAlloc :: struct {
+    allocs: Ptr(i64),
+    frees:  Ptr(i64),
+}
+
+extend CountingAlloc: Allocator {
+    alloc :: fn(inout self, size: usize, align: Align, at: Loc = #loc) -> move Option([]u8) {
+        unsafe { self.allocs.* = self.allocs.* + 1 }
+        h := HeapAllocator.{}
+        return h.alloc(size, align, at = at)
+    }
+    resize :: fn(inout self, buf: move []u8, newSize: usize, align: Align, at: Loc = #loc) -> move ([]u8, bool) {
+        h := HeapAllocator.{}
+        return h.resize(move buf, newSize, align, at = at)
+    }
+    free :: fn(inout self, buf: move []u8, align: Align) {
+        unsafe { self.frees.* = self.frees.* + 1 }
+        h := HeapAllocator.{}
+        h.free(move buf, align)
+    }
+}
+
+EmptyZst :: struct {}
+
+Pair16 :: struct { a: i64, b: i64 }
+
+SmallDrop :: struct {
+    delta: i64,
+    counter: Ptr(i64),
+}
+extend SmallDrop {
+    @drop
+    drop :: fn(move self) {
+        unsafe { self.counter.* = self.counter.* + self.delta }
+    }
+}
+
+BigDrop :: struct {
+    a: i64,
+    b: i64,
+    c: i64,
+    counter: Ptr(i64),
+}
+extend BigDrop {
+    @drop
+    drop :: fn(move self) {
+        unsafe { self.counter.* = self.counter.* + self.a + self.b + self.c }
+    }
+}
+
+SmallTx :: struct {
+    id: i64,
+    counter: Ptr(i64),
+}
+extend SmallTx {
+    @drop(.explicit, "commit transaction")
+    commit :: fn(move self) {
+        unsafe { self.counter.* = self.counter.* + 1000 + self.id }
+    }
+    @drop(.explicit, "rollback transaction")
+    rollback :: fn(move self) {
+        unsafe { self.counter.* = self.counter.* + 100 + self.id }
+    }
+}
+
+BigTx :: struct {
+    id: i64,
+    pad1: i64,
+    pad2: i64,
+    counter: Ptr(i64),
+}
+extend BigTx {
+    @drop(.explicit, "commit big transaction")
+    commit :: fn(move self) {
+        unsafe { self.counter.* = self.counter.* + 2000 + self.id }
+    }
+    @drop(.explicit, "rollback big transaction")
+    rollback :: fn(move self) {
+        unsafe { self.counter.* = self.counter.* + 200 + self.id }
+    }
+}
+
+PinnedNode :: struct: ~Move {
+    val: i64,
+}
+
+makeOwnedAny :: fn(flag: bool) -> Any {
+    if flag {
+        return Any.new(42i32)
+    }
+    return Any.new(Pair16.{ a = 7, b = 35 })
+}
+
+inspectView :: fn(v: AnyView) -> i64 {
+    if v.get(i32) is .some(n) { return n.to(i64) }
+    if v.get(Pair16) is .some(p) { return p.a + p.b }
+    if v.asPtr(PinnedNode) is .some(p) { return unsafe { p.read().val } }
+    if v.asPtr(SmallTx) is .some(p) { return unsafe { p.read().id } }
+    if v.asPtr(BigDrop) is .some(p) { return unsafe { p.read().a } }
+    return -1
+}
+
+borrowView :: fn(a: Any) -> AnyView {
+    return a
+}
+
+main :: fn() -> i64 {
+    allocs: i64 = 0
+    frees: i64 = 0
+    ca := CountingAlloc.{ allocs = Ptr.of(allocs), frees = Ptr.of(frees) }
+    ctx := Context.{ allocator = ca.asDyn(Allocator) }
+
+    // 1. Inline SVO & ZST: 0 heap allocations!
+    aInt := Any.newIn(ctx, 42i32)
+    aPair := Any.newIn(ctx, Pair16.{ a = 10, b = 32 })
+    aZst := Any.newIn(ctx, EmptyZst.{})
+    if allocs != 0 || frees != 0 { return 1 }
+    if !aInt.is(i32) || aInt.is(i64) { return 2 }
+    match aInt.get(i32) {
+        .some(v) => { if v != 42 { return 3 } }
+        .none => return 4,
+    }
+    match aPair.get(Pair16) {
+        .some(p) => { if p.a + p.b != 42 { return 5 } }
+        .none => return 6,
+    }
+    if !aZst.is(EmptyZst) { return 7 }
+
+    // 2. Returning owned `Any` from a function works effortlessly.
+    r1 := makeOwnedAny(true)
+    r2 := makeOwnedAny(false)
+    if inspectView(r1) != 42 { return 8 }
+    if inspectView(r2) != 42 { return 9 }
+
+    // 3. Inline @drop (16B): 0 heap allocs, destructor still runs!
+    drops: i64 = 0
+    {
+        sd := Any.newIn(ctx, SmallDrop.{ delta = 17, counter = Ptr.of(drops) })
+        if allocs != 0 { return 10 }
+        if !sd.is(SmallDrop) { return 11 }
+    }
+    if drops != 17 || allocs != 0 || frees != 0 { return 12 }
+
+    // 4. Heap spill (> 2*usize = 32B) with @drop: 1 alloc, destructor + 1 free on drop!
+    {
+        bd := Any.newIn(ctx, BigDrop.{ a = 11, b = 22, c = 33, counter = Ptr.of(drops) })
+        if allocs != 1 || frees != 0 { return 13 }
+        if inspectView(bd) != 11 { return 14 }
+        // Borrowed AnyView from parameter via View coercion works for heap Any too!
+        bv := borrowView(bd)
+        if inspectView(bv) != 11 || inspectView(bv) != 11 { return 15 }
+    }
+    if drops != 17 + 66 || allocs != 1 || frees != 1 { return 16 }
+
+    // 5. Linear @drop(.explicit) SmallTx (inline): custom MemberPath rollback runs on drop, 0 allocs!
+    txLog: i64 = 0
+    {
+        tx := SmallTx.{ id = 5, counter = Ptr.of(txLog) }
+        aTx := Any.newIn(ctx, move tx, \.rollback)
+        if allocs != 1 { return 17 }
+        if !aTx.is(SmallTx) { return 18 }
+    }
+    if txLog != 105 || allocs != 1 || frees != 1 { return 19 }
+
+    // 6. Linear SmallTx + `take`: mismatch preserves Any, match transfers ownership (commit, no rollback)!
+    {
+        tx := SmallTx.{ id = 7, counter = Ptr.of(txLog) }
+        aTx := Any.newIn(ctx, move tx, \.rollback)
+        match aTx.take(i32) {
+            .ok(_) => return 20,
+            .err(aTx2) => {
+                if txLog != 105 { return 21 }
+                match aTx2.take(SmallTx) {
+                    .ok(live) => live.commit(),
+                    .err(_) => return 22,
+                }
+            }
+        }
+    }
+    if txLog != 105 + 1007 { return 23 }
+
+    // 7. Linear BigTx (heap spill 32B): rollback on drop AND take frees buffer without running rollback!
+    {
+        btx := BigTx.{ id = 3, pad1 = 0, pad2 = 0, counter = Ptr.of(txLog) }
+        aBig := Any.newIn(ctx, move btx, \.rollback)
+        if allocs != 2 || frees != 1 { return 24 }
+        if !aBig.is(BigTx) { return 240 }
+    }
+    if txLog != 105 + 1007 + 203 || allocs != 2 || frees != 2 { return 25 }
+
+    {
+        btx := BigTx.{ id = 4, pad1 = 0, pad2 = 0, counter = Ptr.of(txLog) }
+        aBig := Any.newIn(ctx, move btx, \.rollback)
+        if allocs != 3 || frees != 2 { return 26 }
+        match aBig.take(BigTx) {
+            .ok(live) => live.commit(),
+            .err(_) => return 27,
+        }
+    }
+    if txLog != 105 + 1007 + 203 + 2004 || allocs != 3 || frees != 3 { return 28 }
+
+    // 8. `AnyView.of` / `Any.view` works on scalars, `~Move` pinned types, and live linear types (zero move)!
+    pin := PinnedNode.{ val = 88 }
+    if inspectView(AnyView.of(pin)) != 88 { return 29 }
+    liveTx := SmallTx.{ id = 9, counter = Ptr.of(txLog) }
+    if inspectView(Any.view(liveTx)) != 9 {
+        liveTx.commit()
+        return 30
+    }
+    liveTx.commit()
+
+    // 9. Heterogeneous `Vec(Any)` drops all elements cleanly!
+    vecDrops: i64 = 0
+    {
+        items := Vec(Any).new()
+        items.push(Any.new(1i32))
+        items.push(Any.new(SmallDrop.{ delta = 5, counter = Ptr.of(vecDrops) }))
+        items.push(Any.new(BigDrop.{ a = 10, b = 20, c = 30, counter = Ptr.of(vecDrops) }))
+        if items.len() != 3 { return 31 }
+    }
+    if vecDrops != 65 { return 32 }
+
+    return 0
+}
+"#;
+    let (built, report) = compile_std(src);
+    assert!(report.is_empty(), "unexpected diagnostics:\n{report}");
+    let (built, main) = built.expect("lowering succeeded");
+    let vm = Vm::new();
+    vm.add_built(&built).expect("VM load succeeded");
+    let out = vm.call(&main, &[]).expect("VM execution succeeded");
+    assert_eq!(out, Value::Int(0), "expected 0 return code, got {out:?}");
+}
+
+#[test]
+fn any_view_escape_and_explicit_drop_container_guards_diagnostics() {
+    let bad = r#"
+Tx :: struct { id: i64 }
+extend Tx {
+    @drop(.explicit, "close tx")
+    close :: fn(move self) { _ = self.id }
+    peek :: fn(in self) { _ = self.id }
+}
+
+Pin :: struct: ~Move { id: i64 }
+
+badReturnLocalView :: fn() -> AnyView {
+    x: i32 = 42
+    return AnyView.of(x)
+}
+
+badReturnLocalVarView :: fn() -> AnyView {
+    x: i32 = 42
+    v := AnyView.of(x)
+    return v
+}
+
+badReturnTempCoerce :: fn() -> AnyView {
+    return Any.new(42i32)
+}
+
+badReturnLocalCoerce :: fn() -> AnyView {
+    a := Any.new(42i32)
+    return a
+}
+
+badReturnByValParam :: fn(x: i32) -> AnyView {
+    return AnyView.of(x)
+}
+
+badAnyExplicitDrop :: fn() {
+    tx := Tx.{ id = 1 }
+    _ = Any.new(move tx)
+}
+
+badAnyNonMoveDrop :: fn() {
+    tx := Tx.{ id = 2 }
+    _ = Any.new(move tx, \.peek)
+}
+
+badBoxExplicitDrop :: fn() {
+    tx := Tx.{ id = 3 }
+    _ = Box(Tx).new(move tx)
+}
+
+badVecExplicitDrop :: fn() {
+    _ = Vec(Tx).new()
+}
+
+badDictExplicitDrop :: fn() {
+    _ = Dict(i32, Tx).new()
+}
+
+badAnyPinned :: fn() {
+    p := Pin.{ id = 4 }
+    _ = Any.new(move p)
+}
+"#;
+    let rep = check_only_std(bad);
+    let norm: String = rep.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        norm.contains("cannot return `AnyView` borrowing local variable `x`"),
+        "expected local AnyView escape error:\n{rep}"
+    );
+    assert!(
+        norm.contains("cannot return borrowed view of temporary value"),
+        "expected temporary Any->AnyView escape error:\n{rep}"
+    );
+    assert!(
+        norm.contains("cannot return borrowed view of local variable `a`"),
+        "expected local Any->AnyView escape error:\n{rep}"
+    );
+    assert!(
+        norm.contains("cannot return `AnyView` borrowing by-value parameter `x`"),
+        "expected by-value param AnyView escape error:\n{rep}"
+    );
+    assert!(
+        norm.contains("custom destructor `\\.peek` must take `move self` and return `()`"),
+        "expected non-move MemberPath destructor error:\n{rep}"
+    );
+    assert!(
+        rep.matches("E276").count() >= 5,
+        "expected E276 where-clause rejections for Any/Box/Vec/Dict explicitDrop and ~Move:\n{rep}"
+    );
+}
