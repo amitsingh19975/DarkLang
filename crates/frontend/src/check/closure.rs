@@ -99,24 +99,30 @@ impl<'a> Checker<'a> {
     }
 
     /// Interns a closure's finished type: preserves `Type::SomeFn` when fitted to an opaque `-> some fn(...)`
-    /// return type, otherwise interns `Type::Fn`.
+    /// return type, preserves `thin: true` when fitted to `fn.thin(...)`, otherwise interns fat `Type::Fn`.
     fn intern_closure_type(&mut self, owner: NodeId, tys: SmallVec<[TypeId; 4]>, result: TypeId) -> TypeId {
         if let Some(&some_ty) = self.walk.closure_some_fn.get(&owner) {
             return some_ty;
         }
-        self.intern_fn_type(tys, result)
+        let thin = self.walk.closure_thin.contains(&owner);
+        self.intern_fn_type_with_thin(tys, result, thin)
     }
 
-    /// Interns `fn(tys...) -> result`, using the fast 0-/1-arg cache.
+    /// Interns `fn(tys...) -> result` (fat closure), using the fast 0-/1-arg cache.
     fn intern_fn_type(&mut self, tys: SmallVec<[TypeId; 4]>, result: TypeId) -> TypeId {
+        self.intern_fn_type_with_thin(tys, result, false)
+    }
+
+    /// Interns `fn(tys...) -> result` or `fn.thin(tys...) -> result`, using the fast 0-/1-arg cache.
+    fn intern_fn_type_with_thin(&mut self, tys: SmallVec<[TypeId; 4]>, result: TypeId, thin: bool) -> TypeId {
         match tys.as_slice() {
-            [] => *self.caches.fn1_types.entry((TypeId::INVALID, result)).or_insert_with(|| {
-                self.s.types.intern(Type::Fn { params: Box::new([]), result })
+            [] => *self.caches.fn1_types.entry((TypeId::INVALID, result, thin)).or_insert_with(|| {
+                self.s.types.intern(Type::Fn { params: Box::new([]), result, thin })
             }),
-            [p0] => *self.caches.fn1_types.entry((*p0, result)).or_insert_with(|| {
-                self.s.types.intern(Type::Fn { params: Box::new([*p0]), result })
+            [p0] => *self.caches.fn1_types.entry((*p0, result, thin)).or_insert_with(|| {
+                self.s.types.intern(Type::Fn { params: Box::new([*p0]), result, thin })
             }),
-            _ => self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result }),
+            _ => self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result, thin }),
         }
     }
 
@@ -698,7 +704,7 @@ impl<'a> Checker<'a> {
                         Err(v) => return Some(v),
                     };
                     let (fn_params, res) = match self.s.types.get(ty) {
-                        Type::Fn { params, result } | Type::SomeFn { params, result, .. } => {
+                        Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => {
                             (params.to_vec(), *result)
                         }
                         _ if ty == self.s.types.error() => return Some(Visit::Error),
@@ -862,7 +868,7 @@ impl<'a> Checker<'a> {
                     Err(v) => return Some(v),
                 };
                 let (fn_params, res) = match self.s.types.get(ty) {
-                    Type::Fn { params, result } | Type::SomeFn { params, result, .. } => {
+                    Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => {
                         (params.to_vec(), *result)
                     }
                     _ if ty == self.s.types.error() => return Some(Visit::Error),
@@ -1205,7 +1211,7 @@ impl<'a> Checker<'a> {
     /// (its body, then itself) once they have them.
     pub(super) fn finish_closure(&mut self, at: NodeId, c: NodeId, expected: TypeId) -> Result<(), Visit> {
         let (params, result): (&'a [TypeId], TypeId) = match self.s.types.get(expected) {
-            Type::Fn { params, result } | Type::SomeFn { params, result, .. } => (params, *result),
+            Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => (params, *result),
             _ => {
                 self.poison_closure(c);
                 let expected = self.ty_name(expected);
@@ -1215,6 +1221,8 @@ impl<'a> Checker<'a> {
         let inner = self.unwrap_closure(c);
         if matches!(self.s.types.get(expected), Type::SomeFn { .. }) {
             self.walk.closure_some_fn.insert(inner, expected);
+        } else if matches!(self.s.types.get(expected), Type::Fn { thin: true, .. }) {
+            self.walk.closure_thin.insert(inner);
         }
         match self.tree.kind(inner) {
             K::Closure => {
@@ -1649,7 +1657,7 @@ impl<'a> Checker<'a> {
         }
         let params: Box<[TypeId]> = h.params.iter().map(|p| p.ty).collect();
         let result = h.result.unwrap_or_else(|| self.unit());
-        Ok(Some(self.s.types.intern(Type::Fn { params, result })))
+        Ok(Some(self.s.types.intern(Type::Fn { params, result, thin: false })))
     }
 
     /// A call of a value of function type (a local, a parameter, a call's result): its arguments by position.
@@ -1668,7 +1676,7 @@ impl<'a> Checker<'a> {
             return Visit::Done(self.s.types.deferred());
         }
         let (params, result): (&'a [TypeId], TypeId) = match self.s.types.get(ty) {
-            Type::Fn { params, result } | Type::SomeFn { params, result, .. } => (params, *result),
+            Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => (params, *result),
             _ => {
                 if ty == self.s.types.error() {
                     return Visit::Error;

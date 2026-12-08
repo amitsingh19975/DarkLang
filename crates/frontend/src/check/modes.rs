@@ -3097,6 +3097,11 @@ impl<'a> Checker<'a> {
         let mut explicit_items: FastMap<NodeId, (CaptureKind, NodeId, TypeId)> = FastMap::default();
         let mut seen_cap_names: SmallVec<[dark_lang_common::value_store::IdentifierId; 4]> = SmallVec::new();
 
+        let is_thin_fn = self
+            .side
+            .ty(c)
+            .or_else(|| self.side.ty(inner))
+            .is_some_and(|ty| matches!(self.s.types.get(ty), Type::Fn { thin: true, .. }));
         if let Some(cap_list) = captures_node {
             has_explicit_list = true;
             let list_children: SmallVec<[NodeId; 4]> = t.nodes(cap_list).collect();
@@ -3105,6 +3110,17 @@ impl<'a> Checker<'a> {
                     K::CaptureRest => has_rest = true,
                     K::CaptureItem => {
                         let (mode_node, name_node, init_node) = t.children3(item);
+                        if is_thin_fn {
+                            let name = self.text(name_node);
+                            self.mode_error(
+                                item,
+                                Problem::ClosureCaptureNotAllowed(format!(
+                                    "thin function pointer `fn.thin` cannot capture `{name}`"
+                                ))
+                                .help("remove the capture or use a fat `fn(...)` closure type instead"),
+                            );
+                            continue;
+                        }
                         if let Some(tok) = t.token(name_node)
                             && self.tokens.get_kind(tok).is_identifier()
                         {
@@ -3207,9 +3223,16 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // Walk the closure body to collect implicit captures, detect unlisted captures under closed `[...]`,
-        // and infer the closure's required receiver mode (`in` / `inout` / `move`).
+        // Walk the closure body to collect implicit captures, detect unlisted captures under closed `[...]`
+        // or forbidden captures inside `fn.thin`, and infer the closure's required receiver mode.
         let mut recorded_outer: FastMap<NodeId, usize> = FastMap::default();
+        let closed_policy = if is_thin_fn {
+            2u8
+        } else if has_explicit_list && !has_rest {
+            1u8
+        } else {
+            0u8
+        };
         if t.kind(body_node) == K::Block {
             let stmts: SmallVec<[NodeId; 8]> = t.nodes(body_node).collect();
             for stmt in stmts {
@@ -3218,7 +3241,7 @@ impl<'a> Checker<'a> {
                     lo,
                     hi,
                     is_move,
-                    has_explicit_list && !has_rest,
+                    closed_policy,
                     &explicit_items,
                     &mut recorded_outer,
                     &mut summary,
@@ -3232,7 +3255,7 @@ impl<'a> Checker<'a> {
                 lo,
                 hi,
                 is_move,
-                has_explicit_list && !has_rest,
+                closed_policy,
                 &explicit_items,
                 &mut recorded_outer,
                 &mut summary,
@@ -3253,7 +3276,7 @@ impl<'a> Checker<'a> {
         lo: usize,
         hi: usize,
         is_move: bool,
-        closed_list: bool,
+        closed_list: u8,
         explicit_items: &FastMap<NodeId, (CaptureKind, NodeId, TypeId)>,
         recorded_outer: &mut FastMap<NodeId, usize>,
         summary: &mut ClosureSummary,
@@ -3768,7 +3791,7 @@ impl<'a> Checker<'a> {
         lo: usize,
         hi: usize,
         is_move: bool,
-        closed_list: bool,
+        closed_list: u8,
         explicit_items: &FastMap<NodeId, (CaptureKind, NodeId, TypeId)>,
         recorded_outer: &mut FastMap<NodeId, usize>,
         summary: &mut ClosureSummary,
@@ -3831,7 +3854,7 @@ impl<'a> Checker<'a> {
         mutated: bool,
         moved_non_copy: bool,
         is_move: bool,
-        closed_list: bool,
+        closed_list: u8,
         explicit_items: &FastMap<NodeId, (CaptureKind, NodeId, TypeId)>,
         recorded_outer: &mut FastMap<NodeId, usize>,
         summary: &mut ClosureSummary,
@@ -3869,8 +3892,19 @@ impl<'a> Checker<'a> {
             return;
         }
 
-        // Unlisted outer variable reference inside a closed `[...]` capture list -> `E328`!
-        if closed_list {
+        // Unlisted outer variable reference inside a `fn.thin` closure or closed `[...]` capture list -> `E328`!
+        if closed_list == 2 {
+            let name = self.decl_name(decl);
+            self.mode_error(
+                use_node,
+                Problem::ClosureCaptureNotAllowed(format!(
+                    "thin function pointer `fn.thin` cannot capture `{name}`"
+                ))
+                .help("remove the capture or use a fat `fn(...)` closure type instead"),
+            );
+            return;
+        }
+        if closed_list == 1 {
             let name = self.decl_name(decl);
             self.mode_error(
                 use_node,

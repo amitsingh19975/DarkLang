@@ -527,3 +527,105 @@ bad :: fn() -> i64 {
         "expected duplicate `..` diagnostic, got:\n{report}"
     );
 }
+
+#[test]
+fn thin_fn_pointers_end_to_end_and_diagnostics() {
+    let src = r#"
+use core.base
+use core.ops
+use core.mem.{ sizeOf }
+use core.option.{ Option }
+
+Big4 :: struct { a: i64, b: i64, c: i64, d: i64 }
+
+Callbacks :: struct {
+    f: fn.thin(i64) -> i64,
+    opt: Option(fn.thin(i64) -> i64),
+    big: fn.thin(Big4) -> i64,
+}
+
+double :: fn(x: i64) -> i64 = x * 2
+sumBig :: fn(b: Big4) -> i64 = b.a + b.b + b.c + b.d
+
+applyThin :: fn(x: i64, f: fn.thin(i64) -> i64) -> i64 = f(x)
+
+makeThin :: fn(flag: bool) -> fn.thin(i64) -> i64 {
+    if flag {
+        return { |x| x * 3 }
+    }
+    return fn(x: i64) -> i64 = x + 5
+}
+
+main :: fn() -> i64 {
+    // 1. Sizes & non-null pointer niche: `fn.thin` and `Option(fn.thin)` are both 1 pointer word!
+    if sizeOf(fn.thin(i64) -> i64) != sizeOf(usize) { return 1 }
+    if sizeOf(Option(fn.thin(i64) -> i64)) != sizeOf(usize) { return 2 }
+    if sizeOf(fn(i64) -> i64) != 2 * sizeOf(usize) { return 3 }
+    if sizeOf(Callbacks) != 3 * sizeOf(usize) { return 4 }
+
+    // 2. Plain function + captureless closures (returned, stored in structs/Option, passed as args).
+    cbs := Callbacks.{
+        f = double,
+        opt = .some(makeThin(true)),
+        big = sumBig,
+    }
+    r1 := cbs.f(10) // 20
+    r2 := match cbs.opt {
+        .some(g) => g(7), // 21
+        .none => return 5,
+    }
+    r3 := applyThin(10, makeThin(false)) // 15
+    r4 := applyThin(4, { $0 + 10 })      // 14
+    r5 := cbs.big(Big4.{ a = 1, b = 2, c = 3, d = 4 }) // 10
+
+    if r1 + r2 + r3 + r4 + r5 != 80 { return 6 }
+    return 0
+}
+"#;
+    let (val, ir) = run(src, &[]);
+    assert_eq!(val, Value::Int(0));
+    assert!(
+        !ir.contains("$thin"),
+        "expected thin closures to emit directly without $thin trampoline wrappers:\n{ir}"
+    );
+    assert!(
+        !ir.contains("$cl0(%env"),
+        "expected thin closure to emit without dummy %env parameter:\n{ir}"
+    );
+
+    let bad = r#"
+use core.base
+use core.ops
+
+takeThin :: fn(f: fn.thin(i64) -> i64) -> i64 = f(1)
+
+badCaptureAssign :: fn(k: i64) -> i64 {
+    f: fn.thin(i64) -> i64 = { |x| x + k }
+    return f(2)
+}
+
+badCaptureArg :: fn(k: i64) -> i64 {
+    return takeThin({ |x| x + k })
+}
+
+badExplicitCapture :: fn(k: i64) -> i64 {
+    f: fn.thin(i64) -> i64 = { [k] |x| x + k }
+    return f(2)
+}
+
+badFatToThin :: fn(fat: fn(i64) -> i64) -> i64 {
+    t: fn.thin(i64) -> i64 = fat
+    return t(3)
+}
+"#;
+    let rep = check_only(bad);
+    let norm: String = rep.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        norm.matches("thin function pointer `fn.thin` cannot capture `k`").count() >= 3,
+        "expected per-variable capture rejection for fn.thin:\n{rep}"
+    );
+    assert!(
+        norm.contains("expected fn.thin(i64) -> i64, found fn(i64) -> i64"),
+        "expected fat->thin type mismatch diagnostic:\n{rep}"
+    );
+}

@@ -762,7 +762,8 @@ impl<'a> Sizer<'a> {
                     attrs: dark_lang_dil::parser::ir::ids::AttrId::INVALID,
                 })
             }
-            Type::Fn { .. } => {
+            Type::Fn { thin: true, .. } => ctx.intern_type(Ir::Ptr),
+            Type::Fn { thin: false, .. } => {
                 let ptr = ctx.intern_type(Ir::Ptr);
                 self.tuple(&[ptr, ptr])
             }
@@ -1311,7 +1312,16 @@ impl<'a> Sizer<'a> {
                     count,
                 }))
             }
-            Type::Fn { .. } => Ok(Some(Niche {
+            Type::Fn { thin: true, .. } => Ok(Some(Niche {
+                path: SmallVec::new(),
+                is_ptr: true,
+                is_memref: false,
+                value_bits: self.rules.pointer_width,
+                storage_bits: self.rules.pointer_width,
+                start: 0,
+                count: 1,
+            })),
+            Type::Fn { thin: false, .. } => Ok(Some(Niche {
                 path: smallvec![NicheStep::Field { name: "0".to_owned(), index: 0 }],
                 is_ptr: true,
                 is_memref: false,

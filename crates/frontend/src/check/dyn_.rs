@@ -42,13 +42,13 @@ impl<'a> Checker<'a> {
     fn erase_method_sig(&self, sig: TypeId) -> TypeId {
         let ptr_u8 = self.ptr_u8_ty();
         match self.s.types.get(sig) {
-            Type::Fn { params, result } => {
+            Type::Fn { params, result, thin } => {
                 let mut erased = Vec::with_capacity(params.len().max(1));
                 erased.push(ptr_u8);
                 if params.len() > 1 {
                     erased.extend_from_slice(&params[1..]);
                 }
-                self.s.types.intern(Type::Fn { params: erased.into_boxed_slice(), result: *result })
+                self.s.types.intern(Type::Fn { params: erased.into_boxed_slice(), result: *result, thin: *thin })
             }
             _ => sig,
         }

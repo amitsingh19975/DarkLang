@@ -82,7 +82,7 @@ impl<'a> Checker<'a> {
     pub(super) fn keypath_coerces_to_fn(&self, kp_ty: TypeId, expected: TypeId) -> bool {
         let Some((root, value)) = self.keypath_parts(kp_ty) else { return false };
         match self.s.types.get(expected) {
-            Type::Fn { params, result } if params.len() == 1 => {
+            Type::Fn { params, result, thin: false } if params.len() == 1 => {
                 (params[0] == root || params[0] == self.s.types.deferred())
                     && (*result == value || *result == self.s.types.deferred())
             }
@@ -614,7 +614,7 @@ impl<'a> Checker<'a> {
         } else {
             result
         };
-        let sig = self.s.types.intern(Type::Fn { params, result });
+        let sig = self.s.types.intern(Type::Fn { params, result, thin: false });
         Ok(Some((sig, m.f)))
     }
 
@@ -665,11 +665,12 @@ impl<'a> Checker<'a> {
                     return Ok(self.s.types.intern(Type::Fn {
                         params: params.into_boxed_slice(),
                         result,
+                        thin: false,
                     }));
                 }
             }
         }
-        Ok(self.s.types.intern(Type::Fn { params: Box::new([]), result: self.unit() }))
+        Ok(self.s.types.intern(Type::Fn { params: Box::new([]), result: self.unit(), thin: false }))
     }
 
     /// Checks that a runtime `KeyPath(Root, Value)` doesn't cross a `@repr(packed)` bitfield.

@@ -95,11 +95,12 @@ pub fn name(s: &Session, t: TypeId) -> String {
         }
         Type::Ptr { pointee } => format!("ptr({})", name(s, *pointee)),
         Type::MemRef { elem } => format!("memref({})", name(s, *elem)),
-        Type::Fn { params, result } => {
+        Type::Fn { params, result, thin } => {
+            let kw = if *thin { "fn.thin" } else { "fn" };
             let params: Vec<String> = params.iter().map(|&p| name(s, p)).collect();
             match s.types.get(*result) {
-                Type::Unit => format!("fn({})", params.join(", ")),
-                _ => format!("fn({}) -> {}", params.join(", "), name(s, *result)),
+                Type::Unit => format!("{kw}({})", params.join(", ")),
+                _ => format!("{kw}({}) -> {}", params.join(", "), name(s, *result)),
             }
         }
         Type::SomeFn { params, result, .. } => {

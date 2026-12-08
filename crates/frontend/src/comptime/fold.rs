@@ -515,9 +515,27 @@ impl<'a> Folder<'a> {
                 }
             }
             K::Call => self.call(env, n),
-            K::FnType => self.fn_type(env, n, 0, 1),
-            // A bodiless `fn(...) -> R` parsed in expression/argument position (e.g. `MemberPath(W, fn(W, i32) -> ())`).
-            K::Fn if tree.kind(tree.child(n, 4)) == K::None => self.fn_type(env, n, 1, 2),
+            K::FnType => self.fn_type(env, n, 0, 1, tree.is_thin_fn_type(n)),
+            // A bodiless `fn(...) -> R` or `fn.thin(...) -> R` parsed in expression/argument position (e.g. `Option(fn.thin(Ptr(u8)) -> ())`).
+            K::Fn if tree.kind(tree.child(n, 4)) == K::None => {
+                let flavour = tree.child(n, 0);
+                let thin = if tree.kind(flavour) == K::None {
+                    false
+                } else {
+                    let mut names = tree.nodes(flavour);
+                    let first = names.next();
+                    let extra = names.next();
+                    if extra.is_none()
+                        && let Some(nm) = first
+                        && self.ident(env.file, nm).0 == self.s.common.thin
+                    {
+                        true
+                    } else {
+                        return self.fail(env, flavour, Problem::NotAType);
+                    }
+                };
+                self.fn_type(env, n, 1, 2, thin)
+            }
             // `$T` in an extension's target: the extension's parameter
             K::Binder | K::BakeBinder if self.binders.is_some() => {
                 let name = self.ident(env.file, tree.child(n, 0)).0;
@@ -2468,7 +2486,7 @@ impl<'a> Folder<'a> {
             .map(|p| sub_ty(p.ty))
             .collect();
         let result = sub_ty(fh.result.unwrap_or_else(|| self.s.types.unit()));
-        let sig = self.s.types.intern(Type::Fn { params, result });
+        let sig = self.s.types.intern(Type::Fn { params, result, thin: false });
         Ok(Some(CtValue::KeyPath(Box::new(CtKeyPath::Member {
             root,
             sig,
@@ -4136,13 +4154,14 @@ impl<'a> Folder<'a> {
         }
     }
 
-    /// `fn(A, B) -> R`: (`Params`, result | None); a parameter is its type, named or not (`fn(x: i32)`, `fn(i32)`).
+    /// `fn(A, B) -> R` / `fn.thin(A, B) -> R`: (`Params`, result | None); a parameter is its type, named or not (`fn(x: i32)`, `fn(i32)`).
     fn fn_type(
         &mut self,
         env: &Env,
         n: NodeId,
         params_slot: usize,
         result_slot: usize,
+        thin: bool,
     ) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
         let mut params = Vec::new();
@@ -4175,10 +4194,11 @@ impl<'a> Folder<'a> {
             && let Some(caches) = self.caches.as_deref_mut()
         {
             let p0 = params.first().copied().unwrap_or(TypeId::INVALID);
-            let ty = *caches.fn1_types.entry((p0, result)).or_insert_with(|| {
+            let ty = *caches.fn1_types.entry((p0, result, thin)).or_insert_with(|| {
                 self.s.types.intern(Type::Fn {
                     params: params.into(),
                     result,
+                    thin,
                 })
             });
             return Ok(CtValue::Type(ty));
@@ -4186,6 +4206,7 @@ impl<'a> Folder<'a> {
         Ok(CtValue::Type(self.s.types.intern(Type::Fn {
             params: params.into(),
             result,
+            thin,
         })))
     }
 

@@ -513,7 +513,7 @@ impl<'a> Checker<'a> {
             Val::Typed(t) if self.keypath_coerces_to_field_path(t, expected) => Ok(()),
             Val::Typed(t) if self.some_fn_coerces_to_fn(t, expected) => Ok(()),
             Val::Typed(t)
-                if self.closure_fits_some_fn(n, t, expected) =>
+                if self.closure_fits_some_fn(n, t, expected) || self.fn_or_closure_fits_thin_fn(n, t, expected) =>
             {
                 let inner = self.unwrap_closure(n);
                 self.side.set(inner, NodeState::Done, Some(expected));
@@ -787,13 +787,34 @@ impl<'a> Checker<'a> {
         if neg { format!("-{mag}") } else { mag.to_string() }
     }
 
-    /// True when `found` is `Type::SomeFn` and `expected` is `Type::Fn` with matching signature
+    /// True when `found` is `Type::SomeFn` and `expected` is fat `Type::Fn` with matching signature
     /// (concrete value closure coercing to a non-escaping 16-byte borrowed `fn(...)` view).
     pub(super) fn some_fn_coerces_to_fn(&self, found: TypeId, expected: TypeId) -> bool {
         match (self.s.types.get(found), self.s.types.get(expected)) {
-            (Type::SomeFn { params: fp, result: fr, .. }, Type::Fn { params: ep, result: er }) => {
+            (Type::SomeFn { params: fp, result: fr, .. }, Type::Fn { params: ep, result: er, thin: false }) => {
                 fp == ep && fr == er
             }
+            _ => false,
+        }
+    }
+
+    /// True when `n` is a plain named function or a closure expression already typed as `fn(...)`
+    /// that can narrow to a thin function pointer `fn.thin(...)` with matching signature
+    /// (capturing closures are subsequently rejected in `modes.rs`).
+    pub(super) fn fn_or_closure_fits_thin_fn(&self, n: NodeId, found: TypeId, expected: TypeId) -> bool {
+        let is_plain_fn = matches!(
+            self.side.res(n),
+            Resolution::Entity(e) if matches!(self.s.entities.get(e).kind, EntityKind::Function(_))
+        );
+        let is_closure_lit = matches!(self.tree.kind(n), K::Closure | K::MoveClosure | K::Fn | K::Block);
+        if !is_plain_fn && !is_closure_lit {
+            return false;
+        }
+        match (self.s.types.get(found), self.s.types.get(expected)) {
+            (
+                Type::Fn { params: fp, result: fr, thin: false },
+                Type::Fn { params: ep, result: er, thin: true },
+            ) => fp == ep && fr == er,
             _ => false,
         }
     }
@@ -806,7 +827,7 @@ impl<'a> Checker<'a> {
         }
         match (self.s.types.get(found), self.s.types.get(expected)) {
             (
-                Type::Fn { params: fp, result: fr },
+                Type::Fn { params: fp, result: fr, thin: false },
                 Type::SomeFn { owner, params: ep, result: er, .. },
             ) => *owner == self.me && fp == ep && fr == er,
             _ => false,

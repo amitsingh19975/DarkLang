@@ -606,7 +606,7 @@ impl FnEnvWrapper {
 }
 
 /// A thin private `cc = "c"` trampoline adapting a captureless Dark closure `@target_sym(%env: !llvm.ptr, T0, ...) -> R`
-/// (or a plain Dark function `@target_sym(T0, ...) -> R`) to a thin 8-byte C callback `(T0, ...) -> R` with no `%env`.
+/// (or a plain Dark function / thin closure `@target_sym(T0, ...) -> R`) to a thin 8-byte C callback `(T0, ...) -> R` with no `%env`.
 pub(in crate::lower) struct FnCWrapper {
     pub(super) wrap_sym: String,
     pub(super) target_sym: String,
@@ -1485,7 +1485,8 @@ impl Lowerer {
             };
             let mut param_ir_tys: smallvec::SmallVec<[Option<Ty>; 8]> =
                 smallvec::SmallVec::with_capacity(1 + cl.params.len());
-            param_ir_tys.push(Some(ptr_ty));
+            // Thin closures (`fn.thin(...)`) have no captures and emit directly with NO `%env` parameter.
+            param_ir_tys.push(if cl.is_thin { None } else { Some(ptr_ty) });
             for &pty in cl.params.iter() {
                 let cty = fx.concrete(pty);
                 let by_ptr = fx.type_pass_by_ptr(cty);

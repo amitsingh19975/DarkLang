@@ -179,8 +179,8 @@ pub struct CheckCaches {
     pub(crate) lookups: FastMap<(FileId, IdentifierId), SmallVec<[EntityId; 4]>>,
     /// Cached file-level plain type names (`Point`, `i32`, `Shape`, `type`) -> `TypeId`, shared by `HeaderTask` and `Checker`.
     pub(crate) type_names: FastMap<(FileId, IdentifierId), TypeId>,
-    /// Cached 0- or 1-parameter `Type::Fn` types keyed by `(param_or_invalid, result)` for fast closure/header typing.
-    pub(crate) fn1_types: FastMap<(TypeId, TypeId), TypeId>,
+    /// Cached 0- or 1-parameter `Type::Fn` types keyed by `(param_or_invalid, result, thin)` for fast closure/header typing.
+    pub(crate) fn1_types: FastMap<(TypeId, TypeId, bool), TypeId>,
     /// Thread-local mirror of `Session::memo` avoiding shared `DashMap` shard lock contention across parallel headers.
     pub(crate) memo: FastMap<(EntityId, SmallVec<[CtValue; 4]>), CtValue>,
     /// Thread-local cache of instantiated generic `Type::Nominal { entity, args }` avoiding `TypeTable::intern` locks.
@@ -473,6 +473,8 @@ pub struct Walk {
     /// When a closure is expected to satisfy an opaque `Type::SomeFn` return type, maps the inner closure
     /// node to that `Type::SomeFn` so finishing it stamps the concrete `Type::SomeFn` directly.
     pub(super) closure_some_fn: FastMap<NodeId, TypeId>,
+    /// Closures fitted to a thin function pointer type (`fn.thin(...) -> ...`).
+    pub(super) closure_thin: dark_lang_adt::map::FastSet<NodeId>,
     /// Plain `value_blocks` that were fitted/settled as eager block expressions (so `return` inside them targets outer).
     pub(super) eager_blocks: dark_lang_adt::map::FastSet<NodeId>,
     /// Each node's parent, built lazily on first use and reused across functions without reallocating.
@@ -580,6 +582,7 @@ impl Walk {
             value_block_outer_owner: FastMap::default(),
             closure_ret: FastMap::default(),
             closure_some_fn: FastMap::default(),
+            closure_thin: dark_lang_adt::map::FastSet::default(),
             eager_blocks: dark_lang_adt::map::FastSet::default(),
             parents: Vec::new(),
             parents_ready: false,
@@ -647,6 +650,7 @@ impl Walk {
         self.value_block_outer_owner.clear();
         self.closure_ret.clear();
         self.closure_some_fn.clear();
+        self.closure_thin.clear();
         self.eager_blocks.clear();
         self.parents_ready = false;
         self.breaks.clear();

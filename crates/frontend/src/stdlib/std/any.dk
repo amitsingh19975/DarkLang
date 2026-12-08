@@ -41,6 +41,31 @@ isInlineInfo :: fn(info: Ptr(TypeInfo)) -> bool = unsafe {
     info.size > 0 && info.size <= INLINE_SIZE && info.align.bytes() <= INLINE_ALIGN
 }
 
+/// Runtime check for whether the erased type described by [`info`] spills onto the heap.
+@inline(.always)
+@private(file)
+isHeapInfo :: fn(info: Ptr(TypeInfo)) -> bool = unsafe {
+    info.size > INLINE_SIZE || (info.size > 0 && info.align.bytes() > INLINE_ALIGN)
+}
+
+/// Rounds [`n`] up to a multiple of power-of-two [`align`].
+@inline(.always)
+@private(file)
+alignUp :: fn(n: usize, align: usize) -> usize {
+    mask := align -% 1
+    return (n +% mask) & ~mask
+}
+
+/// Byte offset of the erased payload inside a heap block (`[Dyn(Allocator) | pad | T]`).
+@inline(.always)
+@private(file)
+heapValueOffset :: fn(valAlign: usize) -> usize = alignUp(sizeOf(Dyn(Allocator)), valAlign)
+
+/// Total alignment of a heap block storing `[Dyn(Allocator) | pad | T]`.
+@inline(.always)
+@private(file)
+heapBlockAlign :: fn(valAlign: Align) -> Align = Align.of(Dyn(Allocator)).max(valAlign)
+
 /// Two-word inline buffer or heap pointer backing an owned [`Any`].
 @private(file)
 AnyStorage :: union {
@@ -128,18 +153,17 @@ extend AnyView {
 /// }
 /// ```
 Any :: struct {
-    /// Inline 2-word payload when `isInlineInfo(info)`, otherwise heap (or ZST dangling) pointer.
+    /// Inline 2-word payload when `isInlineInfo(info)`, heap `[Dyn(Allocator) | T]` block when
+    /// `isHeapInfo(info)`, or aligned dangling pointer for ZSTs.
     @private(file)
     storage: AnyStorage,
     /// Pointer to the value's unique static [`TypeInfo`] record.
     @private(file)
     info: Ptr(TypeInfo),
-    /// Destructor thunk (`T.Info.drop` or a custom consuming [`MemberPath`] thunk), or `.none`.
+    /// Thin destructor function pointer (`fn.thin(Ptr(u8)) -> ()`) for auto `@drop` or a custom
+    /// [`MemberPath`] consuming method, or `.none` when no destructor is needed.
     @private(file)
-    drop: Option(fn(_: Ptr(u8)) -> ()),
-    /// Owning allocator when heap-allocated (`!isInlineInfo(info) && info.size > 0`), else `.none`.
-    @private(file)
-    alloc: Option(Dyn(Allocator)),
+    drop: Option(fn.thin(_: Ptr(u8)) -> ()),
 }
 
 extend Any {
@@ -150,17 +174,17 @@ extend Any {
         return AnyView.of(x)
     }
 
-    /// Synthesizes a type-erased destructor thunk from a compile-time consuming method path.
+    /// Synthesizes a thin `fn.thin(Ptr(u8)) -> ()` destructor pointer from a compile-time consuming method path.
     @compiler(Any.dropThunk)
     @private(file)
-    dropThunk :: fn($T: type, $drop: MemberPath(T, fn(T) -> ())) -> fn(_: Ptr(u8)) -> ()
+    dropThunk :: fn($T: type, $drop: MemberPath(T, fn(T) -> ())) -> fn.thin(_: Ptr(u8)) -> ()
 
     /// Internal constructor shared by [`Any.new`] and [`Any.box`].
     @private(file)
     @inline
     newWithDrop :: fn(
         x: move $T,
-        drop: Option(fn(_: Ptr(u8)) -> ()),
+        drop: Option(fn.thin(_: Ptr(u8)) -> ()),
         ctx: Context,
         at: Loc,
     ) -> Any
@@ -171,7 +195,6 @@ extend Any {
                 storage = AnyStorage.{ heap = Ptr(T).dangling().cast(u8) },
                 info = Ptr.of(T.Info),
                 drop = drop,
-                alloc = .none,
             }
         } else #if fitsInline(T) {
             s := AnyStorage.{ inline = [0usize, 0usize] }
@@ -180,19 +203,23 @@ extend Any {
                 storage = s,
                 info = Ptr.of(T.Info),
                 drop = drop,
-                alloc = .none,
             }
         } else {
             alloc := ctx.allocator
-            match alloc.alloc(sizeOf(T), Align.of(T), at = at) {
+            valOff := heapValueOffset(alignOf(T))
+            totalSize := valOff +% sizeOf(T)
+            totalAlign := heapBlockAlign(Align.of(T))
+            match alloc.alloc(totalSize, totalAlign, at = at) {
                 .some(buf) => {
-                    p := buf.asPtr()
-                    unsafe { p.cast(T).write(move x) }
+                    base := buf.asPtr()
+                    unsafe {
+                        base.cast(Dyn(Allocator)).write(alloc)
+                        base.add(valOff).cast(T).write(move x)
+                    }
                     return .{
-                        storage = AnyStorage.{ heap = p },
+                        storage = AnyStorage.{ heap = base },
                         info = Ptr.of(T.Info),
                         drop = drop,
-                        alloc = .some(alloc),
                     }
                 }
                 .none => panic("out of memory", at = at),
@@ -271,14 +298,36 @@ extend Any {
         return Any.newIn(ctx, move x, drop, at = at)
     }
 
-    /// Returns the raw data pointer to the stored value (inline buffer or heap/dangling pointer).
+    /// Returns the raw data pointer to the stored value (inline buffer, heap payload, or ZST dangling pointer).
     @inline(.always)
     @private(file)
     rawDataPtr :: fn(in self) -> Ptr(u8) {
         if isInlineInfo(self.info) {
             return Ptr.of(self.storage).cast(u8)
         }
-        return unsafe { self.storage.heap }
+        base := unsafe { self.storage.heap }
+        if isHeapInfo(self.info) {
+            valOff := heapValueOffset(unsafe { self.info.align.bytes() })
+            return unsafe { base.add(valOff) }
+        }
+        return base
+    }
+
+    /// Frees the `[Dyn(Allocator) | pad | T]` heap block when spilled.
+    @inline
+    @private(file)
+    freeHeap :: fn(in self) {
+        if isHeapInfo(self.info) {
+            unsafe {
+                base := self.storage.heap
+                alloc := base.cast(Dyn(Allocator)).read()
+                valAlign := self.info.align
+                totalSize := heapValueOffset(valAlign.bytes()) +% self.info.size
+                totalAlign := heapBlockAlign(valAlign)
+                buf := Slice(u8).fromRaw(base, totalSize)
+                alloc.free(buf, totalAlign)
+            }
+        }
     }
 
     /// Runs the erased value's destructor (if any) and frees heap storage if spilled.
@@ -290,16 +339,7 @@ extend Any {
             }
             .none => {}
         }
-        match self.alloc {
-            .some(a) => {
-                alloc := a
-                unsafe {
-                    buf := Slice(u8).fromRaw(self.storage.heap, self.info.size)
-                    alloc.free(buf, self.info.align)
-                }
-            }
-            .none => {}
-        }
+        self.freeHeap()
     }
 
     /// Returns the pointer to the erased value's static [`TypeInfo`] record.
@@ -345,16 +385,7 @@ extend Any {
             return .err(self)
         }
         val := unsafe { self.rawDataPtr().cast(T).read() }
-        match self.alloc {
-            .some(a) => {
-                alloc := a
-                unsafe {
-                    buf := Slice(u8).fromRaw(self.storage.heap, self.info.size)
-                    alloc.free(buf, self.info.align)
-                }
-            }
-            .none => {}
-        }
+        self.freeHeap()
         forget(move self)
         return .ok(val)
     }

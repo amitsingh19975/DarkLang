@@ -418,6 +418,13 @@ impl Tree {
     }
 
     /// The form a `Form` node is of.
+    /// Whether a `K::FnType` node was parsed with the `.thin` flavour (`fn.thin(...) -> ...`).
+    #[inline]
+    pub fn is_thin_fn_type(&self, n: NodeId) -> bool {
+        let node = self.cst.node(n);
+        node.kind == NodeKind::FnType && node.data.is_some()
+    }
+
     #[inline]
     pub fn form(&self, n: NodeId) -> Option<&Form> {
         let node = self.cst.node(n);

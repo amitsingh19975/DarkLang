@@ -1881,7 +1881,8 @@ impl<'a> Writer<'a> {
                 }
                 _ => Err(cant("expected memref bytes or array")),
             },
-            (Type::Fn { .. }, CtValue::VmFn { fn_ptr, env_ptr }) => {
+            (Type::Fn { thin: true, .. }, CtValue::VmFn { fn_ptr, .. }) => Ok(Value::Int(*fn_ptr as i64)),
+            (Type::Fn { thin: false, .. }, CtValue::VmFn { fn_ptr, env_ptr }) => {
                 Ok(Value::Struct(Arc::new(vec![Value::Int(*fn_ptr as i64), Value::Int(*env_ptr as i64)])))
             }
             (Type::Nominal { entity, args }, _) => {

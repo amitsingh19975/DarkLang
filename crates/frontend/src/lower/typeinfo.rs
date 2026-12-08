@@ -155,7 +155,7 @@ where
             ]));
             Ok(variant_of("record", rec))
         }
-        Type::Fn { params, result } => {
+        Type::Fn { params, result, .. } => {
             let k_name = intern("name");
             let k_type = intern("type");
             let k_mode = intern("mode");
@@ -996,7 +996,7 @@ impl<'a> FnCx<'a> {
         }
     }
 
-    /// Interns (or looks up) the type-erased drop closure wrapper (`(%env, %ptr) -> ()`) for `target_ty`,
+    /// Interns (or looks up) the thin type-erased drop glue (`(!llvm.ptr) -> ()`) for `target_ty`,
     /// returning `Some(symbol)` when `target_ty` needs drop (nominal `@drop` or recursive drop glue).
     pub(super) fn intern_drop_thunk(
         &mut self,
@@ -1011,16 +1011,14 @@ impl<'a> FnCx<'a> {
         let Some(glue_sym) = self.intern_drop_glue(lw, at, target_ty)? else {
             return Ok(None);
         };
-        let ptr_ty = Ty::from_ir(self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Ptr));
-        let wrap_sym = lw.intern_fn_env_wrapper(&glue_sym, &[ptr_ty], &[]);
-        lw.drop_thunks.insert(target_ty, wrap_sym.clone());
-        Ok(Some(wrap_sym))
+        lw.drop_thunks.insert(target_ty, glue_sym.clone());
+        Ok(Some(glue_sym))
     }
 
-    /// Lowers `Kind::MemberDropThunk` (`Any.dropThunk($drop)`): folds `drop_node` into a concrete
-    /// `MemberPath(T, fn(T) -> ())`, synthesizes a static `(%env, %ptr) -> ()` wrapper calling that
+    /// Lowers `Kind::MemberDropThunk` (`Any.dropThunk($T, $drop)`): folds `drop_node` into a concrete
+    /// `MemberPath(T, fn(T) -> ())`, synthesizes a thin `(!llvm.ptr) -> ()` wrapper calling that
     /// consuming method (or `intern_drop_glue` if the method is an automatic `@drop`), and returns
-    /// the `{ fn_ptr, null_env }` closure value of type `fn(_: Ptr(u8)) -> ()`.
+    /// its thin `fn.thin(Ptr(u8)) -> ()` pointer (no `%env` wrapper).
     pub(super) fn lower_member_drop_thunk(
         &mut self,
         lw: &mut Lowerer,
@@ -1054,7 +1052,12 @@ impl<'a> FnCx<'a> {
             let runtime_params: Vec<&crate::types::header::Param> = mh
                 .params
                 .iter()
-                .filter(|p| !matches!(p.kind, crate::types::header::ParamKind::Const | crate::types::header::ParamKind::Bake))
+                .filter(|p| {
+                    !matches!(
+                        p.kind,
+                        crate::types::header::ParamKind::Const | crate::types::header::ParamKind::Bake
+                    )
+                })
                 .collect();
             let receiver_mode = runtime_params.first().map_or(Mode::Default, |p| p.mode);
             if runtime_params.len() != 1
@@ -1097,11 +1100,10 @@ impl<'a> FnCx<'a> {
             }
         };
         let ptr_ty = b.ptr();
-        let wrap_sym = lw.intern_fn_env_wrapper(&glue_sym, &[ptr_ty], &[]);
-        let fn_ty = self.fn_ir_type(&[ptr_ty, ptr_ty], &[]);
+        let fn_ty = self.fn_ir_type(&[ptr_ty], &[]);
         let fn_val = b
             .op("func.constant")
-            .attr("value", Attr::sym(&wrap_sym))
+            .attr("value", Attr::sym(&glue_sym))
             .result(fn_ty)
             .build()
             .iter()
@@ -1117,16 +1119,7 @@ impl<'a> FnCx<'a> {
             .next()
             .copied()
             .ok_or_else(|| self.not_yet(at, "member drop thunk ptr cast"))?;
-        let null_env = b
-            .op("llvm.mlir.zero")
-            .result(ptr_ty)
-            .build()
-            .iter()
-            .next()
-            .copied()
-            .ok_or_else(|| self.not_yet(at, "member drop thunk null env"))?;
-        let fn_pair_ty = self.tuple_ir_type(&[ptr_ty, ptr_ty]);
-        Ok(Some(b.struct_make(fn_pair_ty, &[raw_ptr, null_env])))
+        Ok(Some(raw_ptr))
     }
 
     /// Interns (or looks up) the deduplicated static `.rodata` `TypeInfo` global for `target_ty`.

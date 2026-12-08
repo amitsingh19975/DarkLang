@@ -2060,6 +2060,7 @@ fn check_only_std(src: &str) -> String {
 fn any_svo_inline_heap_custom_drop_take_and_any_view_end_to_end() {
     let src = r#"
 use core.ptr.{ Ptr }
+use core.mem.{ sizeOf }
 use core.slice.{ Slice }
 use core.option.{ Option }
 use core.loc.{ Loc }
@@ -2285,6 +2286,21 @@ main :: fn() -> i64 {
         if items.len() != 3 { return 31 }
     }
     if vecDrops != 65 { return 32 }
+
+    // 10. Over-aligned small type (`u128`: size 16 <= INLINE_SIZE, align 16 > INLINE_ALIGN) spills with aligned header!
+    {
+        aU128 := Any.newIn(ctx, 123456789u128)
+        if allocs != 4 || frees != 3 { return 33 }
+        match aU128.get(u128) {
+            .some(v) => { if v != 123456789u128 { return 34 } }
+            .none => return 35,
+        }
+    }
+    if allocs != 4 || frees != 4 { return 36 }
+
+    // 11. `Any` is 4 pointer words (`storage: 2w + info: 1w + thin drop: 1w = 32B` on 64-bit).
+    if sizeOf(Any) != 4 * sizeOf(usize) { return 37 }
+    if sizeOf(AnyView) != 2 * sizeOf(usize) { return 38 }
 
     return 0
 }

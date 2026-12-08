@@ -49,6 +49,7 @@ use crate::vm::CompileVm;
 #[derive(Clone, Copy)]
 pub struct Words {
     pub(super) fn_: IdentifierId,
+    pub(super) thin: IdentifierId,
     pub(super) struct_: IdentifierId,
     pub(super) enum_: IdentifierId,
     pub(super) union_: IdentifierId,
@@ -103,6 +104,7 @@ impl Words {
         let w = |s: &str| ids.intern(s);
         Words {
             fn_: w("fn"),
+            thin: w("thin"),
             struct_: w("struct"),
             enum_: w("enum"),
             union_: w("union"),

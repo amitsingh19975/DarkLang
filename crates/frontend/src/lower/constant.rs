@@ -58,7 +58,7 @@ impl<'a> FnCx<'a> {
                 self.const_vector(lw, b, n, ir, elem_ty, vals)
             }
             (Type::Ptr { .. }, CtValue::Ptr(ptr)) => self.const_ptr(lw, b, n, ptr).map(Some),
-            (Type::Fn { .. }, CtValue::Function(f)) => {
+            (Type::Fn { thin, .. }, CtValue::Function(f)) => {
                 let Some(Header::Function(fh)) = self.s.entities.header(*f) else {
                     return Err(cant(self));
                 };
@@ -86,8 +86,30 @@ impl<'a> FnCx<'a> {
                     },
                     None => SmallVec::new(),
                 };
-                let wrap_sym = lw.intern_fn_env_wrapper(&sym, &fn_inputs, &ret_tys);
                 let ptr_ty = b.ptr();
+                if thin {
+                    let fn_ty = self.fn_ir_type(&fn_inputs, &ret_tys);
+                    let fc = b
+                        .op("func.constant")
+                        .result(fn_ty)
+                        .attr("value", Attr::sym(&sym))
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .ok_or_else(|| cant(self))?;
+                    let fn_ptr = b
+                        .op("builtin.unrealized_conversion_cast")
+                        .operand(fc)
+                        .result(ptr_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .ok_or_else(|| cant(self))?;
+                    return Ok(Some(fn_ptr));
+                }
+                let wrap_sym = lw.intern_fn_env_wrapper(&sym, &fn_inputs, &ret_tys);
                 let mut env_inputs = SmallVec::<[Ty; 8]>::with_capacity(1 + fn_inputs.len());
                 env_inputs.push(ptr_ty);
                 env_inputs.extend_from_slice(&fn_inputs);

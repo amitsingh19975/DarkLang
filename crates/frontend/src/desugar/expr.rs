@@ -3216,11 +3216,12 @@ impl<'a> Desugarer<'a> {
             & crate::check::side::CLOSURE_ESCAPE_COPY)
             != 0;
         let fn_ty = self.ty(n)?;
+        let is_thin = matches!(self.s.types.get(fn_ty), Type::Fn { thin: true, .. });
         let (params, result) = match self.s.types.get(fn_ty).clone() {
-            Type::Fn { params, result } | Type::SomeFn { params, result, .. } => (params, result),
+            Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => (params, result),
             _ => return Err(self.not_yet(n, "a closure with non-function type")),
         };
-        let available_outer = self.snapshot_outer();
+        let available_outer = if is_thin { SmallVec::new() } else { self.snapshot_outer() };
         let mut child = Desugarer {
             s: self.s,
             me: self.me,
@@ -3509,6 +3510,7 @@ impl<'a> Desugarer<'a> {
             params,
             result,
             captures: closure_captures,
+            is_thin,
             body: child_body,
         });
 

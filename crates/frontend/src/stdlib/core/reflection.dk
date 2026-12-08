@@ -121,8 +121,8 @@ TypeInfo :: struct {
     id:     u64,
     /// Human-readable display name of this type.
     name:   str,
-    /// Optional type-erased destructor thunk (`fn(Ptr(u8)) -> ()`), `.none` when `!flags.needsDrop`.
-    drop:   Option(fn(_: Ptr(u8)) -> ()),
+    /// Optional thin type-erased destructor pointer (`fn.thin(Ptr(u8)) -> ()`), `.none` when `!flags.needsDrop`.
+    drop:   Option(fn.thin(_: Ptr(u8)) -> ()),
     /// Cold structural metadata (fields, variants, params, element/pointee types, `within` range).
     detail: Option(Ptr(TypeDetail)),
     /// Power-of-two alignment requirement (`1`-byte [`Align`]).

@@ -66,6 +66,8 @@ pub struct ClosureBody {
     pub params: Box<[TypeId]>,
     pub result: TypeId,
     pub captures: Box<[ClosureCapture]>,
+    /// True when lowered for a thin function pointer (`fn.thin(...)`): emits no `%env` parameter and no captures.
+    pub is_thin: bool,
     pub body: Body,
 }
 
@@ -436,7 +438,7 @@ pub enum Kind {
     WitnessLayout { concrete: TypeId, align: bool },
     /// `vtable.size()` (0) / `vtable.align()` (1) / `vtable.info()` (2) on `Ptr(VTable(Tr))`.
     VTableMeta { vtable: CoreId, slot: u32 },
-    /// `Any.dropThunk($drop)` -> erased `fn(_: Ptr(u8)) -> ()` thunk invoking the `MemberPath` consuming method.
+    /// `Any.dropThunk(T, $drop)` -> thin `fn.thin(Ptr(u8)) -> ()` pointer invoking the `MemberPath` consuming method.
     MemberDropThunk { drop_node: NodeId },
     /// `#ir(%x = v, !T = type) -> R { IR }` (the form node): the values and the types it binds.
     Ir { form: NodeId, values: Box<[(IdentifierId, CoreId)]>, types: Box<[(IdentifierId, NodeId)]> },

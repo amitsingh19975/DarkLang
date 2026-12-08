@@ -2648,7 +2648,7 @@ impl<'a> Checker<'a> {
                     self.collect_param_indices(e, owner, out);
                 }
             }
-            Type::Fn { params, result } | Type::SomeFn { params, result, .. } => {
+            Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => {
                 for &p in params.iter() {
                     self.collect_param_indices(p, owner, out);
                 }

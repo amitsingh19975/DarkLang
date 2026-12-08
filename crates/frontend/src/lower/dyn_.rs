@@ -1020,14 +1020,23 @@ impl<'a> FnCx<'a> {
             .ok_or_else(|| self.not_yet(at, "indirect call of zero-sized value"))?;
         let ptr_ty = b.ptr();
         if closure_val.ty() == ptr_ty {
-            // Thin 8-byte C function pointer (e.g. `fn(...)` parameter of a `cc = .c` function):
+            // Thin 8-byte function pointer (`fn.thin(...)` or `cc = .c` callback):
             // call directly with no `%env` argument!
+            let is_dark_thin = matches!(self.s.types.get(callee_ty), Type::Fn { thin: true, .. });
             let mut call_vals: SmallVec<[Value; 8]> = SmallVec::with_capacity(args.len());
             let mut fn_inputs: SmallVec<[Ty; 8]> = SmallVec::with_capacity(args.len());
             for a in args {
                 match a {
                     Arg::Value(cid) => {
-                        if let Some(v) = self.lower(lw, b, source, *cid)? {
+                        let arg_ty = self.concrete(self.core.node(*cid).ty);
+                        if is_dark_thin && self.type_pass_by_ptr(arg_ty) {
+                            if self.ir(lw, at, arg_ty)?.is_none() {
+                                continue;
+                            }
+                            let ptr = self.lower_as_ptr(lw, b, source, at, *cid)?;
+                            fn_inputs.push(ptr.ty());
+                            call_vals.push(ptr);
+                        } else if let Some(v) = self.lower(lw, b, source, *cid)? {
                             fn_inputs.push(v.ty());
                             call_vals.push(v);
                         }

@@ -90,13 +90,29 @@ impl Parser<'_> {
         if self.at_word(self.w.fn_) {
             let m = self.mark();
             self.bump();
+            let is_thin = if self.at(Tok::Dot) && self.glued(self.pos) {
+                self.bump();
+                if self.at_word(self.w.thin) {
+                    self.bump();
+                    true
+                } else {
+                    self.unexpected("`thin` after `fn.` in a function type");
+                    false
+                }
+            } else {
+                false
+            };
             self.params(true);
             if self.eat(Tok::Arrow) {
                 self.ty()
             } else {
                 self.none()
             };
-            return self.finish(m, K::FnType);
+            let id = self.finish(m, K::FnType);
+            if is_thin {
+                self.b.set_data(id, std::num::NonZeroU32::new(1).expect("not zero"));
+            }
+            return id;
         }
         if self.at_word(self.w.some) {
             let m = self.mark();

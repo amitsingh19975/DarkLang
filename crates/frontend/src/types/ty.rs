@@ -51,8 +51,8 @@ pub enum Type {
     Ptr { pointee: TypeId },
     /// `builtin.memref.make(T)`: a contiguous 1D dynamic `memref<?xT>` buffer view (what the library's `Slice(T)` holds).
     MemRef { elem: TypeId },
-    /// `fn(A, B) -> R`: a function's type, by its parameters' types and its result's (unit when it gives none).
-    Fn { params: Box<[TypeId]>, result: TypeId },
+    /// `fn(A, B) -> R` (`thin: false`, 16B `{ fn_ptr, env_ptr }`) or `fn.thin(A, B) -> R` (`thin: true`, 8B `!llvm.ptr`).
+    Fn { params: Box<[TypeId]>, result: TypeId, thin: bool },
     /// `some fn(A, B) -> R`: concrete value-closure opaque return type owned by `owner`.
     /// Stored inline by value (0 bytes if captureless, inline env struct if capturing); escapes safely by value
     /// and coerces to a non-escaping 16-byte `Type::Fn` view.
@@ -149,7 +149,7 @@ impl TypeTable {
             Type::Array { elem, len } => self.flags_of(*elem) | ct_flags(len),
             Type::Within { base, lo, hi } => self.flags_of(*base) | ct_flags(lo) | ct_flags(hi),
             Type::Tuple { elems, .. } => elems.iter().fold(0u8, |acc, &e| acc | self.flags_of(e)),
-            Type::Fn { params, result } => {
+            Type::Fn { params, result, .. } => {
                 params.iter().fold(self.flags_of(*result), |acc, &p| acc | self.flags_of(p))
             }
             Type::SomeFn { args, params, result, .. } => {

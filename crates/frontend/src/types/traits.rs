@@ -2071,7 +2071,7 @@ fn required_sig_inner(
             }
             match fold(f, sig)? {
                 Some(ft) => match s.types.get(ft) {
-                    Type::Fn { params, result } => Ok(Some((params.iter().copied().collect(), *result))),
+                    Type::Fn { params, result, .. } => Ok(Some((params.iter().copied().collect(), *result))),
                     _ => Ok(None),
                 },
                 None => Ok(None),
@@ -3940,7 +3940,7 @@ pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLa
                 Some(sig_node) => {
                     let sig_ty = f.ty(&env, sig_node)?;
                     match s.types.get(sig_ty) {
-                        Type::Fn { params, result } => {
+                        Type::Fn { params, result, .. } => {
                             if params.iter().any(|&p| mentions_type(s, p, self_marker))
                                 || mentions_type(s, *result, self_marker)
                             {
@@ -3981,7 +3981,7 @@ fn mentions_type(s: &crate::session::Session, ty: TypeId, needle: TypeId) -> boo
         Type::MemRef { elem } => mentions_type(s, *elem, needle),
         Type::Array { elem, .. } => mentions_type(s, *elem, needle),
         Type::Tuple { elems, .. } => elems.iter().any(|&e| mentions_type(s, e, needle)),
-        Type::Fn { params, result } | Type::SomeFn { params, result, .. } => {
+        Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => {
             params.iter().any(|&p| mentions_type(s, p, needle)) || mentions_type(s, *result, needle)
         }
         Type::Nominal { args, .. } => args.iter().any(|a| match a {

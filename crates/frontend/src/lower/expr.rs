@@ -2295,7 +2295,7 @@ impl<'a> FnCx<'a> {
                     if Self::uses_c_abi(h) && matches!(self.s.types.get(p_hdr.ty), Type::Fn { .. }) {
                         values.push(self.lower_thin_c_callback(lw, b, source, at, *v, target_ty)?);
                     } else if matches!(self.s.types.get(target_ty), Type::SomeFn { .. })
-                        && matches!(self.s.types.get(p_hdr.ty), Type::Fn { .. })
+                        && matches!(self.s.types.get(p_hdr.ty), Type::Fn { thin: false, .. })
                     {
                         let fn_ty = self.s.types.intern(Type::Fn {
                             params: match self.s.types.get(target_ty) {
@@ -2306,6 +2306,7 @@ impl<'a> FnCx<'a> {
                                 Type::SomeFn { result, .. } => *result,
                                 _ => unreachable!(),
                             },
+                            thin: false,
                         });
                         values.push(self.coerce_some_fn_to_fn(lw, b, source, at, *v, target_ty, fn_ty)?);
                     } else if (arg_idx == 0 && self.s.is_view_receiver_by_ptr(f))
@@ -2994,8 +2995,8 @@ impl<'a> FnCx<'a> {
                 bound
             }
             (
-                Type::Fn { params: pp, result: pr } | Type::SomeFn { params: pp, result: pr, .. },
-                Type::Fn { params: ap, result: ar } | Type::SomeFn { params: ap, result: ar, .. },
+                Type::Fn { params: pp, result: pr, .. } | Type::SomeFn { params: pp, result: pr, .. },
+                Type::Fn { params: ap, result: ar, .. } | Type::SomeFn { params: ap, result: ar, .. },
             ) if pp.len() == ap.len() => {
                 let mut bound = false;
                 for (&p, &a) in pp.iter().zip(ap.iter()) {
@@ -4026,6 +4027,29 @@ impl<'a> FnCx<'a> {
         }
         let res_ty = self.concrete(cl.result);
         let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, res_ty)?.into_iter().collect();
+        if cl.is_thin || matches!(self.s.types.get(concrete_ty), Type::Fn { thin: true, .. }) {
+            let thin_inputs = &fn_inputs[1..];
+            let thin_fn_ty = self.fn_ir_type(thin_inputs, &ret_tys);
+            let fn_const = b
+                .op("func.constant")
+                .attr("value", Attr::sym(&cl_sym))
+                .result(thin_fn_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "thin closure func.constant"))?;
+            let fn_ptr = b
+                .op("builtin.unrealized_conversion_cast")
+                .operand(fn_const)
+                .result(ptr_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "thin closure fn ptr cast"))?;
+            return Ok(Some(fn_ptr));
+        }
         let fn_ty = self.fn_ir_type(&fn_inputs, &ret_tys);
         let fn_const = b
             .op("func.constant")
@@ -4240,7 +4264,7 @@ impl<'a> FnCx<'a> {
     ) -> Result<Value, String> {
         let ptr_ty = b.ptr();
         let (fn_params, fn_result) = match self.s.types.get(fn_ty).clone() {
-            Type::Fn { params, result } => (params, result),
+            Type::Fn { params, result, .. } => (params, result),
             _ => return Err(self.not_yet(at, "non-function passed as C callback")),
         };
         let mut c_inputs: SmallVec<[Ty; 8]> = SmallVec::with_capacity(fn_params.len());
@@ -4257,7 +4281,8 @@ impl<'a> FnCx<'a> {
         match &self.core.node(cid).kind {
             Kind::MakeClosure { closure, .. } => {
                 let cl_sym = format!("{}$cl{closure}", self.sym_name);
-                let wrap_sym = lw.intern_c_callback_wrapper(&cl_sym, true, &c_inputs, &ret_tys);
+                let pass_null_env = !self.core.closures[*closure as usize].is_thin;
+                let wrap_sym = lw.intern_c_callback_wrapper(&cl_sym, pass_null_env, &c_inputs, &ret_tys);
                 let fn_const = b
                     .op("func.constant")
                     .attr("value", Attr::sym(&wrap_sym))
