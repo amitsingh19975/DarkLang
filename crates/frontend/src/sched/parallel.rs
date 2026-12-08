@@ -793,6 +793,7 @@ fn declare_parallel(s: &Session, stages: &Stages, t: &DeclareTask) -> TaskOut {
         }
         let buf = Arc::new(BufferConsumer::default());
         let mut entities: Vec<Entity> = Vec::new();
+        let file_pkg = s.sources.get(t.file).package;
         let declared = declare::declare(
             &s.sources,
             &s.common,
@@ -804,6 +805,7 @@ fn declare_parallel(s: &Session, stages: &Stages, t: &DeclareTask) -> TaskOut {
                 entities.push(entity);
                 id
             },
+            &mut |spec| s.resolve_c_import(stages, file_pkg, spec),
         );
         return TaskOut::DeclarePhase1(Box::new(DeclarePhase1Out {
             file: t.file,

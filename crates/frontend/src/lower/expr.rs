@@ -292,7 +292,19 @@ impl<'a> FnCx<'a> {
         }
         self.slots = Vec::with_capacity(core.locals.len());
         for (i, local) in core.locals.iter().enumerate() {
-            let slot = match (need_ptr[i], need[i], self.ir(lw, local.at, local.ty)?) {
+            let ir_ty = self.ir(lw, local.at, local.ty)?;
+            // Raw `!llvm.ptr` slots (e.g. `Ptr(T)` or niche-optimized `Option(Ptr(T))` bound in `if ... is .some(p)`)
+            // must use `llvm.alloca` (`Slot::Ptr`) rather than `memref.alloca`, so conditional initialization
+            // does not trigger DIL's `E179` managed-buffer slot verifier.
+            let use_ptr_slot = need_ptr[i]
+                || (need[i]
+                    && ir_ty.is_some_and(|ty| {
+                        matches!(
+                            self.s.vm.context().get_type(ty.ir().base()),
+                            Some(dark_lang_dil::parser::ir::types::Type::Ptr)
+                        )
+                    }));
+            let slot = match (use_ptr_slot, need[i], ir_ty) {
                 (true, _, Some(ty)) => {
                     let one = *one_i64.get_or_insert_with(|| {
                         let i64_ty = b.i64();

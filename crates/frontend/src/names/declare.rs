@@ -43,7 +43,7 @@ pub struct Declared {
     pub bindings: Vec<(String, EntityId)>,
 }
 
-/// Declares the file `file`; `make` adds an entity and gives its id.
+/// Declares the file `file`; `make` adds an entity and gives its id; `resolve_c` materializes `use @c(...)` modules.
 pub fn declare(
     sources: &Sources,
     common: &CommonIds,
@@ -51,6 +51,7 @@ pub fn declare(
     consumer: Arc<dyn Consumer>,
     codes: Arc<DiagnosticCodeRegistry>,
     mut make: impl FnMut(Entity) -> EntityId,
+    resolve_c: &mut dyn FnMut(dark_lang_clang_import::CImportSpec) -> Result<FileId, String>,
 ) -> Declared {
     let source = sources.get(file);
     let tokens = source.lexed.get().expect("the file is lexed");
@@ -69,6 +70,7 @@ pub fn declare(
         first: FastMap::default(),
         checks: Vec::new(),
         bindings: Vec::new(),
+        resolve_c,
     };
     for item in tree.nodes(tree.root()) {
         d.item(item, &mut make);
@@ -109,6 +111,7 @@ struct Declarer<'a> {
     first: FastMap<IdentifierId, (TokenIndex, EntityKind)>,
     checks: Vec<ImportCheck>,
     bindings: Vec<(String, EntityId)>,
+    resolve_c: &'a mut dyn FnMut(dark_lang_clang_import::CImportSpec) -> Result<FileId, String>,
 }
 
 /// A `use` path: relative (`.m...`) or not, and its segments (name, token).
@@ -407,6 +410,34 @@ impl Declarer<'_> {
         reexport_at: Option<TokenIndex>,
         make: &mut impl FnMut(Entity) -> EntityId,
     ) {
+        if self.tree.kind(path_node) == K::Attrs
+            && let Some(spec) = self.parse_c_import_attr(path_node)
+        {
+            match (self.resolve_c)(spec) {
+                Ok(m) if self.tree.kind(list) == K::UseList => {
+                    for item in self.tree.nodes(list) {
+                        if let Some((name, at)) = self.ident(item) {
+                            self.import_item(item, m, name, at, "@c(...)", vis, reexport_at, make);
+                        }
+                    }
+                }
+                Ok(m) => {
+                    self.scope.add_glob(m);
+                    if vis != Visibility::File {
+                        self.scope.add_reexport_glob(m, vis);
+                    }
+                }
+                Err(msg) => {
+                    let at = self.tree.span(path_node).start_index();
+                    self.emitter
+                        .error(at, UnknownModule::diag(&msg))
+                        .found_at_loc(at, diag_msg!(found(&msg)))
+                        .emit()
+                        .expect("emits");
+                }
+            }
+            return;
+        }
         let Some(path) = self.path(path_node) else {
             return;
         };
@@ -464,9 +495,26 @@ impl Declarer<'_> {
         });
     }
 
-    /// `x :: use m.y`, `c :: use m`, `b :: use @compiler(b)`.
+    /// `x :: use m.y`, `c :: use m`, `b :: use @compiler(b)`, `c :: use @c("stdio.h", ...)`.
     fn alias_import(&mut self, use_: NodeId) -> Import {
-        let Some(path) = self.path(self.tree.child(use_, 0)) else {
+        let target = self.tree.child(use_, 0);
+        if self.tree.kind(target) == K::Attrs
+            && let Some(spec) = self.parse_c_import_attr(target)
+        {
+            return match (self.resolve_c)(spec) {
+                Ok(m) => Import::Module(m),
+                Err(msg) => {
+                    let at = self.tree.span(target).start_index();
+                    self.emitter
+                        .error(at, UnknownModule::diag(&msg))
+                        .found_at_loc(at, diag_msg!(found(&msg)))
+                        .emit()
+                        .expect("emits");
+                    Import::Unresolved
+                }
+            };
+        }
+        let Some(path) = self.path(target) else {
             return Import::Compiler;
         };
         match self.resolve(&path, false).0 {
@@ -474,6 +522,137 @@ impl Declarer<'_> {
             Target::Item(m, item, _) => Import::Item { from: m, item },
             Target::Unresolved => Import::Unresolved,
         }
+    }
+
+    /// Parses `@c("stdio.h", "math.h", include = "...", define = "FOO=1", lib = "m", header = "...")`.
+    fn parse_c_import_attr(&self, attrs: NodeId) -> Option<dark_lang_clang_import::CImportSpec> {
+        let ids = self.tokens.value_store.identifiers();
+        let strings = self.tokens.value_store.string_literals();
+        for attr in self.tree.nodes(attrs).filter(|&a| self.tree.kind(a) == K::Attr) {
+            let mut parts = self.tree.nodes(attr);
+            let path = parts.next()?;
+            if self.tree.kind(path) != K::Name {
+                continue;
+            }
+            let tok = self.tree.token(path)?;
+            if self.tokens.get_kind(tok) != Tok::Identifier {
+                continue;
+            }
+            let attr_name = ids.get(self.tokens.get_identifier(tok));
+            let lang = match attr_name {
+                "c" => dark_lang_clang_import::ClangLang::C,
+                "objc" => dark_lang_clang_import::ClangLang::ObjC,
+                "cpp" => dark_lang_clang_import::ClangLang::Cpp,
+                _ => continue,
+            };
+            let mut spec = dark_lang_clang_import::CImportSpec {
+                lang,
+                ..Default::default()
+            };
+            // Automatically search the directory of the importing `.dk` file for local headers.
+            let file_path = std::path::Path::new(self.sources.get(self.file).text.id());
+            if let Some(parent) = file_path.parent()
+                && !parent.as_os_str().is_empty()
+                && parent.exists()
+            {
+                spec.include_dirs.push(parent.to_string_lossy().into_owned());
+            }
+            let read_str = |n: NodeId| -> Option<String> {
+                if self.tree.kind(n) != K::Str {
+                    return None;
+                }
+                let t = self.tree.token(n)?;
+                if self.tokens.get_kind(t) != Tok::StringLiteral {
+                    return None;
+                }
+                Some(strings.get(self.tokens.get_string_literal(t)).to_owned())
+            };
+            let read_strs = |n: NodeId| -> Option<Vec<String>> {
+                if let Some(s) = read_str(n) {
+                    return Some(vec![s]);
+                }
+                if self.tree.kind(n) == K::Array {
+                    let mut out = Vec::new();
+                    for item in self.tree.nodes(n) {
+                        if let Some(s) = read_str(item) {
+                            out.push(s);
+                        }
+                    }
+                    return Some(out);
+                }
+                None
+            };
+            let read_bool = |n: NodeId| -> Option<bool> {
+                if self.tree.kind(n) != K::Bool {
+                    return None;
+                }
+                let t = self.tree.token(n)?;
+                match self.tokens.get_kind(t) {
+                    Tok::TrueLiteral => Some(true),
+                    Tok::FalseLiteral => Some(false),
+                    _ => None,
+                }
+            };
+            for arg in parts {
+                if self.tree.kind(arg) == K::NamedArg {
+                    let key_n = self.tree.child(arg, 0);
+                    let val_n = self.tree.child(arg, 1);
+                    let Some(kt) = self.tree.token(key_n) else { continue };
+                    let key = ids.get(self.tokens.get_identifier(kt));
+                    match key {
+                        "header" | "code" => {
+                            if let Some(vals) = read_strs(val_n) {
+                                for val in vals {
+                                    if let Some(ref mut cur) = spec.inline_header {
+                                        cur.push('\n');
+                                        cur.push_str(&val);
+                                    } else {
+                                        spec.inline_header = Some(val);
+                                    }
+                                }
+                            }
+                        }
+                        "include" | "inc" => {
+                            if let Some(vals) = read_strs(val_n) {
+                                spec.include_dirs.extend(vals);
+                            }
+                        }
+                        "define" | "def" => {
+                            if let Some(vals) = read_strs(val_n) {
+                                spec.defines.extend(vals);
+                            }
+                        }
+                        "lib" | "library" => {
+                            if let Some(val) = read_str(val_n) {
+                                spec.library = Some(val);
+                            }
+                        }
+                        "safe" => {
+                            if let Some(b) = read_bool(val_n) {
+                                spec.safe_all = b;
+                            } else if let Some(vals) = read_strs(val_n) {
+                                spec.safe_fns.extend(vals);
+                            }
+                        }
+                        "strip" | "prefix" => {
+                            if let Some(vals) = read_strs(val_n) {
+                                spec.strip_prefixes.extend(vals);
+                            }
+                        }
+                        "nullable" => {
+                            if let Some(b) = read_bool(val_n) {
+                                spec.nullable_ptrs = b;
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if let Some(vals) = read_strs(arg) {
+                    spec.headers.extend(vals);
+                }
+            }
+            return Some(spec);
+        }
+        None
     }
 
     /// The item token and the module's path of an alias item import's `use` (`x :: use m.y`), for its check.

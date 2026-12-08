@@ -751,12 +751,16 @@ impl<'a> Checker<'a> {
         let s = self.s;
         match offered_fast(&s.sources, &s.entities, m, name, self.walk.file) {
             Offered::Found(ids) if ids.len() == 1 => {
+                self.side.resolve(n, Resolution::Entity(ids[0]));
                 if matches!(s.entities.get(ids[0]).kind, EntityKind::Import(Import::Module(_))) {
-                    self.side.resolve(n, Resolution::Entity(ids[0]));
                     return Visit::Soft;
                 }
-                match self.entity_value(n, ids[0]).and_then(|v| self.settle(n, v)) {
-                    Ok(ty) => Visit::Done(ty),
+                match self.entity_value(n, ids[0]) {
+                    Ok(Val::Int(_)) => Visit::Soft,
+                    Ok(v) => match self.settle(n, v) {
+                        Ok(ty) => Visit::Done(ty),
+                        Err(v) => v,
+                    },
                     Err(v) => v,
                 }
             }

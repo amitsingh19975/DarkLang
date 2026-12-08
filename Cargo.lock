@@ -469,6 +469,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dark-lang-clang-import"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dark-lang-cli"
 version = "0.1.0"
 dependencies = [
@@ -593,6 +602,7 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.11.0",
  "dark-lang-adt",
+ "dark-lang-clang-import",
  "dark-lang-common",
  "dark-lang-diagnostics",
  "dark-lang-dil",

@@ -386,6 +386,8 @@ pub struct Session {
     pub comptime_cache: FastMap<crate::comptime::run::CallKey, crate::comptime::value::CtValue>,
     /// How many compile-time runs the VM made (a cached call makes none).
     pub comptime_runs: u64,
+    /// Cached `use @c(...)` Clang-imported synthetic Dark modules keyed by import spec.
+    pub c_imports: std::sync::Mutex<FastMap<dark_lang_clang_import::CImportSpec, FileId>>,
     /// Monotonic counter incremented whenever any module is loaded into the session VM (invalidates `LowerSession` reuse).
     pub vm_epoch: u64,
     /// The trusted packages' compiler bindings (`@compiler(Literal.default.int)`), by path.
@@ -455,6 +457,7 @@ impl Session {
             comptime: FastMap::default(),
             comptime_cache: FastMap::default(),
             comptime_runs: 0,
+            c_imports: std::sync::Mutex::new(FastMap::default()),
             vm_epoch: 0,
             docs: crate::doc::DocCache::default(),
             expansions: crate::comptime::expansion::ExpansionFile::default(),
@@ -462,6 +465,28 @@ impl Session {
             has_any_explicit_drop: std::sync::atomic::AtomicBool::new(false),
             linear_inst_cache: dark_lang_adt::map::ConcurrentMap::default(),
         }
+    }
+
+    /// Imports a C header specification via Clang (cached session-wide) and registers the
+    /// generated Dark bindings as a synthetic module `FileId` in `package`.
+    pub(crate) fn resolve_c_import(
+        &self,
+        stages: &crate::units::Stages,
+        package: PackageId,
+        spec: dark_lang_clang_import::CImportSpec,
+    ) -> Result<FileId, String> {
+        let mut cache = self.c_imports.lock().expect("c_imports mutex");
+        if let Some(&existing) = cache.get(&spec) {
+            return Ok(existing);
+        }
+        let dark_src = dark_lang_clang_import::import_c_to_dark(&spec)?;
+        let mod_idx = cache.len();
+        let name = format!("__c_import_{mod_idx}.dk");
+        let source = Arc::new(SourceManager::from_string(&name, dark_src));
+        let id = stages.add_file();
+        self.sources.insert(id, package, &name, source);
+        cache.insert(spec, id);
+        Ok(id)
     }
 
     /// Resolves the concrete field list of `entity` instantiated with `args` (expanding any deferred

@@ -250,6 +250,8 @@ impl DeclareTask {
                 Need::Failed => return Step::Fail,
             }
             let mut made = Vec::new();
+            let file_pkg = s.sources.get(self.file).package;
+            let stages = cx.stages();
             let declared = declare::declare(
                 &s.sources,
                 &s.common,
@@ -257,11 +259,12 @@ impl DeclareTask {
                 s.consumer.clone(),
                 s.codes.clone(),
                 |entity| {
-                    let id = cx.stages().add_entity();
+                    let id = stages.add_entity();
                     s.entities.push(id, entity);
                     made.push(id);
                     id
                 },
+                &mut |spec| s.resolve_c_import(stages, file_pkg, spec),
             );
             if declared.scope.has_explicit_drop() {
                 s.has_any_explicit_drop

@@ -110,6 +110,13 @@ impl<'a> Checker<'a> {
                 Some(id) => Ok(Val::Member(id)),
                 None => Err(Visit::Error),
             },
+            K::Member if self.side.state(n) == NodeState::Soft => {
+                if let Resolution::Entity(e) = self.side.res(n) {
+                    self.entity_value(n, e)
+                } else {
+                    Err(Visit::Error)
+                }
+            }
             K::ImplicitStruct => Ok(Val::Struct(n)),
             K::KeyPath if self.side.state(n) == NodeState::Soft => Ok(Val::KeyPath(n)),
             K::Closure | K::MoveClosure | K::Fn if self.side.state(n) == NodeState::Soft => Ok(Val::Closure(n)),

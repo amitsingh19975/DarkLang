@@ -285,7 +285,18 @@ impl Parser<'_> {
         }
         if self.at(Tok::At) {
             self.value_attrs();
-            self.none();
+            if self.at(Tok::Dot) && self.kind_at(self.pos + 1) == Tok::LBrace {
+                self.bump();
+                let lm = self.mark();
+                self.within(true, |p| {
+                    p.list(|p| {
+                        p.name("a name to import");
+                    })
+                });
+                self.finish(lm, K::UseList);
+            } else {
+                self.none();
+            }
             return self.finish(m, K::Use);
         }
         self.use_path_and_list();
