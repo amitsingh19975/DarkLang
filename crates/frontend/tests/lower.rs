@@ -477,15 +477,17 @@ main :: fn() -> i64 {
     assert_eq!(got, Ok(Value::Int(8)));
 }
 
-/// `$U: type` is the instance's: `x.to(i64)` and `x.to(u8)` are two functions, and the type is no run-time argument.
+/// `$U: type` and `.wrap` are compile-time: `x.to(i64)`, `x.to(u8, .wrap)`, and `.to(i64)` each become an instance
+/// with no run-time argument for the target type or tag.
 #[test]
 fn a_compile_time_type_argument_makes_an_instance() {
-    let (built, _) = lowered("main :: fn(x: i32) -> i64 = x.to(i64) + x.wrapTo(u8).to(i64)\n").expect("lowers");
+    let (built, _) = lowered("main :: fn(x: i32) -> i64 = x.to(i64) + x.to(u8, .wrap).to(i64)\n").expect("lowers");
     let text = built.text();
     let tos = text.lines().filter(|l| l.starts_with("func.func private @\"to$")).count();
-    assert_eq!(tos, 2, "{text}");
+    assert_eq!(tos, 3, "{text}");
     assert!(text.contains("(%self: i32 {noundef}) -> i64"), "{text}");
-    assert_eq!(run("main :: fn(x: i32) -> i64 = x.to(i64) + x.wrapTo(u8).to(i64)\n", &[Value::Int(300)]), Ok(Value::Int(300 + 44)));
+    assert!(text.contains("(%self: i32 {noundef}) -> i8"), "{text}");
+    assert_eq!(run("main :: fn(x: i32) -> i64 = x.to(i64) + x.to(u8, .wrap).to(i64)\n", &[Value::Int(300)]), Ok(Value::Int(300 + 44)));
 }
 
 /// An attribute's argument can call any function (section 3): it is checked, lowered with what it calls and run on a VM
@@ -2676,7 +2678,7 @@ main :: fn() -> i64 {
     os0: Option(str) = .none
     acc = acc + match os0 { .none => 1, .some(_) => 0 }
     ctStr := #run makeOptStr()
-    acc = acc + match ctStr { .some(s) => s.len().wrapTo(i64), .none => 0 }
+    acc = acc + match ctStr { .some(s) => s.len().to(i64, .wrap), .none => 0 }
 
     // 6. `Option(NonZero(u32))` (4 bytes)
     nz1 := NonZero(u32).new(42)
@@ -2820,7 +2822,7 @@ sumDown :: fn(n: i64, acc: i64) -> i64 {
 @pure
 compute :: fn(xs: []i64, opt: Option(i64), f: f64) -> i64 {
     v := -(Vec2.{ x = 3, y = 4 } + Vec2.{ x = 7, y = 1 })
-    n := xs.len().to(i64)
+    n := xs.len().to(i64, .wrap)
     w := doubleWrap(v.x +% v.y)
     sat := (200u8 +| 100u8).to(i64)
     optVal := if opt.isSome() { opt.unwrapOr(0) } else { 0 }
@@ -2928,7 +2930,7 @@ main :: fn() -> i64 {
     // 2. `@repr(transparent)` `str` passes as SSA `memref<?xi8>` & `Option(str)`/`Option(Slice)` use MemRef niche!
     s1: Option(str) = .some("hello")
     s0: Option(str) = .none
-    r3 := match s1 { .some(s) => strLen(s).wrapTo(i64), .none => 0 }
+    r3 := match s1 { .some(s) => strLen(s).to(i64, .wrap), .none => 0 }
         + match s0 { .none => 1, .some(_) => 0 }
     sameStrSize: i64 = if sizeOf(Option(str)) == sizeOf(str) { 1 } else { 0 }
     sameSliceSize: i64 = if sizeOf(Option(Slice(i64))) == sizeOf(Slice(i64)) { 1 } else { 0 }
@@ -3184,7 +3186,7 @@ testPayloadRangeHint :: fn(o: Option(NonZero(u64))) -> u64 {
 main :: fn() -> i64 {
     a := testSingleRefClosure()
     b := testLargeConstArrays()
-    c := testPayloadRangeHint(.some(unsafe { NonZero(u64).newUnchecked(5) })).wrapTo(i64)
+    c := testPayloadRangeHint(.some(unsafe { NonZero(u64).newUnchecked(5) })).to(i64, .wrap)
     return a + b + c
 }
 ";
@@ -3452,13 +3454,13 @@ main :: fn() -> i64 {
 
     // 6. bitCast and castTo (int <-> int, int <-> float, float <-> float)
     u4 := u8x4.fromArray([1u8, 2u8, 3u8, 4u8])
-    widened := u4.castTo(u32x4)
+    widened := u4.to(u32x4)
     if widened.reduceAdd() != 10u32 { return 26 }
-    fv := i32x4.fromArray([-4, 9, -16, 25]).castTo(f32x4)
+    fv := i32x4.fromArray([-4, 9, -16, 25]).to(f32x4)
     fAbs := fv.abs().sqrt()
     if fAbs.reduceAdd() != 14.0f { return 27 }
     fClamp := f32x4.fromArray([-2.5f, 0.5f, 3.7f, 10.0f]).clamp(f32x4.splat(0.0f), f32x4.splat(5.0f))
-    if fClamp.floor().castTo(i32x4).reduceAdd() != 8 { return 28 }
+    if fClamp.floor().to(i32x4).reduceAdd() != 8 { return 28 }
     bytes4 := u8x4.fromArray([0x01u8, 0x00u8, 0x00u8, 0x00u8])
     signed4 := bytes4.bitCast(i8x4)
     if signed4.get(0) != 1i8 { return 29 }
@@ -3534,7 +3536,7 @@ main :: fn() -> i64 {
     doubled := idx + idx
     if doubled.get(3) != 6 { return 6 }
     rev := idx.reverse()
-    if rev.get(0) != (V.lanes() -% 1).wrapTo(i32) || rev.get(V.lanes() -% 1) != 0 { return 7 }
+    if rev.get(0) != (V.lanes() -% 1).to(i32, .wrap) || rev.get(V.lanes() -% 1) != 0 { return 7 }
     de := idx.deinterleave()
     if de.0.get(0) != 0 || de.0.get(1) != 2 || de.1.get(0) != 1 || de.1.get(1) != 3 { return 8 }
 
@@ -3550,12 +3552,12 @@ main :: fn() -> i64 {
     if sel.get(0) != 1 || sel.get(1) != 1 || sel.get(2) != 10 { return 14 }
 
     // 4. Scalable bitCast & castTo (including shape-preserving Simd(U, simdLanes(V)) widening)
-    fv := idx.castTo(F)
+    fv := idx.to(F)
     if fv.get(3) != 3.0f { return 15 }
     bits := F.splat(1.0f).bitCast(Simd(u32))
     if bits.get(0) != 0x3f800000u32 { return 16 }
     if !ScalableSimd(W16) || simdMinLanes(W16) != 16 { return 17 }
-    wu := U.splat(5u8).castTo(W16)
+    wu := U.splat(5u8).to(W16)
     if wu.get(0) != 5u16 || wu.get(15) != 5u16 { return 18 }
 
     // 5. Register-only scalable aggregates: struct SimdAcc, Option(Simd(i32)), tuple (Simd(i32), Simd(i32))
@@ -3618,7 +3620,7 @@ main :: fn() -> i64 {
 use std.core.base
 use std.core.mem.{ sizeOf }
 use std.core.simd.{ Simd }
-main :: fn() -> i64 = sizeOf(Simd(f32)).wrapTo(i64)
+main :: fn() -> i64 = sizeOf(Simd(f32)).to(i64, .wrap)
 ";
     assert!(run(bad_sizeof, &[]).is_err(), "sizeOf(Simd(f32)) must be rejected");
 }
@@ -5310,10 +5312,10 @@ renderDynError :: fn(e: in Dyn(Error), w: inout BufWriter) {
 evalErrors :: fn() -> i64 {
     w := BufWriter.new()
 
-    // 1. `str: TryFrom(Slice(u8))` via `.tryInto(str)`
+    // 1. `str: TryFrom(Slice(u8))` via `.to(str, .try)`
     okArr: [4]u8 = [0x64, 0x61, 0x72, 0x6B] // \"dark\"
     okSl: Slice(u8) = okArr
-    okStr := match okSl.tryInto(str) {
+    okStr := match okSl.to(str, .try) {
         .ok(v) => v,
         .err(_) => return -1,
     }
@@ -5322,7 +5324,7 @@ evalErrors :: fn() -> i64 {
     // 2. Invalid UTF-8 -> `Utf8Error` via concrete & `Dyn(Error)` dispatch
     badArr: [4]u8 = [0x61, 0xE2, 0x98, 0x62]
     badSl: Slice(u8) = badArr
-    utf8Err := match badSl.tryInto(str) {
+    utf8Err := match badSl.to(str, .try) {
         .ok(_) => return -3,
         .err(e) => e,
     }

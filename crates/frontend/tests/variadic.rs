@@ -1009,13 +1009,13 @@ use std.core.slice.Slice
 combine :: fn(a: i32, ...args: usize, b: i32) -> i64 {
     total: i64 = a.to(i64) * 1000 + b.to(i64)
     for x in args {
-        total += x.wrapTo(i64) * 10
+        total += x.to(i64, .wrap) * 10
     }
     return total
 }
 
 combineFixed :: fn(a: i32, ...[2] args: usize, b: i32) -> i64 {
-    return a.to(i64) * 1000 + (args[0] + args[1]).wrapTo(i64) * 10 + b.to(i64)
+    return a.to(i64) * 1000 + (args[0] + args[1]).to(i64, .wrap) * 10 + b.to(i64)
 }
 
 combineInferred :: fn(a: usize, ...[$N] args: usize, b: usize) -> usize {

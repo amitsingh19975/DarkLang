@@ -269,9 +269,9 @@ fn gen_dk_case(rng: &mut Rng, idx: usize) -> (String, i64, i64) {
                 ));
             }
             13 => {
-                // Floating-point (`f64` and `f32`) exact small integer arithmetic via lossless `.into(...)`.
+                // Floating-point (`f64` and `f32`) exact small integer arithmetic via unified `.to(...)`.
                 body.push_str(&format!(
-                    "    fa_{s} := (x & 63).to(i32).into(f64) * 0.5 + (y & 63).to(i32).into(f64)\n    fb_{s} := (y & 63).to(i16).into(f32) + 2.0f32\n    if fa_{s} > fb_{s}.into(f64) {{ acc += 7 }} else {{ acc -= 3 }}\n"
+                    "    fa_{s} := (x & 63).to(f64) * 0.5 + (y & 63).to(f64)\n    fb_{s} := (y & 63).to(f32) + 2.0f32\n    if fa_{s} > fb_{s}.to(f64) {{ acc += 7 }} else {{ acc -= 3 }}\n"
                 ));
             }
             14 => {

@@ -8,9 +8,10 @@
 use .assert.{ assert }
 use .base
 use .cmp.{ PartialEq, Eq, Ordering, PartialOrd }
-use .convert.{ From }
+use .convert.{ From, TryFrom, RangeError }
 use .ops
 use .option.{ Option }
+use .result.{ Result }
 use .slice.{ Slice }
 use.syntax .syntax
 
@@ -38,6 +39,12 @@ extend char {
     /// Returns the Unicode scalar code point of this character as a `u32`.
     @inline(.always)
     toU32 :: fn(self) -> u32 = self.raw.get()
+
+    /// Converts this character's Unicode scalar value to scalar integer type `U`.
+    @inline
+    to :: fn(self, $U: type) -> U where Integer(U) && U.Info.lanes == 1 && !U.Info.flags.scalable && U != u32 {
+        return self.raw.get().to(U)
+    }
 
     /// Converts a `u32` code point to a [`char`], returning `.none` if it is a
     /// UTF-16 surrogate (`0xD800..=0xDFFF`) or exceeds `0x10FFFF`.
@@ -152,27 +159,27 @@ extend char {
         c := self.raw.get()
         if c < 0x80u32 {
             assert(dst.len() >= 1, "char.encodeUtf8 destination buffer too small")
-            dst[0] = c.wrapTo(u8)
+            dst[0] = c.to(u8, .wrap)
             return 1
         }
         if c < 0x800u32 {
             assert(dst.len() >= 2, "char.encodeUtf8 destination buffer too small")
-            dst[0] = (0xC0u32 | (c >>% 6u32)).wrapTo(u8)
-            dst[1] = (0x80u32 | (c & 0x3Fu32)).wrapTo(u8)
+            dst[0] = (0xC0u32 | (c >>% 6u32)).to(u8, .wrap)
+            dst[1] = (0x80u32 | (c & 0x3Fu32)).to(u8, .wrap)
             return 2
         }
         if c < 0x10000u32 {
             assert(dst.len() >= 3, "char.encodeUtf8 destination buffer too small")
-            dst[0] = (0xE0u32 | (c >>% 12u32)).wrapTo(u8)
-            dst[1] = (0x80u32 | ((c >>% 6u32) & 0x3Fu32)).wrapTo(u8)
-            dst[2] = (0x80u32 | (c & 0x3Fu32)).wrapTo(u8)
+            dst[0] = (0xE0u32 | (c >>% 12u32)).to(u8, .wrap)
+            dst[1] = (0x80u32 | ((c >>% 6u32) & 0x3Fu32)).to(u8, .wrap)
+            dst[2] = (0x80u32 | (c & 0x3Fu32)).to(u8, .wrap)
             return 3
         }
         assert(dst.len() >= 4, "char.encodeUtf8 destination buffer too small")
-        dst[0] = (0xF0u32 | (c >>% 18u32)).wrapTo(u8)
-        dst[1] = (0x80u32 | ((c >>% 12u32) & 0x3Fu32)).wrapTo(u8)
-        dst[2] = (0x80u32 | ((c >>% 6u32) & 0x3Fu32)).wrapTo(u8)
-        dst[3] = (0x80u32 | (c & 0x3Fu32)).wrapTo(u8)
+        dst[0] = (0xF0u32 | (c >>% 18u32)).to(u8, .wrap)
+        dst[1] = (0x80u32 | ((c >>% 12u32) & 0x3Fu32)).to(u8, .wrap)
+        dst[2] = (0x80u32 | ((c >>% 6u32) & 0x3Fu32)).to(u8, .wrap)
+        dst[3] = (0x80u32 | (c & 0x3Fu32)).to(u8, .wrap)
         return 4
     }
 
@@ -184,13 +191,13 @@ extend char {
         c := self.raw.get()
         if c <= 0xFFFFu32 {
             assert(dst.len() >= 1, "char.encodeUtf16 destination buffer too small")
-            dst[0] = c.wrapTo(u16)
+            dst[0] = c.to(u16, .wrap)
             return 1
         }
         assert(dst.len() >= 2, "char.encodeUtf16 destination buffer too small")
         adj := c -% 0x10000u32
-        dst[0] = (0xD800u32 | (adj >>% 10u32)).wrapTo(u16)
-        dst[1] = (0xDC00u32 | (adj & 0x3FFu32)).wrapTo(u16)
+        dst[0] = (0xD800u32 | (adj >>% 10u32)).to(u16, .wrap)
+        dst[1] = (0xDC00u32 | (adj & 0x3FFu32)).to(u16, .wrap)
         return 2
     }
 }
@@ -229,6 +236,19 @@ extend char: PartialOrd {
 extend u32: From(char) {
     @inline(.always)
     from :: fn(c: char) -> u32 = c.toU32()
+}
+
+/// Fallible conversion from a `u32` code point into [`char`] (`code.to(char, .try)`).
+extend char: TryFrom(u32) {
+    Error :: RangeError
+
+    @inline
+    tryFrom :: fn(code: move u32) -> Result(char, RangeError) {
+        if code <= 0x10FFFF && !(code >= 0xD800 && code <= 0xDFFF) {
+            return .ok(.{ raw = unsafe { ScalarCode.newUnchecked(code) } })
+        }
+        return .err(RangeError.{})
+    }
 }
 
 /// Default type of an unconstrained character literal (`c := 'a'`).

@@ -355,7 +355,7 @@ extend Target {
 /// - On native scalable SIMD targets (ARM SVE/SVE2, RISC-V RVV), resolves to scalable `Simd(T)`.
 NativeSimd :: fn($T: type) -> type {
     #if info().target.simdLanes(T) > 1 {
-        return Simd(T, .fixed(info().target.simdLanes(T).wrapTo(u30)))
+        return Simd(T, .fixed(info().target.simdLanes(T).to(u30, .wrap)))
     } else {
         return Simd(T)
     }

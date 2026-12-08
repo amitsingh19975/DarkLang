@@ -137,10 +137,82 @@ extend $T within $Lo..=$Hi {
     get :: fn(self) -> Base(T) = builtin.integer.baseValue(self)
 }
 
-// ---- conversions (spec section 24): none is implicit, and each says what happens to a value that doesn't fit ----
+// ---- conversions: unified `.to(U)`, `.to(U, .wrap)`, and `.to(U, .clamp)` ----
 
-extend $T where Signed(T) {
-    /// Converts this signed integer to integer type `U` (sign-extending or truncating).
+/// Compile-time helper: true iff `T` and `U` have the same scalar/SIMD lane shape.
+@private(file)
+sameLaneShape :: fn($T: type, $U: type) -> bool = T.Info.lanes == U.Info.lanes && ((T.Info.flags.scalable && U.Info.flags.scalable) || (!T.Info.flags.scalable && !U.Info.flags.scalable))
+
+/// Raw wrapping integer conversion between base scalar or matching-lane SIMD integer types.
+@private(file)
+@pure
+@inline(.always)
+rawIntCast :: fn(v: $F, $D: type) -> D where Integer(F) && Integer(D) {
+    #if F == D {
+        return v
+    } else #if F.Info.lanes == 1 && !F.Info.flags.scalable {
+        #if F.Info.flags.signed {
+            return #ir(!T = F, !U = D) {
+                %r = gen.cast %v : T to U
+                scf.yield %r : U
+            }
+        } else {
+            return #ir(!T = F, !U = D) {
+                %r = gen.cast %v {unsigned} : T to U
+                scf.yield %r : U
+            }
+        }
+    } else {
+        #if D.Info.bits > F.Info.bits {
+            #if F.Info.flags.signed {
+                return #ir(!T = F, !U = D) {
+                    %r = arith.extsi %v : T to U
+                    scf.yield %r : U
+                }
+            } else {
+                return #ir(!T = F, !U = D) {
+                    %r = arith.extui %v : T to U
+                    scf.yield %r : U
+                }
+            }
+        } else #if D.Info.bits < F.Info.bits {
+            return #ir(!T = F, !U = D) {
+                %r = arith.trunci %v : T to U
+                scf.yield %r : U
+            }
+        } else {
+            return #ir(!U = D) {
+                scf.yield %v : U
+            }
+        }
+    }
+}
+
+/// Compile-time helper: true iff converting scalar `T` to scalar `Base(U)` can lose sign or high bits.
+@private(file)
+intCastNeedsCheck :: fn($T: type, $U: type) -> bool where Integer(T) && Integer(U) {
+    #if T.Info.flags.signed {
+        #if U.Info.flags.signed {
+            return T.Info.bits > U.Info.bits
+        } else {
+            return true
+        }
+    } else {
+        #if U.Info.flags.signed {
+            return T.Info.bits >= U.Info.bits
+        } else {
+            return T.Info.bits > U.Info.bits
+        }
+    }
+}
+
+extend $T where Integer(T) {
+    /// Converts this integer (scalar or SIMD) to integer type `U`.
+    ///
+    /// In debug and test builds with safety checks enabled, scalar narrowing or
+    /// sign-changing conversions assert that the value fits in `U` (use `.to(U, .wrap)`
+    /// for intentional bit-truncation, `.to(U, .clamp)` for saturation, or `.to(U, .try)`
+    /// for a fallible `Result`).
     ///
     /// # Examples
     ///
@@ -150,62 +222,185 @@ extend $T where Signed(T) {
     /// assert(wide == -42)
     /// ```
     @inline
-    to :: fn(self, $U: type) -> U where Integer(U) {
-        return #ir(!T = T, !U = U) {
-            %r = gen.cast %self : T to U
-            scf.yield %r : U
+    to :: fn(self, $U: type) -> U where Integer(U) && sameLaneShape(T, U) {
+        v: Base(T) = #if T == Base(T) { self } else { builtin.integer.baseValue(self) }
+        base: Base(U) = rawIntCast(v, Base(U))
+        #if T.Info.lanes == 1 && !T.Info.flags.scalable {
+            checked: Base(U) = #if (info().isDebug() || info().isTest()) && info().safetyChecks && intCastNeedsCheck(T, U) {
+                fits: bool = #if T.Info.flags.signed {
+                    #if U.Info.flags.signed {
+                        rawIntCast(base, Base(T)) == v
+                    } else {
+                        #if T.Info.bits - 1 > U.Info.bits {
+                            v >= 0 && rawIntCast(base, Base(T)) == v
+                        } else {
+                            v >= 0
+                        }
+                    }
+                } else {
+                    #if U.Info.flags.signed {
+                        base >= 0 && rawIntCast(base, Base(T)) == v
+                    } else {
+                        rawIntCast(base, Base(T)) == v
+                    }
+                }
+                #ir(!R = Base(U), %ok = fits, %b = base) {
+                    cf.assert %ok, "integer conversion out of range (use `.to(T, .wrap)` or `.to(T, .clamp)`)"
+                    scf.yield %b : R
+                }
+            } else {
+                base
+            }
+            #if U == Base(U) {
+                return checked
+            } else {
+                bounded: Base(U) = #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+                    inRange := builtin.integer.holds(U, checked)
+                    #ir(!R = Base(U), %ok = inRange, %b = checked) {
+                        cf.assert %ok, "integer conversion outside `within` range (use `.to(T, .clamp)` or `.to(T, .try)`)"
+                        scf.yield %b : R
+                    }
+                } else {
+                    checked
+                }
+                res: U = builtin.integer.assume(U, bounded)
+                return res
+            }
+        } else {
+            return base
         }
     }
 
-    /// Converts this signed integer to `U`, keeping the low bits on truncation.
+    /// Wrapping conversion to integer type `U` (scalar or SIMD), keeping the low bits on truncation.
     ///
     /// # Examples
     ///
     /// ```dark
-    /// x: i32 = 258
-    /// assert(x.wrapTo(u8) == 2)
+    /// assert(258i32.to(u8, .wrap) == 2u8)
+    /// assert(300u32.to(u8, .wrap) == 44u8)
+    /// ```
+    @pure
+    @inline
+    to :: fn(self, $U: type, .wrap) -> U where Integer(U) && U == Base(U) && sameLaneShape(T, U) {
+        v: Base(T) = #if T == Base(T) { self } else { builtin.integer.baseValue(self) }
+        return rawIntCast(v, U)
+    }
+
+    /// Saturating conversion to scalar integer type `U` (clamps out-of-range values to `[U.MIN, U.MAX]`).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(300i32.to(u8, .clamp) == 255u8)
+    /// assert((-10i32).to(u8, .clamp) == 0u8)
     /// ```
     @inline
-    wrapTo :: fn(self, $U: type) -> U where Integer(U) {
-        return #ir(!T = T, !U = U) {
-            %r = gen.cast %self : T to U
-            scf.yield %r : U
+    to :: fn(self, $U: type, .clamp) -> U where Integer(U) && T.Info.lanes == 1 && !T.Info.flags.scalable && U.Info.lanes == 1 && !U.Info.flags.scalable && lowOf(U) <= highOf(U) {
+        v: Base(T) = #if T == Base(T) { self } else { builtin.integer.baseValue(self) }
+        base: Base(U) = #if T.Info.flags.signed {
+            #if U.Info.flags.signed {
+                #if T.Info.bits > U.Info.bits {
+                    if v < rawIntCast(lowOf(Base(U)), Base(T)) {
+                        lowOf(Base(U))
+                    } else if v > rawIntCast(highOf(Base(U)), Base(T)) {
+                        highOf(Base(U))
+                    } else {
+                        rawIntCast(v, Base(U))
+                    }
+                } else {
+                    rawIntCast(v, Base(U))
+                }
+            } else {
+                // Signed T -> Unsigned U
+                if v < 0 {
+                    0
+                } else {
+                    #if T.Info.bits - 1 > U.Info.bits {
+                        if v > rawIntCast(highOf(Base(U)), Base(T)) {
+                            highOf(Base(U))
+                        } else {
+                            rawIntCast(v, Base(U))
+                        }
+                    } else {
+                        rawIntCast(v, Base(U))
+                    }
+                }
+            }
+        } else {
+            #if U.Info.flags.signed {
+                // Unsigned T -> Signed U
+                #if T.Info.bits >= U.Info.bits {
+                    if v > rawIntCast(highOf(Base(U)), Base(T)) {
+                        highOf(Base(U))
+                    } else {
+                        rawIntCast(v, Base(U))
+                    }
+                } else {
+                    rawIntCast(v, Base(U))
+                }
+            } else {
+                #if T.Info.bits > U.Info.bits {
+                    if v > rawIntCast(highOf(Base(U)), Base(T)) {
+                        highOf(Base(U))
+                    } else {
+                        rawIntCast(v, Base(U))
+                    }
+                } else {
+                    rawIntCast(v, Base(U))
+                }
+            }
+        }
+        #if U == Base(U) {
+            return base
+        } else {
+            clamped := base.clamp(lowOf(U), highOf(U))
+            res: U = builtin.integer.assume(U, clamped)
+            return res
+        }
+    }
+
+    /// Converts this integer (scalar or SIMD) to floating-point type `U`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(42i32.to(f64) == 42.0)
+    /// assert(255u8.to(f32) == 255.0f)
+    /// ```
+    @pure
+    @inline
+    to :: fn(self, $U: type) -> U where Floating(U) && sameLaneShape(T, U) {
+        v: Base(T) = #if T == Base(T) { self } else { builtin.integer.baseValue(self) }
+        #if T.Info.flags.signed {
+            return #ir(!F = Base(T), !D = U, %v = v) {
+                %r = arith.sitofp %v : F to D
+                scf.yield %r : D
+            }
+        } else {
+            return #ir(!F = Base(T), !D = U, %v = v) {
+                %r = arith.uitofp %v : F to D
+                scf.yield %r : D
+            }
         }
     }
 }
 
-extend $T where Unsigned(T) {
-    /// Converts this unsigned integer to integer type `U` (zero-extending or truncating).
+extend bool {
+    /// Converts `false` to `0` and `true` to `1` in integer type `U`.
     ///
     /// # Examples
     ///
     /// ```dark
-    /// b: u8 = 200
-    /// wide: u32 = b.to(u32)
-    /// assert(wide == 200)
+    /// assert(true.to(u8) == 1u8)
+    /// assert(false.to(i64) == 0i64)
     /// ```
+    @pure
     @inline
-    to :: fn(self, $U: type) -> U where Integer(U) {
-        return #ir(!T = T, !U = U) {
-            %r = gen.cast %self {unsigned} : T to U
-            scf.yield %r : U
+    to :: fn(self, $U: type) -> U where Integer(U) && U == Base(U) && U.Info.lanes == 1 && !U.Info.flags.scalable {
+        if self {
+            return rawIntCast(1u8, U)
         }
-    }
-
-    /// Converts this unsigned integer to `U`, keeping the low bits on truncation.
-    ///
-    /// # Examples
-    ///
-    /// ```dark
-    /// x: u32 = 300
-    /// assert(x.wrapTo(u8) == 44)
-    /// ```
-    @inline
-    wrapTo :: fn(self, $U: type) -> U where Integer(U) {
-        return #ir(!T = T, !U = U) {
-            %r = gen.cast %self {unsigned} : T to U
-            scf.yield %r : U
-        }
+        return rawIntCast(0u8, U)
     }
 }
 
@@ -301,16 +496,16 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
     /// ```
     @inline
     rotateLeft :: fn(self, n: usize) -> Base(T) {
-        s := (n % T.Info.bits).wrapTo(UInt(T.Info.bits))
+        s := (n % T.Info.bits).to(UInt(T.Info.bits), .wrap)
         #if Base(T) == isize || Base(T) == usize {
-            x := self.wrapTo(UInt(T.Info.bits))
+            x := self.to(UInt(T.Info.bits), .wrap)
             rot := #ir(!U = UInt(T.Info.bits), %x = x, %s = s) -> UInt(T.Info.bits) {
                 %r = "llvm.intr.fshl"(%x, %x, %s) : (U, U, U) -> U
                 scf.yield %r : U
             }
-            return rot.wrapTo(Base(T))
+            return rot.to(Base(T), .wrap)
         } else {
-            sb := s.wrapTo(Base(T))
+            sb := s.to(Base(T), .wrap)
             return #ir(!U = Base(T), %s = sb) {
                 %r = "llvm.intr.fshl"(%self, %self, %s) : (U, U, U) -> U
                 scf.yield %r : U
@@ -327,16 +522,16 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
     /// ```
     @inline
     rotateRight :: fn(self, n: usize) -> Base(T) {
-        s := (n % T.Info.bits).wrapTo(UInt(T.Info.bits))
+        s := (n % T.Info.bits).to(UInt(T.Info.bits), .wrap)
         #if Base(T) == isize || Base(T) == usize {
-            x := self.wrapTo(UInt(T.Info.bits))
+            x := self.to(UInt(T.Info.bits), .wrap)
             rot := #ir(!U = UInt(T.Info.bits), %x = x, %s = s) -> UInt(T.Info.bits) {
                 %r = "llvm.intr.fshr"(%x, %x, %s) : (U, U, U) -> U
                 scf.yield %r : U
             }
-            return rot.wrapTo(Base(T))
+            return rot.to(Base(T), .wrap)
         } else {
-            sb := s.wrapTo(Base(T))
+            sb := s.to(Base(T), .wrap)
             return #ir(!U = Base(T), %s = sb) {
                 %r = "llvm.intr.fshr"(%self, %self, %s) : (U, U, U) -> U
                 scf.yield %r : U
@@ -413,12 +608,12 @@ extend $T where Integer(T) {
     reverseBits :: fn(self) -> Base(T) {
         #if (T.Info.bits == 8 || T.Info.bits == 16 || T.Info.bits == 32 || T.Info.bits == 64 || T.Info.bits == 128) {
             #if Base(T) == isize || Base(T) == usize {
-                fixed := self.wrapTo(UInt(T.Info.bits))
+                fixed := self.to(UInt(T.Info.bits), .wrap)
                 rev := #ir(!U = UInt(T.Info.bits), %x = fixed) -> UInt(T.Info.bits) {
                     %r = llvm.intr.bitreverse %x : U
                     scf.yield %r : U
                 }
-                return rev.wrapTo(Base(T))
+                return rev.to(Base(T), .wrap)
             } else {
                 return #ir(!U = Base(T)) {
                     %r = llvm.intr.bitreverse %self : U
@@ -427,7 +622,7 @@ extend $T where Integer(T) {
             }
         } else {
             #if T.Info.lanes == 1 {
-                x := self.wrapTo(UnsignedOf(T))
+                x := self.to(UnsignedOf(T), .wrap)
                 acc: UnsignedOf(T) = 0
                 i: usize = 0
                 bits := T.Info.bits
@@ -436,7 +631,7 @@ extend $T where Integer(T) {
                     x = x >> 1
                     i = i + 1
                 }
-                return acc.wrapTo(Base(T))
+                return acc.to(Base(T), .wrap)
             } else {
                 return #ir(!U = Base(T)) {
                     %r = llvm.intr.bitreverse %self : U
@@ -605,7 +800,7 @@ extend $T where Signed(T) {
     @inline
     abs :: fn(self) -> Base(T) {
         #if (info().isDebug() || info().isTest()) && info().safetyChecks && T.Info.lanes == 1 && !T.Info.flags.scalable {
-            return #ir(!U = Base(T), %bm1 = (T.Info.bits - 1).wrapTo(Base(T))) {
+            return #ir(!U = Base(T), %bm1 = (T.Info.bits - 1).to(Base(T), .wrap)) {
                 %one = arith.constant 1 : U
                 %min = arith.shli %one, %bm1 : U
                 %ok = arith.cmpi ne, %self, %min : U
@@ -639,7 +834,7 @@ extend $T where Signed(T) {
     /// ```
     @inline
     saturatingAbs :: fn(self) -> Base(T) {
-        return #ir(!U = Base(T), %bm1 = (T.Info.bits - 1).wrapTo(Base(T))) {
+        return #ir(!U = Base(T), %bm1 = (T.Info.bits - 1).to(Base(T), .wrap)) {
             %one = arith.constant 1 : U
             %ones = arith.constant -1 : U
             %min = arith.shli %one, %bm1 : U
@@ -828,7 +1023,7 @@ extend $T where Unsigned(T) && T.Info.lanes == 1 {
             return .none
         }
         one: Base(T) = 1
-        shift := (T.Info.bits - lz).wrapTo(Base(T))
+        shift := (T.Info.bits - lz).to(Base(T), .wrap)
         return .some(one << shift)
     }
 
@@ -855,7 +1050,7 @@ extend $T where Unsigned(T) && T.Info.lanes == 1 {
             return 0
         }
         one: Base(T) = 1
-        shift := (T.Info.bits - lz).wrapTo(Base(T))
+        shift := (T.Info.bits - lz).to(Base(T), .wrap)
         return one << shift
     }
 
@@ -1426,23 +1621,23 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
     @inline
     checkedShl :: fn(self, n: usize) -> Option(Base(T)) {
         if n >= T.Info.bits { return .none }
-        return .some(self << n.wrapTo(Base(T)))
+        return .some(self << n.to(Base(T), .wrap))
     }
 
     /// Checked right shift, returning `.none` if `n >= T.BITS`.
     @inline
     checkedShr :: fn(self, n: usize) -> Option(Base(T)) {
         if n >= T.Info.bits { return .none }
-        return .some(self >> n.wrapTo(Base(T)))
+        return .some(self >> n.to(Base(T), .wrap))
     }
 
     /// Wrapping left shift (shift amount reduced modulo `T.BITS`).
     @inline
     wrappingShl :: fn(self, n: usize) -> Base(T) {
         #if (T.Info.bits & (T.Info.bits - 1)) == 0 {
-            return self <<% n.wrapTo(Base(T))
+            return self <<% n.to(Base(T), .wrap)
         } else {
-            s := (n % T.Info.bits).wrapTo(Base(T))
+            s := (n % T.Info.bits).to(Base(T), .wrap)
             return #ir(!U = Base(T), %s = s) {
                 %r = arith.shli %self, %s : U
                 scf.yield %r : U
@@ -1454,9 +1649,9 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
     @inline
     wrappingShr :: fn(self, n: usize) -> Base(T) {
         #if (T.Info.bits & (T.Info.bits - 1)) == 0 {
-            return self >>% n.wrapTo(Base(T))
+            return self >>% n.to(Base(T), .wrap)
         } else {
-            s := (n % T.Info.bits).wrapTo(Base(T))
+            s := (n % T.Info.bits).to(Base(T), .wrap)
             #if T.Info.flags.signed {
                 return #ir(!U = Base(T), %s = s) {
                     %r = arith.shrsi %self, %s : U
@@ -1530,78 +1725,6 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
                 return .some(res)
             }
             return .none
-        }
-    }
-
-    /// Saturating conversion into integer type `U` (clamps out-of-range values to `[U.MIN, U.MAX]`).
-    ///
-    /// # Examples
-    ///
-    /// ```dark
-    /// assert(300i32.clampTo(u8) == 255u8)
-    /// assert((-10i32).clampTo(u8) == 0u8)
-    /// ```
-    @inline
-    clampTo :: fn(self, $U: type) -> U where Integer(U) && U.Info.lanes == 1 && lowOf(U) <= highOf(U) {
-        base: Base(U) = #if T.Info.flags.signed {
-            #if U.Info.flags.signed {
-                #if T.Info.bits > U.Info.bits {
-                    if self < lowOf(Base(U)).to(Base(T)) {
-                        lowOf(Base(U))
-                    } else if self > highOf(Base(U)).to(Base(T)) {
-                        highOf(Base(U))
-                    } else {
-                        self.to(Base(U))
-                    }
-                } else {
-                    self.to(Base(U))
-                }
-            } else {
-                // Signed T -> Unsigned U
-                if self < 0 {
-                    0
-                } else {
-                    #if T.Info.bits - 1 > U.Info.bits {
-                        if self > highOf(Base(U)).to(Base(T)) {
-                            highOf(Base(U))
-                        } else {
-                            self.to(Base(U))
-                        }
-                    } else {
-                        self.to(Base(U))
-                    }
-                }
-            }
-        } else {
-            #if U.Info.flags.signed {
-                // Unsigned T -> Signed U
-                #if T.Info.bits >= U.Info.bits {
-                    if self > highOf(Base(U)).to(Base(T)) {
-                        highOf(Base(U))
-                    } else {
-                        self.to(Base(U))
-                    }
-                } else {
-                    self.to(Base(U))
-                }
-            } else {
-                #if T.Info.bits > U.Info.bits {
-                    if self > highOf(Base(U)).to(Base(T)) {
-                        highOf(Base(U))
-                    } else {
-                        self.to(Base(U))
-                    }
-                } else {
-                    self.to(Base(U))
-                }
-            }
-        }
-        #if U == Base(U) {
-            return base
-        } else {
-            clamped := base.clamp(lowOf(U), highOf(U))
-            res: U = builtin.integer.assume(U, clamped)
-            return res
         }
     }
 }
@@ -1964,7 +2087,7 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 /// Saturating signed integer multiplication (clamps at `MIN`/`MAX`).
 @inline
 *| :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type), %bm1 = (a.Type.Info.bits - 1).wrapTo(Base(a.Type))) {
+    return #ir(!T = Base(a.Type), %bm1 = (a.Type.Info.bits - 1).to(Base(a.Type), .wrap)) {
         %zero = arith.constant 0 : T
         %one = arith.constant 1 : T
         %ones = arith.constant -1 : T
@@ -2017,7 +2140,7 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 / :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
     #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
         #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %bm1 = (a.Type.Info.bits - 1).wrapTo(Base(a.Type)), %t = true) {
+            return #ir(!T = Base(a.Type), %bm1 = (a.Type.Info.bits - 1).to(Base(a.Type), .wrap), %t = true) {
                 %zero = arith.constant 0 : T
                 %one = arith.constant 1 : T
                 %ones = arith.constant -1 : T
@@ -2033,7 +2156,7 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
                 scf.yield %r : T
             }
         } else {
-            return #ir(!T = Base(a.Type), %bm1 = (a.Type.Info.bits - 1).wrapTo(Base(a.Type)), %t = true) {
+            return #ir(!T = Base(a.Type), %bm1 = (a.Type.Info.bits - 1).to(Base(a.Type), .wrap), %t = true) {
                 %zero = arith.constant 0 : T
                 %one = arith.constant 1 : T
                 %ones = arith.constant -1 : T
@@ -2091,7 +2214,7 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 % :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
     #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
         #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %bm1 = (a.Type.Info.bits - 1).wrapTo(Base(a.Type)), %t = true) {
+            return #ir(!T = Base(a.Type), %bm1 = (a.Type.Info.bits - 1).to(Base(a.Type), .wrap), %t = true) {
                 %zero = arith.constant 0 : T
                 %one = arith.constant 1 : T
                 %ones = arith.constant -1 : T
@@ -2107,7 +2230,7 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
                 scf.yield %r : T
             }
         } else {
-            return #ir(!T = Base(a.Type), %bm1 = (a.Type.Info.bits - 1).wrapTo(Base(a.Type)), %t = true) {
+            return #ir(!T = Base(a.Type), %bm1 = (a.Type.Info.bits - 1).to(Base(a.Type), .wrap), %t = true) {
                 %zero = arith.constant 0 : T
                 %one = arith.constant 1 : T
                 %ones = arith.constant -1 : T
@@ -2177,14 +2300,14 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 << :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
     #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
         #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.wrapTo(Base(a.Type))) {
+            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.to(Base(a.Type), .wrap)) {
                 %ok = arith.cmpi ult, %b, %bits : T
                 cf.assert %ok, f"shift amount out of range: {%a:u} << {%b:u} (width {%bits:u})"
                 %r = arith.shli %a, %b : T
                 scf.yield %r : T
             }
         } else {
-            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.wrapTo(Base(a.Type))) {
+            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.to(Base(a.Type), .wrap)) {
                 %ok = arith.cmpi ult, %b, %bits : T
                 cf.assert %ok, "shift amount out of range"
                 %r = arith.shli %a, %b : T
@@ -2204,14 +2327,14 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 << :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
     #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
         #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.wrapTo(Base(a.Type))) {
+            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.to(Base(a.Type), .wrap)) {
                 %ok = arith.cmpi ult, %b, %bits : T
                 cf.assert %ok, f"shift amount out of range: {%a} << {%b} (width {%bits})"
                 %r = arith.shli %a, %b : T
                 scf.yield %r : T
             }
         } else {
-            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.wrapTo(Base(a.Type))) {
+            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.to(Base(a.Type), .wrap)) {
                 %ok = arith.cmpi ult, %b, %bits : T
                 cf.assert %ok, "shift amount out of range"
                 %r = arith.shli %a, %b : T
@@ -2230,13 +2353,13 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 @inline
 <<% :: fn.op(a: some Integer, b: Base(a.Type)) -> Base(a.Type) {
     #if a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        return #ir(!T = Base(a.Type), %mask = (a.Type.Info.bits -% 1).wrapTo(Base(a.Type))) {
+        return #ir(!T = Base(a.Type), %mask = (a.Type.Info.bits -% 1).to(Base(a.Type), .wrap)) {
             %m = arith.andi %b, %mask : T
             %r = arith.shli %a, %m : T
             scf.yield %r : T
         }
     } else {
-        return #ir(!T = Base(a.Type), %ms = (a.Type.Info.bits -% 1).wrapTo(UInt(a.Type.Info.bits))) {
+        return #ir(!T = Base(a.Type), %ms = (a.Type.Info.bits -% 1).to(UInt(a.Type.Info.bits), .wrap)) {
             %mask = vector.splat %ms : T
             %m = arith.andi %b, %mask : T
             %r = arith.shli %a, %m : T
@@ -2250,14 +2373,14 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 >> :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
     #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
         #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.wrapTo(Base(a.Type))) {
+            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.to(Base(a.Type), .wrap)) {
                 %ok = arith.cmpi ult, %b, %bits : T
                 cf.assert %ok, f"shift amount out of range: {%a:u} >> {%b:u} (width {%bits:u})"
                 %r = arith.shrui %a, %b : T
                 scf.yield %r : T
             }
         } else {
-            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.wrapTo(Base(a.Type))) {
+            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.to(Base(a.Type), .wrap)) {
                 %ok = arith.cmpi ult, %b, %bits : T
                 cf.assert %ok, "shift amount out of range"
                 %r = arith.shrui %a, %b : T
@@ -2277,14 +2400,14 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 >> :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
     #if (info().isDebug() || info().isTest()) && info().safetyChecks && a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
         #if a.Type.Info.bits <= 128 {
-            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.wrapTo(Base(a.Type))) {
+            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.to(Base(a.Type), .wrap)) {
                 %ok = arith.cmpi ult, %b, %bits : T
                 cf.assert %ok, f"shift amount out of range: {%a} >> {%b} (width {%bits})"
                 %r = arith.shrsi %a, %b : T
                 scf.yield %r : T
             }
         } else {
-            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.wrapTo(Base(a.Type))) {
+            return #ir(!T = Base(a.Type), %bits = a.Type.Info.bits.to(Base(a.Type), .wrap)) {
                 %ok = arith.cmpi ult, %b, %bits : T
                 cf.assert %ok, "shift amount out of range"
                 %r = arith.shrsi %a, %b : T
@@ -2303,13 +2426,13 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 @inline
 >>% :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) {
     #if a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        return #ir(!T = Base(a.Type), %mask = (a.Type.Info.bits -% 1).wrapTo(Base(a.Type))) {
+        return #ir(!T = Base(a.Type), %mask = (a.Type.Info.bits -% 1).to(Base(a.Type), .wrap)) {
             %m = arith.andi %b, %mask : T
             %r = arith.shrui %a, %m : T
             scf.yield %r : T
         }
     } else {
-        return #ir(!T = Base(a.Type), %ms = (a.Type.Info.bits -% 1).wrapTo(UInt(a.Type.Info.bits))) {
+        return #ir(!T = Base(a.Type), %ms = (a.Type.Info.bits -% 1).to(UInt(a.Type.Info.bits), .wrap)) {
             %mask = vector.splat %ms : T
             %m = arith.andi %b, %mask : T
             %r = arith.shrui %a, %m : T
@@ -2322,13 +2445,13 @@ extend $T where Integer(T) && T.Info.lanes == 1 {
 @inline
 >>% :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) {
     #if a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-        return #ir(!T = Base(a.Type), %mask = (a.Type.Info.bits -% 1).wrapTo(Base(a.Type))) {
+        return #ir(!T = Base(a.Type), %mask = (a.Type.Info.bits -% 1).to(Base(a.Type), .wrap)) {
             %m = arith.andi %b, %mask : T
             %r = arith.shrsi %a, %m : T
             scf.yield %r : T
         }
     } else {
-        return #ir(!T = Base(a.Type), %ms = (a.Type.Info.bits -% 1).wrapTo(UInt(a.Type.Info.bits))) {
+        return #ir(!T = Base(a.Type), %ms = (a.Type.Info.bits -% 1).to(UInt(a.Type.Info.bits), .wrap)) {
             %mask = vector.splat %ms : T
             %m = arith.andi %b, %mask : T
             %r = arith.shrsi %a, %m : T

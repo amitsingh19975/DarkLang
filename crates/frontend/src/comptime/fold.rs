@@ -1614,6 +1614,37 @@ impl<'a> Folder<'a> {
             let callee = self.member(env, callee_node, base, method_name)?;
             return self.call_callee(env, n, callee, &args);
         }
+        // Overloaded free function calls at compile time (`f(a, 3)` vs `f(a, "hello")`).
+        if tree.kind(callee_node) == K::Name {
+            let (name, _) = self.ident(env.file, callee_node);
+            if env.get(name).is_none()
+                && let Lookup::Found(ids) = lookup_fast(&self.s.sources, &self.s.entities, env.file, name)
+                && ids.len() > 1
+            {
+                let mut matched: SmallVec<[EntityId; 2]> = SmallVec::new();
+                let mut best_vm = 0usize;
+                for f in ids {
+                    if !matches!(self.s.entities.get(f).kind, EntityKind::Function(_)) {
+                        continue;
+                    }
+                    let Header::Function(h) = self.header(f)? else {
+                        continue;
+                    };
+                    if let Some(vm_count) = self.ct_match_params(env, &h.params, 0, &args)? {
+                        if vm_count > best_vm {
+                            matched.clear();
+                            best_vm = vm_count;
+                        }
+                        if vm_count == best_vm {
+                            matched.push(f);
+                        }
+                    }
+                }
+                if matched.len() == 1 {
+                    return self.call_fn(env, n, matched[0], &args);
+                }
+            }
+        }
         let callee = self.fold(env, callee_node)?;
         self.call_callee(env, n, callee, &args)
     }
@@ -2053,6 +2084,10 @@ impl<'a> Folder<'a> {
                     };
                     (Some(v), None)
                 }
+                Some(a) if p.value_match.is_some() => {
+                    let _ = a;
+                    (Some(CtValue::Tuple(Box::new([]))), Some(self.s.types.unit()))
+                }
                 Some(a) => {
                     let expected =
                         matches!(self.s.types.get(p.ty), Type::Nominal { .. }).then_some(p.ty);
@@ -2138,6 +2173,206 @@ impl<'a> Folder<'a> {
         Ok((v, ty))
     }
 
+    /// Checks whether `args` match `params[self_offset..]` by arity and compile-time `ParamMatch` patterns.
+    /// Returns `Ok(Some(value_match_count))` on match, `Ok(None)` on mismatch.
+    fn ct_match_params(
+        &mut self,
+        env: &Env,
+        params: &[crate::types::header::Param],
+        self_offset: usize,
+        args: &[NodeId],
+    ) -> Result<Option<usize>, Stop> {
+        use crate::types::header::ParamMatch;
+        let tree = self.tree(env.file);
+        let tokens = self.tokens(env.file);
+        let tail = &params[self_offset..];
+        let mut positional = SmallVec::<[NodeId; 4]>::new();
+        for &a in args {
+            if tree.kind(a) != K::NamedArg {
+                positional.push(a);
+            }
+        }
+        if positional.len() > tail.len() {
+            return Ok(None);
+        }
+        // Every remaining parameter after positional args must have a default or be passed by name.
+        for (i, p) in tail.iter().enumerate() {
+            if i < positional.len() {
+                continue;
+            }
+            let by_name = args.iter().any(|&a| {
+                tree.kind(a) == K::NamedArg && self.ident(env.file, tree.child(a, 0)).0 == p.name
+            });
+            if !by_name && p.default.is_none() && p.default_val.is_none() {
+                return Ok(None);
+            }
+        }
+        let mut vm_count = 0usize;
+        for (i, p) in tail.iter().enumerate() {
+            let Some(ref vm) = p.value_match else {
+                continue;
+            };
+            let Some(&a) = positional.get(i) else {
+                return Ok(None);
+            };
+            let ok = match vm {
+                ParamMatch::Tag(expected) => {
+                    tree.kind(a) == K::ImplicitMember
+                        && tree
+                            .tokens(a)
+                            .find(|&t| matches!(tokens.get_kind(t), Tok::Identifier | Tok::RawIdentifier))
+                            .is_some_and(|t| tokens.get_identifier(t) == *expected)
+                }
+                ParamMatch::Int(expected) => {
+                    let saved = self.problems.len();
+                    let res = self.fold(env, a);
+                    match res {
+                        Ok(CtValue::Int(v)) => v == *expected,
+                        Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                        _ => {
+                            self.problems.truncate(saved);
+                            false
+                        }
+                    }
+                }
+                ParamMatch::Str(expected) => {
+                    let saved = self.problems.len();
+                    let res = self.fold(env, a);
+                    match res {
+                        Ok(CtValue::Bytes(b)) => b.as_ref() == expected.as_bytes(),
+                        Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                        _ => {
+                            self.problems.truncate(saved);
+                            false
+                        }
+                    }
+                }
+                ParamMatch::Bool(expected) => {
+                    let saved = self.problems.len();
+                    let res = self.fold(env, a);
+                    match res {
+                        Ok(CtValue::Bool(b)) => b == *expected,
+                        Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                        _ => {
+                            self.problems.truncate(saved);
+                            false
+                        }
+                    }
+                }
+                ParamMatch::Char(expected) => {
+                    if tree.kind(a) == K::Char
+                        && let Some(at) = tree.token(a)
+                        && tokens.get_kind(at) == Tok::CharLiteral
+                    {
+                        tokens.get_char_literal(at) == *expected
+                    } else {
+                        let saved = self.problems.len();
+                        let res = self.fold(env, a);
+                        match res {
+                            Ok(CtValue::Int(v)) => v == i128::from(*expected as u32),
+                            Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                            _ => {
+                                self.problems.truncate(saved);
+                                false
+                            }
+                        }
+                    }
+                }
+            };
+            if !ok {
+                return Ok(None);
+            }
+            vm_count += 1;
+        }
+        Ok(Some(vm_count))
+    }
+
+    /// Checks whether all `where` clauses of extension method `m` hold for `target_ty` and `args`.
+    fn ct_ext_where_holds(
+        &mut self,
+        env: &Env,
+        target_ty: TypeId,
+        m: EntityId,
+        ext_args: &[CtValue],
+        self_offset: usize,
+        args: &[NodeId],
+    ) -> Result<bool, Stop> {
+        let Header::Function(h) = self.header(m)? else {
+            return Ok(false);
+        };
+        if h.where_.is_empty() {
+            return Ok(true);
+        }
+        let wheres: SmallVec<[NodeId; 2]> = h.where_.iter().copied().collect();
+        let params: SmallVec<[(IdentifierId, bool); 4]> = h
+            .params
+            .iter()
+            .skip(self_offset)
+            .map(|p| (p.name, p.value_match.is_some()))
+            .collect();
+        let m_ent = *self.s.entities.get(m);
+        let mut w_env = Env::new(m_ent.file);
+        if let Some(ext) = m_ent.owner {
+            let ext_bindings = self.ext_bindings_for(ext, target_ty, ext_args)?;
+            for (b, val) in ext_bindings {
+                w_env.bind(b, val);
+            }
+        }
+        let tree = self.tree(env.file);
+        let mut pos = 0usize;
+        for &a in args {
+            if tree.kind(a) == K::NamedArg {
+                let name = self.ident(env.file, tree.child(a, 0)).0;
+                let saved = self.problems.len();
+                match self.fold(env, tree.child(a, 1)) {
+                    Ok(v) => w_env.bind(name, v),
+                    Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                    _ => {
+                        self.problems.truncate(saved);
+                        return Ok(false);
+                    }
+                }
+            } else {
+                let Some(&(pname, is_vm)) = params.get(pos) else {
+                    break;
+                };
+                pos += 1;
+                if is_vm {
+                    continue;
+                }
+                let saved = self.problems.len();
+                match self.fold(env, a) {
+                    Ok(v) => w_env.bind(pname, v),
+                    Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                    _ => {
+                        self.problems.truncate(saved);
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        let prev_call_file = self.call_site_file;
+        self.call_site_file = Some(env.file);
+        for w in wheres {
+            let saved = self.problems.len();
+            let res = self.fold(&w_env, w);
+            match res {
+                Ok(CtValue::Bool(true)) => {}
+                Err(Stop::Wait(k)) => {
+                    self.call_site_file = prev_call_file;
+                    return Err(Stop::Wait(k));
+                }
+                _ => {
+                    self.problems.truncate(saved);
+                    self.call_site_file = prev_call_file;
+                    return Ok(false);
+                }
+            }
+        }
+        self.call_site_file = prev_call_file;
+        Ok(true)
+    }
+
     /// Evaluates a static extension method call (`T.minValue()`, `T.bits()`, `Box(i32).defaultVal()`)
     /// at compile time with `Self = t` and the extension's matched binders bound in `Env`.
     fn eval_ext_static_method(
@@ -2151,6 +2386,7 @@ impl<'a> Folder<'a> {
         self.generic_stop(&[CtValue::Type(t)])?;
         let members = crate::types::traits::members_of(self, env.file, t, Some(method_name))?;
         let mut candidates: SmallVec<[(EntityId, Vec<CtValue>); 2]> = SmallVec::new();
+        let mut best_vm = 0usize;
         for (m, ext_args) in members {
             if !matches!(self.s.entities.get(m).kind, EntityKind::Function(_)) {
                 continue;
@@ -2165,9 +2401,24 @@ impl<'a> Folder<'a> {
             {
                 continue;
             }
-            if args.len() <= h.params.len() {
-                candidates.push((m, ext_args));
+            if let Some(vm_count) = self.ct_match_params(env, &h.params, 0, args)? {
+                if vm_count > best_vm {
+                    candidates.clear();
+                    best_vm = vm_count;
+                }
+                if vm_count == best_vm {
+                    candidates.push((m, ext_args));
+                }
             }
+        }
+        if candidates.len() > 1 {
+            let mut filtered = SmallVec::<[(EntityId, Vec<CtValue>); 2]>::new();
+            for (m, ext_args) in candidates {
+                if self.ct_ext_where_holds(env, t, m, &ext_args, 0, args)? {
+                    filtered.push((m, ext_args));
+                }
+            }
+            candidates = filtered;
         }
         if candidates.len() != 1 {
             return Ok(None);
@@ -2198,6 +2449,7 @@ impl<'a> Folder<'a> {
         self.generic_stop(&[CtValue::Type(recv_ty), base.clone()])?;
         let members = crate::types::traits::members_of(self, env.file, recv_ty, Some(method_name))?;
         let mut candidates: SmallVec<[(EntityId, Vec<CtValue>); 2]> = SmallVec::new();
+        let mut best_vm = 0usize;
         for (m, ext_args) in members {
             if !matches!(self.s.entities.get(m).kind, EntityKind::Function(_)) {
                 continue;
@@ -2212,9 +2464,24 @@ impl<'a> Folder<'a> {
             {
                 continue;
             }
-            if 1 + args.len() <= h.params.len() {
-                candidates.push((m, ext_args));
+            if let Some(vm_count) = self.ct_match_params(env, &h.params, 1, args)? {
+                if vm_count > best_vm {
+                    candidates.clear();
+                    best_vm = vm_count;
+                }
+                if vm_count == best_vm {
+                    candidates.push((m, ext_args));
+                }
             }
+        }
+        if candidates.len() > 1 {
+            let mut filtered = SmallVec::<[(EntityId, Vec<CtValue>); 2]>::new();
+            for (m, ext_args) in candidates {
+                if self.ct_ext_where_holds(env, recv_ty, m, &ext_args, 1, args)? {
+                    filtered.push((m, ext_args));
+                }
+            }
+            candidates = filtered;
         }
         if candidates.len() != 1 {
             return Ok(None);
@@ -3054,7 +3321,9 @@ impl<'a> Folder<'a> {
                     binders.push(None);
                 }
                 ParamKind::Const | ParamKind::Bake => {
-                    if p.ty == type_ty {
+                    if p.value_match.is_some() {
+                        binders.push(None);
+                    } else if p.ty == type_ty {
                         let CtValue::Type(t) = *val else {
                             return Ok(None);
                         };

@@ -578,6 +578,14 @@ impl<'a> Checker<'a> {
             Val::Real(r) => match self.s.types.get(expected) {
                 Type::Float { .. } | Type::Error => {
                     self.side.set(r, NodeState::Done, Some(expected));
+                    let mut cur = n;
+                    while cur != r && self.tree.kind(cur) == K::Paren {
+                        self.side.set(cur, NodeState::Done, Some(expected));
+                        cur = self.tree.child(cur, 0);
+                    }
+                    if cur != r {
+                        self.side.set(cur, NodeState::Done, Some(expected));
+                    }
                     Ok(())
                 }
                 _ => self.emit_mismatch(n, expected, None, Some("a float literal".into()), None),

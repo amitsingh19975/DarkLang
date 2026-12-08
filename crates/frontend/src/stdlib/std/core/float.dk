@@ -5,6 +5,7 @@
 
 builtin :: use @compiler(builtin)
 use .base
+use .build.{ info }
 use .ops
 use.syntax .syntax
 
@@ -60,7 +61,202 @@ f :: fn.suffix(v: f32) -> f32 = v
 /// Compile-time predicate returning `true` iff [`T`] is a floating-point (scalar or vector) type.
 Floating :: fn(T: type) -> bool = builtin.float.is(T)
 
+/// Compile-time helper: exact IEEE 754 `2^exp` as `f64` (for `exp <= 1023`).
+@private(file)
+pow2f64 :: fn($exp: usize) -> f64 {
+    r: f64 = 1.0
+    i: usize = 0
+    while i < exp {
+        r = r * 2.0
+        i = i + 1
+    }
+    return r
+}
+
+/// Compile-time helper: exact inclusive lower bound and exclusive upper bound in `f64`
+/// for scalar integer type `U` (`U.Info.bits <= 1023`).
+@private(file)
+floatIntLo :: fn($U: type) -> f64 where Integer(U) {
+    #if U.Info.flags.signed {
+        return -pow2f64(U.Info.bits - 1)
+    } else {
+        return 0.0
+    }
+}
+
+@private(file)
+floatIntHiExcl :: fn($U: type) -> f64 where Integer(U) {
+    #if U.Info.flags.signed {
+        return pow2f64(U.Info.bits - 1)
+    } else {
+        return pow2f64(U.Info.bits)
+    }
+}
+
+/// Raw floating-point-to-integer conversion (truncating toward zero).
+@private(file)
+@pure
+@inline(.always)
+rawFloatToInt :: fn(v: $F, $D: type) -> D where Floating(F) && Integer(D) {
+    #if D.Info.flags.signed {
+        return #ir(!Src = F, !Dst = D) {
+            %r = arith.fptosi %v : Src to Dst
+            scf.yield %r : Dst
+        }
+    } else {
+        return #ir(!Src = F, !Dst = D) {
+            %r = arith.fptoui %v : Src to Dst
+            scf.yield %r : Dst
+        }
+    }
+}
+
+/// Converts scalar float `v` to `f64` for range comparison.
+@private(file)
+@pure
+@inline(.always)
+floatAsF64 :: fn(v: $F) -> f64 where Floating(F) && F.Info.lanes == 1 && !F.Info.flags.scalable {
+    #if F == f64 {
+        return v
+    } else #if F.Info.bits < 64 {
+        return #ir(!Src = F) {
+            %r = arith.extf %v : Src to f64
+            scf.yield %r : f64
+        }
+    } else {
+        return #ir(!Src = F) {
+            %r = arith.truncf %v : Src to f64
+            scf.yield %r : f64
+        }
+    }
+}
+
+/// Compile-time helper: true iff `T` and `U` have the same scalar/SIMD lane shape.
+@private(file)
+sameFloatLaneShape :: fn($T: type, $U: type) -> bool = T.Info.lanes == U.Info.lanes && ((T.Info.flags.scalable && U.Info.flags.scalable) || (!T.Info.flags.scalable && !U.Info.flags.scalable))
+
 extend $T where Floating(T) {
+    /// Converts this floating-point value (scalar or SIMD) to floating-point type `U`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(1.5f.to(f64) == 1.5)
+    /// assert(2.25.to(f32) == 2.25f)
+    /// ```
+    @pure
+    @inline
+    to :: fn(self, $U: type) -> U where Floating(U) && sameFloatLaneShape(T, U) {
+        #if T == U {
+            return self
+        } else #if U.Info.bits > T.Info.bits {
+            return #ir(!F = T, !D = U) {
+                %r = arith.extf %self : F to D
+                scf.yield %r : D
+            }
+        } else #if U.Info.bits < T.Info.bits {
+            return #ir(!F = T, !D = U) {
+                %r = arith.truncf %self : F to D
+                scf.yield %r : D
+            }
+        } else {
+            // Same bit width, different format (e.g. `f16` <-> `bf16`): route through 32-bit float.
+            mid := #ir(!F = T, !M = Float(.f32, T.Info.lanes, T.Info.flags.scalable)) {
+                %m = arith.extf %self : F to M
+                scf.yield %m : M
+            }
+            return #ir(!M = Float(.f32, T.Info.lanes, T.Info.flags.scalable), !D = U, %mid = mid) {
+                %r = arith.truncf %mid : M to D
+                scf.yield %r : D
+            }
+        }
+    }
+
+    /// Converts this floating-point value (scalar or SIMD) to integer type `U`, truncating toward zero.
+    ///
+    /// In debug and test builds with safety checks enabled, scalar conversions assert that the
+    /// value is not NaN and lies within `U`'s representable range (use `.to(U, .clamp)` to saturate
+    /// or `.to(U, .try)` for a fallible `Result`).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(3.9.to(i32) == 3)
+    /// assert((-3.9).to(i32) == -3)
+    /// ```
+    @inline
+    to :: fn(self, $U: type) -> U where Integer(U) && sameFloatLaneShape(T, U) {
+        #if T.Info.lanes == 1 && !T.Info.flags.scalable {
+            checked: T = #if (info().isDebug() || info().isTest()) && info().safetyChecks && U.Info.bits <= 1023 {
+                vf := floatAsF64(self.trunc())
+                lo := floatIntLo(Base(U))
+                hi := floatIntHiExcl(Base(U))
+                ok := vf >= lo && vf < hi
+                #ir(!F = T, %ok = ok) {
+                    cf.assert %ok, "float-to-integer conversion out of range or NaN (use `.to(T, .clamp)` or `.to(T, .try)`)"
+                    scf.yield %self : F
+                }
+            } else {
+                self
+            }
+            base: Base(U) = rawFloatToInt(checked, Base(U))
+            #if U == Base(U) {
+                return base
+            } else {
+                bounded: Base(U) = #if (info().isDebug() || info().isTest()) && info().safetyChecks {
+                    inRange := builtin.integer.holds(U, base)
+                    #ir(!R = Base(U), %ok = inRange, %b = base) {
+                        cf.assert %ok, "float-to-integer conversion outside `within` range (use `.to(T, .clamp)` or `.to(T, .try)`)"
+                        scf.yield %b : R
+                    }
+                } else {
+                    base
+                }
+                res: U = builtin.integer.assume(U, bounded)
+                return res
+            }
+        } else {
+            return rawFloatToInt(self, U)
+        }
+    }
+
+    /// Saturating conversion from scalar floating-point to integer type `U`.
+    ///
+    /// `NaN` maps to `0` (clamped to `[U.MIN, U.MAX]`), values below `U.MIN` saturate to `U.MIN`,
+    /// and values at or above `U.MAX` (including `+Inf`) saturate to `U.MAX`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(300.5.to(u8, .clamp) == 255u8)
+    /// assert((-12.5).to(u8, .clamp) == 0u8)
+    /// assert((0.0 / 0.0).to(u8, .clamp) == 0u8)
+    /// ```
+    @inline
+    to :: fn(self, $U: type, .clamp) -> U where Integer(U) && T.Info.lanes == 1 && !T.Info.flags.scalable && U.Info.lanes == 1 && !U.Info.flags.scalable && U.Info.bits <= 1023 && lowOf(U) <= highOf(U) {
+        base: Base(U) = if self != self {
+            0
+        } else {
+            vf := floatAsF64(self.trunc())
+            lo := floatIntLo(Base(U))
+            hi := floatIntHiExcl(Base(U))
+            if vf < lo {
+                lowOf(Base(U))
+            } else if vf >= hi {
+                highOf(Base(U))
+            } else {
+                rawFloatToInt(self, Base(U))
+            }
+        }
+        #if U == Base(U) {
+            return base
+        } else {
+            clamped := base.clamp(lowOf(U), highOf(U))
+            res: U = builtin.integer.assume(U, clamped)
+            return res
+        }
+    }
+
     /// Fused multiply-add (`self * mul + add`) computed with a single IEEE 754 rounding.
     @inline
     fma :: fn(self, mul: T, add: T) -> T {

@@ -66,7 +66,7 @@ writeDecimalUsize :: fn(w: inout Dyn(Writer), value: usize) {
     pos := 20usize
     while n > 0 {
         pos = pos -% 1
-        sl[pos] = 48u8 +% (n % 10usize).wrapTo(u8)
+        sl[pos] = 48u8 +% (n % 10usize).to(u8, .wrap)
         n = n / 10usize
     }
     w.write(unsafe { sl.sliceUnchecked(pos, 20) })
@@ -599,10 +599,10 @@ extend str {
                 i = i +% 64
                 iters = iters +% 1
             }
-            sum16 := (acc0.lo8().castTo(u16x8) +% acc0.hi8().castTo(u16x8))
-                +% (acc1.lo8().castTo(u16x8) +% acc1.hi8().castTo(u16x8))
-                +% (acc2.lo8().castTo(u16x8) +% acc2.hi8().castTo(u16x8))
-                +% (acc3.lo8().castTo(u16x8) +% acc3.hi8().castTo(u16x8))
+            sum16 := (acc0.lo8().to(u16x8) +% acc0.hi8().to(u16x8))
+                +% (acc1.lo8().to(u16x8) +% acc1.hi8().to(u16x8))
+                +% (acc2.lo8().to(u16x8) +% acc2.hi8().to(u16x8))
+                +% (acc3.lo8().to(u16x8) +% acc3.hi8().to(u16x8))
             total = total +% sum16.reduceAdd().to(usize)
         }
 
@@ -612,7 +612,7 @@ extend str {
             accTail = accTail +% (v .>= neg64).select(one, zero)
             i = i +% 16
         }
-        sumTail := accTail.lo8().castTo(u16x8) +% accTail.hi8().castTo(u16x8)
+        sumTail := accTail.lo8().to(u16x8) +% accTail.hi8().to(u16x8)
         total = total +% sumTail.reduceAdd().to(usize)
 
         while i < n {
@@ -656,8 +656,8 @@ extend str {
                     break
                 }
                 unsafe {
-                    v.lo8().castTo(u16x8).storePtr(dstPtr.add(out))
-                    v.hi8().castTo(u16x8).storePtr(dstPtr.add(out +% 8))
+                    v.lo8().to(u16x8).storePtr(dstPtr.add(out))
+                    v.hi8().to(u16x8).storePtr(dstPtr.add(out +% 8))
                 }
                 i = i +% 16
                 out = out +% 16
@@ -669,8 +669,8 @@ extend str {
                 even := v.deinterleaveEven()
                 if ((even & maskE0) .== tagC0).all() {
                     odd := v.deinterleaveOdd()
-                    cp := ((even & mask1F).castTo(u16x8) <<% u16x8.splat(6u16))
-                        | (odd & mask3F_8).castTo(u16x8)
+                    cp := ((even & mask1F).to(u16x8) <<% u16x8.splat(6u16))
+                        | (odd & mask3F_8).to(u16x8)
                     unsafe { cp.storePtr(dstPtr.add(out)) }
                     i = i +% 16
                     out = out +% 8
@@ -681,9 +681,9 @@ extend str {
                 if ((l0 & maskF0_16) ^ tagE0_16).reduceMax() == 0u8 {
                     l1 := v.swizzle(shuf3b1)
                     l2 := v.swizzle(shuf3b2)
-                    p0 := (l0.lo8() & mask0F_8).castTo(u16x8).lo4() <<% u16x4.splat(12u16)
-                    p1 := (l1.lo8() & mask3F_8).castTo(u16x8).lo4() <<% u16x4.splat(6u16)
-                    p2 := (l2.lo8() & mask3F_8).castTo(u16x8).lo4()
+                    p0 := (l0.lo8() & mask0F_8).to(u16x8).lo4() <<% u16x4.splat(12u16)
+                    p1 := (l1.lo8() & mask3F_8).to(u16x8).lo4() <<% u16x4.splat(6u16)
+                    p2 := (l2.lo8() & mask3F_8).to(u16x8).lo4()
                     unsafe { (p0 | p1 | p2).storePtr(dstPtr.add(out)) }
                     i = i +% 12
                     out = out +% 4
@@ -731,8 +731,8 @@ extend str {
                         | (c3 & 0x3Fu8).to(u32)
                     adj := cp -% 0x10000u32
                     unsafe {
-                        dstPtr.add(out).write((0xD800u32 | (adj >>% 10u32)).wrapTo(u16))
-                        dstPtr.add(out +% 1).write((0xDC00u32 | (adj & 0x3FFu32)).wrapTo(u16))
+                        dstPtr.add(out).write((0xD800u32 | (adj >>% 10u32)).to(u16, .wrap))
+                        dstPtr.add(out +% 1).write((0xDC00u32 | (adj & 0x3FFu32)).to(u16, .wrap))
                     }
                     i = i +% 4
                     out = out +% 2
@@ -776,8 +776,8 @@ extend str {
                     | (b3 & 0x3Fu8).to(u32)
                 adj := cp -% 0x10000u32
                 unsafe {
-                    dstPtr.add(out).write((0xD800u32 | (adj >>% 10u32)).wrapTo(u16))
-                    dstPtr.add(out +% 1).write((0xDC00u32 | (adj & 0x3FFu32)).wrapTo(u16))
+                    dstPtr.add(out).write((0xD800u32 | (adj >>% 10u32)).to(u16, .wrap))
+                    dstPtr.add(out +% 1).write((0xDC00u32 | (adj & 0x3FFu32)).to(u16, .wrap))
                 }
                 i = i +% 4
                 out = out +% 2
@@ -816,13 +816,13 @@ extend str {
                 if out +% 16 > dstLen {
                     break
                 }
-                w0 := v.lo8().castTo(u16x8)
-                w1 := v.hi8().castTo(u16x8)
+                w0 := v.lo8().to(u16x8)
+                w1 := v.hi8().to(u16x8)
                 unsafe {
-                    w0.lo4().castTo(u32x4).storePtr(dstPtr.add(out))
-                    w0.hi4().castTo(u32x4).storePtr(dstPtr.add(out +% 4))
-                    w1.lo4().castTo(u32x4).storePtr(dstPtr.add(out +% 8))
-                    w1.hi4().castTo(u32x4).storePtr(dstPtr.add(out +% 12))
+                    w0.lo4().to(u32x4).storePtr(dstPtr.add(out))
+                    w0.hi4().to(u32x4).storePtr(dstPtr.add(out +% 4))
+                    w1.lo4().to(u32x4).storePtr(dstPtr.add(out +% 8))
+                    w1.hi4().to(u32x4).storePtr(dstPtr.add(out +% 12))
                 }
                 i = i +% 16
                 out = out +% 16
@@ -834,11 +834,11 @@ extend str {
                 even := v.deinterleaveEven()
                 if ((even & maskE0) .== tagC0).all() {
                     odd := v.deinterleaveOdd()
-                    cp := ((even & mask1F).castTo(u16x8) <<% u16x8.splat(6u16))
-                        | (odd & mask3F_8).castTo(u16x8)
+                    cp := ((even & mask1F).to(u16x8) <<% u16x8.splat(6u16))
+                        | (odd & mask3F_8).to(u16x8)
                     unsafe {
-                        cp.lo4().castTo(u32x4).storePtr(dstPtr.add(out))
-                        cp.hi4().castTo(u32x4).storePtr(dstPtr.add(out +% 4))
+                        cp.lo4().to(u32x4).storePtr(dstPtr.add(out))
+                        cp.hi4().to(u32x4).storePtr(dstPtr.add(out +% 4))
                     }
                     i = i +% 16
                     out = out +% 8
@@ -849,10 +849,10 @@ extend str {
                 if ((l0 & maskF0_16) ^ tagE0_16).reduceMax() == 0u8 {
                     l1 := v.swizzle(shuf3b1)
                     l2 := v.swizzle(shuf3b2)
-                    p0 := (l0.lo8() & mask0F_8).castTo(u16x8).lo4() <<% u16x4.splat(12u16)
-                    p1 := (l1.lo8() & mask3F_8).castTo(u16x8).lo4() <<% u16x4.splat(6u16)
-                    p2 := (l2.lo8() & mask3F_8).castTo(u16x8).lo4()
-                    unsafe { (p0 | p1 | p2).castTo(u32x4).storePtr(dstPtr.add(out)) }
+                    p0 := (l0.lo8() & mask0F_8).to(u16x8).lo4() <<% u16x4.splat(12u16)
+                    p1 := (l1.lo8() & mask3F_8).to(u16x8).lo4() <<% u16x4.splat(6u16)
+                    p2 := (l2.lo8() & mask3F_8).to(u16x8).lo4()
+                    unsafe { (p0 | p1 | p2).to(u32x4).storePtr(dstPtr.add(out)) }
                     i = i +% 12
                     out = out +% 4
                     continue
@@ -1008,7 +1008,7 @@ extend str {
                 if out +% 16 > dstLen {
                     break
                 }
-                packed := v0.castTo(u8x8).join16(v1.castTo(u8x8))
+                packed := v0.to(u8x8).join16(v1.to(u8x8))
                 unsafe { packed.storePtr(dstPtr.add(out)) }
                 i = i +% 16
                 out = out +% 16
@@ -1016,8 +1016,8 @@ extend str {
             }
 
             if (v0 -% off80).reduceMax() < 0x780u16 && out +% 16 <= dstLen {
-                lead := (v0 >>% u16x8.splat(6u16)).castTo(u8x8) | tagC0
-                cont := (v0.castTo(u8x8) & mask3F) | tag80
+                lead := (v0 >>% u16x8.splat(6u16)).to(u8x8) | tagC0
+                cont := (v0.to(u8x8) & mask3F) | tag80
                 unsafe { lead.interleave(cont).storePtr(dstPtr.add(out)) }
                 i = i +% 8
                 out = out +% 16
@@ -1025,9 +1025,9 @@ extend str {
             }
 
             if v0.reduceMin() >= 0x800u16 && ((v0 & surrMask) .!= surrTag).all() && out +% 28 <= dstLen {
-                b0 := (v0 >>% u16x8.splat(12u16)).castTo(u8x8) | tagE0
-                b1 := ((v0 >>% u16x8.splat(6u16)).castTo(u8x8) & mask3F) | tag80
-                b2 := (v0.castTo(u8x8) & mask3F) | tag80
+                b0 := (v0 >>% u16x8.splat(12u16)).to(u8x8) | tagE0
+                b1 := ((v0 >>% u16x8.splat(6u16)).to(u8x8) & mask3F) | tag80
+                b2 := (v0.to(u8x8) & mask3F) | tag80
                 b01 := b0.interleave(b1)
                 w0 := b01.lo8().join16(b2).swizzle(pack3Lo)
                 w1 := b01.hi8().join16(b2).swizzle(pack3Hi)
@@ -1046,23 +1046,23 @@ extend str {
                 u := unsafe { srcPtr.add(i).read() }
                 if u < 0x80u16 {
                     assert(out < dstLen, "str.decodeUtf16 destination buffer too small")
-                    unsafe { dstPtr.add(out).write(u.wrapTo(u8)) }
+                    unsafe { dstPtr.add(out).write(u.to(u8, .wrap)) }
                     i = i +% 1
                     out = out +% 1
                 } else if u < 0x800u16 {
                     assert(out +% 2 <= dstLen, "str.decodeUtf16 destination buffer too small")
                     unsafe {
-                        dstPtr.add(out).write((0xC0u16 | (u >>% 6u16)).wrapTo(u8))
-                        dstPtr.add(out +% 1).write((0x80u16 | (u & 0x3Fu16)).wrapTo(u8))
+                        dstPtr.add(out).write((0xC0u16 | (u >>% 6u16)).to(u8, .wrap))
+                        dstPtr.add(out +% 1).write((0x80u16 | (u & 0x3Fu16)).to(u8, .wrap))
                     }
                     i = i +% 1
                     out = out +% 2
                 } else if (u & 0xF800u16) != 0xD800u16 {
                     assert(out +% 3 <= dstLen, "str.decodeUtf16 destination buffer too small")
                     unsafe {
-                        dstPtr.add(out).write((0xE0u16 | (u >>% 12u16)).wrapTo(u8))
-                        dstPtr.add(out +% 1).write((0x80u16 | ((u >>% 6u16) & 0x3Fu16)).wrapTo(u8))
-                        dstPtr.add(out +% 2).write((0x80u16 | (u & 0x3Fu16)).wrapTo(u8))
+                        dstPtr.add(out).write((0xE0u16 | (u >>% 12u16)).to(u8, .wrap))
+                        dstPtr.add(out +% 1).write((0x80u16 | ((u >>% 6u16) & 0x3Fu16)).to(u8, .wrap))
+                        dstPtr.add(out +% 2).write((0x80u16 | (u & 0x3Fu16)).to(u8, .wrap))
                     }
                     i = i +% 1
                     out = out +% 3
@@ -1074,10 +1074,10 @@ extend str {
                     assert(out +% 4 <= dstLen, "str.decodeUtf16 destination buffer too small")
                     cp := 0x10000u32 +% (((u -% 0xD800u16).to(u32) <<% 10u32) | (lo -% 0xDC00u16).to(u32))
                     unsafe {
-                        dstPtr.add(out).write((0xF0u32 | (cp >>% 18u32)).wrapTo(u8))
-                        dstPtr.add(out +% 1).write((0x80u32 | ((cp >>% 12u32) & 0x3Fu32)).wrapTo(u8))
-                        dstPtr.add(out +% 2).write((0x80u32 | ((cp >>% 6u32) & 0x3Fu32)).wrapTo(u8))
-                        dstPtr.add(out +% 3).write((0x80u32 | (cp & 0x3Fu32)).wrapTo(u8))
+                        dstPtr.add(out).write((0xF0u32 | (cp >>% 18u32)).to(u8, .wrap))
+                        dstPtr.add(out +% 1).write((0x80u32 | ((cp >>% 12u32) & 0x3Fu32)).to(u8, .wrap))
+                        dstPtr.add(out +% 2).write((0x80u32 | ((cp >>% 6u32) & 0x3Fu32)).to(u8, .wrap))
+                        dstPtr.add(out +% 3).write((0x80u32 | (cp & 0x3Fu32)).to(u8, .wrap))
                     }
                     i = i +% 2
                     out = out +% 4
@@ -1092,23 +1092,23 @@ extend str {
             u := unsafe { srcPtr.add(i).read() }
             if u < 0x80u16 {
                 assert(out < dstLen, "str.decodeUtf16 destination buffer too small")
-                unsafe { dstPtr.add(out).write(u.wrapTo(u8)) }
+                unsafe { dstPtr.add(out).write(u.to(u8, .wrap)) }
                 i = i +% 1
                 out = out +% 1
             } else if u < 0x800u16 {
                 assert(out +% 2 <= dstLen, "str.decodeUtf16 destination buffer too small")
                 unsafe {
-                    dstPtr.add(out).write((0xC0u16 | (u >>% 6u16)).wrapTo(u8))
-                    dstPtr.add(out +% 1).write((0x80u16 | (u & 0x3Fu16)).wrapTo(u8))
+                    dstPtr.add(out).write((0xC0u16 | (u >>% 6u16)).to(u8, .wrap))
+                    dstPtr.add(out +% 1).write((0x80u16 | (u & 0x3Fu16)).to(u8, .wrap))
                 }
                 i = i +% 1
                 out = out +% 2
             } else if (u & 0xF800u16) != 0xD800u16 {
                 assert(out +% 3 <= dstLen, "str.decodeUtf16 destination buffer too small")
                 unsafe {
-                    dstPtr.add(out).write((0xE0u16 | (u >>% 12u16)).wrapTo(u8))
-                    dstPtr.add(out +% 1).write((0x80u16 | ((u >>% 6u16) & 0x3Fu16)).wrapTo(u8))
-                    dstPtr.add(out +% 2).write((0x80u16 | (u & 0x3Fu16)).wrapTo(u8))
+                    dstPtr.add(out).write((0xE0u16 | (u >>% 12u16)).to(u8, .wrap))
+                    dstPtr.add(out +% 1).write((0x80u16 | ((u >>% 6u16) & 0x3Fu16)).to(u8, .wrap))
+                    dstPtr.add(out +% 2).write((0x80u16 | (u & 0x3Fu16)).to(u8, .wrap))
                 }
                 i = i +% 1
                 out = out +% 3
@@ -1123,10 +1123,10 @@ extend str {
                 assert(out +% 4 <= dstLen, "str.decodeUtf16 destination buffer too small")
                 cp := 0x10000u32 +% (((u -% 0xD800u16).to(u32) <<% 10u32) | (lo -% 0xDC00u16).to(u32))
                 unsafe {
-                    dstPtr.add(out).write((0xF0u32 | (cp >>% 18u32)).wrapTo(u8))
-                    dstPtr.add(out +% 1).write((0x80u32 | ((cp >>% 12u32) & 0x3Fu32)).wrapTo(u8))
-                    dstPtr.add(out +% 2).write((0x80u32 | ((cp >>% 6u32) & 0x3Fu32)).wrapTo(u8))
-                    dstPtr.add(out +% 3).write((0x80u32 | (cp & 0x3Fu32)).wrapTo(u8))
+                    dstPtr.add(out).write((0xF0u32 | (cp >>% 18u32)).to(u8, .wrap))
+                    dstPtr.add(out +% 1).write((0x80u32 | ((cp >>% 12u32) & 0x3Fu32)).to(u8, .wrap))
+                    dstPtr.add(out +% 2).write((0x80u32 | ((cp >>% 6u32) & 0x3Fu32)).to(u8, .wrap))
+                    dstPtr.add(out +% 3).write((0x80u32 | (cp & 0x3Fu32)).to(u8, .wrap))
                 }
                 i = i +% 2
                 out = out +% 4
@@ -1170,8 +1170,8 @@ extend str {
                 if out +% 16 > dstLen {
                     break
                 }
-                w0 := v0.castTo(u16x4).join8(v1.castTo(u16x4)).castTo(u8x8)
-                w1 := v2.castTo(u16x4).join8(v3.castTo(u16x4)).castTo(u8x8)
+                w0 := v0.to(u16x4).join8(v1.to(u16x4)).to(u8x8)
+                w1 := v2.to(u16x4).join8(v3.to(u16x4)).to(u8x8)
                 unsafe { w0.join16(w1).storePtr(dstPtr.add(out)) }
                 i = i +% 16
                 out = out +% 16
@@ -1179,9 +1179,9 @@ extend str {
             }
 
             if ((v0 -% off80_32) | (v1 -% off80_32)).reduceMax() < 0x780u32 && out +% 16 <= dstLen {
-                v16 := v0.castTo(u16x4).join8(v1.castTo(u16x4))
-                lead := (v16 >>% u16x8.splat(6u16)).castTo(u8x8) | tagC0
-                cont := (v16.castTo(u8x8) & mask3F) | tag80
+                v16 := v0.to(u16x4).join8(v1.to(u16x4))
+                lead := (v16 >>% u16x8.splat(6u16)).to(u8x8) | tagC0
+                cont := (v16.to(u8x8) & mask3F) | tag80
                 unsafe { lead.interleave(cont).storePtr(dstPtr.add(out)) }
                 i = i +% 8
                 out = out +% 16
@@ -1189,11 +1189,11 @@ extend str {
             }
 
             if (v0 | v1).reduceMax() <= 0xFFFFu32 && out +% 28 <= dstLen {
-                v16 := v0.castTo(u16x4).join8(v1.castTo(u16x4))
+                v16 := v0.to(u16x4).join8(v1.to(u16x4))
                 if v16.reduceMin() >= 0x800u16 && ((v16 & surrMask) .!= surrTag).all() {
-                    b0 := (v16 >>% u16x8.splat(12u16)).castTo(u8x8) | tagE0
-                    b1 := ((v16 >>% u16x8.splat(6u16)).castTo(u8x8) & mask3F) | tag80
-                    b2 := (v16.castTo(u8x8) & mask3F) | tag80
+                    b0 := (v16 >>% u16x8.splat(12u16)).to(u8x8) | tagE0
+                    b1 := ((v16 >>% u16x8.splat(6u16)).to(u8x8) & mask3F) | tag80
+                    b2 := (v16.to(u8x8) & mask3F) | tag80
                     b01 := b0.interleave(b1)
                     w0 := b01.lo8().join16(b2).swizzle(pack3Lo)
                     w1 := b01.hi8().join16(b2).swizzle(pack3Hi)
@@ -1213,14 +1213,14 @@ extend str {
                 c := unsafe { srcPtr.add(i).read() }
                 if c < 0x80u32 {
                     assert(out < dstLen, "str.decodeUtf32 destination buffer too small")
-                    unsafe { dstPtr.add(out).write(c.wrapTo(u8)) }
+                    unsafe { dstPtr.add(out).write(c.to(u8, .wrap)) }
                     i = i +% 1
                     out = out +% 1
                 } else if c < 0x800u32 {
                     assert(out +% 2 <= dstLen, "str.decodeUtf32 destination buffer too small")
                     unsafe {
-                        dstPtr.add(out).write((0xC0u32 | (c >>% 6u32)).wrapTo(u8))
-                        dstPtr.add(out +% 1).write((0x80u32 | (c & 0x3Fu32)).wrapTo(u8))
+                        dstPtr.add(out).write((0xC0u32 | (c >>% 6u32)).to(u8, .wrap))
+                        dstPtr.add(out +% 1).write((0x80u32 | (c & 0x3Fu32)).to(u8, .wrap))
                     }
                     i = i +% 1
                     out = out +% 2
@@ -1230,19 +1230,19 @@ extend str {
                     }
                     assert(out +% 3 <= dstLen, "str.decodeUtf32 destination buffer too small")
                     unsafe {
-                        dstPtr.add(out).write((0xE0u32 | (c >>% 12u32)).wrapTo(u8))
-                        dstPtr.add(out +% 1).write((0x80u32 | ((c >>% 6u32) & 0x3Fu32)).wrapTo(u8))
-                        dstPtr.add(out +% 2).write((0x80u32 | (c & 0x3Fu32)).wrapTo(u8))
+                        dstPtr.add(out).write((0xE0u32 | (c >>% 12u32)).to(u8, .wrap))
+                        dstPtr.add(out +% 1).write((0x80u32 | ((c >>% 6u32) & 0x3Fu32)).to(u8, .wrap))
+                        dstPtr.add(out +% 2).write((0x80u32 | (c & 0x3Fu32)).to(u8, .wrap))
                     }
                     i = i +% 1
                     out = out +% 3
                 } else if c <= 0x10FFFFu32 {
                     assert(out +% 4 <= dstLen, "str.decodeUtf32 destination buffer too small")
                     unsafe {
-                        dstPtr.add(out).write((0xF0u32 | (c >>% 18u32)).wrapTo(u8))
-                        dstPtr.add(out +% 1).write((0x80u32 | ((c >>% 12u32) & 0x3Fu32)).wrapTo(u8))
-                        dstPtr.add(out +% 2).write((0x80u32 | ((c >>% 6u32) & 0x3Fu32)).wrapTo(u8))
-                        dstPtr.add(out +% 3).write((0x80u32 | (c & 0x3Fu32)).wrapTo(u8))
+                        dstPtr.add(out).write((0xF0u32 | (c >>% 18u32)).to(u8, .wrap))
+                        dstPtr.add(out +% 1).write((0x80u32 | ((c >>% 12u32) & 0x3Fu32)).to(u8, .wrap))
+                        dstPtr.add(out +% 2).write((0x80u32 | ((c >>% 6u32) & 0x3Fu32)).to(u8, .wrap))
+                        dstPtr.add(out +% 3).write((0x80u32 | (c & 0x3Fu32)).to(u8, .wrap))
                     }
                     i = i +% 1
                     out = out +% 4
@@ -1256,14 +1256,14 @@ extend str {
             c := unsafe { srcPtr.add(i).read() }
             if c < 0x80u32 {
                 assert(out < dstLen, "str.decodeUtf32 destination buffer too small")
-                unsafe { dstPtr.add(out).write(c.wrapTo(u8)) }
+                unsafe { dstPtr.add(out).write(c.to(u8, .wrap)) }
                 i = i +% 1
                 out = out +% 1
             } else if c < 0x800u32 {
                 assert(out +% 2 <= dstLen, "str.decodeUtf32 destination buffer too small")
                 unsafe {
-                    dstPtr.add(out).write((0xC0u32 | (c >>% 6u32)).wrapTo(u8))
-                    dstPtr.add(out +% 1).write((0x80u32 | (c & 0x3Fu32)).wrapTo(u8))
+                    dstPtr.add(out).write((0xC0u32 | (c >>% 6u32)).to(u8, .wrap))
+                    dstPtr.add(out +% 1).write((0x80u32 | (c & 0x3Fu32)).to(u8, .wrap))
                 }
                 i = i +% 1
                 out = out +% 2
@@ -1273,19 +1273,19 @@ extend str {
                 }
                 assert(out +% 3 <= dstLen, "str.decodeUtf32 destination buffer too small")
                 unsafe {
-                    dstPtr.add(out).write((0xE0u32 | (c >>% 12u32)).wrapTo(u8))
-                    dstPtr.add(out +% 1).write((0x80u32 | ((c >>% 6u32) & 0x3Fu32)).wrapTo(u8))
-                    dstPtr.add(out +% 2).write((0x80u32 | (c & 0x3Fu32)).wrapTo(u8))
+                    dstPtr.add(out).write((0xE0u32 | (c >>% 12u32)).to(u8, .wrap))
+                    dstPtr.add(out +% 1).write((0x80u32 | ((c >>% 6u32) & 0x3Fu32)).to(u8, .wrap))
+                    dstPtr.add(out +% 2).write((0x80u32 | (c & 0x3Fu32)).to(u8, .wrap))
                 }
                 i = i +% 1
                 out = out +% 3
             } else if c <= 0x10FFFFu32 {
                 assert(out +% 4 <= dstLen, "str.decodeUtf32 destination buffer too small")
                 unsafe {
-                    dstPtr.add(out).write((0xF0u32 | (c >>% 18u32)).wrapTo(u8))
-                    dstPtr.add(out +% 1).write((0x80u32 | ((c >>% 12u32) & 0x3Fu32)).wrapTo(u8))
-                    dstPtr.add(out +% 2).write((0x80u32 | ((c >>% 6u32) & 0x3Fu32)).wrapTo(u8))
-                    dstPtr.add(out +% 3).write((0x80u32 | (c & 0x3Fu32)).wrapTo(u8))
+                    dstPtr.add(out).write((0xF0u32 | (c >>% 18u32)).to(u8, .wrap))
+                    dstPtr.add(out +% 1).write((0x80u32 | ((c >>% 12u32) & 0x3Fu32)).to(u8, .wrap))
+                    dstPtr.add(out +% 2).write((0x80u32 | ((c >>% 6u32) & 0x3Fu32)).to(u8, .wrap))
+                    dstPtr.add(out +% 3).write((0x80u32 | (c & 0x3Fu32)).to(u8, .wrap))
                 }
                 i = i +% 1
                 out = out +% 4
@@ -1700,7 +1700,7 @@ extend str: FromStringLiteral {
     fromString :: fn(bytes: Slice(u8)) -> Self = .{ bytes }
 }
 
-/// Fallible UTF-8 conversion from a raw byte slice (`bytes.tryInto(str)`).
+/// Fallible UTF-8 conversion from a raw byte slice (`bytes.to(str, .try)`).
 extend str: TryFrom(Slice(u8)) {
     Error :: Utf8Error
 

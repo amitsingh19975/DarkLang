@@ -274,7 +274,7 @@ extend Align {
         if tz >= usize.Info.bits {
             return .none
         }
-        return .some(.{ log2 = unsafe { AlignShift.newUnchecked(tz.wrapTo(u8)) } })
+        return .some(.{ log2 = unsafe { AlignShift.newUnchecked(tz.to(u8, .wrap)) } })
     }
 
     /// Returns the base-2 logarithm (`0..=63`) of this alignment.
@@ -1272,7 +1272,7 @@ countByte :: fn(haystack: Slice(u8), needle: u8) -> usize {
             i = i +% w4
             iters = iters +% 1
         }
-        sum32 := acc0.castTo(Wide) +% acc1.castTo(Wide) +% acc2.castTo(Wide) +% acc3.castTo(Wide)
+        sum32 := acc0.to(Wide) +% acc1.to(Wide) +% acc2.to(Wide) +% acc3.to(Wide)
         total = total +% sum32.reduceAdd().to(usize)
     }
 
@@ -1282,7 +1282,7 @@ countByte :: fn(haystack: Slice(u8), needle: u8) -> usize {
         accTail = accTail +% (c .== needleVec).select(one, zero)
         i = i +% w
     }
-    total = total +% accTail.castTo(Wide).reduceAdd().to(usize)
+    total = total +% accTail.to(Wide).reduceAdd().to(usize)
 
     while i < n {
         if unsafe { p.add(i).read() } == needle {
@@ -1500,7 +1500,7 @@ sliceFromBytes :: fn(bytes: Slice(u8), $T: type) -> Option(Slice(T)) where AllBi
         return .none
     }
     p := bytes.asPtr()
-    if !Align.of(T).isAligned(p.addr().wrapTo(usize)) {
+    if !Align.of(T).isAligned(p.addr().to(usize, .wrap)) {
         return .none
     }
     return .some(unsafe { Slice(T).fromRaw(p.cast(T), n / sz) })

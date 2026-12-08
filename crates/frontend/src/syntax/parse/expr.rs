@@ -576,7 +576,7 @@ impl Parser<'_> {
     }
 
     /// `5`, `2.5`; with a name glued to it, a suffixed literal (`5u8`, `2.5ms`, `3x`): (literal, `Name`).
-    fn literal(&mut self, kind: K) -> NodeId {
+    pub(super) fn literal(&mut self, kind: K) -> NodeId {
         let m = self.mark();
         let lit = self.leaf(kind);
         if self.at(Tok::Identifier) && self.glued(self.pos) {

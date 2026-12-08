@@ -461,6 +461,48 @@ impl Parser<'_> {
         }
         let named = matches!(self.kind(), Tok::Identifier | Tok::RawIdentifier)
             && self.kind_at(self.pos + 1) == Tok::Colon;
+        // Compile-time value / tag parameter (`fn(a: i32, 3)`, `fn(a: i32, "hello")`, `fn(self, $U: type, .try)`).
+        if !in_type && kind == K::Param {
+            let is_val_match = matches!(
+                self.kind(),
+                Tok::IntLiteral | Tok::StringLiteral | Tok::CharLiteral | Tok::TrueLiteral | Tok::FalseLiteral
+            ) || (self.at(Tok::Dot)
+                && matches!(self.kind_at(self.pos + 1), Tok::Identifier | Tok::RawIdentifier))
+                || (self.op_is(self.pos, self.w.minus) && self.kind_at(self.pos + 1) == Tok::IntLiteral);
+            if is_val_match {
+                match self.kind() {
+                    Tok::IntLiteral => {
+                        self.literal(K::Int);
+                    }
+                    Tok::Operator => {
+                        let um = self.mark();
+                        self.bump();
+                        self.literal(K::Int);
+                        self.finish(um, K::Prefix);
+                    }
+                    Tok::StringLiteral => {
+                        self.leaf(K::Str);
+                    }
+                    Tok::CharLiteral => {
+                        self.leaf(K::Char);
+                    }
+                    Tok::TrueLiteral | Tok::FalseLiteral => {
+                        self.leaf(K::Bool);
+                    }
+                    Tok::Dot => {
+                        let dm = self.mark();
+                        self.bump();
+                        self.bump();
+                        self.finish(dm, K::ImplicitMember);
+                    }
+                    _ => unreachable!(),
+                }
+                self.none();
+                self.none();
+                self.finish(m, kind);
+                return;
+            }
+        }
         let unnamed_type_start = matches!(self.kind(), Tok::LBracket | Tok::Operator | Tok::LParen);
         if (in_type || unnamed_type_start) && !named && !self.at(Tok::Dollar) {
             // a function type's unnamed parameter: (.., None, type, None)

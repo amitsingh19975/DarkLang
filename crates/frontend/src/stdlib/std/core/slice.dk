@@ -310,7 +310,7 @@ extend Slice($T) {
             return
         }
         #if T == i8 {
-            unsafe { mem.writeBytes(self.asPtr(), value.wrapTo(u8), n) }
+            unsafe { mem.writeBytes(self.asPtr(), value.to(u8, .wrap), n) }
             return
         }
         #if T == bool {

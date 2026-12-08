@@ -8,7 +8,7 @@ use crate::comptime::fold::{Env, Folder, Stop};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, TypeId};
 use crate::syntax::{NodeId, NodeKind as K};
-use crate::types::header::{FnHeader, Header, ParamKind, Variadic, fixed_array_type, slice_type};
+use crate::types::header::{FnHeader, Header, ParamKind, ParamMatch, Variadic, fixed_array_type, slice_type};
 use crate::types::ty::Type;
 
 /// Arguments arranged in parameter order: borrowed without copying in the common positional case.
@@ -522,6 +522,23 @@ impl<'a> Checker<'a> {
         if fits.len() > 1 && fits.iter().any(|(_, fit, _)| !fit.used_unsigned_fallback) {
             fits.retain(|(_, fit, _)| !fit.used_unsigned_fallback);
         }
+        // Prefer overloads with more compile-time value/tag pattern matches (`fn(0)` beats `fn(n: i32)`).
+        if fits.len() > 1 {
+            let max_vm = fits
+                .iter()
+                .map(|(f, _, _)| match self.s.entities.header(*f) {
+                    Some(Header::Function(h)) => h.params.iter().filter(|p| p.value_match.is_some()).count(),
+                    _ => 0,
+                })
+                .max()
+                .unwrap_or(0);
+            if max_vm > 0 {
+                fits.retain(|(f, _, _)| match self.s.entities.header(*f) {
+                    Some(Header::Function(h)) => h.params.iter().filter(|p| p.value_match.is_some()).count() == max_vm,
+                    _ => false,
+                });
+            }
+        }
         if fits.len() > 1 {
             self.disambiguate_fits_by_mode(n, &mut fits);
         }
@@ -826,6 +843,75 @@ impl<'a> Checker<'a> {
         Some((crate::types::header::MODE_BINDERS, ModeSource::Const(0)))
     }
 
+    /// Whether call argument `(node, val)` matches a compile-time [`ParamMatch`] pattern
+    /// (`3`, `"hello"`, `true`, `'a'`, `.try`).
+    fn matches_param_value(&mut self, node: NodeId, val: Val, pat: &ParamMatch) -> Result<bool, Visit> {
+        use crate::syntax::Tok;
+        match pat {
+            ParamMatch::Tag(expected) => Ok(matches!(val, Val::Member(id) if id == *expected)),
+            ParamMatch::Int(expected) => {
+                if let Val::Int(n) = val {
+                    return Ok(n == *expected);
+                }
+                if matches!(val, Val::Member(_) | Val::Closure(_) | Val::Block(_) | Val::Struct(_) | Val::Variant(_)) {
+                    return Ok(false);
+                }
+                if let Some(CtValue::Int(n)) = self.fold_const_quiet(node)? {
+                    return Ok(n == *expected);
+                }
+                Ok(false)
+            }
+            ParamMatch::Str(expected) => {
+                if self.tree.kind(node) == K::Str
+                    && let Some(tok) = self.tree.token(node)
+                    && self.tokens.get_kind(tok) == Tok::StringLiteral
+                {
+                    let text = self.s.stores.string_literals().get(self.tokens.get_string_literal(tok));
+                    return Ok(text == expected.as_ref());
+                }
+                if matches!(val, Val::Member(_) | Val::Closure(_) | Val::Block(_) | Val::Struct(_) | Val::Variant(_)) {
+                    return Ok(false);
+                }
+                if let Some(CtValue::Bytes(bytes)) = self.fold_const_quiet(node)? {
+                    return Ok(bytes.as_ref() == expected.as_bytes());
+                }
+                Ok(false)
+            }
+            ParamMatch::Bool(expected) => {
+                if self.tree.kind(node) == K::Bool
+                    && let Some(tok) = self.tree.token(node)
+                {
+                    return Ok((self.tokens.get_kind(tok) == Tok::TrueLiteral) == *expected);
+                }
+                if matches!(val, Val::Member(_) | Val::Closure(_) | Val::Block(_) | Val::Struct(_) | Val::Variant(_)) {
+                    return Ok(false);
+                }
+                if let Some(CtValue::Bool(b)) = self.fold_const_quiet(node)? {
+                    return Ok(b == *expected);
+                }
+                Ok(false)
+            }
+            ParamMatch::Char(expected) => {
+                if let Val::Char(ch) = val {
+                    return Ok(ch == *expected);
+                }
+                if self.tree.kind(node) == K::Char
+                    && let Some(tok) = self.tree.token(node)
+                    && self.tokens.get_kind(tok) == Tok::CharLiteral
+                {
+                    return Ok(self.tokens.get_char_literal(tok) == *expected);
+                }
+                if matches!(val, Val::Member(_) | Val::Closure(_) | Val::Block(_) | Val::Struct(_) | Val::Variant(_)) {
+                    return Ok(false);
+                }
+                if let Some(CtValue::Int(n)) = self.fold_const_quiet(node)? {
+                    return Ok(n == i128::from(*expected as u32));
+                }
+                Ok(false)
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn try_candidate(
         &mut self,
@@ -841,6 +927,14 @@ impl<'a> Checker<'a> {
     ) -> Result<Option<Fit>, Visit> {
         if h.params.len() != args.len() || h.params.iter().any(|p| p.kind == ParamKind::Pack) {
             return Ok(None);
+        }
+        // Check compile-time value / tag parameter patterns (`3`, `"hello"`, `true`, `'a'`, `.try`) first.
+        for (p, &(anode, v)) in h.params.iter().zip(args) {
+            if let Some(ref vm) = p.value_match
+                && !self.matches_param_value(anode, v, vm)?
+            {
+                return Ok(None);
+            }
         }
         // `.allocates` against `f: Fact`: the enum's variants are read from its header, which may not be made yet.
         // Also prewarm `View`/`ViewMut` and `Dyn` extension headers for concrete mismatches.
@@ -1162,7 +1256,9 @@ impl<'a> Checker<'a> {
                                 .iter()
                                 .zip(&fit.params)
                                 .zip(&h.params)
-                                .all(|((&(_, v), &ty), p)| self.fits_ignoring_int_range_for_mode(v, ty, p.mode))
+                                .all(|((&(_, v), &ty), p)| {
+                                    p.value_match.is_some() || self.fits_ignoring_int_range_for_mode(v, ty, p.mode)
+                                })
                         {
                             *flag = true;
                         }
@@ -1170,12 +1266,16 @@ impl<'a> Checker<'a> {
                             args.iter()
                                 .zip(&fit.params)
                                 .zip(&h.params)
-                                .all(|((&(_, v), &ty), p)| self.fits_ignoring_int_range_for_mode(v, ty, p.mode))
+                                .all(|((&(_, v), &ty), p)| {
+                                    p.value_match.is_some() || self.fits_ignoring_int_range_for_mode(v, ty, p.mode)
+                                })
                         } else {
                             args.iter()
                                 .zip(&fit.params)
                                 .zip(&h.params)
-                                .all(|((&(_, v), &ty), p)| self.fits_for_mode(v, ty, p.mode))
+                                .all(|((&(_, v), &ty), p)| {
+                                    p.value_match.is_some() || self.fits_for_mode(v, ty, p.mode)
+                                })
                         };
                         if !all_fit {
                             return Ok(None);
@@ -1215,7 +1315,9 @@ impl<'a> Checker<'a> {
                                 .iter()
                                 .zip(&fit.params)
                                 .zip(&h.params)
-                                .all(|((&(_, v), &ty), p)| self.fits_ignoring_int_range_for_mode(v, ty, p.mode))
+                                .all(|((&(_, v), &ty), p)| {
+                                    p.value_match.is_some() || self.fits_ignoring_int_range_for_mode(v, ty, p.mode)
+                                })
                         {
                             *flag = true;
                         }
@@ -1223,12 +1325,16 @@ impl<'a> Checker<'a> {
                             args.iter()
                                 .zip(&fit.params)
                                 .zip(&h.params)
-                                .all(|((&(_, v), &ty), p)| self.fits_ignoring_int_range_for_mode(v, ty, p.mode))
+                                .all(|((&(_, v), &ty), p)| {
+                                    p.value_match.is_some() || self.fits_ignoring_int_range_for_mode(v, ty, p.mode)
+                                })
                         } else {
                             args.iter()
                                 .zip(&fit.params)
                                 .zip(&h.params)
-                                .all(|((&(_, v), &ty), p)| self.fits_for_mode(v, ty, p.mode))
+                                .all(|((&(_, v), &ty), p)| {
+                                    p.value_match.is_some() || self.fits_for_mode(v, ty, p.mode)
+                                })
                         };
                         if !all_fit {
                             return Ok(None);
@@ -1265,7 +1371,9 @@ impl<'a> Checker<'a> {
                 .iter()
                 .zip(&fit.params)
                 .zip(&h.params)
-                .all(|((&(_, v), &ty), p)| self.fits_ignoring_int_range_for_mode(v, ty, eff_mode(p)))
+                .all(|((&(_, v), &ty), p)| {
+                    p.value_match.is_some() || self.fits_ignoring_int_range_for_mode(v, ty, eff_mode(p))
+                })
         {
             *flag = true;
         }
@@ -1273,12 +1381,14 @@ impl<'a> Checker<'a> {
             args.iter()
                 .zip(&fit.params)
                 .zip(&h.params)
-                .all(|((&(_, v), &ty), p)| self.fits_ignoring_int_range_for_mode(v, ty, eff_mode(p)))
+                .all(|((&(_, v), &ty), p)| {
+                    p.value_match.is_some() || self.fits_ignoring_int_range_for_mode(v, ty, eff_mode(p))
+                })
         } else {
             args.iter()
                 .zip(&fit.params)
                 .zip(&h.params)
-                .all(|((&(_, v), &ty), p)| self.fits_for_mode(v, ty, eff_mode(p)))
+                .all(|((&(_, v), &ty), p)| p.value_match.is_some() || self.fits_for_mode(v, ty, eff_mode(p)))
         };
         if !all_fit {
             return Ok(None);
@@ -1550,6 +1660,10 @@ impl<'a> Checker<'a> {
                 .collect(),
             _ => SmallVec::new(),
         };
+        let value_matched: SmallVec<[bool; 4]> = match self.s.entities.header(f) {
+            Some(Header::Function(h)) => h.params.iter().map(|p| p.value_match.is_some()).collect(),
+            _ => SmallVec::new(),
+        };
         let has_implicit_receiver =
             matches!(what, CalleeDesc::Method(_) | CalleeDesc::Op(_) | CalleeDesc::Literal(_));
         match arranged {
@@ -1561,6 +1675,12 @@ impl<'a> Checker<'a> {
                     .zip(modes.iter().chain(std::iter::repeat(&crate::types::header::Mode::Default)))
                     .enumerate()
                 {
+                    if value_matched.get(i).copied().unwrap_or(false) {
+                        if self.side.state(node) != NodeState::Done {
+                            self.side.set(node, NodeState::Done, Some(self.unit()));
+                        }
+                        continue;
+                    }
                     if self.tree.kind(node) == K::Spread {
                         let inner_ty = self.side.ty(self.tree.child(node, 0));
                         self.side.set(node, NodeState::Done, inner_ty);
@@ -1576,6 +1696,12 @@ impl<'a> Checker<'a> {
                 self.side.set_variadic_call(call, vc);
                 // 1. Pre-variadic parameters
                 for (i, &(node, v)) in pre.iter().enumerate() {
+                    if value_matched.get(i).copied().unwrap_or(false) {
+                        if self.side.state(node) != NodeState::Done {
+                            self.side.set(node, NodeState::Done, Some(self.unit()));
+                        }
+                        continue;
+                    }
                     let ty = fit.params[i];
                     let mode = modes.get(i).copied().unwrap_or(crate::types::header::Mode::Default);
                     if !matches!(v, Val::Typed(t) if t == ty) {
@@ -1618,6 +1744,12 @@ impl<'a> Checker<'a> {
                 // 3. Post-variadic parameters (named / default)
                 for (off, &(node, v)) in post.iter().enumerate() {
                     let i = *v_idx + 1 + off;
+                    if value_matched.get(i).copied().unwrap_or(false) {
+                        if self.side.state(node) != NodeState::Done {
+                            self.side.set(node, NodeState::Done, Some(self.unit()));
+                        }
+                        continue;
+                    }
                     let ty = fit.params[i];
                     let mode = modes.get(i).copied().unwrap_or(crate::types::header::Mode::Default);
                     if !matches!(v, Val::Typed(t) if t == ty) {
@@ -1699,6 +1831,20 @@ impl<'a> Checker<'a> {
         allow_default_literals: bool,
         ignore_int_range: bool,
     ) -> Result<Option<Fit>, Visit> {
+        for (i, &(anode, v)) in pre.iter().enumerate() {
+            if let Some(ref vm) = h.params[i].value_match
+                && !self.matches_param_value(anode, v, vm)?
+            {
+                return Ok(None);
+            }
+        }
+        for (off, &(anode, v)) in post.iter().enumerate() {
+            if let Some(ref vm) = h.params[v_idx + 1 + off].value_match
+                && !self.matches_param_value(anode, v, vm)?
+            {
+                return Ok(None);
+            }
+        }
         let mode_access = self.infer_call_mode_access(call, h, pre);
         let Some(variadic) = h.params[v_idx].variadic else {
             return Ok(None);
@@ -2212,7 +2358,7 @@ impl<'a> Checker<'a> {
             }
         };
         for (i, &(_, v)) in pre.iter().enumerate() {
-            if !arg_fits(self, v, params[i]) {
+            if h.params[i].value_match.is_none() && !arg_fits(self, v, params[i]) {
                 return Ok(None);
             }
         }
@@ -2231,7 +2377,7 @@ impl<'a> Checker<'a> {
             }
         }
         for (off, &(_, v)) in post.iter().enumerate() {
-            if !arg_fits(self, v, params[v_idx + 1 + off]) {
+            if h.params[v_idx + 1 + off].value_match.is_none() && !arg_fits(self, v, params[v_idx + 1 + off]) {
                 return Ok(None);
             }
         }

@@ -3,12 +3,11 @@
 //! Dark separates conversions into four non-overlapping layers:
 //!
 //! 1. **Borrowed views** ([`std.core.view.View`]): implicit, zero-cost borrows (`String -> str`, `Vec(T) -> []T`).
-//! 2. **Lossless value conversions** ([`From`] / [`Into`], `.into()` / `.into(U)`): explicit, infallible, pure,
-//!    and non-allocating. Only [`From`] is implemented (`@explicit`); [`Into`] is a pure predicate (`T == U || From(U, T)`).
-//! 3. **Fallible value-preserving conversions** ([`TryFrom`] / [`TryInto`], `.tryInto()` / `.tryInto(U)`):
-//!    explicit, returning `Result(U, E)` for `?` propagation and `else |e|` handling.
-//! 4. **Lossy casts & allocating constructors**: explicit named methods (`.to(U)`, `.wrapTo(U)`, `.clampTo(U)`,
-//!    or allocator-taking constructors).
+//! 2. **Value conversions** (`.to(U)`, `.to(U, .wrap)`, `.to(U, .clamp)`, `.to(U, .try)`): unified explicit
+//!    value conversion across primitives, SIMD vectors, and user [`From`] / [`TryFrom`] implementations.
+//! 3. **Context-inferred conversions** (`.into()` / `.tryInto()`): zero-arg lossless or fallible conversions
+//!    when the target type is determined by context.
+//! 4. **Pointer/slice casts** (`.cast(U)`): element-type reinterpretation on `Ptr`, `MutPtr`, and `Slice`.
 
 builtin :: use @compiler(builtin)
 use .base
@@ -28,8 +27,7 @@ use.syntax .syntax
 /// `extend Dst: From(_)`) block explicitly declares conformance, preventing unrelated factory
 /// methods named `from` from accidentally qualifying as lossless conversions.
 ///
-/// Callers convert via `Dst.from(x)`, `x.into()` (when the target type is known from context),
-/// or `x.into(Dst)` (when chaining or disambiguating overloads).
+/// Callers convert via `Dst.from(x)`, `x.to(Dst)`, or `x.into()` (when the target type is known from context).
 ///
 /// # Examples
 ///
@@ -105,10 +103,23 @@ TryError :: fn($Dst: type, $Src: type) -> type {
     }
 }
 
-// ---- Blanket `.into()` / `.into(U)` and `.tryInto()` / `.tryInto(U)` methods ----
+/// Compile-time helper: true iff `(T, U)` is handled directly by primitive `.to(U)` overloads
+/// (numeric scalar/SIMD `Int`/`Float` pairs or `bool -> Integer`), avoiding overload ambiguity.
+@private(file)
+IsPrimitiveTo :: fn($T: type, $U: type) -> bool {
+    #if (Integer(T) || Floating(T)) && (Integer(U) || Floating(U)) {
+        return T.Info.lanes == U.Info.lanes && T.Info.flags.scalable == U.Info.flags.scalable
+    } else #if T == bool && Integer(U) {
+        return U == Base(U) && U.Info.lanes == 1 && !U.Info.flags.scalable
+    } else {
+        return false
+    }
+}
+
+// ---- Blanket `.to(U)`, `.to(U, .try)`, `.into()`, and `.tryInto()` methods ----
 
 extend $T {
-    /// Converts `self` losslessly into `U` (target type inferred from context).
+    /// Converts `self` losslessly into `U` via [`From`] (target type inferred from context).
     @inline
     into :: fn(move self) -> $U where Into(T, U) {
         #if T == U {
@@ -118,9 +129,9 @@ extend $T {
         }
     }
 
-    /// Converts `self` losslessly into explicit target type `U` (usable in chains and overloads).
+    /// Converts `self` losslessly into explicit target type `U` via [`From`].
     @inline
-    into :: fn(move self, $U: type) -> U where Into(T, U) {
+    to :: fn(move self, $U: type) -> U where Into(T, U) && !IsPrimitiveTo(T, U) {
         #if T == U {
             return self
         } else {
@@ -128,23 +139,27 @@ extend $T {
         }
     }
 
-    /// Attempts to convert `self` into `U` (target type inferred from context).
+    /// Attempts to convert `self` into `U` via [`TryFrom`] or [`From`] (target type inferred from context).
     @inline
     tryInto :: fn(move self) -> Result($U, $E) where TryInto(T, U) && E == TryError(U, T) {
         #if TryFrom(U, T) {
             return U.tryFrom(self)
+        } else #if T == U {
+            return .ok(self)
         } else {
-            return .ok(self.into(U))
+            return .ok(U.from(self))
         }
     }
 
-    /// Attempts to convert `self` into explicit target type `U` (usable in chains and overloads).
+    /// Attempts a fallible value conversion into explicit target type `U` (`x.to(U, .try)`).
     @inline
-    tryInto :: fn(move self, $U: type) -> Result(U, TryError(U, T)) where TryInto(T, U) {
+    to :: fn(move self, $U: type, .try) -> Result(U, TryError(U, T)) where TryInto(T, U) {
         #if TryFrom(U, T) {
             return U.tryFrom(self)
+        } else #if T == U {
+            return .ok(self)
         } else {
-            return .ok(self.into(U))
+            return .ok(U.from(self))
         }
     }
 }
@@ -592,61 +607,113 @@ extend $Dst: From(_) where Integer(Dst) || Floating(Dst) {
     }
 }
 
-// ---- Fallible scalar integer `TryFrom` (all widths `1..=65535`, `within`, `NonZero`, and `isize`/`usize`) ----
+// ---- Fallible scalar integer & float-to-integer `TryFrom` (all widths `1..=65535`, `within`, `NonZero`, and `isize`/`usize`) ----
+
+@private(file)
+ctPow2f64 :: fn($exp: usize) -> f64 {
+    r: f64 = 1.0
+    i: usize = 0
+    while i < exp {
+        r = r * 2.0
+        i = i + 1
+    }
+    return r
+}
+
+@private(file)
+FallibleFloatToInt :: fn($Src: type, $Dst: type) -> bool {
+    #if !Floating(Src) || !Integer(Dst) {
+        return false
+    } else {
+        return Src.Info.lanes == 1 && !Src.Info.flags.scalable &&
+            Dst.Info.lanes == 1 && !Dst.Info.flags.scalable &&
+            Dst.Info.bits <= 1023
+    }
+}
 
 extend $Dst: TryFrom(_) where Integer(Dst) && Dst.Info.lanes == 1 && !Dst.Info.flags.scalable {
-    /// Attempts a value-preserving conversion from scalar integer `value` into `Dst`.
+    /// Attempts a value-preserving conversion from scalar integer or scalar float `value` into `Dst`.
     ///
-    /// Uses an exact round-trip check (`to(Base(Dst)).to(Base(Src)) == v` plus sign guard when
-    /// signedness differs) so it is accurate for arbitrary bit widths up to `65535` bits without
-    /// relying on 128-bit bound constants, followed by `within` range verification when needed.
+    /// For integers, uses an exact round-trip check (`to(Base(Dst), .wrap).to(Base(Src), .wrap) == v`
+    /// plus sign guard when signedness differs) accurate for arbitrary bit widths up to `65535` bits.
+    /// For floats, rejects `NaN`, infinities, and out-of-range values before truncating toward zero.
+    /// In both cases, verifies `within` range invariants when `Dst != Base(Dst)`.
     @inline
-    tryFrom :: fn(value: move $Src) -> Result(Dst, RangeError) where FallibleInt(Src, Dst) {
-        v: Base(Src) = #if Src == Base(Src) { value } else { builtin.integer.baseValue(value) }
-        base: Base(Dst) = v.to(Base(Dst))
-        fits: bool = #if Signed(Src) {
-            #if Signed(Dst) {
-                #if Src.Info.bits > Dst.Info.bits {
-                    base.to(Base(Src)) == v
-                } else {
-                    true
+    tryFrom :: fn(value: move $Src) -> Result(Dst, RangeError) where FallibleInt(Src, Dst) || FallibleFloatToInt(Src, Dst) {
+        #if Floating(Src) {
+            vf: f64 = value.trunc().to(f64)
+            lo: f64 = #if Signed(Dst) { -ctPow2f64(Dst.Info.bits - 1) } else { 0.0 }
+            hi: f64 = #if Signed(Dst) { ctPow2f64(Dst.Info.bits - 1) } else { ctPow2f64(Dst.Info.bits) }
+            if !(vf >= lo && vf < hi) {
+                return .err(RangeError.{})
+            }
+            base: Base(Dst) = #if Signed(Dst) {
+                #ir(!F = Src, !D = Base(Dst)) {
+                    %r = arith.fptosi %value : F to D
+                    scf.yield %r : D
                 }
             } else {
-                // Signed Src -> Unsigned Dst
-                #if Src.Info.bits - 1 > Dst.Info.bits {
-                    v >= 0 && base.to(Base(Src)) == v
-                } else {
-                    v >= 0
+                #ir(!F = Src, !D = Base(Dst)) {
+                    %r = arith.fptoui %value : F to D
+                    scf.yield %r : D
                 }
             }
+            #if Dst == Base(Dst) {
+                return .ok(base)
+            } else {
+                if builtin.integer.holds(Dst, base) {
+                    res: Dst = builtin.integer.assume(Dst, base)
+                    return .ok(res)
+                }
+                return .err(RangeError.{})
+            }
         } else {
-            #if Signed(Dst) {
-                // Unsigned Src -> Signed Dst
-                #if Src.Info.bits >= Dst.Info.bits {
-                    base >= 0 && base.to(Base(Src)) == v
+            v: Base(Src) = #if Src == Base(Src) { value } else { builtin.integer.baseValue(value) }
+            base: Base(Dst) = v.to(Base(Dst), .wrap)
+            fits: bool = #if Signed(Src) {
+                #if Signed(Dst) {
+                    #if Src.Info.bits > Dst.Info.bits {
+                        base.to(Base(Src), .wrap) == v
+                    } else {
+                        true
+                    }
                 } else {
-                    true
+                    // Signed Src -> Unsigned Dst
+                    #if Src.Info.bits - 1 > Dst.Info.bits {
+                        v >= 0 && base.to(Base(Src), .wrap) == v
+                    } else {
+                        v >= 0
+                    }
                 }
             } else {
-                // Unsigned Src -> Unsigned Dst
-                #if Src.Info.bits > Dst.Info.bits {
-                    base.to(Base(Src)) == v
+                #if Signed(Dst) {
+                    // Unsigned Src -> Signed Dst
+                    #if Src.Info.bits >= Dst.Info.bits {
+                        base >= 0 && base.to(Base(Src), .wrap) == v
+                    } else {
+                        true
+                    }
                 } else {
-                    true
+                    // Unsigned Src -> Unsigned Dst
+                    #if Src.Info.bits > Dst.Info.bits {
+                        base.to(Base(Src), .wrap) == v
+                    } else {
+                        true
+                    }
                 }
             }
-        }
-        if !fits {
-            return .err(RangeError.{})
-        }
-        #if Dst == Base(Dst) {
-            return .ok(base)
-        } else {
-            if builtin.integer.holds(Dst, base) {
-                res: Dst = builtin.integer.assume(Dst, base)
-                return .ok(res)
+            if !fits {
+                return .err(RangeError.{})
             }
-            return .err(RangeError.{})
+            #if Dst == Base(Dst) {
+                return .ok(base)
+            } else {
+                if builtin.integer.holds(Dst, base) {
+                    res: Dst = builtin.integer.assume(Dst, base)
+                    return .ok(res)
+                }
+                return .err(RangeError.{})
+            }
         }
     }
 }

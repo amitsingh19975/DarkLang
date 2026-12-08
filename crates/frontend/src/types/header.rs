@@ -144,6 +144,17 @@ pub enum ResultRegionResolution {
     Ambiguous(SmallVec<[u16; 4]>),
 }
 
+/// A compile-time value or tag literal matched directly by a parameter
+/// (`fn(a: i32, 3)`, `fn(a: i32, "hello")`, `fn(self, $U: type, .try)`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ParamMatch {
+    Int(i128),
+    Str(Box<str>),
+    Bool(bool),
+    Char(char),
+    Tag(IdentifierId),
+}
+
 #[derive(Debug)]
 pub struct Param {
     pub name: IdentifierId,
@@ -169,6 +180,8 @@ pub struct Param {
     pub variadic: Option<Variadic>,
     /// Optional `from(...)` provenance/region targets written on this parameter (`dst: inout Slice(Slice(T)) from(src)`).
     pub from: SmallVec<[FromTarget; 1]>,
+    /// Compile-time literal or tag pattern matched by this parameter (`3`, `"hello"`, `true`, `'a'`, `.try`).
+    pub value_match: Option<ParamMatch>,
 }
 
 /// Optional high-level cost annotation from `@cost(alloc = ..., work = .logN, cycles = ...)`,
@@ -889,6 +902,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                             binder: None,
                             variadic: None,
                             from: SmallVec::new(),
+                            value_match: None,
                         });
                     }
                     let len = (params.len() as u16).saturating_sub(start);
@@ -919,6 +933,59 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                     let env_file = env.file;
                     let (mut mode, mut mode_binder) =
                         resolve_mode_spec(f, &mut env, env_file, mode_node, e, &mut mode_binders, false);
+                    // Compile-time value / tag pattern parameter (`fn(a: i32, 3)`, `fn(a: i32, "hello")`, `fn(self, $U: type, .try)`).
+                    if !is_variadic
+                        && matches!(
+                            tree.kind(name_node),
+                            K::Int | K::Prefix | K::Suffixed | K::Str | K::Char | K::Bool | K::ImplicitMember
+                        )
+                    {
+                        let matched = match tree.kind(name_node) {
+                            K::ImplicitMember => tree
+                                .tokens(name_node)
+                                .find(|&t| matches!(tokens.get_kind(t), Tok::Identifier | Tok::RawIdentifier))
+                                .map(|t| ParamMatch::Tag(tokens.get_identifier(t))),
+                            K::Str => tree
+                                .token(name_node)
+                                .filter(|&at| tokens.get_kind(at) == Tok::StringLiteral)
+                                .map(|at| {
+                                    let s = f.s.stores.string_literals().get(tokens.get_string_literal(at));
+                                    ParamMatch::Str(s.to_owned().into_boxed_str())
+                                }),
+                            K::Char => tree
+                                .token(name_node)
+                                .filter(|&at| tokens.get_kind(at) == Tok::CharLiteral)
+                                .map(|at| ParamMatch::Char(tokens.get_char_literal(at))),
+                            K::Bool => tree
+                                .token(name_node)
+                                .map(|at| ParamMatch::Bool(tokens.get_kind(at) == Tok::TrueLiteral)),
+                            K::Int | K::Prefix | K::Suffixed => match f.fold(&env, name_node) {
+                                Ok(CtValue::Int(v)) => Some(ParamMatch::Int(v)),
+                                Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some(vm) = matched {
+                            params.push(Param {
+                                name: c.wildcard,
+                                kind: ParamKind::Const,
+                                mode: Mode::Default,
+                                mode_binder: None,
+                                ty: f.s.types.unit(),
+                                default: None,
+                                default_file: None,
+                                default_val: None,
+                                bound: None,
+                                bound_args: Box::new([]),
+                                binder: None,
+                                variadic: None,
+                                from: SmallVec::new(),
+                                value_match: Some(vm),
+                            });
+                            continue;
+                        }
+                    }
                     let (kind, name) = match tree.kind(name_node) {
                         K::Binder => (ParamKind::Const, tree.child(name_node, 0)),
                         K::BakeBinder => (ParamKind::Bake, tree.child(name_node, 0)),
@@ -1109,6 +1176,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         binder,
                         variadic,
                         from: SmallVec::new(),
+                        value_match: None,
                     });
                     if is_ident_fn {
                         ident_parts.push(IdentPart::Int { param: index as u16 });
@@ -1133,6 +1201,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         binder: None,
                         variadic: None,
                         from: SmallVec::new(),
+                        value_match: None,
                     });
                 }
                 _ => {}
@@ -1267,8 +1336,9 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     } else {
         DropAttr::None
     };
+    let has_value_match = params.iter().any(|p| p.value_match.is_some());
     let has_generic_params = params.iter().any(|p| {
-        matches!(p.kind, ParamKind::Const | ParamKind::Bake)
+        (matches!(p.kind, ParamKind::Const | ParamKind::Bake) && p.value_match.is_none())
             || matches!(p.variadic, Some(Variadic::Inferred { .. } | Variadic::Fixed { count: None, .. }))
             || p.bound.is_some()
             || p.binder.is_some()
@@ -1284,6 +1354,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let has_code_params = params.iter().any(|p| is_code_ty(p.ty));
     let returns_code = result.is_some_and(is_code_ty);
     let is_plain = !has_generic_params
+        && !has_value_match
         && !has_code_params
         && !returns_code
         && mode_binders.is_empty()
@@ -4674,6 +4745,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             binder: p.binder,
             variadic,
             from: p.from.clone(),
+            value_match: p.value_match.clone(),
         });
     }
     let result = match g.result {
@@ -4714,7 +4786,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         fact_join: g.fact_join.clone(),
         drop_attr: g.drop_attr.clone(),
         has_generic_params: false,
-        is_plain: !g.has_code_params && !g.returns_code,
+        is_plain: !g.has_code_params && !g.returns_code && !g.params.iter().any(|p| p.value_match.is_some()),
         has_code_params: g.has_code_params,
         returns_code: g.returns_code,
         nested_binders: g.nested_binders.clone(),

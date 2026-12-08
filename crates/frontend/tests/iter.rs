@@ -128,7 +128,7 @@ main :: fn() -> i64 {
     // 4. `arr.enumerate()` yields `(FixedArray(usize, 1), i64)`.
     enumSum: i64 = 0
     for (c, v) in arr.enumerate() {
-        enumSum = enumSum + c[0].wrapTo(i64) * 100 + v
+        enumSum = enumSum + c[0].to(i64, .wrap) * 100 + v
     }
 
     // 5. `arr.rev()` iterates in reverse order: 41, 31, 21, 11.
@@ -216,8 +216,8 @@ main :: fn() -> i64 {
     // 4. Unified N-D `.enumerate()` yields `(FixedArray(usize, 2), i64)`!
     weighted: i64 = 0
     for (c, v) in res.enumerate() {
-        r := c[0].wrapTo(i64)
-        col := c[1].wrapTo(i64)
+        r := c[0].to(i64, .wrap)
+        col := c[1].to(i64, .wrap)
         weighted = weighted + (r * 10 + col) * v
     }
 
@@ -587,7 +587,7 @@ main :: fn(mismatch: i64) -> i64 {
     }
     sum: i64 = 0
     for (c, v) in t.enumerate() {
-        coord := c[0].wrapTo(i64) + c[1].wrapTo(i64) + c[2].wrapTo(i64)
+        coord := c[0].to(i64, .wrap) + c[1].to(i64, .wrap) + c[2].to(i64, .wrap)
         sum = sum + coord + v
     }
 
@@ -660,7 +660,7 @@ main :: fn() -> i64 {
     f := Fill(i64, 2).{ dims = [2, 3], val = 7 }
     fillSum: i64 = 0
     for (c, v) in f.enumerate() {
-        fillSum = fillSum + c[0].wrapTo(i64) + c[1].wrapTo(i64) + v
+        fillSum = fillSum + c[0].to(i64, .wrap) + c[1].to(i64, .wrap) + v
     }
 
     // FixedArray of @pinned Worker: zero-copy `for`, `for inout`, and `.indices()`!
@@ -731,13 +731,13 @@ main :: fn(factor: i64) -> i64 {
 
     // 2. 1D IndexedIterator `.skip`, `.take`, `.stepBy`, `.chain`, `.product()`, `.count()`
     s2 := arr.skip(1).take(3).stepBy(2).sum()            // [20, 40] -> 60
-    s3 := arr.take(2).chain(b).count().wrapTo(i64)       // 4
+    s3 := arr.take(2).chain(b).count().to(i64, .wrap)       // 4
     s4 := b.product()                                    // 6
 
     // 3. `.filter`, `.filterMap`, `.takeWhile`, `.skipWhile`, `.fold` with Swift shorthand closures
     s5 := arr.filter { $0 > 20 }.map { $0 + 1 }.fold(0i64) { $0 + $1 }  // 31 + 41 + 51 = 123
     s6 := arr.filterMap { if $0 >= 30 { Option(i64).some($0 / 10) } else { .none } }.sum() // 3 + 4 + 5 = 12
-    s7 := arr.takeWhile { $0 < 35 }.count().wrapTo(i64)  // 3
+    s7 := arr.takeWhile { $0 < 35 }.count().to(i64, .wrap)  // 3
     s8 := arr.skipWhile { $0 < 35 }.sum()                // 40 + 50 = 90
 
     // 4. `.any`, `.all`, `.find`, `.min`, `.max`, `.forEach` with mutable capture!
@@ -753,12 +753,12 @@ main :: fn(factor: i64) -> i64 {
     r1 := (1i64..=10i64).filter { $0 % 2 == 0 }.map { $0 * 3 }.sum()    // (2+4+6+8+10)*3 = 90
     r2 := (1i64..10i64).skip(2).take(4).stepBy(2).sum()                 // [3, 5] -> 8
     r3 := (1i64..4i64).chain(10i64..13i64).zip(0i64..6i64).map { |(a, b)| a + b }.sum() // (1+2+3+10+11+12) + (0+1+2+3+4+5) = 39 + 15 = 54
-    r4 := (10i64..13i64).enumerate().fold(0i64) { |acc, pair| acc + pair.0.wrapTo(i64) + pair.1 } // (0+10)+(1+11)+(2+12) = 36
+    r4 := (10i64..13i64).enumerate().fold(0i64) { |acc, pair| acc + pair.0.to(i64, .wrap) + pair.1 } // (0+10)+(1+11)+(2+12) = 36
 
     // 6. Rank-2 Matrix `.map { $0 * $0 }.sum()` & `.count()` (stays 2D IndexedIterator!)
     m := Mat2x2.{ data = [1, 2, 3, 4] }
     mSq := m.map { $0 * $0 }.sum()                       // 1 + 4 + 9 + 16 = 30
-    mCnt := m.count().wrapTo(i64)                        // 4
+    mCnt := m.count().to(i64, .wrap)                        // 4
 
     if !has30 || !allPos {
         return -1

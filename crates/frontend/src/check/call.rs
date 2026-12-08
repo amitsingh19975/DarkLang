@@ -140,9 +140,9 @@ impl<'a> Checker<'a> {
         {
             return v;
         }
-        // a generic, variadic, or spread/splice call is solved as an overload set of one
+        // a generic, variadic, value-matched, or spread/splice call is solved as an overload set of one
         let has_spread = t.nodes(n).skip(1).any(|a| matches!(t.kind(a), K::Spread | K::ArgSplice));
-        if h.has_generic_params || h.has_variadic() || has_spread {
+        if h.has_generic_params || h.has_variadic() || has_spread || h.params.iter().any(|p| p.value_match.is_some()) {
             return self.overloaded_call(n, &[f]);
         }
         // every argument's value first: a wait comes before any report, so a resume reports nothing twice
@@ -543,10 +543,12 @@ impl<'a> Checker<'a> {
         let s = self.s;
         let receiver = match self.value(base) {
             Ok(Val::Typed(t)) => Some(t),
-            Ok(v @ (Val::DeferredCall(_) | Val::Char(_))) => match self.settle(base, v) {
-                Ok(t) => Some(t),
-                Err(v) => return v,
-            },
+            Ok(v @ (Val::DeferredCall(_) | Val::Char(_) | Val::Int(_) | Val::BigInt(_) | Val::Real(_))) => {
+                match self.settle(base, v) {
+                    Ok(t) => Some(t),
+                    Err(v) => return v,
+                }
+            }
             Ok(_) => None,
             Err(v) => return v,
         };

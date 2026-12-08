@@ -120,9 +120,9 @@ simdMinLanes :: fn($V: type) -> usize = V.Info.lanes
 /// `Simd(u16, simdLanes(V))`, `Simd(bool, simdLanes(V))`.
 simdLanes :: fn($V: type) -> SimdLanes {
     #if ScalableSimd(V) {
-        return .scalable(simdMinLanes(V).wrapTo(u30))
+        return .scalable(simdMinLanes(V).to(u30, .wrap))
     } else {
-        return .fixed(simdMinLanes(V).wrapTo(u30))
+        return .fixed(simdMinLanes(V).to(u30, .wrap))
     }
 }
 
@@ -628,72 +628,6 @@ extend $V where SimdType(V) {
             return #ir(!From = Self, !Dst = To) {
                 %r = vector.bitcast %self : From to Dst
                 scf.yield %r : Dst
-            }
-        }
-    }
-
-    /// Lane-wise numeric conversion to SIMD vector type `To` with matching lane shape
-    /// (zero/sign-extends or truncates integers, converts between integers and floats, widens/narrows floats).
-    @inline(.always)
-    castTo :: fn(self, $To: type) -> To where SimdType(To) && simdMinLanes(Self) == simdMinLanes(To) && ScalableSimd(Self) == ScalableSimd(To) {
-        #if Self == To {
-            return self
-        } else #if Integer(Self) && Integer(To) {
-            #if To.Info.bits > Self.Info.bits {
-                #if Self.Info.flags.signed {
-                    return #ir(!F = Self, !D = To) {
-                        %r_sext = arith.extsi %self : F to D
-                        scf.yield %r_sext : D
-                    }
-                } else {
-                    return #ir(!F = Self, !D = To) {
-                        %r_zext = arith.extui %self : F to D
-                        scf.yield %r_zext : D
-                    }
-                }
-            } else #if To.Info.bits < Self.Info.bits {
-                return #ir(!F = Self, !D = To) {
-                    %r_trunc = arith.trunci %self : F to D
-                    scf.yield %r_trunc : D
-                }
-            } else {
-                return self.bitCast(To)
-            }
-        } else #if Integer(Self) && Floating(To) {
-            #if Self.Info.flags.signed {
-                return #ir(!F = Self, !D = To) {
-                    %r_sitofp = arith.sitofp %self : F to D
-                    scf.yield %r_sitofp : D
-                }
-            } else {
-                return #ir(!F = Self, !D = To) {
-                    %r_uitofp = arith.uitofp %self : F to D
-                    scf.yield %r_uitofp : D
-                }
-            }
-        } else #if Floating(Self) && Integer(To) {
-            #if To.Info.flags.signed {
-                return #ir(!F = Self, !D = To) {
-                    %r_fptosi = arith.fptosi %self : F to D
-                    scf.yield %r_fptosi : D
-                }
-            } else {
-                return #ir(!F = Self, !D = To) {
-                    %r_fptoui = arith.fptoui %self : F to D
-                    scf.yield %r_fptoui : D
-                }
-            }
-        } else {
-            #if simdBits(To) > simdBits(Self) {
-                return #ir(!F = Self, !D = To) {
-                    %r_extf = arith.extf %self : F to D
-                    scf.yield %r_extf : D
-                }
-            } else {
-                return #ir(!F = Self, !D = To) {
-                    %r_truncf = arith.truncf %self : F to D
-                    scf.yield %r_truncf : D
-                }
             }
         }
     }

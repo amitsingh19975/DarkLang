@@ -73,18 +73,18 @@ extend UserId: From(i32) {
 }
 
 extend i64: From(UserId) {
-    from :: fn(value: move UserId) -> i64 = value.raw.into(i64)
+    from :: fn(value: move UserId) -> i64 = value.raw.to(i64)
 }
 
 acceptId :: fn(id: UserId) -> i32 = id.raw
 
 main :: fn() -> i64 {
     a: UserId = 10i32.into()
-    b := 20i32.into(UserId)
+    b := 20i32.to(UserId)
     c := acceptId(5i32.into())
     same: UserId = a.into()
-    same2 := b.into(UserId)
-    return same.into(i64) + same2.into(i64) + c.into(i64) + 7i32.into(i64)
+    same2 := b.to(UserId)
+    return same.to(i64) + same2.to(i64) + c.to(i64) + 7i32.to(i64)
 }
 ",
         &[],
@@ -102,7 +102,7 @@ extend Token {
 }
 
 main :: fn() -> Token {
-    return 7i32.into(Token)
+    return 7i32.to(Token)
 }
 ",
     );
@@ -116,13 +116,13 @@ fn lossless_int_float_and_simd_widening_run() {
     a: u8 = 200u8
     b: i16 = a.into()
     c: i64 = b.into()
-    d := (-12i8).into(i32).into(i64)
+    d := (-12i8).to(i32).to(i64)
     f1: f32 = 1.5f
     f2: f64 = f1.into()
     f3: f64 = 10i16.into()
     v1: i16x4 = i16x4.splat(3i16)
     v2: i32x4 = v1.into()
-    v3 := v2.into(i64x4)
+    v3 := v2.to(i64x4)
     lane0 := v3.get(0)
     ok := f2 == 1.5 && f3 == 10.0 && lane0 == 3i64
     return if ok { c + d } else { -1i64 }
@@ -151,7 +151,7 @@ main :: fn() -> i32 {
     p: PosTiny = unsafe { PosTiny.newUnchecked(42u32) }
     nzu8: NonZero(u8) = p.into()
     wide: u32 = nzu8.into()
-    ok := b == 200u8 && f.into(f32) == 200.0f && n8 == -5i8 && nz64.get() == -5i64
+    ok := b == 200u8 && f.to(f32) == 200.0f && n8 == -5i8 && nz64.get() == -5i64
     return if ok { wide.to(i32) } else { -1i32 }
 }
 ",
@@ -208,7 +208,7 @@ main :: fn() -> i32 {
     byte: u8 = s.into()
     fromU16: usize = 1000u16.into()
     ok := wideU == 99u128 && wideI == 99i128 && fromU16 == 1000
-    return if ok { byte.into(i32) } else { -1i32 }
+    return if ok { byte.to(i32) } else { -1i32 }
 }
 ",
         &[],
@@ -231,17 +231,17 @@ extend $T: TryFrom(Wrap(T)) {
 Percent :: u32 within 0..=100
 
 main :: fn() -> i32 {
-    r1 := 200i32.tryInto(u8)
-    r2 := 300i32.tryInto(u8)
+    r1 := 200i32.to(u8, .try)
+    r2 := 300i32.to(u8, .try)
     r3: Result(Percent, RangeError) = 50i32.tryInto()
-    r4 := 150i32.tryInto(Percent)
-    r5 := 0u32.tryInto(NonZero(u32))
-    r6 := 7u32.tryInto(NonZero(u32))
-    r7 := (10usize).tryInto(u64)
-    // Infallible Into also works via .tryInto() with `never` error!
-    r8 := 12i32.tryInto(i64)
+    r4 := 150i32.to(Percent, .try)
+    r5 := 0u32.to(NonZero(u32), .try)
+    r6 := 7u32.to(NonZero(u32), .try)
+    r7 := (10usize).to(u64, .try)
+    // Infallible Into also works via `.to(U, .try)` with `never` error!
+    r8 := 12i32.to(i64, .try)
     w := Wrap(i32).{ inner = 42i32 }
-    r9 := w.tryInto(i32)
+    r9 := w.to(i32, .try)
     ok1 := match r1 { .ok(v) => v == 200u8, .err(_) => false }
     ok2 := match r2 { .ok(_) => false, .err(_) => true }
     ok3 := match r3 { .ok(v) => v.get() == 50u32, .err(_) => false }
@@ -273,7 +273,7 @@ main :: fn(x: NegOnly) -> Result(u8, RangeError) = x.tryInto()
 fn generic_fn_bounded_by_into_works() {
     let got = run(
         "addAsI64 :: fn(a: $A, b: $B) -> i64 where Into(A, i64) && Into(B, i64) {
-    return a.into(i64) + b.into(i64)
+    return a.to(i64) + b.to(i64)
 }
 
 main :: fn() -> i64 {
@@ -323,12 +323,12 @@ main :: fn() -> i32 {
     idx256: u256 = idx.into()
     big: i256 = (1i256 << 200i256)
     // 2^200 overflows i128, but fits in u256
-    r_ovf := big.tryInto(i128)
-    r_fit := big.tryInto(u256)
+    r_ovf := big.to(i128, .try)
+    r_fit := big.to(u256, .try)
     neg_big: i256 = -1i256
-    r_neg := neg_big.tryInto(u256)
-    r_back := s257.tryInto(i32)
-    r_nz := nz1024.tryInto(i32)
+    r_neg := neg_big.to(u256, .try)
+    r_back := s257.to(i32, .try)
+    r_nz := nz1024.to(i32, .try)
     ok1 := match r_ovf { .ok(_) => false, .err(_) => true }
     ok2 := match r_fit { .ok(v) => v == (1u256 << 200u256), .err(_) => false }
     ok3 := match r_neg { .ok(_) => false, .err(_) => true }
@@ -416,9 +416,9 @@ main :: fn() -> i32 {
     e3: TryFrom(i32, i64).Error = RangeError.{}
     _ = e3
 
-    t_err := TextTag.{ raw = -5i32 }.tryInto(i32)
+    t_err := TextTag.{ raw = -5i32 }.to(i32, .try)
     t_pos := match t_err { .ok(_) => 0i32, .err(p) => p.pos }
-    w_ok := Wrap(i32).{ inner = 10i32 }.tryInto(i32)
+    w_ok := Wrap(i32).{ inner = 10i32 }.to(i32, .try)
     w_val := match w_ok { .ok(v) => v, .err(_) => 0i32 }
 
     // Parameterized `Combine(A, B).Output` in generic return signature
@@ -473,4 +473,129 @@ bad :: fn(x: Dual.Item) { _ = x }
         report.contains("E263") && report.contains("Trait(Dual, ...).Item"),
         "expected ambiguity diagnostic suggesting trait qualification:\n{report}"
     );
+}
+
+#[test]
+fn comptime_value_and_tag_parameter_dispatch() {
+    let got = run(
+        "dispatch :: fn(a: i32, 3) -> i32 = a * 3
+dispatch :: fn(a: i32, -1) -> i32 = -a
+dispatch :: fn(a: i32, \"hello\") -> str = \"hello\"
+dispatch :: fn(a: i32, true) -> i64 = a.to(i64) + 100i64
+dispatch :: fn(a: i32, 'z') -> u8 = 9u8
+dispatch :: fn(a: i32, .double) -> i32 = a * 2
+dispatch :: fn(a: i32, .label) -> str = \"ok\"
+
+// Specificity: literal overload beats general overload for compile-time literal, runtime var hits general.
+special :: fn(0) -> i32 = 99
+special :: fn(n: i32) -> i32 = n + 1
+
+// Comptime evaluation with value-matched overloads
+CT_VAL :: dispatch(4, 3)
+
+main :: fn(dyn_n: i32) -> i64 {
+    r1: i32 = dispatch(5, 3)            // 15
+    r2: i32 = dispatch(5, -1)           // -5
+    r3: str = dispatch(5, \"hello\")      // len 5
+    r4: i64 = dispatch(7, true)         // 107
+    r5: u8  = dispatch(5, 'z')          // 9
+    r6: i32 = dispatch(6, .double)      // 12
+    r7: str = dispatch(6, .label)       // len 2
+    s0 := special(0)                    // 99
+    sd := special(dyn_n)                // dyn_n + 1 = 11
+    if r3 != \"hello\" || r7 != \"ok\" { return -1 }
+    return (r1 + r2 + r6 + s0 + sd + CT_VAL).to(i64) + r4 + r5.to(i64)
+}
+",
+        &[Value::Int(10)],
+    );
+    // 15 - 5 + 12 + 99 + 11 + 12 + 107 + 9 = 260
+    assert_eq!(got, Ok(Value::Int(260)));
+
+    // Unknown tag is rejected at compile time.
+    let bad = check_report(
+        "open :: fn(x: i32, .read) -> i32 = x
+open :: fn(x: i32, .write) -> str = \"w\"
+main :: fn() -> i32 = open(1, .bogus)
+",
+    );
+    assert!(!bad.is_empty(), "expected unknown tag `.bogus` to fail overload resolution");
+}
+
+#[test]
+fn unified_to_numeric_float_bool_char_simd_and_modes() {
+    let got = run(
+        "Small :: u8 within 1..=10
+
+main :: fn() -> i64 {
+    // Int <-> Int modes
+    w := 300i32.to(u8, .wrap)                 // 44
+    c1 := 300i32.to(u8, .clamp)               // 255
+    c2 := (-10i32).to(u8, .clamp)             // 0
+    c3 := 99i32.to(Small, .clamp).get()       // 10
+
+    // Int <-> Float & Float <-> Float
+    f64v := 42i32.to(f64)
+    f32v := 2.25.to(f32)
+    back := f32v.to(f64)
+    if f64v != 42.0 || back != 2.25 { return -1 }
+
+    // Float -> Int (checked default, clamp including NaN/Inf, try)
+    i1 := 3.9.to(i32)                         // 3
+    i2 := (-3.9).to(i32)                      // -3
+    nan := 0.0 / 0.0
+    inf := 1.0 / 0.0
+    fc1 := 300.5.to(u8, .clamp)               // 255
+    fc2 := (-12.5).to(u8, .clamp)             // 0
+    fc3 := nan.to(u8, .clamp)                 // 0
+    fc4 := inf.to(u8, .clamp)                 // 255
+    fc5 := (-inf).to(i8, .clamp)              // -128
+    fc6 := 99.5.to(Small, .clamp).get()       // 10
+    ft1 := match (3.7).to(i32, .try) { .ok(v) => v, .err(_) => -999 }
+    ft2 := match (1.0e30).to(i32, .try) { .ok(_) => -999, .err(_) => 1 }
+    ft3 := match nan.to(i32, .try) { .ok(_) => -999, .err(_) => 1 }
+
+    // bool -> Int, char <-> Int
+    b1 := true.to(u8) + false.to(u8)          // 1
+    ch1 := 'A'.to(u32)                        // 65
+    ch2 := 'A'.to(u8)                         // 65
+    chOk := match 65u32.to(char, .try) { .ok(c) => c == 'A', .err(_) => false }
+    chBad := match 0xD800u32.to(char, .try) { .ok(_) => false, .err(_) => true }
+
+    // SIMD lane-wise .to(...)
+    vi := i32x4.fromArray([1, 2, 3, 4])
+    vf := vi.to(f32x4)
+    vback := vf.to(i32x4)
+    vsum := vback.reduceAdd()                 // 10
+    vwrap := u32x4.splat(300u32).to(u8x4, .wrap).get(0) // 44
+
+    if !chOk || !chBad || ch1 != 65u32 || ch2 != 65u8 || i1 != 3 || i2 != -3 { return -2 }
+    if w != 44u8 || c1 != 255u8 || c2 != 0u8 || c3 != 10u8 { return -3 }
+    if fc1 != 255u8 || fc2 != 0u8 || fc3 != 0u8 || fc4 != 255u8 || fc5 != -128i8 || fc6 != 10u8 { return -4 }
+    if ft1 != 3 || ft2 != 1 || ft3 != 1 || b1 != 1u8 || vsum != 10 || vwrap != 44u8 { return -5 }
+    return 42
+}
+",
+        &[],
+    );
+    assert_eq!(got, Ok(Value::Int(42)));
+}
+
+#[test]
+fn unified_to_debug_safety_traps_on_overflow_and_nan() {
+    // Narrowing integer overflow traps in default `.to(u8)` (use `.to(u8, .wrap)` or `.to(u8, .clamp)`).
+    let r1 = run("main :: fn(x: i32) -> u8 = x.to(u8)\n", &[Value::Int(300)]);
+    assert!(r1.is_err(), "expected 300i32.to(u8) to trap in debug/test safety checks, got {r1:?}");
+
+    // Negative signed -> unsigned traps in default `.to(u8)`.
+    let r2 = run("main :: fn(x: i32) -> u8 = x.to(u8)\n", &[Value::Int(-1)]);
+    assert!(r2.is_err(), "expected (-1i32).to(u8) to trap in debug/test safety checks, got {r2:?}");
+
+    // NaN -> integer traps in default `.to(i32)`.
+    let r3 = run("main :: fn(x: f64) -> i32 = (x / x).to(i32)\n", &[Value::Float(0.0)]);
+    assert!(r3.is_err(), "expected NaN.to(i32) to trap in debug/test safety checks, got {r3:?}");
+
+    // Out-of-range float -> u8 traps in default `.to(u8)`.
+    let r4 = run("main :: fn(x: f64) -> u8 = x.to(u8)\n", &[Value::Float(300.0)]);
+    assert!(r4.is_err(), "expected 300.0.to(u8) to trap in debug/test safety checks, got {r4:?}");
 }

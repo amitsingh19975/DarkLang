@@ -489,6 +489,18 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Quietly folds a compile-time constant expression without recording diagnostics.
+    pub(super) fn fold_const_quiet(&mut self, n: NodeId) -> Result<Option<crate::comptime::value::CtValue>, Visit> {
+        let env = self.env();
+        let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+        folder.generic = true;
+        match folder.fold(&env, n) {
+            Ok(v) => Ok(Some(v)),
+            Err(Stop::Wait(k)) => Err(Visit::Wait(k)),
+            Err(_) => Ok(None),
+        }
+    }
+
     /// Whether this body's bounds say `pred(t)`: a parameter's (`a: some Integer`, `$T: Integer`), its `where`, its extension's `where`.
     pub(super) fn has_fact(&mut self, pred: EntityId, t: TypeId) -> Result<bool, Visit> {
         if self.walk.facts.is_none() {

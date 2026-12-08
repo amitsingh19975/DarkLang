@@ -49,7 +49,7 @@ mix64 :: fn(x: u64) -> u64 {
 @inline
 hashKey :: fn(key: in $K) -> u64 {
     #if Integer(K) {
-        return mix64(key.wrapTo(u64))
+        return mix64(key.to(u64, .wrap))
     } else #if K == str {
         bytes := key.asBytes()
         n := bytes.len()
@@ -131,7 +131,7 @@ hashKey :: fn(key: in $K) -> u64 {
 /// Extracts the 7-bit SwissTable tag (`0x00..=0x7F`) from the top bits of [`hash`].
 @private(file)
 @inline(.always)
-h2Tag :: fn(hash: u64) -> u8 = (hash >>% 57).wrapTo(u8) & 127u8
+h2Tag :: fn(hash: u64) -> u8 = (hash >>% 57).to(u8, .wrap) & 127u8
 
 /// SIMD group match: returns a 16-bit mask of lanes in `ctrl[pos..pos+16]` equal to [`tag`].
 @private(file)
@@ -139,7 +139,7 @@ h2Tag :: fn(hash: u64) -> u8 = (hash >>% 57).wrapTo(u8) & 127u8
 @inline(.always)
 matchTag :: fn(ctrl: []u8, pos: usize, tag: u8) -> u32 {
     grp := unsafe { u8x16.loadUnchecked(ctrl, pos) }
-    return (grp .== u8x16.splat(tag)).toBitmask().wrapTo(u32)
+    return (grp .== u8x16.splat(tag)).toBitmask().to(u32, .wrap)
 }
 
 /// Lightweight 128-bit SIMD empty-slot check: returns `true` iff any lane in `ctrl[pos..pos+16]` is `CTRL_EMPTY`.
@@ -157,7 +157,7 @@ hasEmpty :: fn(ctrl: []u8, pos: usize) -> bool {
 @inline(.always)
 matchEmptyOrDeleted :: fn(ctrl: []u8, pos: usize) -> u32 {
     grp := unsafe { u8x16.loadUnchecked(ctrl, pos) }.bitCast(i8x16)
-    return (grp .< i8x16.splat(0i8)).toBitmask().wrapTo(u32)
+    return (grp .< i8x16.splat(0i8)).toBitmask().to(u32, .wrap)
 }
 
 /// Returns the maximum alignment needed for the single contiguous SwissTable backing buffer.

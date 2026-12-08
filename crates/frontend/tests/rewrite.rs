@@ -536,7 +536,7 @@ revCount :: fn(xs: Slice(i64)) -> usize {
 main :: fn() -> i64 {
     a := [10i64, 20, 30, 40]
     s: Slice(i64) = a
-    return revSum(s) + revCount(s).wrapTo(i64)
+    return revSum(s) + revCount(s).to(i64, .wrap)
 }
 "#;
     let mut prog = lower_roots(src, &["main", "revSum", "revCount"], BuildMode::Release).expect("lower");

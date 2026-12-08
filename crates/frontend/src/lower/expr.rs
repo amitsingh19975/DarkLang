@@ -2169,6 +2169,9 @@ impl<'a> FnCx<'a> {
                     }
                     // `$n: usize` / `$e: E` / `$$n: usize`: fold the compile-time value argument into `const_binders`.
                     Arg::Const { node, ty } => {
+                        if p.value_match.is_some() {
+                            continue;
+                        }
                         let mut resolved_ty = self.resolve_dep_pattern(f, h, &ext, *ty, &binders);
                         if let Some(x) = self.s.entities.get(f).owner
                             && !ext.is_empty()
