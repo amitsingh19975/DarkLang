@@ -661,9 +661,14 @@ fn emit_record(
                 continue;
             };
             let mut fname = if is_valid_ident(&f.name) {
-                sanitize_ident(&f.name)
+                let stripped = f.name.trim_start_matches('_');
+                if !stripped.is_empty() && is_valid_ident(stripped) {
+                    sanitize_ident(stripped)
+                } else {
+                    format!("field{idx}")
+                }
             } else {
-                format!("_field{idx}")
+                format!("field{idx}")
             };
             while !seen_fields.insert(fname.clone()) {
                 fname.push('_');
@@ -672,7 +677,7 @@ fn emit_record(
         }
         if fields_out.is_empty() {
             if r.size > 0 {
-                let _ = writeln!(out, "@repr(c)\n{dname} :: struct {{ __raw: FixedArray(u8, {}) }}", r.size);
+                let _ = writeln!(out, "@repr(c)\n{dname} :: struct {{ raw: FixedArray(u8, {}) }}", r.size);
             } else {
                 let _ = writeln!(out, "{dname} :: struct.opaque");
             }
@@ -698,9 +703,14 @@ fn emit_record(
                 break;
             };
             let mut fname = if is_valid_ident(&f.name) {
-                sanitize_ident(&f.name)
+                let stripped = f.name.trim_start_matches('_');
+                if !stripped.is_empty() && is_valid_ident(stripped) {
+                    sanitize_ident(stripped)
+                } else {
+                    format!("field{idx}")
+                }
             } else {
-                format!("_field{idx}")
+                format!("field{idx}")
             };
             while !seen_fields.insert(fname.clone()) {
                 fname.push('_');

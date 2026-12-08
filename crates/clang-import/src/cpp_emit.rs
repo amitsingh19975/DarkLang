@@ -519,11 +519,15 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
     out.push_str("// Auto-generated C++ bindings from Clang AST (`use @cpp(...)`)\n");
     out.push_str("use std.core.base\n");
     out.push_str("mem :: use std.core.mem\n");
+    out.push_str("use std.core.assert.{ assert }\n");
+    out.push_str("use std.core.index.{ Index }\n");
+    out.push_str("use std.core.iter.{ Shaped }\n");
     out.push_str("use std.core.option.{ Option }\n");
     out.push_str("use std.core.result.{ Result }\n");
     out.push_str("use std.core.ptr.{ Ptr }\n");
     out.push_str("use std.core.slice.{ Slice }\n");
     out.push_str("use std.core.str.{ str }\n");
+    out.push_str("use std.core.view.{ View }\n");
     out.push_str("use std.core.array.{ FixedArray }\n");
     out.push_str("use std.core.syntax.{ Code, TokenStream }\n\n");
 
@@ -624,9 +628,22 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
         }
     }
 
-    // 4. Build C++ trampoline TU (compiled in-process to cached LLVM bitcode `.bc`)
+    // Compute a deterministic per-import symbol prefix so multiple `use @cpp(...)`
+    // declarations in the same program never collide on trampoline symbol names.
+    let mut mod_hasher = DefaultHasher::new();
+    spec.headers.hash(&mut mod_hasher);
+    spec.inline_header.hash(&mut mod_hasher);
+    spec.include_dirs.hash(&mut mod_hasher);
+    spec.defines.hash(&mut mod_hasher);
+    spec.library.hash(&mut mod_hasher);
+    spec.std.hash(&mut mod_hasher);
+    spec.instantiations.hash(&mut mod_hasher);
+    spec.catch_exceptions.hash(&mut mod_hasher);
+    let sym_pfx = format!("__dark_cpp_{:012x}", mod_hasher.finish() & 0xffff_ffff_ffff);
+
+    // 4. Build C++ trampoline TU (compiled to cached LLVM bitcode `.bc`)
     let mut wrap_cpp = String::new();
-    wrap_cpp.push_str("#include <cstdint>\n#include <cstdio>\n#include <cstdlib>\n#include <exception>\n#include <new>\n");
+    wrap_cpp.push_str("#include <cstddef>\n#include <cstdint>\n#include <cstdio>\n#include <cstdlib>\n#include <exception>\n#include <new>\n");
     if spec.catch_exceptions {
         wrap_cpp.push_str("#include <string>\n");
     }
@@ -641,11 +658,13 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
     let mut fn_and_ext_decls = String::new();
 
     if spec.catch_exceptions {
-        wrap_cpp.push_str(
-            "__attribute__((visibility(\"default\"))) const char *__dark_cpp_last_error() noexcept { return __dark_cpp_err_buf.c_str(); }\n",
+        let _ = writeln!(
+            wrap_cpp,
+            "__attribute__((visibility(\"default\"))) const char *{sym_pfx}_last_error() noexcept {{ return __dark_cpp_err_buf.c_str(); }}"
         );
-        extern_decls.push_str(
-            "@unsafe\n@extern(__cpp_wrap_lib, name = \"__dark_cpp_last_error\", cc = .c)\n__dark_cpp_last_error :: fn() -> Ptr(i8)\n",
+        let _ = writeln!(
+            extern_decls,
+            "@unsafe\n@extern(__cpp_wrap_lib, name = \"{sym_pfx}_last_error\", cc = .c)\n__dark_cpp_last_error :: fn() -> Ptr(i8)"
         );
     }
 
@@ -665,14 +684,17 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
         }
 
         let mut ext_body = String::new();
+        let mut extra_trait_impls = String::new();
         let mut seen_ctor_sigs: HashSet<String> = HashSet::new();
+        let mut str_ctor: Option<CppStrCtorInfo> = None;
 
         if !r.is_abstract {
             for ctor in &r.constructors {
-                emit_cpp_ctor(
+                if let Some(info) = emit_cpp_ctor(
                     ctor,
                     dname,
                     cpp_ty,
+                    &sym_pfx,
                     spec,
                     &maps,
                     &mut wrap_cpp,
@@ -680,12 +702,15 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
                     &mut extern_decls,
                     &mut ext_body,
                     &mut seen_ctor_sigs,
-                );
+                ) && str_ctor.is_none()
+                {
+                    str_ctor = Some(info);
+                }
             }
         }
 
         if r.has_destructor {
-            let del_sym = format!("__dark_cpp_del_{wrap_count}");
+            let del_sym = format!("{sym_pfx}_del_{wrap_count}");
             wrap_count += 1;
             let _ = writeln!(
                 wrap_cpp,
@@ -696,7 +721,7 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
                 "@unsafe\n@extern(__cpp_wrap_lib, name = \"{del_sym}\", cc = .c)\n{del_sym} :: fn(self_ptr: Ptr({dname}))"
             );
 
-            let dtor_sym = format!("__dark_cpp_dtor_{wrap_count}");
+            let dtor_sym = format!("{sym_pfx}_dtor_{wrap_count}");
             wrap_count += 1;
             let _ = writeln!(
                 wrap_cpp,
@@ -724,16 +749,29 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
                 ext_body,
                 "    @inline\n    destroy :: fn(slot: Ptr({dname})) {{ unsafe {{ {dtor_sym}(slot) }} }}"
             );
+
+            // Automatic RAII `@drop` for any C++ class with a non-trivial public destructor
+            // (e.g., `std::vector`, `std::string`, custom RAII handles). Stack-allocated values
+            // constructed via `create(...)` / `fromStr(...)` run `~T()` automatically on scope exit,
+            // while raw `Ptr(T)` values from `new(...)` remain untouched (manual `delete()`).
+            if r.has_non_trivial_destructor {
+                let _ = writeln!(
+                    ext_body,
+                    "    @drop\n    @inline\n    drop :: fn(move self) {{ unsafe {{ {dtor_sym}(Ptr.of(self)) }} }}"
+                );
+            }
         }
 
         let mut ordered_methods: Vec<&CCppMethod> = r.methods.iter().collect();
         ordered_methods.sort_by_key(|m| if m.is_const { 1u8 } else { 0u8 });
         let mut seen_methods: HashSet<String> = HashSet::new();
+        let mut existing_method_names: HashSet<String> = HashSet::new();
         for m in ordered_methods {
-            emit_cpp_method(
+            if let Some(mname) = emit_cpp_method(
                 m,
                 dname,
                 cpp_ty,
+                &sym_pfx,
                 spec,
                 &maps,
                 &mut wrap_cpp,
@@ -741,14 +779,33 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
                 &mut extern_decls,
                 &mut ext_body,
                 &mut seen_methods,
-            );
+            ) {
+                existing_method_names.insert(mname);
+            }
         }
+
+        emit_cpp_container_traits(
+            r,
+            dname,
+            cpp_ty,
+            &sym_pfx,
+            spec,
+            &maps,
+            str_ctor.as_ref(),
+            &existing_method_names,
+            &mut wrap_cpp,
+            &mut wrap_count,
+            &mut extern_decls,
+            &mut ext_body,
+            &mut extra_trait_impls,
+        );
 
         if !ext_body.is_empty() {
             let _ = writeln!(fn_and_ext_decls, "extend {dname} {{");
             fn_and_ext_decls.push_str(&ext_body);
             fn_and_ext_decls.push_str("}\n");
         }
+        fn_and_ext_decls.push_str(&extra_trait_impls);
     }
 
     // 4b. Free C++ functions (preserving overloads via Dark's native function overloading!)
@@ -764,6 +821,7 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
         emit_cpp_free_fn(
             f,
             &dname,
+            &sym_pfx,
             spec,
             &maps,
             &mut wrap_cpp,
@@ -886,9 +944,14 @@ fn emit_cpp_record(
                 continue;
             };
             let mut fname = if is_valid_ident(&f.name) {
-                sanitize_ident(&f.name)
+                let stripped = f.name.trim_start_matches('_');
+                if !stripped.is_empty() && is_valid_ident(stripped) {
+                    sanitize_ident(stripped)
+                } else {
+                    format!("field{idx}")
+                }
             } else {
-                format!("_field{idx}")
+                format!("field{idx}")
             };
             while !seen.insert(fname.clone()) {
                 fname.push('_');
@@ -923,9 +986,14 @@ fn emit_cpp_record(
                 break;
             };
             let mut fname = if is_valid_ident(&f.name) {
-                sanitize_ident(&f.name)
+                let stripped = f.name.trim_start_matches('_');
+                if !stripped.is_empty() && is_valid_ident(stripped) {
+                    sanitize_ident(stripped)
+                } else {
+                    format!("field{idx}")
+                }
             } else {
-                format!("_field{idx}")
+                format!("field{idx}")
             };
             while !seen.insert(fname.clone()) {
                 fname.push('_');
@@ -939,7 +1007,7 @@ fn emit_cpp_record(
                 out.push_str("@repr(c)\n");
             }
             if fields_out.is_empty() {
-                let _ = writeln!(out, "{dname} :: struct {{ __empty: u8 }}");
+                let _ = writeln!(out, "{dname} :: struct {{ empty: u8 }}");
             } else {
                 let _ = writeln!(out, "{dname} :: struct {{");
                 for line in fields_out {
@@ -956,7 +1024,7 @@ fn emit_cpp_record(
 
 fn emit_opaque_sized_struct(out: &mut String, dname: &str, size: u64, align: u64) {
     if size == 0 {
-        let _ = writeln!(out, "@repr(c)\n{dname} :: struct {{ __empty: u8 }}");
+        let _ = writeln!(out, "@repr(c)\n{dname} :: struct {{ empty: u8 }}");
         return;
     }
     let raw_field = if align >= 8 && size % 8 == 0 {
@@ -968,7 +1036,14 @@ fn emit_opaque_sized_struct(out: &mut String, dname: &str, size: u64, align: u64
     } else {
         format!("FixedArray(u8, {size})")
     };
-    let _ = writeln!(out, "@repr(c)\n{dname} :: struct {{ __raw: {raw_field} }}");
+    let _ = writeln!(out, "@repr(c)\n{dname} :: struct {{ raw: {raw_field} }}");
+}
+
+struct CppStrCtorInfo {
+    init_sym: String,
+    is_nothrow: bool,
+    ptr_is_i8: bool,
+    len_is_u64: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -976,6 +1051,7 @@ fn emit_cpp_ctor(
     ctor: &CCppCtor,
     dname: &str,
     cpp_ty: &str,
+    sym_pfx: &str,
     spec: &CImportSpec,
     maps: &CppNameMaps<'_>,
     wrap_cpp: &mut String,
@@ -983,23 +1059,21 @@ fn emit_cpp_ctor(
     extern_decls: &mut String,
     ext_body: &mut String,
     seen_ctor_sigs: &mut HashSet<String>,
-) {
+) -> Option<CppStrCtorInfo> {
     if ctor.variadic {
-        return;
+        return None;
     }
     let mut plans = Vec::with_capacity(ctor.params.len());
     let mut used = HashSet::new();
     used.insert("slot".to_owned());
     used.insert("ret_val".to_owned());
     for (idx, p) in ctor.params.iter().enumerate() {
-        let Some(plan) = plan_param(maps, p, idx, &mut used) else {
-            return;
-        };
+        let plan = plan_param(maps, p, idx, &mut used)?;
         plans.push(plan);
     }
     let sig_key = plans.iter().map(|p| p.dedupe_ty.as_str()).collect::<Vec<_>>().join(",");
     if !seen_ctor_sigs.insert(sig_key) {
-        return;
+        return None;
     }
 
     let cpp_params: Vec<String> = plans
@@ -1016,10 +1090,11 @@ fn emit_cpp_ctor(
     let init_label = format!("{cpp_ty}::init");
     let new_safe = is_safe_item(spec, &["new", &format!("{dname}.new")]);
     let init_safe = is_safe_item(spec, &["init", &format!("{dname}.init")]);
+    let create_safe = is_safe_item(spec, &["create", &format!("{dname}.create")]);
 
     // `new(...)` (heap `new T(...)` can always throw `std::bad_alloc` even if ctor is `noexcept`,
     // unless the user did not enable `exceptions = true` — in `exceptions = true` mode, guard if `!ctor.is_nothrow`).
-    let new_sym = format!("__dark_cpp_new_{}", *wrap_count);
+    let new_sym = format!("{sym_pfx}_new_{}", *wrap_count);
     *wrap_count += 1;
     if spec.catch_exceptions && !ctor.is_nothrow {
         let mut new_cpp_params = cpp_params.clone();
@@ -1081,17 +1156,19 @@ fn emit_cpp_ctor(
         );
     }
 
-    // `init(slot: Ptr(Class), ...)` (placement-new)
-    let init_sym = format!("__dark_cpp_init_{}", *wrap_count);
+    // `init(slot: Ptr(Class), ...)` (placement-new) + `create(...)` (stack-allocated RAII value)
+    let init_sym = format!("{sym_pfx}_init_{}", *wrap_count);
     *wrap_count += 1;
     let mut init_cpp_params = vec!["void *__slot".to_owned()];
     init_cpp_params.extend(cpp_params);
     let mut init_ext_params = vec![format!("slot: Ptr({dname})")];
     init_ext_params.extend(ext_params);
     let mut init_dark_params = vec![format!("slot: Ptr({dname})")];
-    init_dark_params.extend(dark_params);
+    init_dark_params.extend(dark_params.iter().cloned());
     let mut init_call_args = vec!["slot"];
-    init_call_args.extend(call_args);
+    init_call_args.extend(call_args.iter().copied());
+    let mut create_call_args = vec!["Ptr.of(ret_val)"];
+    create_call_args.extend(call_args.iter().copied());
 
     if spec.catch_exceptions && !ctor.is_nothrow {
         let body = wrap_cpp_exc_body(
@@ -1119,6 +1196,15 @@ fn emit_cpp_ctor(
             init_dark_params.join(", "),
             init_call_args.join(", ")
         );
+        if !create_safe {
+            ext_body.push_str("    @unsafe\n");
+        }
+        let _ = writeln!(
+            ext_body,
+            "    @inline\n    create :: fn({}) -> Result({dname}, str) {{\n        ret_val := unsafe {{ mem.zeroed({dname}) }}\n        if unsafe {{ {init_sym}({}) }} {{ return .ok(ret_val) }}\n        mem.forget(move ret_val)\n        return .err(unsafe {{ fromCStr(__dark_cpp_last_error()) }})\n    }}",
+            dark_params.join(", "),
+            create_call_args.join(", ")
+        );
     } else {
         let body = wrap_cpp_exc_body(
             &init_label,
@@ -1145,7 +1231,31 @@ fn emit_cpp_ctor(
             init_dark_params.join(", "),
             init_call_args.join(", ")
         );
+        if !create_safe {
+            ext_body.push_str("    @unsafe\n");
+        }
+        let _ = writeln!(
+            ext_body,
+            "    @inline\n    create :: fn({}) -> {dname} {{\n        ret_val := unsafe {{ mem.zeroed({dname}) }}\n        unsafe {{ {init_sym}({}) }}\n        return ret_val\n    }}",
+            dark_params.join(", "),
+            create_call_args.join(", ")
+        );
     }
+
+    // Detect `(const char*, size_t)` constructor (e.g., `std::string`, `std::string_view`)
+    // so string containers can synthesize ergonomic `fromStr(s: str)`.
+    if plans.len() == 2
+        && matches!(plans[0].extern_ty.as_str(), "Ptr(i8)" | "Ptr(u8)")
+        && matches!(plans[1].extern_ty.as_str(), "u64" | "usize")
+    {
+        return Some(CppStrCtorInfo {
+            init_sym,
+            is_nothrow: ctor.is_nothrow,
+            ptr_is_i8: plans[0].extern_ty == "Ptr(i8)",
+            len_is_u64: plans[1].extern_ty == "u64",
+        });
+    }
+    None
 }
 
 /// Shared emitter for both C++ methods (indented inside `extend`) and C++ free functions (top-level).
@@ -1319,7 +1429,7 @@ fn emit_trampoline_pair(
             );
             let _ = writeln!(
                 dark_out,
-                "{unsafe_attr}{indent}@inline\n{indent}{dark_fn_name} :: fn({}) -> {dark_ret_ty} {{\n{i2}ret_val := mem.zeroInit({dark_ret_ty})\n{i2}unsafe {{ {sym}({}) }}\n{i2}return ret_val\n{indent}}}",
+                "{unsafe_attr}{indent}@inline\n{indent}{dark_fn_name} :: fn({}) -> {dark_ret_ty} {{\n{i2}ret_val := unsafe {{ mem.zeroed({dark_ret_ty}) }}\n{i2}unsafe {{ {sym}({}) }}\n{i2}return ret_val\n{indent}}}",
                 dark_params.join(", "),
                 call_args.join(", ")
             );
@@ -1346,7 +1456,7 @@ fn emit_trampoline_pair(
             );
             let _ = writeln!(
                 dark_out,
-                "{unsafe_attr}{indent}@inline\n{indent}{dark_fn_name} :: fn({}) -> Result({dark_ret_ty}, str) {{\n{i2}ret_val := mem.zeroInit({dark_ret_ty})\n{i2}if unsafe {{ {sym}({}) }} {{ return .ok(ret_val) }}\n{i2}return .err(unsafe {{ fromCStr(__dark_cpp_last_error()) }})\n{indent}}}",
+                "{unsafe_attr}{indent}@inline\n{indent}{dark_fn_name} :: fn({}) -> Result({dark_ret_ty}, str) {{\n{i2}ret_val := unsafe {{ mem.zeroed({dark_ret_ty}) }}\n{i2}if unsafe {{ {sym}({}) }} {{ return .ok(ret_val) }}\n{i2}mem.forget(move ret_val)\n{i2}return .err(unsafe {{ fromCStr(__dark_cpp_last_error()) }})\n{indent}}}",
                 dark_params.join(", "),
                 call_args.join(", ")
             );
@@ -1359,6 +1469,7 @@ fn emit_cpp_method(
     m: &CCppMethod,
     dname: &str,
     cpp_ty: &str,
+    sym_pfx: &str,
     spec: &CImportSpec,
     maps: &CppNameMaps<'_>,
     wrap_cpp: &mut String,
@@ -1366,25 +1477,21 @@ fn emit_cpp_method(
     extern_decls: &mut String,
     ext_body: &mut String,
     seen_methods: &mut HashSet<String>,
-) {
+) -> Option<String> {
     if m.variadic || !is_valid_ident(&m.name) {
-        return;
+        return None;
     }
     let mname = sanitize_ident(&m.name);
-    if matches!(mname.as_str(), "new" | "init" | "delete" | "destroy") {
-        return;
+    if matches!(mname.as_str(), "new" | "init" | "create" | "delete" | "destroy" | "drop") {
+        return None;
     }
-    let Some(ret_plan) = plan_ret(maps, &m.ret) else {
-        return;
-    };
+    let ret_plan = plan_ret(maps, &m.ret)?;
     let mut plans = Vec::with_capacity(m.params.len());
     let mut used = HashSet::new();
     used.insert("self".to_owned());
     used.insert("ret_val".to_owned());
     for (idx, p) in m.params.iter().enumerate() {
-        let Some(plan) = plan_param(maps, p, idx, &mut used) else {
-            return;
-        };
+        let plan = plan_param(maps, p, idx, &mut used)?;
         plans.push(plan);
     }
     let sig_key = format!(
@@ -1394,10 +1501,10 @@ fn emit_cpp_method(
         plans.iter().map(|p| p.dedupe_ty.as_str()).collect::<Vec<_>>().join(",")
     );
     if !seen_methods.insert(sig_key) {
-        return;
+        return None;
     }
 
-    let sym = format!("__dark_cpp_m_{}", *wrap_count);
+    let sym = format!("{sym_pfx}_m_{}", *wrap_count);
     *wrap_count += 1;
 
     let mut cpp_params = Vec::new();
@@ -1455,12 +1562,217 @@ fn emit_cpp_method(
         extern_decls,
         ext_body,
     );
+    Some(mname)
+}
+
+/// Swift-style automatic synthesis for contiguous C++ containers (`std::vector`, `std::string`,
+/// `std::array`, `std::span`, `std::string_view`, or any user C++ class exposing 0-arg `data() -> T*`
+/// and `size() -> Int`):
+/// - `len()`, `isEmpty()`, zero-copy `asSlice()` (plus `asStr()` & `fromStr()` for `i8`/`u8` buffers)
+/// - `extend ClassName: Index` (`v[i]` and `v[i] = x` when non-const `data()` exists)
+/// - `extend ClassName: Shaped` (automatically unlocks native `for x in v` via `std.core.iter`!)
+/// - `extend ClassName: View(Slice(Elem))` (and `View(str)` for char/byte string containers)
+#[allow(clippy::too_many_arguments)]
+fn emit_cpp_container_traits(
+    r: &CRecord,
+    dname: &str,
+    cpp_ty: &str,
+    sym_pfx: &str,
+    spec: &CImportSpec,
+    maps: &CppNameMaps<'_>,
+    str_ctor: Option<&CppStrCtorInfo>,
+    existing_methods: &HashSet<String>,
+    wrap_cpp: &mut String,
+    wrap_count: &mut usize,
+    extern_decls: &mut String,
+    ext_body: &mut String,
+    extra_trait_impls: &mut String,
+) {
+    // 1. Detect 0-arg `size() -> Int`
+    let has_size = r.methods.iter().any(|m| {
+        !m.is_static
+            && m.name == "size"
+            && m.params.is_empty()
+            && !m.variadic
+            && matches!(m.ret, CType::Int { .. })
+    });
+    if !has_size {
+        return;
+    }
+
+    // 2. Detect 0-arg `data() -> T*` (non-void element type)
+    let mut elem_ty: Option<String> = None;
+    let mut has_mut_data = false;
+    let mut has_nonconst_data_method = false;
+    let mut has_const_data = false;
+    for m in &r.methods {
+        if m.is_static || m.name != "data" || !m.params.is_empty() || m.variadic {
+            continue;
+        }
+        let CType::Ptr { is_const: ptr_is_const, pointee } = &m.ret else {
+            continue;
+        };
+        if matches!(pointee.as_ref(), CType::Void) {
+            continue;
+        }
+        let Some(dt) = maps.dark_field_type(pointee) else {
+            continue;
+        };
+        if elem_ty.is_none() {
+            elem_ty = Some(dt);
+        }
+        if !*ptr_is_const {
+            has_mut_data = true;
+            if !m.is_const {
+                has_nonconst_data_method = true;
+            }
+        }
+        if m.is_const {
+            has_const_data = true;
+        }
+    }
+    let Some(elem_ty) = elem_ty else {
+        return;
+    };
+    if !has_mut_data && !has_const_data {
+        return;
+    }
+
+    // 3. Emit tiny `noexcept` bitcode trampolines (100% inlined by LLVM LTO)
+    let size_sym = format!("{sym_pfx}_csize_{}", *wrap_count);
+    *wrap_count += 1;
+    let _ = writeln!(
+        wrap_cpp,
+        "__attribute__((visibility(\"default\"))) std::size_t {size_sym}(const void *__self) noexcept {{ return static_cast<std::size_t>(static_cast<const {cpp_ty} *>(__self)->size()); }}"
+    );
+    let _ = writeln!(
+        extern_decls,
+        "@unsafe\n@extern(__cpp_wrap_lib, name = \"{size_sym}\", cc = .c)\n{size_sym} :: fn(self_ptr: Ptr({dname})) -> usize"
+    );
+
+    let data_sym = format!("{sym_pfx}_cdata_{}", *wrap_count);
+    *wrap_count += 1;
+    if has_nonconst_data_method {
+        let _ = writeln!(
+            wrap_cpp,
+            "__attribute__((visibility(\"default\"))) void *{data_sym}(void *__self) noexcept {{ return const_cast<void *>(static_cast<const void *>(static_cast<{cpp_ty} *>(__self)->data())); }}"
+        );
+    } else {
+        let _ = writeln!(
+            wrap_cpp,
+            "__attribute__((visibility(\"default\"))) void *{data_sym}(const void *__self) noexcept {{ return const_cast<void *>(static_cast<const void *>(static_cast<const {cpp_ty} *>(__self)->data())); }}"
+        );
+    }
+    let _ = writeln!(
+        extern_decls,
+        "@unsafe\n@extern(__cpp_wrap_lib, name = \"{data_sym}\", cc = .c)\n{data_sym} :: fn(self_ptr: Ptr({dname})) -> Ptr({elem_ty})"
+    );
+
+    // 4. Synthesize safe, idiomatic container methods inside `extend {dname}`
+    if !existing_methods.contains("len") {
+        let _ = writeln!(
+            ext_body,
+            "    @inline\n    len :: fn(in self) -> usize = unsafe {{ {size_sym}(Ptr.of(self)) }}"
+        );
+    }
+    if !existing_methods.contains("isEmpty") {
+        let _ = writeln!(
+            ext_body,
+            "    @inline\n    isEmpty :: fn(in self) -> bool = unsafe {{ {size_sym}(Ptr.of(self)) }} == 0usize"
+        );
+    }
+    let emitted_as_slice = !existing_methods.contains("asSlice");
+    if emitted_as_slice {
+        let _ = writeln!(
+            ext_body,
+            "    @inline\n    asSlice :: fn(in self) -> Slice({elem_ty}) {{\n        n := unsafe {{ {size_sym}(Ptr.of(self)) }}\n        if n == 0usize {{ return Slice({elem_ty}).empty() }}\n        return unsafe {{ Slice({elem_ty}).fromRaw({data_sym}(Ptr.of(self)), n) }}\n    }}"
+        );
+    }
+
+    let is_byte_str = matches!(elem_ty.as_str(), "i8" | "u8");
+    let emitted_as_str = is_byte_str && !existing_methods.contains("asStr");
+    if emitted_as_str {
+        let cast_suffix = if elem_ty == "i8" { ".cast(u8)" } else { "" };
+        let _ = writeln!(
+            ext_body,
+            "    @inline\n    asStr :: fn(in self) -> str {{\n        n := unsafe {{ {size_sym}(Ptr.of(self)) }}\n        if n == 0usize {{ return \"\" }}\n        return unsafe {{ str.fromBytesUnchecked(Slice(u8).fromRaw({data_sym}(Ptr.of(self)){cast_suffix}, n)) }}\n    }}"
+        );
+    }
+
+    if is_byte_str
+        && !existing_methods.contains("fromStr")
+        && let Some(sc) = str_ctor
+    {
+        let from_str_safe = is_safe_item(spec, &["fromStr", &format!("{dname}.fromStr")]);
+        if !from_str_safe {
+            ext_body.push_str("    @unsafe\n");
+        }
+        let ptr_expr = if sc.ptr_is_i8 {
+            "s.asBytes().asPtr().cast(i8)"
+        } else {
+            "s.asBytes().asPtr()"
+        };
+        let len_expr = if sc.len_is_u64 { "s.len().to(u64)" } else { "s.len()" };
+        if spec.catch_exceptions && !sc.is_nothrow {
+            let _ = writeln!(
+                ext_body,
+                "    @inline\n    fromStr :: fn(s: str) -> Result({dname}, str) {{\n        ret_val := unsafe {{ mem.zeroed({dname}) }}\n        if unsafe {{ {}(Ptr.of(ret_val), {ptr_expr}, {len_expr}) }} {{ return .ok(ret_val) }}\n        mem.forget(move ret_val)\n        return .err(unsafe {{ fromCStr(__dark_cpp_last_error()) }})\n    }}",
+                sc.init_sym
+            );
+        } else {
+            let _ = writeln!(
+                ext_body,
+                "    @inline\n    fromStr :: fn(s: str) -> {dname} {{\n        ret_val := unsafe {{ mem.zeroed({dname}) }}\n        unsafe {{ {}(Ptr.of(ret_val), {ptr_expr}, {len_expr}) }}\n        return ret_val\n    }}",
+                sc.init_sym
+            );
+        }
+    }
+
+    // 5. Trait conformances: `Index`, `Shaped` (unlocks `for x in v`), `View(Slice(Elem))`, `View(str)`
+    if has_mut_data {
+        let _ = writeln!(
+            extra_trait_impls,
+            "extend {dname}: Index {{\n    @inline\n    index :: fn($m self, i: usize) -> m {elem_ty} where m != .move {{\n        assert(i < unsafe {{ {size_sym}(Ptr.of(self)) }}, \"C++ container index out of bounds\")\n        return unsafe {{ {data_sym}(Ptr.of(self)).add(i).* }}\n    }}\n}}"
+        );
+    } else {
+        let _ = writeln!(
+            extra_trait_impls,
+            "extend {dname}: Index {{\n    @inline\n    index :: fn(in self, i: usize) -> in {elem_ty} {{\n        assert(i < unsafe {{ {size_sym}(Ptr.of(self)) }}, \"C++ container index out of bounds\")\n        return unsafe {{ {data_sym}(Ptr.of(self)).add(i).* }}\n    }}\n}}"
+        );
+    }
+
+    let _ = writeln!(
+        extra_trait_impls,
+        "extend {dname}: Shaped {{\n    Rank :: 1\n    @inline(.always)\n    shape :: fn(in self) -> FixedArray(usize, 1) = [unsafe {{ {size_sym}(Ptr.of(self)) }}]\n}}"
+    );
+
+    if emitted_as_slice {
+        if has_mut_data {
+            let _ = writeln!(
+                extra_trait_impls,
+                "extend {dname}: View(Slice({elem_ty})) {{\n    @inline(.always)\n    asView :: fn($m self) -> Slice({elem_ty}) where m != .move = self.asSlice()\n}}"
+            );
+        } else {
+            let _ = writeln!(
+                extra_trait_impls,
+                "extend {dname}: View(Slice({elem_ty})) {{\n    @inline(.always)\n    asView :: fn(in self) -> Slice({elem_ty}) = self.asSlice()\n}}"
+            );
+        }
+    }
+
+    if emitted_as_str {
+        let _ = writeln!(
+            extra_trait_impls,
+            "extend {dname}: View(str) {{\n    @inline(.always)\n    asView :: fn(in self) -> str = self.asStr()\n}}"
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn emit_cpp_free_fn(
     f: &CFunction,
     dname: &str,
+    sym_pfx: &str,
     spec: &CImportSpec,
     maps: &CppNameMaps<'_>,
     wrap_cpp: &mut String,
@@ -1518,7 +1830,7 @@ fn emit_cpp_free_fn(
         }
     }
 
-    let sym = format!("__dark_cpp_fn_{}", *wrap_count);
+    let sym = format!("{sym_pfx}_fn_{}", *wrap_count);
     *wrap_count += 1;
 
     let cpp_callee = if f.cpp_name.is_empty() { f.name.as_str() } else { f.cpp_name.as_str() };

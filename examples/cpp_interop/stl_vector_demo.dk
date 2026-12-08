@@ -1,13 +1,18 @@
-//! Real C++20 STL (`<vector>`, `<string>`) & custom C++ class example using `use @cpp(...)`.
+//! Real C++20 STL (`<vector>`, `<string>`) example using `use @cpp(...)`.
 //!
 //! Zero hand-written FFI bindings: Dark instantiates `std::vector<int>` and `std::string`
-//! through Clang's C++ AST, compiles cached `extern "C"` trampolines with `clang++`, and runs
-//! directly on Dark's native LLVM JIT!
+//! through Clang's C++ AST, synthesizes RAII `@drop`, `Index` (`v[i] = x`), `Shaped` (`for x in v`),
+//! and zero-copy `asSlice()` / `asStr()` / `View` traits, compiles `.bc` bitcode trampolines
+//! for LLVM LTO inlining, and runs directly on Dark's native LLVM JIT or AOT compiler!
 //!
 //! Run:
 //!   cargo run --bin dark -- examples/cpp_interop/stl_vector_demo.dk --run main
 
 use std.core.base
+use std.core.index
+use std.core.iter
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
 
 c :: use @c("stdio.h")
 stl :: use @cpp(
@@ -19,29 +24,49 @@ stl :: use @cpp(
     ],
 )
 
+/// Pure Dark helper taking a native `Slice(i32)` — accepts `std::vector<int>` directly via `View`!
+sumSlice :: fn(xs: Slice(i32)) -> i64 {
+    acc := 0i64
+    for x in xs {
+        acc += x.to(i64)
+    }
+    return acc
+}
+
+/// Pure Dark helper taking a native `str` — accepts `std::string` directly via `View(str)`!
+strLen :: fn(s: str) -> i64 = s.len().to(i64)
+
 main :: fn() -> i64 {
-    return unsafe {
-        c.puts(c.cstr("[dark + C++20 STL] Using std::vector<int> and std::string directly from Dark...\0"))
+    unsafe {
+        c.puts(c.cstr("[dark + C++20 STL] RAII std::vector<int> and std::string directly in Dark...\0"))
+    }
 
-        // 1. Real C++ `std::vector<int>`
-        v := stl.IntVec.new()
-        defer v.delete()
-
+    // 1. Stack-allocated C++ `std::vector<int>` — automatic `@drop` calls `~std::vector<int>()`!
+    v := unsafe { stl.IntVec.create() }
+    unsafe {
         v.push_back(10)
         v.push_back(20)
         v.push_back(30)
-        v.at(1).* = 25 // mutate via `int& std::vector<int>::at(size_t)` -> `Ptr(i32)`
-
-        vec_sum := (v.at(0).* + v.at(1).* + v.at(2).*).to(i64) // 10 + 25 + 30 = 65
-
-        // 2. Real C++ `std::string` constructed directly from a Dark `str`'s `(ptr, len)` — no NUL needed!
-        msg := "Hello from C++20 std::string!"
-        s := stl.CppString.new(msg.asBytes().asPtr().cast(i8), msg.len().to(u64))
-        defer s.delete()
-        c.puts(s.c_str())
-        str_len := s.size().to(i64) // 29
-
-        // 65 + 29 = 94
-        vec_sum + str_len
     }
+    // Safe bounds-checked mutable indexing via synthesized `Index`
+    v[1] = 25
+
+    // Native `for x in v` via synthesized `Shaped + Index`
+    vec_sum := 0i64
+    for x in v {
+        vec_sum += x.to(i64) // 10 + 25 + 30 = 65
+    }
+    // Zero-copy implicit `View(Slice(i32))` coercion into a pure Dark function
+    if sumSlice(v) != vec_sum { return -1 }
+
+    // 2. Stack-allocated C++ `std::string` via `fromStr` — automatic `@drop` calls `~std::string()`!
+    s := unsafe { stl.CppString.fromStr("Hello from C++20 std::string!") }
+    unsafe { c.puts(s.c_str()) }
+
+    // Zero-copy `s.asStr()` and implicit `View(str)` coercion into a pure Dark function
+    if s.asStr() != "Hello from C++20 std::string!" { return -2 }
+    str_len := strLen(s) // 29
+
+    // 65 + 29 = 94 (both `s` and `v` automatically run their C++ destructors on return!)
+    return vec_sum + str_len
 }

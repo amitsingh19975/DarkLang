@@ -404,6 +404,7 @@ struct Extractor {
         bool IsPolymorphic = false;
         bool HasPublicFieldsOnly = true;
         bool HasDestructor = false;
+        bool HasNonTrivialDestructor = false;
         bool IsAbstract = false;
         bool IsCppClass = false;
 
@@ -421,6 +422,7 @@ struct Extractor {
             }
             const CXXDestructorDecl *Dtor = CXX->getDestructor();
             HasDestructor = !Dtor || (!Dtor->isDeleted() && Dtor->getAccess() == AS_public);
+            HasNonTrivialDestructor = CXX->hasNonTrivialDestructor();
             IsCppClass = !IsTriviallyCopyable || !IsStandardLayout || IsPolymorphic || !HasPublicFieldsOnly
                          || !CXX->methods().empty();
         }
@@ -440,6 +442,7 @@ struct Extractor {
                 J.attribute("is_polymorphic", IsPolymorphic);
                 J.attribute("has_public_fields_only", HasPublicFieldsOnly);
                 J.attribute("has_destructor", HasDestructor);
+                J.attribute("has_non_trivial_destructor", HasNonTrivialDestructor);
                 J.attribute("is_abstract", IsAbstract);
             }
 

@@ -419,3 +419,149 @@ main :: fn() -> i64 {
         Value::Int(445)
     );
 }
+
+#[test]
+fn cpp_import_raii_drop_index_for_loop_and_zero_copy_views_end_to_end() {
+    let src = r#"
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.core.index
+use std.core.iter
+
+stl :: use @cpp(
+    "<vector>",
+    "<string>",
+    "<string_view>",
+    header = "
+        class DropCounter {
+            int *target_;
+            int delta_;
+        public:
+            DropCounter(int *target, int delta) noexcept : target_(target), delta_(delta) {}
+            ~DropCounter() noexcept {
+                if (target_) *target_ += delta_;
+            }
+            int ping() const noexcept { return 1; }
+        };
+    ",
+    instantiate = [
+        "IntVec = std::vector<int>",
+        "CppString = std::string",
+        "CppStringView = std::string_view",
+    ],
+)
+
+exc :: use @cpp(
+    "<stdexcept>",
+    header = "
+        class ThrowingRaii {
+            int *dtors_;
+        public:
+            ThrowingRaii(int *dtors, bool fail) : dtors_(dtors) {
+                if (fail) throw std::runtime_error(\"ctor failed\");
+            }
+            ~ThrowingRaii() noexcept {
+                if (dtors_) (*dtors_) += 1;
+            }
+        };
+    ",
+    exceptions = true,
+)
+
+sumSlice :: fn(xs: Slice(i32)) -> i64 {
+    acc := 0i64
+    for x in xs {
+        acc += x.to(i64)
+    }
+    return acc
+}
+
+strLen :: fn(s: str) -> i64 = s.len().to(i64)
+
+main :: fn() -> i64 {
+    // 1. Automatic `@drop` invokes C++ `~DropCounter()` at last use / scope exit!
+    drops := 0i32
+    {
+        guard := unsafe { stl.DropCounter.create(Ptr.of(drops), 55) }
+        if drops != 0 { return -1 }
+        if unsafe { guard.ping() } != 1 { return -100 }
+    }
+    if drops != 55 { return -2 }
+
+    // 2. Stack-allocated `std::vector<int>` with automatic `@drop`, `Index` (`v[i] = x`),
+    //    `Shaped` (`for x in v`), zero-copy `asSlice()`, and implicit `View(Slice(i32))`!
+    vec_score := 0i64
+    {
+        v := unsafe { stl.IntVec.create() }
+        // Empty container guards against `data() == nullptr`
+        if !v.isEmpty() || v.len() != 0 || v.asSlice().len() != 0 { return -3 }
+
+        unsafe {
+            v.push_back(10)
+            v.push_back(20)
+            v.push_back(12)
+        }
+        // Safe mutable subscripting via synthesized `Index`
+        v[1] = 25
+        if v.len() != 3 || v.isEmpty() { return -4 }
+
+        // Native `for x in v` via synthesized `Shaped + Index`
+        for_sum := 0i64
+        for x in v {
+            for_sum += x.to(i64)
+        }
+        // Zero-copy `asSlice()` + implicit `View(Slice(i32))` coercion
+        slice_sum := sumSlice(v.asSlice())
+        view_sum := sumSlice(v)
+        if for_sum != 47 || slice_sum != 47 || view_sum != 47 { return -5 }
+        vec_score = for_sum // 47
+        // `~std::vector<int>()` runs automatically here!
+    }
+
+    // 3. Stack-allocated `std::string` (`fromStr`, `asStr`, `View(str)`, empty guard, `@drop`)
+    str_score := 0i64
+    {
+        empty_s := unsafe { stl.CppString.create() }
+        if empty_s.asStr() != "" || !empty_s.isEmpty() { return -6 }
+
+        s := unsafe { stl.CppString.fromStr("Hello C++ RAII!") }
+        if s.len() != 15 || s.asStr() != "Hello C++ RAII!" { return -7 }
+        // Implicit `View(str)` coercion directly to a Dark `str` parameter!
+        if strLen(s) != 15 { return -8 }
+        str_score = strLen(s) // 15
+        // `~std::string()` runs automatically here!
+    }
+
+    // 4. Read-only `std::string_view` (`fromStr`, `asStr`, read-only `Index`)
+    sv := unsafe { stl.CppStringView.fromStr("Dark") }
+    if sv.len() != 4 || sv.asStr() != "Dark" || sv[0] != 68i8 { return -9 }
+
+    // 5. Exception-safe `create()` calls `mem.forget` on thrown ctor so `~ThrowingRaii()`
+    //    is NOT called on uninitialized memory, while a successful ctor DOES run `~ThrowingRaii()`!
+    dtor_count := 0i32
+    {
+        match unsafe { exc.ThrowingRaii.create(Ptr.of(dtor_count), true) } {
+            .ok(_) => return -10,
+            .err(msg) => {
+                if msg != "ctor failed" { return -11 }
+            },
+        }
+    }
+    if dtor_count != 0 { return -12 }
+    {
+        match unsafe { exc.ThrowingRaii.create(Ptr.of(dtor_count), false) } {
+            .ok(_obj) => {},
+            .err(_) => return -13,
+        }
+    }
+    if dtor_count != 1 { return -14 }
+
+    // 55 + 47 + 15 + 4 + 1 = 122
+    return drops.to(i64) + vec_score + str_score + sv.len().to(i64) + dtor_count.to(i64)
+}
+"#;
+    assert_eq!(
+        run_dark(src, &[]).expect("C++ RAII @drop + container traits must run cleanly"),
+        Value::Int(122)
+    );
+}

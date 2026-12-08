@@ -190,6 +190,8 @@ pub struct CRecord {
     #[serde(default)]
     pub has_destructor: bool,
     #[serde(default)]
+    pub has_non_trivial_destructor: bool,
+    #[serde(default)]
     pub is_abstract: bool,
     pub size: u64,
     pub align: u64,
