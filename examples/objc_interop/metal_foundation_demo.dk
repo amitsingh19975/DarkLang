@@ -1,0 +1,82 @@
+//! Real macOS Foundation & Apple Metal GPU example using `use @objc(...)`.
+//!
+//! Zero hand-written bindings: Dark imports `<Foundation/Foundation.h>` and `<Metal/Metal.h>`
+//! through Clang's Objective-C AST, compiles `-fobjc-arc` LLVM bitcode (`.bc`) trampolines,
+//! synthesizes automatic ARC `@drop` (`objc_release`), `.retain()`, `NSString.fromStr` / `asStr` /
+//! `View(str)`, and links `-framework Metal -framework Foundation -lobjc` automatically on
+//! DIL VM, ORC JIT, and standalone AOT!
+//!
+//! Run (ORC JIT):
+//!   cargo run --bin dark -- examples/objc_interop/metal_foundation_demo.dk --run main
+//!
+//! Build & run standalone native binary (AOT):
+//!   cargo run --bin dark -- examples/objc_interop/metal_foundation_demo.dk -o /tmp/metal_demo && /tmp/metal_demo
+
+use std.core.base
+use std.core.str.{ str }
+
+c :: use @c("stdio.h")
+mtl :: use @objc(
+    "<Foundation/Foundation.h>",
+    "<Metal/Metal.h>",
+    framework = ["Metal", "Foundation"],
+    classes = ["MTLDevice", "MTLBuffer", "NSString", "NSMutableArray", "NSNumber"],
+)
+
+printHeader :: fn(title: str) {
+    // Pure Dark helper accepting `str` — receives `NSString` directly via `View(str)`!
+    if title.len() > 0 {
+        unsafe {
+            c.puts(c.cstr("[dark + ObjC/Metal] Foundation + Metal GPU Interop\0"))
+        }
+    }
+}
+
+main :: fn() -> i64 {
+    // 1. Foundation `NSString` + `NSMutableArray` + `NSNumber` (automatic ARC `@drop`!)
+    greeting := unsafe { mtl.NSString.fromStr("Foundation + Metal GPU Interop") }
+    printHeader(greeting) // implicit `View(str)` coercion from `NSString` -> `str`!
+
+    arr := unsafe { mtl.NSMutableArray.array() }
+    n1 := unsafe { mtl.NSNumber.numberWithInt(20) }
+    n2 := unsafe { mtl.NSNumber.numberWithInt(22) }
+    unsafe {
+        arr.addObject(n1.asId())
+        arr.addObject(n2.asId())
+    }
+    arr_sum := unsafe {
+        a := mtl.NSNumber.fromId(arr.objectAtIndex(0))
+        b := mtl.NSNumber.fromId(arr.objectAtIndex(1))
+        (a.intValue() + b.intValue()).to(i64) // 42
+    }
+
+    // 2. Apple Metal GPU: query system default GPU device & allocate a shared GPU buffer
+    gpu_score := match unsafe { mtl.MTLCreateSystemDefaultDevice() } {
+        .some(dev) => {
+            prefix := unsafe { mtl.NSString.fromStr("[dark + ObjC/Metal] GPU Device: ") }
+            gpu_name := unsafe { dev.name() }
+            banner := unsafe { prefix.stringByAppendingString(gpu_name) }
+            unsafe { c.puts(banner.UTF8String()) }
+
+            match unsafe { dev.newBufferWithLength_options(64u64, 0u64) } {
+                .some(buf) => {
+                    ptr := unsafe { buf.contents().cast(i32) }
+                    unsafe {
+                        ptr.write(30i32)
+                        ptr.add(1).write(28i32)
+                    }
+                    vals := unsafe { (ptr.read() + ptr.add(1).read()).to(i64) } // 58
+                    if unsafe { buf.length() } == 64u64 {
+                        unsafe { c.puts(c.cstr("[dark + ObjC/Metal] Allocated 64-byte MTLBuffer and verified shared GPU memory!\0")) }
+                    }
+                    vals
+                },
+                .none => 0i64,
+            }
+        },
+        .none => 0i64,
+    }
+
+    // 42 + 58 = 100 (all Foundation & Metal ARC objects release automatically via `@drop`!)
+    return arr_sum + gpu_score
+}

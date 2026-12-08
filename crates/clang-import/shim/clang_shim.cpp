@@ -4,6 +4,7 @@
 #include <clang/AST/Attr.h>
 #include <clang/AST/Decl.h>
 #include <clang/AST/DeclCXX.h>
+#include <clang/AST/DeclObjC.h>
 #include <clang/AST/DeclTemplate.h>
 #include <clang/AST/Mangle.h>
 #include <clang/AST/RecordLayout.h>
@@ -40,6 +41,7 @@ struct Extractor {
     Preprocessor &PP;
     std::unique_ptr<MangleContext> Mangle;
     bool IsCpp;
+    bool IsObjC;
 
     /// Maps canonical anonymous TagDecl* or user-aliased ClassTemplateSpecializationDecl* -> alias name.
     llvm::DenseMap<const TagDecl *, std::string> TagNames;
@@ -48,13 +50,71 @@ struct Extractor {
     unsigned AnonCounter = 0;
     std::unordered_set<std::string> EmittedRecords;
     std::unordered_set<std::string> EmittedEnums;
+    std::unordered_set<std::string> WantedObjC;
+    std::vector<std::string> WantedFrameworks;
+    std::vector<std::string> WantedHeaders;
 
     Extractor(ASTContext &C, Preprocessor &P)
         : Ctx(C),
           SM(C.getSourceManager()),
           PP(P),
           Mangle(C.createMangleContext()),
-          IsCpp(C.getLangOpts().CPlusPlus) {}
+          IsCpp(C.getLangOpts().CPlusPlus),
+          IsObjC(C.getLangOpts().ObjC) {}
+
+    void collectObjCFilters() {
+        if (!IsObjC) return;
+        for (const auto &Entry : PP.macros()) {
+            const IdentifierInfo *II = Entry.first;
+            if (!II) continue;
+            llvm::StringRef Name = II->getName();
+            if (Name.starts_with("__DARK_OBJC_WANT_")) {
+                WantedObjC.insert(Name.drop_front(strlen("__DARK_OBJC_WANT_")).str());
+            } else if (Name.starts_with("__DARK_OBJC_FW_")) {
+                WantedFrameworks.push_back("/" + Name.drop_front(strlen("__DARK_OBJC_FW_")).str() + ".framework/");
+            } else if (Name.starts_with("__DARK_OBJC_HDR_")) {
+                const MacroDirective *MD = Entry.second.getLatest();
+                if (MD && MD->getKind() == MacroDirective::MD_Define) {
+                    const MacroInfo *MI = MD->getMacroInfo();
+                    if (MI && MI->getNumTokens() == 1) {
+                        std::string S = PP.getSpelling(MI->getReplacementToken(0));
+                        if (S.size() >= 2 && S.front() == '"' && S.back() == '"') {
+                            WantedHeaders.push_back(S.substr(1, S.size() - 2));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    bool isWantedObjCSysLoc(SourceLocation Loc, const std::string &DeclName) const {
+        if (Loc.isInvalid()) return false;
+        if (!SM.isInSystemHeader(Loc)) return true;
+        if (!DeclName.empty() && WantedObjC.count(DeclName)) return true;
+        llvm::StringRef File = SM.getFilename(SM.getSpellingLoc(Loc));
+        if (File.empty()) return false;
+        for (const std::string &Hdr : WantedHeaders) {
+            if (File.ends_with(Hdr)) return true;
+        }
+        for (const std::string &Fw : WantedFrameworks) {
+            if (File.contains(Fw)) return true;
+        }
+        return false;
+    }
+
+    bool isWantedObjCContainer(SourceLocation Loc, const std::string &Name) const {
+        if (Name.empty() || llvm::StringRef(Name).starts_with("_")) return false;
+        if (Loc.isInvalid()) return false;
+        if (!SM.isInSystemHeader(Loc)) return true;
+        if (WantedObjC.count(Name)) return true;
+        if (WantedObjC.empty()) {
+            llvm::StringRef File = SM.getFilename(SM.getSpellingLoc(Loc));
+            for (const std::string &Hdr : WantedHeaders) {
+                if (File.ends_with(Hdr)) return true;
+            }
+        }
+        return false;
+    }
 
     static bool isNothrowFn(const FunctionDecl *FD) {
         if (!FD) return false;
@@ -229,6 +289,41 @@ struct Extractor {
                     J.attribute("kind", "float");
                     J.attribute("bits", static_cast<int64_t>(Bits));
                 });
+                return;
+            }
+        }
+        if (IsObjC) {
+            if (const auto *OPT = dyn_cast<ObjCObjectPointerType>(Desugared.getTypePtr())) {
+                if (OPT->isObjCClassType() || OPT->isObjCQualifiedClassType()) {
+                    J.object([&] { J.attribute("kind", "objc_class"); });
+                    return;
+                }
+                if (const ObjCInterfaceDecl *IFace = OPT->getInterfaceDecl()) {
+                    J.object([&] {
+                        J.attribute("kind", "objc_object");
+                        J.attribute("name", IFace->getNameAsString());
+                        J.attribute("is_protocol", false);
+                    });
+                    return;
+                }
+                if (OPT->getNumProtocols() > 0) {
+                    const ObjCProtocolDecl *Proto = *OPT->qual_begin();
+                    J.object([&] {
+                        J.attribute("kind", "objc_object");
+                        J.attribute("name", Proto->getNameAsString());
+                        J.attribute("is_protocol", true);
+                    });
+                    return;
+                }
+                J.object([&] { J.attribute("kind", "objc_id"); });
+                return;
+            }
+            if (isa<BlockPointerType>(Desugared.getTypePtr())) {
+                J.object([&] { J.attribute("kind", "objc_block"); });
+                return;
+            }
+            if (Desugared == Ctx.getObjCSelType().getCanonicalType()) {
+                J.object([&] { J.attribute("kind", "objc_sel"); });
                 return;
             }
         }
@@ -625,10 +720,12 @@ struct Extractor {
             } else if (const auto *RD = dyn_cast<RecordDecl>(D)) {
                 if (RD->isImplicit() || RD->getLocation().isInvalid()) continue;
                 if (IsCpp && SM.isInSystemHeader(RD->getLocation())) continue;
+                if (IsObjC && !isWantedObjCSysLoc(RD->getLocation(), RD->getNameAsString())) continue;
                 writeRecordDecl(J, RD);
             } else if (const auto *TD = dyn_cast<TypedefNameDecl>(D)) {
                 if (TD->isImplicit() || TD->getLocation().isInvalid()) continue;
                 if (IsCpp && SM.isInSystemHeader(TD->getLocation())) continue;
+                if (IsObjC && !isWantedObjCSysLoc(TD->getLocation(), TD->getNameAsString())) continue;
                 QualType U = TD->getUnderlyingType();
                 if (const auto *RT = U->getAs<RecordType>()) {
                     writeRecordDecl(J, RT->getDecl());
@@ -645,9 +742,11 @@ struct Extractor {
                 if (!isSkippedNamespace(NS)) walkEnums(J, NS);
             } else if (const auto *ED = dyn_cast<EnumDecl>(D)) {
                 if (IsCpp && SM.isInSystemHeader(ED->getLocation())) continue;
+                if (IsObjC && !isWantedObjCSysLoc(ED->getLocation(), ED->getNameAsString())) continue;
                 writeEnumDecl(J, ED);
             } else if (const auto *TD = dyn_cast<TypedefNameDecl>(D)) {
                 if (IsCpp && SM.isInSystemHeader(TD->getLocation())) continue;
+                if (IsObjC && !isWantedObjCSysLoc(TD->getLocation(), TD->getNameAsString())) continue;
                 QualType U = TD->getUnderlyingType();
                 if (const auto *ETy = U->getAs<EnumType>()) {
                     writeEnumDecl(J, ETy->getDecl());
@@ -669,6 +768,7 @@ struct Extractor {
             } else if (const auto *TD = dyn_cast<TypedefNameDecl>(D)) {
                 if (TD->isImplicit()) continue;
                 if (IsCpp && SM.isInSystemHeader(TD->getLocation())) continue;
+                if (IsObjC && !isWantedObjCSysLoc(TD->getLocation(), TD->getNameAsString())) continue;
                 std::string BaseName = TD->getNameAsString();
                 if (BaseName.empty() || llvm::StringRef(BaseName).starts_with("__")) continue;
                 std::string Ns = IsCpp ? namespacePathOf(TD) : "";
@@ -709,9 +809,11 @@ struct Extractor {
                     continue;
                 }
                 if (IsCpp && SM.isInSystemHeader(FD->getLocation())) continue;
+                if (IsObjC && !isWantedObjCSysLoc(FD->getLocation(), FD->getNameAsString())) continue;
                 const FunctionDecl *Def = nullptr;
                 bool HasBody = FD->hasBody(Def);
                 const FunctionDecl *Use = Def ? Def : FD;
+                if (IsObjC && (Use->isUnavailable() || Use->getAvailability() == AR_Unavailable)) continue;
                 std::string BaseName = Use->getNameAsString();
                 if (BaseName.empty() || llvm::StringRef(BaseName).starts_with("__builtin_")) continue;
                 std::string Ns = IsCpp ? namespacePathOf(Use) : "";
@@ -733,6 +835,9 @@ struct Extractor {
                         J.attribute("cpp_name", FullName);
                         J.attribute("is_extern_c", Use->isExternC());
                         J.attribute("is_nothrow", isNothrowFn(Use));
+                    }
+                    if (IsObjC) {
+                        J.attribute("ret_nonnull", isTypeNonNull(Use->getReturnType()));
                     }
                     J.attribute("symbol", Sym);
                     J.attribute("variadic", Use->isVariadic());
@@ -780,7 +885,7 @@ struct Extractor {
             if (Loc.isInvalid() || SM.isWrittenInBuiltinFile(Loc) || SM.isWrittenInCommandLineFile(Loc)) {
                 continue;
             }
-            if (IsCpp && SM.isInSystemHeader(Loc)) continue;
+            if ((IsCpp || IsObjC) && SM.isInSystemHeader(Loc)) continue;
             if (MI->getNumTokens() == 0) continue;
 
             J.object([&] {
@@ -813,8 +918,178 @@ struct Extractor {
         }
     }
 
+    static bool isTypeNonNull(QualType QT) {
+        if (auto NK = QT->getNullability()) {
+            return *NK == NullabilityKind::NonNull;
+        }
+        return false;
+    }
+
+    void collectObjCProtocolMethods(
+        const ObjCProtocolDecl *Proto,
+        std::vector<const ObjCMethodDecl *> &Out,
+        std::unordered_set<std::string> &SeenSel,
+        std::unordered_set<const ObjCProtocolDecl *> &Visited
+    ) {
+        if (!Proto) return;
+        const ObjCProtocolDecl *Def = Proto->getDefinition();
+        if (!Def || !Visited.insert(Def).second) return;
+        for (const ObjCMethodDecl *M : Def->methods()) {
+            if (!M) continue;
+            std::string Sel = M->getSelector().getAsString();
+            if (Sel.empty() || llvm::StringRef(Sel).starts_with("_")) continue;
+            std::string Key = std::string(M->isClassMethod() ? "+" : "-") + Sel;
+            if (M->isUnavailable() || M->getAvailability() == AR_Unavailable) {
+                SeenSel.insert(Key);
+                continue;
+            }
+            if (M->isVariadic()) continue;
+            if (SeenSel.insert(Key).second) {
+                Out.push_back(M);
+            }
+        }
+        for (const ObjCProtocolDecl *Parent : Def->protocols()) {
+            collectObjCProtocolMethods(Parent, Out, SeenSel, Visited);
+        }
+    }
+
+    void collectObjCInterfaceMethods(
+        const ObjCInterfaceDecl *IFD,
+        std::vector<const ObjCMethodDecl *> &Out,
+        std::unordered_set<std::string> &SeenSel,
+        std::unordered_set<const ObjCProtocolDecl *> &VisitedProtos
+    ) {
+        if (!IFD) return;
+        const ObjCInterfaceDecl *Def = IFD->getDefinition();
+        if (!Def) return;
+        auto addMethod = [&](const ObjCMethodDecl *M) {
+            if (!M) return;
+            std::string Sel = M->getSelector().getAsString();
+            if (Sel.empty() || llvm::StringRef(Sel).starts_with("_")) return;
+            std::string Key = std::string(M->isClassMethod() ? "+" : "-") + Sel;
+            if (M->isUnavailable() || M->getAvailability() == AR_Unavailable) {
+                // Record unavailable overrides so superclass declarations of the same selector are suppressed!
+                SeenSel.insert(Key);
+                return;
+            }
+            if (M->isVariadic()) return;
+            if (SeenSel.insert(Key).second) {
+                Out.push_back(M);
+            }
+        };
+        for (const ObjCMethodDecl *M : Def->methods()) {
+            addMethod(M);
+        }
+        for (const ObjCCategoryDecl *Cat : Def->visible_categories()) {
+            for (const ObjCMethodDecl *M : Cat->methods()) {
+                addMethod(M);
+            }
+        }
+        for (const ObjCProtocolDecl *P : Def->all_referenced_protocols()) {
+            collectObjCProtocolMethods(P, Out, SeenSel, VisitedProtos);
+        }
+        if (const ObjCInterfaceDecl *Super = Def->getSuperClass()) {
+            collectObjCInterfaceMethods(Super, Out, SeenSel, VisitedProtos);
+        }
+    }
+
+    void writeObjCMethod(llvm::json::OStream &J, const ObjCMethodDecl *M) {
+        J.object([&] {
+            J.attribute("selector", M->getSelector().getAsString());
+            J.attribute("is_class_method", M->isClassMethod());
+            J.attribute("is_instancetype", M->hasRelatedResultType());
+            J.attribute("is_property_accessor", M->isPropertyAccessor());
+            J.attribute("ret_nonnull", isTypeNonNull(M->getReturnType()));
+            J.attributeBegin("ret");
+            writeTypeBody(J, M->getReturnType().getCanonicalType(), M->getReturnType().isConstQualified());
+            J.attributeEnd();
+            J.attributeArray("params", [&] {
+                unsigned PIdx = 0;
+                for (const ParmVarDecl *PVD : M->parameters()) {
+                    J.object([&] {
+                        std::string PName = PVD->getNameAsString();
+                        if (PName.empty()) PName = "arg" + std::to_string(PIdx);
+                        J.attribute("name", PName);
+                        J.attribute("nonnull", isTypeNonNull(PVD->getType()));
+                        J.attributeBegin("type");
+                        writeTypeBody(J, PVD->getType().getCanonicalType(), PVD->getType().isConstQualified());
+                        J.attributeEnd();
+                    });
+                    ++PIdx;
+                }
+            });
+        });
+    }
+
+    void walkObjCClasses(llvm::json::OStream &J, const TranslationUnitDecl *TU) {
+        if (!IsObjC) return;
+        std::unordered_set<std::string> Emitted;
+        for (const Decl *D : TU->decls()) {
+            const auto *IFD = dyn_cast<ObjCInterfaceDecl>(D);
+            if (!IFD) continue;
+            const ObjCInterfaceDecl *Def = IFD->getDefinition();
+            if (!Def) continue;
+            std::string Name = Def->getNameAsString();
+            if (!isWantedObjCContainer(Def->getLocation(), Name)) continue;
+            if (!Emitted.insert(Name).second) continue;
+
+            std::vector<const ObjCMethodDecl *> Methods;
+            std::unordered_set<std::string> SeenSel;
+            std::unordered_set<const ObjCProtocolDecl *> VisitedProtos;
+            collectObjCInterfaceMethods(Def, Methods, SeenSel, VisitedProtos);
+
+            J.object([&] {
+                J.attribute("name", Name);
+                if (const ObjCInterfaceDecl *Super = Def->getSuperClass()) {
+                    J.attribute("superclass", Super->getNameAsString());
+                }
+                J.attributeArray("ancestors", [&] {
+                    for (const ObjCInterfaceDecl *Anc = Def->getSuperClass(); Anc; Anc = Anc->getSuperClass()) {
+                        J.value(Anc->getNameAsString());
+                    }
+                });
+                J.attribute("is_protocol", false);
+                J.attributeArray("methods", [&] {
+                    for (const ObjCMethodDecl *M : Methods) {
+                        writeObjCMethod(J, M);
+                    }
+                });
+            });
+        }
+    }
+
+    void walkObjCProtocols(llvm::json::OStream &J, const TranslationUnitDecl *TU) {
+        if (!IsObjC) return;
+        std::unordered_set<std::string> Emitted;
+        for (const Decl *D : TU->decls()) {
+            const auto *PD = dyn_cast<ObjCProtocolDecl>(D);
+            if (!PD) continue;
+            const ObjCProtocolDecl *Def = PD->getDefinition();
+            if (!Def) continue;
+            std::string Name = Def->getNameAsString();
+            if (!isWantedObjCContainer(Def->getLocation(), Name)) continue;
+            if (!Emitted.insert(Name).second) continue;
+
+            std::vector<const ObjCMethodDecl *> Methods;
+            std::unordered_set<std::string> SeenSel;
+            std::unordered_set<const ObjCProtocolDecl *> VisitedProtos;
+            collectObjCProtocolMethods(Def, Methods, SeenSel, VisitedProtos);
+
+            J.object([&] {
+                J.attribute("name", Name);
+                J.attribute("is_protocol", true);
+                J.attributeArray("methods", [&] {
+                    for (const ObjCMethodDecl *M : Methods) {
+                        writeObjCMethod(J, M);
+                    }
+                });
+            });
+        }
+    }
+
     void extractAll(llvm::json::OStream &J) {
         const TranslationUnitDecl *TU = Ctx.getTranslationUnitDecl();
+        collectObjCFilters();
         collectTypedefTagNames(TU);
 
         J.object([&] {
@@ -831,6 +1106,10 @@ struct Extractor {
                 walkFunctions(J, TU, SeenFns);
             });
             J.attributeArray("macros", [&] { writeMacros(J); });
+            if (IsObjC) {
+                J.attributeArray("objc_classes", [&] { walkObjCClasses(J, TU); });
+                J.attributeArray("objc_protocols", [&] { walkObjCProtocols(J, TU); });
+            }
         });
     }
 };

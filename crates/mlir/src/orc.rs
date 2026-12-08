@@ -1812,11 +1812,15 @@ impl OrcJit {
                 if !self.published.insert(dylib_key) {
                     continue;
                 }
-                let resolved = if std::path::Path::new(line).exists() {
+                let resolved = if let Some(fw) = line.strip_prefix("framework:") {
+                    format!("/System/Library/Frameworks/{fw}.framework/{fw}")
+                } else if std::path::Path::new(line).exists() {
                     line.to_owned()
                 } else if cfg!(target_os = "macos") {
                     if line == "c++" {
                         "/usr/lib/libc++.1.dylib".to_owned()
+                    } else if line == "objc" {
+                        "/usr/lib/libobjc.A.dylib".to_owned()
                     } else if line == "c" {
                         "/usr/lib/libSystem.B.dylib".to_owned()
                     } else {

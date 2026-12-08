@@ -642,6 +642,10 @@ void __internal_dark_check(const void* ptr, uint64_t a, uint64_t b, uint64_t c) 
         cmd.arg(arg);
     }
     for lib in &opts.link_libs {
+        if let Some(fw) = lib.strip_prefix("framework:") {
+            cmd.arg("-framework").arg(fw);
+            continue;
+        }
         let p = Path::new(lib);
         if p.exists() {
             cmd.arg(p);

@@ -35,6 +35,12 @@ pub struct Library {
 
 /// The file names to try for a library name, most likely first.
 fn candidates(name: &str) -> Vec<String> {
+    if let Some(fw) = name.strip_prefix("framework:") {
+        return vec![
+            format!("/System/Library/Frameworks/{fw}.framework/{fw}"),
+            format!("/Library/Frameworks/{fw}.framework/{fw}"),
+        ];
+    }
     if name.contains('/') || name.contains('\\') || name.contains('.') {
         return vec![name.to_owned()];
     }
@@ -64,6 +70,9 @@ fn candidates(name: &str) -> Vec<String> {
     }
     if bare == "m" && cfg!(target_os = "macos") {
         out.push("libSystem.B.dylib".to_owned());
+    }
+    if bare == "objc" && cfg!(target_os = "macos") {
+        out.push("/usr/lib/libobjc.A.dylib".to_owned());
     }
     out.push(format!("lib{bare}.{extension}"));
     out.extend(
@@ -204,6 +213,10 @@ pub fn bitcode_fallback_dylib(bc_path: &str) -> Result<String, String> {
     let sidecar = format!("{bc_path}.libs");
     if let Ok(contents) = std::fs::read_to_string(&sidecar) {
         for line in contents.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if let Some(fw) = line.strip_prefix("framework:") {
+                cmd.arg("-framework").arg(fw);
+                continue;
+            }
             let p = Path::new(line);
             if p.exists() {
                 cmd.arg(p);

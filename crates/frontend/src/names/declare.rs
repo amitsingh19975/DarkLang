@@ -666,6 +666,16 @@ impl Declarer<'_> {
                                 spec.catch_exceptions = b;
                             }
                         }
+                        "framework" | "frameworks" => {
+                            if let Some(vals) = read_strs(val_n) {
+                                spec.frameworks.extend(vals);
+                            }
+                        }
+                        "classes" | "class" | "protocols" | "protocol" => {
+                            if let Some(vals) = read_strs(val_n) {
+                                spec.objc_classes.extend(vals);
+                            }
+                        }
                         _ => {}
                     }
                 } else if let Some(vals) = read_strs(arg) {

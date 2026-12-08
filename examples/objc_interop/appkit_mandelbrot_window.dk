@@ -1,0 +1,179 @@
+//! Visual macOS AppKit GUI example using `use @objc(...)`.
+//!
+//! Renders a smooth-colored 800×600 Mandelbrot fractal in pure Dark directly into an
+//! Objective-C `NSBitmapImageRep` pixel buffer, wraps it in an `NSImage` + `NSImageView`,
+//! and presents it inside a real native macOS Cocoa `NSWindow`!
+//!
+//! Run (ORC JIT):
+//!   cargo run --bin dark -- examples/objc_interop/appkit_mandelbrot_window.dk --run main
+//!
+//! Build & run standalone native macOS executable (AOT):
+//!   cargo run --bin dark -- examples/objc_interop/appkit_mandelbrot_window.dk -o /tmp/dark_mandelbrot && /tmp/dark_mandelbrot
+
+use std.core.base
+use std.core.convert.{ From }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+
+c :: use @c("stdio.h")
+appkit :: use @objc(
+    "<Foundation/Foundation.h>",
+    "<AppKit/AppKit.h>",
+    framework = ["AppKit", "Foundation", "CoreGraphics"],
+    classes = [
+        "NSApplication",
+        "NSWindow",
+        "NSView",
+        "NSImage",
+        "NSBitmapImageRep",
+        "NSImageView",
+        "NSString",
+    ],
+)
+
+WIDTH :: 800i32
+HEIGHT :: 600i32
+MAX_ITER :: 96i32
+
+/// Smooth electric-cyan -> violet -> gold RGB palette mapped from escape iteration count `iter`.
+writePixel :: fn(buf: Ptr(u8), x: i32, y: i32, iter: i32) {
+    off := ((y.to(i64) * 800i64 + x.to(i64)) * 4i64).to(usize)
+    if iter >= MAX_ITER {
+        // Deep midnight interior of the Mandelbrot set
+        unsafe {
+            buf.add(off).write(10u8)
+            buf.add(off + 1).write(12u8)
+            buf.add(off + 2).write(26u8)
+            buf.add(off + 3).write(255u8)
+        }
+        return
+    }
+
+    // Exact integer Bernstein-polynomial smooth color gradient
+    t := iter.to(i64)
+    u := (MAX_ITER - iter).to(i64)
+    denom := 96i64 * 96i64 * 96i64 * 96i64
+    r_i := (9 * u * t * t * t * 255) / denom
+    g_i := (15 * u * u * t * t * 255) / denom
+    b_i := (9 * u * u * u * t * 255) / denom
+
+    r := if r_i > 255 { 255u8 } else { r_i.to(u8) }
+    g := if g_i > 255 { 255u8 } else { g_i.to(u8) }
+    b := if b_i > 255 { 255u8 } else { b_i.to(u8) }
+
+    unsafe {
+        buf.add(off).write(r)
+        buf.add(off + 1).write(g)
+        buf.add(off + 2).write(b)
+        buf.add(off + 3).write(255u8)
+    }
+}
+
+/// Renders an 800×600 RGBA8 Mandelbrot set into `buf`.
+renderMandelbrot :: fn(buf: Ptr(u8)) {
+    w_f := 800.0
+    h_f := 600.0
+    y := 0i32
+    while y < HEIGHT {
+        cy := -1.25 + (f64.from(y) / h_f) * 2.5
+        x := 0i32
+        while x < WIDTH {
+            cx := -2.35 + (f64.from(x) / w_f) * 3.333333
+            zx := 0.0
+            zy := 0.0
+            iter := 0i32
+            while iter < MAX_ITER {
+                zx2 := zx * zx
+                zy2 := zy * zy
+                if zx2 + zy2 > 4.0 {
+                    break
+                }
+                zy = 2.0 * zx * zy + cy
+                zx = zx2 - zy2 + cx
+                iter += 1
+            }
+            writePixel(buf, x, y, iter)
+            x += 1
+        }
+        y += 1
+    }
+}
+
+main :: fn() -> i64 {
+    unsafe {
+        c.puts(c.cstr("[dark + AppKit] Rendering 800x600 Mandelbrot fractal and opening native macOS window...\0"))
+    }
+
+    // 1. Initialize shared Cocoa application as a foreground GUI app (`NSApplicationActivationPolicyRegular = 0`)
+    app := unsafe { appkit.NSApplication.sharedApplication() }
+    _ := unsafe { app.setActivationPolicy(0) }
+
+    // 2. Allocate an 800×600 RGBA8 `NSBitmapImageRep` and render the fractal directly into its pixel buffer
+    cs_name := unsafe { appkit.NSString.fromStr("NSCalibratedRGBColorSpace") }
+    null_plane: Option(Ptr(u8)) = .none
+    rep := match unsafe { appkit.NSBitmapImageRep.alloc() } {
+        .some(r) => match unsafe {
+            r.initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                Ptr.of(null_plane).cast(Ptr(u8)),
+                800i64,
+                600i64,
+                8i64,
+                4i64,
+                true,
+                false,
+                cs_name,
+                3200i64,
+                32i64,
+            )
+        } {
+            .some(ok) => ok,
+            .none => return -1,
+        },
+        .none => return -1,
+    }
+
+    pixels := unsafe { rep.bitmapData() }
+    renderMandelbrot(pixels)
+
+    // 3. Wrap the rendered bitmap into an `NSImage` + `NSImageView`
+    size := appkit.CGSize.{ width = 800.0, height = 600.0 }
+    img := match unsafe { appkit.NSImage.alloc() } {
+        .some(r) => unsafe { r.initWithSize(size) },
+        .none => return -2,
+    }
+    // Implicit `View(NSImageRep)` upcast from `NSBitmapImageRep`!
+    unsafe { img.addRepresentation(rep) }
+
+    frame := appkit.CGRect.{
+        origin = appkit.CGPoint.{ x = 0.0, y = 0.0 },
+        size = size,
+    }
+    image_view := match unsafe { appkit.NSImageView.alloc() } {
+        .some(r) => unsafe { r.initWithFrame(frame) },
+        .none => return -3,
+    }
+    unsafe { image_view.setImage(img) }
+
+    // 4. Create and show a native titled macOS `NSWindow`
+    // Style mask: Titled (1) | Closable (2) | Miniaturizable (4) | Resizable (8) = 15
+    // Backing store: NSBackingStoreBuffered = 2
+    win := match unsafe { appkit.NSWindow.alloc() } {
+        .some(r) => unsafe { r.initWithContentRect_styleMask_backing_defer(frame, 15u64, 2u64, false) },
+        .none => return -4,
+    }
+
+    title := unsafe { appkit.NSString.fromStr("Dark + Objective-C AppKit — Mandelbrot Fractal") }
+    unsafe {
+        win.setTitle(title)
+        // Implicit `View(NSView)` upcast from `NSImageView`!
+        win.setContentView(image_view)
+        win.center()
+        win.makeKeyAndOrderFront(app.asId())
+        app.activateIgnoringOtherApps(true)
+        app.run()
+        // Keep `win` alive across `app.run()` under Dark's last-use `@drop` semantics.
+        _ := win.isVisible()
+    }
+
+    return 0
+}

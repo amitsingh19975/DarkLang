@@ -220,6 +220,9 @@ fn format_dark_type(
                 Some(format!("FixedArray(u8, {size})"))
             }
         }
+        CType::ObjCObject { .. } | CType::ObjCId | CType::ObjCClass | CType::ObjCSel | CType::ObjCBlock => {
+            Some(wrap_ptr("Ptr(u8)".to_owned()))
+        }
     }
 }
 
@@ -372,6 +375,9 @@ fn compile_inline_wrappers(
 pub fn emit_dark_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, String> {
     if spec.lang == crate::ClangLang::Cpp {
         return crate::cpp_emit::emit_cpp_module(spec, unit);
+    }
+    if spec.lang == crate::ClangLang::ObjC {
+        return crate::objc_emit::emit_objc_module(spec, unit);
     }
     let mut out = String::with_capacity(4096);
     out.push_str("// Auto-generated C bindings from Clang AST (`use @c(...)`)\n");

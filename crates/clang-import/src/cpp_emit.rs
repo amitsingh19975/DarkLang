@@ -107,6 +107,9 @@ impl<'a> CppNameMaps<'a> {
                     Some(format!("FixedArray(u8, {size})"))
                 }
             }
+            CType::ObjCObject { .. } | CType::ObjCId | CType::ObjCClass | CType::ObjCSel | CType::ObjCBlock => {
+                Some(self.wrap_ptr("u8"))
+            }
         }
     }
 

@@ -7,6 +7,7 @@
 
 pub mod cpp_emit;
 pub mod emit;
+pub mod objc_emit;
 
 use std::ffi::{CStr, CString};
 use std::path::Path;
@@ -73,6 +74,10 @@ pub struct CImportSpec {
     /// and return Dark `Result(T, str)` while `noexcept` functions still return `T` directly.
     /// When `false` (default), non-`noexcept` trampolines catch and abort with `e.what()` instead of UB-unwinding.
     pub catch_exceptions: bool,
+    /// macOS frameworks to link and include headers from (e.g. `["Foundation", "Metal"]`).
+    pub frameworks: Vec<String>,
+    /// Objective-C class or protocol names to import from system/framework headers (e.g. `["NSString", "MTLDevice"]`).
+    pub objc_classes: Vec<String>,
 }
 
 impl Default for CImportSpec {
@@ -92,11 +97,13 @@ impl Default for CImportSpec {
             instantiations: Vec::new(),
             std: None,
             catch_exceptions: false,
+            frameworks: Vec::new(),
+            objc_classes: Vec::new(),
         }
     }
 }
 
-/// Extracted C translation unit returned by the Clang C++ shim.
+/// Extracted C/C++/Objective-C translation unit returned by the Clang C++ shim.
 #[derive(Clone, Debug, Deserialize)]
 pub struct CUnit {
     pub pointer_bits: u32,
@@ -105,6 +112,10 @@ pub struct CUnit {
     pub typedefs: Vec<CTypedef>,
     pub functions: Vec<CFunction>,
     pub macros: Vec<CMacro>,
+    #[serde(default)]
+    pub objc_classes: Vec<CObjCClass>,
+    #[serde(default)]
+    pub objc_protocols: Vec<CObjCClass>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -159,6 +170,49 @@ pub enum CType {
         bits: u32,
         signed: bool,
     },
+    #[serde(rename = "objc_object")]
+    ObjCObject {
+        name: String,
+        #[serde(default)]
+        is_protocol: bool,
+    },
+    #[serde(rename = "objc_id")]
+    ObjCId,
+    #[serde(rename = "objc_class")]
+    ObjCClass,
+    #[serde(rename = "objc_sel")]
+    ObjCSel,
+    #[serde(rename = "objc_block")]
+    ObjCBlock,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct CObjCClass {
+    pub name: String,
+    #[serde(default)]
+    pub superclass: String,
+    #[serde(default)]
+    pub ancestors: Vec<String>,
+    #[serde(default)]
+    pub is_protocol: bool,
+    #[serde(default)]
+    pub methods: Vec<CObjCMethod>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct CObjCMethod {
+    pub selector: String,
+    #[serde(default)]
+    pub is_class_method: bool,
+    #[serde(default)]
+    pub is_instancetype: bool,
+    #[serde(default)]
+    pub is_property_accessor: bool,
+    #[serde(default)]
+    pub ret_nonnull: bool,
+    pub ret: CType,
+    #[serde(default)]
+    pub params: Vec<CParam>,
 }
 
 fn default_true() -> bool {
@@ -288,6 +342,8 @@ pub struct CFunction {
     pub is_nothrow: bool,
     #[serde(default)]
     pub in_system_header: bool,
+    #[serde(default)]
+    pub ret_nonnull: bool,
     pub ret: CType,
     pub params: Vec<CParam>,
 }
@@ -349,23 +405,48 @@ pub fn detect_sysroot() -> Option<&'static str> {
         .as_deref()
 }
 
-/// Builds the virtual C translation unit source text for `spec`.
+/// Builds the virtual C/C++/ObjC translation unit source text for `spec`.
 pub fn build_virtual_tu(spec: &CImportSpec) -> String {
     let mut tu = String::new();
+    let inc_kw = if spec.lang == ClangLang::ObjC { "#import" } else { "#include" };
+    if spec.lang == ClangLang::ObjC {
+        for fw in &spec.frameworks {
+            let clean: String = fw.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if !clean.is_empty() {
+                tu.push_str("#define __DARK_OBJC_FW_");
+                tu.push_str(&clean);
+                tu.push_str(" 1\n");
+            }
+        }
+        for cls in &spec.objc_classes {
+            let clean: String = cls.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if !clean.is_empty() {
+                tu.push_str("#define __DARK_OBJC_WANT_");
+                tu.push_str(&clean);
+                tu.push_str(" 1\n");
+            }
+        }
+        for (idx, h) in spec.headers.iter().enumerate() {
+            let trimmed = h.trim_matches(|c| matches!(c, '<' | '>' | '"'));
+            if !trimmed.is_empty() {
+                tu.push_str(&format!("#define __DARK_OBJC_HDR_{idx} \"{trimmed}\"\n"));
+            }
+        }
+    }
     for h in &spec.headers {
         if h.starts_with('<') || h.starts_with('"') {
-            tu.push_str("#include ");
+            tu.push_str(inc_kw);
+            tu.push(' ');
             tu.push_str(h);
             tu.push('\n');
         } else if Path::new(h).is_absolute() || h.contains('/') {
-            // Try quoted include first (falls back to system search paths if not relative).
-            tu.push_str("#include \"");
+            tu.push_str(inc_kw);
+            tu.push_str(" \"");
             tu.push_str(h);
             tu.push_str("\"\n");
         } else {
-            // Standard system header (`stdio.h`, `stdlib.h`, `math.h`) or `-I` header:
-            // `#include "..."` searches `-I` first, then system include paths!
-            tu.push_str("#include \"");
+            tu.push_str(inc_kw);
+            tu.push_str(" \"");
             tu.push_str(h);
             tu.push_str("\"\n");
         }
@@ -428,6 +509,9 @@ pub fn build_clang_args(spec: &CImportSpec) -> Vec<String> {
         ClangLang::ObjC => {
             args.push("-x".to_owned());
             args.push("objective-c".to_owned());
+            args.push("-fobjc-arc".to_owned());
+            args.push("-fobjc-exceptions".to_owned());
+            args.push("-fblocks".to_owned());
         }
         ClangLang::Cpp => {
             args.push("-x".to_owned());
@@ -521,7 +605,12 @@ pub fn emit_bitcode_in_process(
         ClangLang::Cpp => env!("DARK_CLANGXX_BIN"),
         ClangLang::C | ClangLang::ObjC => env!("DARK_CLANG_BIN"),
     };
-    let tmp_src = out_bc_path.with_extension(if spec.lang == ClangLang::Cpp { "cpp" } else { "c" });
+    let ext = match spec.lang {
+        ClangLang::Cpp => "cpp",
+        ClangLang::ObjC => "m",
+        ClangLang::C => "c",
+    };
+    let tmp_src = out_bc_path.with_extension(ext);
     std::fs::write(&tmp_src, code)
         .map_err(|e| format!("failed to write temporary bitcode source `{}`: {e}", tmp_src.display()))?;
 
@@ -699,5 +788,28 @@ mod tests {
         assert!(dark.contains("IntHolder :: struct {"), "{dark}");
         assert!(dark.contains("add :: fn(a: i32, b: i32) -> i32"), "{dark}");
         assert!(dark.contains("add :: fn(a: f64, b: f64) -> f64"), "{dark}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn extracts_objc_classes_protocols_and_foundation() {
+        let spec = CImportSpec {
+            lang: ClangLang::ObjC,
+            headers: vec!["<Foundation/Foundation.h>".to_owned(), "<Metal/Metal.h>".to_owned()],
+            frameworks: vec!["Foundation".to_owned(), "Metal".to_owned()],
+            objc_classes: vec!["NSString".to_owned(), "MTLDevice".to_owned()],
+            ..Default::default()
+        };
+        let unit = extract_c_unit(&spec).expect("extract ObjC unit");
+        assert!(unit.objc_classes.iter().any(|c| c.name == "NSString"));
+        assert!(unit.objc_protocols.iter().any(|p| p.name == "MTLDevice"));
+        assert!(unit.functions.iter().any(|f| f.name == "MTLCreateSystemDefaultDevice"));
+
+        let dark = emit::emit_dark_module(&spec, &unit).expect("emit ObjC dark");
+        assert!(dark.contains("NSString :: struct {"), "{dark}");
+        assert!(dark.contains("fromStr :: fn(s: str) -> NSString"), "{dark}");
+        assert!(dark.contains("extend NSString: View(str)"), "{dark}");
+        assert!(dark.contains("MTLDevice :: struct {"), "{dark}");
+        assert!(dark.contains("MTLCreateSystemDefaultDevice :: fn("), "{dark}");
     }
 }
