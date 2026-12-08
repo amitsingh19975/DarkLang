@@ -1,0 +1,873 @@
+//! Freestanding, buffered-by-design byte I/O streams ([`Writer`], [`Reader`], [`IoError`], [`IoErrorKind`], [`CountingWriter`], and [`copy`]).
+//!
+//! Inspired by Zig 0.15's buffer-in-interface design, [`Writer`] and [`Reader`] store their
+//! caller-provided buffer directly inside the interface struct rather than wrapping a virtual
+//! sink in a separate `BufWriter`/`BufReader` layer:
+//! - Hot paths (`writeByte`, `writeAll`, `readByte`, `peekByte`, `readLine`) operate directly on
+//!   the in-struct buffer with zero indirect calls and zero heap allocation.
+//! - Cold paths invoke a single-word `fn.thin` callback (`drainFn` / `fillFn`) only when the
+//!   buffer fills or empties.
+//! - Because `std.core.io` has no OS or allocator dependency, it works identically on hosted OSes,
+//!   freestanding/embedded targets, and WebAssembly.
+
+use .assert.{ assert }
+use .base
+use .cmp.{ PartialEq, Eq }
+use .dyn.{ Dyn }
+use .error.{ Error }
+fmt :: use .fmt
+use .mem.{ UninitSlice, fillBytes, findByte }
+use .option.{ Option }
+use .ptr.{ Ptr }
+use .result.{ Result }
+use .slice.{ Slice }
+use .str.{ str }
+use.syntax .syntax
+
+// =================================================================================================
+// MARK: IoErrorKind & IoError
+// =================================================================================================
+
+/// Portable category for an I/O error returned by `std.core.io` and `std.io`.
+IoErrorKind :: enum: u8 {
+    /// Underlying sink failed to accept bytes.
+    writeFailed,
+    /// Underlying source failed to produce bytes.
+    readFailed,
+    /// Reached end-of-file before the requested number of bytes could be read.
+    unexpectedEof,
+    /// Fixed-capacity buffer ran out of space.
+    noSpace,
+    /// Invalid argument, parameter, or malformed input.
+    invalidInput,
+    /// Target file, directory, or resource was not found.
+    notFound,
+    /// Caller lacks permission for the requested operation.
+    permissionDenied,
+    /// Target file or directory already exists.
+    alreadyExists,
+    /// Peer or reader closed the pipe or stream.
+    brokenPipe,
+    /// Non-blocking operation would block.
+    wouldBlock,
+    /// Operation was interrupted before completion.
+    interrupted,
+    /// Operation timed out.
+    timedOut,
+    /// Operation is not supported by this stream or platform.
+    unsupported,
+    /// Any other I/O error.
+    other,
+}
+
+extend IoErrorKind {
+    /// Returns a static human-readable message describing this error kind.
+    description :: fn(in self) -> str = match self {
+        .writeFailed => "write failed",
+        .readFailed => "read failed",
+        .unexpectedEof => "unexpected end of file",
+        .noSpace => "no space left in buffer or device",
+        .invalidInput => "invalid input",
+        .notFound => "entity not found",
+        .permissionDenied => "permission denied",
+        .alreadyExists => "entity already exists",
+        .brokenPipe => "broken pipe",
+        .wouldBlock => "operation would block",
+        .interrupted => "operation interrupted",
+        .timedOut => "operation timed out",
+        .unsupported => "operation not supported",
+        .other => "I/O error",
+    }
+}
+
+/// Structured I/O error value carrying a portable [`IoErrorKind`] and optional raw OS error code.
+IoError :: struct {
+    @private(file)
+    kindVal: IoErrorKind,
+    @private(file)
+    rawVal: i32,
+}
+
+extend IoError: PartialEq, Eq {
+    /// Returns `true` when both errors have the same kind and raw code.
+    @inline
+    eq :: fn(in self, other: in Self) -> bool = self.kindVal == other.kindVal && self.rawVal == other.rawVal
+}
+
+@private(file)
+writeDecimalI32 :: fn(w: inout Dyn(fmt.Writer), value: i32) {
+    if value == 0 {
+        w.write("0".asBytes())
+        return
+    }
+    n: i64 = value.to(i64)
+    if n < 0 {
+        w.write("-".asBytes())
+        n = 0i64 - n
+    }
+    buf: [12]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    sl: Slice(u8) = buf
+    pos := 12usize
+    while n > 0 {
+        pos = pos -% 1
+        sl[pos] = 48u8 +% (n % 10i64).to(u8, .wrap)
+        n = n / 10i64
+    }
+    w.write(unsafe { sl.sliceUnchecked(pos, 12) })
+}
+
+extend IoError: Error {
+    /// Streams a human-readable description of this error into [`w`] without allocating.
+    writeError :: fn(in self, w: inout Dyn(fmt.Writer)) {
+        w.write(self.kindVal.description().asBytes())
+        if self.rawVal != 0 {
+            w.write(" (os error ".asBytes())
+            writeDecimalI32(inout w, self.rawVal)
+            w.write(")".asBytes())
+        }
+    }
+}
+
+extend IoError {
+    /// Returns the portable [`IoErrorKind`] category of this error.
+    @inline
+    kind :: fn(in self) -> IoErrorKind = self.kindVal
+
+    /// Returns the raw platform error code, or `0` if this error did not originate from an OS code.
+    @inline
+    rawCode :: fn(in self) -> i32 = self.rawVal
+
+    /// Returns `true` when this error is [`IoErrorKind.unexpectedEof`].
+    @inline
+    isEof :: fn(in self) -> bool = self.kindVal == .unexpectedEof
+
+    /// Constructs an [`IoError`] with [`kind`] and raw code `0`.
+    @inline
+    ofKind :: fn(kind: IoErrorKind) -> Self = IoError.{ kindVal = kind, rawVal = 0i32 }
+
+    /// Constructs an [`IoError`] with [`kind`] and raw OS error code [`raw`].
+    @inline
+    withRaw :: fn(kind: IoErrorKind, raw: i32) -> Self = IoError.{ kindVal = kind, rawVal = raw }
+}
+
+// =================================================================================================
+// MARK: Buffered Concrete Writer
+// =================================================================================================
+
+@private(file)
+fixedDrain :: fn(ctx: Ptr(u8), buffered: Slice(u8), data: Slice(u8)) -> Result(usize, IoError) {
+    _ = (ctx, buffered, data)
+    return .err(IoError.ofKind(.noSpace))
+}
+
+@private(file)
+discardDrain :: fn(ctx: Ptr(u8), buffered: Slice(u8), data: Slice(u8)) -> Result(usize, IoError) {
+    _ = ctx
+    return .ok(buffered.len() +% data.len())
+}
+
+/// Concrete buffered byte writer with the buffer embedded directly in the interface.
+///
+/// Small writes copy directly into `buf[end..]` without indirect calls. When the buffer fills (or
+/// [`Writer.flush`] is called), the single-word `drainFn` callback receives both the buffered
+/// prefix and the new incoming slice so OS sinks can flush both in one vectored `writev` syscall.
+Writer :: struct {
+    @private(file)
+    buf: Slice(u8),
+    @private(file)
+    end: usize,
+    @private(file)
+    ctx: Ptr(u8),
+    @private(file)
+    drainFn: fn.thin(Ptr(u8), Slice(u8), Slice(u8)) -> Result(usize, IoError),
+}
+
+/// Internal adapter bridging `std.core.fmt.Writer` onto a fallible [`Writer`], capturing the first [`IoError`].
+@private(file)
+FmtBridge :: struct {
+    @private(file)
+    target: Ptr(Writer),
+    @private(file)
+    err: Option(IoError),
+}
+
+extend FmtBridge: fmt.Writer {
+    write :: fn(inout self, bytes: Slice(u8)) {
+        if self.err is .some(_) {
+            return
+        }
+        if unsafe { self.target.*.writeAll(bytes) } is .err(e) {
+            self.err = .some(e)
+        }
+    }
+}
+
+extend Writer {
+    /// Constructs a [`Writer`] backed by buffer [`buf`], opaque context pointer [`ctx`], and [`drainFn`].
+    ///
+    /// > [!SAFETY]
+    /// > [`ctx`] and [`buf`] must remain valid for the entire lifetime of the returned [`Writer`]
+    /// > and must uphold the pointer contract expected by [`drainFn`].
+    @inline
+    @unsafe
+    fromRaw :: fn(
+        buf: Slice(u8),
+        ctx: Ptr(u8),
+        drainFn: fn.thin(Ptr(u8), Slice(u8), Slice(u8)) -> Result(usize, IoError),
+    ) -> Self from(buf) = Writer.{
+        buf = buf,
+        end = 0usize,
+        ctx = ctx,
+        drainFn = drainFn,
+    }
+
+    /// Constructs a fixed-capacity in-memory [`Writer`] targeting [`buf`].
+    ///
+    /// Returns [`IoErrorKind.noSpace`] if writes exceed `buf.len()`. Call [`Writer.buffered`] to
+    /// inspect the written prefix.
+    @inline
+    fixed :: fn(buf: inout Slice(u8)) -> Self = Writer.{
+        buf = buf,
+        end = 0usize,
+        ctx = Ptr(u8).dangling(),
+        drainFn = fixedDrain,
+    }
+
+    /// Constructs a fixed-capacity in-memory [`Writer`] targeting uninitialized storage [`dst`].
+    ///
+    /// No bytes of [`dst`] are read before being written; [`Writer.buffered`] always returns the
+    /// validly initialized prefix written so far.
+    @inline
+    fixedUninit :: fn(dst: UninitSlice(u8)) -> Self = Writer.{
+        buf = unsafe { dst.assumeInit() },
+        end = 0usize,
+        ctx = Ptr(u8).dangling(),
+        drainFn = fixedDrain,
+    }
+
+    /// Constructs a sink [`Writer`] that discards all written bytes and never fails.
+    @inline
+    discard :: fn() -> Self = Writer.{
+        buf = Slice(u8).empty(),
+        end = 0usize,
+        ctx = Ptr(u8).dangling(),
+        drainFn = discardDrain,
+    }
+
+    /// Returns the slice of currently buffered (not yet drained) bytes `buf[0..end]`.
+    @inline
+    buffered :: fn(in self) -> Slice(u8) = unsafe { self.buf.sliceUnchecked(0usize, self.end) }
+
+    /// Returns the number of currently buffered bytes.
+    @inline
+    bufferedLen :: fn(in self) -> usize = self.end
+
+    /// Returns the remaining unused byte capacity in the internal buffer before the next drain.
+    @inline
+    unusedCapacity :: fn(in self) -> usize = self.buf.len() -% self.end
+
+    /// Consumes [`consumed`] bytes from the front of `self.buf[0..self.end]`, shifting any remainder left,
+    /// and returns how many bytes beyond `self.end` were consumed from the incoming `data` slice.
+    @private(file)
+    @inline
+    advanceAfterDrain :: fn(inout self, consumed: usize) -> usize {
+        if consumed >= self.end {
+            extra := consumed -% self.end
+            self.end = 0usize
+            return extra
+        }
+        rem := self.end -% consumed
+        self.buf.copyWithin(consumed, self.end, 0usize)
+        self.end = rem
+        return 0usize
+    }
+
+    /// Writes bytes from [`data`], returning the number of bytes from [`data`] accepted.
+    ///
+    /// Fast path copies straight into `self.buf[self.end..]` with zero indirect calls.
+    @inline
+    write :: fn(inout self, data: Slice(u8)) -> Result(usize, IoError) {
+        n := data.len()
+        if n == 0 {
+            return .ok(0usize)
+        }
+        avail := self.buf.len() -% self.end
+        if n <= avail {
+            dst := unsafe { self.buf.sliceUnchecked(self.end, self.end +% n) }
+            dst.copyFrom(data)
+            self.end = self.end +% n
+            return .ok(n)
+        }
+        return self.writeSlow(data)
+    }
+
+    @private(file)
+    writeSlow :: fn(inout self, data: Slice(u8)) -> Result(usize, IoError) {
+        buffered := unsafe { self.buf.sliceUnchecked(0usize, self.end) }
+        drain := self.drainFn
+        consumed := drain(self.ctx, buffered, data)?
+        if consumed == 0 {
+            return .err(IoError.ofKind(.writeFailed))
+        }
+        fromData := self.advanceAfterDrain(consumed)
+        if fromData > 0 {
+            return .ok(fromData)
+        }
+        // Drain freed buffer space without consuming `data` directly; copy as much of `data` as fits.
+        avail := self.buf.len() -% self.end
+        take := if data.len() < avail { data.len() } else { avail }
+        if take > 0 {
+            dst := unsafe { self.buf.sliceUnchecked(self.end, self.end +% take) }
+            src := unsafe { data.sliceUnchecked(0usize, take) }
+            dst.copyFrom(src)
+            self.end = self.end +% take
+            return .ok(take)
+        }
+        return .ok(0usize)
+    }
+
+    /// Writes every byte in [`data`], looping over partial drains until all bytes are accepted.
+    @inline
+    writeAll :: fn(inout self, data: Slice(u8)) -> Result((), IoError) {
+        n := data.len()
+        if n == 0 {
+            return .ok(())
+        }
+        avail := self.buf.len() -% self.end
+        if n <= avail {
+            dst := unsafe { self.buf.sliceUnchecked(self.end, self.end +% n) }
+            dst.copyFrom(data)
+            self.end = self.end +% n
+            return .ok(())
+        }
+        return self.writeAllSlow(data)
+    }
+
+    @private(file)
+    writeAllSlow :: fn(inout self, data: Slice(u8)) -> Result((), IoError) {
+        off := 0usize
+        total := data.len()
+        while off < total {
+            rem := unsafe { data.sliceUnchecked(off, total) }
+            avail := self.buf.len() -% self.end
+            if rem.len() <= avail {
+                dst := unsafe { self.buf.sliceUnchecked(self.end, self.end +% rem.len()) }
+                dst.copyFrom(rem)
+                self.end = self.end +% rem.len()
+                return .ok(())
+            }
+            buffered := unsafe { self.buf.sliceUnchecked(0usize, self.end) }
+            drain := self.drainFn
+            consumed := drain(self.ctx, buffered, rem)?
+            if consumed == 0 {
+                return .err(IoError.ofKind(.writeFailed))
+            }
+            fromData := self.advanceAfterDrain(consumed)
+            off = off +% fromData
+        }
+        return .ok(())
+    }
+
+    /// Writes a single byte [`b`] into the buffer, draining only when full.
+    @inline
+    writeByte :: fn(inout self, b: u8) -> Result((), IoError) {
+        if self.end < self.buf.len() {
+            self.buf[self.end] = b
+            self.end = self.end +% 1usize
+            return .ok(())
+        }
+        one := [b]
+        sl: Slice(u8) = one
+        return self.writeAllSlow(sl)
+    }
+
+    /// Writes UTF-8 string slice [`s`] completely into this writer.
+    @inline
+    writeStr :: fn(inout self, s: str) -> Result((), IoError) = self.writeAll(s.asBytes())
+
+    /// Writes [`count`] repetitions of byte [`b`] into this writer (zero heap allocation).
+    splatByte :: fn(inout self, b: u8, count: usize) -> Result((), IoError) {
+        rem := count
+        if self.buf.len() == 0 {
+            chunk: [64]u8 = [
+                b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,
+                b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,
+                b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,
+                b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,
+            ]
+            chunkSl: Slice(u8) = chunk
+            while rem > 0 {
+                step := if rem > 64usize { 64usize } else { rem }
+                self.writeAll(unsafe { chunkSl.sliceUnchecked(0usize, step) })?
+                rem = rem -% step
+            }
+            return .ok(())
+        }
+        while rem > 0 {
+            avail := self.buf.len() -% self.end
+            if avail == 0 {
+                self.flush()?
+                avail = self.buf.len() -% self.end
+            }
+            step := if rem < avail { rem } else { avail }
+            dst := unsafe { self.buf.sliceUnchecked(self.end, self.end +% step) }
+            fillBytes(inout dst, b)
+            self.end = self.end +% step
+            rem = rem -% step
+        }
+        return .ok(())
+    }
+
+    /// Streams interpolated `fmt.Text` [`t`] into this buffered writer, propagating any [`IoError`].
+    writeText :: fn(inout self, t: fmt.Text) -> Result((), IoError) {
+        bridge := FmtBridge.{
+            target = Ptr(Writer).of(self),
+            err = .none,
+        }
+        t.writeTo(&bridge)
+        if bridge.err is .some(e) {
+            return .err(e)
+        }
+        return .ok(())
+    }
+
+    /// Flushes all buffered bytes (`buf[0..end]`) to the underlying sink until `bufferedLen() == 0`.
+    flush :: fn(inout self) -> Result((), IoError) {
+        empty := Slice(u8).empty()
+        while self.end > 0 {
+            buffered := unsafe { self.buf.sliceUnchecked(0usize, self.end) }
+            drain := self.drainFn
+            consumed := drain(self.ctx, buffered, empty)?
+            if consumed == 0 {
+                return .err(IoError.ofKind(.writeFailed))
+            }
+            _ = self.advanceAfterDrain(consumed)
+        }
+        return .ok(())
+    }
+}
+
+// =================================================================================================
+// MARK: CountingWriter
+// =================================================================================================
+
+@private(file)
+countingDrain :: fn(ctx: Ptr(u8), buffered: Slice(u8), data: Slice(u8)) -> Result(usize, IoError) {
+    total := buffered.len() +% data.len()
+    counter := ctx.cast(u64)
+    unsafe { counter.write(counter.read() +% total.to(u64)) }
+    return .ok(total)
+}
+
+/// Tracks the total number of bytes written through a [`Writer`] without storing them.
+CountingWriter :: struct {
+    @private(file)
+    totalVal: u64,
+}
+
+extend CountingWriter {
+    /// Creates a new [`CountingWriter`] starting at `0` bytes.
+    @inline
+    new :: fn() -> Self = CountingWriter.{ totalVal = 0u64 }
+
+    /// Returns the total number of bytes drained through this counter so far.
+    @inline
+    count :: fn(in self) -> u64 = self.totalVal
+
+    /// Resets the byte counter to `0`.
+    @inline
+    reset :: fn(inout self) { self.totalVal = 0u64 }
+
+    /// Returns a [`Writer`] backed by optional buffer [`buf`] that counts all drained bytes into `self`.
+    ///
+    /// Remember to call `w.flush()?` so any remaining buffered bytes are counted.
+    @inline
+    writer :: fn(inout self, buf: Slice(u8) = Slice(u8).empty()) -> Writer from(self, buf) = Writer.{
+        buf = buf,
+        end = 0usize,
+        ctx = Ptr(u64).of(self.totalVal).cast(u8),
+        drainFn = countingDrain,
+    }
+}
+
+// =================================================================================================
+// MARK: Buffered Concrete Reader
+// =================================================================================================
+
+@private(file)
+eofFill :: fn(ctx: Ptr(u8), dst: UninitSlice(u8)) -> Result(usize, IoError) {
+    _ = (ctx, dst)
+    return .ok(0usize)
+}
+
+/// Concrete buffered byte reader with the buffer embedded directly in the interface.
+///
+/// Unread bytes occupy `buf[seek..end]`. Hot paths (`readByte`, `peekByte`, `readLine`) consume
+/// directly from `buf[seek..end]` with zero indirect calls and SIMD delimiter scanning (`findByte`).
+Reader :: struct {
+    @private(file)
+    buf: Slice(u8),
+    @private(file)
+    seek: usize,
+    @private(file)
+    end: usize,
+    @private(file)
+    ctx: Ptr(u8),
+    @private(file)
+    fillFn: fn.thin(Ptr(u8), UninitSlice(u8)) -> Result(usize, IoError),
+}
+
+extend Reader {
+    /// Constructs a [`Reader`] backed by buffer [`buf`], opaque context pointer [`ctx`], and [`fillFn`].
+    ///
+    /// > [!SAFETY]
+    /// > [`ctx`] and [`buf`] must remain valid for the entire lifetime of the returned [`Reader`]
+    /// > and must uphold the pointer contract expected by [`fillFn`].
+    @inline
+    @unsafe
+    fromRaw :: fn(
+        buf: Slice(u8),
+        ctx: Ptr(u8),
+        fillFn: fn.thin(Ptr(u8), UninitSlice(u8)) -> Result(usize, IoError),
+    ) -> Self from(buf) = Reader.{
+        buf = buf,
+        seek = 0usize,
+        end = 0usize,
+        ctx = ctx,
+        fillFn = fillFn,
+    }
+
+    /// Constructs a zero-copy in-memory [`Reader`] over [`data`].
+    @inline
+    fromSlice :: fn(data: Slice(u8)) -> Self = Reader.{
+        buf = data,
+        seek = 0usize,
+        end = data.len(),
+        ctx = Ptr(u8).dangling(),
+        fillFn = eofFill,
+    }
+
+    /// Constructs a zero-copy in-memory [`Reader`] over UTF-8 string [`s`].
+    @inline
+    fromStr :: fn(s: str) -> Self = Self.fromSlice(s.asBytes())
+
+    /// Returns the slice of currently buffered unread bytes `buf[seek..end]`.
+    @inline
+    buffered :: fn(in self) -> Slice(u8) = unsafe { self.buf.sliceUnchecked(self.seek, self.end) }
+
+    /// Returns the number of unread bytes currently buffered in memory.
+    @inline
+    bufferedLen :: fn(in self) -> usize = self.end -% self.seek
+
+    /// Advances the read cursor by [`n`] bytes within the currently buffered slice.
+    ///
+    /// Traps if `n > self.bufferedLen()`.
+    @inline
+    consume :: fn(inout self, n: usize) {
+        assert(n <= self.end -% self.seek, "Reader.consume exceeds buffered bytes")
+        self.seek = self.seek +% n
+        if self.seek == self.end {
+            self.seek = 0usize
+            self.end = 0usize
+        }
+    }
+
+    /// Refills the internal buffer by invoking `fillFn`, returning the number of new bytes added (`0` on EOF).
+    fillMore :: fn(inout self) -> Result(usize, IoError) {
+        if self.seek == self.end {
+            self.seek = 0usize
+            self.end = 0usize
+        } else if self.end == self.buf.len() && self.seek > 0 {
+            rem := self.end -% self.seek
+            self.buf.copyWithin(self.seek, self.end, 0usize)
+            self.seek = 0usize
+            self.end = rem
+        }
+        avail := self.buf.len() -% self.end
+        if avail == 0 {
+            return .err(IoError.ofKind(.noSpace))
+        }
+        dst := unsafe { UninitSlice(u8).fromRaw(self.buf.asPtr().add(self.end), avail) }
+        fill := self.fillFn
+        n := fill(self.ctx, dst)?
+        assert(n <= avail, "Reader.fillFn returned more bytes than buffer capacity")
+        self.end = self.end +% n
+        return .ok(n)
+    }
+
+    /// Returns the next byte without consuming it, or `.none` on end-of-file.
+    @inline
+    peekByte :: fn(inout self) -> Result(Option(u8), IoError) {
+        if self.seek < self.end {
+            return .ok(.some(self.buf[self.seek]))
+        }
+        if self.buf.len() == 0 {
+            return .err(IoError.ofKind(.noSpace))
+        }
+        got := self.fillMore()?
+        if got == 0 {
+            return .ok(.none)
+        }
+        return .ok(.some(self.buf[self.seek]))
+    }
+
+    /// Reads and consumes a single byte, returning `.none` on end-of-file.
+    @inline
+    readByte :: fn(inout self) -> Result(Option(u8), IoError) {
+        if self.seek < self.end {
+            b := self.buf[self.seek]
+            self.seek = self.seek +% 1usize
+            return .ok(.some(b))
+        }
+        return self.readByteSlow()
+    }
+
+    @private(file)
+    readByteSlow :: fn(inout self) -> Result(Option(u8), IoError) {
+        if self.buf.len() == 0 {
+            one := [0u8]
+            dst := unsafe { UninitSlice(u8).fromRaw(one.asPtr(), 1usize) }
+            fill := self.fillFn
+            n := fill(self.ctx, dst)?
+            if n == 0 {
+                return .ok(.none)
+            }
+            return .ok(.some(one[0]))
+        }
+        got := self.fillMore()?
+        if got == 0 {
+            return .ok(.none)
+        }
+        b := self.buf[self.seek]
+        self.seek = self.seek +% 1usize
+        return .ok(.some(b))
+    }
+
+    /// Reads up to `dst.len()` bytes into [`dst`], returning the number of bytes read (`0` on EOF).
+    read :: fn(inout self, dst: inout Slice(u8)) -> Result(usize, IoError) {
+        if dst.len() == 0 {
+            return .ok(0usize)
+        }
+        avail := self.end -% self.seek
+        if avail > 0 {
+            take := if dst.len() < avail { dst.len() } else { avail }
+            outSl := unsafe { dst.sliceUnchecked(0usize, take) }
+            srcSl := unsafe { self.buf.sliceUnchecked(self.seek, self.seek +% take) }
+            outSl.copyFrom(srcSl)
+            self.consume(take)
+            return .ok(take)
+        }
+        // Large read bypasses the internal buffer to avoid a redundant copy.
+        if dst.len() >= self.buf.len() {
+            fill := self.fillFn
+            uninit := unsafe { UninitSlice(u8).fromRaw(dst.asPtr(), dst.len()) }
+            return fill(self.ctx, uninit)
+        }
+        got := self.fillMore()?
+        if got == 0 {
+            return .ok(0usize)
+        }
+        take := if dst.len() < got { dst.len() } else { got }
+        outSl := unsafe { dst.sliceUnchecked(0usize, take) }
+        srcSl := unsafe { self.buf.sliceUnchecked(self.seek, self.seek +% take) }
+        outSl.copyFrom(srcSl)
+        self.consume(take)
+        return .ok(take)
+    }
+
+    /// Reads up to `dst.len()` bytes into uninitialized [`dst`] and returns the initialized prefix slice (`len == 0` on EOF).
+    readUninit :: fn(inout self, dst: UninitSlice(u8)) -> Result(Slice(u8), IoError) from(dst) {
+        if dst.len() == 0 {
+            return .ok(Slice(u8).empty())
+        }
+        avail := self.end -% self.seek
+        if avail > 0 {
+            take := if dst.len() < avail { dst.len() } else { avail }
+            srcSl := unsafe { self.buf.sliceUnchecked(self.seek, self.seek +% take) }
+            parts := dst.initPrefixCopy(srcSl)
+            self.consume(take)
+            return .ok(parts.0)
+        }
+        if dst.len() >= self.buf.len() {
+            fill := self.fillFn
+            n := fill(self.ctx, dst)?
+            return .ok(unsafe { dst.slice(0usize, n).assumeInit() })
+        }
+        got := self.fillMore()?
+        if got == 0 {
+            return .ok(Slice(u8).empty())
+        }
+        take := if dst.len() < got { dst.len() } else { got }
+        srcSl := unsafe { self.buf.sliceUnchecked(self.seek, self.seek +% take) }
+        parts := dst.initPrefixCopy(srcSl)
+        self.consume(take)
+        return .ok(parts.0)
+    }
+
+    /// Reads exactly `dst.len()` bytes into [`dst`], failing with [`IoErrorKind.unexpectedEof`] on premature EOF.
+    readExact :: fn(inout self, dst: inout Slice(u8)) -> Result((), IoError) {
+        off := 0usize
+        total := dst.len()
+        while off < total {
+            rem := unsafe { dst.sliceUnchecked(off, total) }
+            n := self.read(inout rem)?
+            if n == 0 {
+                return .err(IoError.ofKind(.unexpectedEof))
+            }
+            off = off +% n
+        }
+        return .ok(())
+    }
+
+    /// Reads bytes up to (and consuming) delimiter byte [`delim`] into uninitialized [`dst`],
+    /// returning `.some(slice)` without the delimiter, or `.none` on clean EOF with 0 bytes read.
+    ///
+    /// Fails with [`IoErrorKind.noSpace`] if a record exceeds `dst.len()`.
+    readUntil :: fn(inout self, delim: u8, dst: UninitSlice(u8)) -> Result(Option(Slice(u8)), IoError) from(dst) {
+        written := 0usize
+        cap := dst.len()
+        while true {
+            if self.seek == self.end {
+                if self.buf.len() == 0 {
+                    // Unbuffered fallback: byte-at-a-time.
+                    match self.readByte()? {
+                        .none => {
+                            if written == 0 {
+                                return .ok(.none)
+                            }
+                            return .ok(.some(unsafe { dst.slice(0usize, written).assumeInit() }))
+                        },
+                        .some(b) => {
+                            if b == delim {
+                                return .ok(.some(unsafe { dst.slice(0usize, written).assumeInit() }))
+                            }
+                            if written >= cap {
+                                return .err(IoError.ofKind(.noSpace))
+                            }
+                            tail := dst.slice(written, cap)
+                            tail.writeAt(0usize, b)
+                            written = written +% 1usize
+                        },
+                    }
+                    continue
+                }
+                got := self.fillMore()?
+                if got == 0 {
+                    if written == 0 {
+                        return .ok(.none)
+                    }
+                    return .ok(.some(unsafe { dst.slice(0usize, written).assumeInit() }))
+                }
+            }
+            avail := unsafe { self.buf.sliceUnchecked(self.seek, self.end) }
+            match findByte(avail, delim) {
+                .some(pos) => {
+                    if written +% pos > cap {
+                        return .err(IoError.ofKind(.noSpace))
+                    }
+                    if pos > 0 {
+                        part := unsafe { avail.sliceUnchecked(0usize, pos) }
+                        tail := dst.slice(written, cap)
+                        _ = tail.initPrefixCopy(part)
+                        written = written +% pos
+                    }
+                    self.consume(pos +% 1usize)
+                    return .ok(.some(unsafe { dst.slice(0usize, written).assumeInit() }))
+                },
+                .none => {
+                    chunkLen := avail.len()
+                    if written +% chunkLen > cap {
+                        return .err(IoError.ofKind(.noSpace))
+                    }
+                    tail := dst.slice(written, cap)
+                    _ = tail.initPrefixCopy(avail)
+                    written = written +% chunkLen
+                    self.consume(chunkLen)
+                },
+            }
+        }
+        return .ok(.none)
+    }
+
+    /// Reads one line into uninitialized [`dst`], stripping trailing `'\n'` and optional `'\r'`.
+    ///
+    /// Returns `.none` on clean EOF with 0 bytes read, or `.some(line)` (zero heap allocation).
+    readLine :: fn(inout self, dst: UninitSlice(u8)) -> Result(Option(Slice(u8)), IoError) from(dst) {
+        match self.readUntil(10u8, dst)? {
+            .none => return .ok(.none),
+            .some(line) => {
+                n := line.len()
+                if n > 0 && line[n -% 1usize] == 13u8 {
+                    return .ok(.some(unsafe { line.sliceUnchecked(0usize, n -% 1usize) }))
+                }
+                return .ok(.some(line))
+            },
+        }
+    }
+
+    /// Discards up to [`count`] bytes from this reader, returning the actual number of bytes skipped.
+    skip :: fn(inout self, count: usize) -> Result(usize, IoError) {
+        skipped := 0usize
+        while skipped < count {
+            avail := self.end -% self.seek
+            if avail == 0 {
+                if self.buf.len() == 0 {
+                    match self.readByte()? {
+                        .none => return .ok(skipped),
+                        .some(_) => {
+                            skipped = skipped +% 1usize
+                            continue
+                        },
+                    }
+                }
+                got := self.fillMore()?
+                if got == 0 {
+                    return .ok(skipped)
+                }
+                avail = got
+            }
+            need := count -% skipped
+            step := if need < avail { need } else { avail }
+            self.consume(step)
+            skipped = skipped +% step
+        }
+        return .ok(skipped)
+    }
+}
+
+// =================================================================================================
+// MARK: Streaming Copy
+// =================================================================================================
+
+/// Copies all bytes from [`r`] into [`w`] until end-of-file, returning total bytes copied.
+///
+/// Streams directly out of [`r`]'s internal buffer into [`w`] without allocating an extra copy
+/// buffer. Call `w.flush()?` afterwards when all writes are complete.
+copy :: fn(r: inout Reader, w: inout Writer) -> Result(u64, IoError) {
+    total := 0u64
+    while true {
+        avail := r.buffered()
+        if avail.len() == 0 {
+            if r.buf.len() == 0 {
+                match r.readByte()? {
+                    .none => return .ok(total),
+                    .some(b) => {
+                        w.writeByte(b)?
+                        total = total +% 1u64
+                        continue
+                    },
+                }
+            }
+            got := r.fillMore()?
+            if got == 0 {
+                return .ok(total)
+            }
+            avail = r.buffered()
+        }
+        w.writeAll(avail)?
+        n := avail.len()
+        r.consume(n)
+        total = total +% n.to(u64)
+    }
+    return .ok(total)
+}

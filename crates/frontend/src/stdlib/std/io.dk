@@ -1,20 +1,50 @@
-//! Standard output streaming ([`Stdout`], [`stdout`], and [`print`]).
+//! Buffered OS I/O streams ([`File`], [`Writer`], [`Reader`], [`fdWriter`], [`fdReader`]),
+//! standard streams ([`Stdout`], [`Stderr`], [`stdout`], [`stderr`], [`stdinReader`], [`stdoutWriter`], [`stderrWriter`]),
+//! and printing/file helpers ([`print`], [`println`], [`eprint`], [`eprintln`], [`readToEnd`], [`readFile`], [`writeFile`]).
+//!
+//! Built directly on `std.core.io` (freestanding buffered `Writer`/`Reader`) and `std.os`
+//! (linear `@drop(.explicit)` `OwnedFd`, `BorrowedFd`, `OpenFlags`, and `OsError`).
 
 use std.core.base
-use std.core.mem.{ UninitBuffer }
+use std.core.build.{ target, info }
+use std.core.fmt.{ Text }
+fmt :: use std.core.fmt
+use.export std.core.io.{ IoError, IoErrorKind, Writer, Reader, CountingWriter, copy }
+use std.core.mem.{ UninitBuffer, UninitSlice }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
 use std.core.slice.{ Slice }
-use std.core.fmt.{ Writer, Text }
+use std.core.str.{ str }
+use std.core.view.{ View }
+use std.os.fd.{ AsFd, BorrowedFd, OwnedFd, SeekFrom }
+use std.os.fs.{ OpenFlags }
+os :: use std.os
+use std.vec.{ Vec }
 
-/// Zero-sized [`Writer`] sink targeting standard output (or the build log at compile time).
+// =================================================================================================
+// MARK: Standard Stream Sinks (fmt.Writer + print / println / eprint / eprintln)
+// =================================================================================================
+
+/// Zero-sized `fmt.Writer` sink targeting standard output (or the build log at compile time).
 Stdout :: struct {}
 
-extend Stdout: Writer {
+extend Stdout: fmt.Writer {
     /// Writes raw UTF-8 [`bytes`] directly to standard output (or the build log at compile time).
     @compiler(Runtime.stdoutWrite)
     write :: fn(inout self, bytes: Slice(u8))
 }
 
-/// Stack-buffered [`Writer`] coalescing small fragments into a single [`Stdout`] write syscall.
+/// Zero-sized `fmt.Writer` sink targeting standard error.
+Stderr :: struct {}
+
+extend Stderr: fmt.Writer {
+    /// Writes raw UTF-8 [`bytes`] directly to standard error, ignoring OS write errors.
+    write :: fn(inout self, bytes: Slice(u8)) {
+        _ = BorrowedFd.stderr().writeAll(bytes)
+    }
+}
+
+/// Stack-buffered `fmt.Writer` coalescing small fragments into a single [`Stdout`] write.
 @private(file)
 @invariant(self.len <= self.buf.len())
 StackStdout :: struct {
@@ -36,7 +66,7 @@ extend StackStdout {
     }
 }
 
-extend StackStdout: Writer {
+extend StackStdout: fmt.Writer {
     @inline
     write :: fn(inout self, bytes: Slice(u8)) {
         n := bytes.len()
@@ -67,7 +97,11 @@ extend StackStdout: Writer {
 /// "ready\n".writeTo(&w)
 /// ```
 @inline
-stdout :: fn() -> Stdout = .{}
+stdout :: fn() -> Stdout = Stdout.{}
+
+/// Returns a [`Stderr`] writer targeting standard error.
+@inline
+stderr :: fn() -> Stderr = Stderr.{}
 
 /// Streams interpolated [`Text`] [`t`] through a 512-byte stack buffer to [`stdout`] without heap allocation.
 ///
@@ -82,4 +116,322 @@ print :: fn(t: Text) {
     buf := StackStdout.{ buf = unsafe { storage.assumeInitSlice() }, len = 0 }
     t.writeTo(&buf)
     buf.flush()
+}
+
+/// Streams interpolated [`Text`] [`t`] followed by a newline (`'\n'`) to [`stdout`] without heap allocation.
+println :: fn(t: Text) {
+    storage := UninitBuffer(u8, 512).new()
+    buf := StackStdout.{ buf = unsafe { storage.assumeInitSlice() }, len = 0 }
+    t.writeTo(&buf)
+    buf.write("\n".asBytes())
+    buf.flush()
+}
+
+/// Streams interpolated [`Text`] [`t`] through a 512-byte stack buffer to [`stderr`] without heap allocation.
+eprint :: fn(t: Text) {
+    storage := UninitBuffer(u8, 512).new()
+    w := stderrWriter(storage.asUninit())
+    _ = w.writeText(t)
+    _ = w.flush()
+}
+
+/// Streams interpolated [`Text`] [`t`] followed by a newline (`'\n'`) to [`stderr`] without heap allocation.
+eprintln :: fn(t: Text) {
+    storage := UninitBuffer(u8, 512).new()
+    w := stderrWriter(storage.asUninit())
+    _ = w.writeText(t)
+    _ = w.writeByte(10u8)
+    _ = w.flush()
+}
+
+// =================================================================================================
+// MARK: Buffered Fd Adapters (fdWriter / fdReader / standard stream adapters)
+// =================================================================================================
+
+using #if target().isUnix() && info().linkLibc {
+    /// Encodes a POSIX `i32` descriptor into a non-null opaque context pointer (`raw + 1`).
+    @private(file)
+    @inline
+    encodeFd :: fn(fd: BorrowedFd) -> Ptr(u8) {
+        encoded: u64 = (fd.raw().to(i64) + 1i64).to(u64, .wrap)
+        return #ir(%a = encoded) {
+            %p = llvm.inttoptr %a : i64 to !llvm.ptr
+            scf.yield %p : !llvm.ptr
+        }
+    }
+
+    @private(file)
+    @inline
+    decodeFd :: fn(ctx: Ptr(u8)) -> BorrowedFd {
+        rawVal: i32 = (ctx.addr().to(i64, .wrap) - 1i64).to(i32, .wrap)
+        return unsafe { BorrowedFd.fromRaw(rawVal) }
+    }
+
+    @private(file)
+    fdDrain :: fn(ctx: Ptr(u8), buffered: Slice(u8), data: Slice(u8)) -> Result(usize, IoError) {
+        fd := decodeFd(ctx)
+        if buffered.len() > 0 && data.len() > 0 {
+            pair := [buffered, data]
+            pairSl: Slice(Slice(u8)) = pair
+            n := fd.writev(pairSl)?
+            return .ok(n)
+        }
+        if buffered.len() > 0 {
+            n := fd.write(buffered)?
+            return .ok(n)
+        }
+        if data.len() > 0 {
+            n := fd.write(data)?
+            return .ok(n)
+        }
+        return .ok(0usize)
+    }
+
+    @private(file)
+    fdFill :: fn(ctx: Ptr(u8), dst: UninitSlice(u8)) -> Result(usize, IoError) {
+        fd := decodeFd(ctx)
+        got := fd.readUninit(dst)?
+        return .ok(got.len())
+    }
+} else #if target().isWindows() {
+    @private(file)
+    @inline
+    encodeFd :: fn(fd: BorrowedFd) -> Ptr(u8) = fd.raw()
+
+    @private(file)
+    @inline
+    decodeFd :: fn(ctx: Ptr(u8)) -> BorrowedFd = unsafe { BorrowedFd.fromRaw(ctx) }
+
+    @private(file)
+    fdDrain :: fn(ctx: Ptr(u8), buffered: Slice(u8), data: Slice(u8)) -> Result(usize, IoError) {
+        fd := decodeFd(ctx)
+        if buffered.len() > 0 {
+            n := fd.write(buffered)?
+            return .ok(n)
+        }
+        if data.len() > 0 {
+            n := fd.write(data)?
+            return .ok(n)
+        }
+        return .ok(0usize)
+    }
+
+    @private(file)
+    fdFill :: fn(ctx: Ptr(u8), dst: UninitSlice(u8)) -> Result(usize, IoError) {
+        fd := decodeFd(ctx)
+        sl := unsafe { dst.assumeInit() }
+        n := fd.read(inout sl)?
+        return .ok(n)
+    }
+}
+
+/// Creates a buffered [`Writer`] targeting [`fd`] using caller-supplied uninitialized buffer [`dst`].
+///
+/// On Unix, flushing the buffer alongside a new write uses a single vectored `writev` syscall.
+/// Remember to call `w.flush()?` before discarding the writer or closing [`fd`].
+@inline
+fdWriter :: fn(fd: BorrowedFd, dst: UninitSlice(u8)) -> Writer from(dst) {
+    drain: fn.thin(Ptr(u8), Slice(u8), Slice(u8)) -> Result(usize, IoError) = fdDrain
+    return unsafe { Writer.fromRaw(dst.assumeInit(), encodeFd(fd), drain) }
+}
+
+/// Creates a buffered [`Reader`] reading from [`fd`] using caller-supplied uninitialized buffer [`dst`].
+@inline
+fdReader :: fn(fd: BorrowedFd, dst: UninitSlice(u8)) -> Reader from(dst) {
+    fill: fn.thin(Ptr(u8), UninitSlice(u8)) -> Result(usize, IoError) = fdFill
+    return unsafe { Reader.fromRaw(dst.assumeInit(), encodeFd(fd), fill) }
+}
+
+/// Creates a buffered [`Reader`] over standard input using caller-supplied buffer [`dst`].
+@inline
+stdinReader :: fn(dst: UninitSlice(u8)) -> Reader from(dst) = fdReader(BorrowedFd.stdin(), dst)
+
+/// Creates a buffered [`Writer`] over standard output using caller-supplied buffer [`dst`].
+@inline
+stdoutWriter :: fn(dst: UninitSlice(u8)) -> Writer from(dst) = fdWriter(BorrowedFd.stdout(), dst)
+
+/// Creates a buffered [`Writer`] over standard error using caller-supplied buffer [`dst`].
+@inline
+stderrWriter :: fn(dst: UninitSlice(u8)) -> Writer from(dst) = fdWriter(BorrowedFd.stderr(), dst)
+
+// =================================================================================================
+// MARK: Linear Owned File Handle
+// =================================================================================================
+
+/// A linearly owned open file wrapping `std.os.fd.OwnedFd`.
+///
+/// Marked `@drop(.explicit)`: callers must explicitly close the file via [`File.close`] (which
+/// surfaces deferred OS I/O errors), [`File.closeIgnore`] (ideal with `defer f.closeIgnore()`),
+/// or [`File.intoOwnedFd`].
+@repr(transparent)
+File :: struct {
+    @private(file)
+    fd: OwnedFd,
+}
+
+extend File: AsFd {
+    /// Borrows this file's underlying OS descriptor.
+    @inline
+    asFd :: fn(in self) -> BorrowedFd = self.fd.asFd()
+}
+
+extend File: View(BorrowedFd) {
+    /// Implicitly coerces a borrowed [`File`] to `BorrowedFd`.
+    @inline
+    asView :: fn(in self) -> BorrowedFd = self.fd.asFd()
+}
+
+extend File {
+    /// Wraps an existing `OwnedFd` as a [`File`].
+    @inline
+    fromOwnedFd :: fn(fd: move OwnedFd) -> Self = File.{ fd = fd }
+
+    /// Releases the inner `OwnedFd` without closing it.
+    @inline
+    @drop(.explicit, "unwrap inner OwnedFd")
+    intoOwnedFd :: fn(move self) -> OwnedFd = self.fd
+
+    /// Closes this file and surfaces any deferred OS I/O error (`EIO`, `ENOSPC`, etc.).
+    @inline
+    @drop(.explicit, "close file and check for I/O errors")
+    close :: fn(move self) -> Result((), IoError) {
+        self.fd.close()?
+        return .ok(())
+    }
+
+    /// Closes this file, ignoring any close error (pair with `defer f.closeIgnore()`).
+    @inline
+    @drop(.explicit, "close file, ignoring any close error")
+    closeIgnore :: fn(move self) {
+        self.fd.closeIgnore()
+    }
+
+    /// Creates a buffered [`Reader`] over this file using caller-supplied uninitialized buffer [`dst`].
+    @inline
+    reader :: fn(in self, dst: UninitSlice(u8)) -> Reader from(dst) = fdReader(self.asFd(), dst)
+
+    /// Creates a buffered [`Writer`] over this file using caller-supplied uninitialized buffer [`dst`].
+    @inline
+    writer :: fn(in self, dst: UninitSlice(u8)) -> Writer from(dst) = fdWriter(self.asFd(), dst)
+
+    /// Reads up to `buf.len()` bytes directly from this file into [`buf`].
+    @inline
+    read :: fn(in self, buf: inout Slice(u8)) -> Result(usize, IoError) {
+        n := self.fd.read(inout buf)?
+        return .ok(n)
+    }
+
+    /// Writes up to `bytes.len()` bytes directly to this file.
+    @inline
+    write :: fn(in self, bytes: Slice(u8)) -> Result(usize, IoError) {
+        n := self.fd.write(bytes)?
+        return .ok(n)
+    }
+
+    /// Writes all bytes in [`bytes`] directly to this file.
+    @inline
+    writeAll :: fn(in self, bytes: Slice(u8)) -> Result((), IoError) {
+        self.fd.writeAll(bytes)?
+        return .ok(())
+    }
+
+    /// Flushes modified data and metadata of this file to stable storage.
+    @inline
+    sync :: fn(in self) -> Result((), IoError) {
+        self.fd.sync()?
+        return .ok(())
+    }
+}
+
+using #if target().isUnix() && info().linkLibc {
+    extend File {
+        /// Opens an existing file at [`path`] for reading (`O_RDONLY | O_CLOEXEC`).
+        @inline
+        open :: fn(path: str) -> Result(Self, IoError) {
+            fd := os.open(path, OpenFlags.readOnly())?
+            return .ok(File.{ fd = fd })
+        }
+
+        /// Creates or truncates a file at [`path`] for writing (`O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC`).
+        @inline
+        create :: fn(path: str) -> Result(Self, IoError) {
+            fd := os.open(path, OpenFlags.createWrite())?
+            return .ok(File.{ fd = fd })
+        }
+
+        /// Opens [`path`] with custom [`flags`] and creation permission [`mode`] (default `0o666`).
+        @inline
+        openWith :: fn(path: str, flags: OpenFlags, mode: u32 = 438u32) -> Result(Self, IoError) {
+            fd := os.open(path, flags, mode)?
+            return .ok(File.{ fd = fd })
+        }
+
+        /// Reads up to `dst.len()` bytes directly into uninitialized [`dst`], returning the initialized slice.
+        @inline
+        readUninit :: fn(in self, dst: UninitSlice(u8)) -> Result(Slice(u8), IoError) from(dst) {
+            sl := self.fd.readUninit(dst)?
+            return .ok(sl)
+        }
+
+        /// Repositions the file offset according to [`pos`] and returns the new absolute offset.
+        @inline
+        seek :: fn(in self, pos: SeekFrom) -> Result(u64, IoError) {
+            off := self.fd.seek(pos)?
+            return .ok(off)
+        }
+
+        /// Truncates or extends this file to [`length`] bytes.
+        @inline
+        truncate :: fn(in self, length: u64) -> Result((), IoError) {
+            self.fd.truncate(length)?
+            return .ok(())
+        }
+    }
+}
+
+// =================================================================================================
+// MARK: Convenience Helpers (readToEnd / readFile / writeFile)
+// =================================================================================================
+
+/// Reads all remaining bytes from [`r`] until EOF, appending them into [`dst`], and returns total bytes appended.
+readToEnd :: fn(r: inout Reader, dst: inout Vec(u8)) -> Result(usize, IoError) {
+    total := 0usize
+    chunkBuf := UninitBuffer(u8, 4096).new()
+    while true {
+        chunk := r.readUninit(chunkBuf.asUninit())?
+        n := chunk.len()
+        if n == 0 {
+            return .ok(total)
+        }
+        dst.reserve(n)
+        i := 0usize
+        while i < n {
+            dst.push(chunk[i])
+            i = i +% 1usize
+        }
+        total = total +% n
+    }
+    return .ok(total)
+}
+
+using #if target().isUnix() && info().linkLibc {
+    /// Opens [`path`], reads its entire contents into [`dst`], closes the file, and returns bytes read.
+    readFile :: fn(path: str, dst: inout Vec(u8)) -> Result(usize, IoError) {
+        f := File.open(path)?
+        defer f.closeIgnore()
+        rbuf := UninitBuffer(u8, 4096).new()
+        r := f.reader(rbuf.asUninit())
+        n := readToEnd(inout r, inout dst)?
+        f.close()?
+        return .ok(n)
+    }
+
+    /// Creates or truncates [`path`], writes all bytes in [`data`], and closes the file cleanly.
+    writeFile :: fn(path: str, data: Slice(u8)) -> Result((), IoError) {
+        f := File.create(path)?
+        defer f.closeIgnore()
+        f.writeAll(data)?
+        f.close()?
+        return .ok(())
+    }
 }

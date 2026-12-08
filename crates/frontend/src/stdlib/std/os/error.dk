@@ -7,9 +7,11 @@
 use std.core.base
 use std.core.build.{ target, info }
 use std.core.cmp.{ PartialEq, Eq }
+use std.core.convert.{ From }
 use std.core.dyn.{ Dyn }
 use std.core.error.{ Error }
 use std.core.fmt.{ Writer }
+use std.core.io.{ IoError, IoErrorKind }
 use std.core.slice.{ Slice }
 raw :: use std.os.raw
 
@@ -166,6 +168,27 @@ extend OsError {
     /// Constructs an [`OsError`] representing an invalid path (for example containing an interior NUL byte).
     @inline
     invalidPath :: fn() -> Self = OsError.{ kindVal = .invalidInput, rawVal = 0i32 }
+}
+
+/// Converts an [`OsError`] into a portable [`IoError`], enabling `?` across `std.os` and `std.io` calls.
+extend IoError: From(OsError) {
+    from :: fn(src: OsError) -> Self {
+        k: IoErrorKind = match src.kind() {
+            .notFound => .notFound,
+            .permissionDenied => .permissionDenied,
+            .alreadyExists => .alreadyExists,
+            .wouldBlock => .wouldBlock,
+            .invalidInput => .invalidInput,
+            .invalidFd => .invalidInput,
+            .brokenPipe => .brokenPipe,
+            .interrupted => .interrupted,
+            .noSpace => .noSpace,
+            .unsupported => .unsupported,
+            .timedOut => .timedOut,
+            _ => .other,
+        }
+        return IoError.withRaw(k, src.rawCode())
+    }
 }
 
 using #if target().isUnix() && info().linkLibc {
