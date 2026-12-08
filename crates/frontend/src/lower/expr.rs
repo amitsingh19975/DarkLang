@@ -106,6 +106,7 @@ impl<'a> FnCx<'a> {
             })
             .collect();
         let fn_returns_ptr = self.returns_ptr();
+        let mut one_i64: Option<Value> = None;
         // Single pass over `core.nodes` for cf-loop counters, address-taken locals, and enum payload scratch slots.
         for node in &core.nodes {
             match &node.kind {
@@ -192,10 +193,12 @@ impl<'a> FnCx<'a> {
                 }
                 Kind::IfAlive { target, .. } => {
                     if !self.drop_flags.contains_key(target) {
-                        let i64_ty = b.i64();
+                        let one = *one_i64.get_or_insert_with(|| {
+                            let i64_ty = b.i64();
+                            b.const_int(i64_ty, 1)
+                        });
                         let i1_ty = b.i1();
                         let ptr_ty = b.ptr();
-                        let one = b.const_int(i64_ty, 1);
                         let flag = b
                             .op("llvm.alloca")
                             .operand(one)
@@ -219,7 +222,7 @@ impl<'a> FnCx<'a> {
                         continue;
                     }
                     let cty = self.concrete(*ty);
-                    let needs = match self.sizer(lw).needs_drop(cty) {
+                    let needs = match crate::types::layout::needs_drop_of_ty(self.s, self.stages, cty) {
                         Ok(v) => v,
                         Err(crate::types::layout::SizeStop::Wait(k)) => {
                             if !lw.need.contains(&k) {
@@ -231,10 +234,12 @@ impl<'a> FnCx<'a> {
                     };
                     if needs {
                         if !self.drop_flags.contains_key(target) {
-                            let i64_ty = b.i64();
+                            let one = *one_i64.get_or_insert_with(|| {
+                                let i64_ty = b.i64();
+                                b.const_int(i64_ty, 1)
+                            });
                             let i1_ty = b.i1();
                             let ptr_ty = b.ptr();
-                            let one = b.const_int(i64_ty, 1);
                             let flag = b
                                 .op("llvm.alloca")
                                 .operand(one)
@@ -260,9 +265,11 @@ impl<'a> FnCx<'a> {
                                     && let Some(ir_ty) = self.ir(lw, node.at, cty)?
                                     && let Some(pv) = self.params.get(p as usize).copied().flatten()
                                 {
-                                    let i64_ty = b.i64();
+                                    let one = *one_i64.get_or_insert_with(|| {
+                                        let i64_ty = b.i64();
+                                        b.const_int(i64_ty, 1)
+                                    });
                                     let ptr_ty = b.ptr();
-                                    let one = b.const_int(i64_ty, 1);
                                     let slot = b
                                         .op("llvm.alloca")
                                         .operand(one)
@@ -287,8 +294,10 @@ impl<'a> FnCx<'a> {
         for (i, local) in core.locals.iter().enumerate() {
             let slot = match (need_ptr[i], need[i], self.ir(lw, local.at, local.ty)?) {
                 (true, _, Some(ty)) => {
-                    let i64_ty = b.i64();
-                    let one = b.const_int(i64_ty, 1);
+                    let one = *one_i64.get_or_insert_with(|| {
+                        let i64_ty = b.i64();
+                        b.const_int(i64_ty, 1)
+                    });
                     let ptr_ty = b.ptr();
                     let ptr = b
                         .op("llvm.alloca")
@@ -303,6 +312,7 @@ impl<'a> FnCx<'a> {
                     Slot::Ptr(ptr, ty)
                 }
                 (false, true, Some(ty)) => {
+                    self.has_mem_slots = true;
                     let m = b.memref::<i64>(&[], ty);
                     Slot::Mem(b.alloca(m, &[]))
                 }
@@ -1039,12 +1049,12 @@ impl<'a> FnCx<'a> {
                     && matches!(self.s.types.get(place_ty), Type::Fn { .. });
                 let is_field_drop_place = !place.fields.is_empty()
                     && matches!(place.root, Root::Local(_) | Root::Param(_))
+                    && !crate::types::header::is_copy(self.s, val_ty)
                     && self.place_is_ptr(place);
                 // Result Location Semantics (RLS): write aggregates directly into non-aliasing
                 // `out`/`inout`/`Slot::Ptr` places (including field-projected places like `s.big = ...`).
                 if !is_some_fn_coerce
                     && (place.fields.is_empty() || !matches!(self.s.types.get(val_ty), Type::SomeFn { .. }))
-                    && (place.fields.is_empty() || place_ty != val_ty || true)
                     && (!place.fields.is_empty() || place_ty == val_ty)
                     && self.place_is_ptr(place)
                     && self.can_lower_into(*value)

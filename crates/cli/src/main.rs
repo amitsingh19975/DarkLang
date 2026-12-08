@@ -868,6 +868,16 @@ fn run_frontend(args: &Args) {
         let sources = &fe.session.sources;
         println!("{}", sources.tree(program).dump(sources.lexed(program)));
     }
+    // Validate type declarations (`: Copy`, `: ~Copy`, `: Pinned`, `: Pod`, `: Zst`, `: Sized`, etc.)
+    if args.check_lib {
+        let mut check_files = files.clone();
+        if !check_files.contains(&program) {
+            check_files.push(program);
+        }
+        fe.check_type_decls(&check_files);
+    } else {
+        fe.check_type_decls(&[program]);
+    }
     // the program's functions' bodies checked, and with `--check-lib` the libraries'
     let bodies: Vec<_> = (0..fe.session.entities.len())
         .map(|i| EntityId::new(i as i32))

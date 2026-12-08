@@ -1,9 +1,74 @@
-//! Marker traits for compile-time type properties ([`Sized`]).
+//! Marker and duplication traits for compile-time type properties
+//! ([`Sized`], [`Copy`], [`Move`], [`NeedsDrop`], [`Pod`], [`Zst`], [`Clone`]).
 
 use .base
+use .ops
 use .reflection
+use .trait.{ Requires }
 
-/// Types with a statically known size at compile time.
-Sized :: trait {}
+/// Types with a statically known byte size at compile time
+/// (false for scalable SIMD vectors and `struct.opaque`).
+Sized :: fn.trait(r: Requires($T)) {
+    r.require(T.Info.flags.sized, "type does not have a statically known size")
+}
 
-extend $T: Sized where T.Info.flags.sized {}
+/// Types whose values can be duplicated via a trivial bitwise copy.
+///
+/// Structs and enums satisfy `Copy` automatically when they do not opt out via
+/// `: ~Copy` or `: ~Move`, do not declare `@drop` / `@drop(.explicit)`,
+/// have no `inout` field, and all of their owned fields and variant payloads are `Copy`.
+@compiler(Copy)
+Copy :: fn.trait(r: Requires($T)) {
+    r.require(T.Info.flags.copy, "type is not trivially copyable")
+}
+
+/// Types whose values can be moved by value.
+///
+/// Structs and enums satisfy `Move` by default. Opt out with `: ~Move` on a
+/// declaration (e.g. `Node :: struct: ~Move { ... }`) for address-pinned types
+/// whose meaning depends on their memory address (such as self-relative pointers
+/// or intrusive linked nodes). Non-movability propagates transitively through
+/// owned fields, enum payloads, tuples, and arrays: `~Move` types cannot be
+/// moved or copied, cannot assert `: Copy`, and `in` / `inout` parameters of
+/// `~Move` types are always passed by pointer regardless of size.
+@compiler(Move)
+Move :: fn.trait(r: Requires($T)) {
+    r.require(!T.Info.flags.pinned, "type is ~Move and cannot be moved")
+}
+
+/// Types that have an automatic `@drop` destructor (directly or via an owned field/variant).
+NeedsDrop :: fn.trait(r: Requires($T)) {
+    r.require(T.Info.flags.needsDrop, "type does not need dropping")
+}
+
+/// Plain Old Data: statically sized, trivially copyable, zero-valid, padding-free, and valid
+/// for every bit pattern (safe for FFI, GPU buffers, and zero-copy byte reinterpretation).
+Pod :: fn.trait(r: Requires($T)) {
+    r.require(
+        T.Info.flags.sized
+            && T.Info.flags.copy
+            && T.Info.flags.zeroValid
+            && T.Info.flags.noPadding
+            && T.Info.flags.allBitsValid,
+        "type is not Plain Old Data (requires Sized, Copy, ZeroValid, NoPadding, and AllBitPatternsValid)",
+    )
+}
+
+/// Zero-sized types (`Sized` with byte size `0`).
+Zst :: fn.trait(r: Requires($T)) {
+    r.require(T.Info.flags.sized && T.Info.size == 0, "type is not zero-sized")
+}
+
+/// Explicit value duplication for types that may own resources or run custom code.
+///
+/// Every `Copy` type satisfies `Clone` automatically via a trivial bitwise copy.
+/// Move-only types (`: ~Copy` or `@drop`) can implement `Clone` explicitly for
+/// `.clone()` calls without hiding allocations behind implicit assignment.
+@compiler(Clone)
+Clone :: trait {
+    clone :: fn(self) -> Self
+}
+
+extend $T: Clone where Copy(T) {
+    clone :: fn(self) -> Self = self
+}

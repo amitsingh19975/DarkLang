@@ -2137,14 +2137,23 @@ consume(move a)                        // `a` is dead from here
   for named non-copy values, implicit for temporaries). On a copy type it copies and still ends the variable's use.
   `move x.field` is a partial move (the IR tracks fields). You can't move out of an `in` or `inout` parameter's contents or
   out of a slice element; `swap`, `take` and `replace` are functions over `inout`. A type containing `Pinned` can't be moved.
-- **Copy** is an explicit opt-in on the type (`@copy`, checked: all fields are copy); primitives are copy. Structural
-  satisfaction must not derive it, or an owner with a raw pointer would become copyable.
-- **`Pinned`** (`core.base.Pinned :: struct {}`, like Rust's `PhantomPinned`) is a zero-sized marker struct for types
-  defined by their own memory address (self-relative pointers `RelPtr`/`RelSlice`, reflection type records, intrusive
-  linked nodes): embed `@private _pin: Pinned = .{}`. Pinning propagates transitively through owned fields,
-  variants, arrays, and tuples; pinned types can never be moved, copied, or marked `@copy`, and `in`/`inout` parameters
-  of a pinned type are always passed by pointer regardless of size. Dynamic interfaces such as `Writer` and `Allocator`
-  are `trait`s dispatched via `Dyn(Writer)` / `Dyn(Allocator)` rather than intrusive pinned structs.
+- **Marker traits (`core.marker`, exported in the prelude)**:
+  - **`Sized`** (`T.Info.flags.sized`): statically known byte size (false for scalable SIMD vectors and `struct.opaque`).
+  - **`Copy`** (`T.Info.flags.copy`) & **`Clone`**: structs and enums are **structurally `Copy` by default** when they do not opt out via
+    `: ~Copy` or `: ~Move`, do not declare `@drop` / `@drop(.explicit)`, have no `inout` field, and all owned
+    fields/payloads are `Copy`. Use `: Copy` to assert copyability at compile time, `: ~Copy` to opt out, `where Copy(T)`
+    to bound generics, and `Clone` (`clone :: fn(self) -> Self`) for explicit duplication on move-only types.
+  - **`Move`** (`!T.Info.flags.pinned`) & **`~Move`**: structs and enums are movable by default. Opt out with
+    `Node :: struct: ~Move { ... }` or `State :: enum: ~Move { ... }` for address-pinned types defined by their own memory
+    address (self-relative pointers `RelPtr`/`RelSlice`, intrusive linked nodes, intrusive vtables). Non-movability
+    propagates transitively through owned fields, variants, arrays, and tuples; `~Move` types can never be moved, copied,
+    or marked `: Copy`, can be queried in generics via `where Move(T)` / `where !Move(T)`, and `in`/`inout` parameters of
+    a `~Move` type are always passed by pointer regardless of size. Dynamic interfaces such as `Writer` and `Allocator` are
+    `trait`s dispatched via `Dyn(Writer)` / `Dyn(Allocator)` rather than intrusive non-movable structs.
+  - **`Pod`** (`Sized && Copy && ZeroValid && NoPadding && AllBitPatternsValid`), **`Zst`** (`Sized && size == 0`), and
+    **`NeedsDrop`** (`T.Info.flags.needsDrop`) — usable both in generic `where` bounds (`where Pod(T)`) and as declarative
+    compile-time assertions on `struct`/`enum` headers (`Header :: struct: Pod { ... }`, `Tag :: struct: Zst {}`, alongside
+    `ZeroValid`, `NoPadding`, and `AllBitPatternsValid`, checked with `E341` at `Sized`).
 - `match` on a place binds each part with the scrutinee's mode (a read reference for `in`, a mutable one for `inout`).
 
 ### Projections and view types
@@ -2261,7 +2270,7 @@ extend Array($T) {
     }
 }
 
-Box :: struct($T: type) { ptr: Ptr(T), @private _pin: Pinned = .{} }                  // one owned pinned heap value
+Box :: struct($T: type): ~Move { ptr: Ptr(T) }                                       // one owned address-pinned heap value
 extend Box($T) {
     new :: fn(ctx, x: move T, at: Loc = #loc) -> Self {
         if ctx.allocator.alloc(sizeOf(T), Align.of(T), at = at) is .some(p) {
@@ -2345,15 +2354,21 @@ extend Pool($T) {
   }
   ```
   Rules and diagnostics:
+  - **Copy, `~Copy`, `Move`, `~Move`, and `Clone`**: plain `struct`s and `enum`s are **structurally `Copy` and `Move` by default** whenever they do not opt out via
+    `: ~Copy` (`Token :: struct: ~Copy { ... }`, `State :: enum: u8, ~Copy { ... }`) or `: ~Move` (`Node :: struct: ~Move { ... }`), do not declare `@drop` / `@drop(.explicit)`,
+    have no `inout` field, and all owned fields / variant payloads are `Copy`. Use `: Copy`
+    to assert copyability at compile time (`E341` on invalid clauses, non-`Copy` fields, `Copy`+`~Copy` / `Move`+`~Move` conflicts, or removed `@copy`; `E323` on
+    `Copy`+`~Move`). The `core` prelude exports `Copy` (`where Copy(T)`), `Move` (`where Move(T)`), and `Clone` (`clone :: fn(self) -> Self`, with an
+    automatic blanket implementation for all `Copy` types and explicit opt-in for `@drop` / `~Copy` types).
   - `@drop` and `@drop(.explicit)` are only valid on `move self` methods inside `extend T` in `T`'s defining file, are mutually exclusive, and
-    cannot be combined with `@copy` (`E335`). Regular `@drop` takes only `move self` and returns `()`; `@drop(.explicit)` allows extra
+    cannot be combined with `: Copy` (`E337`). Regular `@drop` takes only `move self` and returns `()`; `@drop(.explicit)` allows extra
     parameters (e.g. `deinit(move self, inout alloc: some Allocator)`) and return values.
   - Only methods marked `@drop(.explicit)` (plus `core.mem.forget`) discharge `Self`'s own linear obligation; ordinary `move self` helpers must
     still consume `self`, and any linear *fields* of `Self` must still be consumed inside `@drop` / `@drop(.explicit)` method bodies.
   - Leaving a linear value unconsumed at scope exit, early `return`/`break`/`continue`, overwriting it (`tx = ...`), discarding it (`_ = tx` or
-    unused temporary), ignoring a linear payload with `_` in `match`, or consuming it on only one branch of an `if`/`match` is a compile-time
-    error (`E324`) that automatically aggregates all visible `@drop(.explicit)` method signatures and optional messages (and hides `@private`
-    dropper names while surfacing their custom guidance message).
+    unused temporary), or ignoring a linear payload with `_` in `match` is a compile-time error (`E338`; `E339` for consuming on only one branch
+    of an `if`/`match`; `E340` for duplicate deferred drops) that automatically aggregates all visible `@drop(.explicit)` method signatures and
+    optional messages (and hides `@private` dropper names while surfacing their custom guidance message).
   - Linearity propagates transitively through owned struct fields, enum payloads, tuples, and non-empty fixed arrays; individual linear fields
     of plain wrapper structs/tuples can be consumed directly (`p.tx.commit()`, `pair.0.commit()`), and linearity is discharged when wrapped in an
     automatic `@drop` RAII guard.
@@ -2578,7 +2593,7 @@ Status: the block and function forms are decided; the rest is *proposed*.
   memory); a mixed-signedness operator; an implicit conversion.
 - Modes and views: use after `move`; a `move` out of a borrowed parameter or a slice element; a borrow still live at a
   conflicting access (`push` while a slice of the array is used later); a returned view with no single source; a view stored
-  in owned data; moving or copying a `Pinned` type; `@copy` together with `Pinned` or `Drop`; a missing `&` or `move` marker
+  in owned data; moving or copying a `~Move` type; `: Copy` together with `~Move` or `@drop`; a missing `&` or `move` marker
   at a call, or one where the parameter doesn't take it.
 - Unsafe: an unsafe operation outside an `unsafe` block or an unsafe context; calling an `@unsafe` function without a block;
   `unsafe` in a package the build script forbids it for; a safety-contract trait satisfied without a declaration.

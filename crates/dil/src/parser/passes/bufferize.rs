@@ -76,20 +76,17 @@ impl Pass for BufferizePass {
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
-        // Snapshot pre-existing `memref.alloc` and `memref.cast` ops BEFORE any tensor/sparse/shape/tosa
-        // lowering runs so `dealloc_bufferized_temps` only frees buffers created by bufferization itself.
-        let pre_allocs: AHashSet<OpId> = ops_under(cx.module(), target)
-            .into_iter()
-            .filter(|&op| cx.module().get_string(cx.module().op(op).name) == "memref.alloc")
-            .collect();
-        let pre_casts: AHashSet<OpId> = ops_under(cx.module(), target)
-            .into_iter()
-            .filter(|&op| cx.module().get_string(cx.module().op(op).name) == "memref.cast")
-            .collect();
-
         // Single pre-scan over module ops to discover which high-level tensor/bufferization dialects are present.
-        let (mut has_dealloc, mut tosa_ops, mut shape_ops, mut has_buf_tensor, mut has_shard, mut has_pack, mut has_quant) =
-            (false, false, false, false, false, false, false);
+        let (
+            mut has_dealloc,
+            mut tosa_ops,
+            mut shape_ops,
+            mut has_buf_tensor,
+            mut has_shard,
+            mut has_pack,
+            mut has_quant,
+            mut has_sparse_op,
+        ) = (false, false, false, false, false, false, false, false);
         {
             let m = cx.module();
             for (_, op) in m.ops.iter() {
@@ -108,6 +105,39 @@ impl Pass for BufferizePass {
                     has_pack = true;
                 } else if name.starts_with("quant.") {
                     has_quant = true;
+                } else if name.starts_with("sparse_tensor.") {
+                    has_sparse_op = true;
+                }
+            }
+        }
+        let any_pre_pass =
+            has_dealloc || has_buf_tensor || has_shard || has_pack || has_quant || tosa_ops || shape_ops || has_sparse_op;
+        let has_any_tensor = {
+            let (module, ctx) = (cx.module(), cx.ctx());
+            module.values.iter().any(|(_, v)| has_tensor(ctx, v.ty))
+                || module
+                    .regions
+                    .iter()
+                    .any(|(_, r)| r.params.iter().any(|p| has_tensor(ctx, p.ty)))
+        };
+        // Fast path for non-tensor modules: zero `ops_under` walks, zero hash sets, zero dealloc scans.
+        if !any_pre_pass && !has_any_tensor {
+            return Ok(());
+        }
+
+        // Snapshot pre-existing `memref.alloc` and `memref.cast` ops in a single pass BEFORE any
+        // tensor/sparse/shape/tosa lowering runs so `dealloc_bufferized_temps` only frees buffers
+        // created by bufferization itself.
+        let mut pre_allocs: AHashSet<OpId> = AHashSet::new();
+        let mut pre_casts: AHashSet<OpId> = AHashSet::new();
+        {
+            let m = cx.module();
+            for op in ops_under(m, target) {
+                let name = m.get_string(m.op(op).name);
+                if name == "memref.alloc" {
+                    pre_allocs.insert(op);
+                } else if name == "memref.cast" {
+                    pre_casts.insert(op);
                 }
             }
         }
@@ -162,9 +192,12 @@ impl Pass for BufferizePass {
         if shape_ops {
             apply_patterns_once(cx, target, crate::parser::dialects::tables::shape::lowering())?;
         }
-        if crate::parser::dialects::tables::sparse::has_sparse(cx.module(), cx.ctx()) {
+        let ran_sparse = (has_sparse_op || has_any_tensor)
+            && crate::parser::dialects::tables::sparse::has_sparse(cx.module(), cx.ctx());
+        if ran_sparse {
             crate::parser::dialects::tables::sparse::run(cx, target)?;
         }
+        let ran_allocating_pre = has_buf_tensor || has_shard || has_pack || has_quant || tosa_ops || shape_ops || ran_sparse;
         let (module, ctx) = (cx.module(), cx.ctx());
         // most programs have no tensor: one look at the values
         if !module.values.iter().any(|(_, v)| has_tensor(ctx, v.ty))
@@ -173,7 +206,9 @@ impl Pass for BufferizePass {
                 .iter()
                 .any(|(_, r)| r.params.iter().any(|p| has_tensor(ctx, p.ty)))
         {
-            dealloc_bufferized_temps(cx, target, &pre_allocs, &pre_casts, &AHashSet::new())?;
+            if ran_allocating_pre {
+                dealloc_bufferized_temps(cx, target, &pre_allocs, &pre_casts, &AHashSet::new())?;
+            }
             return Ok(());
         }
         let plan = match analyse(module, ctx, target) {
@@ -285,10 +320,20 @@ fn dealloc_bufferized_temps(
     }
 
     let (module, ctx) = (cx.module(), cx.ctx());
-    let functions: Vec<OpId> = ops_under(module, target)
-        .into_iter()
-        .filter(|&op| module.get_string(module.op(op).name) == "func.func")
-        .collect();
+    let mut functions: Vec<OpId> = Vec::new();
+    if module.get_string(module.op(target).name) == "func.func" {
+        functions.push(target);
+    } else {
+        for &r in &module.op(target).regions {
+            for &b in &module.region(r).blocks {
+                for op in module.block_ops(b) {
+                    if module.get_string(module.op(op).name) == "func.func" {
+                        functions.push(op);
+                    }
+                }
+            }
+        }
+    }
 
     let mut sites: Vec<(Anchor, ValueId)> = Vec::new();
     for f in functions {
@@ -366,7 +411,7 @@ fn dealloc_bufferized_temps(
             continue;
         }
 
-        // Build use map and per-block op positions for `f`.
+        // Build use map (memref values only) and per-block op positions for `f`.
         let mut users: AHashMap<ValueId, Vec<OpId>> = AHashMap::new();
         for &op in &ops {
             let d = module.op(op);
@@ -375,6 +420,9 @@ fn dealloc_bufferized_temps(
                 .iter()
                 .chain(d.successors.iter().flat_map(|s| s.args.iter()))
             {
+                if !is_memref(u.value) {
+                    continue;
+                }
                 let list = users.entry(u.value).or_default();
                 if list.last() != Some(&op) {
                     list.push(op);
@@ -496,21 +544,18 @@ fn dealloc_bufferized_temps(
                 mentions.entry(def_block).or_default().push(op);
             }
 
-            let region_preds = preds_cache
-                .entry(region)
-                .or_insert_with(|| {
-                    let mut map: AHashMap<BlockId, Vec<BlockId>> = AHashMap::new();
-                    for &b in &module.region(region).blocks {
-                        let tail = module.block_tail(b);
-                        if tail.is_valid() {
-                            for s in &module.op(tail).successors {
-                                map.entry(s.block).or_default().push(b);
-                            }
+            let region_preds = preds_cache.entry(region).or_insert_with(|| {
+                let mut map: AHashMap<BlockId, Vec<BlockId>> = AHashMap::new();
+                for &b in &module.region(region).blocks {
+                    let tail = module.block_tail(b);
+                    if tail.is_valid() {
+                        for s in &module.op(tail).successors {
+                            map.entry(s.block).or_default().push(b);
                         }
                     }
-                    map
-                })
-                .clone();
+                }
+                map
+            });
 
             let mut live_in: AHashSet<BlockId> = AHashSet::new();
             let mut stack: Vec<BlockId> = Vec::new();
@@ -562,19 +607,18 @@ fn dealloc_bufferized_temps(
                         )
                         && !module.op(last_op).regions.is_empty()
                     {
-                        let arm_consumes = |arm: RegionId| -> bool {
-                            for &ab in &module.region(arm).blocks {
-                                for aop in module.block_ops(ab) {
-                                    if consumes(aop, v, arm) {
-                                        return true;
-                                    }
-                                }
-                            }
-                            false
-                        };
-                        if module.op(last_op).regions.iter().any(|&arm| arm_consumes(arm)) {
-                            for &arm in &module.op(last_op).regions {
-                                if arm_consumes(arm) {
+                        let regions = &module.op(last_op).regions;
+                        let arm_consumed: Vec<bool> = regions
+                            .iter()
+                            .map(|&arm| {
+                                module.region(arm).blocks.iter().any(|&ab| {
+                                    module.block_ops(ab).any(|aop| consumes(aop, v, arm))
+                                })
+                            })
+                            .collect();
+                        if arm_consumed.iter().any(|&c| c) {
+                            for (&arm, &was_consumed) in regions.iter().zip(&arm_consumed) {
+                                if was_consumed {
                                     continue;
                                 }
                                 let Some(&entry) = module.region(arm).blocks.first() else {
@@ -658,15 +702,22 @@ fn dealloc_bufferized_temps(
             .cmp(&ed.module().value(a.1).name_span)
     });
     let mut edges: Vec<((OpId, usize), Vec<ValueId>)> = Vec::new();
+    let mut edge_idx: AHashMap<(OpId, usize), usize> = AHashMap::new();
     for (anchor, v) in sites {
         match anchor {
             Anchor::Before(op) => {
                 ed.create_op_at(ctx_shared, Place::Before(op), "memref.dealloc", &[v], &[], &[], &[]);
             }
-            Anchor::Edge { term, succ } => match edges.iter_mut().find(|(k, _)| *k == (term, succ)) {
-                Some((_, list)) => list.push(v),
-                None => edges.push(((term, succ), vec![v])),
-            },
+            Anchor::Edge { term, succ } => {
+                let key = (term, succ);
+                if let Some(&i) = edge_idx.get(&key) {
+                    edges[i].1.push(v);
+                } else {
+                    let i = edges.len();
+                    edge_idx.insert(key, i);
+                    edges.push((key, vec![v]));
+                }
+            }
         }
     }
     for ((term, succ), list) in edges {

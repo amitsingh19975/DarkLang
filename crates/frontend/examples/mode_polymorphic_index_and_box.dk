@@ -1,0 +1,64 @@
+//! Mode-polymorphic & per-mode overloaded `Index` (`in` / `inout`), `std.box.Box(T)`,
+//! runtime `TypeInfo` queries (`size`, `flags.needsDrop`), and compound `#if` specialization.
+//!
+//! Run:
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/mode_polymorphic_index_and_box.dk --run main --arg 10 --no-jit
+
+use core.base
+use core.ops
+use core.mem.{ needsDrop }
+use std.box.{ Box }
+
+/// Small 2x2 grid demonstrating per-mode `Index` overloads (`in self` vs `inout self`).
+Grid2x2 :: struct {
+    data: FixedArray(i64, 4),
+}
+
+extend Grid2x2 {
+    new :: fn(a: i64, b: i64, c: i64, d: i64) -> Grid2x2 = .{
+        data = [a, b, c, d],
+    }
+}
+
+extend Grid2x2: Index {
+    /// Read-only `in` subscript overload (`g[r, c]`).
+    index :: fn(in self, r: usize, c: usize) -> in i64 = self.data[r * 2usize + c]
+
+    /// Mutable `inout` subscript overload (`g[r, c] = val`).
+    index :: fn(inout self, r: usize, c: usize) -> inout i64 = self.data[r * 2usize + c]
+}
+
+/// Compile-time compound `#if` inspecting `T.Info` / `needsDrop(T)`.
+describeCost :: fn($T: type) -> i64 {
+    #if needsDrop(T) && T.Info.size >= 8usize {
+        return 100
+    } else {
+        return 1
+    }
+}
+
+readCell :: fn(in g: Grid2x2, r: usize, c: usize) -> i64 = g[r, c]
+
+main :: fn(seed: i64) -> i64 {
+    g := Grid2x2.new(seed, seed + 1, seed + 2, seed + 3)
+
+    // Dispatches to `index(inout self, r, c) -> inout i64`:
+    g[0usize, 1usize] = g[0usize, 1usize] * 10
+    g[1usize, 0usize] = g[1usize, 0usize] + 5
+
+    // Dispatches to `index(in self, r, c) -> in i64`:
+    sum := readCell(g, 0usize, 0usize)
+        + readCell(g, 0usize, 1usize)
+        + readCell(g, 1usize, 0usize)
+        + readCell(g, 1usize, 1usize)
+
+    // `Box(i64)` has `needsDrop == true` (heap allocation cleaned up by `@drop`),
+    // while `i64` has `needsDrop == false`:
+    assert(needsDrop(Box(i64)))
+    assert(!needsDrop(i64))
+    assert(describeCost(Box(i64)) == 100)
+    assert(describeCost(i64) == 1)
+
+    boxed := Box(i64).new(sum)
+    return boxed.* + describeCost(Box(i64)) + describeCost(i64)
+}

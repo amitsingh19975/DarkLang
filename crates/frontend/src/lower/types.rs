@@ -848,10 +848,8 @@ pub(crate) fn type_pass_by_ptr_with(
     ty: TypeId,
     comptime_vm: bool,
 ) -> bool {
-    if crate::types::header::is_pinned(s, ty) {
-        return true;
-    }
-    // Scalars, SIMD vectors, raw pointers, function pointers, and zero-sized primitives always pass in SSA registers.
+    // Scalars, SIMD vectors, raw pointers, function pointers, and zero-sized primitives always pass in SSA registers
+    // (and can never be `~Move`/pinned).
     if matches!(
         s.types.get(ty),
         Type::Int { .. }
@@ -872,6 +870,9 @@ pub(crate) fn type_pass_by_ptr_with(
     ) {
         return false;
     }
+    if crate::types::header::is_pinned(s, ty) {
+        return true;
+    }
     // Opaque comptime handles (`Diag`, `Code`, `TokenStream`, `Token`, `Span`, `Loc`, `Schema`, `CtVal`) are 8-byte `i64`s in VM mode.
     if comptime_vm && crate::types::layout::is_ct_handle_type(s, ty) {
         return false;
@@ -884,17 +885,18 @@ pub(crate) fn type_pass_by_ptr_with(
     } else {
         crate::types::layout::Sizer::eager(s, stages)
     };
-    if let Ok(ir) = sizer.ir(ty)
-        && matches!(
-            s.vm.context().get_type(ir.base()),
-            Some(dark_lang_dil::parser::ir::types::Type::Memref { .. })
-        )
-    {
+    let Ok(ir) = sizer.ir(ty) else {
+        return false;
+    };
+    let ctx = s.vm.context();
+    if matches!(
+        ctx.get_type(ir.base()),
+        Some(dark_lang_dil::parser::ir::types::Type::Memref { .. })
+    ) {
         return false;
     }
-    sizer
-        .type_layout(ty)
-        .is_ok_and(|l| l.size > FnCx::BY_PTR_THRESHOLD)
+    dark_lang_dil::parser::ir::layout::layout_for(s.rules, ctx, ir)
+        .is_some_and(|l| l.size > FnCx::BY_PTR_THRESHOLD)
 }
 
 /// True when `ty` is a non-pinned, non-C-repr all-compile-time zero-sized struct erased at runtime.
@@ -930,10 +932,8 @@ pub(crate) fn param_mode_by_ptr(
     match mode {
         Mode::Inout | Mode::Out => true,
         Mode::Default | Mode::In => {
-            if crate::types::header::is_pinned(s, ty) {
-                true
-            } else if FnCx::uses_c_abi(h) {
-                false
+            if FnCx::uses_c_abi(h) {
+                crate::types::header::is_pinned(s, ty)
             } else {
                 type_pass_by_ptr_with(s, stages, ty, comptime_vm)
             }

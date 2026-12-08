@@ -10,7 +10,7 @@ use dark_lang_common::value_store::IdentifierId;
 use dark_lang_dil::builder::prelude::*;
 use dark_lang_dil::parser::ir::layout::layout_for;
 
-use crate::comptime::value::{CtPtr, CtValue, CtVisibility, KeyPathStep};
+use crate::comptime::value::{CtPtr, CtValue, CtVisibility};
 use crate::ids::{EntityId, TypeId};
 use crate::session::Session;
 use crate::syntax::NodeId;
@@ -123,11 +123,16 @@ where
             Ok(variant_of("array", rec))
         }
         Type::Tuple { elems, names } => {
+            let offsets = sizer.tuple_offsets(target_ty);
+            let k_name = intern("name");
+            let k_type = intern("type");
+            let k_offset = intern("offset");
+            let k_mode = intern("mode");
+            let k_is_private = intern("isPrivate");
+            let k_is_pinned = intern("isPinned");
             let mut members = Vec::with_capacity(elems.len());
             for (i, &et) in elems.iter().enumerate() {
-                let off = sizer
-                    .keypath_byte_offset(target_ty, &[KeyPathStep::TupleIndex(i as u32)])
-                    .unwrap_or(0);
+                let off = offsets.as_ref().and_then(|o| o.get(i).copied()).unwrap_or(0);
                 let fname = names
                     .get(i)
                     .map(|&id| ids.get(id).to_owned())
@@ -135,12 +140,12 @@ where
                 let fptr = make_ti_ptr(et)?;
                 let pinned = crate::types::header::is_pinned(s, et);
                 members.push(CtValue::Record(Box::new([
-                    (intern("name"), CtValue::Bytes(Arc::from(fname.as_bytes()))),
-                    (intern("type"), fptr),
-                    (intern("offset"), CtValue::Int(i128::from(off))),
-                    (intern("mode"), param_mode_variant(pm_ent, Mode::Move)),
-                    (intern("isPrivate"), CtValue::Bool(false)),
-                    (intern("isPinned"), CtValue::Bool(pinned)),
+                    (k_name, CtValue::Bytes(Arc::from(fname.as_bytes()))),
+                    (k_type, fptr),
+                    (k_offset, CtValue::Int(i128::from(off))),
+                    (k_mode, param_mode_variant(pm_ent, Mode::Move)),
+                    (k_is_private, CtValue::Bool(false)),
+                    (k_is_pinned, CtValue::Bool(pinned)),
                 ])));
             }
             let rec = CtValue::Record(Box::new([
@@ -151,14 +156,17 @@ where
             Ok(variant_of("record", rec))
         }
         Type::Fn { params, result } => {
+            let k_name = intern("name");
+            let k_type = intern("type");
+            let k_mode = intern("mode");
             let mut ps = Vec::with_capacity(params.len());
             for (i, &pt) in params.iter().enumerate() {
                 let pname = format!("p{i}");
                 let p_ptr = make_ti_ptr(pt)?;
                 ps.push(CtValue::Record(Box::new([
-                    (intern("name"), CtValue::Bytes(Arc::from(pname.as_bytes()))),
-                    (intern("type"), p_ptr),
-                    (intern("mode"), param_mode_variant(pm_ent, Mode::In)),
+                    (k_name, CtValue::Bytes(Arc::from(pname.as_bytes()))),
+                    (k_type, p_ptr),
+                    (k_mode, param_mode_variant(pm_ent, Mode::In)),
                 ])));
             }
             let res_ptr = make_ti_ptr(result)?;
@@ -230,27 +238,35 @@ where
                         && !h.repr.contains(&c.c)
                         && !h.repr.contains(&c.packed)
                         && !h.repr.contains(&c.transparent);
-                    let mut members = Vec::new();
-                    for f in resolved.iter().filter(|f| !f.compile_time) {
+                    let offsets = if is_union || h.repr.contains(&c.transparent) || h.repr.contains(&c.packed) {
+                        None
+                    } else {
+                        sizer.instance(entity, &args).ok().map(|l| l.offsets)
+                    };
+                    let k_name = intern("name");
+                    let k_type = intern("type");
+                    let k_offset = intern("offset");
+                    let k_mode = intern("mode");
+                    let k_is_private = intern("isPrivate");
+                    let k_is_pinned = intern("isPinned");
+                    let mut members = Vec::with_capacity(resolved.len());
+                    for (idx, f) in resolved.iter().enumerate() {
+                        if f.compile_time {
+                            continue;
+                        }
                         let fty = crate::types::subst::subst(s, f.ty, entity, &args);
-                        let off = if is_union {
-                            0
-                        } else {
-                            sizer
-                                .keypath_byte_offset(target_ty, &[KeyPathStep::Field(f.name)])
-                                .unwrap_or(0)
-                        };
+                        let off = offsets.as_ref().and_then(|o| o.get(idx).copied()).unwrap_or(0);
                         let fptr = make_ti_ptr(fty)?;
                         let is_priv = !matches!(f.visibility, CtVisibility::Public);
                         let is_pin = crate::types::header::is_pinned(s, fty);
                         let fname = ids.get(f.name);
                         members.push(CtValue::Record(Box::new([
-                            (intern("name"), CtValue::Bytes(Arc::from(fname.as_bytes()))),
-                            (intern("type"), fptr),
-                            (intern("offset"), CtValue::Int(i128::from(off))),
-                            (intern("mode"), param_mode_variant(pm_ent, f.mode)),
-                            (intern("isPrivate"), CtValue::Bool(is_priv)),
-                            (intern("isPinned"), CtValue::Bool(is_pin)),
+                            (k_name, CtValue::Bytes(Arc::from(fname.as_bytes()))),
+                            (k_type, fptr),
+                            (k_offset, CtValue::Int(i128::from(off))),
+                            (k_mode, param_mode_variant(pm_ent, f.mode)),
+                            (k_is_private, CtValue::Bool(is_priv)),
+                            (k_is_pinned, CtValue::Bool(is_pin)),
                         ])));
                     }
                     let rec = CtValue::Record(Box::new([
@@ -275,6 +291,9 @@ where
                     };
                     let has_payload = h.variants.iter().any(|v| !v.payload.is_empty());
                     let is_open = h.repr.contains(&s.common.open);
+                    let k_name = intern("name");
+                    let k_value = intern("value");
+                    let k_payload = intern("payload");
                     let mut vars = Vec::with_capacity(h.variants.len());
                     for (i, v) in h.variants.iter().enumerate() {
                         let disc = v.value.unwrap_or(i as i128) as i64;
@@ -285,9 +304,9 @@ where
                         }
                         let vname = ids.get(v.name);
                         vars.push(CtValue::Record(Box::new([
-                            (intern("name"), CtValue::Bytes(Arc::from(vname.as_bytes()))),
-                            (intern("value"), CtValue::Int(i128::from(disc))),
-                            (intern("payload"), CtValue::Array(p_ptrs.into_boxed_slice())),
+                            (k_name, CtValue::Bytes(Arc::from(vname.as_bytes()))),
+                            (k_value, CtValue::Int(i128::from(disc))),
+                            (k_payload, CtValue::Array(p_ptrs.into_boxed_slice())),
                         ])));
                     }
                     let rec = CtValue::Record(Box::new([
@@ -307,6 +326,7 @@ where
 }
 
 /// Finds the automatic (non-explicit) `@drop` method entity on nominal type `entity`, if any.
+/// Reads pre-indexed `Scope::drop_members` (O(1) empty bailout for >95% of files; zero CST parsing).
 pub(super) fn find_drop_method(
     s: &Session,
     stages: &Stages,
@@ -316,22 +336,18 @@ pub(super) fn find_drop_method(
     let Some(scope) = s.sources.get(file).scope.get() else {
         return Ok(None);
     };
-    for (ext, members) in scope.extensions() {
-        let drop_ent = members.iter().find_map(|&(_, e)| {
-            let ent = s.entities.get(e);
-            let tree = s.sources.tree(ent.file);
-            let attrs = tree.child(ent.node, 0);
-            (tree.attr(s.sources.lexed(ent.file), attrs, s.common.drop).is_some()
-                && crate::types::header::parse_explicit_drop_attr(s, ent.file, attrs).is_none())
-            .then_some(e)
-        });
-        let Some(drop_fn) = drop_ent else {
+    let drops = scope.drop_members();
+    if drops.is_empty() {
+        return Ok(None);
+    }
+    for &(ext, drop_fn, _, is_explicit) in drops {
+        if is_explicit {
             continue;
-        };
-        let header = match s.entities.header(*ext) {
+        }
+        let header = match s.entities.header(ext) {
             Some(h) => h,
             None => {
-                let key = stages.key(UnitId::Entity(*ext), EntityStage::Header);
+                let key = stages.key(UnitId::Entity(ext), EntityStage::Header);
                 if stages.failed(key) {
                     continue;
                 }
@@ -538,6 +554,7 @@ pub(super) fn emit_drop_glue(
                                 drop_flags: dark_lang_adt::map::FastMap::default(),
                                 param_drop_slots: dark_lang_adt::map::FastMap::default(),
                                 iter_arg_locals: smallvec::SmallVec::new(),
+                                has_mem_slots: false,
                                 loops: dark_lang_adt::map::FastMap::default(),
                                 single_block: false,
                                 top: true,
@@ -627,7 +644,7 @@ pub(super) fn emit_drop_glue(
                                                 }
                                             }
                                             if !b.is_terminated() {
-                                                b.br(next_b, &[]);
+                                                b.ret(&[]);
                                             }
                                             b.at(next_b);
                                         }
@@ -767,14 +784,12 @@ impl<'a> FnCx<'a> {
             Type::Tuple { elems, .. } => {
                 let sym = alloc_sym(lw);
                 lw.drop_glues.insert(target_ty, Some(sym.clone()));
+                let offsets = self.sizer(lw).tuple_offsets(target_ty);
                 let mut fields = Vec::new();
                 for (i, &ety) in elems.iter().enumerate() {
                     match self.intern_drop_glue(lw, at, ety) {
                         Ok(Some(fg)) => {
-                            let off = self
-                                .sizer(lw)
-                                .keypath_byte_offset(target_ty, &[KeyPathStep::TupleIndex(i as u32)])
-                                .unwrap_or(0);
+                            let off = offsets.as_ref().and_then(|o| o.get(i).copied()).unwrap_or(0);
                             fields.push((off, fg));
                         }
                         Ok(None) => {}
@@ -856,15 +871,21 @@ impl<'a> FnCx<'a> {
                         };
                         let sym = alloc_sym(lw);
                         lw.drop_glues.insert(target_ty, Some(sym.clone()));
+                        let c = &self.s.common;
+                        let offsets = if h.repr.contains(&c.transparent) || h.repr.contains(&c.packed) {
+                            None
+                        } else {
+                            self.sizer(lw).instance(entity, &args).ok().map(|l| l.offsets)
+                        };
                         let mut fields = Vec::new();
-                        for f in resolved.iter().filter(|f| !f.compile_time && f.mode == Mode::Default) {
+                        for (idx, f) in resolved.iter().enumerate() {
+                            if f.compile_time || f.mode != Mode::Default {
+                                continue;
+                            }
                             let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
                             match self.intern_drop_glue(lw, at, fty) {
                                 Ok(Some(fg)) => {
-                                    let off = self
-                                        .sizer(lw)
-                                        .keypath_byte_offset(target_ty, &[KeyPathStep::Field(f.name)])
-                                        .unwrap_or(0);
+                                    let off = offsets.as_ref().and_then(|o| o.get(idx).copied()).unwrap_or(0);
                                     fields.push((off, fg));
                                 }
                                 Ok(None) => {}

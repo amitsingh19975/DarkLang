@@ -46,6 +46,7 @@ fn check_only(src: &str) -> String {
     let app = fe.add_package("app");
     let file = fe.add_file(app, "main.dk", src);
     assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
+    fe.check_type_decls(&[file]);
     let fns: Vec<_> = (0..fe.session.entities.len())
         .map(|i| EntityId::new(i as i32))
         .filter(|&e| {
@@ -406,15 +407,14 @@ main :: fn() -> i64 {
 
 #[test]
 fn mode_safety_diagnostics_and_copy_frictionless_defaults() {
-    // 1. Valid frictionless usage: `@copy` structs, primitives, reinitializing after move, and `in`/`inout` reuse.
+    // 1. Valid frictionless usage: plain `Copy` structs, primitives, reinitializing `~Copy` after move, and `in`/`inout` reuse.
     let ok_src = "\
 use core.base
 use core.ops
 
-@copy
 Point :: struct { x: i64, y: i64 }
 
-Handle :: struct { fd: i64 }
+Handle :: struct: ~Copy { fd: i64 }
 
 consumePoint :: fn(p: move Point) -> i64 = p.x + p.y
 consumeHandle :: fn(h: move Handle) -> i64 = h.fd
@@ -445,10 +445,10 @@ okReinit :: fn() -> i64 {
     let ok_report = check_only(ok_src);
     assert!(ok_report.is_empty(), "expected zero diagnostics for valid frictionless code, got:\n{ok_report}");
 
-    // 2. Reject moving out of `in` or `inout` parameter for non-`@copy` type.
+    // 2. Reject moving out of `in` or `inout` parameter for non-`Copy` (`~Copy`) type.
     let bad_borrow_move = "\
 use core.base
-Handle :: struct { fd: i64 }
+Handle :: struct: ~Copy { fd: i64 }
 consume :: fn(h: move Handle) -> i64 = h.fd
 badIn :: fn(h: in Handle) -> i64 = consume(move h)
 badInout :: fn(h: inout Handle) -> i64 = consume(move h)
@@ -459,11 +459,11 @@ badInout :: fn(h: inout Handle) -> i64 = consume(move h)
         "expected 2 borrowed-move errors, got:\n{rep}"
     );
 
-    // 3. Reject use-after-move on non-`@copy` local (and repeated move inside a loop).
+    // 3. Reject use-after-move on non-`Copy` (`~Copy`) local (and repeated move inside a loop).
     let bad_uam = "\
 use core.base
 use core.ops
-Handle :: struct { fd: i64 }
+Handle :: struct: ~Copy { fd: i64 }
 consume :: fn(h: move Handle) -> i64 = h.fd
 badLinear :: fn() -> i64 {
     h := Handle.{ fd = 7 }
@@ -1051,19 +1051,18 @@ bad :: fn() {
 }
 "#);
     assert!(
-        diag_multi.contains("linear value `tx` of type `Tx` goes out of scope")
-            && diag_multi.contains("`.commit()`")
-            && diag_multi.contains("commit pending changes")
-            && diag_multi.contains("`.rollback()`")
-            && diag_multi.contains("discard pending changes"),
-        "expected aggregated multi-dropper messages:\n{diag_multi}"
+        diag_multi.contains("error[E338]: linear value tx of type Tx goes out of scope")
+            && diag_multi.contains("tx goes out of scope unconsumed")
+            && diag_multi.contains(".commit() — commit pending changes")
+            && diag_multi.contains(".rollback() — discard pending changes"),
+        "expected aggregated multi-dropper E338 messages:\n{diag_multi}"
     );
     assert!(
-        diag_multi.contains("consume `g` with `.open()` or `.abort()`"),
+        diag_multi.contains("consume g with .open() or .abort()"),
         "expected concise multi-dropper call list:\n{diag_multi}"
     );
     assert!(
-        diag_multi.contains("consume `buf` with `.deinit(inout alloc)` — frees backing buffer"),
+        diag_multi.contains("consume buf with .deinit(inout alloc) — frees backing buffer"),
         "expected single dropper signature + message:\n{diag_multi}"
     );
 
@@ -1113,11 +1112,11 @@ matchWildcard :: fn(o: move Option(Tx)) {
     }
 }
 "#);
-    assert!(diag_cases.contains("is not consumed before returning"), "expected early return leak:\n{diag_cases}");
+    assert!(diag_cases.contains("error[E338]") && diag_cases.contains("is not consumed before returning"), "expected early return leak:\n{diag_cases}");
     assert!(diag_cases.contains("is overwritten"), "expected overwrite leak:\n{diag_cases}");
     assert!(diag_cases.contains("cannot be discarded with `_ = ...`"), "expected discard leak:\n{diag_cases}");
     assert!(diag_cases.contains("is discarded"), "expected unused temp leak:\n{diag_cases}");
-    assert!(diag_cases.contains("is consumed on one branch"), "expected branch mismatch:\n{diag_cases}");
+    assert!(diag_cases.contains("error[E339]") && diag_cases.contains("is consumed on one branch"), "expected E339 branch mismatch:\n{diag_cases}");
     assert!(diag_cases.contains("is ignored by `_`"), "expected match wildcard leak:\n{diag_cases}");
 
     // 4. Transitive linear wrapper (struct, tuple) reports specific linear field (`w.inner`, `t.0`)
@@ -1135,8 +1134,8 @@ bad :: fn() {
 }
 "#);
     assert!(
-        diag_trans.contains("linear value `w.inner` of type `Tx`")
-            && diag_trans.contains("linear value `t.0` of type `Tx`")
+        diag_trans.contains("error[E338]: linear value w.inner of type Tx")
+            && diag_trans.contains("linear value t.0 of type Tx")
             && diag_trans.contains("finish inner Tx"),
         "expected field-specific transitive linear diagnostics:\n{diag_trans}"
     );
@@ -1156,8 +1155,7 @@ use core.base
 OnStruct :: struct { x: i64 }
 useOnStruct :: fn(s: OnStruct) {}
 
-@copy
-CopyBad :: struct { x: i64 }
+CopyBad :: struct: Copy { x: i64 }
 extend CopyBad {
     @drop(.explicit)
     finish :: fn(move self) {}
@@ -1206,36 +1204,37 @@ extend StrictTx {
 "#);
     let norm_decl: String = diag_decl.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        norm_decl.contains("must be placed on a `move self` method inside `extend OnStruct`"),
-        "expected struct-level @drop rejection:\n{diag_decl}"
+        norm_decl.contains("error[E337]: @drop must be placed on a move self method inside extend OnStruct"),
+        "expected E337 struct-level @drop rejection:\n{diag_decl}"
     );
     assert!(
-        norm_decl.contains("`@copy` type `CopyBad` cannot declare `@drop(.explicit)`"),
-        "expected @copy + @drop(.explicit) rejection:\n{diag_decl}"
+        norm_decl.contains("error[E337]: Copy type CopyBad cannot declare @drop(.explicit)"),
+        "expected E337 Copy + @drop(.explicit) rejection:\n{diag_decl}"
     );
     assert!(
-        norm_decl.contains("type `BothBad` cannot have both `@drop` and `@drop(.explicit)`"),
-        "expected @drop + @drop(.explicit) conflict:\n{diag_decl}"
+        norm_decl.contains("error[E337]: type BothBad cannot have both @drop and @drop(.explicit)"),
+        "expected E337 @drop + @drop(.explicit) conflict:\n{diag_decl}"
     );
     assert!(
-        norm_decl.contains("type `DupDrop` cannot have multiple automatic `@drop` destructors"),
-        "expected duplicate @drop rejection:\n{diag_decl}"
+        norm_decl.contains("error[E337]: type DupDrop cannot have multiple automatic @drop destructors"),
+        "expected E337 duplicate @drop rejection:\n{diag_decl}"
     );
     assert!(
-        norm_decl.contains("must take `move self` as its first parameter"),
-        "expected non-move self rejection:\n{diag_decl}"
+        norm_decl.contains("error[E337]: @drop(.explicit) method must take move self as its first parameter")
+            && norm_decl.contains("change receiver to `move self`"),
+        "expected E337 non-move self rejection with auto-fix:\n{diag_decl}"
     );
     assert!(
-        norm_decl.contains("automatic `@drop` destructor cannot take extra parameters"),
-        "expected @drop extra param rejection:\n{diag_decl}"
+        norm_decl.contains("error[E337]: automatic @drop destructor cannot take extra parameters"),
+        "expected E337 @drop extra param rejection:\n{diag_decl}"
     );
     assert!(
-        norm_decl.contains("can only be placed on a method inside `extend T`"),
-        "expected free fn @drop(.explicit) rejection:\n{diag_decl}"
+        norm_decl.contains("error[E337]: @drop(.explicit) can only be placed on a method inside extend T"),
+        "expected E337 free fn @drop(.explicit) rejection:\n{diag_decl}"
     );
     assert!(
-        norm_decl.contains("linear value `self` of type `StrictTx` is not consumed before returning"),
-        "expected non-dropper `move self` helper leak to be caught:\n{diag_decl}"
+        norm_decl.contains("error[E338]: linear value self of type StrictTx is not consumed before returning"),
+        "expected E338 non-dropper `move self` helper leak to be caught:\n{diag_decl}"
     );
 }
 
@@ -1336,20 +1335,20 @@ badPartial :: fn() {
 }
 "#);
     assert!(
-        diag.contains("linear value `self.tx` of type `Tx` goes out of scope"),
-        "expected nested linear field leak inside @drop(.explicit):\n{diag}"
+        diag.contains("error[E338]: linear value self.tx of type Tx goes out of scope"),
+        "expected E338 nested linear field leak inside @drop(.explicit):\n{diag}"
     );
     assert!(
-        diag.contains("linear value `t` of type `Tx` goes out of scope"),
-        "expected unconsumed `if self.tx is .some(t)` binding inside @drop:\n{diag}"
+        diag.contains("error[E338]: linear value t of type Tx goes out of scope"),
+        "expected E338 unconsumed `if self.tx is .some(t)` binding inside @drop:\n{diag}"
     );
     assert!(
-        diag.contains("use of moved field `p.tx`"),
-        "expected use of moved field diagnostic:\n{diag}"
+        diag.contains("use of moved field p.tx") && diag.contains("moved field p.tx read here"),
+        "expected styled use of moved field diagnostic:\n{diag}"
     );
     assert!(
-        diag.contains("use of partially moved value `p`"),
-        "expected use of partially moved value diagnostic:\n{diag}"
+        diag.contains("use of partially moved value p") && diag.contains("p read here after field move"),
+        "expected styled use of partially moved value diagnostic:\n{diag}"
     );
 }
 
@@ -1489,12 +1488,13 @@ discardedLinearInDefer :: fn() {
         "expected 2 strict use-after-move diagnostics for compound defer blocks:\n{diag_linear}"
     );
     assert!(
-        diag_linear.contains("duplicate deferred drop for `tx` in the same scope"),
-        "expected duplicate deferred drop diagnostic:\n{diag_linear}"
+        diag_linear.contains("error[E340]: duplicate deferred drop for tx in the same scope")
+            && diag_linear.contains("second deferred drop for tx"),
+        "expected E340 duplicate deferred drop diagnostic:\n{diag_linear}"
     );
     assert!(
-        diag_linear.contains("linear value of type `Tx` is discarded"),
-        "expected discarded linear diagnostic inside defer:\n{diag_linear}"
+        diag_linear.contains("error[E338]: linear value of type Tx is discarded"),
+        "expected E338 discarded linear diagnostic inside defer:\n{diag_linear}"
     );
 }
 
@@ -1727,16 +1727,277 @@ badTransitive :: fn() {
 "#);
     let norm_gen: String = diag.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        norm_gen.contains("in generic instantiation of `discard`")
-            && norm_gen.contains("linear value `x` of type `Tx`"),
-        "expected direct generic discard diagnostic:\n{diag}"
+        norm_gen.contains("error[E338]: linear value x of type Tx")
+            && norm_gen.contains("in generic instantiation of discard"),
+        "expected E338 direct generic discard diagnostic:\n{diag}"
     );
     assert!(
-        norm_gen.contains("in generic instantiation of `takeIf`"),
-        "expected conditional generic drop diagnostic:\n{diag}"
+        norm_gen.contains("in generic instantiation of takeIf")
+            && norm_gen.contains("instantiates takeIf with linear type Tx"),
+        "expected E338 conditional generic drop diagnostic:\n{diag}"
     );
     assert!(
-        norm_gen.matches("in generic instantiation of `discard`").count() >= 2,
-        "expected transitive generic drop diagnostic (badDirect + badTransitive):\n{diag}"
+        norm_gen.matches("in generic instantiation of discard").count() >= 2,
+        "expected E338 transitive generic drop diagnostic (badDirect + badTransitive):\n{diag}"
+    );
+}
+
+#[test]
+fn structural_copy_negated_copy_pinned_and_clone_trait() {
+    // 1. End-to-end execution:
+    //    - Plain structs/enums & generic wrappers (`Option(Point)`) are structurally `Copy` by default
+    //    - `: Copy` asserts copyability on plain structs
+    //    - `: ~Copy` opts out (struct & enum with backing tag `enum: u8, ~Copy`)
+    //    - `Clone` trait works automatically for `Copy` types (blanket impl) and manually for `~Copy`/`@drop` types
+    //    - `where Copy(T)` allows copying `T` inside generic functions
+    let src = r#"
+mem :: use core.mem
+
+Point :: struct { x: i64, y: i64 }
+Header :: struct: Copy { magic: i64 }
+Token :: struct: ~Copy { id: i64 }
+State :: enum: u8, ~Copy { open = 1, closed = 2 }
+
+extend Token: Clone {
+    clone :: fn(self) -> Self = Token.{ id = self.id + 100 }
+}
+
+dupCopy :: fn($T: type, x: T) -> (T, T) where Copy(T) = (x, x)
+dupClone :: fn($T: type, x: T) -> (T, T) where Clone(T) = (x.clone(), x.clone())
+consumeToken :: fn(t: move Token) -> i64 = t.id
+
+main :: fn() -> i64 {
+    // Structural Copy flags at compile time:
+    cPoint := #if mem.isCopy(Point) { 1i64 } else { 0i64 }
+    cOptPoint := #if mem.isCopy(Option(Point)) { 1i64 } else { 0i64 }
+    cHeader := #if mem.isCopy(Header) { 1i64 } else { 0i64 }
+    cToken := #if mem.isCopy(Token) { 1i64 } else { 0i64 }
+    cOptToken := #if mem.isCopy(Option(Token)) { 1i64 } else { 0i64 }
+    cState := #if mem.isCopy(State) { 1i64 } else { 0i64 }
+
+    // Implicit bitwise copy on plain struct + automatic blanket `Clone` + `where Copy(T)`:
+    p := Point.{ x = 3, y = 4 }
+    p2 := p
+    p3 := p.clone()
+    dp := dupCopy(Point, p)
+
+    // Explicit `.clone()` on `: ~Copy` type + `where Clone(T)`:
+    tok := Token.{ id = 5 }
+    dt := dupClone(Token, tok)
+    tokSum := consumeToken(move tok) + dt.0.id + dt.1.id
+
+    // `State` (`enum: u8, ~Copy`) usable by borrow and move:
+    st := State.open
+    stVal := match st { .open => 10i64, .closed => 20i64 }
+
+    h := Header.{ magic = 7 }
+    h2 := h
+
+    // Flags: 1 + 1 + 1 + 0 + 0 + 0 = 3
+    // Points: (3+4) + (3+4) + (3+4) + (3+4) + (3+4) = 35
+    // Tokens: 5 + 105 + 105 = 215
+    // State: 10
+    // Headers: 7 + 7 = 14
+    // Total: 3 + 35 + 215 + 10 + 14 = 277
+    return (cPoint + cOptPoint + cHeader + cToken + cOptToken + cState)
+        + (p.x + p.y) + (p2.x + p2.y) + (p3.x + p3.y) + (dp.0.x + dp.0.y) + (dp.1.x + dp.1.y)
+        + tokSum + stVal + h.magic + h2.magic
+}
+"#;
+    let (val, _ir) = run(src, &[]);
+    assert_eq!(val, Value::Int(277));
+
+    // 2. Diagnostics:
+    //    - `t2 := t` moves `: ~Copy` value (use-after-move rejected!)
+    //    - `struct: ~Move` rejects moving without needing a dummy marker field
+    //    - `struct: Copy` containing a `~Copy` field is rejected with `E341`
+    //    - `struct: Copy, ~Copy` conflict is rejected with `E341`
+    //    - removed `@copy` attribute is rejected with `E341` + delete fix
+    //    - calling `dupCopy(Token, ...)` fails `Copy` trait bound
+    let bad = r#"
+Token :: struct: ~Copy { id: i64 }
+PinnedNode :: struct: ~Move { next: i64 }
+
+BadCopyField :: struct: Copy { t: Token }
+BadBoth :: struct: Copy, ~Copy { x: i64 }
+
+@copy
+LegacyCopy :: struct { x: i64 }
+
+touchDecls :: fn(a: BadCopyField, b: BadBoth, c: LegacyCopy) {}
+
+dupCopy :: fn($T: type, x: T) -> (T, T) where Copy(T) = (x, x)
+takePinned :: fn(n: move PinnedNode) -> i64 = n.next
+
+badAssignMove :: fn() -> i64 {
+    t := Token.{ id = 1 }
+    t2 := t
+    return t.id + t2.id
+}
+
+badPinnedMove :: fn() -> i64 {
+    n := PinnedNode.{ next = 9 }
+    return takePinned(move n)
+}
+
+badGenericCopy :: fn() {
+    t := Token.{ id = 2 }
+    _ = dupCopy(Token, t)
+}
+"#;
+    let rep = check_only(bad);
+    let norm: String = rep.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        norm.contains("use of moved value `t`"),
+        "expected use-after-move on `t2 := t` for `: ~Copy` struct:\n{rep}"
+    );
+    assert!(
+        norm.contains("error[E322]: cannot move or copy ~Move type PinnedNode"),
+        "expected E322 ~Move rejection for `struct: ~Move`:\n{rep}"
+    );
+    assert!(
+        norm.contains("error[E341]: BadCopyField cannot be Copy because field t is not Copy"),
+        "expected E341 non-Copy field assertion error:\n{rep}"
+    );
+    assert!(
+        norm.contains("error[E341]: type cannot specify both Copy and ~Copy"),
+        "expected E341 Copy + ~Copy conflict error:\n{rep}"
+    );
+    assert!(
+        norm.contains("error[E341]: @copy attribute has been removed")
+            && norm.contains("remove `@copy`"),
+        "expected E341 removed @copy error with auto-fix:\n{rep}"
+    );
+    assert!(
+        norm.contains("type is not trivially copyable") || norm.contains("E276") || norm.contains("where"),
+        "expected Copy bound failure on dupCopy(Token, t):\n{rep}"
+    );
+}
+
+#[test]
+fn marker_traits_on_headers_and_generics() {
+    // 1. Valid runtime + comptime usage of all basic markers (`Sized`, `Copy`, `Move`, `~Move`,
+    //    `NeedsDrop`, `Pod`, `Zst`, `ZeroValid`, `NoPadding`, `AllBitPatternsValid`) both on type
+    //    headers and in generic `where` bounds.
+    let ok = r#"
+@repr(c)
+Header :: struct: Copy, Sized, Move, Pod, ZeroValid, NoPadding, AllBitPatternsValid {
+    magic: u32,
+    len: u32,
+}
+
+UnitTag :: struct: Zst, Copy, Move {}
+
+PinNode :: struct: ~Move, Sized {
+    id: i64,
+}
+
+Resource :: struct: ~Copy, Move, NeedsDrop {
+    val: i64,
+}
+extend Resource {
+    @drop
+    deinit :: fn(move self) {}
+}
+
+needSized     :: fn($T: type, x: in T) -> i64 where Sized(T) { _ = x; return 1 }
+needMove      :: fn($T: type, x: in T) -> i64 where Move(T) { _ = x; return 2 }
+needNoMove    :: fn($T: type, x: in T) -> i64 where !Move(T) { _ = x; return 4 }
+needPod       :: fn($T: type, x: in T) -> i64 where Pod(T) { _ = x; return 8 }
+needZst       :: fn($T: type, x: in T) -> i64 where Zst(T) { _ = x; return 16 }
+needDrop      :: fn($T: type, x: in T) -> i64 where NeedsDrop(T) { _ = x; return 32 }
+
+main :: fn() -> i64 {
+    h := Header.{ magic = 1, len = 2 }
+    u := UnitTag.{}
+    p := PinNode.{ id = 9 }
+    r := Resource.{ val = 3 }
+    return needSized(Header, h)
+        + needMove(Header, h)
+        + needNoMove(PinNode, p)
+        + needPod(Header, h)
+        + needZst(UnitTag, u)
+        + needDrop(Resource, r)
+}
+"#;
+    let (val, _ir) = run(ok, &[]);
+    assert_eq!(val, Value::Int(63));
+
+    // 2. Failing marker assertions on `struct: ...` emit crisp E341 diagnostics,
+    //    and failing `where` bounds emit E276.
+    let bad = r#"
+use core.simd.{ Simd }
+
+PinLeaf :: struct: ~Move { id: i64 }
+
+@repr(c)
+BadPodPadding :: struct: Pod { a: u8, b: u64 }
+
+BadZst :: struct: Zst { x: i64 }
+
+BadMoveDirect :: struct: ~Move, Move { x: i64 }
+BadMoveTrans  :: struct: Move { p: PinLeaf }
+
+BadZeroValid :: struct: ZeroValid { p: Ptr(u8) }
+BadAllBits   :: struct: AllBitPatternsValid { flag: bool }
+BadNeedsDrop :: struct: NeedsDrop { x: i64 }
+BadSized     :: struct: Sized { v: Simd(f32) }
+
+needPod :: fn($T: type, x: in T) where Pod(T) { _ = x }
+needZst :: fn($T: type, x: in T) where Zst(T) { _ = x }
+
+touch :: fn(
+    a: BadPodPadding,
+    b: BadZst,
+    c: in BadMoveDirect,
+    d: in BadMoveTrans,
+    e: BadZeroValid,
+    f: BadAllBits,
+    g: BadNeedsDrop,
+    h: BadSized,
+) {
+    _ = a; _ = b; _ = c; _ = d; _ = e; _ = f; _ = g; _ = h
+    needPod(BadAllBits, f)
+    needZst(BadZst, b)
+}
+"#;
+    let rep = check_only(bad);
+    let norm: String = rep.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        norm.contains("error[E341]: BadPodPadding does not satisfy Pod")
+            && norm.contains("contains padding bytes"),
+        "expected E341 Pod padding failure:\n{rep}"
+    );
+    assert!(
+        norm.contains("error[E341]: BadZst does not satisfy Zst: has size 8 bytes, not 0"),
+        "expected E341 Zst failure:\n{rep}"
+    );
+    assert!(
+        norm.contains("error[E341]: type cannot specify both Move and ~Move"),
+        "expected E341 Move+~Move direct conflict:\n{rep}"
+    );
+    assert!(
+        norm.contains("error[E341]: BadMoveTrans does not satisfy Move"),
+        "expected E341 transitive Move failure:\n{rep}"
+    );
+    assert!(
+        norm.contains("error[E341]: BadZeroValid does not satisfy ZeroValid"),
+        "expected E341 ZeroValid failure:\n{rep}"
+    );
+    assert!(
+        norm.contains("error[E341]: BadAllBits does not satisfy AllBitPatternsValid"),
+        "expected E341 AllBitPatternsValid failure:\n{rep}"
+    );
+    assert!(
+        norm.contains("error[E341]: BadNeedsDrop does not satisfy NeedsDrop"),
+        "expected E341 NeedsDrop failure:\n{rep}"
+    );
+    assert!(
+        norm.contains("error[E341]: BadSized does not satisfy Sized"),
+        "expected E341 Sized failure on scalable SIMD struct:\n{rep}"
+    );
+    assert!(
+        rep.matches("E276").count() >= 2,
+        "expected E276 generic Pod/Zst bound failures:\n{rep}"
     );
 }

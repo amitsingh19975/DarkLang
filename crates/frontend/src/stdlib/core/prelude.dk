@@ -13,6 +13,8 @@ use .deref.{ Deref }
 use .error.{ Error }
 use .index
 use .iter.{ Iterator, Iterable }
+use .marker.{ Sized, Copy, Move, NeedsDrop, Pod, Zst, Clone }
+use .mem.{ ZeroValid, NoPadding, AllBitPatternsValid }
 use .option.{ Option }
 use .ptr.{ Ptr }
 use .range

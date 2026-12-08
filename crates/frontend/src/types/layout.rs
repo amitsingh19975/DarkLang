@@ -11,6 +11,7 @@
 //!   enums, and structs/tuples containing them), single-variant tag elision, and `reorder`/tag-flattened variant storage.
 
 use dark_lang_common::value_store::IdentifierId;
+use dark_lang_diagnostics::annotated_string::AnnotatedString;
 use dark_lang_dil::parser::ir::context::Context;
 use dark_lang_dil::parser::ir::ids::TypeId as IrType;
 use dark_lang_dil::parser::ir::layout::{Rules, bit_offsets_for, layout_for, physical_order_for};
@@ -42,14 +43,15 @@ pub enum LinearFieldKey {
     Tuple(u32),
 }
 
-/// Formats a `@drop(.explicit)` method call preview from its AST declaration, e.g. `.commit()` or `.deinit(inout alloc)`.
-pub fn format_dropper_call(s: &Session, dropper: &ExplicitDropper) -> String {
+/// Formats a `@drop(.explicit)` method call preview as a syntax-highlighted [`AnnotatedString`],
+/// e.g. `.commit()` or `.deinit(inout alloc)`.
+pub fn format_dropper_call_styled(s: &Session, dropper: &ExplicitDropper) -> AnnotatedString {
     let mname = s.stores.identifiers().get(dropper.name);
     let ent = s.entities.get(dropper.entity);
     let tree = s.sources.tree(ent.file);
     let tokens = s.sources.lexed(ent.file);
     let func = tree.child(ent.node, 3);
-    let mut args = Vec::new();
+    let mut params: SmallVec<[(String, String); 4]> = SmallVec::new();
     if tree.kind(func) == K::Fn {
         let plist = tree.child(func, 1);
         for (idx, p) in tree.nodes(plist).enumerate() {
@@ -73,14 +75,29 @@ pub fn format_dropper_call(s: &Session, dropper: &ExplicitDropper) -> String {
                 .token(name_node)
                 .map(|tok| tokens.get_token_text(tok).into_owned())
                 .unwrap_or_else(|| "_".to_owned());
-            if mode_txt.is_empty() {
-                args.push(name_txt);
-            } else {
-                args.push(format!("{mode_txt} {name_txt}"));
-            }
+            params.push((mode_txt, name_txt));
         }
     }
-    format!(".{mname}({})", args.join(", "))
+    AnnotatedString::builder()
+        .syntax(|mut syn| {
+            syn = syn.punct(".").global(mname).punct("(");
+            for (i, (mode_txt, name_txt)) in params.iter().enumerate() {
+                if i > 0 {
+                    syn = syn.punct(", ");
+                }
+                if !mode_txt.is_empty() {
+                    syn = syn.keyword(mode_txt.as_str()).plain(" ");
+                }
+                syn = syn.value(name_txt.as_str());
+            }
+            syn.punct(")")
+        })
+        .build()
+}
+
+/// Formats a `@drop(.explicit)` method call preview from its AST declaration, e.g. `.commit()` or `.deinit(inout alloc)`.
+pub fn format_dropper_call(s: &Session, dropper: &ExplicitDropper) -> String {
+    format_dropper_call_styled(s, dropper).to_plain_string()
 }
 
 /// True if `dropper` is callable from `caller_file` (same file, same package for `@private`, or public).
@@ -93,62 +110,90 @@ pub fn is_dropper_visible(s: &Session, caller_file: FileId, dropper: &ExplicitDr
     ent.visible_from(same_pkg)
 }
 
-/// Builds the aggregated `help:` line for an unconsumed linear value, combining all `@drop(.explicit)` methods
-/// (and hiding `@private` method names while preserving their custom guidance message).
+/// Builds a rich, styled `help:` [`AnnotatedString`] for an unconsumed linear value, combining all
+/// `@drop(.explicit)` methods with syntax-highlighted call previews (and hiding `@private` method names
+/// while preserving their custom guidance message).
 pub fn format_explicit_drop_help(
     s: &Session,
     caller_file: FileId,
     target_desc: &str,
     droppers: &[ExplicitDropper],
-) -> String {
+) -> AnnotatedString {
     let visible: SmallVec<[&ExplicitDropper; 4]> =
         droppers.iter().filter(|d| is_dropper_visible(s, caller_file, d)).collect();
     if visible.is_empty() {
-        // Private droppers (e.g. capability tokens discharged internally by another type):
-        // hide private method names and surface any custom messages written on them.
         let msgs: SmallVec<[&str; 2]> =
             droppers.iter().filter_map(|d| d.message.as_deref()).collect();
         if msgs.len() == 1 {
-            return msgs[0].to_owned();
+            return crate::report::rich_text(msgs[0]);
         }
         if msgs.len() > 1 {
-            let lines: Vec<String> = msgs.iter().map(|m| format!("  - {m}")).collect();
-            return format!("consume `{target_desc}`:\n{}", lines.join("\n"));
+            let mut b = AnnotatedString::builder()
+                .text("consume ")
+                .identifier(target_desc)
+                .text(":");
+            for m in msgs {
+                b = b.text("\n  ").dimmed("-").text(" ").extend(crate::report::rich_text(m));
+            }
+            return b.build();
         }
-        return format!(
-            "consume `{target_desc}` by passing it to a `move` parameter, returning it, or passing it to `core.mem.forget`"
-        );
+        return AnnotatedString::builder()
+            .text("consume ")
+            .identifier(target_desc)
+            .text(" by passing it to a ")
+            .syntax(|syn| syn.keyword("move"))
+            .text(" parameter, returning it, or passing it to ")
+            .code("core.mem.forget")
+            .build();
     }
     if visible.len() == 1 {
         let d = visible[0];
-        let call = format_dropper_call(s, d);
-        return match &d.message {
-            Some(msg) => format!("consume `{target_desc}` with `{call}` — {msg}"),
-            None => format!("consume `{target_desc}` with `{call}`"),
-        };
+        let mut b = AnnotatedString::builder()
+            .text("consume ")
+            .identifier(target_desc)
+            .text(" with ")
+            .extend(format_dropper_call_styled(s, d));
+        if let Some(msg) = &d.message {
+            b = b.text(" ").dimmed("—").text(" ").extend(crate::report::rich_text(msg));
+        }
+        return b.build();
     }
     let any_msg = visible.iter().any(|d| d.message.is_some());
     if !any_msg {
-        let calls: Vec<String> = visible.iter().map(|d| format!("`{}`", format_dropper_call(s, d))).collect();
-        let joined = if calls.len() == 2 {
-            format!("{} or {}", calls[0], calls[1])
-        } else {
-            let (last, rest) = calls.split_last().expect("len >= 2");
-            format!("{}, or {last}", rest.join(", "))
-        };
-        return format!("consume `{target_desc}` with {joined}");
-    }
-    let lines: Vec<String> = visible
-        .iter()
-        .map(|d| {
-            let call = format_dropper_call(s, d);
-            match &d.message {
-                Some(msg) => format!("  - `{call}` — {msg}"),
-                None => format!("  - `{call}`"),
+        let mut b = AnnotatedString::builder()
+            .text("consume ")
+            .identifier(target_desc)
+            .text(" with ");
+        let n = visible.len();
+        for (i, d) in visible.iter().enumerate() {
+            if i > 0 {
+                if n == 2 {
+                    b = b.text(" or ");
+                } else if i + 1 == n {
+                    b = b.text(", or ");
+                } else {
+                    b = b.text(", ");
+                }
             }
-        })
-        .collect();
-    format!("consume `{target_desc}` with one of:\n{}", lines.join("\n"))
+            b = b.extend(format_dropper_call_styled(s, d));
+        }
+        return b.build();
+    }
+    let mut b = AnnotatedString::builder()
+        .text("consume ")
+        .identifier(target_desc)
+        .text(" with one of:");
+    for d in visible {
+        b = b
+            .text("\n  ")
+            .dimmed("-")
+            .text(" ")
+            .extend(format_dropper_call_styled(s, d));
+        if let Some(msg) = &d.message {
+            b = b.text(" ").dimmed("—").text(" ").extend(crate::report::rich_text(msg));
+        }
+    }
+    b.build()
 }
 
 /// Where a type's values go in memory.
@@ -872,6 +917,12 @@ impl<'a> Sizer<'a> {
     pub fn type_layout(&self, ty: TypeId) -> Result<Layout, SizeStop> {
         let ir = self.ir(ty)?;
         self.of(ir, None)
+    }
+
+    /// Computes byte offsets for every element of tuple type `ty` in one pass (O(N)).
+    pub fn tuple_offsets(&self, ty: TypeId) -> Option<Vec<u64>> {
+        let ir = self.ir(ty).ok()?;
+        Some(self.of(ir, Some(StructLayout::REORDER)).ok()?.offsets)
     }
 
     /// Computes the full physical [`EnumLayout`] for an enum `TypeId` (`Type::Nominal`).
@@ -1783,8 +1834,14 @@ impl<'a> Sizer<'a> {
     /// Returns `true` iff `ty` contains zero uninitialized padding bytes (every byte of `sizeOf(ty)`
     /// belongs to a live, initialized field/element).
     pub fn no_padding(&self, ty: TypeId) -> Result<bool, SizeStop> {
+        Ok(self.no_padding_sized(ty)?.is_some())
+    }
+
+    /// Returns `Ok(Some(size))` if `ty` has zero padding bytes, `Ok(None)` if it has padding.
+    /// Returning the already-computed byte size eliminates `O(2^D)` repeated `type_layout` calls.
+    fn no_padding_sized(&self, ty: TypeId) -> Result<Option<u64>, SizeStop> {
         if self.depth.get() > 64 {
-            return Ok(false);
+            return Ok(None);
         }
         self.depth.set(self.depth.get() + 1);
         let out = self.no_padding_inner(ty);
@@ -1792,12 +1849,12 @@ impl<'a> Sizer<'a> {
         out
     }
 
-    fn no_padding_inner(&self, ty: TypeId) -> Result<bool, SizeStop> {
+    fn no_padding_inner(&self, ty: TypeId) -> Result<Option<u64>, SizeStop> {
         let total = self.type_layout(ty)?.size;
-        match self.s.types.get(ty).clone() {
+        let ok = match self.s.types.get(ty) {
             Type::Int { bits, lanes, scalable: false, .. } => {
-                let total_bits = u64::from(bits).saturating_mul(u64::from(lanes));
-                Ok(bits % 8 == 0 && total_bits == total.saturating_mul(8))
+                let total_bits = u64::from(*bits).saturating_mul(u64::from(*lanes));
+                *bits % 8 == 0 && total_bits == total.saturating_mul(8)
             }
             Type::Index { .. }
             | Type::Float { scalable: false, .. }
@@ -1805,113 +1862,128 @@ impl<'a> Sizer<'a> {
             | Type::MemRef { .. }
             | Type::Fn { .. }
             | Type::Unit
-            | Type::Never => Ok(true),
-            Type::Mask { lanes: 1, scalable: false } => Ok(true),
-            Type::Within { base, .. } => self.no_padding(base),
-            Type::Array { elem, len: CtValue::Int(n) } if n >= 0 => {
-                let n = n as u64;
+            | Type::Never => true,
+            Type::Mask { lanes: 1, scalable: false } => true,
+            Type::Within { base, .. } => self.no_padding_sized(*base)?.is_some(),
+            Type::Array { elem, len: CtValue::Int(n) } if *n >= 0 => {
+                let n = *n as u64;
                 if n == 0 {
-                    return Ok(true);
+                    true
+                } else if let Some(elem_sz) = self.no_padding_sized(*elem)? {
+                    elem_sz.checked_mul(n) == Some(total)
+                } else {
+                    false
                 }
-                if !self.no_padding(elem)? {
-                    return Ok(false);
-                }
-                let elem_sz = self.type_layout(elem)?.size;
-                Ok(elem_sz.checked_mul(n) == Some(total))
             }
             Type::Tuple { elems, .. } => {
                 let mut sum = 0u64;
+                let mut all_ok = true;
                 for &e in elems.iter() {
-                    if !self.no_padding(e)? {
-                        return Ok(false);
-                    }
-                    sum = sum.saturating_add(self.type_layout(e)?.size);
+                    let Some(esz) = self.no_padding_sized(e)? else {
+                        all_ok = false;
+                        break;
+                    };
+                    sum = sum.saturating_add(esz);
                 }
-                Ok(sum == total)
+                all_ok && sum == total
             }
             Type::Nominal { entity, args } => {
+                let entity = *entity;
                 let kind = self.s.entities.get(entity).kind;
                 let header = self.header_eager(entity)?;
                 let c = &self.s.common;
-                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, &args);
+                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, args);
                 match (kind, header) {
                     (EntityKind::Struct, Header::Record(h)) => {
                         if (!h.params.is_empty() && args.is_empty())
                             || h.variant == Some(c.comptime)
                             || h.variant == Some(c.opaque)
                         {
-                            return Ok(false);
-                        }
-                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
-                            Ok(f) => f,
-                            Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
-                            Err(_) => return Ok(false),
-                        };
-                        let mut sum = 0u64;
-                        for f in resolved.iter().filter(|f| !f.compile_time) {
-                            let fty = sub(f.ty);
-                            if f.mode != crate::types::header::Mode::Default {
-                                sum = sum.saturating_add(u64::from(self.rules.pointer_width / 8));
-                                continue;
+                            false
+                        } else {
+                            let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, args, h) {
+                                Ok(f) => f,
+                                Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                                Err(_) => return Ok(None),
+                            };
+                            let mut sum = 0u64;
+                            let mut all_ok = true;
+                            for f in resolved.iter().filter(|f| !f.compile_time) {
+                                if f.mode != crate::types::header::Mode::Default {
+                                    sum = sum.saturating_add(u64::from(self.rules.pointer_width / 8));
+                                    continue;
+                                }
+                                let Some(fsz) = self.no_padding_sized(sub(f.ty))? else {
+                                    all_ok = false;
+                                    break;
+                                };
+                                sum = sum.saturating_add(fsz);
                             }
-                            if !self.no_padding(fty)? {
-                                return Ok(false);
-                            }
-                            sum = sum.saturating_add(self.type_layout(fty)?.size);
+                            all_ok && sum == total
                         }
-                        Ok(sum == total)
                     }
                     (EntityKind::Union, Header::Record(h)) => {
                         if (!h.params.is_empty() && args.is_empty())
                             || h.variant == Some(c.comptime)
                             || h.variant == Some(c.opaque)
                         {
-                            return Ok(false);
-                        }
-                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
-                            Ok(f) => f,
-                            Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
-                            Err(_) => return Ok(false),
-                        };
-                        let mut any = false;
-                        for f in resolved.iter().filter(|f| !f.compile_time) {
-                            any = true;
-                            let fty = sub(f.ty);
-                            if !self.no_padding(fty)? || self.type_layout(fty)?.size != total {
-                                return Ok(false);
+                            false
+                        } else {
+                            let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, args, h) {
+                                Ok(f) => f,
+                                Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                                Err(_) => return Ok(None),
+                            };
+                            let mut any = false;
+                            let mut all_ok = true;
+                            for f in resolved.iter().filter(|f| !f.compile_time) {
+                                any = true;
+                                if self.no_padding_sized(sub(f.ty))? != Some(total) {
+                                    all_ok = false;
+                                    break;
+                                }
                             }
+                            any && all_ok
                         }
-                        Ok(any)
                     }
-                    (EntityKind::Enum, Header::Enum(_)) => match self.enum_layout(entity, &args)? {
-                        EnumLayout::Empty { .. } => Ok(true),
+                    (EntityKind::Enum, Header::Enum(_)) => match self.enum_layout(entity, args)? {
+                        EnumLayout::Empty { .. } => true,
                         EnumLayout::UnitTag { tag_bits, .. } => {
-                            Ok(tag_bits % 8 == 0 && u64::from(tag_bits) == total.saturating_mul(8))
+                            tag_bits % 8 == 0 && u64::from(tag_bits) == total.saturating_mul(8)
                         }
                         EnumLayout::SingleVariant { payload_tys, .. } => {
                             let mut sum = 0u64;
+                            let mut all_ok = true;
                             for &p in &payload_tys {
-                                if !self.no_padding(p)? {
-                                    return Ok(false);
-                                }
-                                sum = sum.saturating_add(self.type_layout(p)?.size);
+                                let Some(psz) = self.no_padding_sized(p)? else {
+                                    all_ok = false;
+                                    break;
+                                };
+                                sum = sum.saturating_add(psz);
                             }
-                            Ok(sum == total)
+                            all_ok && sum == total
                         }
-                        _ => Ok(false),
+                        _ => false,
                     },
-                    _ => Ok(false),
+                    _ => false,
                 }
             }
-            _ => Ok(false),
-        }
+            _ => false,
+        };
+        Ok(ok.then_some(total))
     }
 
     /// Returns `true` iff every arbitrary byte sequence of length `sizeOf(ty)` represents a valid
     /// value of `ty` (no invalid niches/discriminants, no pointers, no padding, not pinned).
     pub fn all_bits_valid(&self, ty: TypeId) -> Result<bool, SizeStop> {
+        Ok(self.all_bits_valid_sized(ty)?.is_some())
+    }
+
+    /// Returns `Ok(Some(size))` if every bit pattern is valid for `ty`, `Ok(None)` otherwise.
+    /// Returning the already-computed byte size eliminates `O(2^D)` repeated `type_layout` calls.
+    fn all_bits_valid_sized(&self, ty: TypeId) -> Result<Option<u64>, SizeStop> {
         if self.depth.get() > 64 {
-            return Ok(false);
+            return Ok(None);
         }
         self.depth.set(self.depth.get() + 1);
         let out = self.all_bits_valid_inner(ty);
@@ -1919,134 +1991,141 @@ impl<'a> Sizer<'a> {
         out
     }
 
-    fn all_bits_valid_inner(&self, ty: TypeId) -> Result<bool, SizeStop> {
+    fn all_bits_valid_inner(&self, ty: TypeId) -> Result<Option<u64>, SizeStop> {
         let total = self.type_layout(ty)?.size;
-        match self.s.types.get(ty).clone() {
+        let ok = match self.s.types.get(ty) {
             Type::Int { bits, lanes, scalable: false, .. } => {
-                let total_bits = u64::from(bits).saturating_mul(u64::from(lanes));
-                Ok(bits % 8 == 0 && total_bits == total.saturating_mul(8))
+                let total_bits = u64::from(*bits).saturating_mul(u64::from(*lanes));
+                *bits % 8 == 0 && total_bits == total.saturating_mul(8)
             }
-            Type::Index { .. } | Type::Float { scalable: false, .. } | Type::Unit => Ok(true),
+            Type::Index { .. } | Type::Float { scalable: false, .. } | Type::Unit => true,
             Type::Mask { .. }
             | Type::Within { .. }
             | Type::Ptr { .. }
             | Type::MemRef { .. }
             | Type::Fn { .. }
-            | Type::Never => Ok(false),
-            Type::Array { elem, len: CtValue::Int(n) } if n >= 0 => {
-                let n = n as u64;
+            | Type::Never => false,
+            Type::Array { elem, len: CtValue::Int(n) } if *n >= 0 => {
+                let n = *n as u64;
                 if n == 0 {
-                    return Ok(true);
+                    true
+                } else if let Some(elem_sz) = self.all_bits_valid_sized(*elem)? {
+                    elem_sz.checked_mul(n) == Some(total)
+                } else {
+                    false
                 }
-                if !self.all_bits_valid(elem)? {
-                    return Ok(false);
-                }
-                let elem_sz = self.type_layout(elem)?.size;
-                Ok(elem_sz.checked_mul(n) == Some(total))
             }
             Type::Tuple { elems, .. } => {
                 let mut sum = 0u64;
+                let mut all_ok = true;
                 for &e in elems.iter() {
-                    if !self.all_bits_valid(e)? {
-                        return Ok(false);
-                    }
-                    sum = sum.saturating_add(self.type_layout(e)?.size);
+                    let Some(esz) = self.all_bits_valid_sized(e)? else {
+                        all_ok = false;
+                        break;
+                    };
+                    sum = sum.saturating_add(esz);
                 }
-                Ok(sum == total)
+                all_ok && sum == total
             }
             Type::Nominal { entity, args } => {
-                if Some(entity) == self.s.well_known.pinned
-                    || crate::types::header::is_pinned(self.s, ty)
-                {
-                    return Ok(false);
+                let entity = *entity;
+                if crate::types::header::is_pinned(self.s, ty) {
+                    return Ok(None);
                 }
                 let kind = self.s.entities.get(entity).kind;
                 let header = self.header_eager(entity)?;
                 let c = &self.s.common;
-                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, &args);
+                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, args);
                 match (kind, header) {
                     (EntityKind::Struct, Header::Record(h)) => {
                         if (!h.params.is_empty() && args.is_empty())
                             || h.variant == Some(c.comptime)
                             || h.variant == Some(c.opaque)
                         {
-                            return Ok(false);
-                        }
-                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
-                            Ok(f) => f,
-                            Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
-                            Err(_) => return Ok(false),
-                        };
-                        let mut sum = 0u64;
-                        for f in resolved.iter().filter(|f| !f.compile_time) {
-                            if f.mode != crate::types::header::Mode::Default {
-                                return Ok(false);
+                            false
+                        } else {
+                            let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, args, h) {
+                                Ok(f) => f,
+                                Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                                Err(_) => return Ok(None),
+                            };
+                            let mut sum = 0u64;
+                            let mut all_ok = true;
+                            for f in resolved.iter().filter(|f| !f.compile_time) {
+                                if f.mode != crate::types::header::Mode::Default {
+                                    all_ok = false;
+                                    break;
+                                }
+                                let Some(fsz) = self.all_bits_valid_sized(sub(f.ty))? else {
+                                    all_ok = false;
+                                    break;
+                                };
+                                sum = sum.saturating_add(fsz);
                             }
-                            let fty = sub(f.ty);
-                            if !self.all_bits_valid(fty)? {
-                                return Ok(false);
-                            }
-                            sum = sum.saturating_add(self.type_layout(fty)?.size);
+                            all_ok && sum == total
                         }
-                        Ok(sum == total)
                     }
                     (EntityKind::Union, Header::Record(h)) => {
                         if (!h.params.is_empty() && args.is_empty())
                             || h.variant == Some(c.comptime)
                             || h.variant == Some(c.opaque)
                         {
-                            return Ok(false);
-                        }
-                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
-                            Ok(f) => f,
-                            Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
-                            Err(_) => return Ok(false),
-                        };
-                        let mut any = false;
-                        for f in resolved.iter().filter(|f| !f.compile_time) {
-                            any = true;
-                            if f.mode != crate::types::header::Mode::Default {
-                                return Ok(false);
+                            false
+                        } else {
+                            let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, args, h) {
+                                Ok(f) => f,
+                                Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                                Err(_) => return Ok(None),
+                            };
+                            let mut any = false;
+                            let mut all_ok = true;
+                            for f in resolved.iter().filter(|f| !f.compile_time) {
+                                any = true;
+                                if f.mode != crate::types::header::Mode::Default
+                                    || self.all_bits_valid_sized(sub(f.ty))? != Some(total)
+                                {
+                                    all_ok = false;
+                                    break;
+                                }
                             }
-                            let fty = sub(f.ty);
-                            if !self.all_bits_valid(fty)? || self.type_layout(fty)?.size != total {
-                                return Ok(false);
-                            }
+                            any && all_ok
                         }
-                        Ok(any)
                     }
-                    (EntityKind::Enum, Header::Enum(h)) => match self.enum_layout(entity, &args)? {
-                        EnumLayout::Empty { .. } => Ok(true),
+                    (EntityKind::Enum, Header::Enum(h)) => match self.enum_layout(entity, args)? {
+                        EnumLayout::Empty { .. } => true,
                         EnumLayout::UnitTag { tag_bits, .. } => {
                             if tag_bits % 8 != 0 || u64::from(tag_bits) != total.saturating_mul(8) {
-                                return Ok(false);
+                                false
+                            } else if h.repr.contains(&c.open) {
+                                true
+                            } else {
+                                let full = if tag_bits >= 128 { u128::MAX } else { 1u128 << tag_bits };
+                                let mut vals = enum_tag_values_unsigned(h, tag_bits);
+                                vals.sort_unstable();
+                                vals.dedup();
+                                (vals.len() as u128) == full
                             }
-                            if h.repr.contains(&c.open) {
-                                return Ok(true);
-                            }
-                            let full = if tag_bits >= 128 { u128::MAX } else { 1u128 << tag_bits };
-                            let mut vals = enum_tag_values_unsigned(h, tag_bits);
-                            vals.sort_unstable();
-                            vals.dedup();
-                            Ok((vals.len() as u128) == full)
                         }
                         EnumLayout::SingleVariant { payload_tys, .. } => {
                             let mut sum = 0u64;
+                            let mut all_ok = true;
                             for &p in &payload_tys {
-                                if !self.all_bits_valid(p)? {
-                                    return Ok(false);
-                                }
-                                sum = sum.saturating_add(self.type_layout(p)?.size);
+                                let Some(psz) = self.all_bits_valid_sized(p)? else {
+                                    all_ok = false;
+                                    break;
+                                };
+                                sum = sum.saturating_add(psz);
                             }
-                            Ok(sum == total)
+                            all_ok && sum == total
                         }
-                        _ => Ok(false),
+                        _ => false,
                     },
-                    _ => Ok(false),
+                    _ => false,
                 }
             }
-            _ => Ok(false),
-        }
+            _ => false,
+        };
+        Ok(ok.then_some(total))
     }
 
     /// Returns `true` iff the all-zero byte pattern (`0u8` repeated `sizeOf(ty)` times) is a valid
@@ -2062,18 +2141,18 @@ impl<'a> Sizer<'a> {
     }
 
     fn zero_valid_inner(&self, ty: TypeId) -> Result<bool, SizeStop> {
-        match self.s.types.get(ty).clone() {
+        match self.s.types.get(ty) {
             Type::Int { scalable: false, .. }
             | Type::Index { .. }
             | Type::Float { scalable: false, .. }
             | Type::Mask { scalable: false, .. }
             | Type::Unit => Ok(true),
             Type::Within { base, lo: CtValue::Int(lo), hi: CtValue::Int(hi) } => {
-                Ok(lo <= 0 && 0 <= hi && self.zero_valid(base)?)
+                Ok(*lo <= 0 && 0 <= *hi && self.zero_valid(*base)?)
             }
             Type::Ptr { .. } | Type::MemRef { .. } | Type::Fn { .. } | Type::Never => Ok(false),
-            Type::Array { elem, len: CtValue::Int(n) } if n >= 0 => {
-                Ok(n == 0 || self.zero_valid(elem)?)
+            Type::Array { elem, len: CtValue::Int(n) } if *n >= 0 => {
+                Ok(*n == 0 || self.zero_valid(*elem)?)
             }
             Type::Tuple { elems, .. } => {
                 for &e in elems.iter() {
@@ -2084,15 +2163,14 @@ impl<'a> Sizer<'a> {
                 Ok(true)
             }
             Type::Nominal { entity, args } => {
-                if Some(entity) == self.s.well_known.pinned
-                    || crate::types::header::is_pinned(self.s, ty)
-                {
+                let entity = *entity;
+                if crate::types::header::is_pinned(self.s, ty) {
                     return Ok(false);
                 }
                 let kind = self.s.entities.get(entity).kind;
                 let header = self.header_eager(entity)?;
                 let c = &self.s.common;
-                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, &args);
+                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, args);
                 match (kind, header) {
                     (EntityKind::Struct, Header::Record(h)) => {
                         if (!h.params.is_empty() && args.is_empty())
@@ -2101,7 +2179,7 @@ impl<'a> Sizer<'a> {
                         {
                             return Ok(false);
                         }
-                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
+                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, args, h) {
                             Ok(f) => f,
                             Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
                             Err(_) => return Ok(false),
@@ -2123,7 +2201,7 @@ impl<'a> Sizer<'a> {
                         {
                             return Ok(false);
                         }
-                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
+                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, args, h) {
                             Ok(f) => f,
                             Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
                             Err(_) => return Ok(false),
@@ -2135,7 +2213,7 @@ impl<'a> Sizer<'a> {
                         }
                         Ok(false)
                     }
-                    (EntityKind::Enum, Header::Enum(h)) => match self.enum_layout(entity, &args)? {
+                    (EntityKind::Enum, Header::Enum(h)) => match self.enum_layout(entity, args)? {
                         EnumLayout::Empty { .. } => Ok(true),
                         EnumLayout::SingleVariant { payload_tys, .. } => {
                             for &p in &payload_tys {
@@ -2201,63 +2279,248 @@ impl<'a> Sizer<'a> {
     }
 
     /// Returns `true` iff `ty` (or any owned field/element/variant payload transitively) has a
-    /// `@drop` destructor.
+    /// `@drop` destructor. Delegates to the lock-free cached free function [`needs_drop_of_ty`].
+    #[inline]
     pub fn needs_drop(&self, ty: TypeId) -> Result<bool, SizeStop> {
-        let mut seen = SmallVec::<[EntityId; 8]>::new();
-        self.needs_drop_inner(ty, &mut seen)
+        needs_drop_of_ty(self.s, self.stages, ty)
     }
 
-    fn needs_drop_inner(&self, ty: TypeId, seen: &mut SmallVec<[EntityId; 8]>) -> Result<bool, SizeStop> {
-        match self.s.types.get(ty).clone() {
-            Type::Int { .. }
-            | Type::Index { .. }
-            | Type::Float { .. }
-            | Type::Within { .. }
-            | Type::Mask { .. }
-            | Type::Ptr { .. }
-            | Type::MemRef { .. }
-            | Type::Fn { .. }
-            | Type::Unit
-            | Type::Never
-            | Type::Error
-            | Type::Type => Ok(false),
-            Type::Array { elem, len: CtValue::Int(n) } => {
-                if n <= 0 {
-                    return Ok(false);
+    /// Returns all `@drop(.explicit, msg?)` consuming methods declared directly on nominal type `entity`
+    /// (in `entity`'s defining file). Empty if `entity` has no direct `@drop(.explicit)` methods.
+    #[inline]
+    pub fn entity_explicit_droppers(&self, entity: EntityId) -> Result<SmallVec<[ExplicitDropper; 2]>, SizeStop> {
+        entity_explicit_droppers_of(self.s, self.stages, entity)
+    }
+
+    /// Returns `true` if nominal type `entity` has an automatic `@drop` destructor in its defining file.
+    #[inline]
+    pub fn entity_has_auto_drop(&self, entity: EntityId) -> Result<bool, SizeStop> {
+        entity_has_drop_of(self.s, self.stages, entity)
+    }
+
+    /// Returns the direct `@drop(.explicit)` methods on `ty` itself (not transitive fields).
+    #[inline]
+    pub fn direct_explicit_droppers(&self, ty: TypeId) -> Result<SmallVec<[ExplicitDropper; 2]>, SizeStop> {
+        direct_explicit_droppers_of_ty(self.s, self.stages, ty)
+    }
+
+    /// Returns the owned linear fields of a struct or tuple `ty` (used for field-level linear consumption
+    /// and enforcing linear field consumption inside `@drop` / `@drop(.explicit)` methods).
+    #[inline]
+    pub fn linear_fields_of(&self, ty: TypeId) -> Result<SmallVec<[(LinearFieldKey, TypeId); 4]>, SizeStop> {
+        linear_fields_of_ty(self.s, self.stages, ty)
+    }
+
+    /// Returns `Some((linear_ty, droppers))` iff `ty` has `@drop(.explicit)` methods
+    /// or transitively contains a linear type without an enclosing automatic `@drop` RAII guard.
+    #[inline]
+    pub fn explicit_drop_info(
+        &self,
+        ty: TypeId,
+    ) -> Result<Option<(TypeId, SmallVec<[ExplicitDropper; 2]>)>, SizeStop> {
+        explicit_drop_info_of_ty(self.s, self.stages, ty)
+    }
+}
+
+/// Fetches `e`'s `Header` without requiring a [`Sizer`] (so pure checking never initializes the DIL/MLIR `Context`).
+#[inline]
+fn header_for<'a>(s: &'a Session, stages: &Stages, e: EntityId) -> Result<&'a Header, SizeStop> {
+    match s.entities.header(e) {
+        Some(h) => Ok(h),
+        None => {
+            let key = stages.key(UnitId::Entity(e), EntityStage::Header);
+            Err(if stages.failed(key) {
+                SizeStop::Unsized(Unsized::Error, None)
+            } else {
+                SizeStop::Wait(key)
+            })
+        }
+    }
+}
+
+/// Returns `true` iff nominal type `entity` has an automatic `@drop` destructor in its defining file.
+/// Reads `Scope::drop_members` (O(1) empty bailout for >95% of files; never touches DIL `Context`).
+pub fn entity_has_drop_of(s: &Session, stages: &Stages, entity: EntityId) -> Result<bool, SizeStop> {
+    let file = s.entities.get(entity).file;
+    let Some(scope) = s.sources.get(file).scope.get() else {
+        return Ok(false);
+    };
+    let drops = scope.drop_members();
+    if drops.is_empty() {
+        return Ok(false);
+    }
+    let mut last_ext: Option<EntityId> = None;
+    for &(ext, _, _, is_explicit) in drops {
+        if is_explicit || last_ext == Some(ext) {
+            continue;
+        }
+        last_ext = Some(ext);
+        let Header::Extension { target, .. } = header_for(s, stages, ext)? else {
+            continue;
+        };
+        if matches!(s.types.get(*target), Type::Nominal { entity: te, .. } if *te == entity) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Returns all `@drop(.explicit, msg?)` consuming methods declared directly on nominal type `entity`.
+/// Uses `has_any_explicit_drop` + `Scope::drop_members` (O(1) bailout; never touches DIL `Context`).
+pub fn entity_explicit_droppers_of(
+    s: &Session,
+    stages: &Stages,
+    entity: EntityId,
+) -> Result<SmallVec<[ExplicitDropper; 2]>, SizeStop> {
+    let mut out = SmallVec::new();
+    if !s.has_any_explicit_drop.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(out);
+    }
+    let file = s.entities.get(entity).file;
+    let Some(scope) = s.sources.get(file).scope.get() else {
+        return Ok(out);
+    };
+    let drops = scope.drop_members();
+    if drops.is_empty() {
+        return Ok(out);
+    }
+    for &(ext, member, mname, is_explicit) in drops {
+        if !is_explicit {
+            continue;
+        }
+        let Header::Extension { target, .. } = header_for(s, stages, ext)? else {
+            continue;
+        };
+        if matches!(s.types.get(*target), Type::Nominal { entity: te, .. } if *te == entity) {
+            let message = match s.entities.header(member) {
+                Some(Header::Function(h)) => match &h.drop_attr {
+                    crate::types::header::DropAttr::Explicit(msg) => msg.clone(),
+                    _ => None,
+                },
+                _ => {
+                    let ent = s.entities.get(member);
+                    let tree = s.sources.tree(ent.file);
+                    crate::types::header::parse_explicit_drop_attr(s, ent.file, tree.child(ent.node, 0))
+                        .flatten()
                 }
-                self.needs_drop_inner(elem, seen)
+            };
+            out.push(ExplicitDropper { entity: member, name: mname, message });
+        }
+    }
+    Ok(out)
+}
+
+/// Returns the direct `@drop(.explicit)` methods on `ty` itself (not transitive fields).
+#[inline]
+pub fn direct_explicit_droppers_of_ty(
+    s: &Session,
+    stages: &Stages,
+    ty: TypeId,
+) -> Result<SmallVec<[ExplicitDropper; 2]>, SizeStop> {
+    if !s.has_any_explicit_drop.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(SmallVec::new());
+    }
+    match s.types.get(ty) {
+        Type::Nominal { entity, .. } => entity_explicit_droppers_of(s, stages, *entity),
+        _ => Ok(SmallVec::new()),
+    }
+}
+
+/// Returns `true` iff `ty` (or any owned field/element/variant) has an automatic `@drop` destructor.
+/// Lock-free cached per closed `TypeId` in [`TypeTable`]; never touches DIL `Context` or clones `Type`.
+pub fn needs_drop_of_ty(s: &Session, stages: &Stages, ty: TypeId) -> Result<bool, SizeStop> {
+    if let Some(v) = s.types.cached_prop(ty, crate::types::ty::PROP_NEEDS_DROP) {
+        return Ok(v);
+    }
+    let mut seen = SmallVec::<[EntityId; 8]>::new();
+    let mut cacheable = !s.types.has_param(ty);
+    let res = needs_drop_inner_free(s, stages, ty, &mut seen, &mut cacheable)?;
+    if cacheable {
+        s.types.set_prop(ty, crate::types::ty::PROP_NEEDS_DROP, res);
+    }
+    Ok(res)
+}
+
+fn needs_drop_inner_free(
+    s: &Session,
+    stages: &Stages,
+    ty: TypeId,
+    seen: &mut SmallVec<[EntityId; 8]>,
+    cacheable: &mut bool,
+) -> Result<bool, SizeStop> {
+    if let Some(v) = s.types.cached_prop(ty, crate::types::ty::PROP_NEEDS_DROP) {
+        return Ok(v);
+    }
+    let mut sub_cacheable = !s.types.has_param(ty);
+    let res = match s.types.get(ty) {
+        Type::Int { .. }
+        | Type::Index { .. }
+        | Type::Float { .. }
+        | Type::Within { .. }
+        | Type::Mask { .. }
+        | Type::Ptr { .. }
+        | Type::MemRef { .. }
+        | Type::Fn { .. }
+        | Type::Unit
+        | Type::Never
+        | Type::Error
+        | Type::Type => false,
+        Type::Array { elem, len: CtValue::Int(n) } => {
+            if *n <= 0 {
+                false
+            } else {
+                needs_drop_inner_free(s, stages, *elem, seen, &mut sub_cacheable)?
             }
-            Type::Tuple { elems, .. } => {
-                for &e in elems.iter() {
-                    if self.needs_drop_inner(e, seen)? {
-                        return Ok(true);
+        }
+        Type::Tuple { elems, .. } => {
+            let mut any = false;
+            for &e in elems.iter() {
+                if needs_drop_inner_free(s, stages, e, seen, &mut sub_cacheable)? {
+                    any = true;
+                    break;
+                }
+            }
+            any
+        }
+        Type::Nominal { entity, args } => {
+            let entity = *entity;
+            if Some(entity) == s.well_known.ptr
+                || Some(entity) == s.well_known.slice
+                || Some(entity) == s.well_known.default_string
+                || Some(entity) == s.well_known.key_path
+                || Some(entity) == s.well_known.field_path
+                || Some(entity) == s.well_known.case_path
+            {
+                false
+            } else if Some(entity) == s.well_known.fixed_array {
+                match (args.first(), args.get(1)) {
+                    (Some(CtValue::Type(elem)), Some(CtValue::Int(n))) if *n > 0 => {
+                        needs_drop_inner_free(s, stages, *elem, seen, &mut sub_cacheable)?
                     }
+                    (Some(CtValue::Type(elem)), None) => {
+                        needs_drop_inner_free(s, stages, *elem, seen, &mut sub_cacheable)?
+                    }
+                    _ => false,
                 }
-                Ok(false)
-            }
-            Type::Nominal { entity, args } => {
-                if Some(entity) == self.s.well_known.ptr
-                    || Some(entity) == self.s.well_known.slice
-                    || Some(entity) == self.s.well_known.default_string
-                    || Some(entity) == self.s.well_known.key_path
-                    || Some(entity) == self.s.well_known.field_path
-                    || Some(entity) == self.s.well_known.case_path
-                {
-                    return Ok(false);
-                }
-                if seen.contains(&entity) {
-                    return Ok(false);
-                }
-                if self.entity_has_drop(entity)? {
-                    return Ok(true);
-                }
+            } else if seen.contains(&entity) {
+                sub_cacheable = false;
+                false
+            } else if entity_has_drop_of(s, stages, entity)? {
+                true
+            } else {
                 seen.push(entity);
-                let kind = self.s.entities.get(entity).kind;
-                let header = self.header_eager(entity)?;
-                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, &args);
-                let res = match (kind, header) {
+                let kind = s.entities.get(entity).kind;
+                let header = match header_for(s, stages, entity) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        seen.pop();
+                        return Err(e);
+                    }
+                };
+                let sub = |t: TypeId| crate::types::subst::subst(s, t, entity, args);
+                let r = match (kind, header) {
                     (EntityKind::Struct, Header::Record(h)) => {
-                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
+                        let resolved = match s.resolve_record_fields_cached(stages, entity, args, h) {
                             Ok(f) => f,
                             Err(crate::comptime::fold::Stop::Wait(k)) => {
                                 seen.pop();
@@ -2265,6 +2528,7 @@ impl<'a> Sizer<'a> {
                             }
                             Err(_) => {
                                 seen.pop();
+                                *cacheable = false;
                                 return Ok(false);
                             }
                         };
@@ -2273,256 +2537,270 @@ impl<'a> Sizer<'a> {
                             if f.mode != crate::types::header::Mode::Default {
                                 continue;
                             }
-                            if self.needs_drop_inner(sub(f.ty), seen)? {
+                            if needs_drop_inner_free(s, stages, sub(f.ty), seen, &mut sub_cacheable)? {
                                 any = true;
                                 break;
                             }
                         }
-                        Ok(any)
+                        any
                     }
                     (EntityKind::Enum, Header::Enum(h)) => {
                         let mut any = false;
                         'variants: for v in &h.variants {
                             for &p in &v.payload {
-                                if self.needs_drop_inner(sub(p), seen)? {
+                                if needs_drop_inner_free(s, stages, sub(p), seen, &mut sub_cacheable)? {
                                     any = true;
                                     break 'variants;
                                 }
                             }
                         }
-                        Ok(any)
+                        any
                     }
-                    _ => Ok(false),
+                    _ => false,
                 };
                 seen.pop();
-                res
-            }
-            _ => Ok(false),
-        }
-    }
-
-    fn entity_has_drop(&self, entity: EntityId) -> Result<bool, SizeStop> {
-        let file = self.s.entities.get(entity).file;
-        let Some(scope) = self.s.sources.get(file).scope.get() else {
-            return Ok(false);
-        };
-        for (ext, members) in scope.extensions() {
-            let has_drop_member = members.iter().any(|&(_, e)| {
-                let ent = self.s.entities.get(e);
-                let tree = self.s.sources.tree(ent.file);
-                let attrs = tree.child(ent.node, 0);
-                tree.attr(self.s.sources.lexed(ent.file), attrs, self.s.common.drop).is_some()
-                    && crate::types::header::parse_explicit_drop_attr(self.s, ent.file, attrs).is_none()
-            });
-            if !has_drop_member {
-                continue;
-            }
-            let Header::Extension { target, .. } = self.header_eager(*ext)? else {
-                continue;
-            };
-            if matches!(self.s.types.get(*target), Type::Nominal { entity: te, .. } if *te == entity) {
-                return Ok(true);
+                r
             }
         }
-        Ok(false)
+        _ => false,
+    };
+    if sub_cacheable {
+        s.types.set_prop(ty, crate::types::ty::PROP_NEEDS_DROP, res);
+    } else {
+        *cacheable = false;
     }
+    Ok(res)
+}
 
-    /// Returns all `@drop(.explicit, msg?)` consuming methods declared directly on nominal type `entity`
-    /// (in `entity`'s defining file). Empty if `entity` has no direct `@drop(.explicit)` methods.
-    pub fn entity_explicit_droppers(&self, entity: EntityId) -> Result<SmallVec<[ExplicitDropper; 2]>, SizeStop> {
-        let mut out = SmallVec::new();
-        let file = self.s.entities.get(entity).file;
-        let Some(scope) = self.s.sources.get(file).scope.get() else {
-            return Ok(out);
-        };
-        for (ext, members) in scope.extensions() {
-            let mut ext_matches: SmallVec<[ExplicitDropper; 2]> = SmallVec::new();
-            for &(mname, e) in members {
-                let ent = self.s.entities.get(e);
-                let tree = self.s.sources.tree(ent.file);
-                if let Some(message) =
-                    crate::types::header::parse_explicit_drop_attr(self.s, ent.file, tree.child(ent.node, 0))
-                {
-                    ext_matches.push(ExplicitDropper { entity: e, name: mname, message });
+/// Returns the owned linear fields of a struct or tuple `ty`. Never touches DIL `Context`.
+pub fn linear_fields_of_ty(
+    s: &Session,
+    stages: &Stages,
+    ty: TypeId,
+) -> Result<SmallVec<[(LinearFieldKey, TypeId); 4]>, SizeStop> {
+    let mut out = SmallVec::new();
+    if !s.has_any_explicit_drop.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(out);
+    }
+    if s.types.cached_prop(ty, crate::types::ty::PROP_HAS_EXPLICIT_DROP) == Some(false) {
+        return Ok(out);
+    }
+    match s.types.get(ty) {
+        Type::Tuple { elems, .. } => {
+            for (i, &e) in elems.iter().enumerate() {
+                if explicit_drop_info_of_ty(s, stages, e)?.is_some() {
+                    out.push((LinearFieldKey::Tuple(i as u32), e));
                 }
             }
-            if ext_matches.is_empty() {
-                continue;
-            }
-            let Header::Extension { target, .. } = self.header_eager(*ext)? else {
-                continue;
-            };
-            if matches!(self.s.types.get(*target), Type::Nominal { entity: te, .. } if *te == entity) {
-                out.extend(ext_matches);
-            }
         }
-        Ok(out)
-    }
-
-    /// Returns `true` if nominal type `entity` has an automatic `@drop` destructor in its defining file.
-    pub fn entity_has_auto_drop(&self, entity: EntityId) -> Result<bool, SizeStop> {
-        self.entity_has_drop(entity)
-    }
-
-    /// Returns the direct `@drop(.explicit)` methods on `ty` itself (not transitive fields).
-    pub fn direct_explicit_droppers(&self, ty: TypeId) -> Result<SmallVec<[ExplicitDropper; 2]>, SizeStop> {
-        match self.s.types.get(ty) {
-            Type::Nominal { entity, .. } => self.entity_explicit_droppers(*entity),
-            _ => Ok(SmallVec::new()),
-        }
-    }
-
-    /// Returns the owned linear fields of a struct or tuple `ty` (used for field-level linear consumption
-    /// and enforcing linear field consumption inside `@drop` / `@drop(.explicit)` methods).
-    pub fn linear_fields_of(&self, ty: TypeId) -> Result<SmallVec<[(LinearFieldKey, TypeId); 4]>, SizeStop> {
-        let mut out = SmallVec::new();
-        match self.s.types.get(ty).clone() {
-            Type::Tuple { elems, .. } => {
-                for (i, &e) in elems.iter().enumerate() {
-                    if self.explicit_drop_info(e)?.is_some() {
-                        out.push((LinearFieldKey::Tuple(i as u32), e));
+        Type::Nominal { entity, args } => {
+            let entity = *entity;
+            let kind = s.entities.get(entity).kind;
+            if kind == EntityKind::Struct
+                && let Header::Record(h) = header_for(s, stages, entity)?
+            {
+                let resolved = match s.resolve_record_fields_cached(stages, entity, args, h) {
+                    Ok(f) => f,
+                    Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                    Err(_) => return Ok(out),
+                };
+                let sub = |t: TypeId| crate::types::subst::subst(s, t, entity, args);
+                for f in resolved.iter().filter(|f| !f.compile_time) {
+                    if f.mode != crate::types::header::Mode::Default {
+                        continue;
+                    }
+                    let fty = sub(f.ty);
+                    if explicit_drop_info_of_ty(s, stages, fty)?.is_some() {
+                        out.push((LinearFieldKey::Named(f.name), fty));
                     }
                 }
             }
-            Type::Nominal { entity, args } => {
-                let kind = self.s.entities.get(entity).kind;
-                if kind == EntityKind::Struct
-                    && let Header::Record(h) = self.header_eager(entity)?
-                {
-                    let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
-                        Ok(f) => f,
-                        Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
-                        Err(_) => return Ok(out),
-                    };
-                    let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, &args);
-                    for f in resolved.iter().filter(|f| !f.compile_time) {
-                        if f.mode != crate::types::header::Mode::Default {
-                            continue;
-                        }
-                        let fty = sub(f.ty);
-                        if self.explicit_drop_info(fty)?.is_some() {
-                            out.push((LinearFieldKey::Named(f.name), fty));
-                        }
-                    }
-                }
-            }
-            _ => {}
         }
-        Ok(out)
+        _ => {}
     }
+    Ok(out)
+}
 
-    /// Returns `Some((linear_ty, droppers))` iff `ty` has `@drop(.explicit)` methods
-    /// or transitively contains a linear type without an enclosing automatic `@drop` RAII guard.
-    pub fn explicit_drop_info(
-        &self,
-        ty: TypeId,
-    ) -> Result<Option<(TypeId, SmallVec<[ExplicitDropper; 2]>)>, SizeStop> {
-        let mut seen = SmallVec::<[EntityId; 8]>::new();
-        self.explicit_drop_info_inner(ty, &mut seen)
+/// Fast O(1) boolean query: true iff `ty` has `@drop(.explicit)` (directly or transitively).
+/// Uses `has_any_explicit_drop` + lock-free `TypeTable` cache; never touches DIL `Context`.
+#[inline]
+pub fn has_explicit_drop_ty(s: &Session, stages: &Stages, ty: TypeId) -> Result<bool, SizeStop> {
+    if !s.has_any_explicit_drop.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(false);
     }
+    if let Some(v) = s.types.cached_prop(ty, crate::types::ty::PROP_HAS_EXPLICIT_DROP) {
+        return Ok(v);
+    }
+    Ok(explicit_drop_info_of_ty(s, stages, ty)?.is_some())
+}
 
-    fn explicit_drop_info_inner(
-        &self,
-        ty: TypeId,
-        seen: &mut SmallVec<[EntityId; 8]>,
-    ) -> Result<Option<(TypeId, SmallVec<[ExplicitDropper; 2]>)>, SizeStop> {
-        match self.s.types.get(ty).clone() {
-            Type::Int { .. }
-            | Type::Index { .. }
-            | Type::Float { .. }
-            | Type::Within { .. }
-            | Type::Mask { .. }
-            | Type::Ptr { .. }
-            | Type::MemRef { .. }
-            | Type::Fn { .. }
-            | Type::Unit
-            | Type::Never
-            | Type::Error
-            | Type::Type => Ok(None),
-            Type::Array { elem, len: CtValue::Int(n) } => {
-                if n <= 0 {
-                    return Ok(None);
-                }
-                self.explicit_drop_info_inner(elem, seen)
+/// Returns `Some((linear_ty, droppers))` iff `ty` has `@drop(.explicit)` methods
+/// or transitively contains a linear type without an enclosing automatic `@drop` RAII guard.
+/// Uses `has_any_explicit_drop` + lock-free `TypeTable` negative cache; never touches DIL `Context`.
+pub fn explicit_drop_info_of_ty(
+    s: &Session,
+    stages: &Stages,
+    ty: TypeId,
+) -> Result<Option<(TypeId, SmallVec<[ExplicitDropper; 2]>)>, SizeStop> {
+    if !s.has_any_explicit_drop.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(None);
+    }
+    if s.types.cached_prop(ty, crate::types::ty::PROP_HAS_EXPLICIT_DROP) == Some(false) {
+        return Ok(None);
+    }
+    let mut seen = SmallVec::<[EntityId; 8]>::new();
+    let mut cacheable = !s.types.has_param(ty);
+    let res = explicit_drop_info_inner_free(s, stages, ty, &mut seen, &mut cacheable)?;
+    if cacheable {
+        s.types
+            .set_prop(ty, crate::types::ty::PROP_HAS_EXPLICIT_DROP, res.is_some());
+    }
+    Ok(res)
+}
+
+fn explicit_drop_info_inner_free(
+    s: &Session,
+    stages: &Stages,
+    ty: TypeId,
+    seen: &mut SmallVec<[EntityId; 8]>,
+    cacheable: &mut bool,
+) -> Result<Option<(TypeId, SmallVec<[ExplicitDropper; 2]>)>, SizeStop> {
+    if s.types.cached_prop(ty, crate::types::ty::PROP_HAS_EXPLICIT_DROP) == Some(false) {
+        return Ok(None);
+    }
+    let mut sub_cacheable = !s.types.has_param(ty);
+    let res = match s.types.get(ty) {
+        Type::Int { .. }
+        | Type::Index { .. }
+        | Type::Float { .. }
+        | Type::Within { .. }
+        | Type::Mask { .. }
+        | Type::Ptr { .. }
+        | Type::MemRef { .. }
+        | Type::Fn { .. }
+        | Type::Unit
+        | Type::Never
+        | Type::Error
+        | Type::Type => None,
+        Type::Array { elem, len: CtValue::Int(n) } => {
+            if *n <= 0 {
+                None
+            } else {
+                explicit_drop_info_inner_free(s, stages, *elem, seen, &mut sub_cacheable)?
             }
-            Type::Tuple { elems, .. } => {
-                for &e in elems.iter() {
-                    if let Some(info) = self.explicit_drop_info_inner(e, seen)? {
-                        return Ok(Some(info));
+        }
+        Type::Tuple { elems, .. } => {
+            let mut found = None;
+            for &e in elems.iter() {
+                if let Some(info) = explicit_drop_info_inner_free(s, stages, e, seen, &mut sub_cacheable)? {
+                    found = Some(info);
+                    break;
+                }
+            }
+            found
+        }
+        Type::Nominal { entity, args } => {
+            let entity = *entity;
+            if Some(entity) == s.well_known.ptr
+                || Some(entity) == s.well_known.slice
+                || Some(entity) == s.well_known.default_string
+                || Some(entity) == s.well_known.key_path
+                || Some(entity) == s.well_known.field_path
+                || Some(entity) == s.well_known.case_path
+            {
+                None
+            } else if Some(entity) == s.well_known.fixed_array {
+                match (args.first(), args.get(1)) {
+                    (Some(CtValue::Type(elem)), Some(CtValue::Int(n))) if *n > 0 => {
+                        explicit_drop_info_inner_free(s, stages, *elem, seen, &mut sub_cacheable)?
                     }
+                    (Some(CtValue::Type(elem)), None) => {
+                        explicit_drop_info_inner_free(s, stages, *elem, seen, &mut sub_cacheable)?
+                    }
+                    _ => None,
                 }
-                Ok(None)
-            }
-            Type::Nominal { entity, args } => {
-                if Some(entity) == self.s.well_known.ptr
-                    || Some(entity) == self.s.well_known.slice
-                    || Some(entity) == self.s.well_known.default_string
-                    || Some(entity) == self.s.well_known.key_path
-                    || Some(entity) == self.s.well_known.field_path
-                    || Some(entity) == self.s.well_known.case_path
-                {
-                    return Ok(None);
-                }
-                if seen.contains(&entity) {
-                    return Ok(None);
-                }
-                let droppers = self.entity_explicit_droppers(entity)?;
+            } else if seen.contains(&entity) {
+                sub_cacheable = false;
+                None
+            } else {
+                let droppers = entity_explicit_droppers_of(s, stages, entity)?;
                 if !droppers.is_empty() {
-                    return Ok(Some((ty, droppers)));
-                }
-                // A wrapper with an automatic `@drop` RAII destructor handles cleanup of its inner linear fields.
-                if self.entity_has_drop(entity)? {
-                    return Ok(None);
-                }
-                seen.push(entity);
-                let kind = self.s.entities.get(entity).kind;
-                let header = self.header_eager(entity)?;
-                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, &args);
-                let res = match (kind, header) {
-                    (EntityKind::Struct, Header::Record(h)) => {
-                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
-                            Ok(f) => f,
-                            Err(crate::comptime::fold::Stop::Wait(k)) => {
-                                seen.pop();
-                                return Err(SizeStop::Wait(k));
-                            }
-                            Err(_) => {
-                                seen.pop();
-                                return Ok(None);
-                            }
-                        };
-                        let mut found = None;
-                        for f in resolved.iter().filter(|f| !f.compile_time) {
-                            if f.mode != crate::types::header::Mode::Default {
-                                continue;
-                            }
-                            if let Some(info) = self.explicit_drop_info_inner(sub(f.ty), seen)? {
-                                found = Some(info);
-                                break;
-                            }
+                    Some((ty, droppers))
+                } else if entity_has_drop_of(s, stages, entity)? {
+                    // A wrapper with an automatic `@drop` RAII destructor handles cleanup of its inner linear fields.
+                    None
+                } else {
+                    seen.push(entity);
+                    let kind = s.entities.get(entity).kind;
+                    let header = match header_for(s, stages, entity) {
+                        Ok(h) => h,
+                        Err(e) => {
+                            seen.pop();
+                            return Err(e);
                         }
-                        Ok(found)
-                    }
-                    (EntityKind::Enum, Header::Enum(h)) => {
-                        let mut found = None;
-                        'variants: for v in &h.variants {
-                            for &p in &v.payload {
-                                if let Some(info) = self.explicit_drop_info_inner(sub(p), seen)? {
-                                    found = Some(info);
-                                    break 'variants;
+                    };
+                    let sub = |t: TypeId| crate::types::subst::subst(s, t, entity, args);
+                    let found = match (kind, header) {
+                        (EntityKind::Struct, Header::Record(h)) => {
+                            let resolved = match s.resolve_record_fields_cached(stages, entity, args, h) {
+                                Ok(f) => f,
+                                Err(crate::comptime::fold::Stop::Wait(k)) => {
+                                    seen.pop();
+                                    return Err(SizeStop::Wait(k));
+                                }
+                                Err(_) => {
+                                    seen.pop();
+                                    *cacheable = false;
+                                    return Ok(None);
+                                }
+                            };
+                            let mut fnd = None;
+                            for f in resolved.iter().filter(|f| !f.compile_time) {
+                                if f.mode != crate::types::header::Mode::Default {
+                                    continue;
+                                }
+                                if let Some(info) =
+                                    explicit_drop_info_inner_free(s, stages, sub(f.ty), seen, &mut sub_cacheable)?
+                                {
+                                    fnd = Some(info);
+                                    break;
                                 }
                             }
+                            fnd
                         }
-                        Ok(found)
-                    }
-                    _ => Ok(None),
-                };
-                seen.pop();
-                res
+                        (EntityKind::Enum, Header::Enum(h)) => {
+                            let mut fnd = None;
+                            'variants: for v in &h.variants {
+                                for &p in &v.payload {
+                                    if let Some(info) =
+                                        explicit_drop_info_inner_free(s, stages, sub(p), seen, &mut sub_cacheable)?
+                                    {
+                                        fnd = Some(info);
+                                        break 'variants;
+                                    }
+                                }
+                            }
+                            fnd
+                        }
+                        _ => None,
+                    };
+                    seen.pop();
+                    found
+                }
             }
-            _ => Ok(None),
         }
+        _ => None,
+    };
+    if sub_cacheable {
+        s.types
+            .set_prop(ty, crate::types::ty::PROP_HAS_EXPLICIT_DROP, res.is_some());
+    } else {
+        *cacheable = false;
     }
+    Ok(res)
+}
+
+impl<'a> Sizer<'a> {
 
     fn header_eager(&self, e: EntityId) -> Result<&'a Header, SizeStop> {
         match self.s.entities.header(e) {
@@ -2972,6 +3250,150 @@ pub fn eval_type_info_field(
                 f::IS_TRANSPARENT => i128::from(summary.flags.contains(TypeFlags::IS_TRANSPARENT)),
                 _ => i128::from(summary.flags.contains(TypeFlags::COMPTIME_ONLY)),
             })
+        }
+    }
+}
+
+/// Verifies declarative marker assertions (`: Sized`, `: Move`, `: Pod`, `: Zst`, `: ZeroValid`,
+/// `: NoPadding`, `: AllBitPatternsValid`, `: NeedsDrop`) on a concrete `struct`, `union`, or `enum`
+/// once its `EntityStage::Sized` layout is available. Emits rich `E341` diagnostics on failure.
+pub fn verify_type_markers(s: &Session, stages: &Stages, entity: EntityId) {
+    use crate::types::header::TypeMarkerCheck as M;
+    use dark_lang_diagnostics::errors::diganostic_error::InvalidCopyDecl;
+
+    let checks: SmallVec<[(M, crate::syntax::NodeId); 2]> = match s.entities.header(entity) {
+        Some(Header::Record(h)) if h.params.is_empty() && !h.marker_checks.is_empty() => {
+            if h.pinned {
+                // `Move` + `~Move` conflict is already reported in `parse_type_clauses`.
+                h.marker_checks
+                    .iter()
+                    .copied()
+                    .filter(|&(m, _)| m != M::Move)
+                    .collect()
+            } else {
+                h.marker_checks.clone()
+            }
+        }
+        Some(Header::Enum(h)) if h.params.is_empty() && !h.marker_checks.is_empty() => {
+            if h.pinned {
+                h.marker_checks
+                    .iter()
+                    .copied()
+                    .filter(|&(m, _)| m != M::Move)
+                    .collect()
+            } else {
+                h.marker_checks.clone()
+            }
+        }
+        _ => return,
+    };
+    if checks.is_empty() {
+        return;
+    }
+
+    let ty = s.entities.nominal_type(entity, &s.types);
+    let Ok(summary) = type_summary(s, stages, ty) else {
+        return;
+    };
+    let flags = summary.flags;
+    let ent = s.entities.get(entity);
+    let name = ent
+        .name
+        .map(|n| s.stores.identifiers().get(n).to_owned())
+        .unwrap_or_else(|| "type".to_owned());
+    let tree = s.sources.tree(ent.file);
+    let tokens = s.sources.lexed(ent.file);
+
+    for (marker, node) in checks {
+        let failure: Option<(String, String)> = match marker {
+            M::Sized => (!flags.contains(TypeFlags::SIZED)).then(|| {
+                (
+                    "does not have a statically known size".to_owned(),
+                    "remove `: Sized`, or replace scalable SIMD / opaque fields with statically sized types".to_owned(),
+                )
+            }),
+            M::Move => flags.contains(TypeFlags::PINNED).then(|| {
+                (
+                    "is transitively `~Move` and cannot be moved".to_owned(),
+                    "remove `: Move` or remove the `~Move` field".to_owned(),
+                )
+            }),
+            M::Zst => (!(flags.contains(TypeFlags::SIZED) && summary.size == 0)).then(|| {
+                (
+                    format!("has size {} bytes, not 0", summary.size),
+                    "remove `: Zst` or remove non-zero-sized runtime fields".to_owned(),
+                )
+            }),
+            M::ZeroValid => (!flags.contains(TypeFlags::ZERO_VALID)).then(|| {
+                (
+                    "all-zero byte pattern is not a valid value".to_owned(),
+                    "remove `: ZeroValid`, or avoid non-null pointers, slices, `str`, `NonZero`, and `~Move` fields".to_owned(),
+                )
+            }),
+            M::NoPadding => (!flags.contains(TypeFlags::NO_PADDING)).then(|| {
+                (
+                    "contains uninitialized padding bytes".to_owned(),
+                    "remove `: NoPadding`, reorder/pad fields explicitly, or use `@repr(packed)`".to_owned(),
+                )
+            }),
+            M::AllBitPatternsValid => (!flags.contains(TypeFlags::ALL_BITS_VALID)).then(|| {
+                (
+                    "not every arbitrary byte sequence is a valid value".to_owned(),
+                    "remove `: AllBitPatternsValid`, or avoid `bool`, `char`, pointers, padding, and niche enums".to_owned(),
+                )
+            }),
+            M::NeedsDrop => (!flags.contains(TypeFlags::NEEDS_DROP)).then(|| {
+                (
+                    "has no automatic `@drop` destructor (directly or via fields)".to_owned(),
+                    "remove `: NeedsDrop`, or declare a `@drop` destructor in `extend`".to_owned(),
+                )
+            }),
+            M::Pod => {
+                let mut missing: SmallVec<[&'static str; 5]> = SmallVec::new();
+                if !flags.contains(TypeFlags::SIZED) {
+                    missing.push("not `Sized`");
+                }
+                if !flags.contains(TypeFlags::COPY) {
+                    missing.push("not `Copy`");
+                }
+                if !flags.contains(TypeFlags::ZERO_VALID) {
+                    missing.push("not `ZeroValid`");
+                }
+                if !flags.contains(TypeFlags::NO_PADDING) {
+                    missing.push("contains padding bytes");
+                }
+                if !flags.contains(TypeFlags::ALL_BITS_VALID) {
+                    missing.push("not `AllBitPatternsValid`");
+                }
+                (!missing.is_empty()).then(|| {
+                    (
+                        missing.join(", "),
+                        "Plain Old Data (`Pod`) requires `Sized`, `Copy`, `ZeroValid`, `NoPadding`, and `AllBitPatternsValid`".to_owned(),
+                    )
+                })
+            }
+        };
+
+        if let Some((reason, help_txt)) = failure {
+            let mname = marker.name();
+            let at = tree.span(node).start_index();
+            let len = crate::report::node_marker_len(tokens, Some(tree), Some(node));
+            let mut diag = InvalidCopyDecl::diag("");
+            diag.message = AnnotatedString::builder()
+                .syntax(|sy| sy.ty(name.as_str()))
+                .text(" does not satisfy ")
+                .syntax(|sy| sy.ty(mname))
+                .text(": ")
+                .extend(crate::report::rich_text(&reason))
+                .build();
+            let found_label = AnnotatedString::builder()
+                .syntax(|sy| sy.ty(mname))
+                .text(" assertion failed")
+                .build();
+            let help = crate::report::rich_text(&help_txt);
+            s.emit(entity, |emitter| {
+                crate::report::with_primary_label(emitter.error(at, diag), at, len, found_label).help(help)
+            });
         }
     }
 }

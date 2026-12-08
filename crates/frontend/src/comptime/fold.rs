@@ -110,6 +110,22 @@ pub enum Problem {
         detail: String,
         help: String,
     },
+    /// Invalid `@drop` or `@drop(.explicit)` attribute placement, signature, or conflict (`E337`).
+    InvalidDropAttr {
+        message: dark_lang_diagnostics::annotated_string::AnnotatedString,
+        found_label: dark_lang_diagnostics::annotated_string::AnnotatedString,
+        help: dark_lang_diagnostics::annotated_string::AnnotatedString,
+        note: Option<(TokenIndex, Option<NodeId>, dark_lang_diagnostics::annotated_string::AnnotatedString)>,
+        fix: Option<dark_lang_diagnostics::basic::Fix>,
+    },
+    /// Invalid `Copy` / `~Copy` declaration, assertion failure, or removed `@copy` attribute (`E341`).
+    InvalidCopyDecl {
+        message: dark_lang_diagnostics::annotated_string::AnnotatedString,
+        found_label: dark_lang_diagnostics::annotated_string::AnnotatedString,
+        help: dark_lang_diagnostics::annotated_string::AnnotatedString,
+        note: Option<(TokenIndex, Option<NodeId>, dark_lang_diagnostics::annotated_string::AnnotatedString)>,
+        fix: Option<dark_lang_diagnostics::basic::Fix>,
+    },
 }
 
 /// A problem and where it is.

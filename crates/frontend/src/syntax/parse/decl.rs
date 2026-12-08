@@ -519,11 +519,13 @@ impl Parser<'_> {
         }
     }
 
-    /// `struct($T: type) { fields }`, `union { fields }`; `struct.opaque` has no body.
+    /// `struct($T: type): ~Copy, Pinned { fields }`, `union { fields }`; `struct.opaque` has no body.
+    /// Slots: (variant | None, `Repr` | None, `Supers` | None, fields...).
     pub(super) fn record(&mut self, kind: K) -> NodeId {
         let m = self.mark();
         self.bump();
         self.variant_and_params();
+        self.supers();
         if self.at(Tok::LBrace) && !self.no_brace {
             self.within(false, |p| p.lines(|p| p.field()));
         }
@@ -566,13 +568,13 @@ impl Parser<'_> {
         self.finish(m, kind);
     }
 
-    /// `enum($T: type): u8 { a, b(T), c = 3 }`: (variant | None, `Repr` | None, tag type | None, variants...).
+    /// `enum($T: type): u8, ~Copy { a, b(T), c = 3 }`: (variant | None, `Repr` | None, `Supers` | `WithFrom` | None, variants...).
     pub(super) fn enum_(&mut self) -> NodeId {
         let m = self.mark();
         self.bump();
         self.variant_and_params();
-        if self.eat(Tok::Colon) {
-            self.ty();
+        if self.at(Tok::Colon) {
+            self.supers();
         } else if self.at_word(self.w.from)
             && self.kind_at(self.pos + 1) == Tok::LParen
             && !self.newline_before(self.pos)

@@ -176,7 +176,7 @@ fn closure_mode_enforcement_in_inout_move_e329() {
 use core.base
 use core.ops
 
-Token :: struct { id: i64 }
+Token :: struct: ~Copy { id: i64 }
 
 consume :: fn(t: move Token) -> i64 = t.id
 readOnly :: fn(x: i64, f: in fn(i64) -> ()) { f(x) }
@@ -253,7 +253,7 @@ fn closure_escape_analysis_and_auto_copy_e330() {
 use core.base
 use core.ops
 
-Boxed :: struct { v: i64 }
+Boxed :: struct: ~Copy { v: i64 }
 
 badInoutEscape :: fn() -> some fn(i64) -> i64 {
     acc := 0i64
@@ -276,7 +276,7 @@ badFatFnEscape :: fn(k: i64) -> fn(i64) -> i64 {
         "expected at least 3 E330 escape errors (got {e330_count}):\n{report}"
     );
     assert!(report.contains("inout"), "expected inout escape diagnostic:\n{report}");
-    assert!(report.contains("non-`@copy`"), "expected non-copy in escape diagnostic:\n{report}");
+    assert!(report.contains("non-`Copy`"), "expected non-copy in escape diagnostic:\n{report}");
     assert!(report.contains("some fn"), "expected suggestion to use `some fn`:\n{report}");
 
     // Valid escapes:

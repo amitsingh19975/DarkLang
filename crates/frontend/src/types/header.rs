@@ -479,14 +479,49 @@ pub struct RecordInvariant {
     pub rhs: InvariantTerm,
 }
 
+/// Compile-time marker assertion written on a `struct`, `union`, or `enum` declaration
+/// (e.g. `Header :: struct: Pod`, `Tag :: struct: Zst`, `Handle :: struct: ~Copy, Move`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeMarkerCheck {
+    Sized,
+    Move,
+    Pod,
+    Zst,
+    ZeroValid,
+    NoPadding,
+    AllBitPatternsValid,
+    NeedsDrop,
+}
+
+impl TypeMarkerCheck {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sized => "Sized",
+            Self::Move => "Move",
+            Self::Pod => "Pod",
+            Self::Zst => "Zst",
+            Self::ZeroValid => "ZeroValid",
+            Self::NoPadding => "NoPadding",
+            Self::AllBitPatternsValid => "AllBitPatternsValid",
+            Self::NeedsDrop => "NeedsDrop",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct RecordHeader {
     pub params: Vec<Generic>,
     /// Its representation words (`c`, `packed`, `opaque`, ...), and its variant (`comptime`).
     pub repr: Vec<IdentifierId>,
     pub variant: Option<IdentifierId>,
-    /// `@copy`: instances are trivially copyable.
+    /// Explicit `: Copy` assertion on the declaration (plain structs are structurally `Copy` by default).
     pub copy: bool,
+    /// Explicit `: ~Copy` opt-out on the declaration (move-only even without `@drop`).
+    pub no_copy: bool,
+    /// Explicit `: Pinned` on the declaration (address-pinned: no move, no copy).
+    pub pinned: bool,
+    /// Additional marker assertions checked once layout/flags are computed at `EntityStage::Sized`.
+    pub marker_checks: SmallVec<[(TypeMarkerCheck, NodeId); 2]>,
     pub fields: Vec<Field>,
     /// Unresolved `..Schema` field splices inside generic structs (expanded per concrete instance).
     pub splices: Vec<NodeId>,
@@ -631,8 +666,14 @@ pub struct EnumHeader {
     /// `enum: u8`: the tag's type, written after `:` on the `enum` header.
     pub tag: Option<TypeId>,
     pub variant: Option<IdentifierId>,
-    /// `@copy`: instances are trivially copyable.
+    /// Explicit `: Copy` assertion on the declaration (plain enums are structurally `Copy` by default).
     pub copy: bool,
+    /// Explicit `: ~Copy` opt-out on the declaration (move-only even without `@drop`).
+    pub no_copy: bool,
+    /// Explicit `: Pinned` on the declaration (address-pinned: no move, no copy).
+    pub pinned: bool,
+    /// Additional marker assertions checked once layout/flags are computed at `EntityStage::Sized`.
+    pub marker_checks: SmallVec<[(TypeMarkerCheck, NodeId); 2]>,
     pub variants: Vec<Variant>,
 }
 
@@ -2118,17 +2159,422 @@ pub(super) fn mode(f: &Folder<'_>, file: FileId, n: NodeId) -> Mode {
     }
 }
 
-/// `@repr(c)` / `@copy` / `struct($T: type) { fields }`, `struct.opaque`, `union { ... }`: its parameters, reprs, variant and fields.
+/// Parsed `: ...` capability/conformance clause on a `struct`, `union`, or `enum`.
+struct TypeClauses {
+    copy: bool,
+    copy_node: Option<NodeId>,
+    no_copy: bool,
+    no_copy_node: Option<NodeId>,
+    pinned: bool,
+    pinned_node: Option<NodeId>,
+    marker_checks: SmallVec<[(TypeMarkerCheck, NodeId); 2]>,
+    tag: Option<TypeId>,
+}
+
+/// Recognizes one of the built-in marker assertion names (`Sized`, `Movable`, `Pod`, `Zst`,
+/// `ZeroValid`, `NoPadding`, `AllBitPatternsValid`, `NeedsDrop`) on a `struct` / `enum` header.
+fn match_type_marker_clause(f: &Folder<'_>, file: FileId, n: NodeId) -> Option<TypeMarkerCheck> {
+    let tree = f.tree(file);
+    let tokens = f.tokens(file);
+    let tok = match tree.kind(n) {
+        K::Name => tree.token(n)?,
+        K::Member => tree.token(n)?,
+        _ => return None,
+    };
+    match tokens.get_token_text(tok).as_ref() {
+        "Sized" => Some(TypeMarkerCheck::Sized),
+        "Move" => Some(TypeMarkerCheck::Move),
+        "Pod" => Some(TypeMarkerCheck::Pod),
+        "Zst" => Some(TypeMarkerCheck::Zst),
+        "ZeroValid" => Some(TypeMarkerCheck::ZeroValid),
+        "NoPadding" => Some(TypeMarkerCheck::NoPadding),
+        "AllBitPatternsValid" => Some(TypeMarkerCheck::AllBitPatternsValid),
+        "NeedsDrop" => Some(TypeMarkerCheck::NeedsDrop),
+        _ => None,
+    }
+}
+
+/// Checks if CST node `n` names the built-in `Copy` trait (either bare `Copy` or resolving to `well_known.copy_trait`).
+fn is_copy_clause_name(f: &mut Folder<'_>, env: &Env, n: NodeId) -> Result<bool, Stop> {
+    let tree = f.tree(env.file);
+    let tokens = f.tokens(env.file);
+    if tree.kind(n) == K::Name
+        && let Some(tok) = tree.token(n)
+        && tokens.get_token_text(tok) == "Copy"
+    {
+        return Ok(true);
+    }
+    if let Some(copy_tr) = f.s.well_known.copy_trait {
+        match f.fold(env, n) {
+            Ok(CtValue::Function(id)) if id == copy_tr => return Ok(true),
+            Ok(CtValue::Type(t))
+                if matches!(f.s.types.get(t), Type::Nominal { entity, .. } if *entity == copy_tr) =>
+            {
+                return Ok(true);
+            }
+            Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+/// Checks if CST node `n` names the built-in `Move` trait (either bare `Move` or resolving to `well_known.move_trait`).
+fn is_move_clause_name(f: &mut Folder<'_>, env: &Env, n: NodeId) -> Result<bool, Stop> {
+    let tree = f.tree(env.file);
+    let tokens = f.tokens(env.file);
+    if tree.kind(n) == K::Name
+        && let Some(tok) = tree.token(n)
+        && tokens.get_token_text(tok) == "Move"
+    {
+        return Ok(true);
+    }
+    if let Some(move_tr) = f.s.well_known.move_trait {
+        match f.fold(env, n) {
+            Ok(CtValue::Function(id)) if id == move_tr => return Ok(true),
+            Ok(CtValue::Type(t))
+                if matches!(f.s.types.get(t), Type::Nominal { entity, .. } if *entity == move_tr) =>
+            {
+                return Ok(true);
+            }
+            Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+/// Parses `: Copy`, `: ~Copy`, `: Move`, `: ~Move`, marker assertions, and (for `enum`) backing integer tag types
+/// from a `K::Supers` clause, and rejects the removed `@copy` attribute with an actionable auto-fix.
+fn parse_type_clauses(
+    f: &mut Folder<'_>,
+    env: &Env,
+    decl: NodeId,
+    supers_node: NodeId,
+    allow_tag: bool,
+) -> Result<TypeClauses, Stop> {
+    use dark_lang_diagnostics::annotated_string::AnnotatedString;
+    let mut out = TypeClauses {
+        copy: false,
+        copy_node: None,
+        no_copy: false,
+        no_copy_node: None,
+        pinned: false,
+        pinned_node: None,
+        marker_checks: SmallVec::new(),
+        tag: None,
+    };
+    let tree = f.tree(env.file);
+    let tokens = f.tokens(env.file);
+
+    // Reject removed `@copy` attribute with an automatic removal fix.
+    if let Some(copy_attr) = tree.attr_node(tokens, tree.child(decl, 0), f.s.common.copy) {
+        let span = tree.span(copy_attr);
+        let at = span.start_index();
+        let fix = if span.is_valid() {
+            let start = tokens.get_token_offset(span.start_index()) as usize;
+            let end_tok = span.end_index();
+            let end = tokens.get_token_offset(end_tok) as usize + tokens.get_token_text(end_tok).len();
+            Some(dark_lang_diagnostics::basic::Fix::delete(
+                dark_lang_diagnostics::span::Span::new(start, end),
+                Some("remove `@copy`".to_owned()),
+            ))
+        } else {
+            None
+        };
+        f.problems.push(Located {
+            file: env.file,
+            at,
+            node: Some(copy_attr),
+            problem: Problem::InvalidCopyDecl {
+                message: AnnotatedString::builder()
+                    .syntax(|s| s.attr("@copy"))
+                    .text(" attribute has been removed; structs and enums are ")
+                    .syntax(|s| s.ty("Copy"))
+                    .text(" by default")
+                    .build(),
+                found_label: AnnotatedString::builder()
+                    .syntax(|s| s.attr("@copy"))
+                    .text(" is no longer supported")
+                    .build(),
+                help: AnnotatedString::builder()
+                    .text("remove ")
+                    .syntax(|s| s.attr("@copy"))
+                    .text("; use ")
+                    .syntax(|s| s.punct(": ").ty("Copy"))
+                    .text(" to assert copyability or ")
+                    .syntax(|s| s.punct(": ").operator("~").ty("Copy"))
+                    .text(" to opt out")
+                    .build(),
+                note: None,
+                fix,
+            },
+        });
+    }
+
+    if tree.kind(supers_node) != K::Supers {
+        if allow_tag && tree.kind(supers_node) != K::None && tree.kind(supers_node) != K::WithFrom {
+            out.tag = Some(f.ty_or_error(env, supers_node)?);
+        }
+        return Ok(out);
+    }
+
+    let items: SmallVec<[NodeId; 4]> = tree.nodes(supers_node).collect();
+    for item in items {
+        let tree = f.tree(env.file);
+        let tokens = f.tokens(env.file);
+        if tree.kind(item) == K::Prefix
+            && tree.token(item).is_some_and(|tok| tokens.get_token_text(tok) == "~")
+        {
+            let inner = tree.child(item, 0);
+            if is_copy_clause_name(f, env, inner)? {
+                out.no_copy = true;
+                out.no_copy_node = Some(item);
+            } else if is_move_clause_name(f, env, inner)? {
+                out.pinned = true;
+                out.pinned_node = Some(item);
+            } else {
+                let at = f.tree(env.file).span(item).start_index();
+                f.problems.push(Located {
+                    file: env.file,
+                    at,
+                    node: Some(item),
+                    problem: Problem::InvalidCopyDecl {
+                        message: AnnotatedString::builder()
+                            .text("only ")
+                            .syntax(|s| s.ty("Copy"))
+                            .text(" and ")
+                            .syntax(|s| s.ty("Move"))
+                            .text(" can be negated with ")
+                            .syntax(|s| s.operator("~"))
+                            .text(" on a type declaration")
+                            .build(),
+                        found_label: AnnotatedString::builder()
+                            .text("unsupported negated clause")
+                            .build(),
+                        help: AnnotatedString::builder()
+                            .text("use ")
+                            .syntax(|s| s.operator("~").ty("Copy"))
+                            .text(" for move-only types, or ")
+                            .syntax(|s| s.operator("~").ty("Move"))
+                            .text(" for address-pinned non-movable types")
+                            .build(),
+                        note: None,
+                        fix: None,
+                    },
+                });
+            }
+            continue;
+        }
+        if let Some(mc) = match_type_marker_clause(f, env.file, item) {
+            out.marker_checks.push((mc, item));
+            continue;
+        }
+        // Fast bare-identifier check for `Copy` / `Move` before folding (avoids triple-folding `enum: u8`!).
+        let bare_txt = (tree.kind(item) == K::Name)
+            .then(|| tree.token(item).map(|tok| tokens.get_token_text(tok)))
+            .flatten();
+        if bare_txt.as_deref() == Some("Copy") {
+            out.copy = true;
+            out.copy_node = Some(item);
+            continue;
+        }
+        if bare_txt.as_deref() == Some("Move") {
+            out.marker_checks.push((TypeMarkerCheck::Move, item));
+            continue;
+        }
+        // Qualified path or enum backing integer tag: fold at most once!
+        if allow_tag && out.tag.is_none() {
+            let ty = f.ty_or_error(env, item)?;
+            if matches!(f.s.types.get(ty), Type::Int { .. } | Type::Error) {
+                out.tag = Some(ty);
+                continue;
+            }
+            if f.s.well_known.copy_trait.is_some_and(|ct| {
+                matches!(f.s.types.get(ty), Type::Nominal { entity, .. } if *entity == ct)
+            }) {
+                out.copy = true;
+                out.copy_node = Some(item);
+                continue;
+            }
+            if f.s.well_known.move_trait.is_some_and(|mt| {
+                matches!(f.s.types.get(ty), Type::Nominal { entity, .. } if *entity == mt)
+            }) {
+                out.marker_checks.push((TypeMarkerCheck::Move, item));
+                continue;
+            }
+        } else {
+            if is_copy_clause_name(f, env, item)? {
+                out.copy = true;
+                out.copy_node = Some(item);
+                continue;
+            }
+            if is_move_clause_name(f, env, item)? {
+                out.marker_checks.push((TypeMarkerCheck::Move, item));
+                continue;
+            }
+        }
+        let at = f.tree(env.file).span(item).start_index();
+        f.problems.push(Located {
+            file: env.file,
+            at,
+            node: Some(item),
+            problem: Problem::InvalidCopyDecl {
+                message: AnnotatedString::builder()
+                    .text("unsupported type clause on ")
+                    .syntax(|s| s.keyword(if allow_tag { "enum" } else { "struct" }))
+                    .text(" declaration")
+                    .build(),
+                found_label: AnnotatedString::builder()
+                    .text("expected ")
+                    .expected(if allow_tag {
+                        "Copy, ~Copy, Move, ~Move, Sized, Pod, Zst, or an integer tag type"
+                    } else {
+                        "Copy, ~Copy, Move, ~Move, Sized, Pod, or Zst"
+                    })
+                    .build(),
+                help: AnnotatedString::builder()
+                    .text("use marker traits (")
+                    .syntax(|s| s.ty("Copy"))
+                    .text(", ")
+                    .syntax(|s| s.operator("~").ty("Copy"))
+                    .text(", ")
+                    .syntax(|s| s.ty("Move"))
+                    .text(", ")
+                    .syntax(|s| s.operator("~").ty("Move"))
+                    .text(", ")
+                    .syntax(|s| s.ty("Sized"))
+                    .text(", ")
+                    .syntax(|s| s.ty("Pod"))
+                    .text(", ")
+                    .syntax(|s| s.ty("Zst"))
+                    .text(") on the type header, and ")
+                    .syntax(|s| s.keyword("extend").plain(" ").ty("T").punct(": ").ty("Trait"))
+                    .text(" for behavioral traits")
+                    .build(),
+                note: None,
+                fix: None,
+            },
+        });
+    }
+
+    if out.pinned
+        && let Some(&(_, mov_node)) = out.marker_checks.iter().find(|&&(m, _)| m == TypeMarkerCheck::Move)
+    {
+        let at = f.tree(env.file).span(mov_node).start_index();
+        let note = out.pinned_node.map(|pn| {
+            (
+                f.tree(env.file).span(pn).start_index(),
+                Some(pn),
+                AnnotatedString::builder()
+                    .syntax(|s| s.operator("~").ty("Move"))
+                    .text(" declared here")
+                    .build(),
+            )
+        });
+        f.problems.push(Located {
+            file: env.file,
+            at,
+            node: Some(mov_node),
+            problem: Problem::InvalidCopyDecl {
+                message: AnnotatedString::builder()
+                    .text("type cannot specify both ")
+                    .syntax(|s| s.ty("Move"))
+                    .text(" and ")
+                    .syntax(|s| s.operator("~").ty("Move"))
+                    .build(),
+                found_label: AnnotatedString::builder()
+                    .text("conflicts with ")
+                    .syntax(|s| s.operator("~").ty("Move"))
+                    .build(),
+                help: AnnotatedString::builder()
+                    .text("remove either ")
+                    .syntax(|s| s.ty("Move"))
+                    .text(" or ")
+                    .syntax(|s| s.operator("~").ty("Move"))
+                    .build(),
+                note,
+                fix: None,
+            },
+        });
+    }
+
+    if out.copy && out.no_copy {
+        let err_node = out.no_copy_node.unwrap_or(supers_node);
+        let at = f.tree(env.file).span(err_node).start_index();
+        let note = out.copy_node.map(|cn| {
+            (
+                f.tree(env.file).span(cn).start_index(),
+                Some(cn),
+                AnnotatedString::builder()
+                    .syntax(|s| s.ty("Copy"))
+                    .text(" asserted here")
+                    .build(),
+            )
+        });
+        f.problems.push(Located {
+            file: env.file,
+            at,
+            node: Some(err_node),
+            problem: Problem::InvalidCopyDecl {
+                message: AnnotatedString::builder()
+                    .text("type cannot specify both ")
+                    .syntax(|s| s.ty("Copy"))
+                    .text(" and ")
+                    .syntax(|s| s.operator("~").ty("Copy"))
+                    .build(),
+                found_label: AnnotatedString::builder()
+                    .text("conflicts with ")
+                    .syntax(|s| s.ty("Copy"))
+                    .build(),
+                help: AnnotatedString::builder()
+                    .text("remove either ")
+                    .syntax(|s| s.ty("Copy"))
+                    .text(" or ")
+                    .syntax(|s| s.operator("~").ty("Copy"))
+                    .build(),
+                note,
+                fix: None,
+            },
+        });
+    }
+
+    Ok(out)
+}
+
+/// Finds the `: Copy` node in `decl`'s struct/enum `K::Supers` clause, if present.
+fn find_copy_clause_node(s: &crate::session::Session, file: FileId, decl: NodeId) -> Option<NodeId> {
+    let tree = s.sources.tree(file);
+    let tokens = s.sources.lexed(file);
+    let val = tree.child(decl, 3);
+    if !matches!(tree.kind(val), K::Struct | K::Union | K::Enum) {
+        return None;
+    }
+    let supers = tree.child(val, 2);
+    if tree.kind(supers) != K::Supers {
+        return None;
+    }
+    tree.nodes(supers).find(|&item| {
+        tree.kind(item) == K::Name
+            && tree.token(item).is_some_and(|tok| tokens.get_token_text(tok) == "Copy")
+    })
+}
+
+/// `@repr(c)` / `struct($T: type): ~Copy, Pinned { fields }`, `struct.opaque`, `union { ... }`: its parameters, reprs, variant and fields.
 fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: NodeId) -> Result<Header, Stop> {
     let (params, variant) = generic_params(f, e, &mut env, rec)?;
     let repr = repr_attrs(f, env.file, decl);
-    let copy = has_flag_attr(f, env.file, decl, f.s.common.copy);
+    let supers_node = f.tree(env.file).child(rec, 2);
+    let clauses = parse_type_clauses(f, &env, decl, supers_node, false)?;
+    let copy = clauses.copy;
+    let no_copy = clauses.no_copy;
+    let pinned = clauses.pinned;
     let tree = f.tree(env.file);
     let tokens = f.tokens(env.file);
     let compiler = f.s.common.compiler;
     let mut fields = Vec::new();
     let mut splices = Vec::new();
-    for field in tree.nodes(rec).skip(2) {
+    for field in tree.nodes(rec).skip(3) {
         if tree.kind(field) == K::FieldSplice {
             let expr = tree.child(field, 1);
             let saved_generic = f.generic;
@@ -2197,10 +2643,10 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
             binding: tree.compiler_binding(tokens, attrs, compiler),
         });
     }
-    if copy {
+    if copy && !no_copy {
         let mut seen = smallvec::SmallVec::<[EntityId; 8]>::new();
         seen.push(e);
-        let mut any_pinned = Some(e) == f.s.well_known.pinned;
+        let mut any_pinned = pinned;
         if !any_pinned {
             for fl in &fields {
                 if !fl.compile_time && !matches!(fl.mode, Mode::In | Mode::Inout) {
@@ -2219,8 +2665,65 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
                 .name
                 .map(|n| f.s.stores.identifiers().get(n).to_owned())
                 .unwrap_or_else(|| "type".to_owned());
-            let at = tree.span(decl).start_index();
-            f.problems.push(Located { file: env.file, at, node: Some(decl), problem: Problem::PinnedCopyConflict(name) });
+            let at_node = clauses.copy_node.unwrap_or(decl);
+            let at = tree.span(at_node).start_index();
+            f.problems.push(Located { file: env.file, at, node: Some(at_node), problem: Problem::PinnedCopyConflict(name) });
+        } else {
+            let name = f
+                .s
+                .entities
+                .get(e)
+                .name
+                .map(|n| f.s.stores.identifiers().get(n).to_owned())
+                .unwrap_or_else(|| "type".to_owned());
+            for fl in &fields {
+                if fl.compile_time || fl.mode == Mode::In {
+                    continue;
+                }
+                let bad_field = fl.mode == Mode::Inout
+                    || (!matches!(f.s.types.get(fl.ty), Type::Param { .. } | Type::Error)
+                        && !is_copy_folding(f, fl.ty, &mut seen)?);
+                if bad_field {
+                    let fname = f.s.stores.identifiers().get(fl.name).to_owned();
+                    let at_node = clauses.copy_node.unwrap_or(decl);
+                    let at = f.tree(env.file).span(at_node).start_index();
+                    use dark_lang_diagnostics::annotated_string::AnnotatedString;
+                    f.problems.push(Located {
+                        file: env.file,
+                        at,
+                        node: Some(at_node),
+                        problem: Problem::InvalidCopyDecl {
+                            message: AnnotatedString::builder()
+                                .syntax(|s| s.ty(name.as_str()))
+                                .text(" cannot be ")
+                                .syntax(|s| s.ty("Copy"))
+                                .text(" because field ")
+                                .identifier(fname.as_str())
+                                .text(" is not ")
+                                .syntax(|s| s.ty("Copy"))
+                                .build(),
+                            found_label: AnnotatedString::builder()
+                                .text("field ")
+                                .identifier(fname.as_str())
+                                .text(" prevents ")
+                                .syntax(|s| s.ty("Copy"))
+                                .build(),
+                            help: AnnotatedString::builder()
+                                .text("remove ")
+                                .syntax(|s| s.punct(": ").ty("Copy"))
+                                .text(" from ")
+                                .syntax(|s| s.ty(name.as_str()))
+                                .text(", or make field ")
+                                .identifier(fname.as_str())
+                                .text(" copyable")
+                                .build(),
+                            note: None,
+                            fix: None,
+                        },
+                    });
+                    break;
+                }
+            }
         }
     }
     if let Some(drop_node) = tree.attr_node(f.tokens(env.file), tree.child(decl, 0), f.s.common.drop) {
@@ -2231,20 +2734,7 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
             .name
             .map(|n| f.s.stores.identifiers().get(n).to_owned())
             .unwrap_or_else(|| "type".to_owned());
-        let at = tree.span(drop_node).start_index();
-        f.problems.push(Located {
-            file: env.file,
-            at,
-            node: Some(drop_node),
-            problem: Problem::UnexpectedTraitMember {
-                detail: format!(
-                    "`@drop` must be placed on a `move self` method inside `extend {name}`, not on the type declaration"
-                ),
-                help: format!(
-                    "move `@drop(.explicit)` onto the consuming method(s) in `extend {name}`, e.g. `@drop(.explicit) close :: fn(move self)`"
-                ),
-            },
-        });
+        push_drop_on_type_error(f, env.file, drop_node, &name);
     }
     let has_fn_field = fields.iter().any(|fl| {
         fl.using
@@ -2259,6 +2749,9 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
         repr,
         variant,
         copy,
+        no_copy,
+        pinned,
+        marker_checks: clauses.marker_checks,
         fields,
         splices,
         has_fn_field,
@@ -2471,18 +2964,17 @@ fn field_visibility(
     CtVisibility::Public
 }
 
-/// `@repr(c)` / `@copy` / `enum($T: type): u8 { variants }`: its parameters, reprs, tag type, variant and variants with payload types.
+/// `@repr(c)` / `enum($T: type): u8, ~Copy { variants }`: its parameters, reprs, tag type, variant and variants with payload types.
 fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: NodeId) -> Result<Header, Stop> {
     let (params, variant) = generic_params(f, e, &mut env, en)?;
     let repr = repr_attrs(f, env.file, decl);
-    let copy = has_flag_attr(f, env.file, decl, f.s.common.copy);
+    let supers_node = f.tree(env.file).child(en, 2);
+    let clauses = parse_type_clauses(f, &env, decl, supers_node, true)?;
+    let copy = clauses.copy;
+    let no_copy = clauses.no_copy;
+    let pinned = clauses.pinned;
+    let tag = clauses.tag;
     let tree = f.tree(env.file);
-    let tag_node = tree.child(en, 2);
-    let tag = if tree.kind(tag_node) != K::None {
-        Some(f.ty_or_error(&env, tag_node)?)
-    } else {
-        None
-    };
     let c = &f.s.common;
     let tokens = f.tokens(env.file);
     let mut variants = Vec::new();
@@ -2515,15 +3007,17 @@ fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: 
             binding: tree.compiler_binding(tokens, tree.child(v, 0), c.compiler),
         });
     }
-    if copy {
+    if copy && !no_copy {
         let mut seen = smallvec::SmallVec::<[EntityId; 8]>::new();
         seen.push(e);
-        let mut any_pinned = false;
-        'outer: for v in &variants {
-            for &pt in &v.payload {
-                if is_pinned_folding(f, pt, &mut seen)? {
-                    any_pinned = true;
-                    break 'outer;
+        let mut any_pinned = pinned;
+        if !any_pinned {
+            'outer: for v in &variants {
+                for &pt in &v.payload {
+                    if is_pinned_folding(f, pt, &mut seen)? {
+                        any_pinned = true;
+                        break 'outer;
+                    }
                 }
             }
         }
@@ -2535,8 +3029,61 @@ fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: 
                 .name
                 .map(|n| f.s.stores.identifiers().get(n).to_owned())
                 .unwrap_or_else(|| "type".to_owned());
-            let at = tree.span(decl).start_index();
-            f.problems.push(Located { file: env.file, at, node: Some(decl), problem: Problem::PinnedCopyConflict(name) });
+            let at_node = clauses.copy_node.unwrap_or(decl);
+            let at = tree.span(at_node).start_index();
+            f.problems.push(Located { file: env.file, at, node: Some(at_node), problem: Problem::PinnedCopyConflict(name) });
+        } else {
+            let name = f
+                .s
+                .entities
+                .get(e)
+                .name
+                .map(|n| f.s.stores.identifiers().get(n).to_owned())
+                .unwrap_or_else(|| "type".to_owned());
+            'copy_check: for v in &variants {
+                for &pt in &v.payload {
+                    if !matches!(f.s.types.get(pt), Type::Param { .. } | Type::Error)
+                        && !is_copy_folding(f, pt, &mut seen)?
+                    {
+                        let vname = f.s.stores.identifiers().get(v.name).to_owned();
+                        let at_node = clauses.copy_node.unwrap_or(decl);
+                        let at = f.tree(env.file).span(at_node).start_index();
+                        use dark_lang_diagnostics::annotated_string::AnnotatedString;
+                        f.problems.push(Located {
+                            file: env.file,
+                            at,
+                            node: Some(at_node),
+                            problem: Problem::InvalidCopyDecl {
+                                message: AnnotatedString::builder()
+                                    .syntax(|s| s.ty(name.as_str()))
+                                    .text(" cannot be ")
+                                    .syntax(|s| s.ty("Copy"))
+                                    .text(" because variant ")
+                                    .identifier(vname.as_str())
+                                    .text(" has a non-")
+                                    .syntax(|s| s.ty("Copy"))
+                                    .text(" payload")
+                                    .build(),
+                                found_label: AnnotatedString::builder()
+                                    .text("variant ")
+                                    .identifier(vname.as_str())
+                                    .text(" prevents ")
+                                    .syntax(|s| s.ty("Copy"))
+                                    .build(),
+                                help: AnnotatedString::builder()
+                                    .text("remove ")
+                                    .syntax(|s| s.punct(": ").ty("Copy"))
+                                    .text(" from ")
+                                    .syntax(|s| s.ty(name.as_str()))
+                                    .build(),
+                                note: None,
+                                fix: None,
+                            },
+                        });
+                        break 'copy_check;
+                    }
+                }
+            }
         }
     }
     if let Some(drop_node) = tree.attr_node(f.tokens(env.file), tree.child(decl, 0), f.s.common.drop) {
@@ -2547,20 +3094,7 @@ fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: 
             .name
             .map(|n| f.s.stores.identifiers().get(n).to_owned())
             .unwrap_or_else(|| "type".to_owned());
-        let at = tree.span(drop_node).start_index();
-        f.problems.push(Located {
-            file: env.file,
-            at,
-            node: Some(drop_node),
-            problem: Problem::UnexpectedTraitMember {
-                detail: format!(
-                    "`@drop` must be placed on a `move self` method inside `extend {name}`, not on the type declaration"
-                ),
-                help: format!(
-                    "move `@drop(.explicit)` onto the consuming method(s) in `extend {name}`, e.g. `@drop(.explicit) close :: fn(move self)`"
-                ),
-            },
-        });
+        push_drop_on_type_error(f, env.file, drop_node, &name);
     }
     Ok(Header::Enum(EnumHeader {
         params,
@@ -2568,8 +3102,69 @@ fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: 
         tag,
         variant,
         copy,
+        no_copy,
+        pinned,
+        marker_checks: clauses.marker_checks,
         variants,
     }))
+}
+
+/// Emits a rich `E337` diagnostic when `@drop` / `@drop(.explicit)` is placed directly on a `struct` or `enum`.
+fn push_drop_on_type_error(f: &mut Folder<'_>, file: FileId, drop_node: NodeId, name: &str) {
+    use dark_lang_diagnostics::annotated_string::AnnotatedString;
+    let tree = f.tree(file);
+    let at = tree.span(drop_node).start_index();
+    let message = AnnotatedString::builder()
+        .syntax(|s| s.attr("@drop"))
+        .text(" must be placed on a ")
+        .syntax(|s| s.keyword("move").plain(" ").value("self"))
+        .text(" method inside ")
+        .syntax(|s| s.keyword("extend").plain(" ").ty(name))
+        .text(", not on the type declaration")
+        .build();
+    let found_label = AnnotatedString::builder()
+        .syntax(|s| s.attr("@drop"))
+        .text(" is not allowed on a type declaration")
+        .build();
+    let help = AnnotatedString::builder()
+        .text("move ")
+        .syntax(|s| s.attr("@drop").punct("(").keyword(".explicit").punct(")"))
+        .text(" onto the consuming method(s) in ")
+        .syntax(|s| s.keyword("extend").plain(" ").ty(name))
+        .text(", e.g. ")
+        .syntax(|s| {
+            s.attr("@drop")
+                .punct("(")
+                .keyword(".explicit")
+                .punct(") ")
+                .global("close")
+                .punct(" :: ")
+                .keyword("fn")
+                .punct("(")
+                .keyword("move")
+                .plain(" ")
+                .value("self")
+                .punct(")")
+        })
+        .build();
+    f.problems.push(Located {
+        file,
+        at,
+        node: Some(drop_node),
+        problem: Problem::InvalidDropAttr { message, found_label, help, note: None, fix: None },
+    });
+}
+
+/// Formats `@drop` or `@drop(.explicit)` as a syntax-highlighted [`AnnotatedString`].
+fn styled_drop_attr(is_explicit: bool) -> dark_lang_diagnostics::annotated_string::AnnotatedString {
+    use dark_lang_diagnostics::annotated_string::AnnotatedString;
+    if is_explicit {
+        AnnotatedString::builder()
+            .syntax(|s| s.attr("@drop").punct("(").keyword(".explicit").punct(")"))
+            .build()
+    } else {
+        AnnotatedString::builder().syntax(|s| s.attr("@drop")).build()
+    }
 }
 
 /// Validates `@drop` / `@drop(.explicit, msg?)` on a function declaration and returns its parsed [`DropAttr`].
@@ -2581,18 +3176,26 @@ fn validate_drop_attr(
     params: &[Param],
     result: Option<TypeId>,
 ) -> Result<DropAttr, Stop> {
+    use dark_lang_diagnostics::annotated_string::AnnotatedString;
     let tree = f.tree(env.file);
     let tokens = f.tokens(env.file);
     let Some(drop_node) = tree.attr_node(tokens, attrs, f.s.common.drop) else {
         return Ok(DropAttr::None);
     };
     let at = tree.span(drop_node).start_index();
-    let push_err = |f: &mut Folder<'_>, detail: String, help: String| {
+    let push_err = |f: &mut Folder<'_>,
+                    node: NodeId,
+                    message: AnnotatedString,
+                    found_label: AnnotatedString,
+                    help: AnnotatedString,
+                    note: Option<(dark_lang_common::lexer::token_buffer::TokenIndex, Option<NodeId>, AnnotatedString)>,
+                    fix: Option<dark_lang_diagnostics::basic::Fix>| {
+        let nat = f.tree(env.file).span(node).start_index();
         f.problems.push(Located {
             file: env.file,
-            at,
-            node: Some(drop_node),
-            problem: Problem::UnexpectedTraitMember { detail, help },
+            at: nat,
+            node: Some(node),
+            problem: Problem::InvalidDropAttr { message, found_label, help, note, fix },
         });
     };
 
@@ -2604,25 +3207,58 @@ fn validate_drop_attr(
     } else {
         push_err(
             f,
-            "invalid `@drop(...)` argument; expected `@drop` or `@drop(.explicit, \"...\")`".to_owned(),
-            "use `@drop` for an automatic destructor, or `@drop(.explicit)` / `@drop(.explicit, \"message\")` for an explicit linear consumer".to_owned(),
+            drop_node,
+            AnnotatedString::builder()
+                .text("invalid ")
+                .syntax(|s| s.attr("@drop").punct("(...)"))
+                .text(" argument; expected ")
+                .extend(styled_drop_attr(false))
+                .text(" or ")
+                .syntax(|s| s.attr("@drop").punct("(").keyword(".explicit").punct(", ").string("\"...\"").punct(")"))
+                .build(),
+            AnnotatedString::builder().text("unrecognized argument to ").syntax(|s| s.attr("@drop")).build(),
+            AnnotatedString::builder()
+                .text("use ")
+                .extend(styled_drop_attr(false))
+                .text(" for an automatic destructor, or ")
+                .extend(styled_drop_attr(true))
+                .text(" for an explicit linear consumer")
+                .build(),
+            None,
+            None,
         );
         return Ok(DropAttr::None);
     };
 
-    let attr_label = match &drop_attr {
-        DropAttr::Auto => "`@drop`",
-        DropAttr::Explicit(_) => "`@drop(.explicit)`",
-        DropAttr::None => unreachable!(),
-    };
+    let is_explicit = matches!(drop_attr, DropAttr::Explicit(_));
+    let attr_styled = styled_drop_attr(is_explicit);
 
     // 1. Must be a method inside `extend T` for a nominal type `T`.
     let entity = *f.s.entities.get(e);
     let Some(ext_e) = entity.owner else {
         push_err(
             f,
-            format!("{attr_label} can only be placed on a method inside `extend T`"),
-            "move this function into an `extend T { ... }` block in `T`'s defining file".to_owned(),
+            drop_node,
+            AnnotatedString::builder()
+                .extend(attr_styled.clone())
+                .text(" can only be placed on a method inside ")
+                .syntax(|s| s.keyword("extend").plain(" ").ty("T"))
+                .build(),
+            AnnotatedString::builder()
+                .extend(attr_styled.clone())
+                .text(" is not inside an ")
+                .syntax(|s| s.keyword("extend"))
+                .text(" block")
+                .build(),
+            AnnotatedString::builder()
+                .text("move this function into an ")
+                .syntax(|s| s.keyword("extend").plain(" ").ty("T").punct(" { ... }"))
+                .text(" block in ")
+                .syntax(|s| s.ty("T"))
+                .text("'s defining file")
+                .build(),
+            None,
+            None,
         );
         return Ok(DropAttr::None);
     };
@@ -2632,8 +3268,26 @@ fn validate_drop_attr(
             _ => {
                 push_err(
                     f,
-                    format!("{attr_label} can only be declared on a nominal struct or enum type"),
-                    "place `@drop` / `@drop(.explicit)` on an extension of a `struct` or `enum`".to_owned(),
+                    drop_node,
+                    AnnotatedString::builder()
+                        .extend(attr_styled.clone())
+                        .text(" can only be declared on a nominal ")
+                        .syntax(|s| s.keyword("struct"))
+                        .text(" or ")
+                        .syntax(|s| s.keyword("enum"))
+                        .text(" type")
+                        .build(),
+                    AnnotatedString::builder().text("target is not a nominal struct or enum").build(),
+                    AnnotatedString::builder()
+                        .text("place ")
+                        .extend(attr_styled.clone())
+                        .text(" on an extension of a ")
+                        .syntax(|s| s.keyword("struct"))
+                        .text(" or ")
+                        .syntax(|s| s.keyword("enum"))
+                        .build(),
+                    None,
+                    None,
                 );
                 return Ok(DropAttr::None);
             }
@@ -2650,21 +3304,92 @@ fn validate_drop_attr(
     if target_ent.file != env.file {
         push_err(
             f,
-            format!("{attr_label} for `{target_name}` must be declared in `{target_name}`'s defining file"),
-            format!("move this {attr_label} method into the file that defines `{target_name}`"),
+            drop_node,
+            AnnotatedString::builder()
+                .extend(attr_styled.clone())
+                .text(" for ")
+                .syntax(|s| s.ty(target_name.as_str()))
+                .text(" must be declared in ")
+                .syntax(|s| s.ty(target_name.as_str()))
+                .text("'s defining file")
+                .build(),
+            AnnotatedString::builder()
+                .syntax(|s| s.ty(target_name.as_str()))
+                .text(" is defined in another file")
+                .build(),
+            AnnotatedString::builder()
+                .text("move this ")
+                .extend(attr_styled.clone())
+                .text(" method into the file that defines ")
+                .syntax(|s| s.ty(target_name.as_str()))
+                .build(),
+            None,
+            None,
         );
         return Ok(DropAttr::None);
     }
 
-    // 3. First parameter must be `move self`.
+    // 3. First parameter must be `move self` (with an automatic fix-it when `self` has a different/missing mode!).
     let has_move_self = params
         .first()
         .is_some_and(|p| p.mode == Mode::Move && p.name == f.s.common.self_);
     if !has_move_self {
+        let mut fix = None;
+        let mut err_node = drop_node;
+        let func_node = tree.child(entity.node, 3);
+        if tree.kind(func_node) == K::Fn
+            && let Some(p0) = tree.nodes(tree.child(func_node, 1)).find(|&p| tree.kind(p) == K::Param)
+            && params.first().is_some_and(|p| p.name == f.s.common.self_)
+        {
+            err_node = p0;
+            let mode_node = tree.child(p0, 1);
+            let name_node = tree.child(p0, 2);
+            if tree.kind(mode_node) != K::None
+                && let Some(mtok) = tree.token(mode_node)
+            {
+                fix = Some(crate::report::replace(
+                    tokens,
+                    mtok,
+                    "move",
+                    "change receiver to `move self`".to_owned(),
+                ));
+            } else if let Some(ntok) = tree.token(name_node) {
+                fix = Some(crate::report::insert_before(
+                    tokens,
+                    ntok,
+                    "move ",
+                    "add `move` to `self`".to_owned(),
+                ));
+            }
+        }
         push_err(
             f,
-            format!("{attr_label} method must take `move self` as its first parameter"),
-            "change the receiver parameter to `move self`".to_owned(),
+            err_node,
+            AnnotatedString::builder()
+                .extend(attr_styled.clone())
+                .text(" method must take ")
+                .syntax(|s| s.keyword("move").plain(" ").value("self"))
+                .text(" as its first parameter")
+                .build(),
+            AnnotatedString::builder()
+                .text("expected ")
+                .expected("move self")
+                .build(),
+            AnnotatedString::builder()
+                .text("change the receiver parameter to ")
+                .syntax(|s| s.keyword("move").plain(" ").value("self"))
+                .build(),
+            (err_node != drop_node).then(|| {
+                (
+                    at,
+                    Some(drop_node),
+                    AnnotatedString::builder()
+                        .extend(attr_styled.clone())
+                        .text(" declared here")
+                        .build(),
+                )
+            }),
+            fix,
         );
         return Ok(DropAttr::None);
     }
@@ -2674,32 +3399,94 @@ fn validate_drop_attr(
         if params.len() != 1 {
             push_err(
                 f,
-                "automatic `@drop` destructor cannot take extra parameters beyond `move self`".to_owned(),
-                "use `@drop(.explicit)` if cleanup requires extra arguments (e.g. `inout alloc`)".to_owned(),
+                drop_node,
+                AnnotatedString::builder()
+                    .text("automatic ")
+                    .extend(styled_drop_attr(false))
+                    .text(" destructor cannot take extra parameters beyond ")
+                    .syntax(|s| s.keyword("move").plain(" ").value("self"))
+                    .build(),
+                AnnotatedString::builder().text("extra parameters not allowed on automatic ").syntax(|s| s.attr("@drop")).build(),
+                AnnotatedString::builder()
+                    .text("use ")
+                    .extend(styled_drop_attr(true))
+                    .text(" if cleanup requires extra arguments (e.g. ")
+                    .syntax(|s| s.keyword("inout").plain(" ").value("alloc"))
+                    .text(")")
+                    .build(),
+                None,
+                None,
             );
             return Ok(DropAttr::None);
         }
         if result.is_some_and(|r| r != f.s.types.unit() && r != f.s.types.error()) {
             push_err(
                 f,
-                "automatic `@drop` destructor must return `()`".to_owned(),
-                "remove the return type, or use `@drop(.explicit)` if cleanup returns a value".to_owned(),
+                drop_node,
+                AnnotatedString::builder()
+                    .text("automatic ")
+                    .extend(styled_drop_attr(false))
+                    .text(" destructor must return ")
+                    .syntax(|s| s.ty("()"))
+                    .build(),
+                AnnotatedString::builder().text("non-unit return type on automatic ").syntax(|s| s.attr("@drop")).build(),
+                AnnotatedString::builder()
+                    .text("remove the return type, or use ")
+                    .extend(styled_drop_attr(true))
+                    .text(" if cleanup returns a value")
+                    .build(),
+                None,
+                None,
             );
             return Ok(DropAttr::None);
         }
     }
 
-    // 5. Target type cannot be `@copy`.
+    // 5. Target type cannot explicitly assert `: Copy`.
     let is_target_copy = match f.header(target_e)? {
         Header::Record(h) => h.copy,
         Header::Enum(h) => h.copy,
         _ => false,
     };
     if is_target_copy {
+        let copy_note = find_copy_clause_node(f.s, target_ent.file, target_ent.node).map(|cn| {
+            (
+                f.tree(target_ent.file).span(cn).start_index(),
+                Some(cn),
+                AnnotatedString::builder()
+                    .syntax(|s| s.ty(target_name.as_str()))
+                    .text(" asserts ")
+                    .syntax(|s| s.ty("Copy"))
+                    .text(" here")
+                    .build(),
+            )
+        });
         push_err(
             f,
-            format!("`@copy` type `{target_name}` cannot declare {attr_label}"),
-            format!("remove `@copy` from `{target_name}` or remove {attr_label}"),
+            drop_node,
+            AnnotatedString::builder()
+                .syntax(|s| s.ty("Copy"))
+                .text(" type ")
+                .syntax(|s| s.ty(target_name.as_str()))
+                .text(" cannot declare ")
+                .extend(attr_styled.clone())
+                .build(),
+            AnnotatedString::builder()
+                .text("conflicts with ")
+                .syntax(|s| s.ty("Copy"))
+                .text(" on ")
+                .syntax(|s| s.ty(target_name.as_str()))
+                .build(),
+            AnnotatedString::builder()
+                .text("remove ")
+                .syntax(|s| s.punct(": ").ty("Copy"))
+                .text(" from ")
+                .syntax(|s| s.ty(target_name.as_str()))
+                .text(" or remove ")
+                .extend(attr_styled.clone())
+                .build(),
+            copy_note,
+            None,
         );
         return Ok(DropAttr::None);
     }
@@ -2708,7 +3495,8 @@ fn validate_drop_attr(
     //    - cannot have both `@drop` and `@drop(.explicit)`
     //    - cannot have multiple automatic `@drop` destructors
     if let Some(scope) = f.s.sources.get(env.file).scope.get() {
-        let mut first_auto: Option<EntityId> = None;
+        let mut first_auto: Option<(EntityId, NodeId)> = None;
+        let mut first_explicit: Option<NodeId> = None;
         let mut has_auto = false;
         let mut has_explicit = false;
         let exts: SmallVec<[(EntityId, SmallVec<[EntityId; 4]>); 4]> = scope
@@ -2740,27 +3528,106 @@ fn validate_drop_attr(
                 };
                 if parse_explicit_drop_attr(f.s, ent.file, mattrs).is_some() {
                     has_explicit = true;
+                    if first_explicit.is_none() {
+                        first_explicit = Some(m_drop);
+                    }
                 } else if mt.nodes(m_drop).count() <= 1 {
                     has_auto = true;
                     if first_auto.is_none() {
-                        first_auto = Some(m);
+                        first_auto = Some((m, m_drop));
                     }
                 }
             }
         }
         if has_auto && has_explicit {
+            let other_note = if is_explicit {
+                first_auto.map(|(_, nd)| {
+                    (
+                        tree.span(nd).start_index(),
+                        Some(nd),
+                        AnnotatedString::builder()
+                            .text("automatic ")
+                            .extend(styled_drop_attr(false))
+                            .text(" declared here")
+                            .build(),
+                    )
+                })
+            } else {
+                first_explicit.map(|nd| {
+                    (
+                        tree.span(nd).start_index(),
+                        Some(nd),
+                        AnnotatedString::builder()
+                            .text("explicit ")
+                            .extend(styled_drop_attr(true))
+                            .text(" declared here")
+                            .build(),
+                    )
+                })
+            };
             push_err(
                 f,
-                format!("type `{target_name}` cannot have both `@drop` and `@drop(.explicit)`"),
-                "use either automatic `@drop` OR explicit `@drop(.explicit)` methods, not both".to_owned(),
+                drop_node,
+                AnnotatedString::builder()
+                    .text("type ")
+                    .syntax(|s| s.ty(target_name.as_str()))
+                    .text(" cannot have both ")
+                    .extend(styled_drop_attr(false))
+                    .text(" and ")
+                    .extend(styled_drop_attr(true))
+                    .build(),
+                AnnotatedString::builder()
+                    .text("conflicts with the other drop mode on ")
+                    .syntax(|s| s.ty(target_name.as_str()))
+                    .build(),
+                AnnotatedString::builder()
+                    .text("use either automatic ")
+                    .extend(styled_drop_attr(false))
+                    .text(" or explicit ")
+                    .extend(styled_drop_attr(true))
+                    .text(" methods, not both")
+                    .build(),
+                other_note,
+                None,
             );
             return Ok(DropAttr::None);
         }
-        if matches!(drop_attr, DropAttr::Auto) && first_auto.is_some_and(|first| first != e) {
+        if matches!(drop_attr, DropAttr::Auto)
+            && let Some((first_e, first_nd)) = first_auto
+            && first_e != e
+        {
             push_err(
                 f,
-                format!("type `{target_name}` cannot have multiple automatic `@drop` destructors"),
-                "keep a single `@drop` destructor, or use `@drop(.explicit)` for multiple consuming methods".to_owned(),
+                drop_node,
+                AnnotatedString::builder()
+                    .text("type ")
+                    .syntax(|s| s.ty(target_name.as_str()))
+                    .text(" cannot have multiple automatic ")
+                    .extend(styled_drop_attr(false))
+                    .text(" destructors")
+                    .build(),
+                AnnotatedString::builder()
+                    .text("duplicate ")
+                    .extend(styled_drop_attr(false))
+                    .text(" destructor")
+                    .build(),
+                AnnotatedString::builder()
+                    .text("keep a single ")
+                    .extend(styled_drop_attr(false))
+                    .text(" destructor, or use ")
+                    .extend(styled_drop_attr(true))
+                    .text(" for multiple consuming methods")
+                    .build(),
+                Some((
+                    tree.span(first_nd).start_index(),
+                    Some(first_nd),
+                    AnnotatedString::builder()
+                        .text("first ")
+                        .extend(styled_drop_attr(false))
+                        .text(" destructor declared here")
+                        .build(),
+                )),
+                None,
             );
             return Ok(DropAttr::None);
         }
@@ -2808,42 +3675,179 @@ pub fn parse_explicit_drop_attr(
     Some(msg)
 }
 
-/// True if `attrs` (`K::Attrs`) contains a bare flag attribute `@flag` (e.g. `@copy`, `@private`).
-fn has_node_flag_attr(
-    tree: &crate::syntax::Tree,
-    tokens: &crate::syntax::Tokens,
-    attrs: NodeId,
-    flag: IdentifierId,
-) -> bool {
-    tree.kind(attrs) == K::Attrs
-        && tree.nodes(attrs).any(|a| {
-            tree.kind(a) == K::Attr && {
-                let path = tree.child(a, 0);
-                tree.kind(path) == K::Name && tree.token(path).is_some_and(|t| tokens.get_identifier(t) == flag)
+/// Fast check for whether nominal type `entity` declares any `@drop` or `@drop(.explicit)` method
+/// inside an `extend` block in its defining file. Uses `Scope::drop_members` (O(1) empty bailout for
+/// >95% of files) and works even before extension headers are folded.
+pub fn entity_has_any_drop(s: &crate::session::Session, entity: EntityId) -> bool {
+    let ent = s.entities.get(entity);
+    let Some(scope) = s.sources.get(ent.file).scope.get() else {
+        return false;
+    };
+    let drops = scope.drop_members();
+    if drops.is_empty() {
+        return false;
+    }
+    let mut last_ext: Option<EntityId> = None;
+    for &(ext, _, _, _) in drops {
+        if last_ext == Some(ext) {
+            continue;
+        }
+        last_ext = Some(ext);
+        if let Some(Header::Extension { target, .. }) = s.entities.header(ext) {
+            if matches!(s.types.get(*target), Type::Nominal { entity: te, .. } if *te == entity) {
+                return true;
             }
-        })
+            continue;
+        }
+        // Fallback when `ext`'s header hasn't been folded yet: match CST target name (child 0 of `K::Extend`).
+        if let Some(ent_name) = ent.name {
+            let ext_ent = s.entities.get(ext);
+            let tree = s.sources.tree(ext_ent.file);
+            let tokens = s.sources.lexed(ext_ent.file);
+            let mut target_node = tree.child(ext_ent.node, 0);
+            if tree.kind(target_node) == K::Call {
+                target_node = tree.child(target_node, 0);
+            }
+            if tree.kind(target_node) == K::Name
+                && let Some(tok) = tree.token(target_node)
+                && tokens.get_identifier(tok) == ent_name
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
-/// True if declaration `decl` carries bare flag attribute `@flag` (`@copy`, ...).
-fn has_flag_attr(f: &Folder<'_>, file: FileId, decl: NodeId, flag: IdentifierId) -> bool {
-    let tree = f.tree(file);
-    has_node_flag_attr(tree, f.tokens(file), tree.child(decl, 0), flag)
-}
-
-/// True if `ty` is trivially copyable (`@copy` struct/enum, scalar/vector primitive, raw pointer, slice, `str`,
-/// tag-only enum, or tuple/array of copy types). Copy types can be passed to `move` parameters freely without
-/// invalidating the source binding.
+/// True if `ty` is structurally trivially copyable (`Copy`): primitives, pointers, slices, `str`,
+/// tuples/arrays of copy types, and structs/enums without `: ~Copy`, `: ~Move`, `@drop`, `inout`
+/// fields, or non-`Copy` owned fields. Lock-free cached per closed `TypeId`.
+#[inline]
 pub fn is_copy(s: &crate::session::Session, ty: TypeId) -> bool {
+    if let Some(v) = s.types.cached_prop(ty, crate::types::ty::PROP_COPY) {
+        return v;
+    }
     let mut seen = smallvec::SmallVec::<[EntityId; 8]>::new();
-    is_copy_inner(s, ty, &mut seen)
+    let mut cacheable = !s.types.has_param(ty);
+    let res = is_copy_inner(s, ty, &mut seen, &[], &mut cacheable);
+    if cacheable {
+        s.types.set_prop(ty, crate::types::ty::PROP_COPY, res);
+    }
+    res
+}
+
+/// Like [`is_copy`], also treating any generic `Type::Param` listed in `copy_params` (e.g. from
+/// `where Copy(T)` or `where T.Info.flags.copy`) as copyable.
+#[inline]
+pub fn is_copy_with_bounds(
+    s: &crate::session::Session,
+    ty: TypeId,
+    copy_params: &[(EntityId, u16)],
+) -> bool {
+    if copy_params.is_empty() || !s.types.has_param(ty) {
+        return is_copy(s, ty);
+    }
+    let mut seen = smallvec::SmallVec::<[EntityId; 8]>::new();
+    let mut cacheable = false;
+    is_copy_inner(s, ty, &mut seen, copy_params, &mut cacheable)
+}
+
+/// True if `ty` explicitly opted out of `Copy` via `: ~Copy` (directly or transitively through an
+/// owned field, variant payload, tuple element, or array element), or holds an `inout` field.
+#[inline]
+pub fn has_explicit_no_copy(s: &crate::session::Session, ty: TypeId) -> bool {
+    if let Some(v) = s.types.cached_prop(ty, crate::types::ty::PROP_NO_COPY) {
+        return v;
+    }
+    let mut seen = smallvec::SmallVec::<[EntityId; 8]>::new();
+    let mut cacheable = !s.types.has_param(ty);
+    let res = has_explicit_no_copy_inner(s, ty, &mut seen, &mut cacheable);
+    if cacheable {
+        s.types.set_prop(ty, crate::types::ty::PROP_NO_COPY, res);
+    }
+    res
+}
+
+fn has_explicit_no_copy_inner(
+    s: &crate::session::Session,
+    ty: TypeId,
+    seen: &mut smallvec::SmallVec<[EntityId; 8]>,
+    cacheable: &mut bool,
+) -> bool {
+    if let Some(v) = s.types.cached_prop(ty, crate::types::ty::PROP_NO_COPY) {
+        return v;
+    }
+    let mut sub_cacheable = !s.types.has_param(ty);
+    let res = match s.types.get(ty) {
+        Type::Array { elem, .. } => has_explicit_no_copy_inner(s, *elem, seen, &mut sub_cacheable),
+        Type::Tuple { elems, .. } => elems.iter().any(|&e| has_explicit_no_copy_inner(s, e, seen, &mut sub_cacheable)),
+        Type::Nominal { entity, args } => {
+            if Some(*entity) == s.well_known.fixed_array {
+                args.first().is_some_and(|a| {
+                    matches!(a, CtValue::Type(elem) if has_explicit_no_copy_inner(s, *elem, seen, &mut sub_cacheable))
+                })
+            } else if seen.contains(entity) {
+                sub_cacheable = false;
+                false
+            } else {
+                seen.push(*entity);
+                let r = match s.entities.header(*entity) {
+                    Some(Header::Record(h)) => {
+                        h.no_copy
+                            || h.fields.iter().any(|fl| {
+                                if fl.compile_time || fl.mode == Mode::In {
+                                    false
+                                } else if fl.mode == Mode::Inout {
+                                    true
+                                } else {
+                                    let sub = crate::types::subst::subst(s, fl.ty, *entity, args);
+                                    has_explicit_no_copy_inner(s, sub, seen, &mut sub_cacheable)
+                                }
+                            })
+                    }
+                    Some(Header::Enum(h)) => {
+                        h.no_copy
+                            || h.variants.iter().any(|v| {
+                                v.payload.iter().any(|&pt| {
+                                    let sub = crate::types::subst::subst(s, pt, *entity, args);
+                                    has_explicit_no_copy_inner(s, sub, seen, &mut sub_cacheable)
+                                })
+                            })
+                    }
+                    None => {
+                        sub_cacheable = false;
+                        false
+                    }
+                    _ => false,
+                };
+                seen.pop();
+                r
+            }
+        }
+        _ => false,
+    };
+    if sub_cacheable {
+        s.types.set_prop(ty, crate::types::ty::PROP_NO_COPY, res);
+    } else {
+        *cacheable = false;
+    }
+    res
 }
 
 fn is_copy_inner(
     s: &crate::session::Session,
     ty: TypeId,
     seen: &mut smallvec::SmallVec<[EntityId; 8]>,
+    copy_params: &[(EntityId, u16)],
+    cacheable: &mut bool,
 ) -> bool {
-    match s.types.get(ty) {
+    if copy_params.is_empty() || !s.types.has_param(ty) {
+        if let Some(v) = s.types.cached_prop(ty, crate::types::ty::PROP_COPY) {
+            return v;
+        }
+    }
+    let mut sub_cacheable = !s.types.has_param(ty);
+    let res = match s.types.get(ty) {
         Type::Int { .. }
         | Type::Float { .. }
         | Type::Index { .. }
@@ -2856,8 +3860,11 @@ fn is_copy_inner(
         | Type::Never
         | Type::Error
         | Type::Type => true,
-        Type::Array { elem, .. } => is_copy_inner(s, *elem, seen),
-        Type::Tuple { elems, .. } => elems.iter().all(|&e| is_copy_inner(s, e, seen)),
+        Type::Param { owner, index } => copy_params.contains(&(*owner, *index)),
+        Type::Array { elem, .. } => is_copy_inner(s, *elem, seen, copy_params, &mut sub_cacheable),
+        Type::Tuple { elems, .. } => elems
+            .iter()
+            .all(|&e| is_copy_inner(s, e, seen, copy_params, &mut sub_cacheable)),
         Type::Nominal { entity, args } => {
             if Some(*entity) == s.well_known.ptr
                 || Some(*entity) == s.well_known.slice
@@ -2866,86 +3873,192 @@ fn is_copy_inner(
                 || Some(*entity) == s.well_known.field_path
                 || Some(*entity) == s.well_known.case_path
             {
-                return true;
+                true
+            } else if Some(*entity) == s.well_known.fixed_array {
+                args.first().is_some_and(|a| {
+                    matches!(a, CtValue::Type(elem) if is_copy_inner(s, *elem, seen, copy_params, &mut sub_cacheable))
+                })
+            } else if seen.contains(entity) {
+                sub_cacheable = false;
+                false
+            } else {
+                seen.push(*entity);
+                let copy = match s.entities.header(*entity) {
+                    Some(Header::Record(h)) => {
+                        if h.no_copy || h.pinned {
+                            false
+                        } else if h.variant == Some(s.common.opaque) {
+                            h.copy
+                        } else if entity_has_any_drop(s, *entity) {
+                            false
+                        } else {
+                            h.fields.iter().all(|fl| {
+                                if fl.compile_time || fl.mode == Mode::In {
+                                    true
+                                } else if fl.mode == Mode::Inout {
+                                    false
+                                } else {
+                                    let sub = crate::types::subst::subst(s, fl.ty, *entity, args);
+                                    is_copy_inner(s, sub, seen, copy_params, &mut sub_cacheable)
+                                }
+                            })
+                        }
+                    }
+                    Some(Header::Enum(h)) => {
+                        if h.no_copy || h.pinned || entity_has_any_drop(s, *entity) {
+                            false
+                        } else {
+                            h.variants.iter().all(|v| {
+                                v.payload.iter().all(|&pt| {
+                                    let sub = crate::types::subst::subst(s, pt, *entity, args);
+                                    is_copy_inner(s, sub, seen, copy_params, &mut sub_cacheable)
+                                })
+                            })
+                        }
+                    }
+                    None => {
+                        sub_cacheable = false;
+                        false
+                    }
+                    _ => false,
+                };
+                seen.pop();
+                copy
             }
-            if Some(*entity) == s.well_known.fixed_array {
-                return args
-                    .first()
-                    .is_some_and(|a| matches!(a, CtValue::Type(elem) if is_copy_inner(s, *elem, seen)));
-            }
-            if seen.contains(entity) {
-                return false;
-            }
-            seen.push(*entity);
-            let copy = match s.entities.header(*entity) {
-                Some(Header::Record(h)) => h.copy,
-                Some(Header::Enum(h)) => h.copy || h.variants.iter().all(|v| v.payload.is_empty()),
-                _ => false,
-            };
-            seen.pop();
-            copy
         }
         _ => false,
+    };
+    if sub_cacheable {
+        s.types.set_prop(ty, crate::types::ty::PROP_COPY, res);
+    } else {
+        *cacheable = false;
     }
+    res
 }
 
-/// True if `ty` is address-pinned (`core.base.Pinned`, or transitively via an owned pinned field, variant payload,
-/// array element, or tuple element). Borrowed `in`/`inout` fields (`Context.allocator: in Allocator`) and raw pointers
-/// (`Ptr(T)`) do not pin their container.
+/// True if `ty` is address-pinned (`: ~Move`, or transitively via an owned `~Move` field,
+/// variant payload, array element, or tuple element). Borrowed `in`/`inout` fields (`Context.allocator: in Allocator`)
+/// and raw pointers (`Ptr(T)`) do not pin their container. Lock-free cached per closed `TypeId`.
+#[inline]
 pub fn is_pinned(s: &crate::session::Session, ty: TypeId) -> bool {
-    if s.well_known.pinned.is_none() {
-        return false;
+    if let Some(v) = s.types.cached_prop(ty, crate::types::ty::PROP_PINNED) {
+        return v;
     }
     let mut seen = smallvec::SmallVec::<[EntityId; 8]>::new();
-    is_pinned_inner(s, ty, &mut seen)
+    let mut cacheable = !s.types.has_param(ty);
+    let res = is_pinned_inner(s, ty, &mut seen, &mut cacheable);
+    if cacheable {
+        s.types.set_prop(ty, crate::types::ty::PROP_PINNED, res);
+    }
+    res
 }
 
 fn is_pinned_inner(
     s: &crate::session::Session,
     ty: TypeId,
     seen: &mut smallvec::SmallVec<[EntityId; 8]>,
+    cacheable: &mut bool,
 ) -> bool {
-    match s.types.get(ty) {
-        Type::Array { elem, .. } => is_pinned_inner(s, *elem, seen),
-        Type::Tuple { elems, .. } => elems.iter().any(|&e| is_pinned_inner(s, e, seen)),
+    if let Some(v) = s.types.cached_prop(ty, crate::types::ty::PROP_PINNED) {
+        return v;
+    }
+    let mut sub_cacheable = !s.types.has_param(ty);
+    let res = match s.types.get(ty) {
+        Type::Array { elem, .. } => is_pinned_inner(s, *elem, seen, &mut sub_cacheable),
+        Type::Tuple { elems, .. } => elems.iter().any(|&e| is_pinned_inner(s, e, seen, &mut sub_cacheable)),
         Type::Nominal { entity, args } => {
-            if Some(*entity) == s.well_known.pinned {
-                return true;
+            if Some(*entity) == s.well_known.ptr
+                || Some(*entity) == s.well_known.slice
+                || Some(*entity) == s.well_known.default_string
+                || Some(*entity) == s.well_known.key_path
+                || Some(*entity) == s.well_known.field_path
+                || Some(*entity) == s.well_known.case_path
+            {
+                false
+            } else if Some(*entity) == s.well_known.fixed_array {
+                args.first().is_some_and(|a| {
+                    matches!(a, CtValue::Type(elem) if is_pinned_inner(s, *elem, seen, &mut sub_cacheable))
+                })
+            } else if seen.contains(entity) {
+                sub_cacheable = false;
+                false
+            } else {
+                seen.push(*entity);
+                let pinned = match s.entities.header(*entity) {
+                    Some(Header::Record(h)) => {
+                        h.pinned
+                            || h.fields.iter().any(|fl| {
+                                !fl.compile_time
+                                    && !matches!(fl.mode, Mode::In | Mode::Inout)
+                                    && is_pinned_inner(
+                                        s,
+                                        crate::types::subst::subst(s, fl.ty, *entity, args),
+                                        seen,
+                                        &mut sub_cacheable,
+                                    )
+                            })
+                    }
+                    Some(Header::Enum(h)) => {
+                        h.pinned
+                            || h.variants.iter().any(|v| {
+                                v.payload.iter().any(|&pt| {
+                                    is_pinned_inner(
+                                        s,
+                                        crate::types::subst::subst(s, pt, *entity, args),
+                                        seen,
+                                        &mut sub_cacheable,
+                                    )
+                                })
+                            })
+                    }
+                    None => {
+                        sub_cacheable = false;
+                        false
+                    }
+                    _ => false,
+                };
+                seen.pop();
+                pinned
             }
-            if seen.contains(entity) {
-                return false;
-            }
-            seen.push(*entity);
-            let pinned = match s.entities.header(*entity) {
-                Some(Header::Record(h)) => h.fields.iter().any(|fl| {
-                    !fl.compile_time
-                        && !matches!(fl.mode, Mode::In | Mode::Inout)
-                        && is_pinned_inner(s, crate::types::subst::subst(s, fl.ty, *entity, args), seen)
-                }),
-                Some(Header::Enum(h)) => h.variants.iter().any(|v| {
-                    v.payload.iter().any(|&pt| {
-                        is_pinned_inner(s, crate::types::subst::subst(s, pt, *entity, args), seen)
-                    })
-                }),
-                _ => false,
-            };
-            seen.pop();
-            pinned
         }
         _ => false,
+    };
+    if sub_cacheable {
+        s.types.set_prop(ty, crate::types::ty::PROP_PINNED, res);
+    } else {
+        *cacheable = false;
     }
+    res
 }
 
 /// True if `ty` is `Type::MemRef` or transitively contains one (e.g. `Slice(T)`, `str`, iterators over slices).
+#[inline]
 pub fn contains_memref(s: &crate::session::Session, ty: TypeId) -> bool {
+    if let Some(v) = s.types.cached_prop(ty, crate::types::ty::PROP_HAS_MEMREF) {
+        return v;
+    }
     let mut seen = smallvec::SmallVec::<[EntityId; 8]>::new();
-    contains_memref_inner(s, ty, &mut seen, false)
+    let mut cacheable = !s.types.has_param(ty);
+    let res = contains_memref_inner(s, ty, &mut seen, false, &mut cacheable);
+    if cacheable {
+        s.types.set_prop(ty, crate::types::ty::PROP_HAS_MEMREF, res);
+    }
+    res
 }
 
 /// True if `ty` is or transitively contains a `Type::MemRef` or `Type::Ptr` (e.g. `Slice(T)`, `str`, `Ptr(T)`).
+#[inline]
 pub fn contains_memref_or_ptr(s: &crate::session::Session, ty: TypeId) -> bool {
+    if let Some(v) = s.types.cached_prop(ty, crate::types::ty::PROP_HAS_MEMREF_OR_PTR) {
+        return v;
+    }
     let mut seen = smallvec::SmallVec::<[EntityId; 8]>::new();
-    contains_memref_inner(s, ty, &mut seen, true)
+    let mut cacheable = !s.types.has_param(ty);
+    let res = contains_memref_inner(s, ty, &mut seen, true, &mut cacheable);
+    if cacheable {
+        s.types.set_prop(ty, crate::types::ty::PROP_HAS_MEMREF_OR_PTR, res);
+    }
+    res
 }
 
 fn contains_memref_inner(
@@ -2953,44 +4066,70 @@ fn contains_memref_inner(
     ty: TypeId,
     seen: &mut smallvec::SmallVec<[EntityId; 8]>,
     include_ptr: bool,
+    cacheable: &mut bool,
 ) -> bool {
-    match s.types.get(ty) {
+    let prop = if include_ptr {
+        crate::types::ty::PROP_HAS_MEMREF_OR_PTR
+    } else {
+        crate::types::ty::PROP_HAS_MEMREF
+    };
+    if let Some(v) = s.types.cached_prop(ty, prop) {
+        return v;
+    }
+    let mut sub_cacheable = !s.types.has_param(ty);
+    let res = match s.types.get(ty) {
         Type::MemRef { .. } => true,
         Type::Ptr { .. } => include_ptr,
-        Type::Array { elem, .. } => contains_memref_inner(s, *elem, seen, include_ptr),
-        Type::Tuple { elems, .. } => elems.iter().any(|&e| contains_memref_inner(s, e, seen, include_ptr)),
+        Type::Array { elem, .. } => contains_memref_inner(s, *elem, seen, include_ptr, &mut sub_cacheable),
+        Type::Tuple { elems, .. } => elems
+            .iter()
+            .any(|&e| contains_memref_inner(s, e, seen, include_ptr, &mut sub_cacheable)),
         Type::Nominal { entity, args } => {
             if seen.contains(entity) {
-                return false;
+                sub_cacheable = false;
+                false
+            } else {
+                seen.push(*entity);
+                let found = match s.entities.header(*entity) {
+                    Some(Header::Record(h)) => h.fields.iter().any(|fl| {
+                        !fl.compile_time
+                            && contains_memref_inner(
+                                s,
+                                crate::types::subst::subst(s, fl.ty, *entity, args),
+                                seen,
+                                include_ptr,
+                                &mut sub_cacheable,
+                            )
+                    }),
+                    Some(Header::Enum(h)) => h.variants.iter().any(|v| {
+                        v.payload.iter().any(|&pt| {
+                            contains_memref_inner(
+                                s,
+                                crate::types::subst::subst(s, pt, *entity, args),
+                                seen,
+                                include_ptr,
+                                &mut sub_cacheable,
+                            )
+                        })
+                    }),
+                    None => {
+                        sub_cacheable = false;
+                        false
+                    }
+                    _ => false,
+                };
+                seen.pop();
+                found
             }
-            seen.push(*entity);
-            let found = match s.entities.header(*entity) {
-                Some(Header::Record(h)) => h.fields.iter().any(|fl| {
-                    !fl.compile_time
-                        && contains_memref_inner(
-                            s,
-                            crate::types::subst::subst(s, fl.ty, *entity, args),
-                            seen,
-                            include_ptr,
-                        )
-                }),
-                Some(Header::Enum(h)) => h.variants.iter().any(|v| {
-                    v.payload.iter().any(|&pt| {
-                        contains_memref_inner(
-                            s,
-                            crate::types::subst::subst(s, pt, *entity, args),
-                            seen,
-                            include_ptr,
-                        )
-                    })
-                }),
-                _ => false,
-            };
-            seen.pop();
-            found
         }
         _ => false,
+    };
+    if sub_cacheable {
+        s.types.set_prop(ty, prop, res);
+    } else {
+        *cacheable = false;
     }
+    res
 }
 
 /// True if `ty` is a contagiously borrowed view type (`Slice(T)`, `str`, or any aggregate holding a `memref`).
@@ -3137,15 +4276,114 @@ fn resolve_from_clause(
     out
 }
 
+/// Folder-aware transitive `Copy` check used to validate explicit `: Copy` assertions (waits cleanly via `Stop::Wait`).
+fn is_copy_folding(
+    f: &mut Folder<'_>,
+    ty: TypeId,
+    seen: &mut smallvec::SmallVec<[EntityId; 8]>,
+) -> Result<bool, Stop> {
+    let kind = f.s.types.get(ty).clone();
+    match kind {
+        Type::Int { .. }
+        | Type::Float { .. }
+        | Type::Index { .. }
+        | Type::Within { .. }
+        | Type::Mask { .. }
+        | Type::Ptr { .. }
+        | Type::MemRef { .. }
+        | Type::Fn { .. }
+        | Type::Unit
+        | Type::Never
+        | Type::Error
+        | Type::Type => Ok(true),
+        Type::Array { elem, .. } => is_copy_folding(f, elem, seen),
+        Type::Tuple { elems, .. } => {
+            for &e in elems.iter() {
+                if !is_copy_folding(f, e, seen)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        Type::Nominal { entity, args } => {
+            if Some(entity) == f.s.well_known.ptr
+                || Some(entity) == f.s.well_known.slice
+                || Some(entity) == f.s.well_known.default_string
+                || Some(entity) == f.s.well_known.key_path
+                || Some(entity) == f.s.well_known.field_path
+                || Some(entity) == f.s.well_known.case_path
+            {
+                return Ok(true);
+            }
+            if Some(entity) == f.s.well_known.fixed_array {
+                return match args.first() {
+                    Some(CtValue::Type(elem)) => is_copy_folding(f, *elem, seen),
+                    _ => Ok(false),
+                };
+            }
+            if seen.contains(&entity) {
+                return Ok(false);
+            }
+            seen.push(entity);
+            let header = f.header(entity)?;
+            let mut ok = false;
+            match header {
+                Header::Record(h) => {
+                    if h.no_copy || h.pinned {
+                        ok = false;
+                    } else if h.variant == Some(f.s.common.opaque) {
+                        ok = h.copy;
+                    } else if entity_has_any_drop(f.s, entity) {
+                        ok = false;
+                    } else {
+                        ok = true;
+                        for fl in &h.fields {
+                            if fl.compile_time || fl.mode == Mode::In {
+                                continue;
+                            }
+                            if fl.mode == Mode::Inout {
+                                ok = false;
+                                break;
+                            }
+                            let sub = crate::types::subst::subst(f.s, fl.ty, entity, &args);
+                            if !matches!(f.s.types.get(sub), Type::Param { .. }) && !is_copy_folding(f, sub, seen)? {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                Header::Enum(h) => {
+                    if h.no_copy || h.pinned || entity_has_any_drop(f.s, entity) {
+                        ok = false;
+                    } else {
+                        ok = true;
+                        'outer: for v in &h.variants {
+                            for &pt in &v.payload {
+                                let sub = crate::types::subst::subst(f.s, pt, entity, &args);
+                                if !matches!(f.s.types.get(sub), Type::Param { .. }) && !is_copy_folding(f, sub, seen)? {
+                                    ok = false;
+                                    break 'outer;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            seen.pop();
+            Ok(ok)
+        }
+        _ => Ok(false),
+    }
+}
+
 /// Folder-aware transitive `Pinned` check used during header building (waits cleanly via `Stop::Wait`).
 fn is_pinned_folding(
     f: &mut Folder<'_>,
     ty: TypeId,
     seen: &mut smallvec::SmallVec<[EntityId; 8]>,
 ) -> Result<bool, Stop> {
-    if f.s.well_known.pinned.is_none() {
-        return Ok(false);
-    }
     let kind = f.s.types.get(ty).clone();
     match kind {
         Type::Array { elem, .. } => is_pinned_folding(f, elem, seen),
@@ -3158,9 +4396,6 @@ fn is_pinned_folding(
             Ok(false)
         }
         Type::Nominal { entity, args } => {
-            if Some(entity) == f.s.well_known.pinned {
-                return Ok(true);
-            }
             if seen.contains(&entity) {
                 return Ok(false);
             }
@@ -3169,23 +4404,31 @@ fn is_pinned_folding(
             let mut pinned = false;
             match header {
                 Header::Record(h) => {
-                    for fl in &h.fields {
-                        if !fl.compile_time && !matches!(fl.mode, Mode::In | Mode::Inout) {
-                            let sub = crate::types::subst::subst(f.s, fl.ty, entity, &args);
-                            if is_pinned_folding(f, sub, seen)? {
-                                pinned = true;
-                                break;
+                    if h.pinned {
+                        pinned = true;
+                    } else {
+                        for fl in &h.fields {
+                            if !fl.compile_time && !matches!(fl.mode, Mode::In | Mode::Inout) {
+                                let sub = crate::types::subst::subst(f.s, fl.ty, entity, &args);
+                                if is_pinned_folding(f, sub, seen)? {
+                                    pinned = true;
+                                    break;
+                                }
                             }
                         }
                     }
                 }
                 Header::Enum(h) => {
-                    'outer: for v in &h.variants {
-                        for &pt in &v.payload {
-                            let sub = crate::types::subst::subst(f.s, pt, entity, &args);
-                            if is_pinned_folding(f, sub, seen)? {
-                                pinned = true;
-                                break 'outer;
+                    if h.pinned {
+                        pinned = true;
+                    } else {
+                        'outer: for v in &h.variants {
+                            for &pt in &v.payload {
+                                let sub = crate::types::subst::subst(f.s, pt, entity, &args);
+                                if is_pinned_folding(f, sub, seen)? {
+                                    pinned = true;
+                                    break 'outer;
+                                }
                             }
                         }
                     }

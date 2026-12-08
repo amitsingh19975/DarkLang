@@ -78,7 +78,6 @@ Style :: enum: u8 {
 }
 
 /// Parsed format specification (`[fill][align][sign][#][0][width][,][.precision][type]`).
-@copy
 Format :: struct {
     /// Presentation [`Style`].
     style:     Style      = .display,

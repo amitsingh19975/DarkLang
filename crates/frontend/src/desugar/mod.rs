@@ -827,6 +827,9 @@ impl<'a> Desugarer<'a> {
 
     #[inline]
     pub(super) fn is_primitive_no_drop(&self, ty: TypeId) -> bool {
+        if self.s.types.has_param(ty) {
+            return false;
+        }
         match self.s.types.get(ty) {
             Type::Int { .. }
             | Type::Index { .. }
@@ -842,13 +845,26 @@ impl<'a> Desugarer<'a> {
             | Type::Type
             | Type::Deferred => true,
             Type::Nominal { entity, .. } => {
-                Some(*entity) == self.s.well_known.ptr
-                    || Some(*entity) == self.s.well_known.slice
-                    || Some(*entity) == self.s.well_known.default_string
-                    || Some(*entity) == self.s.well_known.key_path
-                    || Some(*entity) == self.s.well_known.field_path
-                    || Some(*entity) == self.s.well_known.case_path
+                let wk = &self.s.well_known;
+                if Some(*entity) == wk.ptr
+                    || Some(*entity) == wk.slice
+                    || Some(*entity) == wk.default_string
+                    || Some(*entity) == wk.default_bool
+                    || Some(*entity) == wk.key_path
+                    || Some(*entity) == wk.field_path
+                    || Some(*entity) == wk.case_path
+                {
+                    return true;
+                }
+                if matches!(
+                    self.s.entities.header(*entity),
+                    Some(crate::types::header::Header::Record(h)) if !h.splices.is_empty()
+                ) {
+                    return false;
+                }
+                crate::types::header::is_copy(self.s, ty)
             }
+            Type::Tuple { .. } | Type::Array { .. } => crate::types::header::is_copy(self.s, ty),
             _ => false,
         }
     }

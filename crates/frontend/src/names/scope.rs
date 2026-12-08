@@ -44,6 +44,9 @@ pub struct Scope {
     ident_resolvers: SmallVec<[EntityId; 4]>,
     /// Its extensions, each with its members by name: found through the type they extend, not by the module's names.
     extensions: Vec<(EntityId, SmallVec<[(IdentifierId, EntityId); 4]>)>,
+    /// Pre-indexed `@drop` / `@drop(.explicit)` extension methods in this file: `(ext_id, member_id, name, is_explicit)`.
+    /// Empty for >95% of files, turning drop queries into an O(1) check.
+    drop_members: SmallVec<[(EntityId, EntityId, IdentifierId, bool); 2]>,
     /// 64-bit Bloom mask over all member `IdentifierId`s across `extensions`, skipping modules without `name` in 1 op.
     ext_bloom: u64,
     /// True if this file has a `use @compiler(builtin)` import (so `is_builtin_path` is O(1) false in normal files).
@@ -110,6 +113,10 @@ impl Scope {
         self.names.keys().copied()
     }
 
+    pub fn entities(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.names.values().flat_map(|v| v.iter().copied())
+    }
+
     pub(crate) fn add(&mut self, name: IdentifierId, entity: EntityId) {
         self.name_bloom |= name_bloom_bit(name);
         self.names.entry(name).or_default().push(entity);
@@ -118,6 +125,20 @@ impl Scope {
     #[inline]
     pub fn extensions(&self) -> &[(EntityId, SmallVec<[(IdentifierId, EntityId); 4]>)] {
         &self.extensions
+    }
+
+    #[inline]
+    pub fn drop_members(&self) -> &[(EntityId, EntityId, IdentifierId, bool)] {
+        &self.drop_members
+    }
+
+    #[inline]
+    pub fn has_explicit_drop(&self) -> bool {
+        self.drop_members.iter().any(|&(_, _, _, is_explicit)| is_explicit)
+    }
+
+    pub(crate) fn add_drop_member(&mut self, ext: EntityId, member: EntityId, name: IdentifierId, is_explicit: bool) {
+        self.drop_members.push((ext, member, name, is_explicit));
     }
 
     pub(crate) fn add_extension(&mut self, ext: EntityId, members: SmallVec<[(IdentifierId, EntityId); 4]>) {
@@ -201,6 +222,10 @@ impl Scope {
             for (_, id) in members.iter_mut() {
                 *id = EntityId::new(id.value() + base);
             }
+        }
+        for (ext, member, _, _) in &mut self.drop_members {
+            *ext = EntityId::new(ext.value() + base);
+            *member = EntityId::new(member.value() + base);
         }
         for id in &mut self.ident_resolvers {
             *id = EntityId::new(id.value() + base);

@@ -59,7 +59,6 @@ Into :: fn.trait(r: Requires($T), $U: type) {
 
 /// Error returned when a fallible numeric [`TryFrom`] conversion fails because the source value
 /// lies outside the destination type's representable range.
-@copy
 RangeError :: struct {}
 
 extend RangeError: PartialEq, Eq {
@@ -184,7 +183,6 @@ floatSigBits :: fn(F: type) -> usize where Floating(F) {
 /// - `kind == 2`: `+val` for `val` in `0..=2^128 - 1`
 /// - `kind == 3`: `2^val - 1` for `val >= 129` (`UInt(val).MAX` / `SInt(val + 1).MAX`)
 @private(file)
-@copy
 Bound :: struct {
     kind: u8,
     val: u128,
@@ -192,7 +190,6 @@ Bound :: struct {
 
 /// Exact 1-or-2 closed mathematical intervals covered by a scalar integer type (contiguous or wrapping `within`).
 @private(file)
-@copy
 IntSpan :: struct {
     lo1: Bound,
     hi1: Bound,

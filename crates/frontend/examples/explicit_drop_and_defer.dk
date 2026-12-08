@@ -1,0 +1,235 @@
+//! Method-only `@drop(.explicit, msg?)` linear types, RAII guards over linear fields,
+//! field-level wrapper & tuple consumption, monomorphized generic linear functions,
+//! `defer` (LIFO, late evaluation, value-before-defer, loops, labeled blocks, `out` init),
+//! and move-aware auto-disarming `defer x.explicitDrop(...)` (no `errdefer` needed).
+//!
+//! Run:
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/explicit_drop_and_defer.dk --run main
+
+use core.base
+use core.ops
+use core.option.{ Option }
+use core.result.{ Result }
+use core.ptr.{ Ptr }
+
+Log :: struct {
+    items: FixedArray(i64, 32),
+    len: usize,
+}
+
+extend Log {
+    new :: fn() -> Log = .{
+        items = [0i64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        len = 0usize,
+    }
+
+    push :: fn(inout self, v: i64) {
+        self.items[self.len] = v
+        self.len = self.len + 1usize
+    }
+}
+
+/// Linear transaction with two explicit terminal consumers (`commit` and `rollback`).
+/// Forgetting to call either on any path is a compile-time error listing both consumers.
+Tx :: struct {
+    id: i64,
+    log: Ptr(Log),
+}
+
+extend Tx {
+    begin :: fn(id: i64, log: Ptr(Log)) -> Tx = .{ id = id, log = log }
+
+    /// Regular `inout self` helper mutating the transaction in place.
+    bump :: fn(inout self) {
+        self.id = self.id + 1
+    }
+
+    @drop(.explicit, "commit pending changes")
+    commit :: fn(move self) -> i64 {
+        unsafe { self.log.push(200 + self.id) }
+        return self.id * 10
+    }
+
+    @drop(.explicit, "discard pending changes")
+    rollback :: fn(move self) {
+        unsafe { self.log.push(300 + self.id) }
+    }
+}
+
+/// Linear buffer whose explicit destructor takes an extra parameter (like `inout alloc`).
+RawBuf :: struct {
+    id: i64,
+    log: Ptr(Log),
+}
+
+extend RawBuf {
+    alloc :: fn(id: i64, log: Ptr(Log), fail: bool) -> Result(RawBuf, i64) {
+        if fail {
+            return .err(-id)
+        }
+        return .ok(RawBuf.{ id = id, log = log })
+    }
+
+    @drop(.explicit, "frees backing storage")
+    deinit :: fn(move self, inout freedCount: i64) {
+        freedCount = freedCount + 1
+        unsafe { self.log.push(100 + self.id) }
+    }
+}
+
+/// Plain wrapper struct containing linear fields: callers can consume individual fields directly.
+BufPair :: struct {
+    a: RawBuf,
+    b: RawBuf,
+}
+
+/// Automatic `@drop` RAII guard wrapping a linear `Option(Tx)`:
+/// compiler verifies that `drop` consumes `self.tx` on `.some(tx)`.
+TxGuard :: struct {
+    tx: Option(Tx),
+}
+
+extend TxGuard {
+    @drop
+    drop :: fn(move self) {
+        match self.tx {
+            .some(tx) => tx.rollback(),
+            .none => {},
+        }
+    }
+}
+
+/// Generic identity function: works with linear types (`Tx`) with zero extra bounds
+/// via monomorphized linear verification.
+id :: fn($T: type, x: move T) -> T = x
+
+/// 1. Move-aware `defer a.deinit(inout freed)`:
+///    - On `.err(...)` after `a` is allocated, `defer a.deinit(...)` runs automatically!
+///    - On `.ok(BufPair.{ a, b })`, `a` is moved out so `defer a.deinit(...)` auto-disarms!
+initPair :: fn(log: Ptr(Log), failB: bool, inout freed: i64) -> Result(BufPair, i64) {
+    a := match RawBuf.alloc(1, log, false) {
+        .ok(v) => v,
+        .err(e) => return .err(e),
+    }
+    defer a.deinit(inout freed)
+
+    b := match RawBuf.alloc(2, log, failB) {
+        .ok(v) => v,
+        .err(e) => return .err(e),
+    }
+    return .ok(BufPair.{ a = a, b = b })
+}
+
+/// 2. Transaction fallback with `defer tx.rollback()` + conditional `tx.commit()`:
+///    no `committed: bool` flag needed; drop flag skips `rollback` whenever `commit` ran.
+runTx :: fn(log: Ptr(Log), idVal: i64, ok: bool) -> i64 {
+    tx := Tx.begin(idVal, log)
+    defer tx.rollback()
+
+    tx.bump()
+    if ok {
+        return tx.commit()
+    }
+    return -1
+}
+
+/// 3. `defer` LIFO ordering, late variable evaluation, value-before-defer, loops, labeled blocks, and `out` init.
+initOutViaDefer :: fn(out dst: i64) {
+    defer { dst = 42 }
+}
+
+demoDeferSemantics :: fn(log: Ptr(Log)) -> i64 {
+    // Late evaluation + return value evaluated BEFORE defers mutate `x`:
+    val := {
+        x := 10i64
+        defer unsafe { log.push(x + 1) }   // runs 2nd -> sees `x = 999` -> logs 1000
+        defer {
+            unsafe { log.push(x + 2) }     // runs 1st -> logs 22, then mutates `x`
+            x = 999i64
+        }
+        x = 20i64
+        x                                  // captured as 20 before defers run
+    }
+
+    // Per-iteration loop defer (runs on `continue` and `break`):
+    i := 0i64
+    while i < 4 {
+        defer unsafe { log.push(50 + i) }
+        i = i + 1
+        if i == 1 { continue }             // logs 51
+        if i == 2 { break }                // logs 52
+    }
+
+    // Labeled block `break@done` runs block defers before yielding value:
+    lblVal := done@{
+        defer unsafe { log.push(60) }
+        if true {
+            break@done 7i64
+        }
+        0i64
+    }
+
+    return val + lblVal
+}
+
+/// 4. Field-level wrapper/tuple consumption, generic `id(Tx, tx)`, and RAII guard over `Option(Tx)`.
+demoWrappersAndGenerics :: fn(log: Ptr(Log)) -> i64 {
+    // Generic `id` preserves linearity with zero extra annotations
+    tx := id(Tx, Tx.begin(4, log))
+    // Plain tuple containing a linear element: consume `pair.0` directly, keep reading `pair.1`!
+    pair := (tx, 5i64)
+    c := pair.0.commit()
+
+    // RAII guard over `Option(Tx)` automatically rolls back `.some(Tx(8))` on exit
+    {
+        g1 := TxGuard.{ tx = .some(Tx.begin(8, log)) }
+        g2 := TxGuard.{ tx = .none }
+    }
+    return c + pair.1
+}
+
+main :: fn() -> i64 {
+    log := Log.new()
+    lp := Ptr.of(&log)
+    freed := 0i64
+
+    // 1a. Fallible init fails on `b`: `defer a.deinit` runs once (101), then `.err(-2)`
+    r1 := initPair(lp, true, inout freed)
+    match r1 {
+        .ok(p) => { p.a.deinit(inout freed); p.b.deinit(inout freed) },
+        .err(e) => { unsafe { lp.push(e) } },
+    }
+    assert(freed == 1 && log.len == 2usize && log.items[0] == 101 && log.items[1] == -2)
+
+    // 1b. Fallible init succeeds: `defer a.deinit` is auto-disarmed; caller consumes `p.a` and `p.b` once each
+    log.len = 0usize
+    r2 := initPair(lp, false, inout freed)
+    match r2 {
+        .ok(p) => { p.a.deinit(inout freed); p.b.deinit(inout freed) },
+        .err(e) => { unsafe { lp.push(e) } },
+    }
+    assert(freed == 3 && log.len == 2usize && log.items[0] == 101 && log.items[1] == 102)
+
+    // 2. Transaction fallback: ok=true commits (202, rollback skipped); ok=false rolls back (303)
+    log.len = 0usize
+    tOk := runTx(lp, 1, true)
+    tErr := runTx(lp, 2, false)
+    assert(tOk == 20 && tErr == -1)
+    assert(log.len == 2usize && log.items[0] == 202 && log.items[1] == 303)
+
+    // 3. General `defer` semantics + `out` param init via `defer`
+    log.len = 0usize
+    dVal := demoDeferSemantics(lp)
+    outVal: i64
+    initOutViaDefer(out outVal)
+    assert(dVal == 27 && outVal == 42)
+    assert(log.len == 5usize && log.items[0] == 22 && log.items[1] == 1000 && log.items[2] == 51 && log.items[3] == 52 && log.items[4] == 60)
+
+    // 4. Wrappers, tuples, generics, and RAII guard
+    log.len = 0usize
+    wVal := demoWrappersAndGenerics(lp)
+    assert(wVal == 45)
+    assert(log.len == 2usize && log.items[0] == 204 && log.items[1] == 308)
+
+    return tOk + dVal + outVal + wVal
+}

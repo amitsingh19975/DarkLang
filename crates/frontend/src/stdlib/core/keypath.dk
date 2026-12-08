@@ -11,7 +11,7 @@ use .reflection.{ Member }
 
 /// A typed, zero-allocation path to a field (or nested field chain / tuple element) of type `Value` inside `Root`.
 ///
-/// Represented transparently as a single `usize` byte offset (`@copy`, no heap allocation).
+/// Represented transparently as a single `usize` byte offset (`Copy`, no heap allocation).
 /// Read vs write access is controlled by the receiver's mode (`in` reads, `inout` writes).
 ///
 /// # Examples
@@ -24,7 +24,6 @@ use .reflection.{ Member }
 /// p[kp] = 99
 /// assert(p.y == 99)
 /// ```
-@copy
 @repr(transparent)
 KeyPath :: struct($Root: type, $Value: type) {
     @private(file)
@@ -51,7 +50,7 @@ extend KeyPath($Root, $Value) {
     info :: fn(self) -> Member
 }
 
-/// A value-type-erased key path to any field of `Root` (8-byte `@copy` `@repr(transparent)` byte offset).
+/// A value-type-erased key path to any field of `Root` (8-byte `Copy` `@repr(transparent)` byte offset).
 ///
 /// Any [`KeyPath`](Root, Value) and root-inferred `\.field` coerces directly to `FieldPath(Root)`,
 /// enabling homogeneous variadics and slices of fields with differing value types (such as
@@ -66,7 +65,6 @@ extend KeyPath($Root, $Value) {
 /// cols: FixedArray(FieldPath(User), 2) = [\.id, \.name]
 /// _ = cols
 /// ```
-@copy
 @repr(transparent)
 FieldPath :: struct($Root: type) {
     @private(file)
@@ -117,7 +115,6 @@ extend MemberPath($Root, $Sig) {
 /// A typed path to an enum variant of `Root` carrying payload type `Payload` (`()` for payload-less variants).
 ///
 /// Created with `\Option(i32).some`, `\Result(i32, str).ok`, or `\.some`.
-@copy
 @repr(transparent)
 CasePath :: struct($Root: type, $Payload: type) {
     @private(file)

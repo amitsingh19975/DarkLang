@@ -346,10 +346,10 @@ main :: fn() -> i32 {
 #[test]
 fn trait_qualified_assoc_projection_explicit_inferred_and_generic() {
     let src = "
-@copy ParseErr :: struct { pos: i32 }
-@copy WrapErr  :: struct { code: i32 }
-@copy TextTag  :: struct { raw: i32 }
-@copy Wrap     :: struct($T: type) { inner: T }
+ParseErr :: struct { pos: i32 }
+WrapErr  :: struct { code: i32 }
+TextTag  :: struct { raw: i32 }
+Wrap     :: struct($T: type) { inner: T }
 
 // Explicit associated type `Error :: ParseErr` scoped to `TryFrom(TextTag)`
 extend i32: TryFrom(TextTag) {
@@ -373,7 +373,7 @@ Combine :: trait($Rhs: type) {
     combine :: fn(self, rhs: Rhs) -> Self.Output
 }
 
-@copy Boxed :: struct { n: i32 }
+Boxed :: struct { n: i32 }
 
 extend Boxed: Combine(i32) {
     Output :: i64
@@ -397,7 +397,7 @@ Beta :: trait {
     beta :: fn(self) -> Self.Item
 }
 
-@copy Dual :: struct { v: i32 }
+Dual :: struct { v: i32 }
 
 extend Dual: Alpha {
     Item :: i32
@@ -454,7 +454,7 @@ Beta :: trait {
     beta :: fn(self) -> Self.Item
 }
 
-@copy Dual :: struct { v: i32 }
+Dual :: struct { v: i32 }
 
 extend Dual: Alpha {
     Item :: i32

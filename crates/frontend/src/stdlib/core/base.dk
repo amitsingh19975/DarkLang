@@ -1,4 +1,4 @@
-//! Fundamental primitive types (`bool`, `never`, `Mask`, `Pinned`, and calling conventions),
+//! Fundamental primitive types (`bool`, `never`, `Mask`, and calling conventions),
 //! boolean/mask operators, and re-exported integer and floating-point primitives.
 //!
 //! Integer primitives live in [`core.int`] (`use.export .int`) and floating-point primitives
@@ -28,15 +28,6 @@ never :: builtin.never.make()
 @doc(hidden)
 @compiler(Literal.default.bool)
 BoolLiteralType :: bool
-
-/// Zero-sized address-pinning marker type (like Rust's `PhantomPinned`).
-///
-/// Embed `@private _pin: Pinned = .{}` in any struct whose meaning depends on its memory
-/// address (such as self-relative pointers or intrusive vtable headers). Any type containing
-/// `Pinned` is transitively address-pinned: it cannot be moved, copied, or marked `@copy`,
-/// and `in` / `inout` parameters of that type are always passed by pointer regardless of size.
-@compiler(Pinned)
-Pinned :: struct {}
 
 /// Compile-time predicate returning `true` iff [`T`] is a [`Mask`] (or [`bool`]) type.
 MaskType :: fn(T: type) -> bool = builtin.mask.is(T)

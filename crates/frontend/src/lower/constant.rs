@@ -186,12 +186,6 @@ impl<'a> FnCx<'a> {
                             let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
                             let val = match values.iter().find(|(name, _)| *name == f.name) {
                                 Some((_, fv)) => self.field(lw, b, n, fty, fv)?,
-                                None if Some(entity) != self.s.well_known.pinned
-                                    && matches!(self.s.types.get(fty), Type::Nominal { entity: fe, .. } if Some(*fe) == self.s.well_known.pinned) =>
-                                {
-                                    let fir = self.ir(lw, n, fty)?.ok_or_else(|| cant(self))?;
-                                    b.struct_make(fir, &[])
-                                }
                                 None => return Err(cant(self)),
                             };
                             fields.push((fty, val));

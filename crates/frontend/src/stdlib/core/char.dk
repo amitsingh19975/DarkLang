@@ -26,7 +26,6 @@ ScalarCode :: u32 within 0..=0x10FFFF
 /// assert(c.toU32() == 97)
 /// assert(c.isAsciiAlphabetic())
 /// ```
-@copy
 @repr(transparent)
 @compiler(Char)
 char :: struct {

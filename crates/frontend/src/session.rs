@@ -235,7 +235,9 @@ pub struct WellKnownBindings {
     pub dyn_dispatch: Option<EntityId>,
     pub dyn_ty: Option<EntityId>,
     pub default_dyn: Option<EntityId>,
-    pub pinned: Option<EntityId>,
+    pub move_trait: Option<EntityId>,
+    pub copy_trait: Option<EntityId>,
+    pub clone_trait: Option<EntityId>,
     pub type_info: Option<EntityId>,
     pub type_kind: Option<EntityId>,
     pub align_ty: Option<EntityId>,
@@ -401,6 +403,14 @@ pub struct Session {
     pub expansions: crate::comptime::expansion::ExpansionFile,
     /// Cached concrete field lists for generic structs with deferred `..Schema` field splices.
     pub record_splices: dark_lang_adt::map::ConcurrentMap<(EntityId, Box<[crate::comptime::value::CtValue]>), Arc<[crate::types::header::Field]>>,
+    /// Set once any file in the session declares a `@drop(.explicit)` method; enables O(1) bypass of
+    /// linear-type checks on programs with zero linear types.
+    pub has_any_explicit_drop: std::sync::atomic::AtomicBool,
+    /// Cross-caller cache of monomorphized generic linear checks `(callee, subst) -> errors`.
+    pub(crate) linear_inst_cache: dark_lang_adt::map::ConcurrentMap<
+        (EntityId, crate::check::modes::LinearSubst),
+        Arc<[crate::check::modes::LinearInstError]>,
+    >,
 }
 
 impl Session {
@@ -448,6 +458,8 @@ impl Session {
             docs: crate::doc::DocCache::default(),
             expansions: crate::comptime::expansion::ExpansionFile::default(),
             record_splices: dark_lang_adt::map::ConcurrentMap::default(),
+            has_any_explicit_drop: std::sync::atomic::AtomicBool::new(false),
+            linear_inst_cache: dark_lang_adt::map::ConcurrentMap::default(),
         }
     }
 
@@ -855,7 +867,9 @@ impl Session {
             "Dyn.dispatch" => self.well_known.dyn_dispatch = Some(id),
             "Dyn" => self.well_known.dyn_ty = Some(id),
             "Dyn.default" => self.well_known.default_dyn = Some(id),
-            "Pinned" => self.well_known.pinned = Some(id),
+            "Move" => self.well_known.move_trait = Some(id),
+            "Copy" => self.well_known.copy_trait = Some(id),
+            "Clone" => self.well_known.clone_trait = Some(id),
             "FixedArray" => self.well_known.fixed_array = Some(id),
             "FixedArray.asPtr" => self.well_known.fixed_array_as_ptr = Some(id),
             "View" => self.well_known.view = Some(id),
@@ -1320,5 +1334,78 @@ impl Frontend {
 
     pub fn key<S: Stage>(&self, unit: UnitId, stage: S) -> Key {
         self.sched.stages().key(unit, stage)
+    }
+
+    /// Validates all `struct`, `enum`, and `union` declarations in `files`: builds their headers
+    /// (`: Copy`, `: ~Copy`, `: ~Move` checks) and lays out every concrete runtime type so
+    /// declarative marker assertions (`: Pod`, `: Zst`, `: Move`, `: Sized`, `: ZeroValid`,
+    /// `: NoPadding`, `: AllBitPatternsValid`, `: NeedsDrop`) are checked even before lowering.
+    pub fn check_type_decls(&mut self, files: &[FileId]) {
+        use crate::types::header::Header;
+        use crate::units::entity::EntityKind;
+        let mut type_entities: Vec<EntityId> = Vec::new();
+        for &file in files {
+            if let Some(scope) = self.session.sources.get(file).scope.get() {
+                for e in scope.entities() {
+                    let ent = self.session.entities.get(e);
+                    if ent.file == file
+                        && matches!(ent.kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union)
+                    {
+                        type_entities.push(e);
+                    }
+                }
+                for (_, members) in scope.extensions() {
+                    for &(_, e) in members {
+                        let ent = self.session.entities.get(e);
+                        if ent.file == file
+                            && matches!(ent.kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union)
+                        {
+                            type_entities.push(e);
+                        }
+                    }
+                }
+            }
+        }
+        if type_entities.is_empty() {
+            return;
+        }
+        let header_keys: Vec<Key> = type_entities
+            .iter()
+            .map(|&e| self.key(UnitId::Entity(e), EntityStage::Header))
+            .collect();
+        let _ = self.run(&header_keys);
+
+        let c = &self.session.common;
+        let mut size_keys = Vec::new();
+        let mut opaque_marker_checks = Vec::new();
+        for &e in &type_entities {
+            match self.session.entities.header(e) {
+                Some(Header::Record(h)) if h.params.is_empty() => {
+                    if h.variant == Some(c.opaque) || h.variant == Some(c.comptime) {
+                        if !h.marker_checks.is_empty() {
+                            opaque_marker_checks.push(e);
+                        }
+                    } else {
+                        size_keys.push(self.key(UnitId::Entity(e), EntityStage::Sized));
+                    }
+                }
+                Some(Header::Enum(h)) if h.params.is_empty() => {
+                    if h.variant == Some(c.opaque) || h.variant == Some(c.comptime) {
+                        if !h.marker_checks.is_empty() {
+                            opaque_marker_checks.push(e);
+                        }
+                    } else {
+                        size_keys.push(self.key(UnitId::Entity(e), EntityStage::Sized));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !size_keys.is_empty() {
+            let _ = self.run(&size_keys);
+        }
+        for e in opaque_marker_checks {
+            crate::types::layout::verify_type_markers(&self.session, self.sched.stages(), e);
+        }
     }
 }

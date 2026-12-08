@@ -31,7 +31,6 @@ use.syntax .syntax
 /// - `validUpTo` is the byte index where the first invalid sequence starts.
 /// - `errorLen` is `.some(k)` (`1..=3`) for an invalid sequence, or `.none` when a
 ///   multi-byte sequence was truncated at the end of the input slice.
-@copy
 Utf8Error :: struct {
     /// Byte offset up to which valid UTF-8 was verified.
     validUpTo: usize,

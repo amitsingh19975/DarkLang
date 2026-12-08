@@ -1,0 +1,163 @@
+//! Automatic last-use `@drop`, recursive drop glue, dynamic drop flags,
+//! `core.mem.{ drop, forget }`, and `std.box.Box(T)` heap cleanup.
+//!
+//! Run:
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/drop_and_raii.dk --run main --no-jit
+
+use core.base
+use core.ops
+use core.ptr.{ Ptr }
+use core.mem.{ drop, forget }
+use std.box.{ Box }
+
+/// Fixed-capacity event log used to verify exact drop order at runtime.
+Log :: struct {
+    items: FixedArray(i64, 32),
+    len: usize,
+}
+
+extend Log {
+    new :: fn() -> Log = .{
+        items = [0i64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        len = 0usize,
+    }
+
+    push :: fn(inout self, v: i64) {
+        self.items[self.len] = v
+        self.len = self.len + 1usize
+    }
+}
+
+/// Resource with an automatic last-use `@drop` destructor.
+Tracker :: struct {
+    id: i64,
+    log: Ptr(Log),
+}
+
+extend Tracker {
+    new :: fn(id: i64, log: Ptr(Log)) -> Tracker = .{ id = id, log = log }
+
+    @drop
+    close :: fn(move self) {
+        unsafe { self.log.push(self.id) }
+    }
+}
+
+/// Outer struct with its own `@drop` AND a droppable field:
+/// own `@drop` runs first, then fields drop in reverse declaration order.
+LoggedWrap :: struct {
+    tag: i64,
+    log: Ptr(Log),
+    first: Tracker,
+    second: Tracker,
+}
+
+extend LoggedWrap {
+    @drop
+    close :: fn(move self) {
+        unsafe { self.log.push(self.tag) }
+    }
+}
+
+/// Payload enum holding droppable values: recursive drop glue dispatches on active variant.
+Holder :: enum {
+    empty,
+    one(Tracker),
+    two(Tracker, Tracker),
+}
+
+peek :: fn(t: in Tracker) -> i64 = t.id
+peekTwo :: fn(a: in Tracker, b: in Tracker) -> i64 = a.id + b.id
+consume :: fn(t: move Tracker) {}
+
+/// 1. Last-use drop: `a` and `b` drop immediately after `peekTwo(a, b)` in LIFO order (2, 1),
+///    BEFORE `log.push(9)` and BEFORE `c` is created.
+demoLastUse :: fn(log: Ptr(Log)) -> i64 {
+    a := Tracker.new(1, log)
+    b := Tracker.new(2, log)
+    sum := peekTwo(a, b)
+    // Both `a` and `b` have already been dropped here!
+    unsafe { log.push(9) }
+    c := Tracker.new(3, log)
+    return sum + peek(c)
+}
+
+/// 2. Dynamic drop flag: `t` is conditionally moved on one branch and dropped at scope exit only if not moved.
+demoDropFlag :: fn(log: Ptr(Log), doMove: bool) {
+    t := Tracker.new(20, log)
+    if doMove {
+        consume(t)
+        unsafe { log.push(21) }
+    }
+    unsafe { log.push(22) }
+}
+
+/// 3. Explicit early `drop(a)` and `forget(b)` (skips destructor).
+demoManualDropAndForget :: fn(log: Ptr(Log)) {
+    a := Tracker.new(30, log)
+    b := Tracker.new(31, log)
+    drop(a)
+    unsafe { log.push(32) }
+    forget(b)
+}
+
+/// 4. Recursive drop glue for structs, enums, and `Box(Tracker)` heap allocation.
+demoRecursiveGlueAndBox :: fn(log: Ptr(Log)) -> i64 {
+    {
+        // Own `@drop` (100), then reverse field order: `second` (102), `first` (101)
+        w := LoggedWrap.{
+            tag = 100,
+            log = log,
+            first = Tracker.new(101, log),
+            second = Tracker.new(102, log),
+        }
+        _ = w.tag
+    }
+    {
+        // Enum variant payload drop: `202`, then `201`
+        h: Holder = .two(Tracker.new(201, log), Tracker.new(202, log))
+        match h {
+            .empty => {},
+            .one(x) => { _ = peek(x) },
+            .two(x, y) => { _ = peekTwo(x, y) },
+        }
+    }
+    // `Box(Tracker)` automatically runs `Tracker.close` (300) and frees its heap slot!
+    boxed := Box(Tracker).new(Tracker.new(300, log))
+    return boxed.id
+}
+
+main :: fn() -> i64 {
+    log := Log.new()
+    lp := Ptr.of(&log)
+
+    // 1. Last-use drop: [2, 1, 9, 3]
+    s1 := demoLastUse(lp)
+    assert(s1 == 6)
+    assert(log.len == 4usize && log.items[0] == 2 && log.items[1] == 1 && log.items[2] == 9 && log.items[3] == 3)
+
+    // 2a. Conditional move taken: `consume` drops 20 -> 21 -> 22 (dropped once!)
+    log.len = 0usize
+    demoDropFlag(lp, true)
+    assert(log.len == 3usize && log.items[0] == 20 && log.items[1] == 21 && log.items[2] == 22)
+
+    // 2b. Conditional move skipped: 20 drops at last use (before 22)
+    log.len = 0usize
+    demoDropFlag(lp, false)
+    assert(log.len == 2usize && log.items[0] == 20 && log.items[1] == 22)
+
+    // 3. `drop(a)` runs 30 before 32; `forget(b)` skips 31
+    log.len = 0usize
+    demoManualDropAndForget(lp)
+    assert(log.len == 2usize && log.items[0] == 30 && log.items[1] == 32)
+
+    // 4. Recursive glue + Box cleanup: [100, 102, 101, 202, 201, 300]
+    log.len = 0usize
+    boxId := demoRecursiveGlueAndBox(lp)
+    assert(boxId == 300)
+    assert(log.len == 6usize)
+    assert(log.items[0] == 100 && log.items[1] == 102 && log.items[2] == 101)
+    assert(log.items[3] == 202 && log.items[4] == 201 && log.items[5] == 300)
+
+    return s1 + boxId
+}

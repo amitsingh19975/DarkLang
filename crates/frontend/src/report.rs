@@ -7,7 +7,7 @@ use dark_lang_diagnostics::basic::{DiagnosticBuilder, Fix};
 use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousName, BadArguments, ComptimeFailed, ExportArguments, ExportGeneric, ExportName, ExternArguments, ExternBody, ExternLibrary, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
+    AmbiguousName, BadArguments, ComptimeFailed, ExportArguments, ExportGeneric, ExportName, ExternArguments, ExternBody, ExternLibrary, InvalidCopyDecl, InvalidDropAttr, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
     PinnedCopyConflict, SomeNeedsBound, TooDeep, TraitParamNeedsSome, UnexpectedTraitMember, UnknownBuilder, UnknownName,
 };
 use dark_lang_diagnostics::span::Span;
@@ -499,7 +499,7 @@ pub fn fold_report<'e>(
             emitter.error(at, PinnedCopyConflict::diag(name)),
             at,
             len,
-            diag_msg!(found(name) " cannot be both " code("@copy") " and " code("Pinned")),
+            diag_msg!(found(name) " cannot be both " code("Copy") " and " code("~Move")),
         ),
         FoldProblem::TraitParamNeedsSome { name, is_trait } => {
             let kind = if *is_trait { "trait" } else { "type predicate" };
@@ -534,5 +534,49 @@ pub fn fold_report<'e>(
             diag_msg!("not declared by any trait in this " code("extend") " block"),
         )
         .help(rich_text(help)),
+        FoldProblem::InvalidDropAttr { message, found_label, help, note, fix } => {
+            let mut diag = InvalidDropAttr::diag("");
+            diag.message = message.clone();
+            let mut b = with_primary_label(
+                emitter.error(at, diag),
+                at,
+                len,
+                found_label.clone(),
+            );
+            if let Some((note_at, note_node, note_msg)) = note {
+                b = b.note_at_loc(*note_at, note_msg.clone());
+                let nlen = node_marker_len(tokens, tree, *note_node);
+                if nlen > 0 {
+                    b = b.set_label_marker_len(nlen);
+                }
+            }
+            b = b.help(help.clone());
+            if let Some(fix) = fix {
+                b = b.fix(fix.clone());
+            }
+            b
+        }
+        FoldProblem::InvalidCopyDecl { message, found_label, help, note, fix } => {
+            let mut diag = InvalidCopyDecl::diag("");
+            diag.message = message.clone();
+            let mut b = with_primary_label(
+                emitter.error(at, diag),
+                at,
+                len,
+                found_label.clone(),
+            );
+            if let Some((note_at, note_node, note_msg)) = note {
+                b = b.note_at_loc(*note_at, note_msg.clone());
+                let nlen = node_marker_len(tokens, tree, *note_node);
+                if nlen > 0 {
+                    b = b.set_label_marker_len(nlen);
+                }
+            }
+            b = b.help(help.clone());
+            if let Some(fix) = fix {
+                b = b.fix(fix.clone());
+            }
+            b
+        }
     }
 }

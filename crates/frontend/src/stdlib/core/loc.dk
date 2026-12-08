@@ -21,8 +21,8 @@ use .base.{ unsignedInt, NonZero }
 ///     io.print(f"{at.file()}:{at.line()}:{at.col()}")
 /// }
 /// ```
-@copy @repr(transparent)
-Loc :: struct {
+@repr(transparent)
+Loc :: struct: Copy {
     @private(file)
     index: u32,
 }

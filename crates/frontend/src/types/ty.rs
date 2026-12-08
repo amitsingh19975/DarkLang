@@ -73,15 +73,28 @@ const UNIT_ID: TypeId = TypeId::new(2);
 const NEVER_ID: TypeId = TypeId::new(3);
 const DEFERRED_ID: TypeId = TypeId::new(4);
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 /// Bitflags stored per interned `TypeId` so `is_open` and `has_param` are O(1) without recursion.
 const FLAG_HAS_PARAM: u8 = 1 << 0;
 const FLAG_IS_OPEN: u8 = 1 << 1;
 
-/// One interned type and its precomputed `FLAG_*` bits, stored together in one `AppendVec` so concurrent
-/// interning assigns a single atomic index with zero index skew and single-cache-line access.
+/// Lazy lock-free `(known, value)` property bit slots stored per `TypeId` in [`TypeEntry::prop_bits`].
+/// Bit `2*k` = known, bit `2*k + 1` = cached boolean value. Only written for closed, header-complete types.
+pub const PROP_COPY: u32 = 0;
+pub const PROP_PINNED: u32 = 2;
+pub const PROP_NO_COPY: u32 = 4;
+pub const PROP_NEEDS_DROP: u32 = 6;
+pub const PROP_HAS_EXPLICIT_DROP: u32 = 8;
+pub const PROP_HAS_MEMREF: u32 = 10;
+pub const PROP_HAS_MEMREF_OR_PTR: u32 = 12;
+
+/// One interned type and its precomputed `FLAG_*` bits + lazy lock-free property cache, stored together
+/// in one `AppendVec` so concurrent interning assigns a single atomic index with single-cache-line access.
 struct TypeEntry {
     ty: Type,
     flags: u8,
+    prop_bits: AtomicU32,
 }
 
 /// Every type of the session, interned.
@@ -110,7 +123,11 @@ impl TypeTable {
             (Type::Never, NEVER_ID, 0),
             (Type::Deferred, DEFERRED_ID, FLAG_IS_OPEN),
         ] {
-            let id = TypeId::new(checked_index(table.entries.push(TypeEntry { ty: ty.clone(), flags })));
+            let id = TypeId::new(checked_index(table.entries.push(TypeEntry {
+                ty: ty.clone(),
+                flags,
+                prop_bits: AtomicU32::new(0),
+            })));
             debug_assert_eq!(id, expected);
             table.ids.insert(ty, id);
         }
@@ -157,7 +174,11 @@ impl TypeTable {
         }
         let flags = self.compute_flags(&ty);
         *self.ids.entry(ty.clone()).or_insert_with(|| {
-            let idx = self.entries.push(TypeEntry { ty, flags });
+            let idx = self.entries.push(TypeEntry {
+                ty,
+                flags,
+                prop_bits: AtomicU32::new(0),
+            });
             TypeId::new(checked_index(idx))
         })
     }
@@ -171,6 +192,29 @@ impl TypeTable {
     #[inline]
     pub fn has_param(&self, id: TypeId) -> bool {
         self.flags_of(id) & FLAG_HAS_PARAM != 0
+    }
+
+    /// Reads a cached lazy boolean property (`PROP_*`) for `id` in one `Relaxed` atomic load.
+    #[inline(always)]
+    pub fn cached_prop(&self, id: TypeId, prop: u32) -> Option<bool> {
+        let bits = self.entries.get(id.index())?.prop_bits.load(Ordering::Relaxed);
+        let known = 1u32 << prop;
+        if bits & known != 0 {
+            Some((bits & (known << 1)) != 0)
+        } else {
+            None
+        }
+    }
+
+    /// Stores a cached lazy boolean property (`PROP_*`) for `id` (monotonic: only call for closed,
+    /// header-complete types).
+    #[inline(always)]
+    pub fn set_prop(&self, id: TypeId, prop: u32, val: bool) {
+        if let Some(entry) = self.entries.get(id.index()) {
+            let known = 1u32 << prop;
+            let mask = if val { known | (known << 1) } else { known };
+            entry.prop_bits.fetch_or(mask, Ordering::Relaxed);
+        }
     }
 
     /// Whether `id` holds anything a generic body doesn't know yet (`Param`, `Dependent`, or `Deferred`). O(1).

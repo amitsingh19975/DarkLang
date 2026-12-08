@@ -13,8 +13,14 @@
 use dark_lang_adt::map::{FastMap, FastSet};
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::{TokenIndex, TokenKind};
+use dark_lang_diagnostics::annotated_string::AnnotatedString;
+use dark_lang_diagnostics::diag_msg;
+use dark_lang_diagnostics::errors::diganostic_error::{
+    BadArgMode, DuplicateDeferredDrop, LinearBranchMismatch, UnconsumedLinear,
+};
 use smallvec::SmallVec;
 
+use super::report::CheckLoc;
 use super::side::{CLOSURE_ESCAPE_COPY, NodeState, Resolution, Side};
 use super::{Checker, Problem, first};
 use crate::comptime::value::CtValue;
@@ -22,7 +28,10 @@ use crate::ids::{EntityId, FileId, TypeId};
 use crate::session::Session;
 use crate::syntax::forms::BuiltinForm;
 use crate::syntax::{NodeId, NodeKind as K, Tokens, Tree};
-use crate::types::header::{DropAttr, FnHeader, Header, Mode, ParamKind, ResultRegionResolution, is_copy, is_pinned, is_view_type};
+use crate::types::header::{
+    DropAttr, FnHeader, Header, Mode, ParamKind, ResultRegionResolution, has_explicit_no_copy, is_copy_with_bounds,
+    is_pinned, is_view_type,
+};
 use crate::types::layout::{ExplicitDropper, LinearFieldKey, format_explicit_drop_help};
 use crate::types::ty::Type;
 use crate::units::{EntityStage, Key, Stages, UnitId};
@@ -138,10 +147,12 @@ impl LinearSubst {
 #[derive(Clone, Debug)]
 pub(crate) struct LinearInstError {
     pub file: FileId,
-    pub at: TokenIndex,
+    pub node: NodeId,
     pub callee: EntityId,
-    pub message: String,
-    pub help: String,
+    pub target: Option<String>,
+    pub ty_str: String,
+    pub reason: String,
+    pub help: AnnotatedString,
 }
 
 #[derive(Default)]
@@ -173,22 +184,90 @@ impl LinearTracker {
     }
 }
 
+/// Compact inline map backed by `SmallVec`, avoiding heap allocations and hash-table clones on
+/// branch/loop forks for `ModeState` (typically 0–4 entries).
+#[derive(Clone)]
+struct SmallMap<K, V>(SmallVec<[(K, V); 4]>);
+
+impl<K, V> Default for SmallMap<K, V> {
+    #[inline]
+    fn default() -> Self {
+        Self(SmallVec::new())
+    }
+}
+
+impl<K: PartialEq, V> SmallMap<K, V> {
+    #[inline]
+    fn get(&self, key: &K) -> Option<&V> {
+        for (k, v) in &self.0 {
+            if k == key {
+                return Some(v);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn insert(&mut self, key: K, val: V) {
+        for (k, v) in &mut self.0 {
+            if *k == key {
+                *v = val;
+                return;
+            }
+        }
+        self.0.push((key, val));
+    }
+
+    #[inline]
+    fn insert_if_absent(&mut self, key: K, val: V) {
+        if self.get(&key).is_none() {
+            self.0.push((key, val));
+        }
+    }
+
+    #[inline]
+    fn remove(&mut self, key: &K) {
+        if let Some(pos) = self.0.iter().position(|(k, _)| k == key) {
+            self.0.swap_remove(pos);
+        }
+    }
+
+    #[inline]
+    fn retain(&mut self, mut f: impl FnMut(&K, &mut V) -> bool) {
+        self.0.retain(|(k, v)| f(k, v));
+    }
+
+    #[inline]
+    fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.0.iter().map(|(k, v)| (k, v))
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 #[derive(Clone, Default)]
 struct ModeState {
     /// Only non-`Init` variables (`Uninit`, `Moved`, or `MaybeMoved`) are stored; absent means initialized and live.
-    vars: FastMap<NodeId, VarState>,
+    vars: SmallMap<NodeId, VarState>,
     /// Per-field moved state for wrapper structs/tuples and `self` inside `@drop` / `@drop(.explicit)`.
-    moved_fields: FastMap<(NodeId, LinearFieldKey), VarState>,
+    moved_fields: SmallMap<(NodeId, LinearFieldKey), VarState>,
     /// True once control flow has unconditionally exited (`return`, `break`, `continue`, `panic`).
     diverged: bool,
 }
 
 impl ModeState {
+    #[inline]
     fn clear_decl(&mut self, decl: NodeId) {
         self.vars.remove(&decl);
-        self.moved_fields.retain(|&(d, _), _| d != decl);
+        if !self.moved_fields.is_empty() {
+            self.moved_fields.retain(|&(d, _), _| d != decl);
+        }
     }
 
+    #[inline]
     fn merge_var_state(a: Option<VarState>, b: Option<VarState>) -> Option<VarState> {
         match (a, b) {
             (None, None) => None,
@@ -203,25 +282,41 @@ impl ModeState {
 
     fn merge(a: &ModeState, b: &ModeState) -> ModeState {
         match (a.diverged, b.diverged) {
-            (true, true) => ModeState { vars: FastMap::default(), moved_fields: FastMap::default(), diverged: true },
+            (true, true) => ModeState {
+                vars: SmallMap::default(),
+                moved_fields: SmallMap::default(),
+                diverged: true,
+            },
             (true, false) => b.clone(),
             (false, true) => a.clone(),
             (false, false) => {
-                let mut vars = FastMap::default();
-                for &decl in a.vars.keys().chain(b.vars.keys()) {
-                    if !vars.contains_key(&decl)
-                        && let Some(st) = Self::merge_var_state(a.vars.get(&decl).copied(), b.vars.get(&decl).copied())
-                    {
-                        vars.insert(decl, st);
+                if a.vars.is_empty() && b.vars.is_empty() && a.moved_fields.is_empty() && b.moved_fields.is_empty() {
+                    return ModeState::default();
+                }
+                let mut vars = SmallMap::default();
+                for (&decl, &st_a) in a.vars.iter() {
+                    if let Some(st) = Self::merge_var_state(Some(st_a), b.vars.get(&decl).copied()) {
+                        vars.0.push((decl, st));
                     }
                 }
-                let mut moved_fields = FastMap::default();
-                for &key in a.moved_fields.keys().chain(b.moved_fields.keys()) {
-                    if !moved_fields.contains_key(&key)
-                        && let Some(st) =
-                            Self::merge_var_state(a.moved_fields.get(&key).copied(), b.moved_fields.get(&key).copied())
+                for (&decl, &st_b) in b.vars.iter() {
+                    if a.vars.get(&decl).is_none()
+                        && let Some(st) = Self::merge_var_state(None, Some(st_b))
                     {
-                        moved_fields.insert(key, st);
+                        vars.0.push((decl, st));
+                    }
+                }
+                let mut moved_fields = SmallMap::default();
+                for (&key, &st_a) in a.moved_fields.iter() {
+                    if let Some(st) = Self::merge_var_state(Some(st_a), b.moved_fields.get(&key).copied()) {
+                        moved_fields.0.push((key, st));
+                    }
+                }
+                for (&key, &st_b) in b.moved_fields.iter() {
+                    if a.moved_fields.get(&key).is_none()
+                        && let Some(st) = Self::merge_var_state(None, Some(st_b))
+                    {
+                        moved_fields.0.push((key, st));
                     }
                 }
                 ModeState { vars, moved_fields, diverged: false }
@@ -235,21 +330,44 @@ impl<'a> Checker<'a> {
     /// Returns `Err(keys)` if any nominal type/extension header needed for `@drop` / `@drop(.explicit)`
     /// checking has not been built yet so the scheduler can run those headers and resume cleanly.
     pub(super) fn check_modes(&mut self) -> Result<(), SmallVec<[crate::units::Key; 4]>> {
+        // Populate generic `where` / param bounds facts so `is_copy_in_fn` recognizes `Copy(T)` / `some Copy`.
+        if self.is_generic_fn()
+            && let Some(copy_tr) = self.s.well_known.copy_trait
+            && let Err(super::Visit::Wait(k)) = self.has_fact(copy_tr, self.s.types.error())
+        {
+            return Err(smallvec::smallvec![k]);
+        }
         // Pre-warm `@drop` / `@drop(.explicit)` metadata for all types referenced in this body so
         // `explicit_drop_of` / `needs_drop_of` never silently miss unbuilt headers under lazy/parallel scheduling.
+        // Uses decoupled free functions (never initializes DIL/MLIR `Context`) + lock-free `TypeTable` cache skip.
         let mut wait_keys: SmallVec<[crate::units::Key; 4]> = SmallVec::new();
         {
-            let sizer = crate::types::layout::Sizer::new(self.s, self.stages);
+            let has_any_exp = self.s.has_any_explicit_drop.load(std::sync::atomic::Ordering::Relaxed);
+            let mut seen_tys: SmallVec<[TypeId; 16]> = SmallVec::new();
             let mut warm = |ty: TypeId| {
                 if self.is_primitive_no_drop(ty) {
                     return;
                 }
-                if let Err(crate::types::layout::SizeStop::Wait(k)) = sizer.explicit_drop_info(ty)
+                let nd_cached = self.s.types.cached_prop(ty, crate::types::ty::PROP_NEEDS_DROP).is_some();
+                let exp_cached = !has_any_exp
+                    || self.s.types.cached_prop(ty, crate::types::ty::PROP_HAS_EXPLICIT_DROP).is_some();
+                if nd_cached && exp_cached {
+                    return;
+                }
+                if seen_tys.contains(&ty) {
+                    return;
+                }
+                seen_tys.push(ty);
+                if !exp_cached
+                    && let Err(crate::types::layout::SizeStop::Wait(k)) =
+                        crate::types::layout::explicit_drop_info_of_ty(self.s, self.stages, ty)
                     && !wait_keys.contains(&k)
                 {
                     wait_keys.push(k);
                 }
-                if let Err(crate::types::layout::SizeStop::Wait(k)) = sizer.needs_drop(ty)
+                if !nd_cached
+                    && let Err(crate::types::layout::SizeStop::Wait(k)) =
+                        crate::types::layout::needs_drop_of_ty(self.s, self.stages, ty)
                     && !wait_keys.contains(&k)
                 {
                     wait_keys.push(k);
@@ -337,15 +455,49 @@ impl<'a> Checker<'a> {
                                 .name
                                 .map(|n| self.s.stores.identifiers().get(n).to_owned())
                                 .unwrap_or_else(|| "generic function".to_owned());
-                            let mut err = Problem::BadArgMode(format!(
-                                "{} (in generic instantiation of `{cname}`)",
-                                e.message
-                            ))
-                            .help(e.help);
-                            if e.file == self.walk.file {
-                                err = err.note(e.at, format!("unconsumed linear value in `{cname}` here"));
+                            let mut diag = UnconsumedLinear::diag(
+                                e.target.as_deref().unwrap_or(""),
+                                &e.ty_str,
+                                &e.reason,
+                            );
+                            let mut msg = AnnotatedString::builder().text("linear value ");
+                            if let Some(t) = &e.target {
+                                msg = msg.identifier(t.as_str()).text(" ");
                             }
-                            self.mode_error(*call_node, err);
+                            msg = msg
+                                .text("of type ")
+                                .syntax(|s| s.ty(e.ty_str.as_str()))
+                                .text(" ")
+                                .text(e.reason.as_str())
+                                .text(" without being explicitly consumed (in generic instantiation of ")
+                                .syntax(|s| s.global(cname.as_str()))
+                                .text(")");
+                            diag.message = msg.build();
+                            let found_lbl = AnnotatedString::builder()
+                                .text("instantiates ")
+                                .syntax(|s| s.global(cname.as_str()))
+                                .text(" with linear type ")
+                                .syntax(|s| s.ty(e.ty_str.as_str()))
+                                .build();
+                            let callee_loc = if e.file == self.walk.file {
+                                CheckLoc::Node(e.node)
+                            } else {
+                                CheckLoc::InFile { file: e.file, node: e.node }
+                            };
+                            let note_lbl = AnnotatedString::builder()
+                                .text("unconsumed linear value in ")
+                                .syntax(|s| s.global(cname.as_str()))
+                                .text(" here")
+                                .build();
+                            let call_at = *call_node;
+                            let help = e.help;
+                            self.emit_mode_diag(call_at, |em| {
+                                em.error(CheckLoc::Node(call_at), diag)
+                                    .found_at_loc(CheckLoc::Node(call_at), found_lbl)
+                                    .note_at_loc(callee_loc, note_lbl)
+                                    .help(help)
+                                    .emit()
+                            });
                         }
                     }
                     Err(mut keys) => {
@@ -375,62 +527,113 @@ impl<'a> Checker<'a> {
 
     #[inline]
     fn is_primitive_no_drop(&self, ty: TypeId) -> bool {
-        matches!(
-            self.s.types.get(ty),
+        match self.s.types.get(ty) {
             Type::Int { .. }
-                | Type::Index { .. }
-                | Type::Float { .. }
-                | Type::Within { .. }
-                | Type::Mask { .. }
-                | Type::Ptr { .. }
-                | Type::MemRef { .. }
-                | Type::Fn { .. }
-                | Type::Unit
-                | Type::Never
-                | Type::Error
-                | Type::Type
-                | Type::Deferred
-        )
+            | Type::Index { .. }
+            | Type::Float { .. }
+            | Type::Within { .. }
+            | Type::Mask { .. }
+            | Type::Ptr { .. }
+            | Type::MemRef { .. }
+            | Type::Fn { .. }
+            | Type::Unit
+            | Type::Never
+            | Type::Error
+            | Type::Type
+            | Type::Deferred => true,
+            Type::Nominal { entity, .. } => {
+                let wk = &self.s.well_known;
+                Some(*entity) == wk.ptr
+                    || Some(*entity) == wk.slice
+                    || Some(*entity) == wk.default_string
+                    || Some(*entity) == wk.default_bool
+                    || Some(*entity) == wk.key_path
+                    || Some(*entity) == wk.field_path
+                    || Some(*entity) == wk.case_path
+            }
+            _ => false,
+        }
     }
 
+    #[inline]
+    fn has_explicit_drop(&self, ty: TypeId) -> bool {
+        if self.is_primitive_no_drop(ty) {
+            return false;
+        }
+        crate::types::layout::has_explicit_drop_ty(self.s, self.stages, ty).unwrap_or(false)
+    }
+
+    #[inline]
     fn explicit_drop_of(&self, ty: TypeId) -> Option<(TypeId, SmallVec<[ExplicitDropper; 2]>)> {
         if self.is_primitive_no_drop(ty) {
             return None;
         }
-        crate::types::layout::Sizer::new(self.s, self.stages).explicit_drop_info(ty).ok().flatten()
+        crate::types::layout::explicit_drop_info_of_ty(self.s, self.stages, ty)
+            .ok()
+            .flatten()
     }
 
+    #[inline]
     fn linear_fields_of(&self, ty: TypeId) -> SmallVec<[(LinearFieldKey, TypeId); 4]> {
         if self.is_primitive_no_drop(ty) {
             return SmallVec::new();
         }
-        crate::types::layout::Sizer::new(self.s, self.stages).linear_fields_of(ty).unwrap_or_default()
+        crate::types::layout::linear_fields_of_ty(self.s, self.stages, ty).unwrap_or_default()
     }
 
     fn make_linear_binding(&self, decl: NodeId, ty: TypeId) -> Option<LinearBinding> {
-        self.explicit_drop_of(ty)?;
-        let sizer = crate::types::layout::Sizer::new(self.s, self.stages);
-        let direct = sizer.direct_explicit_droppers(ty).unwrap_or_default();
+        if !self.has_explicit_drop(ty) {
+            return None;
+        }
+        let direct = crate::types::layout::direct_explicit_droppers_of_ty(self.s, self.stages, ty)
+            .unwrap_or_default();
         if !direct.is_empty() {
             return Some(LinearBinding { decl, ty, fields_only: false, fields: SmallVec::new() });
         }
-        let fields = sizer.linear_fields_of(ty).unwrap_or_default();
+        let fields = crate::types::layout::linear_fields_of_ty(self.s, self.stages, ty)
+            .unwrap_or_default();
         let fields_only = !fields.is_empty();
         Some(LinearBinding { decl, ty, fields_only, fields })
     }
 
+    #[inline]
     fn needs_drop_of(&self, ty: TypeId) -> bool {
         if self.is_primitive_no_drop(ty) {
             return false;
         }
-        crate::types::layout::Sizer::new(self.s, self.stages).needs_drop(ty).unwrap_or(false)
+        crate::types::layout::needs_drop_of_ty(self.s, self.stages, ty).unwrap_or(false)
     }
 
+    /// True if `ty` is trivially copyable in this function's scope (either structurally `Copy`
+    /// or bounded by `Copy` via `where Copy(T)`, `$T: Copy`, `some Copy`, or `where T.Info.flags.copy`).
+    #[inline]
+    fn is_copy_in_fn(&self, ty: TypeId) -> bool {
+        if !self.s.types.has_param(ty) {
+            return crate::types::header::is_copy(self.s, ty);
+        }
+        let mut copy_params: SmallVec<[(EntityId, u16); 2]> = SmallVec::new();
+        if let Some(copy_tr) = self.s.well_known.copy_trait
+            && let Some(facts) = self.walk.facts.as_ref()
+        {
+            for &(pred, bound_ty) in facts {
+                if pred == copy_tr
+                    && let Type::Param { owner, index } = *self.s.types.get(bound_ty)
+                {
+                    copy_params.push((owner, index));
+                }
+            }
+        }
+        is_copy_with_bounds(self.s, ty, &copy_params)
+    }
+
+    #[inline]
     fn needs_owned_move(&self, ty: TypeId) -> bool {
-        if self.is_primitive_no_drop(ty) || is_copy(self.s, ty) {
+        if self.is_primitive_no_drop(ty) || self.is_copy_in_fn(ty) {
             return false;
         }
-        self.explicit_drop_of(ty).is_some() || self.needs_drop_of(ty)
+        self.has_explicit_drop(ty)
+            || self.needs_drop_of(ty)
+            || has_explicit_no_copy(self.s, ty)
     }
 
     /// True for `move self` (parameter 0) inside an `extend T` method (allows extracting fields out of `self`).
@@ -481,6 +684,15 @@ impl<'a> Checker<'a> {
         !matches!(self.header.result_mode, Mode::In | Mode::Inout) && self.header.result_mode_binder.is_none()
     }
 
+    fn emit_mode_diag(
+        &mut self,
+        at_node: NodeId,
+        f: impl FnOnce(&dark_lang_diagnostics::emitter::Emitter<'_, CheckLoc>) -> std::io::Result<()>,
+    ) {
+        let at = self.tree.span(at_node).start_index();
+        let _ = self.emit_error::<()>(at, f);
+    }
+
     fn report_unconsumed_linear(
         &mut self,
         at: NodeId,
@@ -498,20 +710,58 @@ impl<'a> Checker<'a> {
             (Some(d), None) => self.decl_name(d),
             (None, _) => ty_str.clone(),
         };
-        let msg = if decl.is_some() {
-            format!("linear value `{target_desc}` of type `{ty_str}` {reason} without being explicitly consumed")
-        } else {
-            format!("linear value of type `{ty_str}` {reason} without being explicitly consumed")
-        };
-        let mut err = Problem::BadArgMode(msg);
-        if let Some(d) = decl
-            && d != at
-        {
-            let name = self.decl_name(d);
-            err = err.note(self.tree.span(d).start_index(), format!("`{name}` declared here"));
+        let mut diag = UnconsumedLinear::diag(
+            if decl.is_some() { &target_desc } else { "" },
+            &ty_str,
+            reason,
+        );
+        let mut msg = AnnotatedString::builder().text("linear value ");
+        if decl.is_some() {
+            msg = msg.identifier(target_desc.as_str()).text(" ");
         }
+        diag.message = msg
+            .text("of type ")
+            .syntax(|s| s.ty(ty_str.as_str()))
+            .text(" ")
+            .text(reason)
+            .text(" without being explicitly consumed")
+            .build();
+
+        let found_lbl = if decl.is_some() {
+            AnnotatedString::builder()
+                .identifier(target_desc.as_str())
+                .text(" ")
+                .text(reason)
+                .text(" unconsumed")
+                .build()
+        } else {
+            AnnotatedString::builder()
+                .text("linear ")
+                .syntax(|s| s.ty(ty_str.as_str()))
+                .text(" ")
+                .text(reason)
+                .build()
+        };
+        let decl_note = decl.filter(|&d| d != at).map(|d| {
+            let name = self.decl_name(d);
+            (
+                CheckLoc::Node(d),
+                AnnotatedString::builder()
+                    .identifier(name.as_str())
+                    .text(" declared here")
+                    .build(),
+            )
+        });
         let help = format_explicit_drop_help(self.s, self.walk.file, &target_desc, &droppers);
-        self.mode_error(at, err.help(help));
+        self.emit_mode_diag(at, |em| {
+            let mut b = em
+                .error(CheckLoc::Node(at), diag)
+                .found_at_loc(CheckLoc::Node(at), found_lbl);
+            if let Some((loc, nmsg)) = decl_note {
+                b = b.note_at_loc(loc, nmsg);
+            }
+            b.help(help).emit()
+        });
     }
 
     fn check_binding_consumed(&mut self, at: NodeId, b: &LinearBinding, state: &ModeState, reason: &str) {
@@ -533,6 +783,9 @@ impl<'a> Checker<'a> {
     /// (e.g. `defer a.deinit(inout alloc)` or `defer tx.rollback()`), returning `(decl, optional_field_key)`.
     /// Compound `defer { ... }` blocks return `None` so arbitrary side effects are never silently skipped.
     fn detect_deferred_explicit_drop(&self, inner: NodeId) -> Option<(NodeId, Option<LinearFieldKey>)> {
+        if !self.s.has_any_explicit_drop.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
         let t = self.tree;
         let mut cur = inner;
         while t.kind(cur) == K::Paren {
@@ -549,9 +802,17 @@ impl<'a> Checker<'a> {
         let Resolution::Entity(f) = res else {
             return None;
         };
-        let ent = self.s.entities.get(f);
-        let ftree = self.s.sources.tree(ent.file);
-        crate::types::header::parse_explicit_drop_attr(self.s, ent.file, ftree.child(ent.node, 0))?;
+        let is_exp = match self.s.entities.header(f) {
+            Some(Header::Function(fh)) => matches!(fh.drop_attr, DropAttr::Explicit(_)),
+            _ => {
+                let ent = self.s.entities.get(f);
+                let ftree = self.s.sources.tree(ent.file);
+                crate::types::header::parse_explicit_drop_attr(self.s, ent.file, ftree.child(ent.node, 0)).is_some()
+            }
+        };
+        if !is_exp {
+            return None;
+        }
 
         // Find the `self` receiver argument (method call `x.close(...)` or UFCS `T.close(x, ...)`).
         let recv = if t.kind(callee) == K::Member {
@@ -730,17 +991,44 @@ impl<'a> Checker<'a> {
                 None => this.decl_name(decl),
             };
             let ty_str = this.ty_name(lin_ty);
-            let help = format!(
-                "consume `{target_desc}` on every branch, register `defer {target_desc}.<drop>(...)`, or {}",
-                format_explicit_drop_help(this.s, this.walk.file, &target_desc, &droppers)
-            );
-            let err = Problem::BadArgMode(format!(
-                "linear value `{target_desc}` of type `{ty_str}` is consumed on one branch but not another"
-            ))
-            .note(this.tree.span(decl).start_index(), format!("`{}` declared here", this.decl_name(decl)))
-            .note(tok, format!("`{target_desc}` was consumed here"))
-            .help(help);
-            this.mode_error(at, err);
+            let decl_name = this.decl_name(decl);
+            let mut diag = LinearBranchMismatch::diag(&target_desc, &ty_str);
+            diag.message = AnnotatedString::builder()
+                .text("linear value ")
+                .identifier(target_desc.as_str())
+                .text(" of type ")
+                .syntax(|s| s.ty(ty_str.as_str()))
+                .text(" is consumed on one branch but not another")
+                .build();
+            let found_lbl = AnnotatedString::builder()
+                .identifier(target_desc.as_str())
+                .text(" is consumed on only some branches")
+                .build();
+            let decl_note = AnnotatedString::builder()
+                .identifier(decl_name.as_str())
+                .text(" declared here")
+                .build();
+            let moved_note = AnnotatedString::builder()
+                .identifier(target_desc.as_str())
+                .text(" consumed on this branch")
+                .build();
+            let drop_help = format_explicit_drop_help(this.s, this.walk.file, &target_desc, &droppers);
+            let help = AnnotatedString::builder()
+                .text("consume ")
+                .identifier(target_desc.as_str())
+                .text(" on every branch, register a fallback ")
+                .syntax(|s| s.keyword("defer"))
+                .text(", or ")
+                .extend(drop_help)
+                .build();
+            this.emit_mode_diag(at, |em| {
+                em.error(CheckLoc::Node(at), diag)
+                    .found_at_loc(CheckLoc::Node(at), found_lbl)
+                    .note_at_loc(CheckLoc::Node(decl), decl_note)
+                    .note_at_loc(CheckLoc::Token(tok), moved_note)
+                    .help(help)
+                    .emit()
+            });
         };
         for scope in &linear.scopes {
             for bnd in scope {
@@ -804,7 +1092,7 @@ impl<'a> Checker<'a> {
         {
             let name = self.decl_name(decl);
             let err = Problem::BadArgMode(format!("cannot move out of borrowed parameter `{name}`"))
-                .help(format!("change parameter `{name}` to `move`, or mark its type `@copy`"));
+                .help(format!("change parameter `{name}` to `move`, or call `.clone()` if its type implements `Clone`"));
             self.mode_error(at_node, err);
             return;
         }
@@ -903,18 +1191,22 @@ impl<'a> Checker<'a> {
         if t.kind(n) != K::Name {
             return None;
         }
-        let decl = match self.side.res(n) {
-            Resolution::Local(d) => d,
-            Resolution::Param(i) => *self.param_nodes.get(i as usize)?,
+        let (decl, param_idx) = match self.side.res(n) {
+            Resolution::Local(d) => (d, None),
+            Resolution::Param(i) => {
+                let idx = i as usize;
+                (*self.param_nodes.get(idx)?, Some(idx))
+            }
             _ => {
                 let at = t.token(n)?;
                 if !self.tokens.get_kind(at).is_identifier() {
                     return None;
                 }
-                t.local(self.tokens.get_identifier(at), n)?
+                let d = t.local(self.tokens.get_identifier(at), n)?;
+                let pidx = self.param_nodes.iter().position(|&p| p == d);
+                (d, pidx)
             }
         };
-        let param_idx = self.param_nodes.iter().position(|&p| p == decl);
         Some((decl, is_whole, param_idx))
     }
 
@@ -961,7 +1253,7 @@ impl<'a> Checker<'a> {
                 VarState::Moved(moved_at) | VarState::MaybeMoved(moved_at) => {
                     let p = Problem::BadArgMode(format!("use of moved value `{name}`"))
                         .note(moved_at, format!("`{name}` was moved here"))
-                        .help(format!("reassign `{name}` before using it again, or mark its type `@copy`"));
+                        .help(format!("reassign `{name}` before using it again, or call `.clone()` before moving"));
                     self.mode_error(n, p);
                 }
             }
@@ -972,10 +1264,36 @@ impl<'a> Checker<'a> {
             let name = self.decl_name(decl);
             let ftxt = self.field_key_text(fk);
             if let VarState::Moved(moved_at) | VarState::MaybeMoved(moved_at) = vs {
-                let p = Problem::BadArgMode(format!("use of partially moved value `{name}`"))
-                    .note(moved_at, format!("field `{name}.{ftxt}` was moved here"))
-                    .help(format!("reassign `{name}.{ftxt}` or `{name}` before using `{name}` as a whole"));
-                self.mode_error(n, p);
+                let mut diag = BadArgMode::diag("");
+                diag.message = AnnotatedString::builder()
+                    .text("use of partially moved value ")
+                    .identifier(name.as_str())
+                    .build();
+                let found_lbl = AnnotatedString::builder()
+                    .identifier(name.as_str())
+                    .text(" read here after field move")
+                    .build();
+                let moved_note = AnnotatedString::builder()
+                    .text("field ")
+                    .identifier(format!("{name}.{ftxt}"))
+                    .text(" was moved here")
+                    .build();
+                let help = AnnotatedString::builder()
+                    .text("reassign ")
+                    .identifier(format!("{name}.{ftxt}"))
+                    .text(" or ")
+                    .identifier(name.as_str())
+                    .text(" before using ")
+                    .identifier(name.as_str())
+                    .text(" as a whole")
+                    .build();
+                self.emit_mode_diag(n, |em| {
+                    em.error(CheckLoc::Node(n), diag)
+                        .found_at_loc(CheckLoc::Node(n), found_lbl)
+                        .note_at_loc(CheckLoc::Token(moved_at), moved_note)
+                        .help(help)
+                        .emit()
+                });
             }
         }
     }
@@ -992,7 +1310,7 @@ impl<'a> Checker<'a> {
                 VarState::Moved(moved_at) | VarState::MaybeMoved(moved_at) => {
                     let p = Problem::BadArgMode(format!("use of moved value `{name}`"))
                         .note(moved_at, format!("`{name}` was moved here"))
-                        .help(format!("reassign `{name}` before using it again, or mark its type `@copy`"));
+                        .help(format!("reassign `{name}` before using it again, or call `.clone()` before moving"));
                     self.mode_error(n, p);
                 }
             }
@@ -1001,11 +1319,34 @@ impl<'a> Checker<'a> {
         if let Some(&vs) = state.moved_fields.get(&(decl, fk)) {
             let name = self.decl_name(decl);
             let ftxt = self.field_key_text(fk);
+            let full = format!("{name}.{ftxt}");
             if let VarState::Moved(moved_at) | VarState::MaybeMoved(moved_at) = vs {
-                let p = Problem::BadArgMode(format!("use of moved field `{name}.{ftxt}`"))
-                    .note(moved_at, format!("`{name}.{ftxt}` was moved here"))
-                    .help(format!("reassign `{name}.{ftxt}` before using it again"));
-                self.mode_error(n, p);
+                let mut diag = BadArgMode::diag("");
+                diag.message = AnnotatedString::builder()
+                    .text("use of moved field ")
+                    .identifier(full.as_str())
+                    .build();
+                let found_lbl = AnnotatedString::builder()
+                    .text("moved field ")
+                    .identifier(full.as_str())
+                    .text(" read here")
+                    .build();
+                let moved_note = AnnotatedString::builder()
+                    .identifier(full.as_str())
+                    .text(" was moved here")
+                    .build();
+                let help = AnnotatedString::builder()
+                    .text("reassign ")
+                    .identifier(full.as_str())
+                    .text(" before using it again")
+                    .build();
+                self.emit_mode_diag(n, |em| {
+                    em.error(CheckLoc::Node(n), diag)
+                        .found_at_loc(CheckLoc::Node(n), found_lbl)
+                        .note_at_loc(CheckLoc::Token(moved_at), moved_note)
+                        .help(help)
+                        .emit()
+                });
             }
         }
     }
@@ -1030,7 +1371,10 @@ impl<'a> Checker<'a> {
         let mode = self.header.result_mode;
         let res_ty = self.result();
         mode == Mode::Inout
-            || (mode == Mode::In && (is_pinned(self.s, res_ty) || !is_copy(self.s, res_ty)))
+            || (mode == Mode::In
+                && (is_pinned(self.s, res_ty)
+                    || !self.is_copy_in_fn(res_ty)
+                    || crate::lower::types::result_mode_by_ptr(self.s, self.stages, self.header, res_ty, false)))
             || is_view_type(self.s, res_ty)
     }
 
@@ -1064,7 +1408,10 @@ impl<'a> Checker<'a> {
         let mode = self.header.result_mode;
         let res_ty = self.result();
         let is_ptr_projection = mode == Mode::Inout
-            || (mode == Mode::In && (is_pinned(self.s, res_ty) || !is_copy(self.s, res_ty)))
+            || (mode == Mode::In
+                && (is_pinned(self.s, res_ty)
+                    || !self.is_copy_in_fn(res_ty)
+                    || crate::lower::types::result_mode_by_ptr(self.s, self.stages, self.header, res_ty, false)))
             || self.header.result_mode_binder.is_some();
         let is_view = is_view_type(self.s, res_ty);
         if !is_ptr_projection && !is_view {
@@ -1340,12 +1687,27 @@ impl<'a> Checker<'a> {
                         Some(k) => format!("{}.{}", self.decl_name(decl), self.field_key_text(k)),
                         None => self.decl_name(decl),
                     };
-                    let err = Problem::BadArgMode(format!(
-                        "duplicate deferred drop for `{desc}` in the same scope"
-                    ))
-                    .note(t.span(prev.inner).start_index(), "previous deferred drop registered here")
-                    .help("keep a single fallback `defer` for this value, and call the alternate consumer explicitly on the branch that needs it");
-                    self.mode_error(n, err);
+                    let prev_inner = prev.inner;
+                    let diag = DuplicateDeferredDrop::diag(&desc);
+                    let found_lbl = AnnotatedString::builder()
+                        .text("second deferred drop for ")
+                        .identifier(desc.as_str())
+                        .build();
+                    let prev_note = diag_msg!("previous deferred drop registered here");
+                    let help = AnnotatedString::builder()
+                        .text("keep a single fallback ")
+                        .syntax(|s| s.keyword("defer"))
+                        .text(" for ")
+                        .identifier(desc.as_str())
+                        .text(", and call the alternate consumer explicitly on the branch that needs it")
+                        .build();
+                    self.emit_mode_diag(n, |em| {
+                        em.error(CheckLoc::Node(n), diag)
+                            .found_at_loc(CheckLoc::Node(n), found_lbl)
+                            .note_at_loc(CheckLoc::Node(prev_inner), prev_note)
+                            .help(help)
+                            .emit()
+                    });
                 }
                 if let Some(defers) = linear.defers.last_mut() {
                     defers.push(entry);
@@ -1530,7 +1892,7 @@ impl<'a> Checker<'a> {
                     && let Some((decl, true, param_idx)) = self.root_decl(op)
                 {
                     let op_ty = self.expr_type(op).unwrap_or_else(|| self.s.types.unit());
-                    if !is_copy(self.s, op_ty) {
+                    if !self.is_copy_in_fn(op_ty) {
                         if let Some(pi) = param_idx
                             && matches!(h_param_mode(self.header, pi), Mode::Default | Mode::In | Mode::Inout)
                         {
@@ -1796,7 +2158,7 @@ impl<'a> Checker<'a> {
                 Mode::Move => {
                     if let Some((decl, is_whole, param_idx)) = self.root_decl(inner) {
                         let ty = self.expr_type(inner).unwrap_or_else(|| self.s.types.error());
-                        if !is_copy(self.s, ty) {
+                        if !self.is_copy_in_fn(ty) {
                             if let Some(pi) = param_idx
                                 && matches!(h_param_mode(self.header, pi), Mode::Default | Mode::In | Mode::Inout)
                             {
@@ -1805,7 +2167,7 @@ impl<'a> Checker<'a> {
                                     "cannot move out of borrowed parameter `{name}`"
                                 ))
                                 .help(format!(
-                                    "change parameter `{name}` to `move`, or mark its type `@copy`"
+                                    "change parameter `{name}` to `move`, or call `.clone()` if its type implements `Clone`"
                                 ));
                                 self.mode_error(a, err);
                             } else if is_whole {
@@ -1902,6 +2264,9 @@ impl<'a> Checker<'a> {
         h: &FnHeader,
         all_args: &[NodeId],
     ) -> Option<LinearSubst> {
+        if !self.s.has_any_explicit_drop.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
         let t = self.tree;
         let f_ent = self.s.entities.get(f);
         let ext_info = f_ent.owner.and_then(|ext| match self.s.entities.header(ext) {
@@ -1917,7 +2282,7 @@ impl<'a> Checker<'a> {
         let mut ext_args: SmallVec<[CtValue; 4]> = SmallVec::new();
         if let Some((ext, target, nbind)) = ext_info {
             ext_owner = Some(ext);
-            let mut binds: Vec<Option<CtValue>> = vec![None; nbind];
+            let mut binds: SmallVec<[Option<CtValue>; 4]> = smallvec::smallvec![None; nbind];
             if let Some(&first_arg) = all_args.first()
                 && let Some(rty) = self.expr_type(self.unwrap_call_arg(first_arg))
             {
@@ -1949,7 +2314,7 @@ impl<'a> Checker<'a> {
         let mut fn_args: SmallVec<[CtValue; 4]> = SmallVec::new();
         if is_fn_generic {
             fn_owner = Some(f);
-            let mut binds: Vec<Option<CtValue>> = vec![None; h.params.len()];
+            let mut binds: SmallVec<[Option<CtValue>; 4]> = smallvec::smallvec![None; h.params.len()];
             // Align runtime and explicit type arguments against `h.params`.
             let mut pos_idx = 0usize;
             for &a in all_args {
@@ -1974,9 +2339,7 @@ impl<'a> Checker<'a> {
                                 crate::units::entity::EntityKind::Struct | crate::units::entity::EntityKind::Enum
                             )
                         {
-                            binds[pi] = Some(CtValue::Type(
-                                self.s.types.intern(Type::Nominal { entity: te, args: Box::new([]) }),
-                            ));
+                            binds[pi] = Some(CtValue::Type(self.s.entities.nominal_type(te, &self.s.types)));
                         }
                     } else if let Some(aty) = self.expr_type(inner) {
                         let pat = if let Some(ext) = ext_owner {
@@ -2006,7 +2369,7 @@ impl<'a> Checker<'a> {
         let has_linear = ext_args
             .iter()
             .chain(fn_args.iter())
-            .any(|v| matches!(v, CtValue::Type(ty) if *ty != self.s.types.error() && self.explicit_drop_of(*ty).is_some()));
+            .any(|v| matches!(v, CtValue::Type(ty) if *ty != self.s.types.error() && self.has_explicit_drop(*ty)));
         if !has_linear {
             return None;
         }
@@ -2279,41 +2642,70 @@ impl<'a> Checker<'a> {
                     {
                         let name = self.decl_name(bnd.decl);
                         let ty_str = self.ty_name(lin_ty);
-                        let help = format!(
-                            "consume `{name}` unconditionally outside the loop, register a fallback `defer`, or {}",
-                            format_explicit_drop_help(self.s, self.walk.file, &name, &droppers)
-                        );
-                        let err = Problem::BadArgMode(format!(
-                            "linear value `{name}` of type `{ty_str}` may not be consumed if the loop runs 0 times"
-                        ))
-                        .note(self.tree.span(bnd.decl).start_index(), format!("`{name}` declared here"))
-                        .note(*tok, format!("`{name}` was consumed inside the loop here"))
-                        .help(help);
-                        self.mode_error(loop_node, err);
+                        let mut diag = UnconsumedLinear::diag(&name, &ty_str, "may not be consumed if the loop runs 0 times");
+                        diag.message = AnnotatedString::builder()
+                            .text("linear value ")
+                            .identifier(name.as_str())
+                            .text(" of type ")
+                            .syntax(|s| s.ty(ty_str.as_str()))
+                            .text(" may not be consumed if the loop runs 0 times")
+                            .build();
+                        let found_lbl = AnnotatedString::builder()
+                            .text("loop may execute 0 times leaving ")
+                            .identifier(name.as_str())
+                            .text(" unconsumed")
+                            .build();
+                        let decl_note = AnnotatedString::builder()
+                            .identifier(name.as_str())
+                            .text(" declared here")
+                            .build();
+                        let moved_note = AnnotatedString::builder()
+                            .identifier(name.as_str())
+                            .text(" consumed inside the loop here")
+                            .build();
+                        let drop_help = format_explicit_drop_help(self.s, self.walk.file, &name, &droppers);
+                        let help = AnnotatedString::builder()
+                            .text("consume ")
+                            .identifier(name.as_str())
+                            .text(" unconditionally outside the loop, register a fallback ")
+                            .syntax(|s| s.keyword("defer"))
+                            .text(", or ")
+                            .extend(drop_help)
+                            .build();
+                        let bdecl = bnd.decl;
+                        let mtok = *tok;
+                        self.emit_mode_diag(loop_node, |em| {
+                            em.error(CheckLoc::Node(loop_node), diag)
+                                .found_at_loc(CheckLoc::Node(loop_node), found_lbl)
+                                .note_at_loc(CheckLoc::Node(bdecl), decl_note)
+                                .note_at_loc(CheckLoc::Token(mtok), moved_note)
+                                .help(help)
+                                .emit()
+                        });
                     }
                 }
             }
         }
         // Conservative loop exit: `Uninit` from before persists (loop may run 0 times); any move in body persists
         // (as `MaybeMoved` if the loop may run 0 times, so a move-aware `defer` still runs if skipped).
-        for (&decl, &st) in &iter1.vars {
+        for (&decl, &st) in iter1.vars.iter() {
             if let VarState::Moved(tok) | VarState::MaybeMoved(tok) = st {
                 let exit_st = if may_skip_zero && before.vars.get(&decl).is_none() {
                     VarState::MaybeMoved(tok)
                 } else {
                     st
                 };
-                state.vars.entry(decl).or_insert(exit_st);
+                state.vars.insert_if_absent(decl, exit_st);
             }
         }
-        for (&key, &st) in &iter1.moved_fields {
+        for (&key, &st) in iter1.moved_fields.iter() {
             if let VarState::Moved(tok) | VarState::MaybeMoved(tok) = st {
                 let exit_st = if may_skip_zero && before.moved_fields.get(&key).is_none() {
                     VarState::MaybeMoved(tok)
                 } else {
                     st
                 };
-                state.moved_fields.entry(key).or_insert(exit_st);
+                state.moved_fields.insert_if_absent(key, exit_st);
             }
         }
     }
@@ -2455,7 +2847,7 @@ impl<'a> Checker<'a> {
                             let kind = match mode_txt.as_deref() {
                                 Some("move") => {
                                     if let Some((decl, is_whole, param_idx)) = outer_decl {
-                                        if !is_copy(self.s, ty) {
+                                        if !self.is_copy_in_fn(ty) {
                                             if let Some(pi) = param_idx
                                                 && matches!(
                                                     h_param_mode(self.header, pi),
@@ -2469,7 +2861,7 @@ impl<'a> Checker<'a> {
                                                         "cannot move out of borrowed parameter `{name}`"
                                                     ))
                                                     .help(format!(
-                                                        "change `{name}` to `move`, or mark its type `@copy`"
+                                                        "change `{name}` to `move`, or call `.clone()` if its type implements `Clone`"
                                                     )),
                                                 );
                                             } else if is_whole {
@@ -2502,7 +2894,7 @@ impl<'a> Checker<'a> {
                                     if let Some((decl, _, _)) = outer_decl {
                                         self.check_readable(name_node, decl, outer_state);
                                     }
-                                    if is_copy(self.s, ty) && !is_pinned(self.s, ty) {
+                                    if self.is_copy_in_fn(ty) && !is_pinned(self.s, ty) {
                                         CaptureKind::ByValue
                                     } else {
                                         CaptureKind::InBorrow
@@ -2587,7 +2979,7 @@ impl<'a> Checker<'a> {
                             cap.outer_decl,
                             cap.ty,
                             cap.kind == CaptureKind::InoutBorrow,
-                            cap.kind == CaptureKind::ByValue && !is_copy(self.s, cap.ty),
+                            cap.kind == CaptureKind::ByValue && !self.is_copy_in_fn(cap.ty),
                             is_move,
                             closed_list,
                             explicit_items,
@@ -2650,7 +3042,7 @@ impl<'a> Checker<'a> {
                                 cap.outer_decl,
                                 cap.ty,
                                 cap.kind == CaptureKind::InoutBorrow,
-                                cap.kind == CaptureKind::ByValue && !is_copy(self.s, cap.ty),
+                                cap.kind == CaptureKind::ByValue && !self.is_copy_in_fn(cap.ty),
                                 is_move,
                                 closed_list,
                                 explicit_items,
@@ -2757,7 +3149,7 @@ impl<'a> Checker<'a> {
                                             decl,
                                             ty,
                                             false,
-                                            !is_copy(self.s, ty),
+                                            !self.is_copy_in_fn(ty),
                                             is_move,
                                             closed_list,
                                             explicit_items,
@@ -2886,7 +3278,7 @@ impl<'a> Checker<'a> {
                                         decl,
                                         ty,
                                         false,
-                                        !is_copy(self.s, ty),
+                                        !self.is_copy_in_fn(ty),
                                         is_move,
                                         closed_list,
                                         explicit_items,
@@ -2963,7 +3355,7 @@ impl<'a> Checker<'a> {
                                     cap.outer_decl,
                                     cap.ty,
                                     cap.kind == CaptureKind::InoutBorrow,
-                                    cap.kind == CaptureKind::ByValue && !is_copy(self.s, cap.ty),
+                                    cap.kind == CaptureKind::ByValue && !self.is_copy_in_fn(cap.ty),
                                     is_move,
                                     closed_list,
                                     explicit_items,
@@ -3178,7 +3570,7 @@ impl<'a> Checker<'a> {
         summary.has_any_capture = true;
 
         let kind = if is_move {
-            if !is_copy(self.s, ty) {
+            if !self.is_copy_in_fn(ty) {
                 if let Some(pi) = self.param_nodes.iter().position(|&p| p == decl)
                     && matches!(h_param_mode(self.header, pi), Mode::Default | Mode::In | Mode::Inout)
                 {
@@ -3188,7 +3580,7 @@ impl<'a> Checker<'a> {
                         Problem::BadArgMode(format!(
                             "cannot move borrowed parameter `{name}` into `move` closure"
                         ))
-                        .help(format!("change parameter `{name}` to `move`, or mark its type `@copy`")),
+                        .help(format!("change parameter `{name}` to `move`, or call `.clone()` if its type implements `Clone`")),
                     );
                 } else {
                     outer_state
@@ -3327,14 +3719,14 @@ impl<'a> Checker<'a> {
                     had_capture_err = true;
                 }
                 CaptureKind::InBorrow => {
-                    if is_copy(self.s, cap.ty) && !is_pinned(self.s, cap.ty) {
+                    if self.is_copy_in_fn(cap.ty) && !is_pinned(self.s, cap.ty) {
                         needs_escape_copy = true;
                     } else {
                         let name = self.decl_name(cap.outer_decl);
                         self.mode_error(
                             cur,
                             Problem::ClosureEscape(format!(
-                                "escaping closure borrows non-`@copy` variable `{name}`"
+                                "escaping closure borrows non-`Copy` variable `{name}`"
                             ))
                             .note(self.tree.span(cap.at).start_index(), format!("`{name}` is borrowed here"))
                             .help(format!("use `move {{ ... }}` or `[move {name}]` to transfer ownership")),
@@ -3389,10 +3781,18 @@ pub(crate) fn check_linear_instance(
     caller_side: Option<(FileId, &Side)>,
     visited: &mut FastSet<(EntityId, LinearSubst)>,
 ) -> Result<Vec<LinearInstError>, SmallVec<[Key; 4]>> {
-    if !visited.insert((callee, subst.clone())) {
+    if !s.has_any_explicit_drop.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(Vec::new());
     }
     if s.well_known.mem_forget == Some(callee) {
+        return Ok(Vec::new());
+    }
+    let cache_key = (callee, subst.clone());
+    if let Some(cached) = s.linear_inst_cache.get(&cache_key) {
+        return Ok(cached.to_vec());
+    }
+    let is_top = visited.is_empty();
+    if !visited.insert(cache_key.clone()) {
         return Ok(Vec::new());
     }
     match stages.check_stage(UnitId::Entity(callee), EntityStage::Body) {
@@ -3469,6 +3869,9 @@ pub(crate) fn check_linear_instance(
     if !wait_keys.is_empty() {
         return Err(wait_keys);
     }
+    if is_top {
+        s.linear_inst_cache.insert(cache_key, std::sync::Arc::from(errors.as_slice()));
+    }
     Ok(errors)
 }
 
@@ -3495,38 +3898,32 @@ impl<'a> LinearInstChecker<'a> {
         self.subst.apply(self.s, ty)
     }
 
+    #[inline]
+    fn has_explicit_drop(&self, ty: TypeId) -> bool {
+        let ty = self.sub(ty);
+        crate::types::layout::has_explicit_drop_ty(self.s, self.stages, ty).unwrap_or(false)
+    }
+
+    #[inline]
     fn explicit_drop_of(&self, ty: TypeId) -> Option<(TypeId, SmallVec<[ExplicitDropper; 2]>)> {
         let ty = self.sub(ty);
-        if matches!(
-            self.s.types.get(ty),
-            Type::Int { .. }
-                | Type::Index { .. }
-                | Type::Float { .. }
-                | Type::Within { .. }
-                | Type::Mask { .. }
-                | Type::Ptr { .. }
-                | Type::MemRef { .. }
-                | Type::Fn { .. }
-                | Type::Unit
-                | Type::Never
-                | Type::Error
-                | Type::Type
-                | Type::Deferred
-        ) {
-            return None;
-        }
-        crate::types::layout::Sizer::new(self.s, self.stages).explicit_drop_info(ty).ok().flatten()
+        crate::types::layout::explicit_drop_info_of_ty(self.s, self.stages, ty)
+            .ok()
+            .flatten()
     }
 
     fn make_binding(&self, decl: NodeId, raw_ty: TypeId) -> Option<LinearBinding> {
         let ty = self.sub(raw_ty);
-        self.explicit_drop_of(ty)?;
-        let sizer = crate::types::layout::Sizer::new(self.s, self.stages);
-        let direct = sizer.direct_explicit_droppers(ty).unwrap_or_default();
+        if !crate::types::layout::has_explicit_drop_ty(self.s, self.stages, ty).unwrap_or(false) {
+            return None;
+        }
+        let direct = crate::types::layout::direct_explicit_droppers_of_ty(self.s, self.stages, ty)
+            .unwrap_or_default();
         if !direct.is_empty() {
             return Some(LinearBinding { decl, ty, fields_only: false, fields: SmallVec::new() });
         }
-        let fields = sizer.linear_fields_of(ty).unwrap_or_default();
+        let fields = crate::types::layout::linear_fields_of_ty(self.s, self.stages, ty)
+            .unwrap_or_default();
         let fields_only = !fields.is_empty();
         Some(LinearBinding { decl, ty, fields_only, fields })
     }
@@ -3546,8 +3943,7 @@ impl<'a> LinearInstChecker<'a> {
             {
                 let pty = self.sub(p.ty);
                 if i == 0 && is_drop_method {
-                    let fields = crate::types::layout::Sizer::new(self.s, self.stages)
-                        .linear_fields_of(pty)
+                    let fields = crate::types::layout::linear_fields_of_ty(self.s, self.stages, pty)
                         .unwrap_or_default();
                     if !fields.is_empty() {
                         root_scope.push(LinearBinding {
@@ -3701,22 +4097,19 @@ impl<'a> LinearInstChecker<'a> {
             return;
         };
         let ty_str = self.ty_name(lin_ty);
-        let target_desc = match (decl, field) {
-            (Some(d), Some(fk)) => format!("{}.{}", self.decl_name(d), self.field_text(fk)),
-            (Some(d), None) => self.decl_name(d),
-            (None, _) => ty_str.clone(),
-        };
-        let message = if decl.is_some() {
-            format!("linear value `{target_desc}` of type `{ty_str}` {reason} without being explicitly consumed")
-        } else {
-            format!("linear value of type `{ty_str}` {reason} without being explicitly consumed")
-        };
-        let help = format_explicit_drop_help(self.s, self.file, &target_desc, &droppers);
+        let target = decl.map(|d| match field {
+            Some(fk) => format!("{}.{}", self.decl_name(d), self.field_text(fk)),
+            None => self.decl_name(d),
+        });
+        let target_desc = target.as_deref().unwrap_or(&ty_str);
+        let help = format_explicit_drop_help(self.s, self.file, target_desc, &droppers);
         self.errors.push(LinearInstError {
             file: self.file,
-            at: self.tree.span(at).start_index(),
+            node: at,
             callee: self.me,
-            message,
+            target,
+            ty_str,
+            reason: reason.to_owned(),
             help,
         });
     }
@@ -3789,9 +4182,17 @@ impl<'a> LinearInstChecker<'a> {
             r => r,
         };
         let Resolution::Entity(f) = res else { return None };
-        let ent = self.s.entities.get(f);
-        let ftree = self.s.sources.tree(ent.file);
-        crate::types::header::parse_explicit_drop_attr(self.s, ent.file, ftree.child(ent.node, 0))?;
+        let is_exp = match self.s.entities.header(f) {
+            Some(Header::Function(fh)) => matches!(fh.drop_attr, DropAttr::Explicit(_)),
+            _ => {
+                let ent = self.s.entities.get(f);
+                let ftree = self.s.sources.tree(ent.file);
+                crate::types::header::parse_explicit_drop_attr(self.s, ent.file, ftree.child(ent.node, 0)).is_some()
+            }
+        };
+        if !is_exp {
+            return None;
+        }
         let recv = if t.kind(callee) == K::Member {
             let base = t.child(callee, 0);
             if self.side.contains(base) && self.side.ty(base) != Some(self.s.types.type_type()) {
@@ -4216,7 +4617,7 @@ impl<'a> LinearInstChecker<'a> {
                 let mut ext_args: SmallVec<[CtValue; 4]> = SmallVec::new();
                 if let Some((ext, target, nbind)) = ext_info {
                     ext_owner = Some(ext);
-                    let mut binds: Vec<Option<CtValue>> = vec![None; nbind];
+                    let mut binds: SmallVec<[Option<CtValue>; 4]> = smallvec::smallvec![None; nbind];
                     if let Some(&fa) = all_args.first()
                         && let Some(rty) = self.expr_ty(self.unwrap_arg(fa))
                     {
@@ -4230,7 +4631,7 @@ impl<'a> LinearInstChecker<'a> {
                 let mut fn_args: SmallVec<[CtValue; 4]> = SmallVec::new();
                 if is_fn_gen {
                     fn_owner = Some(f);
-                    let mut binds: Vec<Option<CtValue>> = vec![None; h.params.len()];
+                    let mut binds: SmallVec<[Option<CtValue>; 4]> = smallvec::smallvec![None; h.params.len()];
                     let mut pi = 0usize;
                     for &a in &all_args {
                         let inner = self.unwrap_arg(a);
@@ -4255,7 +4656,7 @@ impl<'a> LinearInstChecker<'a> {
                 let has_lin = ext_args
                     .iter()
                     .chain(fn_args.iter())
-                    .any(|v| matches!(v, CtValue::Type(ty) if *ty != self.s.types.error() && self.explicit_drop_of(*ty).is_some()));
+                    .any(|v| matches!(v, CtValue::Type(ty) if *ty != self.s.types.error() && self.has_explicit_drop(*ty)));
                 if has_lin {
                     self.nested_calls.push((f, LinearSubst { fn_owner, fn_args, ext_owner, ext_args }));
                 }

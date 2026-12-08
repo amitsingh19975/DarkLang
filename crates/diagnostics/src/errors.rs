@@ -1086,13 +1086,13 @@ pub mod diganostic_error {
             , class: User
         };
         PinnedMove("E322", ty: &str) {
-            msg: ["cannot move or copy pinned type " code(ty)]
-            , help: ["types containing " code("Pinned") " are tied to their memory address: pass them by reference (" code("in") " / " code("inout") ") or construct them in place"]
+            msg: ["cannot move or copy " code("~Move") " type " code(ty)]
+            , help: ["types marked " code("~Move") " (or containing a " code("~Move") " field) are tied to their memory address: pass them by reference (" code("in") " / " code("inout") ") or construct them in place"]
             , class: User
         };
         PinnedCopyConflict("E323", name: &str) {
-            msg: [code(name) " cannot be " code("@copy") " because it contains " code("Pinned")]
-            , help: ["types containing " code("Pinned") " are tied to their memory address and can never be copied; remove " code("@copy") " or the " code("Pinned") " field"]
+            msg: [code(name) " cannot be " code("Copy") " because it is " code("~Move")]
+            , help: ["types marked " code("~Move") " (or containing a " code("~Move") " field) are tied to their memory address and can never be copied; remove " code("Copy") " or " code("~Move")]
             , class: User
         };
         BadArgMode("E324", detail: &str) {
@@ -1148,6 +1148,26 @@ pub mod diganostic_error {
         };
         DeferEscape("E336", what: &str) {
             msg: ["cannot " code(what) " out of a " code("defer")]
+            , class: User
+        };
+        InvalidDropAttr("E337", detail: &str) {
+            msg: [val(detail)]
+            , class: User
+        };
+        UnconsumedLinear("E338", target: &str, ty: &str, reason: &str) {
+            msg: ["linear value " ident(target) " of type " code(ty) " " val(reason) " without being explicitly consumed"]
+            , class: User
+        };
+        LinearBranchMismatch("E339", target: &str, ty: &str) {
+            msg: ["linear value " ident(target) " of type " code(ty) " is consumed on one branch but not another"]
+            , class: User
+        };
+        DuplicateDeferredDrop("E340", target: &str) {
+            msg: ["duplicate deferred drop for " ident(target) " in the same scope"]
+            , class: User
+        };
+        InvalidCopyDecl("E341", detail: &str) {
+            msg: [val(detail)]
             , class: User
         };
         ExternBody("E301", name: &str) {

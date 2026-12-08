@@ -23,7 +23,6 @@ use .str.{ str }
 use .syntax.{ Ident }     // only the name type: syntax.dk has its own `Mode`
 
 /// Parameter, field, or return value passing mode.
-@copy
 ParamMode :: enum: u2 {
     /// Immutable borrow (`in`).
     in,
@@ -38,7 +37,6 @@ ParamMode :: enum: u2 {
 /// Top-level category discriminant for [`TypeInfo.kind`].
 ///
 /// Enables O(1) category checks (`T.Info.kind == .int`) without touching cold [`TypeDetail`].
-@copy
 @compiler(Type.kind)
 TypeKind :: enum: u8 {
     /// Unit type `()`.
@@ -76,10 +74,9 @@ TypeKind :: enum: u8 {
 }
 
 /// Packed layout, ownership, validity, and representation flags on [`TypeInfo`].
-@copy
 @repr(packed)
 TypeFlags :: struct {
-    /// Type is trivially copyable (`@copy`).
+    /// Type is trivially copyable (`Copy`).
     copy:          bool,
     /// Type (or an owned field/element/variant payload) has a `@drop` destructor.
     needsDrop:     bool,

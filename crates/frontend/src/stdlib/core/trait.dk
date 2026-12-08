@@ -10,7 +10,6 @@ use .syntax.{ Code }
 
 /// Access mode for mode-polymorphic traits and projections (`$m self -> m T`).
 @compiler(Access)
-@copy
 Access :: enum {
     /// Read-only shared borrow (`in`).
     in,
@@ -22,7 +21,6 @@ Access :: enum {
 
 /// Safety level for traits that distinguish safe and `@unsafe` operations.
 @compiler(Safety)
-@copy
 Safety :: enum {
     /// Safe operations usable without an `unsafe` context.
     safe,

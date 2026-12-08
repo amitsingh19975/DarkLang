@@ -26,7 +26,6 @@ use .str.{ str }
 use .syntax.{ Span }
 
 /// Severity level of a compile-time diagnostic.
-@copy
 Level :: enum: u8 {
     /// Fatal compilation error.
     error,

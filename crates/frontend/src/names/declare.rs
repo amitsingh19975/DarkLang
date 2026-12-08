@@ -182,6 +182,27 @@ impl Declarer<'_> {
                     if let Some(path) = self.tree.compiler_binding(self.tokens, attrs, self.common.compiler) {
                         self.bindings.push((path, id));
                     }
+                    if let Some(drop_node) = self.tree.attr_node(self.tokens, attrs, self.common.drop) {
+                        let is_explicit = self
+                            .tree
+                            .nodes(drop_node)
+                            .nth(1)
+                            .is_some_and(|arg0| match self.tree.kind(arg0) {
+                                K::Name => self.tree.token(arg0).is_some_and(|tok| {
+                                    matches!(self.tokens.get_kind(tok), Tok::Identifier | Tok::RawIdentifier)
+                                        && self.tokens.get_identifier(tok) == self.common.explicit
+                                }),
+                                K::ImplicitMember => self
+                                    .tree
+                                    .tokens(arg0)
+                                    .find(|&tok| {
+                                        matches!(self.tokens.get_kind(tok), Tok::Identifier | Tok::RawIdentifier)
+                                    })
+                                    .is_some_and(|tok| self.tokens.get_identifier(tok) == self.common.explicit),
+                                _ => false,
+                            });
+                        self.scope.add_drop_member(ext, id, name, is_explicit);
+                    }
                     if name != self.common.wildcard {
                         members.push((name, id));
                     }

@@ -648,9 +648,8 @@ extend Fill($T, $R): Shaped, IndexedIterator {
     at :: fn(in self, ...[R] i: usize) -> T = self.val
 }
 
-// 2. `@pinned` element inside a container: `for`, `for inout`, and `.indices()` all work zero-copy!
-@pinned
-Worker :: struct {
+// 2. `: ~Move` element inside a container: `for`, `for inout`, and `.indices()` all work zero-copy!
+Worker :: struct: ~Move {
     id: i64,
     load: i64,
 }

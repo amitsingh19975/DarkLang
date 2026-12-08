@@ -523,6 +523,10 @@ impl ParallelDriver for Session {
                         *id = EntityId::new(id.value() + base);
                     }
                 }
+                if declared.scope.has_explicit_drop() {
+                    self.has_any_explicit_drop
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 if self.sources.get(file).scope.set(declared.scope).is_err() {
                     unreachable!("{file} declared twice");
                 }
@@ -580,6 +584,7 @@ impl ParallelDriver for Session {
                     Ok(layout) => {
                         self.entities.set_layout(entity, layout);
                         cx.advance(cx.stages().key(UnitId::Entity(entity), EntityStage::Sized));
+                        crate::types::layout::verify_type_markers(self, cx.stages(), entity);
                         Step::Done
                     }
                     Err(SizeStop::Wait(key)) => Step::wait(key),
@@ -587,6 +592,7 @@ impl ParallelDriver for Session {
                         if Sizer::new(self, cx.stages()).allows_scalable_value(entity) =>
                     {
                         cx.advance(cx.stages().key(UnitId::Entity(entity), EntityStage::Sized));
+                        crate::types::layout::verify_type_markers(self, cx.stages(), entity);
                         Step::Done
                     }
                     Err(SizeStop::Unsized(why, field)) => {

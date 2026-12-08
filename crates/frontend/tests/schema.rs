@@ -190,16 +190,15 @@ use core.base
 use core.ops
 use core.schema.{ Public }
 
-Node :: struct {
+Node :: struct: ~Move {
     val: i64,
     weight: i64 = 10,
-    @private(file) _pin: Pinned = .{},
     @private(file) id: i64,
 }
 
 extend Node {
     // Expands ONLY public fields (`val: i64, weight: i64 = 10`) into `new`, zero repetition!
-    new :: fn(..pub: Public(Self)) -> Self = .{ _pin = .{}, id = 100, ..pub }
+    new :: fn(..pub: Public(Self)) -> Self = .{ id = 100, ..pub }
 
     total :: fn(in self) -> i64 = self.val + self.weight + self.id
 }

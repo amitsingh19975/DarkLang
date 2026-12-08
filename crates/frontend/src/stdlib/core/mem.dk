@@ -106,7 +106,7 @@ AllBitPatternsValid :: fn($T: type) -> bool = T.Info.flags.allBitsValid
 /// > - [`src`] must be valid for reads of `count * sizeOf(T)` bytes.
 /// > - [`dst`] must be valid for writes of `count * sizeOf(T)` bytes.
 /// > - Both pointers must be properly aligned for `T`.
-/// > - If `T` is not `@copy`, using the original values after copying may cause double-drops
+/// > - If `T` is not `Copy`, using the original values after copying may cause double-drops
 /// >   unless ownership is carefully transferred.
 @inline
 @unsafe
@@ -228,7 +228,6 @@ AlignShift :: u8 within 0..=63
 /// assert(a.alignUp(13) == 16)
 /// assert(mem.alignUp(13, a) is .some(16))
 /// ```
-@copy
 @compiler(Type.align)
 @repr(transparent)
 Align :: struct {
@@ -383,7 +382,6 @@ paddingFor :: fn(offset: usize, align: Align) -> usize = (0usize -% offset) & al
 /// l := mem.Layout.of(u64)
 /// assert(l.size == 8 && l.align.bytes() == 8)
 /// ```
-@copy
 Layout :: struct {
     /// Size of the allocation in bytes.
     size: usize,

@@ -1,6 +1,7 @@
 //! Generic bodies (frontend-syntax.md section 19): what a body's bounds say of its binders (`a: Integer`,
 //! `where Integer(T)`), checked once; what they don't say is `Deferred`, known and checked per instance.
 
+use dark_lang_common::lexer::token_buffer::TokenKind;
 use smallvec::SmallVec;
 
 use super::{Checker, Visit};
@@ -528,6 +529,48 @@ impl<'a> Checker<'a> {
             K::Binary if t.token(n).is_some_and(|at| tokens.get_identifier(at) == self.s.common.and_and) => {
                 self.facts_in(file, t.child(n, 0), out)?;
                 self.facts_in(file, t.child(n, 1), out)
+            }
+            // `T.Info.flags.copy` implies `Copy(T)` so generic bodies with `where T.Info.flags.copy`
+            // treat `T` as `Copy` in mode checking just like `where Copy(T)`.
+            K::Member => {
+                if let Some(copy_tr) = self.s.well_known.copy_trait
+                    && let Some(tok) = t.token(n)
+                    && tokens.get_kind(tok).is_identifier()
+                    && tokens.get_identifier(tok) == self.s.common.copy
+                {
+                    let flags_n = t.child(n, 0);
+                    if t.kind(flags_n) == K::Member
+                        && t.token(flags_n).is_some_and(|tk| {
+                            tokens.get_kind(tk).is_identifier() && tokens.get_identifier(tk) == self.s.common.flags
+                        })
+                    {
+                        let info_n = t.child(flags_n, 0);
+                        if t.kind(info_n) == K::Member
+                            && t.token(info_n).is_some_and(|tk| tokens.get_token_text(tk) == "Info")
+                        {
+                            let root = t.child(info_n, 0);
+                            let ty_opt = if file == self.walk.file {
+                                self.fold_type_quiet(root)?
+                            } else {
+                                let mut env = self.env();
+                                env.file = file;
+                                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                                folder.generic = true;
+                                match folder.ty(&env, root) {
+                                    Ok(ty) => Some(ty),
+                                    Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                                    Err(_) => None,
+                                }
+                            };
+                            if let Some(ty) = ty_opt
+                                && !out.contains(&(copy_tr, ty))
+                            {
+                                out.push((copy_tr, ty));
+                            }
+                        }
+                    }
+                }
+                Ok(())
             }
             K::Call => {
                 let callee = t.child(n, 0);

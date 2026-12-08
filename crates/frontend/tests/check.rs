@@ -70,10 +70,8 @@ extend FixedArray($T, $N) {
     [] :: fn.op.subscript(self, i: usize) -> T = self.raw[i]
 }
 @compiler(Access)
-@copy
 Access :: enum { in, inout, move }
 @compiler(Safety)
-@copy
 Safety :: enum { safe, unsafe }
 @explicit @compiler(Deref)
 Deref :: trait($mode: Access = .in, $safety: Safety = .safe) {
@@ -1961,19 +1959,17 @@ use core.fmt.{ Writer }
 use core.ptr.{ Ptr }
 
 @repr(transparent)
-RelPtr :: struct($T: type) {
+RelPtr :: struct($T: type): ~Move {
     @private(file) off: i32,
-    @private(file) _pin: Pinned = .{},
 }
 extend RelPtr($T) {
     @unsafe fromOffset :: fn(off: i32) -> Self = .{ off = off }
     offset :: fn(self) -> i32 = self.off
 }
 
-RelSlice :: struct($T: type) {
+RelSlice :: struct($T: type): ~Move {
     @private(file) off: i32,
     @private(file) len: u32,
-    @private(file) _pin: Pinned = .{},
 }
 
 Outer :: struct {
@@ -2022,14 +2018,13 @@ test :: fn(rs: in RelSlice(u8), bytes: Slice(u8)) -> i32 {
     let report = check_with_core(&[("main.dk", ok)]);
     assert!(report.is_empty(), "{report}");
 
-    // 2. Moving/copying existing `Pinned` places (direct or transitive) is rejected with E322
+    // 2. Moving/copying existing `~Move` places (direct or transitive) is rejected with E322
     let bad_moves = "\
 use core.base
 
 @repr(transparent)
-RelPtr :: struct($T: type) {
+RelPtr :: struct($T: type): ~Move {
     @private(file) off: i32,
-    @private(file) _pin: Pinned = .{},
 }
 extend RelPtr($T) {
     @unsafe fromOffset :: fn(off: i32) -> Self = .{ off = off }
@@ -2061,43 +2056,66 @@ bad :: fn() {
         "expected 6 E322 pinned-move errors, got:\n{report}"
     );
 
-    // 3. `@copy` on a type containing `Pinned` (directly or transitively) is rejected with E323
+    // 3. `: Copy` on a type marked or containing `~Move` (directly or transitively) is rejected with E323
     let bad_copy = "\
 use core.base
 
 @repr(transparent)
-RelPtr :: struct($T: type) {
+RelPtr :: struct($T: type): ~Move {
     off: i32,
-    _pin: Pinned = .{},
 }
 
-RelSlice :: struct($T: type) {
+RelSlice :: struct($T: type): ~Move {
     off: i32,
     len: u32,
-    _pin: Pinned = .{},
 }
 
-@copy
-Direct :: struct {
+DirectClause :: struct: Copy, ~Move {
     x: i32,
-    _pin: Pinned = .{},
 }
 
-@copy
-Transitive :: struct {
+Transitive :: struct: Copy {
     r: RelPtr(i32),
 }
 
-@copy
-EnumPinned :: enum {
+EnumPinned :: enum: Copy {
     none,
     some(RelSlice(u8)),
+}
+
+EnumDirect :: enum: Copy, ~Move {
+    a,
+    b,
 }
 ";
     let report = check_with_core(&[("main.dk", bad_copy)]);
     assert!(
-        report.matches("E323").count() == 3,
-        "expected 3 E323 @copy+Pinned conflict errors, got:\n{report}"
+        report.matches("E323").count() == 4,
+        "expected 4 E323 Copy+~Move conflict errors, got:\n{report}"
+    );
+
+    // 4. `Move` is a structural trait queryable via `where Move(T)` / `where !Move(T)`
+    let trait_bounds = "\
+use core.base
+use core.marker.{ Move }
+
+PinNode :: struct: ~Move { id: i64 }
+Plain :: struct { id: i64 }
+
+onlyUnmovable :: fn($T: type, x: in T) where !Move(T) { _ = x }
+onlyMovable :: fn($T: type, x: in T) where Move(T) { _ = x }
+
+ok :: fn(p: in PinNode, u: in Plain) {
+    onlyUnmovable(PinNode, p)
+    onlyMovable(Plain, u)
+}
+bad1 :: fn(u: in Plain) { onlyUnmovable(Plain, u) }
+bad2 :: fn(p: in PinNode) { onlyMovable(PinNode, p) }
+";
+    let report = check_with_core(&[("main.dk", trait_bounds)]);
+    assert!(
+        report.matches("E276").count() == 2,
+        "expected 2 E276 trait-bound failures for Move(T) / !Move(T), got:\n{report}"
     );
 }
 

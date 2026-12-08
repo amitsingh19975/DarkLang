@@ -15,7 +15,6 @@ use .str.{ str }
 use .syntax.{ Code }
 
 /// Visibility of a struct field or declaration.
-@copy
 Visibility :: enum: u8 {
     /// Visible everywhere.
     public,

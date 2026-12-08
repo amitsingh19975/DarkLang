@@ -263,6 +263,10 @@ impl DeclareTask {
                     id
                 },
             );
+            if declared.scope.has_explicit_drop() {
+                s.has_any_explicit_drop
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             if s.sources.get(self.file).scope.set(declared.scope).is_err() {
                 unreachable!("{} declared twice", self.file);
             }
@@ -551,12 +555,14 @@ impl SizeTask {
             Ok(layout) => {
                 s.entities.set_layout(e, layout);
                 cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Sized));
+                crate::types::layout::verify_type_markers(s, cx.stages(), e);
                 Step::Done
             }
             Err(SizeStop::Wait(key)) => Step::wait(key),
             Err(SizeStop::Unsized(Unsized::Scalable, _)) if sizer.allows_scalable_value(e) => {
                 // Register-only `!Sized` scalable struct/enum/alias: no static byte layout, valid in SSA/registers.
                 cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Sized));
+                crate::types::layout::verify_type_markers(s, cx.stages(), e);
                 Step::Done
             }
             Err(SizeStop::Unsized(why, field)) => {

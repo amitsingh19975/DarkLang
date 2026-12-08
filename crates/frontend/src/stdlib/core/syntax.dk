@@ -69,7 +69,6 @@ extend Builder {
 // =====================================================================================================================
 
 /// Lexical category of a [`Token`] produced by the Dark lexer, [`TokenStream.lex`], or a custom `fn.lang` lexer.
-@copy
 TokenKind :: enum: u8 {
     /// Identifier (`main`, `count`, `x`).
     ident,
@@ -96,7 +95,6 @@ TokenKind :: enum: u8 {
 /// Semantic highlighting category for LSP `textDocument/semanticTokens` inside `fn.lang` blocks.
 ///
 /// Discriminants match the LSP server's `TOKEN_TYPES` legend 1:1.
-@copy
 SemanticKind :: enum: u8 {
     /// Line or block comment.
     comment,
@@ -131,7 +129,6 @@ SemanticKind :: enum: u8 {
 }
 
 /// Semantic token modifier for LSP `textDocument/semanticTokens` (matches LSP `TOKEN_MODIFIERS` 1:1).
-@copy
 SemanticModifier :: enum: u8 {
     /// Declaration site (e.g. `main` in `auto main() -> int`).
     declaration,
@@ -144,7 +141,6 @@ SemanticModifier :: enum: u8 {
 }
 
 /// Delimiter pair surrounding a grouped [`TokenTree.group`].
-@copy
 Delimiter :: enum: u8 {
     /// Parentheses: `(...)`.
     parenthesis,
@@ -157,7 +153,6 @@ Delimiter :: enum: u8 {
 }
 
 /// Adjacency of a punctuation [`Token`] to the immediately following token.
-@copy
 Spacing :: enum: u8 {
     /// Followed by whitespace or a non-punctuation token (e.g. `+ `).
     alone,
@@ -166,7 +161,6 @@ Spacing :: enum: u8 {
 }
 
 /// LSP completion item category returned by `fn.lang` embedded language handlers.
-@copy
 CompletionKind :: enum: u8 {
     keyword,
     function,

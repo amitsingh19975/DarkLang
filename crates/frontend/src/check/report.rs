@@ -659,7 +659,7 @@ fn checked_report<'e>(
         }
         Problem::PinnedMove(ty) => attach(
             emitter.error(at, PinnedMove::diag(&ty)),
-            diag_msg!("cannot move or copy pinned type " found(&ty)),
+            diag_msg!("cannot move or copy " code("~Move") " type " found(&ty)),
         ),
         Problem::BadArgMode(detail) => attach(
             emitter.error(at, BadArgMode::diag(&detail)),

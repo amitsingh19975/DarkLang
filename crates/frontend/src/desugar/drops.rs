@@ -138,25 +138,43 @@ pub(super) fn insert_last_use_drops(
     }
 
     let n = owned_targets.len();
-    let mut local_to_idx: FastMap<LocalId, usize> = FastMap::default();
-    let mut param_to_idx: FastMap<u16, usize> = FastMap::default();
+    let num_locals = body.locals.len();
+    let mut local_to_idx: Vec<u32> = vec![u32::MAX; num_locals];
+    let mut max_param: usize = 0;
+    for &(target, _) in owned_targets {
+        if let DropTarget::Param(p) = target {
+            max_param = max_param.max(p as usize + 1);
+        }
+    }
+    let mut param_to_idx: Vec<u32> = vec![u32::MAX; max_param];
     for (idx, &(target, _)) in owned_targets.iter().enumerate() {
         match target {
             DropTarget::Local(l) => {
-                local_to_idx.entry(l).or_insert(idx);
+                let slot = l.0 as usize;
+                if slot < local_to_idx.len() && local_to_idx[slot] == u32::MAX {
+                    local_to_idx[slot] = idx as u32;
+                }
             }
             DropTarget::Param(p) => {
-                param_to_idx.entry(p).or_insert(idx);
+                let slot = p as usize;
+                if slot < param_to_idx.len() && param_to_idx[slot] == u32::MAX {
+                    param_to_idx[slot] = idx as u32;
+                }
             }
         }
     }
 
-    let num_locals = body.locals.len();
+    let bool_ty = s.well_known.default_bool.and_then(|e| match s.entities.header(e) {
+        Some(crate::types::header::Header::Constant(crate::comptime::value::CtValue::Type(t))) => Some(*t),
+        _ => None,
+    });
+
     let mut pass = DropPass {
         s,
         body,
         targets: owned_targets,
         n,
+        bool_ty,
         local_to_idx,
         param_to_idx,
         local_deps: vec![TargetSet::empty(n); num_locals],
@@ -193,8 +211,9 @@ struct DropPass<'a> {
     body: &'a mut Body,
     targets: &'a [(DropTarget, TypeId)],
     n: usize,
-    local_to_idx: FastMap<LocalId, usize>,
-    param_to_idx: FastMap<u16, usize>,
+    bool_ty: Option<TypeId>,
+    local_to_idx: Vec<u32>,
+    param_to_idx: Vec<u32>,
     /// For each `LocalId`, the set of owned targets it may hold a borrow/view/pointer/closure to.
     local_deps: Vec<TargetSet>,
     /// Owned targets whose raw address/derived pointer escapes into opaque memory (`#ir`, deref store,
@@ -230,22 +249,36 @@ impl<'a> DropPass<'a> {
     fn hidden_temp(&mut self, at: NodeId, ty: TypeId) -> LocalId {
         let id = LocalId(self.body.locals.len() as u32);
         self.body.locals.push(super::core::Local { ty, assigned: false, at });
+        self.local_to_idx.push(u32::MAX);
         self.local_deps.push(TargetSet::empty(self.n));
         id
     }
 
-    #[inline]
+    #[inline(always)]
+    fn local_idx(&self, l: LocalId) -> Option<usize> {
+        let v = *self.local_to_idx.get(l.0 as usize)?;
+        (v != u32::MAX).then_some(v as usize)
+    }
+
+    #[inline(always)]
+    fn param_idx(&self, p: u16) -> Option<usize> {
+        let v = *self.param_to_idx.get(p as usize)?;
+        (v != u32::MAX).then_some(v as usize)
+    }
+
+    #[inline(always)]
     fn target_idx(&self, t: DropTarget) -> Option<usize> {
         match t {
-            DropTarget::Local(l) => self.local_to_idx.get(&l).copied(),
-            DropTarget::Param(p) => self.param_to_idx.get(&p).copied(),
+            DropTarget::Local(l) => self.local_idx(l),
+            DropTarget::Param(p) => self.param_idx(p),
         }
     }
 
     /// True if a value of type `ty` could possibly carry a pointer, slice, view, closure, or
     /// borrow (directly or inside a struct/tuple/array/enum). Plain copy scalars return `false`.
+    #[inline]
     fn is_borrow_carrying_ty(&self, ty: TypeId) -> bool {
-        if Some(ty) == self.default_bool_ty() {
+        if Some(ty) == self.bool_ty {
             return false;
         }
         !matches!(
@@ -263,18 +296,10 @@ impl<'a> DropPass<'a> {
         )
     }
 
-    fn default_bool_ty(&self) -> Option<TypeId> {
-        let e = self.s.well_known.default_bool?;
-        match self.s.entities.header(e) {
-            Some(crate::types::header::Header::Constant(crate::comptime::value::CtValue::Type(t))) => Some(*t),
-            _ => None,
-        }
-    }
-
     /// Adds direct target + transitive dependency bits for `local` into `out`.
     #[inline]
     fn add_local_uses(&self, l: LocalId, out: &mut TargetSet) {
-        if let Some(&idx) = self.local_to_idx.get(&l) {
+        if let Some(idx) = self.local_idx(l) {
             out.insert(idx);
         }
         if let Some(deps) = self.local_deps.get(l.0 as usize) {
@@ -284,7 +309,7 @@ impl<'a> DropPass<'a> {
 
     #[inline]
     fn add_param_uses(&self, p: u16, out: &mut TargetSet) {
-        if let Some(&idx) = self.param_to_idx.get(&p) {
+        if let Some(idx) = self.param_idx(p) {
             out.insert(idx);
         }
     }
@@ -418,37 +443,58 @@ impl<'a> DropPass<'a> {
 
     fn collect_any_target_refs(&self, id: CoreId, out: &mut TargetSet) {
         let mut dummy_moves = TargetSet::empty(self.n);
-        self.collect_uses_and_moves(id, out, &mut dummy_moves);
+        let mut dummy_cf = false;
+        self.collect_uses_and_moves(id, out, &mut dummy_moves, &mut dummy_cf);
     }
 
     /// Fixed-point propagation of borrow/pointer/view/closure dependencies across locals.
+    /// Pre-collects only dependency-bearing node indices once by reference (zero `Kind` cloning).
     fn build_deps(&mut self) {
-        let num_nodes = self.body.nodes.len();
+        let mut dep_nodes: SmallVec<[u32; 16]> = SmallVec::new();
+        for (i, node) in self.body.nodes.iter().enumerate() {
+            let relevant = match &node.kind {
+                Kind::Let { local, .. } => self.is_borrow_carrying_ty(self.body.local(*local).ty),
+                Kind::Assign { .. } | Kind::KeyPathSet { .. } | Kind::Ir { .. } => true,
+                Kind::Call { args, .. } | Kind::IndirectCall { args, .. } => self
+                    .body
+                    .args(*args)
+                    .iter()
+                    .any(|a| matches!(a, Arg::Place(_))),
+                _ => false,
+            };
+            if relevant {
+                dep_nodes.push(i as u32);
+            }
+        }
+        if dep_nodes.is_empty() {
+            return;
+        }
+
         for _ in 0..8 {
             let mut changed = false;
-            for i in 0..num_nodes {
-                let id = CoreId(i as u32);
-                match self.body.nodes[i].kind.clone() {
+            for &idx_u32 in &dep_nodes {
+                let i = idx_u32 as usize;
+                match &self.body.nodes[i].kind {
                     Kind::Let { local, value } => {
-                        if self.is_borrow_carrying_ty(self.body.local(local).ty) {
-                            let mut srcs = TargetSet::empty(self.n);
-                            self.expr_borrow_sources(value, &mut srcs);
-                            if let Some(&self_idx) = self.local_to_idx.get(&local) {
-                                srcs.remove(self_idx);
-                            }
-                            if self.local_deps[local.0 as usize].union_with(&srcs) {
-                                changed = true;
-                            }
+                        let (local, value) = (*local, *value);
+                        let mut srcs = TargetSet::empty(self.n);
+                        self.expr_borrow_sources(value, &mut srcs);
+                        if let Some(self_idx) = self.local_idx(local) {
+                            srcs.remove(self_idx);
+                        }
+                        if self.local_deps[local.0 as usize].union_with(&srcs) {
+                            changed = true;
                         }
                     }
                     Kind::Assign { place, value } => {
+                        let (place, value) = (*place, *value);
                         let mut srcs = TargetSet::empty(self.n);
                         self.expr_borrow_sources(value, &mut srcs);
                         if !srcs.is_empty() {
                             match place.root {
                                 Root::Local(l) => {
                                     if self.is_borrow_carrying_ty(self.body.local(l).ty) {
-                                        if let Some(&self_idx) = self.local_to_idx.get(&l) {
+                                        if let Some(self_idx) = self.local_idx(l) {
                                             srcs.remove(self_idx);
                                         }
                                         if self.local_deps[l.0 as usize].union_with(&srcs) {
@@ -465,31 +511,30 @@ impl<'a> DropPass<'a> {
                         }
                     }
                     Kind::KeyPathSet { value, .. } => {
+                        let value = *value;
                         let mut srcs = TargetSet::empty(self.n);
                         self.expr_borrow_sources(value, &mut srcs);
                         if self.pinned.union_with(&srcs) {
                             changed = true;
                         }
                     }
-                    Kind::Ir { values, .. } => {
+                    Kind::Ir { .. } => {
                         let mut srcs = TargetSet::empty(self.n);
-                        for (_, v) in values.iter() {
-                            self.expr_borrow_sources(*v, &mut srcs);
+                        if let Kind::Ir { values, .. } = &self.body.nodes[i].kind {
+                            for (_, v) in values.iter() {
+                                self.expr_borrow_sources(*v, &mut srcs);
+                            }
                         }
                         if self.pinned.union_with(&srcs) {
                             changed = true;
                         }
                     }
                     Kind::Call { args, .. } | Kind::IndirectCall { args, .. } => {
-                        let args_copy: SmallVec<[Arg; 6]> = self.body.args(args).iter().copied().collect();
+                        let args_range = *args;
                         let mut all_srcs = TargetSet::empty(self.n);
-                        let mut has_place_dst = false;
-                        for &a in &args_copy {
-                            match a {
-                                Arg::Place(p) => {
-                                    has_place_dst = true;
-                                    self.place_target_refs(p, &mut all_srcs);
-                                }
+                        for a in self.body.args(args_range) {
+                            match *a {
+                                Arg::Place(p) => self.place_target_refs(p, &mut all_srcs),
                                 Arg::Value(v) => {
                                     if self.is_borrow_carrying_ty(self.body.node(v).ty) {
                                         self.expr_borrow_sources(v, &mut all_srcs);
@@ -498,14 +543,16 @@ impl<'a> DropPass<'a> {
                                 _ => {}
                             }
                         }
-                        if has_place_dst && !all_srcs.is_empty() {
-                            for &a in &args_copy {
-                                if let Arg::Place(p) = a {
+                        if !all_srcs.is_empty() {
+                            let start = args_range.start as usize;
+                            let end = start + args_range.len as usize;
+                            for a_idx in start..end {
+                                if let Arg::Place(p) = self.body.args[a_idx] {
                                     match p.root {
                                         Root::Local(l) => {
                                             if self.is_borrow_carrying_ty(self.body.local(l).ty) {
                                                 let mut filtered = all_srcs.clone();
-                                                if let Some(&self_idx) = self.local_to_idx.get(&l) {
+                                                if let Some(self_idx) = self.local_idx(l) {
                                                     filtered.remove(self_idx);
                                                 }
                                                 if self.local_deps[l.0 as usize].union_with(&filtered) {
@@ -516,7 +563,7 @@ impl<'a> DropPass<'a> {
                                         Root::Param(_) | Root::Expr(_) => {
                                             let mut filtered = all_srcs.clone();
                                             if let Root::Param(pi) = p.root
-                                                && let Some(&self_idx) = self.param_to_idx.get(&pi)
+                                                && let Some(self_idx) = self.param_idx(pi)
                                             {
                                                 filtered.remove(self_idx);
                                             }
@@ -529,9 +576,7 @@ impl<'a> DropPass<'a> {
                             }
                         }
                     }
-                    _ => {
-                        let _ = id;
-                    }
+                    _ => {}
                 }
             }
             if !changed {
@@ -541,7 +586,9 @@ impl<'a> DropPass<'a> {
     }
 
     /// Collects all owned target uses and unconditional `MarkMoved` transfers inside subtree `id`.
-    fn collect_uses_and_moves(&self, id: CoreId, uses: &mut TargetSet, moves: &mut TargetSet) {
+    /// Sets `has_cf = true` if any nested control-flow node is encountered, allowing callers to skip
+    /// `process_nested_in_flat` entirely for flat expressions.
+    fn collect_uses_and_moves(&self, id: CoreId, uses: &mut TargetSet, moves: &mut TargetSet, has_cf: &mut bool) {
         match &self.body.node(id).kind {
             Kind::Local(l) => self.add_local_uses(*l, uses),
             Kind::Param(p) => self.add_param_uses(*p, uses),
@@ -555,22 +602,23 @@ impl<'a> DropPass<'a> {
                 self.add_target_uses(*target, uses);
             }
             Kind::IfAlive { target, body } => {
+                *has_cf = true;
                 self.add_target_uses(*target, uses);
                 let mut bm = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(*body, uses, &mut bm);
+                self.collect_uses_and_moves(*body, uses, &mut bm, has_cf);
             }
             Kind::Let { local, value } => {
                 let mut inner_uses = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(*value, &mut inner_uses, moves);
-                if let Some(&idx) = self.local_to_idx.get(local) {
+                self.collect_uses_and_moves(*value, &mut inner_uses, moves, has_cf);
+                if let Some(idx) = self.local_idx(*local) {
                     inner_uses.remove(idx);
                     moves.remove(idx);
                 }
                 uses.union_with(&inner_uses);
             }
             Kind::Assign { place, value } => {
-                self.collect_uses_and_moves(*value, uses, moves);
-                self.place_uses(*place, uses, moves);
+                self.collect_uses_and_moves(*value, uses, moves, has_cf);
+                self.place_uses(*place, uses, moves, has_cf);
                 if place.fields.is_empty() {
                     let t = match place.root {
                         Root::Local(l) => Some(DropTarget::Local(l)),
@@ -586,14 +634,15 @@ impl<'a> DropPass<'a> {
                 }
             }
             Kind::Block { stmts, value } => {
+                *has_cf = true;
                 let mut declared = TargetSet::empty(self.n);
                 for &st in self.body.items(*stmts) {
                     let mut su = TargetSet::empty(self.n);
-                    self.collect_uses_and_moves(st, &mut su, moves);
+                    self.collect_uses_and_moves(st, &mut su, moves, has_cf);
                     su.diff_with(&declared);
                     uses.union_with(&su);
                     if let Kind::Let { local, .. } = self.body.node(st).kind
-                        && let Some(&idx) = self.local_to_idx.get(&local)
+                        && let Some(idx) = self.local_idx(local)
                     {
                         declared.insert(idx);
                         moves.remove(idx);
@@ -601,54 +650,59 @@ impl<'a> DropPass<'a> {
                 }
                 if let Some(v) = value {
                     let mut vu = TargetSet::empty(self.n);
-                    self.collect_uses_and_moves(*v, &mut vu, moves);
+                    self.collect_uses_and_moves(*v, &mut vu, moves, has_cf);
                     vu.diff_with(&declared);
                     uses.union_with(&vu);
                 }
                 moves.diff_with(&declared);
             }
             Kind::If { cond, then, otherwise } => {
-                self.collect_uses_and_moves(*cond, uses, moves);
+                *has_cf = true;
+                self.collect_uses_and_moves(*cond, uses, moves, has_cf);
                 let mut tm = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(*then, uses, &mut tm);
+                self.collect_uses_and_moves(*then, uses, &mut tm, has_cf);
                 if let Some(els) = otherwise {
                     let mut em = TargetSet::empty(self.n);
-                    self.collect_uses_and_moves(*els, uses, &mut em);
+                    self.collect_uses_and_moves(*els, uses, &mut em, has_cf);
                     tm.intersect_with(&em);
                     moves.union_with(&tm);
                 }
             }
             Kind::Scope { body, .. } => {
-                self.collect_uses_and_moves(*body, uses, moves);
+                *has_cf = true;
+                self.collect_uses_and_moves(*body, uses, moves, has_cf);
             }
             Kind::While { cond, body, .. } => {
+                *has_cf = true;
                 if let Some(c) = cond {
-                    self.collect_uses_and_moves(*c, uses, moves);
+                    self.collect_uses_and_moves(*c, uses, moves, has_cf);
                 }
                 let mut body_moves = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(*body, uses, &mut body_moves);
+                self.collect_uses_and_moves(*body, uses, &mut body_moves, has_cf);
             }
             Kind::Counted { var, start, end, body, .. } => {
-                self.collect_uses_and_moves(*start, uses, moves);
-                self.collect_uses_and_moves(*end, uses, moves);
+                *has_cf = true;
+                self.collect_uses_and_moves(*start, uses, moves, has_cf);
+                self.collect_uses_and_moves(*end, uses, moves, has_cf);
                 let mut bu = TargetSet::empty(self.n);
                 let mut bm = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(*body, &mut bu, &mut bm);
-                if let Some(&idx) = self.local_to_idx.get(var) {
+                self.collect_uses_and_moves(*body, &mut bu, &mut bm, has_cf);
+                if let Some(idx) = self.local_idx(*var) {
                     bu.remove(idx);
                 }
                 uses.union_with(&bu);
             }
             Kind::Parallel(pl) => {
+                *has_cf = true;
                 for ax in pl.axes.iter() {
-                    self.collect_uses_and_moves(ax.start, uses, moves);
-                    self.collect_uses_and_moves(ax.end, uses, moves);
+                    self.collect_uses_and_moves(ax.start, uses, moves, has_cf);
+                    self.collect_uses_and_moves(ax.end, uses, moves, has_cf);
                 }
                 let mut bu = TargetSet::empty(self.n);
                 let mut bm = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(pl.body, &mut bu, &mut bm);
+                self.collect_uses_and_moves(pl.body, &mut bu, &mut bm, has_cf);
                 for &bl in pl.body_locals.iter() {
-                    if let Some(&idx) = self.local_to_idx.get(&bl) {
+                    if let Some(idx) = self.local_idx(bl) {
                         bu.remove(idx);
                     }
                 }
@@ -657,18 +711,18 @@ impl<'a> DropPass<'a> {
             Kind::Call { args, .. } | Kind::IndirectCall { args, .. } | Kind::MakeClosure { captures: args, .. } => {
                 for a in self.body.args(*args) {
                     match a {
-                        Arg::Value(v) => self.collect_uses_and_moves(*v, uses, moves),
-                        Arg::Place(p) => self.place_uses(*p, uses, moves),
+                        Arg::Value(v) => self.collect_uses_and_moves(*v, uses, moves, has_cf),
+                        Arg::Place(p) => self.place_uses(*p, uses, moves, has_cf),
                         _ => {}
                     }
                 }
             }
             Kind::DynCall { receiver, args, .. } => {
-                self.collect_uses_and_moves(*receiver, uses, moves);
+                self.collect_uses_and_moves(*receiver, uses, moves, has_cf);
                 for a in self.body.args(*args) {
                     match a {
-                        Arg::Value(v) => self.collect_uses_and_moves(*v, uses, moves),
-                        Arg::Place(p) => self.place_uses(*p, uses, moves),
+                        Arg::Value(v) => self.collect_uses_and_moves(*v, uses, moves, has_cf),
+                        Arg::Place(p) => self.place_uses(*p, uses, moves, has_cf),
                         _ => {}
                     }
                 }
@@ -679,7 +733,7 @@ impl<'a> DropPass<'a> {
             | Kind::Variant { payload: items, .. }
             | Kind::CtBuiltin { args: items, .. } => {
                 for &it in self.body.items(*items) {
-                    self.collect_uses_and_moves(it, uses, moves);
+                    self.collect_uses_and_moves(it, uses, moves, has_cf);
                 }
             }
             Kind::Union { value: e, .. }
@@ -696,72 +750,83 @@ impl<'a> DropPass<'a> {
             | Kind::IntAssume(e)
             | Kind::IntBase(e)
             | Kind::IntHolds { val: e, .. } => {
-                self.collect_uses_and_moves(*e, uses, moves);
+                self.collect_uses_and_moves(*e, uses, moves, has_cf);
             }
             Kind::ArrayIndex { base: a, index: b }
             | Kind::Compare { a, b, .. }
             | Kind::TypeCmp { lhs: a, rhs: b, .. }
             | Kind::KeyPathGet { base: a, kp: b } => {
-                self.collect_uses_and_moves(*a, uses, moves);
-                self.collect_uses_and_moves(*b, uses, moves);
+                self.collect_uses_and_moves(*a, uses, moves, has_cf);
+                self.collect_uses_and_moves(*b, uses, moves, has_cf);
             }
             Kind::KeyPathSet { place, kp, value } => {
-                self.place_uses(*place, uses, moves);
-                self.collect_uses_and_moves(*kp, uses, moves);
-                self.collect_uses_and_moves(*value, uses, moves);
+                self.place_uses(*place, uses, moves, has_cf);
+                self.collect_uses_and_moves(*kp, uses, moves, has_cf);
+                self.collect_uses_and_moves(*value, uses, moves, has_cf);
             }
             Kind::SliceFromArray { array: Some(a), .. } => {
-                self.collect_uses_and_moves(*a, uses, moves);
+                self.collect_uses_and_moves(*a, uses, moves, has_cf);
             }
             Kind::MakeDyn { source, .. } => match source {
-                DynSource::Place(p) => self.place_uses(*p, uses, moves),
-                DynSource::Value(v) => self.collect_uses_and_moves(*v, uses, moves),
+                DynSource::Place(p) => self.place_uses(*p, uses, moves, has_cf),
+                DynSource::Value(v) => self.collect_uses_and_moves(*v, uses, moves, has_cf),
             },
             Kind::Ir { values, .. } => {
                 for &(_, v) in values.iter() {
-                    self.collect_uses_and_moves(v, uses, moves);
+                    self.collect_uses_and_moves(v, uses, moves, has_cf);
                 }
             }
             Kind::Assert { cond, msg, labels, .. } => {
-                self.collect_uses_and_moves(*cond, uses, moves);
+                self.collect_uses_and_moves(*cond, uses, moves, has_cf);
                 if let Some(m) = msg {
-                    self.collect_uses_and_moves(*m, uses, moves);
+                    self.collect_uses_and_moves(*m, uses, moves, has_cf);
                 }
                 for lbl in labels.iter() {
                     if let AssertLabel::Value { val, .. } = lbl {
-                        self.collect_uses_and_moves(*val, uses, moves);
+                        self.collect_uses_and_moves(*val, uses, moves, has_cf);
                     }
                 }
             }
-            Kind::Panic { msg: Some(m) } | Kind::Return(Some(m)) | Kind::Break { value: Some(m), .. } => {
-                self.collect_uses_and_moves(*m, uses, moves);
+            Kind::Panic { msg: Some(m) } => {
+                self.collect_uses_and_moves(*m, uses, moves, has_cf);
+            }
+            Kind::Return(m) => {
+                *has_cf = true;
+                if let Some(m) = m {
+                    self.collect_uses_and_moves(*m, uses, moves, has_cf);
+                }
+            }
+            Kind::Break { value: m, .. } => {
+                *has_cf = true;
+                if let Some(m) = m {
+                    self.collect_uses_and_moves(*m, uses, moves, has_cf);
+                }
+            }
+            Kind::Continue(_) | Kind::Unreachable => {
+                *has_cf = true;
             }
             Kind::TypeInfoField { ty_expr: Some(e), .. } => {
-                self.collect_uses_and_moves(*e, uses, moves);
+                self.collect_uses_and_moves(*e, uses, moves, has_cf);
             }
             Kind::CtQuote(idx) => {
-                let splices: SmallVec<[CoreId; 4]> =
-                    self.body.ct_quotes[*idx as usize].splices.iter().map(|&(_, c, _)| c).collect();
-                for c in splices {
-                    self.collect_uses_and_moves(c, uses, moves);
+                for &(_, c, _) in &self.body.ct_quotes[*idx as usize].splices {
+                    self.collect_uses_and_moves(c, uses, moves, has_cf);
                 }
             }
             Kind::CtInterp(idx) => {
-                let args: SmallVec<[CoreId; 4]> =
-                    self.body.ct_interps[*idx as usize].args.iter().map(|&(c, _)| c).collect();
-                for c in args {
-                    self.collect_uses_and_moves(c, uses, moves);
+                for &(c, _) in &self.body.ct_interps[*idx as usize].args {
+                    self.collect_uses_and_moves(c, uses, moves, has_cf);
                 }
             }
             _ => {}
         }
     }
 
-    fn place_uses(&self, p: Place, uses: &mut TargetSet, moves: &mut TargetSet) {
+    fn place_uses(&self, p: Place, uses: &mut TargetSet, moves: &mut TargetSet, has_cf: &mut bool) {
         match p.root {
             Root::Local(l) => self.add_local_uses(l, uses),
             Root::Param(idx) => self.add_param_uses(idx, uses),
-            Root::Expr(e) => self.collect_uses_and_moves(e, uses, moves),
+            Root::Expr(e) => self.collect_uses_and_moves(e, uses, moves, has_cf),
         }
     }
 
@@ -1123,8 +1188,11 @@ impl<'a> DropPass<'a> {
                 }
                 let mut v_uses = TargetSet::empty(self.n);
                 let mut v_moves = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(v, &mut v_uses, &mut v_moves);
-                self.process_nested_in_flat(v, &v_uses);
+                let mut has_cf = false;
+                self.collect_uses_and_moves(v, &mut v_uses, &mut v_moves, &mut has_cf);
+                if has_cf {
+                    self.process_nested_in_flat(v, &v_uses);
+                }
                 let dying = v_uses.diff(&v_moves);
                 if dying.is_empty() {
                     return (id, v_uses, false);
@@ -1165,10 +1233,16 @@ impl<'a> DropPass<'a> {
                 }
                 let mut v_uses = TargetSet::empty(self.n);
                 let mut v_moves = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(v, &mut v_uses, &mut v_moves);
-                let keep = brk_live.union(&v_uses);
-                self.process_nested_in_flat(v, &keep);
-                let dying = v_uses.diff(&brk_live).diff(&v_moves);
+                let mut has_cf = false;
+                self.collect_uses_and_moves(v, &mut v_uses, &mut v_moves, &mut has_cf);
+                let mut dying = v_uses.clone();
+                dying.diff_with(&brk_live);
+                dying.diff_with(&v_moves);
+                let mut keep = brk_live;
+                keep.union_with(&v_uses);
+                if has_cf {
+                    self.process_nested_in_flat(v, &keep);
+                }
                 if dying.is_empty() {
                     return (id, keep, false);
                 }
@@ -1272,10 +1346,16 @@ impl<'a> DropPass<'a> {
                 } else {
                     let mut cu = TargetSet::empty(self.n);
                     let mut cm = TargetSet::empty(self.n);
-                    self.collect_uses_and_moves(cond, &mut cu, &mut cm);
-                    let keep = live_branches.union(&cu);
-                    self.process_nested_in_flat(cond, &keep);
-                    let dying = cu.diff(&live_branches).diff(&cm);
+                    let mut has_cf = false;
+                    self.collect_uses_and_moves(cond, &mut cu, &mut cm, &mut has_cf);
+                    let mut dying = cu.clone();
+                    dying.diff_with(&live_branches);
+                    dying.diff_with(&cm);
+                    let mut keep = live_branches;
+                    keep.union_with(&cu);
+                    if has_cf {
+                        self.process_nested_in_flat(cond, &keep);
+                    }
                     (cond, keep, dying)
                 };
 
@@ -1315,10 +1395,12 @@ impl<'a> DropPass<'a> {
             Kind::While { id: loop_id, cond, body, exits } => {
                 let mut loop_uses = TargetSet::empty(self.n);
                 let mut dummy_moves = TargetSet::empty(self.n);
+                let mut cond_cf = false;
                 if let Some(c) = cond {
-                    self.collect_uses_and_moves(c, &mut loop_uses, &mut dummy_moves);
+                    self.collect_uses_and_moves(c, &mut loop_uses, &mut dummy_moves, &mut cond_cf);
                 }
-                self.collect_uses_and_moves(body, &mut loop_uses, &mut dummy_moves);
+                let mut body_cf = false;
+                self.collect_uses_and_moves(body, &mut loop_uses, &mut dummy_moves, &mut body_cf);
 
                 let dying_after_loop = loop_uses.diff(live_after);
                 let header_live = live_after.union(&loop_uses);
@@ -1331,7 +1413,9 @@ impl<'a> DropPass<'a> {
                     if self.is_control_flow(c) {
                         self.process_node(c, &header_live, false).0
                     } else {
-                        self.process_nested_in_flat(c, &header_live);
+                        if cond_cf {
+                            self.process_nested_in_flat(c, &header_live);
+                        }
                         c
                     }
                 });
@@ -1354,19 +1438,24 @@ impl<'a> DropPass<'a> {
             Kind::Counted { id: loop_id, var, start, end, step, inclusive, body, exits } => {
                 let mut loop_uses = TargetSet::empty(self.n);
                 let mut dummy_moves = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(body, &mut loop_uses, &mut dummy_moves);
-                if let Some(&idx) = self.local_to_idx.get(&var) {
+                let mut body_cf = false;
+                self.collect_uses_and_moves(body, &mut loop_uses, &mut dummy_moves, &mut body_cf);
+                if let Some(idx) = self.local_idx(var) {
                     loop_uses.remove(idx);
                 }
 
                 let mut bound_uses = TargetSet::empty(self.n);
                 let mut bound_moves = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(start, &mut bound_uses, &mut bound_moves);
-                self.collect_uses_and_moves(end, &mut bound_uses, &mut bound_moves);
+                let mut start_cf = false;
+                let mut end_cf = false;
+                self.collect_uses_and_moves(start, &mut bound_uses, &mut bound_moves, &mut start_cf);
+                self.collect_uses_and_moves(end, &mut bound_uses, &mut bound_moves, &mut end_cf);
 
                 let dying_after_loop = loop_uses.diff(live_after);
                 let header_live = live_after.union(&loop_uses);
-                let dying_after_bounds = bound_uses.diff(&header_live).diff(&bound_moves);
+                let mut dying_after_bounds = bound_uses.clone();
+                dying_after_bounds.diff_with(&header_live);
+                dying_after_bounds.diff_with(&bound_moves);
 
                 let prev = self
                     .exits
@@ -1379,8 +1468,8 @@ impl<'a> DropPass<'a> {
                 }
 
                 let keep_bounds = header_live.union(&bound_uses);
-                let start2 = self.process_subexpr(start, &keep_bounds);
-                let end2 = self.process_subexpr(end, &keep_bounds);
+                let start2 = if start_cf { self.process_subexpr(start, &keep_bounds) } else { start };
+                let end2 = if end_cf { self.process_subexpr(end, &keep_bounds) } else { end };
 
                 if dying_after_bounds.is_empty() {
                     self.body.nodes[id.0 as usize].kind = Kind::Counted {
@@ -1435,9 +1524,10 @@ impl<'a> DropPass<'a> {
             Kind::Parallel(mut pl) => {
                 let mut loop_uses = TargetSet::empty(self.n);
                 let mut dummy_moves = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(pl.body, &mut loop_uses, &mut dummy_moves);
+                let mut dummy_cf = false;
+                self.collect_uses_and_moves(pl.body, &mut loop_uses, &mut dummy_moves, &mut dummy_cf);
                 for &bl in pl.body_locals.iter() {
-                    if let Some(&idx) = self.local_to_idx.get(&bl) {
+                    if let Some(idx) = self.local_idx(bl) {
                         loop_uses.remove(idx);
                     }
                 }
@@ -1454,12 +1544,14 @@ impl<'a> DropPass<'a> {
 
                 // Any address-escaped target declared in this block stays pinned until block exit.
                 let mut pinned_here = TargetSet::empty(self.n);
-                for &st in &orig_stmts {
-                    if let Kind::Let { local, .. } = self.body.node(st).kind
-                        && let Some(&idx) = self.local_to_idx.get(&local)
-                        && self.pinned.contains(idx)
-                    {
-                        pinned_here.insert(idx);
+                if !self.pinned.is_empty() {
+                    for &st in &orig_stmts {
+                        if let Kind::Let { local, .. } = self.body.node(st).kind
+                            && let Some(idx) = self.local_idx(local)
+                            && self.pinned.contains(idx)
+                        {
+                            pinned_here.insert(idx);
+                        }
                     }
                 }
                 let pinned_dying = pinned_here.diff(live_after);
@@ -1476,26 +1568,31 @@ impl<'a> DropPass<'a> {
                     } else {
                         let mut vu = TargetSet::empty(self.n);
                         let mut vm = TargetSet::empty(self.n);
-                        self.collect_uses_and_moves(v, &mut vu, &mut vm);
-                        let keep = live.union(&vu);
-                        self.process_nested_in_flat(v, &keep);
-                        let dying_v = vu.diff(&live).diff(&vm);
+                        let mut has_cf = false;
+                        self.collect_uses_and_moves(v, &mut vu, &mut vm, &mut has_cf);
+                        let mut dying_v = vu.clone();
+                        dying_v.diff_with(&live);
+                        dying_v.diff_with(&vm);
+                        live.union_with(&vu);
+                        if has_cf {
+                            self.process_nested_in_flat(v, &live);
+                        }
                         if !dying_v.is_empty() || !pinned_dying.is_empty() {
                             let unit = self.unit();
                             let vty = self.body.node(v).ty;
                             let tmp = self.hidden_temp(at, vty);
                             trailing_after.push(self.push_node(Kind::Let { local: tmp, value: v }, unit, at));
-                            let all_end = dying_v.union(&pinned_dying);
-                            self.emit_drops(&all_end, at, &mut trailing_after);
+                            dying_v.union_with(&pinned_dying);
+                            self.emit_drops(&dying_v, at, &mut trailing_after);
                             new_value = Some(self.push_node(Kind::Local(tmp), vty, at));
                         }
-                        live = keep;
                     }
                 } else if !pinned_dying.is_empty() {
                     self.emit_drops(&pinned_dying, at, &mut trailing_after);
                 }
 
                 // Walk statements backwards, building `rev_stmts` in reverse order.
+                let mut stmts_changed = !trailing_after.is_empty();
                 let mut rev_stmts: Vec<CoreId> = Vec::with_capacity(orig_stmts.len() + trailing_after.len() + 4);
                 for &st in trailing_after.iter().rev() {
                     rev_stmts.push(st);
@@ -1504,11 +1601,10 @@ impl<'a> DropPass<'a> {
                 let mut block_unreach = if value.is_some() { false } else { after_unreach };
                 for &s in orig_stmts.iter().rev() {
                     let s_at = self.body.node(s).at;
-                    let s_kind = self.body.node(s).kind.clone();
-                    match s_kind {
+                    match self.body.node(s).kind {
                         Kind::Let { local, value: rhs } => {
                             let mut dying = TargetSet::empty(self.n);
-                            if let Some(&idx) = self.local_to_idx.get(&local) {
+                            if let Some(idx) = self.local_idx(local) {
                                 if !live.contains(idx) {
                                     dying.insert(idx);
                                 }
@@ -1520,10 +1616,13 @@ impl<'a> DropPass<'a> {
                                 if rhs2 != rhs {
                                     self.body.nodes[s.0 as usize].kind = Kind::Let { local, value: rhs2 };
                                 }
-                                let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
-                                self.emit_drops(&dying, s_at, &mut drops);
-                                for &d in drops.iter().rev() {
-                                    rev_stmts.push(d);
+                                if !dying.is_empty() {
+                                    stmts_changed = true;
+                                    let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
+                                    self.emit_drops(&dying, s_at, &mut drops);
+                                    for &d in drops.iter().rev() {
+                                        rev_stmts.push(d);
+                                    }
                                 }
                                 rev_stmts.push(s);
                                 live = rhs_live;
@@ -1531,18 +1630,25 @@ impl<'a> DropPass<'a> {
                             } else {
                                 let mut ru = TargetSet::empty(self.n);
                                 let mut rm = TargetSet::empty(self.n);
-                                self.collect_uses_and_moves(rhs, &mut ru, &mut rm);
-                                let keep = live.union(&ru);
-                                self.process_nested_in_flat(rhs, &keep);
-                                let rhs_dying = ru.diff(&live).diff(&rm);
+                                let mut has_cf = false;
+                                self.collect_uses_and_moves(rhs, &mut ru, &mut rm, &mut has_cf);
+                                let mut rhs_dying = ru.clone();
+                                rhs_dying.diff_with(&live);
+                                rhs_dying.diff_with(&rm);
                                 dying.union_with(&rhs_dying);
-                                let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
-                                self.emit_drops(&dying, s_at, &mut drops);
-                                for &d in drops.iter().rev() {
-                                    rev_stmts.push(d);
+                                live.union_with(&ru);
+                                if has_cf {
+                                    self.process_nested_in_flat(rhs, &live);
+                                }
+                                if !dying.is_empty() {
+                                    stmts_changed = true;
+                                    let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
+                                    self.emit_drops(&dying, s_at, &mut drops);
+                                    for &d in drops.iter().rev() {
+                                        rev_stmts.push(d);
+                                    }
                                 }
                                 rev_stmts.push(s);
-                                live = keep;
                             }
                         }
 
@@ -1555,6 +1661,7 @@ impl<'a> DropPass<'a> {
                             let owned_idx = target_opt.and_then(|t| self.target_idx(t));
 
                             if let (Some(target), Some(idx)) = (target_opt, owned_idx) {
+                                stmts_changed = true;
                                 // Whole-target reassignment:
                                 // 1. If the newly assigned value is never used after, drop `target` right after.
                                 // 2. Evaluate `rhs` into a hidden temp FIRST (so `x = f(x.id)` reads old `x`),
@@ -1576,10 +1683,16 @@ impl<'a> DropPass<'a> {
                                 } else {
                                     let mut ru = TargetSet::empty(self.n);
                                     let mut rm = TargetSet::empty(self.n);
-                                    self.collect_uses_and_moves(rhs, &mut ru, &mut rm);
-                                    let keep = after_rhs_live.union(&ru);
-                                    self.process_nested_in_flat(rhs, &keep);
-                                    let dying = ru.diff(&after_rhs_live).diff(&rm);
+                                    let mut has_cf = false;
+                                    self.collect_uses_and_moves(rhs, &mut ru, &mut rm, &mut has_cf);
+                                    let mut dying = ru.clone();
+                                    dying.diff_with(&after_rhs_live);
+                                    dying.diff_with(&rm);
+                                    let mut keep = after_rhs_live;
+                                    keep.union_with(&ru);
+                                    if has_cf {
+                                        self.process_nested_in_flat(rhs, &keep);
+                                    }
                                     (rhs, keep, dying)
                                 };
 
@@ -1602,22 +1715,32 @@ impl<'a> DropPass<'a> {
                                 // Non-droppable whole assignment: process like a flat statement.
                                 let mut su = TargetSet::empty(self.n);
                                 let mut sm = TargetSet::empty(self.n);
-                                self.collect_uses_and_moves(s, &mut su, &mut sm);
-                                let keep = live.union(&su);
-                                self.process_nested_in_flat(s, &keep);
-                                let dying = su.diff(&live).diff(&sm);
-                                let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
-                                self.emit_drops(&dying, s_at, &mut drops);
-                                for &d in drops.iter().rev() {
-                                    rev_stmts.push(d);
+                                let mut has_cf = false;
+                                self.collect_uses_and_moves(s, &mut su, &mut sm, &mut has_cf);
+                                let mut dying = su.clone();
+                                dying.diff_with(&live);
+                                dying.diff_with(&sm);
+                                live.union_with(&su);
+                                if has_cf {
+                                    self.process_nested_in_flat(s, &live);
+                                }
+                                if !dying.is_empty() {
+                                    stmts_changed = true;
+                                    let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
+                                    self.emit_drops(&dying, s_at, &mut drops);
+                                    for &d in drops.iter().rev() {
+                                        rev_stmts.push(d);
+                                    }
                                 }
                                 rev_stmts.push(s);
-                                live = keep;
                             }
                         }
 
                         _ if self.is_control_flow(s) => {
                             let (s2, s_live, s_unreach) = self.process_node(s, &live, block_unreach);
+                            if s2 != s {
+                                stmts_changed = true;
+                            }
                             rev_stmts.push(s2);
                             live = s_live;
                             block_unreach = s_unreach;
@@ -1626,27 +1749,40 @@ impl<'a> DropPass<'a> {
                         _ => {
                             let mut su = TargetSet::empty(self.n);
                             let mut sm = TargetSet::empty(self.n);
-                            self.collect_uses_and_moves(s, &mut su, &mut sm);
-                            let keep = live.union(&su);
-                            self.process_nested_in_flat(s, &keep);
-                            let dying = su.diff(&live).diff(&sm);
-                            let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
-                            self.emit_drops(&dying, s_at, &mut drops);
-                            for &d in drops.iter().rev() {
-                                rev_stmts.push(d);
+                            let mut has_cf = false;
+                            self.collect_uses_and_moves(s, &mut su, &mut sm, &mut has_cf);
+                            let mut dying = su.clone();
+                            dying.diff_with(&live);
+                            dying.diff_with(&sm);
+                            live.union_with(&su);
+                            if has_cf {
+                                self.process_nested_in_flat(s, &live);
+                            }
+                            if !dying.is_empty() {
+                                stmts_changed = true;
+                                let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
+                                self.emit_drops(&dying, s_at, &mut drops);
+                                for &d in drops.iter().rev() {
+                                    rev_stmts.push(d);
+                                }
                             }
                             rev_stmts.push(s);
-                            live = keep;
                         }
                     }
                 }
 
-                rev_stmts.reverse();
-                let new_range = self.push_items(&rev_stmts);
-                self.body.nodes[id.0 as usize].kind = Kind::Block {
-                    stmts: new_range,
-                    value: new_value,
-                };
+                if stmts_changed || new_value != value {
+                    let new_range = if stmts_changed {
+                        rev_stmts.reverse();
+                        self.push_items(&rev_stmts)
+                    } else {
+                        stmt_range
+                    };
+                    self.body.nodes[id.0 as usize].kind = Kind::Block {
+                        stmts: new_range,
+                        value: new_value,
+                    };
+                }
                 (id, live, block_unreach)
             }
 
@@ -1654,10 +1790,15 @@ impl<'a> DropPass<'a> {
                 // Flat expression at top of a region (e.g. single-expression `if` arm).
                 let mut eu = TargetSet::empty(self.n);
                 let mut em = TargetSet::empty(self.n);
-                self.collect_uses_and_moves(id, &mut eu, &mut em);
+                let mut has_cf = false;
+                self.collect_uses_and_moves(id, &mut eu, &mut em, &mut has_cf);
+                let mut dying = eu.clone();
+                dying.diff_with(live_after);
+                dying.diff_with(&em);
                 let keep = live_after.union(&eu);
-                self.process_nested_in_flat(id, &keep);
-                let dying = eu.diff(live_after).diff(&em);
+                if has_cf {
+                    self.process_nested_in_flat(id, &keep);
+                }
                 let out = self.append_drops(id, &dying, at);
                 (out, keep, false)
             }

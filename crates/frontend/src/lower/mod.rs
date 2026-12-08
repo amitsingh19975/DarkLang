@@ -265,10 +265,10 @@ impl LowerSession {
                     }
                 }
                 let name = lw.names[&inst].clone();
-                if (!inst.binders.is_empty() || !inst.ext.is_empty())
+                if s.has_any_explicit_drop.load(std::sync::atomic::Ordering::Relaxed)
+                    && (!inst.binders.is_empty() || !inst.ext.is_empty())
                     && s.well_known.mem_forget != Some(inst.f)
                 {
-                    let sizer = crate::types::layout::Sizer::new(s, stages);
                     let has_linear = inst
                         .binders
                         .iter()
@@ -278,7 +278,7 @@ impl LowerSession {
                             CtValue::Type(t) => Some(*t),
                             _ => None,
                         }))
-                        .any(|ty| sizer.explicit_drop_info(ty).ok().flatten().is_some());
+                        .any(|ty| crate::types::layout::has_explicit_drop_ty(s, stages, ty).unwrap_or(false));
                     if has_linear {
                         let ext_owner = s.entities.get(inst.f).owner;
                         let sub = crate::check::modes::LinearSubst {
@@ -295,9 +295,16 @@ impl LowerSession {
                         match crate::check::modes::check_linear_instance(s, stages, inst.f, &sub, None, &mut visited) {
                             Ok(errs) if !errs.is_empty() => {
                                 let e = &errs[0];
+                                let who = e
+                                    .target
+                                    .as_deref()
+                                    .map(|t| format!("`{t}` "))
+                                    .unwrap_or_default();
                                 return Err(LowerStop::Fail(format!(
-                                    "{} (in generic instantiation `{name}`): {}",
-                                    e.message, e.help
+                                    "linear value {who}of type `{}` {} without being explicitly consumed (in generic instantiation `{name}`): {}",
+                                    e.ty_str,
+                                    e.reason,
+                                    e.help.to_plain_string()
                                 )));
                             }
                             Ok(_) => {}
@@ -1118,6 +1125,7 @@ impl Lowerer {
             drop_flags: FastMap::default(),
             param_drop_slots: FastMap::default(),
             iter_arg_locals: smallvec::SmallVec::new(),
+            has_mem_slots: false,
             loops: FastMap::default(),
             single_block: false,
             top: true,
@@ -1458,6 +1466,7 @@ impl Lowerer {
                 drop_flags: FastMap::default(),
                 param_drop_slots: FastMap::default(),
                 iter_arg_locals: smallvec::SmallVec::new(),
+                has_mem_slots: false,
                 loops: FastMap::default(),
                 single_block: false,
                 top: true,
@@ -1724,6 +1733,8 @@ pub(super) struct FnCx<'a> {
     pub(super) param_drop_slots: FastMap<u16, Value>,
     /// Outer `Slot::Mem` accumulators temporarily promoted to `scf.for` `iter_args` SSA values.
     pub(super) iter_arg_locals: smallvec::SmallVec<[crate::desugar::core::LocalId; 4]>,
+    /// True iff `self.slots` contains at least one `Slot::Mem` (O(1) bypass for `collect_scf_iter_args`).
+    pub(super) has_mem_slots: bool,
     /// The `cf` loops' targets, for their `break`s and `continue`s.
     pub(super) loops: FastMap<crate::desugar::core::LoopId, control::Targets>,
     /// Building in a region that must stay one block (a structured loop's body): an `if` goes in `scf.execute_region`.

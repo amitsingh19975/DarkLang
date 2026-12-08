@@ -1921,7 +1921,6 @@ extend Entity: Identified {
 readId :: fn(e: Dyn(Identified)) -> i64 = e.id + e.tag()
 
 // 4. Custom user-defined inline container using KeyPath `Witness.method(\\.add)` (ZERO strings, no vtable!)
-@copy
 FastCounter :: struct {
     data: Ptr(u8),
     addFn: fn(Ptr(u8), i64) -> (),
@@ -1953,7 +1952,6 @@ useFast :: fn(fc: inout FastCounter, n: i64) -> i64 {
 }
 
 // 5. Custom user-defined `DynDispatch` container with reversed field layout + `vtable.size()` / `vtable.align()`
-@copy
 CustomDyn :: struct($Tr: type) {
     vt: Ptr(VTable(Tr)),
     ptr: Ptr(u8),
@@ -1981,7 +1979,6 @@ measureCustom :: fn(s: CustomDyn(Shape)) -> i64 {
 }
 
 // 6. Custom `FromDyn` capturing compile-time `w.fieldOffset(\\.id)`
-@copy
 IdProbe :: struct {
     idOffset: usize,
 }
@@ -1996,7 +1993,6 @@ extend IdProbe: FromDyn(Identified) {
 probeIdOffset :: fn(p: IdProbe) -> usize = p.idOffset
 
 // 7. Custom `FromDynOwned` taking ownership of `value: move $T`
-@copy
 OwnedShapeMeta :: struct {
     vt: Ptr(VTable(Shape)),
     size: usize,
@@ -2080,7 +2076,6 @@ Shape :: trait { area :: fn(self) -> i64 }
 Rect :: struct { w: i64, h: i64 }
 extend Rect: Shape { area :: fn(self) -> i64 = self.w * self.h }
 
-@copy
 CustomDyn :: struct($Tr: type) {
     vt: Ptr(VTable(Tr)),
     ptr: Ptr(u8),
@@ -2283,9 +2278,8 @@ use core.fmt.{ Writer }
 use core.dyn.{ Dyn }
 
 @repr(transparent)
-RelPtr :: struct($T: type) {
+RelPtr :: struct($T: type): ~Move {
     @private(file) off: i32,
-    @private(file) _pin: Pinned = .{},
 }
 extend RelPtr($T) {
     @unsafe fromOffset :: fn(off: i32) -> Self = .{ off = off }
@@ -2315,10 +2309,9 @@ extend RelPtr(i32): Addr {
     val :: fn(self) -> i64 = self.offset().to(i64)
 }
 
-// 8-byte intrusive vtable struct (<= 16 bytes!) that embeds `Pinned` — guaranteed pass-by-pointer!
-MiniWriter :: struct {
+// 8-byte intrusive vtable struct (<= 16 bytes!) marked `: ~Move` — guaranteed pass-by-pointer!
+MiniWriter :: struct: ~Move {
     writeFn: fn(self: inout MiniWriter, delta: i64) -> i64,
-    @private _pin: Pinned = .{},
 }
 
 extend MiniWriter {
@@ -2388,9 +2381,7 @@ main :: fn() -> i64 {
 ";
     // Verify lowered DIL IR: `calleeRelRead(r: in RelPtr(i32))` takes `!llvm.ptr`, NOT `i32`!
     let (built, _, fe) = lowered_in(src).unwrap();
-    let pinned_ent = fe.session.well_known.pinned.expect("core.base.Pinned bound");
-    let sizer = dark_lang_frontend::types::layout::Sizer::eager(&fe.session, fe.sched.stages());
-    assert_eq!(sizer.entity(pinned_ent).unwrap().size, 0, "Pinned must be 0 bytes");
+    assert!(fe.session.well_known.move_trait.is_some(), "core.marker.Move trait bound");
     let ir_text = built.text();
     assert!(
         ir_text.contains("calleeRelRead")
@@ -5683,11 +5674,9 @@ use core.slice.{ Slice }
 use core.str.{ str }
 use core.char.{ char }
 
-@copy
 @repr(c)
 TightPair :: struct { a: u32, b: u32 }
 
-@copy
 @repr(c)
 PaddedPair :: struct { a: u8, b: u64 }
 
@@ -5810,7 +5799,6 @@ main :: fn() -> i64 {
 
     let bad_tobytes = r#"
 mem :: use core.mem
-@copy
 @repr(c)
 Padded :: struct { a: u8, b: u64 }
 main :: fn() -> i64 {
@@ -5834,9 +5822,8 @@ PackedPair :: struct { a: u8, b: u8, c: u16 }
 @repr(transparent)
 TransparentU64 :: struct { v: u64 }
 
-PinnedThing :: struct {
+PinnedThing :: struct: ~Move {
     x: i32,
-    _pin: Pinned = .{},
 }
 
 Color :: enum { red, green, blue }
@@ -5958,7 +5945,6 @@ use std.any.{ Any }
 use std.context.{ Context }
 use std.vec.{ Vec }
 
-@copy
 @repr(c)
 Point :: struct {
     x: i64,
@@ -5997,7 +5983,6 @@ extend Point: Greet {
 }
 
 // Custom Debug leaf + Writer sink for testing `core.fmt.debugFields` end-to-end
-@copy
 Flag :: struct { on: bool }
 extend Flag {
     debug :: fn(self, w: inout Dyn(Writer), f: Format) {
@@ -6188,7 +6173,6 @@ main :: fn() -> i64 {
 #[test]
 fn deref_traits_smart_pointers_unsafe_deref_deref_move_and_coercions() {
     let src = r#"
-@copy
 Point :: struct {
     x: i32,
     y: i32,
@@ -6260,7 +6244,6 @@ extend RoWrap($T): Deref {
 }
 
 // 5. Custom unsafe raw pointer: ONE `@unsafe deref` with `in self` handle projecting `$m T where m != .move`!
-@copy
 RawHandle :: struct($T: type) {
     @private(file)
     ptr: Ptr(T),
@@ -6519,7 +6502,7 @@ bad :: fn(p: Ptr(i32)) -> i32 = unsafe { takeI32(p) }
     // 6. Read-only `Deref` rejects `.* =`, `.x =`, `inout self` method, `&r` -> `inout Target`, and `some Deref(.inout)`.
     let rep = check_err(
         r#"
-@copy Point :: struct { x: i32 }
+Point :: struct { x: i32 }
 extend Point { bump :: fn(inout self) { self.x = self.x + 1 } }
 Ro :: struct($T: type) { v: T }
 extend Ro($T): Deref { deref :: fn(in self) -> in T = self.v }
@@ -6544,7 +6527,7 @@ bad :: fn() {
     // 7. `in MyBox(Point)` (read-only handle where `deref` takes `$m self`) rejects mutations.
     let rep = check_err(
         r#"
-@copy Point :: struct { x: i32 }
+Point :: struct { x: i32 }
 MyBox :: struct($T: type) { v: T }
 extend MyBox($T): Deref { deref :: fn($m self) -> m T = self.v }
 bad :: fn(b: in MyBox(Point)) {
@@ -6557,7 +6540,7 @@ bad :: fn(b: in MyBox(Point)) {
     // 8. `move r.*` on read-only or `where m != .move` `Guard` is rejected, and use-after-move on `Deref(.move)` is rejected.
     let rep = check_err(
         r#"
-Tok :: struct { id: i32 }
+Tok :: struct: ~Copy { id: i32 }
 Guard :: struct($T: type) { v: T }
 extend Guard($T): Deref { deref :: fn($m self) -> m T where m != .move = self.v }
 MyBox :: struct($T: type) { v: T }
@@ -6721,7 +6704,7 @@ fn mode_overloaded_trait_methods_end_to_end() {
     let src = r#"
 use core.iter.{ Iterable, Shaped }
 
-@copy Cell :: struct { val: i64 }
+Cell :: struct { val: i64 }
 extend Cell {
     bump :: fn(inout self) { self.val += 1 }
 }
@@ -6927,7 +6910,7 @@ use core.iter.{ Iterable }
 use std.allocator.{ Align, Allocator, HeapAllocator }
 use std.context.{ Context }
 
-@copy Point :: struct { x: i64, y: i64 }
+Point :: struct { x: i64, y: i64 }
 extend Point {
     sum :: fn(in self) -> i64 = self.x + self.y
     shift :: fn(inout self, dx: i64, dy: i64) {

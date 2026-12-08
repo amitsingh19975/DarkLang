@@ -532,8 +532,18 @@ impl<'a> FnCx<'a> {
     /// (at straight-line level or inside `Kind::If`, never inside nested loops/`Scope`/drops) so they
     /// can be promoted safely to `scf.for` `iter_args`.
     fn collect_scf_iter_args(&self, body: CoreId) -> SmallVec<[LocalId; 4]> {
+        if !self.has_mem_slots {
+            return SmallVec::new();
+        }
         let mut candidates: SmallVec<[LocalId; 4]> = SmallVec::new();
         let mut forbidden: SmallVec<[LocalId; 8]> = SmallVec::new();
+
+        #[inline]
+        fn forbid_if_mem(fx: &FnCx<'_>, l: LocalId, forbidden: &mut SmallVec<[LocalId; 8]>) {
+            if matches!(fx.slots[l.0 as usize], Slot::Mem(_)) && !forbidden.contains(&l) {
+                forbidden.push(l);
+            }
+        }
 
         fn scan(
             fx: &FnCx<'_>,
@@ -545,21 +555,20 @@ impl<'a> FnCx<'a> {
             let core = fx.core;
             match &core.node(id).kind {
                 Kind::Let { local, value } => {
-                    if !forbidden.contains(local) {
-                        forbidden.push(*local);
-                    }
+                    forbid_if_mem(fx, *local, forbidden);
                     scan(fx, *value, in_nested_cf, candidates, forbidden);
                 }
                 Kind::Assign { place, value } => {
                     scan(fx, *value, in_nested_cf, candidates, forbidden);
                     if let Root::Local(l) = place.root {
-                        if in_nested_cf || !place.fields.is_empty() || !matches!(fx.slots[l.0 as usize], Slot::Mem(_))
-                        {
-                            if !forbidden.contains(&l) {
-                                forbidden.push(l);
+                        if matches!(fx.slots[l.0 as usize], Slot::Mem(_)) {
+                            if in_nested_cf || !place.fields.is_empty() {
+                                if !forbidden.contains(&l) {
+                                    forbidden.push(l);
+                                }
+                            } else if !candidates.contains(&l) {
+                                candidates.push(l);
                             }
-                        } else if !candidates.contains(&l) {
-                            candidates.push(l);
                         }
                     } else if let Root::Expr(e) = place.root {
                         scan(fx, e, in_nested_cf, candidates, forbidden);
@@ -567,15 +576,11 @@ impl<'a> FnCx<'a> {
                 }
                 Kind::Drop { target: crate::desugar::core::DropTarget::Local(l), .. }
                 | Kind::MarkMoved(crate::desugar::core::DropTarget::Local(l)) => {
-                    if !forbidden.contains(l) {
-                        forbidden.push(*l);
-                    }
+                    forbid_if_mem(fx, *l, forbidden);
                 }
                 Kind::IfAlive { target, body } => {
-                    if let crate::desugar::core::DropTarget::Local(l) = target
-                        && !forbidden.contains(l)
-                    {
-                        forbidden.push(*l);
+                    if let crate::desugar::core::DropTarget::Local(l) = target {
+                        forbid_if_mem(fx, *l, forbidden);
                     }
                     scan(fx, *body, true, candidates, forbidden);
                 }

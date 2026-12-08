@@ -2779,7 +2779,7 @@ impl<'a> Checker<'a> {
         }
         let mut names = Vec::new();
         let mut total = 0usize;
-        for field in tree.nodes(rec).skip(2) {
+        for field in tree.nodes(rec).skip(3) {
             if !matches!(tree.kind(field), K::Field | K::UsingField) {
                 continue;
             }
