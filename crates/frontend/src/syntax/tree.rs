@@ -156,6 +156,8 @@ node_kinds! {
     Insert,
     /// `#code { statements }`: a quote, the code as a value (`Code`)
     Quote,
+    /// `#tokens { ... }`: a balanced token-stream quote (`TokenStream`), with direct `Insert` children for `#insert(e)` splices.
+    TokenQuote,
     /// `return`, `return v`: (value | None).
     Return,
     /// `break`, `break@l v`: (label | None, value | None).

@@ -560,6 +560,95 @@ impl<'a> FnCx<'a> {
                     .build();
                 Ok(res.iter().next().copied())
             }
+            Kind::CtTokens(tidx) => {
+                if !lw.reuse {
+                    return Err(self.not_yet(at, "a `#tokens { ... }` quote at runtime"));
+                }
+                let q = &self.core.ct_token_quotes[*tidx as usize];
+                let q_file = q.file;
+                let q_node = q.node;
+                let ret_ty = self.ir(lw, at, ty)?;
+                if q.splices.is_empty() {
+                    let tmpl = crate::comptime::token_stream::get_or_build_token_quote_template(
+                        self.s,
+                        q_file,
+                        q_node,
+                    );
+                    let handle = match tmpl.as_ref() {
+                        crate::comptime::token_stream::TokenQuoteTemplate::Static { stream, handle } => {
+                            *handle.get_or_init(|| {
+                                if stream.is_empty()
+                                    && matches!(stream.span, crate::comptime::value::CtTokenSpan::Synthetic)
+                                {
+                                    self.s.vm.handles().empty_token_stream()
+                                } else {
+                                    self.s
+                                        .vm
+                                        .handles()
+                                        .intern(CtValue::TokenStream(Box::new(stream.clone())))
+                                }
+                            })
+                        }
+                        crate::comptime::token_stream::TokenQuoteTemplate::Dynamic { .. } => {
+                            self.s.vm.handles().empty_token_stream()
+                        }
+                    };
+                    return Ok(ret_ty.map(|t| b.const_int(t, i128::from(handle))));
+                }
+                let splice_items: SmallVec<[(CoreId, TypeId); 4]> = q.splices.iter().copied().collect();
+                let mut arg_vals: SmallVec<[Value; 4]> = SmallVec::with_capacity(splice_items.len());
+                let mut arg_tys: SmallVec<[Ty; 4]> = SmallVec::with_capacity(splice_items.len());
+                let mut splice_specs: Vec<(TypeId, bool)> = Vec::with_capacity(splice_items.len());
+                let mut spec_hash: u64 = 0xcbf2_9ce4_8422_2325;
+                for (expr_core, raw_ty) in splice_items {
+                    let cty = self.concrete(raw_ty);
+                    let Some(ir_t) = self.ir(lw, self.core.node(expr_core).at, cty)? else {
+                        return Err(self.not_yet(at, "token quote splice has no IR type"));
+                    };
+                    let by_ptr = self.type_pass_by_ptr(cty);
+                    let (val, sig_ty) = if by_ptr {
+                        if self.can_expr_ptr(expr_core) {
+                            (self.expr_ptr(lw, b, source, expr_core)?, b.ptr())
+                        } else {
+                            let v = self
+                                .lower(lw, b, source, expr_core)?
+                                .ok_or_else(|| self.not_yet(at, "token quote splice produced no value"))?;
+                            let slot = self.alloc_local_ptr(b, ir_t)?;
+                            b.op("llvm.store").operand(v).operand(slot).build();
+                            (slot, b.ptr())
+                        }
+                    } else {
+                        let v = self
+                            .lower(lw, b, source, expr_core)?
+                            .ok_or_else(|| self.not_yet(at, "token quote splice produced no value"))?;
+                        (v, ir_t)
+                    };
+                    spec_hash = (spec_hash ^ (cty.index() as u64)).wrapping_mul(0x1000_0000_01b3);
+                    spec_hash = (spec_hash ^ u64::from(by_ptr)).wrapping_mul(0x1000_0000_01b3);
+                    arg_vals.push(val);
+                    arg_tys.push(sig_ty);
+                    splice_specs.push((cty, by_ptr));
+                }
+                let sym = format!("__ct_tokens${}${}${:x}", q_file.index(), q_node.index(), spec_hash);
+                crate::comptime::host::ensure_token_quote_host_registered(
+                    self.s,
+                    &sym,
+                    q_file,
+                    q_node,
+                    splice_specs.into_boxed_slice(),
+                );
+                if lw.ct_host_decls.insert(std::borrow::Cow::Owned(sym.clone())) {
+                    lw.pending_ct_hosts.push((std::borrow::Cow::Owned(sym.clone()), arg_tys, ret_ty));
+                }
+                let rets: SmallVec<[Ty; 1]> = ret_ty.into_iter().collect();
+                let res = b
+                    .op("func.call")
+                    .attr("callee", Attr::sym(&sym))
+                    .operands(&arg_vals)
+                    .results(&rets)
+                    .build();
+                Ok(res.iter().next().copied())
+            }
             Kind::CtInterp(iidx) => {
                 if !lw.reuse {
                     return Err(self.not_yet(at, "an interpolated string at runtime"));

@@ -458,7 +458,7 @@ impl<'a> Desugarer<'a> {
                         k -= 1;
                         let cur = NodeId::new(k as i32);
                         match t.kind(cur) {
-                            K::Quote => k = crate::check::first(t, cur).index(),
+                            K::Quote | K::TokenQuote => k = crate::check::first(t, cur).index(),
                             K::Insert => {
                                 insert_nodes.push(cur);
                                 k = crate::check::first(t, cur).index();
@@ -481,6 +481,25 @@ impl<'a> Desugarer<'a> {
                     splices: splices.into_boxed_slice(),
                 });
                 Ok(self.node(Kind::CtQuote(idx), ty, n))
+            }
+            K::TokenQuote => {
+                let ty = self.ty(n)?;
+                let mut splices: Vec<(CoreId, TypeId)> = Vec::new();
+                for ins in t.nodes(n).collect::<SmallVec<[NodeId; 4]>>() {
+                    if t.kind(ins) == K::Insert {
+                        let expr_node = t.child(ins, 0);
+                        let expr_core = self.expr(expr_node)?;
+                        let expr_ty = self.nodes[expr_core.0 as usize].ty;
+                        splices.push((expr_core, expr_ty));
+                    }
+                }
+                let idx = self.ct_token_quotes.len() as u32;
+                self.ct_token_quotes.push(super::core::CtTokenQuoteData {
+                    file: self.file,
+                    node: n,
+                    splices: splices.into_boxed_slice(),
+                });
+                Ok(self.node(Kind::CtTokens(idx), ty, n))
             }
             K::Interp => {
                 let ty = self.ty(n)?;
@@ -3211,6 +3230,7 @@ impl<'a> Desugarer<'a> {
             exp_locs: Vec::new(),
             closures: Vec::new(),
             ct_quotes: Vec::new(),
+            ct_token_quotes: Vec::new(),
             ct_interps: Vec::new(),
             local_consts: Vec::new(),
             loop_hints: Vec::new(),
@@ -3469,6 +3489,7 @@ impl<'a> Desugarer<'a> {
             exp_locs: child.exp_locs,
             closures: child.closures,
             ct_quotes: child.ct_quotes,
+            ct_token_quotes: child.ct_token_quotes,
             ct_interps: child.ct_interps,
             local_consts: child.local_consts.into_boxed_slice(),
             loop_hints: child.loop_hints.into_boxed_slice(),

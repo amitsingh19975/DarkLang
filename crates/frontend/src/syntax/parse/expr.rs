@@ -476,6 +476,11 @@ impl Parser<'_> {
                     self.quote_body();
                     return self.finish(m, K::Quote);
                 }
+                if w == self.w.tokens && self.kind_at(self.pos + 1) == Tok::LBrace {
+                    self.bump();
+                    self.token_quote_body();
+                    return self.finish(m, K::TokenQuote);
+                }
                 if w == self.w.insert && self.kind_at(self.pos + 1) == Tok::LParen && self.glued(self.pos + 1) {
                     self.bump();
                     self.within(true, |p| {
@@ -498,6 +503,65 @@ impl Parser<'_> {
         self.quotes += 1;
         self.block();
         self.quotes -= 1;
+    }
+
+    /// A `#tokens { ... }` body: collects arbitrary balanced tokens (`()`, `[]`, `{}`) and parses
+    /// any `#insert(expr)` splices inside as direct `K::Insert` child nodes.
+    fn token_quote_body(&mut self) {
+        debug_assert!(self.at(Tok::LBrace));
+        self.bump(); // `{`
+        let mut stack: smallvec::SmallVec<[Tok; 8]> = smallvec::smallvec![Tok::RBrace];
+        while !self.at_end() {
+            if self.at(Tok::Hash)
+                && self.kind_at(self.pos + 1) == Tok::Identifier
+                && self.word_at(self.pos + 1) == Some(self.w.insert)
+                && self.kind_at(self.pos + 2) == Tok::LParen
+                && self.glued(self.pos + 2)
+            {
+                let im = self.mark();
+                self.bump(); // `#`
+                self.bump(); // `insert`
+                self.within(true, |p| {
+                    p.expr();
+                });
+                self.finish(im, K::Insert);
+                continue;
+            }
+            match self.kind() {
+                Tok::LParen => {
+                    stack.push(Tok::RParen);
+                    self.bump();
+                }
+                Tok::LBracket => {
+                    stack.push(Tok::RBracket);
+                    self.bump();
+                }
+                Tok::LBrace => {
+                    stack.push(Tok::RBrace);
+                    self.bump();
+                }
+                close @ (Tok::RParen | Tok::RBracket | Tok::RBrace) => {
+                    if stack.len() == 1 {
+                        if close == Tok::RBrace {
+                            self.bump();
+                            return;
+                        }
+                        self.expected("`}` to close `#tokens { ... }`");
+                        self.bump();
+                    } else if stack.last() == Some(&close) {
+                        stack.pop();
+                        self.bump();
+                    } else {
+                        self.expected("matching closing delimiter inside `#tokens { ... }`");
+                        self.bump();
+                    }
+                }
+                _ => {
+                    self.bump();
+                }
+            }
+        }
+        self.expected("`}` to close `#tokens { ... }`");
     }
 
     /// `#(` or `#{` at the token after `#`: no longer written; the fix writes `fix` after the `#`.

@@ -249,7 +249,7 @@ impl<'a> Folder<'a> {
                 i -= 1;
                 let cur = NodeId::new(i as i32);
                 match tree.kind(cur) {
-                    K::Quote => {
+                    K::Quote | K::TokenQuote => {
                         // `#insert(...)` belongs to the innermost quote (section 40).
                         i = crate::check::first(tree, cur).index();
                     }
@@ -283,6 +283,40 @@ impl<'a> Folder<'a> {
             body,
             splices: splices.into_boxed_slice(),
         })))
+    }
+
+    /// Evaluates `#tokens { ... #insert(expr) ... }` using the pre-compiled cached [`TokenQuoteTemplate`].
+    pub(crate) fn fold_token_quote(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        let tmpl = super::token_stream::get_or_build_token_quote_template(self.s, env.file, n);
+        match tmpl.as_ref() {
+            super::token_stream::TokenQuoteTemplate::Static { stream, .. } => {
+                Ok(CtValue::TokenStream(Box::new(stream.clone())))
+            }
+            super::token_stream::TokenQuoteTemplate::Dynamic { span, parts } => {
+                let tree = self.tree(env.file);
+                let mut splice_vals: SmallVec<[CtValue; 4]> = SmallVec::new();
+                for ins in tree.nodes(n) {
+                    if tree.kind(ins) == K::Insert {
+                        let expr = tree.child(ins, 0);
+                        let val = self.fold(env, expr)?;
+                        self.generic_stop(std::slice::from_ref(&val))?;
+                        splice_vals.push(val);
+                    }
+                }
+                let seq = super::token_stream::eval_token_quote_parts(parts, &mut |idx, sspan, seq| {
+                    let v = splice_vals
+                        .get(idx as usize)
+                        .ok_or_else(|| "token quote splice index out of bounds".to_owned())?;
+                    super::token_stream::append_ct_value_to_seq(self.s, seq, v, sspan)
+                })
+                .map_err(|_| Stop::Failed)?;
+                Ok(CtValue::TokenStream(Box::new(super::value::CtTokenStream {
+                    seq,
+                    trivia: super::value::empty_trivia(),
+                    span: *span,
+                })))
+            }
+        }
     }
 
     /// Evaluates an interpolated string `f"prefix {expr} suffix"` at compile time into a `CtValue::Bytes`.
@@ -1027,6 +1061,69 @@ impl<'a> Folder<'a> {
             (CtValue::Bytes(b), "len", []) => Ok(Some(CtValue::Int(b.len() as i128))),
             (CtValue::Array(items), "len", []) => Ok(Some(CtValue::Int(items.len() as i128))),
             (CtValue::Code(code), _, _) => self.eval_code_method(env, n, code, method_name, args),
+            (CtValue::TokenStream(stream), _, _) => {
+                match (m, args) {
+                    ("len", []) => return Ok(Some(CtValue::Int(stream.len() as i128))),
+                    ("isEmpty", []) => return Ok(Some(CtValue::Bool(stream.is_empty()))),
+                    ("text", []) => {
+                        let txt = super::token_stream::render_token_stream(stream);
+                        return Ok(Some(CtValue::Bytes(txt.into_bytes().into())));
+                    }
+                    ("toCode", []) => {
+                        return match super::host::token_stream_to_code_in(self.s, self.stages, env.file, stream) {
+                            Ok(v) => Ok(Some(v)),
+                            Err(_) => {
+                                if let Some(k) = super::host::take_wait_key() {
+                                    Err(Stop::Wait(k))
+                                } else {
+                                    Err(Stop::Failed)
+                                }
+                            }
+                        };
+                    }
+                    ("append", [CtValue::TokenStream(other)]) => {
+                        return Ok(Some(CtValue::TokenStream(Box::new(stream.append(other)))));
+                    }
+                    ("slice", [CtValue::Int(lo), CtValue::Int(hi)]) => {
+                        let start = (*lo).max(0) as usize;
+                        let end = (*hi).max(0) as usize;
+                        return Ok(Some(CtValue::TokenStream(Box::new(stream.slice(start, end)))));
+                    }
+                    _ => {}
+                }
+                let Some(ts_entity) = self.s.well_known.token_stream.stream else {
+                    return Ok(None);
+                };
+                let ts_ty = self.s.entities.nominal_type(ts_entity, &self.s.types);
+                let members = crate::types::traits::members_of(self, env.file, ts_ty, Some(method_name))?;
+                let [(m_id, _)] = &members[..] else {
+                    return Ok(None);
+                };
+                let mut full_args = SmallVec::<[CtValue; 4]>::with_capacity(args.len() + 1);
+                full_args.push(CtValue::TokenStream(Box::new((**stream).clone())));
+                full_args.extend(args.iter().cloned());
+                let res = self.apply(env, n, *m_id, &full_args)?;
+                Ok(Some(res))
+            }
+            (CtValue::Token(tok), _, _) => {
+                match (m, args) {
+                    ("text", []) => return Ok(Some(CtValue::Bytes(Arc::from(tok.text.as_bytes())))),
+                    _ => {}
+                }
+                let Some(tok_entity) = self.s.well_known.token_stream.token else {
+                    return Ok(None);
+                };
+                let tok_ty = self.s.entities.nominal_type(tok_entity, &self.s.types);
+                let members = crate::types::traits::members_of(self, env.file, tok_ty, Some(method_name))?;
+                let [(m_id, _)] = &members[..] else {
+                    return Ok(None);
+                };
+                let mut full_args = SmallVec::<[CtValue; 4]>::with_capacity(args.len() + 1);
+                full_args.push(CtValue::Token(Box::new((**tok).clone())));
+                full_args.extend(args.iter().cloned());
+                let res = self.apply(env, n, *m_id, &full_args)?;
+                Ok(Some(res))
+            }
             _ => Ok(None),
         }
     }

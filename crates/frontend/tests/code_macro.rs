@@ -1030,3 +1030,93 @@ main :: fn() -> i64 = { #insert(buildLargeBlock()) }
         "2,506-token TokenStream build + toCode took too long: {elapsed:?}"
     );
 }
+
+#[test]
+fn token_quote_syntax_splicing_partial_fragments_and_vm_loops() {
+    let src = r#"
+use core.syntax.{ Token, TokenStream, TokenTree }
+
+// 1. One-line C-style MAX macro built with `#tokens { ... #insert(...) ... }.toCode()`!
+cMax :: fn(a: Code, b: Code) -> Code =
+    #tokens { if (#insert(a)) > (#insert(b)) { #insert(a) } else { #insert(b) } }.toCode()
+
+// 2. Arbitrary partial syntax fragments (not valid standalone Dark statements) composed via `#insert`!
+buildTypedAdd :: fn($T: type, name: Token, delta: i64) -> Code {
+    sig_part := #tokens { -> #insert(T) }
+    op_part := #tokens { += #insert(delta); }
+    // Verify partial fragments have expected token counts and text
+    if sig_part.len() != 3 || op_part.len() != 4 {
+        return #code { 0i64 }
+    }
+    ts := #tokens {
+        #insert(name): #insert(T) = 10
+        #insert(name) #insert(op_part)
+        #insert(name)
+    }
+    return ts.toCode()
+}
+
+// 3. Splice TokenStream, Token, TokenTree, Code, int (including negative), bool, str, and nested #tokens!
+spliceAllKinds :: fn(expr: Code) -> Code {
+    x_tok := Token.ident("x")
+    tree := TokenTree.ident(x_tok)
+    neg := -3i64
+    flag := true
+    empty := #tokens {}
+    nested := #tokens { #insert(empty) #insert(tree) + #insert(expr) }
+    ts := #tokens {
+        #insert(x_tok) := 20i64
+        res := if #insert(flag) { #insert(nested) + #insert(neg) } else { 0i64 }
+        res
+    }
+    return ts.toCode()
+}
+
+// 4. Comptime VM loop using `#tokens { #insert(body) sum += 1i64; }` (500 statements, O(1) rope append + cached chunks).
+buildLoopWithTokenQuote :: fn() -> Code {
+    body := #tokens { sum := 0i64; }
+    i := 0
+    while i < 500 {
+        body = #tokens { #insert(body) sum += 1i64; }
+        i += 1
+    }
+    return #tokens { #insert(body) sum }.toCode()
+}
+
+// 5. Direct `#run` folding of `#tokens { ... }` (tests Folder::fold_token_quote as well as DIL VM Kind::CtTokens).
+STATIC_LEN :: #run #tokens { fn (a + b) -> i64 }.len()
+SPLICED_LEN :: #run #tokens { #insert(#tokens { x y }) z }.len()
+
+main :: fn(n: i64) -> i64 {
+    m := cMax(n, 7i64)
+    t := { #insert(buildTypedAdd(i64, Token.ident("acc"), 5i64)) }
+    s := { #insert(spliceAllKinds(#code { n * 2i64 })) }
+    l := { #insert(buildLoopWithTokenQuote()) }
+    // STATIC_LEN = 5 (`fn`, `(a + b)`, `-`, `>`, `i64`); SPLICED_LEN = 3 (`x`, `y`, `z`)
+    extra := if STATIC_LEN == 5 && SPLICED_LEN == 3 { 1i64 } else { 0i64 }
+    return m + t + s + l + extra
+}
+"#;
+    // n = 10:
+    //   m = max(10, 7) = 10
+    //   t = 10 + 5 = 15
+    //   s = 20 + (10 * 2) + (-3) = 37
+    //   l = 500
+    //   extra = 1
+    //   total = 10 + 15 + 37 + 500 + 1 = 563
+    assert_eq!(
+        run_mode(src, BuildMode::Debug, &[Value::Int(10)]).expect("#tokens quote must run"),
+        Value::Int(563)
+    );
+    // n = 3:
+    //   m = max(3, 7) = 7
+    //   t = 15
+    //   s = 20 + 6 - 3 = 23
+    //   l = 500
+    //   extra = 1
+    //   total = 546
+    assert_eq!(
+        run_mode(src, BuildMode::Debug, &[Value::Int(3)]).expect("#tokens quote must run"),
+        Value::Int(546)
+    );
+}

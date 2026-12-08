@@ -77,6 +77,14 @@ pub struct CtQuoteData {
     pub splices: Box<[(NodeId, CoreId, TypeId)]>,
 }
 
+/// Desugared `#tokens { ... #insert(expr) ... }` quote for comptime DIL VM execution.
+pub struct CtTokenQuoteData {
+    pub file: FileId,
+    pub node: NodeId,
+    /// Direct `#insert(expr)` splices in source order: `(expr_core_id, expr_ty)`.
+    pub splices: Box<[(CoreId, TypeId)]>,
+}
+
 /// Desugared interpolated string `f"prefix {expr} suffix"` for comptime DIL VM execution.
 pub struct CtInterpData {
     pub file: FileId,
@@ -157,6 +165,8 @@ pub struct Body {
     pub closures: Vec<ClosureBody>,
     /// Compile-time `#code { ... }` quotes, indexed by [`Kind::CtQuote`].
     pub ct_quotes: Vec<CtQuoteData>,
+    /// Compile-time `#tokens { ... }` quotes, indexed by [`Kind::CtTokens`].
+    pub ct_token_quotes: Vec<CtTokenQuoteData>,
     /// Compile-time interpolated strings `f"..."`, indexed by [`Kind::CtInterp`].
     pub ct_interps: Vec<CtInterpData>,
     /// Local compile-time constants declared in this body: `(name, value_node, ty)`.
@@ -362,6 +372,8 @@ pub enum Kind {
     CtBuiltin { op: CtBuiltinOp, args: CoreRange },
     /// Compile-time `#code { ... }` quote (`Body.ct_quotes[idx]`) lowered to a zero-FFI host call in comptime VM mode.
     CtQuote(u32),
+    /// Compile-time `#tokens { ... }` quote (`Body.ct_token_quotes[idx]`) lowered to a cached handle or zero-FFI host call in comptime VM mode.
+    CtTokens(u32),
     /// Compile-time interpolated string `f"..."` (`Body.ct_interps[idx]`) lowered to a zero-FFI host call in comptime VM mode.
     CtInterp(u32),
     /// Bytes as a `Slice(u8)`: a read-only global.

@@ -676,6 +676,7 @@ impl<'a> Folder<'a> {
                 }
             }
             K::Quote => self.fold_quote(env, n),
+            K::TokenQuote => self.fold_token_quote(env, n),
             K::Interp => self.fold_interp(env, n),
             K::Array => self.fold_array(env, n),
             K::Index => self.fold_index(env, n),
@@ -1506,7 +1507,8 @@ impl<'a> Folder<'a> {
                 | CtValue::Bytes(_)
                 | CtValue::Array(_)
                 | CtValue::Code(_)
-                | CtValue::Token(_) => true,
+                | CtValue::Token(_)
+                | CtValue::TokenStream(_) => true,
                 _ => false,
             };
             if is_value_recv {

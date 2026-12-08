@@ -84,6 +84,7 @@ fn run(
         exp_locs: Vec::new(),
         closures: Vec::new(),
         ct_quotes: Vec::new(),
+        ct_token_quotes: Vec::new(),
         ct_interps: Vec::new(),
         local_consts: Vec::new(),
         loop_hints: Vec::new(),
@@ -160,6 +161,7 @@ fn run(
         exp_locs: d.exp_locs,
         closures: d.closures,
         ct_quotes: d.ct_quotes,
+        ct_token_quotes: d.ct_token_quotes,
         ct_interps: d.ct_interps,
         local_consts: d.local_consts.into_boxed_slice(),
         loop_hints: d.loop_hints.into_boxed_slice(),
@@ -260,6 +262,7 @@ pub(super) struct Desugarer<'a> {
     pub(super) closures: Vec<ClosureBody>,
     /// Compile-time `#code { ... }` quotes defined inside this body.
     pub(super) ct_quotes: Vec<core::CtQuoteData>,
+    pub(super) ct_token_quotes: Vec<core::CtTokenQuoteData>,
     /// Compile-time interpolated strings `f"..."` defined inside this body.
     pub(super) ct_interps: Vec<core::CtInterpData>,
     /// Local compile-time constants declared in this body: `(name, value_node, ty)`.

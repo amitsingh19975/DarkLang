@@ -945,6 +945,22 @@ impl RunTask {
         let mut folder = Folder::new(s, cx.stages());
         let env = crate::comptime::fold::Env::new(entity.file);
         let (mut types, mut values) = (Vec::new(), Vec::new());
+        // Method call `recv.method(args...)`: include the receiver value & type in the cache key so
+        // `#run a.len()` and `#run b.len()` never collide in `Session::comptime_cache`.
+        if tree.kind(callee) == NodeKind::Member
+            && !matches!(side.res(callee), crate::check::side::Resolution::Entity(_))
+        {
+            let recv = tree.child(callee, 0);
+            match folder.fold(&env, recv) {
+                Ok(v) => values.push(v),
+                Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                Err(_) => return Ok(None),
+            }
+            match side.ty(recv) {
+                Some(t) => types.push(t),
+                None => return Ok(None),
+            }
+        }
         for a in tree.nodes(n).skip(1) {
             let a = if tree.kind(a) == NodeKind::NamedArg { tree.child(a, 1) } else { a };
             match folder.fold(&env, a) {

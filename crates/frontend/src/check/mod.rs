@@ -880,7 +880,7 @@ impl Walk {
                             k -= 1;
                             let cur = NodeId::new(k as i32);
                             match tree.kind(cur) {
-                                K::Quote => k = first(tree, cur).index(),
+                                K::Quote | K::TokenQuote => k = first(tree, cur).index(),
                                 K::Insert => {
                                     let expr = tree.child(cur, 0);
                                     if expr.is_valid() && tree.kind(expr) != K::None {
@@ -900,6 +900,16 @@ impl Walk {
                     }
                     if splice_ranges.is_empty() {
                         i = lo;
+                    }
+                }
+                // `#tokens { ... }`: balanced raw tokens with direct `K::Insert` splice children.
+                // Mark each direct `K::Insert` wrapper `Skipped` so `Walk::reset` still visits its inner `expr`
+                // normally in the enclosing scope without treating the wrapper as a standalone `#insert` expansion.
+                K::TokenQuote => {
+                    for ins in tree.nodes(n) {
+                        if tree.kind(ins) == K::Insert {
+                            side.set(ins, NodeState::Skipped, None);
+                        }
                     }
                 }
                 // `#insert(expr)`: evaluated at compile time, so only the `Insert` node itself is visited
@@ -1511,7 +1521,7 @@ impl<'a> Checker<'a> {
                         k -= 1;
                         let cur = NodeId::new(k as i32);
                         match self.tree.kind(cur) {
-                            K::Quote => k = first(self.tree, cur).index(),
+                            K::Quote | K::TokenQuote => k = first(self.tree, cur).index(),
                             K::Insert => {
                                 let expr = self.tree.child(cur, 0);
                                 if expr.is_valid() && self.tree.kind(expr) != K::None {
@@ -1529,6 +1539,26 @@ impl<'a> Checker<'a> {
                     }
                 }
                 match self.s.well_known.code {
+                    Some(e) => Visit::Done(self.s.types.intern(crate::types::ty::Type::Nominal { entity: e, args: Box::new([]) })),
+                    None => Visit::Done(self.unit()),
+                }
+            }
+            K::TokenQuote => {
+                let mut exprs: SmallVec<[NodeId; 4]> = SmallVec::new();
+                for ins in self.tree.nodes(n) {
+                    if self.tree.kind(ins) == K::Insert {
+                        let expr = self.tree.child(ins, 0);
+                        if expr.is_valid() && self.tree.kind(expr) != K::None {
+                            exprs.push(expr);
+                        }
+                    }
+                }
+                for expr in exprs {
+                    if let Err(v) = self.value(expr).and_then(|v| self.settle(expr, v)) {
+                        return v;
+                    }
+                }
+                match self.s.well_known.token_stream.stream {
                     Some(e) => Visit::Done(self.s.types.intern(crate::types::ty::Type::Nominal { entity: e, args: Box::new([]) })),
                     None => Visit::Done(self.unit()),
                 }

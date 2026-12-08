@@ -510,6 +510,144 @@ pub(crate) fn ensure_quote_host_registered(
     });
 }
 
+/// Lazily registers a zero-FFI host closure constructing a `#tokens { ... #insert(e) ... }`
+/// [`CtTokenStream`] at compile time on the DIL VM using pre-compiled static chunks and zero-clone
+/// handle borrowing for `TokenStream`, `Token`, `Code`, and `type` splices.
+pub(crate) fn ensure_token_quote_host_registered(
+    s: &Session,
+    sym: &str,
+    file: FileId,
+    quote_node: crate::syntax::NodeId,
+    splice_specs: Box<[(TypeId, bool)]>,
+) {
+    let vm = s.vm.vm();
+    if vm.has_function(sym) {
+        return;
+    }
+    enum SpliceMode {
+        TokenStreamHandle,
+        TokenHandle,
+        CodeHandle,
+        TypeId,
+        Generic { ty: TypeId, by_ptr: bool },
+    }
+    let wk = &s.well_known;
+    let type_ty = s.types.type_type();
+    let modes: Box<[SpliceMode]> = splice_specs
+        .iter()
+        .map(|&(ty, by_ptr)| {
+            if !by_ptr {
+                if ty == type_ty {
+                    return SpliceMode::TypeId;
+                }
+                if let Type::Nominal { entity, .. } = *s.types.get(ty) {
+                    if Some(entity) == wk.token_stream.stream {
+                        return SpliceMode::TokenStreamHandle;
+                    }
+                    if Some(entity) == wk.token_stream.token {
+                        return SpliceMode::TokenHandle;
+                    }
+                    if Some(entity) == wk.code {
+                        return SpliceMode::CodeHandle;
+                    }
+                }
+            }
+            SpliceMode::Generic { ty, by_ptr }
+        })
+        .collect();
+    let tmpl = super::token_stream::get_or_build_token_quote_template(s, file, quote_node);
+    let _ = vm.add_host_function(sym, move |vm_args| {
+        with_cx(|s, stages| {
+            let handles = s.vm.handles();
+            match tmpl.as_ref() {
+                super::token_stream::TokenQuoteTemplate::Static { stream, handle } => {
+                    let h = *handle.get_or_init(|| {
+                        handles.intern(CtValue::TokenStream(Box::new(stream.clone())))
+                    });
+                    Ok(Value::Int(h))
+                }
+                super::token_stream::TokenQuoteTemplate::Dynamic { span, parts } => {
+                    let seq = super::token_stream::eval_token_quote_parts(parts, &mut |idx, sspan, seq| {
+                        let i = idx as usize;
+                        let mode = modes
+                            .get(i)
+                            .ok_or_else(|| "token quote splice mode out of bounds".to_owned())?;
+                        let v = vm_args
+                            .get(i)
+                            .ok_or_else(|| "token quote splice arg missing".to_owned())?;
+                        match *mode {
+                            SpliceMode::TokenStreamHandle => {
+                                let Value::Int(h) = *v else {
+                                    return Err("expected TokenStream handle in #tokens #insert".into());
+                                };
+                                let Some(CtValue::TokenStream(ts)) = handles.get_ref(h) else {
+                                    return Err("invalid TokenStream handle in #tokens #insert".into());
+                                };
+                                *seq = seq.append(&ts.seq);
+                                Ok(())
+                            }
+                            SpliceMode::TokenHandle => {
+                                let Value::Int(h) = *v else {
+                                    return Err("expected Token handle in #tokens #insert".into());
+                                };
+                                let Some(CtValue::Token(tok)) = handles.get_ref(h) else {
+                                    return Err("invalid Token handle in #tokens #insert".into());
+                                };
+                                super::token_stream::push_token_to_seq(seq, tok, sspan);
+                                Ok(())
+                            }
+                            SpliceMode::CodeHandle => {
+                                let Value::Int(h) = *v else {
+                                    return Err("expected Code handle in #tokens #insert".into());
+                                };
+                                let Some(CtValue::Code(code)) = handles.get_ref(h) else {
+                                    return Err("invalid Code handle in #tokens #insert".into());
+                                };
+                                super::token_stream::append_code_to_seq(s, seq, code);
+                                Ok(())
+                            }
+                            SpliceMode::TypeId => {
+                                let Value::Int(raw) = *v else {
+                                    return Err("expected type id in #tokens #insert".into());
+                                };
+                                let ty = TypeId::new(raw as i32);
+                                let name = crate::types::display::name(s, ty);
+                                let ts = super::token_stream::lex_token_stream(&name);
+                                if ts.len() == 1
+                                    && let Some(super::value::CtTokenTree::Ident(tok)) = ts.first()
+                                {
+                                    let mut t = tok.clone();
+                                    t.span = sspan;
+                                    *seq = seq.push(super::value::CtTokenTree::Ident(t));
+                                } else {
+                                    *seq = seq.append(&ts.seq);
+                                }
+                                Ok(())
+                            }
+                            SpliceMode::Generic { ty, by_ptr } => {
+                                let vm = s.vm.vm();
+                                let built = s.vm.host_built();
+                                let ct = if by_ptr {
+                                    super::run::read_value_at_ptr_comptime(s, stages, vm, built, ty, v)?
+                                } else {
+                                    super::run::read_value_comptime(s, stages, vm, built, ty, v)?
+                                };
+                                super::token_stream::append_ct_value_to_seq(s, seq, &ct, sspan)
+                            }
+                        }
+                    })?;
+                    let stream = super::value::CtTokenStream {
+                        seq,
+                        trivia: super::value::empty_trivia(),
+                        span: *span,
+                    };
+                    Ok(Value::Int(handles.intern(CtValue::TokenStream(Box::new(stream)))))
+                }
+            }
+        })
+    });
+}
+
 /// Lazily registers a zero-FFI host closure formatting an interpolated string `f"..."` at compile time on the DIL VM.
 pub(crate) fn ensure_interp_host_registered(
     s: &Session,
@@ -1617,6 +1755,20 @@ fn token_tree_to_ct(tt: &super::value::CtTokenTree) -> CtValue {
             payload: Box::new([CtValue::Token(Box::new(tok.clone()))]),
         },
     }
+}
+
+/// Converts a [`CtTokenStream`] into a parsed [`CtValue::Code`] fragment in `call_file`'s scope.
+pub(crate) fn token_stream_to_code_in(
+    s: &Session,
+    stages: &Stages,
+    call_file: FileId,
+    stream: &super::value::CtTokenStream,
+) -> Result<CtValue, String> {
+    if stream.is_empty() {
+        return Ok(CtValue::Code(Box::new(super::value::CtCode::Empty)));
+    }
+    let src = super::token_stream::render_token_stream_for_code(s, stream);
+    parse_code_fragment(s, stages, call_file, &src, "TokenStream.toCode")
 }
 
 fn parse_code_fragment(

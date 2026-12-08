@@ -813,6 +813,11 @@ impl<'a> DropPass<'a> {
                     self.collect_uses_and_moves(c, uses, moves, has_cf);
                 }
             }
+            Kind::CtTokens(idx) => {
+                for &(c, _) in &self.body.ct_token_quotes[*idx as usize].splices {
+                    self.collect_uses_and_moves(c, uses, moves, has_cf);
+                }
+            }
             Kind::CtInterp(idx) => {
                 for &(c, _) in &self.body.ct_interps[*idx as usize].args {
                     self.collect_uses_and_moves(c, uses, moves, has_cf);

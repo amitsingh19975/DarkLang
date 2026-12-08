@@ -9,16 +9,18 @@
 //!   byte_len, line, col)` spans and comment trivia so tokens can travel straight to the LSP for
 //!   semantic highlighting, hover, diagnostics, and autocomplete.
 
+use std::sync::{Arc, OnceLock};
+
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use smallvec::SmallVec;
 
 use super::value::{
     CtCode, CtDelimiter, CtSemanticKind, CtSpacing, CtToken, CtTokenKind,
-    CtTokenSpan, CtTokenStream, CtTokenText, CtTokenTree, CtValue,
+    CtTokenSpan, CtTokenStream, CtTokenText, CtTokenTree, CtTreeSeq, CtValue,
 };
 use crate::ids::FileId;
-use crate::syntax::Tok;
+use crate::syntax::{NodeId, NodeKind as K, Tok};
 
 /// Lexes arbitrary UTF-8 source text at offset `0` (line `1`, col `1`) into a balanced [`CtTokenStream`].
 pub fn lex_token_stream(src: &str) -> CtTokenStream {
@@ -878,4 +880,532 @@ fn is_punct_tok(k: Tok) -> bool {
             | Tok::Dollar
             | Tok::Backslash
     )
+}
+
+/// Pre-compiled template for a `#tokens { ... }` quote site (`(FileId, NodeId)`), built once
+/// from the file's already-lexed token buffer and cached session-wide in [`crate::vm::CtHandles`].
+pub enum TokenQuoteTemplate {
+    /// Unspliced `#tokens { ... }`: evaluates in O(1) to a single cached `TokenStream` handle.
+    Static {
+        stream: CtTokenStream,
+        handle: OnceLock<i64>,
+    },
+    /// Spliced `#tokens { ... #insert(e) ... }`: joins pre-built static `CtTreeSeq` runs and dynamic splices.
+    Dynamic {
+        span: CtTokenSpan,
+        parts: Box<[TokenTemplatePart]>,
+    },
+}
+
+/// One element of a compiled [`TokenQuoteTemplate::Dynamic`].
+pub enum TokenTemplatePart {
+    /// Pre-built static slice of token trees (O(1) rope `append`).
+    Static(CtTreeSeq),
+    /// Dynamic splice `index` (from the `index`-th direct `K::Insert` child) with its call-site `span`.
+    Splice { index: u32, span: CtTokenSpan },
+    /// Delimited group containing at least one `#insert(...)` splice (groups without splices are folded into `Static`).
+    Group {
+        delim: CtDelimiter,
+        span: CtTokenSpan,
+        parts: Box<[TokenTemplatePart]>,
+    },
+}
+
+/// Converts a single non-delimiter lexed token `ti` in `(file, tokens)` into one or more [`CtTokenTree`]s
+/// (splitting multi-character punctuation with `Joint`/`Alone` spacing).
+fn push_lexed_leaf_token(
+    s: &crate::session::Session,
+    file: FileId,
+    tokens: &crate::syntax::lex::Tokens,
+    ti: TokenIndex,
+    idx: i32,
+    end: i32,
+    out: &mut Vec<CtTokenTree>,
+) {
+    match tokens.get_kind(ti) {
+        Tok::FileStart | Tok::FileEnd => {}
+        Tok::Identifier | Tok::RawIdentifier | Tok::TrueLiteral | Tok::FalseLiteral => {
+            out.push(CtTokenTree::Ident(dark_token_in(s, file, ti)));
+        }
+        Tok::IntLiteral
+        | Tok::RealLiteral
+        | Tok::StringLiteral
+        | Tok::CharLiteral
+        | Tok::FormatText => {
+            out.push(CtTokenTree::Literal(dark_token_in(s, file, ti)));
+        }
+        _ => {
+            let txt = tokens.get_token_text(ti);
+            let chars: SmallVec<[char; 4]> = txt.chars().collect();
+            let next_glued = idx < end && {
+                let next_ti = TokenIndex::new(idx + 1);
+                let end_off = tokens.get_token_offset(ti) as usize + txt.len();
+                let next_off = tokens.get_token_offset(next_ti) as usize;
+                next_off == end_off && is_punct_tok(tokens.get_kind(next_ti))
+            };
+            let tok_off = tokens.get_token_offset(ti);
+            let tok_line = tokens.get_line_number_from_token_index(ti) as u32 + 1;
+            let tok_col = tokens.get_column_number(ti) as u32;
+            let mut byte_off = 0u32;
+            for (ci, ch) in chars.iter().enumerate() {
+                let mut buf = [0u8; 4];
+                let ch_s = ch.encode_utf8(&mut buf);
+                let joint = ci + 1 < chars.len() || next_glued;
+                let sp = if joint { CtSpacing::Joint } else { CtSpacing::Alone };
+                out.push(CtTokenTree::Punct(CtToken {
+                    kind: CtTokenKind::Punct,
+                    text: CtTokenText::from(ch_s as &str),
+                    spacing: sp,
+                    span: CtTokenSpan::ByteRange {
+                        file: Some(file),
+                        byte_start: tok_off + byte_off,
+                        byte_len: ch_s.len() as u32,
+                        line: tok_line,
+                        col: tok_col + ci as u32,
+                    },
+                    semantic: None,
+                    modifier: None,
+                }));
+                byte_off += ch_s.len() as u32;
+            }
+        }
+    }
+}
+
+/// Returns the cached pre-compiled [`TokenQuoteTemplate`] for `#tokens { ... }` node `(file, quote_node)`.
+pub(crate) fn get_or_build_token_quote_template(
+    s: &crate::session::Session,
+    file: FileId,
+    quote_node: NodeId,
+) -> Arc<TokenQuoteTemplate> {
+    let handles = s.vm.handles();
+    if let Some(hit) = handles.cached_token_quote_template(file, quote_node) {
+        return hit;
+    }
+    let tmpl = Arc::new(build_token_quote_template(s, file, quote_node));
+    handles.cache_token_quote_template(file, quote_node, Arc::clone(&tmpl));
+    tmpl
+}
+
+fn build_token_quote_template(
+    s: &crate::session::Session,
+    file: FileId,
+    quote_node: NodeId,
+) -> TokenQuoteTemplate {
+    let tree = s.sources.tree(file);
+    let tokens = s.sources.lexed(file);
+    let node_span = tree.span(quote_node);
+    let mut open_idx = node_span.start_index().value();
+    let close_idx = node_span.end_index().value();
+    while open_idx <= close_idx && tokens.get_kind(TokenIndex::new(open_idx)) != Tok::LBrace {
+        open_idx += 1;
+    }
+    let inner_start = open_idx + 1;
+    let inner_end = close_idx - 1;
+    let outer_span = CtTokenSpan::FileRange {
+        file,
+        start: node_span.start_index(),
+        end: node_span.end_index(),
+    };
+
+    let mut splice_spans: SmallVec<[(i32, i32); 4]> = SmallVec::new();
+    for ins in tree.nodes(quote_node) {
+        if tree.kind(ins) == K::Insert {
+            let sp = tree.span(ins);
+            splice_spans.push((sp.start_index().value(), sp.end_index().value()));
+        }
+    }
+
+    if inner_start > inner_end {
+        return TokenQuoteTemplate::Static {
+            stream: CtTokenStream { seq: CtTreeSeq::Empty, trivia: super::value::empty_trivia(), span: outer_span },
+            handle: OnceLock::new(),
+        };
+    }
+
+    struct Frame {
+        delim: CtDelimiter,
+        open_ti: TokenIndex,
+        has_splice: bool,
+        parts: Vec<TokenTemplatePart>,
+        pending: Vec<CtTokenTree>,
+    }
+
+    #[inline]
+    fn flush(pending: &mut Vec<CtTokenTree>, parts: &mut Vec<TokenTemplatePart>) {
+        if !pending.is_empty() {
+            parts.push(TokenTemplatePart::Static(CtTreeSeq::from_vec(std::mem::take(pending))));
+        }
+    }
+
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut root_has_splice = false;
+    let mut root_parts: Vec<TokenTemplatePart> = Vec::new();
+    let mut root_pending: Vec<CtTokenTree> = Vec::new();
+
+    let mut splice_cursor = 0usize;
+    let mut idx = inner_start;
+    while idx <= inner_end {
+        if splice_cursor < splice_spans.len() && idx == splice_spans[splice_cursor].0 {
+            let sidx = splice_cursor as u32;
+            let (start_s, end_s) = splice_spans[splice_cursor];
+            let sspan = CtTokenSpan::FileToken { file, index: TokenIndex::new(start_s) };
+            if let Some(top) = stack.last_mut() {
+                flush(&mut top.pending, &mut top.parts);
+                top.parts.push(TokenTemplatePart::Splice { index: sidx, span: sspan });
+                top.has_splice = true;
+            } else {
+                flush(&mut root_pending, &mut root_parts);
+                root_parts.push(TokenTemplatePart::Splice { index: sidx, span: sspan });
+                root_has_splice = true;
+            }
+            idx = end_s + 1;
+            splice_cursor += 1;
+            continue;
+        }
+        let ti = TokenIndex::new(idx);
+        let kind = tokens.get_kind(ti);
+        match kind {
+            Tok::LParen | Tok::LBracket | Tok::LBrace => {
+                let delim = match kind {
+                    Tok::LParen => CtDelimiter::Parenthesis,
+                    Tok::LBracket => CtDelimiter::Bracket,
+                    _ => CtDelimiter::Brace,
+                };
+                stack.push(Frame {
+                    delim,
+                    open_ti: ti,
+                    has_splice: false,
+                    parts: Vec::new(),
+                    pending: Vec::new(),
+                });
+            }
+            Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                let close = match kind {
+                    Tok::RParen => CtDelimiter::Parenthesis,
+                    Tok::RBracket => CtDelimiter::Bracket,
+                    _ => CtDelimiter::Brace,
+                };
+                if let Some(pos) = stack.iter().rposition(|f| f.delim == close) {
+                    while stack.len() > pos {
+                        let mut frame = stack.pop().expect("in bounds");
+                        let gspan = CtTokenSpan::FileToken { file, index: frame.open_ti };
+                        if !frame.has_splice {
+                            let inner_stream = CtTokenStream::from_vecs(frame.pending, Vec::new(), gspan);
+                            let tt = CtTokenTree::Group { delim: frame.delim, stream: inner_stream };
+                            if let Some(parent) = stack.last_mut() {
+                                parent.pending.push(tt);
+                            } else {
+                                root_pending.push(tt);
+                            }
+                        } else {
+                            flush(&mut frame.pending, &mut frame.parts);
+                            let gpart = TokenTemplatePart::Group {
+                                delim: frame.delim,
+                                span: gspan,
+                                parts: frame.parts.into_boxed_slice(),
+                            };
+                            if let Some(parent) = stack.last_mut() {
+                                flush(&mut parent.pending, &mut parent.parts);
+                                parent.parts.push(gpart);
+                                parent.has_splice = true;
+                            } else {
+                                flush(&mut root_pending, &mut root_parts);
+                                root_parts.push(gpart);
+                                root_has_splice = true;
+                            }
+                        }
+                    }
+                } else {
+                    let target = stack.last_mut().map(|f| &mut f.pending).unwrap_or(&mut root_pending);
+                    target.push(CtTokenTree::Punct(dark_token_in(s, file, ti)));
+                }
+            }
+            _ => {
+                let target = stack.last_mut().map(|f| &mut f.pending).unwrap_or(&mut root_pending);
+                push_lexed_leaf_token(s, file, tokens, ti, idx, inner_end, target);
+            }
+        }
+        idx += 1;
+    }
+
+    // Flush any unclosed frames gracefully.
+    while let Some(mut frame) = stack.pop() {
+        let gspan = CtTokenSpan::FileToken { file, index: frame.open_ti };
+        if !frame.has_splice {
+            let inner_stream = CtTokenStream::from_vecs(frame.pending, Vec::new(), gspan);
+            let tt = CtTokenTree::Group { delim: frame.delim, stream: inner_stream };
+            if let Some(parent) = stack.last_mut() {
+                parent.pending.push(tt);
+            } else {
+                root_pending.push(tt);
+            }
+        } else {
+            flush(&mut frame.pending, &mut frame.parts);
+            let gpart = TokenTemplatePart::Group {
+                delim: frame.delim,
+                span: gspan,
+                parts: frame.parts.into_boxed_slice(),
+            };
+            if let Some(parent) = stack.last_mut() {
+                flush(&mut parent.pending, &mut parent.parts);
+                parent.parts.push(gpart);
+                parent.has_splice = true;
+            } else {
+                flush(&mut root_pending, &mut root_parts);
+                root_parts.push(gpart);
+                root_has_splice = true;
+            }
+        }
+    }
+
+    if !root_has_splice {
+        let stream = CtTokenStream::from_vecs(root_pending, Vec::new(), outer_span);
+        TokenQuoteTemplate::Static { stream, handle: OnceLock::new() }
+    } else {
+        flush(&mut root_pending, &mut root_parts);
+        TokenQuoteTemplate::Dynamic {
+            span: outer_span,
+            parts: root_parts.into_boxed_slice(),
+        }
+    }
+}
+
+/// Evaluates a slice of [`TokenTemplatePart`]s into a [`CtTreeSeq`], invoking `splice_fn` for each `#insert(...)`.
+pub(crate) fn eval_token_quote_parts(
+    parts: &[TokenTemplatePart],
+    splice_fn: &mut impl FnMut(u32, CtTokenSpan, &mut CtTreeSeq) -> Result<(), String>,
+) -> Result<CtTreeSeq, String> {
+    let mut seq = CtTreeSeq::Empty;
+    for part in parts {
+        match part {
+            TokenTemplatePart::Static(chunk) => {
+                seq = seq.append(chunk);
+            }
+            TokenTemplatePart::Splice { index, span } => {
+                splice_fn(*index, *span, &mut seq)?;
+            }
+            TokenTemplatePart::Group { delim, span, parts: inner } => {
+                let inner_seq = eval_token_quote_parts(inner, splice_fn)?;
+                let inner_stream = CtTokenStream {
+                    seq: inner_seq,
+                    trivia: super::value::empty_trivia(),
+                    span: *span,
+                };
+                seq = seq.push(CtTokenTree::Group { delim: *delim, stream: inner_stream });
+            }
+        }
+    }
+    Ok(seq)
+}
+
+/// Pushes a single [`CtToken`] into a [`CtTreeSeq`] under its matching [`CtTokenTree`] variant,
+/// inheriting `fallback_span` when the token has a [`CtTokenSpan::Synthetic`] span (preserving
+/// template line boundaries for `TokenStream.toCode()`).
+#[inline]
+pub(crate) fn push_token_to_seq(seq: &mut CtTreeSeq, tok: &CtToken, fallback_span: CtTokenSpan) {
+    let mut t = tok.clone();
+    if matches!(t.span, CtTokenSpan::Synthetic) {
+        t.span = fallback_span;
+    }
+    let tt = match t.kind {
+        CtTokenKind::Ident | CtTokenKind::Keyword => CtTokenTree::Ident(t),
+        CtTokenKind::Punct | CtTokenKind::Delim => CtTokenTree::Punct(t),
+        _ => CtTokenTree::Literal(t),
+    };
+    *seq = seq.push(tt);
+}
+
+/// Appends a [`CtCode`] fragment's tokens into `seq` (using the session `fromCode` handle cache when unspliced).
+pub(crate) fn append_code_to_seq(s: &crate::session::Session, seq: &mut CtTreeSeq, code: &CtCode) {
+    let handles = s.vm.handles();
+    match code {
+        CtCode::Empty => {}
+        CtCode::Node { file, node } => {
+            if let Some(h) = handles.cached_code_token_stream(*file, *node)
+                && let Some(CtValue::TokenStream(ts)) = handles.get_ref(h)
+            {
+                *seq = seq.append(&ts.seq);
+                return;
+            }
+            let ts = code_to_token_stream_in(s, code);
+            *seq = seq.append(&ts.seq);
+            let id = handles.intern(CtValue::TokenStream(Box::new(ts)));
+            handles.cache_code_token_stream(*file, *node, id);
+        }
+        CtCode::Quote { file, body, splices } if splices.is_empty() => {
+            if let Some(h) = handles.cached_code_token_stream(*file, *body)
+                && let Some(CtValue::TokenStream(ts)) = handles.get_ref(h)
+            {
+                *seq = seq.append(&ts.seq);
+                return;
+            }
+            let ts = code_to_token_stream_in(s, code);
+            *seq = seq.append(&ts.seq);
+            let id = handles.intern(CtValue::TokenStream(Box::new(ts)));
+            handles.cache_code_token_stream(*file, *body, id);
+        }
+        _ => {
+            let ts = code_to_token_stream_in(s, code);
+            *seq = seq.append(&ts.seq);
+        }
+    }
+}
+
+fn format_quoted_string_literal(bytes: &[u8]) -> String {
+    let s = String::from_utf8_lossy(bytes);
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Appends any supported `#insert(expr)` value into `seq` inside `#tokens { ... }`.
+pub(crate) fn append_ct_value_to_seq(
+    s: &crate::session::Session,
+    seq: &mut CtTreeSeq,
+    val: &CtValue,
+    splice_span: CtTokenSpan,
+) -> Result<(), String> {
+    match val {
+        CtValue::TokenStream(ts) => {
+            *seq = seq.append(&ts.seq);
+            Ok(())
+        }
+        CtValue::Token(tok) => {
+            push_token_to_seq(seq, tok, splice_span);
+            Ok(())
+        }
+        CtValue::Code(code) => {
+            append_code_to_seq(s, seq, code);
+            Ok(())
+        }
+        CtValue::VariantOf { index, payload, .. } => {
+            // `TokenTree` variant: 0=ident(Token), 1=punct(Token), 2=literal(Token), 3=group(Delimiter, TokenStream)
+            let stamp = |t: &CtToken| {
+                let mut out = t.clone();
+                if matches!(out.span, CtTokenSpan::Synthetic) {
+                    out.span = splice_span;
+                }
+                out
+            };
+            match (*index, payload.as_ref()) {
+                (0, [CtValue::Token(t)]) => {
+                    *seq = seq.push(CtTokenTree::Ident(stamp(t)));
+                    Ok(())
+                }
+                (1, [CtValue::Token(t)]) => {
+                    *seq = seq.push(CtTokenTree::Punct(stamp(t)));
+                    Ok(())
+                }
+                (2, [CtValue::Token(t)]) => {
+                    *seq = seq.push(CtTokenTree::Literal(stamp(t)));
+                    Ok(())
+                }
+                (3, [CtValue::Variant { index: d, .. }, CtValue::TokenStream(ts)]) => {
+                    let delim = match *d {
+                        0 => CtDelimiter::Parenthesis,
+                        1 => CtDelimiter::Bracket,
+                        2 => CtDelimiter::Brace,
+                        _ => CtDelimiter::None,
+                    };
+                    *seq = seq.push(CtTokenTree::Group { delim, stream: (**ts).clone() });
+                    Ok(())
+                }
+                _ => Err("unsupported variant spliced into `#tokens { ... }`".into()),
+            }
+        }
+        CtValue::Int(v) => {
+            if *v < 0 {
+                *seq = seq.push(CtTokenTree::Punct(CtToken {
+                    kind: CtTokenKind::Punct,
+                    text: CtTokenText::from("-"),
+                    spacing: CtSpacing::Joint,
+                    span: splice_span,
+                    semantic: None,
+                    modifier: None,
+                }));
+                let abs = v.unsigned_abs();
+                *seq = seq.push(CtTokenTree::Literal(CtToken {
+                    kind: CtTokenKind::Number,
+                    text: CtTokenText::from(abs.to_string()),
+                    spacing: CtSpacing::Alone,
+                    span: splice_span,
+                    semantic: None,
+                    modifier: None,
+                }));
+            } else {
+                *seq = seq.push(CtTokenTree::Literal(CtToken {
+                    kind: CtTokenKind::Number,
+                    text: CtTokenText::from(v.to_string()),
+                    spacing: CtSpacing::Alone,
+                    span: splice_span,
+                    semantic: None,
+                    modifier: None,
+                }));
+            }
+            Ok(())
+        }
+        CtValue::Bool(b) => {
+            *seq = seq.push(CtTokenTree::Ident(CtToken {
+                kind: CtTokenKind::Keyword,
+                text: CtTokenText::from(if *b { "true" } else { "false" }),
+                spacing: CtSpacing::Alone,
+                span: splice_span,
+                semantic: None,
+                modifier: None,
+            }));
+            Ok(())
+        }
+        CtValue::Float(bits) => {
+            let f = f64::from_bits(*bits);
+            let txt = format!("{f}");
+            *seq = seq.push(CtTokenTree::Literal(CtToken {
+                kind: CtTokenKind::Number,
+                text: CtTokenText::from(txt),
+                spacing: CtSpacing::Alone,
+                span: splice_span,
+                semantic: None,
+                modifier: None,
+            }));
+            Ok(())
+        }
+        CtValue::Bytes(bs) => {
+            let quoted = format_quoted_string_literal(bs);
+            *seq = seq.push(CtTokenTree::Literal(CtToken {
+                kind: CtTokenKind::String,
+                text: CtTokenText::from(quoted),
+                spacing: CtSpacing::Alone,
+                span: splice_span,
+                semantic: None,
+                modifier: None,
+            }));
+            Ok(())
+        }
+        CtValue::Type(ty) => {
+            let name = crate::types::display::name(s, *ty);
+            let ts = lex_token_stream(&name);
+            if ts.len() == 1
+                && let Some(CtTokenTree::Ident(tok)) = ts.first()
+            {
+                let mut t = tok.clone();
+                t.span = splice_span;
+                *seq = seq.push(CtTokenTree::Ident(t));
+            } else {
+                *seq = seq.append(&ts.seq);
+            }
+            Ok(())
+        }
+        _ => Err("unsupported value spliced into `#tokens { ... }` (expected TokenStream, Token, TokenTree, Code, type, int, bool, float, or str)".into()),
+    }
 }

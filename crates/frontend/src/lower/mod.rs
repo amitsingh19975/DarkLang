@@ -1697,6 +1697,7 @@ static EMPTY: std::sync::LazyLock<crate::desugar::core::Body> = std::sync::LazyL
     exp_locs: Vec::new(),
     closures: Vec::new(),
     ct_quotes: Vec::new(),
+    ct_token_quotes: Vec::new(),
     ct_interps: Vec::new(),
     local_consts: Box::new([]),
     loop_hints: Box::new([]),

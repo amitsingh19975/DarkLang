@@ -34,6 +34,7 @@ pub struct CtHandles {
     empty_code: OnceLock<i64>,
     empty_token_stream: OnceLock<i64>,
     code_token_streams: ConcurrentMap<(crate::ids::FileId, crate::syntax::NodeId), i64>,
+    token_quote_templates: ConcurrentMap<(crate::ids::FileId, crate::syntax::NodeId), Arc<crate::comptime::token_stream::TokenQuoteTemplate>>,
 }
 
 impl CtHandles {
@@ -84,6 +85,27 @@ impl CtHandles {
     #[inline]
     pub fn cache_code_token_stream(&self, file: crate::ids::FileId, node: crate::syntax::NodeId, handle: i64) {
         self.code_token_streams.insert((file, node), handle);
+    }
+
+    /// Cached pre-compiled `#tokens { ... }` template for `(file, quote_node)`.
+    #[inline]
+    pub fn cached_token_quote_template(
+        &self,
+        file: crate::ids::FileId,
+        node: crate::syntax::NodeId,
+    ) -> Option<Arc<crate::comptime::token_stream::TokenQuoteTemplate>> {
+        self.token_quote_templates.get(&(file, node)).map(|v| Arc::clone(v.value()))
+    }
+
+    /// Inserts a pre-compiled `#tokens { ... }` template for `(file, quote_node)`.
+    #[inline]
+    pub fn cache_token_quote_template(
+        &self,
+        file: crate::ids::FileId,
+        node: crate::syntax::NodeId,
+        tmpl: Arc<crate::comptime::token_stream::TokenQuoteTemplate>,
+    ) {
+        self.token_quote_templates.insert((file, node), tmpl);
     }
 }
 

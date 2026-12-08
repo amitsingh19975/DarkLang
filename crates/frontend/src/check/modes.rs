@@ -1540,7 +1540,7 @@ impl<'a> Checker<'a> {
                         k -= 1;
                         let cur = NodeId::new(k as i32);
                         match t.kind(cur) {
-                            K::Quote => k = super::first(t, cur).index(),
+                            K::Quote | K::TokenQuote => k = super::first(t, cur).index(),
                             K::Insert => {
                                 let expr = t.child(cur, 0);
                                 if expr.is_valid() && t.kind(expr) != K::None {
@@ -1553,6 +1553,16 @@ impl<'a> Checker<'a> {
                     }
                     for expr in exprs.into_iter().rev() {
                         self.mode_node(expr, state, closures, linear);
+                    }
+                }
+            }
+            K::TokenQuote => {
+                for ins in t.nodes(n) {
+                    if t.kind(ins) == K::Insert {
+                        let expr = t.child(ins, 0);
+                        if expr.is_valid() && t.kind(expr) != K::None {
+                            self.mode_node(expr, state, closures, linear);
+                        }
                     }
                 }
             }
@@ -3004,7 +3014,7 @@ impl<'a> Checker<'a> {
                         k -= 1;
                         let cur = NodeId::new(k as i32);
                         match t.kind(cur) {
-                            K::Quote => k = super::first(t, cur).index(),
+                            K::Quote | K::TokenQuote => k = super::first(t, cur).index(),
                             K::Insert => {
                                 let expr = t.child(cur, 0);
                                 if expr.is_valid() && t.kind(expr) != K::None {
@@ -3028,6 +3038,27 @@ impl<'a> Checker<'a> {
                             outer_state,
                             closures,
                         );
+                    }
+                }
+            }
+            K::TokenQuote => {
+                for ins in t.nodes(n) {
+                    if t.kind(ins) == K::Insert {
+                        let expr = t.child(ins, 0);
+                        if expr.is_valid() && t.kind(expr) != K::None {
+                            self.scan_closure_body(
+                                expr,
+                                lo,
+                                hi,
+                                is_move,
+                                closed_list,
+                                explicit_items,
+                                recorded_outer,
+                                summary,
+                                outer_state,
+                                closures,
+                            );
+                        }
                     }
                 }
             }
