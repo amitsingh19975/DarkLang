@@ -969,3 +969,64 @@ main :: fn(n: i64) -> i64 {
         Value::Int(74)
     );
 }
+
+#[test]
+fn token_stream_large_push_slice_append_is_linear_and_fast() {
+    // Builds a 2,505-token statement block (`sum := 0i64; sum += 1i64; ...; sum`, 500 updates)
+    // via `.push(...)` in a comptime loop, tests O(log N) `.at(i)` and O(1)/O(log N) `.slice(...)`
+    // + `.append(...)`, then converts via `.toCode()` and runs the resulting block.
+    // Previously `push` was O(N²) (~3M deep clones); with the persistent rope + zero-clone fast paths
+    // this completes in milliseconds.
+    let src = r#"
+use core.syntax.{ Token, TokenStream, TokenTree }
+
+buildLargeBlock :: fn() -> Code {
+    sum_tok := Token.ident("sum")
+    colon := Token.punct(":", .joint)
+    plus := Token.punct("+", .joint)
+    eq := Token.punct("=", .alone)
+    semi := Token.punct(";", .alone)
+    zero := Token.number("0i64")
+    one := Token.number("1i64")
+    ts := TokenStream.empty()
+        .push(.ident(sum_tok))
+        .push(.punct(colon))
+        .push(.punct(eq))
+        .push(.literal(zero))
+        .push(.punct(semi))
+    i := 0
+    while i < 500 {
+        ts = ts
+            .push(.ident(sum_tok))
+            .push(.punct(plus))
+            .push(.punct(eq))
+            .push(.literal(one))
+            .push(.punct(semi))
+        i += 1
+    }
+    ts = ts.push(.ident(sum_tok))
+    // Exercise `.len()`, `.at(i)` across rope boundaries, `.slice(lo, hi)`, and `.append(...)`
+    half := ts.slice(0, 1250)
+    rest := ts.slice(1250, ts.len())
+    rebuilt := half.append(rest)
+    last_ok := match rebuilt.at(2505) {
+        .some(.ident(tok)) => tok.kind() == .ident && tok.text() == "sum",
+        _ => false,
+    }
+    if rebuilt.len() == 2506 && last_ok {
+        return rebuilt.toCode()
+    }
+    return #code { 0i64 }
+}
+
+main :: fn() -> i64 = { #insert(buildLargeBlock()) }
+"#;
+    let start = std::time::Instant::now();
+    let res = run_mode(src, BuildMode::Debug, &[]).expect("large TokenStream push/slice/append/toCode must run");
+    let elapsed = start.elapsed();
+    assert_eq!(res, Value::Int(500));
+    assert!(
+        elapsed.as_secs_f64() < 5.0,
+        "2,506-token TokenStream build + toCode took too long: {elapsed:?}"
+    );
+}

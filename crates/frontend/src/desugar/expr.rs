@@ -444,7 +444,7 @@ impl<'a> Desugarer<'a> {
                 }
             }
             K::Within | K::ArrayType | K::SliceType | K::VecType => {
-                Ok(self.node(Kind::Fold(n), self.s.types.type_type(), n))
+                Ok(self.node(Kind::Fold { file: self.file, node: n }, self.s.types.type_type(), n))
             }
             K::Quote => {
                 let ty = self.ty(n)?;
@@ -507,7 +507,7 @@ impl<'a> Desugarer<'a> {
             }
             K::Prefix => {
                 if self.ty(n).ok() == Some(self.s.types.type_type()) {
-                    return Ok(self.node(Kind::Fold(n), self.s.types.type_type(), n));
+                    return Ok(self.node(Kind::Fold { file: self.file, node: n }, self.s.types.type_type(), n));
                 }
                 if let Some(value) = self.negative(n) {
                     let ty = self.ty(n)?;
@@ -689,7 +689,7 @@ impl<'a> Desugarer<'a> {
             K::Dict => {
                 let ty = self.ty(n)?;
                 if ty == self.s.types.type_type() {
-                    return Ok(self.node(Kind::Fold(n), ty, n));
+                    return Ok(self.node(Kind::Fold { file: self.file, node: n }, ty, n));
                 }
                 let entries: SmallVec<[NodeId; 8]> = t.nodes(n).collect();
                 let entry_count = entries.iter().filter(|&&e| t.kind(e) == K::Entry).count();
@@ -898,7 +898,7 @@ impl<'a> Desugarer<'a> {
             },
             Resolution::None => {
                 if ty == self.s.types.type_type() {
-                    return Ok(self.node(Kind::Fold(n), ty, n));
+                    return Ok(self.node(Kind::Fold { file: self.file, node: n }, ty, n));
                 }
                 if let Some(id) = self.ident(n) {
                     let is_binder = self.h.params.iter().any(|p| {
@@ -911,7 +911,7 @@ impl<'a> Desugarer<'a> {
                         || crate::names::scope::visible_ident_resolvers(&self.s.sources, &self.s.entities, self.file)
                             .is_ok_and(|r| !r.is_empty())
                     {
-                        return Ok(self.node(Kind::Fold(n), ty, n));
+                        return Ok(self.node(Kind::Fold { file: self.file, node: n }, ty, n));
                     }
                 }
                 Err(self.not_yet(n, "a name the checker left unresolved"))
@@ -936,7 +936,7 @@ impl<'a> Desugarer<'a> {
         }
         // `T ! E`: type shorthand folded at compile time
         if self.ty(n).ok() == Some(self.s.types.type_type()) {
-            return Ok(self.node(Kind::Fold(n), self.s.types.type_type(), n));
+            return Ok(self.node(Kind::Fold { file: self.file, node: n }, self.s.types.type_type(), n));
         }
         // `T == i32`: types compared (`Kind::TypeCmp` lowers to `i64` cmp in comptime VM mode, or folds per instance)
         if (id == Some(c.eq_eq) || id == Some(c.not_eq))
@@ -947,7 +947,7 @@ impl<'a> Desugarer<'a> {
             if let (Ok(lhs), Ok(rhs)) = (self.expr(operands[0]), self.expr(operands[1])) {
                 return Ok(self.node(Kind::TypeCmp { lhs, rhs, eq: id == Some(c.eq_eq) }, ty, n));
             }
-            return Ok(self.node(Kind::Fold(n), ty, n));
+            return Ok(self.node(Kind::Fold { file: self.file, node: n }, ty, n));
         }
         // Payload-less enum equality (`target().os == .linux`, `a != b`): compared directly by tag.
         if (id == Some(c.eq_eq) || id == Some(c.not_eq))
@@ -1169,7 +1169,7 @@ impl<'a> Desugarer<'a> {
                     t.nodes(n).skip(1).filter(|&a| t.kind(a) != K::NamedArg).collect();
                 if ns_id == c.integer {
                     if op_id == c.low || op_id == c.high {
-                        return Ok(self.node(Kind::Fold(n), ty, n));
+                        return Ok(self.node(Kind::Fold { file: self.file, node: n }, ty, n));
                     }
                     if op_id == c.assume {
                         let &[_, val_node] = positional.as_slice() else {
@@ -1291,7 +1291,7 @@ impl<'a> Desugarer<'a> {
                         let args = self.push_items(&desugared);
                         return Ok(self.node(Kind::CtBuiltin { op, args }, ty, n));
                     }
-                    return Ok(self.node(Kind::Fold(n), ty, n));
+                    return Ok(self.node(Kind::Fold { file: self.file, node: n }, ty, n));
                 }
             }
         }
@@ -1684,7 +1684,7 @@ impl<'a> Desugarer<'a> {
                 EntityKind::Struct | EntityKind::Enum | EntityKind::Union | EntityKind::Trait
             )
         {
-            return Ok(self.node(Kind::Fold(n), self.s.types.type_type(), n));
+            return Ok(self.node(Kind::Fold { file: self.file, node: n }, self.s.types.type_type(), n));
         }
         let Some(Header::Function(h)) = self.header(f) else {
             return Err(self.not_yet(n, "a call of something that is no function"));
@@ -1700,7 +1700,7 @@ impl<'a> Desugarer<'a> {
             || self.h.params.iter().any(|p| p.kind == ParamKind::Run && p.ty == type_ty);
         if !in_ct_type_fn && h.params.iter().any(|p| p.kind == ParamKind::Run && p.ty == type_ty) {
             let ty = self.ty(n)?;
-            return Ok(self.node(Kind::Fold(n), ty, n));
+            return Ok(self.node(Kind::Fold { file: self.file, node: n }, ty, n));
         }
         let positional: SmallVec<[NodeId; 4]> = args
             .iter()
@@ -2709,7 +2709,7 @@ impl<'a> Desugarer<'a> {
         }
         // a member of a compile-time value (`intSpec(a.Type).bits`): folded per instance
         let Some((_entity, _args, _h)) = rec_info else {
-            return Ok(self.node(Kind::Fold(n), ty, n));
+            return Ok(self.node(Kind::Fold { file: self.file, node: n }, ty, n));
         };
         let name = self.ident(field).ok_or_else(|| self.not_yet(n, "a member with no name"))?;
         if let Some(path) = self.resolve_field_path(bty, name) {
@@ -2720,7 +2720,7 @@ impl<'a> Desugarer<'a> {
             return Ok(cur);
         }
         if self.has_compile_time_field(bty, name, 0) {
-            return Ok(self.node(Kind::Fold(n), ty, n));
+            return Ok(self.node(Kind::Fold { file: self.file, node: n }, ty, n));
         }
         Err(self.not_yet(n, "a member that is no run-time field"))
     }

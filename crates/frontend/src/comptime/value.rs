@@ -220,12 +220,102 @@ pub enum CtSpacing {
     Joint = 1,
 }
 
+/// Compact inline-or-shared UTF-8 token text: stores tokens up to 23 bytes inline on the stack
+/// with zero heap allocations and zero atomic refcount traffic (covering ~99% of identifiers,
+/// keywords, numbers, and punctuation), spilling to `Arc<str>` only for long strings/comments.
+#[derive(Clone)]
+pub enum CtTokenText {
+    Inline { len: u8, buf: [u8; 23] },
+    Heap(Arc<str>),
+}
+
+impl CtTokenText {
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        match self {
+            CtTokenText::Inline { len, buf } => {
+                // SAFETY: `CtTokenText::Inline` is only constructed from valid UTF-8 `&str` slices.
+                unsafe { std::str::from_utf8_unchecked(&buf[..*len as usize]) }
+            }
+            CtTokenText::Heap(s) => s.as_ref(),
+        }
+    }
+}
+
+impl std::ops::Deref for CtTokenText {
+    type Target = str;
+    #[inline]
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for CtTokenText {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl From<&str> for CtTokenText {
+    #[inline]
+    fn from(s: &str) -> Self {
+        let bytes = s.as_bytes();
+        if bytes.len() <= 23 {
+            let mut buf = [0u8; 23];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            CtTokenText::Inline { len: bytes.len() as u8, buf }
+        } else {
+            CtTokenText::Heap(Arc::from(s))
+        }
+    }
+}
+
+impl From<String> for CtTokenText {
+    #[inline]
+    fn from(s: String) -> Self {
+        if s.len() <= 23 {
+            CtTokenText::from(s.as_str())
+        } else {
+            CtTokenText::Heap(Arc::from(s))
+        }
+    }
+}
+
+impl PartialEq for CtTokenText {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for CtTokenText {}
+
+impl std::hash::Hash for CtTokenText {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl std::fmt::Debug for CtTokenText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl std::fmt::Display for CtTokenText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Unified compile-time `core.syntax.Token` carrying text, lexical kind, spacing, source span,
 /// and optional LSP semantic highlight role/modifier.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct CtToken {
     pub kind: CtTokenKind,
-    pub text: Arc<str>,
+    pub text: CtTokenText,
     pub spacing: CtSpacing,
     pub span: CtTokenSpan,
     pub semantic: Option<CtSemanticKind>,
@@ -241,19 +331,333 @@ pub enum CtTokenTree {
     Literal(CtToken),
 }
 
+/// Shared static empty trivia slice so streams with no comments perform zero allocations.
+#[inline]
+pub fn empty_trivia() -> Arc<[CtToken]> {
+    static EMPTY: std::sync::OnceLock<Arc<[CtToken]>> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(|| Arc::from([])).clone()
+}
+
+/// Persistent weight-balanced token-tree sequence with O(1) `empty`, O(1) `len`, O(1) `slice` on flat
+/// buffers (O(log N) on concats), O(1) amortized `push` / `append`, and O(N) zero-allocation iteration.
+#[derive(Clone, Debug)]
+pub enum CtTreeSeq {
+    Empty,
+    Flat {
+        buf: Arc<[CtTokenTree]>,
+        start: u32,
+        len: u32,
+    },
+    Concat {
+        left: Arc<CtTreeSeq>,
+        right: Arc<CtTreeSeq>,
+        len: u32,
+    },
+}
+
+const SMALL_LEAF_CAP: usize = 16;
+
+impl CtTreeSeq {
+    #[inline]
+    pub fn from_vec(v: Vec<CtTokenTree>) -> Self {
+        let len = v.len() as u32;
+        if len == 0 {
+            CtTreeSeq::Empty
+        } else {
+            CtTreeSeq::Flat { buf: Arc::from(v), start: 0, len }
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        match self {
+            CtTreeSeq::Empty => 0,
+            CtTreeSeq::Flat { len, .. } | CtTreeSeq::Concat { len, .. } => *len as usize,
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    pub fn get(&self, idx: usize) -> Option<&CtTokenTree> {
+        match self {
+            CtTreeSeq::Empty => None,
+            CtTreeSeq::Flat { buf, start, len } => {
+                if idx < *len as usize {
+                    Some(&buf[*start as usize + idx])
+                } else {
+                    None
+                }
+            }
+            CtTreeSeq::Concat { left, right, len } => {
+                if idx >= *len as usize {
+                    return None;
+                }
+                let llen = left.len();
+                if idx < llen {
+                    left.get(idx)
+                } else {
+                    right.get(idx - llen)
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn first(&self) -> Option<&CtTokenTree> {
+        self.get(0)
+    }
+
+    #[inline]
+    pub fn last(&self) -> Option<&CtTokenTree> {
+        let n = self.len();
+        if n == 0 { None } else { self.get(n - 1) }
+    }
+
+    pub fn for_each(&self, f: &mut impl FnMut(&CtTokenTree)) {
+        match self {
+            CtTreeSeq::Empty => {}
+            CtTreeSeq::Flat { buf, start, len } => {
+                let s = *start as usize;
+                for tt in &buf[s..s + *len as usize] {
+                    f(tt);
+                }
+            }
+            CtTreeSeq::Concat { left, right, .. } => {
+                left.for_each(f);
+                right.for_each(f);
+            }
+        }
+    }
+
+    pub fn slice(&self, start: usize, end: usize) -> Self {
+        let n = self.len();
+        let lo = start.min(n);
+        let hi = end.min(n).max(lo);
+        let slice_len = hi - lo;
+        if slice_len == 0 {
+            return CtTreeSeq::Empty;
+        }
+        if lo == 0 && hi == n {
+            return self.clone();
+        }
+        match self {
+            CtTreeSeq::Empty => CtTreeSeq::Empty,
+            CtTreeSeq::Flat { buf, start: base, .. } => CtTreeSeq::Flat {
+                buf: buf.clone(),
+                start: *base + lo as u32,
+                len: slice_len as u32,
+            },
+            CtTreeSeq::Concat { left, right, .. } => {
+                let llen = left.len();
+                if hi <= llen {
+                    left.slice(lo, hi)
+                } else if lo >= llen {
+                    right.slice(lo - llen, hi - llen)
+                } else {
+                    let l = left.slice(lo, llen);
+                    let r = right.slice(0, hi - llen);
+                    l.append(&r)
+                }
+            }
+        }
+    }
+
+    pub fn push(&self, item: CtTokenTree) -> Self {
+        match self {
+            CtTreeSeq::Empty => CtTreeSeq::Flat { buf: Arc::from([item]), start: 0, len: 1 },
+            CtTreeSeq::Flat { buf, start, len } if (*len as usize) < SMALL_LEAF_CAP => {
+                let s = *start as usize;
+                let mut v = Vec::with_capacity(*len as usize + 1);
+                v.extend_from_slice(&buf[s..s + *len as usize]);
+                v.push(item);
+                CtTreeSeq::from_vec(v)
+            }
+            CtTreeSeq::Concat { left, right, len } => {
+                if let CtTreeSeq::Flat { len: rlen, .. } = right.as_ref()
+                    && (*rlen as usize) < SMALL_LEAF_CAP
+                {
+                    let next_right = right.push(item);
+                    if next_right.len() == SMALL_LEAF_CAP {
+                        return left.append(&next_right);
+                    }
+                    return CtTreeSeq::Concat {
+                        left: left.clone(),
+                        right: Arc::new(next_right),
+                        len: *len + 1,
+                    };
+                }
+                self.append(&CtTreeSeq::Flat { buf: Arc::from([item]), start: 0, len: 1 })
+            }
+            _ => self.append(&CtTreeSeq::Flat { buf: Arc::from([item]), start: 0, len: 1 }),
+        }
+    }
+
+    pub fn append(&self, other: &Self) -> Self {
+        if self.is_empty() {
+            return other.clone();
+        }
+        if other.is_empty() {
+            return self.clone();
+        }
+        let total = self.len() + other.len();
+        if total <= SMALL_LEAF_CAP {
+            let mut v = Vec::with_capacity(total);
+            self.for_each(&mut |t| v.push(t.clone()));
+            other.for_each(&mut |t| v.push(t.clone()));
+            return CtTreeSeq::from_vec(v);
+        }
+        // Binomial-carry merge keeps rope depth <= 2 * log2(N) for O(1) amortized push/append
+        // and O(log N) indexing/slicing even under persistent handle retention.
+        let mut left = self.clone();
+        let mut right = other.clone();
+        while let CtTreeSeq::Concat { left: ll, right: lr, .. } = &left {
+            if lr.len() > right.len() {
+                break;
+            }
+            let combined_len = lr.len() + right.len();
+            let merged = if combined_len <= SMALL_LEAF_CAP * 2 {
+                let mut v = Vec::with_capacity(combined_len);
+                lr.for_each(&mut |t| v.push(t.clone()));
+                right.for_each(&mut |t| v.push(t.clone()));
+                CtTreeSeq::from_vec(v)
+            } else {
+                CtTreeSeq::Concat {
+                    left: lr.clone(),
+                    right: Arc::new(right),
+                    len: combined_len as u32,
+                }
+            };
+            left = (**ll).clone();
+            right = merged;
+        }
+        let len = (left.len() + right.len()) as u32;
+        CtTreeSeq::Concat {
+            left: Arc::new(left),
+            right: Arc::new(right),
+            len,
+        }
+    }
+}
+
+impl PartialEq for CtTreeSeq {
+    fn eq(&self, other: &Self) -> bool {
+        let n = self.len();
+        if n != other.len() {
+            return false;
+        }
+        match (self, other) {
+            (
+                CtTreeSeq::Flat { buf: a, start: sa, len: la },
+                CtTreeSeq::Flat { buf: b, start: sb, len: lb },
+            ) => a[*sa as usize..*sa as usize + *la as usize] == b[*sb as usize..*sb as usize + *lb as usize],
+            _ => (0..n).all(|i| self.get(i) == other.get(i)),
+        }
+    }
+}
+
+impl Eq for CtTreeSeq {}
+
+impl std::hash::Hash for CtTreeSeq {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.len().hash(state);
+        self.for_each(&mut |tt| tt.hash(state));
+    }
+}
+
 /// Compile-time `core.syntax.TokenStream` balanced token sequence with preserved comment trivia and span.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct CtTokenStream {
-    pub trees: Arc<[CtTokenTree]>,
+    pub seq: CtTreeSeq,
     pub trivia: Arc<[CtToken]>,
     pub span: CtTokenSpan,
+}
+
+impl CtTokenStream {
+    #[inline]
+    pub fn from_vecs(trees: Vec<CtTokenTree>, trivia: Vec<CtToken>, span: CtTokenSpan) -> Self {
+        Self {
+            seq: CtTreeSeq::from_vec(trees),
+            trivia: if trivia.is_empty() { empty_trivia() } else { Arc::from(trivia) },
+            span,
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.seq.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.seq.is_empty()
+    }
+
+    #[inline]
+    pub fn get(&self, idx: usize) -> Option<&CtTokenTree> {
+        self.seq.get(idx)
+    }
+
+    #[inline]
+    pub fn first(&self) -> Option<&CtTokenTree> {
+        self.seq.first()
+    }
+
+    #[inline]
+    pub fn last(&self) -> Option<&CtTokenTree> {
+        self.seq.last()
+    }
+
+    #[inline]
+    pub fn for_each(&self, f: &mut impl FnMut(&CtTokenTree)) {
+        self.seq.for_each(f);
+    }
+
+    #[inline]
+    pub fn push(&self, item: CtTokenTree) -> Self {
+        Self {
+            seq: self.seq.push(item),
+            trivia: self.trivia.clone(),
+            span: self.span,
+        }
+    }
+
+    pub fn append(&self, other: &Self) -> Self {
+        let trivia = if other.trivia.is_empty() {
+            self.trivia.clone()
+        } else if self.trivia.is_empty() {
+            other.trivia.clone()
+        } else {
+            let mut v = Vec::with_capacity(self.trivia.len() + other.trivia.len());
+            v.extend(self.trivia.iter().cloned());
+            v.extend(other.trivia.iter().cloned());
+            Arc::from(v)
+        };
+        Self {
+            seq: self.seq.append(&other.seq),
+            trivia,
+            span: self.span,
+        }
+    }
+
+    #[inline]
+    pub fn slice(&self, lo: usize, hi: usize) -> Self {
+        Self {
+            seq: self.seq.slice(lo, hi),
+            trivia: empty_trivia(),
+            span: self.span,
+        }
+    }
 }
 
 impl Default for CtTokenStream {
     fn default() -> Self {
         Self {
-            trees: Arc::from([]),
-            trivia: Arc::from([]),
+            seq: CtTreeSeq::Empty,
+            trivia: empty_trivia(),
             span: CtTokenSpan::Synthetic,
         }
     }
@@ -352,6 +756,15 @@ impl CtValue {
     /// A float's value.
     pub fn float(f: f64) -> CtValue {
         CtValue::Float(f.to_bits())
+    }
+
+    /// Zero-copy UTF-8 `&str` view of `Bytes` (avoids allocating a `String`).
+    #[inline]
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            CtValue::Bytes(b) => std::str::from_utf8(b).ok(),
+            _ => None,
+        }
     }
 
     /// The text of `Bytes` (a `str`), lossily.

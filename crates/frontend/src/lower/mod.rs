@@ -1775,7 +1775,16 @@ pub(super) enum Slot {
 
 impl<'a> FnCx<'a> {
     pub(super) fn not_yet(&self, n: NodeId, what: &str) -> String {
-        let at = self.tree.span(n).start_index();
-        format!("{what} isn't lowered yet ({})", place(self.s, self.file, at))
+        self.not_yet_in(self.file, n, what)
+    }
+
+    pub(super) fn not_yet_in(&self, file: FileId, n: NodeId, what: &str) -> String {
+        let tree = self.s.sources.tree(file);
+        if n.index() < tree.len() {
+            let at = tree.span(n).start_index();
+            format!("{what} isn't lowered yet ({})", place(self.s, file, at))
+        } else {
+            format!("{what} isn't lowered yet (in expanded code)")
+        }
     }
 }

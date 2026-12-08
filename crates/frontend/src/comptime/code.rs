@@ -29,17 +29,17 @@ pub(crate) fn format_ct_value_in(s: &crate::session::Session, out: &mut String, 
         }
         CtValue::Type(t) => out.push_str(&crate::types::display::name(s, *t)),
         CtValue::Member(id) => out.push_str(s.stores.identifiers().get(*id)),
-        CtValue::Code(c) => out.push_str(&code_source_text_in(s, c)),
+        CtValue::Code(c) => out.push_str(code_source_str_in(s, c)),
         CtValue::Token(tok) => out.push_str(&tok.text),
-        CtValue::TokenStream(ts) => out.push_str(&super::token_stream::render_token_stream(ts)),
+        CtValue::TokenStream(ts) => super::token_stream::write_token_stream(ts, out),
         _ => {}
     }
 }
 
-/// Returns the raw source text of a [`CtCode`] fragment.
-pub(crate) fn code_source_text_in(s: &crate::session::Session, code: &CtCode) -> String {
+/// Returns a zero-copy raw source slice of a [`CtCode`] fragment.
+pub(crate) fn code_source_str_in<'a>(s: &'a crate::session::Session, code: &CtCode) -> &'a str {
     let (file, node) = match code {
-        CtCode::Empty => return String::new(),
+        CtCode::Empty => return "",
         CtCode::Node { file, node } => (*file, *node),
         CtCode::Quote { file, body, .. } => (*file, *body),
     };
@@ -50,7 +50,12 @@ pub(crate) fn code_source_text_in(s: &crate::session::Session, code: &CtCode) ->
     let end_tok = span.end_index();
     let end = tokens.get_token_offset(end_tok) as usize + tokens.get_token_text(end_tok).len();
     let src = s.sources.get(file).text.as_str();
-    src.get(start..end.min(src.len())).unwrap_or("").to_owned()
+    src.get(start..end.min(src.len())).unwrap_or("")
+}
+
+/// Returns the raw source text of a [`CtCode`] fragment.
+pub(crate) fn code_source_text_in(s: &crate::session::Session, code: &CtCode) -> String {
+    code_source_str_in(s, code).to_owned()
 }
 
 /// Returns `(file, start, end)` token span of a [`CtCode`] fragment (falling back to `(fallback_file, fallback_at)`).
@@ -183,10 +188,9 @@ pub(crate) fn code_form_in(s: &crate::session::Session, code: &CtCode) -> CtValu
     }
 }
 
-/// Classifies `code` into `core.syntax.Category` (`0=stmt, 1=expr, 2=item, 3=type, 4=pat`).
-pub(crate) fn code_kind_in(s: &crate::session::Session, code: &CtCode) -> CtValue {
-    let cat_ty = syntax_enum_entity(s, "Category");
-    let idx = match code {
+/// Classifies `code` into `core.syntax.Category` tag (`0=stmt, 1=expr, 2=item, 3=type, 4=pat`).
+pub(crate) fn code_kind_index(s: &crate::session::Session, code: &CtCode) -> u32 {
+    match code {
         CtCode::Empty => 0,
         CtCode::Quote { file, body, .. } => {
             let tree = s.sources.tree(*file);
@@ -201,8 +205,13 @@ pub(crate) fn code_kind_in(s: &crate::session::Session, code: &CtCode) -> CtValu
             K::Fn | K::Struct | K::Enum | K::Union | K::Extend => 2,
             _ => 1,
         },
-    };
-    CtValue::Variant { ty: cat_ty, index: idx }
+    }
+}
+
+/// Classifies `code` into `core.syntax.Category` (`0=stmt, 1=expr, 2=item, 3=type, 4=pat`).
+pub(crate) fn code_kind_in(s: &crate::session::Session, code: &CtCode) -> CtValue {
+    let cat_ty = syntax_enum_entity(s, "Category");
+    CtValue::Variant { ty: cat_ty, index: code_kind_index(s, code) }
 }
 
 /// Control-flow outcome while evaluating a compile-time block or conditional.

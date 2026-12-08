@@ -979,7 +979,7 @@ impl<'a> FnCx<'a> {
     fn is_top_invariant(&self, id: CoreId) -> bool {
         match &self.core.node(id).kind {
             Kind::Int(_) | Kind::Const(CtValue::Int(_)) => true,
-            Kind::Fold(n) => matches!(self.fold_value(*n), Ok(CtValue::Int(_))),
+            Kind::Fold { file, node } => matches!(self.fold_value_in(*file, *node), Ok(CtValue::Int(_))),
             Kind::Param(p) => {
                 // Only value-passed params (no memory load needed to read).
                 !self.param_by_ptr(*p)
@@ -1005,7 +1005,7 @@ impl<'a> FnCx<'a> {
         }
         match &self.core.node(id).kind {
             Kind::Int(_) | Kind::Const(CtValue::Int(_)) => true,
-            Kind::Fold(n) => matches!(self.fold_value(*n), Ok(CtValue::Int(_))),
+            Kind::Fold { file, node } => matches!(self.fold_value_in(*file, *node), Ok(CtValue::Int(_))),
             Kind::Local(l) => self.affine_ivs.contains(l),
             _ => false,
         }
@@ -1016,8 +1016,8 @@ impl<'a> FnCx<'a> {
         let node = self.core.node(id);
         match &node.kind {
             Kind::Int(v) | Kind::Const(CtValue::Int(v)) if i64::try_from(*v).is_ok() => return Ok(Bound::Const(*v as i64)),
-            Kind::Fold(n) => {
-                if let Ok(CtValue::Int(v)) = self.fold_value(*n)
+            Kind::Fold { file, node } => {
+                if let Ok(CtValue::Int(v)) = self.fold_value_in(*file, *node)
                     && i64::try_from(v).is_ok()
                 {
                     return Ok(Bound::Const(v as i64));

@@ -485,8 +485,7 @@ pub(crate) fn ensure_quote_host_registered(
         with_cx(|s, stages| {
             let tree = s.sources.tree(file);
             if tree.kind(body) != crate::syntax::NodeKind::Block || tree.nodes(body).next().is_none() {
-                let h = s.vm.handles().intern(CtValue::Code(Box::new(super::value::CtCode::Empty)));
-                return Ok(Value::Int(h));
+                return Ok(Value::Int(s.vm.handles().empty_code()));
             }
             let vm = s.vm.vm();
             let built = s.vm.host_built();
@@ -671,11 +670,18 @@ pub(crate) fn ensure_compiler_binding_registered(
     if vm.has_function(sym) {
         return;
     }
+    // Zero-clone, zero-allocation fast-path closures for the hottest opaque-handle `TokenStream`,
+    // `Token`, `Code`, and `Loc` intrinsics (bypasses `CtValue` marshaling, handle cloning, and `Writer`).
+    if param_specs.iter().all(|&(_, by_ptr)| !by_ptr)
+        && try_register_fast_handle_binding(s, vm, sym, f, &param_specs, ret_ty)
+    {
+        return;
+    }
     let _ = vm.add_host_function(sym, move |vm_args| {
         with_cx_site(|s, stages, call_file, call_at| {
             let vm = s.vm.vm();
             let built = s.vm.host_built();
-            let mut ct_args: Vec<CtValue> = Vec::with_capacity(param_specs.len());
+            let mut ct_args: smallvec::SmallVec<[CtValue; 4]> = smallvec::SmallVec::with_capacity(param_specs.len());
             for (&(pty, by_ptr), v) in param_specs.iter().zip(vm_args.iter()) {
                 let ct = if by_ptr {
                     super::run::read_value_at_ptr_comptime(s, stages, vm, built, pty, v)?
@@ -700,6 +706,478 @@ pub(crate) fn ensure_compiler_binding_registered(
             super::run::write_value_for_host(s, stages, ret_ty, &ct_ret)
         })
     });
+}
+
+/// Registers a direct zero-clone VM closure for hot `TokenStream`, `Token`, `Code`, and `Loc` bindings
+/// whose arguments and return value are plain `i64` handles or `i64` scalars/unit-enum tags.
+fn try_register_fast_handle_binding(
+    s: &Session,
+    vm: &Vm,
+    sym: &str,
+    f: EntityId,
+    param_specs: &[(TypeId, bool)],
+    ret_ty: TypeId,
+) -> bool {
+    let wk = &s.well_known;
+    let ts = &wk.token_stream;
+    let some = Some(f);
+
+    if some == ts.push && param_specs.len() == 2 {
+        let tree_ty = param_specs[1].0;
+        let _ = vm.add_host_function(sym, move |vm_args| {
+            let [Value::Int(h), tree_val] = vm_args else {
+                return Err("TokenStream.push expects (self, tree)".into());
+            };
+            with_cx(|s, stages| {
+                let vm = s.vm.vm();
+                let built = s.vm.host_built();
+                let ct_tree = super::run::read_value_comptime(s, stages, vm, built, tree_ty, tree_val)?;
+                let tt = ct_to_token_tree(&ct_tree)?;
+                let handles = s.vm.handles();
+                let Some(CtValue::TokenStream(stream)) = handles.get_ref(*h) else {
+                    return Err("TokenStream.push: invalid TokenStream handle".into());
+                };
+                let next = stream.push(tt);
+                Ok(Value::Int(handles.intern(CtValue::TokenStream(Box::new(next)))))
+            })
+        });
+        return true;
+    }
+
+    if some == ts.empty {
+        let _ = vm.add_host_function(sym, |_| {
+            with_cx(|s, _| Ok(Value::Int(s.vm.handles().empty_token_stream())))
+        });
+        return true;
+    }
+    if some == ts.len {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let Some(Value::Int(h)) = vm_args.first() else {
+                return Err("TokenStream.len expects (self)".into());
+            };
+            with_cx(|s, _| match s.vm.handles().get_ref(*h) {
+                Some(CtValue::TokenStream(stream)) => Ok(Value::Int(stream.len() as i64)),
+                _ => Err("TokenStream.len: invalid TokenStream handle".into()),
+            })
+        });
+        return true;
+    }
+    if some == ts.slice {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let [Value::Int(h), Value::Int(lo), Value::Int(hi)] = vm_args else {
+                return Err("TokenStream.slice expects (self, start, end)".into());
+            };
+            with_cx(|s, _| {
+                let handles = s.vm.handles();
+                let Some(CtValue::TokenStream(stream)) = handles.get_ref(*h) else {
+                    return Err("TokenStream.slice: invalid TokenStream handle".into());
+                };
+                let start = (*lo).max(0) as usize;
+                let end = (*hi).max(0) as usize;
+                let sliced = stream.slice(start, end);
+                if sliced.is_empty() && matches!(sliced.span, CtTokenSpan::Synthetic) {
+                    return Ok(Value::Int(handles.empty_token_stream()));
+                }
+                Ok(Value::Int(handles.intern(CtValue::TokenStream(Box::new(sliced)))))
+            })
+        });
+        return true;
+    }
+    if some == ts.append {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let [Value::Int(h1), Value::Int(h2)] = vm_args else {
+                return Err("TokenStream.append expects (self, other)".into());
+            };
+            with_cx(|s, _| {
+                let handles = s.vm.handles();
+                let (Some(CtValue::TokenStream(a)), Some(CtValue::TokenStream(b))) =
+                    (handles.get_ref(*h1), handles.get_ref(*h2))
+                else {
+                    return Err("TokenStream.append: invalid TokenStream handle".into());
+                };
+                if b.is_empty() && b.trivia.is_empty() {
+                    return Ok(Value::Int(*h1));
+                }
+                if a.is_empty() && a.trivia.is_empty() && matches!(a.span, CtTokenSpan::Synthetic) {
+                    return Ok(Value::Int(*h2));
+                }
+                let combined = a.append(b);
+                Ok(Value::Int(handles.intern(CtValue::TokenStream(Box::new(combined)))))
+            })
+        });
+        return true;
+    }
+    if some == ts.from_code {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("TokenStream.fromCode expects (code)".into());
+            };
+            with_cx(|s, _| {
+                let handles = s.vm.handles();
+                let Some(CtValue::Code(code)) = handles.get_ref(*h) else {
+                    return Err("TokenStream.fromCode: invalid Code handle".into());
+                };
+                match code.as_ref() {
+                    super::value::CtCode::Empty => return Ok(Value::Int(handles.empty_token_stream())),
+                    super::value::CtCode::Node { file, node } => {
+                        if let Some(hit) = handles.cached_code_token_stream(*file, *node) {
+                            return Ok(Value::Int(hit));
+                        }
+                        let stream = super::token_stream::code_to_token_stream_in(s, code);
+                        let id = handles.intern(CtValue::TokenStream(Box::new(stream)));
+                        handles.cache_code_token_stream(*file, *node, id);
+                        return Ok(Value::Int(id));
+                    }
+                    super::value::CtCode::Quote { file, body, splices } if splices.is_empty() => {
+                        if let Some(hit) = handles.cached_code_token_stream(*file, *body) {
+                            return Ok(Value::Int(hit));
+                        }
+                        let stream = super::token_stream::code_to_token_stream_in(s, code);
+                        let id = handles.intern(CtValue::TokenStream(Box::new(stream)));
+                        handles.cache_code_token_stream(*file, *body, id);
+                        return Ok(Value::Int(id));
+                    }
+                    _ => {}
+                }
+                let stream = super::token_stream::code_to_token_stream_in(s, code);
+                Ok(Value::Int(handles.intern(CtValue::TokenStream(Box::new(stream)))))
+            })
+        });
+        return true;
+    }
+    if some == ts.span {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("TokenStream.span expects (self)".into());
+            };
+            with_cx(|s, _| {
+                let handles = s.vm.handles();
+                let Some(CtValue::TokenStream(stream)) = handles.get_ref(*h) else {
+                    return Err("TokenStream.span: invalid TokenStream handle".into());
+                };
+                let sp = super::token_stream::ct_value_of_token_span(stream.span);
+                Ok(Value::Int(handles.intern(sp)))
+            })
+        });
+        return true;
+    }
+    if some == ts.token_kind {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("Token.kind expects (self)".into());
+            };
+            with_cx(|s, _| match s.vm.handles().get_ref(*h) {
+                Some(CtValue::Token(tok)) => Ok(Value::Int(i64::from(token_kind_index(tok.kind)))),
+                _ => Err("Token.kind: invalid Token handle".into()),
+            })
+        });
+        return true;
+    }
+    if some == ts.token_spacing {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("Token.spacing expects (self)".into());
+            };
+            with_cx(|s, _| match s.vm.handles().get_ref(*h) {
+                Some(CtValue::Token(tok)) => Ok(Value::Int(i64::from(spacing_index(tok.spacing)))),
+                _ => Err("Token.spacing: invalid Token handle".into()),
+            })
+        });
+        return true;
+    }
+    if some == ts.token_span {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("Token.span expects (self)".into());
+            };
+            with_cx(|s, _| {
+                let handles = s.vm.handles();
+                let Some(CtValue::Token(tok)) = handles.get_ref(*h) else {
+                    return Err("Token.span: invalid Token handle".into());
+                };
+                let sp = super::token_stream::ct_value_of_token_span(tok.span);
+                Ok(Value::Int(handles.intern(sp)))
+            })
+        });
+        return true;
+    }
+    if some == ts.token_with_semantic {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let [Value::Int(h), Value::Int(role_idx)] = vm_args else {
+                return Err("Token.withSemantic expects (self, role)".into());
+            };
+            let role = decode_semantic_kind_index(*role_idx as u32)
+                .ok_or("Token.withSemantic: invalid SemanticKind")?;
+            with_cx(|s, _| {
+                let handles = s.vm.handles();
+                let Some(CtValue::Token(tok)) = handles.get_ref(*h) else {
+                    return Err("Token.withSemantic: invalid Token handle".into());
+                };
+                let mut next = (**tok).clone();
+                next.semantic = Some(role);
+                Ok(Value::Int(handles.intern(CtValue::Token(Box::new(next)))))
+            })
+        });
+        return true;
+    }
+    if some == ts.token_with_modifier {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let [Value::Int(h), Value::Int(mod_idx)] = vm_args else {
+                return Err("Token.withModifier expects (self, mod)".into());
+            };
+            let md = decode_semantic_modifier_index(*mod_idx as u32)
+                .ok_or("Token.withModifier: invalid SemanticModifier")?;
+            with_cx(|s, _| {
+                let handles = s.vm.handles();
+                let Some(CtValue::Token(tok)) = handles.get_ref(*h) else {
+                    return Err("Token.withModifier: invalid Token handle".into());
+                };
+                let mut next = (**tok).clone();
+                next.modifier = Some(md);
+                Ok(Value::Int(handles.intern(CtValue::Token(Box::new(next)))))
+            })
+        });
+        return true;
+    }
+    if some == ts.token_with_span {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let [Value::Int(h), Value::Int(sh)] = vm_args else {
+                return Err("Token.withSpan expects (self, span)".into());
+            };
+            with_cx(|s, _| {
+                let handles = s.vm.handles();
+                let Some(CtValue::Token(tok)) = handles.get_ref(*h) else {
+                    return Err("Token.withSpan: invalid Token handle".into());
+                };
+                let Some(sv) = handles.get_ref(*sh) else {
+                    return Err("Token.withSpan: invalid Span handle".into());
+                };
+                let sp = super::diag::decode_ct_span(sv).ok_or("Token.withSpan: expected Span")?;
+                let mut next = (**tok).clone();
+                next.span = sp;
+                Ok(Value::Int(handles.intern(CtValue::Token(Box::new(next)))))
+            })
+        });
+        return true;
+    }
+    if some == ts.at {
+        let _ = vm.add_host_function(sym, move |vm_args| {
+            let [Value::Int(h), Value::Int(idx)] = vm_args else {
+                return Err("TokenStream.at expects (self, index)".into());
+            };
+            with_cx(|s, stages| {
+                let Some(CtValue::TokenStream(stream)) = s.vm.handles().get_ref(*h) else {
+                    return Err("TokenStream.at: invalid TokenStream handle".into());
+                };
+                let ct = if *idx >= 0
+                    && let Some(tt) = stream.get(*idx as usize)
+                {
+                    option_some(s, token_tree_to_ct(tt))
+                } else {
+                    option_none(s)
+                };
+                super::run::write_value_for_host(s, stages, ret_ty, &ct)
+            })
+        });
+        return true;
+    }
+    if some == ts.to_code {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("TokenStream.toCode expects (self)".into());
+            };
+            with_cx_site(|s, stages, call_file, _| {
+                let handles = s.vm.handles();
+                let Some(CtValue::TokenStream(stream)) = handles.get_ref(*h) else {
+                    return Err("TokenStream.toCode: invalid TokenStream handle".into());
+                };
+                if stream.is_empty() {
+                    return Ok(Value::Int(handles.empty_code()));
+                }
+                let src = super::token_stream::render_token_stream_for_code(s, stream);
+                let ct = parse_code_fragment(s, stages, call_file, &src, "TokenStream.toCode")?;
+                Ok(Value::Int(handles.intern(ct)))
+            })
+        });
+        return true;
+    }
+    if some == ts.text {
+        let bare = std::sync::OnceLock::new();
+        let _ = vm.add_host_function(sym, move |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("TokenStream.text expects (self)".into());
+            };
+            with_cx(|s, stages| {
+                let Some(CtValue::TokenStream(stream)) = s.vm.handles().get_ref(*h) else {
+                    return Err("TokenStream.text: invalid TokenStream handle".into());
+                };
+                let text = super::token_stream::render_token_stream(stream);
+                super::run::write_str_bytes_for_host(s, stages, ret_ty, text.as_bytes(), &bare)
+            })
+        });
+        return true;
+    }
+    if some == ts.token_text {
+        let bare = std::sync::OnceLock::new();
+        let _ = vm.add_host_function(sym, move |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("Token.text expects (self)".into());
+            };
+            with_cx(|s, stages| {
+                let Some(CtValue::Token(tok)) = s.vm.handles().get_ref(*h) else {
+                    return Err("Token.text: invalid Token handle".into());
+                };
+                super::run::write_str_bytes_for_host(s, stages, ret_ty, tok.text.as_bytes(), &bare)
+            })
+        });
+        return true;
+    }
+    if some == wk.code_kind {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("Code.kind expects (self)".into());
+            };
+            with_cx(|s, _| {
+                let Some(CtValue::Code(code)) = s.vm.handles().get_ref(*h) else {
+                    return Err("Code.kind: invalid Code handle".into());
+                };
+                Ok(Value::Int(i64::from(super::code::code_kind_index(s, code))))
+            })
+        });
+        return true;
+    }
+    if some == wk.code_text {
+        let bare = std::sync::OnceLock::new();
+        let _ = vm.add_host_function(sym, move |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("Code.text expects (self)".into());
+            };
+            with_cx(|s, stages| {
+                let Some(CtValue::Code(code)) = s.vm.handles().get_ref(*h) else {
+                    return Err("Code.text: invalid Code handle".into());
+                };
+                super::run::write_str_bytes_for_host(
+                    s,
+                    stages,
+                    ret_ty,
+                    super::code::code_source_str_in(s, code).as_bytes(),
+                    &bare,
+                )
+            })
+        });
+        return true;
+    }
+    if some == wk.code_nodes || some == wk.code_statements {
+        let _ = vm.add_host_function(sym, move |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("Code.nodes/statements expects (self)".into());
+            };
+            with_cx(|s, stages| {
+                let Some(CtValue::Code(code)) = s.vm.handles().get_ref(*h) else {
+                    return Err("Code.nodes/statements: invalid Code handle".into());
+                };
+                let ct = super::code::code_nodes_in(s, code);
+                super::run::write_value_for_host(s, stages, ret_ty, &ct)
+            })
+        });
+        return true;
+    }
+    if some == wk.code_tokens {
+        let _ = vm.add_host_function(sym, move |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("Code.tokens expects (self)".into());
+            };
+            with_cx(|s, stages| {
+                let Some(CtValue::Code(code)) = s.vm.handles().get_ref(*h) else {
+                    return Err("Code.tokens: invalid Code handle".into());
+                };
+                let ct = super::token_stream::code_to_tokens_in(s, code);
+                super::run::write_value_for_host(s, stages, ret_ty, &ct)
+            })
+        });
+        return true;
+    }
+    if some == wk.code_form {
+        let _ = vm.add_host_function(sym, move |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("Code.form expects (self)".into());
+            };
+            with_cx(|s, stages| {
+                let Some(CtValue::Code(code)) = s.vm.handles().get_ref(*h) else {
+                    return Err("Code.form: invalid Code handle".into());
+                };
+                let ct = super::code::code_form_in(s, code);
+                super::run::write_value_for_host(s, stages, ret_ty, &ct)
+            })
+        });
+        return true;
+    }
+    if some == wk.code_span {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("Code.span expects (self)".into());
+            };
+            with_cx_site(|s, _, call_file, call_at| {
+                let handles = s.vm.handles();
+                let Some(CtValue::Code(code)) = handles.get_ref(*h) else {
+                    return Err("Code.span: invalid Code handle".into());
+                };
+                let (file, start, end) = super::code::code_span_tokens_in(s, call_file, call_at, code);
+                Ok(Value::Int(handles.intern(CtValue::Span { file, start, end })))
+            })
+        });
+        return true;
+    }
+    if some == wk.loc_of {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("Loc.of expects (span)".into());
+            };
+            with_cx_site(|s, _, call_file, call_at| {
+                let handles = s.vm.handles();
+                let loc = match handles.get_ref(*h) {
+                    Some(CtValue::Span { file, start, end }) => CtValue::Loc { file: *file, start: *start, end: *end },
+                    _ => CtValue::Loc { file: call_file, start: call_at, end: call_at },
+                };
+                Ok(Value::Int(handles.intern(loc)))
+            })
+        });
+        return true;
+    }
+    if some == wk.loc_line {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("Loc.line expects (self)".into());
+            };
+            with_cx(|s, _| match s.vm.handles().get_ref(*h) {
+                Some(CtValue::Loc { file, start, .. } | CtValue::Span { file, start, .. }) => {
+                    let line = s.sources.lexed(*file).get_line_number_from_token_index(*start) as i64 + 1;
+                    Ok(Value::Int(line))
+                }
+                Some(CtValue::ByteSpan { line, .. }) => Ok(Value::Int(i64::from((*line).max(1)))),
+                _ => Err("Loc.line: invalid Loc/Span handle".into()),
+            })
+        });
+        return true;
+    }
+    if some == wk.loc_col {
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let [Value::Int(h)] = vm_args else {
+                return Err("Loc.col expects (self)".into());
+            };
+            with_cx(|s, _| match s.vm.handles().get_ref(*h) {
+                Some(CtValue::Loc { file, start, .. } | CtValue::Span { file, start, .. }) => {
+                    let col = (s.sources.lexed(*file).get_column_number(*start) as i64).max(1);
+                    Ok(Value::Int(col))
+                }
+                Some(CtValue::ByteSpan { col, .. }) => Ok(Value::Int(i64::from((*col).max(1)))),
+                _ => Err("Loc.col: invalid Loc/Span handle".into()),
+            })
+        });
+        return true;
+    }
+
+    false
 }
 
 fn decode_level(val: &CtValue) -> Option<CtDiagLevel> {
@@ -898,18 +1376,18 @@ fn dispatch_compiler_binding(
         let [sv] = args else {
             return Err("Code.parse expects (Slice(u8))".into());
         };
-        let src = sv.text().ok_or("Code.parse: expected UTF-8 bytes")?;
+        let src = sv.as_str().ok_or("Code.parse: expected UTF-8 bytes")?;
         return parse_code_fragment(s, stages, call_file, src, "Code.parse");
     }
     if some == wk.token_stream.to_code {
         let [CtValue::TokenStream(stream)] = args else {
             return Err("TokenStream.toCode expects (self)".into());
         };
-        if stream.trees.is_empty() {
+        if stream.is_empty() {
             return Ok(CtValue::Code(Box::new(super::value::CtCode::Empty)));
         }
         let src = super::token_stream::render_token_stream_for_code(s, stream);
-        return parse_code_fragment(s, stages, call_file, src, "TokenStream.toCode");
+        return parse_code_fragment(s, stages, call_file, &src, "TokenStream.toCode");
     }
     if some == wk.code_span {
         return match args {
@@ -923,8 +1401,8 @@ fn dispatch_compiler_binding(
     if some == wk.code_text {
         return match args {
             [CtValue::Code(code)] => {
-                let text = super::code::code_source_text_in(s, code);
-                Ok(CtValue::Bytes(text.into_bytes().into()))
+                let text = super::code::code_source_str_in(s, code);
+                Ok(CtValue::Bytes(Arc::from(text.as_bytes())))
             }
             _ => Err("Code.text expects (self)".into()),
         };
@@ -1060,9 +1538,8 @@ fn semantic_kind_index(k: super::value::CtSemanticKind) -> u32 {
     }
 }
 
-fn decode_semantic_kind(v: &CtValue) -> Option<super::value::CtSemanticKind> {
+fn decode_semantic_kind_index(index: u32) -> Option<super::value::CtSemanticKind> {
     use super::value::CtSemanticKind as K;
-    let CtValue::Variant { index, .. } = v else { return None };
     match index {
         0 => Some(K::Comment),
         1 => Some(K::Keyword),
@@ -1083,6 +1560,11 @@ fn decode_semantic_kind(v: &CtValue) -> Option<super::value::CtSemanticKind> {
     }
 }
 
+fn decode_semantic_kind(v: &CtValue) -> Option<super::value::CtSemanticKind> {
+    let CtValue::Variant { index, .. } = v else { return None };
+    decode_semantic_kind_index(*index)
+}
+
 fn semantic_modifier_index(m: super::value::CtSemanticModifier) -> u32 {
     use super::value::CtSemanticModifier as M;
     match m {
@@ -1093,9 +1575,8 @@ fn semantic_modifier_index(m: super::value::CtSemanticModifier) -> u32 {
     }
 }
 
-fn decode_semantic_modifier(v: &CtValue) -> Option<super::value::CtSemanticModifier> {
+fn decode_semantic_modifier_index(index: u32) -> Option<super::value::CtSemanticModifier> {
     use super::value::CtSemanticModifier as M;
-    let CtValue::Variant { index, .. } = v else { return None };
     match index {
         0 => Some(M::Declaration),
         1 => Some(M::Readonly),
@@ -1103,6 +1584,11 @@ fn decode_semantic_modifier(v: &CtValue) -> Option<super::value::CtSemanticModif
         3 => Some(M::DefaultLibrary),
         _ => None,
     }
+}
+
+fn decode_semantic_modifier(v: &CtValue) -> Option<super::value::CtSemanticModifier> {
+    let CtValue::Variant { index, .. } = v else { return None };
+    decode_semantic_modifier_index(*index)
 }
 
 fn token_tree_to_ct(tt: &super::value::CtTokenTree) -> CtValue {
@@ -1137,13 +1623,13 @@ fn parse_code_fragment(
     s: &Session,
     stages: &Stages,
     call_file: FileId,
-    src: String,
+    src: &str,
     origin: &str,
 ) -> Result<CtValue, String> {
     if src.trim().is_empty() {
         return Ok(CtValue::Code(Box::new(super::value::CtCode::Empty)));
     }
-    if let Some((syn_file, body)) = s.sources.cached_synthetic_code(call_file, &src) {
+    if let Some((syn_file, body)) = s.sources.cached_synthetic_code(call_file, src) {
         return Ok(CtValue::Code(Box::new(super::value::CtCode::Quote {
             file: syn_file,
             body,
@@ -1201,7 +1687,7 @@ fn parse_code_fragment(
     let (syn_file, body) = s.sources.add_synthetic_parsed(
         stages,
         call_file,
-        src,
+        src.to_owned(),
         body,
         pkg,
         text,
@@ -1252,14 +1738,14 @@ fn dispatch_token_stream_binding(
                 return Err("Token.new expects (kind, text, [spacing])".into());
             }
             let kind = decode_token_kind(&args[0]).ok_or("Token.new: invalid TokenKind")?;
-            let text = args[1].text().ok_or("Token.new: expected str text")?;
+            let text = args[1].as_str().ok_or("Token.new: expected str text")?;
             let spacing = match args.get(2) {
                 Some(sv) => decode_spacing(sv).ok_or("Token.new: invalid Spacing")?,
                 None => CtSpacing::Alone,
             };
             Ok(CtValue::Token(Box::new(CtToken {
                 kind,
-                text: Arc::from(text),
+                text: super::value::CtTokenText::from(text),
                 spacing,
                 span: CtTokenSpan::Synthetic,
                 semantic: None,
@@ -1360,8 +1846,8 @@ fn dispatch_token_stream_binding(
     if some == ts.lex {
         return Some((|| match args {
             [sv] => {
-                let src = sv.text().ok_or("TokenStream.lex: expected str")?;
-                Ok(CtValue::TokenStream(Box::new(lex_token_stream(&src))))
+                let src = sv.as_str().ok_or("TokenStream.lex: expected str")?;
+                Ok(CtValue::TokenStream(Box::new(lex_token_stream(src))))
             }
             _ => Err("TokenStream.lex expects (src)".into()),
         })());
@@ -1381,18 +1867,19 @@ fn dispatch_token_stream_binding(
             for item in items.iter() {
                 out.push(ct_to_token_tree(item)?);
             }
-            Ok(CtValue::TokenStream(Box::new(CtTokenStream {
-                trees: Arc::from(out),
-                trivia: Arc::from([]),
-                span: CtTokenSpan::Synthetic,
-            })))
+            Ok(CtValue::TokenStream(Box::new(CtTokenStream::from_vecs(
+                out,
+                Vec::new(),
+                CtTokenSpan::Synthetic,
+            ))))
         })());
     }
     if some == ts.trees {
         return Some(match args {
             [CtValue::TokenStream(stream)] => {
-                let out: Box<[CtValue]> = stream.trees.iter().map(token_tree_to_ct).collect();
-                Ok(CtValue::Array(out))
+                let mut out = Vec::with_capacity(stream.len());
+                stream.for_each(&mut |tt| out.push(token_tree_to_ct(tt)));
+                Ok(CtValue::Array(out.into_boxed_slice()))
             }
             _ => Err("TokenStream.trees expects (self)".into()),
         });
@@ -1400,8 +1887,8 @@ fn dispatch_token_stream_binding(
     if some == ts.at {
         return Some(match args {
             [CtValue::TokenStream(stream), CtValue::Int(idx)] => {
-                if *idx >= 0 && (*idx as usize) < stream.trees.len() {
-                    Ok(option_some(s, token_tree_to_ct(&stream.trees[*idx as usize])))
+                if *idx >= 0 && let Some(tt) = stream.get(*idx as usize) {
+                    Ok(option_some(s, token_tree_to_ct(tt)))
                 } else {
                     Ok(option_none(s))
                 }
@@ -1411,7 +1898,7 @@ fn dispatch_token_stream_binding(
     }
     if some == ts.len {
         return Some(match args {
-            [CtValue::TokenStream(stream)] => Ok(CtValue::Int(stream.trees.len() as i128)),
+            [CtValue::TokenStream(stream)] => Ok(CtValue::Int(stream.len() as i128)),
             _ => Err("TokenStream.len expects (self)".into()),
         });
     }
@@ -1421,30 +1908,13 @@ fn dispatch_token_stream_binding(
                 return Err("TokenStream.push expects (self, tree)".into());
             };
             let tt = ct_to_token_tree(tt_v)?;
-            let mut items = Vec::with_capacity(stream.trees.len() + 1);
-            items.extend(stream.trees.iter().cloned());
-            items.push(tt);
-            Ok(CtValue::TokenStream(Box::new(CtTokenStream {
-                trees: Arc::from(items),
-                trivia: stream.trivia.clone(),
-                span: stream.span,
-            })))
+            Ok(CtValue::TokenStream(Box::new(stream.push(tt))))
         })());
     }
     if some == ts.append {
         return Some(match args {
             [CtValue::TokenStream(stream), CtValue::TokenStream(other)] => {
-                let mut items = Vec::with_capacity(stream.trees.len() + other.trees.len());
-                items.extend(stream.trees.iter().cloned());
-                items.extend(other.trees.iter().cloned());
-                let mut trivia = Vec::with_capacity(stream.trivia.len() + other.trivia.len());
-                trivia.extend(stream.trivia.iter().cloned());
-                trivia.extend(other.trivia.iter().cloned());
-                Ok(CtValue::TokenStream(Box::new(CtTokenStream {
-                    trees: Arc::from(items),
-                    trivia: Arc::from(trivia),
-                    span: stream.span,
-                })))
+                Ok(CtValue::TokenStream(Box::new(stream.append(other))))
             }
             _ => Err("TokenStream.append expects (self, other)".into()),
         });
@@ -1452,14 +1922,9 @@ fn dispatch_token_stream_binding(
     if some == ts.slice {
         return Some(match args {
             [CtValue::TokenStream(stream), CtValue::Int(lo), CtValue::Int(hi)] => {
-                let len = stream.trees.len();
-                let start = ((*lo).max(0) as usize).min(len);
-                let end = ((*hi).max(0) as usize).min(len).max(start);
-                Ok(CtValue::TokenStream(Box::new(CtTokenStream {
-                    trees: Arc::from(&stream.trees[start..end]),
-                    trivia: Arc::from([]),
-                    span: stream.span,
-                })))
+                let start = (*lo).max(0) as usize;
+                let end = (*hi).max(0) as usize;
+                Ok(CtValue::TokenStream(Box::new(stream.slice(start, end))))
             }
             _ => Err("TokenStream.slice expects (self, start, end)".into()),
         });
@@ -1492,11 +1957,12 @@ fn dispatch_token_stream_binding(
     if some == ts.semantic_tokens {
         return Some(match args {
             [CtValue::TokenStream(stream)] => {
-                let span_id = s.stores.identifiers().intern("span");
-                let kind_id = s.stores.identifiers().intern("kind");
-                let mod_id = s.stores.identifiers().intern("modifier");
-                let mut out = Vec::new();
-                for tok in collect_all_tokens(stream) {
+                let span_id = s.common.span;
+                let kind_id = s.common.kind;
+                let mod_id = s.common.modifier;
+                let tokens = collect_all_tokens(stream);
+                let mut out = Vec::with_capacity(tokens.len());
+                for tok in tokens {
                     let Some(role) = tok.semantic.or_else(|| default_semantic_for_kind(tok.kind)) else {
                         continue;
                     };

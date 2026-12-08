@@ -9,15 +9,13 @@
 //!   byte_len, line, col)` spans and comment trivia so tokens can travel straight to the LSP for
 //!   semantic highlighting, hover, diagnostics, and autocomplete.
 
-use std::sync::Arc;
-
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use smallvec::SmallVec;
 
 use super::value::{
     CtCode, CtDelimiter, CtSemanticKind, CtSpacing, CtToken, CtTokenKind,
-    CtTokenSpan, CtTokenStream, CtTokenTree, CtValue,
+    CtTokenSpan, CtTokenStream, CtTokenText, CtTokenTree, CtValue,
 };
 use crate::ids::FileId;
 use crate::syntax::Tok;
@@ -106,7 +104,7 @@ pub fn lex_token_stream_with_base(
             advance_slice(text, &mut line, &mut col);
             current_trivia.push(CtToken {
                 kind: CtTokenKind::Comment,
-                text: Arc::from(text),
+                text: CtTokenText::from(text),
                 spacing: CtSpacing::Alone,
                 span: make_span(start, i, tok_line, tok_col),
                 semantic: Some(CtSemanticKind::Comment),
@@ -126,7 +124,7 @@ pub fn lex_token_stream_with_base(
             advance_slice(text, &mut line, &mut col);
             current_trivia.push(CtToken {
                 kind: CtTokenKind::Comment,
-                text: Arc::from(text),
+                text: CtTokenText::from(text),
                 spacing: CtSpacing::Alone,
                 span: make_span(start, i, tok_line, tok_col),
                 semantic: Some(CtSemanticKind::Comment),
@@ -171,11 +169,11 @@ pub fn lex_token_stream_with_base(
                         line: outer.start_line,
                         col: outer.start_col,
                     };
-                    let inner_stream = CtTokenStream {
-                        trees: Arc::from(std::mem::take(&mut current_trees)),
-                        trivia: Arc::from(std::mem::take(&mut current_trivia)),
+                    let inner_stream = CtTokenStream::from_vecs(
+                        std::mem::take(&mut current_trees),
+                        std::mem::take(&mut current_trivia),
                         span,
-                    };
+                    );
                     outer.trees.push(CtTokenTree::Group { delim: outer.delim, stream: inner_stream });
                     current_trees = outer.trees;
                     current_trivia = outer.trivia;
@@ -188,11 +186,11 @@ pub fn lex_token_stream_with_base(
                     line: outer.start_line,
                     col: outer.start_col,
                 };
-                let inner_stream = CtTokenStream {
-                    trees: Arc::from(std::mem::take(&mut current_trees)),
-                    trivia: Arc::from(std::mem::take(&mut current_trivia)),
+                let inner_stream = CtTokenStream::from_vecs(
+                    std::mem::take(&mut current_trees),
+                    std::mem::take(&mut current_trivia),
                     span,
-                };
+                );
                 outer.trees.push(CtTokenTree::Group { delim: outer.delim, stream: inner_stream });
                 current_trees = outer.trees;
                 current_trivia = outer.trivia;
@@ -200,7 +198,7 @@ pub fn lex_token_stream_with_base(
                 let s = &src[i..i + 1];
                 current_trees.push(CtTokenTree::Punct(CtToken {
                     kind: CtTokenKind::Punct,
-                    text: Arc::from(s),
+                    text: CtTokenText::from(s),
                     spacing: CtSpacing::Alone,
                     span: make_span(i, i + 1, tok_line, tok_col),
                     semantic: None,
@@ -239,7 +237,7 @@ pub fn lex_token_stream_with_base(
             };
             current_trees.push(CtTokenTree::Literal(CtToken {
                 kind,
-                text: Arc::from(text),
+                text: CtTokenText::from(text),
                 spacing: CtSpacing::Alone,
                 span: make_span(start, i, tok_line, tok_col),
                 semantic: None,
@@ -287,7 +285,7 @@ pub fn lex_token_stream_with_base(
             col += text.chars().count() as u32;
             current_trees.push(CtTokenTree::Literal(CtToken {
                 kind: CtTokenKind::Number,
-                text: Arc::from(text),
+                text: CtTokenText::from(text),
                 spacing: CtSpacing::Alone,
                 span: make_span(start, i, tok_line, tok_col),
                 semantic: None,
@@ -312,7 +310,7 @@ pub fn lex_token_stream_with_base(
             col += text.chars().count() as u32;
             current_trees.push(CtTokenTree::Ident(CtToken {
                 kind: CtTokenKind::Ident,
-                text: Arc::from(text),
+                text: CtTokenText::from(text),
                 spacing: CtSpacing::Alone,
                 span: make_span(start, i, tok_line, tok_col),
                 semantic: None,
@@ -331,7 +329,7 @@ pub fn lex_token_stream_with_base(
         let spacing = if is_joint { CtSpacing::Joint } else { CtSpacing::Alone };
         current_trees.push(CtTokenTree::Punct(CtToken {
             kind: CtTokenKind::Punct,
-            text: Arc::from(&src[i..next_i]),
+            text: CtTokenText::from(&src[i..next_i]),
             spacing,
             span: make_span(i, next_i, tok_line, tok_col),
             semantic: None,
@@ -351,27 +349,27 @@ pub fn lex_token_stream_with_base(
             line: outer.start_line,
             col: outer.start_col,
         };
-        let inner_stream = CtTokenStream {
-            trees: Arc::from(std::mem::take(&mut current_trees)),
-            trivia: Arc::from(std::mem::take(&mut current_trivia)),
+        let inner_stream = CtTokenStream::from_vecs(
+            std::mem::take(&mut current_trees),
+            std::mem::take(&mut current_trivia),
             span,
-        };
+        );
         outer.trees.push(CtTokenTree::Group { delim: outer.delim, stream: inner_stream });
         current_trees = outer.trees;
         current_trivia = outer.trivia;
     }
 
-    CtTokenStream {
-        trees: Arc::from(current_trees),
-        trivia: Arc::from(current_trivia),
-        span: CtTokenSpan::ByteRange {
+    CtTokenStream::from_vecs(
+        current_trees,
+        current_trivia,
+        CtTokenSpan::ByteRange {
             file,
             byte_start: base_byte,
             byte_len: len as u32,
             line: base_line.max(1),
             col: base_col.max(1),
         },
-    }
+    )
 }
 
 #[inline]
@@ -381,24 +379,26 @@ fn is_non_delim_punct(b: u8) -> bool {
 
 /// Renders a [`CtTokenStream`] back to clean UTF-8 source text.
 pub fn render_token_stream(stream: &CtTokenStream) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(stream.len().saturating_mul(4).max(16));
     write_token_stream(stream, &mut out);
     out
 }
 
-fn write_token_stream(stream: &CtTokenStream, out: &mut String) {
+pub(crate) fn write_token_stream(stream: &CtTokenStream, out: &mut String) {
+    let mut idx = 0usize;
     let mut prev_joint = false;
-    for (idx, tt) in stream.trees.iter().enumerate() {
+    stream.for_each(&mut |tt| {
         if idx > 0 && !prev_joint {
             out.push(' ');
         }
+        idx += 1;
         match tt {
             CtTokenTree::Ident(tok) | CtTokenTree::Literal(tok) => {
-                out.push_str(&tok.text);
+                out.push_str(tok.text.as_str());
                 prev_joint = false;
             }
             CtTokenTree::Punct(tok) => {
-                out.push_str(&tok.text);
+                out.push_str(tok.text.as_str());
                 prev_joint = tok.spacing == CtSpacing::Joint;
             }
             CtTokenTree::Group { delim, stream: inner } => {
@@ -409,7 +409,7 @@ fn write_token_stream(stream: &CtTokenStream, out: &mut String) {
                     CtDelimiter::None => ("", ""),
                 };
                 out.push_str(open);
-                if *delim == CtDelimiter::Brace && !inner.trees.is_empty() {
+                if *delim == CtDelimiter::Brace && !inner.is_empty() {
                     out.push(' ');
                     write_token_stream(inner, out);
                     out.push(' ');
@@ -420,7 +420,7 @@ fn write_token_stream(stream: &CtTokenStream, out: &mut String) {
                 prev_joint = false;
             }
         }
-    }
+    });
 }
 
 /// Source position summary of a [`CtTokenTree`] used to preserve newlines and exact adjacency
@@ -473,8 +473,8 @@ fn tree_loc(s: &crate::session::Session, tt: &CtTokenTree) -> Option<TreeLoc> {
         CtTokenTree::Ident(tok) | CtTokenTree::Punct(tok) | CtTokenTree::Literal(tok) => token_loc(s, tok.span),
         CtTokenTree::Group { stream, .. } => {
             let outer = token_loc(s, stream.span);
-            let first = stream.trees.first().and_then(|t| tree_loc(s, t));
-            let last = stream.trees.last().and_then(|t| tree_loc(s, t));
+            let first = stream.first().and_then(|t| tree_loc(s, t));
+            let last = stream.last().and_then(|t| tree_loc(s, t));
             match (outer, first, last) {
                 (Some(mut o), Some(f), Some(l)) if o.file == f.file && o.file == l.file => {
                     o.start_line = o.start_line.min(f.start_line);
@@ -499,23 +499,52 @@ fn tree_loc(s: &crate::session::Session, tt: &CtTokenTree) -> Option<TreeLoc> {
 /// Renders a [`CtTokenStream`] into parseable Dark source for `TokenStream.toCode()`,
 /// preserving multi-line statement newlines, original token adjacency, and Dark punctuation rules.
 pub(crate) fn render_token_stream_for_code(s: &crate::session::Session, stream: &CtTokenStream) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(stream.len().saturating_mul(4).max(16));
     write_token_stream_for_code(s, stream, &mut out);
     out
 }
 
+enum PrevSummary {
+    Ident { control_kw: bool },
+    Punct { joint: bool, glue_prefix: bool, dot: bool },
+    Literal,
+    Group,
+}
+
+fn summarize_prev(tt: &CtTokenTree) -> PrevSummary {
+    match tt {
+        CtTokenTree::Ident(tok) => {
+            let control_kw = matches!(
+                tok.text.as_str(),
+                "if" | "else" | "while" | "for" | "match" | "return" | "in" | "is" | "fn" | "using" | "unsafe"
+            );
+            PrevSummary::Ident { control_kw }
+        }
+        CtTokenTree::Punct(tok) => {
+            let s = tok.text.as_str();
+            PrevSummary::Punct {
+                joint: tok.spacing == CtSpacing::Joint,
+                glue_prefix: matches!(s, "@" | "#" | "."),
+                dot: s == ".",
+            }
+        }
+        CtTokenTree::Literal(_) => PrevSummary::Literal,
+        CtTokenTree::Group { .. } => PrevSummary::Group,
+    }
+}
+
 fn write_token_stream_for_code(s: &crate::session::Session, stream: &CtTokenStream, out: &mut String) {
-    let mut prev: Option<&CtTokenTree> = None;
+    let mut prev: Option<PrevSummary> = None;
     let mut prev_loc: Option<TreeLoc> = None;
-    for tt in stream.trees.iter() {
+    stream.for_each(&mut |tt| {
         let curr_loc = tree_loc(s, tt);
-        if let Some(p) = prev {
+        if let Some(p) = prev.as_ref() {
             let sep = decide_separator(p, tt, prev_loc, curr_loc);
             out.push_str(sep);
         }
         match tt {
             CtTokenTree::Ident(tok) | CtTokenTree::Literal(tok) | CtTokenTree::Punct(tok) => {
-                out.push_str(&tok.text);
+                out.push_str(tok.text.as_str());
             }
             CtTokenTree::Group { delim, stream: inner } => {
                 let (open, close) = match delim {
@@ -525,12 +554,11 @@ fn write_token_stream_for_code(s: &crate::session::Session, stream: &CtTokenStre
                     CtDelimiter::None => ("", ""),
                 };
                 out.push_str(open);
-                if *delim == CtDelimiter::Brace && !inner.trees.is_empty() {
+                if *delim == CtDelimiter::Brace && !inner.is_empty() {
                     let multiline = inner
-                        .trees
                         .first()
                         .and_then(|t| tree_loc(s, t))
-                        .zip(inner.trees.last().and_then(|t| tree_loc(s, t)))
+                        .zip(inner.last().and_then(|t| tree_loc(s, t)))
                         .is_some_and(|(a, b)| a.file == b.file && b.end_line > a.start_line);
                     if multiline {
                         out.push('\n');
@@ -547,21 +575,19 @@ fn write_token_stream_for_code(s: &crate::session::Session, stream: &CtTokenStre
                 out.push_str(close);
             }
         }
-        prev = Some(tt);
+        prev = Some(summarize_prev(tt));
         prev_loc = curr_loc;
-    }
+    });
 }
 
 fn decide_separator(
-    prev: &CtTokenTree,
+    prev: &PrevSummary,
     curr: &CtTokenTree,
     prev_loc: Option<TreeLoc>,
     curr_loc: Option<TreeLoc>,
 ) -> &'static str {
     // 1. Explicit `Spacing::Joint` punctuation always glues to the next token.
-    if let CtTokenTree::Punct(tok) = prev
-        && tok.spacing == CtSpacing::Joint
-    {
+    if let PrevSummary::Punct { joint: true, .. } = prev {
         return "";
     }
     // 2. Preserve source newlines and exact byte adjacency when both tokens share a source.
@@ -577,58 +603,51 @@ fn decide_separator(
     }
     // 3. Dark-specific gluing for synthetic tokens: `@attr`, `#code`, `a.b`, `p.*`, `a[i]`, `f(x)`.
     match (prev, curr) {
-        (CtTokenTree::Punct(p), CtTokenTree::Ident(_))
-            if matches!(p.text.as_ref(), "@" | "#" | ".") =>
-        {
-            ""
-        }
-        (CtTokenTree::Punct(p), CtTokenTree::Literal(_)) if p.text.as_ref() == "." => "",
-        (CtTokenTree::Punct(p), CtTokenTree::Punct(c))
-            if p.text.as_ref() == "." && c.text.as_ref() == "*" =>
-        {
-            ""
-        }
-        (CtTokenTree::Ident(_) | CtTokenTree::Group { .. } | CtTokenTree::Literal(_), CtTokenTree::Punct(c))
-            if c.text.as_ref() == "." =>
-        {
-            ""
-        }
-        (CtTokenTree::Ident(_) | CtTokenTree::Group { .. }, CtTokenTree::Group { delim: CtDelimiter::Bracket, .. }) => {
-            ""
-        }
-        (CtTokenTree::Ident(p), CtTokenTree::Group { delim: CtDelimiter::Parenthesis, .. })
-            if !matches!(
-                p.text.as_ref(),
-                "if" | "else" | "while" | "for" | "match" | "return" | "in" | "is" | "fn" | "using" | "unsafe"
-            ) =>
-        {
-            ""
-        }
+        (PrevSummary::Punct { glue_prefix: true, .. }, CtTokenTree::Ident(_)) => "",
+        (PrevSummary::Punct { dot: true, .. }, CtTokenTree::Literal(_)) => "",
+        (PrevSummary::Punct { dot: true, .. }, CtTokenTree::Punct(c)) if c.text.as_str() == "*" => "",
+        (
+            PrevSummary::Ident { .. } | PrevSummary::Group | PrevSummary::Literal,
+            CtTokenTree::Punct(c),
+        ) if c.text.as_str() == "." => "",
+        (
+            PrevSummary::Ident { .. } | PrevSummary::Group,
+            CtTokenTree::Group { delim: CtDelimiter::Bracket, .. },
+        ) => "",
+        (
+            PrevSummary::Ident { control_kw: false },
+            CtTokenTree::Group { delim: CtDelimiter::Parenthesis, .. },
+        ) => "",
         _ => " ",
     }
 }
 
 /// Flattens every leaf token (including nested groups and comment trivia) in source order.
 pub fn collect_all_tokens(stream: &CtTokenStream) -> Vec<CtToken> {
-    fn go(stream: &CtTokenStream, out: &mut Vec<CtToken>) {
-        out.extend(stream.trivia.iter().cloned());
-        for tt in stream.trees.iter() {
-            match tt {
-                CtTokenTree::Ident(t) | CtTokenTree::Punct(t) | CtTokenTree::Literal(t) => {
-                    out.push(t.clone());
-                }
-                CtTokenTree::Group { stream: inner, .. } => go(inner, out),
-            }
+    fn go(stream: &CtTokenStream, out: &mut Vec<CtToken>, has_trivia: &mut bool) {
+        if !stream.trivia.is_empty() {
+            *has_trivia = true;
+            out.extend(stream.trivia.iter().cloned());
         }
+        stream.for_each(&mut |tt| match tt {
+            CtTokenTree::Ident(t) | CtTokenTree::Punct(t) | CtTokenTree::Literal(t) => {
+                out.push(t.clone());
+            }
+            CtTokenTree::Group { stream: inner, .. } => go(inner, out, has_trivia),
+        });
     }
-    let mut out = Vec::new();
-    go(stream, &mut out);
-    out.sort_by_key(|t| match t.span {
-        CtTokenSpan::ByteRange { byte_start, .. } => (0u8, byte_start),
-        CtTokenSpan::FileToken { index, .. } => (1u8, index.value() as u32),
-        CtTokenSpan::FileRange { start, .. } => (1u8, start.value() as u32),
-        CtTokenSpan::Synthetic => (2u8, 0),
-    });
+    let mut out = Vec::with_capacity(stream.len());
+    let mut has_trivia = false;
+    go(stream, &mut out, &mut has_trivia);
+    // Without comment trivia, `for_each` already visits every token in exact source order: skip the O(N log N) sort.
+    if has_trivia {
+        out.sort_by_key(|t| match t.span {
+            CtTokenSpan::ByteRange { byte_start, .. } => (0u8, byte_start),
+            CtTokenSpan::FileToken { index, .. } => (1u8, index.value() as u32),
+            CtTokenSpan::FileRange { start, .. } => (1u8, start.value() as u32),
+            CtTokenSpan::Synthetic => (2u8, 0),
+        });
+    }
     out
 }
 
@@ -667,7 +686,7 @@ pub(crate) fn dark_token_in(s: &crate::session::Session, file: FileId, index: To
     };
     CtToken {
         kind,
-        text: Arc::from(txt.as_ref()),
+        text: CtTokenText::from(txt.as_ref()),
         spacing: CtSpacing::Alone,
         span: CtTokenSpan::FileToken { file, index },
         semantic: None,
@@ -741,20 +760,20 @@ pub(crate) fn code_to_token_stream_in(s: &crate::session::Session, code: &CtCode
                 if let Some(pos) = stack.iter().rposition(|(d, _, _)| *d == close) {
                     while stack.len() > pos + 1 {
                         let (inner_d, open_ti, mut outer) = stack.pop().expect("in bounds");
-                        let inner_stream = CtTokenStream {
-                            trees: Arc::from(std::mem::take(&mut current)),
-                            trivia: Arc::from([]),
-                            span: CtTokenSpan::FileToken { file, index: open_ti },
-                        };
+                        let inner_stream = CtTokenStream::from_vecs(
+                            std::mem::take(&mut current),
+                            Vec::new(),
+                            CtTokenSpan::FileToken { file, index: open_ti },
+                        );
                         outer.push(CtTokenTree::Group { delim: inner_d, stream: inner_stream });
                         current = outer;
                     }
                     let (d, open_ti, mut outer) = stack.pop().expect("matched");
-                    let inner_stream = CtTokenStream {
-                        trees: Arc::from(std::mem::take(&mut current)),
-                        trivia: Arc::from([]),
-                        span: CtTokenSpan::FileToken { file, index: open_ti },
-                    };
+                    let inner_stream = CtTokenStream::from_vecs(
+                        std::mem::take(&mut current),
+                        Vec::new(),
+                        CtTokenSpan::FileToken { file, index: open_ti },
+                    );
                     outer.push(CtTokenTree::Group { delim: d, stream: inner_stream });
                     current = outer;
                 } else {
@@ -791,7 +810,7 @@ pub(crate) fn code_to_token_stream_in(s: &crate::session::Session, code: &CtCode
                     let sp = if joint { CtSpacing::Joint } else { CtSpacing::Alone };
                     current.push(CtTokenTree::Punct(CtToken {
                         kind: CtTokenKind::Punct,
-                        text: Arc::from(ch_s as &str),
+                        text: CtTokenText::from(ch_s as &str),
                         spacing: sp,
                         span: CtTokenSpan::ByteRange {
                             file: Some(file),
@@ -810,19 +829,19 @@ pub(crate) fn code_to_token_stream_in(s: &crate::session::Session, code: &CtCode
     }
 
     while let Some((d, open_ti, mut outer)) = stack.pop() {
-        let inner_stream = CtTokenStream {
-            trees: Arc::from(std::mem::take(&mut current)),
-            trivia: Arc::from([]),
-            span: CtTokenSpan::FileToken { file, index: open_ti },
-        };
+        let inner_stream = CtTokenStream::from_vecs(
+            std::mem::take(&mut current),
+            Vec::new(),
+            CtTokenSpan::FileToken { file, index: open_ti },
+        );
         outer.push(CtTokenTree::Group { delim: d, stream: inner_stream });
         current = outer;
     }
-    CtTokenStream {
-        trees: Arc::from(current),
-        trivia: Arc::from([]),
-        span: CtTokenSpan::FileToken { file, index: span.start_index() },
-    }
+    CtTokenStream::from_vecs(
+        current,
+        Vec::new(),
+        CtTokenSpan::FileToken { file, index: span.start_index() },
+    )
 }
 
 /// Converts a [`CtTokenSpan`] into a [`CtValue`] (`Span` or `ByteSpan`).

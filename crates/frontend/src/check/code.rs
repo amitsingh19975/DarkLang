@@ -98,6 +98,16 @@ impl<'a> Checker<'a> {
 
     /// Evaluates a `Code`-macro call at compile time and checks the expanded code hygienically at `n`.
     fn expand_code_call(&mut self, n: NodeId, f: EntityId, args: &[NodeId], needs_caller_env: bool) -> Visit {
+        let macro_name = self
+            .s
+            .entities
+            .get(f)
+            .name
+            .map(|id| self.s.stores.identifiers().get(id).to_owned())
+            .unwrap_or_else(|| "macro".to_owned());
+        if let Some(CtValue::Code(code)) = self.walk.evaluated_code.get(&n).cloned() {
+            return self.finish_code_expansion(n, *code, &macro_name);
+        }
         let env = if needs_caller_env {
             self.env()
         } else {
@@ -109,16 +119,10 @@ impl<'a> Checker<'a> {
             let res = folder.eval_code_call(&env, n, f, args);
             (res, folder.problems, folder.emitted_diags)
         };
-        let macro_name = self
-            .s
-            .entities
-            .get(f)
-            .name
-            .map(|id| self.s.stores.identifiers().get(id).to_owned())
-            .unwrap_or_else(|| "macro".to_owned());
         match res {
             Ok(code) => {
                 self.drain_emitted_diags(n, emitted);
+                self.walk.evaluated_code.insert(n, CtValue::Code(Box::new(code.clone())));
                 self.finish_code_expansion(n, code, &macro_name)
             }
             Err(Stop::Wait(k)) => Visit::Wait(k),
@@ -148,6 +152,18 @@ impl<'a> Checker<'a> {
                 None => self.report(n, Problem::Arguments("unresolved `#insert(...)` splice".into())),
             };
         }
+        if let Some(cached) = self.walk.evaluated_code.get(&n).cloned() {
+            return match cached {
+                CtValue::Code(code) => self.finish_code_expansion(n, *code, "#insert"),
+                val => match self.ct_value_type(&val) {
+                    Ok(ty) => {
+                        self.side.set_expansion(n, ExpandedCode::Const(val));
+                        Visit::Done(ty)
+                    }
+                    Err(v) => v,
+                },
+            };
+        }
         let expr = self.tree.child(n, 0);
         let env = self.env();
         let (res, problems, emitted) = {
@@ -159,10 +175,12 @@ impl<'a> Checker<'a> {
         match res {
             Ok(CtValue::Code(code)) => {
                 self.drain_emitted_diags(n, emitted);
+                self.walk.evaluated_code.insert(n, CtValue::Code(code.clone()));
                 self.finish_code_expansion(n, *code, "#insert")
             }
             Ok(val) => {
                 self.drain_emitted_diags(n, emitted);
+                self.walk.evaluated_code.insert(n, val.clone());
                 match self.ct_value_type(&val) {
                     Ok(ty) => {
                         self.side.set_expansion(n, ExpandedCode::Const(val));
@@ -315,17 +333,25 @@ impl<'a> Checker<'a> {
                 ct_locals: &[],
                 callsite_scope,
             };
-            let keys = Walk::resume(&mut sub);
+            let mut keys = Walk::resume(&mut sub);
             if keys.is_empty() {
-                if quote_tree.kind(quote_body) == K::Block {
-                    if let Some(last) = quote_tree.nodes(quote_body).last()
-                        && is_value_stmt(quote_tree.kind(last))
-                        && sub.side.state(last) == NodeState::Soft
-                    {
-                        sub.settle_root(last);
+                let tail = if quote_tree.kind(quote_body) == K::Block {
+                    quote_tree
+                        .nodes(quote_body)
+                        .last()
+                        .filter(|&last| is_value_stmt(quote_tree.kind(last)))
+                } else {
+                    Some(quote_body)
+                };
+                if let Some(tail) = tail
+                    && (sub.side.state(tail) == NodeState::Soft
+                        || matches!(quote_tree.kind(tail), K::Name | K::Paren))
+                {
+                    match sub.value(tail).and_then(|v| sub.settle(tail, v)) {
+                        Ok(t) => sub.side.set(tail, NodeState::Done, Some(t)),
+                        Err(Visit::Wait(k)) => keys.push(k),
+                        Err(_) => {}
                     }
-                } else if sub.side.state(quote_body) == NodeState::Soft {
-                    sub.settle_root(quote_body);
                 }
             }
             keys

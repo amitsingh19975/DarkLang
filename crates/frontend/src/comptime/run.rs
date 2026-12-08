@@ -228,6 +228,48 @@ pub(crate) fn write_value_for_host(
     Ok(out)
 }
 
+/// Fast zero-`Arc` string writer for comptime host intrinsics (`Token.text`, `Code.text`, `TokenStream.text`):
+/// copies `bytes` directly into a VM buffer and wraps it as `str` (`Memref` or 1-field `Struct`) without
+/// allocating an intermediate `Arc<[u8]>` or re-running `Sizer` when `is_bare_memref` is cached.
+pub(crate) fn write_str_bytes_for_host(
+    s: &Session,
+    stages: &Stages,
+    ty: TypeId,
+    bytes: &[u8],
+    cached_bare_memref: &std::sync::OnceLock<bool>,
+) -> Result<Value, String> {
+    let vm = s.vm.vm();
+    let bare_memref = match cached_bare_memref.get() {
+        Some(&b) => b,
+        None => {
+            let built = s.vm.host_built();
+            let writer = Writer::new(s, stages, vm, built, true);
+            let ir = writer.ir_type(ty)?;
+            let b = matches!(built.ctx.get_type(ir.base()), Some(Ir::Memref { .. }));
+            let _ = cached_bare_memref.set(b);
+            b
+        }
+    };
+    let addr = if bytes.is_empty() {
+        1usize
+    } else {
+        let p = vm.heap().aligned_alloc(1, bytes.len());
+        if p.is_null() {
+            return Err("compile-time VM string allocation failed".into());
+        }
+        // SAFETY: `p` is a freshly allocated writable VM buffer of `bytes.len()` bytes.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), p as *mut u8, bytes.len()) };
+        super::host::register_temp_allocs(std::iter::once(p));
+        p as usize
+    };
+    let desc = Writer::make_memref_1d(addr, bytes.len());
+    if bare_memref {
+        Ok(desc)
+    } else {
+        Ok(Value::Struct(Arc::new(vec![desc])))
+    }
+}
+
 /// Calls a 1-argument DIL VM fat closure `(fn_ptr, env_ptr)` synchronously from inside a comptime host callback
 /// (used by `Schema.filter`, `Schema.map`, `Schema.update`).
 pub(crate) fn call_vm_closure_1(
@@ -494,6 +536,11 @@ impl<'a> Reader<'a> {
     }
 
     fn ir_type(&self, ty: TypeId) -> Result<IrType, String> {
+        if self.comptime_vm
+            && let Some(ir) = self.s.vm.host_layouts().ir_types.get(&ty)
+        {
+            return Ok(*ir);
+        }
         if let Some(&ir) = self.ir_types.borrow().get(&ty) {
             return Ok(ir);
         }
@@ -501,14 +548,49 @@ impl<'a> Reader<'a> {
             .sizer()
             .ir(ty)
             .map_err(|_| format!("`{}` has no run-time memory layout", crate::types::display::name(self.s, ty)))?;
-        self.ir_types.borrow_mut().insert(ty, ir);
+        if self.comptime_vm {
+            self.s.vm.host_layouts().ir_types.insert(ty, ir);
+        } else {
+            self.ir_types.borrow_mut().insert(ty, ir);
+        }
         Ok(ir)
     }
 
     fn ir_layout(&self, ir: IrType) -> Result<(usize, usize), String> {
+        if self.comptime_vm
+            && let Some(l) = self.s.vm.host_layouts().ir_layouts.get(&ir)
+        {
+            return Ok(*l);
+        }
         let l = layout_of(&self.built.module, &self.built.ctx, ir)
             .ok_or_else(|| "a type with no layout in compile-time VM memory".to_owned())?;
-        Ok((l.size as usize, l.align as usize))
+        let pair = (l.size as usize, l.align as usize);
+        if self.comptime_vm {
+            self.s.vm.host_layouts().ir_layouts.insert(ir, pair);
+        }
+        Ok(pair)
+    }
+
+    fn enum_layout_cached(
+        &self,
+        ty: TypeId,
+        entity: EntityId,
+        args: &[CtValue],
+    ) -> Result<Arc<crate::types::layout::EnumLayout>, String> {
+        if self.comptime_vm
+            && let Some(el) = self.s.vm.host_layouts().enum_layouts.get(&ty)
+        {
+            return Ok(Arc::clone(el.value()));
+        }
+        let el = self
+            .sizer()
+            .enum_layout(entity, args)
+            .map_err(|_| "whose enum layout isn't ready".to_owned())?;
+        let el = Arc::new(el);
+        if self.comptime_vm {
+            self.s.vm.host_layouts().enum_layouts.insert(ty, Arc::clone(&el));
+        }
+        Ok(el)
     }
 
     fn read_root(mut self, ty: TypeId, v: &Value) -> Result<CtValue, String> {
@@ -671,16 +753,15 @@ impl<'a> Reader<'a> {
                     }
                     (EntityKind::Enum, Some(Header::Enum(h))) => {
                         let el = self
-                            .sizer()
-                            .enum_layout(entity, &args)
+                            .enum_layout_cached(ty, entity, &args)
                             .map_err(|_| cant("whose enum layout isn't ready"))?;
-                        match el {
+                        match el.as_ref() {
                             crate::types::layout::EnumLayout::Empty { .. } => {
                                 Ok(CtValue::Variant { ty: entity, index: 0 })
                             }
                             crate::types::layout::EnumLayout::SingleVariant { variant, payload_tys, .. } => {
-                                let ct_payload = self.read_enum_payload(&payload_tys, v, &cant)?;
-                                Ok(CtValue::VariantOf { ty: entity, index: variant, payload: ct_payload })
+                                let ct_payload = self.read_enum_payload(payload_tys, v, &cant)?;
+                                Ok(CtValue::VariantOf { ty: entity, index: *variant, payload: ct_payload })
                             }
                             crate::types::layout::EnumLayout::UnitTag { .. } => {
                                 let Value::Int(tag) = v else {
@@ -691,13 +772,13 @@ impl<'a> Reader<'a> {
                                 Ok(CtValue::Variant { ty: entity, index })
                             }
                             crate::types::layout::EnumLayout::Niche { data_variant, payload_tys, niche, unit_niches, .. } => {
-                                let leaf_bits = vm_extract_niche_bits(v, &niche)
+                                let leaf_bits = vm_extract_niche_bits(v, niche)
                                     .ok_or_else(|| cant("malformed niched enum in the VM"))?;
                                 if let Some(&(vi, _)) = unit_niches.iter().find(|&&(_, nv)| nv == leaf_bits) {
                                     return Ok(CtValue::Variant { ty: entity, index: vi });
                                 }
-                                let ct_payload = self.read_enum_payload(&payload_tys, v, &cant)?;
-                                Ok(CtValue::VariantOf { ty: entity, index: data_variant, payload: ct_payload })
+                                let ct_payload = self.read_enum_payload(payload_tys, v, &cant)?;
+                                Ok(CtValue::VariantOf { ty: entity, index: *data_variant, payload: ct_payload })
                             }
                             crate::types::layout::EnumLayout::SingleDataTagged { data_variant, payload_tys, .. } => {
                                 let Value::Struct(parts) = v else {
@@ -708,7 +789,7 @@ impl<'a> Reader<'a> {
                                 };
                                 let index = find_variant_by_tag(h, i128::from(*tag))
                                     .ok_or_else(|| cant("a tag no variant has"))?;
-                                if index != data_variant {
+                                if index != *data_variant {
                                     return Ok(CtValue::Variant { ty: entity, index });
                                 }
                                 let mut ct_payload = Vec::with_capacity(payload_tys.len());
@@ -735,7 +816,7 @@ impl<'a> Reader<'a> {
                                     .iter()
                                     .map(|&p| crate::types::subst::subst(self.s, p, entity, &args))
                                     .collect();
-                                let unpacked = self.unpack_enum_payload(storage_ir, storage_val, &payload_tys)?;
+                                let unpacked = self.unpack_enum_payload(*storage_ir, storage_val, &payload_tys)?;
                                 let mut ct_payload = Vec::with_capacity(payload_tys.len());
                                 for (&pt, pv) in payload_tys.iter().zip(unpacked.iter()) {
                                     ct_payload.push(self.read(pt, pv)?);
@@ -743,7 +824,7 @@ impl<'a> Reader<'a> {
                                 Ok(CtValue::VariantOf { ty: entity, index, payload: ct_payload.into() })
                             }
                             crate::types::layout::EnumLayout::TaggedFlat { ir, tag_ir, variants, .. } => {
-                                let (tag, raw_buf) = self.load_flat_enum_tag(ir, tag_ir, v)?;
+                                let (tag, raw_buf) = self.load_flat_enum_tag(*ir, *tag_ir, v)?;
                                 let index = find_variant_by_tag(h, i128::from(tag))
                                     .ok_or_else(|| cant("a tag no variant has"))?;
                                 let Some(fv) = variants.get(index as usize).and_then(|x| x.as_ref()) else {
@@ -1284,6 +1365,11 @@ impl<'a> Reader<'a> {
 
     /// Lowers any `Ir::Memref` inside `ir` to its runtime descriptor struct so `memory::load`/`store` can read/write it.
     fn vm_ir_type(&self, ir: IrType) -> IrType {
+        if self.comptime_vm
+            && let Some(cached) = self.s.vm.host_layouts().vm_ir_types.get(&ir)
+        {
+            return *cached;
+        }
         if let Some(&cached) = self.vm_ir_types.borrow().get(&ir) {
             return cached;
         }
@@ -1322,7 +1408,11 @@ impl<'a> Reader<'a> {
             }
             _ => ir,
         };
-        self.vm_ir_types.borrow_mut().insert(ir, out);
+        if self.comptime_vm {
+            self.s.vm.host_layouts().vm_ir_types.insert(ir, out);
+        } else {
+            self.vm_ir_types.borrow_mut().insert(ir, out);
+        }
         out
     }
 
@@ -1532,6 +1622,11 @@ impl<'a> Writer<'a> {
     }
 
     fn ir_type(&self, ty: TypeId) -> Result<IrType, String> {
+        if self.comptime_vm
+            && let Some(ir) = self.s.vm.host_layouts().ir_types.get(&ty)
+        {
+            return Ok(*ir);
+        }
         if let Some(&ir) = self.ir_types.borrow().get(&ty) {
             return Ok(ir);
         }
@@ -1539,17 +1634,57 @@ impl<'a> Writer<'a> {
             .sizer()
             .ir(ty)
             .map_err(|_| format!("`{}` has no run-time memory layout", crate::types::display::name(self.s, ty)))?;
-        self.ir_types.borrow_mut().insert(ty, ir);
+        if self.comptime_vm {
+            self.s.vm.host_layouts().ir_types.insert(ty, ir);
+        } else {
+            self.ir_types.borrow_mut().insert(ty, ir);
+        }
         Ok(ir)
     }
 
     fn ir_layout(&self, ir: IrType) -> Result<(usize, usize), String> {
+        if self.comptime_vm
+            && let Some(l) = self.s.vm.host_layouts().ir_layouts.get(&ir)
+        {
+            return Ok(*l);
+        }
         let l = layout_of(&self.built.module, &self.built.ctx, ir)
             .ok_or_else(|| "a type with no layout in compile-time VM memory".to_owned())?;
-        Ok((l.size as usize, l.align as usize))
+        let pair = (l.size as usize, l.align as usize);
+        if self.comptime_vm {
+            self.s.vm.host_layouts().ir_layouts.insert(ir, pair);
+        }
+        Ok(pair)
+    }
+
+    fn enum_layout_cached(
+        &self,
+        ty: TypeId,
+        entity: EntityId,
+        args: &[CtValue],
+    ) -> Result<Arc<crate::types::layout::EnumLayout>, String> {
+        if self.comptime_vm
+            && let Some(el) = self.s.vm.host_layouts().enum_layouts.get(&ty)
+        {
+            return Ok(Arc::clone(el.value()));
+        }
+        let el = self
+            .sizer()
+            .enum_layout(entity, args)
+            .map_err(|_| "whose enum layout isn't ready".to_owned())?;
+        let el = Arc::new(el);
+        if self.comptime_vm {
+            self.s.vm.host_layouts().enum_layouts.insert(ty, Arc::clone(&el));
+        }
+        Ok(el)
     }
 
     fn vm_ir_type(&self, ir: IrType) -> IrType {
+        if self.comptime_vm
+            && let Some(cached) = self.s.vm.host_layouts().vm_ir_types.get(&ir)
+        {
+            return *cached;
+        }
         if let Some(&cached) = self.vm_ir_types.borrow().get(&ir) {
             return cached;
         }
@@ -1588,7 +1723,11 @@ impl<'a> Writer<'a> {
             }
             _ => ir,
         };
-        self.vm_ir_types.borrow_mut().insert(ir, out);
+        if self.comptime_vm {
+            self.s.vm.host_layouts().vm_ir_types.insert(ir, out);
+        } else {
+            self.vm_ir_types.borrow_mut().insert(ir, out);
+        }
         out
     }
 
@@ -1842,16 +1981,15 @@ impl<'a> Writer<'a> {
                         };
                         let tag = variant_tag(h, index).ok_or_else(|| cant("invalid variant index"))?;
                         let el = self
-                            .sizer()
-                            .enum_layout(entity, &args)
+                            .enum_layout_cached(ty, entity, &args)
                             .map_err(|_| cant("enum layout not ready"))?;
-                        match el {
+                        match el.as_ref() {
                             crate::types::layout::EnumLayout::Empty { .. } => Ok(Value::Struct(Arc::new(Vec::new()))),
                             crate::types::layout::EnumLayout::SingleVariant { payload_tys, .. } => {
-                                self.write_enum_payload(&payload_tys, payload, &cant)
+                                self.write_enum_payload(payload_tys, payload, &cant)
                             }
                             crate::types::layout::EnumLayout::UnitTag { tag_bits, .. } => {
-                                int_to_vm(tag, tag_bits, false).ok_or_else(|| cant("invalid tag width"))
+                                int_to_vm(tag, *tag_bits, false).ok_or_else(|| cant("invalid tag width"))
                             }
                             crate::types::layout::EnumLayout::Niche {
                                 ir,
@@ -1861,15 +1999,15 @@ impl<'a> Writer<'a> {
                                 unit_niches,
                                 ..
                             } => {
-                                if index == data_variant {
-                                    self.write_enum_payload(&payload_tys, payload, &cant)
+                                if index == *data_variant {
+                                    self.write_enum_payload(payload_tys, payload, &cant)
                                 } else {
                                     let &(_, nv) = unit_niches
                                         .iter()
                                         .find(|&&(vi, _)| vi == index)
                                         .ok_or_else(|| cant("missing niche value for unit variant"))?;
-                                    let mut val = self.zero_value(ir)?;
-                                    vm_patch_niche_bits(&mut val, &niche, nv)
+                                    let mut val = self.zero_value(*ir)?;
+                                    vm_patch_niche_bits(&mut val, niche, nv)
                                         .ok_or_else(|| cant("could not patch niche value"))?;
                                     Ok(val)
                                 }
@@ -1881,8 +2019,8 @@ impl<'a> Writer<'a> {
                                 ..
                             } => {
                                 let mut parts = Vec::with_capacity(1 + payload_tys.len());
-                                parts.push(int_to_vm(tag, tag_bits, false).ok_or_else(|| cant("invalid tag width"))?);
-                                if index == data_variant {
+                                parts.push(int_to_vm(tag, *tag_bits, false).ok_or_else(|| cant("invalid tag width"))?);
+                                if index == *data_variant {
                                     if payload.len() != payload_tys.len() {
                                         return Err(cant("enum payload arity mismatch"));
                                     }
@@ -1890,7 +2028,7 @@ impl<'a> Writer<'a> {
                                         parts.push(self.write(pt, pv)?);
                                     }
                                 } else {
-                                    for &pt in &payload_tys {
+                                    for &pt in payload_tys {
                                         let pir = self.ir_type(pt)?;
                                         parts.push(self.zero_value(pir)?);
                                     }
@@ -1899,25 +2037,25 @@ impl<'a> Writer<'a> {
                             }
                             crate::types::layout::EnumLayout::Tagged { tag_bits, storage_ir, .. } => {
                                 let tag_val =
-                                    int_to_vm(tag, tag_bits, false).ok_or_else(|| cant("invalid tag width"))?;
+                                    int_to_vm(tag, *tag_bits, false).ok_or_else(|| cant("invalid tag width"))?;
                                 let var = h.variants.get(index as usize).ok_or_else(|| cant("invalid variant"))?;
                                 let storage_val = if var.payload.is_empty() {
-                                    self.zero_value(storage_ir)?
+                                    self.zero_value(*storage_ir)?
                                 } else {
                                     let payload_tys: smallvec::SmallVec<[TypeId; 3]> = var
                                         .payload
                                         .iter()
                                         .map(|&p| crate::types::subst::subst(self.s, p, entity, &args))
                                         .collect();
-                                    self.pack_enum_payload(storage_ir, &payload_tys, payload, &cant)?
+                                    self.pack_enum_payload(*storage_ir, &payload_tys, payload, &cant)?
                                 };
                                 Ok(Value::Struct(Arc::new(vec![tag_val, storage_val])))
                             }
                             crate::types::layout::EnumLayout::TaggedFlat { ir, tag_ir, tag_bits, variants } => {
-                                let (size, _) = self.ir_layout(ir)?;
+                                let (size, _) = self.ir_layout(*ir)?;
                                 let mut buf = vec![0u8; size.max(1)];
                                 let tag_val =
-                                    int_to_vm(tag, tag_bits, false).ok_or_else(|| cant("invalid tag width"))?;
+                                    int_to_vm(tag, *tag_bits, false).ok_or_else(|| cant("invalid tag width"))?;
                                 if let Some(Some(fv)) = variants.get(index as usize) {
                                     if payload.len() != fv.payload_tys.len() {
                                         return Err(cant("flattened enum payload arity mismatch"));
@@ -1936,10 +2074,10 @@ impl<'a> Writer<'a> {
                                     unsafe { self.vm_store(buf.as_mut_ptr() as usize, fv.struct_ir, &sv)? };
                                 } else {
                                     // SAFETY: `buf` is a local writable buffer of at least `size` bytes.
-                                    unsafe { self.vm_store(buf.as_mut_ptr() as usize, tag_ir, &tag_val)? };
+                                    unsafe { self.vm_store(buf.as_mut_ptr() as usize, *tag_ir, &tag_val)? };
                                 }
                                 // SAFETY: `buf` is a local readable buffer of at least `size` bytes.
-                                unsafe { self.vm_load(buf.as_ptr() as usize, ir) }
+                                unsafe { self.vm_load(buf.as_ptr() as usize, *ir) }
                             }
                         }
                     }

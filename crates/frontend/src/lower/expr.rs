@@ -432,9 +432,9 @@ impl<'a> FnCx<'a> {
                 let ty = self.concrete(ty);
                 self.constant(lw, b, at, ty, v)
             }
-            Kind::Fold(n) => {
+            Kind::Fold { file, node } => {
                 let ty = self.concrete(ty);
-                let v = self.fold_value_or_wait(lw, *n)?;
+                let v = self.fold_value_or_wait_in(lw, *file, *node)?;
                 self.constant(lw, b, at, ty, &v)
             }
             Kind::TypeCmp { lhs, rhs, eq } => {
@@ -442,7 +442,7 @@ impl<'a> FnCx<'a> {
                     let resolve_ty = |fx: &mut Self, lw: &mut Lowerer, cid: CoreId| -> Result<Option<TypeId>, String> {
                         match &fx.core.node(cid).kind {
                             Kind::Const(CtValue::Type(t)) => Ok(Some(fx.concrete(*t))),
-                            Kind::Fold(fn_node) => match fx.fold_value_or_wait(lw, *fn_node) {
+                            Kind::Fold { file, node } => match fx.fold_value_or_wait_in(lw, *file, *node) {
                                 Ok(CtValue::Type(t)) => Ok(Some(fx.concrete(t))),
                                 Ok(_) => Ok(None),
                                 Err(e) if !lw.need.is_empty() => Err(e),
@@ -3288,7 +3288,7 @@ impl<'a> FnCx<'a> {
                 Kind::Compare { a, b, .. } => {
                     scan(core, *a, target, depth + 1) || scan(core, *b, target, depth + 1)
                 }
-                Kind::Int(_) | Kind::BigInt(_) | Kind::Real(_) | Kind::Bool(_) | Kind::Bytes(_) | Kind::Const(_) | Kind::Fold(_) | Kind::Unit => false,
+                Kind::Int(_) | Kind::BigInt(_) | Kind::Real(_) | Kind::Bool(_) | Kind::Bytes(_) | Kind::Const(_) | Kind::Fold { .. } | Kind::Unit => false,
                 Kind::TypeCmp { lhs, rhs, .. } => {
                     scan(core, *lhs, target, depth + 1) || scan(core, *rhs, target, depth + 1)
                 }

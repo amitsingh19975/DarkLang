@@ -31,20 +31,59 @@ use crate::comptime::value::CtValue;
 #[derive(Default)]
 pub struct CtHandles {
     items: AppendVec<CtValue>,
+    empty_code: OnceLock<i64>,
+    empty_token_stream: OnceLock<i64>,
+    code_token_streams: ConcurrentMap<(crate::ids::FileId, crate::syntax::NodeId), i64>,
 }
 
 impl CtHandles {
     /// Interns `val` and returns its 1-based non-zero `i64` handle ID.
+    #[inline]
     pub fn intern(&self, val: CtValue) -> i64 {
         (self.items.push(val) + 1) as i64
     }
 
-    /// Looks up the [`CtValue`] for a 1-based handle ID.
-    pub fn get(&self, handle: i64) -> Option<CtValue> {
+    /// Borrows the [`CtValue`] for a 1-based handle ID without cloning.
+    #[inline]
+    pub fn get_ref(&self, handle: i64) -> Option<&CtValue> {
         if handle <= 0 {
             return None;
         }
-        self.items.get((handle - 1) as usize).cloned()
+        self.items.get((handle - 1) as usize)
+    }
+
+    /// Looks up and clones the [`CtValue`] for a 1-based handle ID.
+    #[inline]
+    pub fn get(&self, handle: i64) -> Option<CtValue> {
+        self.get_ref(handle).cloned()
+    }
+
+    /// Returns the shared singleton handle for `Code.empty()` (zero allocations after first call).
+    #[inline]
+    pub fn empty_code(&self) -> i64 {
+        *self
+            .empty_code
+            .get_or_init(|| self.intern(CtValue::Code(Box::new(crate::comptime::value::CtCode::Empty))))
+    }
+
+    /// Returns the shared singleton handle for `TokenStream.empty()` (zero allocations after first call).
+    #[inline]
+    pub fn empty_token_stream(&self) -> i64 {
+        *self
+            .empty_token_stream
+            .get_or_init(|| self.intern(CtValue::TokenStream(Box::default())))
+    }
+
+    /// Cached `TokenStream.fromCode` handle for an unspliced CST `(file, node)` pair.
+    #[inline]
+    pub fn cached_code_token_stream(&self, file: crate::ids::FileId, node: crate::syntax::NodeId) -> Option<i64> {
+        self.code_token_streams.get(&(file, node)).map(|v| *v)
+    }
+
+    /// Inserts a cached `TokenStream.fromCode` handle for `(file, node)`.
+    #[inline]
+    pub fn cache_code_token_stream(&self, file: crate::ids::FileId, node: crate::syntax::NodeId, handle: i64) {
+        self.code_token_streams.insert((file, node), handle);
     }
 }
 
@@ -59,6 +98,17 @@ pub struct IrFoldKey {
     pub ret_ty: Option<IrType>,
 }
 
+/// Session-wide cache of comptime VM IR types, byte layouts, and enum layouts so repeated host
+/// callbacks (`TokenStream.push`, `TokenStream.at`, `Code.form`, etc.) avoid recomputing `Sizer`
+/// and `EnumLayout` from scratch on every call.
+#[derive(Default)]
+pub struct HostLayoutCache {
+    pub ir_types: ConcurrentMap<crate::ids::TypeId, IrType>,
+    pub vm_ir_types: ConcurrentMap<IrType, IrType>,
+    pub ir_layouts: ConcurrentMap<IrType, (usize, usize)>,
+    pub enum_layouts: ConcurrentMap<crate::ids::TypeId, Arc<crate::types::layout::EnumLayout>>,
+}
+
 /// A handle to the session's compile-time VM and IR context. Cloning shares them.
 #[derive(Clone)]
 pub struct CompileVm {
@@ -68,6 +118,7 @@ pub struct CompileVm {
     loaded: Arc<Loaded>,
     handles: Arc<CtHandles>,
     empty_built: Arc<OnceLock<Arc<Built>>>,
+    host_layouts: Arc<HostLayoutCache>,
 }
 
 /// A lowered and VM-loaded function or concrete generic instance ready for direct compile-time invocation.
@@ -113,12 +164,18 @@ impl CompileVm {
             loaded: Arc::default(),
             handles: Arc::default(),
             empty_built: Arc::default(),
+            host_layouts: Arc::default(),
         }
     }
 
     /// Handle arena for opaque compile-time objects passed across the DIL VM boundary as `i64`.
     pub fn handles(&self) -> &CtHandles {
         &self.handles
+    }
+
+    /// Session-wide layout cache for comptime VM host marshaling.
+    pub fn host_layouts(&self) -> &HostLayoutCache {
+        &self.host_layouts
     }
 
     /// Minimal empty `Built` sharing the session's IR context, used by VM host callbacks to read/write

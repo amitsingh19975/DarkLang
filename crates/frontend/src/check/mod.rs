@@ -502,6 +502,9 @@ pub struct Walk {
     pub(super) deferred_calls: FastMap<NodeId, DeferredCall>,
     /// Folded local compile-time constants declared in this body (`N :: 4`, `V :: Simd(i32)`).
     pub(super) local_consts: SmallVec<[(IdentifierId, CtValue, TypeId); 2]>,
+    /// Cached evaluated `#insert(...)` / `Code`-macro results so `Visit::Wait` retries while
+    /// typechecking expanded code never re-run the comptime VM function or re-emit diagnostics.
+    pub(super) evaluated_code: FastMap<NodeId, CtValue>,
     /// Reusable scratch set for structural `K::Block` nodes during [`Walk::reset`].
     structural_blocks: dark_lang_adt::map::FastSet<NodeId>,
 }
@@ -590,6 +593,7 @@ impl Walk {
             by_result: FastMap::default(),
             deferred_calls: FastMap::default(),
             local_consts: SmallVec::new(),
+            evaluated_code: FastMap::default(),
             structural_blocks: dark_lang_adt::map::FastSet::default(),
         }
     }
@@ -655,6 +659,7 @@ impl Walk {
         self.by_result.clear();
         self.deferred_calls.clear();
         self.local_consts.clear();
+        self.evaluated_code.clear();
 
         // Structural `K::Block` nodes (bodies of root fn, inner `fn`, `{ |...| }`, `if`, loops, `labeled`, `unsafe`,
         // `defer`, `else`) are never candidate shorthand closures or standalone value blocks.

@@ -161,6 +161,8 @@ pub struct CommonIds {
     pub match_: IdentifierId,
     pub fn_: IdentifierId,
     pub closure: IdentifierId,
+    pub span: IdentifierId,
+    pub modifier: IdentifierId,
     // IR layout field names
     pub tag_str: StringLiteralId,
     pub payload_str: StringLiteralId,
@@ -320,6 +322,8 @@ impl CommonIds {
             match_: w("match"),
             fn_: w("fn"),
             closure: w("closure"),
+            span: w("span"),
+            modifier: w("modifier"),
             tag_str: strs.intern("tag"),
             payload_str: strs.intern("payload"),
         }

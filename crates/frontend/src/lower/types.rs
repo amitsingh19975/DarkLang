@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 use super::{FnCx, Lowerer};
 use crate::comptime::fold::{Env, Folder};
 use crate::comptime::value::CtValue;
-use crate::ids::{EntityId, TypeId};
+use crate::ids::{EntityId, FileId, TypeId};
 use crate::syntax::NodeId;
 use crate::types::header::{Header, ParamKind, RecordHeader};
 use crate::types::layout::Sizer;
@@ -738,14 +738,22 @@ impl<'a> FnCx<'a> {
 
     /// A value written in the body that this instance knows at compile time (`intSpec(a.Type).bits`).
     pub(super) fn fold_value(&self, n: NodeId) -> Result<CtValue, String> {
-        let env = self.fold_env();
+        self.fold_value_in(self.file, n)
+    }
+
+    pub(super) fn fold_value_in(&self, file: FileId, n: NodeId) -> Result<CtValue, String> {
+        let env = self.fold_env_in(file);
         let mut folder = Folder::new(self.s, self.stages);
-        folder.fold(&env, n).map_err(|_| self.not_yet(n, "a compile-time value its instance can't fold"))
+        folder.fold(&env, n).map_err(|_| self.not_yet_in(file, n, "a compile-time value its instance can't fold"))
     }
 
     /// Like [`Self::fold_value`], recording any unreached stage dependency in `lw.need` so lowering retries once ready.
     pub(super) fn fold_value_or_wait(&self, lw: &mut Lowerer, n: NodeId) -> Result<CtValue, String> {
-        self.fold_value_expected_or_wait(lw, n, None)
+        self.fold_value_expected_or_wait_in(lw, self.file, n, None)
+    }
+
+    pub(super) fn fold_value_or_wait_in(&self, lw: &mut Lowerer, file: FileId, n: NodeId) -> Result<CtValue, String> {
+        self.fold_value_expected_or_wait_in(lw, file, n, None)
     }
 
     /// Like [`Self::fold_value_or_wait`], passing an optional expected type (e.g. for implicit enum arguments `.a`, `.b(x)`).
@@ -755,7 +763,17 @@ impl<'a> FnCx<'a> {
         n: NodeId,
         expected: Option<TypeId>,
     ) -> Result<CtValue, String> {
-        let env = self.fold_env();
+        self.fold_value_expected_or_wait_in(lw, self.file, n, expected)
+    }
+
+    pub(super) fn fold_value_expected_or_wait_in(
+        &self,
+        lw: &mut Lowerer,
+        file: FileId,
+        n: NodeId,
+        expected: Option<TypeId>,
+    ) -> Result<CtValue, String> {
+        let env = self.fold_env_in(file);
         let mut folder = Folder::new(self.s, self.stages);
         match folder.fold_expected(&env, n, expected) {
             Ok(v) => Ok(v),
@@ -765,14 +783,18 @@ impl<'a> FnCx<'a> {
                 }
                 Err(format!("waits on {key:?}"))
             }
-            Err(_) => Err(self.not_yet(n, "a compile-time value its instance can't fold")),
+            Err(_) => Err(self.not_yet_in(file, n, "a compile-time value its instance can't fold")),
         }
     }
 
     /// What a folded expression of the body sees: the parameters (types, the instance's binders), the extension's,
     /// and any local compile-time constants declared in this body.
     fn fold_env(&self) -> Env {
-        let mut env = Env::new(self.file);
+        self.fold_env_in(self.file)
+    }
+
+    fn fold_env_in(&self, file: FileId) -> Env {
+        let mut env = Env::new(file);
         for (i, p) in self.h.params.iter().enumerate() {
             let pt = self.solve(p.ty, i).unwrap_or(p.ty);
             match p.kind {
