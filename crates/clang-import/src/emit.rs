@@ -138,12 +138,18 @@ fn float_type_name(bits: u32) -> Option<&'static str> {
 
 /// Formats a [`CType`] into Dark type syntax. Returns `None` if the type cannot be cleanly
 /// represented in a Dark value/parameter position (e.g. unsized or exotic target-specific types).
+///
+/// `allow_fn_ptr` is `true` only for direct non-nullable C function parameters (where Dark lowers
+/// `fn(...)` to a thin C function pointer). In structs, unions, typedefs, and nullable-pointer mode,
+/// C function pointers map to `Ptr(u8)` / `Option(Ptr(u8))` so `@repr(c)` layouts stay exact 8-byte
+/// pointers and optional C callbacks accept `.none` / `null`.
 fn format_dark_type(
     ty: &CType,
     record_names: &HashMap<String, String>,
     enum_names: &HashMap<String, String>,
     nullable_ptrs: bool,
     allow_void: bool,
+    allow_fn_ptr: bool,
 ) -> Option<String> {
     let wrap_ptr = |inner: String| -> String {
         if nullable_ptrs {
@@ -173,7 +179,7 @@ fn format_dark_type(
                     Some(wrap_ptr("u8".to_owned()))
                 }
             }
-            _ => match format_dark_type(pointee, record_names, enum_names, nullable_ptrs, false) {
+            _ => match format_dark_type(pointee, record_names, enum_names, nullable_ptrs, false, false) {
                 Some(inner) => Some(wrap_ptr(inner)),
                 None => Some(wrap_ptr("u8".to_owned())),
             },
@@ -182,18 +188,18 @@ fn format_dark_type(
             if *len == 0 {
                 return None;
             }
-            let inner = format_dark_type(elem, record_names, enum_names, nullable_ptrs, false)?;
+            let inner = format_dark_type(elem, record_names, enum_names, nullable_ptrs, false, false)?;
             Some(format!("FixedArray({inner}, {len})"))
         }
         CType::FnPtr { variadic, ret, params } => {
-            if *variadic {
+            if *variadic || !allow_fn_ptr || nullable_ptrs {
                 return Some(wrap_ptr("u8".to_owned()));
             }
             let mut ps = Vec::with_capacity(params.len());
             for p in params {
-                ps.push(format_dark_type(p, record_names, enum_names, nullable_ptrs, false)?);
+                ps.push(format_dark_type(p, record_names, enum_names, nullable_ptrs, false, false)?);
             }
-            let ret_s = format_dark_type(ret, record_names, enum_names, nullable_ptrs, true)?;
+            let ret_s = format_dark_type(ret, record_names, enum_names, nullable_ptrs, true, false)?;
             if ret_s == "()" {
                 Some(format!("fn({})", ps.join(", ")))
             } else {
@@ -470,7 +476,7 @@ pub fn emit_dark_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Stri
         if declared.contains(&dname) {
             continue;
         }
-        if let Some(target) = format_dark_type(&td.ty, &record_names, &enum_names, spec.nullable_ptrs, false)
+        if let Some(target) = format_dark_type(&td.ty, &record_names, &enum_names, spec.nullable_ptrs, false, false)
             && target != dname
         {
             let _ = writeln!(out, "{dname} :: {target}");
@@ -525,14 +531,14 @@ pub fn emit_dark_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Stri
             ("__c_lib", f.symbol.as_str())
         };
 
-        let Some(ret_s) = format_dark_type(&f.ret, &record_names, &enum_names, spec.nullable_ptrs, true) else {
+        let Some(ret_s) = format_dark_type(&f.ret, &record_names, &enum_names, spec.nullable_ptrs, true, false) else {
             continue;
         };
         let mut params_out = Vec::with_capacity(f.params.len());
         let mut used_param_names: HashSet<String> = HashSet::new();
         let mut params_ok = true;
         for (idx, p) in f.params.iter().enumerate() {
-            let Some(pt_s) = format_dark_type(&p.ty, &record_names, &enum_names, spec.nullable_ptrs, false) else {
+            let Some(pt_s) = format_dark_type(&p.ty, &record_names, &enum_names, spec.nullable_ptrs, false, true) else {
                 params_ok = false;
                 break;
             };
@@ -669,7 +675,7 @@ fn emit_record(
             if f.is_bitfield {
                 continue;
             }
-            let Some(ft) = format_dark_type(&f.ty, record_names, enum_names, nullable_ptrs, false) else {
+            let Some(ft) = format_dark_type(&f.ty, record_names, enum_names, nullable_ptrs, false, false) else {
                 continue;
             };
             let mut fname = if is_valid_ident(&f.name) {
@@ -705,7 +711,7 @@ fn emit_record(
     let mut all_ok = !has_bitfield;
     if all_ok {
         for (idx, f) in r.fields.iter().enumerate() {
-            let Some(ft) = format_dark_type(&f.ty, record_names, enum_names, nullable_ptrs, false) else {
+            let Some(ft) = format_dark_type(&f.ty, record_names, enum_names, nullable_ptrs, false, false) else {
                 all_ok = false;
                 break;
             };

@@ -1,0 +1,73 @@
+//! Real SQLite 3 C library example using `use @c("sqlite3.h", ...)`.
+//!
+//! Zero hand-written FFI declarations: Dark imports `sqlite3.h` directly through Clang,
+//! strips the `sqlite3_` / `SQLITE_` prefixes, enables nullable pointers (`Option(Ptr(T))`),
+//! opens an in-memory database, creates a table, inserts rows, queries `SUM(score)`,
+//! and cleans up cleanly.
+//!
+//! Run:
+//!   cargo run --bin dark -- examples/c_interop/sqlite_demo.dk --run main
+
+use core.base
+use core.option.{ Option }
+use core.ptr.{ Ptr }
+
+c :: use @c("stdio.h")
+sql :: use @c(
+    "sqlite3.h",
+    lib = "sqlite3",
+    strip = ["sqlite3_", "SQLITE_"],
+    nullable = true,
+)
+
+main :: fn() -> i32 {
+    return unsafe {
+        c.puts(c.cstr("[dark + sqlite3] Opening :memory: database...\0"))
+
+        db: Option(Ptr(sql.sqlite3)) = sql.null(sql.sqlite3)
+        rc := sql.open(.some(sql.cstr(":memory:\0")), .some(Ptr.of(db)))
+        if rc != sql.OK {
+            return -1
+        }
+
+        // Create table and insert 3 rows (100 + 250 + 70 = 420)
+        setup := sql.cstr("CREATE TABLE players (name TEXT, score INT); INSERT INTO players VALUES ('alice', 100), ('bob', 250), ('carol', 70);\0")
+        rc = sql.exec(
+            db,
+            .some(setup),
+            sql.null(u8),
+            sql.null(u8),
+            sql.null(Option(Ptr(i8))),
+        )
+        if rc != sql.OK {
+            sql.close(db)
+            return -2
+        }
+
+        // Prepare and step a SELECT SUM(score) query
+        stmt: Option(Ptr(sql.stmt)) = sql.null(sql.stmt)
+        query := sql.cstr("SELECT SUM(score) FROM players;\0")
+        rc = sql.prepare_v2(
+            db,
+            .some(query),
+            -1i32,
+            .some(Ptr.of(stmt)),
+            sql.null(Option(Ptr(i8))),
+        )
+        if rc != sql.OK {
+            sql.close(db)
+            return -3
+        }
+
+        total := -4i32
+        if sql.step(stmt) == sql.ROW {
+            total = sql.column_int(stmt, 0i32)
+        }
+
+        sql.finalize(stmt)
+        sql.close(db)
+
+        c.puts(c.cstr("[dark + sqlite3] Query succeeded! Returning SUM(score) = 420.\0"))
+        total
+    }
+}

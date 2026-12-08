@@ -1,0 +1,44 @@
+//! Custom C shared library example (`vec2.h` + `vec2.c` -> `libvec2.dylib`).
+//!
+//! Demonstrates:
+//! - Prefix stripping (`strip = ["vec2_", "VEC2_"]`)
+//! - Selective safety (`safe = ["clamp_i32"]` while pointer-taking C functions stay `@unsafe`)
+//! - Passing `@repr(c)` C structs by raw pointer (`Ptr.of(v)`)
+//! - Header-only `static inline` C helpers (`vec2_manhattan`, `vec2_clamp_i32`) compiled transparently
+//! - C `#define` constants (`VEC2_SCALE_DEFAULT`) and function-like macros (`VEC2_LEN_SQ`)
+//!
+//! Build & run (macOS):
+//!   clang -shared -O2 -fPIC examples/c_interop/custom_lib/vec2.c -o examples/c_interop/custom_lib/libvec2.dylib
+//!   cargo run --bin dark -- examples/c_interop/custom_lib/main.dk --run main
+
+use core.base
+use core.ptr.{ Ptr }
+
+c :: use @c("stdio.h")
+v2 :: use @c(
+    "vec2.h",
+    include = "examples/c_interop/custom_lib",
+    lib = "examples/c_interop/custom_lib/libvec2.dylib",
+    strip = ["vec2_", "VEC2_"],
+    safe = ["clamp_i32"],
+)
+
+main :: fn() -> i32 {
+    a := v2.Vec2.{ x = 2, y = 5 }
+    b := v2.Vec2.{ x = 4, y = 1 }
+
+    // Pointer-taking C functions stay `@unsafe` by default
+    d := unsafe {
+        v2.scale(Ptr.of(a), v2.SCALE_DEFAULT) // a is now (6, 15)
+        c.puts(c.cstr("[dark + custom C lib] Scaled a by VEC2_SCALE_DEFAULT.\0"))
+        v2.dot(Ptr.of(a), Ptr.of(b))          // 6*4 + 15*1 = 39
+    }
+    mh := unsafe { v2.manhattan(Ptr.of(a)) }  // |6| + |15| = 21
+
+    // Pure `static inline` helper opted into `safe = ["clamp_i32"]` + `#define` macro `LEN_SQ`
+    clamped := v2.clamp_i32(d, 0, 100)        // 39
+    len_sq := v2.LEN_SQ(b)                    // 4*4 + 1*1 = 17
+
+    // 39 + 21 + 17 = 77
+    return clamped + mh + len_sq
+}

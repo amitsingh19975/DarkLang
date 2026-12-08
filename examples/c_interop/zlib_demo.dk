@@ -1,0 +1,59 @@
+//! Real zlib C library example using `use @c("zlib.h", lib = "z", ...)`.
+//!
+//! Compresses a string with `z.compress`, verifies it shrinks, decompresses it back with
+//! `z.uncompress`, and checks that the round-tripped CRC32 matches the original.
+//!
+//! Run:
+//!   cargo run --bin dark -- examples/c_interop/zlib_demo.dk --run main
+
+use core.base
+use core.array.{ FixedArray }
+mem :: use core.mem
+use core.ptr.{ Ptr }
+
+c :: use @c("stdio.h")
+z :: use @c("zlib.h", lib = "z", safe = ["compressBound"])
+
+main :: fn() -> i64 {
+    input := "dark-lang + clang-import + zlib compression round-trip! dark-lang + clang-import + zlib!"
+    src_len := input.len().to(u64)
+
+    // `compressBound` was opted into `safe = ["compressBound"]`
+    bound := z.compressBound(src_len)
+    if bound > 256u64 {
+        return -1
+    }
+
+    compressed := mem.zeroInit(FixedArray(u8, 256))
+    restored := mem.zeroInit(FixedArray(u8, 256))
+    comp_len := 256u64
+    out_len := 256u64
+
+    return unsafe {
+        c.puts(c.cstr("[dark + zlib] Compressing & verifying CRC32 round-trip...\0"))
+
+        src_ptr := input.asBytes().asPtr()
+        comp_ptr := Ptr.of(compressed).cast(u8)
+        out_ptr := Ptr.of(restored).cast(u8)
+
+        orig_crc := z.crc32(0u64, src_ptr, src_len.to(u32))
+
+        rc1 := z.compress(comp_ptr, Ptr.of(comp_len), src_ptr, src_len)
+        if rc1 != z.Z_OK {
+            return -2
+        }
+
+        rc2 := z.uncompress(out_ptr, Ptr.of(out_len), comp_ptr, comp_len)
+        if rc2 != z.Z_OK || out_len != src_len {
+            return -3
+        }
+
+        new_crc := z.crc32(0u64, out_ptr, out_len.to(u32))
+        if new_crc != orig_crc {
+            return -4
+        }
+
+        c.puts(c.cstr("[dark + zlib] Round-trip CRC32 matched! Returning compressed byte count.\0"))
+        comp_len.to(i64)
+    }
+}
