@@ -7,8 +7,8 @@
 //! Run:
 //!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/rls_copy_elision.dk --run main --arg 10 --release --dump-ir
 
-use core.base
-use.syntax core.syntax
+use std.core.base
+use.syntax std.core.syntax
 
 Big :: struct {
     a: i64

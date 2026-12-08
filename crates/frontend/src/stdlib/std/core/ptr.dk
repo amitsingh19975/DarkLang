@@ -208,13 +208,13 @@ extend Ptr($T) {
     }
 }
 
-/// Pointer address equality for [`Ptr`] (`==` and `!=` come from [`core.cmp`]).
+/// Pointer address equality for [`Ptr`] (`==` and `!=` come from [`std.core.cmp`]).
 extend Ptr($T): PartialEq, Eq {
     @inline(.always)
     eq :: fn(in self, other: in Self) -> bool = self.addr() == other.addr()
 }
 
-/// Pointer address ordering for [`Ptr`] (`<`, `<=`, `>`, `>=` come from [`core.cmp`]).
+/// Pointer address ordering for [`Ptr`] (`<`, `<=`, `>`, `>=` come from [`std.core.cmp`]).
 extend Ptr($T): PartialOrd {
     @inline
     partialCmp :: fn(in self, other: in Self) -> Option(Ordering) {

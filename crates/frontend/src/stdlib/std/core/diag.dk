@@ -1,14 +1,14 @@
 //! General compile-time diagnostic reporting API ([`Diag`], [`Level`]).
 //!
 //! Usable everywhere compile-time code runs: `Code` macros, `fn.lang` (`"""lang ... """`)
-//! parsers, `#if` / `#run` / `#insert` expressions, `Schema` validators, and `core.meta` hooks.
+//! parsers, `#if` / `#run` / `#insert` expressions, `Schema` validators, and `std.core.meta` hooks.
 //! Emitted diagnostics render through Dark's diagnostic engine (with multi-span labels, notes,
 //! help, and fix-its) and travel directly to the LSP.
 //!
 //! # Examples
 //!
 //! ```dark ignore
-//! use core.diag.{ Diag }
+//! use std.core.diag.{ Diag }
 //!
 //! Diag.error("unknown C++ type `foo`")
 //!     .at(tok.span())

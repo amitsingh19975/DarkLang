@@ -560,10 +560,9 @@ fn a_namespaced_import_reaches_a_form_another_one_hides() {
 fn std_sees_cores_forms_and_every_package_sees_both() {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
     let std = fe.add_package("std");
-    fe.set_workspace(Workspace::std(core, std));
-    fe.add_dir(core, Path::new(LIB))
+    fe.set_workspace(Workspace::std(std));
+    fe.add_dir_under(std, "core", Path::new(LIB))
         .expect("the tests' library");
     // std uses core's `if` with no import, and adds a form of its own
     let s = fe.add_file(std, "more.dk", "unless :: fn.syntax(unless, c: .expr, then: .block) -> expr { builtin.node.unless(c, then) }\nf :: fn() { if a { } }");
@@ -859,7 +858,7 @@ f :: fn() {
     d := \\(i32, str).0
     e := \\.0.1
     g := \\Option(i32).some
-    h := \\core.option.Option(i32).some
+    h := \\std.core.option.Option(i32).some
     i := \\Point.x.offset()
     j := \\User.address.then(\\.city)
 }
@@ -880,7 +879,7 @@ f :: fn() {
     assert!(dump.contains("(KeyPath None Name:name)"), "{dump}");
     assert!(dump.contains("(KeyPath Name:User Name:address Name:city)"), "{dump}");
     assert!(dump.contains("(KeyPath (Call Name:Option Name:i32) Name:some)"), "{dump}");
-    assert!(dump.contains("(KeyPath Name:core Name:option (Call Name:Option Name:i32) Name:some)"), "{dump}");
+    assert!(dump.contains("(KeyPath Name:std Name:core Name:option (Call Name:Option Name:i32) Name:some)"), "{dump}");
     // `\Point.x.offset()` parses as `(Call (Member (KeyPath Name:Point Name:x) Name:offset))`
     assert!(dump.contains("(Call (Member (KeyPath Name:Point Name:x) Name:offset))"), "{dump}");
 }

@@ -11,8 +11,8 @@
 //!   clang -shared -O2 -fPIC examples/c_interop/custom_lib/vec2.c -o examples/c_interop/custom_lib/libvec2.dylib
 //!   cargo run --bin dark -- examples/c_interop/custom_lib/main.dk --run main
 
-use core.base
-use core.ptr.{ Ptr }
+use std.core.base
+use std.core.ptr.{ Ptr }
 
 c :: use @c("stdio.h")
 v2 :: use @c(

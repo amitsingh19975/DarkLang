@@ -7,8 +7,8 @@
 //! Run:
 //!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/rewrite_facts_and_cost.dk --run main --arg 5 --arg 2 --arg 7 --release --dump-ir
 
-use core.base
-use.syntax core.syntax
+use std.core.base
+use.syntax std.core.syntax
 
 /// Compile-time e-class lattice fact (default `join = .or`: `false < true`).
 @fact Sorted :: fn(xs: i64) -> bool

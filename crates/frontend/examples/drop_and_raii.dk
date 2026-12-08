@@ -1,13 +1,13 @@
 //! Automatic last-use `@drop`, recursive drop glue, dynamic drop flags,
-//! `core.mem.{ drop, forget }`, and `std.box.Box(T)` heap cleanup.
+//! `std.core.mem.{ drop, forget }`, and `std.box.Box(T)` heap cleanup.
 //!
 //! Run:
 //!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/drop_and_raii.dk --run main --no-jit
 
-use core.base
-use core.ops
-use core.ptr.{ Ptr }
-use core.mem.{ drop, forget }
+use std.core.base
+use std.core.ops
+use std.core.ptr.{ Ptr }
+use std.core.mem.{ drop, forget }
 use std.box.{ Box }
 
 /// Fixed-capacity event log used to verify exact drop order at runtime.

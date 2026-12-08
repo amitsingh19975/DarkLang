@@ -8,9 +8,9 @@
 //! Run:
 //!   cargo run --bin dark -- examples/c_interop/sqlite_demo.dk --run main
 
-use core.base
-use core.option.{ Option }
-use core.ptr.{ Ptr }
+use std.core.base
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
 
 c :: use @c("stdio.h")
 sql :: use @c(

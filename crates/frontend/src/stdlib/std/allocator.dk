@@ -4,14 +4,14 @@
 //! block ownership through `move []u8` slices so callers work with ordinary slices
 //! while DIL optimizes the underlying `memref<?xi8>` buffers.
 
-use core.base
-use core.loc.{ Loc }
-use.export core.mem.{ Align }
-use core.mem.{ sizeOf }
-use core.option.{ Option }
-use core.ptr.{ Ptr }
-use core.slice.{ Slice }
-use core.dyn.{ Dyn }
+use std.core.base
+use std.core.loc.{ Loc }
+use.export std.core.mem.{ Align }
+use std.core.mem.{ sizeOf }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.slice.{ Slice }
+use std.core.dyn.{ Dyn }
 
 /// Memory allocator trait for heap, arena, bump, pool, and tracking allocators.
 ///

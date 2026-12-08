@@ -7,8 +7,8 @@
 //! Run:
 //!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/rewrite_inferred_cost.dk --run main --arg 8 --arg 3 --release --dump-ir
 
-use core.base
-use.syntax core.syntax
+use std.core.base
+use.syntax std.core.syntax
 
 @fact Sorted :: fn(xs: i64) -> bool
 

@@ -57,16 +57,16 @@ const CORE_FILES: &[&str] = &[
 fn setup(src: &str) -> (Frontend, Arc<StringConsumer>, FileId) {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    let core_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core"));
+    let core_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core"));
     for name in CORE_FILES {
         let path = core_dir.join(name);
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        fe.add_file(core, name, text);
+        fe.add_file(core, &format!("core/{name}"), text);
     }
     let app = fe.add_package("app");
-    let source = format!("use core.base\nuse core.array\nuse core.slice\nuse core.range\nuse core.option\n{src}");
+    let source = format!("use std.core.base\nuse std.core.array\nuse std.core.slice\nuse std.core.range\nuse std.core.option\n{src}");
     let file = fe.add_file(app, "main.dk", source);
     (fe, consumer, file)
 }
@@ -833,7 +833,7 @@ extend BadElemVal: Index2 {
 #[test]
 fn core_index_and_index_mut_work_end_to_end() {
     let src = r#"
-use core.index
+use std.core.index
 
 Vec1 :: struct {
     data: FixedArray(i64, 3),
@@ -869,7 +869,7 @@ main :: fn() -> i64 {
     // Mutating contexts (`m[r, c] = v`, `m[r, c] += 1`, `&m[r, c]`) select `Index(.inout)`'s `[]` cleanly
     let r = check_report(
         r#"
-use core.index
+use std.core.index
 
 Mat2 :: struct {
     data: FixedArray(i64, 4),
@@ -894,7 +894,7 @@ checkMut :: fn() {
     // Read-only `Index` type cannot be assigned through `[]`
     let r = check_report(
         r#"
-use core.index
+use std.core.index
 
 ReadOnly :: struct {
     data: FixedArray(i64, 3),
@@ -912,7 +912,7 @@ bad :: fn() {
     );
     assert!(!r.is_empty(), "expected error assigning through read-only Index");
 
-    // Runtime out-of-bounds indexing on FixedArray traps via `core.assert`
+    // Runtime out-of-bounds indexing on FixedArray traps via `std.core.assert`
     let err = run(
         r#"
 main :: fn(idx: usize) -> i64 {
@@ -928,7 +928,7 @@ main :: fn(idx: usize) -> i64 {
         "expected OOB message for FixedArray:\n{err}"
     );
 
-    // Out-of-bounds indexing on Slice traps via `core.assert`
+    // Out-of-bounds indexing on Slice traps via `std.core.assert`
     let err = run(
         r#"
 readAt :: fn(...xs: i64) -> i64 = xs[4]
@@ -942,10 +942,10 @@ main :: fn() -> i64 = readAt(10, 20)
         "expected OOB message for Slice:\n{err}"
     );
 
-    // Direct `core.assert` (`assert`, `debugAssert`, `panic`) end-to-end
+    // Direct `std.core.assert` (`assert`, `debugAssert`, `panic`) end-to-end
     let res = run(
         r#"
-use core.assert
+use std.core.assert
 
 main :: fn() -> i64 {
     assert(1 + 1 == 2)
@@ -961,7 +961,7 @@ main :: fn() -> i64 {
 
     let err = run(
         r#"
-use core.assert
+use std.core.assert
 main :: fn() -> i64 {
     assert(false, "custom invariant failed")
     return 0
@@ -974,7 +974,7 @@ main :: fn() -> i64 {
 
     let err = run(
         r#"
-use core.assert
+use std.core.assert
 main :: fn() -> i64 {
     debugAssert(false, "debug check failed")
     return 0
@@ -987,7 +987,7 @@ main :: fn() -> i64 {
 
     let err = run(
         r#"
-use core.assert
+use std.core.assert
 main :: fn() -> i64 {
     panic("kaboom")
 }
@@ -1001,10 +1001,10 @@ main :: fn() -> i64 {
 #[test]
 fn named_variadic_pack_with_trailing_positional_and_named_args() {
     let src = r#"
-use core.base
-use core.ops
-use core.array.FixedArray
-use core.slice.Slice
+use std.core.base
+use std.core.ops
+use std.core.array.FixedArray
+use std.core.slice.Slice
 
 combine :: fn(a: i32, ...args: usize, b: i32) -> i64 {
     total: i64 = a.to(i64) * 1000 + b.to(i64)

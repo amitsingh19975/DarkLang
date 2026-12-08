@@ -103,7 +103,7 @@ DynDispatch :: trait($Tr: type) {
 /// # Examples
 ///
 /// ```dark
-/// use core.dyn.{ Dyn }
+/// use std.core.dyn.{ Dyn }
 ///
 /// Shape :: trait { area :: fn(self) -> i32 }
 /// Rect  :: struct { w: i32, h: i32 }

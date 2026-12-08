@@ -105,10 +105,18 @@ impl ParseTask {
         }
 
         // which trusted files export syntax is read from their tokens: they are lexed first
-        let trusted_files: SmallVec<[FileId; 16]> = trusted[..upto]
+        let mut trusted_files: SmallVec<[FileId; 16]> = trusted[..upto]
             .iter()
             .flat_map(|&p| s.sources.files_of(p))
             .collect();
+        // Non-`core` modules inside the `std` package implicitly see `std.core.*` syntax forms.
+        if s.workspace.std == Some(file.package) && !file.is_core_module() {
+            trusted_files.extend(
+                s.sources
+                    .files_of(file.package)
+                    .filter(|&f| s.sources.get(f).is_core_module()),
+            );
+        }
         let mut wait = SmallVec::new();
         for &f in &trusted_files {
             let key = stages.key(UnitId::File(f), FileStage::Lexed);

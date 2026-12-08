@@ -255,7 +255,7 @@ fn split_inline_assertion(line: &str) -> Option<(&str, &str)> {
 }
 
 /// Synthesizes a standalone Dark source module for a doctest:
-/// - auto-imports `core.base` and the documented module;
+/// - auto-imports `std.core.base` and the documented module;
 /// - provides `__doctest_assert` (and a fallback `assert` if not defined);
 /// - hoists top-level declarations (`use`, `::`, `extend`, `@attr`) and wraps bare statements in
 ///   `main :: fn() { ... }` unless the snippet already defines `main`.
@@ -271,8 +271,8 @@ pub fn synthesize_doctest_source(doctest: &Doctest, module_defines_assert: bool)
     });
 
     let mut out = String::new();
-    out.push_str("use core.base\n");
-    if doctest.module_path != "core.base" && !doctest.module_path.is_empty() {
+    out.push_str("use std.core.base\n");
+    if doctest.module_path != "std.core.base" && !doctest.module_path.is_empty() {
         out.push_str("use ");
         out.push_str(&doctest.module_path);
         out.push('\n');
@@ -409,8 +409,11 @@ pub fn run_doctests(
     for (pkg_name, files) in packages {
         if let Some(pid) = scan_fe.session.sources.package_named(pkg_name) {
             for (fname, _) in *files {
-                let mod_name = fname.strip_suffix(".dk").unwrap_or(fname);
-                if let Some(fid) = scan_fe.session.sources.module(pid, mod_name) {
+                let mod_name = fname
+                    .strip_suffix(".dk")
+                    .unwrap_or(fname)
+                    .replace(['/', '\\'], ".");
+                if let Some(fid) = scan_fe.session.sources.module(pid, &mod_name) {
                     target_files.push(fid);
                 }
             }
@@ -470,10 +473,10 @@ fn build_frontend_with_core(
 ) -> Frontend {
     let consumer_dyn: Arc<dyn Consumer> = consumer;
     let mut fe = Frontend::new(consumer_dyn);
-    let core = fe.add_package("core");
-    fe.set_workspace(Workspace::core(core));
-    let core_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core"));
-    let _ = fe.add_dir(core, core_dir);
+    let std_pkg = fe.add_package("std");
+    fe.set_workspace(Workspace::core(std_pkg));
+    let core_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core"));
+    let _ = fe.add_dir_under(std_pkg, "core", core_dir);
 
     for (pkg_name, files) in packages {
         let pid = fe
@@ -482,8 +485,11 @@ fn build_frontend_with_core(
             .package_named(pkg_name)
             .unwrap_or_else(|| fe.add_package(pkg_name));
         for (fname, src) in *files {
-            let mod_name = fname.strip_suffix(".dk").unwrap_or(fname);
-            if *pkg_name == "core" && fe.session.sources.module(pid, mod_name).is_some() {
+            let mod_name = fname
+                .strip_suffix(".dk")
+                .unwrap_or(fname)
+                .replace(['/', '\\'], ".");
+            if *pkg_name == "std" && fe.session.sources.module(pid, &mod_name).is_some() {
                 continue;
             }
             fe.add_file(pid, fname, *src);

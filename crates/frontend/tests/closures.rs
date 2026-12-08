@@ -19,9 +19,9 @@ use dark_lang_frontend::workspace::Workspace;
 fn compile(src: &str) -> (Result<(dark_lang_dil::builder::Built, String), String>, String) {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("the core library");
     let app = fe.add_package("app");
     let file = fe.add_file(app, "main.dk", src);
@@ -44,9 +44,9 @@ fn compile(src: &str) -> (Result<(dark_lang_dil::builder::Built, String), String
 fn check_only(src: &str) -> String {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("the core library");
     let app = fe.add_package("app");
     let file = fe.add_file(app, "main.dk", src);
@@ -78,8 +78,8 @@ fn run(src: &str, args: &[Value]) -> (Value, String) {
 #[test]
 fn explicit_capture_lists_parse_check_and_run() {
     let src = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 apply :: fn(x: i64, f: fn(i64) -> i64) -> i64 = f(x)
 applyMut :: fn(x: i64, f: inout fn(i64) -> ()) { f(x) }
@@ -129,8 +129,8 @@ main :: fn() -> i64 {
 #[test]
 fn closed_capture_list_and_duplicate_diagnostics_e328() {
     let src = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 apply :: fn(x: i64, f: fn(i64) -> i64) -> i64 = f(x)
 
@@ -173,8 +173,8 @@ badModeInit :: fn() -> i64 {
 fn closure_mode_enforcement_in_inout_move_e329() {
     // Diagnostics: mutating closure passed to `in fn`, consuming closure passed to `in`/`inout fn`.
     let bad = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 Token :: struct: ~Copy { id: i64 }
 
@@ -216,9 +216,9 @@ badMoveInout :: fn() -> i64 {
     // Valid execution: inline closure on `inout fn` (no `&`), named closure with `&cb`,
     // consuming closure on `move fn`, and `arr.forEach { ... }`.
     let good = "\
-use core.base
-use core.ops
-use core.iter
+use std.core.base
+use std.core.ops
+use std.core.iter
 
 Token :: struct { id: i64 }
 
@@ -250,8 +250,8 @@ main :: fn() -> i64 {
 #[test]
 fn closure_escape_analysis_and_auto_copy_e330() {
     let bad = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 Boxed :: struct: ~Copy { v: i64 }
 
@@ -283,8 +283,8 @@ badFatFnEscape :: fn(k: i64) -> fn(i64) -> i64 {
     // 1. Captureless closure escaping as `-> fn(i64) -> i64` (null env ptr)
     // 2. `@copy` `in` capture auto-copied when returning `-> some fn(i64) -> i64`
     let good = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 makeCapturelessFn :: fn() -> fn(i64) -> i64 = { [] $0 * 2 }
 
@@ -308,8 +308,8 @@ main :: fn() -> i64 {
 #[test]
 fn concrete_some_fn_value_closures_zero_heap_direct_call_and_coercion() {
     let src = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 // 1. Concrete value closure capturing `k: i64` inline by value
 makeAdder :: fn(k: i64) -> some fn(i64) -> i64 = move { $0 + k }
@@ -390,8 +390,8 @@ main :: fn() -> i64 {
 fn thin_c_function_pointer_callbacks() {
     // Reject capturing closures passed to a `cc = .c` function with E330.
     let bad = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 @export(\"c_apply_bad\", cc = .c)
 cApply :: fn(x: i64, cb: fn(i64) -> i64) -> i64 = cb(x)
@@ -408,8 +408,8 @@ bad :: fn(k: i64) -> i64 {
 
     // Valid: captureless `{ [] ... }` closure AND plain Dark function coerce to thin 8-byte C callbacks!
     let good = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 @export(\"c_apply\", cc = .c)
 cApply :: fn(x: i64, cb: fn(i64) -> i64) -> i64 = cb(x)
@@ -438,9 +438,9 @@ main :: fn() -> i64 {
 #[test]
 fn placeholder_currying_and_rest_partial_application_end_to_end() {
     let src = "\
-use core.base
-use core.ops
-use core.range
+use std.core.base
+use std.core.ops
+use std.core.range
 
 Point :: struct {
     x: i64,
@@ -514,7 +514,7 @@ main :: fn(k: i64) -> i64 {
 
     // Reject duplicate `..` in a single partial application call cleanly.
     let bad = "\
-use core.base
+use std.core.base
 combine :: fn(a: i64, b: i64, c: i64) -> i64 = a + b + c
 bad :: fn() -> i64 {
     f := combine(.., ..)
@@ -531,10 +531,10 @@ bad :: fn() -> i64 {
 #[test]
 fn thin_fn_pointers_end_to_end_and_diagnostics() {
     let src = r#"
-use core.base
-use core.ops
-use core.mem.{ sizeOf }
-use core.option.{ Option }
+use std.core.base
+use std.core.ops
+use std.core.mem.{ sizeOf }
+use std.core.option.{ Option }
 
 Big4 :: struct { a: i64, b: i64, c: i64, d: i64 }
 
@@ -594,8 +594,8 @@ main :: fn() -> i64 {
     );
 
     let bad = r#"
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 takeThin :: fn(f: fn.thin(i64) -> i64) -> i64 = f(1)
 

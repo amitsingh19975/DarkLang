@@ -35,17 +35,17 @@ fn run_dark(src: &str, args: &[Value]) -> Result<Value, String> {
     let mut cfg = BuildConfig::default();
     cfg.mode = BuildMode::Debug;
     fe.set_build_config(cfg);
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    let core_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core"));
+    let core_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core"));
     for name in CORE_FILES {
         let path = core_dir.join(name);
         let text = std::fs::read_to_string(&path).unwrap();
-        fe.add_file(core, name, text);
+        fe.add_file(core, &format!("core/{name}"), text);
     }
     let app = fe.add_package("app");
     let source = format!(
-        "use core.base\nuse.syntax core.syntax\nuse core.ptr.{{ Ptr }}\n{src}"
+        "use std.core.base\nuse.syntax std.core.syntax\nuse std.core.ptr.{{ Ptr }}\n{src}"
     );
     let file: FileId = fe.add_file(app, "main.dk", source);
     let out = fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]);
@@ -258,7 +258,7 @@ main :: fn() -> i64 {{
 #[test]
 fn cpp_import_templates_and_stack_placement_new_end_to_end() {
     let src = r#"
-mem :: use core.mem
+mem :: use std.core.mem
 cpp :: use @cpp(
     header = "
         template <typename T>

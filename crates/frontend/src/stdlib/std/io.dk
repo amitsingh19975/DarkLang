@@ -1,8 +1,8 @@
 //! Standard output streaming ([`Stdout`], [`stdout`], and [`print`]).
 
-use core.base
-use core.slice.{ Slice }
-use core.fmt.{ Writer, Text }
+use std.core.base
+use std.core.slice.{ Slice }
+use std.core.fmt.{ Writer, Text }
 
 /// Zero-sized [`Writer`] sink targeting standard output (or the build log at compile time).
 Stdout :: struct {}

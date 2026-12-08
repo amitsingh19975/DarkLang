@@ -2,18 +2,18 @@
 //!
 //! Type shorthand: `[..]T` desugars to `Vec(T)`.
 
-use core.base
-use core.assert.{ debugAssert, panic }
-use core.array.{ FixedArray }
-use core.dyn.{ Dyn }
-use core.index.{ Index }
-use core.iter.{ Shaped }
-use core.marker.{ Move }
-use core.option.{ Option }
-use core.ptr.{ Ptr }
-use core.mem.{ UninitSlice, sizeOf, isZst, forget }
-use core.slice.{ Slice }
-use core.view.{ View }
+use std.core.base
+use std.core.assert.{ debugAssert, panic }
+use std.core.array.{ FixedArray }
+use std.core.dyn.{ Dyn }
+use std.core.index.{ Index }
+use std.core.iter.{ Shaped }
+use std.core.marker.{ Move }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.mem.{ UninitSlice, sizeOf, isZst, forget }
+use std.core.slice.{ Slice }
+use std.core.view.{ View }
 use .allocator.{ Align, Allocator }
 use .context.{ Context }
 

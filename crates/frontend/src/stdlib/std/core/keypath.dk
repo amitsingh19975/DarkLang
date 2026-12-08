@@ -59,8 +59,8 @@ extend KeyPath($Root, $Value) {
 /// # Examples
 ///
 /// ```dark check
-/// use core.array.{ FixedArray }
-/// use core.str.{ str }
+/// use std.core.array.{ FixedArray }
+/// use std.core.str.{ str }
 /// User :: struct { id: u64, name: str }
 /// cols: FixedArray(FieldPath(User), 2) = [\.id, \.name]
 /// _ = cols

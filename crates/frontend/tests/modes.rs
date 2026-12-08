@@ -14,9 +14,9 @@ use dark_lang_frontend::workspace::Workspace;
 fn compile(src: &str) -> (Result<(dark_lang_dil::builder::Built, String), String>, String) {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("the core library");
     let app = fe.add_package("app");
     let file = fe.add_file(app, "main.dk", src);
@@ -39,9 +39,9 @@ fn compile(src: &str) -> (Result<(dark_lang_dil::builder::Built, String), String
 fn check_only(src: &str) -> String {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("the core library");
     let app = fe.add_package("app");
     let file = fe.add_file(app, "main.dk", src);
@@ -100,8 +100,8 @@ fn strip_built(src: &str) -> String {
 #[test]
 fn in_and_move_unified_pointer_abi_threshold_16_bytes() {
     let src = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 // 16 bytes (<= 16 B threshold): passed by SSA value in registers for `in` and `move`.
 Small :: struct { a: i64, b: i64 }
@@ -191,8 +191,8 @@ main :: fn() -> i64 {
 #[test]
 fn out_mode_small_large_uninit_locals_and_forwarding() {
     let src = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 Big :: struct { a: i64, b: i64, c: i64, d: i64 }
 
@@ -269,11 +269,11 @@ main :: fn() -> i64 {
 #[test]
 fn inout_fields_and_generic_return_projections_end_to_end() {
     let src = "\
-use core.base
-use core.ops
-use core.array.FixedArray
-use core.slice.Slice
-use core.index
+use std.core.base
+use std.core.ops
+use std.core.array.FixedArray
+use std.core.slice.Slice
+use std.core.index
 
 Big :: struct { a: i64, b: i64, c: i64, d: i64 }
 
@@ -409,8 +409,8 @@ main :: fn() -> i64 {
 fn mode_safety_diagnostics_and_copy_frictionless_defaults() {
     // 1. Valid frictionless usage: plain `Copy` structs, primitives, reinitializing `~Copy` after move, and `in`/`inout` reuse.
     let ok_src = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 Point :: struct { x: i64, y: i64 }
 
@@ -447,7 +447,7 @@ okReinit :: fn() -> i64 {
 
     // 2. Reject moving out of `in` or `inout` parameter for non-`Copy` (`~Copy`) type.
     let bad_borrow_move = "\
-use core.base
+use std.core.base
 Handle :: struct: ~Copy { fd: i64 }
 consume :: fn(h: move Handle) -> i64 = h.fd
 badIn :: fn(h: in Handle) -> i64 = consume(move h)
@@ -461,8 +461,8 @@ badInout :: fn(h: inout Handle) -> i64 = consume(move h)
 
     // 3. Reject use-after-move on non-`Copy` (`~Copy`) local (and repeated move inside a loop).
     let bad_uam = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 Handle :: struct: ~Copy { fd: i64 }
 consume :: fn(h: move Handle) -> i64 = h.fd
 badLinear :: fn() -> i64 {
@@ -487,7 +487,7 @@ badLoop :: fn() {
 
     // 4. Reject reading uninitialized `out` param, uninitialized local, and returning without initializing `out`.
     let bad_out = "\
-use core.base
+use std.core.base
 badReadOut :: fn(dst: out i64) -> i64 {
     x := dst
     dst = 1
@@ -513,7 +513,7 @@ badUninitReturn :: fn(dst: out i64, flag: bool) {
 
     // 5. Reject returning reference to local variable from `-> inout T`.
     let bad_escape = "\
-use core.base
+use std.core.base
 badDangling :: fn(x: inout i64) -> inout i64 {
     local := x
     return local
@@ -529,8 +529,8 @@ badDangling :: fn(x: inout i64) -> inout i64 {
 #[test]
 fn amp_temporary_bind_works_for_in_only() {
     let src = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 Big :: struct { a: i64, b: i64, c: i64, d: i64 }
 
@@ -560,8 +560,8 @@ main :: fn() -> i64 {
 
     // `&rvalue` must be rejected on `inout` and `out` (`E281`), and `&` must be rejected on `move` (`E324`).
     let bad = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 Handle :: struct { fd: i64 }
 bump :: fn(x: inout i32) { x = x + 1 }
@@ -602,8 +602,8 @@ badMoveAmp :: fn() -> i64 {
 #[test]
 fn for_mut_borrow_amp_shorthand_and_inout_slice_params() {
     let ok = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 mapAmp :: fn(x: inout []i32, f: fn(i32) -> i32) {
     for &e in x {
@@ -632,8 +632,8 @@ main :: fn() -> i64 {
 
     // Reject `for &e in x` and `for inout e in x` on a read-only `in []i32` parameter.
     let bad = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 badAmp :: fn(x: in []i32) {
     for &e in x {
@@ -664,8 +664,8 @@ badInout :: fn(x: in []i32) {
 #[test]
 fn rich_e281_not_assignable_diagnostics() {
     let bad = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 LIMIT :: 100
 Opt :: enum { some(i32), none }
@@ -802,9 +802,9 @@ inlineParam :: fn() -> fn(i32) -> i32 {
 #[test]
 fn automatic_regions_from_clauses_and_strip_ownership_end_to_end() {
     let src = "\
-use core.base
-use core.ops
-use core.str.str
+use std.core.base
+use std.core.ops
+use std.core.str.str
 
 Big :: struct { a: i64, b: i64, c: i64, d: i64 }
 
@@ -886,7 +886,7 @@ main :: fn() -> i64 {
 
     // Check frontend diagnostics for ambiguous region, mismatched `from(...)`, and unknown param:
     let diag_ambig = check_only(
-        "use core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\nambig :: fn(a: in Big, b: in Big) -> in Big { return a }\n",
+        "use std.core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\nambig :: fn(a: in Big, b: in Big) -> in Big { return a }\n",
     );
     assert!(
         diag_ambig.contains("ambiguous return region") && diag_ambig.contains("from(a)"),
@@ -894,7 +894,7 @@ main :: fn() -> i64 {
     );
 
     let diag_mismatch = check_only(
-        "use core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\nbad :: fn(a: in Big, b: in Big) -> in Big from(a) { return b }\n",
+        "use std.core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\nbad :: fn(a: in Big, b: in Big) -> in Big from(a) { return b }\n",
     );
     assert!(
         diag_mismatch.contains("cannot return view borrowed from `b`"),
@@ -902,7 +902,7 @@ main :: fn() -> i64 {
     );
 
     let diag_static = check_only(
-        "use core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\nbadStatic :: fn(a: in Big) -> in Big from(.static) { return a }\n",
+        "use std.core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\nbadStatic :: fn(a: in Big) -> in Big from(.static) { return a }\n",
     );
     assert!(
         diag_static.contains("cannot return view borrowed from parameter `a`"),
@@ -910,7 +910,7 @@ main :: fn() -> i64 {
     );
 
     let diag_unknown = check_only(
-        "use core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\nbadName :: fn(a: in Big) -> in Big from(nope) { return a }\n",
+        "use std.core.base\nBig :: struct { a: i64, b: i64, c: i64, d: i64 }\nbadName :: fn(a: in Big) -> in Big from(nope) { return a }\n",
     );
     assert!(
         diag_unknown.contains("unknown `nope`"),
@@ -922,12 +922,12 @@ main :: fn() -> i64 {
 fn explicit_drop_linear_types_end_to_end_and_diagnostics() {
     // 1. Valid linear type usage: method-level `@drop(.explicit, msg?)`, multiple droppers,
     //    returning, chaining `tx = tx.step()`, consuming across all branches of `if`/`match`,
-    //    `core.mem.forget`, and wrapping inside an RAII guard with automatic `@drop` (including `if self.tx is .some(tx)`).
+    //    `std.core.mem.forget`, and wrapping inside an RAII guard with automatic `@drop` (including `if self.tx is .some(tx)`).
     let ok = r#"
-use core.base
-use core.ops
-use core.option.{ Option }
-use core.mem.{ forget }
+use std.core.base
+use std.core.ops
+use std.core.option.{ Option }
+use std.core.mem.{ forget }
 
 Tx :: struct {
     id: i64,
@@ -1020,7 +1020,7 @@ main :: fn() -> i64 {
 
     // 2. Aggregated multi-dropper diagnostics (with messages, without messages, and single dropper with extra args)
     let diag_multi = check_only(r#"
-use core.base
+use std.core.base
 
 Tx :: struct { id: i64 }
 extend Tx {
@@ -1068,8 +1068,8 @@ bad :: fn() {
 
     // 3. Early return leak, overwrite leak, wildcard discard, unused temp, branch mismatch, match wildcard
     let diag_cases = check_only(r#"
-use core.base
-use core.option.{ Option }
+use std.core.base
+use std.core.option.{ Option }
 Tx :: struct { id: i64 }
 extend Tx {
     @drop(.explicit, "must consume Tx")
@@ -1121,7 +1121,7 @@ matchWildcard :: fn(o: move Option(Tx)) {
 
     // 4. Transitive linear wrapper (struct, tuple) reports specific linear field (`w.inner`, `t.0`)
     let diag_trans = check_only(r#"
-use core.base
+use std.core.base
 Tx :: struct { id: i64 }
 extend Tx {
     @drop(.explicit, "finish inner Tx")
@@ -1149,7 +1149,7 @@ bad :: fn() {
     //    - `@drop` with extra params or non-unit return is rejected
     //    - non-`@drop(.explicit)` `move self` helper forgetting to consume `self` is rejected!
     let diag_decl = check_only(r#"
-use core.base
+use std.core.base
 
 @drop(.explicit, "nope")
 OnStruct :: struct { x: i64 }
@@ -1243,8 +1243,8 @@ fn nested_linear_fields_and_wrapper_field_consumption() {
     // 1. Valid: consuming individual linear fields of wrapper structs & tuples, reassigning a moved linear field,
     //    and consuming nested linear fields inside `@drop(.explicit)` and `@drop` methods.
     let ok = r#"
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 Tx :: struct { id: i64 }
 extend Tx {
@@ -1299,8 +1299,8 @@ main :: fn() -> i64 {
     //    - reading moved field `p.tx` after `p.tx.commit()`
     //    - reading whole `p` after `p.tx.commit()` (partially moved value)
     let diag = check_only(r#"
-use core.base
-use core.option.{ Option }
+use std.core.base
+use std.core.option.{ Option }
 
 Tx :: struct { id: i64 }
 extend Tx {
@@ -1357,8 +1357,8 @@ fn defer_control_flow_and_linear_types_diagnostics() {
     // 1. Valid: linear `@drop(.explicit)` consumed by `defer` on both early return and normal exit,
     //    `out` param initialized by `defer`, and local `break`/`return` inside loop/closure within `defer`.
     let ok = r#"
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 Tx :: struct { id: i64 }
 
@@ -1409,7 +1409,7 @@ main :: fn() -> i64 {
 
     // 2. Escaping `return`, `break`, `continue` out of `defer` are rejected (E336)
     let diag_escape = check_only(r#"
-use core.base
+use std.core.base
 
 badReturn :: fn() -> i64 {
     defer { return 1 }
@@ -1445,7 +1445,7 @@ badContinue :: fn() {
     //    duplicate deferred drops for the same variable in one scope are rejected,
     //    and discarded linear values inside `defer` are rejected!
     let diag_linear = check_only(r#"
-use core.base
+use std.core.base
 
 Tx :: struct { id: i64 }
 
@@ -1508,10 +1508,10 @@ fn move_aware_deferred_explicit_drop_end_to_end() {
     //    - when `doCommit == true`: only `commit` runs (rollback disarmed via drop flag)
     //    - when `doCommit == false`: only `rollback` runs at scope exit
     let src = r#"
-use core.base
-use core.ops
-use core.result.{ Result }
-use core.ptr.{ Ptr }
+use std.core.base
+use std.core.ops
+use std.core.result.{ Result }
+use std.core.ptr.{ Ptr }
 
 Log :: struct {
     items: FixedArray(i64, 16),
@@ -1631,7 +1631,7 @@ main :: fn() -> i64 {
 
     // Also verify using `tx` after conditional move `if c { tx.commit() }` is STILL caught as use-after-move!
     let diag = check_only(r#"
-use core.base
+use std.core.base
 Tx :: struct { id: i64 }
 extend Tx {
     @drop(.explicit) commit :: fn(move self) {}
@@ -1655,9 +1655,9 @@ badUseAfterMaybeMove :: fn(c: bool) -> i64 {
 fn monomorphized_generic_linear_checking() {
     // 1. Valid generic calls with linear types (`id`, `swap`, `Option` match): zero extra bounds needed!
     let ok = r#"
-use core.base
-use core.ops
-use core.option.{ Option }
+use std.core.base
+use std.core.ops
+use std.core.option.{ Option }
 
 Tx :: struct { id: i64 }
 extend Tx {
@@ -1686,8 +1686,8 @@ main :: fn() -> i64 {
 
     // 2. Invalid generic calls that drop linear `T` (direct, conditional branch, and transitive chain) are caught!
     let diag = check_only(r#"
-use core.base
-use core.option.{ Option }
+use std.core.base
+use std.core.option.{ Option }
 
 Tx :: struct { id: i64 }
 extend Tx {
@@ -1751,7 +1751,7 @@ fn structural_copy_negated_copy_pinned_and_clone_trait() {
     //    - `Clone` trait works automatically for `Copy` types (blanket impl) and manually for `~Copy`/`@drop` types
     //    - `where Copy(T)` allows copying `T` inside generic functions
     let src = r#"
-mem :: use core.mem
+mem :: use std.core.mem
 
 Point :: struct { x: i64, y: i64 }
 Header :: struct: Copy { magic: i64 }
@@ -1926,7 +1926,7 @@ main :: fn() -> i64 {
     // 2. Failing marker assertions on `struct: ...` emit crisp E341 diagnostics,
     //    and failing `where` bounds emit E276.
     let bad = r#"
-use core.simd.{ Simd }
+use std.core.simd.{ Simd }
 
 PinLeaf :: struct: ~Move { id: i64 }
 
@@ -2005,11 +2005,8 @@ touch :: fn(
 fn compile_std(src: &str) -> (Result<(dark_lang_dil::builder::Built, String), String>, String) {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
     let std_pkg = fe.add_package("std");
-    fe.set_workspace(Workspace::std(core, std_pkg));
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
-        .expect("the core library");
+    fe.set_workspace(Workspace::std(std_pkg));
     fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")))
         .expect("the std library");
     let app = fe.add_package("app");
@@ -2033,11 +2030,8 @@ fn compile_std(src: &str) -> (Result<(dark_lang_dil::builder::Built, String), St
 fn check_only_std(src: &str) -> String {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
     let std_pkg = fe.add_package("std");
-    fe.set_workspace(Workspace::std(core, std_pkg));
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
-        .expect("the core library");
+    fe.set_workspace(Workspace::std(std_pkg));
     fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")))
         .expect("the std library");
     let app = fe.add_package("app");
@@ -2059,11 +2053,11 @@ fn check_only_std(src: &str) -> String {
 #[test]
 fn any_svo_inline_heap_custom_drop_take_and_any_view_end_to_end() {
     let src = r#"
-use core.ptr.{ Ptr }
-use core.mem.{ sizeOf }
-use core.slice.{ Slice }
-use core.option.{ Option }
-use core.loc.{ Loc }
+use std.core.ptr.{ Ptr }
+use std.core.mem.{ sizeOf }
+use std.core.slice.{ Slice }
+use std.core.option.{ Option }
+use std.core.loc.{ Loc }
 
 CountingAlloc :: struct {
     allocs: Ptr(i64),

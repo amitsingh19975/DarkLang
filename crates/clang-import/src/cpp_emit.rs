@@ -517,15 +517,15 @@ fn wrap_cpp_exc_body(
 pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, String> {
     let mut out = String::with_capacity(8192);
     out.push_str("// Auto-generated C++ bindings from Clang AST (`use @cpp(...)`)\n");
-    out.push_str("use core.base\n");
-    out.push_str("mem :: use core.mem\n");
-    out.push_str("use core.option.{ Option }\n");
-    out.push_str("use core.result.{ Result }\n");
-    out.push_str("use core.ptr.{ Ptr }\n");
-    out.push_str("use core.slice.{ Slice }\n");
-    out.push_str("use core.str.{ str }\n");
-    out.push_str("use core.array.{ FixedArray }\n");
-    out.push_str("use core.syntax.{ Code, TokenStream }\n\n");
+    out.push_str("use std.core.base\n");
+    out.push_str("mem :: use std.core.mem\n");
+    out.push_str("use std.core.option.{ Option }\n");
+    out.push_str("use std.core.result.{ Result }\n");
+    out.push_str("use std.core.ptr.{ Ptr }\n");
+    out.push_str("use std.core.slice.{ Slice }\n");
+    out.push_str("use std.core.str.{ str }\n");
+    out.push_str("use std.core.array.{ FixedArray }\n");
+    out.push_str("use std.core.syntax.{ Code, TokenStream }\n\n");
 
     let default_lib = if cfg!(target_os = "macos") { "c++" } else { "stdc++" };
     let lib_name = spec.library.as_deref().unwrap_or(default_lib);

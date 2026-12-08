@@ -3,8 +3,8 @@
 //! Run:
 //!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/rewrite_algebra.dk --run main --arg 12 --arg 4 --release --dump-ir
 
-use core.base
-use.syntax core.syntax
+use std.core.base
+use.syntax std.core.syntax
 
 extend i64 {
     /// Negates `self` (an involution: `x.myRev().myRev() == x`).

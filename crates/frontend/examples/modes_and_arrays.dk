@@ -3,9 +3,9 @@
 //! Run:
 //!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/modes_and_arrays.dk --run main --arg 10
 
-use core.base
-use.syntax core.syntax
-use core.array.{ FixedArray }
+use std.core.base
+use.syntax std.core.syntax
+use std.core.array.{ FixedArray }
 
 /// Initializes `dst` via `out` mode without requiring an initialized input.
 initScaled :: fn(base: i64, out dst: i64) {

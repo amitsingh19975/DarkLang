@@ -19,8 +19,8 @@ use.syntax .syntax
 /// # Examples
 ///
 /// ```dark
-/// use core.dyn.{ Dyn }
-/// use core.fmt.{ Writer }
+/// use std.core.dyn.{ Dyn }
+/// use std.core.fmt.{ Writer }
 ///
 /// MyError :: struct {}
 ///

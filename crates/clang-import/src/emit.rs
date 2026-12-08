@@ -375,13 +375,13 @@ pub fn emit_dark_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Stri
     }
     let mut out = String::with_capacity(4096);
     out.push_str("// Auto-generated C bindings from Clang AST (`use @c(...)`)\n");
-    out.push_str("use core.base\n");
-    out.push_str("use core.option.{ Option }\n");
-    out.push_str("use core.ptr.{ Ptr }\n");
-    out.push_str("use core.slice.{ Slice }\n");
-    out.push_str("use core.str.{ str }\n");
-    out.push_str("use core.array.{ FixedArray }\n");
-    out.push_str("use core.syntax.{ Code, TokenStream }\n\n");
+    out.push_str("use std.core.base\n");
+    out.push_str("use std.core.option.{ Option }\n");
+    out.push_str("use std.core.ptr.{ Ptr }\n");
+    out.push_str("use std.core.slice.{ Slice }\n");
+    out.push_str("use std.core.str.{ str }\n");
+    out.push_str("use std.core.array.{ FixedArray }\n");
+    out.push_str("use std.core.syntax.{ Code, TokenStream }\n\n");
 
     let lib_name = spec.library.as_deref().unwrap_or("c");
     let _ = writeln!(out, "__c_lib :: @library(\"{}\")", escape_dark_str(lib_name));

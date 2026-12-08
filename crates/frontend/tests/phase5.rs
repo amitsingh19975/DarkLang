@@ -26,18 +26,19 @@ fn lower_roots(src: &str, root_names: &[&str]) -> Result<Program, String> {
     cfg.mode = BuildMode::Release;
     cfg.safety_checks = false;
     fe.session.build = cfg;
-    let core = fe.add_package("core");
-    fe.add_dir(
+    let core = fe.add_package("std");
+    fe.add_dir_under(
         core,
-        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")),
+        "core",
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")),
     )
     .expect("core");
     fe.set_workspace(Workspace::core(core));
     let pkg = fe.add_package("app");
-    let full = if src.contains("use core.base") {
+    let full = if src.contains("use std.core.base") {
         src.to_owned()
     } else {
-        format!("use core.base\nuse.syntax core.syntax\n{src}")
+        format!("use std.core.base\nuse.syntax std.core.syntax\n{src}")
     };
     let f = fe.add_file(pkg, "main.dk", full);
     let key = fe.key(UnitId::File(f), FileStage::Imported);

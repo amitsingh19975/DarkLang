@@ -1339,11 +1339,9 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
         format!("window.DARK_DOC_INDEX = {search_json};\n"),
     ));
 
-    // Group modules by package prefix (e.g. `core`, `std`, `app`).
+    // Group modules by package prefix (e.g. `std`, `app`).
     let packages = group_by_package(modules);
-    let site_name = if packages.iter().any(|(p, _)| *p == "core")
-        && packages.iter().any(|(p, _)| *p == "std")
-    {
+    let site_name = if packages.iter().any(|(p, _)| *p == "std") {
         "Dark Stdlib"
     } else {
         "Dark Docs"
@@ -1381,8 +1379,7 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
 
     for (pkg, pkg_mods) in &packages {
         let pkg_desc = match *pkg {
-            "core" => "Zero-dependency primitives, arithmetic, control-flow forms, reflection, and metaprogramming.",
-            "std" => "Allocators, implicit context, dynamic values, growable strings, and standard I/O.",
+            "std" => "Core primitives, arithmetic, control-flow forms, reflection, metaprogramming, allocators, collections, and standard I/O.",
             _ => "Package modules and public declarations.",
         };
         index_body.push_str("<section class=\"pkg-section\">\n");

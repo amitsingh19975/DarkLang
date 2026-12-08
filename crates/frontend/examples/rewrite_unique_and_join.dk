@@ -4,8 +4,8 @@
 //! Run:
 //!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/rewrite_unique_and_join.dk --run main --arg 7 --arg 10 --arg 3 --arg 42 --release --dump-ir
 
-use core.base
-use.syntax core.syntax
+use std.core.base
+use.syntax std.core.syntax
 
 @cost(alloc = 0, work = .linear)
 mapBuf :: fn(xs: i64, f: i64) -> i64 {

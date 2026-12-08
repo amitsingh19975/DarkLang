@@ -986,10 +986,10 @@ fn a_type_with_no_subscript() {
 fn the_core_library_checks() {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
     let files = fe
-        .add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("the core library");
     let keys: Vec<_> = files.iter().map(|&f| fe.key(UnitId::File(f), FileStage::Imported)).collect();
     assert!(matches!(fe.run(&keys), Outcome::Done));
@@ -1245,7 +1245,7 @@ fn a_trait_bounded_body_checks() {
 fn strict_some_bounds_inline_where_and_const_type_bounds() {
     // 1. Bare trait / predicate params fail with E332 + `some` fix-it; `some` on concrete type / binder fails with E333.
     let bad = "\
-use core.base
+use std.core.base
 Add :: trait { add :: fn(self, b: Self) -> Self }
 Point :: struct { x: i32 }
 f1 :: fn(a: Add) -> i32 = 1
@@ -1263,7 +1263,7 @@ f5 :: fn(a: some $T) -> T = a
     // 2. Inline `where` on fn params (including with defaults and compound predicates), `$T: Integer`/`$T: Trait`
     //    compile-time type params, and `struct($T: type where ..., $N: usize where ...)` all check cleanly!
     let ok = "\
-use core.base
+use std.core.base
 Ordered :: trait {
     gt :: fn(self, other: Self) -> bool
 }
@@ -1294,7 +1294,7 @@ ok :: fn() -> i64 {
 
     // 3. Violating inline `where` or `$T: Integer` / `struct($T: Integer, $N: usize where N > 0)` is rejected.
     let violated = "\
-use core.base
+use std.core.base
 bitsOf :: fn($T: Integer) -> usize = T.Info.bits
 onlySigned :: fn(a: $T where Integer(T) && T.Info.flags.signed) -> T = a
 IntWrap :: struct($T: Integer) { val: T }
@@ -1321,10 +1321,10 @@ bad :: fn(u: u32) {
 fn requires_is_declared_by_the_library() {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
     let files = fe
-        .add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("the core library");
     let keys: Vec<_> = files.iter().map(|&f| fe.key(UnitId::File(f), FileStage::Imported)).collect();
     assert!(matches!(fe.run(&keys), Outcome::Done));
@@ -1569,10 +1569,10 @@ fn check_with_core(files_src: &[(&str, &str)]) -> String {
     use dark_lang_frontend::workspace::Workspace;
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     let app = fe.add_package("app");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("core");
     let mut app_files = Vec::new();
     for &(name, src) in files_src {
@@ -1605,9 +1605,9 @@ fn keypaths_typecheck_coercions_visibility_and_packed_guard() {
 
     // 1. Valid KeyPath, MemberPath, CasePath, inferred root, Swift SE-0249 fix (literal AND variable), and packed direct index
     let ok_src = "\
-use core.base
-use core.option.{ Option }
-use core.keypath.{ KeyPath, MemberPath, CasePath, offsetOf }
+use std.core.base
+use std.core.option.{ Option }
+use std.core.keypath.{ KeyPath, MemberPath, CasePath, offsetOf }
 
 Addr  :: struct { zip: i32 }
 User  :: struct { name: i32, addr: Addr }
@@ -1664,7 +1664,7 @@ ok :: fn(inout u: User, f: Flags) -> i32 {
 
     // 2. `@private(file)` field cannot be referenced by a KeyPath from another file in the same package
     let priv_def = "\
-use core.base
+use std.core.base
 Secret :: struct {
     @private(file)
     token: i32,
@@ -1672,8 +1672,8 @@ Secret :: struct {
 }
 ";
     let priv_use = "\
-use core.base
-use core.keypath.{ KeyPath }
+use std.core.base
+use std.core.keypath.{ KeyPath }
 use .secret.{ Secret }
 bad :: fn() {
     kp := \\Secret.token
@@ -1684,8 +1684,8 @@ bad :: fn() {
 
     // 3. Runtime byte-offset KeyPath into `@repr(packed)` struct is rejected clearly
     let packed_bad = "\
-use core.base
-use core.keypath.{ KeyPath }
+use std.core.base
+use std.core.keypath.{ KeyPath }
 @repr(packed)
 Flags :: struct { a: UInt(3), b: UInt(5) }
 bad :: fn() {
@@ -1732,8 +1732,8 @@ f :: fn() -> i32 {
 fn dyn_object_safety_satisfaction_and_mutability_checks() {
     // 1. Unsatisfied trait coercion error
     let unsat = "\
-use core.base
-use core.dyn.{ Dyn }
+use std.core.base
+use std.core.dyn.{ Dyn }
 
 Shape :: trait { area :: fn(self) -> i32 }
 NotAShape :: struct { x: i32 }
@@ -1745,8 +1745,8 @@ bad :: fn() -> i32 = measure(NotAShape.{ x = 1 })
 
     // 2. Object-safety: method returning `Self`
     let self_ret = "\
-use core.base
-use core.dyn.{ Dyn }
+use std.core.base
+use std.core.dyn.{ Dyn }
 
 Cloneable :: trait { clone :: fn(self) -> Self }
 Boxed :: struct { v: i32 }
@@ -1759,8 +1759,8 @@ bad :: fn() -> i32 = useIt(Boxed.{ v = 1 })
 
     // 3. Object-safety: static method (no `self`)
     let static_m = "\
-use core.base
-use core.dyn.{ Dyn }
+use std.core.base
+use std.core.dyn.{ Dyn }
 
 Factory :: trait { make :: fn() -> i32 }
 Item :: struct { v: i32 }
@@ -1773,8 +1773,8 @@ bad :: fn() -> i32 = useIt(Item.{ v = 1 })
 
     // 4. Calling `inout self` trait method on immutable `in Dyn(Counter)` is rejected
     let immut_mut = "\
-use core.base
-use core.dyn.{ Dyn }
+use std.core.base
+use std.core.dyn.{ Dyn }
 
 Counter :: trait {
     add :: fn(inout self, n: i32)
@@ -1788,8 +1788,8 @@ bad :: fn(c: Dyn(Counter)) {
 
     // 5. `r.asDyn(WrongTrait)` assigned to `Dyn(Shape)` reports trait mismatch
     let mismatch_tr = "\
-use core.base
-use core.dyn.{ Dyn }
+use std.core.base
+use std.core.dyn.{ Dyn }
 
 Shape :: trait { area :: fn(self) -> i32 }
 Other :: trait { ping :: fn(self) -> i32 }
@@ -1807,8 +1807,8 @@ bad :: fn() {
 
     // 6. Unresolvable `_` placeholder (e.g. `o: Option(_) = .none` or `x: Option(_)`) reports a clear error
     let unres_opt = "\
-use core.base
-use core.option.{ Option }
+use std.core.base
+use std.core.option.{ Option }
 bad :: fn() {
     o: Option(_) = .none
     _ = o
@@ -1822,9 +1822,9 @@ bad :: fn() {
 fn fast_local_bidirectional_inference_and_statement_wall() {
     // 1. Left-to-right closure parameter & return synthesis (free generic calls & chained method pipelines)
     let ok_closures = "\
-use core.base
-use core.ops
-use core.option.{ Option }
+use std.core.base
+use std.core.ops
+use std.core.option.{ Option }
 
 apply :: fn(a: $T, f: fn(T) -> $R) -> R = f(a)
 
@@ -1854,8 +1854,8 @@ test :: fn() -> i64 {
 
     // 2. Hard Statement-Boundary Wall: NO backward cross-statement flow (`b := Box.empty(); b.put(3)` MUST fail at line 1)
     let wall_static = "\
-use core.base
-use core.option.{ Option }
+use std.core.base
+use std.core.option.{ Option }
 
 Box :: struct($T: type) { val: Option(T) }
 extend Box($T) {
@@ -1873,8 +1873,8 @@ bad :: fn() {
 
     // 3. Hard Statement-Boundary Wall on return-only generic free function (`o := makeNone()`)
     let wall_fn = "\
-use core.base
-use core.option.{ Option }
+use std.core.base
+use std.core.option.{ Option }
 
 makeNone :: fn() -> Option($T) = .none
 
@@ -1888,8 +1888,8 @@ bad :: fn() {
 
     // 4. Exact range errors on deferred operators AND ordinary generic functions (`x: u8 = 300 + 1`, `y: u8 = add(300, 1)`)
     let range_err = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 add :: fn(a: $T, b: T) -> T = a + b
 
@@ -1905,8 +1905,8 @@ bad :: fn() {
 
     // 5. Type errors on deferred expressions report `NoOverload` (`1 + 1.5`) and `Mismatch` (`b: bool = 1 + 2`), never vague `NeedsType`
     let bad_ops = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 bad :: fn() {
     z := 1 + 1.5
@@ -1923,8 +1923,8 @@ bad :: fn() {
 
     // 6. Custom generic operator overloads on user containers + stdlib non-basic operators propagate expected types uniformly!
     let custom_op = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 Box :: struct($T: type) { val: T }
 extend Box($T) {
@@ -1952,11 +1952,11 @@ test :: fn() -> i64 {
 fn pinned_marker_enforces_no_move_no_copy_and_transitive_pinning() {
     // 1. Valid usage: in-place construction, passing by `in` / `inout`, projections, borrowed `in` fields, and `Ptr(Pinned)`
     let ok = "\
-use core.base
-use core.slice.{ Slice }
-use core.dyn.{ Dyn }
-use core.fmt.{ Writer }
-use core.ptr.{ Ptr }
+use std.core.base
+use std.core.slice.{ Slice }
+use std.core.dyn.{ Dyn }
+use std.core.fmt.{ Writer }
+use std.core.ptr.{ Ptr }
 
 @repr(transparent)
 RelPtr :: struct($T: type): ~Move {
@@ -1981,7 +1981,7 @@ BorrowedHolder :: struct {
     rs: in RelSlice(u8),
 }
 
-// Custom movable sink conforming to `core.fmt.Writer` (no `Pinned`, no `unsafe` downcast!)
+// Custom movable sink conforming to `std.core.fmt.Writer` (no `Pinned`, no `unsafe` downcast!)
 BufSink :: struct {
     count: usize,
 }
@@ -2020,7 +2020,7 @@ test :: fn(rs: in RelSlice(u8), bytes: Slice(u8)) -> i32 {
 
     // 2. Moving/copying existing `~Move` places (direct or transitive) is rejected with E322
     let bad_moves = "\
-use core.base
+use std.core.base
 
 @repr(transparent)
 RelPtr :: struct($T: type): ~Move {
@@ -2058,7 +2058,7 @@ bad :: fn() {
 
     // 3. `: Copy` on a type marked or containing `~Move` (directly or transitively) is rejected with E323
     let bad_copy = "\
-use core.base
+use std.core.base
 
 @repr(transparent)
 RelPtr :: struct($T: type): ~Move {
@@ -2096,8 +2096,8 @@ EnumDirect :: enum: Copy, ~Move {
 
     // 4. `Move` is a structural trait queryable via `where Move(T)` / `where !Move(T)`
     let trait_bounds = "\
-use core.base
-use core.marker.{ Move }
+use std.core.base
+use std.core.marker.{ Move }
 
 PinNode :: struct: ~Move { id: i64 }
 Plain :: struct { id: i64 }
@@ -2505,8 +2505,8 @@ badNames :: fn(x: i0, y: u0, z: i08, w: i65536) {
 #[test]
 fn default_int_type_widens_and_dispatches_signed_and_unsigned() {
     let src = r#"
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 expectType :: fn($Expected: type, x: Expected) -> Expected = x
 takesUnsigned :: fn(x: some Unsigned) -> x.Type = x
@@ -2559,8 +2559,8 @@ checkDefaults :: fn(flag: bool) -> bool {
 #[test]
 fn enum_inference_in_closures_generics_comptime_and_errors() {
     let ok_src = r#"
-use core.base
-use core.option.{ Option }
+use std.core.base
+use std.core.option.{ Option }
 
 E :: enum { a, b };
 P :: enum { a, b(i32), c(E) };
@@ -2637,7 +2637,7 @@ useAll :: fn() -> i32 {
     assert!(report.is_empty(), "expected enum inference cases to check cleanly, got:\n{report}");
 
     let err_src = r#"
-use core.base
+use std.core.base
 
 E :: enum { a, b }
 
@@ -2666,9 +2666,9 @@ badVariant :: fn() -> i32 {
 #[test]
 fn local_constants_comptime_value_args_and_nested_match_exhaustiveness() {
     let ok_src = r#"
-use core.base
-use core.option.{ Option }
-use core.simd.{ Simd }
+use std.core.base
+use std.core.option.{ Option }
+use std.core.simd.{ Simd }
 
 E :: enum { a, b }
 P :: enum { x(E), y }
@@ -2697,7 +2697,7 @@ checkAll :: fn() -> i32 {
     assert!(report.is_empty(), "expected local constants / comptime args / nested match to check cleanly:\n{report}");
 
     let err_src = r#"
-use core.base
+use std.core.base
 
 E :: enum { a, b }
 P :: enum { x(E), y }
@@ -2722,8 +2722,8 @@ fn rich_frontend_diagnostics_across_errors() {
     //    failure (`p1 :: fn() -> P { return .b(42) }`; `C3 :: p1()` -> E261), and failed constant
     //    used as a value (`_ = C3` -> E275).
     let repro = r#"
-use core.base
-m :: use core.base
+use std.core.base
+m :: use std.core.base
 
 E :: enum { a, b }
 P :: enum { a, b(i32), c(E) }
@@ -2802,9 +2802,9 @@ useBad :: fn() {
 
     // 2. Option/Result unwrap hints, plus broad checker diagnostics (E284, E288, E295, E296, E287, E308).
     let broad = r#"
-use core.base
-use core.option.{ Option }
-use core.result.{ Result }
+use std.core.base
+use std.core.option.{ Option }
+use std.core.result.{ Result }
 
 Color :: enum { red, green, blue }
 

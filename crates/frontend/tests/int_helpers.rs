@@ -1,4 +1,4 @@
-//! End-to-end compile-time and runtime tests for `core.int` constants and helper methods.
+//! End-to-end compile-time and runtime tests for `std.core.int` constants and helper methods.
 
 use dark_lang_diagnostics::consumer::StringConsumer;
 use dark_lang_dil::vm::{Value, Vm};
@@ -16,12 +16,12 @@ use dark_lang_frontend::workspace::Workspace;
 fn setup(src: &str) -> (Frontend, std::sync::Arc<StringConsumer>, dark_lang_frontend::ids::FileId) {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("the core library");
     let app = fe.add_package("app");
-    let file = fe.add_file(app, "main.dk", format!("use core.base\n{src}"));
+    let file = fe.add_file(app, "main.dk", format!("use std.core.base\n{src}"));
     assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
     (fe, consumer, file)
 }
@@ -180,7 +180,7 @@ C_SAT_ADD :: 250u8.saturatingAdd(20)
 #[test]
 fn core_int_helpers_run_end_to_end() {
     let src = r#"
-use core.assert.{ assert }
+use std.core.assert.{ assert }
 
 Small :: u8 within 1..=10
 

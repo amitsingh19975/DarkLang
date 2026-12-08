@@ -1,7 +1,7 @@
 //! Scalar and SIMD floating-point types, descriptors, strict IEEE 754 operators,
 //! and floating-point methods.
 //!
-//! Re-exported from [`core.base`] via `use.export .float`.
+//! Re-exported from [`std.core.base`] via `use.export .float`.
 
 builtin :: use @compiler(builtin)
 use .base

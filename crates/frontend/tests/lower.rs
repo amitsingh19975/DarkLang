@@ -11,7 +11,7 @@ use dark_lang_frontend::units::entity::EntityKind;
 use dark_lang_frontend::units::{FileStage, UnitId};
 use dark_lang_frontend::workspace::Workspace;
 
-/// `src` (with `use core.base`) lowered from its `main`, run on the VM: what `main` returns, or the error.
+/// `src` (with `use std.core.base`) lowered from its `main`, run on the VM: what `main` returns, or the error.
 fn run(src: &str, args: &[Value]) -> Result<Value, String> {
     lowered(src).and_then(|(built, main)| {
         let vm = Vm::new();
@@ -38,12 +38,12 @@ fn lowered_in(src: &str) -> Result<(dark_lang_dil::builder::Built, String, Front
 fn lowered_reporting(src: &str) -> (Result<(dark_lang_dil::builder::Built, String, Frontend), String>, String) {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("the core library");
     let app = fe.add_package("app");
-    let file = fe.add_file(app, "main.dk", format!("use core.base\n{src}"));
+    let file = fe.add_file(app, "main.dk", format!("use std.core.base\n{src}"));
     assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
     let main = (0..fe.session.entities.len())
         .map(|i| EntityId::new(i as i32))
@@ -128,7 +128,7 @@ fn generic_bodies_are_checked_per_instance() {
     // -1 as the VM gives an `i32`: its bits
     assert_eq!(run("main :: fn(n: i32) -> i32 = -n\n", &[Value::Int(1)]), Ok(Value::Int(0xFFFF_FFFF)));
     assert_eq!(run("main :: fn() -> i32 = 17 % 5\n", &[]), Ok(Value::Int(2)));
-    let range = "use core.range\nmain :: fn() -> isize {\n r := 2..5\n total := 0\n for i in r { total += i }\n return total\n}\n";
+    let range = "use std.core.range\nmain :: fn() -> isize {\n r := 2..5\n total := 0\n for i in r { total += i }\n return total\n}\n";
     assert_eq!(run(range, &[]), Ok(Value::Int(9)));
     let twice = "twice :: fn(x: $T) -> T = x + x\nmain :: fn() -> i64 {\n one: i64 = 1\n return twice(20).to(i64) + twice(one)\n}\n";
     assert_eq!(run(twice, &[]), Ok(Value::Int(42)));
@@ -462,7 +462,7 @@ fn a_library_is_named_by_a_string() {
 #[test]
 fn strings_and_structs() {
     let got = run(
-        "use core.str
+        "use std.core.str
 Point :: struct { x: i32, y: i32 }
 sum :: fn(p: Point) -> i32 = p.x + p.y
 main :: fn() -> i64 {
@@ -492,7 +492,7 @@ fn a_compile_time_type_argument_makes_an_instance() {
 /// at compile time, and the attribute takes what it computed.
 #[test]
 fn attribute_arguments_are_computed_at_compile_time() {
-    let src = "use core.str
+    let src = "use std.core.str
 libName :: fn() -> str = \"c\"
 same :: fn(s: str) -> str = s
 libc :: @library(libName())
@@ -515,7 +515,7 @@ main :: fn() -> i32 = add(magnitude(-40), 2)
 /// earlier run loaded into the session's VM a later one calls (`same` runs twice, loaded once).
 #[test]
 fn a_pure_compile_time_call_runs_once_for_its_arguments() {
-    let src = "use core.str
+    let src = "use std.core.str
 libName :: fn() -> str = \"c\"
 same :: fn(s: str) -> str = s
 one :: @library(libName())
@@ -535,7 +535,7 @@ main :: fn() -> i32 = magnitude(-40) + 2 + wide(0).to(i32)
 /// A call that reaches another library's function (here through a function it calls) isn't pure: each one runs.
 #[test]
 fn a_compile_time_call_that_reaches_a_library_runs_each_time() {
-    let src = "use core.str
+    let src = "use std.core.str
 libc :: @library(\"c\")
 @extern(libc, name = \"abs\", cc = .c)
 magnitude :: fn(x: i32) -> i32
@@ -561,7 +561,7 @@ main :: fn() -> i32 = first(-40) + 2 + second(0).to(i32)
 /// its declaration says so in the IR.
 #[test]
 fn a_compile_time_call_that_reaches_a_pure_library_function_runs_once() {
-    let src = "use core.str
+    let src = "use std.core.str
 libc :: @library(\"c\")
 @pure
 @extern(libc, name = \"abs\", cc = .c)
@@ -600,7 +600,7 @@ main :: fn() -> i32 = magnitude(-40) + size(2)
 ";
     let error = run(src, &[]).expect_err("they disagree");
     assert!(error.contains("`abs` is declared `@pure` (main.dk:5:1) and without `@pure` (main.dk:7:1)"), "{error}");
-    let compile_time = "use core.str
+    let compile_time = "use std.core.str
 libc :: @library(\"c\")
 @pure
 @extern(libc, name = \"abs\", cc = .c)
@@ -640,7 +640,7 @@ main :: fn() -> i32 {
 #[test]
 fn a_compile_time_argument_that_fails_says_so_where_it_is() {
     let got = run(
-        "use core.str
+        "use std.core.str
 name :: fn(n: i32) -> str {
     m := n + 1
     return \"f\"
@@ -684,7 +684,7 @@ main :: fn() -> i32 {
 /// with `#run` is read the same way. What only ran at compile time isn't in the program.
 #[test]
 fn run_writes_its_value_into_code() {
-    let src = "use core.str
+    let src = "use std.core.str
 P :: struct { a: i32, b: i64 }
 square :: fn(n: i32) -> i32 = n * n - 45
 make :: fn(x: i32) -> P = P.{ a = x, b = 2 }
@@ -734,7 +734,7 @@ main :: fn() -> i32 {
 /// constants, `+`, `-`, `*` by a constant, joined by `&&`), else it goes in `scf.execute_region`.
 #[test]
 fn loops_take_the_strongest_form_they_can() {
-    let src = "use core.range
+    let src = "use std.core.range
 sum :: fn(n: i32) -> i32 {
     total: i32 = 0
     for i in 0..n {
@@ -857,8 +857,8 @@ main :: fn() -> i32 = sum(10) + tri() + upto(4) + nested(3) + first(100) + skip(
 /// and an iterator of the program's own through `next(inout self)`.
 #[test]
 fn enums_patterns_and_the_rest_of_control_lower() {
-    let src = "use core.range
-use core.option
+    let src = "use std.core.range
+use std.core.option
 Shape :: enum { dot, circle(i32), rect(i32, i32) }
 area :: fn(s: Shape) -> i32 {
     return match s {
@@ -967,7 +967,7 @@ main :: fn() -> i64 {
     assert!(report.contains("E311"), "{report}");
 }
 
-/// `core.float` defines `f :: fn.suffix(v: f32) -> f32 = v` for both float and integer literals (`1.5f`, `2f`,
+/// `std.core.float` defines `f :: fn.suffix(v: f32) -> f32 = v` for both float and integer literals (`1.5f`, `2f`,
 /// `1.5_f`, `-2.5f`, `-2f`), explicit float type suffixes also accept integer literals (`2f32`, `2f64`, `-2f32`),
 /// `fn.suffix` is isolated from normal calls/values (so user `f :: fn(...)` never clashes), and comptime folds them.
 #[test]
@@ -1055,7 +1055,7 @@ W :: struct { x: i32 }
 /// `r.extends`) and meets each `r.require` with the subject bound to it.
 #[test]
 fn fn_trait_bodies_register_requirements() {
-    let base = "use core.trait
+    let base = "use std.core.trait
 V :: struct { x: i32, name: i32 }
 W :: struct { x: i32 }
 extend V {
@@ -1128,8 +1128,8 @@ zero :: fn() -> i64 = 5
 /// function declared `fn.prefix` is given the string (`count"hello"`). Any other name is E314.
 #[test]
 fn string_prefixes() {
-    let src = "use core.str
-use core.slice
+    let src = "use std.core.str
+use std.core.slice
 Path :: struct { bytes: Slice(u8) }
 extend Path {
     fromString :: fn(bytes: Slice(u8)) -> Self = Self.{ bytes = bytes }
@@ -1141,7 +1141,7 @@ main :: fn() -> i64 {
 }
 ";
     assert_eq!(run(src, &[]), Ok(Value::Int(54)));
-    let (_, report) = lowered_reporting("use core.str\nmain :: fn() -> i32 {\n    q := zz\"x\"\n    return 1\n}\n");
+    let (_, report) = lowered_reporting("use std.core.str\nmain :: fn() -> i32 {\n    q := zz\"x\"\n    return 1\n}\n");
     assert!(report.contains("E314"), "{report}");
 }
 
@@ -1163,12 +1163,12 @@ fn run_with(src: &str, configure: impl FnOnce(&mut Frontend)) -> Result<Value, S
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
     configure(&mut fe);
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("the core library");
     let app = fe.add_package("app");
-    let file = fe.add_file(app, "main.dk", format!("use core.base\n{src}"));
+    let file = fe.add_file(app, "main.dk", format!("use std.core.base\n{src}"));
     assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
     let main = (0..fe.session.entities.len())
         .map(|i| EntityId::new(i as i32))
@@ -1199,7 +1199,7 @@ fn core_build_target_and_build_info() {
     use dark_lang_frontend::workspace::{BuildConfig, BuildMode, OptLevel};
 
     // 1. Default host target: comptime `#if` and runtime queries agree
-    let src = "use core.build.{ target, host, info, inComptime }
+    let src = "use std.core.build.{ target, host, info, inComptime }
 main :: fn() -> i64 {
     score: i64 = 0
     #if target().pointerWidth == 64 {
@@ -1236,7 +1236,7 @@ main :: fn() -> i64 {
     assert_eq!(run(src, &[]), Ok(Value::Int(210)));
 
     // 2. Cross-compilation: `target()` reflects Linux x86_64 musl while `host()` stays the real host
-    let cross_src = "use core.build.{ target, host, info }
+    let cross_src = "use std.core.build.{ target, host, info }
 main :: fn() -> i64 {
     score: i64 = 0
     #if target().os == .linux && target().arch == .x86_64 && target().env == .musl && target().isUnix() && !target().isApple() {
@@ -1280,7 +1280,7 @@ main :: fn() -> i64 {
     assert_eq!(got, Ok(Value::Int(1124)));
 }
 
-/// `Target.hasFeature`, `Target.simdLanes`, and `core.build.define` work in both `#if`/constants and runtime code.
+/// `Target.hasFeature`, `Target.simdLanes`, and `std.core.build.define` work in both `#if`/constants and runtime code.
 #[test]
 fn core_build_features_simd_and_define() {
     use dark_lang_features::target::TargetSpec;
@@ -1290,8 +1290,8 @@ fn core_build_features_simd_and_define() {
     x86_avx2.features.push("+avx2".to_string());
     x86_avx2.vec_ext = dark_lang_features::simd::VecExt::Avx2;
 
-    let src = "use core.build.{ target, define }
-use core.str
+    let src = "use std.core.build.{ target, define }
+use std.core.str
 PORT :: define(i32, \"PORT\").unwrapOr(80)
 MISSING :: define(i32, \"MISSING\").unwrapOr(99)
 VER :: define(str, \"VERSION\").unwrapOr(\"dev\")
@@ -1345,11 +1345,11 @@ main :: fn() -> i64 {
 /// `Option`), and SIMD vectors, lowering them to relocatable constants and running cleanly on the VM.
 #[test]
 fn run_returns_payload_enums_arrays_slices_and_vectors() {
-    let src = "use core.option.{ Option }
-use core.str
-use core.slice.{ Slice }
-use core.ptr.{ Ptr }
-use core.array.{ FixedArray }
+    let src = "use std.core.option.{ Option }
+use std.core.str
+use std.core.slice.{ Slice }
+use std.core.ptr.{ Ptr }
+use std.core.array.{ FixedArray }
 
 libc :: @library(\"c\")
 @extern(libc, cc = .c) malloc :: fn(size: usize) -> Ptr(u8)
@@ -1447,9 +1447,9 @@ main :: fn() -> i64 {
 /// shared DAG pointers (preserving pointer identity), and cyclic graphs into relocatable read-only globals.
 #[test]
 fn run_returns_pointers_ptr_to_ptr_linked_list_dag_and_cycles() {
-    let src = "use core.option.{ Option }
-use core.str
-use core.ptr.{ Ptr }
+    let src = "use std.core.option.{ Option }
+use std.core.str
+use std.core.ptr.{ Ptr }
 
 libc :: @library(\"c\")
 @extern(libc, cc = .c) malloc :: fn(size: usize) -> Ptr(u8)
@@ -1567,7 +1567,7 @@ main :: fn() -> i64 {
 /// freed pointers, wild addresses, out-of-bounds pointers, and escaping stack pointers are cleanly rejected.
 #[test]
 fn run_rejects_invalid_and_dangling_pointers() {
-    let header = "use core.ptr.{ Ptr }
+    let header = "use std.core.ptr.{ Ptr }
 libc :: @library(\"c\")
 @extern(libc, cc = .c) malloc :: fn(size: usize) -> Ptr(u8)
 @extern(libc, cc = .c) free :: fn(p: Ptr(u8))
@@ -1643,11 +1643,11 @@ main :: fn() -> i64 {{
 
 #[test]
 fn run_embeds_updated_meta_and_build_structs_at_runtime() {
-    let src = "use core.ptr.{ Ptr }
-use core.slice.{ Slice }
-use core.str.{ str }
-use core.meta.{ Capability, Symbol, Output, Hint }
-use core.compiler.{ Args, Artifact }
+    let src = "use std.core.ptr.{ Ptr }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.core.meta.{ Capability, Symbol, Output, Hint }
+use std.core.compiler.{ Args, Artifact }
 
 libc :: @library(\"c\")
 @extern(libc, cc = .c) malloc :: fn(size: usize) -> Ptr(u8)
@@ -1733,10 +1733,10 @@ main :: fn() -> i64 {
 #[test]
 fn keypaths_run_end_to_end_reads_writes_composition_offsets_and_cases() {
     let src = "\
-use core.base
-use core.ops
-use core.option.{ Option }
-use core.keypath.{ KeyPath, CasePath, offsetOf }
+use std.core.base
+use std.core.ops
+use std.core.option.{ Option }
+use std.core.keypath.{ KeyPath, CasePath, offsetOf }
 
 @repr(c)
 CAddr :: struct {
@@ -1828,8 +1828,8 @@ main :: fn() -> i64 {
 #[test]
 fn wildcard_discards_evaluate_side_effects_and_never_bind() {
     let src = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 _ :: 10
 _ :: 20
@@ -1859,11 +1859,11 @@ main :: fn() -> i64 {
 #[test]
 fn dyn_fat_pointer_inout_fields_and_custom_containers() {
     let src = "\
-use core.base
-use core.ops
-use core.ptr.{ Ptr }
-use core.dyn.{ Dyn, VTable, Witness, FromDyn, FromDynOwned, DynDispatch }
-use core.trait.{ Requires }
+use std.core.base
+use std.core.ops
+use std.core.ptr.{ Ptr }
+use std.core.dyn.{ Dyn, VTable, Witness, FromDyn, FromDynOwned, DynDispatch }
+use std.core.trait.{ Requires }
 
 // 1. Basic read-only trait + heterogeneous dispatch (implicit & explicit `.asDyn`)
 Shape :: trait {
@@ -2057,13 +2057,13 @@ main :: fn() -> i64 {
 #[test]
 fn universal_bidirectional_type_placeholder_inference() {
     let src = "\
-use core.base
-use core.ops
-use core.option.{ Option }
-use core.array.{ FixedArray }
-use core.keypath.{ KeyPath }
-use core.ptr.{ Ptr }
-use core.dyn.{ Dyn, VTable, Witness, FromDyn, DynDispatch }
+use std.core.base
+use std.core.ops
+use std.core.option.{ Option }
+use std.core.array.{ FixedArray }
+use std.core.keypath.{ KeyPath }
+use std.core.ptr.{ Ptr }
+use std.core.dyn.{ Dyn, VTable, Witness, FromDyn, DynDispatch }
 
 Pair :: struct($A: type, $B: type) {
     first: A,
@@ -2150,11 +2150,11 @@ main :: fn() -> i64 {
 #[test]
 fn fast_local_bidirectional_inference_executes_end_to_end() {
     let src = "\
-use core.base
-use core.ops
-use core.option.{ Option }
-use core.array.{ FixedArray }
-use core.dyn.{ Dyn }
+use std.core.base
+use std.core.ops
+use std.core.option.{ Option }
+use std.core.array.{ FixedArray }
+use std.core.dyn.{ Dyn }
 
 Box :: struct($T: type) {
     val: Option(T),
@@ -2270,12 +2270,12 @@ main :: fn() -> i64 {
 #[test]
 fn pinned_marker_guarantees_pointer_abi_and_address_stability() {
     let src = "\
-use core.base
-use core.ops
-use core.slice.{ Slice }
-use core.str.{ str }
-use core.fmt.{ Writer }
-use core.dyn.{ Dyn }
+use std.core.base
+use std.core.ops
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.core.fmt.{ Writer }
+use std.core.dyn.{ Dyn }
 
 @repr(transparent)
 RelPtr :: struct($T: type): ~Move {
@@ -2286,7 +2286,7 @@ extend RelPtr($T) {
     offset :: fn(self) -> i32 = self.off
 }
 
-// Real `core.fmt.Writer` trait conformance: movable struct, zero `Pinned`, zero `unsafe`!
+// Real `std.core.fmt.Writer` trait conformance: movable struct, zero `Pinned`, zero `unsafe`!
 ByteCounter :: struct {
     total: usize,
 }
@@ -2371,7 +2371,7 @@ main :: fn() -> i64 {
     expected := unsafe { sinkD.dynData().addr().to(i64) } + 7
     if cw.base.write(7) != expected { return 8 }
 
-    // 4. `core.fmt.Writer` trait via `inout Dyn(Writer)`: movable sink, zero `unsafe`!
+    // 4. `std.core.fmt.Writer` trait via `inout Dyn(Writer)`: movable sink, zero `unsafe`!
     bc := ByteCounter.{ total = 0 }
     writeTwo(&bc)
     if bc.total != 7 { return 9 }
@@ -2381,7 +2381,7 @@ main :: fn() -> i64 {
 ";
     // Verify lowered DIL IR: `calleeRelRead(r: in RelPtr(i32))` takes `!llvm.ptr`, NOT `i32`!
     let (built, _, fe) = lowered_in(src).unwrap();
-    assert!(fe.session.well_known.move_trait.is_some(), "core.marker.Move trait bound");
+    assert!(fe.session.well_known.move_trait.is_some(), "std.core.marker.Move trait bound");
     let ir_text = built.text();
     assert!(
         ir_text.contains("calleeRelRead")
@@ -2400,7 +2400,7 @@ fn dyn_devirtualization_and_vtable_compaction_end_to_end() {
     };
 
     let src = "
-use core.dyn.Dyn
+use std.core.dyn.Dyn
 
 // 1. Multi-implementor trait with unused methods & unused field: vtables must compact to 1 slot!
 Device :: fn.trait(r: Requires($T)) {
@@ -2521,8 +2521,8 @@ fn empty_tag_structs_and_hot_loop_dyn_inlining_end_to_end() {
     };
     use dark_lang_dil::vm::{Value, Vm};
 
-    let src = "use core.dyn.Dyn
-use core.range
+    let src = "use std.core.dyn.Dyn
+use std.core.range
 
 // 1. Empty tag structs acting purely as compile-time markers/tags.
 Metric :: struct {}
@@ -2600,10 +2600,10 @@ main :: fn(pick: i64, n: i64) -> i64 {
 #[test]
 fn rust_style_niche_and_reordered_enum_layouts_run_end_to_end() {
     let src = "\
-use core.base
-use core.ops
-use core.option.{ Option }
-use core.str.{ str }
+use std.core.base
+use std.core.ops
+use std.core.option.{ Option }
+use std.core.str.{ str }
 
 @repr(packed)
 TypeRef :: struct { index: u31 }
@@ -2718,8 +2718,8 @@ main :: fn() -> i64 {
 #[test]
 fn arbitrary_width_int_types_u3_and_i1024_run_end_to_end() {
     let src = r#"
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 main :: fn() -> i64 {
     a := 1u3
@@ -2751,8 +2751,8 @@ main :: fn() -> i64 {
 #[test]
 fn default_int_type_runs_end_to_end() {
     let src = r#"
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 takesUnsigned :: fn(x: some Unsigned) -> x.Type = x
 
@@ -2788,11 +2788,11 @@ fn pure_attribute_on_fn_and_ops_with_inferred_simple_helpers() {
     //    and total stdlib operators (`+%`, `+|`, `&`, `==`, float `+`, `Option.isSome`, `Slice.len`,
     //    `Range` `..`) whose purity is inferred automatically by DIL without annotation noise.
     let src = r#"
-use core.base
-use core.ops
-use core.option.{ Option }
-use core.range
-use core.slice.{ Slice }
+use std.core.base
+use std.core.ops
+use std.core.option.{ Option }
+use std.core.range
+use std.core.slice.{ Slice }
 
 Vec2 :: struct {
     x: i64,
@@ -2861,7 +2861,7 @@ main :: fn() -> i64 {
 
     // 3. `@pure` rejects calling an unannotated recursive function (`E174`).
     let unannotated_rec = r#"
-use core.base
+use std.core.base
 rec :: fn(n: i64) -> i64 {
     if n <= 0 { return 0 }
     return rec(n -% 1)
@@ -2889,12 +2889,12 @@ main :: fn() -> i64 = badCaller(3)
 #[test]
 fn tier2_switch_niches_transparent_str_and_cold_attrs_end_to_end() {
     let src = r#"
-use core.base
-use core.ops
-use core.option.{ Option }
-use core.slice.{ Slice }
-use core.str.{ str }
-use core.mem.{ sizeOf }
+use std.core.base
+use std.core.ops
+use std.core.option.{ Option }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.core.mem.{ sizeOf }
 
 Op :: enum { add, sub, mul, div }
 
@@ -2965,9 +2965,9 @@ main :: fn() -> i64 {
 #[test]
 fn tier5_constant_str_match_lowers_to_o1_length_and_byte_switch() {
     let src = "\
-use core.base
-use core.ops
-use core.str
+use std.core.base
+use std.core.ops
+use std.core.str
 
 routeMethod :: fn(m: str) -> i64 {
     return match m {
@@ -3008,9 +3008,9 @@ main :: fn() -> i64 {
 #[test]
 fn nested_dynamic_struct_and_inclusive_loops_stay_affine() {
     let src = "\
-use core.base
-use core.ops
-use core.range
+use std.core.base
+use std.core.ops
+use std.core.range
 
 Dims :: struct { rows: i64, cols: i64 }
 
@@ -3075,11 +3075,11 @@ main :: fn() -> i64 {
 #[test]
 fn array_and_tagged_flat_niches_and_dereferenceable_align_attrs() {
     let src = "\
-use core.base
-use core.ops
-use core.option
-use core.str
-use core.mem.{ sizeOf }
+use std.core.base
+use std.core.ops
+use std.core.option
+use std.core.str
+use std.core.mem.{ sizeOf }
 
 Big :: struct { a: i64, b: i64, c: i64 }
 
@@ -3150,10 +3150,10 @@ main :: fn() -> i64 {
 #[test]
 fn single_ref_closure_env_array_memset_rodata_and_load_range_hints() {
     let src = "\
-use core.base
-use core.ops
-use core.array
-use core.option
+use std.core.base
+use std.core.ops
+use std.core.array
+use std.core.option
 
 apply :: fn(f: inout fn(i64) -> ()) {
     f(10)
@@ -3217,12 +3217,12 @@ main :: fn() -> i64 {
 #[test]
 fn alignment_derived_multi_value_pointer_niches_end_to_end() {
     let src = "\
-use core.base
-use core.ops
-use core.option.{ Option }
-use core.ptr.{ Ptr }
-use core.slice.{ Slice }
-use core.mem.{ sizeOf }
+use std.core.base
+use std.core.ops
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.slice.{ Slice }
+use std.core.mem.{ sizeOf }
 
 PtrState :: enum {
     some(Ptr(i64)),
@@ -3387,13 +3387,13 @@ main :: fn() -> i64 {
 #[test]
 fn core_simd_vectors_masks_memory_reductions_and_shuffles_end_to_end() {
     let src = "\
-use core.base
-use core.ops
-use core.array.{ FixedArray }
-use core.build.{ NativeSimd }
-use core.option.{ Option }
-use core.simd.{ Simd, SimdLanes, SimdType, FixedSimd, ScalableSimd, SimdElem, SimdMask, simdLanes, simdMinLanes, simdBits }
-use core.slice.{ Slice }
+use std.core.base
+use std.core.ops
+use std.core.array.{ FixedArray }
+use std.core.build.{ NativeSimd }
+use std.core.option.{ Option }
+use std.core.simd.{ Simd, SimdLanes, SimdType, FixedSimd, ScalableSimd, SimdElem, SimdMask, simdLanes, simdMinLanes, simdBits }
+use std.core.slice.{ Slice }
 
 main :: fn() -> i64 {
     // 1. Unified type constructors, shorthands, and comptime introspection
@@ -3494,11 +3494,11 @@ main :: fn() -> i64 {
 #[test]
 fn core_simd_scalable_default_and_register_aggregates_end_to_end() {
     let src = "\
-use core.base
-use core.ops
-use core.option.{ Option }
-use core.simd.{ Simd, SimdLanes, SimdType, FixedSimd, ScalableSimd, SimdMask, simdLanes, simdMinLanes }
-use core.slice.{ Slice }
+use std.core.base
+use std.core.ops
+use std.core.option.{ Option }
+use std.core.simd.{ Simd, SimdLanes, SimdType, FixedSimd, ScalableSimd, SimdMask, simdLanes, simdMinLanes }
+use std.core.slice.{ Slice }
 
 SimdAcc :: struct {
     sum: Simd(i32),
@@ -3579,8 +3579,8 @@ main :: fn() -> i64 {
 #[test]
 fn core_simd_scalable_rejects_memory_layouts() {
     let bad_array = "\
-use core.base
-use core.simd.{ Simd }
+use std.core.base
+use std.core.simd.{ Simd }
 main :: fn() -> i64 {
     a: [4]Simd(f32) = [Simd(f32).zero(), Simd(f32).zero(), Simd(f32).zero(), Simd(f32).zero()]
     return 0
@@ -3589,9 +3589,9 @@ main :: fn() -> i64 {
     assert!(run(bad_array, &[]).is_err(), "[4]Simd(f32) must be rejected");
 
     let bad_slice = "\
-use core.base
-use core.simd.{ Simd }
-use core.slice.{ Slice }
+use std.core.base
+use std.core.simd.{ Simd }
+use std.core.slice.{ Slice }
 take :: fn(s: Slice(Simd(f32))) -> usize = s.len()
 main :: fn() -> i64 {
     f := take
@@ -3601,8 +3601,8 @@ main :: fn() -> i64 {
     assert!(run(bad_slice, &[]).is_err(), "Slice(Simd(f32)) must be rejected");
 
     let bad_repr_c = "\
-use core.base
-use core.simd.{ Simd }
+use std.core.base
+use std.core.simd.{ Simd }
 @repr(c)
 BadC :: struct {
     v: Simd(f32),
@@ -3615,9 +3615,9 @@ main :: fn() -> i64 {
     assert!(run(bad_repr_c, &[]).is_err(), "@repr(c) struct with Simd(f32) must be rejected");
 
     let bad_sizeof = "\
-use core.base
-use core.mem.{ sizeOf }
-use core.simd.{ Simd }
+use std.core.base
+use std.core.mem.{ sizeOf }
+use std.core.simd.{ Simd }
 main :: fn() -> i64 = sizeOf(Simd(f32)).wrapTo(i64)
 ";
     assert!(run(bad_sizeof, &[]).is_err(), "sizeOf(Simd(f32)) must be rejected");
@@ -3626,8 +3626,8 @@ main :: fn() -> i64 = sizeOf(Simd(f32)).wrapTo(i64)
 #[test]
 fn enum_inference_comptime_closures_and_generics_end_to_end() {
     let src = "\
-use core.base
-use core.option.{ Option }
+use std.core.base
+use std.core.option.{ Option }
 
 E :: enum { a, b };
 P :: enum { a, b(i32), c(E) };
@@ -3697,9 +3697,9 @@ main :: fn() -> i64 {
 #[test]
 fn local_constants_comptime_value_args_defaults_and_nested_match_end_to_end() {
     let src = "\
-use core.base
-use core.option.{ Option }
-use core.simd.{ Simd }
+use std.core.base
+use std.core.option.{ Option }
+use std.core.simd.{ Simd }
 
 E :: enum { a, b }
 P :: enum { a, b(i32) }
@@ -3760,11 +3760,11 @@ main :: fn() -> i64 {
 #[test]
 fn comptime_calls_execute_loops_mutation_aggregates_and_generics_on_vm() {
     let src = "\
-use core.base
-use core.ops
-use core.option.{ Option }
-use core.range
-use core.str
+use std.core.base
+use std.core.ops
+use std.core.option.{ Option }
+use std.core.range
+use std.core.str
 
 // 1. Loops + mutable locals at compile time (impossible in the old AST folder!)
 fib :: fn(n: i64) -> i64 {
@@ -3880,11 +3880,11 @@ main :: fn() -> i64 {
 #[test]
 fn comptime_type_functions_and_host_intrinsics_run_on_vm() {
     let src = "\
-use core.base
-use core.float
-use core.int
-use core.ops
-use core.range
+use std.core.base
+use std.core.float
+use std.core.int
+use std.core.ops
+use std.core.range
 
 // 1. Plain `-> type` function with runtime-style loop computing bit width!
 nextPow2Int :: fn(minBits: usize, signed: bool) -> type {
@@ -3976,15 +3976,12 @@ main :: fn() -> i64 {
 fn run_with_std(src: &str, args: &[Value]) -> Result<Value, String> {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
     let std_pkg = fe.add_package("std");
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
-        .expect("the core library");
+    fe.set_workspace(Workspace::std(std_pkg));
     fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")))
         .expect("the std library");
-    fe.set_workspace(Workspace::core(core));
     let app = fe.add_package("app");
-    let file = fe.add_file(app, "main.dk", format!("use core.base\n{src}"));
+    let file = fe.add_file(app, "main.dk", format!("use std.core.base\n{src}"));
     assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
     let main = (0..fe.session.entities.len())
         .map(|i| EntityId::new(i as i32))
@@ -4013,19 +4010,19 @@ fn run_with_std(src: &str, args: &[Value]) -> Result<Value, String> {
 #[test]
 fn all_dk_constructs_lower_and_run_at_comptime_on_dil_vm() {
     let src = "\
-use core.ops
-use core.range
-use core.iter
-use core.option.{ Option }
-use core.slice.{ Slice }
-use core.str.{ str }
-use core.simd
-use core.dyn.{ Dyn }
-use core.ptr.{ Ptr }
-use core.mem.{ sizeOf, alignOf }
-use core.syntax.{ Code, TokenStream }
-use core.loc.{ Loc }
-use core.schema.{ Schema, FieldSpec, fieldsOf, paramsOf }
+use std.core.ops
+use std.core.range
+use std.core.iter
+use std.core.option.{ Option }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.core.simd
+use std.core.dyn.{ Dyn }
+use std.core.ptr.{ Ptr }
+use std.core.mem.{ sizeOf, alignOf }
+use std.core.syntax.{ Code, TokenStream }
+use std.core.loc.{ Loc }
+use std.core.schema.{ Schema, FieldSpec, fieldsOf, paramsOf }
 use std.vec.{ Vec }
 use std.dict.{ Dict }
 
@@ -4251,11 +4248,11 @@ main :: fn() -> i64 {
 #[test]
 fn comptime_vm_performance_heavy_loops_and_macros() {
     let src = "\
-use core.ops
-use core.range
-use core.str.{ str }
-use core.syntax.{ Code, TokenStream }
-use core.schema.{ Schema, FieldSpec, fieldsOf }
+use std.core.ops
+use std.core.range
+use std.core.str.{ str }
+use std.core.syntax.{ Code, TokenStream }
+use std.core.schema.{ Schema, FieldSpec, fieldsOf }
 
 // 1. Heavy numeric comptime loop: count primes up to 4000 (~550 primes)
 countPrimes :: fn(limit: i64) -> i64 {
@@ -4343,10 +4340,10 @@ main :: fn() -> i64 {
 #[test]
 fn kotlin_style_keyword_and_named_block_labels_work_at_runtime_and_comptime() {
     let src = "\
-use core.ops
-use core.range
-use core.iter
-use core.option.{ Option }
+use std.core.ops
+use std.core.range
+use std.core.iter
+use std.core.option.{ Option }
 
 evalKotlinLabels :: fn() -> i64 {
     score := 0i64
@@ -4649,11 +4646,11 @@ main :: fn() -> i64 {
 #[test]
 fn promoted_using_structs_dot_type_fn_ir_ct_match_ct_for_and_for_parallel_run() {
     let src = "\
-use core.ops
-use core.range
-use core.iter
-use core.option.{ Option }
-use core.loop.{ LoopOptions, ParallelOptions }
+use std.core.ops
+use std.core.range
+use std.core.iter
+use std.core.option.{ Option }
+use std.core.loop.{ LoopOptions, ParallelOptions }
 
 // 1. Promoted `using` structs (single + nested) & `.Type`
 Base2D :: struct { x: i64, y: i64 }
@@ -4811,9 +4808,9 @@ main :: fn() -> i64 {
 #[test]
 fn char_unicode_scalar_niche_patterns_methods_and_comptime_run() {
     let src = "
-use core.convert.{ From }
-use core.fmt.{ Format }
-use core.mem.{ sizeOf, alignOf }
+use std.core.convert.{ From }
+use std.core.fmt.{ Format }
+use std.core.mem.{ sizeOf, alignOf }
 
 SEP :: ','
 
@@ -4875,7 +4872,7 @@ evalChars :: fn() -> i64 {
     if '\\u{7F}'.lenUtf8() != 1usize || '\\u{80}'.lenUtf8() != 2usize || '\\u{7FF}'.lenUtf8() != 2usize { return -23 }
     if '\\u{800}'.lenUtf8() != 3usize || '\\u{FFFF}'.lenUtf8() != 3usize || '\\u{10000}'.lenUtf8() != 4usize || '\\u{10FFFF}'.lenUtf8() != 4usize { return -24 }
 
-    // 6. ASCII char literals fit `u8` (including `core.fmt.Format`'s `$fill: u8 = ' '`)
+    // 6. ASCII char literals fit `u8` (including `std.core.fmt.Format`'s `$fill: u8 = ' '`)
     spaceByte: u8 = ' '
     if spaceByte != 32u8 { return -16 }
     fmt := Format.{}
@@ -4920,8 +4917,8 @@ main :: fn() -> i64 {
 #[test]
 fn core_mem_and_slice_bulk_ops_run_at_runtime_and_comptime() {
     let src = "
-mem :: use core.mem
-use core.ptr.{ Ptr }
+mem :: use std.core.mem
+use std.core.ptr.{ Ptr }
 
 Empty :: struct {}
 
@@ -5060,7 +5057,7 @@ main :: fn() -> i64 {
 #[test]
 fn core_mem_part3_and_str_utf8_run_at_runtime_and_comptime() {
     let src = "
-mem :: use core.mem
+mem :: use std.core.mem
 
 Pair :: struct { a: i64, b: u32 }
 Empty :: struct {}
@@ -5264,9 +5261,9 @@ main :: fn() -> i64 {
 #[test]
 fn core_error_trait_utf8_range_and_dyn_dispatch() {
     let src = "
-use core.dyn.{ Dyn }
-use core.fmt.{ Writer }
-mem :: use core.mem
+use std.core.dyn.{ Dyn }
+use std.core.fmt.{ Writer }
+mem :: use std.core.mem
 
 BufWriter :: struct {
     buf: [128]u8,
@@ -5382,13 +5379,13 @@ main :: fn() -> i64 {
 #[test]
 fn core_str_simd_utf_codecs_runtime() {
     let src = r#"
-use core.char.{ char }
-mem :: use core.mem
-use core.option.{ Option }
-use core.result.{ Result }
-use core.simd
-use core.slice.{ Slice }
-use core.str.{ str, Utf8Error }
+use std.core.char.{ char }
+mem :: use std.core.mem
+use std.core.option.{ Option }
+use std.core.result.{ Result }
+use std.core.simd
+use std.core.slice.{ Slice }
+use std.core.str.{ str, Utf8Error }
 
 checkBadUtf8 :: fn(bytes: Slice(u8), expectedPos: usize, expectedLen: Option(usize)) -> bool {
     return match str.fromUtf8(bytes) {
@@ -5558,10 +5555,10 @@ main :: fn() -> i64 {
 #[test]
 fn core_mem_part4_align_layout_uninit_slice_and_find_not_byte() {
     let src = r#"
-mem :: use core.mem
-use core.mem.{ Align, Layout, UninitSlice, sizeOf, alignOf, offsetOf }
-use core.option.{ Option }
-use core.slice.{ Slice }
+mem :: use std.core.mem
+use std.core.mem.{ Align, Layout, UninitSlice, sizeOf, alignOf, offsetOf }
+use std.core.option.{ Option }
+use std.core.slice.{ Slice }
 
 @repr(c)
 PairOff :: struct { a: u32, b: u64 }
@@ -5666,13 +5663,13 @@ main :: fn() -> i64 {
 #[test]
 fn core_mem_part5_typeinfo_predicates_safe_cast_and_security() {
     let src = r#"
-mem :: use core.mem
-use core.mem.{ Align, ZeroValid, NoPadding, AllBitPatternsValid, isZst, isCopy, needsDrop, strideOf }
-use core.option.{ Option }
-use core.ptr.{ Ptr }
-use core.slice.{ Slice }
-use core.str.{ str }
-use core.char.{ char }
+mem :: use std.core.mem
+use std.core.mem.{ Align, ZeroValid, NoPadding, AllBitPatternsValid, isZst, isCopy, needsDrop, strideOf }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.core.char.{ char }
 
 @repr(c)
 TightPair :: struct { a: u32, b: u32 }
@@ -5779,7 +5776,7 @@ main :: fn() -> i64 {
 
     // Compile-time safety rejections via flat `T.Info.flags.*` `where` clauses
     let bad_bitcast = r#"
-mem :: use core.mem
+mem :: use std.core.mem
 main :: fn() -> i64 {
     _ = mem.bitCast(42u8, bool)
     return 0
@@ -5788,8 +5785,8 @@ main :: fn() -> i64 {
     assert!(run(bad_bitcast, &[]).is_err(), "bitCast to bool must be rejected at compile time");
 
     let bad_zeroinit = r#"
-mem :: use core.mem
-use core.ptr.{ Ptr }
+mem :: use std.core.mem
+use std.core.ptr.{ Ptr }
 main :: fn() -> i64 {
     _ = mem.zeroInit(Ptr(u8))
     return 0
@@ -5798,7 +5795,7 @@ main :: fn() -> i64 {
     assert!(run(bad_zeroinit, &[]).is_err(), "zeroInit(Ptr(u8)) must be rejected at compile time");
 
     let bad_tobytes = r#"
-mem :: use core.mem
+mem :: use std.core.mem
 @repr(c)
 Padded :: struct { a: u8, b: u64 }
 main :: fn() -> i64 {
@@ -5812,9 +5809,9 @@ main :: fn() -> i64 {
 #[test]
 fn flat_type_info_fields_comptime_runtime_and_vm() {
     let src = r#"
-use core.simd.{ Simd }
-use core.ptr.{ Ptr }
-use core.dyn.{ Dyn }
+use std.core.simd.{ Simd }
+use std.core.ptr.{ Ptr }
+use std.core.dyn.{ Dyn }
 
 @repr(packed)
 PackedPair :: struct { a: u8, b: u8, c: u16 }
@@ -5913,11 +5910,8 @@ fn runtime_type_info_detail_any_vtable_info_and_comptime_debug_fields() {
         let consumer = StringConsumer::new();
         let mut fe = Frontend::new(consumer.clone());
         fe.session.build.info_level = info_level;
-        let core = fe.add_package("core");
         let std_pkg = fe.add_package("std");
-        fe.set_workspace(Workspace::std(core, std_pkg));
-        fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
-            .expect("core");
+        fe.set_workspace(Workspace::std(std_pkg));
         fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")))
             .expect("std");
         let app = fe.add_package("app");
@@ -5938,9 +5932,9 @@ fn runtime_type_info_detail_any_vtable_info_and_comptime_debug_fields() {
     };
 
     let src = r#"
-use core.reflection.{ TypeInfo, TypeDetail, typeInfo }
-use core.dyn.{ Dyn }
-use core.fmt.{ Writer, Format, Debug, debugFields }
+use std.core.reflection.{ TypeInfo, TypeDetail, typeInfo }
+use std.core.dyn.{ Dyn }
+use std.core.fmt.{ Writer, Format, Debug, debugFields }
 use std.any.{ Any }
 use std.context.{ Context }
 use std.vec.{ Vec }
@@ -5982,7 +5976,7 @@ extend Point: Greet {
     code :: fn(self) -> i64 = self.x + self.y
 }
 
-// Custom Debug leaf + Writer sink for testing `core.fmt.debugFields` end-to-end
+// Custom Debug leaf + Writer sink for testing `std.core.fmt.debugFields` end-to-end
 Flag :: struct { on: bool }
 extend Flag {
     debug :: fn(self, w: inout Dyn(Writer), f: Format) {
@@ -6136,7 +6130,7 @@ main :: fn() -> i64 {
     // 6. Compile-time reflection `#for m in r.members` + `x.#insert(m.ident())`
     if sumStructFields(pt) != 42 { return 40 }
 
-    // 7. `core.fmt.debugFields` end-to-end on `Pair`
+    // 7. `std.core.fmt.debugFields` end-to-end on `Pair`
     bw := BufWriter.{ buf = Vec(u8).new() }
     pair := Pair.{ first = Flag.{ on = true }, second = false }
     debugFields(pair, &bw, Format.{})
@@ -6153,7 +6147,7 @@ main :: fn() -> i64 {
 
     // 8. Under `InfoLevel::Minimal`, runtime `detail` is `.none` while hot fields still work!
     let minimal_src = r#"
-use core.reflection.{ TypeInfo }
+use std.core.reflection.{ TypeInfo }
 Point :: struct { x: i64, y: i64 }
 main :: fn() -> i64 {
     info := Ptr.of(Point.Info)
@@ -6419,9 +6413,9 @@ fn deref_safety_mutability_explicit_and_soundness_rejections() {
     let check_err = |src: &str| -> String {
         let consumer = StringConsumer::new();
         let mut fe = Frontend::new(consumer.clone());
-        let core = fe.add_package("core");
+        let core = fe.add_package("std");
         fe.set_workspace(Workspace::core(core));
-        fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
             .expect("core");
         let app = fe.add_package("app");
         let file = fe.add_file(app, "main.dk", src.to_owned());
@@ -6584,7 +6578,7 @@ extend Box2($T): Deref {
 #[test]
 fn unified_mode_polymorphic_index_view_iterable_end_to_end() {
     let src = r#"
-use core.iter.{ Iterable }
+use std.core.iter.{ Iterable }
 
 // 1. Read-only Index vs mode-polymorphic Index
 RoArr :: struct { data: [3]i64 }
@@ -6702,7 +6696,7 @@ main :: fn() -> i64 {
 #[test]
 fn mode_overloaded_trait_methods_end_to_end() {
     let src = r#"
-use core.iter.{ Iterable, Shaped }
+use std.core.iter.{ Iterable, Shaped }
 
 Cell :: struct { val: i64 }
 extend Cell {
@@ -6852,9 +6846,9 @@ main :: fn() -> i64 {
     let check_err = |code: &str| -> String {
         let consumer = StringConsumer::new();
         let mut fe = Frontend::new(consumer.clone());
-        let core = fe.add_package("core");
+        let core = fe.add_package("std");
         fe.set_workspace(Workspace::core(core));
-        fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
             .expect("core");
         let app = fe.add_package("app");
         let file = fe.add_file(app, "main.dk", code.to_owned());
@@ -6905,8 +6899,8 @@ bad :: fn(m: in Mat) {
 #[test]
 fn std_box_and_compound_ct_if_traits_end_to_end() {
     let src = r#"
-use core.loc.{ Loc }
-use core.iter.{ Iterable }
+use std.core.loc.{ Loc }
+use std.core.iter.{ Iterable }
 use std.allocator.{ Align, Allocator, HeapAllocator }
 use std.context.{ Context }
 
@@ -7034,8 +7028,8 @@ main :: fn() -> i64 {
 #[test]
 fn automatic_drop_recursive_glue_drop_flags_and_box_cleanup_end_to_end() {
     let src = r#"
-use core.mem.{ drop, forget }
-use core.ptr.{ Ptr }
+use std.core.mem.{ drop, forget }
+use std.core.ptr.{ Ptr }
 
 Log :: struct {
     items: FixedArray(i64, 32),
@@ -7265,10 +7259,10 @@ main :: fn() -> i64 {
 #[test]
 fn scf_for_iter_args_and_inbounds_geps_end_to_end() {
     let src = r#"
-use core.base
-use core.ops
-use core.range
-use core.option.{ Option }
+use std.core.base
+use std.core.ops
+use std.core.range
+use std.core.option.{ Option }
 
 Pair :: struct { a: i64, b: i64 }
 
@@ -7314,10 +7308,10 @@ main :: fn() -> i64 {
 #[test]
 fn defer_and_last_use_drop_interleaving_end_to_end() {
     let src = r#"
-use core.base
-use core.ops
-use core.ptr.{ Ptr }
-use core.range
+use std.core.base
+use std.core.ops
+use std.core.ptr.{ Ptr }
+use std.core.range
 
 Log :: struct {
     items: FixedArray(i64, 16),

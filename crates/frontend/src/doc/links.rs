@@ -95,14 +95,18 @@ pub fn resolve_link(
         return ResolvedLink::Unresolved { suggestions };
     }
 
-    // Multi-segment path: try package.module[.item...] first, then scope-rooted path.
-    if let Some(pkg) = session.sources.package_named(segments[0])
-        && let Some(mod_file) = session.sources.module(pkg, segments[1])
-    {
-        if segments.len() == 2 {
-            return ResolvedLink::Module(mod_file);
+    // Multi-segment path: try package.sub...module[.item...] (longest matching module prefix) first,
+    // then scope-rooted path.
+    if let Some(pkg) = session.sources.package_named(segments[0]) {
+        for split in (2..=segments.len()).rev() {
+            let mod_name = segments[1..split].join(".");
+            if let Some(mod_file) = session.sources.module(pkg, &mod_name) {
+                if split == segments.len() {
+                    return ResolvedLink::Module(mod_file);
+                }
+                return resolve_tail_in_module(session, mod_file, &segments[split..], arg_sig.as_deref());
+            }
         }
-        return resolve_tail_in_module(session, mod_file, &segments[2..], arg_sig.as_deref());
     }
 
     // Otherwise resolve segment 0 in `file`'s scope.

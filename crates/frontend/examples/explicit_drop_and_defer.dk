@@ -6,11 +6,11 @@
 //! Run:
 //!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/explicit_drop_and_defer.dk --run main
 
-use core.base
-use core.ops
-use core.option.{ Option }
-use core.result.{ Result }
-use core.ptr.{ Ptr }
+use std.core.base
+use std.core.ops
+use std.core.option.{ Option }
+use std.core.result.{ Result }
+use std.core.ptr.{ Ptr }
 
 Log :: struct {
     items: FixedArray(i64, 32),

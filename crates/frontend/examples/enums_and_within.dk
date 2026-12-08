@@ -3,9 +3,9 @@
 //! Run:
 //!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/enums_and_within.dk --run main --arg 25
 
-use core.base
-use.syntax core.syntax
-use core.option.{ Option }
+use std.core.base
+use.syntax std.core.syntax
+use std.core.option.{ Option }
 
 Percent :: i64 within 0..=100
 

@@ -758,28 +758,40 @@ fn run_frontend(args: &Args) {
             let candidate = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib"));
             candidate.is_dir().then(|| candidate.to_string_lossy().into_owned())
         });
-    let mut load = |fe: &mut Frontend, name: &str| {
-        let Some(dir) = &lib_dir else {
-            eprintln!("error: no library folder: pass `--lib-dir DIR` or set `DARK_LIB_DIR` (or `--lib none`)");
-            std::process::exit(1);
-        };
-        let package = fe.add_package(name);
-        match fe.add_dir(package, &Path::new(dir).join(name)) {
-            Ok(added) => files.extend(added),
-            Err(e) => {
-                eprintln!("error: can't read the library `{name}` in {dir}: {e}");
+    let require_lib_dir = || -> &str {
+        match &lib_dir {
+            Some(dir) => dir.as_str(),
+            None => {
+                eprintln!("error: no library folder: pass `--lib-dir DIR` or set `DARK_LIB_DIR` (or `--lib none`)");
                 std::process::exit(1);
             }
         }
-        package
     };
     let workspace = match args.lib {
         LibArg::Std => {
-            let core = load(&mut fe, "core");
-            let std = load(&mut fe, "std");
-            Workspace::std(core, std)
+            let dir = require_lib_dir();
+            let std = fe.add_package("std");
+            match fe.add_dir(std, &Path::new(dir).join("std")) {
+                Ok(added) => files.extend(added),
+                Err(e) => {
+                    eprintln!("error: can't read the library `std` in {dir}: {e}");
+                    std::process::exit(1);
+                }
+            }
+            Workspace::std(std)
         }
-        LibArg::Core => Workspace::core(load(&mut fe, "core")),
+        LibArg::Core => {
+            let dir = require_lib_dir();
+            let std = fe.add_package("std");
+            match fe.add_dir_under(std, "core", &Path::new(dir).join("std").join("core")) {
+                Ok(added) => files.extend(added),
+                Err(e) => {
+                    eprintln!("error: can't read the library `std.core` in {dir}: {e}");
+                    std::process::exit(1);
+                }
+            }
+            Workspace::core(std)
+        }
         LibArg::None => Workspace::bare(),
     };
     fe.set_workspace(workspace);

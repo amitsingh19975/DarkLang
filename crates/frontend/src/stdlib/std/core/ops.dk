@@ -1,7 +1,7 @@
 //! Built-in operator fixities, precedence groups, and short-circuiting rules.
 //!
 //! Each `@operator(...)` declaration registers syntax and precedence; concrete
-//! overloads are defined via `fn.op` in `core.base`, `core.range`, `core.slice`, and user types.
+//! overloads are defined via `fn.op` in `std.core.base`, `std.core.range`, `std.core.slice`, and user types.
 //!
 //! # Examples
 //!

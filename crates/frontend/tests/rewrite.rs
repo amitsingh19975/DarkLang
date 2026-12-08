@@ -33,15 +33,16 @@ fn lower_roots(src: &str, root_names: &[&str], mode: BuildMode) -> Result<Progra
     cfg.mode = mode;
     cfg.safety_checks = false;
     fe.session.build = cfg;
-    let core = fe.add_package("core");
-    fe.add_dir(
+    let core = fe.add_package("std");
+    fe.add_dir_under(
         core,
-        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")),
+        "core",
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")),
     )
     .expect("core");
     fe.set_workspace(Workspace::core(core));
     let pkg = fe.add_package("app");
-    let full = format!("use core.base\nuse.syntax core.syntax\n{src}");
+    let full = format!("use std.core.base\nuse.syntax std.core.syntax\n{src}");
     let f = fe.add_file(pkg, "main.dk", full);
     let key = fe.key(UnitId::File(f), FileStage::Imported);
     assert!(matches!(fe.run(&[key]), Outcome::Done));
@@ -521,8 +522,8 @@ main :: fn(n: i64, k: i64) -> i64 {
 #[test]
 fn rewrite_generic_stdlib_iter_rev_sum_and_chain_count_end_to_end() {
     let src = r#"
-use core.iter
-use core.slice.{ Slice }
+use std.core.iter
+use std.core.slice.{ Slice }
 
 revSum :: fn(xs: Slice(i64)) -> i64 {
     return xs.rev().sum()

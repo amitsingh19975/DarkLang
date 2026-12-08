@@ -1,7 +1,7 @@
 //! Scalar and SIMD integer types, restricted integer ranges (`within`),
 //! conversions, bit manipulation, and checked/wrapping/saturating integer arithmetic.
 //!
-//! Re-exported from [`core.base`] via `use.export .int`.
+//! Re-exported from [`std.core.base`] via `use.export .int`.
 
 builtin :: use @compiler(builtin)
 use .base

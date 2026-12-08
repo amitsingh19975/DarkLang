@@ -1,9 +1,9 @@
 //! Explicit, mode-polymorphic place indirection ([`Deref`]).
 //!
-//! Dark separates borrowed value views ([`core.view.View`], e.g. `Vec(T) -> []T`,
+//! Dark separates borrowed value views ([`std.core.view.View`], e.g. `Vec(T) -> []T`,
 //! `String -> str`) from place indirection (`Deref`). Rather than multiplying traits (`Deref`, `DerefMut`,
 //! `DerefMove`, `UnsafeDeref`, `UnsafeDerefMut`), Dark defines one [`Deref`] trait parameterized by
-//! comptime [`Access`] and [`Safety`] from [`core.trait`].
+//! comptime [`Access`] and [`Safety`] from [`std.core.trait`].
 //!
 //! Implement a single mode-polymorphic `deref` method whose signature declares its exact capabilities:
 //! - Read-only (`Rc`, `RoWrap`): `deref :: fn(in self) -> in T`

@@ -383,10 +383,10 @@ fn updated_core_meta_and_build_structs_match_compiler_schemas_and_layouts() {
 
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
     let files = fe
-        .add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("the core library");
     let imported: Vec<_> = files.iter().map(|&f| fe.key(UnitId::File(f), FileStage::Imported)).collect();
     assert!(matches!(fe.run(&imported), Outcome::Done));
@@ -476,17 +476,17 @@ fn rust_style_enum_niche_and_reorder_layouts() {
 
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+    let core = fe.add_package("std");
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("core");
     fe.set_workspace(dark_lang_frontend::workspace::Workspace::core(core));
     let app = fe.add_package("app");
     let src = "\
-use core.base
-use core.option.{ Option }
-use core.ptr.{ Ptr }
-use core.slice.{ Slice }
-use core.str.{ str }
+use std.core.base
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
 
 @repr(packed)
 TypeRef :: struct { index: u31 }
@@ -585,9 +585,9 @@ fn generic_extension_static_methods_and_constants_fold_at_comptime() {
 
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("core");
     let app = fe.add_package("app");
     let src = "\
@@ -672,9 +672,9 @@ fn pure_ir_and_scalar_extension_methods_fold_at_comptime() {
 
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("core");
     let app = fe.add_package("app");
     let src = r#"

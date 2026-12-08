@@ -7,10 +7,10 @@
 //!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib \
 //!     crates/frontend/examples/phase5_simd_soa_spec.dk --run main --arg 16 --arg 2 --release --dump-ir
 
-use core.base
-use.syntax core.syntax
-use core.option.{ Option }
-use core.array.{ FixedArray }
+use std.core.base
+use.syntax std.core.syntax
+use std.core.option.{ Option }
+use std.core.array.{ FixedArray }
 
 @fact Contiguous :: fn(v: StridedView) -> bool
 

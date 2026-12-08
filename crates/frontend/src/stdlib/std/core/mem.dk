@@ -183,8 +183,8 @@ zeroBytes :: fn(dst: Ptr($T), count: usize) = writeBytes(dst, 0u8, count)
 /// # Examples
 ///
 /// ```dark
-/// mem :: use core.mem
-/// use core.slice.{ Slice }
+/// mem :: use std.core.mem
+/// use std.core.slice.{ Slice }
 /// buf: [4]u8 = [0, 0, 0, 0]
 /// sl: Slice(u8) = buf
 /// mem.fillBytes(inout sl, 0xAAu8)
@@ -222,7 +222,7 @@ AlignShift :: u8 within 0..=63
 /// # Examples
 ///
 /// ```dark
-/// mem :: use core.mem
+/// mem :: use std.core.mem
 /// a := mem.Align.of(u64)
 /// assert(a.bytes() == 8 && a.log2() == 3u8)
 /// assert(a.alignUp(13) == 16)
@@ -378,7 +378,7 @@ paddingFor :: fn(offset: usize, align: Align) -> usize = (0usize -% offset) & al
 /// # Examples
 ///
 /// ```dark
-/// mem :: use core.mem
+/// mem :: use std.core.mem
 /// l := mem.Layout.of(u64)
 /// assert(l.size == 8 && l.align.bytes() == 8)
 /// ```
@@ -1302,7 +1302,7 @@ countByte :: fn(haystack: Slice(u8), needle: u8) -> usize {
 /// # Examples
 ///
 /// ```dark
-/// mem :: use core.mem
+/// mem :: use std.core.mem
 /// x := 10
 /// y := 20
 /// mem.swap(inout x, inout y)
@@ -1323,7 +1323,7 @@ swap :: fn(inout a: $T, inout b: T) {
 /// # Examples
 ///
 /// ```dark
-/// mem :: use core.mem
+/// mem :: use std.core.mem
 /// x := 42
 /// prev := mem.replace(inout x, 99)
 /// assert(prev == 42 && x == 99)
@@ -1345,7 +1345,7 @@ replace :: fn(inout dst: $T, src: T) -> T {
 /// # Examples
 ///
 /// ```dark
-/// mem :: use core.mem
+/// mem :: use std.core.mem
 /// z := unsafe { mem.zeroed(u64) }
 /// assert(z == 0u64)
 /// ```
@@ -1371,7 +1371,7 @@ zeroed :: fn($T: type) -> T {
 /// # Examples
 ///
 /// ```dark
-/// mem :: use core.mem
+/// mem :: use std.core.mem
 /// bits := unsafe { mem.transmute(1.0f32, u32) }
 /// assert(bits == 0x3F80_0000u32)
 /// ```
@@ -1393,7 +1393,7 @@ transmute :: fn(val: move $T, $U: type) -> U {
 /// # Examples
 ///
 /// ```dark
-/// mem :: use core.mem
+/// mem :: use std.core.mem
 /// x := 42
 /// mem.drop(move x)
 /// ```
@@ -1405,7 +1405,7 @@ drop :: fn(val: move $T) {}
 /// # Examples
 ///
 /// ```dark
-/// mem :: use core.mem
+/// mem :: use std.core.mem
 /// x := 42
 /// mem.forget(move x)
 /// ```
@@ -1418,9 +1418,9 @@ forget :: fn(val: move $T) {}
 /// # Examples
 ///
 /// ```dark
-/// mem :: use core.mem
-/// use core.option.{ Option }
-/// use core.ptr.{ Ptr }
+/// mem :: use std.core.mem
+/// use std.core.option.{ Option }
+/// use std.core.ptr.{ Ptr }
 /// assert(mem.zeroInit(u64) == 0u64)
 /// assert(mem.zeroInit(Option(Ptr(i32))) is .none)
 /// ```
@@ -1433,7 +1433,7 @@ zeroInit :: fn($T: type) -> T where ZeroValid(T) && sizeOf(T) > 0 = unsafe { zer
 /// # Examples
 ///
 /// ```dark
-/// mem :: use core.mem
+/// mem :: use std.core.mem
 /// assert(mem.bitCast(1.0f32, u32) == 0x3F80_0000u32)
 /// assert(mem.bitCast(0x3F80_0000u32, f32) == 1.0f32)
 /// ```
@@ -1445,7 +1445,7 @@ bitCast :: fn(val: move $T, $U: type) -> U where sizeOf(T) == sizeOf(U) && sizeO
 /// # Examples
 ///
 /// ```dark
-/// mem :: use core.mem
+/// mem :: use std.core.mem
 /// bytes := mem.toBytes(0x0102u16.toLe())
 /// assert(bytes[0] == 0x02u8 && bytes[1] == 0x01u8)
 /// ```
@@ -1460,7 +1460,7 @@ toBytes :: fn(val: in $T) -> FixedArray(u8, sizeOf(T)) where NoPadding(T) && siz
 /// # Examples
 ///
 /// ```dark
-/// mem :: use core.mem
+/// mem :: use std.core.mem
 /// raw := [0x02u8, 0x01u8, 0xFFu8]
 /// assert(mem.fromBytes(raw, u16) is .some(v) && u16.fromLe(v) == 0x0102u16)
 /// ```
@@ -1542,7 +1542,7 @@ volatileWrite :: fn(ptr: Ptr($T), val: T) {
 /// # Examples
 ///
 /// ```dark
-/// mem :: use core.mem
+/// mem :: use std.core.mem
 /// secret := [0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8]
 /// mem.secureZeroBytes(inout secret)
 /// assert(secret[0] == 0u8 && secret[3] == 0u8)
@@ -1569,7 +1569,7 @@ secureZeroBytes :: fn(dst: inout Slice(u8)) {
 /// # Examples
 ///
 /// ```dark
-/// mem :: use core.mem
+/// mem :: use std.core.mem
 /// assert(mem.eqBytesConstTime("secret".asBytes(), "secret".asBytes()))
 /// assert(!mem.eqBytesConstTime("secret".asBytes(), "secreT".asBytes()))
 /// ```
@@ -1595,7 +1595,7 @@ eqBytesConstTime :: fn(a: Slice(u8), b: Slice(u8)) -> bool {
 /// # Examples
 ///
 /// ```dark
-/// mem :: use core.mem
+/// mem :: use std.core.mem
 /// assert(mem.blackBox(42) == 42)
 /// ```
 @inline(.always)

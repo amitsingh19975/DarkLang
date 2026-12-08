@@ -76,19 +76,21 @@ pub fn declare(
         d.item(item, &mut make);
     }
     d.runs(&mut make);
-    // Attach automatic preludes (`core.prelude` for non-`core` packages, `std.prelude` for non-`core`/`std` packages).
+    // Attach automatic preludes (`std.core.prelude` for files outside `std.core.*`,
+    // `std.prelude` for packages outside `std`).
     let pkg_name = sources.package_name(source.package);
-    if pkg_name != "core" {
-        if let Some(core_pkg) = sources.package_named("core")
-            && let Some(prelude) = sources.module(core_pkg, "prelude")
-        {
-            d.scope.add_prelude(prelude);
-        }
-        if pkg_name != "std"
-            && let Some(std_pkg) = sources.package_named("std")
-            && let Some(prelude) = sources.module(std_pkg, "prelude")
-        {
-            d.scope.add_prelude(prelude);
+    let is_std_pkg = pkg_name == "std";
+    let is_core_mod = is_std_pkg && source.is_core_module();
+    if !is_core_mod {
+        if let Some(std_pkg) = sources.package_named("std") {
+            if let Some(core_prelude) = sources.module(std_pkg, "core.prelude") {
+                d.scope.add_prelude(core_prelude);
+            }
+            if !is_std_pkg
+                && let Some(std_prelude) = sources.module(std_pkg, "prelude")
+            {
+                d.scope.add_prelude(std_prelude);
+            }
         }
     }
     Declared {
@@ -682,65 +684,133 @@ impl Declarer<'_> {
         Some((at, self.written(&path, path.segments.len() - 1)))
     }
 
-    /// The module (and item) a path names: `.m` and `.m.x` in this package, `p.m` and `p.m.x` in the package `p`,
-    /// and `p` alone its entry module (`module.dk`). `module`: the path must end at a module (a `use` list follows).
+    /// The module (and item) a path names:
+    /// - Relative: `.m`, `.a.b`, `.m.x`, `.a.b.x` resolved inside the current file's submodule folder
+    ///   (e.g. `.base` inside `std.core.fmt` resolves to `std.core.base`, `.core.base` inside `std.io` to `std.core.base`).
+    /// - Absolute: `p` (entry module `module.dk`), `p.m`, `p.a.b`, `p.m.x`, `p.a.b.x` in package `p`.
+    /// `module`: the path must end at a module (a `.{ ... }` import list follows).
     fn resolve(&mut self, path: &Path, module: bool) -> (Target, String) {
         let segs = &path.segments;
         let ids = self.tokens.value_store.identifiers();
-        // how many segments name the module: the rest, at most one, is an item
-        let (package, module_name, used) = if path.relative {
-            (Some(self.package), segs.first().map(|&(n, _)| ids.get(n)), 1)
-        } else {
-            let package = segs
-                .first()
-                .and_then(|&(n, _)| self.sources.package_named(ids.get(n)));
-            match segs.get(1) {
-                Some(&(n, _)) => (package, Some(ids.get(n)), 2),
-                None => (package, Some("module"), 1),
+        let join_segs = |slice: &[(IdentifierId, TokenIndex)]| -> String {
+            let mut out = String::new();
+            for (i, &(id, _)) in slice.iter().enumerate() {
+                if i > 0 {
+                    out.push('.');
+                }
+                out.push_str(ids.get(id));
             }
+            out
         };
-        let found = package
-            .zip(module_name)
-            .and_then(|(p, m)| self.sources.module(p, m));
-        let rest = segs.len().saturating_sub(used);
-        let written = self.written(path, used.min(segs.len()));
-        match found {
-            Some(m) if rest == 0 => (Target::Module(m), written),
-            Some(m) if rest == 1 && !module => {
-                let (item, at) = segs[used];
-                (Target::Item(m, item, at), written)
-            }
-            _ => {
-                let at = segs.first().map_or(TokenIndex::new(0), |&(_, at)| at);
-                let all = self.written(path, segs.len());
-                // the closest name to the segment that is wrong: a package, or a module of the package
-                let (wrong, names): (Option<(IdentifierId, TokenIndex)>, Vec<String>) = match (package, found) {
-                    (None, _) if !path.relative => (segs.first().copied(), self.sources.package_names()),
-                    (Some(p), None) => {
-                        let modules = self.sources.files_of(p).map(|f| self.sources.get(f).module.clone()).collect();
-                        (segs.get(used - 1).copied().filter(|_| used <= segs.len() && (path.relative || used == 2)), modules)
-                    }
-                    _ => (None, Vec::new()),
+
+        let package = if path.relative {
+            Some(self.package)
+        } else {
+            segs.first()
+                .and_then(|&(n, _)| self.sources.package_named(ids.get(n)))
+        };
+
+        if let Some(pkg) = package {
+            if path.relative {
+                let parent = self.sources.get(self.file).parent_module();
+                let qualify = |rel: &str| match parent {
+                    Some(p) => format!("{p}.{rel}"),
+                    None => rel.to_owned(),
                 };
-                let last_at = segs.last().map_or(at, |&(_, t)| t);
-                let span_len = crate::report::single_line_len(self.tokens, at, last_at);
-                let b = crate::report::with_primary_label(
-                    self.emitter.error(at, UnknownModule::diag(&all)),
-                    at,
-                    span_len,
-                    diag_msg!("module " found(&all) " not found"),
-                );
-                let b = match wrong {
-                    Some((name, wrong_at)) => {
-                        let suggestion = suggest(ids.get(name), names.iter().map(String::as_str));
-                        did_you_mean(b, self.tokens, wrong_at, suggestion.as_deref())
+                if !segs.is_empty() {
+                    let full = qualify(&join_segs(segs));
+                    if let Some(m) = self.sources.module(pkg, &full) {
+                        return (Target::Module(m), self.written(path, segs.len()));
                     }
-                    None => b,
-                };
-                b.emit().expect("emits");
-                (Target::Unresolved, written)
+                    if !module && segs.len() >= 2 {
+                        let init = qualify(&join_segs(&segs[..segs.len() - 1]));
+                        if let Some(m) = self.sources.module(pkg, &init) {
+                            let (item, at) = segs[segs.len() - 1];
+                            return (Target::Item(m, item, at), self.written(path, segs.len() - 1));
+                        }
+                    }
+                }
+            } else if segs.len() == 1 {
+                if let Some(m) = self.sources.module(pkg, "module") {
+                    return (Target::Module(m), self.written(path, 1));
+                }
+            } else {
+                let full = join_segs(&segs[1..]);
+                if let Some(m) = self.sources.module(pkg, &full) {
+                    return (Target::Module(m), self.written(path, segs.len()));
+                }
+                if !module && segs.len() >= 3 {
+                    let init = join_segs(&segs[1..segs.len() - 1]);
+                    if let Some(m) = self.sources.module(pkg, &init) {
+                        let (item, at) = segs[segs.len() - 1];
+                        return (Target::Item(m, item, at), self.written(path, segs.len() - 1));
+                    }
+                }
             }
         }
+
+        let at = segs.first().map_or(TokenIndex::new(0), |&(_, at)| at);
+        let all = self.written(path, segs.len());
+        // The closest name to the segment that is wrong: a package, or a module in the package.
+        let (wrong, names): (Option<(IdentifierId, TokenIndex)>, Vec<String>) = match package {
+            None if !path.relative => (segs.first().copied(), self.sources.package_names()),
+            Some(p) => {
+                let all_mods: Vec<String> = self
+                    .sources
+                    .files_of(p)
+                    .map(|f| self.sources.get(f).module.clone())
+                    .collect();
+                if path.relative {
+                    let parent = self.sources.get(self.file).parent_module();
+                    let prefix = match (parent, segs.len()) {
+                        (Some(par), n) if n > 1 => Some(format!("{par}.{}.", join_segs(&segs[..n - 1]))),
+                        (Some(par), _) => Some(format!("{par}.")),
+                        (None, n) if n > 1 => Some(format!("{}.", join_segs(&segs[..n - 1]))),
+                        (None, _) => None,
+                    };
+                    let candidates: Vec<String> = match &prefix {
+                        Some(pre) => all_mods
+                            .iter()
+                            .filter_map(|m| m.strip_prefix(pre).filter(|s| !s.contains('.')).map(str::to_owned))
+                            .collect(),
+                        None => all_mods,
+                    };
+                    (segs.last().copied(), candidates)
+                } else if segs.len() >= 2 {
+                    let mod_segs = &segs[1..];
+                    if mod_segs.len() == 1 {
+                        (mod_segs.first().copied(), all_mods)
+                    } else {
+                        let pre = format!("{}.", join_segs(&mod_segs[..mod_segs.len() - 1]));
+                        let candidates: Vec<String> = all_mods
+                            .iter()
+                            .filter_map(|m| m.strip_prefix(&pre).filter(|s| !s.contains('.')).map(str::to_owned))
+                            .collect();
+                        (mod_segs.last().copied(), candidates)
+                    }
+                } else {
+                    (None, Vec::new())
+                }
+            }
+            _ => (None, Vec::new()),
+        };
+        let last_at = segs.last().map_or(at, |&(_, t)| t);
+        let span_len = crate::report::single_line_len(self.tokens, at, last_at);
+        let b = crate::report::with_primary_label(
+            self.emitter.error(at, UnknownModule::diag(&all)),
+            at,
+            span_len,
+            diag_msg!("module " found(&all) " not found"),
+        );
+        let b = match wrong {
+            Some((name, wrong_at)) => {
+                let suggestion = suggest(ids.get(name), names.iter().map(String::as_str));
+                did_you_mean(b, self.tokens, wrong_at, suggestion.as_deref())
+            }
+            None => b,
+        };
+        b.emit().expect("emits");
+        (Target::Unresolved, all)
     }
 
     /// The path's first `n` segments as written (`.str`, `core.base`).

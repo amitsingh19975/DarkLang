@@ -360,3 +360,41 @@ fn the_tests_library_declares_without_a_report() {
         EntityKind::Function(Flavour::Syntax)
     );
 }
+
+#[test]
+fn nested_submodules_resolve_absolute_relative_and_suggestions() {
+    let (fe, files, report) = declared(&[
+        (
+            "std",
+            &[
+                ("core/base.dk", "BaseTy :: struct { }\n"),
+                ("core/fmt.dk", "use .base.{ BaseTy }\nFmt :: struct { }\n"),
+                ("io.dk", "use .core.base.{ BaseTy }\nuse std.core.fmt.Fmt\nPrinter :: struct { }\n"),
+            ],
+        ),
+        (
+            "app",
+            &[(
+                "main.dk",
+                "use std.core.base\n\
+                 use std.core.fmt.{ Fmt }\n\
+                 p :: use std.io.Printer\n\
+                 m :: use std.core.base\n",
+            )],
+        ),
+    ]);
+    assert!(report.is_empty(), "{report}");
+    let main = files[1][0];
+    assert_eq!(fe.session.entities.get(one(&fe, main, "BaseTy")).kind, EntityKind::Struct);
+    assert_eq!(fe.session.entities.get(one(&fe, main, "Fmt")).kind, EntityKind::Struct);
+    assert_eq!(fe.session.entities.get(one(&fe, main, "p")).kind, EntityKind::Struct);
+    assert!(matches!(fe.session.entities.get(one(&fe, main, "m")).kind, EntityKind::Import(Import::Module(_))));
+
+    // Typo in nested submodule suggests sibling submodule name (`bas → base`)
+    let (_, _, bad_report) = declared(&[
+        ("std", &[("core/base.dk", "BaseTy :: struct { }\n")]),
+        ("app", &[("main.dk", "use std.core.bas\n")]),
+    ]);
+    assert_eq!(codes(&bad_report), ["E256"], "{bad_report}");
+    assert!(bad_report.contains("bas → base"), "{bad_report}");
+}

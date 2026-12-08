@@ -4,17 +4,17 @@
 //! 128-bit `vector<16xi8>` comparisons and trailing-zero bitmask iteration.
 //! Type shorthand: `[K: V]` desugars to `Dict(K, V)`.
 
-use core.base
-use core.cmp
-use core.assert.{ panic }
-use core.dyn.{ Dyn }
-use core.marker.{ Move }
-use core.option.{ Option }
-use core.ptr.{ Ptr }
-use core.mem.{ Layout, sizeOf, isZst }
-use core.simd
-use core.slice.{ Slice }
-use core.str.{ str }
+use std.core.base
+use std.core.cmp
+use std.core.assert.{ panic }
+use std.core.dyn.{ Dyn }
+use std.core.marker.{ Move }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.mem.{ Layout, sizeOf, isZst }
+use std.core.simd
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
 use .allocator.{ Align, Allocator }
 use .context.{ Context }
 

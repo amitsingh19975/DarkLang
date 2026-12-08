@@ -7,7 +7,7 @@
 //! # Examples
 //!
 //! ```dark ignore
-//! use core.build.{ target, info }
+//! use std.core.build.{ target, info }
 //!
 //! using #if target().isUnix() && info().linkLibc {
 //!     @private libc :: @library("c")

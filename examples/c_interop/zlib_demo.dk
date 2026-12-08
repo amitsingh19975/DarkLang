@@ -6,10 +6,10 @@
 //! Run:
 //!   cargo run --bin dark -- examples/c_interop/zlib_demo.dk --run main
 
-use core.base
-use core.array.{ FixedArray }
-mem :: use core.mem
-use core.ptr.{ Ptr }
+use std.core.base
+use std.core.array.{ FixedArray }
+mem :: use std.core.mem
+use std.core.ptr.{ Ptr }
 
 c :: use @c("stdio.h")
 z :: use @c("zlib.h", lib = "z", safe = ["compressBound"])

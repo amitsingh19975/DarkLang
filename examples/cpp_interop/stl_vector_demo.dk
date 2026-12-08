@@ -7,7 +7,7 @@
 //! Run:
 //!   cargo run --bin dark -- examples/cpp_interop/stl_vector_demo.dk --run main
 
-use core.base
+use std.core.base
 
 c :: use @c("stdio.h")
 stl :: use @cpp(

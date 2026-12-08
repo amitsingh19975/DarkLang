@@ -6,21 +6,21 @@
 //! - [`AnyView`] is a non-owning, `Copy`, zero-allocation borrowed view (`16B` on 64-bit)
 //!   created via [`AnyView.of`] / [`Any.view`] or implicitly coerced from [`Any`] via [`View`].
 
-use core.base
-use core.mem.{ sizeOf, alignOf, isZst, forget }
-use core.marker.{ Copy, Move }
-use core.reflection
-use core.dyn.{ Dyn }
-use core.keypath.{ MemberPath }
-use core.result.{ Result }
-use core.view.{ View }
+use std.core.base
+use std.core.mem.{ sizeOf, alignOf, isZst, forget }
+use std.core.marker.{ Copy, Move }
+use std.core.reflection
+use std.core.dyn.{ Dyn }
+use std.core.keypath.{ MemberPath }
+use std.core.result.{ Result }
+use std.core.view.{ View }
 use .allocator.{ Align, Allocator }
 use .context.{ Context }
-use core.loc.{ Loc }
-use core.assert.{ panic }
-use core.option.{ Option }
-use core.ptr.{ Ptr }
-use core.slice.{ Slice }
+use std.core.loc.{ Loc }
+use std.core.assert.{ panic }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.slice.{ Slice }
 
 /// Maximum byte size stored inline inside [`Any`] (two target pointer words).
 @private(file)

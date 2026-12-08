@@ -23,7 +23,7 @@ Pass `--release --dump-ir` to inspect the optimized DIL after `OPT` (including S
 | `traits_and_generics.dk` | Traits, `extend Type: Trait` conformances, and monomorphized generic functions (`some Trait`) |
 | `rls_copy_elision.dk` | Result Location Semantics (guaranteed copy elision), NRVO, and multi-hop SRET forwarding for large structs |
 | `phase5_simd_soa_spec.dk` | Speculative `Contiguous` stride-1 guard feeding `rewrite`, `reorder` struct AoS -> SoA cold-field splitting, and niche-encoded `Option(NonZero(u32))` loops |
-| `drop_and_raii.dk` | Automatic last-use `@drop`, recursive drop glue (structs, enums, `Box(T)`), dynamic drop flags, and `core.mem.{ drop, forget }` |
+| `drop_and_raii.dk` | Automatic last-use `@drop`, recursive drop glue (structs, enums, `Box(T)`), dynamic drop flags, and `std.core.mem.{ drop, forget }` |
 | `explicit_drop_and_defer.dk` | Method-only `@drop(.explicit, msg?)` linear types, nested linear fields & RAII guards, field-level wrapper/tuple consumption, monomorphized generic linear checks, `defer`, and move-aware auto-disarming `defer x.explicitDrop(...)` |
 | `mode_polymorphic_index_and_box.dk` | Per-mode `Index` overloads (`in self` vs `inout self`), `std.box.Box(T)`, `TypeInfo` / `needsDrop(T)`, and compound `#if` specialization |
 

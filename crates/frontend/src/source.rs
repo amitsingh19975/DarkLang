@@ -48,6 +48,18 @@ struct Scan {
 }
 
 impl SourceFile {
+    /// Parent submodule namespace of this file (`"core"` for `"core.fmt"`, `None` for `"io"`).
+    #[inline]
+    pub fn parent_module(&self) -> Option<&str> {
+        self.module.rsplit_once('.').map(|(parent, _)| parent)
+    }
+
+    /// Whether this file lives in the `core` submodule subtree (`"core"` or `"core.*"`).
+    #[inline]
+    pub fn is_core_module(&self) -> bool {
+        self.module == "core" || self.module.starts_with("core.")
+    }
+
     /// Whether the file exports syntax: it has a `fn.syntax` (section 16's registration scan; a false positive costs an
     /// unneeded wait, never a wrong parse).
     pub fn exports_syntax(&self) -> bool {
@@ -94,7 +106,7 @@ impl SourceFile {
                 if head != Some(use_) {
                     continue;
                 }
-                // `.a` (this package) or `p.a`: the segments up to the line's end
+                // `.a` / `.a.b` (relative to current module's folder) or `p.a` / `p.a.b`: segments up to the line's end
                 let mut j = i + 3;
                 let relative = j < end && kind(j) == Tok::Dot;
                 if relative {
@@ -108,11 +120,18 @@ impl SourceFile {
                     }
                     j += 2;
                 }
-                let module = segments.pop().unwrap_or_default();
-                let package = if relative {
-                    None
+                let (package, module) = if relative {
+                    (None, segments.join("."))
+                } else if segments.is_empty() {
+                    (Some(String::new()), String::new())
                 } else {
-                    segments.first().cloned().or(Some(String::new()))
+                    let pkg = segments[0].clone();
+                    let mod_name = if segments.len() > 1 {
+                        segments[1..].join(".")
+                    } else {
+                        "module".to_owned()
+                    };
+                    (Some(pkg), mod_name)
                 };
                 let namespaced = i >= 2
                     && t.get_kind(TokenIndex::new(i as i32 - 1)) == Tok::ColonColon
@@ -177,7 +196,8 @@ impl Sources {
         name: &str,
         text: Arc<SourceManager>,
     ) {
-        let module = name.strip_suffix(".dk").unwrap_or(name).to_string();
+        let trimmed = name.strip_suffix(".dk").unwrap_or(name);
+        let module = trimmed.replace(['/', '\\'], ".");
         let index = self.files.push(SourceFile {
             package,
             module: module.clone(),
@@ -287,13 +307,24 @@ impl Sources {
         self.package_by_name.get(name).map(|p| *p)
     }
 
-    /// The file a syntax import of `from` names: the module in its package, or in this file's for a relative path.
+    /// The file a syntax import of `from` names: the module in its package, or relative to `from`'s submodule folder.
     pub fn resolve(&self, from: FileId, import: &SyntaxImport) -> Option<FileId> {
-        let package = match &import.package {
-            None => self.get(from).package,
-            Some(name) => self.package_named(name)?,
-        };
-        self.module(package, &import.module)
+        match &import.package {
+            None => {
+                let sf = self.get(from);
+                if let Some(parent) = sf.parent_module() {
+                    let scoped = format!("{parent}.{}", import.module);
+                    if let Some(f) = self.module(sf.package, &scoped) {
+                        return Some(f);
+                    }
+                }
+                self.module(sf.package, &import.module)
+            }
+            Some(name) => {
+                let package = self.package_named(name)?;
+                self.module(package, &import.module)
+            }
+        }
     }
 
     /// The module `name` of `package`: its file.

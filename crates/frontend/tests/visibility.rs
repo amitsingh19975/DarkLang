@@ -14,13 +14,10 @@ use dark_lang_frontend::workspace::Workspace;
 fn check_packages(pkgs: &[(&str, &[(&str, &str)])]) -> String {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
     let std_pkg = fe.add_package("std");
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
-        .expect("core");
+    fe.set_workspace(Workspace::std(std_pkg));
     fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")))
         .expect("std");
-    fe.set_workspace(Workspace::core(core));
     let mut user_files = Vec::new();
     for &(pkg_name, files) in pkgs {
         let pkg = fe.add_package(pkg_name);
@@ -45,13 +42,10 @@ fn check_packages(pkgs: &[(&str, &[(&str, &str)])]) -> String {
 fn run_packages(pkgs: &[(&str, &[(&str, &str)])]) -> Result<Value, String> {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
     let std_pkg = fe.add_package("std");
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
-        .expect("core");
+    fe.set_workspace(Workspace::std(std_pkg));
     fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")))
         .expect("std");
-    fe.set_workspace(Workspace::core(core));
     let mut last_file = None;
     let mut user_files = Vec::new();
     for &(pkg_name, files) in pkgs {
@@ -92,8 +86,8 @@ fn run_packages(pkgs: &[(&str, &[(&str, &str)])]) -> Result<Value, String> {
 #[test]
 fn package_vs_file_visibility_strict_enforcement_and_schema_constructor() {
     let secret = "\
-use core.base
-use core.schema.{ Public }
+use std.core.base
+use std.core.schema.{ Public }
 
 PkgOnly :: struct {
     pubVal: i64,
@@ -116,8 +110,8 @@ extend Vault {
     // 1. Same-package sibling file (`peer.dk`) CAN access `@private` fields of `PkgOnly` and `Vault.pkgVal`,
     //    and CAN use `Vault.new(pubVal = ...)` + match public fields.
     let peer_ok = "\
-use core.base
-use core.keypath.{ KeyPath }
+use std.core.base
+use std.core.keypath.{ KeyPath }
 use .secret.{ PkgOnly, Vault }
 
 makePkg :: fn() -> i64 {
@@ -138,7 +132,7 @@ makePkg :: fn() -> i64 {
     // External package (`app`) CAN use `Vault.new(pubVal = 42)`, read `pubVal`, match `Vault.{ pubVal }`,
     // and call `v.total()` cleanly end-to-end.
     let app_ok = "\
-use core.base
+use std.core.base
 use lib.secret.{ Vault }
 use lib.peer.{ makePkg }
 
@@ -162,8 +156,8 @@ main :: fn() -> i64 {
     // 2. Same-package sibling file (`peer.dk`) CANNOT touch `@private(file)` field `Vault.fileVal`
     //    via read, write, literal (with or without naming it), `..base` update, pattern, keypath, or splice.
     let peer_bad = "\
-use core.base
-use core.keypath.{ KeyPath }
+use std.core.base
+use std.core.keypath.{ KeyPath }
 use .secret.{ Vault }
 
 Other :: struct { pubVal: i64, pkgVal: i64, fileVal: i64 }
@@ -189,8 +183,8 @@ bad :: fn() {
 
     // 3. External package (`app`) CANNOT touch `@private` package-private fields (`PkgOnly.pkgVal`) either.
     let app_bad = "\
-use core.base
-use core.keypath.{ KeyPath }
+use std.core.base
+use std.core.keypath.{ KeyPath }
 use lib.secret.{ PkgOnly, Vault }
 
 bad :: fn(v: Vault) {
@@ -213,8 +207,8 @@ bad :: fn(v: Vault) {
 #[test]
 fn pointer_auto_deref_reaches_pointee_field_shadowed_by_private_ptr_raw() {
     let ok = "\
-use core.base
-use core.ptr.{ Ptr }
+use std.core.base
+use std.core.ptr.{ Ptr }
 
 Boxed :: struct { raw: i64 }
 
@@ -230,8 +224,8 @@ readAndWrite :: fn(p: Ptr(Boxed)) -> i64 {
 
     // When the pointee does NOT have a `raw` field, `p.raw` reports E331 on `Ptr.raw`.
     let bad = "\
-use core.base
-use core.ptr.{ Ptr }
+use std.core.base
+use std.core.ptr.{ Ptr }
 
 bad :: fn(p: Ptr(i64)) {
     _ = p.raw
@@ -245,13 +239,13 @@ bad :: fn(p: Ptr(i64)) {
 fn stdlib_field_lockdown_and_unified_len_and_safe_constructors() {
     // 1. All invariant-bearing stdlib fields reject direct external reads/writes/construction with E331.
     let bad = "\
-use core.base
-use core.slice.{ Slice }
-use core.str.{ str }
-use core.ptr.{ Ptr }
-use core.dyn.{ Dyn }
-use core.array.{ FixedArray }
-use core.iter.{ StepBy }
+use std.core.base
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.core.ptr.{ Ptr }
+use std.core.dyn.{ Dyn }
+use std.core.array.{ FixedArray }
+use std.core.iter.{ StepBy }
 use std.allocator.{ Align }
 use std.string.{ String }
 use std.vec.{ Vec }
@@ -288,11 +282,11 @@ bad :: fn(xs: Slice(i64), s: str, a: Align, v: in Vec(i64), d: Dyn(T), arr: Fixe
 
     // 2. Public safe getters, checked constructors, `@unsafe` raw constructors, and unified `.len()` run end-to-end.
     let ok = "\
-use core.base
-use core.slice.{ Slice }
-use core.str.{ str }
-use core.array.{ FixedArray }
-use core.iter
+use std.core.base
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.core.array.{ FixedArray }
+use std.core.iter
 use std.allocator.{ Align }
 
 checkSlice :: fn(...xs: i64) -> i64 {
@@ -747,7 +741,7 @@ badStringCall :: fn() {
 #[test]
 fn vec_push_custom_arena_context_and_memref_ir_end_to_end() {
     let src = "\
-use core.loc.{ Loc }
+use std.core.loc.{ Loc }
 use std.allocator.{ Align, Allocator, HeapAllocator }
 use std.context.{ Context }
 
@@ -832,13 +826,10 @@ main :: fn() -> i64 {
 ";
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
     let std_pkg = fe.add_package("std");
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
-        .expect("core");
+    fe.set_workspace(Workspace::std(std_pkg));
     fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std")))
         .expect("std");
-    fe.set_workspace(Workspace::core(core));
     let app = fe.add_package("app");
     let main_file = fe.add_file(app, "main.dk", src);
     let imp = fe.key(UnitId::File(main_file), FileStage::Imported);
@@ -1036,11 +1027,9 @@ main :: fn() -> i64 {
 ";
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
     let std_pkg = fe.add_package("std");
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core"))).unwrap();
+    fe.set_workspace(Workspace::std(std_pkg));
     fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std"))).unwrap();
-    fe.set_workspace(Workspace::core(core));
     let app = fe.add_package("app");
     let main_file = fe.add_file(app, "main.dk", src);
     let imp = fe.key(UnitId::File(main_file), FileStage::Imported);
@@ -1069,7 +1058,7 @@ main :: fn() -> i64 {
 #[test]
 fn tier3_swisstable_dict_vec_str_align_and_bit_intrinsics_end_to_end() {
     let src = r#"
-use core.mem.{ sizeOf }
+use std.core.mem.{ sizeOf }
 use std.allocator.{ Align }
 
 UnitTag :: struct {}
@@ -1250,7 +1239,7 @@ main :: fn() -> i64 = secretFactor()
 #[test]
 fn auto_empty_nonempty_vec_detection_end_to_end() {
     let src = "\
-use core.iter
+use std.core.iter
 
 @export
 empty_vec_folded :: fn() -> i64 {
@@ -1318,11 +1307,9 @@ main :: fn() -> i64 {
 ";
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
     let std_pkg = fe.add_package("std");
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core"))).unwrap();
+    fe.set_workspace(Workspace::std(std_pkg));
     fe.add_dir(std_pkg, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std"))).unwrap();
-    fe.set_workspace(Workspace::core(core));
     let app = fe.add_package("app");
     let main_file = fe.add_file(app, "main.dk", src);
     let imp = fe.key(UnitId::File(main_file), FileStage::Imported);

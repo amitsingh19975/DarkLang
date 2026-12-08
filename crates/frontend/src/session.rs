@@ -1292,28 +1292,41 @@ impl Frontend {
         self.session.expansions.write_if_non_empty()
     }
 
-    /// Adds every `.dk` file of the folder `dir` to `package`, in name order: how a driver loads a library (the stdlib
-    /// it bundles, or one it is told about). Unchanged directories/files reuse cached [`SourceManager`] buffers across
-    /// sessions (verified against filesystem mtime and length).
+    /// Adds every `.dk` file inside `dir` (recursively across subdirectories) to `package`, in sorted path order.
+    /// Files in subdirectories register nested module paths (e.g. `core/base.dk` becomes module `core.base`).
+    /// Unchanged directories/files reuse cached [`SourceManager`] buffers across sessions.
     pub fn add_dir(&self, package: PackageId, dir: &Path) -> io::Result<Vec<FileId>> {
+        self.add_dir_with_prefix(package, "", dir)
+    }
+
+    /// Adds every `.dk` file inside `dir` (recursively) to `package` under the given submodule prefix
+    /// (e.g. `add_dir_under(std, "core", ".../stdlib/std/core")` mounts `base.dk` as module `core.base`).
+    pub fn add_dir_under(&self, package: PackageId, prefix: &str, dir: &Path) -> io::Result<Vec<FileId>> {
+        self.add_dir_with_prefix(package, prefix, dir)
+    }
+
+    fn add_dir_with_prefix(&self, package: PackageId, prefix: &str, dir: &Path) -> io::Result<Vec<FileId>> {
         use std::sync::OnceLock;
         use std::time::SystemTime;
         use dark_lang_adt::map::ConcurrentMap;
 
         struct CachedDir {
-            dir_mtime: Option<SystemTime>,
+            dirs: Vec<(PathBuf, Option<SystemTime>)>,
             files: Vec<(String, PathBuf, Option<SystemTime>, u64, Arc<SourceManager>)>,
         }
 
-        static DIR_CACHE: OnceLock<ConcurrentMap<PathBuf, Arc<CachedDir>>> = OnceLock::new();
+        static DIR_CACHE: OnceLock<ConcurrentMap<(PathBuf, String), Arc<CachedDir>>> = OnceLock::new();
         let cache = DIR_CACHE.get_or_init(ConcurrentMap::default);
 
-        // Lookup by raw `dir` first to avoid 6-10 `fs::canonicalize` lstat syscalls on every hit.
-        let dir_mtime = fs::metadata(dir).ok().and_then(|m| m.modified().ok());
-        if let Some(entry) = cache.get(dir) {
+        let key = (dir.to_path_buf(), prefix.to_owned());
+        if let Some(entry) = cache.get(&key) {
             let cached = entry.value().clone();
             drop(entry);
-            if cached.dir_mtime == dir_mtime {
+            let dirs_fresh = cached
+                .dirs
+                .iter()
+                .all(|(d, mt)| fs::metadata(d).ok().and_then(|m| m.modified().ok()) == *mt);
+            if dirs_fresh {
                 let all_fresh = cached.files.iter().all(|(_, p, mt, len, _)| {
                     fs::metadata(p).ok().is_some_and(|m| m.len() == *len && m.modified().ok() == *mt)
                 });
@@ -1327,25 +1340,56 @@ impl Frontend {
             }
         }
 
-        let mut paths: Vec<PathBuf> = fs::read_dir(dir)?
-            .map(|e| e.map(|e| e.path()))
-            .collect::<io::Result<_>>()?;
-        paths.retain(|p| p.extension().is_some_and(|e| e == "dk"));
-        paths.sort();
-        let mut cached_files = Vec::with_capacity(paths.len());
-        let mut ids = Vec::with_capacity(paths.len());
-        for p in paths {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
+        fn walk_dk(
+            dir: &Path,
+            rel_prefix: &str,
+            dirs: &mut Vec<(PathBuf, Option<SystemTime>)>,
+            out: &mut Vec<(String, PathBuf)>,
+        ) -> io::Result<()> {
+            let mtime = fs::metadata(dir).ok().and_then(|m| m.modified().ok());
+            dirs.push((dir.to_path_buf(), mtime));
+            let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
+                .map(|e| e.map(|e| e.path()))
+                .collect::<io::Result<_>>()?;
+            entries.sort();
+            for p in entries {
+                if p.is_dir() {
+                    let Some(sub) = p.file_name().and_then(|n| n.to_str()) else { continue };
+                    let next_prefix = if rel_prefix.is_empty() {
+                        sub.to_owned()
+                    } else {
+                        format!("{rel_prefix}/{sub}")
+                    };
+                    walk_dk(&p, &next_prefix, dirs, out)?;
+                } else if p.extension().is_some_and(|e| e == "dk") {
+                    let Some(fname) = p.file_name().and_then(|n| n.to_str()) else { continue };
+                    let rel = if rel_prefix.is_empty() {
+                        fname.to_owned()
+                    } else {
+                        format!("{rel_prefix}/{fname}")
+                    };
+                    out.push((rel, p));
+                }
+            }
+            Ok(())
+        }
+
+        let mut dirs = Vec::new();
+        let mut found = Vec::new();
+        walk_dk(dir, prefix, &mut dirs, &mut found)?;
+        let mut cached_files = Vec::with_capacity(found.len());
+        let mut ids = Vec::with_capacity(found.len());
+        for (rel_name, p) in found {
             let meta = fs::metadata(&p).ok();
             let mtime = meta.as_ref().and_then(|m| m.modified().ok());
             let text = fs::read_to_string(&p)?;
             let len = text.len() as u64;
-            let source = Arc::new(SourceManager::from_string(&name, text));
-            ids.push(self.add_file_source(package, &name, source.clone()));
-            cached_files.push((name, p, mtime, len, source));
+            let source = Arc::new(SourceManager::from_string(&rel_name, text));
+            ids.push(self.add_file_source(package, &rel_name, source.clone()));
+            cached_files.push((rel_name, p, mtime, len, source));
         }
         if cache.len() < 128 {
-            cache.insert(dir.to_path_buf(), Arc::new(CachedDir { dir_mtime, files: cached_files }));
+            cache.insert(key, Arc::new(CachedDir { dirs, files: cached_files }));
         }
         Ok(ids)
     }

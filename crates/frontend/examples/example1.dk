@@ -5,7 +5,7 @@
 //!   cargo run -p dark-lang-cli -- crates/frontend/examples/example1.dk \
 //!     --lib core --lib-dir crates/frontend/src/stdlib --run main --arg 5 --dump-expansions --dump-ir
 
-use core.syntax.{ Code }
+use std.core.syntax.{ Code }
 
 /// Evaluates `x` once in a hygienic local `tmp` and returns `tmp + tmp`.
 twice :: fn(x: Code) -> Code {

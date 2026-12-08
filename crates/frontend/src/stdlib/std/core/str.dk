@@ -1670,7 +1670,7 @@ extend SplitAsciiWhitespace: Iterator {
     }
 }
 
-/// Structural UTF-8 byte equality for [`str`] (`==` and `!=` come from [`core.cmp`]).
+/// Structural UTF-8 byte equality for [`str`] (`==` and `!=` come from [`std.core.cmp`]).
 extend str: PartialEq, Eq {
     /// Returns `true` when `self` and [`other`] contain the exact same UTF-8 bytes.
     ///
@@ -1685,7 +1685,7 @@ extend str: PartialEq, Eq {
     eq :: fn(in self, other: in Self) -> bool = mem.eqBytes(self.bytes, other.bytes)
 }
 
-/// Lexicographical UTF-8 byte ordering for [`str`] (`<`, `<=`, `>`, `>=` come from [`core.cmp`]).
+/// Lexicographical UTF-8 byte ordering for [`str`] (`<`, `<=`, `>`, `>=` come from [`std.core.cmp`]).
 extend str: PartialOrd {
     /// Compares `self` and [`other`] lexicographically by UTF-8 byte sequence.
     @inline

@@ -1,5 +1,5 @@
 //! End-to-end tests for compile-time `Code` values, `#code { ... }` quotes, `#insert(...)` splices,
-//! `core.assert` (`assert` and `debugAssert` in debug & release modes), lexical hygiene, and throughput.
+//! `std.core.assert` (`assert` and `debugAssert` in debug & release modes), lexical hygiene, and throughput.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -59,18 +59,18 @@ fn setup_with_config(src: &str, mode: BuildMode, safety_checks: bool) -> (Fronte
     cfg.mode = mode;
     cfg.safety_checks = safety_checks;
     fe.set_build_config(cfg);
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    let core_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core"));
+    let core_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core"));
     for name in CORE_FILES {
         let path = core_dir.join(name);
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        fe.add_file(core, name, text);
+        fe.add_file(core, &format!("core/{name}"), text);
     }
     let app = fe.add_package("app");
     let source = format!(
-        "use core.base\nuse.syntax core.syntax\nuse core.syntax.{{ Code }}\nuse core.assert.{{ assert, debugAssert }}\nuse core.str.{{ str }}\n{src}"
+        "use std.core.base\nuse.syntax std.core.syntax\nuse std.core.syntax.{{ Code }}\nuse std.core.assert.{{ assert, debugAssert }}\nuse std.core.str.{{ str }}\n{src}"
     );
     let file = fe.add_file(app, "main.dk", source);
     (fe, consumer, file)
@@ -229,7 +229,7 @@ fn unreachable_traps_in_debug_lowers_to_llvm_unreachable_in_release_and_requires
     // 1. Calling `unreachable()` outside an unsafe context is rejected with E294.
     let err_report = check_report(
         r#"
-use core.assert.{ unreachable }
+use std.core.assert.{ unreachable }
 bad :: fn() -> i64 = unreachable()
 "#,
     );
@@ -238,7 +238,7 @@ bad :: fn() -> i64 = unreachable()
     // 2. Works in `@unsafe` functions and `unsafe { ... }` blocks, coerces `never` to `i64`,
     //    and satisfies `out` initialization on diverging paths.
     let src = r#"
-use core.assert.{ unreachable }
+use std.core.assert.{ unreachable }
 
 @unsafe
 initOrDiverge :: fn(dst: out i64, x: i64) {
@@ -511,7 +511,7 @@ main :: fn(kind: i64) -> i64 {
     //    to expand call arguments and report each argument's runtime value without touching the compiler.
     let call_macro_src = r#"
 builtin :: use @compiler(builtin)
-use core.loc.{ Loc, Label }
+use std.core.loc.{ Loc, Label }
 
 expectCall :: fn(expr: Code) -> Code {
     match expr.form() {
@@ -558,7 +558,7 @@ main :: fn(x: i64) -> i64 {
 #[test]
 fn token_stream_lexing_custom_construction_and_code_tokens() {
     let src = r#"
-use core.syntax.{
+use std.core.syntax.{
     Token, TokenStream, TokenTree, Delimiter, Spacing, TokenKind,
     SemanticKind, SemanticModifier,
 }
@@ -708,8 +708,8 @@ fn compile_time_diag_api_emits_errors_warnings_labels_and_fixes() {
     // 1. Rich builder diagnostic with custom code, primary span, secondary label, note, help, and fix-it,
     //    plus one-liners (`diag.warn`, `meta.report`) emitted in the same pass.
     let err_src = r#"
-use core.diag.{ Diag, warn }
-use core.meta.{ report }
+use std.core.diag.{ Diag, warn }
+use std.core.meta.{ report }
 
 checkPair :: fn(a: Code, b: Code) -> Code {
     Diag.error("unsupported pair operand")
@@ -721,7 +721,7 @@ checkPair :: fn(a: Code, b: Code) -> Code {
         .fix(b.span(), "0", "use `0`")
         .emit()
     warn("deprecated macro form", at = .some(a.span()))
-    report(.note, "reported via core.meta.report")
+    report(.note, "reported via std.core.meta.report")
     return #code { #insert(a) + #insert(b) }
 }
 
@@ -736,13 +736,13 @@ main :: fn(x: i32) -> i32 {
             && report.contains("custom compile-time diagnostic from Dark code")
             && report.contains("replace the right operand with a literal `0`")
             && report.contains("warning: deprecated macro form")
-            && report.contains("note: reported via core.meta.report"),
+            && report.contains("note: reported via std.core.meta.report"),
         "expected full compile-time diagnostics report, got:\n{report}"
     );
 
     // 2. Warning-only diagnostic does not block compilation or runtime execution.
     let warn_src = r#"
-use core.diag.{ Diag }
+use std.core.diag.{ Diag }
 
 warnAndDouble :: fn(expr: Code) -> Code {
     Diag.warning("consider using `x * 2`")
@@ -792,8 +792,8 @@ main :: fn(x: i32) -> i32 {
 #[test]
 fn diag_and_meta_report_execute_in_loops_on_dil_vm() {
     let src = r#"
-use core.diag.{ Diag }
-use core.meta.{ report }
+use std.core.diag.{ Diag }
+use std.core.meta.{ report }
 
 emitLoop :: fn(n: i64) -> i64 {
     d := Diag.warning("loop-built warning")
@@ -848,7 +848,7 @@ main :: fn() -> i64 {
 #[test]
 fn token_stream_and_token_execute_in_loops_on_dil_vm() {
     let src = r#"
-use core.syntax.{ Token, TokenStream, TokenTree }
+use std.core.syntax.{ Token, TokenStream, TokenTree }
 
 countIdents :: fn(src: str) -> usize {
     ts := TokenStream.lex(src)
@@ -913,7 +913,7 @@ main :: fn(x: i64) -> i64 {
 #[test]
 fn token_stream_to_code_converts_exprs_multiline_stmts_and_c_macro_rewrites() {
     let src = r#"
-use core.syntax.{ Token, TokenStream, TokenTree }
+use std.core.syntax.{ Token, TokenStream, TokenTree }
 
 // 1. C-style macro `MAX(a, b)` built directly by transforming `TokenStream` -> `Code`!
 cMax :: fn(a: Code, b: Code) -> Code {
@@ -978,7 +978,7 @@ fn token_stream_large_push_slice_append_is_linear_and_fast() {
     // Previously `push` was O(N²) (~3M deep clones); with the persistent rope + zero-clone fast paths
     // this completes in milliseconds.
     let src = r#"
-use core.syntax.{ Token, TokenStream, TokenTree }
+use std.core.syntax.{ Token, TokenStream, TokenTree }
 
 buildLargeBlock :: fn() -> Code {
     sum_tok := Token.ident("sum")
@@ -1034,7 +1034,7 @@ main :: fn() -> i64 = { #insert(buildLargeBlock()) }
 #[test]
 fn token_quote_syntax_splicing_partial_fragments_and_vm_loops() {
     let src = r#"
-use core.syntax.{ Token, TokenStream, TokenTree }
+use std.core.syntax.{ Token, TokenStream, TokenTree }
 
 // 1. One-line C-style MAX macro built with `#tokens { ... #insert(...) ... }.toCode()`!
 cMax :: fn(a: Code, b: Code) -> Code =

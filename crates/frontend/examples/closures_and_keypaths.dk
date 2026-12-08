@@ -3,8 +3,8 @@
 //! Run:
 //!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/closures_and_keypaths.dk --run main --arg 3 --arg 4
 
-use core.base
-use.syntax core.syntax
+use std.core.base
+use.syntax std.core.syntax
 
 Vec2 :: struct {
     x: i64

@@ -39,14 +39,14 @@ use dark_lang_frontend::workspace::Workspace;
 /// With `funcs_per_file = 56`, each file is ~5,060 LOC (~200 files = ~1.01M LOC).
 fn gen_full_syntax_file(m: usize, funcs_per_file: usize) -> String {
     let mut s = String::with_capacity(funcs_per_file * 3200 + 8192);
-    writeln!(s, "use core.base").unwrap();
-    writeln!(s, "use core.range").unwrap();
-    writeln!(s, "use core.option").unwrap();
-    writeln!(s, "use core.str").unwrap();
-    writeln!(s, "use core.slice").unwrap();
-    writeln!(s, "use core.trait").unwrap();
-    writeln!(s, "use core.ptr").unwrap();
-    writeln!(s, "use core.array").unwrap();
+    writeln!(s, "use std.core.base").unwrap();
+    writeln!(s, "use std.core.range").unwrap();
+    writeln!(s, "use std.core.option").unwrap();
+    writeln!(s, "use std.core.str").unwrap();
+    writeln!(s, "use std.core.slice").unwrap();
+    writeln!(s, "use std.core.trait").unwrap();
+    writeln!(s, "use std.core.ptr").unwrap();
+    writeln!(s, "use std.core.array").unwrap();
     writeln!(s, "use std.string").unwrap();
     if m > 0 {
         writeln!(s, "use .m{}", m - 1).unwrap();
@@ -317,10 +317,8 @@ fn run_bench(num_files: usize, funcs_per_file: usize, threads: usize, test_lower
     let mut fe = Frontend::new(consumer.clone());
     fe.set_threads(threads);
 
-    let core = fe.add_package("core");
     let std_pkg = fe.add_package("std");
-    fe.set_workspace(Workspace::std(core, std_pkg));
-    fe.add_dir(core, &stdlib.join("core")).expect("core stdlib");
+    fe.set_workspace(Workspace::std(std_pkg));
     fe.add_dir(std_pkg, &stdlib.join("std")).expect("std stdlib");
 
     let app = fe.add_package("app");

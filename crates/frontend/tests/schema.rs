@@ -1,5 +1,5 @@
-//! End-to-end tests for `core.schema` (`Schema`, `FieldSpec`, `Default`, `Visibility`),
-//! `core.keypath.FieldPath`, and zero-cost `..` splicing across:
+//! End-to-end tests for `std.core.schema` (`Schema`, `FieldSpec`, `Default`, `Visibility`),
+//! `std.core.keypath.FieldPath`, and zero-cost `..` splicing across:
 //! - `struct { ..Schema }` (including `Omit`, `Pick`, `Partial`, `Public`, `Schema.empty().field(...)`, and generic `SoA`)
 //! - `fn(..pack: Schema)` parameter pack expansion (preserving `in`/`inout`/`out`/`move` and defaults)
 //! - `T.{ ..., ..pack }` / `T.{ ..., ..otherStruct }` by-name struct literal splicing
@@ -18,9 +18,9 @@ use dark_lang_frontend::workspace::Workspace;
 fn compile(src: &str) -> (Result<(dark_lang_dil::builder::Built, String), String>, String) {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("the core library");
     let app = fe.add_package("app");
     let file = fe.add_file(app, "main.dk", src);
@@ -43,9 +43,9 @@ fn compile(src: &str) -> (Result<(dark_lang_dil::builder::Built, String), String
 fn check_only(src: &str) -> String {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("the core library");
     let app = fe.add_package("app");
     let file = fe.add_file(app, "main.dk", src);
@@ -80,10 +80,10 @@ fn run(src: &str, args: &[Value]) -> (Value, String) {
 #[test]
 fn field_path_heterogeneous_coercion_and_metadata() {
     let src = "\
-use core.base
-use core.ops
-use core.array.{ FixedArray }
-use core.keypath.{ FieldPath }
+use std.core.base
+use std.core.ops
+use std.core.array.{ FixedArray }
+use std.core.keypath.{ FieldPath }
 
 @repr(c)
 User :: struct {
@@ -117,11 +117,11 @@ main :: fn() -> i64 {
 #[test]
 fn struct_field_splicing_omit_pick_partial_and_generic_soa() {
     let src = "\
-use core.base
-use core.ops
-use core.array.{ FixedArray }
-use core.option.{ Option }
-use core.schema.{ Omit, Pick, Partial, fieldsOf }
+use std.core.base
+use std.core.ops
+use std.core.array.{ FixedArray }
+use std.core.option.{ Option }
+use std.core.schema.{ Omit, Pick, Partial, fieldsOf }
 
 User :: struct {
     id: i64,
@@ -186,9 +186,9 @@ main :: fn() -> i64 {
 #[test]
 fn param_pack_strict_constructor_and_literal_splice() {
     let src = "\
-use core.base
-use core.ops
-use core.schema.{ Public }
+use std.core.base
+use std.core.ops
+use std.core.schema.{ Public }
 
 Node :: struct: ~Move {
     val: i64,
@@ -219,9 +219,9 @@ main :: fn() -> i64 {
 #[test]
 fn fn_param_forwarding_with_inout_and_defaults() {
     let src = "\
-use core.base
-use core.ops
-use core.schema.{ Params }
+use std.core.base
+use std.core.ops
+use std.core.schema.{ Params }
 
 bump :: fn(x: inout i64, delta: i64 = 5) -> i64 {
     x = x + delta
@@ -252,9 +252,9 @@ main :: fn() -> i64 {
 #[test]
 fn schema_builder_from_pairs_triples_rename_update_and_call_splice() {
     let src = "\
-use core.base
-use core.ops
-use core.schema.{ Schema, fieldsOf }
+use std.core.base
+use std.core.ops
+use std.core.schema.{ Schema, fieldsOf }
 
 // 1. Typed `Schema.empty().field(...)` builder with type-checked defaults (no `quote`, no tuples!)
 ConnectSchema :: Schema.empty()
@@ -305,8 +305,8 @@ main :: fn() -> i64 {
 #[test]
 fn schema_diagnostics_unknown_keypath_duplicate_field_and_extra_splice_field() {
     let bad = "\
-use core.base
-use core.schema.{ Omit }
+use std.core.base
+use std.core.schema.{ Omit }
 
 User :: struct { id: i64, name: i64 }
 
@@ -342,8 +342,8 @@ badSplice :: fn(b: Big) -> User {
 #[test]
 fn schema_transforms_execute_in_loops_on_dil_vm() {
     let src = r#"
-use core.base
-use core.schema.{ Schema, FieldSpec, fieldsOf }
+use std.core.base
+use std.core.schema.{ Schema, FieldSpec, fieldsOf }
 
 User :: struct {
     id: i64,

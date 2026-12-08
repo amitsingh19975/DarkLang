@@ -3,8 +3,8 @@
 //! Run:
 //!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/traits_and_generics.dk --run main --arg 6
 
-use core.base
-use.syntax core.syntax
+use std.core.base
+use.syntax std.core.syntax
 
 Measurable :: trait {
     measure :: fn(self) -> i64

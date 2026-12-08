@@ -159,17 +159,18 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    /// `core` and `std`, both trusted, `core` first: every file gets both, and `std` gets `core`'s forms.
-    pub fn std(core: PackageId, std: PackageId) -> Self {
+    /// Full standard library (`std`, including `std.core.*`), trusted: non-core `std` modules see `std.core`'s forms,
+    /// and every other package sees `std`'s forms.
+    pub fn std(std: PackageId) -> Self {
         Workspace {
-            core: Some(core),
+            core: Some(std),
             std: Some(std),
-            trusted: vec![core, std],
+            trusted: vec![std],
             ..Workspace::default()
         }
     }
 
-    /// No stdlib: `core` only, trusted.
+    /// Core-only library (`std.core.*` without the rest of `std`), trusted.
     pub fn core(core: PackageId) -> Self {
         Workspace {
             core: Some(core),

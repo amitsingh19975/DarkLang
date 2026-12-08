@@ -1,15 +1,15 @@
 //! Owned, growable UTF-8 strings ([`String`]) and runtime string interpolation materialization.
 //!
-//! For borrowed immutable string views without an allocator, see `core.str.str`.
+//! For borrowed immutable string views without an allocator, see `std.core.str.str`.
 
-use core.base
-use core.cmp
-use core.str.{ str }
-use core.slice.{ Slice }
-use core.dyn.{ Dyn }
-use core.fmt.{ Writer, Format, Text, FromInterpolation }
-use core.ptr.{ Ptr }
-use core.view.{ View }
+use std.core.base
+use std.core.cmp
+use std.core.str.{ str }
+use std.core.slice.{ Slice }
+use std.core.dyn.{ Dyn }
+use std.core.fmt.{ Writer, Format, Text, FromInterpolation }
+use std.core.ptr.{ Ptr }
+use std.core.view.{ View }
 use .allocator.{ Align, Allocator }
 use .context.{ Context }
 

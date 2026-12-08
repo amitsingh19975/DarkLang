@@ -201,7 +201,7 @@ extend char: PartialEq, Eq {
     eq :: fn(in self, other: in Self) -> bool = self.raw.get() == other.raw.get()
 }
 
-/// Ordering for [`char`] by Unicode scalar value (`<`, `<=`, `>`, `>=` come from [`core.cmp`]).
+/// Ordering for [`char`] by Unicode scalar value (`<`, `<=`, `>`, `>=` come from [`std.core.cmp`]).
 extend char: PartialOrd {
     @inline
     partialCmp :: fn(in self, other: in Self) -> Option(Ordering) {

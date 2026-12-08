@@ -61,14 +61,14 @@ impl Rng {
 /// Shared declarations prepended once per batch file so every generated case can exercise
 /// structs, unions, payload enums, traits/`Dyn`, closures, generics, SIMD, and `inout` helpers.
 const SHARED_PRELUDE: &str = r#"
-use core.base
-use core.ops
-use core.range
-use core.iter
-use core.convert
-use core.option.{ Option }
-use core.loop.{ LoopOptions, ParallelOptions }
-use core.dyn.{ Dyn, VTable, Witness, FromDyn, FromDynOwned, DynDispatch }
+use std.core.base
+use std.core.ops
+use std.core.range
+use std.core.iter
+use std.core.convert
+use std.core.option.{ Option }
+use std.core.loop.{ LoopOptions, ParallelOptions }
+use std.core.dyn.{ Dyn, VTable, Witness, FromDyn, FromDynOwned, DynDispatch }
 
 Pair :: struct {
     a: i64,
@@ -339,11 +339,12 @@ fn gen_dk_case(rng: &mut Rng, idx: usize) -> (String, i64, i64) {
 fn compile_and_check_batch(batch_src: &str, cases: &[(usize, i64, i64)], seed: u64) {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(
+    fe.add_dir_under(
         core,
-        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")),
+        "core",
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")),
     )
     .expect("core");
     let app = fe.add_package("app");
@@ -613,11 +614,12 @@ fn run_mutation_crash_fuzz(count: usize, seed: u64) {
     let mut rng = Rng::new(seed);
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(
+    fe.add_dir_under(
         core,
-        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")),
+        "core",
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")),
     )
     .expect("core");
 
@@ -625,7 +627,7 @@ fn run_mutation_crash_fuzz(count: usize, seed: u64) {
     for case in 0..count {
         let base = MUTATION_SEEDS[rng.range(MUTATION_SEEDS.len())];
         let mutated = mutate_source(&mut rng, base);
-        let full = format!("use core.base\n{mutated}\n");
+        let full = format!("use std.core.base\n{mutated}\n");
         if trace {
             eprintln!("=== mutation case {case} (seed={seed}) ===\n{full}");
         }
@@ -671,16 +673,17 @@ fn fuzz_regression_malformed_inputs_never_panic() {
     ];
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(
+    fe.add_dir_under(
         core,
-        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")),
+        "core",
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")),
     )
     .expect("core");
     for (idx, src) in regressions.iter().enumerate() {
         let pkg = fe.add_package(&format!("reg_{idx}"));
-        let file = fe.add_file(pkg, &format!("reg_{idx}.dk"), format!("use core.base\n{src}\n"));
+        let file = fe.add_file(pkg, &format!("reg_{idx}.dk"), format!("use std.core.base\n{src}\n"));
         let _ = fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]);
         let fns: Vec<EntityId> = (0..fe.session.entities.len())
             .map(|i| EntityId::new(i as i32))

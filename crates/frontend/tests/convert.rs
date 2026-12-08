@@ -1,4 +1,4 @@
-//! Tests for `core.convert`: `@explicit` `From` / `TryFrom`, pure `Into` / `TryInto` predicates,
+//! Tests for `std.core.convert`: `@explicit` `From` / `TryFrom`, pure `Into` / `TryInto` predicates,
 //! dual-arity `.into()` / `.into(U)` and `.tryInto()` / `.tryInto(U)`, lossless numeric / `within` /
 //! `NonZero` / float / SIMD widening, `isize`/`usize` portability, and fallible range checks.
 
@@ -17,9 +17,9 @@ use dark_lang_frontend::workspace::Workspace;
 fn setup(src: &str) -> (Frontend, dark_lang_frontend::ids::FileId, Arc<StringConsumer>) {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("the core library");
     let app = fe.add_package("app");
     let file = fe.add_file(app, "main.dk", src.to_owned());

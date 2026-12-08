@@ -19,12 +19,12 @@ fn setup(src: &str, mode: BuildMode, safety_checks: bool) -> (Frontend, std::syn
     cfg.mode = mode;
     cfg.safety_checks = safety_checks;
     fe.session.build = cfg;
-    let core = fe.add_package("core");
-    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+    let core = fe.add_package("std");
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
         .expect("core");
     fe.set_workspace(Workspace::core(core));
     let pkg = fe.add_package("app");
-    let full = format!("use core.base\nuse.syntax core.syntax\nuse core.option.{{ Option }}\nuse core.array.{{ FixedArray }}\n{src}");
+    let full = format!("use std.core.base\nuse.syntax std.core.syntax\nuse std.core.option.{{ Option }}\nuse std.core.array.{{ FixedArray }}\n{src}");
     let f = fe.add_file(pkg, "main.dk", full);
     let key = fe.key(UnitId::File(f), FileStage::Imported);
     assert!(matches!(fe.run(&[key]), Outcome::Done));
@@ -188,7 +188,7 @@ fn fixed_array_comptime_constant_index_bounds_check() {
 #[test]
 fn within_runtime_low_high_holds_new_and_fixed_array_index() {
     let src = "
-        use core.assert.{ assert }
+        use std.core.assert.{ assert }
 
         getAt :: fn(arr: FixedArray(i32, 3), idx: usize within 0..3) -> i32 = arr[idx.get()]
 
@@ -279,8 +279,8 @@ fn within_new_unchecked_debug_safety_check_and_release_elision() {
 #[test]
 fn core_build_simplified_predicates_work_at_comptime_and_runtime() {
     let src = "
-        use core.assert.{ assert }
-        use core.build.{ info, target }
+        use std.core.assert.{ assert }
+        use std.core.build.{ info, target }
 
         main :: fn() -> i32 {
             #if info().isDebug() {

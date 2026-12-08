@@ -265,11 +265,9 @@ fn bench_stdlib() {
     let t0 = Instant::now();
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
     let std_pkg = fe.add_package("std");
-    fe.set_workspace(Workspace::std(core, std_pkg));
-    let mut files = fe.add_dir(core, &stdlib.join("core")).unwrap();
-    files.extend(fe.add_dir(std_pkg, &stdlib.join("std")).unwrap());
+    fe.set_workspace(Workspace::std(std_pkg));
+    let files = fe.add_dir(std_pkg, &stdlib.join("std")).unwrap();
     let keys: Vec<_> = files.iter().map(|&f| fe.key(UnitId::File(f), FileStage::Imported)).collect();
     assert!(matches!(fe.run(&keys), Outcome::Done));
     let elapsed = t0.elapsed();
@@ -331,8 +329,8 @@ fn bench_scheduler(n: usize) {
 fn bench_lower(funcs: usize) {
     use std::fmt::Write;
     let mut src = String::with_capacity(funcs * 420);
-    writeln!(src, "use core.base").unwrap();
-    writeln!(src, "use core.range").unwrap();
+    writeln!(src, "use std.core.base").unwrap();
+    writeln!(src, "use std.core.range").unwrap();
     writeln!(src, "Point :: struct {{ x: i32, y: i32 }}").unwrap();
     writeln!(src, "Shape :: enum {{ circle(i32), rect(i32, i32), dot }}").unwrap();
     for i in 0..funcs {
@@ -365,9 +363,9 @@ fn bench_lower(funcs: usize) {
     let stdlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib");
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
-    let core = fe.add_package("core");
-    fe.set_workspace(Workspace::core(core));
-    fe.add_dir(core, &stdlib.join("core")).unwrap();
+    let std_pkg = fe.add_package("std");
+    fe.set_workspace(Workspace::core(std_pkg));
+    fe.add_dir_under(std_pkg, "core", &stdlib.join("std").join("core")).unwrap();
     let app = fe.add_package("app");
     let file = fe.add_file(app, "main.dk", src);
     assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));

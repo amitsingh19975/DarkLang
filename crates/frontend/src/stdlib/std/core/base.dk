@@ -1,8 +1,8 @@
 //! Fundamental primitive types (`bool`, `never`, `Mask`, and calling conventions),
 //! boolean/mask operators, and re-exported integer and floating-point primitives.
 //!
-//! Integer primitives live in [`core.int`] (`use.export .int`) and floating-point primitives
-//! live in [`core.float`] (`use.export .float`).
+//! Integer primitives live in [`std.core.int`] (`use.export .int`) and floating-point primitives
+//! live in [`std.core.float`] (`use.export .float`).
 
 builtin :: use @compiler(builtin)
 use.export .int

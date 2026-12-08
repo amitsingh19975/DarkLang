@@ -18,17 +18,17 @@ fn compile_and_lower(threads: usize) -> (String, String) {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
     fe.set_threads(threads);
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    let stdlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib/core");
-    fe.add_dir(core, &stdlib).expect("core stdlib");
+    let stdlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib/std/core");
+    fe.add_dir_under(core, "core", &stdlib).expect("core stdlib");
 
     let app = fe.add_package("app");
     let mut files = Vec::new();
     for m in 0..8 {
         let mut src = String::new();
-        writeln!(src, "use core.base").unwrap();
-        writeln!(src, "use core.range").unwrap();
+        writeln!(src, "use std.core.base").unwrap();
+        writeln!(src, "use std.core.range").unwrap();
         writeln!(src, "Pt{m} :: struct {{ x: i32, y: i32 }}").unwrap();
         writeln!(src, "Sh{m} :: enum {{ c(i32), r(i32, i32), dot }}").unwrap();
         writeln!(src, "extend Pt{m} {{ sum :: fn(self) -> i32 = self.x + self.y }}").unwrap();
@@ -53,7 +53,7 @@ fn compile_and_lower(threads: usize) -> (String, String) {
         files.push(fe.add_file(app, &format!("m{m}.dk"), src));
     }
 
-    let mut main_src = String::from("use core.base\n");
+    let mut main_src = String::from("use std.core.base\n");
     for m in 0..8 {
         writeln!(main_src, "use .m{m}").unwrap();
     }
@@ -111,16 +111,16 @@ fn compile_with_errors(threads: usize) -> String {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
     fe.set_threads(threads);
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    let stdlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib/core");
-    fe.add_dir(core, &stdlib).expect("core stdlib");
+    let stdlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib/std/core");
+    fe.add_dir_under(core, "core", &stdlib).expect("core stdlib");
 
     let app = fe.add_package("app");
     let mut files = Vec::new();
     for m in 0..8 {
         let src = format!(
-            "use core.base\n\
+            "use std.core.base\n\
              bad_hdr_{m} :: fn(x: NoSuchType{m}) -> i32 = 0\n\
              bad_body_{m} :: fn(x: i32) -> i32 {{\n\
              \x20   y: bool = x\n\

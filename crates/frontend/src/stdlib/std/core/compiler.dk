@@ -7,7 +7,7 @@
 //!
 //! ```dark ignore
 //! // build.dk
-//! use core.compiler.{ Workspace }
+//! use std.core.compiler.{ Workspace }
 //!
 //! build :: fn(w: Workspace) {
 //!     if w.mode() == .release {

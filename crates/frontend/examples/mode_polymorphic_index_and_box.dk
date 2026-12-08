@@ -4,9 +4,9 @@
 //! Run:
 //!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/mode_polymorphic_index_and_box.dk --run main --arg 10 --no-jit
 
-use core.base
-use core.ops
-use core.mem.{ needsDrop }
+use std.core.base
+use std.core.ops
+use std.core.mem.{ needsDrop }
 use std.box.{ Box }
 
 /// Small 2x2 grid demonstrating per-mode `Index` overloads (`in self` vs `inout self`).

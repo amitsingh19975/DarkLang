@@ -446,7 +446,7 @@ fn doctests_run_in_process_with_inline_assertions_setup_and_all_modifiers() {
 //! add(10, 20) // => 30
 //! ```
 
-use core.base
+use std.core.base
 
 libc :: @library(\"c\")
 @extern(libc, cc = .c) exit :: fn(code: i32)
@@ -672,11 +672,9 @@ fn stdlib_all_modules_have_valid_docs_and_links() {
     let consumer: Arc<dyn Consumer> = capture.clone();
     let mut f = Frontend::new(consumer);
     let stdlib_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib");
-    let core_pkg = f.add_package("core");
     let std_pkg = f.add_package("std");
-    let mut files = f.add_dir(core_pkg, &stdlib_root.join("core")).expect("load core");
-    files.extend(f.add_dir(std_pkg, &stdlib_root.join("std")).expect("load std"));
-    f.set_workspace(Workspace::std(core_pkg, std_pkg));
+    let files = f.add_dir(std_pkg, &stdlib_root.join("std")).expect("load std");
+    f.set_workspace(Workspace::std(std_pkg));
 
     let keys: Vec<_> = files
         .iter()
@@ -805,13 +803,13 @@ SecretKind :: enum {
 fn stdlib_core_doctests_pass() {
     use std::path::Path;
 
-    let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib/core");
+    let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib/std/core");
     let mut entries: Vec<(String, String)> = std::fs::read_dir(&core_dir)
-        .expect("read stdlib/core")
+        .expect("read stdlib/std/core")
         .filter_map(|e| e.ok())
         .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("dk"))
         .map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
+            let name = format!("core/{}", e.file_name().to_string_lossy());
             let src = std::fs::read_to_string(e.path()).expect("read .dk");
             (name, src)
         })
@@ -822,7 +820,7 @@ fn stdlib_core_doctests_pass() {
         .iter()
         .map(|(n, s)| (n.as_str(), s.as_str()))
         .collect();
-    let summary = run_doctests(&[("core", &borrowed)], &DoctestOptions::default());
+    let summary = run_doctests(&[("std", &borrowed)], &DoctestOptions::default());
     assert!(
         summary.all_passed(),
         "stdlib core doctest failures:\n{:#?}",

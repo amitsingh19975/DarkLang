@@ -1,4 +1,4 @@
-//! End-to-end tests for `core.iter` (`Iterator`, `IndexedIterator`,
+//! End-to-end tests for `std.core.iter` (`Iterator`, `IndexedIterator`,
 //! `Iterable`, `.indices()`, `.enumerate()`, `.zip()`, `.rev()`),
 //! `for inout` in-place mutation, Rank-N `Matrix`/`Tensor` loops, and DIL `OPT`
 //! loop bounds-check elimination & hoisting.
@@ -30,11 +30,12 @@ fn compile_with_config(
     cfg.mode = mode;
     cfg.safety_checks = safety_checks;
     fe.set_build_config(cfg);
-    let core = fe.add_package("core");
+    let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
-    fe.add_dir(
+    fe.add_dir_under(
         core,
-        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")),
+        "core",
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")),
     )
     .expect("the core library");
     let app = fe.add_package("app");
@@ -98,11 +99,11 @@ fn run(src: &str, args: &[Value]) -> (Value, String) {
 #[test]
 fn fixed_array_for_value_and_for_inout_and_adapters() {
     let src = "\
-use core.base
-use core.ops
-use core.array
-use core.iter
-use core.index
+use std.core.base
+use std.core.ops
+use std.core.array
+use std.core.iter
+use std.core.index
 
 main :: fn() -> i64 {
     arr: FixedArray(i64, 4) = [10, 20, 30, 40]
@@ -161,12 +162,12 @@ main :: fn() -> i64 {
 #[test]
 fn rank_2_matrix_and_rank_3_tensor_unified_iteration() {
     let src = "\
-use core.base
-use core.ops
-use core.array
-use core.iter
-use core.index
-use core.assert.{ assert }
+use std.core.base
+use std.core.ops
+use std.core.array
+use std.core.iter
+use std.core.index
+use std.core.assert.{ assert }
 
 // 2D Matrix backed by a fixed array (2x3 = 6 elements).
 Mat2x3 :: struct {
@@ -189,7 +190,7 @@ extend Mat2x3: Shaped {
 }
 
 // Notice: NO `IndexedIterator`, NO `at` needed!
-// `Shaped + Index` automatically bridges to `IndexedIterator` via `core.iter`.
+// `Shaped + Index` automatically bridges to `IndexedIterator` via `std.core.iter`.
 
 main :: fn() -> i64 {
     m := Mat2x3.{ data = [1, 2, 3, 4, 5, 6] }
@@ -256,11 +257,11 @@ main :: fn() -> i64 {
 #[test]
 fn pull_based_iterator_and_range_and_iterable() {
     let src = "\
-use core.base
-use core.ops
-use core.iter
-use core.option.{ Option }
-use core.range
+use std.core.base
+use std.core.ops
+use std.core.iter
+use std.core.option.{ Option }
+use std.core.range
 
 StepBy2 :: struct {
     cur: i64,
@@ -322,11 +323,11 @@ fn end_to_end_bounds_check_elimination_and_hoisting_and_release_stripping() {
     // 1. Direct `for x in arr` with safetyChecks=true: after `OPT`, tautological `i < 4`
     //    is COMPLETELY ELIMINATED (0 `index out of bounds` asserts in `main`)!
     let src_arr = "\
-use core.base
-use core.ops
-use core.array
-use core.iter
-use core.index
+use std.core.base
+use std.core.ops
+use std.core.array
+use std.core.iter
+use std.core.index
 
 main :: fn() -> i64 {
     arr: FixedArray(i64, 4) = [10, 20, 30, 40]
@@ -358,11 +359,11 @@ main :: fn() -> i64 {
     //    `OPT` hoists the bounds check BEFORE the loop (0 bounds checks inside loop),
     //    while preserving exact runtime trapping when `n > 4`!
     let src_dyn = "\
-use core.base
-use core.ops
-use core.array
-use core.range
-use core.index
+use std.core.base
+use std.core.ops
+use std.core.array
+use std.core.range
+use std.core.index
 
 main :: fn(n: usize) -> i64 {
     arr: FixedArray(i64, 4) = [10, 20, 30, 40]
@@ -412,12 +413,12 @@ main :: fn(n: usize) -> i64 {
     // 4. 2D Matrix `for x in m`: BOTH `row out of bounds` AND `col out of bounds` are
     //    eliminated from `main` by `OPT` (innermost-first across the 2D `affine.for` nest)!
     let src_2d = "\
-use core.base
-use core.ops
-use core.array
-use core.iter
-use core.index
-use core.assert.{ assert }
+use std.core.base
+use std.core.ops
+use std.core.array
+use std.core.iter
+use std.core.index
+use std.core.assert.{ assert }
 
 Mat2x3 :: struct {
     data: FixedArray(i64, 6),
@@ -462,11 +463,11 @@ main :: fn() -> i64 {
     // 5. Dynamic lower+upper bound `for i in lo..hi { sum += arr[i] }`:
     //    `OPT` hoists the bounds check BEFORE the loop even when `lo` is dynamic!
     let src_range = "\
-use core.base
-use core.ops
-use core.array
-use core.range
-use core.index
+use std.core.base
+use std.core.ops
+use std.core.array
+use std.core.range
+use std.core.index
 
 main :: fn(lo: usize, hi: usize) -> i64 {
     arr: FixedArray(i64, 5) = [1, 2, 4, 8, 16]
@@ -496,11 +497,11 @@ main :: fn(lo: usize, hi: usize) -> i64 {
     // 6. Stencil `for i in 0..n { sum += arr[i + 1] }` in debug mode (`safetyChecks = true`):
     //    BOTH the `i + 1` overflow assert AND the bounds assert hoist BEFORE the loop!
     let src_stencil = "\
-use core.base
-use core.ops
-use core.array
-use core.range
-use core.index
+use std.core.base
+use std.core.ops
+use std.core.array
+use std.core.range
+use std.core.index
 
 main :: fn(n: usize) -> i64 {
     arr: FixedArray(i64, 5) = [10, 20, 30, 40, 50]
@@ -537,12 +538,12 @@ main :: fn(n: usize) -> i64 {
 fn rank_3_tensor_and_zip_shape_mismatch_trap_and_iterable_wrapper() {
     // 1. Rank-3 Tensor (2x2x3 = 12 elements) + Iterable container delegating via `iter(in self)`.
     let src = "\
-use core.base
-use core.ops
-use core.array
-use core.iter
-use core.index
-use core.assert.{ assert }
+use std.core.base
+use std.core.ops
+use std.core.array
+use std.core.iter
+use std.core.index
+use std.core.assert.{ assert }
 
 Tensor3 :: struct {
     dims: FixedArray(usize, 3),
@@ -628,12 +629,12 @@ main :: fn(mismatch: i64) -> i64 {
 #[test]
 fn computed_fill_view_and_pinned_container_iteration() {
     let src = "\
-use core.base
-use core.ops
-use core.array
-use core.iter
-use core.index
-use core.marker
+use std.core.base
+use std.core.ops
+use std.core.array
+use std.core.iter
+use std.core.index
+use std.core.marker
 
 // 1. Virtual computed view (no backing storage -> `Shaped` + `IndexedIterator`, NOT `Index`).
 Fill :: struct($T: type, $R: usize) {
@@ -693,14 +694,14 @@ main :: fn() -> i64 {
 #[test]
 fn swift_closure_adapters_and_fused_consumers_1d_and_nd() {
     let src = "\
-use core.base
-use core.ops
-use core.array
-use core.iter
-use core.index
-use core.range
-use core.option.{ Option }
-use core.assert.{ assert }
+use std.core.base
+use std.core.ops
+use std.core.array
+use std.core.iter
+use std.core.index
+use std.core.range
+use std.core.option.{ Option }
+use std.core.assert.{ assert }
 
 Mat2x2 :: struct {
     data: FixedArray(i64, 4),
@@ -773,11 +774,11 @@ main :: fn(factor: i64) -> i64 {
 #[test]
 fn opt_fuses_map_closure_and_eliminates_call_indirect_and_bounds_checks() {
     let src = "\
-use core.base
-use core.ops
-use core.array
-use core.iter
-use core.index
+use std.core.base
+use std.core.ops
+use std.core.array
+use std.core.iter
+use std.core.index
 
 main :: fn(factor: i64) -> i64 {
     arr: FixedArray(i64, 4) = [10, 20, 30, 40]
@@ -805,11 +806,11 @@ main :: fn(factor: i64) -> i64 {
 #[test]
 fn opt_fuses_curried_map_and_filter_to_single_affine_loop_with_zero_allocas() {
     let src = "\
-use core.base
-use core.ops
-use core.array
-use core.iter
-use core.slice
+use std.core.base
+use std.core.ops
+use std.core.array
+use std.core.iter
+use std.core.slice
 
 add :: fn(a: i64, b: i64) -> i64 = a + b
 
@@ -891,11 +892,11 @@ main :: fn() -> i64 {
 #[test]
 fn opt_fuses_iter_take_and_iter_zip_on_indexed_iter_1d_to_affine_for() {
     let src = "\
-use core.base
-use core.ops
-use core.array
-use core.iter
-use core.slice
+use std.core.base
+use std.core.ops
+use std.core.array
+use std.core.iter
+use std.core.slice
 
 @export
 take_pull_sum :: fn(xs: Slice(i64), n: usize) -> i64 {
@@ -953,12 +954,12 @@ main :: fn() -> i64 {
 #[test]
 fn option_fast_iterator_and_auto_empty_nonempty_slice_detection_end_to_end() {
     let src = "\
-use core.base
-use core.ops
-use core.array
-use core.iter
-use core.option.{ Option }
-use core.slice.{ Slice }
+use std.core.base
+use std.core.ops
+use std.core.array
+use std.core.iter
+use std.core.option.{ Option }
+use std.core.slice.{ Slice }
 
 @export
 opt_filter_map_sum :: fn(x: Option(i64)) -> i64 {
@@ -1097,11 +1098,11 @@ main :: fn() -> i64 {
 #[test]
 fn struct_invariants_check_construction_and_eliminate_bounds_checks_end_to_end() {
     let src = "\
-use core.base
-use core.ops
-use core.assert.{ assert }
-use core.array
-use core.slice.{ Slice }
+use std.core.base
+use std.core.ops
+use std.core.assert.{ assert }
+use std.core.array
+use std.core.slice.{ Slice }
 
 @invariant(self.x >= 1 && self.x <= 100)
 Percent :: struct {
@@ -1178,8 +1179,8 @@ main :: fn() -> i64 {
 
     // Verify invalid struct construction traps in debug mode (`safety_checks = true`)!
     let bad_src = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 @invariant(self.x >= 1 && self.x <= 100)
 Percent :: struct {
@@ -1202,8 +1203,8 @@ main :: fn() -> i64 {
 
     // Verify unknown field in `@invariant` is diagnosed at compile time.
     let err_src = "\
-use core.base
-use core.ops
+use std.core.base
+use std.core.ops
 
 @invariant(self.nope >= 0)
 Bad :: struct {

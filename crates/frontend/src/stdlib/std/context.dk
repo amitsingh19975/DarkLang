@@ -3,7 +3,7 @@
 //! Functions that read or override ambient services (such as the active `Allocator`)
 //! accept `ctx` in their parameter list; owning types record their provenance from `ctx`.
 
-use core.dyn.{ Dyn }
+use std.core.dyn.{ Dyn }
 use .allocator.{ Allocator, HeapAllocator }
 
 /// Ambient execution context passed under the `dark` calling convention.
