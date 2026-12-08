@@ -2198,8 +2198,9 @@ impl<'c, 'm> Builder<'c, 'm> {
             let default = regions.pop();
             regions.splice(0..0, default);
         }
-        // a declaration is private
-        if self.declare_only && !attrs.iter().any(|(n, _)| n == "sym_visibility") {
+        // a declaration is private (MLIR forbids public visibility on bodiless `func.func` declarations)
+        let is_func_decl = name == "func.func" && regions.is_empty();
+        if (self.declare_only || is_func_decl) && !attrs.iter().any(|(n, _)| n == "sym_visibility") {
             attrs.push((
                 "sym_visibility".into(),
                 StringAttribute::new(self.ctx, "private").into(),

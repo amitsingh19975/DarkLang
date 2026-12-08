@@ -1832,10 +1832,23 @@ impl Vm {
                 .map_err(|e| format!("`{name}`: {e}"))?;
             let address = if library::is_object(&lib) {
                 let loader = self.inner.loader.read().expect("not poisoned").clone();
-                let loader = loader.ok_or_else(|| format!("`{name}`: `{lib}` is not a dynamic library and this VM has no object loader (`set_object_loader`)"))?;
-                loader
-                    .load(&lib, &symbol)
-                    .map_err(|e| format!("`{name}`: {e}"))?
+                if let Some(loader) = loader {
+                    loader
+                        .load(&lib, &symbol)
+                        .map_err(|e| format!("`{name}`: {e}"))?
+                } else if lib.ends_with(".bc") {
+                    let dylib = library::bitcode_fallback_dylib(&lib)
+                        .map_err(|e| format!("`{name}`: {e}"))?;
+                    self.inner
+                        .libraries
+                        .get(&dylib)?
+                        .symbol(&symbol)
+                        .map_err(|e| format!("`{name}`: {e}"))?
+                } else {
+                    return Err(format!(
+                        "`{name}`: `{lib}` is not a dynamic library and this VM has no object loader (`set_object_loader`)"
+                    ));
+                }
             } else {
                 let address = self
                     .inner

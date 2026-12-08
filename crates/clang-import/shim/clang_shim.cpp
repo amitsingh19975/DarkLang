@@ -4,6 +4,7 @@
 #include <clang/AST/Attr.h>
 #include <clang/AST/Decl.h>
 #include <clang/AST/DeclCXX.h>
+#include <clang/AST/DeclTemplate.h>
 #include <clang/AST/Mangle.h>
 #include <clang/AST/RecordLayout.h>
 #include <clang/AST/Type.h>
@@ -38,40 +39,124 @@ struct Extractor {
     SourceManager &SM;
     Preprocessor &PP;
     std::unique_ptr<MangleContext> Mangle;
+    bool IsCpp;
 
-    /// Maps canonical anonymous TagDecl* -> typedef name (e.g. `typedef struct { ... } Foo;`).
+    /// Maps canonical anonymous TagDecl* or user-aliased ClassTemplateSpecializationDecl* -> alias name.
     llvm::DenseMap<const TagDecl *, std::string> TagNames;
+    /// Maps canonical TagDecl* -> exact C++ type spelling when aliased (e.g. `IntVec` or `math::IntBox`).
+    llvm::DenseMap<const TagDecl *, std::string> AliasCppNames;
     unsigned AnonCounter = 0;
     std::unordered_set<std::string> EmittedRecords;
     std::unordered_set<std::string> EmittedEnums;
 
     Extractor(ASTContext &C, Preprocessor &P)
-        : Ctx(C), SM(C.getSourceManager()), PP(P), Mangle(C.createMangleContext()) {}
+        : Ctx(C),
+          SM(C.getSourceManager()),
+          PP(P),
+          Mangle(C.createMangleContext()),
+          IsCpp(C.getLangOpts().CPlusPlus) {}
 
+    static bool isNothrowFn(const FunctionDecl *FD) {
+        if (!FD) return false;
+        if (const auto *FPT = FD->getType()->getAs<FunctionProtoType>()) {
+            return FPT->isNothrow();
+        }
+        return false;
+    }
+
+    static bool isSkippedNamespace(const NamespaceDecl *NS) {
+        if (!NS || NS->isAnonymousNamespace()) return true;
+        if (NS->isInline()) return false;
+        llvm::StringRef Name = NS->getName();
+        if (Name.empty() || Name.starts_with("_") || Name == "std") {
+            return true;
+        }
+        return false;
+    }
+
+    static std::string namespacePathOf(const Decl *D) {
+        std::vector<std::string> Parts;
+        const DeclContext *DC = D->getDeclContext();
+        while (DC) {
+            if (const auto *NS = dyn_cast<NamespaceDecl>(DC)) {
+                if (!NS->isInline() && !NS->isAnonymousNamespace() && !NS->getName().empty()) {
+                    Parts.push_back(NS->getName().str());
+                }
+            }
+            DC = DC->getParent();
+        }
+        std::string Out;
+        for (auto It = Parts.rbegin(); It != Parts.rend(); ++It) {
+            if (!Out.empty()) Out += "::";
+            Out += *It;
+        }
+        return Out;
+    }
+
+    static std::string qualJoin(const std::string &Ns, const std::string &Name) {
+        if (Ns.empty()) return Name;
+        return Ns + "::" + Name;
+    }
+
+    /// Unique key used inside Dark's JSON record/enum tables (namespace-qualified in C++ unless user-aliased).
     std::string resolveTagName(const TagDecl *TD) {
         if (!TD) return "";
         const TagDecl *Canon = TD->getCanonicalDecl();
-        if (!Canon->getName().empty()) {
-            return Canon->getName().str();
-        }
         auto It = TagNames.find(Canon);
         if (It != TagNames.end()) {
             return It->second;
+        }
+        if (!Canon->getName().empty()) {
+            if (IsCpp) {
+                std::string Ns = namespacePathOf(Canon);
+                return qualJoin(Ns, Canon->getName().str());
+            }
+            return Canon->getName().str();
         }
         std::string Gen = "__anon_" + std::to_string(AnonCounter++);
         TagNames[Canon] = Gen;
         return Gen;
     }
 
+    std::string cppSpellingOfTag(const TagDecl *TD) {
+        const TagDecl *Canon = TD->getCanonicalDecl();
+        auto It = AliasCppNames.find(Canon);
+        if (It != AliasCppNames.end()) {
+            return It->second;
+        }
+        std::string Name = Canon->getName().str();
+        if (Name.empty()) {
+            return resolveTagName(Canon);
+        }
+        std::string Ns = namespacePathOf(Canon);
+        return qualJoin(Ns, Name);
+    }
+
     void collectTypedefTagNames(const DeclContext *DC) {
         for (const Decl *D : DC->decls()) {
+            if (const auto *LS = dyn_cast<LinkageSpecDecl>(D)) {
+                collectTypedefTagNames(LS);
+                continue;
+            }
+            if (const auto *NS = dyn_cast<NamespaceDecl>(D)) {
+                if (!isSkippedNamespace(NS)) {
+                    collectTypedefTagNames(NS);
+                }
+                continue;
+            }
             if (const auto *TD = dyn_cast<TypedefNameDecl>(D)) {
+                if (TD->isImplicit() || TD->getName().empty()) continue;
                 QualType Underlying = TD->getUnderlyingType();
                 if (const auto *TT = Underlying->getAs<TagType>()) {
                     const TagDecl *Tag = TT->getDecl()->getCanonicalDecl();
-                    if (Tag->getName().empty() && !TD->getName().empty()) {
+                    bool IsTemplateSpec = isa<ClassTemplateSpecializationDecl>(Tag);
+                    if (Tag->getName().empty() || IsTemplateSpec) {
+                        std::string Ns = IsCpp ? namespacePathOf(TD) : "";
+                        std::string Alias = TD->getName().str();
+                        std::string Key = qualJoin(Ns, Alias);
                         if (TagNames.find(Tag) == TagNames.end()) {
-                            TagNames[Tag] = TD->getName().str();
+                            TagNames[Tag] = Key;
+                            AliasCppNames[Tag] = Key;
                         }
                     }
                 }
@@ -82,8 +167,6 @@ struct Extractor {
     std::string linkSymbolOf(const FunctionDecl *FD) {
         if (const auto *Asm = FD->getAttr<AsmLabelAttr>()) {
             llvm::StringRef L = Asm->getLabel();
-            // Clang prefixes literal assembly names with '\x01' or '_' depending on platform;
-            // on macOS C symbols get an implicit leading '_', so strip a leading '_' from asm labels.
             if (L.starts_with("\x01")) {
                 L = L.drop_front(1);
             }
@@ -94,14 +177,26 @@ struct Extractor {
 #endif
             return L.str();
         }
-        if (FD->isExternC() || !Ctx.getLangOpts().CPlusPlus) {
+        if (FD->isExternC() || !IsCpp) {
             return FD->getNameAsString();
         }
         if (Mangle && Mangle->shouldMangleDeclName(FD)) {
             std::string Out;
             llvm::raw_string_ostream OS(Out);
             Mangle->mangleName(FD, OS);
-            return Out;
+            OS.flush();
+            llvm::StringRef L(Out);
+            if (L.starts_with("\x01")) {
+                L = L.drop_front(1);
+            }
+#if defined(__APPLE__)
+            // Darwin Mach-O prepends a single '_' to Itanium mangled symbols (`__Z...`);
+            // `dlsym` expects the un-prefixed `_Z...` symbol name.
+            if (L.starts_with("__Z")) {
+                L = L.drop_front(1);
+            }
+#endif
+            return L.str();
         }
         return FD->getNameAsString();
     }
@@ -136,6 +231,19 @@ struct Extractor {
                 });
                 return;
             }
+        }
+        if (const auto *RefT = dyn_cast<ReferenceType>(Desugared.getTypePtr())) {
+            QualType Pointee = RefT->getPointeeType();
+            QualType CanonPointee = Pointee.getCanonicalType();
+            J.object([&] {
+                J.attribute("kind", "ref");
+                J.attribute("is_const", Pointee.isConstQualified());
+                J.attribute("is_rvalue", isa<RValueReferenceType>(RefT));
+                J.attributeBegin("pointee");
+                writeTypeBody(J, CanonPointee, Pointee.isConstQualified());
+                J.attributeEnd();
+            });
+            return;
         }
         if (const auto *PT = dyn_cast<PointerType>(Desugared.getTypePtr())) {
             QualType Pointee = PT->getPointeeType();
@@ -216,7 +324,6 @@ struct Extractor {
             return;
         }
         (void)IsConst;
-        // Fallback: represent unfamiliar exotic types (e.g. va_list, complex, vectors) by byte size or opaque.
         if (!Desugared->isIncompleteType() && !Desugared->isFunctionType() && !Desugared->isDependentType()) {
             uint64_t Size = Ctx.getTypeSizeInChars(Desugared).getQuantity();
             uint64_t Align = Ctx.getTypeAlignInChars(Desugared).getQuantity();
@@ -230,27 +337,112 @@ struct Extractor {
         }
     }
 
+    void collectPublicMethods(
+        const CXXRecordDecl *CXX,
+        std::vector<const CXXMethodDecl *> &Out,
+        std::unordered_set<std::string> &SeenSig
+    ) {
+        if (!CXX || !CXX->hasDefinition()) return;
+        for (const CXXMethodDecl *M : CXX->methods()) {
+            if (!M || M->isDeleted() || M->isImplicit()) continue;
+            if (isa<CXXConstructorDecl>(M) || isa<CXXDestructorDecl>(M) || isa<CXXConversionDecl>(M)) continue;
+            if (M->isOverloadedOperator()) continue;
+            if (M->getAccess() != AS_public) continue;
+            if (M->isDependentContext() || M->getDescribedFunctionTemplate()) continue;
+            std::string MName = M->getNameAsString();
+            if (MName.empty() || llvm::StringRef(MName).starts_with("_")) continue;
+            // Deduplicate overrides by name + param count + canonical param types
+            std::string SigKey = MName + "#" + std::to_string(M->param_size()) + "#" + (M->isConst() ? "c" : "m");
+            for (const ParmVarDecl *P : M->parameters()) {
+                SigKey += "|";
+                SigKey += P->getType().getCanonicalType().getAsString();
+            }
+            if (SeenSig.insert(SigKey).second) {
+                Out.push_back(M);
+            }
+        }
+        for (const CXXBaseSpecifier &Base : CXX->bases()) {
+            if (Base.getAccessSpecifier() != AS_public) continue;
+            if (const CXXRecordDecl *BaseRD = Base.getType()->getAsCXXRecordDecl()) {
+                collectPublicMethods(BaseRD->getDefinition(), Out, SeenSig);
+            }
+        }
+    }
+
     void writeRecordDecl(llvm::json::OStream &J, const RecordDecl *RD) {
+        if (!RD || RD->isDependentContext()) return;
         const RecordDecl *Def = RD->getDefinition();
         const RecordDecl *Target = Def ? Def : cast<RecordDecl>(RD->getCanonicalDecl());
-        std::string Name = resolveTagName(Target);
-        if (Name.empty() || !EmittedRecords.insert(Name).second) {
+        std::string FullName = resolveTagName(Target);
+        if (FullName.empty() || !EmittedRecords.insert(FullName).second) {
             return;
         }
 
-        // First recursively emit any nested named/anonymous record definitions inside fields!
-        if (Def) {
+        // First recursively emit any nested anonymous record definitions inside fields.
+        if (Def && !Def->isInvalidDecl() && !Def->isDependentType()) {
             for (const FieldDecl *FD : Def->fields()) {
                 emitReferencedRecordTypes(J, FD->getType());
             }
         }
 
+        const auto *CXX = dyn_cast_or_null<CXXRecordDecl>(Def);
+        bool IsAliased = TagNames.find(Target->getCanonicalDecl()) != TagNames.end();
+        bool InSys = SM.isInSystemHeader(Target->getLocation());
+        std::string Ns;
+        std::string BaseName = FullName;
+        if (IsCpp) {
+            auto Pos = FullName.rfind("::");
+            if (Pos != std::string::npos) {
+                Ns = FullName.substr(0, Pos);
+                BaseName = FullName.substr(Pos + 2);
+            }
+        }
+        std::string CppName = IsCpp ? cppSpellingOfTag(Target) : FullName;
+
+        bool IsTriviallyCopyable = true;
+        bool IsStandardLayout = true;
+        bool IsPolymorphic = false;
+        bool HasPublicFieldsOnly = true;
+        bool HasDestructor = false;
+        bool IsAbstract = false;
+        bool IsCppClass = false;
+
+        if (CXX && IsCpp && !CXX->isInvalidDecl() && !CXX->isDependentType()) {
+            IsTriviallyCopyable = CXX->isTriviallyCopyable();
+            IsStandardLayout = CXX->isStandardLayout();
+            IsPolymorphic = CXX->isPolymorphic();
+            IsAbstract = CXX->isAbstract();
+            HasPublicFieldsOnly = CXX->getNumBases() == 0;
+            for (const FieldDecl *FD : CXX->fields()) {
+                if (FD->getAccess() != AS_public) {
+                    HasPublicFieldsOnly = false;
+                    break;
+                }
+            }
+            const CXXDestructorDecl *Dtor = CXX->getDestructor();
+            HasDestructor = !Dtor || (!Dtor->isDeleted() && Dtor->getAccess() == AS_public);
+            IsCppClass = !IsTriviallyCopyable || !IsStandardLayout || IsPolymorphic || !HasPublicFieldsOnly
+                         || !CXX->methods().empty();
+        }
+
         J.object([&] {
-            J.attribute("name", Name);
+            J.attribute("name", FullName);
+            if (!Ns.empty()) J.attribute("namespace", Ns);
+            if (IsCpp) J.attribute("cpp_name", CppName);
             J.attribute("is_union", Target->isUnion());
             J.attribute("has_tag", !Target->getName().empty());
             J.attribute("is_complete", Def != nullptr);
             J.attribute("is_packed", Target->hasAttr<PackedAttr>());
+            if (IsCpp) {
+                J.attribute("is_cpp_class", IsCppClass);
+                J.attribute("is_trivially_copyable", IsTriviallyCopyable);
+                J.attribute("is_standard_layout", IsStandardLayout);
+                J.attribute("is_polymorphic", IsPolymorphic);
+                J.attribute("has_public_fields_only", HasPublicFieldsOnly);
+                J.attribute("has_destructor", HasDestructor);
+                J.attribute("is_abstract", IsAbstract);
+            }
+
             if (Def && !Def->isInvalidDecl() && !Def->isDependentType()) {
                 const ASTRecordLayout &Layout = Ctx.getASTRecordLayout(Def);
                 J.attribute("size", static_cast<int64_t>(Layout.getSize().getQuantity()));
@@ -277,6 +469,99 @@ struct Extractor {
                 J.attribute("align", static_cast<int64_t>(1));
                 J.attributeArray("fields", [&] {});
             }
+
+            if (CXX && IsCpp && !CXX->isInvalidDecl() && !CXX->isDependentType() && (!InSys || IsAliased)) {
+                // Public constructors (default + non-copy/move constructors)
+                J.attributeArray("constructors", [&] {
+                    if (!IsAbstract) {
+                        bool EmittedDefault = false;
+                        for (const CXXConstructorDecl *Ctor : CXX->ctors()) {
+                            if (!Ctor || Ctor->isDeleted() || Ctor->getAccess() != AS_public) continue;
+                            if (Ctor->isCopyOrMoveConstructor()) continue;
+                            if (Ctor->isDependentContext() || Ctor->getDescribedFunctionTemplate()) continue;
+                            if (Ctor->param_empty()) {
+                                if (EmittedDefault) continue;
+                                EmittedDefault = true;
+                            } else if (Ctor->isImplicit()) {
+                                continue;
+                            }
+                            // For defaulted parameters, also expose the minimum-arg overload? Keep exact params here.
+                            J.object([&] {
+                                J.attribute("variadic", Ctor->isVariadic());
+                                J.attribute("is_nothrow", isNothrowFn(Ctor));
+                                J.attributeArray("params", [&] {
+                                    unsigned PIdx = 0;
+                                    for (const ParmVarDecl *PVD : Ctor->parameters()) {
+                                        J.object([&] {
+                                            std::string PName = PVD->getNameAsString();
+                                            if (PName.empty()) PName = "arg" + std::to_string(PIdx);
+                                            J.attribute("name", PName);
+                                            J.attributeBegin("type");
+                                            writeTypeBody(
+                                                J,
+                                                PVD->getType().getCanonicalType(),
+                                                PVD->getType().isConstQualified()
+                                            );
+                                            J.attributeEnd();
+                                        });
+                                        ++PIdx;
+                                    }
+                                });
+                            });
+                        }
+                        if (!EmittedDefault && CXX->hasDefaultConstructor() && !CXX->hasUserDeclaredConstructor()) {
+                            J.object([&] {
+                                J.attribute("variadic", false);
+                                J.attribute("is_nothrow", CXX->hasTrivialDefaultConstructor());
+                                J.attributeArray("params", [&] {});
+                            });
+                        }
+                    }
+                });
+
+                // Public methods (own + inherited public methods)
+                std::vector<const CXXMethodDecl *> Methods;
+                std::unordered_set<std::string> SeenSig;
+                collectPublicMethods(CXX, Methods, SeenSig);
+                J.attributeArray("methods", [&] {
+                    for (const CXXMethodDecl *M : Methods) {
+                        J.object([&] {
+                            J.attribute("name", M->getNameAsString());
+                            J.attribute("symbol", linkSymbolOf(M));
+                            J.attribute("is_static", M->isStatic());
+                            J.attribute("is_const", M->isConst());
+                            J.attribute("is_virtual", M->isVirtual());
+                            J.attribute("is_nothrow", isNothrowFn(M));
+                            J.attribute("variadic", M->isVariadic());
+                            J.attributeBegin("ret");
+                            writeTypeBody(
+                                J,
+                                M->getReturnType().getCanonicalType(),
+                                M->getReturnType().isConstQualified()
+                            );
+                            J.attributeEnd();
+                            J.attributeArray("params", [&] {
+                                unsigned PIdx = 0;
+                                for (const ParmVarDecl *PVD : M->parameters()) {
+                                    J.object([&] {
+                                        std::string PName = PVD->getNameAsString();
+                                        if (PName.empty()) PName = "arg" + std::to_string(PIdx);
+                                        J.attribute("name", PName);
+                                        J.attributeBegin("type");
+                                        writeTypeBody(
+                                            J,
+                                            PVD->getType().getCanonicalType(),
+                                            PVD->getType().isConstQualified()
+                                        );
+                                        J.attributeEnd();
+                                    });
+                                    ++PIdx;
+                                }
+                            });
+                        });
+                    }
+                });
+            }
         });
     }
 
@@ -293,17 +578,25 @@ struct Extractor {
     }
 
     void writeEnumDecl(llvm::json::OStream &J, const EnumDecl *ED) {
+        if (!ED || ED->isDependentContext()) return;
         const EnumDecl *Def = ED->getDefinition();
         if (!Def) return;
-        std::string Name = resolveTagName(Def);
-        if (!Name.empty() && !EmittedEnums.insert(Name).second) {
+        std::string FullName = resolveTagName(Def);
+        if (!FullName.empty() && !EmittedEnums.insert(FullName).second) {
             return;
         }
+        std::string Ns = IsCpp ? namespacePathOf(Def) : "";
+        std::string CppName = IsCpp ? cppSpellingOfTag(Def) : FullName;
         QualType IntTy = Def->getIntegerType();
         uint64_t Bits = IntTy.isNull() ? 32 : Ctx.getTypeSize(IntTy);
         bool Signed = IntTy.isNull() ? true : IntTy->isSignedIntegerType();
         J.object([&] {
-            J.attribute("name", Name);
+            J.attribute("name", FullName);
+            if (!Ns.empty()) J.attribute("namespace", Ns);
+            if (IsCpp) {
+                J.attribute("cpp_name", CppName);
+                J.attribute("is_scoped", Def->isScoped());
+            }
             J.attribute("bits", static_cast<int64_t>(Bits));
             J.attribute("signed", Signed);
             J.attributeArray("values", [&] {
@@ -320,6 +613,156 @@ struct Extractor {
         });
     }
 
+    void walkRecords(llvm::json::OStream &J, const DeclContext *DC) {
+        for (const Decl *D : DC->decls()) {
+            if (const auto *LS = dyn_cast<LinkageSpecDecl>(D)) {
+                walkRecords(J, LS);
+            } else if (const auto *NS = dyn_cast<NamespaceDecl>(D)) {
+                if (!isSkippedNamespace(NS)) walkRecords(J, NS);
+            } else if (const auto *RD = dyn_cast<RecordDecl>(D)) {
+                if (RD->isImplicit() || RD->getLocation().isInvalid()) continue;
+                if (IsCpp && SM.isInSystemHeader(RD->getLocation())) continue;
+                writeRecordDecl(J, RD);
+            } else if (const auto *TD = dyn_cast<TypedefNameDecl>(D)) {
+                if (TD->isImplicit() || TD->getLocation().isInvalid()) continue;
+                if (IsCpp && SM.isInSystemHeader(TD->getLocation())) continue;
+                QualType U = TD->getUnderlyingType();
+                if (const auto *RT = U->getAs<RecordType>()) {
+                    writeRecordDecl(J, RT->getDecl());
+                }
+            }
+        }
+    }
+
+    void walkEnums(llvm::json::OStream &J, const DeclContext *DC) {
+        for (const Decl *D : DC->decls()) {
+            if (const auto *LS = dyn_cast<LinkageSpecDecl>(D)) {
+                walkEnums(J, LS);
+            } else if (const auto *NS = dyn_cast<NamespaceDecl>(D)) {
+                if (!isSkippedNamespace(NS)) walkEnums(J, NS);
+            } else if (const auto *ED = dyn_cast<EnumDecl>(D)) {
+                if (IsCpp && SM.isInSystemHeader(ED->getLocation())) continue;
+                writeEnumDecl(J, ED);
+            } else if (const auto *TD = dyn_cast<TypedefNameDecl>(D)) {
+                if (IsCpp && SM.isInSystemHeader(TD->getLocation())) continue;
+                QualType U = TD->getUnderlyingType();
+                if (const auto *ETy = U->getAs<EnumType>()) {
+                    writeEnumDecl(J, ETy->getDecl());
+                }
+            }
+        }
+    }
+
+    void walkTypedefs(
+        llvm::json::OStream &J,
+        const DeclContext *DC,
+        std::unordered_set<std::string> &SeenTypedefs
+    ) {
+        for (const Decl *D : DC->decls()) {
+            if (const auto *LS = dyn_cast<LinkageSpecDecl>(D)) {
+                walkTypedefs(J, LS, SeenTypedefs);
+            } else if (const auto *NS = dyn_cast<NamespaceDecl>(D)) {
+                if (!isSkippedNamespace(NS)) walkTypedefs(J, NS, SeenTypedefs);
+            } else if (const auto *TD = dyn_cast<TypedefNameDecl>(D)) {
+                if (TD->isImplicit()) continue;
+                if (IsCpp && SM.isInSystemHeader(TD->getLocation())) continue;
+                std::string BaseName = TD->getNameAsString();
+                if (BaseName.empty() || llvm::StringRef(BaseName).starts_with("__")) continue;
+                std::string Ns = IsCpp ? namespacePathOf(TD) : "";
+                std::string FullName = qualJoin(Ns, BaseName);
+                if (!SeenTypedefs.insert(FullName).second) continue;
+
+                QualType Canon = TD->getUnderlyingType().getCanonicalType();
+                if (const auto *RT = dyn_cast<RecordType>(Canon.getTypePtr())) {
+                    if (resolveTagName(RT->getDecl()) == FullName) continue;
+                }
+                if (const auto *ET = dyn_cast<EnumType>(Canon.getTypePtr())) {
+                    if (resolveTagName(ET->getDecl()) == FullName) continue;
+                }
+                J.object([&] {
+                    J.attribute("name", FullName);
+                    if (!Ns.empty()) J.attribute("namespace", Ns);
+                    J.attributeBegin("type");
+                    writeTypeBody(J, Canon, TD->getUnderlyingType().isConstQualified());
+                    J.attributeEnd();
+                });
+            }
+        }
+    }
+
+    void walkFunctions(
+        llvm::json::OStream &J,
+        const DeclContext *DC,
+        std::unordered_set<std::string> &SeenFns
+    ) {
+        for (const Decl *D : DC->decls()) {
+            if (const auto *LS = dyn_cast<LinkageSpecDecl>(D)) {
+                walkFunctions(J, LS, SeenFns);
+            } else if (const auto *NS = dyn_cast<NamespaceDecl>(D)) {
+                if (!isSkippedNamespace(NS)) walkFunctions(J, NS, SeenFns);
+            } else if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
+                if (FD->isImplicit() || FD->isDeleted()) continue;
+                if (FD->isOverloadedOperator() || FD->isDependentContext() || FD->getDescribedFunctionTemplate()) {
+                    continue;
+                }
+                if (IsCpp && SM.isInSystemHeader(FD->getLocation())) continue;
+                const FunctionDecl *Def = nullptr;
+                bool HasBody = FD->hasBody(Def);
+                const FunctionDecl *Use = Def ? Def : FD;
+                std::string BaseName = Use->getNameAsString();
+                if (BaseName.empty() || llvm::StringRef(BaseName).starts_with("__builtin_")) continue;
+                std::string Ns = IsCpp ? namespacePathOf(Use) : "";
+                std::string FullName = qualJoin(Ns, BaseName);
+                std::string Sym = linkSymbolOf(Use);
+                // In C++, preserve function overloads by keying on qualified name + mangled symbol!
+                std::string DedupeKey = IsCpp ? (FullName + "#" + Sym) : FullName;
+                if (!SeenFns.insert(DedupeKey).second) continue;
+
+                bool IsStatic = Use->getStorageClass() == SC_Static;
+                bool IsInline = Use->isInlined() || HasBody;
+                bool InSys = SM.isInSystemHeader(Use->getLocation());
+                if (IsStatic && !IsInline) continue;
+
+                J.object([&] {
+                    J.attribute("name", FullName);
+                    if (!Ns.empty()) J.attribute("namespace", Ns);
+                    if (IsCpp) {
+                        J.attribute("cpp_name", FullName);
+                        J.attribute("is_extern_c", Use->isExternC());
+                        J.attribute("is_nothrow", isNothrowFn(Use));
+                    }
+                    J.attribute("symbol", Sym);
+                    J.attribute("variadic", Use->isVariadic());
+                    J.attribute("is_inline", IsInline);
+                    J.attribute("is_static", IsStatic);
+                    J.attribute("has_body", HasBody);
+                    J.attribute("in_system_header", InSys);
+                    J.attributeBegin("ret");
+                    writeTypeBody(J, Use->getReturnType().getCanonicalType(), Use->getReturnType().isConstQualified());
+                    J.attributeEnd();
+                    J.attributeArray("params", [&] {
+                        unsigned PIdx = 0;
+                        for (const ParmVarDecl *PVD : Use->parameters()) {
+                            J.object([&] {
+                                std::string PName = PVD->getNameAsString();
+                                if (PName.empty()) PName = "arg" + std::to_string(PIdx);
+                                J.attribute("name", PName);
+                                J.attributeBegin("type");
+                                writeTypeBody(
+                                    J,
+                                    PVD->getType().getCanonicalType(),
+                                    PVD->getType().isConstQualified()
+                                );
+                                J.attributeEnd();
+                            });
+                            ++PIdx;
+                        }
+                    });
+                });
+            }
+        }
+    }
+
     void writeMacros(llvm::json::OStream &J) {
         for (const auto &Entry : PP.macros()) {
             const IdentifierInfo *II = Entry.first;
@@ -334,7 +777,8 @@ struct Extractor {
             if (Loc.isInvalid() || SM.isWrittenInBuiltinFile(Loc) || SM.isWrittenInCommandLineFile(Loc)) {
                 continue;
             }
-            if (MI->getNumTokens() == 0) continue; // skip include guards / empty flag defines
+            if (IsCpp && SM.isInSystemHeader(Loc)) continue;
+            if (MI->getNumTokens() == 0) continue;
 
             J.object([&] {
                 J.attribute("name", Name);
@@ -373,105 +817,16 @@ struct Extractor {
         J.object([&] {
             J.attribute("pointer_bits", static_cast<int64_t>(Ctx.getTypeSize(Ctx.VoidPtrTy)));
 
-            J.attributeArray("records", [&] {
-                for (const Decl *D : TU->decls()) {
-                    if (const auto *RD = dyn_cast<RecordDecl>(D)) {
-                        writeRecordDecl(J, RD);
-                    } else if (const auto *TD = dyn_cast<TypedefNameDecl>(D)) {
-                        QualType U = TD->getUnderlyingType();
-                        if (const auto *RT = U->getAs<RecordType>()) {
-                            writeRecordDecl(J, RT->getDecl());
-                        }
-                    }
-                }
-            });
-
-            J.attributeArray("enums", [&] {
-                for (const Decl *D : TU->decls()) {
-                    if (const auto *ED = dyn_cast<EnumDecl>(D)) {
-                        writeEnumDecl(J, ED);
-                    } else if (const auto *TD = dyn_cast<TypedefNameDecl>(D)) {
-                        QualType U = TD->getUnderlyingType();
-                        if (const auto *ETy = U->getAs<EnumType>()) {
-                            writeEnumDecl(J, ETy->getDecl());
-                        }
-                    }
-                }
-            });
-
+            J.attributeArray("records", [&] { walkRecords(J, TU); });
+            J.attributeArray("enums", [&] { walkEnums(J, TU); });
             J.attributeArray("typedefs", [&] {
                 std::unordered_set<std::string> SeenTypedefs;
-                for (const Decl *D : TU->decls()) {
-                    const auto *TD = dyn_cast<TypedefNameDecl>(D);
-                    if (!TD || TD->isImplicit()) continue;
-                    std::string Name = TD->getNameAsString();
-                    if (Name.empty() || llvm::StringRef(Name).starts_with("__") || !SeenTypedefs.insert(Name).second) {
-                        continue;
-                    }
-                    QualType Canon = TD->getUnderlyingType().getCanonicalType();
-                    // Skip redundant `typedef struct Foo Foo;` / `typedef enum Bar Bar;`
-                    if (const auto *RT = dyn_cast<RecordType>(Canon.getTypePtr())) {
-                        if (resolveTagName(RT->getDecl()) == Name) continue;
-                    }
-                    if (const auto *ET = dyn_cast<EnumType>(Canon.getTypePtr())) {
-                        if (resolveTagName(ET->getDecl()) == Name) continue;
-                    }
-                    J.object([&] {
-                        J.attribute("name", Name);
-                        J.attributeBegin("type");
-                        writeTypeBody(J, Canon, TD->getUnderlyingType().isConstQualified());
-                        J.attributeEnd();
-                    });
-                }
+                walkTypedefs(J, TU, SeenTypedefs);
             });
-
             J.attributeArray("functions", [&] {
                 std::unordered_set<std::string> SeenFns;
-                for (const Decl *D : TU->decls()) {
-                    const auto *FD = dyn_cast<FunctionDecl>(D);
-                    if (!FD || FD->isImplicit() || FD->isDeleted()) continue;
-                    const FunctionDecl *Def = nullptr;
-                    bool HasBody = FD->hasBody(Def);
-                    const FunctionDecl *Use = Def ? Def : FD;
-                    std::string Name = Use->getNameAsString();
-                    if (Name.empty() || llvm::StringRef(Name).starts_with("__builtin_") || !SeenFns.insert(Name).second) {
-                        continue;
-                    }
-                    bool IsStatic = Use->getStorageClass() == SC_Static;
-                    bool IsInline = Use->isInlined() || HasBody;
-                    bool InSys = SM.isInSystemHeader(Use->getLocation());
-                    // Skip private non-inline static helpers in system headers
-                    if (IsStatic && !IsInline) continue;
-
-                    J.object([&] {
-                        J.attribute("name", Name);
-                        J.attribute("symbol", linkSymbolOf(Use));
-                        J.attribute("variadic", Use->isVariadic());
-                        J.attribute("is_inline", IsInline);
-                        J.attribute("is_static", IsStatic);
-                        J.attribute("has_body", HasBody);
-                        J.attribute("in_system_header", InSys);
-                        J.attributeBegin("ret");
-                        writeTypeBody(J, Use->getReturnType().getCanonicalType(), Use->getReturnType().isConstQualified());
-                        J.attributeEnd();
-                        J.attributeArray("params", [&] {
-                            unsigned PIdx = 0;
-                            for (const ParmVarDecl *PVD : Use->parameters()) {
-                                J.object([&] {
-                                    std::string PName = PVD->getNameAsString();
-                                    if (PName.empty()) PName = "arg" + std::to_string(PIdx);
-                                    J.attribute("name", PName);
-                                    J.attributeBegin("type");
-                                    writeTypeBody(J, PVD->getType().getCanonicalType(), PVD->getType().isConstQualified());
-                                    J.attributeEnd();
-                                });
-                                ++PIdx;
-                            }
-                        });
-                    });
-                }
+                walkFunctions(J, TU, SeenFns);
             });
-
             J.attributeArray("macros", [&] { writeMacros(J); });
         });
     }
@@ -523,7 +878,7 @@ DarkClangResult dark_clang_import(
             OS << It->second << "\n";
         }
         if (Err.empty()) {
-            Err = "clang failed to parse C header";
+            Err = "clang failed to parse header";
         }
         return makeResult(false, Err);
     }

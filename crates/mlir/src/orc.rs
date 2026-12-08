@@ -10,13 +10,19 @@ use std::sync::Arc;
 
 use dark_lang_adt::map::ConcurrentSet;
 use llvm_sys::{
+    LLVMAttributeFunctionIndex, LLVMLinkage,
+    bit_reader::LLVMParseBitcodeInContext2,
     core::{
-        LLVMContextCreate, LLVMContextDispose, LLVMDisposeMessage, LLVMDisposeModule,
-        LLVMSetDataLayout, LLVMSetTarget,
+        LLVMContextCreate, LLVMContextDispose, LLVMCreateMemoryBufferWithMemoryRangeCopy,
+        LLVMDisposeMemoryBuffer, LLVMDisposeMessage, LLVMDisposeModule, LLVMGetFirstFunction,
+        LLVMGetNamedFunction, LLVMGetNextFunction, LLVMGetValueName2, LLVMIsDeclaration,
+        LLVMRemoveStringAttributeAtIndex, LLVMSetDataLayout, LLVMSetLinkage, LLVMSetTarget,
     },
     error::{LLVMDisposeErrorMessage, LLVMErrorRef, LLVMGetErrorMessage},
+    linker::LLVMLinkModules2,
     orc2::{
         LLVMJITEvaluatedSymbol, LLVMJITSymbolFlags, LLVMOrcAbsoluteSymbols, LLVMOrcCSymbolMapPair,
+        LLVMOrcCreateDynamicLibrarySearchGeneratorForPath,
         LLVMOrcCreateDynamicLibrarySearchGeneratorForProcess,
         LLVMOrcCreateNewThreadSafeContextFromLLVMContext, LLVMOrcCreateNewThreadSafeModule,
         LLVMOrcCreateStaticLibrarySearchGeneratorForPath, LLVMOrcDefinitionGeneratorRef,
@@ -965,6 +971,106 @@ pub struct OrcJit {
     sinks: std::sync::Mutex<Vec<Arc<Sink>>>,
     /// What runs on a module before it is added: it adds what the module imports (see [`crate::dilm::Imports`]).
     link_hook: std::sync::Mutex<Option<LinkHook>>,
+    /// LLVM bitcode (`.bc`) helper modules registered via [`OrcJit::add_bitcode`], merged into
+    /// optimized JIT modules before `LLVMRunPasses` for cross-language inlining.
+    bitcode_paths: std::sync::Mutex<Vec<String>>,
+}
+
+/// Parses each `.bc` file in `bc_paths` and links it into `dest` via `LLVMLinkModules2` (only when
+/// `dest` declares at least one symbol defined by that bitcode module), enabling Swift-style
+/// cross-language LLVM inlining of C/C++ helpers directly into Dark functions before `LLVMRunPasses`.
+pub(crate) unsafe fn link_bitcode_into_module(
+    context: LLVMContextRef,
+    dest: LLVMModuleRef,
+    triple: *const c_char,
+    layout: *const c_char,
+    bc_paths: &[String],
+    internalize: bool,
+) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for path in bc_paths {
+        if !seen.insert(path.as_str()) {
+            continue;
+        }
+        let bytes = std::fs::read(path)
+            .map_err(|e| format!("failed to read LLVM bitcode `{path}`: {e}"))?;
+        let name = CString::new(path.as_str()).unwrap_or_default();
+        // SAFETY: `bytes` is valid for the duration of `LLVMCreateMemoryBufferWithMemoryRangeCopy`,
+        // which copies into an LLVM-owned buffer; `LLVMParseBitcodeInContext2` takes ownership of `bc_mod`.
+        unsafe {
+            let mem = LLVMCreateMemoryBufferWithMemoryRangeCopy(
+                bytes.as_ptr() as *const c_char,
+                bytes.len(),
+                name.as_ptr(),
+            );
+            let mut bc_mod: LLVMModuleRef = std::ptr::null_mut();
+            let failed = LLVMParseBitcodeInContext2(context, mem, &mut bc_mod);
+            LLVMDisposeMemoryBuffer(mem);
+            if failed != 0 || bc_mod.is_null() {
+                return Err(format!("failed to parse LLVM bitcode `{path}`"));
+            }
+
+            // Only link this bitcode module if `dest` actually references at least one defined function in it.
+            let mut referenced = false;
+            let mut to_internalize: Vec<CString> = Vec::new();
+            let mut f = LLVMGetFirstFunction(bc_mod);
+            while !f.is_null() {
+                if LLVMIsDeclaration(f) == 0 {
+                    // Strip Clang's pinned `target-cpu` / `target-features` so merged C/C++ functions
+                    // inherit Dark's `TargetMachine` and LLVM's inliner can inline them into Dark callers!
+                    LLVMRemoveStringAttributeAtIndex(
+                        f,
+                        LLVMAttributeFunctionIndex,
+                        c"target-cpu".as_ptr(),
+                        "target-cpu".len() as u32,
+                    );
+                    LLVMRemoveStringAttributeAtIndex(
+                        f,
+                        LLVMAttributeFunctionIndex,
+                        c"target-features".as_ptr(),
+                        "target-features".len() as u32,
+                    );
+                    let mut len: usize = 0;
+                    let ptr = LLVMGetValueName2(f, &mut len);
+                    if !ptr.is_null() && len > 0 {
+                        let sym_bytes = std::slice::from_raw_parts(ptr as *const u8, len);
+                        if let Ok(sym_c) = CString::new(sym_bytes) {
+                            let in_dest = LLVMGetNamedFunction(dest, sym_c.as_ptr());
+                            if !in_dest.is_null() && LLVMIsDeclaration(in_dest) != 0 {
+                                referenced = true;
+                            }
+                            if internalize
+                                && (sym_bytes.starts_with(b"__dark_cpp_")
+                                    || sym_bytes.starts_with(b"__dark_c_inline_"))
+                            {
+                                to_internalize.push(sym_c);
+                            }
+                        }
+                    }
+                }
+                f = LLVMGetNextFunction(f);
+            }
+            if !referenced {
+                LLVMDisposeModule(bc_mod);
+                continue;
+            }
+            LLVMSetTarget(bc_mod, triple);
+            LLVMSetDataLayout(bc_mod, layout);
+            // `LLVMLinkModules2` destroys `bc_mod` regardless of return status.
+            // Functions must stay external during `LLVMLinkModules2` so `dest`'s declarations bind to them!
+            if LLVMLinkModules2(dest, bc_mod) != 0 {
+                return Err(format!("LLVMLinkModules2 failed while merging `{path}`"));
+            }
+            // Now internalize merged trampolines on `dest` so LLVM's inliner + DCE eliminate them cleanly.
+            for sym_c in &to_internalize {
+                let linked = LLVMGetNamedFunction(dest, sym_c.as_ptr());
+                if !linked.is_null() && LLVMIsDeclaration(linked) == 0 {
+                    LLVMSetLinkage(linked, LLVMLinkage::LLVMInternalLinkage);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Called with the JIT and a module about to be added; the items it adds go through [`OrcJit::add_module_unlinked`].
@@ -1117,6 +1223,7 @@ impl OrcJit {
                 debug_file: Default::default(),
                 sinks: Default::default(),
                 link_hook: Default::default(),
+                bitcode_paths: Default::default(),
             })
         }
     }
@@ -1148,6 +1255,28 @@ impl OrcJit {
             keep_frame_pointers(context, ir);
             LLVMSetTarget(ir, self.triple.as_ptr());
             LLVMSetDataLayout(ir, self.layout.as_ptr());
+
+            if level > 0 {
+                let bc_paths = self
+                    .bitcode_paths
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if !bc_paths.is_empty() {
+                    if let Err(e) = link_bitcode_into_module(
+                        context,
+                        ir,
+                        self.triple.as_ptr(),
+                        self.layout.as_ptr(),
+                        &bc_paths,
+                        true,
+                    ) {
+                        LLVMDisposeModule(ir);
+                        LLVMContextDispose(context);
+                        return Err(e);
+                    }
+                }
+            }
 
             self.pipelines.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if level == 0 {
@@ -1249,6 +1378,7 @@ impl OrcJit {
             keep_frame_pointers(context, ir);
             LLVMSetTarget(ir, self.triple.as_ptr());
             LLVMSetDataLayout(ir, self.layout.as_ptr());
+
             let shared = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(context);
             let tsm = LLVMOrcCreateNewThreadSafeModule(ir, shared);
             LLVMOrcDisposeThreadSafeContext(shared);
@@ -1292,6 +1422,28 @@ impl OrcJit {
             keep_frame_pointers(context, ir);
             LLVMSetTarget(ir, self.triple.as_ptr());
             LLVMSetDataLayout(ir, self.layout.as_ptr());
+
+            if level > 0 {
+                let bc_paths = self
+                    .bitcode_paths
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if !bc_paths.is_empty() {
+                    if let Err(e) = link_bitcode_into_module(
+                        context,
+                        ir,
+                        self.triple.as_ptr(),
+                        self.layout.as_ptr(),
+                        &bc_paths,
+                        true,
+                    ) {
+                        LLVMDisposeModule(ir);
+                        LLVMContextDispose(context);
+                        return Err(e);
+                    }
+                }
+            }
             let dispose = |ir: LLVMModuleRef| {
                 LLVMDisposeModule(ir);
                 LLVMContextDispose(context);
@@ -1384,6 +1536,28 @@ impl OrcJit {
             keep_frame_pointers(context, ir);
             LLVMSetTarget(ir, self.triple.as_ptr());
             LLVMSetDataLayout(ir, self.layout.as_ptr());
+
+            if level > 0 {
+                let bc_paths = self
+                    .bitcode_paths
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if !bc_paths.is_empty() {
+                    if let Err(e) = link_bitcode_into_module(
+                        context,
+                        ir,
+                        self.triple.as_ptr(),
+                        self.layout.as_ptr(),
+                        &bc_paths,
+                        true,
+                    ) {
+                        LLVMDisposeModule(ir);
+                        LLVMContextDispose(context);
+                        return Err(e);
+                    }
+                }
+            }
             let print = |ir: LLVMModuleRef| {
                 let text = llvm_sys::core::LLVMPrintModuleToString(ir);
                 let out = CStr::from_ptr(text).to_string_lossy().into_owned();
@@ -1623,6 +1797,98 @@ impl OrcJit {
         Ok(())
     }
 
+    /// Loads an LLVM bitcode (`.bc`) file into this JIT (and any companion `.libs` dynamic libraries
+    /// listed beside it), and remembers the `.bc` path so subsequently compiled modules can inline from it.
+    pub fn add_bitcode(&self, path: &str) -> Result<(), String> {
+        let key = format!("\0bitcode:{path}");
+        if !self.published.insert(key.clone()) {
+            return Ok(());
+        }
+        // Load any sidecar dynamic libraries referenced by the bitcode (e.g. a user's `libdemo_cpp.dylib`).
+        let sidecar = format!("{path}.libs");
+        if let Ok(contents) = std::fs::read_to_string(&sidecar) {
+            for line in contents.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                let dylib_key = format!("\0dylib:{line}");
+                if !self.published.insert(dylib_key) {
+                    continue;
+                }
+                let resolved = if std::path::Path::new(line).exists() {
+                    line.to_owned()
+                } else if cfg!(target_os = "macos") {
+                    if line == "c++" {
+                        "/usr/lib/libc++.1.dylib".to_owned()
+                    } else if line == "c" {
+                        "/usr/lib/libSystem.B.dylib".to_owned()
+                    } else {
+                        format!("lib{line}.dylib")
+                    }
+                } else if line == "stdc++" {
+                    "libstdc++.so.6".to_owned()
+                } else {
+                    format!("lib{line}.so")
+                };
+                if let Ok(cpath) = CString::new(resolved) {
+                    unsafe {
+                        let mut generator: LLVMOrcDefinitionGeneratorRef = std::ptr::null_mut();
+                        let err = LLVMOrcCreateDynamicLibrarySearchGeneratorForPath(
+                            &mut generator,
+                            cpath.as_ptr(),
+                            LLVMOrcLLJITGetGlobalPrefix(self.jit),
+                            None,
+                            std::ptr::null_mut(),
+                        );
+                        if err.is_null() {
+                            LLVMOrcJITDylibAddGenerator(LLVMOrcLLJITGetMainJITDylib(self.jit), generator);
+                        } else {
+                            let _ = message(err);
+                        }
+                    }
+                }
+            }
+        }
+        let bytes = std::fs::read(path).map_err(|e| {
+            self.published.remove(&key);
+            format!("failed to read LLVM bitcode `{path}`: {e}")
+        })?;
+        let cname = CString::new(path).unwrap_or_default();
+        unsafe {
+            let context = LLVMContextCreate();
+            self.watch(context);
+            let mem = LLVMCreateMemoryBufferWithMemoryRangeCopy(
+                bytes.as_ptr() as *const c_char,
+                bytes.len(),
+                cname.as_ptr(),
+            );
+            let mut ir: LLVMModuleRef = std::ptr::null_mut();
+            let failed = LLVMParseBitcodeInContext2(context, mem, &mut ir);
+            LLVMDisposeMemoryBuffer(mem);
+            if failed != 0 || ir.is_null() {
+                LLVMContextDispose(context);
+                self.published.remove(&key);
+                return Err(format!("failed to parse LLVM bitcode `{path}`"));
+            }
+            LLVMSetTarget(ir, self.triple.as_ptr());
+            LLVMSetDataLayout(ir, self.layout.as_ptr());
+            let shared = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(context);
+            let tsm = LLVMOrcCreateNewThreadSafeModule(ir, shared);
+            LLVMOrcDisposeThreadSafeContext(shared);
+            let error = LLVMOrcLLJITAddLLVMIRModule(
+                self.jit,
+                LLVMOrcLLJITGetMainJITDylib(self.jit),
+                tsm,
+            );
+            if !error.is_null() {
+                self.published.remove(&key);
+                return Err(format!("{path}: {}", message(error)));
+            }
+        }
+        self.bitcode_paths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(path.to_owned());
+        Ok(())
+    }
+
     /// The address of a function (compiling it now if it has not been), or why not.
     pub fn lookup(&self, name: &str) -> Result<usize, String> {
         let name = CString::new(name).map_err(|_| "a name with a NUL".to_owned())?;
@@ -1674,7 +1940,11 @@ pub struct ArchiveLoader {
 
 impl dark_lang_dil::vm::library::ObjectLoader for ArchiveLoader {
     fn load(&self, path: &str, symbol: &str) -> Result<usize, String> {
-        self.jit.add_archive(path)?;
+        if path.ends_with(".bc") {
+            self.jit.add_bitcode(path)?;
+        } else {
+            self.jit.add_archive(path)?;
+        }
         let address = self
             .jit
             .lookup(symbol)

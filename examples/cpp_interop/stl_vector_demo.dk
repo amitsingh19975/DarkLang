@@ -1,0 +1,47 @@
+//! Real C++20 STL (`<vector>`, `<string>`) & custom C++ class example using `use @cpp(...)`.
+//!
+//! Zero hand-written FFI bindings: Dark instantiates `std::vector<int>` and `std::string`
+//! through Clang's C++ AST, compiles cached `extern "C"` trampolines with `clang++`, and runs
+//! directly on Dark's native LLVM JIT!
+//!
+//! Run:
+//!   cargo run --bin dark -- examples/cpp_interop/stl_vector_demo.dk --run main
+
+use core.base
+
+c :: use @c("stdio.h")
+stl :: use @cpp(
+    "<vector>",
+    "<string>",
+    instantiate = [
+        "IntVec = std::vector<int>",
+        "CppString = std::string",
+    ],
+)
+
+main :: fn() -> i64 {
+    return unsafe {
+        c.puts(c.cstr("[dark + C++20 STL] Using std::vector<int> and std::string directly from Dark...\0"))
+
+        // 1. Real C++ `std::vector<int>`
+        v := stl.IntVec.new()
+        defer v.delete()
+
+        v.push_back(10)
+        v.push_back(20)
+        v.push_back(30)
+        v.at(1).* = 25 // mutate via `int& std::vector<int>::at(size_t)` -> `Ptr(i32)`
+
+        vec_sum := (v.at(0).* + v.at(1).* + v.at(2).*).to(i64) // 10 + 25 + 30 = 65
+
+        // 2. Real C++ `std::string` constructed directly from a Dark `str`'s `(ptr, len)` — no NUL needed!
+        msg := "Hello from C++20 std::string!"
+        s := stl.CppString.new(msg.asBytes().asPtr().cast(i8), msg.len().to(u64))
+        defer s.delete()
+        c.puts(s.c_str())
+        str_len := s.size().to(i64) // 29
+
+        // 65 + 29 = 94
+        vec_sum + str_len
+    }
+}

@@ -5,6 +5,7 @@
 //! declarations, and preprocessor macros, then emits idiomatic Dark bindings (plus an optional
 //! cached shared library for `static inline` C helper functions).
 
+pub mod cpp_emit;
 pub mod emit;
 
 use std::ffi::{CStr, CString};
@@ -40,28 +41,38 @@ pub enum ClangLang {
     Cpp,
 }
 
-/// Specification for a `use @c(...)` import directive.
+/// Specification for a `use @c(...)` / `use @cpp(...)` import directive.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CImportSpec {
     pub lang: ClangLang,
-    /// Header names to `#include` (e.g. `"stdlib.h"`, `"my_lib.h"`).
+    /// Header names to `#include` (e.g. `"stdlib.h"`, `"my_lib.h"`, `"<vector>"`).
     pub headers: Vec<String>,
-    /// Optional raw C header snippet pasted directly into the virtual translation unit.
+    /// Optional raw C/C++ header snippet pasted directly into the virtual translation unit.
     pub inline_header: Option<String>,
     /// Additional `-I` include search directories.
     pub include_dirs: Vec<String>,
     /// Additional `-D` preprocessor defines.
     pub defines: Vec<String>,
-    /// Native library name or path for `@library(...)` (defaults to `"c"`).
+    /// Native library name or path for `@library(...)` (defaults to `"c"` for C, `"c++"` / `"stdc++"` for C++).
     pub library: Option<String>,
-    /// When `true`, imported C functions are emitted without `@unsafe` (default `false`: all C functions are `@unsafe`).
+    /// When `true`, imported C/C++ functions and methods are emitted without `@unsafe` (default `false`: `@unsafe`).
     pub safe_all: bool,
-    /// Specific function names (original C name or stripped Dark name) audited as safe (emitted without `@unsafe`).
+    /// Specific function/method names (original name or stripped Dark name) audited as safe.
     pub safe_fns: Vec<String>,
-    /// Identifier prefixes stripped from imported C names (e.g. `["geom_", "GEOM_"]`); C ABI link symbols stay intact.
+    /// Identifier prefixes stripped from imported names (e.g. `["geom_", "GEOM_"]`); ABI link symbols stay intact.
     pub strip_prefixes: Vec<String>,
-    /// When `true`, C pointers `T*` / `void*` map to nullable `Option(Ptr(T))` / `Option(Ptr(u8))` via the null-pointer niche.
+    /// When `true`, pointers `T*` / `void*` map to nullable `Option(Ptr(T))` / `Option(Ptr(u8))` via the null-pointer niche.
     pub nullable_ptrs: bool,
+    /// C++ namespaces whose members are promoted to top-level Dark names (e.g. `["math", "geom"]`).
+    pub namespaces: Vec<String>,
+    /// C++ template instantiations to emit into the virtual TU (e.g. `["IntVec = std::vector<int>", "Box<int>"]`).
+    pub instantiations: Vec<String>,
+    /// Optional C/C++ language standard override (e.g. `"c++20"`, `"c++17"`, `"c11"`).
+    pub std: Option<String>,
+    /// When `true` (`exceptions = true`), non-`noexcept` C++ functions/methods/ctors catch `std::exception`
+    /// and return Dark `Result(T, str)` while `noexcept` functions still return `T` directly.
+    /// When `false` (default), non-`noexcept` trampolines catch and abort with `e.what()` instead of UB-unwinding.
+    pub catch_exceptions: bool,
 }
 
 impl Default for CImportSpec {
@@ -77,6 +88,10 @@ impl Default for CImportSpec {
             safe_fns: Vec::new(),
             strip_prefixes: Vec::new(),
             nullable_ptrs: false,
+            namespaces: Vec::new(),
+            instantiations: Vec::new(),
+            std: None,
+            catch_exceptions: false,
         }
     }
 }
@@ -109,6 +124,13 @@ pub enum CType {
     Ptr {
         #[serde(default)]
         is_const: bool,
+        pointee: Box<CType>,
+    },
+    Ref {
+        #[serde(default)]
+        is_const: bool,
+        #[serde(default)]
+        is_rvalue: bool,
         pointee: Box<CType>,
     },
     OpaquePtr {
@@ -146,14 +168,64 @@ fn default_true() -> bool {
 #[derive(Clone, Debug, Deserialize)]
 pub struct CRecord {
     pub name: String,
+    #[serde(default)]
+    pub namespace: String,
+    #[serde(default)]
+    pub cpp_name: String,
     pub is_union: bool,
     #[serde(default = "default_true")]
     pub has_tag: bool,
     pub is_complete: bool,
     pub is_packed: bool,
+    #[serde(default)]
+    pub is_cpp_class: bool,
+    #[serde(default = "default_true")]
+    pub is_trivially_copyable: bool,
+    #[serde(default = "default_true")]
+    pub is_standard_layout: bool,
+    #[serde(default)]
+    pub is_polymorphic: bool,
+    #[serde(default = "default_true")]
+    pub has_public_fields_only: bool,
+    #[serde(default)]
+    pub has_destructor: bool,
+    #[serde(default)]
+    pub is_abstract: bool,
     pub size: u64,
     pub align: u64,
     pub fields: Vec<CField>,
+    #[serde(default)]
+    pub constructors: Vec<CCppCtor>,
+    #[serde(default)]
+    pub methods: Vec<CCppMethod>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct CCppCtor {
+    #[serde(default)]
+    pub variadic: bool,
+    #[serde(default)]
+    pub is_nothrow: bool,
+    pub params: Vec<CParam>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct CCppMethod {
+    pub name: String,
+    #[serde(default)]
+    pub symbol: String,
+    #[serde(default)]
+    pub is_static: bool,
+    #[serde(default)]
+    pub is_const: bool,
+    #[serde(default)]
+    pub is_virtual: bool,
+    #[serde(default)]
+    pub is_nothrow: bool,
+    #[serde(default)]
+    pub variadic: bool,
+    pub ret: CType,
+    pub params: Vec<CParam>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -170,6 +242,12 @@ pub struct CField {
 #[derive(Clone, Debug, Deserialize)]
 pub struct CEnum {
     pub name: String,
+    #[serde(default)]
+    pub namespace: String,
+    #[serde(default)]
+    pub cpp_name: String,
+    #[serde(default)]
+    pub is_scoped: bool,
     pub bits: u32,
     pub signed: bool,
     pub values: Vec<CEnumValue>,
@@ -184,6 +262,8 @@ pub struct CEnumValue {
 #[derive(Clone, Debug, Deserialize)]
 pub struct CTypedef {
     pub name: String,
+    #[serde(default)]
+    pub namespace: String,
     #[serde(rename = "type")]
     pub ty: CType,
 }
@@ -191,11 +271,19 @@ pub struct CTypedef {
 #[derive(Clone, Debug, Deserialize)]
 pub struct CFunction {
     pub name: String,
+    #[serde(default)]
+    pub namespace: String,
+    #[serde(default)]
+    pub cpp_name: String,
     pub symbol: String,
     pub variadic: bool,
     pub is_inline: bool,
     pub is_static: bool,
     pub has_body: bool,
+    #[serde(default)]
+    pub is_extern_c: bool,
+    #[serde(default)]
+    pub is_nothrow: bool,
     #[serde(default)]
     pub in_system_header: bool,
     pub ret: CType,
@@ -284,6 +372,44 @@ pub fn build_virtual_tu(spec: &CImportSpec) -> String {
         tu.push_str(inline);
         tu.push('\n');
     }
+    if spec.lang == ClangLang::Cpp && !spec.instantiations.is_empty() {
+        tu.push_str("\n/* Dark explicit C++ template instantiations */\n");
+        for (idx, inst) in spec.instantiations.iter().enumerate() {
+            let trimmed = inst.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some((lhs, rhs)) = trimmed.split_once('=') {
+                let alias = lhs.trim();
+                let ty = rhs.trim();
+                if !alias.is_empty() && !ty.is_empty() {
+                    tu.push_str("using ");
+                    tu.push_str(alias);
+                    tu.push_str(" = ");
+                    tu.push_str(ty);
+                    tu.push_str(";\n");
+                    // Force complete template instantiation so Clang computes ASTRecordLayout & methods.
+                    tu.push_str("inline constexpr unsigned long __dark_sizeof_");
+                    tu.push_str(alias);
+                    tu.push_str(" = sizeof(");
+                    tu.push_str(alias);
+                    tu.push_str(");\n");
+                }
+            } else {
+                let alias = format!("__dark_inst_{idx}");
+                tu.push_str("using ");
+                tu.push_str(&alias);
+                tu.push_str(" = ");
+                tu.push_str(trimmed);
+                tu.push_str(";\n");
+                tu.push_str("inline constexpr unsigned long __dark_sizeof_");
+                tu.push_str(&alias);
+                tu.push_str(" = sizeof(");
+                tu.push_str(&alias);
+                tu.push_str(");\n");
+            }
+        }
+    }
     tu
 }
 
@@ -294,7 +420,8 @@ pub fn build_clang_args(spec: &CImportSpec) -> Vec<String> {
         ClangLang::C => {
             args.push("-x".to_owned());
             args.push("c".to_owned());
-            args.push("-std=c11".to_owned());
+            let std = spec.std.as_deref().unwrap_or("c11");
+            args.push(format!("-std={std}"));
         }
         ClangLang::ObjC => {
             args.push("-x".to_owned());
@@ -303,7 +430,18 @@ pub fn build_clang_args(spec: &CImportSpec) -> Vec<String> {
         ClangLang::Cpp => {
             args.push("-x".to_owned());
             args.push("c++".to_owned());
-            args.push("-std=c++20".to_owned());
+            let std = spec.std.as_deref().unwrap_or("c++20");
+            args.push(format!("-std={std}"));
+        }
+    }
+    if spec.lang == ClangLang::Cpp
+        && let Some(sysroot) = detect_sysroot()
+    {
+        let cxx_inc = Path::new(sysroot).join("usr/include/c++/v1");
+        if cxx_inc.exists() {
+            args.push("-nostdinc++".to_owned());
+            args.push("-isystem".to_owned());
+            args.push(cxx_inc.to_string_lossy().into_owned());
         }
     }
     let resource_dir = env!("DARK_CLANG_RESOURCE_DIR");
@@ -369,7 +507,50 @@ pub fn extract_c_unit(spec: &CImportSpec) -> Result<CUnit, String> {
     serde_json::from_str::<CUnit>(&text).map_err(|e| format!("failed to decode clang AST JSON: {e}"))
 }
 
-/// Imports a C header specification via Clang and emits a ready-to-compile Dark module source string.
+/// Compiles `code` directly to an LLVM bitcode (`.bc`) file (`-emit-llvm -c -O2`) ready for
+/// `LLVMLinkModules2` cross-language inlining in AOT/JIT and ORC VM loading.
+pub fn emit_bitcode_in_process(
+    spec: &CImportSpec,
+    filename: &str,
+    code: &str,
+    out_bc_path: &Path,
+) -> Result<(), String> {
+    let compiler = match spec.lang {
+        ClangLang::Cpp => env!("DARK_CLANGXX_BIN"),
+        ClangLang::C | ClangLang::ObjC => env!("DARK_CLANG_BIN"),
+    };
+    let tmp_src = out_bc_path.with_extension(if spec.lang == ClangLang::Cpp { "cpp" } else { "c" });
+    std::fs::write(&tmp_src, code)
+        .map_err(|e| format!("failed to write temporary bitcode source `{}`: {e}", tmp_src.display()))?;
+
+    let mut cmd = Command::new(compiler);
+    cmd.arg("-emit-llvm").arg("-c").arg("-O2").arg("-fPIC");
+    let clang_args = build_clang_args(spec);
+    let mut i = 0;
+    while i < clang_args.len() {
+        if clang_args[i] == "-x" {
+            i += 2;
+            continue;
+        }
+        cmd.arg(&clang_args[i]);
+        i += 1;
+    }
+    let _ = filename;
+    cmd.arg(&tmp_src).arg("-o").arg(out_bc_path);
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to run `{compiler}` to emit LLVM bitcode: {e}"))?;
+    let _ = std::fs::remove_file(&tmp_src);
+    if !output.status.success() {
+        let _ = std::fs::remove_file(out_bc_path);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("`{compiler}` failed to emit LLVM bitcode:\n{stderr}"));
+    }
+    Ok(())
+}
+
+/// Imports a C/C++ header specification via Clang and emits a ready-to-compile Dark module source string.
 pub fn import_c_to_dark(spec: &CImportSpec) -> Result<String, String> {
     let unit = extract_c_unit(spec)?;
     emit::emit_dark_module(spec, &unit)
@@ -470,5 +651,51 @@ mod tests {
         let dark = emit::emit_dark_module(&spec, &unit).expect("emit dark for stdlib+math");
         assert!(dark.contains("abs :: fn("), "{dark}");
         assert!(dark.contains("sqrt :: fn("), "{dark}");
+    }
+
+    #[test]
+    fn extracts_cpp_classes_namespaces_overloads_and_templates() {
+        let header = r#"
+            namespace math {
+                enum class Sign : int { Neg = -1, Pos = 1 };
+                int add(int a, int b);
+                double add(double a, double b);
+
+                class Acc {
+                    int total_;
+                public:
+                    explicit Acc(int init) : total_(init) {}
+                    void add(int v) { total_ += v; }
+                    int get() const { return total_; }
+                };
+            }
+
+            template <typename T>
+            struct Holder {
+                T item;
+                T read() const { return item; }
+            };
+        "#;
+        let spec = CImportSpec {
+            lang: ClangLang::Cpp,
+            inline_header: Some(header.to_owned()),
+            namespaces: vec!["math".to_owned()],
+            instantiations: vec!["IntHolder = Holder<int>".to_owned()],
+            safe_fns: vec!["add".to_owned()],
+            ..Default::default()
+        };
+        let unit = extract_c_unit(&spec).expect("extract C++ unit");
+        assert_eq!(unit.functions.iter().filter(|f| f.name == "math::add").count(), 2);
+        assert!(unit.records.iter().any(|r| r.name == "math::Acc" && !r.has_public_fields_only));
+        assert!(unit.records.iter().any(|r| r.name == "IntHolder" && r.has_public_fields_only));
+
+        let dark = emit::emit_dark_module(&spec, &unit).expect("emit C++ dark");
+        assert!(dark.contains("Sign_Pos :: 1i32"), "{dark}");
+        assert!(dark.contains("extend Acc {"), "{dark}");
+        assert!(dark.contains("new :: fn("), "{dark}");
+        assert!(dark.contains("delete :: fn(inout self)"), "{dark}");
+        assert!(dark.contains("IntHolder :: struct {"), "{dark}");
+        assert!(dark.contains("add :: fn(a: i32, b: i32) -> i32"), "{dark}");
+        assert!(dark.contains("add :: fn(a: f64, b: f64) -> f64"), "{dark}");
     }
 }

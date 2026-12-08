@@ -22,6 +22,7 @@
 //! program (`E191`) and the VM runs it. A struct by value is not in a boxed entry, a callback or an exported function.
 
 use std::ffi::c_void;
+use std::path::Path;
 use std::sync::Arc;
 
 use dark_lang_adt::map::ConcurrentMap;
@@ -157,5 +158,70 @@ pub trait ObjectLoader: Send + Sync {
 
 /// Whether a `lib` names a file for an [`ObjectLoader`], not for `dlopen`.
 pub fn is_object(lib: &str) -> bool {
-    lib.ends_with(".a") || lib.ends_with(".o") || lib.ends_with(".obj") || lib.ends_with(".lib")
+    lib.ends_with(".a")
+        || lib.ends_with(".o")
+        || lib.ends_with(".obj")
+        || lib.ends_with(".lib")
+        || lib.ends_with(".bc")
+}
+
+/// Bare-VM fallback for LLVM bitcode (`.bc`) libraries when no ORC [`ObjectLoader`] is attached:
+/// compiles `<bc_path>` into a cached companion `.dylib`/`.so` once on demand so lightweight VMs
+/// without `dark-lang-mlir` can still execute bitcode-backed C/C++ helpers.
+pub fn bitcode_fallback_dylib(bc_path: &str) -> Result<String, String> {
+    let ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    let dylib_path = format!("{bc_path}.{ext}");
+    if Path::new(&dylib_path).exists() {
+        return Ok(dylib_path);
+    }
+    let compiler = std::env::var("DARK_CLANGXX_BIN")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            for cand in ["/opt/homebrew/opt/llvm/bin/clang++", "/usr/bin/clang++"] {
+                if Path::new(cand).exists() {
+                    return Some(cand.to_owned());
+                }
+            }
+            None
+        })
+        .unwrap_or_else(|| "clang++".to_owned());
+
+    let mut cmd = std::process::Command::new(&compiler);
+    cmd.arg("-shared").arg("-O2").arg("-fPIC");
+    if cfg!(target_os = "macos") {
+        cmd.arg("-undefined").arg("dynamic_lookup");
+        if let Ok(out) = std::process::Command::new("xcrun").arg("--show-sdk-path").output()
+            && out.status.success()
+        {
+            let sdk = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if !sdk.is_empty() && Path::new(&sdk).exists() {
+                cmd.arg("-isysroot").arg(sdk);
+            }
+        }
+    }
+    cmd.arg(bc_path);
+    let sidecar = format!("{bc_path}.libs");
+    if let Ok(contents) = std::fs::read_to_string(&sidecar) {
+        for line in contents.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let p = Path::new(line);
+            if p.exists() {
+                cmd.arg(p);
+                if let Some(parent) = p.parent() {
+                    cmd.arg(format!("-Wl,-rpath,{}", parent.display()));
+                }
+            } else if line != "c" && line != "c++" && line != "stdc++" {
+                cmd.arg(format!("-l{line}"));
+            }
+        }
+    }
+    cmd.arg("-o").arg(&dylib_path);
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to run `{compiler}` to link bitcode `{bc_path}`: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("`{compiler}` failed to link bitcode `{bc_path}`:\n{stderr}"));
+    }
+    Ok(dylib_path)
 }

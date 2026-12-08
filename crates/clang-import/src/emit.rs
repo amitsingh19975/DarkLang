@@ -7,11 +7,10 @@ use std::collections::hash_map::DefaultHasher;
 use std::fmt::Write;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::process::Command;
 
 use crate::{
     CEnum, CFunction, CImportSpec, CMacro, CMacroToken, CRecord, CType, CUnit,
-    build_clang_args, build_virtual_tu,
+    build_virtual_tu, emit_bitcode_in_process,
 };
 
 fn is_dark_keyword(s: &str) -> bool {
@@ -80,7 +79,7 @@ fn is_dark_keyword(s: &str) -> bool {
     )
 }
 
-fn is_valid_ident(s: &str) -> bool {
+pub(crate) fn is_valid_ident(s: &str) -> bool {
     let mut chars = s.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -89,7 +88,7 @@ fn is_valid_ident(s: &str) -> bool {
         && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
-fn sanitize_ident(name: &str) -> String {
+pub(crate) fn sanitize_ident(name: &str) -> String {
     if is_dark_keyword(name) {
         format!("{name}_")
     } else {
@@ -97,7 +96,7 @@ fn sanitize_ident(name: &str) -> String {
     }
 }
 
-fn strip_and_sanitize(name: &str, prefixes: &[String]) -> String {
+pub(crate) fn strip_and_sanitize(name: &str, prefixes: &[String]) -> String {
     for p in prefixes {
         if !p.is_empty()
             && let Some(rest) = name.strip_prefix(p.as_str())
@@ -110,7 +109,7 @@ fn strip_and_sanitize(name: &str, prefixes: &[String]) -> String {
     sanitize_ident(name)
 }
 
-fn int_type_name(bits: u32, signed: bool) -> Option<&'static str> {
+pub(crate) fn int_type_name(bits: u32, signed: bool) -> Option<&'static str> {
     match (signed, bits) {
         (true, 8) => Some("i8"),
         (false, 8) => Some("u8"),
@@ -126,7 +125,7 @@ fn int_type_name(bits: u32, signed: bool) -> Option<&'static str> {
     }
 }
 
-fn float_type_name(bits: u32) -> Option<&'static str> {
+pub(crate) fn float_type_name(bits: u32) -> Option<&'static str> {
     match bits {
         16 => Some("f16"),
         32 => Some("f32"),
@@ -170,7 +169,7 @@ fn format_dark_type(
         CType::Int { bits, signed, .. } => int_type_name(*bits, *signed).map(str::to_owned),
         CType::Float { bits } => float_type_name(*bits).map(str::to_owned),
         CType::OpaquePtr { .. } => Some(wrap_ptr("u8".to_owned())),
-        CType::Ptr { pointee, .. } => match pointee.as_ref() {
+        CType::Ptr { pointee, .. } | CType::Ref { pointee, .. } => match pointee.as_ref() {
             CType::Void => Some(wrap_ptr("u8".to_owned())),
             CType::Record { name, .. } => {
                 if let Some(dname) = record_names.get(name) {
@@ -358,40 +357,22 @@ fn compile_inline_wrappers(
     spec.defines.hash(&mut hasher);
     let hash = hasher.finish();
 
-    let cache_dir: PathBuf = std::env::temp_dir().join("dark_c_inline_cache");
+    let cache_dir: PathBuf = std::env::temp_dir().join("dark_c_inline_bc_cache");
     let _ = std::fs::create_dir_all(&cache_dir);
-    let ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
-    let lib_path = cache_dir.join(format!("libdark_inline_{hash:016x}.{ext}"));
-    if !lib_path.exists() {
-        let src_path = cache_dir.join(format!("inline_{hash:016x}.c"));
-        if std::fs::write(&src_path, &wrapper_src).is_err() {
-            return None;
-        }
-        let mut cmd = Command::new(env!("DARK_CLANG_BIN"));
-        cmd.arg("-shared").arg("-O2").arg("-fPIC");
-        if cfg!(target_os = "macos") {
-            cmd.arg("-undefined").arg("dynamic_lookup");
-        }
-        for arg in build_clang_args(spec) {
-            // Skip `-x c` before `-shared`? `-x c` applies to following inputs, so put `-x c` right before `src_path`!
-            if arg == "-x" || arg == "c" {
-                continue;
-            }
-            cmd.arg(arg);
-        }
-        cmd.arg("-x").arg("c").arg(&src_path).arg("-o").arg(&lib_path);
-        let status = cmd.status().ok()?;
-        let _ = std::fs::remove_file(&src_path);
-        if !status.success() {
-            let _ = std::fs::remove_file(&lib_path);
-            return None;
-        }
+    let bc_path = cache_dir.join(format!("dark_c_inline_{hash:016x}.bc"));
+    if !bc_path.exists()
+        && emit_bitcode_in_process(spec, "dark_c_inline.c", &wrapper_src, &bc_path).is_err()
+    {
+        return None;
     }
-    Some((lib_path.to_string_lossy().into_owned(), emitted_syms))
+    Some((bc_path.to_string_lossy().into_owned(), emitted_syms))
 }
 
 /// Emits a complete, self-contained Dark module from `unit`.
 pub fn emit_dark_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, String> {
+    if spec.lang == crate::ClangLang::Cpp {
+        return crate::cpp_emit::emit_cpp_module(spec, unit);
+    }
     let mut out = String::with_capacity(4096);
     out.push_str("// Auto-generated C bindings from Clang AST (`use @c(...)`)\n");
     out.push_str("use core.base\n");
@@ -542,8 +523,9 @@ pub fn emit_dark_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Stri
                 params_ok = false;
                 break;
             };
-            let mut pname = if is_valid_ident(&p.name) {
-                sanitize_ident(&p.name)
+            let trimmed = p.name.trim_start_matches('_');
+            let mut pname = if !trimmed.is_empty() && is_valid_ident(trimmed) {
+                sanitize_ident(trimmed)
             } else {
                 format!("arg{idx}")
             };
@@ -801,7 +783,7 @@ fn clean_c_number(raw: &str) -> Option<String> {
 
 /// Translates simple object-like C `#define` macros (numbers, strings, chars, and pure constant expressions)
 /// into Dark constants. Returns `None` for complex/non-constant C macros.
-fn translate_object_macro(tokens: &[CMacroToken]) -> Option<String> {
+pub(crate) fn translate_object_macro(tokens: &[CMacroToken]) -> Option<String> {
     if tokens.is_empty() {
         return None;
     }
@@ -864,7 +846,7 @@ fn translate_object_macro(tokens: &[CMacroToken]) -> Option<String> {
 
 /// Translates a function-like C macro (`#define SQR(x) ((x) * (x))`, `#define MAX(a, b) ((a) > (b) ? (a) : (b))`)
 /// into a Dark `Code` macro using `#tokens { ... #insert(...) ... }.toCode()`.
-fn translate_function_macro(dname: &str, m: &CMacro) -> Option<String> {
+pub(crate) fn translate_function_macro(dname: &str, m: &CMacro) -> Option<String> {
     if m.params.is_empty() || m.tokens.is_empty() {
         return None;
     }
@@ -1034,7 +1016,7 @@ fn is_c_cast_group(tokens: &[CMacroToken], params: &HashMap<&str, String>) -> bo
     })
 }
 
-fn escape_dark_str(s: &str) -> String {
+pub(crate) fn escape_dark_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {

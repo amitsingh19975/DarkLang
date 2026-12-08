@@ -73,4 +73,10 @@ fn main() {
     } else {
         println!("cargo:rustc-env=DARK_CLANG_BIN=clang");
     }
+    let clangxx_bin = Path::new(&bindir).join("clang++");
+    if clangxx_bin.exists() {
+        println!("cargo:rustc-env=DARK_CLANGXX_BIN={}", clangxx_bin.display());
+    } else {
+        println!("cargo:rustc-env=DARK_CLANGXX_BIN=clang++");
+    }
 }

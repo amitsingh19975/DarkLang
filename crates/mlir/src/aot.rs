@@ -72,6 +72,8 @@ pub struct AotOptions {
     pub link_libs: Vec<String>,
     /// Raw linker arguments passed to `cc` (`-L...`, `-Wl,...`, extra `.o`/`.c` files, etc.).
     pub link_args: Vec<String>,
+    /// Extra LLVM bitcode (`.bc`) files to merge before LLVM optimization for cross-language inlining.
+    pub bitcode_files: Vec<String>,
 }
 
 impl Default for AotOptions {
@@ -90,8 +92,58 @@ impl Default for AotOptions {
             entry_return: EntryReturn::I64,
             link_libs: Vec::new(),
             link_args: Vec::new(),
+            bitcode_files: Vec::new(),
         }
     }
+}
+
+/// Scans `compiled` for external `func.func` declarations with `lib = "..."`, separating
+/// LLVM bitcode (`.bc`) modules (to merge before optimization) from native link libraries.
+fn collect_external_libs(compiled: &crate::frontend::Compiled) -> (Vec<String>, Vec<String>) {
+    use dark_lang_dil::parser::ir::attr::AttrValue;
+    let mut bc_files = Vec::new();
+    let mut native_libs = Vec::new();
+    let mut seen_bc = std::collections::HashSet::new();
+    let mut seen_lib = std::collections::HashSet::new();
+    let m = &compiled.module;
+    let ctx = &compiled.ctx;
+    for op_id in m.block_ops(m.module_block()) {
+        let op = m.op(op_id);
+        if m.get_string(op.name) != "func.func" {
+            continue;
+        }
+        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(op.attrs) else {
+            continue;
+        };
+        let lib_str = items.iter().find_map(|(k, v)| {
+            if m.get_string(*k) == "lib"
+                && let Some(AttrValue::Str(s, _)) = ctx.get_attr(*v)
+            {
+                Some(m.get_string(*s).to_owned())
+            } else {
+                None
+            }
+        });
+        let Some(lib) = lib_str else {
+            continue;
+        };
+        if lib.ends_with(".bc") {
+            if seen_bc.insert(lib.clone()) {
+                let sidecar = format!("{lib}.libs");
+                if let Ok(contents) = std::fs::read_to_string(&sidecar) {
+                    for line in contents.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                        if seen_lib.insert(line.to_owned()) {
+                            native_libs.push(line.to_owned());
+                        }
+                    }
+                }
+                bc_files.push(lib);
+            }
+        } else if lib != "process" && lib != "c" && seen_lib.insert(lib.clone()) {
+            native_libs.push(lib);
+        }
+    }
+    (bc_files, native_libs)
 }
 
 /// Artifacts produced by [`compile_aot`].
@@ -110,12 +162,26 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
     if needs_memref_descriptor_lowering(&compiled) {
         compiled.lower_for_vm()?;
     }
+    let (mut auto_bc, auto_libs) = collect_external_libs(&compiled);
+    for bc in &opts.bitcode_files {
+        if !auto_bc.contains(bc) {
+            auto_bc.push(bc.clone());
+        }
+    }
+    let mut effective_opts = opts.clone();
+    effective_opts.bitcode_files = auto_bc;
+    for lib in auto_libs {
+        if !effective_opts.link_libs.contains(&lib) {
+            effective_opts.link_libs.push(lib);
+        }
+    }
+
     let mlir_ctx = crate::jit::context();
     let mut mlir_mod = crate::build::build(&mlir_ctx, &compiled)?;
     let globals = crate::build::static_data(&mlir_ctx, &compiled)?;
     crate::jit::lower(&mlir_ctx, &mut mlir_mod)?;
 
-    let artifacts = emit_native_from_llvm_dialect(&mlir_mod, &globals, opts)?;
+    let artifacts = emit_native_from_llvm_dialect(&mlir_mod, &globals, &effective_opts)?;
 
     if let Some(ll_path) = &opts.emit_llvm
         && let Some(ir) = &artifacts.llvm_ir
@@ -133,8 +199,8 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
         std::fs::write(obj_path, &artifacts.object_bytes)
             .map_err(|e| format!("failed to write object file to {}: {e}", obj_path.display()))?;
     }
-    if let Some(out_exe) = &opts.output {
-        link_executable(&artifacts.object_bytes, out_exe, opts)?;
+    if let Some(out_exe) = &effective_opts.output {
+        link_executable(&artifacts.object_bytes, out_exe, &effective_opts)?;
     }
 
     Ok(artifacts)
@@ -256,6 +322,26 @@ pub fn emit_native_from_llvm_dialect(
         let layout_str = LLVMCopyStringRepOfTargetData(data_layout);
         LLVMSetTarget(ir, triple.as_ptr());
         LLVMSetDataLayout(ir, layout_str);
+
+        // Merge any referenced C/C++ LLVM bitcode (`.bc`) modules right before `LLVMRunPasses`
+        // for Swift-style cross-language inlining and dead-code elimination!
+        if !opts.bitcode_files.is_empty() {
+            if let Err(e) = crate::orc::link_bitcode_into_module(
+                context,
+                ir,
+                triple.as_ptr(),
+                layout_str,
+                &opts.bitcode_files,
+                true,
+            ) {
+                LLVMDisposeMessage(layout_str);
+                LLVMDisposeTargetData(data_layout);
+                LLVMDisposeTargetMachine(machine);
+                LLVMDisposeModule(ir);
+                LLVMContextDispose(context);
+                return Err(e);
+            }
+        }
         LLVMDisposeMessage(layout_str);
         LLVMDisposeTargetData(data_layout);
 
@@ -556,7 +642,15 @@ void __internal_dark_check(const void* ptr, uint64_t a, uint64_t b, uint64_t c) 
         cmd.arg(arg);
     }
     for lib in &opts.link_libs {
-        cmd.arg(format!("-l{lib}"));
+        let p = Path::new(lib);
+        if p.exists() {
+            cmd.arg(p);
+            if let Some(parent) = p.parent() {
+                cmd.arg(format!("-Wl,-rpath,{}", parent.display()));
+            }
+        } else {
+            cmd.arg(format!("-l{lib}"));
+        }
     }
     cmd.arg("-o").arg(out_exe);
 

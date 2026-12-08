@@ -644,6 +644,26 @@ impl Declarer<'_> {
                                 spec.nullable_ptrs = b;
                             }
                         }
+                        "namespace" | "ns" => {
+                            if let Some(vals) = read_strs(val_n) {
+                                spec.namespaces.extend(vals);
+                            }
+                        }
+                        "instantiate" | "templates" | "template" => {
+                            if let Some(vals) = read_strs(val_n) {
+                                spec.instantiations.extend(vals);
+                            }
+                        }
+                        "std" => {
+                            if let Some(val) = read_str(val_n) {
+                                spec.std = Some(val);
+                            }
+                        }
+                        "exceptions" | "catch" => {
+                            if let Some(b) = read_bool(val_n) {
+                                spec.catch_exceptions = b;
+                            }
+                        }
                         _ => {}
                     }
                 } else if let Some(vals) = read_strs(arg) {
