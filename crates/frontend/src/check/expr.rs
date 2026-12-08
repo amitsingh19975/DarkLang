@@ -3074,7 +3074,7 @@ impl<'a> Checker<'a> {
                 } else if is_num(expected) && is_num(ft) {
                     help = Some(diag_msg!(
                         "Dark does not implicitly convert between numeric types; convert explicitly with "
-                        code(".into()") " (lossless), " code(".tryInto()") " (fallible), or "
+                        code(".to()") " (lossless), " code(".to(.try)") " (fallible), or "
                         code(format!(".to({exp_name})"))
                     ));
                 }

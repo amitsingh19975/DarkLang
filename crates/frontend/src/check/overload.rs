@@ -2852,9 +2852,16 @@ impl<'a> Checker<'a> {
         let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, args.len());
         let type_ty = self.s.types.type_type();
         for (i, (p, &(node, v))) in h.params.iter().zip(args).enumerate() {
+            if let Some(ref vm) = p.value_match {
+                if !self.matches_param_value(node, v, vm)? {
+                    return Ok(false);
+                }
+                continue;
+            }
             if p.kind != ParamKind::Run && p.ty == type_ty {
-                if let Some(t) = self.fold_type_quiet(node)? {
-                    binders[i] = Some(t);
+                match self.fold_type_quiet(node)? {
+                    Some(t) => binders[i] = Some(t),
+                    None => return Ok(false),
                 }
                 continue;
             }

@@ -8,7 +8,7 @@ use .assert.{ assert, debugAssert, panic, unreachable }
 use .build.{ NativeSimd }
 use .char.{ char }
 use .cmp
-use .convert.{ From, Into, TryFrom, TryInto, RangeError }
+use .convert.{ From, To, TryFrom, TryTo, RangeError }
 use .deref.{ Deref }
 use .error.{ Error }
 use .index

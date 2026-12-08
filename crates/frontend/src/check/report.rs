@@ -356,7 +356,7 @@ fn checked_report<'e>(
             if !has_help {
                 b = b.help(diag_msg!(
                     "check the argument count and types, or convert arguments explicitly with "
-                    code(".into()") " / " code(".to(...)")
+                    code(".to(...)")
                 ));
             }
             b

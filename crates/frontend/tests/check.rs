@@ -2794,8 +2794,8 @@ useBad :: fn() {
     assert!(
         rep.contains("error[E270]: expected i64, found i32")
             && rep.contains("expected i64 because of this type annotation")
-            && rep.contains(".into()")
-            && rep.contains(".tryInto()")
+            && rep.contains(".to()")
+            && rep.contains(".to(.try)")
             && rep.contains(".to(i64)"),
         "expected rich E270 for numeric conversion mismatch:\n{rep}"
     );

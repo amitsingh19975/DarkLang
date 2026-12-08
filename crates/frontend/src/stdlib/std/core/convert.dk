@@ -1,13 +1,12 @@
-//! Value-preserving and fallible conversions ([`From`], [`Into`], [`TryFrom`], [`TryInto`], [`RangeError`]).
+//! Value-preserving and fallible conversions ([`From`], [`To`], [`TryFrom`], [`TryTo`], [`RangeError`]).
 //!
-//! Dark separates conversions into four non-overlapping layers:
+//! Dark separates conversions into three non-overlapping layers:
 //!
 //! 1. **Borrowed views** ([`std.core.view.View`]): implicit, zero-cost borrows (`String -> str`, `Vec(T) -> []T`).
-//! 2. **Value conversions** (`.to(U)`, `.to(U, .wrap)`, `.to(U, .clamp)`, `.to(U, .try)`): unified explicit
-//!    value conversion across primitives, SIMD vectors, and user [`From`] / [`TryFrom`] implementations.
-//! 3. **Context-inferred conversions** (`.into()` / `.tryInto()`): zero-arg lossless or fallible conversions
-//!    when the target type is determined by context.
-//! 4. **Pointer/slice casts** (`.cast(U)`): element-type reinterpretation on `Ptr`, `MutPtr`, and `Slice`.
+//! 2. **Value conversions** (`.to()`, `.to(U)`, `.to(U, .wrap)`, `.to(U, .clamp)`, `.to(.try)`, `.to(U, .try)`):
+//!    unified explicit value conversion across primitives, SIMD vectors, and user [`From`] / [`TryFrom`]
+//!    implementations. Zero-arg `.to()` and `.to(.try)` infer the target type from context (lossless / fallible).
+//! 3. **Pointer/slice casts** (`.cast(U)`): element-type reinterpretation on `Ptr`, `MutPtr`, and `Slice`.
 
 builtin :: use @compiler(builtin)
 use .base
@@ -27,7 +26,7 @@ use.syntax .syntax
 /// `extend Dst: From(_)`) block explicitly declares conformance, preventing unrelated factory
 /// methods named `from` from accidentally qualifying as lossless conversions.
 ///
-/// Callers convert via `Dst.from(x)`, `x.to(Dst)`, or `x.into()` (when the target type is known from context).
+/// Callers convert via `Dst.from(x)`, `x.to(Dst)`, or `x.to()` (when the target type is known from context).
 ///
 /// # Examples
 ///
@@ -38,7 +37,7 @@ use.syntax .syntax
 ///     from :: fn(value: move i32) -> UserId = UserId.{ raw = value }
 /// }
 ///
-/// id: UserId = 42i32.into()
+/// id: UserId = 42i32.to()
 /// assert(id.raw == 42)
 /// ```
 @explicit
@@ -49,9 +48,9 @@ From :: trait($Src: type) {
 
 /// Pure predicate satisfied iff `T` converts losslessly into `U` (either `T == U` or `From(U, T)`).
 ///
-/// `Into` cannot be implemented directly—implement [`From`] on the destination type instead so
-/// `From` and `Into` can never diverge.
-Into :: fn.trait(r: Requires($T), $U: type) {
+/// `To` cannot be implemented directly—implement [`From`] on the destination type instead so
+/// `From` and `To` can never diverge.
+To :: fn.trait(r: Requires($T), $U: type) {
     r.require(T == U || From(U, T), "type cannot convert losslessly into target")
 }
 
@@ -89,12 +88,12 @@ TryFrom :: trait($Src: type) {
     tryFrom :: fn(value: move Src) -> Result(Self, Self.Error)
 }
 
-/// Pure predicate satisfied iff `T` converts into `U`, either infallibly ([`Into`]) or fallibly ([`TryFrom`]).
-TryInto :: fn.trait(r: Requires($T), $U: type) {
-    r.require(Into(T, U) || TryFrom(U, T), "type cannot convert into target")
+/// Pure predicate satisfied iff `T` converts into `U`, either infallibly ([`To`]) or fallibly ([`TryFrom`]).
+TryTo :: fn.trait(r: Requires($T), $U: type) {
+    r.require(To(T, U) || TryFrom(U, T), "type cannot convert into target")
 }
 
-/// Returns the error type `E` of `TryFrom(Dst, Src).Error`, or `never` for infallible [`Into`] conversions.
+/// Returns the error type `E` of `TryFrom(Dst, Src).Error`, or `never` for infallible [`To`] conversions.
 TryError :: fn($Dst: type, $Src: type) -> type {
     #if TryFrom(Dst, Src) {
         return TryFrom(Dst, Src).Error
@@ -116,12 +115,12 @@ IsPrimitiveTo :: fn($T: type, $U: type) -> bool {
     }
 }
 
-// ---- Blanket `.to(U)`, `.to(U, .try)`, `.into()`, and `.tryInto()` methods ----
+// ---- Unified blanket `.to()`, `.to(U)`, `.to(.try)`, and `.to(U, .try)` methods ----
 
 extend $T {
     /// Converts `self` losslessly into `U` via [`From`] (target type inferred from context).
     @inline
-    into :: fn(move self) -> $U where Into(T, U) {
+    to :: fn(move self) -> $U where To(T, U) {
         #if T == U {
             return self
         } else {
@@ -131,7 +130,7 @@ extend $T {
 
     /// Converts `self` losslessly into explicit target type `U` via [`From`].
     @inline
-    to :: fn(move self, $U: type) -> U where Into(T, U) && !IsPrimitiveTo(T, U) {
+    to :: fn(move self, $U: type) -> U where To(T, U) && !IsPrimitiveTo(T, U) {
         #if T == U {
             return self
         } else {
@@ -139,9 +138,9 @@ extend $T {
         }
     }
 
-    /// Attempts to convert `self` into `U` via [`TryFrom`] or [`From`] (target type inferred from context).
+    /// Attempts a fallible value conversion into `U` via [`TryFrom`] or [`From`] (target type inferred from context).
     @inline
-    tryInto :: fn(move self) -> Result($U, $E) where TryInto(T, U) && E == TryError(U, T) {
+    to :: fn(move self, .try) -> Result($U, $E) where TryTo(T, U) && E == TryError(U, T) {
         #if TryFrom(U, T) {
             return U.tryFrom(self)
         } else #if T == U {
@@ -153,7 +152,7 @@ extend $T {
 
     /// Attempts a fallible value conversion into explicit target type `U` (`x.to(U, .try)`).
     @inline
-    to :: fn(move self, $U: type, .try) -> Result(U, TryError(U, T)) where TryInto(T, U) {
+    to :: fn(move self, $U: type, .try) -> Result(U, TryError(U, T)) where TryTo(T, U) {
         #if TryFrom(U, T) {
             return U.tryFrom(self)
         } else #if T == U {
@@ -380,7 +379,7 @@ intFitsFloat :: fn($Src: type, sig: usize) -> bool
 ///
 /// Target-independent portability rule for `isize`/`usize`:
 /// - Unrestricted (or wrap-bounded) `usize`/`isize` never converts via `From` into any fixed-width
-///   integer `<= 64` bits (`u64`, `i64`, `u32`, ...); use `.tryInto(...)` instead.
+///   integer `<= 64` bits (`u64`, `i64`, `u32`, ...); use `.to(..., .try)` instead.
 /// - Unrestricted `usize`/`isize` converts via `From` into strictly wider fixed-width integers
 ///   (`> 64` bits, e.g. `u128`, `i128`) when signedness permits.
 /// - Contiguous `within`-bounded `usize`/`isize` (e.g. `usize within 0..=255 -> u8`) uses its
