@@ -107,7 +107,7 @@ impl<'a> CppNameMaps<'a> {
                     Some(format!("FixedArray(u8, {size})"))
                 }
             }
-            CType::ObjCObject { .. } | CType::ObjCId | CType::ObjCClass | CType::ObjCSel | CType::ObjCBlock => {
+            CType::ObjCObject { .. } | CType::ObjCId | CType::ObjCClass | CType::ObjCSel | CType::ObjCBlock { .. } => {
                 Some(self.wrap_ptr("u8"))
             }
         }
@@ -117,7 +117,7 @@ impl<'a> CppNameMaps<'a> {
         match ty {
             CType::Void => Some("void".to_owned()),
             CType::Bool => Some("bool".to_owned()),
-            CType::Int { bits, signed, is_char } => {
+            CType::Int { bits, signed, is_char, .. } => {
                 if *is_char && *bits == 8 {
                     return Some("char".to_owned());
                 }
@@ -152,7 +152,7 @@ impl<'a> CppNameMaps<'a> {
                 if let Some(&cn) = self.enum_cpp.get(name.as_str()) {
                     Some(cn.to_owned())
                 } else {
-                    self.cpp_type_spelling(&CType::Int { bits: *bits, signed: *signed, is_char: false })
+                    self.cpp_type_spelling(&CType::Int { bits: *bits, signed: *signed, is_char: false, is_long: false })
                 }
             }
             _ => None,
@@ -524,7 +524,7 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
     out.push_str("mem :: use std.core.mem\n");
     out.push_str("use std.core.assert.{ assert }\n");
     out.push_str("use std.core.index.{ Index }\n");
-    out.push_str("use std.core.iter.{ Shaped }\n");
+    out.push_str("use std.core.iter.{ Shaped, IndexedIterator }\n");
     out.push_str("use std.core.option.{ Option }\n");
     out.push_str("use std.core.result.{ Result }\n");
     out.push_str("use std.core.ptr.{ Ptr }\n");
@@ -815,6 +815,24 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
                 &mut wrap_count,
                 &mut extern_decls,
                 &mut ext_body,
+            );
+        }
+
+        // Ergonomic `swift::Array<T>` (`len`, `isEmpty`, `get`, `Shaped`, `IndexedIterator` for `for x in arr`)
+        // and `swift::Optional<T>` (`toOption() -> Option(T)`) synthesis!
+        if spec.swift_module.is_some() {
+            emit_swift_collection_helpers(
+                r,
+                dname,
+                cpp_ty,
+                &sym_pfx,
+                &maps,
+                &existing_method_names,
+                &mut wrap_cpp,
+                &mut wrap_count,
+                &mut extern_decls,
+                &mut ext_body,
+                &mut extra_trait_impls,
             );
         }
 
@@ -1879,6 +1897,116 @@ fn emit_swift_string_helpers(
         ext_body,
         "    @inline\n    @unsafe\n    copyBytes :: fn(in self, dst: Ptr(u8), cap: usize) -> usize = unsafe {{ {copy_sym}(Ptr.of(self), dst, cap) }}"
     );
+}
+
+/// Synthesizes ergonomic Dark container & optional bridges for `swift::Array<T>` and `swift::Optional<T>`:
+/// - `swift::Array<T>`: `len()`, `isEmpty()`, `get(i)`, `extend T: Shaped`, `extend T: IndexedIterator` (unlocks `for x in arr`)
+/// - `swift::Optional<T>`: `toOption(in self) -> Option(Elem)`
+#[allow(clippy::too_many_arguments)]
+fn emit_swift_collection_helpers(
+    r: &CRecord,
+    dname: &str,
+    cpp_ty: &str,
+    sym_pfx: &str,
+    maps: &CppNameMaps<'_>,
+    existing_methods: &HashSet<String>,
+    wrap_cpp: &mut String,
+    wrap_count: &mut usize,
+    extern_decls: &mut String,
+    ext_body: &mut String,
+    extra_trait_impls: &mut String,
+) {
+    // 1. Detect `swift::Array<T>`: has 0-arg `getCount() -> Int` and 1-arg `append(const T&)`
+    let has_get_count = r.methods.iter().any(|m| {
+        !m.is_static && m.name == "getCount" && m.params.is_empty() && matches!(m.ret, CType::Int { .. })
+    });
+    let append_elem = r.methods.iter().find_map(|m| {
+        if m.is_static || m.name != "append" || m.params.len() != 1 {
+            return None;
+        }
+        let inner = match &m.params[0].ty {
+            CType::Ref { pointee, .. } => pointee.as_ref(),
+            other => other,
+        };
+        if matches!(inner, CType::Bool | CType::Int { .. } | CType::Float { .. }) {
+            let dty = maps.dark_field_type(inner)?;
+            let cty = maps.cpp_type_spelling(inner)?;
+            Some((dty, cty))
+        } else {
+            None
+        }
+    });
+
+    if has_get_count && let Some((elem_dty, elem_cty)) = append_elem {
+        let len_sym = format!("{sym_pfx}_swarr_len_{}", *wrap_count);
+        *wrap_count += 1;
+        let get_sym = format!("{sym_pfx}_swarr_get_{}", *wrap_count);
+        *wrap_count += 1;
+
+        let _ = writeln!(
+            wrap_cpp,
+            "__attribute__((visibility(\"default\"))) std::size_t {len_sym}(const void *__self) noexcept {{ return static_cast<std::size_t>(static_cast<const {cpp_ty} *>(__self)->getCount()); }}"
+        );
+        let _ = writeln!(
+            wrap_cpp,
+            "__attribute__((visibility(\"default\"))) {elem_cty} {get_sym}(const void *__self, std::size_t __i) noexcept {{ return (*static_cast<const {cpp_ty} *>(__self))[static_cast<std::ptrdiff_t>(__i)]; }}"
+        );
+        let _ = writeln!(
+            extern_decls,
+            "@unsafe\n@extern(__cpp_wrap_lib, name = \"{len_sym}\", cc = .c)\n{len_sym} :: fn(self_ptr: Ptr({dname})) -> usize"
+        );
+        let _ = writeln!(
+            extern_decls,
+            "@unsafe\n@extern(__cpp_wrap_lib, name = \"{get_sym}\", cc = .c)\n{get_sym} :: fn(self_ptr: Ptr({dname}), idx: usize) -> {elem_dty}"
+        );
+        if !existing_methods.contains("len") {
+            let _ = writeln!(
+                ext_body,
+                "    @inline\n    len :: fn(in self) -> usize = unsafe {{ {len_sym}(Ptr.of(self)) }}"
+            );
+        }
+        if !existing_methods.contains("isEmpty") {
+            let _ = writeln!(
+                ext_body,
+                "    @inline\n    isEmpty :: fn(in self) -> bool = unsafe {{ {len_sym}(Ptr.of(self)) }} == 0usize"
+            );
+        }
+        if !existing_methods.contains("get") {
+            let _ = writeln!(
+                ext_body,
+                "    @inline\n    get :: fn(in self, i: usize) -> {elem_dty} {{\n        assert(i < unsafe {{ {len_sym}(Ptr.of(self)) }}, \"Swift Array index out of bounds\")\n        return unsafe {{ {get_sym}(Ptr.of(self), i) }}\n    }}"
+            );
+        }
+        let _ = writeln!(
+            extra_trait_impls,
+            "extend {dname}: Shaped {{\n    Rank :: 1\n    @inline(.always)\n    shape :: fn(in self) -> FixedArray(usize, 1) = [unsafe {{ {len_sym}(Ptr.of(self)) }}]\n}}"
+        );
+        let _ = writeln!(
+            extra_trait_impls,
+            "extend {dname}: IndexedIterator {{\n    Elem :: {elem_dty}\n    @inline\n    at :: fn(in self, i: usize) -> {elem_dty} {{\n        assert(i < unsafe {{ {len_sym}(Ptr.of(self)) }}, \"Swift Array index out of bounds\")\n        return unsafe {{ {get_sym}(Ptr.of(self), i) }}\n    }}\n}}"
+        );
+        return;
+    }
+
+    // 2. Detect `swift::Optional<T>`: has 0-arg `isSome() -> bool` and 0-arg `get() -> T`
+    let has_is_some = r.methods.iter().any(|m| {
+        !m.is_static && m.name == "isSome" && m.params.is_empty() && matches!(m.ret, CType::Bool)
+    });
+    let opt_elem = r.methods.iter().find_map(|m| {
+        if m.is_static || m.name != "get" || !m.params.is_empty() {
+            return None;
+        }
+        maps.dark_field_type(&m.ret)
+    });
+    if has_is_some
+        && let Some(elem_dty) = opt_elem
+        && !existing_methods.contains("toOption")
+    {
+        let _ = writeln!(
+            ext_body,
+            "    @inline\n    toOption :: fn(in self) -> Option({elem_dty}) {{\n        if unsafe {{ self.isSome() }} {{ return .some(unsafe {{ self.get() }}) }}\n        return .none\n    }}"
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

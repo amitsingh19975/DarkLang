@@ -275,11 +275,13 @@ struct Extractor {
                 uint64_t Bits = Ctx.getTypeSize(Desugared);
                 bool Signed = BT->isSignedInteger();
                 bool IsChar = BT->getKind() == BuiltinType::Char_S || BT->getKind() == BuiltinType::Char_U;
+                bool IsLong = BT->getKind() == BuiltinType::Long || BT->getKind() == BuiltinType::ULong;
                 J.object([&] {
                     J.attribute("kind", "int");
                     J.attribute("bits", static_cast<int64_t>(Bits));
                     J.attribute("signed", Signed);
                     if (IsChar) J.attribute("is_char", true);
+                    if (IsLong) J.attribute("is_long", true);
                 });
                 return;
             }
@@ -318,8 +320,32 @@ struct Extractor {
                 J.object([&] { J.attribute("kind", "objc_id"); });
                 return;
             }
-            if (isa<BlockPointerType>(Desugared.getTypePtr())) {
-                J.object([&] { J.attribute("kind", "objc_block"); });
+            if (const auto *BPT = dyn_cast<BlockPointerType>(Desugared.getTypePtr())) {
+                QualType Pointee = BPT->getPointeeType().getCanonicalType();
+                if (const auto *FPT = dyn_cast<FunctionProtoType>(Pointee.getTypePtr())) {
+                    if (!FPT->isVariadic()) {
+                        J.object([&] {
+                            J.attribute("kind", "objc_block");
+                            J.attributeBegin("ret");
+                            writeTypeBody(J, FPT->getReturnType().getCanonicalType(), FPT->getReturnType().isConstQualified());
+                            J.attributeEnd();
+                            J.attributeArray("params", [&] {
+                                for (QualType ArgTy : FPT->param_types()) {
+                                    writeTypeBody(J, ArgTy.getCanonicalType(), ArgTy.isConstQualified());
+                                }
+                            });
+                        });
+                        return;
+                    }
+                }
+                J.object([&] {
+                    J.attribute("kind", "objc_block");
+                    J.attribute("unsupported", true);
+                    J.attributeBegin("ret");
+                    J.object([&] { J.attribute("kind", "void"); });
+                    J.attributeEnd();
+                    J.attributeArray("params", [&] {});
+                });
                 return;
             }
             if (Desugared == Ctx.getObjCSelType().getCanonicalType()) {

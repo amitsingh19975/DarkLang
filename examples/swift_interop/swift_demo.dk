@@ -17,7 +17,7 @@ use std.core.array.{ FixedArray }
 use std.core.ptr.{ Ptr }
 
 c :: use @c("stdio.h")
-sw :: use @swift("examples/swift_interop/MathKit.swift", safe = ["fib"])
+sw :: use @swift("MathKit.swift", safe = ["fib"])
 
 main :: fn() -> i64 {
     // 1. Safe Swift free function (`fib(10) == 55`)

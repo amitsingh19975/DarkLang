@@ -81,7 +81,7 @@ impl<'a> ObjCNameMaps<'a> {
             CType::ObjCId => Some("ObjCId".to_owned()),
             CType::ObjCClass => Some("ObjCClass".to_owned()),
             CType::ObjCSel => Some("ObjCSel".to_owned()),
-            CType::FnPtr { .. } | CType::Ref { .. } | CType::OpaqueSized { .. } | CType::ObjCBlock => None,
+            CType::FnPtr { .. } | CType::Ref { .. } | CType::OpaqueSized { .. } | CType::ObjCBlock { .. } => None,
         }
     }
 
@@ -89,9 +89,12 @@ impl<'a> ObjCNameMaps<'a> {
         match ty {
             CType::Void => Some("void".to_owned()),
             CType::Bool => Some("BOOL".to_owned()),
-            CType::Int { bits, signed, is_char } => {
+            CType::Int { bits, signed, is_char, is_long } => {
                 if *is_char && *bits == 8 {
                     return Some("char".to_owned());
+                }
+                if *is_long {
+                    return Some(if *signed { "long".to_owned() } else { "unsigned long".to_owned() });
                 }
                 match (*bits, *signed) {
                     (8, true) => Some("int8_t".to_owned()),
@@ -144,7 +147,7 @@ impl<'a> ObjCNameMaps<'a> {
             CType::ObjCId => Some("id".to_owned()),
             CType::ObjCClass => Some("Class".to_owned()),
             CType::ObjCSel => Some("SEL".to_owned()),
-            CType::FnPtr { .. } | CType::Ref { .. } | CType::Array { .. } | CType::OpaqueSized { .. } | CType::ObjCBlock => None,
+            CType::FnPtr { .. } | CType::Ref { .. } | CType::Array { .. } | CType::OpaqueSized { .. } | CType::ObjCBlock { .. } => None,
         }
     }
 }
@@ -223,7 +226,7 @@ fn plan_objc_param(
         }),
         CType::Enum { bits, signed, .. } => {
             let dty = maps.dark_field_type(&p.ty)?;
-            let cty = maps.c_type_spelling(&CType::Int { bits: *bits, signed: *signed, is_char: false })?;
+            let cty = maps.c_type_spelling(&CType::Int { bits: *bits, signed: *signed, is_char: false, is_long: false })?;
             Some(ObjCParamPlan {
                 dark_sig_ty: dty.clone(),
                 extern_ty: dty.clone(),
@@ -297,7 +300,7 @@ fn plan_objc_param(
                 CType::ObjCObject { .. }
                     | CType::ObjCId
                     | CType::ObjCClass
-                    | CType::ObjCBlock
+                    | CType::ObjCBlock { .. }
                     | CType::FnPtr { .. }
             ) {
                 return None;
@@ -310,6 +313,79 @@ fn plan_objc_param(
                 c_trampoline_param_ty: if *is_const { "const void *".to_owned() } else { "void *".to_owned() },
                 objc_forward_expr: format!("__p{idx}"),
                 dedupe_ty: dty,
+                dark_name: pname,
+            })
+        }
+        CType::ObjCBlock { ret, params, unsupported } => {
+            if *unsupported {
+                return None;
+            }
+            // Bridge Dark thin function pointers (`fn(A, B) -> R`) into Objective-C blocks
+            // (`^R(A __b0, B __b1) { return __p0(__b0, __b1); }`) for primitive/pointer signatures!
+            let is_simple_blk_scalar = |t: &CType| -> Option<(String, String, String)> {
+                // Returns (dark_ty, c_fn_ty, blk_param_ty)
+                match t {
+                    CType::Bool => Some(("bool".to_owned(), "bool".to_owned(), "BOOL".to_owned())),
+                    CType::Int { bits, signed, is_char, is_long } => {
+                        let dty = int_type_name(*bits, *signed)?.to_owned();
+                        let cty = maps.c_type_spelling(&CType::Int {
+                            bits: *bits,
+                            signed: *signed,
+                            is_char: *is_char,
+                            is_long: *is_long,
+                        })?;
+                        Some((dty, cty.clone(), cty))
+                    }
+                    CType::Float { bits: 32 } => Some(("f32".to_owned(), "float".to_owned(), "float".to_owned())),
+                    CType::Float { bits: 64 } => Some(("f64".to_owned(), "double".to_owned(), "double".to_owned())),
+                    _ => None,
+                }
+            };
+            let (ret_dark, ret_c, ret_blk, ret_is_void) = match ret.as_ref() {
+                CType::Void => ("()".to_owned(), "void".to_owned(), "void".to_owned(), true),
+                other => {
+                    let (d, c, b) = is_simple_blk_scalar(other)?;
+                    (d, c, b, false)
+                }
+            };
+            let mut dark_ps = Vec::with_capacity(params.len());
+            let mut c_ps = Vec::with_capacity(params.len());
+            let mut blk_ps = Vec::with_capacity(params.len());
+            let mut call_ps = Vec::with_capacity(params.len());
+            for (bi, pt) in params.iter().enumerate() {
+                let (d, c, b) = is_simple_blk_scalar(pt)?;
+                dark_ps.push(d);
+                c_ps.push(c);
+                blk_ps.push(format!("{b} __b{bi}"));
+                if matches!(pt, CType::Bool) {
+                    call_ps.push(format!("(__b{bi} ? true : false)"));
+                } else {
+                    call_ps.push(format!("__b{bi}"));
+                }
+            }
+            let dark_fn_ty = if ret_is_void {
+                format!("fn.thin({})", dark_ps.join(", "))
+            } else {
+                format!("fn.thin({}) -> {ret_dark}", dark_ps.join(", "))
+            };
+            let c_fn_params = if c_ps.is_empty() { "void".to_owned() } else { c_ps.join(", ") };
+            let blk_param_str = if blk_ps.is_empty() { "void".to_owned() } else { blk_ps.join(", ") };
+            let c_trampoline_param_ty = format!("{ret_c} (*__fn_p{idx})({c_fn_params})");
+            let blk_body = if ret_is_void {
+                format!("__p{idx}({});", call_ps.join(", "))
+            } else if matches!(ret.as_ref(), CType::Bool) {
+                format!("return __p{idx}({}) ? YES : NO;", call_ps.join(", "))
+            } else {
+                format!("return __p{idx}({});", call_ps.join(", "))
+            };
+            let objc_forward_expr = format!("^{ret_blk}({blk_param_str}) {{ {blk_body} }}");
+            Some(ObjCParamPlan {
+                dark_sig_ty: dark_fn_ty.clone(),
+                extern_ty: dark_fn_ty.clone(),
+                dark_call_arg: pname.clone(),
+                c_trampoline_param_ty,
+                objc_forward_expr,
+                dedupe_ty: dark_fn_ty,
                 dark_name: pname,
             })
         }
@@ -402,7 +478,7 @@ fn plan_objc_ret(
         }),
         CType::Enum { bits, signed, .. } => {
             let dty = maps.dark_field_type(ret)?;
-            let cty = maps.c_type_spelling(&CType::Int { bits: *bits, signed: *signed, is_char: false })?;
+            let cty = maps.c_type_spelling(&CType::Int { bits: *bits, signed: *signed, is_char: false, is_long: false })?;
             Some(ObjCRetPlan::Direct {
                 dark_ret_ty: dty.clone(),
                 extern_ret_ty: dty,
@@ -1473,7 +1549,11 @@ fn emit_objc_method(
     };
 
     for (i, p) in plans.iter().enumerate() {
-        c_params.push(format!("{} __p{i}", p.c_trampoline_param_ty));
+        if p.c_trampoline_param_ty.contains(&format!("__fn_p{i}")) {
+            c_params.push(p.c_trampoline_param_ty.replace(&format!("__fn_p{i}"), &format!("__p{i}")));
+        } else {
+            c_params.push(format!("{} __p{i}", p.c_trampoline_param_ty));
+        }
         ext_params.push(format!("{}: {}", p.dark_name, p.extern_ty));
         dark_params.push(format!("{}: {}", p.dark_name, p.dark_sig_ty));
         call_args.push(p.dark_call_arg.clone());
@@ -1536,7 +1616,13 @@ fn emit_objc_c_fn(
     let c_params: Vec<String> = plans
         .iter()
         .enumerate()
-        .map(|(i, p)| format!("{} __p{i}", p.c_trampoline_param_ty))
+        .map(|(i, p)| {
+            if p.c_trampoline_param_ty.contains(&format!("__fn_p{i}")) {
+                p.c_trampoline_param_ty.replace(&format!("__fn_p{i}"), &format!("__p{i}"))
+            } else {
+                format!("{} __p{i}", p.c_trampoline_param_ty)
+            }
+        })
         .collect();
     let ext_params: Vec<String> = plans.iter().map(|p| format!("{}: {}", p.dark_name, p.extern_ty)).collect();
     let dark_params: Vec<String> = plans.iter().map(|p| format!("{}: {}", p.dark_name, p.dark_sig_ty)).collect();

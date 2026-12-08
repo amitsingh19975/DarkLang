@@ -8,12 +8,40 @@
 pub mod cpp_emit;
 pub mod emit;
 pub mod objc_emit;
+pub mod python;
+pub mod rust;
 pub mod swift;
 
 use std::ffi::{CStr, CString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+
+static DEFAULT_SEARCH_DIRS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+
+/// Registers an extra search directory (such as the importing `.dk` source file's parent directory
+/// from the CLI) so relative paths in `use @c` / `@cpp` / `@objc` / `@swift` / `@python` / `@rust`
+/// resolve automatically without requiring redundant `include = "..."` paths.
+pub fn add_default_search_dir(dir: impl Into<PathBuf>) {
+    let dir = dir.into();
+    if !dir.exists() {
+        return;
+    }
+    let m = DEFAULT_SEARCH_DIRS.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut guard) = m.lock()
+        && !guard.contains(&dir)
+    {
+        guard.push(dir);
+    }
+}
+
+/// Returns all registered default search directories.
+pub fn default_search_dirs() -> Vec<PathBuf> {
+    DEFAULT_SEARCH_DIRS
+        .get()
+        .and_then(|m| m.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default()
+}
 
 use serde::Deserialize;
 
@@ -42,6 +70,8 @@ pub enum ClangLang {
     ObjC,
     Cpp,
     Swift,
+    Python,
+    Rust,
 }
 
 /// Specification for a `use @c(...)` / `use @cpp(...)` import directive.
@@ -133,6 +163,8 @@ pub enum CType {
         signed: bool,
         #[serde(default)]
         is_char: bool,
+        #[serde(default)]
+        is_long: bool,
     },
     Float {
         bits: u32,
@@ -188,7 +220,13 @@ pub enum CType {
     #[serde(rename = "objc_sel")]
     ObjCSel,
     #[serde(rename = "objc_block")]
-    ObjCBlock,
+    ObjCBlock {
+        ret: Box<CType>,
+        #[serde(default)]
+        params: Vec<CType>,
+        #[serde(default)]
+        unsupported: bool,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -505,7 +543,7 @@ pub fn build_virtual_tu(spec: &CImportSpec) -> String {
 pub fn build_clang_args(spec: &CImportSpec) -> Vec<String> {
     let mut args = Vec::new();
     match spec.lang {
-        ClangLang::C => {
+        ClangLang::C | ClangLang::Python | ClangLang::Rust => {
             args.push("-x".to_owned());
             args.push("c".to_owned());
             let std = spec.std.as_deref().unwrap_or("c11");
@@ -547,6 +585,9 @@ pub fn build_clang_args(spec: &CImportSpec) -> Vec<String> {
     for dir in &spec.include_dirs {
         args.push(format!("-I{dir}"));
     }
+    for dir in default_search_dirs() {
+        args.push(format!("-I{}", dir.display()));
+    }
     for def in &spec.defines {
         args.push(format!("-D{def}"));
     }
@@ -559,7 +600,7 @@ pub fn extract_c_unit(spec: &CImportSpec) -> Result<CUnit, String> {
     let tu = build_virtual_tu(spec);
     let args = build_clang_args(spec);
     let filename = match spec.lang {
-        ClangLang::C => "dark_c_import.c",
+        ClangLang::C | ClangLang::Python | ClangLang::Rust => "dark_c_import.c",
         ClangLang::ObjC => "dark_objc_import.m",
         ClangLang::Cpp | ClangLang::Swift => "dark_cpp_import.cpp",
     };
@@ -608,12 +649,12 @@ pub fn emit_bitcode_in_process(
 ) -> Result<(), String> {
     let compiler = match spec.lang {
         ClangLang::Cpp | ClangLang::Swift => env!("DARK_CLANGXX_BIN"),
-        ClangLang::C | ClangLang::ObjC => env!("DARK_CLANG_BIN"),
+        ClangLang::C | ClangLang::ObjC | ClangLang::Python | ClangLang::Rust => env!("DARK_CLANG_BIN"),
     };
     let ext = match spec.lang {
         ClangLang::Cpp | ClangLang::Swift => "cpp",
         ClangLang::ObjC => "m",
-        ClangLang::C => "c",
+        ClangLang::C | ClangLang::Python | ClangLang::Rust => "c",
     };
     let tmp_src = out_bc_path.with_extension(ext);
     std::fs::write(&tmp_src, code)
@@ -646,15 +687,25 @@ pub fn emit_bitcode_in_process(
     Ok(())
 }
 
-/// Imports a C/C++/ObjC/Swift header or source specification via Clang/Swift and emits a Dark module.
+/// Imports a C/C++/ObjC/Swift/Python/Rust specification and emits a ready-to-compile Dark module.
 pub fn import_c_to_dark(spec: &CImportSpec) -> Result<String, String> {
-    if spec.lang == ClangLang::Swift {
-        let cpp_spec = swift::prepare_swift_cpp_spec(spec)?;
-        let unit = extract_c_unit(&cpp_spec)?;
-        return emit::emit_dark_module(&cpp_spec, &unit);
+    match spec.lang {
+        ClangLang::Swift => {
+            let cpp_spec = swift::prepare_swift_cpp_spec(spec)?;
+            let unit = extract_c_unit(&cpp_spec)?;
+            emit::emit_dark_module(&cpp_spec, &unit)
+        }
+        ClangLang::Python => python::emit_python_module(spec),
+        ClangLang::Rust => {
+            let c_spec = rust::prepare_rust_c_spec(spec)?;
+            let unit = extract_c_unit(&c_spec)?;
+            emit::emit_dark_module(&c_spec, &unit)
+        }
+        _ => {
+            let unit = extract_c_unit(spec)?;
+            emit::emit_dark_module(spec, &unit)
+        }
     }
-    let unit = extract_c_unit(spec)?;
-    emit::emit_dark_module(spec, &unit)
 }
 
 #[cfg(test)]

@@ -1,0 +1,43 @@
+//! Reverse interop example: export Dark functions & `@repr(c)` structs as a native
+//! shared library (`.dylib`/`.so`) + auto-generated C/C++ header (`darkmath.h`)!
+//!
+//! Build shared library + C header:
+//!   cargo run --bin dark -- examples/export_to_c/darkmath.dk \
+//!       --emit-dylib /tmp/libdarkmath.dylib \
+//!       --emit-header /tmp/darkmath.h
+//!
+//! Compile & run C caller:
+//!   cc -O2 examples/export_to_c/main.c -I/tmp /tmp/libdarkmath.dylib -o /tmp/c_calls_dark && /tmp/c_calls_dark
+
+use std.core.base
+use std.core.ptr.{ Ptr }
+
+@repr(c)
+DarkVec2 :: struct {
+    x: f64,
+    y: f64,
+}
+
+@export("dark_add", cc = .c)
+darkAdd :: fn(a: i64, b: i64) -> i64 = a + b
+
+@export("dark_fib", cc = .c)
+darkFib :: fn(n: i64) -> i64 {
+    if n <= 1 { return n }
+    a := 0i64
+    b := 1i64
+    i := 2i64
+    while i <= n {
+        next := a + b
+        a = b
+        b = next
+        i += 1
+    }
+    return b
+}
+
+@export("dark_vec2_len_sq", cc = .c)
+darkVec2LenSq :: fn(v: Ptr(DarkVec2)) -> f64 {
+    p := unsafe { v.read() }
+    return p.x * p.x + p.y * p.y
+}

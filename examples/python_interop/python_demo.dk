@@ -1,0 +1,73 @@
+//! Embedded Python 3 interop example using `use @python(...)`.
+//!
+//! Calls typed Python functions from `stats_helper.py` and stdlib `math`, reads a Python
+//! `bytearray` zero-copy via `PyBuffer.asBytes()`, renders a colorful SVG chart via Python,
+//! and releases all Python objects automatically via `@drop` (`Py_DECREF` / `PyBuffer_Release`).
+//!
+//! Run (ORC JIT):
+//!   cargo run --bin dark -- examples/python_interop/python_demo.dk --run main
+//!
+//! Build & run standalone native binary (AOT):
+//!   cargo run --bin dark -- examples/python_interop/python_demo.dk -o /tmp/py_demo && /tmp/py_demo
+
+use std.core.base
+use std.core.index
+
+c :: use @c("stdio.h")
+py :: use @python("stats_helper.py", safe = ["add"])
+pymath :: use @python("math")
+
+main :: fn() -> i64 {
+    // 1. Safe typed Python function (`add(18, 24) == 42`)
+    sum := py.add(18, 24)
+
+    // 2. Python string returning ARC-managed `PyObj` -> zero-copy `asStr()`
+    msg_obj := unsafe { py.greet("Dark") }
+    match msg_obj.asStr() {
+        .ok(s) => {
+            if s.len() > 0 {
+                unsafe { c.puts(c.cstr("[dark + Python 3] Embedded CPython interop running!\0")) }
+            }
+        },
+        .err(_) => return -1,
+    }
+
+    // 3. Zero-copy CPython buffer protocol (`bytearray` -> Dark `Slice(u8)`)
+    wave_obj := unsafe { py.make_wave_bytes(16) }
+    wave_len := match unsafe { wave_obj.buffer() } {
+        .ok(buf) => {
+            bytes := buf.asBytes()
+            if bytes.len() != 16 { return -2 }
+            bytes.len().to(i64) // 16
+        },
+        .err(_) => return -3,
+    }
+
+    // 4. Generate a colorful visual SVG chart at `/tmp/dark_python_wave.svg`
+    bars := unsafe { py.render_svg_chart("/tmp/dark_python_wave.svg", 24) } // 24
+
+    // 5. Call Python stdlib `math.gcd(36, 54) == 18`
+    gcd_val := match unsafe { pymath.module() } {
+        .ok(m) => match unsafe { m.getattr("gcd") } {
+            .ok(f) => {
+                a := unsafe { pymath.PyObj.fromInt(36) }
+                b := unsafe { pymath.PyObj.fromInt(54) }
+                match unsafe { f.call2(a, b) } {
+                    .ok(r) => {
+                        ri := r.toInt()
+                        match ri {
+                            .ok(v) => v, // 18
+                            .err(_) => return -4,
+                        }
+                    },
+                    .err(_) => return -5,
+                }
+            },
+            .err(_) => return -6,
+        },
+        .err(_) => return -7,
+    }
+
+    // 42 + 16 + 24 + 18 = 100
+    return sum + wave_len + bars + gcd_val
+}

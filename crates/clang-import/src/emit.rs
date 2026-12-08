@@ -220,7 +220,7 @@ fn format_dark_type(
                 Some(format!("FixedArray(u8, {size})"))
             }
         }
-        CType::ObjCObject { .. } | CType::ObjCId | CType::ObjCClass | CType::ObjCSel | CType::ObjCBlock => {
+        CType::ObjCObject { .. } | CType::ObjCId | CType::ObjCClass | CType::ObjCSel | CType::ObjCBlock { .. } => {
             Some(wrap_ptr("Ptr(u8)".to_owned()))
         }
     }
@@ -235,7 +235,7 @@ fn format_c_type(
     match ty {
         CType::Void => Some("void".to_owned()),
         CType::Bool => Some("_Bool".to_owned()),
-        CType::Int { bits, signed, is_char } => {
+        CType::Int { bits, signed, is_char, .. } => {
             if *is_char && *bits == 8 {
                 return Some("char".to_owned());
             }
@@ -279,7 +279,7 @@ fn format_c_type(
             }
         }
         CType::Enum { bits, signed, .. } => format_c_type(
-            &CType::Int { bits: *bits, signed: *signed, is_char: false },
+            &CType::Int { bits: *bits, signed: *signed, is_char: false, is_long: false },
             typedef_names,
             record_has_tag,
         ),

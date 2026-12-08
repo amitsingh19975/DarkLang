@@ -1,13 +1,17 @@
-# Native Multi-Language Interop (`@c`, `@cpp`, `@objc`, `@swift`)
+# Native Multi-Language Interop (`@c`, `@cpp`, `@objc`, `@swift`, `@python`, `@rust`, `--emit-dylib`)
 
-Dark provides direct, zero-boilerplate interoperability with **C**, **C++20**, **Objective-C**, and **Swift 6** directly inside `use` declarations — no hand-written FFI stubs, bindgen build scripts, or separate wrapper projects required.
+Dark provides direct, zero-boilerplate bidirectional interoperability with **C**, **C++20**, **Objective-C**, **Swift 6**, **Python 3**, and **Rust** directly inside `use` declarations — plus reverse export (`--emit-dylib` + `--emit-header`) so C, C++, Swift, Rust, and Python can call directly into Dark!
 
 ```dark
 c    :: use @c("stdio.h", "math.h", safe = ["sqrt"])
 stl  :: use @cpp("<vector>", "<string>", instantiate = ["IntVec = std::vector<int>", "CppString = std::string"])
 mtl  :: use @objc("<Foundation/Foundation.h>", "<Metal/Metal.h>", framework = ["Metal", "Foundation"], classes = ["MTLDevice", "MTLBuffer", "NSString"])
 sw   :: use @swift("MathKit.swift", safe = ["fib"])
+py   :: use @python("stats_helper.py", safe = ["add"])
+rs   :: use @rust("math_kit.rs", safe = ["fib"])
 ```
+
+Relative file paths in `use @c`, `@cpp`, `@objc`, `@swift`, `@python`, and `@rust` automatically search the importing `.dk` file's parent directory.
 
 Every backend executes imported code seamlessly:
 - **DIL VM** (compile-time evaluation & test runner)
@@ -193,6 +197,7 @@ main :: fn() -> i64 {
   - Synthesizes `extend SubClass: View(Ancestor)` across the ObjC superclass chain (so `NSImageView` coerces implicitly to `NSView`, and `NSBitmapImageRep` coerces to `NSImageRep`).
   - `NSString` automatically gains `NSString.fromStr(s: str)`, `s.asStr() -> str`, and `View(str)`.
   - `count`-bearing collections (`NSArray`, `NSMutableArray`, `NSDictionary`, `NSSet`) automatically gain `len() -> usize` and `isEmpty() -> bool`.
+- **Objective-C Block Callbacks**: Methods and functions accepting Objective-C block parameters (`int32_t (^)(int32_t)`) automatically bridge Dark thin function pointers (`fn.thin(i32) -> i32`) through ARC block wrappers (`^int32_t(int32_t __b0) { return __p0(__b0); }`).
 - **Framework Linking**: `framework = ["AppKit", "Foundation", "CoreGraphics"]` automatically resolves macOS frameworks across DIL VM (`dlopen`), ORC JIT, and AOT (`-framework ... -lobjc`).
 
 ---
@@ -227,31 +232,114 @@ main :: fn() -> i64 {
   - Swift `struct` types automatically run Swift's ValueWitnessTable `destroy` via `@drop`.
 - **Swift `static init(...)` Constructors**: Exposed directly on Swift structs and classes (`sw.Vec2.init(3.0, 4.0)`, `sw.Counter.init(10)`).
 - **`SwiftString` (`swift::String`) Ergonomics**: Automatically exposed on every `@swift(...)` module with `SwiftString.fromStr(s: str)`, `len()`, `isEmpty()`, `eqStr(other: str)`, `copyBytes(dst, cap)`, plus Swift's native `lowercased()`, `uppercased()`, `hasPrefix()`, `hasSuffix()`, and `getCount()`.
+- **`swift::Array<T>` & `swift::Optional<T>` Synthesis**:
+  - Instantiating `IntArray = swift::Array<int64_t>` automatically synthesizes `len()`, `isEmpty()`, `get(i)`, `Shaped`, and `IndexedIterator` — unlocking native **`for x in arr`** iteration over Swift arrays!
+  - Instantiating `OptInt = swift::Optional<int64_t>` automatically synthesizes `toOption() -> Option(i64)` for idiomatic Dark pattern matching!
 - **Framework Support**: Pass `framework = ["AppKit", "SwiftUI", "Foundation"]` to build SwiftUI / AppKit UIs driven directly from Dark!
+
+---
+
+## 5. Python 3 Interop (`use @python(...)`)
+
+Embeds CPython 3 (`libpython3`) directly through cached `.bc` bitcode bridges with automatic `Py_DECREF` `@drop`, zero-copy CPython buffer protocol (`PyBuffer` → `Slice`), and Python `ast`-extracted typed function wrappers.
+
+```dark
+py     :: use @python("stats_helper.py", safe = ["add"])
+pymath :: use @python("math")
+
+main :: fn() -> i64 {
+    sum := py.add(18, 24)                              // typed Python function (42)
+    wave := unsafe { py.make_wave_bytes(16) }          // Python `bytearray` (`PyObj` with `@drop`)
+    n := match unsafe { wave.buffer() } {
+        .ok(buf) => buf.asBytes().len().to(i64),       // zero-copy `Slice(u8)` (`PyBuffer` with `@drop`)
+        .err(_) => 0i64,
+    }
+    return sum + n
+}
+```
+
+### Supported Python Features
+- **Three Input Modes**: installed modules (`use @python("math")`, `use @python("numpy")`), local `.py` files (`use @python("stats_helper.py")`), and inline Python snippets (`use @python(code = "...")`).
+- **Typed Wrappers via `ast`**: Top-level `def` functions in `.py` files or inline `code` with PEP-484 annotations (`int`, `float`, `bool`, `str`, `None`) automatically generate typed Dark functions; untyped/object returns produce ARC-managed `PyObj` values.
+- **Automatic Reference Counting**: `PyObj` calls `Py_DECREF` via `@drop` (plus `.retain()` for `Py_INCREF`), and `PyBuffer` calls `PyBuffer_Release` via `@drop`.
+- **Zero-Copy Buffers**: `obj.buffer() -> Result(PyBuffer, str)` exposes `asBytes() -> Slice(u8)`, `asF64Slice() -> Slice(f64)`, and `asI64Slice() -> Slice(i64)` directly over NumPy arrays, `bytearray`, `array.array`, and `memoryview`.
+- **Exceptions**: Dynamic `PyObj` operations (`module()`, `eval()`, `exec()`, `getattr()`, `call0..call3()`, `toInt()`, `toFloat()`, `asStr()`, `buffer()`) always return `Result(T, str)`; typed functions return `Result(T, str)` when `exceptions = true`.
+
+---
+
+## 6. Rust Interop (`use @rust(...)`)
+
+Compiles `.rs` files, inline Rust snippets, or Cargo `cdylib` crates (`Cargo.toml`) via `rustc` / `cargo`, automatically generates a C11 header, and routes it through Dark's Clang C importer.
+
+```dark
+rs :: use @rust("math_kit.rs", safe = ["fib", "sum_squares"])
+
+main :: fn() -> i64 {
+    a := rs.Vec2.{ x = 3.0, y = 4.0 }
+    b := rs.Vec2.{ x = 2.0, y = 1.0 }
+    return rs.fib(10) + rs.sum_squares(5) + unsafe { rs.vec2_dot(Ptr.of(a), Ptr.of(b)) }.to(i64)
+}
+```
+
+### Supported Rust Features
+- **Plain `pub fn` Auto-Wrapping**: Standalone `.rs` files and inline `code = "..."` snippets can export ordinary Rust `pub fn` items (Dark automatically emits `#[unsafe(no_mangle)] pub extern "C" fn` shims) as well as explicit `pub extern "C" fn` items.
+- **`#[repr(C)]` Types**: `#[repr(C)] pub struct` and `#[repr(C)] pub enum` definitions map directly to `@repr(c)` Dark structs and typed enum constants.
+- **Cargo Crates**: Passing `"path/to/Cargo.toml"` runs `cargo build --release` and links the resulting `cdylib` automatically.
+
+---
+
+## 7. Reverse Interop: Exporting Dark to C / C++ / Swift / Python
+
+Compile `@export("symbol", cc = .c)` Dark functions and `@repr(c)` structs into a native shared library (`.dylib`/`.so`) alongside an auto-generated C11/C++ (`extern "C"`) header:
+
+```dark
+// darkmath.dk
+@repr(c)
+DarkVec2 :: struct { x: f64, y: f64 }
+
+@export("dark_add", cc = .c)
+darkAdd :: fn(a: i64, b: i64) -> i64 = a + b
+
+@export("dark_vec2_len_sq", cc = .c)
+darkVec2LenSq :: fn(v: Ptr(DarkVec2)) -> f64 {
+    p := unsafe { v.read() }
+    return p.x * p.x + p.y * p.y
+}
+```
+
+```sh
+# Emit shared library + C/C++ header
+dark examples/export_to_c/darkmath.dk \
+    --emit-dylib /tmp/libdarkmath.dylib \
+    --emit-header /tmp/darkmath.h
+
+# Compile & run a C caller
+cc -O2 examples/export_to_c/main.c -I/tmp /tmp/libdarkmath.dylib -o /tmp/c_calls_dark && /tmp/c_calls_dark
+```
 
 ---
 
 ## Option Reference
 
-All four attributes (`@c`, `@cpp`, `@objc`, `@swift`) share one consistent named-argument syntax:
+All six attributes (`@c`, `@cpp`, `@objc`, `@swift`, `@python` / `@py`, `@rust` / `@rs`) share one consistent named-argument syntax:
 
 | Option | Aliases | Applies To | Description |
 | :--- | :--- | :--- | :--- |
-| Positional strings | — | All | Header paths (`"stdio.h"`, `"<vector>"`, `"<AppKit/AppKit.h>"`) or `.swift` source paths |
-| `header = "..."` | `code` | All | Inline C, C++, Objective-C, or Swift source snippet (single string or string array) |
-| `include = "..."` | `inc` | All | Additional `-I` header search directories (string or array) |
-| `define = "K=V"` | `def` | All | Additional `-D` preprocessor macro definitions |
+| Positional strings | — | All | Header paths (`"stdio.h"`, `"<vector>"`), `.swift`, `.py`, `.rs`, `Cargo.toml`, or Python module names (`"math"`) |
+| `header = "..."` | `code` | All | Inline C, C++, Objective-C, Swift, Python, or Rust source snippet |
+| `include = "..."` | `inc` | All | Additional search directories (string or array) |
+| `define = "K=V"` | `def` | `@c`, `@cpp`, `@objc`, `@swift` | Additional `-D` preprocessor macro definitions |
 | `lib = "..."` | `library` | All | Native library name (`"sqlite3"`, `"z"`) or `.dylib`/`.so` path |
 | `safe = true \| [...]` | — | All | Mark all or specific named functions/methods as safe (non-`@unsafe`) |
-| `strip = [...]` | `prefix` | All | Identifier prefixes to strip from Dark names (preserving ABI link symbols) |
-| `nullable = true` | — | All | Map C pointers to `Option(Ptr(T))` instead of non-null `Ptr(T)` |
+| `strip = [...]` | `prefix` | `@c`, `@cpp`, `@objc`, `@swift`, `@rust` | Identifier prefixes to strip from Dark names (preserving ABI link symbols) |
+| `nullable = true` | — | `@c`, `@cpp`, `@objc`, `@swift`, `@rust` | Map C pointers to `Option(Ptr(T))` instead of non-null `Ptr(T)` |
 | `namespace = "..."` | `ns` | `@cpp`, `@swift` | C++/Swift namespace(s) whose declarations are promoted to module top-level |
-| `instantiate = [...]` | `templates`, `template` | `@cpp`, `@swift` | Explicit C++ template instantiations (`["IntVec = std::vector<int>"]`) |
+| `instantiate = [...]` | `templates`, `template` | `@cpp`, `@swift` | Explicit C++ / Swift template instantiations (`["IntVec = std::vector<int>", "IntArray = swift::Array<int64_t>"]`) |
 | `std = "c++20"` | — | `@c`, `@cpp` | Language standard override (defaults: `c11`, `c++20`) |
-| `exceptions = true` | `catch` | `@cpp`, `@objc`, `@swift` | Catch C++ `std::exception` / ObjC `NSException` and return Dark `Result(T, str)` |
+| `exceptions = true` | `catch` | `@cpp`, `@objc`, `@swift`, `@python` | Catch C++ `std::exception` / ObjC `NSException` / Python exceptions and return Dark `Result(T, str)` |
 | `framework = [...]` | `frameworks` | `@objc`, `@swift`, `@cpp` | macOS frameworks to link and expose (`"Foundation"`, `"Metal"`, `"AppKit"`, `"SwiftUI"`) |
 | `classes = [...]` | `class`, `protocols`, `protocol` | `@objc` | Specific ObjC `@interface` / `@protocol` names to import from umbrella system frameworks |
-| `module = "..."` | `mod` | `@swift` | Swift module name (defaults to `.swift` filename stem or `"DarkSwiftMod"`) |
+| `module = "..."` | `mod` | `@swift`, `@python`, `@rust` | Module / crate name override |
 
 ---
 
@@ -266,9 +354,12 @@ All four attributes (`@c`, `@cpp`, `@objc`, `@swift`) share one consistent named
 - **Swift 6**: [examples/swift_interop/](../examples/swift_interop/)
   - `swift_demo.dk` + `MathKit.swift` — Swift `struct`, `class` ARC `@drop`, `fib`, `SwiftString`
   - `swift_julia_window.dk` + `SwiftJuliaUI.swift` — visual Dark + **SwiftUI** native macOS window rendering an 800×600 Julia fractal
+- **Python 3**: [examples/python_interop/](../examples/python_interop/) (`python_demo.dk` + `stats_helper.py` — embedded CPython, zero-copy `PyBuffer`, visual SVG chart generation)
+- **Rust**: [examples/rust_interop/](../examples/rust_interop/) (`rust_demo.dk` + `math_kit.rs` — `rustc` cdylib, `#[repr(C)]` struct/enum, plain `pub fn`)
+- **Reverse Export (Dark → C)**: [examples/export_to_c/](../examples/export_to_c/) (`darkmath.dk` + `main.c` — `--emit-dylib` + `--emit-header` called from pure C11)
 
 ### Test Suites
 ```sh
 cargo test -p dark-lang-clang-import
-cargo test -p dark-lang-frontend --test c_import --test cpp_import --test objc_import --test swift_import
+cargo test -p dark-lang-frontend --test c_import --test cpp_import --test objc_import --test swift_import --test python_import --test rust_import
 ```

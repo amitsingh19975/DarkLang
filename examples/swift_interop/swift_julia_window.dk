@@ -16,7 +16,7 @@ use std.core.ptr.{ Ptr }
 
 c :: use @c("stdio.h", "stdlib.h")
 ui :: use @swift(
-    "examples/swift_interop/SwiftJuliaUI.swift",
+    "SwiftJuliaUI.swift",
     framework = ["AppKit", "SwiftUI", "Foundation"],
 )
 

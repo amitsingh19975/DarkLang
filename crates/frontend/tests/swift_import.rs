@@ -207,3 +207,57 @@ main :: fn() -> i64 {
         "expected unsafe diagnostic when calling imported Swift fn in safe code, got:\n{err}"
     );
 }
+
+#[test]
+fn swift_import_array_for_loop_and_optional_to_option_end_to_end() {
+    let src = r#"
+use std.core.iter
+
+sw :: use @swift(
+    module = "SwiftCollections",
+    code = "
+        public func makeNumbers() -> [Int64] {
+            return [10, 20, 30, 40]
+        }
+        public func maybeDouble(_ x: Int64) -> Int64? {
+            if x < 0 { return nil }
+            return x * 2
+        }
+    ",
+    instantiate = [
+        "IntArray = swift::Array<int64_t>",
+        "OptInt = swift::Optional<int64_t>",
+    ],
+)
+
+main :: fn() -> i64 {
+    // 1. Swift `[Int64]` iterated natively with `for x in arr` via synthesized `Shaped + IndexedIterator`!
+    arr := unsafe { sw.makeNumbers() }
+    if arr.len() != 4 || arr.isEmpty() { return -1 }
+    sum := 0i64
+    for x in arr {
+        sum += x
+    }
+    if sum != 100 { return -2 }
+
+    // 2. Swift `Int64?` converted directly into Dark `Option(i64)` via `toOption()`!
+    o1 := unsafe { sw.maybeDouble(21) }
+    v1 := match o1.toOption() {
+        .some(v) => v, // 42
+        .none => return -3,
+    }
+    o2 := unsafe { sw.maybeDouble(-5) }
+    v2 := match o2.toOption() {
+        .some(_) => return -4,
+        .none => 8i64,
+    }
+
+    // 100 + 42 + 8 = 150
+    return sum + v1 + v2
+}
+"#;
+    assert_eq!(
+        run_dark(src, &[]).expect("Swift Array<Int64> + Optional<Int64> must run"),
+        Value::Int(150)
+    );
+}

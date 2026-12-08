@@ -415,3 +415,86 @@ main :: fn() -> i64 {
         "expected unsafe diagnostic when calling imported ObjC method in safe code, got:\n{err}"
     );
 }
+
+#[test]
+fn objc_import_blocks_bridged_from_dark_functions_end_to_end() {
+    let dir = std::env::temp_dir().join("dark_objc_block_demo_test");
+    let _ = std::fs::create_dir_all(&dir);
+    let h_path = dir.join("blk.h");
+    let m_path = dir.join("blk.m");
+    let lib_path = dir.join("libblk_objc.dylib");
+
+    std::fs::write(
+        &h_path,
+        r#"
+#import <Foundation/Foundation.h>
+
+@interface BlockRunner : NSObject
++ (int32_t)applyTransform:(int32_t (^)(int32_t))fn toValue:(int32_t)x;
++ (int32_t)combine:(int32_t (^)(int32_t, int32_t))fn a:(int32_t)a b:(int32_t)b;
+@end
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        &m_path,
+        r#"
+#import "blk.h"
+
+@implementation BlockRunner
++ (int32_t)applyTransform:(int32_t (^)(int32_t))fn toValue:(int32_t)x {
+    return fn(x) + fn(x + 1);
+}
++ (int32_t)combine:(int32_t (^)(int32_t, int32_t))fn a:(int32_t)a b:(int32_t)b {
+    return fn(a, b);
+}
+@end
+"#,
+    )
+    .unwrap();
+
+    let mut cmd = Command::new("clang");
+    cmd.arg("-shared")
+        .arg("-O2")
+        .arg("-fPIC")
+        .arg("-fobjc-arc")
+        .arg("-fblocks")
+        .arg("-framework")
+        .arg("Foundation");
+    if let Some(sysroot) = dark_lang_clang_import::detect_sysroot() {
+        cmd.arg("-isysroot").arg(sysroot);
+    }
+    let status = cmd.arg(&m_path).arg("-o").arg(&lib_path).status().unwrap();
+    assert!(status.success(), "clang failed to compile libblk_objc.dylib");
+
+    let inc_str = dir.to_string_lossy().replace('\\', "\\\\");
+    let lib_str = lib_path.to_string_lossy().replace('\\', "\\\\");
+    let src = format!(
+        r#"
+blk :: use @objc(
+    "blk.h",
+    include = "{inc_str}",
+    lib = "{lib_str}",
+    framework = "Foundation",
+)
+
+square :: fn(x: i32) -> i32 = x * x
+weighted :: fn(a: i32, b: i32) -> i32 = a * 10 + b
+
+main :: fn() -> i64 {{
+    f1: fn.thin(i32) -> i32 = square
+    f2: fn.thin(i32, i32) -> i32 = weighted
+    // square(5) + square(6) = 25 + 36 = 61
+    r1 := unsafe {{ blk.BlockRunner.applyTransform_toValue(f1, 5) }}
+    // weighted(3, 9) = 39
+    r2 := unsafe {{ blk.BlockRunner.combine_a_b(f2, 3, 9) }}
+    return (r1 + r2).to(i64) // 100
+}}
+"#
+    );
+    assert_eq!(
+        run_dark(&src, &[]).expect("ObjC block callback from Dark fn must run"),
+        Value::Int(100)
+    );
+}

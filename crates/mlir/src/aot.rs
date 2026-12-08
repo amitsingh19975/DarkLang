@@ -64,6 +64,8 @@ pub struct AotOptions {
     pub emit_obj: Option<PathBuf>,
     /// Link a standalone native executable at this path.
     pub output: Option<PathBuf>,
+    /// Link a shared library (`.dylib` / `.so`) exposing `@export` symbols at this path.
+    pub emit_dylib: Option<PathBuf>,
     /// Lowered entry symbol name (e.g. `"main"` or `"main$0"`) for linking an executable.
     pub entry_symbol: Option<String>,
     /// Return convention of [`Self::entry_symbol`].
@@ -88,6 +90,7 @@ impl Default for AotOptions {
             emit_asm: None,
             emit_obj: None,
             output: None,
+            emit_dylib: None,
             entry_symbol: None,
             entry_return: EntryReturn::I64,
             link_libs: Vec::new(),
@@ -201,6 +204,9 @@ pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts,
     }
     if let Some(out_exe) = &effective_opts.output {
         link_executable(&artifacts.object_bytes, out_exe, &effective_opts)?;
+    }
+    if let Some(out_dylib) = &effective_opts.emit_dylib {
+        link_shared_library(&artifacts.object_bytes, out_dylib, &effective_opts)?;
     }
 
     Ok(artifacts)
@@ -670,6 +676,97 @@ void __internal_dark_check(const void* ptr, uint64_t a, uint64_t b, uint64_t c) 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("linker `{cc}` failed:\n{stderr}"));
+    }
+    Ok(())
+}
+
+/// Links an emitted object file with a minimal runtime shim into a native shared library (`.dylib`/`.so`)
+/// exposing all `@export` Dark functions to C, C++, Objective-C, Swift, Rust, or Python.
+fn link_shared_library(object_bytes: &[u8], out_dylib: &Path, opts: &AotOptions) -> Result<(), String> {
+    let pid = std::process::id();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_dir = std::env::temp_dir();
+    let tmp_obj = tmp_dir.join(format!("dark_dylib_{pid}_{stamp}.o"));
+    let tmp_rt = tmp_dir.join(format!("dark_dylib_rt_{pid}_{stamp}.c"));
+
+    std::fs::write(&tmp_obj, object_bytes)
+        .map_err(|e| format!("failed to write temporary object {}: {e}", tmp_obj.display()))?;
+
+    let shim = r#"#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+void __internal_dark_panic(uint64_t code, const char* msg, uint64_t len) {
+    (void)code;
+    if (msg && len > 0) {
+        fprintf(stderr, "dark panic: %.*s\n", (int)len, msg);
+    } else {
+        fprintf(stderr, "dark panic\n");
+    }
+    abort();
+}
+void __internal_dark_bounds(const void* ptr, const void* base, uint64_t off, uint64_t len, uint64_t size) {
+    (void)ptr; (void)base; (void)off; (void)len; (void)size;
+}
+void __internal_dark_index(uint64_t idx, uint64_t len, uint64_t a, uint64_t b) {
+    (void)idx; (void)len; (void)a; (void)b;
+}
+void __internal_dark_escape(const void* ptr) { (void)ptr; }
+void __internal_dark_check(const void* ptr, uint64_t a, uint64_t b, uint64_t c) {
+    (void)ptr; (void)a; (void)b; (void)c;
+}
+"#;
+    std::fs::write(&tmp_rt, shim)
+        .map_err(|e| format!("failed to write temporary runtime shim {}: {e}", tmp_rt.display()))?;
+
+    let cc = if Path::new("/usr/bin/cc").exists() { "/usr/bin/cc" } else { "cc" };
+    let mut cmd = Command::new(cc);
+    cmd.arg("-shared").arg("-fPIC").arg("-O2").arg(&tmp_obj).arg(&tmp_rt);
+    if cfg!(target_os = "macos") {
+        let abs_out = if out_dylib.is_absolute() {
+            out_dylib.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(out_dylib))
+                .unwrap_or_else(|_| out_dylib.to_path_buf())
+        };
+        cmd.arg(format!("-Wl,-install_name,{}", abs_out.display()));
+    }
+    for arg in &opts.link_args {
+        cmd.arg(arg);
+    }
+    for lib in &opts.link_libs {
+        if let Some(fw) = lib.strip_prefix("framework:") {
+            cmd.arg("-framework").arg(fw);
+            continue;
+        }
+        if lib == "swiftCore" && cfg!(target_os = "macos") {
+            cmd.arg("-L/usr/lib/swift").arg("-lswiftCore");
+            continue;
+        }
+        let p = Path::new(lib);
+        if p.exists() {
+            cmd.arg(p);
+            if let Some(parent) = p.parent() {
+                cmd.arg(format!("-Wl,-rpath,{}", parent.display()));
+            }
+        } else {
+            cmd.arg(format!("-l{lib}"));
+        }
+    }
+    cmd.arg("-o").arg(out_dylib);
+
+    let output = cmd.output();
+    let _ = std::fs::remove_file(&tmp_obj);
+    let _ = std::fs::remove_file(&tmp_rt);
+
+    let output = output.map_err(|e| format!("failed to invoke linker `{cc}`: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("linker `{cc}` failed to build shared library:\n{stderr}"));
     }
     Ok(())
 }

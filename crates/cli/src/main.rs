@@ -331,6 +331,14 @@ struct Args {
     #[arg(short = 'o', long = "output", value_name = "PATH")]
     output: Option<String>,
 
+    /// AOT-compile `@export` functions into a native shared library (`.dylib`/`.so`) at `PATH`.
+    #[arg(long, value_name = "PATH")]
+    emit_dylib: Option<String>,
+
+    /// Emit a C11/C++ header file (`.h`/`.hpp`) declaring all `@export` functions and `@repr(c)` types.
+    #[arg(long, value_name = "PATH")]
+    emit_header: Option<String>,
+
     /// AOT-compile and write the native object file (`.o`) to `PATH`.
     #[arg(long, value_name = "PATH")]
     emit_obj: Option<String>,
@@ -802,6 +810,12 @@ fn run_frontend(args: &Args) {
         std::process::exit(1);
     });
     let app = fe.add_package("app");
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && parent.exists()
+    {
+        dark_lang_clang_import::add_default_search_dir(parent);
+    }
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(&args.input);
     let program = fe.add_file(app, name, text.clone());
     files.push(program);
@@ -914,6 +928,8 @@ fn run_frontend(args: &Args) {
         std::process::exit(1);
     }
     let wants_aot = args.output.is_some()
+        || args.emit_dylib.is_some()
+        || args.emit_header.is_some()
         || args.emit_obj.is_some()
         || args.emit_llvm.is_some()
         || args.emit_asm.is_some();
@@ -1007,6 +1023,23 @@ fn run_frontend(args: &Args) {
                 })
                 .unwrap_or(EntryReturn::Void);
 
+            if let Some(ref hdr_path) = args.emit_header {
+                let hdr = generate_c_export_header(&fe, program, &roots);
+                if let Err(e) = std::fs::write(hdr_path, hdr) {
+                    eprintln!("error: failed to write C header `{hdr_path}`: {e}");
+                    std::process::exit(1);
+                }
+            }
+
+            let needs_native_codegen = args.output.is_some()
+                || args.emit_dylib.is_some()
+                || args.emit_obj.is_some()
+                || args.emit_llvm.is_some()
+                || args.emit_asm.is_some();
+            if !needs_native_codegen {
+                return;
+            }
+
             let level = if args.release { args.opt.max(3) } else { args.opt };
             let aot_opts = AotOptions {
                 opt_level: level,
@@ -1015,6 +1048,7 @@ fn run_frontend(args: &Args) {
                 emit_asm: args.emit_asm.as_ref().map(Into::into),
                 emit_obj: args.emit_obj.as_ref().map(Into::into),
                 output: args.output.as_ref().map(Into::into),
+                emit_dylib: args.emit_dylib.as_ref().map(Into::into),
                 entry_symbol,
                 entry_return,
                 link_libs: args.link_libs.clone(),
@@ -1188,4 +1222,159 @@ fn run_frontend(args: &Args) {
     } else if args.dump_expansions && !fe.expansion_source().is_empty() {
         println!("{}", fe.expansion_source());
     }
+}
+
+/// Generates a clean C11 / C++ (`extern "C"`) header file for all `@export` functions and
+/// `@repr(c)` structs/enums declared in `program` (`dark --emit-header <path.h>`).
+#[cfg(feature = "run")]
+fn generate_c_export_header(
+    fe: &dark_lang_frontend::session::Frontend,
+    program: dark_lang_frontend::ids::FileId,
+    roots: &[dark_lang_frontend::ids::EntityId],
+) -> String {
+    use std::collections::HashSet;
+    use std::fmt::Write as _;
+    use dark_lang_frontend::comptime::value::CtValue;
+    use dark_lang_frontend::ids::{EntityId, TypeId};
+    use dark_lang_frontend::types::header::{Header, Mode, ParamKind};
+    use dark_lang_frontend::types::ty::{FloatFormat, Type};
+    use dark_lang_frontend::units::entity::EntityKind;
+
+    let ids = fe.session.stores.identifiers();
+
+    fn dark_ty_to_c(
+        fe: &dark_lang_frontend::session::Frontend,
+        ty: TypeId,
+        seen_structs: &mut Vec<EntityId>,
+        emitted_set: &mut HashSet<EntityId>,
+    ) -> String {
+        let ids = fe.session.stores.identifiers();
+        match fe.session.types.get(ty) {
+            Type::Unit | Type::Never => "void".to_owned(),
+            Type::Mask { lanes: 1, .. } => "bool".to_owned(),
+            Type::Int { bits, lanes: 1, signed, .. } => match (*bits, *signed) {
+                (8, true) => "int8_t".to_owned(),
+                (8, false) => "uint8_t".to_owned(),
+                (16, true) => "int16_t".to_owned(),
+                (16, false) => "uint16_t".to_owned(),
+                (32, true) => "int32_t".to_owned(),
+                (32, false) => "uint32_t".to_owned(),
+                (64, true) => "int64_t".to_owned(),
+                (64, false) => "uint64_t".to_owned(),
+                _ => "int64_t".to_owned(),
+            },
+            Type::Index { signed: true } => "intptr_t".to_owned(),
+            Type::Index { signed: false } => "size_t".to_owned(),
+            Type::Float { format: FloatFormat::F32, lanes: 1, .. } => "float".to_owned(),
+            Type::Float { format: FloatFormat::F64, lanes: 1, .. } => "double".to_owned(),
+            Type::Ptr { pointee } => {
+                let inner = dark_ty_to_c(fe, *pointee, seen_structs, emitted_set);
+                if inner == "void" { "void *".to_owned() } else { format!("{inner} *") }
+            }
+            Type::Nominal { entity, args } => {
+                let ent = fe.session.entities.get(*entity);
+                let name = ent.name.map(|n| ids.get(n)).unwrap_or("");
+                if name == "Ptr"
+                    && let Some(CtValue::Type(inner_ty)) = args.first()
+                {
+                    let inner = dark_ty_to_c(fe, *inner_ty, seen_structs, emitted_set);
+                    return if inner == "void" { "void *".to_owned() } else { format!("{inner} *") };
+                }
+                if name == "Option"
+                    && let Some(CtValue::Type(inner_ty)) = args.first()
+                {
+                    return dark_ty_to_c(fe, *inner_ty, seen_structs, emitted_set);
+                }
+                if !name.is_empty() && emitted_set.insert(*entity) {
+                    seen_structs.push(*entity);
+                }
+                if name.is_empty() { "void *".to_owned() } else { name.to_owned() }
+            }
+            _ => "void *".to_owned(),
+        }
+    }
+
+    let mut out = String::new();
+    out.push_str("/* Auto-generated C/C++ header from Dark (`dark --emit-header`) */\n");
+    out.push_str("#pragma once\n\n");
+    out.push_str("#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n");
+    out.push_str("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
+
+    let mut referenced_types: Vec<EntityId> = Vec::new();
+    let mut seen_types: HashSet<EntityId> = HashSet::new();
+    let mut fn_decls = String::new();
+
+    // Also include any top-level `@repr(c)` structs declared directly in `program`.
+    for i in 0..fe.session.entities.len() {
+        let e = EntityId::new(i as i32);
+        let ent = fe.session.entities.get(e);
+        if ent.file != program || !matches!(ent.kind, EntityKind::Struct | EntityKind::Union) {
+            continue;
+        }
+        if let Some(Header::Record(rh)) = fe.session.entities.header(e)
+            && rh.params.is_empty()
+            && rh.repr.iter().any(|&r| matches!(ids.get(r), "c" | "packed"))
+            && seen_types.insert(e)
+        {
+            referenced_types.push(e);
+        }
+    }
+
+    for &e in roots {
+        let Some(Header::Function(h)) = fe.session.entities.header(e) else {
+            continue;
+        };
+        let Some(ref exp) = h.export else {
+            continue;
+        };
+        let ret_c = h
+            .result
+            .map(|r| dark_ty_to_c(fe, r, &mut referenced_types, &mut seen_types))
+            .unwrap_or_else(|| "void".to_owned());
+        let mut params_c = Vec::new();
+        for p in &h.params {
+            if p.kind != ParamKind::Run {
+                continue;
+            }
+            let pname = ids.get(p.name);
+            let mut pty_c = dark_ty_to_c(fe, p.ty, &mut referenced_types, &mut seen_types);
+            if p.mode == Mode::Inout {
+                pty_c = format!("{pty_c} *");
+            }
+            params_c.push(format!("{pty_c} {pname}"));
+        }
+        let pl = if params_c.is_empty() { "void".to_owned() } else { params_c.join(", ") };
+        let _ = writeln!(fn_decls, "{ret_c} {}({pl});", exp.symbol);
+    }
+
+    // Emit referenced `@repr(c)` structs / unions before function prototypes.
+    let mut idx = 0;
+    while idx < referenced_types.len() {
+        let e = referenced_types[idx];
+        idx += 1;
+        let ent = fe.session.entities.get(e);
+        let Some(name_id) = ent.name else {
+            continue;
+        };
+        let name = ids.get(name_id);
+        if let Some(Header::Record(rh)) = fe.session.entities.header(e)
+            && rh.params.is_empty()
+        {
+            let kw = if ent.kind == EntityKind::Union { "union" } else { "struct" };
+            let _ = writeln!(out, "typedef {kw} {name} {{");
+            for f in &rh.fields {
+                if f.compile_time {
+                    continue;
+                }
+                let fname = ids.get(f.name);
+                let fty = dark_ty_to_c(fe, f.ty, &mut referenced_types, &mut seen_types);
+                let _ = writeln!(out, "    {fty} {fname};");
+            }
+            let _ = writeln!(out, "}} {name};\n");
+        }
+    }
+
+    out.push_str(&fn_decls);
+    out.push_str("\n#ifdef __cplusplus\n}\n#endif\n");
+    out
 }

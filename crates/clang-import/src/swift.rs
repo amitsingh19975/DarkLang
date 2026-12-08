@@ -75,11 +75,12 @@ pub fn prepare_swift_cpp_spec(spec: &CImportSpec) -> Result<CImportSpec, String>
             if p.exists() {
                 swift_files.push(p);
             } else {
-                // Search include_dirs (which automatically includes the importing `.dk` file's parent dir).
+                // Search include_dirs + CLI default search dirs.
                 let found = spec
                     .include_dirs
                     .iter()
                     .map(|d| Path::new(d).join(item))
+                    .chain(crate::default_search_dirs().into_iter().map(|d| d.join(item)))
                     .find(|cand| cand.exists());
                 match found {
                     Some(fp) => swift_files.push(fp),
