@@ -1987,6 +1987,33 @@ impl<'a> Checker<'a> {
                 }
             }
             K::Name => {
+                if let Resolution::Param(i) = self.side.res(n)
+                    && self.header.params.get(i as usize).is_some_and(|p| p.caller)
+                {
+                    // `@caller` return scopes may only be used as `return@ret ...` labels or forwarded
+                    // directly as an argument to another `@caller` call.
+                    let parent = self.parent(n);
+                    let call_node = match parent {
+                        Some(p) if t.kind(p) == K::NamedArg => self.parent(p),
+                        other => other,
+                    };
+                    let forwarded = call_node.is_some_and(|c| {
+                        t.kind(c) == K::Call
+                            && self.side.caller_call(c).is_some_and(|cc| cc.forward_from == Some(i))
+                    });
+                    if !forwarded {
+                        let name = self.s.stores.identifiers().get(self.header.params[i as usize].name);
+                        self.mode_error(
+                            n,
+                            Problem::ClosureEscape(format!(
+                                "`@caller` return scope `{name}` cannot be used as a value or escape its call frame"
+                            ))
+                            .help(format!(
+                                "use `return@{name} <value>` or forward `{name}` directly to another `@caller` parameter"
+                            )),
+                        );
+                    }
+                }
                 if let Some((decl, true, _)) = self.root_decl(n) {
                     self.check_readable(n, decl, state);
                 }
@@ -2090,16 +2117,21 @@ impl<'a> Checker<'a> {
             }
             K::Return => {
                 let (_, value) = t.return_parts(n);
+                let is_caller_ret = self.side.caller_return(n).is_some();
                 if t.kind(value) != K::None {
                     self.mode_node(value, state, closures, linear);
-                    if self.returns_by_value() {
+                    if is_caller_ret || self.returns_by_value() {
                         self.mark_expr_moved(value, n, state, linear);
                     }
-                    self.check_projection_return(value);
+                    if !is_caller_ret {
+                        self.check_projection_return(value);
+                    }
                     self.check_closure_escape(value, true, closures);
                 }
                 self.unwind_scopes(n, 0, state, closures, linear, "is not consumed before returning");
-                self.check_out_params_initialized(n, state);
+                if !is_caller_ret {
+                    self.check_out_params_initialized(n, state);
+                }
                 state.diverged = true;
             }
             K::Break => {
@@ -2157,6 +2189,19 @@ impl<'a> Checker<'a> {
                         } else {
                             state.vars.insert(decl, VarState::Moved(t.span(n).start_index()));
                         }
+                    }
+                } else if let Resolution::Entity(f) = self.side.res(n)
+                    && let Some(Header::Function(h)) = self.s.entities.header(f)
+                    && let Some(&op) = children.first()
+                {
+                    // Postfix `fn.op` (e.g. `e?`): apply parameter 0's mode (e.g. `move`) to operand.
+                    if let Some(p0) = h.params.first()
+                        && p0.mode == Mode::Move
+                    {
+                        self.mark_expr_moved(op, n, state, linear);
+                    }
+                    if self.side.caller_call(n).is_some() {
+                        self.check_caller_early_return(n, state, closures, linear);
                     }
                 }
             }
@@ -2547,6 +2592,30 @@ impl<'a> Checker<'a> {
         {
             linear.generic_linear_calls.push((n, f, sub));
         }
+        if self.side.caller_call(n).is_some() {
+            self.check_caller_early_return(n, state, closures, linear);
+        }
+    }
+
+    /// Verifies that all live `@drop(.explicit)` linear locals and `out` parameters are safely handled
+    /// on the potential early-return edge of a `@caller` function call (such as `e?`).
+    fn check_caller_early_return(
+        &mut self,
+        n: NodeId,
+        state: &ModeState,
+        closures: &mut ClosureTracker,
+        linear: &mut LinearTracker,
+    ) {
+        let mut err_state = state.clone();
+        self.unwind_scopes(
+            n,
+            0,
+            &mut err_state,
+            closures,
+            linear,
+            "is not consumed before early return",
+        );
+        self.check_out_params_initialized(n, &err_state);
     }
 
     /// If `f` is a generic function or member of a generic extension and at least one concrete type argument

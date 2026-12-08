@@ -383,14 +383,21 @@ impl<'a> Checker<'a> {
             if vals.len() > h.params.len()
                 || !h.params[vals.len()..]
                     .iter()
-                    .all(|p| p.default.is_some() || p.default_val.is_some())
+                    .all(|p| p.default.is_some() || p.default_val.is_some() || p.caller)
             {
                 return Ok(None);
             }
             let mut out = SmallVec::from_slice(vals);
             for p in &h.params[vals.len()..] {
-                let ty = if self.is_open(p.ty) { self.s.types.deferred() } else { p.ty };
-                out.push((n, Val::Typed(ty)));
+                if p.caller {
+                    let Some(scope_ty) = self.caller_return_scope_ty(n)? else {
+                        return Ok(None);
+                    };
+                    out.push((n, Val::Typed(scope_ty)));
+                } else {
+                    let ty = if self.is_open(p.ty) { self.s.types.deferred() } else { p.ty };
+                    out.push((n, Val::Typed(ty)));
+                }
             }
             return Ok(Some((Arranged::Owned(out), h)));
         }
@@ -464,6 +471,11 @@ impl<'a> Checker<'a> {
                 out.push((t.child(a, 1), v));
             } else if let Some(&(_, a, v)) = spliced_named.iter().find(|&&(id, _, _)| id == p.name) {
                 out.push((a, v));
+            } else if p.caller {
+                let Some(scope_ty) = self.caller_return_scope_ty(n)? else {
+                    return Ok(None);
+                };
+                out.push((n, Val::Typed(scope_ty)));
             } else if p.default.is_some() || p.default_val.is_some() {
                 let ty = if self.is_open(p.ty) { self.s.types.deferred() } else { p.ty };
                 out.push((n, Val::Typed(ty)));
@@ -999,6 +1011,7 @@ impl<'a> Checker<'a> {
                 return Ok(None);
             }
             let params: SmallVec<[TypeId; 4]> = h.params.iter().map(|p| p.ty).collect();
+            let caller_call = self.build_caller_call_info(call, f, h, args, &[], None);
             return Ok(Some(Fit {
                 params,
                 result: h.result.unwrap_or_else(|| self.unit()),
@@ -1006,6 +1019,7 @@ impl<'a> Checker<'a> {
                 used_unsigned_fallback: false,
                 variadic: None,
                 mode_access: None,
+                caller_call,
             }));
         }
 
@@ -1106,7 +1120,7 @@ impl<'a> Checker<'a> {
         }
         let mode_access = self.infer_call_mode_access(call, h, args);
         if literal_only.is_empty() {
-            return self.fit_with(f, h, args, binders, inst_idx, mode_access, any_open, ignore_int_range, sig_match);
+            return self.fit_with(call, f, h, args, binders, inst_idx, mode_access, any_open, ignore_int_range, sig_match);
         }
 
         // Phase 2: a literal's binder takes an expected return type (or its type args) first when pushed top-down
@@ -1143,7 +1157,7 @@ impl<'a> Checker<'a> {
                 b[i] = Some(t);
             }
             if let Some(fit) =
-                self.fit_with(f, h, args, b, inst_idx, mode_access, any_open, ignore_int_range, sig_match.as_deref_mut())?
+                self.fit_with(call, f, h, args, b, inst_idx, mode_access, any_open, ignore_int_range, sig_match.as_deref_mut())?
             {
                 return Ok(Some(fit));
             }
@@ -1189,6 +1203,7 @@ impl<'a> Checker<'a> {
                     b[i] = Some(default);
                 }
                 if let Some(mut fit) = self.fit_with(
+                    call,
                     f,
                     h,
                     args,
@@ -1212,6 +1227,7 @@ impl<'a> Checker<'a> {
     #[allow(clippy::too_many_arguments)]
     fn fit_with(
         &mut self,
+        call: NodeId,
         f: EntityId,
         h: &'a FnHeader,
         args: &[(NodeId, Val)],
@@ -1222,6 +1238,7 @@ impl<'a> Checker<'a> {
         ignore_int_range: bool,
         mut sig_match: Option<&mut bool>,
     ) -> Result<Option<Fit>, Visit> {
+        let caller_binders = h.caller_param().map(|_| binders.clone());
         let eff_mode = |p: &crate::types::header::Param| {
             if p.mode_binder.is_some()
                 && let Some((_, super::side::ModeSource::Const(acc))) = mode_access
@@ -1281,6 +1298,9 @@ impl<'a> Checker<'a> {
                             return Ok(None);
                         }
                         let mut fit = fit;
+                        if let Some(ref cb) = caller_binders {
+                            fit.caller_call = self.build_caller_call_info(call, f, h, args, cb, inst_idx);
+                        }
                         if any_open {
                             fit.sure = false;
                         }
@@ -1340,6 +1360,9 @@ impl<'a> Checker<'a> {
                             return Ok(None);
                         }
                         let mut fit = fit;
+                        if let Some(ref cb) = caller_binders {
+                            fit.caller_call = self.build_caller_call_info(call, f, h, args, cb, inst_idx);
+                        }
                         if any_open {
                             fit.sure = false;
                         }
@@ -1394,6 +1417,9 @@ impl<'a> Checker<'a> {
             return Ok(None);
         }
         let mut fit = fit;
+        if let Some(ref cb) = caller_binders {
+            fit.caller_call = self.build_caller_call_info(call, f, h, args, cb, inst_idx);
+        }
         // an argument this generic body doesn't know yet decides nothing now
         if any_open {
             fit.sure = false;
@@ -1573,7 +1599,7 @@ impl<'a> Checker<'a> {
         if !clean {
             self.walk.foreign.append(&mut folder.problems);
         }
-        Ok((Some(Fit { params, result, sure, used_unsigned_fallback: false, variadic: None, mode_access }), clean))
+        Ok((Some(Fit { params, result, sure, used_unsigned_fallback: false, variadic: None, mode_access, caller_call: None }), clean))
     }
 
     /// Dispatches candidate matching for both ordinary and variadic arranged arguments.
@@ -1643,7 +1669,14 @@ impl<'a> Checker<'a> {
         if let Some(cm) = fit.mode_access {
             self.side.set_call_mode(call, cm);
         }
+        if let Some(cc) = &fit.caller_call {
+            self.side.set_caller_call(call, cc.clone());
+        }
         self.check_unsafe_call(call, f)?;
+        let caller_param_idx = match self.s.entities.header(f) {
+            Some(Header::Function(h)) => h.caller_param().map(|(i, _)| i),
+            _ => None,
+        };
         let modes: SmallVec<[crate::types::header::Mode; 4]> = match self.s.entities.header(f) {
             Some(Header::Function(h)) => h
                 .params
@@ -1675,6 +1708,9 @@ impl<'a> Checker<'a> {
                     .zip(modes.iter().chain(std::iter::repeat(&crate::types::header::Mode::Default)))
                     .enumerate()
                 {
+                    if caller_param_idx == Some(i) && node == call {
+                        continue;
+                    }
                     if value_matched.get(i).copied().unwrap_or(false) {
                         if self.side.state(node) != NodeState::Done {
                             self.side.set(node, NodeState::Done, Some(self.unit()));
@@ -1760,6 +1796,70 @@ impl<'a> Checker<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Computes `Return(enclosing_ret_ty)` for synthesizing an omitted `@caller` argument at `call`.
+    fn caller_return_scope_ty(&mut self, call: NodeId) -> Result<Option<TypeId>, Visit> {
+        let Some(ret_ent) = self.s.well_known.return_scope else {
+            return Ok(None);
+        };
+        // Find the innermost enclosing closure (if any); otherwise use the enclosing function's return type.
+        let mut at = call;
+        let mut enclosing_closure = None;
+        while let Some(p) = self.parent(at) {
+            if matches!(self.tree.kind(p), K::Closure | K::MoveClosure | K::Fn)
+                && !self.walk.eager_blocks.contains(&p)
+            {
+                enclosing_closure = Some(p);
+                break;
+            }
+            at = p;
+        }
+        let ret_ty = match enclosing_closure {
+            Some(c) => match self.walk.closure_ret.get(&c).copied() {
+                Some(r) => r,
+                None => return Err(Visit::Blocked),
+            },
+            None => self.result(),
+        };
+        Ok(Some(self.s.types.intern(Type::Nominal {
+            entity: ret_ent,
+            args: Box::new([CtValue::Type(ret_ty)]),
+        })))
+    }
+
+    /// Builds [`super::side::CallerCallInfo`] when candidate `f` declares a `@caller` parameter.
+    fn build_caller_call_info(
+        &self,
+        call: NodeId,
+        f: EntityId,
+        h: &FnHeader,
+        args: &[(NodeId, Val)],
+        binders: &[Option<TypeId>],
+        inst_idx: Option<usize>,
+    ) -> Option<super::side::CallerCallInfo> {
+        let (cp_idx, _) = h.caller_param()?;
+        let forward_from = args.get(cp_idx).and_then(|&(arg_node, _)| {
+            if arg_node == call || self.tree.kind(arg_node) != K::Name {
+                return None;
+            }
+            match self.side.res(arg_node) {
+                Resolution::Param(j) if self.header.params.get(j as usize).is_some_and(|p| p.caller) => Some(j),
+                _ => None,
+            }
+        });
+        let ext = match inst_idx {
+            Some(idx) => self.instances[idx].2.as_slice().to_vec().into_boxed_slice(),
+            None => Box::new([]),
+        };
+        Some(super::side::CallerCallInfo {
+            f,
+            binders: binders.to_vec().into_boxed_slice(),
+            const_binders: Box::new([]),
+            ext,
+            caller_param: cp_idx as u16,
+            forward_from,
+        })
     }
 
     /// Scans variadic pack arguments into elements and spreads, returning `None` if an invalid spread is present.
@@ -2396,6 +2496,7 @@ impl<'a> Checker<'a> {
                 is_slice,
             }),
             mode_access,
+            caller_call: None,
         }))
     }
 
@@ -2612,7 +2713,9 @@ impl<'a> Checker<'a> {
                     && self.holds_param_of(p_ty, f)
                     && let Val::Typed(t) = v
                 {
-                    let _ = self.bind_structural(p_ty, t, f, &mut binders);
+                    if !self.bind_structural(p_ty, t, f, &mut binders) {
+                    return Ok(false);
+                }
                 }
             }
             for (p, &(_, v)) in h.params.iter().zip(args) {
@@ -2763,7 +2866,9 @@ impl<'a> Checker<'a> {
                     }
                     None => p.ty,
                 };
-                let _ = self.bind_structural(p_ty, t, f, &mut binders);
+                if !self.bind_structural(p_ty, t, f, &mut binders) {
+                    return Ok(false);
+                }
             }
         }
         Ok(res_params.iter().any(|&idx| binders.get(idx as usize).copied().flatten().is_none()))

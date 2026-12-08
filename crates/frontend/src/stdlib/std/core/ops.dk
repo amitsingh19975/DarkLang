@@ -91,6 +91,8 @@
 .^  :: @operator(.infix,  group = .addition,       name = "mask xor")
 /// Logical negation (`!a`).
 !   :: @operator(.prefix,                         name = "logical not")
+/// Postfix error/option propagation operator (`e?`).
+?   :: @operator(.postfix,                        name = "try")
 /// Short-circuiting logical AND (`a && b`).
 &&  :: @operator(.infix,  group = .logicalAnd,    lazy = .rhs, name = "logical and")
 /// Short-circuiting logical OR (`a || b`).

@@ -141,3 +141,10 @@ CallingConvention :: enum {
     /// Naked function with no compiler-generated prologue or epilogue (`@export` only).
     naked,
 }
+
+/// Non-escaping compile-time handle to an enclosing caller's return target (returning `R`).
+///
+/// Bound automatically on `@caller` parameters of `@inline` functions so `return@ret value`
+/// returns directly from the caller frame while running all open `defer` blocks and drops.
+@compiler(Return)
+Return :: struct.opaque($R: type)

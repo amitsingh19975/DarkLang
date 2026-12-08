@@ -1,0 +1,347 @@
+//! Caller-scope non-local return (`@caller ret: Return(R)` + `return@ret`) and pure-Dark
+//! postfix `?` propagation across every control-flow construct:
+//!
+//! 1. Same-error `Result(T, E)?` with chained `?.field` and `?[index]`
+//! 2. Cross-error `Result(T, E)?` with automatic `From(Dst, Src)` conversion
+//! 3. `Option(T)?` propagation
+//! 4. `?` inside `if` / `else` conditions and value-producing branches
+//! 5. `?` inside counted `for i in 0..n` loops with per-iteration `defer`
+//! 6. `?` inside `while cond? { ... }` conditions and loop bodies
+//! 7. `?` inside `match` scrutinees and arms
+//! 8. Custom `@caller` functions with multi-hop forwarding + LIFO `defer` & `@drop`
+//! 9. Linear `@drop(.explicit)` + move-aware auto-disarming `defer tx.rollback()` across `?`
+//! 10. `?` inside closures returning `Result`
+//!
+//! Run:
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/caller_return_and_try.dk --run main --no-jit
+
+use std.core.base
+use std.core.ops
+use std.core.assert.{ assert }
+use std.core.convert.{ From }
+use std.core.array.{ FixedArray }
+use std.core.ptr.{ Ptr }
+
+// =============================================================================
+// Domain Types & Helpers
+// =============================================================================
+
+IoErr :: struct { code: i32 }
+AppErr :: struct { code: i32 }
+
+/// Enables `IoErr` -> `AppErr` conversion automatically at `?`.
+extend AppErr: From(IoErr) {
+    from :: fn(value: move IoErr) -> Self = .{ code = value.code + 1000 }
+}
+
+Record :: struct { id: i32, score: i32 }
+
+/// Automatic `@drop` guard to observe RAII destruction order on early return.
+DropGuard :: struct {
+    tag: i32,
+    log: Ptr(i32),
+}
+extend DropGuard {
+    @drop
+    drop :: fn(move self) {
+        unsafe { self.log.* = self.log.* * 10 + self.tag }
+    }
+}
+
+/// Linear `@drop(.explicit)` transaction: must either `.commit()` or `.rollback()` on every path.
+Tx :: struct {
+    id: i32,
+    log: Ptr(i32),
+}
+extend Tx {
+    @drop(.explicit, "commit transaction")
+    commit :: fn(move self) {
+        unsafe { self.log.* = self.log.* + 100 + self.id }
+    }
+
+    @drop(.explicit, "rollback transaction")
+    rollback :: fn(move self) {
+        unsafe { self.log.* = self.log.* + 200 + self.id }
+    }
+}
+
+readNum :: fn(ok: bool, v: i32) -> Result(i32, IoErr) {
+    if ok { return .ok(v) }
+    return .err(.{ code = v })
+}
+
+readBool :: fn(ok: bool, v: bool, errCode: i32) -> Result(bool, IoErr) {
+    if ok { return .ok(v) }
+    return .err(.{ code = errCode })
+}
+
+readRecord :: fn(ok: bool, id: i32, score: i32) -> Result(Record, IoErr) {
+    if ok { return .ok(.{ id = id, score = score }) }
+    return .err(.{ code = id })
+}
+
+readTriple :: fn(ok: bool) -> Result(FixedArray(i32, 3), IoErr) {
+    if ok { return .ok([5, 12, 25]) }
+    return .err(.{ code = 77 })
+}
+
+findOpt :: fn(ok: bool, v: i32) -> Option(i32) {
+    if ok { return .some(v) }
+    return .none
+}
+
+// =============================================================================
+// Case 1: Same-error Result `?` + chained `?.field` and `?[index]`
+// =============================================================================
+
+case1ChainedResult :: fn(failRec: bool) -> Result(i32, IoErr) {
+    base := readNum(true, 10)?
+    score := readRecord(!failRec, 404, 20)?.score
+    mid := readTriple(true)?[1]
+    return .ok(base + score + mid)
+}
+
+// =============================================================================
+// Case 2: Cross-error Result `?` with automatic `From(AppErr, IoErr)`
+// =============================================================================
+
+case2FromConversion :: fn(ok: bool) -> Result(i32, AppErr) {
+    n := readNum(ok, 42)?
+    return .ok(n * 2)
+}
+
+// =============================================================================
+// Case 3: Option `?` propagation
+// =============================================================================
+
+case3OptionTry :: fn(aOk: bool, bOk: bool) -> Option(i32) {
+    a := findOpt(aOk, 19)?
+    b := findOpt(bOk, 23)?
+    return .some(a + b)
+}
+
+// =============================================================================
+// Cases 4, 5, 6, 7: `?` inside if-else, counted for, while cond & body, match
+// =============================================================================
+
+case4To7ControlFlow :: fn(failAt: i32, log: Ptr(i32)) -> Result(i32, IoErr) {
+    defer { unsafe { log.* = log.* + 1000 } }
+
+    // Case 4: `if cond? { a()? } else { b()? }` as a value expression
+    pick := if readBool(failAt != 1, true, 101)? {
+        readNum(failAt != 2, 10)?
+    } else {
+        readNum(true, 99)?
+    }
+
+    // Case 5: counted `for i in 0..4` with nested `if-else` + per-iteration `defer`
+    acc := pick
+    for i in 0..4 {
+        defer { unsafe { log.* = log.* + 1 } }
+        step := if i == 2 {
+            readNum(failAt != 3, 20)?
+        } else {
+            readNum(true, 1)?
+        }
+        acc = acc + step
+    }
+
+    // Case 6: `while cond? { ... }` (`?` in BOTH the condition and the body!)
+    k := 0
+    while readBool(failAt != 4 || k < 2, k < 3, 104)? {
+        acc = acc + readNum(failAt != 5 || k < 1, 2)?
+        k = k + 1
+    }
+
+    // Case 7: `match` scrutinee `?` and arm `?`
+    bonus := match readNum(failAt != 6, 1)? {
+        1 => readNum(failAt != 7, 5)?,
+        _ => 0,
+    }
+
+    return .ok(acc + bonus)
+}
+
+// =============================================================================
+// Case 8: Custom `@caller` functions + multi-hop forwarding + LIFO defer/drop
+// =============================================================================
+
+/// User-defined validation helper that returns directly from its caller on failure.
+@inline
+ensurePositive :: fn(x: i32, code: i32, log: Ptr(i32), @caller ret: Return(Result($U, IoErr))) -> i32 {
+    defer { unsafe { log.* = log.* * 10 + 2 } }
+    if x <= 0 {
+        return@ret .err(.{ code = code })
+    }
+    return x
+}
+
+/// Forwards its caller's `ret` scope down to `ensurePositive` — still runs its own `defer`!
+@inline
+ensureInRange :: fn(x: i32, max: i32, log: Ptr(i32), @caller ret: Return(Result($U, IoErr))) -> i32 {
+    defer { unsafe { log.* = log.* * 10 + 3 } }
+    v := ensurePositive(x, 501, log, ret)
+    if v > max {
+        return@ret .err(.{ code = 502 })
+    }
+    return v
+}
+
+case8CustomCaller :: fn(input: i32, log: Ptr(i32)) -> Result(i32, IoErr) {
+    g := DropGuard.{ tag = 9, log = log }
+    defer { unsafe { log.* = log.* * 10 + 1 } }
+    v := ensureInRange(input, 100, log)
+    return .ok(v + g.tag)
+}
+
+// =============================================================================
+// Case 9: Linear `@drop(.explicit)` + auto-disarming `defer tx.rollback()` across `?`
+// =============================================================================
+
+case9LinearWithTry :: fn(stepOk: bool, log: Ptr(i32)) -> Result(i32, IoErr) {
+    tx := Tx.{ id = 7, log = log }
+    defer tx.rollback()                // runs on `?` early-return; auto-disarmed once `tx.commit()` moves `tx`!
+    v := readNum(stepOk, 35)?
+    tx.commit()
+    return .ok(v + 7)
+}
+
+// =============================================================================
+// Case 10: `?` inside a closure returning `Result`
+// =============================================================================
+
+case10ClosureTry :: fn(ok: bool) -> Result(i32, IoErr) {
+    worker := fn(flag: bool) -> Result(i32, IoErr) {
+        n := readNum(flag, 30)?
+        return .ok(n + 12)
+    }
+    return worker(ok)
+}
+
+// =============================================================================
+// Runner
+// =============================================================================
+
+main :: fn() -> i64 {
+    total: i64 = 0
+
+    // 1. Chained Result `?` (`?.score`, `?[1]`)
+    match case1ChainedResult(false) {
+        .ok(v) => { assert(v == 42); total = total + v.to(i64) },
+        .err(_) => return -1,
+    }
+    match case1ChainedResult(true) {
+        .ok(_) => return -2,
+        .err(e) => { assert(e.code == 404); total = total + e.code.to(i64) },
+    }
+
+    // 2. Cross-error Result `?` via `From(AppErr, IoErr)`
+    match case2FromConversion(true) {
+        .ok(v) => { assert(v == 84); total = total + v.to(i64) },
+        .err(_) => return -3,
+    }
+    match case2FromConversion(false) {
+        .ok(_) => return -4,
+        .err(e) => { assert(e.code == 1042); total = total + e.code.to(i64) },
+    }
+
+    // 3. Option `?`
+    match case3OptionTry(true, true) {
+        .some(v) => { assert(v == 42); total = total + v.to(i64) },
+        .none => return -5,
+    }
+    match case3OptionTry(true, false) {
+        .some(_) => return -6,
+        .none => { total = total + 1 },
+    }
+
+    // 4-7. Control flow: `if-else` (cond + value branches), counted `for` + per-iteration `defer`,
+    // `while` (cond + body), and `match` (scrutinee + arms)
+    cfLog: i32 = 0
+    match case4To7ControlFlow(0, Ptr.of(cfLog)) {
+        .ok(v) => { assert(v == 44); assert(cfLog == 1004); total = total + v.to(i64) },
+        .err(_) => return -7,
+    }
+    cfLog = 0
+    match case4To7ControlFlow(1, Ptr.of(cfLog)) {
+        .ok(_) => return -8,
+        .err(e) => { assert(e.code == 101); assert(cfLog == 1000) },
+    }
+    cfLog = 0
+    match case4To7ControlFlow(2, Ptr.of(cfLog)) {
+        .ok(_) => return -9,
+        .err(e) => { assert(e.code == 10); assert(cfLog == 1000) },
+    }
+    cfLog = 0
+    match case4To7ControlFlow(3, Ptr.of(cfLog)) {
+        .ok(_) => return -10,
+        // Iterations 0, 1, AND 2 ran their per-iteration `defer` (3) + outer `defer` (1000) = 1003!
+        .err(e) => { assert(e.code == 20); assert(cfLog == 1003) },
+    }
+    cfLog = 0
+    match case4To7ControlFlow(4, Ptr.of(cfLog)) {
+        .ok(_) => return -11,
+        .err(e) => { assert(e.code == 104); assert(cfLog == 1004) },
+    }
+    cfLog = 0
+    match case4To7ControlFlow(5, Ptr.of(cfLog)) {
+        .ok(_) => return -12,
+        .err(e) => { assert(e.code == 2); assert(cfLog == 1004) },
+    }
+    cfLog = 0
+    match case4To7ControlFlow(6, Ptr.of(cfLog)) {
+        .ok(_) => return -13,
+        .err(e) => { assert(e.code == 1); assert(cfLog == 1004) },
+    }
+    cfLog = 0
+    match case4To7ControlFlow(7, Ptr.of(cfLog)) {
+        .ok(_) => return -14,
+        .err(e) => { assert(e.code == 5); assert(cfLog == 1004) },
+    }
+
+    // 8. Custom `@caller` + multi-hop forwarding + LIFO `defer` & `@drop`
+    errLog: i32 = 0
+    match case8CustomCaller(-5, Ptr.of(errLog)) {
+        .ok(_) => return -15,
+        .err(e) => {
+            assert(e.code == 501)
+            // ensurePositive defer (2) -> ensureInRange defer (3) -> caller defer (1) + DropGuard (9)
+            assert(errLog == 2319 || errLog == 2391 || errLog == 9231)
+        },
+    }
+    okLog: i32 = 0
+    match case8CustomCaller(33, Ptr.of(okLog)) {
+        .ok(v) => {
+            assert(v == 42)
+            assert(okLog == 2391 || okLog == 2319)
+            total = total + v.to(i64)
+        },
+        .err(_) => return -16,
+    }
+
+    // 9. Linear `@drop(.explicit)` + auto-disarming `defer tx.rollback()` across `?`
+    txLog: i32 = 0
+    match case9LinearWithTry(false, Ptr.of(txLog)) {
+        .ok(_) => return -17,
+        .err(e) => { assert(e.code == 35); assert(txLog == 207) },
+    }
+    txLog = 0
+    match case9LinearWithTry(true, Ptr.of(txLog)) {
+        .ok(v) => { assert(v == 42); assert(txLog == 107); total = total + v.to(i64) },
+        .err(_) => return -18,
+    }
+
+    // 10. Closure `?`
+    match case10ClosureTry(true) {
+        .ok(v) => { assert(v == 42); total = total + v.to(i64) },
+        .err(_) => return -19,
+    }
+    match case10ClosureTry(false) {
+        .ok(_) => return -20,
+        .err(e) => { assert(e.code == 30) },
+    }
+
+    // 42 + 404 + 84 + 1042 + 42 + 1 + 44 + 42 + 42 + 42 = 1785
+    assert(total == 1785)
+    return total
+}

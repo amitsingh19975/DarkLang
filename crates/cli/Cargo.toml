@@ -15,6 +15,7 @@ dark-lang-adt = { path = "../adt/" }
 dark-lang-features = { path = "../features/" }
 dark-lang-dil = { path = "../dil/" }
 dark-lang-frontend = { path = "../frontend/" }
+dark-lang-clang-import = { path = "../clang-import/" }
 clap.workspace = true
 dark-lang-debugger = { path = "../debugger/", optional = true }
 dark-lang-mlir = { path = "../mlir/", optional = true }

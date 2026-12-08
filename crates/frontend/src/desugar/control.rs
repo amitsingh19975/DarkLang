@@ -216,13 +216,13 @@ impl<'a> Desugarer<'a> {
         let ty = self.side.ty(n).unwrap_or(unit);
         let ty = if ty == self.s.types.never() { unit } else { ty };
         let opt_ty = (cond.is_some() && ty != unit).then_some(ty);
+        let hints = opts.map(|o| self.extract_loop_hints(o)).unwrap_or_default();
+        let body = self.unwrap_loop_body(body);
+        let id = self.enter_loop(true, true, Some(kw), opt_ty);
         let cond = match cond {
             Some(c) => Some(self.expr(c)?),
             None => None,
         };
-        let hints = opts.map(|o| self.extract_loop_hints(o)).unwrap_or_default();
-        let body = self.unwrap_loop_body(body);
-        let id = self.enter_loop(true, true, Some(kw), opt_ty);
         let body = self.block(body);
         let exits = self.leave();
         let body = body?;

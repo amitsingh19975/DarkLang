@@ -163,6 +163,7 @@ pub struct CommonIds {
     pub fn_: IdentifierId,
     pub thin: IdentifierId,
     pub closure: IdentifierId,
+    pub caller: IdentifierId,
     pub span: IdentifierId,
     pub modifier: IdentifierId,
     // IR layout field names
@@ -326,6 +327,7 @@ impl CommonIds {
             fn_: w("fn"),
             thin: w("thin"),
             closure: w("closure"),
+            caller: w("caller"),
             span: w("span"),
             modifier: w("modifier"),
             tag_str: strs.intern("tag"),

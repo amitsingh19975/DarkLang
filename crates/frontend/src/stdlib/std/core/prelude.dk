@@ -15,10 +15,10 @@ use .index
 use .iter.{ Iterator, Iterable }
 use .marker.{ Sized, Copy, Move, NeedsDrop, Pod, Zst, Clone }
 use .mem.{ ZeroValid, NoPadding, AllBitPatternsValid }
-use .option.{ Option }
+use .option
 use .ptr.{ Ptr }
 use .range
-use .result.{ Result }
+use .result
 use .simd.{ Simd, SimdLanes, SimdType, FixedSimd, ScalableSimd, SimdElem, SimdMask, simdLanes }
 use .slice.{ Slice }
 use .str.{ str, Utf8Error }

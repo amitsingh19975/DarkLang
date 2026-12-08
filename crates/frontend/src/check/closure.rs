@@ -624,7 +624,7 @@ impl<'a> Checker<'a> {
                         Ok(v) => v,
                         Err(v) => return v,
                     },
-                    K::Call | K::Binary | K::Prefix if self.walk.deferred_calls.contains_key(&n) => {
+                    K::Call | K::Binary | K::Prefix | K::Postfix if self.walk.deferred_calls.contains_key(&n) => {
                         Val::DeferredCall(n)
                     }
                     K::Call if self.tree.kind(self.tree.child(n, 0)) == K::ImplicitMember => Val::Variant(n),

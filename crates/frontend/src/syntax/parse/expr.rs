@@ -877,9 +877,13 @@ impl Parser<'_> {
         }
         let m = self.mark();
         let saved = std::mem::replace(&mut self.items, items);
-        self.open_scope();
+        if !items {
+            self.open_scope();
+        }
         self.within(false, |p| p.statements());
-        self.close_scope();
+        if !items {
+            self.close_scope();
+        }
         self.items = saved;
         self.finish(m, K::Block)
     }
@@ -1225,6 +1229,10 @@ impl<'t> Grammar<Parser<'t>> for Expr {
             Tok::Operator => {
                 // `p.*`: the dereference (Zig's), postfix whatever follows it (`p.*.field`, `p.* = v`)
                 if p.op_is(i, p.w.dot_star) {
+                    return Some(Postfix::new(POSTFIX, 1).node(K::Postfix));
+                }
+                // `e?`: postfix propagation operator, always postfix when glued (`x?.field`, `f()?.bar()`, `a()?[0]`)
+                if p.op_is(i, p.w.question) && p.glued(i) {
                     return Some(Postfix::new(POSTFIX, 1).node(K::Postfix));
                 }
                 // `a..`: a range with nothing after it, however it is spaced

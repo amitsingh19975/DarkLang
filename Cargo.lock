@@ -483,6 +483,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "dark-lang-adt",
+ "dark-lang-clang-import",
  "dark-lang-common",
  "dark-lang-debugger",
  "dark-lang-diagnostics",

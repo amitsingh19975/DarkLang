@@ -92,3 +92,13 @@ extend $T within $Lo..=$Hi {
         .none
     }
 }
+
+/// Unwraps an [`Option.some`] value, or returns [`Option.none`] directly from the caller
+/// when the caller returns `Option(_)`.
+@inline
+? :: fn.op(opt: move Option($T), @caller ret: Return(Option($U))) -> T {
+    match opt {
+        .some(v) => return v,
+        .none => return@ret .none,
+    }
+}

@@ -99,6 +99,8 @@ fn run(
         active_exp: None,
         splices: None,
         quote_frames: SmallVec::new(),
+        inline_frames: SmallVec::new(),
+        active_inline_params: SmallVec::new(),
         loops: SmallVec::new(),
         next_loop: 0,
         label: None,
@@ -213,6 +215,47 @@ pub(super) struct QuoteFrame<'a> {
     pub(super) splices: Option<&'a [(NodeId, SpliceValue)]>,
 }
 
+/// How an inlined `@caller` callee's parameter maps to caller storage.
+#[derive(Clone, Copy)]
+pub(super) enum InlineParam {
+    Local(LocalId, TypeId),
+    Place(Place),
+}
+
+/// Where `return@ret val` inside an inlined `@caller` callee jumps.
+#[derive(Clone, Copy)]
+pub(super) enum CallerReturnTarget {
+    /// Returns directly from the real enclosing function / closure (`Kind::Return`).
+    EnclosingFn,
+    /// Returns from an enclosing inlined `@caller` callee (`Kind::Break` to its normal return scope).
+    InlineScope {
+        to: LoopId,
+        block_depth_base: usize,
+        loops_base: usize,
+    },
+}
+
+/// Saved caller frame pushed while desugar-inlining a `@caller` function call.
+pub(super) struct InlineFrame<'a> {
+    pub(super) callee_entity: EntityId,
+    pub(super) saved_me: EntityId,
+    pub(super) saved_file: FileId,
+    pub(super) saved_tree: &'a Tree,
+    pub(super) saved_tokens: &'a Tokens,
+    pub(super) saved_side: &'a Side,
+    pub(super) saved_h: &'a FnHeader,
+    pub(super) saved_scope: u32,
+    pub(super) saved_expansion_at: Option<NodeId>,
+    pub(super) saved_active_exp: Option<ActiveExpansion<'a>>,
+    pub(super) saved_splices: Option<&'a [(NodeId, SpliceValue)]>,
+    pub(super) saved_inline_params: SmallVec<[(u16, InlineParam); 4]>,
+    pub(super) block_depth_base: usize,
+    pub(super) loops_base: usize,
+    pub(super) normal_return_loop: LoopId,
+    pub(super) caller_param: u16,
+    pub(super) caller_return_target: CallerReturnTarget,
+}
+
 /// Identifies an outer binding captured by a closure.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum OuterKey {
@@ -290,6 +333,10 @@ pub(super) struct Desugarer<'a> {
     pub(super) splices: Option<&'a [(NodeId, SpliceValue)]>,
     /// Stack of saved caller / enclosing quote frames (empty when not inside a quote expansion).
     pub(super) quote_frames: SmallVec<[QuoteFrame<'a>; 2]>,
+    /// Stack of saved caller frames pushed while desugar-inlining `@caller` functions.
+    pub(super) inline_frames: SmallVec<[InlineFrame<'a>; 2]>,
+    /// Parameter bindings for the currently active inlined `@caller` callee (empty outside inline calls).
+    pub(super) active_inline_params: SmallVec<[(u16, InlineParam); 4]>,
     pub(super) loops: SmallVec<[Frame; 4]>,
     /// When currently desugaring the inner body expression of a curried placeholder closure, holds that root node.
     pub(super) expanding_curried: Option<NodeId>,
@@ -298,8 +345,8 @@ pub(super) struct Desugarer<'a> {
     pub(super) label: Option<IdentifierId>,
     /// Current open block nesting depth (0 outside blocks, 1 in the outermost block, ...).
     pub(super) block_depth: usize,
-    /// Flat stack of `(block_depth, deferred_stmt)` in source order (zero allocations per block without `defer`).
-    defers: SmallVec<[(usize, NodeId); 4]>,
+    /// Flat stack of `(block_depth, deferred_stmt, inline_depth)` in source order (zero allocations per block without `defer`).
+    defers: SmallVec<[(usize, NodeId, usize); 4]>,
     /// Owned droppable targets (`move` params and owned locals) in creation order; consumed by `drops::insert_last_use_drops`.
     pub(super) owned_targets: SmallVec<[(DropTarget, TypeId); 8]>,
     /// Cached `bool` `TypeId` for this function.
@@ -959,7 +1006,7 @@ impl<'a> Desugarer<'a> {
         let result = (|| {
             for (i, &st) in stmts.iter().enumerate() {
                 if t.kind(st) == K::Defer {
-                    self.defers.push((depth, t.child(st, 0)));
+                    self.defers.push((depth, t.child(st, 0), self.inline_frames.len()));
                     continue;
                 }
                 let c = self.stmt(st)?;
@@ -981,7 +1028,7 @@ impl<'a> Desugarer<'a> {
         })();
         // Pop this block's deferred statements in LIFO (reverse) order.
         let mut deferred: SmallVec<[NodeId; 4]> = SmallVec::new();
-        while self.defers.last().is_some_and(|&(d, _)| d == depth) {
+        while self.defers.last().is_some_and(|&(d, _, _)| d == depth) {
             deferred.push(self.defers.pop().expect("checked").1);
         }
         self.block_depth -= 1;
@@ -1012,7 +1059,7 @@ impl<'a> Desugarer<'a> {
     /// Whether any block opened strictly after `depth` has deferred statements.
     #[inline]
     fn has_defers_after(&self, depth: usize) -> bool {
-        self.defers.last().is_some_and(|&(d, _)| d > depth)
+        self.defers.last().is_some_and(|&(d, _, _)| d > depth)
     }
 
     /// If `d` is a direct single call to a `@drop(.explicit)` method on a local or `move` param
@@ -1069,7 +1116,20 @@ impl<'a> Desugarer<'a> {
                 .iter()
                 .rev()
                 .find_map(|&(sc, d, id)| (sc == self.current_scope && d == decl).then_some(DropTarget::Local(id))),
-            Resolution::Param(idx) => Some(DropTarget::Param(idx)),
+            Resolution::Param(idx) => {
+                if let Some(&(_, binding)) = self.active_inline_params.iter().find(|&&(k, _)| k == idx) {
+                    match binding {
+                        InlineParam::Local(l, _) => Some(DropTarget::Local(l)),
+                        InlineParam::Place(p) => match p.root {
+                            Root::Local(l) => Some(DropTarget::Local(l)),
+                            Root::Param(pi) => Some(DropTarget::Param(pi)),
+                            Root::Expr(_) => None,
+                        },
+                    }
+                } else {
+                    Some(DropTarget::Param(idx))
+                }
+            }
             _ => None,
         }
     }
@@ -1088,11 +1148,52 @@ impl<'a> Desugarer<'a> {
     /// Temporarily removes the running defers from `self.defers` so a `return`/`break` inside a `defer`
     /// body cannot recursively re-trigger the same `defer`s infinitely.
     fn run_defers(&mut self, depth: usize, out: &mut SmallVec<[CoreId; 8]>) -> Result<(), String> {
-        let keep = self.defers.iter().take_while(|&&(d, _)| d <= depth).count();
-        let saved: SmallVec<[(usize, NodeId); 4]> = self.defers.drain(keep..).collect();
+        let keep = self.defers.iter().take_while(|&&(d, _, _)| d <= depth).count();
+        let saved: SmallVec<[(usize, NodeId, usize); 4]> = self.defers.drain(keep..).collect();
         let res = (|| {
-            for &(_, d) in saved.iter().rev() {
-                out.push(self.emit_defer_stmt(d)?);
+            for &(_, d, idepth) in saved.iter().rev() {
+                if idepth == self.inline_frames.len() {
+                    out.push(self.emit_defer_stmt(d)?);
+                } else {
+                    let saved_me = self.me;
+                    let saved_file = self.file;
+                    let saved_tree = self.tree;
+                    let saved_tokens = self.tokens;
+                    let saved_side = self.side;
+                    let saved_h = self.h;
+                    let saved_scope = self.current_scope;
+                    let saved_exp_at = self.expansion_at;
+                    let saved_active_exp = self.active_exp;
+                    let saved_splices = self.splices;
+                    let saved_params = std::mem::take(&mut self.active_inline_params);
+                    {
+                        let f = &self.inline_frames[idepth];
+                        self.me = f.saved_me;
+                        self.file = f.saved_file;
+                        self.tree = f.saved_tree;
+                        self.tokens = f.saved_tokens;
+                        self.side = f.saved_side;
+                        self.h = f.saved_h;
+                        self.current_scope = f.saved_scope;
+                        self.expansion_at = f.saved_expansion_at;
+                        self.active_exp = f.saved_active_exp;
+                        self.splices = f.saved_splices;
+                        self.active_inline_params = f.saved_inline_params.clone();
+                    }
+                    let stmt_res = self.emit_defer_stmt(d);
+                    self.me = saved_me;
+                    self.file = saved_file;
+                    self.tree = saved_tree;
+                    self.tokens = saved_tokens;
+                    self.side = saved_side;
+                    self.h = saved_h;
+                    self.current_scope = saved_scope;
+                    self.expansion_at = saved_exp_at;
+                    self.active_exp = saved_active_exp;
+                    self.splices = saved_splices;
+                    self.active_inline_params = saved_params;
+                    out.push(stmt_res?);
+                }
             }
             Ok(())
         })();
@@ -1158,12 +1259,91 @@ impl<'a> Desugarer<'a> {
             }
             K::Return => {
                 let (_, value) = t.return_parts(n);
+                let is_caller_ret = self.side.caller_return(n);
                 let v = if t.kind(value) == K::None {
                     None
                 } else {
                     let raw = self.expr(value)?;
-                    Some(if self.returns_by_value() { self.consume_moved(raw, n) } else { raw })
+                    Some(if is_caller_ret.is_some() || self.returns_by_value() {
+                        self.consume_moved(raw, n)
+                    } else {
+                        raw
+                    })
                 };
+                if let Some(frame) = self.inline_frames.last() {
+                    if is_caller_ret == Some(frame.caller_param) {
+                        match frame.caller_return_target {
+                            CallerReturnTarget::EnclosingFn => {
+                                for f in &mut self.loops {
+                                    f.exits = true;
+                                }
+                                if !self.defers.is_empty() {
+                                    let mut stmts = SmallVec::<[CoreId; 8]>::new();
+                                    let v = match v {
+                                        Some(v) => {
+                                            let ty = self.ty_of(v);
+                                            let local = self.hidden(n, ty, false);
+                                            stmts.push(self.node(Kind::Let { local, value: v }, unit, n));
+                                            Some(self.node(Kind::Local(local), ty, n))
+                                        }
+                                        None => None,
+                                    };
+                                    self.run_defers(0, &mut stmts)?;
+                                    stmts.push(self.node(Kind::Return(v), unit, n));
+                                    let stmts = self.push_items(&stmts);
+                                    return Ok(self.node(Kind::Block { stmts, value: None }, unit, n));
+                                }
+                                return Ok(self.node(Kind::Return(v), unit, n));
+                            }
+                            CallerReturnTarget::InlineScope { to, block_depth_base, loops_base } => {
+                                for f in &mut self.loops[loops_base..] {
+                                    f.exits = true;
+                                }
+                                if self.has_defers_after(block_depth_base) {
+                                    let mut stmts = SmallVec::<[CoreId; 8]>::new();
+                                    let v = match v {
+                                        Some(v) => {
+                                            let ty = self.ty_of(v);
+                                            let local = self.hidden(n, ty, false);
+                                            stmts.push(self.node(Kind::Let { local, value: v }, unit, n));
+                                            Some(self.node(Kind::Local(local), ty, n))
+                                        }
+                                        None => None,
+                                    };
+                                    self.run_defers(block_depth_base, &mut stmts)?;
+                                    stmts.push(self.node(Kind::Break { to, value: v }, unit, n));
+                                    let stmts = self.push_items(&stmts);
+                                    return Ok(self.node(Kind::Block { stmts, value: None }, unit, n));
+                                }
+                                return Ok(self.node(Kind::Break { to, value: v }, unit, n));
+                            }
+                        }
+                    } else {
+                        let to = frame.normal_return_loop;
+                        let depth_base = frame.block_depth_base;
+                        let loops_base = frame.loops_base;
+                        for f in &mut self.loops[loops_base..] {
+                            f.exits = true;
+                        }
+                        if self.has_defers_after(depth_base) {
+                            let mut stmts = SmallVec::<[CoreId; 8]>::new();
+                            let v = match v {
+                                Some(v) => {
+                                    let ty = self.ty_of(v);
+                                    let local = self.hidden(n, ty, false);
+                                    stmts.push(self.node(Kind::Let { local, value: v }, unit, n));
+                                    Some(self.node(Kind::Local(local), ty, n))
+                                }
+                                None => None,
+                            };
+                            self.run_defers(depth_base, &mut stmts)?;
+                            stmts.push(self.node(Kind::Break { to, value: v }, unit, n));
+                            let stmts = self.push_items(&stmts);
+                            return Ok(self.node(Kind::Block { stmts, value: None }, unit, n));
+                        }
+                        return Ok(self.node(Kind::Break { to, value: v }, unit, n));
+                    }
+                }
                 // a `return` leaves every loop it is in
                 for f in &mut self.loops {
                     f.exits = true;
@@ -1359,7 +1539,21 @@ impl<'a> Desugarer<'a> {
                     }
                 }
                 Resolution::Param(i) => {
-                    if self.closure_state.is_some() {
+                    if let Some(&(_, binding)) = self.active_inline_params.iter().find(|&&(k, _)| k == i) {
+                        match binding {
+                            InlineParam::Local(l, lty) => {
+                                self.locals[l.0 as usize].assigned = true;
+                                (Root::Local(l), lty)
+                            }
+                            InlineParam::Place(p) => {
+                                let pfields = self.fields[p.fields.as_usize_range()].to_vec();
+                                for f in pfields.into_iter().rev() {
+                                    fields.push(f);
+                                }
+                                (p.root, p.ty)
+                            }
+                        }
+                    } else if self.closure_state.is_some() {
                         if let Some((cap_local, cap_ty, true)) = self.capture_outer(OuterKey::Param(i), cur) {
                             let ptr_ty = self.s.types.intern(Type::Ptr { pointee: cap_ty });
                             let p = self.node(Kind::Local(cap_local), ptr_ty, cur);
@@ -1496,7 +1690,18 @@ impl<'a> Desugarer<'a> {
                     }
                 }
                 Resolution::Param(i) => {
-                    if self.closure_state.is_some() {
+                    if let Some(&(_, binding)) = self.active_inline_params.iter().find(|&&(k, _)| k == i) {
+                        match binding {
+                            InlineParam::Local(l, lty) => (Root::Local(l), lty),
+                            InlineParam::Place(p) => {
+                                let pfields = self.fields[p.fields.as_usize_range()].to_vec();
+                                for f in pfields.into_iter().rev() {
+                                    fields.push(f);
+                                }
+                                (p.root, p.ty)
+                            }
+                        }
+                    } else if self.closure_state.is_some() {
                         let (cap_local, cap_ty, by_ref) = self.capture_outer(OuterKey::Param(i), cur)?;
                         if by_ref {
                             let ptr_ty = self.s.types.intern(Type::Ptr { pointee: cap_ty });

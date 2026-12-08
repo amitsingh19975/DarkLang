@@ -95,6 +95,7 @@ pub struct Words {
     pub(super) minus: IdentifierId,
     pub(super) ellipsis: IdentifierId,
     pub(super) dot_star: IdentifierId,
+    pub(super) question: IdentifierId,
     pub(super) iff: IdentifierId,
 }
 
@@ -149,6 +150,7 @@ impl Words {
             minus: w("-"),
             ellipsis: w("..."),
             dot_star: w(".*"),
+            question: w("?"),
             iff: w("<=>"),
         }
     }

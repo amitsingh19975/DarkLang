@@ -232,6 +232,24 @@ pub struct VariadicCall {
     pub is_slice: bool,
 }
 
+/// Resolved call to an `@inline` function with a `@caller` return-scope parameter (`Return(R)`).
+#[derive(Clone, Debug)]
+pub struct CallerCallInfo {
+    /// Target function entity (generic template or concrete function).
+    pub f: EntityId,
+    /// Concrete type binders for instantiating `f` (empty for non-generic `f`).
+    pub binders: Box<[Option<TypeId>]>,
+    /// Concrete compile-time value binders for instantiating `f`.
+    pub const_binders: Box<[(u16, CtValue)]>,
+    /// Concrete extension binders when `f` is an extension method.
+    pub ext: Box<[CtValue]>,
+    /// Parameter index of the `@caller` parameter in `f`.
+    pub caller_param: u16,
+    /// When the caller explicitly forwarded its own `@caller` param `j`, `Some(j)`;
+    /// otherwise `None` (targets the caller's own enclosing function/closure return).
+    pub forward_from: Option<u16>,
+}
+
 /// Checked splice value attached to a `K::Insert` node inside an expanded `#code { ... }` quote.
 pub enum SpliceValue {
     /// Empty splice (`Code.empty()` / `#code {}`): desugars to `()`.
@@ -382,6 +400,12 @@ pub struct Side {
     /// Resolved partial-application call plans (`f(_, a, ..)`, `f(a, .., b = 4)`, standalone `f(1, _)`).
     pub partial_calls: Vec<(NodeId, PartialCallPlan)>,
     partial_calls_sorted: bool,
+    /// Resolved calls to functions taking a `@caller` return-scope parameter (always desugar-inlined).
+    pub caller_calls: Vec<(NodeId, CallerCallInfo)>,
+    caller_calls_sorted: bool,
+    /// `K::Return` nodes targeting a `@caller` parameter (`return@ret v`) -> parameter index `u16`.
+    pub caller_returns: Vec<(NodeId, u16)>,
+    caller_returns_sorted: bool,
 }
 
 /// Closure `in`-captures of `@copy` locals are promoted to by-value copies (closure escapes its scope).
@@ -435,6 +459,10 @@ impl Side {
             hole_indices_sorted: true,
             partial_calls: Vec::new(),
             partial_calls_sorted: true,
+            caller_calls: Vec::new(),
+            caller_calls_sorted: true,
+            caller_returns: Vec::new(),
+            caller_returns_sorted: true,
         }
     }
 
@@ -473,6 +501,10 @@ impl Side {
         self.hole_indices_sorted = true;
         self.partial_calls.clear();
         self.partial_calls_sorted = true;
+        self.caller_calls.clear();
+        self.caller_calls_sorted = true;
+        self.caller_returns.clear();
+        self.caller_returns_sorted = true;
     }
 
     /// Records how the `for` clause over `iterable` iterates.
@@ -795,6 +827,14 @@ impl Side {
         if !self.partial_calls.is_empty() {
             dst.extend_partial_calls(self.partial_calls.drain(..));
             self.partial_calls_sorted = true;
+        }
+        if !self.caller_calls.is_empty() {
+            dst.extend_caller_calls(self.caller_calls.drain(..));
+            self.caller_calls_sorted = true;
+        }
+        if !self.caller_returns.is_empty() {
+            dst.extend_caller_returns(self.caller_returns.drain(..));
+            self.caller_returns_sorted = true;
         }
     }
 }
@@ -1249,6 +1289,82 @@ impl Side {
                 .map(|i| &self.partial_calls[i].1)
         } else {
             self.partial_calls.iter().rev().find(|(k, _)| *k == n).map(|(_, v)| v)
+        }
+    }
+
+    /// Records the resolved [`CallerCallInfo`] for a call/operator targeting a `@caller` function.
+    #[inline]
+    pub(crate) fn set_caller_call(&mut self, n: NodeId, info: CallerCallInfo) {
+        if let Some(entry) = self.caller_calls.iter_mut().rev().find(|(k, _)| *k == n) {
+            entry.1 = info;
+            return;
+        }
+        if let Some(last) = self.caller_calls.last()
+            && last.0 > n
+        {
+            self.caller_calls_sorted = false;
+        }
+        self.caller_calls.push((n, info));
+    }
+
+    #[inline]
+    pub(crate) fn extend_caller_calls(&mut self, items: impl IntoIterator<Item = (NodeId, CallerCallInfo)>) {
+        for (k, v) in items {
+            self.set_caller_call(k, v);
+        }
+    }
+
+    /// Returns the [`CallerCallInfo`] for `n`, if any.
+    #[inline]
+    pub fn caller_call(&self, n: NodeId) -> Option<&CallerCallInfo> {
+        if self.caller_calls.is_empty() {
+            return None;
+        }
+        if self.caller_calls_sorted {
+            self.caller_calls
+                .binary_search_by_key(&n, |&(k, _)| k)
+                .ok()
+                .map(|i| &self.caller_calls[i].1)
+        } else {
+            self.caller_calls.iter().rev().find(|(k, _)| *k == n).map(|(_, v)| v)
+        }
+    }
+
+    /// Records that `K::Return` node `n` targets `@caller` parameter `param_idx`.
+    #[inline]
+    pub(crate) fn set_caller_return(&mut self, n: NodeId, param_idx: u16) {
+        if let Some(entry) = self.caller_returns.iter_mut().rev().find(|(k, _)| *k == n) {
+            entry.1 = param_idx;
+            return;
+        }
+        if let Some(last) = self.caller_returns.last()
+            && last.0 > n
+        {
+            self.caller_returns_sorted = false;
+        }
+        self.caller_returns.push((n, param_idx));
+    }
+
+    #[inline]
+    pub(crate) fn extend_caller_returns(&mut self, items: impl IntoIterator<Item = (NodeId, u16)>) {
+        for (k, v) in items {
+            self.set_caller_return(k, v);
+        }
+    }
+
+    /// Returns the `@caller` parameter index targeted by `K::Return` node `n`, if any.
+    #[inline]
+    pub fn caller_return(&self, n: NodeId) -> Option<u16> {
+        if self.caller_returns.is_empty() {
+            return None;
+        }
+        if self.caller_returns_sorted {
+            self.caller_returns
+                .binary_search_by_key(&n, |&(k, _)| k)
+                .ok()
+                .map(|i| self.caller_returns[i].1)
+        } else {
+            self.caller_returns.iter().rev().find(|(k, _)| *k == n).map(|&(_, v)| v)
         }
     }
 

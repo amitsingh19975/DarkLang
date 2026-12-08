@@ -1215,8 +1215,12 @@ impl<'a> FnCx<'a> {
         if !self.try_lower_switch(lw, b, source, at, id, body, exit)? {
             let v = self.lower(lw, b, source, body)?;
             if !b.is_terminated() {
-                let values: SmallVec<[Value; 1]> = if results.is_empty() { SmallVec::new() } else { v.into_iter().collect() };
-                b.br(exit, &values);
+                if !results.is_empty() && v.is_none() {
+                    b.op("llvm.unreachable").build();
+                } else {
+                    let values: SmallVec<[Value; 1]> = if results.is_empty() { SmallVec::new() } else { v.into_iter().collect() };
+                    b.br(exit, &values);
+                }
             }
         }
         b.at(exit);

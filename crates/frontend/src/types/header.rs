@@ -180,6 +180,9 @@ pub struct Param {
     pub variadic: Option<Variadic>,
     /// Optional `from(...)` provenance/region targets written on this parameter (`dst: inout Slice(Slice(T)) from(src)`).
     pub from: SmallVec<[FromTarget; 1]>,
+    /// True when marked `@caller` (`@caller ret: Return(R)`): implicitly bound to the caller's return target
+    /// and always desugar-inlined at the call site.
+    pub caller: bool,
     /// Compile-time literal or tag pattern matched by this parameter (`3`, `"hello"`, `true`, `'a'`, `.try`).
     pub value_match: Option<ParamMatch>,
 }
@@ -299,6 +302,29 @@ impl FnHeader {
         self.export.as_ref().is_some_and(|e| e.cc == "naked")
     }
 
+    /// Returns `(index, param)` for the `@caller` return-scope parameter if this function declares one.
+    #[inline]
+    pub fn caller_param(&self) -> Option<(usize, &Param)> {
+        self.params.iter().enumerate().find(|(_, p)| p.caller)
+    }
+
+    /// Extracts the target return type `R` from a `@caller` parameter typed `Return(R)`.
+    #[inline]
+    pub fn caller_return_ty(&self, s: &crate::session::Session, param_idx: usize) -> Option<TypeId> {
+        let p = self.params.get(param_idx)?;
+        if !p.caller {
+            return None;
+        }
+        let ret_ent = s.well_known.return_scope?;
+        match s.types.get(p.ty) {
+            Type::Nominal { entity, args } if *entity == ret_ent && args.len() == 1 => match args[0] {
+                CtValue::Type(r) => Some(r),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Resolves which parameter indices in `self.params` a returned projection (`-> in T` / `-> inout T`)
     /// or view type (`Slice(T)` / `str` / struct wrapping `memref`) borrows from:
     /// 1. If `from(...)` was explicitly written on the return type, uses those parameter targets (empty for `from(.static)` / `from(ctx)`).
@@ -353,7 +379,7 @@ impl FnHeader {
         // Rule 2: collect all runtime parameters that can act as a borrow/view source.
         let mut cands: SmallVec<[u16; 4]> = SmallVec::new();
         for (i, p) in self.params.iter().enumerate() {
-            if !matches!(p.kind, ParamKind::Run | ParamKind::Pack) {
+            if p.caller || !matches!(p.kind, ParamKind::Run | ParamKind::Pack) {
                 continue;
             }
             let pty = resolved_params.and_then(|rp| rp.get(i).copied()).unwrap_or(p.ty);
@@ -902,6 +928,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                             binder: None,
                             variadic: None,
                             from: SmallVec::new(),
+                            caller: false,
                             value_match: None,
                         });
                     }
@@ -918,6 +945,10 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                 // `VariadicParam`: (attrs | None, mode | None, count | None, name, type | None, [Where,] default | None)
                 K::Param | K::VariadicParam => {
                     let is_variadic = tree.kind(p) == K::VariadicParam;
+                    let param_attrs = tree.child(p, 0);
+                    let is_caller = !is_variadic
+                        && tree.kind(param_attrs) != K::None
+                        && tree.attr(tokens, param_attrs, c.caller).is_some();
                     let (mode_node, count_node, name_node, mut ty_node, after_ty_idx) = if is_variadic {
                         (tree.child(p, 1), tree.child(p, 2), tree.child(p, 3), tree.child(p, 4), 5)
                     } else {
@@ -981,6 +1012,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                                 binder: None,
                                 variadic: None,
                                 from: SmallVec::new(),
+                                caller: false,
                                 value_match: Some(vm),
                             });
                             continue;
@@ -1176,6 +1208,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         binder,
                         variadic,
                         from: SmallVec::new(),
+                        caller: is_caller,
                         value_match: None,
                     });
                     if is_ident_fn {
@@ -1201,6 +1234,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         binder: None,
                         variadic: None,
                         from: SmallVec::new(),
+                        caller: false,
                         value_match: None,
                     });
                 }
@@ -4745,6 +4779,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             binder: p.binder,
             variadic,
             from: p.from.clone(),
+            caller: p.caller,
             value_match: p.value_match.clone(),
         });
     }

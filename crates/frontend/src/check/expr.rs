@@ -1220,7 +1220,11 @@ impl<'a> Checker<'a> {
         while t.kind(n) == K::Paren {
             n = t.child(n, 0);
         }
-        matches!(t.kind(n), K::Name | K::Member | K::Index | K::Postfix)
+        match t.kind(n) {
+            K::Name | K::Member | K::Index => true,
+            K::Postfix => t.token(n).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.dot_star),
+            _ => false,
+        }
     }
 
     /// Rejects moving or copying an already-initialized `Pinned` value (`b := p`, `b = p`, `Outer.{ f = p }`,
@@ -2231,6 +2235,38 @@ impl<'a> Checker<'a> {
         if self.return_escapes_defer(n, owner) {
             let help = "the enclosing scope is already exiting; `return` cannot leave a `defer` (handle errors in place inside `defer`)";
             return self.report(n, Problem::DeferEscape("return").help(help));
+        }
+        // `return@ret v` targeting a `@caller ret: Return(R)` parameter on this function.
+        if owner.is_none()
+            && let Some(lbl) = label_node
+            && let Some(tok) = self.tree.token(lbl)
+        {
+            let label_id = self.tokens.get_identifier(tok);
+            if let Some(pidx) = self.header.params.iter().position(|p| p.caller && p.name == label_id) {
+                let Some(caller_ret_ty) = self.header.caller_return_ty(self.s, pidx) else {
+                    let help = "`@caller` parameter must have type `Return(R)` (e.g. `@caller ret: Return(Result($U, $E))`)";
+                    return self.report(lbl, Problem::UnknownLabel { name: self.text(lbl), suggestion: None }.help(help));
+                };
+                self.side.set_caller_return(n, pidx as u16);
+                if self.tree.kind(value) == K::None {
+                    if caller_ret_ty == self.unit() {
+                        return Visit::Done(self.never());
+                    }
+                    return match self.emit_mismatch(n, caller_ret_ty, None, Some("no value".into()), None) {
+                        Ok(()) => Visit::Done(self.never()),
+                        Err(v) => v,
+                    };
+                }
+                return match self.expect(value, caller_ret_ty) {
+                    Ok(()) => {
+                        if let Err(v) = self.check_not_pinned_move(value, caller_ret_ty) {
+                            return v;
+                        }
+                        Visit::Done(self.never())
+                    }
+                    Err(v) => v,
+                };
+            }
         }
         if let Some(lbl) = label_node
             && let Some(err) = self.check_return_label(n, lbl, owner)

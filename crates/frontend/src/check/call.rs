@@ -1484,36 +1484,41 @@ impl<'a> Checker<'a> {
         let is_concrete = |t: TypeId| {
             !self.is_open(t) && t != type_ty && t != self.s.types.error() && t != self.s.types.never()
         };
-        let op_key = match vals.as_slice() {
-            [(_, Val::Typed(t0)), (_, Val::Typed(t1))] if is_concrete(*t0) && is_concrete(*t1) => Some(OpKey {
-                file: self.walk.file,
-                op: raw_id,
-                t0: *t0,
-                t1: *t1,
-                shape: 0,
-            }),
-            [(_, Val::Typed(t0)), (_, Val::Int(_))] if is_concrete(*t0) => Some(OpKey {
-                file: self.walk.file,
-                op: raw_id,
-                t0: *t0,
-                t1: TypeId::INVALID,
-                shape: 1,
-            }),
-            [(_, Val::Int(_)), (_, Val::Typed(t1))] if is_concrete(*t1) => Some(OpKey {
-                file: self.walk.file,
-                op: raw_id,
-                t0: TypeId::INVALID,
-                t1: *t1,
-                shape: 2,
-            }),
-            [(_, Val::Typed(t0))] if is_concrete(*t0) => Some(OpKey {
-                file: self.walk.file,
-                op: raw_id,
-                t0: *t0,
-                t1: TypeId::INVALID,
-                shape: 3,
-            }),
-            _ => None,
+        // Skip monomorphic `OpKey` cache for `K::Postfix` (e.g. `?` with `@caller` depends on caller's return type).
+        let op_key = if t.kind(n) == K::Postfix {
+            None
+        } else {
+            match vals.as_slice() {
+                [(_, Val::Typed(t0)), (_, Val::Typed(t1))] if is_concrete(*t0) && is_concrete(*t1) => Some(OpKey {
+                    file: self.walk.file,
+                    op: raw_id,
+                    t0: *t0,
+                    t1: *t1,
+                    shape: 0,
+                }),
+                [(_, Val::Typed(t0)), (_, Val::Int(_))] if is_concrete(*t0) => Some(OpKey {
+                    file: self.walk.file,
+                    op: raw_id,
+                    t0: *t0,
+                    t1: TypeId::INVALID,
+                    shape: 1,
+                }),
+                [(_, Val::Int(_)), (_, Val::Typed(t1))] if is_concrete(*t1) => Some(OpKey {
+                    file: self.walk.file,
+                    op: raw_id,
+                    t0: TypeId::INVALID,
+                    t1: *t1,
+                    shape: 2,
+                }),
+                [(_, Val::Typed(t0))] if is_concrete(*t0) => Some(OpKey {
+                    file: self.walk.file,
+                    op: raw_id,
+                    t0: *t0,
+                    t1: TypeId::INVALID,
+                    shape: 3,
+                }),
+                _ => None,
+            }
         };
         if let Some(key) = op_key
             && let Some(&hit) = self.caches.resolved_ops.get(&key)
@@ -1569,7 +1574,9 @@ impl<'a> Checker<'a> {
         if !compound {
             return match self.resolve_methods_detailed(n, CalleeDesc::Op(raw_id), &own, &vals, track_int_sig) {
                 Ok((t, resolved)) => {
-                    if let (Some(key), Some((f, params, true))) = (op_key, resolved) {
+                    if self.side.caller_call(n).is_none()
+                        && let (Some(key), Some((f, params, true))) = (op_key, resolved)
+                    {
                         let cache_param_ty = match key.shape {
                             1 => Some(params.get(1).copied().unwrap_or(TypeId::INVALID)),
                             2 => Some(params.first().copied().unwrap_or(TypeId::INVALID)),

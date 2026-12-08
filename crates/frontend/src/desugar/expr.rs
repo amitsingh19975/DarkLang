@@ -876,7 +876,27 @@ impl<'a> Desugarer<'a> {
                 }
             }
             Resolution::Param(i) => {
-                if self.closure_state.is_some() {
+                if let Some(&(_, binding)) = self.active_inline_params.iter().find(|&&(k, _)| k == i) {
+                    match binding {
+                        super::InlineParam::Local(l, lty) => Ok(self.node(Kind::Local(l), lty, n)),
+                        super::InlineParam::Place(p) => {
+                            let mut cur = match p.root {
+                                Root::Local(l) => self.node(Kind::Local(l), p.ty, n),
+                                Root::Param(pi) => self.node(Kind::Param(pi), p.ty, n),
+                                Root::Expr(e) => e,
+                            };
+                            let mut cur_ty = p.ty;
+                            let pfields: SmallVec<[IdentifierId; 4]> =
+                                self.fields[p.fields.as_usize_range()].into();
+                            for fname in pfields {
+                                let next_ty = self.field_type(cur_ty, fname).unwrap_or(cur_ty);
+                                cur = self.node(Kind::Field { base: cur, name: fname }, next_ty, n);
+                                cur_ty = next_ty;
+                            }
+                            Ok(cur)
+                        }
+                    }
+                } else if self.closure_state.is_some() {
                     if let Some((cap_local, cap_ty, by_ref)) =
                         self.capture_outer(super::OuterKey::Param(i), n)
                     {
@@ -1574,6 +1594,9 @@ impl<'a> Desugarer<'a> {
     /// A call of the function the checker resolved at `res_at`, with `args` (by position, then by name).
     fn call_resolved(&mut self, n: NodeId, res_at: NodeId, args: &[NodeId]) -> Result<CoreId, String> {
         let t = self.tree;
+        if let Some(cc) = self.side.caller_call(n).cloned() {
+            return self.desugar_caller_inline(n, cc, args);
+        }
         let Resolution::Entity(f) = self.side.res(res_at) else {
             return Err(self.not_yet(n, "a call the checker deferred to its instance, or of a function value"));
         };
@@ -2866,13 +2889,229 @@ impl<'a> Desugarer<'a> {
         Err(self.not_yet(n, "indexing"))
     }
 
-    /// `p.*`: place indirection via `core.deref` (`Deref`/`UnsafeDeref`/`DerefMut`/`UnsafeDerefMut`/`DerefMove`) or raw `Type::Ptr`.
+    /// Desugar-inlines a call to an `@inline` function with a `@caller` return-scope parameter directly
+    /// into the caller's `Core` IR so `return@ret val` returns out of the caller frame (running all open
+    /// `defer`s and drops in LIFO order) while normal `return v` yields the call's value.
+    fn desugar_caller_inline(
+        &mut self,
+        call_at: NodeId,
+        cc: crate::check::side::CallerCallInfo,
+        args: &[NodeId],
+    ) -> Result<CoreId, String> {
+        let callee_base = self.s.entities.get(cc.f);
+        let is_inst = !cc.binders.is_empty() || !cc.const_binders.is_empty() || !cc.ext.is_empty();
+        let body_entity = if is_inst {
+            let of = crate::units::entity::InstanceOf {
+                f: cc.f,
+                binders: cc.binders.clone(),
+                const_binders: cc.const_binders.clone(),
+                ext: cc.ext.clone(),
+            };
+            self.s.entities.get_or_create_instance(self.stages, of, *callee_base)
+        } else {
+            cc.f
+        };
+
+        // Guard against recursive `@caller` inlining.
+        if body_entity == self.me || self.inline_frames.iter().any(|f| f.callee_entity == body_entity) {
+            return Err(self.not_yet(call_at, "recursive `@caller` function cannot be inlined"));
+        }
+
+        let body_key = self.stages.key(crate::units::UnitId::Entity(body_entity), crate::units::EntityStage::Body);
+        if !self.stages.reached(body_key) {
+            self.need.borrow_mut().push(body_key);
+            return Ok(self.node(Kind::Unit, self.ty(call_at).unwrap_or_else(|_| self.unit()), call_at));
+        }
+
+        let callee_ent = self.s.entities.get(body_entity);
+        let callee_file = callee_ent.file;
+        let callee_tree = self.s.sources.tree(callee_file);
+        let callee_tokens = self.s.sources.lexed(callee_file);
+        let Some(callee_side) = (if is_inst {
+            self.s.instance_sides.get(&body_entity)
+        } else {
+            self.s.sides.get(&callee_file)
+        }) else {
+            self.need.borrow_mut().push(body_key);
+            return Ok(self.node(Kind::Unit, self.ty(call_at).unwrap_or_else(|_| self.unit()), call_at));
+        };
+        let Some(Header::Function(callee_h)) = self.s.entities.header(body_entity) else {
+            return Err(self.not_yet(call_at, "`@caller` callee has no function header"));
+        };
+        let fn_node = callee_tree.child(callee_ent.node, 3);
+        let callee_body = callee_tree.child(fn_node, 4);
+        if !matches!(callee_tree.kind(callee_body), K::Block | K::ExprBody) {
+            return Err(self.not_yet(call_at, "`@caller` callee has no body to inline"));
+        }
+
+        // Arrange positional and named arguments in callee parameter order (in the caller's frame!).
+        let mut prelude = SmallVec::<[CoreId; 4]>::new();
+        let mut param_bindings = SmallVec::<[(u16, super::InlineParam); 4]>::new();
+        let mut ordered: SmallVec<[Option<NodeId>; 4]> = SmallVec::from_elem(None, callee_h.params.len());
+        let mut pos_idx = 0usize;
+        for &a in args {
+            if self.tree.kind(a) == K::NamedArg {
+                if let Some(name_id) = self.ident(self.tree.child(a, 0))
+                    && let Some(idx) = callee_h.params.iter().position(|p| p.name == name_id)
+                {
+                    ordered[idx] = Some(self.tree.child(a, 1));
+                }
+            } else {
+                while pos_idx < callee_h.params.len() && ordered[pos_idx].is_some() {
+                    pos_idx += 1;
+                }
+                if pos_idx < callee_h.params.len() {
+                    ordered[pos_idx] = Some(a);
+                    pos_idx += 1;
+                }
+            }
+        }
+
+        let unit = self.unit();
+        for (i, p) in callee_h.params.iter().enumerate() {
+            if p.caller || !matches!(p.kind, crate::types::header::ParamKind::Run) {
+                continue;
+            }
+            if let Some(arg_node) = ordered[i] {
+                if matches!(p.mode, Mode::Inout | Mode::Out) {
+                    let inner = super::strip_ref(self.tree, self.tokens, self.s.common.amp, arg_node);
+                    let place = self.place(inner)?;
+                    param_bindings.push((i as u16, super::InlineParam::Place(place)));
+                } else {
+                    let raw = self.expr(arg_node)?;
+                    let val = if p.mode == Mode::Move {
+                        self.consume_moved(raw, arg_node)
+                    } else {
+                        raw
+                    };
+                    let l = self.hidden(call_at, p.ty, false);
+                    if p.mode == Mode::Move {
+                        self.register_owned(super::DropTarget::Local(l), p.ty);
+                    }
+                    prelude.push(self.node(Kind::Let { local: l, value: val }, unit, call_at));
+                    param_bindings.push((i as u16, super::InlineParam::Local(l, p.ty)));
+                }
+            } else if let Some(def_node) = p.default {
+                // Evaluate default expression in callee's file context.
+                let def_file = p.default_file.unwrap_or(callee_file);
+                let saved_file = self.file;
+                let saved_tree = self.tree;
+                let saved_tokens = self.tokens;
+                let saved_side = self.side;
+                let saved_exp = self.expansion_at;
+                self.file = def_file;
+                self.tree = self.s.sources.tree(def_file);
+                self.tokens = self.s.sources.lexed(def_file);
+                if let Some(ds) = self.s.sides.get(&def_file) {
+                    self.side = ds;
+                }
+                self.expansion_at = Some(self.expansion_at.unwrap_or(call_at));
+                let def_val = self.expr(def_node);
+                self.file = saved_file;
+                self.tree = saved_tree;
+                self.tokens = saved_tokens;
+                self.side = saved_side;
+                self.expansion_at = saved_exp;
+                let val = def_val?;
+                let l = self.hidden(call_at, p.ty, false);
+                if p.mode == Mode::Move {
+                    self.register_owned(super::DropTarget::Local(l), p.ty);
+                }
+                prelude.push(self.node(Kind::Let { local: l, value: val }, unit, call_at));
+                param_bindings.push((i as u16, super::InlineParam::Local(l, p.ty)));
+            }
+        }
+
+        let res_ty = self.ty(call_at)?;
+        let normal_return_loop = {
+            let id = super::LoopId(self.next_loop);
+            self.next_loop += 1;
+            id
+        };
+        let caller_return_target = if cc.forward_from.is_some() {
+            self.inline_frames
+                .last()
+                .map(|f| f.caller_return_target)
+                .unwrap_or(super::CallerReturnTarget::EnclosingFn)
+        } else if let Some(outer) = self.inline_frames.last() {
+            super::CallerReturnTarget::InlineScope {
+                to: outer.normal_return_loop,
+                block_depth_base: outer.block_depth_base,
+                loops_base: outer.loops_base,
+            }
+        } else {
+            super::CallerReturnTarget::EnclosingFn
+        };
+
+        let new_scope = self.next_scope;
+        self.next_scope += 1;
+        let saved_inline_params = std::mem::replace(&mut self.active_inline_params, param_bindings);
+        self.inline_frames.push(super::InlineFrame {
+            callee_entity: body_entity,
+            saved_me: self.me,
+            saved_file: self.file,
+            saved_tree: self.tree,
+            saved_tokens: self.tokens,
+            saved_side: self.side,
+            saved_h: self.h,
+            saved_scope: self.current_scope,
+            saved_expansion_at: self.expansion_at,
+            saved_active_exp: self.active_exp,
+            saved_splices: self.splices,
+            saved_inline_params,
+            block_depth_base: self.block_depth,
+            loops_base: self.loops.len(),
+            normal_return_loop,
+            caller_param: cc.caller_param,
+            caller_return_target,
+        });
+        self.me = body_entity;
+        self.file = callee_file;
+        self.tree = callee_tree;
+        self.tokens = callee_tokens;
+        self.side = callee_side;
+        self.h = callee_h;
+        self.current_scope = new_scope;
+        self.expansion_at = Some(self.expansion_at.unwrap_or(call_at));
+        self.active_exp = None;
+        self.splices = None;
+
+        let body_res = if callee_tree.kind(callee_body) == K::Block {
+            self.block(callee_body)
+        } else {
+            self.expr(callee_tree.child(callee_body, 0))
+        };
+
+        let frame = self.inline_frames.pop().expect("balanced inline frame");
+        self.me = frame.saved_me;
+        self.file = frame.saved_file;
+        self.tree = frame.saved_tree;
+        self.tokens = frame.saved_tokens;
+        self.side = frame.saved_side;
+        self.h = frame.saved_h;
+        self.current_scope = frame.saved_scope;
+        self.expansion_at = frame.saved_expansion_at;
+        self.active_exp = frame.saved_active_exp;
+        self.splices = frame.saved_splices;
+        self.active_inline_params = frame.saved_inline_params;
+
+        let inner = body_res?;
+        let scope_node = self.node(Kind::Scope { id: normal_return_loop, body: inner }, res_ty, call_at);
+        if prelude.is_empty() {
+            Ok(scope_node)
+        } else {
+            let stmts = self.push_items(&prelude);
+            Ok(self.node(Kind::Block { stmts, value: Some(scope_node) }, res_ty, call_at))
+        }
+    }
+
+    /// `p.*`: place indirection via `core.deref`, or any postfix `fn.op` operator (e.g. `e?`).
     fn postfix(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
-        if self.ident(n) != Some(self.s.common.dot_star) {
-            return Err(self.not_yet(n, "this postfix operator"));
-        }
         let operand = t.nodes(n).next().ok_or_else(|| self.not_yet(n, "a postfix with no operand"))?;
+        if self.ident(n) != Some(self.s.common.dot_star) {
+            return self.call_resolved(n, n, &[operand]);
+        }
         if let Some(plan) = self.side.deref_plan(n).cloned()
             && !plan.steps.is_empty()
         {
@@ -3259,6 +3498,8 @@ impl<'a> Desugarer<'a> {
             active_exp: self.active_exp,
             splices: self.splices,
             quote_frames: self.quote_frames.clone(),
+            inline_frames: SmallVec::new(),
+            active_inline_params: SmallVec::new(),
             loops: SmallVec::new(),
             next_loop: 0,
             label: None,

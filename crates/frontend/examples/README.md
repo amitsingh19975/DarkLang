@@ -26,6 +26,7 @@ Pass `--release --dump-ir` to inspect the optimized DIL after `OPT` (including S
 | `drop_and_raii.dk` | Automatic last-use `@drop`, recursive drop glue (structs, enums, `Box(T)`), dynamic drop flags, and `std.core.mem.{ drop, forget }` |
 | `explicit_drop_and_defer.dk` | Method-only `@drop(.explicit, msg?)` linear types, nested linear fields & RAII guards, field-level wrapper/tuple consumption, monomorphized generic linear checks, `defer`, and move-aware auto-disarming `defer x.explicitDrop(...)` |
 | `mode_polymorphic_index_and_box.dk` | Per-mode `Index` overloads (`in self` vs `inout self`), `std.box.Box(T)`, `TypeInfo` / `needsDrop(T)`, and compound `#if` specialization |
+| `caller_return_and_try.dk` | Caller-scope non-local return (`@caller ret: Return(R)` + `return@ret`), pure-Dark postfix `?` (`Result`, `From` conversion, `Option`, chaining), `if-else` / `for` / `while` / `match` / closures, and auto-disarming linear `defer` across `?` |
 
 ## Quick Commands
 
@@ -43,4 +44,5 @@ cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/fronte
 cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/drop_and_raii.dk --run main --no-jit
 cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/explicit_drop_and_defer.dk --run main
 cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/mode_polymorphic_index_and_box.dk --run main --arg 10 --no-jit
+cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/caller_return_and_try.dk --run main --no-jit
 ```

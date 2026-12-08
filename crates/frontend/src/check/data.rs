@@ -830,8 +830,12 @@ impl<'a> Checker<'a> {
         self.header.result_mode == crate::types::header::Mode::Inout && self.is_return_context(n)
     }
 
-    /// `p.*`: dereferences any type implementing `Deref` (handling `.in`, `.inout`, and `.move`).
+    /// `p.*` (dereference via `Deref`), or any postfix `fn.op` operator (such as `e?`).
     pub(super) fn postfix(&mut self, n: NodeId) -> Visit {
+        let op = self.tree.token(n).map(|at| self.tokens.get_identifier(at));
+        if op != Some(self.s.common.dot_star) {
+            return self.operator(n);
+        }
         match self.postfix_type(n) {
             Ok(t) => Visit::Done(t),
             Err(v) => v,

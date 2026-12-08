@@ -147,6 +147,8 @@ pub struct Fit {
     pub(super) variadic: Option<side::VariadicCall>,
     /// When the callee is mode-polymorphic (`$m` / `_`), its resolved `(MODE_BINDERS + slot, ModeSource)`.
     pub(super) mode_access: Option<(u16, side::ModeSource)>,
+    /// When the callee takes a `@caller` return-scope parameter, its concrete instantiation metadata.
+    pub(super) caller_call: Option<side::CallerCallInfo>,
 }
 
 /// Key for the direct monomorphic operator resolution cache: `(file, op, t0, t1, shape)`.

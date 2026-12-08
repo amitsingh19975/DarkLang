@@ -2399,3 +2399,396 @@ badAnyPinned :: fn() {
         "expected E276 where-clause rejections for Any/Box/Vec/Dict explicitDrop and ~Move:\n{rep}"
     );
 }
+
+#[test]
+fn caller_return_scope_and_postfix_try_end_to_end() {
+    let src = r#"
+use std.core.ptr.{ Ptr }
+use std.core.convert.{ From }
+use std.core.array.{ FixedArray }
+
+LowErr :: struct { code: i32 }
+AppErr :: struct { code: i32 }
+
+extend AppErr: From(LowErr) {
+    from :: fn(value: move LowErr) -> Self = .{ code = value.code + 1000 }
+}
+
+Pair :: struct { a: i32, b: i32 }
+
+Guard :: struct {
+    tag: i32,
+    log: Ptr(i32),
+}
+extend Guard {
+    @drop
+    drop :: fn(move self) {
+        unsafe { self.log.* = self.log.* * 10 + self.tag }
+    }
+}
+
+LinHandle :: struct {
+    id: i32,
+    log: Ptr(i32),
+}
+extend LinHandle {
+    @drop(.explicit, "close handle")
+    close :: fn(move self) {
+        unsafe { self.log.* = self.log.* + self.id }
+    }
+}
+
+makeRes :: fn(ok: bool, val: i32) -> Result(i32, LowErr) {
+    if ok { return .ok(val) }
+    return .err(.{ code = val })
+}
+
+makePairRes :: fn(ok: bool, a: i32, b: i32) -> Result(Pair, LowErr) {
+    if ok { return .ok(.{ a = a, b = b }) }
+    return .err(.{ code = a })
+}
+
+makeArrRes :: fn(ok: bool) -> Result(FixedArray(i32, 3), LowErr) {
+    if ok { return .ok([10, 20, 30]) }
+    return .err(.{ code = 77 })
+}
+
+makeOpt :: fn(ok: bool, val: i32) -> Option(i32) {
+    if ok { return .some(val) }
+    return .none
+}
+
+// 1. Same-error Result `?` + chained `?.field` + `?[idx]`
+sumSameErr :: fn(aOk: bool, bOk: bool) -> Result(i32, LowErr) {
+    x := makeRes(aOk, 10)?
+    y := makePairRes(bOk, 20, 12)?.b
+    z := makeArrRes(true)?[1]
+    return .ok(x + y + z)
+}
+
+// 2. Cross-error Result `?` via `From(AppErr, LowErr)`
+convertErr :: fn(ok: bool, v: i32) -> Result(i32, AppErr) {
+    n := makeRes(ok, v)?
+    return .ok(n * 2)
+}
+
+// 3. Option `?` propagation
+sumOpt :: fn(aOk: bool, bOk: bool) -> Option(i32) {
+    x := makeOpt(aOk, 15)?
+    y := makeOpt(bOk, 27)?
+    return .some(x + y)
+}
+
+// 4. Custom user `@caller` function + nested `@caller` forwarding + callee & caller `defer` LIFO!
+@inline
+checkPositive :: fn(x: i32, errCode: i32, log: Ptr(i32), @caller ret: Return(Result($U, LowErr))) -> i32 {
+    defer { unsafe { log.* = log.* * 10 + 2 } }
+    if x <= 0 {
+        return@ret .err(.{ code = errCode })
+    }
+    return x
+}
+
+@inline
+checkPositiveForwarded :: fn(x: i32, errCode: i32, log: Ptr(i32), @caller ret: Return(Result($U, LowErr))) -> i32 {
+    defer { unsafe { log.* = log.* * 10 + 3 } }
+    return checkPositive(x, errCode, log, ret)
+}
+
+testDefersAndDrops :: fn(fail: bool, log: Ptr(i32)) -> Result(i32, LowErr) {
+    g := Guard.{ tag = 9, log = log }
+    defer { unsafe { log.* = log.* * 10 + 1 } }
+    v := checkPositiveForwarded(if fail { -5 } else { 7 }, 55, log)
+    return .ok(v + g.tag)
+}
+
+// 5. Linear `@drop(.explicit)` covered by `defer` across `?`
+withLinearAndTry :: fn(ok: bool, log: Ptr(i32)) -> Result(i32, LowErr) {
+    h := LinHandle.{ id = 40, log = log }
+    defer h.close()
+    v := makeRes(ok, 8)?
+    return .ok(v + h.id)
+}
+
+// 6. `?` inside a closure returning `Result`
+runInClosure :: fn(ok: bool) -> Result(i32, LowErr) {
+    f := fn(flag: bool) -> Result(i32, LowErr) {
+        a := makeRes(flag, 33)?
+        return .ok(a + 1)
+    }
+    return f(ok)
+}
+
+// 7. `?` inside `if-else` (condition + value branches), counted `for`, `while` condition & body, `match`, + loop defers!
+makeBoolRes :: fn(ok: bool, val: bool, code: i32) -> Result(bool, LowErr) {
+    if ok { return .ok(val) }
+    return .err(.{ code = code })
+}
+
+tryInControlFlow :: fn(failAt: i32, log: Ptr(i32)) -> Result(i32, LowErr) {
+    defer { unsafe { log.* = log.* + 1000 } }
+
+    // 7a. `if cond? { a()? } else { b()? }` as value expression
+    pick := if makeBoolRes(failAt != 1, true, 101)? {
+        makeRes(failAt != 2, 10)?
+    } else {
+        makeRes(true, 99)?
+    }
+
+    // 7b. Counted `for i in 0..4` with `?` inside nested `if-else` + per-iteration `defer`
+    acc := pick
+    for i in 0..4 {
+        defer { unsafe { log.* = log.* + 1 } }
+        step := if i == 2 {
+            makeRes(failAt != 3, 20)?
+        } else {
+            makeRes(true, 1)?
+        }
+        acc = acc + step
+    }
+
+    // 7c. `while cond? { ... }` where `?` is in the `while` condition itself!
+    k := 0
+    while makeBoolRes(failAt != 4 || k < 2, k < 3, 104)? {
+        acc = acc + makeRes(failAt != 5 || k < 1, 2)?
+        k = k + 1
+    }
+
+    // 7d. `match` scrutinee `?` + arm `?`
+    bonus := match makeRes(failAt != 6, 1)? {
+        1 => makeRes(failAt != 7, 5)?,
+        _ => 0,
+    }
+
+    return .ok(acc + bonus)
+}
+
+main :: fn() -> i64 {
+    // 1. Same-error Result `?` + chaining
+    match sumSameErr(true, true) {
+        .ok(v) => { if v != 42 { return 1 } }
+        .err(_) => return 2,
+    }
+    match sumSameErr(false, true) {
+        .ok(_) => return 3,
+        .err(e) => { if e.code != 10 { return 4 } }
+    }
+    match sumSameErr(true, false) {
+        .ok(_) => return 5,
+        .err(e) => { if e.code != 20 { return 6 } }
+    }
+
+    // 2. Converting Result `?` via `From`
+    match convertErr(true, 21) {
+        .ok(v) => { if v != 42 { return 7 } }
+        .err(_) => return 8,
+    }
+    match convertErr(false, 42) {
+        .ok(_) => return 9,
+        .err(e) => { if e.code != 1042 { return 10 } }
+    }
+
+    // 3. Option `?`
+    match sumOpt(true, true) {
+        .some(v) => { if v != 42 { return 11 } }
+        .none => return 12,
+    }
+    match sumOpt(true, false) {
+        .some(_) => return 13,
+        .none => {}
+    }
+
+    // 4. Custom `@caller` + forwarding + LIFO defers + auto-drop
+    // On failure: checkPositive defer (2) -> checkPositiveForwarded defer (3) -> caller defer (1) -> Guard drop (9) => 2319
+    // (or Guard drops at last use before return: Guard is used after v on ok path, so on err path Guard dies on branch or after defers)
+    errLog: i32 = 0
+    match testDefersAndDrops(true, Ptr.of(errLog)) {
+        .ok(_) => return 14,
+        .err(e) => { if e.code != 55 { return 15 } }
+    }
+    // Check that all 3 defers ran in strict LIFO order (2 before 3 before 1) AND Guard (9) ran!
+    if errLog != 2319 && errLog != 2391 && errLog != 9231 {
+        return errLog.to(i64)
+    }
+    okLog: i32 = 0
+    match testDefersAndDrops(false, Ptr.of(okLog)) {
+        .ok(v) => { if v != 16 { return 16 } }
+        .err(_) => return 17,
+    }
+    // On ok path: checkPositive defer (2) -> checkPositiveForwarded defer (3) -> Guard last-use drop (9) & caller defer (1)
+    if okLog != 2391 && okLog != 2319 {
+        return okLog.to(i64)
+    }
+
+    // 5. Linear `@drop(.explicit)` covered by `defer` across `?`
+    linLog: i32 = 0
+    match withLinearAndTry(false, Ptr.of(linLog)) {
+        .ok(_) => return 18,
+        .err(e) => { if e.code != 8 { return 19 } }
+    }
+    if linLog != 40 { return 20 }
+    match withLinearAndTry(true, Ptr.of(linLog)) {
+        .ok(v) => { if v != 48 { return 21 } }
+        .err(_) => return 22,
+    }
+    if linLog != 80 { return 23 }
+
+    // 6. `?` inside a closure
+    match runInClosure(true) {
+        .ok(v) => { if v != 34 { return 24 } }
+        .err(_) => return 25,
+    }
+    match runInClosure(false) {
+        .ok(_) => return 26,
+        .err(e) => { if e.code != 33 { return 27 } }
+    }
+
+    // 7. `?` inside if-else (cond + value branches), counted for + per-iteration defer, while cond + body, match
+    cfLog: i32 = 0
+    // Happy path: pick=10, for adds 1+1+20+1=23 (33), while adds 3*2=6 (39), match adds 5 (44); defers: 4*1 + 1000 = 1004
+    match tryInControlFlow(0, Ptr.of(cfLog)) {
+        .ok(v) => { if v != 44 { return 28 } }
+        .err(_) => return 29,
+    }
+    if cfLog != 1004 { return 30 }
+
+    // Fail at `if cond?` -> code 101, outer defer ran (1000)
+    cfLog = 0
+    match tryInControlFlow(1, Ptr.of(cfLog)) {
+        .ok(_) => return 31,
+        .err(e) => { if e.code != 101 { return 32 } }
+    }
+    if cfLog != 1000 { return 33 }
+
+    // Fail inside `if` branch value -> code 10, outer defer ran (1000)
+    cfLog = 0
+    match tryInControlFlow(2, Ptr.of(cfLog)) {
+        .ok(_) => return 34,
+        .err(e) => { if e.code != 10 { return 35 } }
+    }
+    if cfLog != 1000 { return 36 }
+
+    // Fail inside counted `for` on i==2 -> code 20; iterations 0, 1, AND 2 defers ran (3) + outer defer (1000) = 1003!
+    cfLog = 0
+    match tryInControlFlow(3, Ptr.of(cfLog)) {
+        .ok(_) => return 37,
+        .err(e) => { if e.code != 20 { return 38 } }
+    }
+    if cfLog != 1003 { return 39 }
+
+    // Fail inside `while cond?` on k==2 -> code 104, 4 loop defers + outer defer = 1004
+    cfLog = 0
+    match tryInControlFlow(4, Ptr.of(cfLog)) {
+        .ok(_) => return 40,
+        .err(e) => { if e.code != 104 { return 41 } }
+    }
+    if cfLog != 1004 { return 42 }
+
+    // Fail inside `while` body on k==1 -> code 2, 1004
+    cfLog = 0
+    match tryInControlFlow(5, Ptr.of(cfLog)) {
+        .ok(_) => return 43,
+        .err(e) => { if e.code != 2 { return 44 } }
+    }
+    if cfLog != 1004 { return 45 }
+
+    // Fail at `match` scrutinee `?` -> code 1, 1004
+    cfLog = 0
+    match tryInControlFlow(6, Ptr.of(cfLog)) {
+        .ok(_) => return 46,
+        .err(e) => { if e.code != 1 { return 47 } }
+    }
+    if cfLog != 1004 { return 48 }
+
+    // Fail at `match` arm `?` -> code 5, 1004
+    cfLog = 0
+    match tryInControlFlow(7, Ptr.of(cfLog)) {
+        .ok(_) => return 49,
+        .err(e) => { if e.code != 5 { return 50 } }
+    }
+    if cfLog != 1004 { return 51 }
+
+    return 0
+}
+"#;
+    let (res, report) = compile_std(src);
+    assert!(report.is_empty(), "unexpected diagnostics:\n{report}");
+    let (built, main_sym) = res.expect("lowering should succeed");
+    let vm = dark_lang_dil::vm::Vm::new();
+    vm.add_built(&built).expect("load into VM");
+    let out = vm.call(&main_sym, &[]).expect("run main");
+    assert_eq!(out, dark_lang_dil::vm::Value::Int(0), "expected 0, got {out:?}");
+
+    // Negative diagnostics:
+    // 1. `Result?` inside `fn() -> i32`
+    // 2. `Option?` inside `fn() -> Result(i32, i32)`
+    // 3. `Result(i32, LowErr)?` inside `fn() -> Result(i32, UnrelatedErr)` (no `From`)
+    // 4. Unhandled `@drop(.explicit)` linear local live across `?`
+    // 5. Escaping `@caller` return scope as a value
+    let bad = r#"
+LowErr :: struct { code: i32 }
+UnrelatedErr :: struct { msg: i32 }
+
+Lin :: struct { id: i32 }
+extend Lin {
+    @drop(.explicit, "close lin")
+    close :: fn(move self) {}
+}
+
+mkRes :: fn() -> Result(i32, LowErr) = .ok(1)
+mkOpt :: fn() -> Option(i32) = .some(1)
+
+badWrongRet :: fn() -> i32 {
+    x := mkRes()?
+    return x
+}
+
+badOptInRes :: fn() -> Result(i32, i32) {
+    x := mkOpt()?
+    return .ok(x)
+}
+
+badNoFrom :: fn() -> Result(i32, UnrelatedErr) {
+    x := mkRes()?
+    return .ok(x)
+}
+
+badLinearLeak :: fn() -> Result(i32, LowErr) {
+    h := Lin.{ id = 1 }
+    x := mkRes()?
+    h.close()
+    return .ok(x)
+}
+
+@inline
+badEscapeScope :: fn(x: i32, @caller ret: Return(i32)) -> i32 {
+    leaked := ret
+    _ = leaked
+    return x
+}
+"#;
+    let rep = check_only_std(bad);
+    let norm: String = rep.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        rep.matches("E276").count() >= 3,
+        "expected >= 3 E276 mismatches for badWrongRet / badOptInRes / badNoFrom:\n{rep}"
+    );
+    assert!(
+        norm.contains("is not consumed before early return"),
+        "expected linear leak diagnostic across `?`:\n{rep}"
+    );
+    assert!(
+        norm.contains("cannot be used as a value or escape its call frame"),
+        "expected non-escaping `@caller` scope diagnostic:\n{rep}"
+    );
+
+    // Also verify the runnable example file compiles and executes cleanly.
+    let example_src = include_str!("../examples/caller_return_and_try.dk");
+    let (ex_res, ex_report) = compile_std(example_src);
+    assert!(ex_report.is_empty(), "example diagnostics:\n{ex_report}");
+    let (ex_built, ex_main) = ex_res.expect("example lowering should succeed");
+    let ex_vm = dark_lang_dil::vm::Vm::new();
+    ex_vm.add_built(&ex_built).expect("load example into VM");
+    let ex_out = ex_vm.call(&ex_main, &[]).expect("run example main");
+    assert_eq!(ex_out, dark_lang_dil::vm::Value::Int(1785), "example returned {ex_out:?}");
+}
