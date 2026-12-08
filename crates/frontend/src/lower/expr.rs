@@ -12,7 +12,7 @@ use smallvec::SmallVec;
 use super::control::Counted;
 use super::{FnCx, Instance, Lowerer, Slot, place};
 use crate::comptime::value::CtValue;
-use crate::desugar::core::{Arg, Cmp, CoreId, DynSource, Kind, LocalId, Place, Root};
+use crate::desugar::core::{Arg, Cmp, CoreId, DropTarget, DynSource, Kind, LocalId, Place, Root};
 use crate::ids::TypeId;
 use crate::syntax::forms::BuiltinForm;
 use crate::syntax::{NodeId, NodeKind as K};
@@ -190,6 +190,96 @@ impl<'a> FnCx<'a> {
                     }
                     self.ensure_type_scratch(lw, b, node.at, pty)?;
                 }
+                Kind::IfAlive { target, .. } => {
+                    if !self.drop_flags.contains_key(target) {
+                        let i64_ty = b.i64();
+                        let i1_ty = b.i1();
+                        let ptr_ty = b.ptr();
+                        let one = b.const_int(i64_ty, 1);
+                        let flag = b
+                            .op("llvm.alloca")
+                            .operand(one)
+                            .attr("elem_type", Attr::ty(i1_ty))
+                            .result(ptr_ty)
+                            .build()
+                            .iter()
+                            .next()
+                            .copied()
+                            .unwrap_or(Value::POISON);
+                        let init_alive = matches!(target, DropTarget::Param(_));
+                        let init_val = b.const_bool(init_alive);
+                        b.op("llvm.store").operand(init_val).operand(flag).build();
+                        self.drop_flags.insert(*target, flag);
+                    }
+                }
+                Kind::Drop { target, ty } => {
+                    if let DropTarget::Param(p) = *target
+                        && !self.param_is_move(p)
+                    {
+                        continue;
+                    }
+                    let cty = self.concrete(*ty);
+                    let needs = match self.sizer(lw).needs_drop(cty) {
+                        Ok(v) => v,
+                        Err(crate::types::layout::SizeStop::Wait(k)) => {
+                            if !lw.need.contains(&k) {
+                                lw.need.push(k);
+                            }
+                            return Err(format!("waits on {k:?}"));
+                        }
+                        Err(_) => false,
+                    };
+                    if needs {
+                        if !self.drop_flags.contains_key(target) {
+                            let i64_ty = b.i64();
+                            let i1_ty = b.i1();
+                            let ptr_ty = b.ptr();
+                            let one = b.const_int(i64_ty, 1);
+                            let flag = b
+                                .op("llvm.alloca")
+                                .operand(one)
+                                .attr("elem_type", Attr::ty(i1_ty))
+                                .result(ptr_ty)
+                                .build()
+                                .iter()
+                                .next()
+                                .copied()
+                                .unwrap_or(Value::POISON);
+                            let init_alive = matches!(target, DropTarget::Param(_));
+                            let init_val = b.const_bool(init_alive);
+                            b.op("llvm.store").operand(init_val).operand(flag).build();
+                            self.drop_flags.insert(*target, flag);
+                        }
+                        match *target {
+                            DropTarget::Local(l) => {
+                                need_ptr[l.0 as usize] = true;
+                            }
+                            DropTarget::Param(p) => {
+                                if !self.param_by_ptr(p)
+                                    && !self.param_drop_slots.contains_key(&p)
+                                    && let Some(ir_ty) = self.ir(lw, node.at, cty)?
+                                    && let Some(pv) = self.params.get(p as usize).copied().flatten()
+                                {
+                                    let i64_ty = b.i64();
+                                    let ptr_ty = b.ptr();
+                                    let one = b.const_int(i64_ty, 1);
+                                    let slot = b
+                                        .op("llvm.alloca")
+                                        .operand(one)
+                                        .attr("elem_type", Attr::ty(ir_ty))
+                                        .result(ptr_ty)
+                                        .build()
+                                        .iter()
+                                        .next()
+                                        .copied()
+                                        .unwrap_or(Value::POISON);
+                                    b.op("llvm.store").operand(pv).operand(slot).build();
+                                    self.param_drop_slots.insert(p, slot);
+                                }
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -238,7 +328,7 @@ impl<'a> FnCx<'a> {
     }
 
     #[inline]
-    fn ensure_enum_scratch(&mut self, lw: &mut Lowerer, b: &mut Builder, at: NodeId, ety: TypeId) -> Result<(), String> {
+    pub(super) fn ensure_enum_scratch(&mut self, lw: &mut Lowerer, b: &mut Builder, at: NodeId, ety: TypeId) -> Result<(), String> {
         for storage in self.enum_scratch_tys(lw, at, ety)? {
             if !self.scratch.contains_key(&storage) {
                 let i64 = b.i64();
@@ -425,18 +515,7 @@ impl<'a> FnCx<'a> {
                             let v = self
                                 .lower(lw, b, source, expr_core)?
                                 .ok_or_else(|| self.not_yet(at, "quote splice produced no value"))?;
-                            let ptr_ty = b.ptr();
-                            let one = b.const_int(b.i64(), 1);
-                            let slot = b
-                                .op("llvm.alloca")
-                                .operand(one)
-                                .attr("elem_type", Attr::ty(ir_t))
-                                .result(ptr_ty)
-                                .build()
-                                .iter()
-                                .next()
-                                .copied()
-                                .unwrap_or(Value::POISON);
+                            let slot = self.alloc_local_ptr(b, ir_t)?;
                             b.op("llvm.store").operand(v).operand(slot).build();
                             (slot, b.ptr())
                         }
@@ -495,18 +574,7 @@ impl<'a> FnCx<'a> {
                             let v = self
                                 .lower(lw, b, source, expr_core)?
                                 .ok_or_else(|| self.not_yet(at, "interpolated string arg produced no value"))?;
-                            let ptr_ty = b.ptr();
-                            let one = b.const_int(b.i64(), 1);
-                            let slot = b
-                                .op("llvm.alloca")
-                                .operand(one)
-                                .attr("elem_type", Attr::ty(ir_t))
-                                .result(ptr_ty)
-                                .build()
-                                .iter()
-                                .next()
-                                .copied()
-                                .unwrap_or(Value::POISON);
+                            let slot = self.alloc_local_ptr(b, ir_t)?;
                             b.op("llvm.store").operand(v).operand(slot).build();
                             (slot, b.ptr())
                         }
@@ -940,6 +1008,7 @@ impl<'a> FnCx<'a> {
                     && self.can_lower_into(*value)
                 {
                     self.lower_into(lw, b, source, *value, p)?;
+                    self.set_drop_flag(b, DropTarget::Local(*local), true);
                     return Ok(None);
                 }
                 let v = if is_some_fn_coerce {
@@ -960,6 +1029,7 @@ impl<'a> FnCx<'a> {
                     }
                     _ => {}
                 }
+                self.set_drop_flag(b, DropTarget::Local(*local), true);
                 Ok(None)
             }
             Kind::Assign { place, value } => {
@@ -967,6 +1037,9 @@ impl<'a> FnCx<'a> {
                 let val_ty = self.concrete(core.node(*value).ty);
                 let is_some_fn_coerce = matches!(self.s.types.get(val_ty), Type::SomeFn { .. })
                     && matches!(self.s.types.get(place_ty), Type::Fn { .. });
+                let is_field_drop_place = !place.fields.is_empty()
+                    && matches!(place.root, Root::Local(_) | Root::Param(_))
+                    && self.place_is_ptr(place);
                 // Result Location Semantics (RLS): write aggregates directly into non-aliasing
                 // `out`/`inout`/`Slot::Ptr` places (including field-projected places like `s.big = ...`).
                 if !is_some_fn_coerce
@@ -978,7 +1051,19 @@ impl<'a> FnCx<'a> {
                     && !self.assign_may_alias(place, *value)
                 {
                     let target_ptr = self.place_ptr(lw, b, source, at, place)?;
+                    if is_field_drop_place
+                        && let Some(glue_sym) = self.intern_drop_glue(lw, at, val_ty)?
+                    {
+                        b.op("func.call").attr("callee", Attr::sym(&glue_sym)).operand(target_ptr).build();
+                    }
                     self.lower_into(lw, b, source, *value, target_ptr)?;
+                    if place.fields.is_empty() {
+                        match place.root {
+                            Root::Local(l) => self.set_drop_flag(b, DropTarget::Local(l), true),
+                            Root::Param(p) => self.set_drop_flag(b, DropTarget::Param(p), true),
+                            Root::Expr(_) => {}
+                        }
+                    }
                     return Ok(None);
                 }
                 let v = if is_some_fn_coerce {
@@ -986,8 +1071,96 @@ impl<'a> FnCx<'a> {
                 } else {
                     self.lower(lw, b, source, *value)?
                 };
+                if is_field_drop_place
+                    && let Some(glue_sym) = self.intern_drop_glue(lw, at, val_ty)?
+                {
+                    let target_ptr = self.place_ptr(lw, b, source, at, place)?;
+                    b.op("func.call").attr("callee", Attr::sym(&glue_sym)).operand(target_ptr).build();
+                    if let Some(v) = v {
+                        b.op("llvm.store").operand(v).operand(target_ptr).build();
+                    }
+                    return Ok(None);
+                }
                 if let Some(v) = v {
                     self.write(lw, b, source, at, place, v)?;
+                    if place.fields.is_empty()
+                        && let Root::Param(p) = place.root
+                        && let Some(&slot) = self.param_drop_slots.get(&p)
+                    {
+                        b.op("llvm.store").operand(v).operand(slot).build();
+                    }
+                }
+                if place.fields.is_empty() {
+                    match place.root {
+                        Root::Local(l) => self.set_drop_flag(b, DropTarget::Local(l), true),
+                        Root::Param(p) => self.set_drop_flag(b, DropTarget::Param(p), true),
+                        Root::Expr(_) => {}
+                    }
+                }
+                Ok(None)
+            }
+            Kind::MarkMoved(target) => {
+                self.set_drop_flag(b, *target, false);
+                Ok(None)
+            }
+            Kind::Drop { target, ty } => {
+                self.emit_guarded_drop(lw, b, at, *target, *ty)?;
+                Ok(None)
+            }
+            Kind::IfAlive { target, body } => {
+                if b.is_terminated() {
+                    return Ok(None);
+                }
+                let Some(&flag) = self.drop_flags.get(target) else {
+                    let _ = self.lower(lw, b, source, *body)?;
+                    return Ok(None);
+                };
+                let i1_ty = b.i1();
+                let alive = b
+                    .op("llvm.load")
+                    .operand(flag)
+                    .result(i1_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON);
+                let body_id = *body;
+                let target = *target;
+                let single_block = self.single_block;
+                let mut body_err: Option<String> = None;
+                let mut run_body = |b: &mut Builder| {
+                    self.set_drop_flag(b, target, false);
+                    if let Err(e) = self.lower(lw, b, source, body_id) {
+                        body_err = Some(e);
+                    }
+                };
+                if single_block {
+                    b.execute_region(&[], |b| {
+                        let then_b = b.block(&[]);
+                        let done_b = b.block(&[]);
+                        b.cond_br(alive, (then_b, &[]), (done_b, &[]));
+                        b.at(then_b);
+                        run_body(b);
+                        if !b.is_terminated() {
+                            b.br(done_b, &[]);
+                        }
+                        b.at(done_b);
+                        Values::new()
+                    });
+                } else {
+                    let then_b = b.block(&[]);
+                    let done_b = b.block(&[]);
+                    b.cond_br(alive, (then_b, &[]), (done_b, &[]));
+                    b.at(then_b);
+                    run_body(b);
+                    if !b.is_terminated() {
+                        b.br(done_b, &[]);
+                    }
+                    b.at(done_b);
+                }
+                if let Some(e) = body_err {
+                    return Err(e);
                 }
                 Ok(None)
             }
@@ -1985,6 +2158,7 @@ impl<'a> FnCx<'a> {
         };
         let name = lw.name(self.s, Instance { f, binders, const_binders, ext })?;
         let mut values: SmallVec<[Value; 4]> = SmallVec::new();
+        let mut out_arm_targets: SmallVec<[DropTarget; 2]> = SmallVec::new();
         for (arg_idx, (p_hdr, a)) in h.params.iter().zip(args).enumerate() {
             match a {
                 Arg::Value(v) => {
@@ -2030,6 +2204,13 @@ impl<'a> FnCx<'a> {
                 // or load the SSA value when the concrete mode is `in`/`move` for a small (`<= 16 B`) value.
                 Arg::Place(p) => {
                     let target_ty = self.arg_ty(a).unwrap_or_else(|| self.concrete(p.ty));
+                    if p_hdr.mode == crate::types::header::Mode::Out
+                        && p.fields.is_empty()
+                        && let Root::Local(l) = p.root
+                    {
+                        self.emit_guarded_drop(lw, b, at, DropTarget::Local(l), target_ty)?;
+                        out_arm_targets.push(DropTarget::Local(l));
+                    }
                     let place_by_ptr = if p_hdr.mode_binder.is_some() {
                         let eff_mode = p_hdr
                             .mode_binder
@@ -2083,10 +2264,111 @@ impl<'a> FnCx<'a> {
         }
         let out = b.op("func.call").operands(&values).results(&result).attr("callee", Attr::sym(name)).build();
         let ret = out.iter().next().copied();
+        for dt in out_arm_targets {
+            self.set_drop_flag(b, dt, true);
+        }
         if matches!(self.s.types.get(res_ty), Type::Never) && !self.single_block && !b.is_terminated() {
             b.op("llvm.unreachable").build();
         }
         Ok((ret, returns_ptr))
+    }
+
+    #[inline]
+    fn set_drop_flag(&self, b: &mut Builder, target: DropTarget, alive: bool) {
+        if let Some(&flag) = self.drop_flags.get(&target)
+            && !b.is_terminated()
+        {
+            let v = b.const_bool(alive);
+            b.op("llvm.store").operand(v).operand(flag).build();
+        }
+    }
+
+    fn emit_guarded_drop(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        at: NodeId,
+        target: DropTarget,
+        ty: TypeId,
+    ) -> Result<(), String> {
+        if b.is_terminated() {
+            return Ok(());
+        }
+        let Some(&flag) = self.drop_flags.get(&target) else {
+            return Ok(());
+        };
+        let cty = self.concrete(ty);
+        let Some(glue_sym) = self.intern_drop_glue(lw, at, cty)? else {
+            return Ok(());
+        };
+        let ptr_ty = b.ptr();
+        let slot_ptr = match target {
+            DropTarget::Local(l) => match self.slots[l.0 as usize] {
+                Slot::Ptr(p, _) => p,
+                _ => b
+                    .op("llvm.mlir.zero")
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON),
+            },
+            DropTarget::Param(p) => self
+                .param_drop_slots
+                .get(&p)
+                .copied()
+                .or_else(|| self.params.get(p as usize).copied().flatten())
+                .unwrap_or_else(|| {
+                    b.op("llvm.mlir.zero")
+                        .result(ptr_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON)
+                }),
+        };
+        let i1_ty = b.i1();
+        let alive = b
+            .op("llvm.load")
+            .operand(flag)
+            .result(i1_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .unwrap_or(Value::POISON);
+        let emit_body = |b: &mut Builder| {
+            let zero = b.const_bool(false);
+            b.op("llvm.store").operand(zero).operand(flag).build();
+            b.op("func.call").attr("callee", Attr::sym(&glue_sym)).operand(slot_ptr).build();
+        };
+        if self.single_block {
+            b.execute_region(&[], |b| {
+                let then_b = b.block(&[]);
+                let done_b = b.block(&[]);
+                b.cond_br(alive, (then_b, &[]), (done_b, &[]));
+                b.at(then_b);
+                emit_body(b);
+                if !b.is_terminated() {
+                    b.br(done_b, &[]);
+                }
+                b.at(done_b);
+                Values::new()
+            });
+        } else {
+            let then_b = b.block(&[]);
+            let done_b = b.block(&[]);
+            b.cond_br(alive, (then_b, &[]), (done_b, &[]));
+            b.at(then_b);
+            emit_body(b);
+            if !b.is_terminated() {
+                b.br(done_b, &[]);
+            }
+            b.at(done_b);
+        }
+        Ok(())
     }
 
     /// Lowers a `@compiler(Target.*)` hook directly to DIL constants.
@@ -2801,6 +3083,7 @@ impl<'a> FnCx<'a> {
                             .op("llvm.getelementptr")
                             .operand(base_ptr)
                             .attr("elem_type", Attr::ty(elem_ir))
+                            .attr("inbounds", Attr::unit())
                             .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(k_i32).into())]))
                             .result(ptr_ty)
                             .build()
@@ -2824,6 +3107,7 @@ impl<'a> FnCx<'a> {
                     .operand(base_ptr)
                     .operand(idx_i64)
                     .attr("elem_type", Attr::ty(elem_ir))
+                    .attr("inbounds", Attr::unit())
                     .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
                     .result(ptr_ty)
                     .build()
@@ -2846,6 +3130,7 @@ impl<'a> FnCx<'a> {
                         .op("llvm.getelementptr")
                         .operand(base_ptr)
                         .attr("elem_type", Attr::ty(elem_ir))
+                        .attr("inbounds", Attr::unit())
                         .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(idx_i32).into())]))
                         .result(ptr_ty)
                         .build()
@@ -2859,6 +3144,7 @@ impl<'a> FnCx<'a> {
                     .operand(base_ptr)
                     .operand(idx_i64)
                     .attr("elem_type", Attr::ty(elem_ir))
+                    .attr("inbounds", Attr::unit())
                     .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
                     .result(ptr_ty)
                     .build()
@@ -3219,6 +3505,7 @@ impl<'a> FnCx<'a> {
                 .operand(base_ptr)
                 .result(ptr_ty)
                 .attr("elem_type", Attr::ty(i8_ty))
+                .attr("inbounds", Attr::unit())
                 .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(off_i32).into())]))
                 .build()
                 .iter()
@@ -3232,6 +3519,7 @@ impl<'a> FnCx<'a> {
             .operand(off_val)
             .result(ptr_ty)
             .attr("elem_type", Attr::ty(i8_ty))
+            .attr("inbounds", Attr::unit())
             .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
             .build()
             .iter()
@@ -3427,6 +3715,7 @@ impl<'a> FnCx<'a> {
             .operand(kp_val)
             .result(ptr_ty)
             .attr("elem_type", Attr::ty(i8_ty))
+            .attr("inbounds", Attr::unit())
             .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
             .build()
             .iter()
@@ -3471,6 +3760,7 @@ impl<'a> FnCx<'a> {
                 .operand(kp_val)
                 .result(ptr_ty)
                 .attr("elem_type", Attr::ty(i8_ty))
+                .attr("inbounds", Attr::unit())
                 .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
                 .build()
                 .iter()
@@ -3510,6 +3800,7 @@ impl<'a> FnCx<'a> {
             .operand(kp_val)
             .result(ptr_ty)
             .attr("elem_type", Attr::ty(i8_ty))
+            .attr("inbounds", Attr::unit())
             .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
             .build()
             .iter()

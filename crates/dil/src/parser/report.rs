@@ -132,10 +132,6 @@ pub enum BadMode {
     DuplicateRegion(String),
     /// A parameter or result holds views of a region no parameter is.
     UnknownRegion(String),
-    /// A `drop` function does not take one `{own}` value and return nothing.
-    BadDrop,
-    /// Two `drop` functions for one type.
-    DuplicateDrop,
 }
 
 /// What was found.
@@ -1016,10 +1012,6 @@ pub fn render_default(cx: &MapCx<'_>, report: &Report) -> Rendered {
             BadMode::NoSuchField(f) => format!("the field {f} is not one that holds a buffer"),
             BadMode::DuplicateRegion(n) => format!("two parameters are the region {n}"),
             BadMode::UnknownRegion(n) => format!("no parameter is the region {n}"),
-            BadMode::BadDrop => {
-                "a drop function takes one {own} value and returns nothing".to_owned()
-            }
-            BadMode::DuplicateDrop => "a second drop function for the same type".to_owned(),
         }),
     };
     let labels = report

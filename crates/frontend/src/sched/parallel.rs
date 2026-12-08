@@ -983,7 +983,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         }
         keys
     };
-    if !walk.is_done() {
+    if !walk.is_done() || !keys.is_empty() {
         // Task parked: detach its side buffer so `scratch.side_buf` can be reused by subsequent tasks in this chunk.
         let local_side = if from_task {
             owned_side.expect("from_task")

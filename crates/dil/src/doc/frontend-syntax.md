@@ -2303,7 +2303,7 @@ extend Pool($T) {
 - Needs from the language: the allocator interface (`allocator.dk`: `alloc`, `resize`, `free` through `ctx.allocator` or `self.ctx.allocator`,
   over the runtime's `sysAlloc`, `sysRealloc`, `sysFree`; the VM tracks every block), raw pointer methods `add`, `read`, `write` (all unsafe), `forget` (consumed without a drop), and the safe `Ptr.dangling()`: non-null
   and aligned to `T`, never read through, for an empty container (`ptr = .dangling()`, the type from the field).
-- **Drop** is a function marked `@drop`, so its name is free (`close`, `release`, `deinit`):
+- **Drop (built)** is a function marked `@drop`, so its name is free (`close`, `release`, `deinit`, `drop`):
   ```text
   extend File {
       @drop
@@ -2311,15 +2311,57 @@ extend Pool($T) {
   }
   ```
   One per type; the signature is `fn(move self)` with no other parameter; it is declared in the type's own module (or package), so no other
-  module can give a type a destructor. At the end of the function `self` is not dropped again: its fields are, one by one, except those moved
-  out (the type's code first, then its fields). Calling it (`f.close()`) is an ordinary early drop: it consumes `f`, so the scope end doesn't drop it.
-- **Drop glue.** For every type the compiler builds a glue function: the `@drop` function if there is one, then the fields (with their glue). A
-  type with no `@drop` and trivial fields has none. At the last use of an owner that was not moved the compiler calls the glue, with the context of
-  the owner's provenance (below). The record's `Header` has a `drop` slot pointing at the glue (null when there is none): `Any` and containers
-  drop values through it. `drop(x)` calls the glue of any value, for generic code that doesn't know the function's name.
+  module can give a type a destructor. All Dark `@drop` placement happens in one unified frontend pass (`desugar/drops.rs`) using **last-use
+  destruction**:
+  - Live owned locals and `move` parameters are dropped immediately after their **last use** (and the last use of any borrow, view, pointer,
+    or closure derived from them). When multiple values die at the same point, they drop in reverse creation order (LIFO).
+  - On `if` / `match` branches, a value live on only one arm is dropped at the entry of the other arm (before subsequent statements).
+  - Outer values used inside a loop stay live across every iteration and drop right after the loop finishes; locals declared inside a loop body
+    drop at their last use per iteration (and before `break` / `continue` when still live).
+  - Reassignment `x = next(x.id)` evaluates the RHS first, drops the old `x`, then stores the new value; partial field assignment `w.a = v`
+    drops the old field first.
+  - Dynamic drop flags (`i1` stack slots, folded away by LLVM when static) ensure conditionally moved values never double-drop.
+  - Calling `f.close()` or `core.mem.drop(move f)` moves `f` and runs its destructor immediately; `core.mem.forget(move f)` moves `f` without
+    running its destructor.
+  - Drop placement lives exclusively in the frontend (`desugar/drops.rs`); DIL's `ownership` / `verify-ownership` pass is a pure read-only verifier.
+- **Recursive drop glue (built).** For every type where `needsDrop(T)` holds, the compiler synthesizes recursive drop glue:
+  - structs run their own `@drop` (if any) first, then drop each owned droppable field in reverse declaration order;
+  - enums dispatch on their active variant (across all layouts including `Niche`, `Tagged`, `TaggedFlat`) and drop its payload fields;
+  - tuples and `FixedArray(T, N)` / raw arrays drop their droppable elements.
+  `T.Info.drop` points to this recursive glue (or `.none` when `!needsDrop(T)`), so `Box(T)` and `Any` automatically run nested field/enum/array
+  destructors without extra user code.
+- **Linear types via `@drop(.explicit, message?)` (built).** Annotate one or more `move self` consuming methods in `T`'s defining file with
+  `@drop(.explicit)` or `@drop(.explicit, "...")` to forbid implicit dropping (consistent with `@drop`, it is placed on the dropping method(s),
+  not on the `struct`/`enum` declaration):
+  ```text
+  Tx :: struct { id: i64 }
+
+  extend Tx {
+      @drop(.explicit, "commit pending changes")
+      commit   :: fn(move self) -> i64 = self.id
+
+      @drop(.explicit, "discard pending changes")
+      rollback :: fn(move self) { ... }
+  }
+  ```
+  Rules and diagnostics:
+  - `@drop` and `@drop(.explicit)` are only valid on `move self` methods inside `extend T` in `T`'s defining file, are mutually exclusive, and
+    cannot be combined with `@copy` (`E335`). Regular `@drop` takes only `move self` and returns `()`; `@drop(.explicit)` allows extra
+    parameters (e.g. `deinit(move self, inout alloc: some Allocator)`) and return values.
+  - Only methods marked `@drop(.explicit)` (plus `core.mem.forget`) discharge `Self`'s own linear obligation; ordinary `move self` helpers must
+    still consume `self`, and any linear *fields* of `Self` must still be consumed inside `@drop` / `@drop(.explicit)` method bodies.
+  - Leaving a linear value unconsumed at scope exit, early `return`/`break`/`continue`, overwriting it (`tx = ...`), discarding it (`_ = tx` or
+    unused temporary), ignoring a linear payload with `_` in `match`, or consuming it on only one branch of an `if`/`match` is a compile-time
+    error (`E324`) that automatically aggregates all visible `@drop(.explicit)` method signatures and optional messages (and hides `@private`
+    dropper names while surfacing their custom guidance message).
+  - Linearity propagates transitively through owned struct fields, enum payloads, tuples, and non-empty fixed arrays; individual linear fields
+    of plain wrapper structs/tuples can be consumed directly (`p.tx.commit()`, `pair.0.commit()`), and linearity is discharged when wrapped in an
+    automatic `@drop` RAII guard.
+  - Generic functions and containers (e.g. `Option(Tx)`, `Result(Tx, E)`, `id(Tx, tx)`) work with linear types with zero extra bounds via
+    monomorphized linear checking: instantiating a generic that implicitly drops `T` is rejected at compile time.
 - **`Drop` and `needsDrop`.** The trait `Drop :: fn.trait(r: Requires($T)) { r.hasDrop() }` (section 20) holds when `T` has its own `@drop`;
   `needsDrop(T)` (a comptime function, not a trait) holds when dropping a `T` does anything, its own `@drop` or a field's, so a container skips
-  the loop over its elements with `#if needsDrop(T)`. A type can't be both `@copy` and `Drop`.
+  the loop over its elements with `#if needsDrop(T)`. A type can't be both `@copy` and `Drop` (or `@drop(.explicit)`).
 
 ### Allocators and provenance
 
@@ -3910,25 +3952,34 @@ continue            continue@outer
 - The `@` is glued to the keyword and the label (section 31). An unknown label is an error with a did-you-mean; `break` outside any loop or
   labeled block is an error.
 
-### `defer`
+### `defer` (built)
 
 ```text
-f := File.open(path)?
-defer f.close()                 // a statement
-defer {                         // or a block
+f := File.open(path)
+defer f.close()                 // a statement or expression
+defer {                         // or a block (may contain nested `defer`s)
     log("leaving")
     stats.record()
 }
 ```
 
-- **It runs at the exit of its scope**, however the scope is left: falling off the end, `return`, `break`, `continue`, `?`. The code runs as
-  written at that point and reads its variables then (Zig's rule, not Go's early argument evaluation).
-- **One stack with the drops.** A scope's defers and the drops of its locals run together in reverse order of appearance, so a `defer` written
-  after `x := ...` still sees `x`.
-- **Per iteration.** A `defer` in a loop body runs at the end of each iteration: the body is the scope.
-- **No escaping from it.** `return`, `break`, `continue` and `?` inside a deferred statement are errors (the scope is already being left);
-  an error made there is handled in place (`defer close(f) else |e| log(e)`).
-- It is a statement: it has no value.
+- **Runs at scope exit in LIFO order**, however the scope is left: falling off the end, `return`, `break`, `break@label`, or `continue`.
+  Trailing block values, `return expr`, and `break expr` evaluate (and move) their result *before* running `defer`s. Code inside `defer`
+  runs at exit time and reads variables then (Zig/Swift's rule, not Go's early argument evaluation).
+- **Interleaves cleanly with last-use `@drop`.** Because `defer`s expand at every scope exit before last-use drop placement runs:
+  - Any local referenced by a `defer` stays live until that `defer` runs and drops immediately *after* it (interleaving `defer(b) -> drop(b) ->
+    defer(a) -> drop(a)` in strict LIFO order across nested scopes and early exits).
+  - Any local *not* referenced by a `defer` (and not borrowed by one) drops eagerly at its last use before `defer` runs.
+  - **Move-aware deferred explicit drops (`defer x.explicitDrop(...)`)**: when a `defer` statement is a direct single call to a
+    `@drop(.explicit)` method on a local or `move` parameter (e.g. `defer a.deinit(inout alloc)` or `defer tx.rollback()`), it stays at scope
+    exit in LIFO order and automatically disarms on paths where `x` was already moved (such as `return .ok(Pair.{ a, b })` or `tx.commit()`),
+    using a drop flag when conditional — avoiding any need for a separate `errdefer` keyword. Compound `defer { ... }` blocks remain strict
+    (never silently skipping side effects on move), and duplicate deferred drops for the same variable in one scope are rejected. `defer` may
+    also initialize `out` parameters.
+- **Per iteration.** A `defer` in a loop body runs at the end of each iteration (including `continue` and `break`): the body is the scope.
+- **No escaping from it (`E336`).** `return`, `break`, and `continue` attempting to leave an enclosing `defer` are compile-time errors
+  (`E336`); loops/labeled blocks and closures *inside* a `defer` may still use `break`, `continue`, and `return` locally.
+- It is a statement: it has no value (`()`).
 
 ### Later
 

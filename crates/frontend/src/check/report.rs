@@ -14,7 +14,7 @@ use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
     AmbiguousOverload, BadArgMode, BadArguments, BadPositionalParam, BreakValues,
     ClosureCaptureNotAllowed, ClosureEscape, ClosureModeViolation, ClosureNeedsTypes,
-    ContinueBlock, IndexOutOfBounds, InterpIntoStr, IsBindingHere, RunReadsLocal,
+    ContinueBlock, DeferEscape, IndexOutOfBounds, InterpIntoStr, IsBindingHere, RunReadsLocal,
     AmbiguousResult, CtIfUnknown, IsMatchesAll, NeedsUnsafe, NotAPrefix, NotASuffix, NotAPointer, NotIndexable, OutsideLoop, UnknownLabel, LiteralDoesntFit, MemberNeedsType,
     MissingField, NoDefaultType, NoOverload, NoSuchField, NoVariant, NotAValue, NotAssignable,
     NotCallable, NotCheckedYet, NotExhaustive, NotIterable, PatternMismatch, PayloadCount,
@@ -475,6 +475,18 @@ fn checked_report<'e>(
                 b = b.help(diag_msg!(
                     "use " code(what) " inside a " code("for") ", " code("while") ", or " code("loop")
                     " — or label an enclosing block for " code("break .label")
+                ));
+            }
+            b
+        }
+        Problem::DeferEscape(what) => {
+            let mut b = attach(
+                emitter.error(at, DeferEscape::diag(what)),
+                diag_msg!(code(what) " cannot escape a " code("defer")),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "the enclosing scope is already exiting; handle control flow locally inside " code("defer")
                 ));
             }
             b

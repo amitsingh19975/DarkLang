@@ -1,9 +1,9 @@
 //! `bufferize`: tensors become memrefs.
 //!
 //! A tensor is a value: it has no address and nobody owns it. A `memref` is a buffer that has an owner, so
-//! turning one into the other is where ownership starts. This pass gives every tensor the `memref` of its shape
-//! and rewrites the `tensor` ops to `memref` ops. The buffers it makes are owned and not freed here: the
-//! `ownership` pass that follows drops them at their last use.
+//! turning one into the other is where ownership starts. This pass gives every tensor the `memref` of its shape,
+//! rewrites the `tensor` ops to `memref` ops, and inserts `memref.dealloc` at the last use of every buffer
+//! created by bufferization that is not returned or transferred out.
 //!
 //! ```text
 //! %t = tensor.empty(%n) : tensor<?xf32>          %t = memref.alloc(%n) : memref<?xf32>
@@ -36,13 +36,14 @@ use crate::parser::{
     ir::{
         attr::AttrValue,
         context::Context,
-        ids::{AttrId, OpId, TypeId, ValueId},
+        ids::{AttrId, BlockId, OpId, RegionId, TypeId, ValueId},
         loc::TokenSpanIndex,
         module::Module,
         types::{Type, TypeSig},
+        value::ValueDef,
         walk::ops_under,
     },
-    pass::{Effect, Pass, PassCx, PassFailure, PassResult},
+    pass::{Effect, Pass, PassCx, PassFailure, PassResult, Place},
     rewrite::{OpSpec, PatternSet, apply_patterns_once},
 };
 
@@ -75,6 +76,17 @@ impl Pass for BufferizePass {
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        // Snapshot pre-existing `memref.alloc` and `memref.cast` ops BEFORE any tensor/sparse/shape/tosa
+        // lowering runs so `dealloc_bufferized_temps` only frees buffers created by bufferization itself.
+        let pre_allocs: AHashSet<OpId> = ops_under(cx.module(), target)
+            .into_iter()
+            .filter(|&op| cx.module().get_string(cx.module().op(op).name) == "memref.alloc")
+            .collect();
+        let pre_casts: AHashSet<OpId> = ops_under(cx.module(), target)
+            .into_iter()
+            .filter(|&op| cx.module().get_string(cx.module().op(op).name) == "memref.cast")
+            .collect();
+
         // Single pre-scan over module ops to discover which high-level tensor/bufferization dialects are present.
         let (mut has_dealloc, mut tosa_ops, mut shape_ops, mut has_buf_tensor, mut has_shard, mut has_pack, mut has_quant) =
             (false, false, false, false, false, false, false);
@@ -161,6 +173,7 @@ impl Pass for BufferizePass {
                 .iter()
                 .any(|(_, r)| r.params.iter().any(|p| has_tensor(ctx, p.ty)))
         {
+            dealloc_bufferized_temps(cx, target, &pre_allocs, &pre_casts, &AHashSet::new())?;
             return Ok(());
         }
         let plan = match analyse(module, ctx, target) {
@@ -177,8 +190,10 @@ impl Pass for BufferizePass {
 
         // every type to change, and the attributes that hold one, found before the editor holds the module
         let mut conv = Converter::default();
-        for (_, v) in module.values.iter() {
+        let mut tensor_vals: AHashSet<ValueId> = AHashSet::new();
+        for (vid, v) in module.values.iter() {
             if has_tensor(ctx, v.ty) {
+                tensor_vals.insert(vid);
                 conv.convert(ctx, v.ty);
             }
         }
@@ -249,8 +264,426 @@ impl Pass for BufferizePass {
         let mut set = PatternSet::new();
         rewrite_ops(&mut set, &plan);
         apply_patterns_once(cx, target, set)?;
+        dealloc_bufferized_temps(cx, target, &pre_allocs, &pre_casts, &tensor_vals)?;
         Ok(())
     }
+}
+
+/// Inserts `memref.dealloc` at the last use of every `memref` buffer created by tensor bufferization
+/// that is not returned, yielded, passed to a loop's `iter_args`, or otherwise transferred out.
+fn dealloc_bufferized_temps(
+    cx: &mut PassCx<'_>,
+    target: OpId,
+    pre_allocs: &AHashSet<OpId>,
+    pre_casts: &AHashSet<OpId>,
+    tensor_vals: &AHashSet<ValueId>,
+) -> PassResult {
+    #[derive(Clone, Copy)]
+    enum Anchor {
+        Before(OpId),
+        Edge { term: OpId, succ: usize },
+    }
+
+    let (module, ctx) = (cx.module(), cx.ctx());
+    let functions: Vec<OpId> = ops_under(module, target)
+        .into_iter()
+        .filter(|&op| module.get_string(module.op(op).name) == "func.func")
+        .collect();
+
+    let mut sites: Vec<(Anchor, ValueId)> = Vec::new();
+    for f in functions {
+        let ops = ops_under(module, f);
+        let entry_block = module
+            .op(f)
+            .regions
+            .first()
+            .and_then(|&r| module.region(r).blocks.first().copied());
+
+        // Collect all owned buffers created by bufferization inside `f`.
+        let mut cands: Vec<ValueId> = Vec::new();
+        let mut seen: AHashSet<ValueId> = AHashSet::new();
+        let is_memref = |v: ValueId| {
+            matches!(
+                ctx.get_type(module.value(v).ty.base()),
+                Some(Type::Memref { .. } | Type::Unranked { memref: true, .. })
+            )
+        };
+        for &op in &ops {
+            let d = module.op(op);
+            let name = module.get_string(d.name);
+            let is_new_alloc = name == "memref.alloc" && !pre_allocs.contains(&op);
+            let is_new_cast = name == "memref.cast" && !pre_casts.contains(&op);
+            let produces_owned = is_new_alloc
+                || is_new_cast
+                || matches!(
+                    name,
+                    "func.call"
+                        | "scf.for"
+                        | "scf.while"
+                        | "scf.parallel"
+                        | "scf.forall"
+                );
+            if produces_owned {
+                for &(r, _) in &d.results {
+                    let from_buf = is_new_alloc
+                        || (is_new_cast && d.operands.first().is_some_and(|u| seen.contains(&u.value)))
+                        || tensor_vals.contains(&r);
+                    if from_buf && is_memref(r) && seen.insert(r) {
+                        cands.push(r);
+                    }
+                }
+            }
+            // Loop / branch block arguments that were originally tensors carry owned buffers
+            // (excluding function entry params, which are `{borrow}`, and `scf.forall` shared_outs,
+            // which are borrowed views of the caller's output buffer).
+            for &r in &d.regions {
+                if name == "scf.forall" {
+                    continue;
+                }
+                for &b in &module.region(r).blocks {
+                    if Some(b) == entry_block {
+                        continue;
+                    }
+                    for &arg in &module.block(b).args {
+                        if tensor_vals.contains(&arg) && is_memref(arg) && seen.insert(arg) {
+                            cands.push(arg);
+                        }
+                    }
+                }
+            }
+        }
+        // Also check non-entry blocks directly in `f`'s body region (CFG block args from tensor phis).
+        if let Some(&body_reg) = module.op(f).regions.first() {
+            for &b in module.region(body_reg).blocks.iter().skip(1) {
+                for &arg in &module.block(b).args {
+                    if tensor_vals.contains(&arg) && is_memref(arg) && seen.insert(arg) {
+                        cands.push(arg);
+                    }
+                }
+            }
+        }
+        if cands.is_empty() {
+            continue;
+        }
+
+        // Build use map and per-block op positions for `f`.
+        let mut users: AHashMap<ValueId, Vec<OpId>> = AHashMap::new();
+        for &op in &ops {
+            let d = module.op(op);
+            for u in d
+                .operands
+                .iter()
+                .chain(d.successors.iter().flat_map(|s| s.args.iter()))
+            {
+                let list = users.entry(u.value).or_default();
+                if list.last() != Some(&op) {
+                    list.push(op);
+                }
+            }
+        }
+        let mut pos: AHashMap<OpId, usize> = AHashMap::new();
+        for &op in std::iter::once(&f).chain(&ops) {
+            for &r in &module.op(op).regions {
+                for &b in &module.region(r).blocks {
+                    for (i, bop) in module.block_ops(b).enumerate() {
+                        pos.insert(bop, i);
+                    }
+                }
+            }
+        }
+
+        // Whether `op` consumes (transfers ownership of) `v` (where `def_region` is `v`'s defining region).
+        let consumes = |op: OpId, v: ValueId, def_region: RegionId| -> bool {
+            let d = module.op(op);
+            let name = module.get_string(d.name);
+            match name {
+                "memref.dealloc"
+                | "memref.leak"
+                | "memref.cast"
+                | "func.return"
+                | "scf.reduce.return"
+                | "scf.reduce" => d.operands.iter().any(|u| u.value == v),
+                "scf.yield" | "scf.condition" => {
+                    module.block(d.parent).parent == def_region
+                        && d.operands.iter().any(|u| u.value == v)
+                }
+                "cf.br" | "cf.cond_br" => d
+                    .successors
+                    .iter()
+                    .any(|s| s.args.iter().any(|u| u.value == v)),
+                "scf.for" => d.operands.iter().skip(3).any(|u| u.value == v),
+                "scf.while" | "scf.forall" => d.operands.iter().any(|u| u.value == v),
+                "scf.parallel" => {
+                    let axes = d.operands.len().saturating_sub(d.results.len());
+                    d.operands.iter().skip(axes).any(|u| u.value == v)
+                }
+                _ => false,
+            }
+        };
+
+        let mut preds_cache: AHashMap<RegionId, AHashMap<BlockId, Vec<BlockId>>> = AHashMap::new();
+
+        for v in cands {
+            let (def_block, def_op) = match module.value(v).def {
+                ValueDef::BlockArg { block, .. } => (block, None),
+                ValueDef::OpResult { op, .. } => (module.op(op).parent, Some(op)),
+                _ => continue,
+            };
+            let region = module.block(def_block).parent;
+
+            // If `v` is directly consumed by any op in its defining region, check per-path.
+            // Collect dependent views (`memref.subview`, `memref.cast`, etc.).
+            let mut dep: AHashSet<ValueId> = AHashSet::new();
+            dep.insert(v);
+            let mut work = vec![v];
+            while let Some(x) = work.pop() {
+                for &op in users.get(&x).map_or(&[][..], |u| u.as_slice()) {
+                    let d = module.op(op);
+                    let name = module.get_string(d.name);
+                    if matches!(
+                        name,
+                        "memref.subview"
+                            | "memref.reinterpret_cast"
+                            | "memref.reshape"
+                            | "memref.transpose"
+                            | "memref.collapse_shape"
+                            | "memref.expand_shape"
+                    ) {
+                        for &(r, _) in &d.results {
+                            if dep.insert(r) {
+                                work.push(r);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Climb an op to the top-level op inside `region`.
+            let climb = |op: OpId, reg: RegionId| -> Option<(BlockId, OpId)> {
+                let mut cur = op;
+                loop {
+                    let b = module.op(cur).parent;
+                    if !b.is_valid() {
+                        return None;
+                    }
+                    let r = module.block(b).parent;
+                    if r == reg {
+                        return Some((b, cur));
+                    }
+                    let owner = module.region(r).parent;
+                    if !owner.is_valid() || owner == cur {
+                        return None;
+                    }
+                    cur = owner;
+                }
+            };
+
+            let mut mentions: AHashMap<BlockId, Vec<OpId>> = AHashMap::new();
+            let mut consumed_blocks: AHashSet<BlockId> = AHashSet::new();
+            for &y in &dep {
+                for &op in users.get(&y).map_or(&[][..], |u| u.as_slice()) {
+                    if let Some((b, top)) = climb(op, region) {
+                        mentions.entry(b).or_default().push(top);
+                        if y == v && consumes(op, v, region) {
+                            consumed_blocks.insert(b);
+                        }
+                    }
+                }
+            }
+            if let Some(op) = def_op
+                && module.op(op).parent == def_block
+            {
+                mentions.entry(def_block).or_default().push(op);
+            }
+
+            let region_preds = preds_cache
+                .entry(region)
+                .or_insert_with(|| {
+                    let mut map: AHashMap<BlockId, Vec<BlockId>> = AHashMap::new();
+                    for &b in &module.region(region).blocks {
+                        let tail = module.block_tail(b);
+                        if tail.is_valid() {
+                            for s in &module.op(tail).successors {
+                                map.entry(s.block).or_default().push(b);
+                            }
+                        }
+                    }
+                    map
+                })
+                .clone();
+
+            let mut live_in: AHashSet<BlockId> = AHashSet::new();
+            let mut stack: Vec<BlockId> = Vec::new();
+            for b in mentions.keys().copied().filter(|b| *b != def_block) {
+                if live_in.insert(b) {
+                    stack.push(b);
+                }
+            }
+            while let Some(b) = stack.pop() {
+                for &p in region_preds.get(&b).map_or(&[][..], |p| p.as_slice()) {
+                    if p != def_block && live_in.insert(p) {
+                        stack.push(p);
+                    }
+                }
+            }
+
+            let mut scope: Vec<BlockId> = live_in.iter().copied().collect();
+            scope.push(def_block);
+            for b in scope {
+                if consumed_blocks.contains(&b) {
+                    continue;
+                }
+                let tail = module.block_tail(b);
+                let succs = if tail.is_valid() {
+                    module.op(tail).successors.len()
+                } else {
+                    0
+                };
+                let live_out = tail.is_valid()
+                    && module
+                        .op(tail)
+                        .successors
+                        .iter()
+                        .any(|s| live_in.contains(&s.block));
+                let here = mentions.get(&b);
+                if !live_out {
+                    let last = here.and_then(|m| {
+                        m.iter()
+                            .copied()
+                            .max_by_key(|o| pos.get(o).copied().unwrap_or(0))
+                    });
+                    // If the last use is a multi-arm region op (`scf.index_switch` / `scf.execute_region`)
+                    // where at least one arm consumes `v` via `scf.yield`, deallocate `v` inside each arm
+                    // that does NOT consume `v` (instead of after the op, which would double-use on the moving arm).
+                    if let Some(last_op) = last
+                        && matches!(
+                            module.get_string(module.op(last_op).name),
+                            "scf.index_switch" | "scf.execute_region"
+                        )
+                        && !module.op(last_op).regions.is_empty()
+                    {
+                        let arm_consumes = |arm: RegionId| -> bool {
+                            for &ab in &module.region(arm).blocks {
+                                for aop in module.block_ops(ab) {
+                                    if consumes(aop, v, arm) {
+                                        return true;
+                                    }
+                                }
+                            }
+                            false
+                        };
+                        if module.op(last_op).regions.iter().any(|&arm| arm_consumes(arm)) {
+                            for &arm in &module.op(last_op).regions {
+                                if arm_consumes(arm) {
+                                    continue;
+                                }
+                                let Some(&entry) = module.region(arm).blocks.first() else {
+                                    continue;
+                                };
+                                // Find last use of `dep` (including inside nested loops/regions) in this arm's entry block.
+                                let mut last_in_arm: Option<OpId> = None;
+                                for &y in &dep {
+                                    for &uop in users.get(&y).map_or(&[][..], |u| u.as_slice()) {
+                                        if let Some((ab, top)) = climb(uop, arm)
+                                            && ab == entry
+                                        {
+                                            let p = pos.get(&top).copied().unwrap_or(0);
+                                            if last_in_arm.is_none_or(|prev| p > pos.get(&prev).copied().unwrap_or(0)) {
+                                                last_in_arm = Some(top);
+                                            }
+                                        }
+                                    }
+                                }
+                                let anchor = match last_in_arm {
+                                    Some(lo) => {
+                                        let next = module.op(lo).next;
+                                        if next.is_valid() { next } else { continue }
+                                    }
+                                    None => {
+                                        let head = module.block(entry).head;
+                                        if head.is_valid() { head } else { continue }
+                                    }
+                                };
+                                sites.push((Anchor::Before(anchor), v));
+                            }
+                            continue;
+                        }
+                    }
+                    let anchor = match last {
+                        Some(last) => {
+                            let next = module.op(last).next;
+                            if !next.is_valid() {
+                                continue;
+                            }
+                            next
+                        }
+                        None => {
+                            let head = module.block(b).head;
+                            if !head.is_valid() {
+                                continue;
+                            }
+                            head
+                        }
+                    };
+                    sites.push((Anchor::Before(anchor), v));
+                } else {
+                    if here.is_some_and(|m| m.contains(&tail)) {
+                        continue;
+                    }
+                    for (i, s) in module.op(tail).successors.iter().enumerate() {
+                        if live_in.contains(&s.block) {
+                            continue;
+                        }
+                        let anchor = if succs == 1 {
+                            Anchor::Before(tail)
+                        } else {
+                            Anchor::Edge { term: tail, succ: i }
+                        };
+                        sites.push((anchor, v));
+                    }
+                }
+            }
+        }
+    }
+
+    if sites.is_empty() {
+        return Ok(());
+    }
+    let ctx_shared = cx.ctx_shared();
+    let mut ed = cx.edit()?;
+    sites.sort_by(|a, b| {
+        ed.module()
+            .value(b.1)
+            .name_span
+            .cmp(&ed.module().value(a.1).name_span)
+    });
+    let mut edges: Vec<((OpId, usize), Vec<ValueId>)> = Vec::new();
+    for (anchor, v) in sites {
+        match anchor {
+            Anchor::Before(op) => {
+                ed.create_op_at(ctx_shared, Place::Before(op), "memref.dealloc", &[v], &[], &[], &[]);
+            }
+            Anchor::Edge { term, succ } => match edges.iter_mut().find(|(k, _)| *k == (term, succ)) {
+                Some((_, list)) => list.push(v),
+                None => edges.push(((term, succ), vec![v])),
+            },
+        }
+    }
+    for ((term, succ), list) in edges {
+        let pred = ed.module().op(term).parent;
+        let region = ed.module().block(pred).parent;
+        let (to, args): (BlockId, Vec<ValueId>) = {
+            let s = &ed.module().op(term).successors[succ];
+            (s.block, s.args.iter().map(|u| u.value).collect())
+        };
+        let block = ed.create_block(region, Some(pred), &[]);
+        for v in list {
+            ed.create_op_at(ctx_shared, Place::End(block), "memref.dealloc", &[v], &[], &[], &[]);
+        }
+        ed.create_op_at(ctx_shared, Place::End(block), "cf.br", &[], &[], &[], &[(to, args.as_slice())]);
+        ed.retarget_successor(term, succ, block, &[]);
+    }
+    Ok(())
 }
 
 fn has_tensor(ctx: &Context, ty: TypeId) -> bool {

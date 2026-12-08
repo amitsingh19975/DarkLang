@@ -11,7 +11,7 @@ use core.assert.{ panic }
 use core.deref.{ Deref }
 use core.dyn.{ Dyn }
 use core.loc.{ Loc }
-use core.mem.{ sizeOf, isZst }
+use core.mem.{ sizeOf, isZst, forget }
 use core.option.{ Option }
 use core.ptr.{ Ptr }
 use core.slice.{ Slice }
@@ -54,7 +54,7 @@ extend Box($T) {
     @inline
     tryNewIn :: fn(ctx: Context, value: move T, at: Loc = #loc) -> Option(Self) {
         if isZst(T) {
-            _ = value
+            forget(move value)
             return .some(.{
                 ptr = Ptr(T).dangling(),
                 alloc = ctx.allocator,
@@ -92,7 +92,11 @@ extend Box($T) {
     ///
     /// Reclaim the allocation later with [`Box.fromRaw`] or free it manually through its allocator.
     @inline(.always)
-    intoRaw :: fn(move self) -> Ptr(T) = self.ptr
+    intoRaw :: fn(move self) -> Ptr(T) {
+        p := self.ptr
+        forget(move self)
+        return p
+    }
 
     /// Consumes this [`Box`], moves the inner `T` out, and frees the heap allocation.
     @inline
@@ -105,6 +109,7 @@ extend Box($T) {
                 alloc.free(buf, Align.of(T))
             }
         }
+        forget(move self)
         return val
     }
 

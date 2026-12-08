@@ -434,18 +434,24 @@ impl Tree {
     /// The path of `@compiler(X.y)` among a declaration's `Attrs`, as written (shared by `declare` and `header`).
     /// The attribute `@name` or `@name(arg)` among a declaration's `Attrs`: `Some(None)` written without an argument,
     /// `Some(Some(arg))` with one.
-    pub(crate) fn attr(&self, tokens: &Tokens, attrs: NodeId, name: IdentifierId) -> Option<Option<NodeId>> {
+    /// Returns the `NodeKind::Attr` node matching `name` inside `attrs` (`NodeKind::Attrs`), if present.
+    pub(crate) fn attr_node(&self, tokens: &Tokens, attrs: NodeId, name: IdentifierId) -> Option<NodeId> {
         if self.kind(attrs) != NodeKind::Attrs {
             return Option::None;
         }
-        let attr = self.nodes(attrs).filter(|&a| self.kind(a) == NodeKind::Attr).find(|&a| {
+        self.nodes(attrs).filter(|&a| self.kind(a) == NodeKind::Attr).find(|&a| {
             self.nodes(a).next().is_some_and(|p| {
                 self.kind(p) == NodeKind::Name
                     && self.token(p).is_some_and(|at| {
                         tokens.get_kind(at) == super::Tok::Identifier && tokens.get_identifier(at) == name
                     })
             })
-        })?;
+        })
+    }
+
+    /// Returns `Some(arg)` when `attrs` (`NodeKind::Attrs`) has an attribute `@name` (with optional first arg).
+    pub(crate) fn attr(&self, tokens: &Tokens, attrs: NodeId, name: IdentifierId) -> Option<Option<NodeId>> {
+        let attr = self.attr_node(tokens, attrs, name)?;
         Some(self.nodes(attr).nth(1))
     }
 

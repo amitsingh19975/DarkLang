@@ -9,7 +9,7 @@ use .base
 use .cmp.{ PartialEq, Eq, Ordering, PartialOrd }
 use .deref.{ Deref }
 use .option.{ Option }
-use .mem.{ alignOf }
+use .mem.{ alignOf, forget }
 use.syntax .syntax
 
 /// A raw, non-null memory address of a value of type `T` with no ownership semantics.
@@ -135,6 +135,7 @@ extend Ptr($T) {
         #ir(!T = T, %p = self.raw, %v = v) -> () {
             llvm.store %v, %p : T, !llvm.ptr
         }
+        forget(move v)
     }
 
     /// Reads a value of type `T` from `self` without requiring natural alignment (`alignment = 1`).

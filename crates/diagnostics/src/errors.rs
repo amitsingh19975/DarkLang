@@ -1146,6 +1146,10 @@ pub mod diganostic_error {
             msg: [val(detail)]
             , class: User
         };
+        DeferEscape("E336", what: &str) {
+            msg: ["cannot " code(what) " out of a " code("defer")]
+            , class: User
+        };
         ExternBody("E301", name: &str) {
             msg: [code(name) " is " code("@extern") ", so it has no body here: its body is in the library"]
             , class: User

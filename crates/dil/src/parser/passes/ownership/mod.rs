@@ -117,10 +117,6 @@ pub struct OwnershipVerifyPass {
     /// Also report an owned value that a path ends without consuming. On unless a test turns it off:
     /// the IR checks that everything was dropped, moved or leaked on purpose (`memref.leak`).
     pub leaks: bool,
-    /// Insert the drops of owners a path ends without consuming (`insert-drops`), instead of checking.
-    pub drops: bool,
-    /// With `drops`: also check, from the same dataflow when nothing had to be dropped (the standard `ownership` pass).
-    pub fused: bool,
 }
 
 impl Default for OwnershipVerifyPass {
@@ -129,15 +125,12 @@ impl Default for OwnershipVerifyPass {
             instances: false,
             explain: false,
             leaks: true,
-            drops: false,
-            fused: false,
         }
     }
 }
 
 mod audit;
 mod checks;
-mod drops;
 mod env;
 mod leaves;
 mod loans;
@@ -151,7 +144,6 @@ mod verify;
 
 pub use self::audit::AuditOwnershipPass;
 use self::audit::EXPLAINED;
-use self::drops::*;
 use self::env::*;
 use self::leaves::*;
 use self::loans::*;

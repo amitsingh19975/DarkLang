@@ -13,11 +13,11 @@
 // and on to blocks, in the same run: `@tiles` below.
 //
 // Ownership: modes are attributes on parameters and results, `memref.alloc` is always owned and
-// `memref.dealloc` frees only an owned value. `--check` runs `verify-ownership` on them (`verify-ownership`
-// adds the leak check); `--lower` strips them. See @own_* below and the commented
+// `memref.dealloc` frees only an owned value. `--check` runs `verify-ownership` (read-only,
+// leaks included); `--lower` strips the modes. See @own_* below and the commented
 // mistakes after each, which are the errors to try.
 //
-//   cargo run -- --check ./crates/cli/src/test_0.dil        (insert-drops then verify-ownership run in --check, leaks included)
+//   cargo run -- --check ./crates/cli/src/test_0.dil
 //   cargo run -- --pipeline "verify-structure, verify-types, verify-ownership" ./crates/cli/src/test_0.dil
 //
 //   cargo run -- --check --verify-each ./crates/cli/src/test_0.dil
@@ -214,8 +214,7 @@ func.func @own_branch(%b: memref<?xi32> {own}, %c: i1) {
 //     func.return
 // }
 //
-// E169 a leak: --check drops a buffer nothing frees (insert-drops), so this one only fails
-// with `--pipeline "verify-ownership"` (a struct that owns a buffer is never dropped for you, see @struct_leak below):
+// E169 a leak: every owned buffer must be freed or moved on every path:
 // func.func @bad_leak(%n: index) {
 //     %b = memref.alloc(%n) : memref<?xi32>
 //     func.return
@@ -388,7 +387,7 @@ func.func @forget(%n: index) {
     func.return
 }
 
-// uncomment for E169 (run with --pipeline "verify-ownership"; --check would drop %b for you):
+// uncomment for E169:
 // func.func @bad_leak(%n: index) {
 //     %b = memref.alloc(%n) : memref<?xi32>
 //     func.return
@@ -593,50 +592,40 @@ func.func @resource_use(%path: index) -> i32 {
     func.return %b : i32
 }
 
-// nothing closes %f: this is E169 only when no function is marked {drop} for !res.fd (see @close_marked below)
+// nothing closes %f: E169
 // func.func @bad_resource_leak(%path: index) {
 //     %f = func.call @open(%path) : (index) -> !res.fd
 //     func.return
 // }
 
-// MARK: drops you did not write
+// MARK: explicit drops
 
-// `insert-drops` runs before the ownership check in the standard pipelines: an owner nothing frees is
-// freed after its last use (and the last use of its views), on the path that needs it. @auto_drop has no
-// `memref.dealloc`; see them with
-//   cargo run -- --pipeline "insert-drops, verify-ownership" --print-ir-after insert-drops ./crates/cli/src/test_0.dil
-func.func @auto_drop(%n: index, %i: index, %c: i1) -> i32 {
+// DIL's `verify-ownership` pass is strictly read-only: drop placement lives in the frontend, so every
+// owned value must be freed on every path where it is not moved or returned.
+func.func @explicit_drop(%n: index, %i: index, %c: i1) -> i32 {
     %a = memref.alloc(%n) : memref<?xi32>
     %b = memref.alloc(%n) : memref<?xi32>
     %x = func.call @own_peek(%a, %i) : (memref<?xi32>, index) -> i32
+    memref.dealloc %a : memref<?xi32>
     cf.cond_br %c, ^more, ^done
 ^more:
     %y = func.call @own_peek(%b, %i) : (memref<?xi32>, index) -> i32
+    memref.dealloc %b : memref<?xi32>
     %s = arith.addi %x, %y : i32
     func.return %s : i32
 ^done:
+    memref.dealloc %b : memref<?xi32>
     func.return %x : i32
 }
 
-// a type that is not a memref says how it is dropped: the function marked {drop} that takes it as {own}
-func.func private @close_marked(!res.fd {own}) attributes {drop}
-
-func.func @resource_auto(%path: index) -> i32 {
-    %f = func.call @open(%path) : (index) -> !res.fd
-    %b = func.call @read_byte(%f) : (!res.fd) -> i32
-    func.return %b : i32
-}
-
-// a struct that owns a buffer is not dropped for you (the front end knows its destructor): E169
+// a struct that owns a buffer is not dropped by DIL (the front end emits its destructor): E169
 // func.func @struct_leak(%n: index) {
 //     %a = memref.alloc(%n) : memref<?xi32>
 //     %s = struct.make %a : struct<a: memref<?xi32>>
 //     func.return
 // }
 
-// {drop = "manual"}: this exact type is never dropped for you. The front end writes every drop, and a
-// missing one is E169. (Here: buffers of f64.)
-func.func private @release_f64(memref<?xf64> {own}) attributes {drop = "manual"}
+func.func private @release_f64(memref<?xf64> {own})
 
 func.func @manual_drop(%n: index) {
     %a = memref.alloc(%n) : memref<?xf64>
@@ -646,11 +635,11 @@ func.func @manual_drop(%n: index) {
 
 // MARK: tensors become buffers
 
-// `bufferize` (before the ownership check in the standard pipelines) gives a tensor the memref of its
-// shape: the parameter is lent, the result is owned by the caller, and the buffers it makes are freed by
-// `ownership` at their last use. @fill_two writes in place (nothing else uses the tensor); @pass_on has
-// to copy, since a parameter is not its to give away. See the result with
-//   cargo run -- --pipeline "verify-structure, verify-types, bufferize, verify-types, ownership" --print-ir-after ownership ./crates/cli/src/test_0.dil
+// `bufferize` (before `verify-ownership` in the standard pipelines) gives a tensor the memref of its
+// shape: the parameter is lent, the result is owned by the caller, and any temporary buffers created by
+// `bufferize` itself are freed at their last use. @fill_two writes in place (nothing else uses the
+// tensor); @pass_on has to copy, since a parameter is not its to give away. See the result with
+//   cargo run -- --pipeline "verify-structure, verify-types, bufferize, verify-types, verify-ownership" --print-ir-after bufferize ./crates/cli/src/test_0.dil
 func.func @fill_two(%x: f32) -> tensor<2xf32> {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index

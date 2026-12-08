@@ -2170,6 +2170,10 @@ impl<'a> Checker<'a> {
                 break;
             }
         }
+        if self.return_escapes_defer(n, owner) {
+            let help = "the enclosing scope is already exiting; `return` cannot leave a `defer` (handle errors in place inside `defer`)";
+            return self.report(n, Problem::DeferEscape("return").help(help));
+        }
         if let Some(lbl) = label_node
             && let Some(err) = self.check_return_label(n, lbl, owner)
         {

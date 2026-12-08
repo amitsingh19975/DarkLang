@@ -178,6 +178,9 @@ impl LowerSession {
                 vtables: FastMap::default(),
                 type_infos: FastMap::default(),
                 drop_thunks: FastMap::default(),
+                drop_glues: FastMap::default(),
+                pending_drop_glues: Vec::new(),
+                next_drop_glue: 0,
                 dyn_thunks: FastMap::default(),
                 pending_thunks: Vec::new(),
                 fn_wrappers: FastMap::default(),
@@ -262,6 +265,50 @@ impl LowerSession {
                     }
                 }
                 let name = lw.names[&inst].clone();
+                if (!inst.binders.is_empty() || !inst.ext.is_empty())
+                    && s.well_known.mem_forget != Some(inst.f)
+                {
+                    let sizer = crate::types::layout::Sizer::new(s, stages);
+                    let has_linear = inst
+                        .binders
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .chain(inst.ext.iter().filter_map(|v| match v {
+                            CtValue::Type(t) => Some(*t),
+                            _ => None,
+                        }))
+                        .any(|ty| sizer.explicit_drop_info(ty).ok().flatten().is_some());
+                    if has_linear {
+                        let ext_owner = s.entities.get(inst.f).owner;
+                        let sub = crate::check::modes::LinearSubst {
+                            fn_owner: (!inst.binders.is_empty()).then_some(inst.f),
+                            fn_args: inst
+                                .binders
+                                .iter()
+                                .map(|b| CtValue::Type(b.unwrap_or_else(|| s.types.error())))
+                                .collect(),
+                            ext_owner: (!inst.ext.is_empty()).then_some(ext_owner).flatten(),
+                            ext_args: inst.ext.iter().cloned().collect(),
+                        };
+                        let mut visited = FastSet::default();
+                        match crate::check::modes::check_linear_instance(s, stages, inst.f, &sub, None, &mut visited) {
+                            Ok(errs) if !errs.is_empty() => {
+                                let e = &errs[0];
+                                return Err(LowerStop::Fail(format!(
+                                    "{} (in generic instantiation `{name}`): {}",
+                                    e.message, e.help
+                                )));
+                            }
+                            Ok(_) => {}
+                            Err(ks) => {
+                                push_unique(&mut missing, ks);
+                                self.deferred.push_back(inst);
+                                continue;
+                            }
+                        }
+                    }
+                }
                 match lw.function(s, stages, b, &inst, body, &name) {
                     Ok(()) => {}
                     Err(FnFail::NeedBeforeEmit) => {
@@ -302,9 +349,14 @@ impl LowerSession {
             lw.agrees(s, e)?;
         }
         let mut b = self.builder.take().expect("builder");
-        let lw = self.lw.take().expect("lowerer");
+        let mut lw = self.lw.take().expect("lowerer");
         let named_roots = std::mem::take(&mut self.named_roots);
         self.started = false;
+        // Recursive drop-glue functions (`(!llvm.ptr) -> ()`) for structs, enums, tuples, arrays, and `@drop`
+        let drop_glues = std::mem::take(&mut lw.pending_drop_glues);
+        for plan in &drop_glues {
+            typeinfo::emit_drop_glue(s, stages, &mut lw, &mut b, plan).map_err(LowerStop::Fail)?;
+        }
         // Erased dynamic-dispatch thunks referenced by vtable relocations or `Witness.method`
         for thunk in &lw.pending_thunks {
             thunk.emit(&mut b);
@@ -648,6 +700,12 @@ pub(super) struct Lowerer {
     pub(super) type_infos: FastMap<TypeId, String>,
     /// Deduplicated type-erased drop glue wrappers (`(%env, %ptr) -> ()`) per concrete `TypeId`.
     pub(super) drop_thunks: FastMap<TypeId, String>,
+    /// Deduplicated recursive drop-glue functions (`(!llvm.ptr) -> ()`) per concrete `TypeId`.
+    pub(super) drop_glues: FastMap<TypeId, Option<String>>,
+    /// Recursive drop-glue functions queued for module-level emission.
+    pub(in crate::lower) pending_drop_glues: Vec<typeinfo::DropGluePlan>,
+    /// Counter for unique `drop_glue$...` symbol names.
+    pub(super) next_drop_glue: u32,
     /// Deduplicated erased dynamic-dispatch thunks per `(concrete_type, trait_entity, method_name)`.
     pub(super) dyn_thunks: FastMap<(TypeId, EntityId, dark_lang_common::value_store::IdentifierId), String>,
     /// Thunks queued during function lowering and emitted at module level before globals.
@@ -1057,6 +1115,9 @@ impl Lowerer {
             core,
             params: Vec::new(),
             slots: Vec::new(),
+            drop_flags: FastMap::default(),
+            param_drop_slots: FastMap::default(),
+            iter_arg_locals: smallvec::SmallVec::new(),
             loops: FastMap::default(),
             single_block: false,
             top: true,
@@ -1394,6 +1455,9 @@ impl Lowerer {
                 core: &cl.body,
                 params: Vec::new(),
                 slots: Vec::new(),
+                drop_flags: FastMap::default(),
+                param_drop_slots: FastMap::default(),
+                iter_arg_locals: smallvec::SmallVec::new(),
                 loops: FastMap::default(),
                 single_block: false,
                 top: true,
@@ -1654,6 +1718,12 @@ pub(super) struct FnCx<'a> {
     pub(super) params: Vec<Option<Value>>,
     /// Each local's value or slot, by its number.
     pub(super) slots: Vec<Slot>,
+    /// Entry-block `i1` drop flags allocated only for locals/move-params whose concrete type `needs_drop`.
+    pub(super) drop_flags: FastMap<crate::desugar::core::DropTarget, Value>,
+    /// Entry-block stack spill slots for by-value `move` parameters whose concrete type `needs_drop`.
+    pub(super) param_drop_slots: FastMap<u16, Value>,
+    /// Outer `Slot::Mem` accumulators temporarily promoted to `scf.for` `iter_args` SSA values.
+    pub(super) iter_arg_locals: smallvec::SmallVec<[crate::desugar::core::LocalId; 4]>,
     /// The `cf` loops' targets, for their `break`s and `continue`s.
     pub(super) loops: FastMap<crate::desugar::core::LoopId, control::Targets>,
     /// Building in a region that must stay one block (a structured loop's body): an `if` goes in `scf.execute_region`.

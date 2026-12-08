@@ -8,10 +8,11 @@ built; this is why they are these rules, and the plan.
 
 1. **The IR is explicit.** No hidden allocation, copy, reference count or destructor call. A move, a
    lend, a drop and a leak are each visible in the text.
-2. **The front end owns policy; the IR proves it.** The front end decides when a value dies and
-   writes the drops it cares about (a struct's destructor, an order that matters). `insert-drops` adds the
-   rest, at the last use, and the IR verifies that every owner was freed, moved or leaked on purpose, and
-   that no view outlived or got in the way of what it views. The verifier itself inserts and removes nothing.
+2. **The front end owns policy; the IR proves it.** The front end decides when a value dies (last-use
+   destruction in `frontend/desugar/drops.rs`) and writes every destructor call explicitly. The IR
+   verifier (`ownership` / `verify-ownership`) is strictly read-only: it proves that every owner was
+   freed, moved or leaked on purpose, and that no view outlived or got in the way of what it views.
+   It inserts and removes nothing.
 3. **Few concepts, written down where a reader looks.** Ownership is attributes on parameters, results
    and a handful of ops. It adds no type to the type system and no inference to the checker.
 4. **Local to a function, contracts at the edges.** A body is checked against its own signature. A call is
@@ -132,8 +133,8 @@ non-generic code before it. A generic body's own check covers the values whose t
 * **Tensors** are values with no identity: nothing to own. Ownership begins at bufferization (`bufferize`,
   before `ownership` in the standard pipelines): a tensor parameter becomes a `{borrow}` memref, a tensor
   result an `{own}` one, `tensor.empty` / `from_elements` / `splat` an allocation, and `tensor.insert` a store
-  in place when the buffer is one this function made and nothing else uses, a copy and a store otherwise. The
-  buffers are not freed there: `ownership` drops them at their last use. A slice is copied out into a buffer of
+  in place when the buffer is one this function made and nothing else uses, a copy and a store otherwise.
+  `bufferize` inserts `memref.dealloc` at the last use of the temporary buffers it allocates. A slice is copied out into a buffer of
   its own, copied in through a view of the destination, and `concat` copies each operand into its place.
   `generate` and `pad` become a `scf.forall` whose body is their region (a store replaces the `tensor.yield`), a
   `forall` with `shared_outs` writes the buffers of its tensors (the slices are copies into views), and a loop's
@@ -149,26 +150,11 @@ non-generic code before it. A generic body's own check covers the values whose t
 
 ## Dropping
 
-The standard pipelines run the fused pass `ownership` (`insert-drops` and `verify-ownership` from one
-dataflow: when every drop is already written it is only the check, otherwise the drops go in and the
-result is checked again). `insert-drops` alone and `verify-ownership` alone remain, for tests and tools.
-It drops only what is surely owned and never what a path moved; a drop already written consumes the
-owner and is left as it is.
-
-* **Where.** After the last use of the owner and of everything made from it (views, structs they are in,
-  memory they are stored in). Where a path leaves that range along an edge, on the edge (a block of its
-  own when the branch has two ways). At the same place the value made last is dropped first.
-* **Regions.** An owner whose last use is an op of which one region runs (`scf.execute_region`, `scf.index_switch`) is
-  dropped inside each region, where it is still owned: after its last use there, or where the region begins if
-  the region does not touch it.
-* **How.** `memref.dealloc` for a `memref`; for any other type the function marked `attributes {drop}`
-  that takes it as `{own}` and returns nothing (`func.func private @close(!res.fd {own}) attributes {drop}`).
-  One such function per type (`E171` otherwise), and it must be in the same module as its caller. A type
-  with none is not dropped, and a missing drop is `E169`. `attributes {drop = "manual"}` names the drop
-  function of a type but turns the automatic drop off for exactly that type (`memref<?xi32>` or `!res.fd`):
-  the front end writes every drop, and a missing one is `E169`.
-* **Checked by** the fuzz: clean programs with their frees removed get them back, are accepted, and the
-  interpreter finds nothing wrong (12,616 of 12,616).
+Drop placement lives in one place: the Dark frontend's last-use drop pass (`frontend/desugar/drops.rs`).
+DIL's `ownership` / `verify-ownership` pass is strictly read-only and never inserts drops: every owned
+buffer or resource in DIL must be explicitly freed, moved, or leaked (`memref.leak`), otherwise `E169`
+is reported. Tensor bufferization (`bufferize`) deallocates the temporary `memref.alloc` buffers it
+creates when lowering pure value-semantic tensors.
 
 ## Not doing
 

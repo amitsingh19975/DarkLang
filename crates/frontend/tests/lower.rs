@@ -7047,3 +7047,502 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run_with_std(src, &[]), Ok(Value::Int(115 + 42 + 10)));
 }
+
+#[test]
+fn automatic_drop_recursive_glue_drop_flags_and_box_cleanup_end_to_end() {
+    let src = r#"
+use core.mem.{ drop, forget }
+use core.ptr.{ Ptr }
+
+Log :: struct {
+    items: FixedArray(i64, 32),
+    len: usize,
+}
+
+extend Log {
+    new :: fn() -> Log = .{ items = [0i64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], len = 0usize }
+    push :: fn(inout self, v: i64) {
+        self.items[self.len] = v
+        self.len = self.len + 1usize
+    }
+}
+
+Tracker :: struct {
+    id: i64,
+    log: Ptr(Log),
+}
+
+extend Tracker {
+    new :: fn(id: i64, log: Ptr(Log)) -> Tracker = .{ id = id, log = log }
+    @drop
+    drop :: fn(move self) {
+        unsafe { self.log.push(self.id) }
+    }
+}
+
+PairWrap :: struct {
+    first: Tracker,
+    second: Tracker,
+}
+
+LoggedWrap :: struct {
+    tag: i64,
+    log: Ptr(Log),
+    inner: Tracker,
+}
+
+extend LoggedWrap {
+    @drop
+    drop :: fn(move self) {
+        unsafe { self.log.push(self.tag) }
+    }
+}
+
+Holder :: enum {
+    empty,
+    one(Tracker),
+    two(Tracker, Tracker),
+}
+
+consume :: fn(t: move Tracker) {
+    // Drops `t` at exit of `consume`
+}
+
+peek :: fn(t: in Tracker) -> i64 = t.id
+
+peekTwo :: fn(a: in Tracker, b: in Tracker) -> i64 = a.id + b.id
+
+testLastUseAndEarlyExit :: fn(log: Ptr(Log), early: bool) {
+    a := Tracker.new(1, log)
+    b := Tracker.new(2, log)
+    if early {
+        c := Tracker.new(3, log)
+        _ = peek(c)
+        return
+    }
+    // `a` and `b` both have their last use at `peekTwo`: drop in LIFO creation order (2, then 1)
+    // immediately after `peekTwo`, BEFORE `log.push(9)` and BEFORE `d` is created!
+    _ = peekTwo(a, b)
+    unsafe { log.push(9) }
+    d := Tracker.new(4, log)
+    _ = peek(d)
+}
+
+testLoopBreakContinue :: fn(log: Ptr(Log)) {
+    outer := Tracker.new(99, log)
+    i := 0i64
+    while i < 3 {
+        t := Tracker.new(10 + i, log)
+        _ = peek(outer)
+        i = i + 1
+        if i == 1 {
+            continue
+        }
+        if i == 2 {
+            break
+        }
+        _ = peek(t)
+    }
+    // `outer` must survive all iterations and drop right after the loop (BEFORE 88).
+    unsafe { log.push(88) }
+}
+
+testDynamicDropFlag :: fn(log: Ptr(Log), cond: bool) {
+    x := Tracker.new(50, log)
+    if cond {
+        consume(move x)
+    }
+    // Under last-use drop, `else` drops `x` before `log.push(51)` too!
+    unsafe { log.push(51) }
+}
+
+testReassignAndFieldOverwrite :: fn(log: Ptr(Log)) {
+    x := Tracker.new(60, log)
+    x = Tracker.new(x.id + 1, log)
+    // `x` is dead after reassignment: drops `61` immediately before `w` is created!
+    w := PairWrap.{ first = Tracker.new(70, log), second = Tracker.new(71, log) }
+    w.first = Tracker.new(72, log)
+}
+
+testForgetAndExplicitDrop :: fn(log: Ptr(Log)) {
+    a := Tracker.new(80, log)
+    b := Tracker.new(81, log)
+    forget(move a)
+    drop(move b)
+    unsafe { log.push(82) }
+    Tracker.new(83, log)
+    _ = Tracker.new(84, log)
+    unsafe { log.push(85) }
+}
+
+testRecursiveGlue :: fn(log: Ptr(Log)) {
+    // 1. Struct with own `@drop` + droppable field: own `@drop` (100) runs BEFORE field drop (101)
+    {
+        lw := LoggedWrap.{ tag = 100, log = log, inner = Tracker.new(101, log) }
+    }
+    // 2. Option(Tracker) niche-optimized enum
+    {
+        o1: Option(Tracker) = .some(Tracker.new(102, log))
+        o2: Option(Tracker) = .none
+    }
+    // 3. Multi-variant tagged enum
+    {
+        h1 := Holder.two(Tracker.new(103, log), Tracker.new(104, log))
+        h2 := Holder.empty
+    }
+    // 4. Tuple
+    {
+        tup := (Tracker.new(105, log), 999i64, Tracker.new(106, log))
+    }
+    // 5. FixedArray
+    {
+        arr: FixedArray(Tracker, 2) = [Tracker.new(107, log), Tracker.new(108, log)]
+    }
+    // 6. Box(PairWrap) automatic cleanup via recursive `T.Info.drop` (no manual `.drop()`!)
+    {
+        bp := Box(PairWrap).new(PairWrap.{ first = Tracker.new(109, log), second = Tracker.new(110, log) })
+        assert(bp.first.id == 109 && bp.second.id == 110)
+    }
+    // 7. Match consuming Option(Tracker) without double-drop
+    {
+        mo: Option(Tracker) = .some(Tracker.new(111, log))
+        match mo {
+            .some(t) => {
+                assert(t.id == 111)
+            }
+            .none => {}
+        }
+    }
+}
+
+main :: fn() -> i64 {
+    log := Log.new()
+    lp := Ptr.of(&log)
+
+    // 1. Last-use normal exit: `b` (2), `a` (1) drop right after `peekTwo`, BEFORE 9, then `d` (4)
+    testLastUseAndEarlyExit(lp, false)
+    assert(log.len == 4usize)
+    assert(log.items[0] == 2 && log.items[1] == 1 && log.items[2] == 9 && log.items[3] == 4)
+
+    // 2. Last-use early return: `a`/`b` drop at entry of `if early` (2, 1), then `c` (3) after `peek(c)`
+    //    Wait: `a` and `b` aren't used inside `if early` -> drop BEFORE `c` is created: [2, 1, 3]!
+    log.len = 0usize
+    testLastUseAndEarlyExit(lp, true)
+    assert(log.len == 3usize)
+    assert(log.items[0] == 2 && log.items[1] == 1 && log.items[2] == 3)
+
+    // 3. Loop continue & break + outer variable preserved across iterations:
+    //    iter 0 drops 10 on continue, iter 1 drops 11 on break, loop exit drops `outer` (99) BEFORE 88!
+    log.len = 0usize
+    testLoopBreakContinue(lp)
+    assert(log.len == 4usize)
+    assert(log.items[0] == 10 && log.items[1] == 11 && log.items[2] == 99 && log.items[3] == 88)
+
+    // 4. Branch-precise last-use drop: both cond==true (consume) and cond==false (else drop) drop 50 BEFORE 51!
+    log.len = 0usize
+    testDynamicDropFlag(lp, true)
+    assert(log.len == 2usize && log.items[0] == 50 && log.items[1] == 51)
+    log.len = 0usize
+    testDynamicDropFlag(lp, false)
+    assert(log.len == 2usize && log.items[0] == 50 && log.items[1] == 51)
+
+    // 5. Reassignment & field overwrite under last-use drop:
+    //    x = 61 drops 60 then immediately drops 61; w.first = 72 drops 70 then drops w (71, 72)
+    log.len = 0usize
+    testReassignAndFieldOverwrite(lp)
+    assert(log.len == 5usize)
+    assert(log.items[0] == 60 && log.items[1] == 61 && log.items[2] == 70 && log.items[3] == 71 && log.items[4] == 72)
+
+    // 6. forget (80 not dropped), drop (81 before 82), discarded temps (83, 84 before 85)
+    log.len = 0usize
+    testForgetAndExplicitDrop(lp)
+    assert(log.len == 5usize)
+    assert(log.items[0] == 81 && log.items[1] == 82 && log.items[2] == 83 && log.items[3] == 84 && log.items[4] == 85)
+
+    // 7. Recursive drop glue (struct+own drop, Option niche, tagged enum, tuple, FixedArray, Box(PairWrap), match)
+    log.len = 0usize
+    testRecursiveGlue(lp)
+    // Expected exact sequence:
+    // 100, 101 | 102 | 104, 103 | 106, 105 | 107, 108 | 110, 109 | 111
+    assert(log.len == 12usize)
+    assert(log.items[0] == 100 && log.items[1] == 101)
+    assert(log.items[2] == 102)
+    assert(log.items[3] == 104 && log.items[4] == 103)
+    assert(log.items[5] == 106 && log.items[6] == 105)
+    assert(log.items[7] == 107 && log.items[8] == 108)
+    assert(log.items[9] == 110 && log.items[10] == 109)
+    assert(log.items[11] == 111)
+
+    return 42
+}
+"#;
+    assert_eq!(run_with_std(src, &[]), Ok(Value::Int(42)));
+}
+
+#[test]
+fn scf_for_iter_args_and_inbounds_geps_end_to_end() {
+    let src = r#"
+use core.base
+use core.ops
+use core.range
+use core.option.{ Option }
+
+Pair :: struct { a: i64, b: i64 }
+
+sumCond :: fn(xs: []Option(i64), reps: i64) -> i64 {
+    sum := 0i64
+    count := 0i64
+    r := 0i64
+    while r < reps {
+        // Inside `while` (`self.top == false`, `affine_depth == 0`): counted loop lowers to
+        // `scf.for` with promoted `iter_args` for `sum` and `count`!
+        for x in xs {
+            if x is .some(v) {
+                sum = sum + v
+                count = count + 1
+            }
+        }
+        r = r + 1
+    }
+    return sum * 10 + count
+}
+
+readField :: fn(p: in Pair) -> i64 = p.b
+
+main :: fn() -> i64 {
+    arr: FixedArray(Option(i64), 4) = [.some(3i64), .none, .some(7i64), .some(5i64)]
+    p := Pair.{ a = 1, b = 2 }
+    return sumCond(arr.asView(), 2) + readField(p)
+}
+"#;
+    let (built, _) = lowered(src).expect("lowers");
+    let ir = built.text();
+    assert!(
+        ir.contains("scf.for") && ir.contains("iter_args("),
+        "expected `scf.for` with promoted `iter_args(...)` for conditional reduction loop:\n{ir}"
+    );
+    assert!(
+        ir.contains("llvm.getelementptr") && ir.contains("inbounds"),
+        "expected `inbounds` attribute on lowered GEPs:\n{ir}"
+    );
+    assert_eq!(run(src, &[]), Ok(Value::Int(30 * 10 + 6 + 2)));
+}
+
+#[test]
+fn defer_and_last_use_drop_interleaving_end_to_end() {
+    let src = r#"
+use core.base
+use core.ops
+use core.ptr.{ Ptr }
+use core.range
+
+Log :: struct {
+    items: FixedArray(i64, 16),
+    len: usize,
+}
+
+extend Log {
+    new :: fn() -> Log = .{
+        items = [0i64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        len = 0usize,
+    }
+    push :: fn(inout self, v: i64) {
+        self.items[self.len] = v
+        self.len = self.len + 1usize
+    }
+}
+
+Tracker :: struct {
+    id: i64,
+    log: Ptr(Log),
+}
+
+extend Tracker {
+    new :: fn(id: i64, log: Ptr(Log)) -> Tracker = .{ id = id, log = log }
+
+    @drop
+    drop :: fn(move self) {
+        unsafe { self.log.push(self.id) }
+    }
+}
+
+consume :: fn(t: move Tracker) {}
+peek :: fn(t: in Tracker) -> i64 = t.id
+
+// 1. LIFO defer + late variable reading + return value evaluated BEFORE defer runs
+testDeferLifoAndLateEval :: fn(log: Ptr(Log)) -> i64 {
+    x := 10i64
+    defer {
+        unsafe { log.push(x + 1) }
+    }
+    defer {
+        unsafe { log.push(x + 2) }
+    }
+    x = 20i64
+    return x
+}
+
+// 2. Trailing block value evaluated BEFORE block's defer mutates local
+testBlockValueBeforeDefer :: fn(log: Ptr(Log)) -> i64 {
+    res := {
+        v := 7i64
+        defer {
+            unsafe { log.push(v * 10) }
+            v = 999i64
+        }
+        v
+    }
+    return res
+}
+
+// 3. Per-iteration loop defer + continue + break + labeled block break@lbl with value
+testLoopAndLabeledDefer :: fn(log: Ptr(Log)) -> i64 {
+    i := 0i64
+    while i < 4 {
+        defer {
+            unsafe { log.push(100 + i) }
+        }
+        i = i + 1
+        if i == 1 {
+            continue
+        }
+        if i == 2 {
+            break
+        }
+    }
+    val := done@{
+        defer {
+            unsafe { log.push(200) }
+        }
+        if true {
+            break@done 55i64
+        }
+        0i64
+    }
+    return val
+}
+
+// 4. Nested defer inside defer + local loop break inside defer + closure return inside defer
+testNestedDeferLocalControl :: fn(log: Ptr(Log)) {
+    defer {
+        defer {
+            unsafe { log.push(302) }
+        }
+        k := 0i64
+        while k < 5 {
+            k = k + 1
+            if k == 2 {
+                break
+            }
+        }
+        f := fn() -> i64 { return 300 + k }
+        unsafe { log.push(f()) }
+    }
+    unsafe { log.push(301) }
+}
+
+// 5. Defer + last-use drop interleaving across nested scopes and early return:
+//    - `unused_by_defer` drops eagerly at its last use BEFORE any defer runs!
+//    - `a` and `b` are referenced by their respective defers, so they stay live until those defers run,
+//      then drop immediately after each defer in exact LIFO order: defer(b) -> drop(b) -> defer(a) -> drop(a)!
+testDeferDropInterleaving :: fn(log: Ptr(Log), early: bool) {
+    a := Tracker.new(1, log)
+    defer {
+        unsafe { log.push(a.id * 10) }
+    }
+    {
+        eager := Tracker.new(9, log)
+        _ = peek(eager)
+        // `eager` has no defer referencing it -> drops (9) right here, BEFORE 50!
+        unsafe { log.push(50) }
+
+        b := Tracker.new(2, log)
+        defer {
+            unsafe { log.push(b.id * 10) }
+        }
+        if early {
+            return
+        }
+        unsafe { log.push(60) }
+    }
+    unsafe { log.push(70) }
+}
+
+// 6. Defer consuming an owned `@drop` value via `move` (no double drop on either normal or early return!)
+testDeferConsumesDrop :: fn(log: Ptr(Log), early: bool) {
+    t := Tracker.new(44, log)
+    defer consume(move t)
+    unsafe { log.push(40) }
+    if early {
+        return
+    }
+    unsafe { log.push(41) }
+}
+
+// 7. Last-use drop soundness with closures capturing an owned value:
+//    closure borrows `t`, so `t` stays alive through `f()` and drops immediately after `f()` (before 80)!
+testClosureExtendsLastUse :: fn(log: Ptr(Log)) -> i64 {
+    t := Tracker.new(77, log)
+    f := fn() -> i64 { return t.id }
+    r := f()
+    unsafe { log.push(80) }
+    return r
+}
+
+main :: fn() -> i64 {
+    log := Log.new()
+    lp := Ptr.of(&log)
+
+    // 1. Returns 20; defers saw late value x=20 in LIFO order: 22, 21
+    assert(testDeferLifoAndLateEval(lp) == 20)
+    assert(log.len == 2usize && log.items[0] == 22 && log.items[1] == 21)
+
+    // 2. Trailing block value returns 7; defer saw v=7 and logged 70
+    log.len = 0usize
+    assert(testBlockValueBeforeDefer(lp) == 7)
+    assert(log.len == 1usize && log.items[0] == 70)
+
+    // 3. Loop defer runs on continue (101) and break (102); labeled block defer runs on break@done (200)
+    log.len = 0usize
+    assert(testLoopAndLabeledDefer(lp) == 55)
+    assert(log.len == 3usize && log.items[0] == 101 && log.items[1] == 102 && log.items[2] == 200)
+
+    // 4. Nested defer + local break + closure return: 301, 302 (from 300+2), 302 (inner defer)
+    log.len = 0usize
+    testNestedDeferLocalControl(lp)
+    assert(log.len == 3usize && log.items[0] == 301 && log.items[1] == 302 && log.items[2] == 302)
+
+    // 5a. Normal exit: eager(9) -> 50 -> 60 -> defer(b:20) -> drop(b:2) -> 70 -> defer(a:10) -> drop(a:1)
+    log.len = 0usize
+    testDeferDropInterleaving(lp, false)
+    assert(log.len == 8usize)
+    assert(log.items[0] == 9 && log.items[1] == 50 && log.items[2] == 60 && log.items[3] == 20)
+    assert(log.items[4] == 2 && log.items[5] == 70 && log.items[6] == 10 && log.items[7] == 1)
+
+    // 5b. Early return: eager(9) -> 50 -> defer(b:20) -> drop(b:2) -> defer(a:10) -> drop(a:1)
+    log.len = 0usize
+    testDeferDropInterleaving(lp, true)
+    assert(log.len == 6usize)
+    assert(log.items[0] == 9 && log.items[1] == 50 && log.items[2] == 20)
+    assert(log.items[3] == 2 && log.items[4] == 10 && log.items[5] == 1)
+
+    // 6a. Defer move-consumes `@drop` (normal): 40 -> 41 -> 44 (dropped once!)
+    log.len = 0usize
+    testDeferConsumesDrop(lp, false)
+    assert(log.len == 3usize && log.items[0] == 40 && log.items[1] == 41 && log.items[2] == 44)
+
+    // 6b. Defer move-consumes `@drop` (early return): 40 -> 44 (dropped once!)
+    log.len = 0usize
+    testDeferConsumesDrop(lp, true)
+    assert(log.len == 2usize && log.items[0] == 40 && log.items[1] == 44)
+
+    // 7. Closure capture extends last-use lifetime through `f()`, then drops 77 BEFORE 80
+    log.len = 0usize
+    assert(testClosureExtendsLastUse(lp) == 77)
+    assert(log.len == 2usize && log.items[0] == 77 && log.items[1] == 80)
+
+    return 42
+}
+"#;
+    assert_eq!(run_with_std(src, &[]), Ok(Value::Int(42)));
+}

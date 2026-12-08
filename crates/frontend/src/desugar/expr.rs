@@ -236,7 +236,7 @@ impl<'a> Desugarer<'a> {
                         None if use_expr_raw_on_first => self.expr_raw(base_node)?,
                         None => self.expr(base_node)?,
                     };
-                    Arg::Value(val)
+                    Arg::Value(self.consume_moved(val, at))
                 }
                 Mode::In | Mode::Default => {
                     let val = if i == 0 {
@@ -596,7 +596,8 @@ impl<'a> Desugarer<'a> {
                 let mut elems = SmallVec::<[CoreId; 4]>::new();
                 for e in t.nodes(n).collect::<SmallVec<[NodeId; 4]>>() {
                     let e = if t.kind(e) == K::NamedArg { t.child(e, 1) } else { e };
-                    elems.push(self.expr(e)?);
+                    let v = self.expr(e)?;
+                    elems.push(self.consume_moved(v, e));
                 }
                 let ty = self.ty(n)?;
                 let elems = self.push_items(&elems);
@@ -613,7 +614,8 @@ impl<'a> Desugarer<'a> {
                 );
                 let mut elems = SmallVec::<[CoreId; 4]>::new();
                 for e in t.nodes(n).collect::<SmallVec<[NodeId; 4]>>() {
-                    elems.push(self.expr(e)?);
+                    let v = self.expr(e)?;
+                    elems.push(self.consume_moved(v, e));
                 }
                 if is_fixed {
                     let elems = self.push_items(&elems);
@@ -1060,7 +1062,8 @@ impl<'a> Desugarer<'a> {
             let mut payload = SmallVec::<[CoreId; 3]>::new();
             for a in t.nodes(n).skip(1).collect::<SmallVec<[NodeId; 3]>>() {
                 let a = if t.kind(a) == K::NamedArg { t.child(a, 1) } else { a };
-                payload.push(self.expr(a)?);
+                let v = self.expr(a)?;
+                payload.push(self.consume_moved(v, a));
             }
             let payload = self.push_items(&payload);
             return Ok(self.node(Kind::Variant { index, payload }, ty, n));
@@ -2052,6 +2055,9 @@ impl<'a> Desugarer<'a> {
                 {
                     let view_val = self.desugar_view_coerce_val(a, inner, &vc, true, &mut prelude)?;
                     out.push(Arg::Value(view_val));
+                } else if p_mode == Mode::Move {
+                    let val = self.expr(inner)?;
+                    out.push(Arg::Value(self.consume_moved(val, a)));
                 } else {
                     out.push(Arg::Value(self.expr(inner)?));
                 }
@@ -2411,7 +2417,8 @@ impl<'a> Desugarer<'a> {
             let v = if let Some(i) = init {
                 let value = t.child(i, 1);
                 // `b` alone: the local `b`
-                self.expr(if t.kind(value) == K::None { t.child(i, 0) } else { value })?
+                let raw = self.expr(if t.kind(value) == K::None { t.child(i, 0) } else { value })?;
+                self.consume_moved(raw, i)
             } else if let Some(bv) = from_base {
                 bv
             } else if let Some(dv) = self.desugar_default_value(
@@ -3095,7 +3102,8 @@ impl<'a> Desugarer<'a> {
         {
             DynSource::Place(place)
         } else {
-            let val = if inner == at { self.expr_raw(inner)? } else { self.expr(inner)? };
+            let raw = if inner == at { self.expr_raw(inner)? } else { self.expr(inner)? };
+            let val = if owned { self.consume_moved(raw, at) } else { raw };
             DynSource::Value(val)
         };
         Ok(self.node(Kind::MakeDyn { source, concrete, trait_entity, owned }, target_ty, at))
@@ -3228,6 +3236,7 @@ impl<'a> Desugarer<'a> {
             label: None,
             block_depth: 0,
             defers: SmallVec::new(),
+            owned_targets: SmallVec::new(),
             bool_ty: self.bool_ty,
             slice_u8_ty: self.slice_u8_ty,
             expanding_curried: None,
@@ -3449,7 +3458,8 @@ impl<'a> Desugarer<'a> {
             parent_args.push(self.materialize_capture(n, key, cap.ty, cap.by_ref)?);
         }
         let closure_captures: Box<[super::core::ClosureCapture]> = closure_captures_vec.into_boxed_slice();
-        let child_body = super::core::Body {
+        let child_owned = child.owned_targets;
+        let mut child_body = super::core::Body {
             file: child.file,
             nodes: child.nodes,
             locals: child.locals,
@@ -3464,6 +3474,7 @@ impl<'a> Desugarer<'a> {
             loop_hints: child.loop_hints.into_boxed_slice(),
             root,
         };
+        super::drops::insert_last_use_drops(self.s, &mut child_body, &child_owned);
         let closure_idx = self.closures.len() as u32;
         self.closures.push(super::core::ClosureBody {
             at: n,

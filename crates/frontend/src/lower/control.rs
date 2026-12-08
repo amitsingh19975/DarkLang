@@ -6,7 +6,7 @@ use smallvec::SmallVec;
 
 use super::{FnCx, Lowerer, Slot};
 use crate::comptime::value::CtValue;
-use crate::desugar::core::{Arg, CoreId, Kind, LocalId, LoopHints, LoopId, ParallelLoop, ReduceOp};
+use crate::desugar::core::{Arg, CoreId, Kind, LocalId, LoopHints, LoopId, ParallelLoop, ReduceOp, Root};
 use crate::ids::TypeId;
 use crate::syntax::NodeId;
 use crate::types::ty::Type;
@@ -103,22 +103,46 @@ impl<'a> FnCx<'a> {
         if !self.single_block {
             return self.branches(lw, b, source, at, ty, cond, then, otherwise);
         }
-        let results: SmallVec<[Ty; 1]> = self.ir(lw, at, ty)?.into_iter().collect();
+        let result_ty = self.ir(lw, at, ty)?;
+        let mut results: SmallVec<[Ty; 4]> = result_ty.into_iter().collect();
+        let carried_locals: SmallVec<[LocalId; 4]> = self.iter_arg_locals.clone();
+        for &l in &carried_locals {
+            if let Slot::Value(v) = self.slots[l.0 as usize] {
+                results.push(v.ty());
+            }
+        }
         let mut failed = None;
         let saved = (self.single_block, self.top);
         (self.single_block, self.top) = (false, false);
         let out = b.execute_region(&results, |b| match self.branches(lw, b, source, at, ty, cond, then, otherwise) {
-            Ok(v) => v.into_iter().collect::<Values>(),
+            Ok(v) => {
+                let mut vals: SmallVec<[Value; 4]> = SmallVec::new();
+                if let Some(v) = v {
+                    vals.push(v);
+                }
+                for &l in &carried_locals {
+                    if let Slot::Value(cv) = self.slots[l.0 as usize] {
+                        vals.push(cv);
+                    }
+                }
+                vals.into_iter().collect::<Values>()
+            }
             Err(e) => {
                 failed = Some(e);
                 Values::new()
             }
         });
         (self.single_block, self.top) = saved;
-        match failed {
-            Some(e) => Err(e),
-            None => Ok(out.iter().next().copied()),
+        if let Some(e) = failed {
+            return Err(e);
         }
+        let offset = usize::from(result_ty.is_some());
+        for (k, &l) in carried_locals.iter().enumerate() {
+            if let Some(&v) = out.get(offset + k) {
+                self.slots[l.0 as usize] = Slot::Value(v);
+            }
+        }
+        Ok(if result_ty.is_some() { out.iter().next().copied() } else { None })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -135,25 +159,50 @@ impl<'a> FnCx<'a> {
     ) -> Result<Option<Value>, String> {
         let c = self.lower(lw, b, source, cond)?.ok_or_else(|| self.not_yet(at, "a condition of no value"))?;
         let result = self.ir(lw, at, ty)?;
-        let args: SmallVec<[Ty; 1]> = result.into_iter().collect();
+        let carried_locals: SmallVec<[LocalId; 4]> = self.iter_arg_locals.clone();
+        let pre_carried: SmallVec<[Value; 4]> = carried_locals
+            .iter()
+            .filter_map(|&l| match self.slots[l.0 as usize] {
+                Slot::Value(v) => Some(v),
+                _ => None,
+            })
+            .collect();
+        let mut args: SmallVec<[Ty; 4]> = result.into_iter().collect();
+        for &v in &pre_carried {
+            args.push(v.ty());
+        }
         let then_block = b.block(&[]);
         let else_block = otherwise.map(|_| b.block(&[]));
         // the join: made now when the `else` edge goes to it, else when a branch first falls through
         let mut join = if else_block.is_none() { Some(b.block(&args)) } else { None };
         let false_edge = else_block.or(join).expect("an else edge");
-        b.cond_br(c, (then_block, &[]), (false_edge, &[]));
+        let false_args: &[Value] = if else_block.is_none() { &pre_carried } else { &[] };
+        b.cond_br(c, (then_block, &[]), (false_edge, false_args));
         for (block, arm) in std::iter::once((then_block, then)).chain(else_block.zip(otherwise)) {
+            for (&l, &pv) in carried_locals.iter().zip(&pre_carried) {
+                self.slots[l.0 as usize] = Slot::Value(pv);
+            }
             b.at(block);
             let v = self.lower(lw, b, source, arm)?;
             if !b.is_terminated() {
                 let target = *join.get_or_insert_with(|| b.block(&args));
-                let values: SmallVec<[Value; 1]> = if result.is_some() { v.into_iter().collect() } else { SmallVec::new() };
+                let mut values: SmallVec<[Value; 4]> =
+                    if result.is_some() { v.into_iter().collect() } else { SmallVec::new() };
+                for &l in &carried_locals {
+                    if let Slot::Value(cv) = self.slots[l.0 as usize] {
+                        values.push(cv);
+                    }
+                }
                 b.br(target, &values);
             }
         }
         match join {
             Some(j) => {
                 b.at(j);
+                let offset = usize::from(result.is_some());
+                for (k, &l) in carried_locals.iter().enumerate() {
+                    self.slots[l.0 as usize] = Slot::Value(b.block_arg(j, offset + k));
+                }
                 Ok(result.map(|_| b.block_arg(j, 0)))
             }
             // every branch left: what follows isn't reached
@@ -438,13 +487,222 @@ impl<'a> FnCx<'a> {
         } else {
             let (lo, hi) = (self.index_value(b, start), self.index_value(b, end));
             let step = b.const_index(step);
-            b.for_loop(lo, hi, step, &[], |b, iv, _| {
-                run_body(self, b, iv);
-                Values::new()
-            });
+            // Promote outer scalar `Slot::Mem` loop-carried accumulators to `scf.for` `iter_args`,
+            // eliminating per-iteration memory loads/stores and unlocking `niche-simd` & LLVM vectorization.
+            let promoted = self.collect_scf_iter_args(body);
+            if promoted.is_empty() {
+                b.for_loop(lo, hi, step, &[], |b, iv, _| {
+                    run_body(self, b, iv);
+                    Values::new()
+                });
+            } else {
+                let mut mems: SmallVec<[Value; 4]> = SmallVec::with_capacity(promoted.len());
+                let mut inits: SmallVec<[Value; 4]> = SmallVec::with_capacity(promoted.len());
+                for &l in &promoted {
+                    let Slot::Mem(m) = self.slots[l.0 as usize] else { unreachable!() };
+                    mems.push(m);
+                    inits.push(b.load(m, &[]));
+                }
+                let prev_iter_args = std::mem::replace(&mut self.iter_arg_locals, promoted.clone());
+                let results = b.for_loop(lo, hi, step, &inits, |b, iv, carried| {
+                    for (&l, &cv) in promoted.iter().zip(carried.iter()) {
+                        self.slots[l.0 as usize] = Slot::Value(cv);
+                    }
+                    run_body(self, b, iv);
+                    let mut out: SmallVec<[Value; 4]> = SmallVec::new();
+                    for &l in &promoted {
+                        if let Slot::Value(v) = self.slots[l.0 as usize] {
+                            out.push(v);
+                        }
+                    }
+                    out.into_iter().collect::<Values>()
+                });
+                self.iter_arg_locals = prev_iter_args;
+                for ((&l, &m), &res_v) in promoted.iter().zip(&mems).zip(results.iter()) {
+                    self.slots[l.0 as usize] = Slot::Mem(m);
+                    b.store(res_v, m, &[]);
+                }
+            }
         }
         (self.single_block, self.top, self.affine_preheader) = saved;
         failed.map_or(Ok(None), Err)
+    }
+
+    /// Finds outer `Slot::Mem` accumulators mutated via whole-local `Kind::Assign` inside `body`
+    /// (at straight-line level or inside `Kind::If`, never inside nested loops/`Scope`/drops) so they
+    /// can be promoted safely to `scf.for` `iter_args`.
+    fn collect_scf_iter_args(&self, body: CoreId) -> SmallVec<[LocalId; 4]> {
+        let mut candidates: SmallVec<[LocalId; 4]> = SmallVec::new();
+        let mut forbidden: SmallVec<[LocalId; 8]> = SmallVec::new();
+
+        fn scan(
+            fx: &FnCx<'_>,
+            id: CoreId,
+            in_nested_cf: bool,
+            candidates: &mut SmallVec<[LocalId; 4]>,
+            forbidden: &mut SmallVec<[LocalId; 8]>,
+        ) {
+            let core = fx.core;
+            match &core.node(id).kind {
+                Kind::Let { local, value } => {
+                    if !forbidden.contains(local) {
+                        forbidden.push(*local);
+                    }
+                    scan(fx, *value, in_nested_cf, candidates, forbidden);
+                }
+                Kind::Assign { place, value } => {
+                    scan(fx, *value, in_nested_cf, candidates, forbidden);
+                    if let Root::Local(l) = place.root {
+                        if in_nested_cf || !place.fields.is_empty() || !matches!(fx.slots[l.0 as usize], Slot::Mem(_))
+                        {
+                            if !forbidden.contains(&l) {
+                                forbidden.push(l);
+                            }
+                        } else if !candidates.contains(&l) {
+                            candidates.push(l);
+                        }
+                    } else if let Root::Expr(e) = place.root {
+                        scan(fx, e, in_nested_cf, candidates, forbidden);
+                    }
+                }
+                Kind::Drop { target: crate::desugar::core::DropTarget::Local(l), .. }
+                | Kind::MarkMoved(crate::desugar::core::DropTarget::Local(l)) => {
+                    if !forbidden.contains(l) {
+                        forbidden.push(*l);
+                    }
+                }
+                Kind::IfAlive { target, body } => {
+                    if let crate::desugar::core::DropTarget::Local(l) = target
+                        && !forbidden.contains(l)
+                    {
+                        forbidden.push(*l);
+                    }
+                    scan(fx, *body, true, candidates, forbidden);
+                }
+                Kind::Block { stmts, value } => {
+                    for &s in core.items(*stmts) {
+                        scan(fx, s, in_nested_cf, candidates, forbidden);
+                    }
+                    if let Some(v) = value {
+                        scan(fx, *v, in_nested_cf, candidates, forbidden);
+                    }
+                }
+                Kind::If { cond, then, otherwise } => {
+                    scan(fx, *cond, in_nested_cf, candidates, forbidden);
+                    scan(fx, *then, in_nested_cf, candidates, forbidden);
+                    if let Some(els) = otherwise {
+                        scan(fx, *els, in_nested_cf, candidates, forbidden);
+                    }
+                }
+                Kind::Scope { body, .. } => {
+                    scan(fx, *body, true, candidates, forbidden);
+                }
+                Kind::While { cond, body, .. } => {
+                    if let Some(c) = cond {
+                        scan(fx, *c, true, candidates, forbidden);
+                    }
+                    scan(fx, *body, true, candidates, forbidden);
+                }
+                Kind::Counted { start, end, body, .. } => {
+                    scan(fx, *start, true, candidates, forbidden);
+                    scan(fx, *end, true, candidates, forbidden);
+                    scan(fx, *body, true, candidates, forbidden);
+                }
+                Kind::Parallel(pl) => {
+                    scan(fx, pl.body, true, candidates, forbidden);
+                }
+                Kind::Call { args, .. } | Kind::IndirectCall { args, .. } | Kind::MakeClosure { captures: args, .. } => {
+                    for a in core.args(*args) {
+                        match a {
+                            crate::desugar::core::Arg::Value(v) => scan(fx, *v, in_nested_cf, candidates, forbidden),
+                            crate::desugar::core::Arg::Place(p) => {
+                                if let Root::Local(l) = p.root
+                                    && !forbidden.contains(&l)
+                                {
+                                    forbidden.push(l);
+                                } else if let Root::Expr(e) = p.root {
+                                    scan(fx, e, in_nested_cf, candidates, forbidden);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Kind::Struct(items)
+                | Kind::Tuple(items)
+                | Kind::Array(items)
+                | Kind::Variant { payload: items, .. }
+                | Kind::CtBuiltin { args: items, .. } => {
+                    for &it in core.items(*items) {
+                        scan(fx, it, in_nested_cf, candidates, forbidden);
+                    }
+                }
+                Kind::DynCall { receiver, args, .. } => {
+                    scan(fx, *receiver, in_nested_cf, candidates, forbidden);
+                    for a in core.args(*args) {
+                        if let crate::desugar::core::Arg::Value(v) = a {
+                            scan(fx, *v, in_nested_cf, candidates, forbidden);
+                        }
+                    }
+                }
+                Kind::Field { base, .. }
+                | Kind::Element { base, .. }
+                | Kind::ArrayElem { base, .. }
+                | Kind::Deref(base)
+                | Kind::AddrOf(base)
+                | Kind::Is { value: base, .. }
+                | Kind::Payload { value: base, .. }
+                | Kind::Not(base)
+                | Kind::IntAssume(base)
+                | Kind::IntBase(base)
+                | Kind::IntHolds { val: base, .. }
+                | Kind::DynField { receiver: base, .. }
+                | Kind::VTableMeta { vtable: base, .. }
+                | Kind::Union { value: base, .. } => {
+                    scan(fx, *base, in_nested_cf, candidates, forbidden);
+                }
+                Kind::ArrayIndex { base, index } => {
+                    scan(fx, *base, in_nested_cf, candidates, forbidden);
+                    scan(fx, *index, in_nested_cf, candidates, forbidden);
+                }
+                Kind::Compare { a, b, .. } | Kind::TypeCmp { lhs: a, rhs: b, .. } => {
+                    scan(fx, *a, in_nested_cf, candidates, forbidden);
+                    scan(fx, *b, in_nested_cf, candidates, forbidden);
+                }
+                Kind::KeyPathGet { base, kp } => {
+                    scan(fx, *base, in_nested_cf, candidates, forbidden);
+                    scan(fx, *kp, in_nested_cf, candidates, forbidden);
+                }
+                Kind::KeyPathSet { place, kp, value } => {
+                    if let Root::Local(l) = place.root
+                        && !forbidden.contains(&l)
+                    {
+                        forbidden.push(l);
+                    }
+                    scan(fx, *kp, in_nested_cf, candidates, forbidden);
+                    scan(fx, *value, in_nested_cf, candidates, forbidden);
+                }
+                Kind::SliceFromArray { array: Some(a), .. } => {
+                    scan(fx, *a, in_nested_cf, candidates, forbidden);
+                }
+                Kind::Assert { cond, msg, .. } => {
+                    scan(fx, *cond, in_nested_cf, candidates, forbidden);
+                    if let Some(m) = msg {
+                        scan(fx, *m, in_nested_cf, candidates, forbidden);
+                    }
+                }
+                Kind::Ir { values, .. } => {
+                    for &(_, v) in values.iter() {
+                        scan(fx, v, in_nested_cf, candidates, forbidden);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        scan(self, body, false, &mut candidates, &mut forbidden);
+        candidates.retain(|l| !forbidden.contains(l));
+        candidates
     }
 
     /// Stamps compile-time loop hint attributes (`dark.unroll`, `dark.vectorize`, `dark.deterministic`,

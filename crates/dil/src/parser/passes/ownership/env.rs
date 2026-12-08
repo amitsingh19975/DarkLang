@@ -70,9 +70,6 @@ impl Env<'_, '_> {
     /// What `op` does to the state; what it does wrong goes to `out`.
     pub(super) fn step(&self, op: OpId, st: &mut State, out: &mut Vec<rep::Report>) {
         let c = self.checks;
-        if let Some(plan) = &c.drops {
-            plan.observe(op, st);
-        }
         if st.holding.is_empty() {
             self.holding_at.borrow_mut().remove(&op);
         } else {
@@ -193,6 +190,41 @@ impl Env<'_, '_> {
                 }
             }
             "memref.dealloc" => set(&mut roles, 0, Role::Free),
+            "bufferization.dealloc" => {
+                // Operands are `(memrefs..., conds: i1..., retained...)`.
+                // A non-retained memref whose condition is not statically `false` is freed by this op.
+                let m = operands
+                    .iter()
+                    .take_while(|&&v| {
+                        matches!(
+                            c.ctx.get_type(module.value(v).ty.base()),
+                            Some(Type::Memref { .. } | Type::Unranked { memref: true, .. })
+                        )
+                    })
+                    .count();
+                if m > 0 && operands.len() >= 2 * m {
+                    let retained = operands.get(2 * m..).unwrap_or(&[]);
+                    for i in 0..m {
+                        let cond = operands.get(m + i).copied();
+                        let statically_false = cond.is_some_and(|cv| {
+                            if let crate::parser::ir::value::ValueDef::OpResult { op: cop, .. } =
+                                module.value(cv).def
+                                && module.get_string(module.op(cop).name) == "arith.constant"
+                            {
+                                matches!(
+                                    Matchers::new(module, c.ctx).attr(cop, "value"),
+                                    Some(AttrValue::Bool(false, _))
+                                )
+                            } else {
+                                false
+                            }
+                        });
+                        if !statically_false && !retained.contains(&operands[i]) {
+                            set(&mut roles, i, Role::Free);
+                        }
+                    }
+                }
+            }
             // its lifetime is given up: a consume, like a free
             "memref.leak" => set(&mut roles, 0, Role::Consume),
             "memref.cast" => set(

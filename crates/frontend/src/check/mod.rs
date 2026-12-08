@@ -17,7 +17,7 @@ mod expr;
 mod generic;
 mod infer;
 mod keypath;
-mod modes;
+pub(crate) mod modes;
 mod overload;
 mod pattern;
 mod record;
@@ -266,6 +266,7 @@ impl DefaultType {
 #[derive(Debug)]
 pub enum Problem {
     OutsideLoop(&'static str),
+    DeferEscape(&'static str),
     UnknownLabel { name: String, suggestion: Option<String> },
     ContinueBlock(String),
     BreakValues,
@@ -1247,14 +1248,18 @@ impl Walk {
             // a node waits on another of this body (a closure's body on the type its reader gives its parameters):
             // what moved may let it go on now
             if c.walk.deferred.is_empty() || (!progressed && !keys.is_empty()) {
-                if c.walk.is_done() && c.walk.problems.is_empty() {
-                    c.check_modes();
+                if c.walk.is_done() && c.walk.problems.is_empty()
+                    && let Err(wait_keys) = c.check_modes()
+                {
+                    return wait_keys;
                 }
                 return keys;
             }
             if !progressed && !c.unstick() {
-                if c.walk.is_done() && c.walk.problems.is_empty() {
-                    c.check_modes();
+                if c.walk.is_done() && c.walk.problems.is_empty()
+                    && let Err(wait_keys) = c.check_modes()
+                {
+                    return wait_keys;
                 }
                 return keys;
             }

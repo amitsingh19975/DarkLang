@@ -10,20 +10,11 @@ pub(super) struct Checks<'a> {
     pub(super) leaks: bool,
     /// What the check made of each value, as text, when it is asked to say.
     pub(super) explain: Option<std::cell::RefCell<String>>,
-    /// When the pass is `insert-drops`: what it plans, and what it asks the dataflow.
-    pub(super) drops: Option<DropPlan>,
 }
 
 impl Pass for OwnershipVerifyPass {
     fn name(&self) -> &'static str {
-        if self.drops {
-            match (self.fused, self.instances) {
-                (true, true) => "ownership-instances",
-                (true, false) => "ownership",
-                (false, true) => "insert-drops-instances",
-                (false, false) => "insert-drops",
-            }
-        } else if self.explain {
+        if self.explain {
             "explain-ownership"
         } else if self.instances {
             "verify-ownership-instances"
@@ -33,15 +24,11 @@ impl Pass for OwnershipVerifyPass {
     }
 
     fn effect(&self) -> Effect {
-        if self.drops {
-            Effect::Mutates
-        } else {
-            Effect::ReadOnly
-        }
+        Effect::ReadOnly
     }
 
     fn fork(&self) -> Option<Box<dyn Pass>> {
-        (!self.drops).then(|| Box::new(*self) as Box<dyn Pass>)
+        Some(Box::new(*self))
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
@@ -228,53 +215,6 @@ impl Pass for OwnershipVerifyPass {
             }
         }
 
-        // the function that drops a type: it takes one owned value and returns nothing
-        let mut drop_fns: AHashMap<TypeId, OpId> = AHashMap::new();
-        let mut manual: AHashSet<TypeId> = AHashSet::new();
-        for &f in functions.iter().filter(|f| m.attr(**f, "drop").is_some()) {
-            // `{drop}`: dropped for the front end by this function; `{drop = "manual"}`: the front end drops it
-            let is_manual = match m.attr(f, "drop") {
-                Some(AttrValue::Unit(_)) => Some(false),
-                Some(AttrValue::Str(s, _)) if module.get_string(*s) == "manual" => Some(true),
-                _ => None,
-            };
-            let Some(AttrValue::Type(ty, _)) = m.attr(f, "function_type") else {
-                continue;
-            };
-            let Some(Type::Func(sig)) = ctx.get_type(ty.base()) else {
-                continue;
-            };
-            let mut ignored = Vec::new();
-            let params = declared(
-                module,
-                ctx,
-                m.attr(f, "arg_attrs"),
-                sig.inputs.len(),
-                &mut ignored,
-            );
-            if is_manual.is_none()
-                || sig.inputs.len() != 1
-                || !sig.outputs.is_empty()
-                || params.first().and_then(|d| d.whole) != Some(Mode::Own)
-            {
-                found.push(rep::Report {
-                    kind: rep::Kind::BadMode(rep::BadMode::BadDrop),
-                    primary: PassLoc::Op(f),
-                    labels: Vec::new(),
-                });
-            } else if is_manual == Some(true) {
-                manual.insert(sig.inputs[0].base());
-            } else if drop_fns.insert(sig.inputs[0].base(), f).is_some() {
-                found.push(rep::Report {
-                    kind: rep::Kind::BadMode(rep::BadMode::DuplicateDrop),
-                    primary: PassLoc::Op(f),
-                    labels: Vec::new(),
-                });
-            }
-        }
-        let drops = self
-            .drops
-            .then(|| DropPlan::new(drop_fns.clone(), manual.clone()));
         let checks = Checks {
             module,
             ctx,
@@ -282,7 +222,6 @@ impl Pass for OwnershipVerifyPass {
             symbols,
             leaks: self.leaks,
             explain: self.explain.then(std::cell::RefCell::default),
-            drops,
         };
         // every function's modes are known to a call; the bodies checked are all of them, or the instances
         let wanted: AHashSet<OpId> = if self.instances {
@@ -295,37 +234,6 @@ impl Pass for OwnershipVerifyPass {
             .filter(|f| !self.instances || wanted.contains(f))
         {
             checks.function(f, &mut found);
-        }
-        let sites = if self.drops {
-            checks
-                .drops
-                .as_ref()
-                .map(|p| p.sites.take())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        if !sites.is_empty() {
-            drop(checks);
-            let ctx = cx.ctx_shared();
-            let mut ed = cx.edit()?;
-            let count = insert(&mut ed, ctx, sites);
-            drop(ed);
-            cx.stat("dropped", count as u64);
-            // what was found before the drops went in is stale: look again
-            if self.fused {
-                return OwnershipVerifyPass {
-                    drops: false,
-                    fused: false,
-                    ..*self
-                }
-                .run(cx, target);
-            }
-            return Ok(());
-        }
-        // the drops were all written: the dataflow that looked for more is the check
-        if self.drops && !self.fused {
-            return Ok(());
         }
         let explained = checks.explain.map(|t| t.into_inner());
         let failed = !found.is_empty();

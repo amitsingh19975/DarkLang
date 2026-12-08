@@ -16,6 +16,7 @@ fn clone_copies_and_materialize_writes() {
   %c = bufferization.clone %m : memref<2xf32> to memref<2xf32>
   %d = memref.alloca() : memref<2xf32>
   bufferization.materialize_in_destination %c in %d : (memref<2xf32>, memref<2xf32>) -> ()
+  memref.dealloc %c : memref<2xf32>
   %x = memref.load %d[%c0] : memref<2xf32>
   func.return %x : f32
 }");

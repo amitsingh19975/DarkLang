@@ -113,10 +113,16 @@ impl Parser<'_> {
                 let m = self.mark();
                 self.bump();
                 if self.at(Tok::LBrace) {
-                    self.block()
-                } else {
-                    self.expr()
-                };
+                    self.block();
+                } else if self.at_labeled_block(self.pos) {
+                    let lm = self.mark();
+                    self.leaf(K::Name);
+                    self.bump(); // `@`
+                    self.block();
+                    self.finish(lm, K::Labeled);
+                } else if !self.statement_form() {
+                    self.expr();
+                }
                 self.finish(m, K::Defer);
                 return;
             }

@@ -28,6 +28,11 @@ pub struct CompilerFacts {
     pub align_bytes: Option<u64>,
     /// Trait names this type explicitly conforms to (`extend T: Tr`).
     pub conformances: Vec<String>,
+    /// True if this type declares an automatic `@drop` destructor (or this method is `@drop`).
+    pub has_auto_drop: bool,
+    /// Explicit `@drop(.explicit)` consumers on a type (formatted as `(call_signature, optional_message)`),
+    /// or present on an `@drop(.explicit)` method itself.
+    pub explicit_droppers: Vec<(String, Option<String>)>,
     /// Generated usage line for `fn.syntax` forms.
     pub syntax_usage: Option<String>,
 }
@@ -61,6 +66,12 @@ impl CompilerFacts {
         }
         if let Some(sym) = &self.extern_symbol {
             out.push(format!("@extern(\"{sym}\")"));
+        }
+        if self.has_auto_drop {
+            out.push("@drop".to_owned());
+        }
+        if !self.explicit_droppers.is_empty() {
+            out.push("@drop(.explicit)".to_owned());
         }
         if let (Some(size), Some(align)) = (self.size_bytes, self.align_bytes) {
             out.push(format!("size {size}, align {align}"));
@@ -105,6 +116,24 @@ pub fn extract_facts(session: &Session, entity: EntityId) -> CompilerFacts {
                 facts.pure = true;
                 facts.noexit = true;
             }
+            if matches!(e.kind, EntityKind::Function(_))
+                && let Some(drop_node) = tree.attr_node(tokens, attrs, session.common.drop)
+            {
+                if let Some(msg) = crate::types::header::parse_explicit_drop_attr(session, e.file, attrs) {
+                    if let Some(mname) = e.name {
+                        let d = crate::types::layout::ExplicitDropper {
+                            entity,
+                            name: mname,
+                            message: msg.clone(),
+                        };
+                        facts
+                            .explicit_droppers
+                            .push((crate::types::layout::format_dropper_call(session, &d), msg));
+                    }
+                } else if tree.nodes(drop_node).count() <= 1 {
+                    facts.has_auto_drop = true;
+                }
+            }
         }
     }
 
@@ -146,7 +175,7 @@ pub fn extract_facts(session: &Session, entity: EntityId) -> CompilerFacts {
         && matches!(e.kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union)
         && let Some(scope) = session.sources.get(e.file).scope.get()
     {
-        for (ext_id, _) in scope.extensions() {
+        for (ext_id, members) in scope.extensions() {
             let ext_node = session.entities.get(*ext_id).node;
             if tree.kind(ext_node) != K::Extend {
                 continue;
@@ -168,6 +197,26 @@ pub fn extract_facts(session: &Session, entity: EntityId) -> CompilerFacts {
             };
             if !target_matches {
                 continue;
+            }
+            for &(mname, m_id) in members {
+                let ment = session.entities.get(m_id);
+                let mtree = session.sources.tree(ment.file);
+                let mtoks = session.sources.lexed(ment.file);
+                let mattrs = mtree.child(ment.node, 0);
+                if let Some(drop_node) = mtree.attr_node(mtoks, mattrs, session.common.drop) {
+                    if let Some(msg) = crate::types::header::parse_explicit_drop_attr(session, ment.file, mattrs) {
+                        let d = crate::types::layout::ExplicitDropper {
+                            entity: m_id,
+                            name: mname,
+                            message: msg.clone(),
+                        };
+                        facts
+                            .explicit_droppers
+                            .push((crate::types::layout::format_dropper_call(session, &d), msg));
+                    } else if mtree.nodes(drop_node).count() <= 1 {
+                        facts.has_auto_drop = true;
+                    }
+                }
             }
             let supers = tree.child(ext_node, 1);
             if tree.kind(supers) == K::Supers {

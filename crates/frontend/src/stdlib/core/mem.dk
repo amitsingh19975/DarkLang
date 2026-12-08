@@ -1412,6 +1412,7 @@ drop :: fn(val: move $T) {}
 /// mem.forget(move x)
 /// ```
 @inline(.always)
+@compiler(mem.forget)
 forget :: fn(val: move $T) {}
 
 /// Safely returns an all-zero value of [`T`] when [`ZeroValid`]`(T)` holds.

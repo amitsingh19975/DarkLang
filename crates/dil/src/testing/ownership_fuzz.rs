@@ -1225,13 +1225,6 @@ pub struct Tally {
     pub features: [usize; 4],
     pub unsound: Vec<String>,
     pub imprecise: Vec<String>,
-    /// Clean programs run again with their frees taken out and `insert-drops` run: how many.
-    pub dropped: usize,
-    /// ...of which would have leaked without `insert-drops`.
-    pub needed: usize,
-    /// ...and the ones the verifier rejects, or the interpreter finds wrong.
-    pub drop_rejected: Vec<String>,
-    pub drop_wrong: Vec<String>,
 }
 
 impl Tally {
@@ -1241,26 +1234,12 @@ impl Tally {
         self.wrong += t.wrong;
         self.clean += t.clean;
         self.excused += t.excused;
-        self.dropped += t.dropped;
-        self.needed += t.needed;
         for k in 0..4 {
             self.features[k] += t.features[k];
         }
         self.unsound.extend(t.unsound);
         self.imprecise.extend(t.imprecise);
-        self.drop_rejected.extend(t.drop_rejected);
-        self.drop_wrong.extend(t.drop_wrong);
     }
-}
-
-/// `src` through the fused `ownership` pass (drops, then the check): whether the verifier then accepts it, and what the interpreter finds.
-fn with_drops(src: &str) -> Option<(bool, Vec<oracle::Violation>)> {
-    let mut c = run(src);
-    if c.has_error || !passes(&mut c, "verify-structure, verify-types") {
-        return None;
-    }
-    let accepted = passes(&mut c, "ownership");
-    Some((accepted, oracle::explore(&c.module, &c.ctx, "main")))
 }
 
 /// Writes `count` programs from `seed`, mutating some, and holds the checker to the interpreter.
@@ -1298,27 +1277,6 @@ pub fn fuzz(seed: u64, count: usize, chaos: u64, mutate_percent: u64) -> Tally {
             tally.clean += 1;
             if rejected {
                 tally.imprecise.push(src);
-            } else if !lines.iter().any(|l| l.contains("{unchecked}")) {
-                // the same program with its frees left to `insert-drops`
-                let bare: Vec<String> = lines
-                    .iter()
-                    .filter(|l| !l.trim_start().starts_with("memref.dealloc "))
-                    .cloned()
-                    .collect();
-                if bare.len() != lines.len() {
-                    let stripped = source(&bare);
-                    if let Some((accepted, violations)) = with_drops(&stripped) {
-                        tally.dropped += 1;
-                        tally.needed += usize::from(static_rejects(&stripped) == Some(true));
-                        if !violations.is_empty() {
-                            tally.drop_wrong.push(format!(
-                                "{stripped}\n// the interpreter found: {violations:?}"
-                            ));
-                        } else if !accepted {
-                            tally.drop_rejected.push(stripped);
-                        }
-                    }
-                }
             }
         } else {
             tally.wrong += 1;
@@ -1416,26 +1374,6 @@ mod fuzz_tests {
             all.merge(t);
         }
         report("all", &all);
-        eprintln!(
-            "insert-drops on {} clean programs with their frees removed ({} leak without it): {} rejected, {} wrong",
-            all.dropped,
-            all.needed,
-            all.drop_rejected.len(),
-            all.drop_wrong.len()
-        );
-        for (i, p) in all.drop_wrong.iter().take(3).enumerate() {
-            eprintln!(
-                "---- drops wrong {i}\n{}",
-                p.split_once("func.func @main").map_or(p.as_str(), |x| x.1)
-            );
-        }
-        for (i, p) in all.drop_rejected.iter().take(3).enumerate() {
-            eprintln!(
-                "---- drops rejected {i}\n{}\n{}",
-                p.split_once("func.func @main").map_or(p.as_str(), |x| x.1),
-                explain(p)
-            );
-        }
         eprintln!(
             "programs with windows {}, arrays {}, per-field modes {}, carried loops {}",
             all.features[0], all.features[1], all.features[2], all.features[3]

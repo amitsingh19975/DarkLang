@@ -21,6 +21,8 @@ enum Exit {
     Nowhere(SmallVec<[IdentifierId; 2]>),
     /// A closure's body is between it and the loop.
     Closure,
+    /// A `defer` boundary is between it and the target loop or labeled block.
+    Defer,
     /// `continue@name` where `name` labels a block.
     Block,
 }
@@ -211,6 +213,7 @@ impl<'a> Checker<'a> {
             at = p;
             match t.kind(p) {
                 K::Closure | K::MoveClosure | K::Fn => return Exit::Closure,
+                K::Defer => return Exit::Defer,
                 K::Block
                     if self.walk.shorthand_blocks.contains_key(&p)
                         || self.walk.closure_ret.contains_key(&p) =>
@@ -265,6 +268,10 @@ impl<'a> Checker<'a> {
                 let help = format!("a closure's body is not part of the loop around it: `{what}` can't leave it; return a value and test it after the call");
                 self.report(n, Problem::OutsideLoop(what).help(help))
             }
+            (Exit::Defer, _) => {
+                let help = format!("the enclosing scope is already exiting; `{what}` cannot leave a `defer` (loops and labeled blocks inside `defer` may still use `{what}` locally)");
+                self.report(n, Problem::DeferEscape(what).help(help))
+            }
             (Exit::Block, Some(id)) => {
                 let name = ids.get(id).to_string();
                 let help = format!("`continue` starts a loop's next turn; leave the block with `break@{name}`");
@@ -311,6 +318,22 @@ impl<'a> Checker<'a> {
             Exit::To(_) => Visit::Done(self.never()),
             exit => self.bad_exit(n, "continue", label, exit),
         }
+    }
+
+    /// Whether a `return` at `n` targeting `owner` (closure / inline `fn`, or `None` for the enclosing function)
+    /// would escape across a `K::Defer` boundary.
+    pub(super) fn return_escapes_defer(&mut self, n: NodeId, owner: Option<NodeId>) -> bool {
+        let mut at = n;
+        while let Some(p) = self.parent(at) {
+            if Some(p) == owner {
+                return false;
+            }
+            if self.tree.kind(p) == K::Defer {
+                return true;
+            }
+            at = p;
+        }
+        false
     }
 
     /// Collects the valid Kotlin-style `return@label` targets directly belonging to a closure / inline `fn` node `c`:

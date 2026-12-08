@@ -1325,7 +1325,6 @@ impl Checks<'_> {
                     .insert(*v, held.iter().map(|(_, l)| l.clone()).collect());
             }
         }
-        self.plan_drops(f, &kinds);
         let env = Env {
             checks: self,
             holding_at: std::cell::RefCell::new(AHashMap::new()),
@@ -1364,7 +1363,6 @@ impl Checks<'_> {
                 }
             }
         }
-        self.settle_drops();
         let holding_at = env.holding_at.take();
         self.check_loans(
             &blocks,

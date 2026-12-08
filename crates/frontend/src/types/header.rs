@@ -66,8 +66,9 @@ pub enum ParamKind {
 }
 
 /// A parameter's mode (section 26); none written is the default.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Mode {
+    #[default]
     Default,
     In,
     Inout,
@@ -202,7 +203,18 @@ pub enum InlineMode {
     Never,
 }
 
-#[derive(Debug)]
+/// Drop behavior declared on an extension method (`@drop` or `@drop(.explicit, msg?)`).
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub enum DropAttr {
+    #[default]
+    None,
+    /// `@drop`: automatic last-use destructor (`fn(move self) -> ()`, at most one per type).
+    Auto,
+    /// `@drop(.explicit)` or `@drop(.explicit, "message")`: explicit linear consumer (`move self`, extra args and returns allowed).
+    Explicit(Option<String>),
+}
+
+#[derive(Debug, Default)]
 pub struct FnHeader {
     pub params: Vec<Param>,
     /// Expanded `..name: Schema` parameter packs in this function's signature.
@@ -245,6 +257,8 @@ pub struct FnHeader {
     pub cost: Option<FnCost>,
     /// Present when declared with `@fact` / `@fact(join = .or | .and | .agree | .intersect)`.
     pub fact_join: Option<String>,
+    /// `@drop` (automatic destructor) or `@drop(.explicit, msg?)` (linear explicit consumer).
+    pub drop_attr: DropAttr,
     /// True if any parameter is compile-time, bounded, a binder, dependent, or holds a binder of this function.
     pub has_generic_params: bool,
     /// True if the signature has no generic parameters, no `where` clause, and no open result type (fast path in `call` / `try_candidate`).
@@ -745,6 +759,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             hot: false,
             cost: None,
             fact_join: None,
+            drop_attr: DropAttr::None,
             has_generic_params: false,
             is_plain: true,
             has_code_params: false,
@@ -1206,6 +1221,11 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let hot = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.hot).is_some();
     let cost = if has_attrs { parse_fn_cost(f, env.file, attrs) } else { None };
     let fact_join = if has_attrs { parse_fact_join(f, env.file, attrs) } else { None };
+    let drop_attr = if has_attrs {
+        validate_drop_attr(f, e, &env, attrs, &params, result)?
+    } else {
+        DropAttr::None
+    };
     let has_generic_params = params.iter().any(|p| {
         matches!(p.kind, ParamKind::Const | ParamKind::Bake)
             || matches!(p.variadic, Some(Variadic::Inferred { .. } | Variadic::Fixed { count: None, .. }))
@@ -1254,6 +1274,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         hot,
         cost,
         fact_join,
+        drop_attr,
         has_generic_params,
         is_plain,
         has_code_params,
@@ -2202,6 +2223,29 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
             f.problems.push(Located { file: env.file, at, node: Some(decl), problem: Problem::PinnedCopyConflict(name) });
         }
     }
+    if let Some(drop_node) = tree.attr_node(f.tokens(env.file), tree.child(decl, 0), f.s.common.drop) {
+        let name = f
+            .s
+            .entities
+            .get(e)
+            .name
+            .map(|n| f.s.stores.identifiers().get(n).to_owned())
+            .unwrap_or_else(|| "type".to_owned());
+        let at = tree.span(drop_node).start_index();
+        f.problems.push(Located {
+            file: env.file,
+            at,
+            node: Some(drop_node),
+            problem: Problem::UnexpectedTraitMember {
+                detail: format!(
+                    "`@drop` must be placed on a `move self` method inside `extend {name}`, not on the type declaration"
+                ),
+                help: format!(
+                    "move `@drop(.explicit)` onto the consuming method(s) in `extend {name}`, e.g. `@drop(.explicit) close :: fn(move self)`"
+                ),
+            },
+        });
+    }
     let has_fn_field = fields.iter().any(|fl| {
         fl.using
             || matches!(
@@ -2210,7 +2254,16 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
             )
     });
     let invariants = invariant_attrs(f, env.file, decl, &fields, !splices.is_empty());
-    Ok(Header::Record(RecordHeader { params, repr, variant, copy, fields, splices, has_fn_field, invariants }))
+    Ok(Header::Record(RecordHeader {
+        params,
+        repr,
+        variant,
+        copy,
+        fields,
+        splices,
+        has_fn_field,
+        invariants,
+    }))
 }
 
 /// Parses `@invariant(...)` attributes on a struct declaration into atomic [`RecordInvariant`] predicates.
@@ -2486,7 +2539,273 @@ fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: 
             f.problems.push(Located { file: env.file, at, node: Some(decl), problem: Problem::PinnedCopyConflict(name) });
         }
     }
-    Ok(Header::Enum(EnumHeader { params, repr, tag, variant, copy, variants }))
+    if let Some(drop_node) = tree.attr_node(f.tokens(env.file), tree.child(decl, 0), f.s.common.drop) {
+        let name = f
+            .s
+            .entities
+            .get(e)
+            .name
+            .map(|n| f.s.stores.identifiers().get(n).to_owned())
+            .unwrap_or_else(|| "type".to_owned());
+        let at = tree.span(drop_node).start_index();
+        f.problems.push(Located {
+            file: env.file,
+            at,
+            node: Some(drop_node),
+            problem: Problem::UnexpectedTraitMember {
+                detail: format!(
+                    "`@drop` must be placed on a `move self` method inside `extend {name}`, not on the type declaration"
+                ),
+                help: format!(
+                    "move `@drop(.explicit)` onto the consuming method(s) in `extend {name}`, e.g. `@drop(.explicit) close :: fn(move self)`"
+                ),
+            },
+        });
+    }
+    Ok(Header::Enum(EnumHeader {
+        params,
+        repr,
+        tag,
+        variant,
+        copy,
+        variants,
+    }))
+}
+
+/// Validates `@drop` / `@drop(.explicit, msg?)` on a function declaration and returns its parsed [`DropAttr`].
+fn validate_drop_attr(
+    f: &mut Folder<'_>,
+    e: EntityId,
+    env: &Env,
+    attrs: NodeId,
+    params: &[Param],
+    result: Option<TypeId>,
+) -> Result<DropAttr, Stop> {
+    let tree = f.tree(env.file);
+    let tokens = f.tokens(env.file);
+    let Some(drop_node) = tree.attr_node(tokens, attrs, f.s.common.drop) else {
+        return Ok(DropAttr::None);
+    };
+    let at = tree.span(drop_node).start_index();
+    let push_err = |f: &mut Folder<'_>, detail: String, help: String| {
+        f.problems.push(Located {
+            file: env.file,
+            at,
+            node: Some(drop_node),
+            problem: Problem::UnexpectedTraitMember { detail, help },
+        });
+    };
+
+    let arg_count = tree.nodes(drop_node).count().saturating_sub(1);
+    let drop_attr = if arg_count == 0 {
+        DropAttr::Auto
+    } else if let Some(msg) = parse_explicit_drop_attr(f.s, env.file, attrs) {
+        DropAttr::Explicit(msg)
+    } else {
+        push_err(
+            f,
+            "invalid `@drop(...)` argument; expected `@drop` or `@drop(.explicit, \"...\")`".to_owned(),
+            "use `@drop` for an automatic destructor, or `@drop(.explicit)` / `@drop(.explicit, \"message\")` for an explicit linear consumer".to_owned(),
+        );
+        return Ok(DropAttr::None);
+    };
+
+    let attr_label = match &drop_attr {
+        DropAttr::Auto => "`@drop`",
+        DropAttr::Explicit(_) => "`@drop(.explicit)`",
+        DropAttr::None => unreachable!(),
+    };
+
+    // 1. Must be a method inside `extend T` for a nominal type `T`.
+    let entity = *f.s.entities.get(e);
+    let Some(ext_e) = entity.owner else {
+        push_err(
+            f,
+            format!("{attr_label} can only be placed on a method inside `extend T`"),
+            "move this function into an `extend T { ... }` block in `T`'s defining file".to_owned(),
+        );
+        return Ok(DropAttr::None);
+    };
+    let target_e = match f.header(ext_e)? {
+        Header::Extension { target, .. } => match f.s.types.get(*target) {
+            Type::Nominal { entity: te, .. } => *te,
+            _ => {
+                push_err(
+                    f,
+                    format!("{attr_label} can only be declared on a nominal struct or enum type"),
+                    "place `@drop` / `@drop(.explicit)` on an extension of a `struct` or `enum`".to_owned(),
+                );
+                return Ok(DropAttr::None);
+            }
+        },
+        _ => return Ok(DropAttr::None),
+    };
+    let target_ent = *f.s.entities.get(target_e);
+    let target_name = target_ent
+        .name
+        .map(|n| f.s.stores.identifiers().get(n).to_owned())
+        .unwrap_or_else(|| "type".to_owned());
+
+    // 2. Must be in `T`'s defining file.
+    if target_ent.file != env.file {
+        push_err(
+            f,
+            format!("{attr_label} for `{target_name}` must be declared in `{target_name}`'s defining file"),
+            format!("move this {attr_label} method into the file that defines `{target_name}`"),
+        );
+        return Ok(DropAttr::None);
+    }
+
+    // 3. First parameter must be `move self`.
+    let has_move_self = params
+        .first()
+        .is_some_and(|p| p.mode == Mode::Move && p.name == f.s.common.self_);
+    if !has_move_self {
+        push_err(
+            f,
+            format!("{attr_label} method must take `move self` as its first parameter"),
+            "change the receiver parameter to `move self`".to_owned(),
+        );
+        return Ok(DropAttr::None);
+    }
+
+    // 4. Automatic `@drop` must take only `move self` and return `()`.
+    if matches!(drop_attr, DropAttr::Auto) {
+        if params.len() != 1 {
+            push_err(
+                f,
+                "automatic `@drop` destructor cannot take extra parameters beyond `move self`".to_owned(),
+                "use `@drop(.explicit)` if cleanup requires extra arguments (e.g. `inout alloc`)".to_owned(),
+            );
+            return Ok(DropAttr::None);
+        }
+        if result.is_some_and(|r| r != f.s.types.unit() && r != f.s.types.error()) {
+            push_err(
+                f,
+                "automatic `@drop` destructor must return `()`".to_owned(),
+                "remove the return type, or use `@drop(.explicit)` if cleanup returns a value".to_owned(),
+            );
+            return Ok(DropAttr::None);
+        }
+    }
+
+    // 5. Target type cannot be `@copy`.
+    let is_target_copy = match f.header(target_e)? {
+        Header::Record(h) => h.copy,
+        Header::Enum(h) => h.copy,
+        _ => false,
+    };
+    if is_target_copy {
+        push_err(
+            f,
+            format!("`@copy` type `{target_name}` cannot declare {attr_label}"),
+            format!("remove `@copy` from `{target_name}` or remove {attr_label}"),
+        );
+        return Ok(DropAttr::None);
+    }
+
+    // 6. Check conflicts across extensions of `target_e` in this file:
+    //    - cannot have both `@drop` and `@drop(.explicit)`
+    //    - cannot have multiple automatic `@drop` destructors
+    if let Some(scope) = f.s.sources.get(env.file).scope.get() {
+        let mut first_auto: Option<EntityId> = None;
+        let mut has_auto = false;
+        let mut has_explicit = false;
+        let exts: SmallVec<[(EntityId, SmallVec<[EntityId; 4]>); 4]> = scope
+            .extensions()
+            .iter()
+            .map(|(ext, members)| (*ext, members.iter().map(|&(_, m)| m).collect()))
+            .collect();
+        for (other_ext, members) in exts {
+            let any_drop = members.iter().any(|&m| {
+                let ent = f.s.entities.get(m);
+                let mt = f.tree(ent.file);
+                mt.attr_node(f.tokens(ent.file), mt.child(ent.node, 0), f.s.common.drop).is_some()
+            });
+            if !any_drop {
+                continue;
+            }
+            let Header::Extension { target, .. } = f.header(other_ext)? else {
+                continue;
+            };
+            if !matches!(f.s.types.get(*target), Type::Nominal { entity: te, .. } if *te == target_e) {
+                continue;
+            }
+            for m in members {
+                let ent = f.s.entities.get(m);
+                let mt = f.tree(ent.file);
+                let mattrs = mt.child(ent.node, 0);
+                let Some(m_drop) = mt.attr_node(f.tokens(ent.file), mattrs, f.s.common.drop) else {
+                    continue;
+                };
+                if parse_explicit_drop_attr(f.s, ent.file, mattrs).is_some() {
+                    has_explicit = true;
+                } else if mt.nodes(m_drop).count() <= 1 {
+                    has_auto = true;
+                    if first_auto.is_none() {
+                        first_auto = Some(m);
+                    }
+                }
+            }
+        }
+        if has_auto && has_explicit {
+            push_err(
+                f,
+                format!("type `{target_name}` cannot have both `@drop` and `@drop(.explicit)`"),
+                "use either automatic `@drop` OR explicit `@drop(.explicit)` methods, not both".to_owned(),
+            );
+            return Ok(DropAttr::None);
+        }
+        if matches!(drop_attr, DropAttr::Auto) && first_auto.is_some_and(|first| first != e) {
+            push_err(
+                f,
+                format!("type `{target_name}` cannot have multiple automatic `@drop` destructors"),
+                "keep a single `@drop` destructor, or use `@drop(.explicit)` for multiple consuming methods".to_owned(),
+            );
+            return Ok(DropAttr::None);
+        }
+    }
+
+    Ok(drop_attr)
+}
+
+/// Parses `@drop(.explicit)` or `@drop(.explicit, "message")` (including named `message = "..."`)
+/// from an attribute list `attrs`. Returns `None` if absent or if `@drop` is not `.explicit`.
+pub fn parse_explicit_drop_attr(
+    s: &crate::session::Session,
+    file: FileId,
+    attrs: NodeId,
+) -> Option<Option<String>> {
+    let tree = s.sources.tree(file);
+    let tokens = s.sources.lexed(file);
+    let attr = tree.attr_node(tokens, attrs, s.common.drop)?;
+    let mut args = tree.nodes(attr).skip(1);
+    let first = args.next()?;
+    let is_explicit = match tree.kind(first) {
+        K::Name => tree.token(first).is_some_and(|tok| {
+            matches!(tokens.get_kind(tok), Tok::Identifier | Tok::RawIdentifier)
+                && tokens.get_identifier(tok) == s.common.explicit
+        }),
+        K::ImplicitMember => tree
+            .tokens(first)
+            .find(|&tok| matches!(tokens.get_kind(tok), Tok::Identifier | Tok::RawIdentifier))
+            .is_some_and(|tok| tokens.get_identifier(tok) == s.common.explicit),
+        _ => false,
+    };
+    if !is_explicit {
+        return None;
+    }
+    let msg = args.next().and_then(|arg| {
+        let val = if tree.kind(arg) == K::NamedArg { tree.child(arg, 1) } else { arg };
+        if tree.kind(val) == K::Str {
+            let tok = tree.token(val)?;
+            if tokens.get_kind(tok) == Tok::StringLiteral {
+                return Some(s.stores.string_literals().get(tokens.get_string_literal(tok)).to_owned());
+            }
+        }
+        None
+    });
+    Some(msg)
 }
 
 /// True if `attrs` (`K::Attrs`) contains a bare flag attribute `@flag` (e.g. `@copy`, `@private`).
@@ -3132,6 +3451,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         hot: g.hot,
         cost: g.cost.clone(),
         fact_join: g.fact_join.clone(),
+        drop_attr: g.drop_attr.clone(),
         has_generic_params: false,
         is_plain: !g.has_code_params && !g.returns_code,
         has_code_params: g.has_code_params,

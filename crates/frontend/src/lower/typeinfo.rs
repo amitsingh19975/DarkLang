@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use dark_lang_common::value_store::IdentifierId;
-use dark_lang_dil::builder::prelude::Ty;
+use dark_lang_dil::builder::prelude::*;
 use dark_lang_dil::parser::ir::layout::layout_for;
 
 use crate::comptime::value::{CtPtr, CtValue, CtVisibility, KeyPathStep};
@@ -21,7 +21,6 @@ use crate::units::entity::EntityKind;
 use crate::units::{EntityStage, Stages, UnitId};
 use crate::workspace::InfoLevel;
 
-use super::dyn_::DynThunk;
 use super::{FnCx, Instance, Lowerer};
 
 /// Looks up a named declaration inside `core.reflection` via `WellKnown.type_info`'s file scope.
@@ -307,8 +306,8 @@ where
     }
 }
 
-/// Finds the `@drop` method entity on nominal type `entity`, if any.
-fn find_drop_method(
+/// Finds the automatic (non-explicit) `@drop` method entity on nominal type `entity`, if any.
+pub(super) fn find_drop_method(
     s: &Session,
     stages: &Stages,
     entity: EntityId,
@@ -321,8 +320,10 @@ fn find_drop_method(
         let drop_ent = members.iter().find_map(|&(_, e)| {
             let ent = s.entities.get(e);
             let tree = s.sources.tree(ent.file);
-            tree.attr(s.sources.lexed(ent.file), tree.child(ent.node, 0), s.common.drop)
-                .map(|_| e)
+            let attrs = tree.child(ent.node, 0);
+            (tree.attr(s.sources.lexed(ent.file), attrs, s.common.drop).is_some()
+                && crate::types::header::parse_explicit_drop_attr(s, ent.file, attrs).is_none())
+            .then_some(e)
         });
         let Some(drop_fn) = drop_ent else {
             continue;
@@ -346,21 +347,324 @@ fn find_drop_method(
     Ok(None)
 }
 
+/// Planned recursive drop-glue function `@name(%ptr: !llvm.ptr) -> ()` emitted at module end.
+pub(super) struct DropGluePlan {
+    pub(super) name: String,
+    pub(super) kind: DropGlueKind,
+}
+
+/// Strategy for lowering a type's recursive drop glue.
+pub(super) enum DropGlueKind {
+    /// Calls optional nominal `@drop` first, then drops owned droppable fields (in reverse order) at byte offsets.
+    Fields {
+        own_drop: Option<(String, bool, Option<Ty>)>,
+        fields: Vec<(u64, String)>,
+    },
+    /// Drops each element `0..len` of an array or `FixedArray(T, N)`.
+    Array {
+        len: u64,
+        elem_ir: Option<Ty>,
+        elem_glue: String,
+    },
+    /// Calls optional nominal `@drop` first, then dispatches on active variant and drops its droppable payloads.
+    Enum {
+        own_drop: Option<(String, bool, Option<Ty>)>,
+        enum_ty: TypeId,
+        enum_ir: Option<Ty>,
+        /// `(variant_index, Vec<(field_idx, field_dark_ty, field_ir, field_glue_sym)>)`
+        variants: Vec<(u32, Vec<(u32, TypeId, Option<Ty>, String)>)>,
+    },
+}
+
+fn emit_own_drop_call(b: &mut Builder, ptr: Value, own_drop: &(String, bool, Option<Ty>)) {
+    let (sym, by_ptr, ir_ty) = own_drop;
+    match ir_ty {
+        None => {
+            b.op("func.call").attr("callee", Attr::sym(sym)).build();
+        }
+        Some(_) if *by_ptr => {
+            b.op("func.call").attr("callee", Attr::sym(sym)).operand(ptr).build();
+        }
+        Some(ty) => {
+            let val = b
+                .op("llvm.load")
+                .operand(ptr)
+                .result(*ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .unwrap_or(Value::POISON);
+            b.op("func.call").attr("callee", Attr::sym(sym)).operand(val).build();
+        }
+    }
+}
+
+fn emit_byte_gep(b: &mut Builder, base_ptr: Value, off: u64) -> Value {
+    if off == 0 {
+        return base_ptr;
+    }
+    let ptr_ty = b.ptr();
+    let i8_ty = b.i8();
+    if let Ok(off_i32) = i32::try_from(off) {
+        return b
+            .op("llvm.getelementptr")
+            .operand(base_ptr)
+            .result(ptr_ty)
+            .attr("elem_type", Attr::ty(i8_ty))
+            .attr("inbounds", Attr::unit())
+            .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(off_i32).into())]))
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .unwrap_or(Value::POISON);
+    }
+    let off_val = b.const_int(b.i64(), off as i128);
+    b.op("llvm.getelementptr")
+        .operand(base_ptr)
+        .operand(off_val)
+        .result(ptr_ty)
+        .attr("elem_type", Attr::ty(i8_ty))
+        .attr("inbounds", Attr::unit())
+        .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
+        .build()
+        .iter()
+        .next()
+        .copied()
+        .unwrap_or(Value::POISON)
+}
+
+/// Emits one planned recursive drop-glue function `@plan.name(%ptr: !llvm.ptr) -> ()` into `b`.
+pub(super) fn emit_drop_glue(
+    s: &Session,
+    stages: &Stages,
+    lw: &mut Lowerer,
+    b: &mut Builder,
+    plan: &DropGluePlan,
+) -> Result<(), String> {
+    let ptr_ty = b.ptr();
+    let mut failed: Option<String> = None;
+    let mut f = b.func(&plan.name);
+    f.private()
+        .args(&[("ptr", ptr_ty)])
+        .returns(&[])
+        .attr("inline", Attr::unit());
+    f.define(|b, values| {
+        let ptr = values[0];
+        match &plan.kind {
+            DropGlueKind::Fields { own_drop, fields } => {
+                if let Some(od) = own_drop {
+                    emit_own_drop_call(b, ptr, od);
+                }
+                for (off, glue_sym) in fields.iter().rev() {
+                    let fptr = emit_byte_gep(b, ptr, *off);
+                    b.op("func.call").attr("callee", Attr::sym(glue_sym)).operand(fptr).build();
+                }
+            }
+            DropGlueKind::Array { len, elem_ir, elem_glue } => {
+                let lo = b.const_index(0);
+                let hi = b.const_index(*len as i64);
+                let step = b.const_index(1);
+                let elem_ir = *elem_ir;
+                b.for_loop(lo, hi, step, &[], |b, iv, _| {
+                    let eptr = match elem_ir {
+                        Some(et) => {
+                            let i64_ty = b.i64();
+                            let idx_i64 = b.index_cast(iv, i64_ty);
+                            b.op("llvm.getelementptr")
+                                .operand(ptr)
+                                .operand(idx_i64)
+                                .result(ptr_ty)
+                                .attr("elem_type", Attr::ty(et))
+                                .attr("inbounds", Attr::unit())
+                                .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
+                                .build()
+                                .iter()
+                                .next()
+                                .copied()
+                                .unwrap_or(Value::POISON)
+                        }
+                        None => ptr,
+                    };
+                    b.op("func.call").attr("callee", Attr::sym(elem_glue)).operand(eptr).build();
+                    Values::new()
+                });
+            }
+            DropGlueKind::Enum { own_drop, enum_ty, enum_ir, variants } => {
+                if let Some(od) = own_drop {
+                    emit_own_drop_call(b, ptr, od);
+                }
+                if !variants.is_empty() {
+                    match *enum_ir {
+                        None => {
+                            for (_, pfields) in variants {
+                                for (_, _, _, fg) in pfields.iter().rev() {
+                                    b.op("func.call").attr("callee", Attr::sym(fg)).operand(ptr).build();
+                                }
+                            }
+                        }
+                        Some(ir_ty) => {
+                            // Use a minimal `FnCx` to reuse `ensure_enum_scratch`, `is_variant`, and `payload`
+                            // across all 6 `EnumLayout` strategies (`Niche`, `Tagged`, `TaggedFlat`, etc.).
+                            let empty_h = crate::types::header::FnHeader::default();
+                            let empty_inst = Instance {
+                                f: EntityId::INVALID,
+                                binders: Box::new([]),
+                                const_binders: Box::new([]),
+                                ext: Box::new([]),
+                            };
+                            let file = match s.types.get(*enum_ty) {
+                                Type::Nominal { entity, .. } => s.entities.get(*entity).file,
+                                _ => crate::ids::FileId::new(0),
+                            };
+                            let mut fx = FnCx {
+                                s,
+                                stages,
+                                file,
+                                tree: s.sources.tree(file),
+                                tokens: s.sources.lexed(file),
+                                h: &empty_h,
+                                inst: &empty_inst,
+                                me: EntityId::INVALID,
+                                ext: None,
+                                sym_name: &plan.name,
+                                is_closure: false,
+                                comptime_vm: lw.reuse,
+                                closure_param_by_ptr: None,
+                                core: &super::EMPTY,
+                                params: Vec::new(),
+                                slots: Vec::new(),
+                                drop_flags: dark_lang_adt::map::FastMap::default(),
+                                param_drop_slots: dark_lang_adt::map::FastMap::default(),
+                                iter_arg_locals: smallvec::SmallVec::new(),
+                                loops: dark_lang_adt::map::FastMap::default(),
+                                single_block: false,
+                                top: true,
+                                ivs: dark_lang_adt::map::FastMap::default(),
+                                affine_ivs: dark_lang_adt::map::FastSet::default(),
+                                affine_depth: 0,
+                                entry_block: Some(b.current_block()),
+                                affine_preheader: None,
+                                top_locals: dark_lang_adt::map::FastSet::default(),
+                                scratch: dark_lang_adt::map::FastMap::default(),
+                                last_loc: NodeId::INVALID,
+                                last_exp_loc: None,
+                            };
+                            if let Err(e) = fx.ensure_enum_scratch(lw, b, NodeId::INVALID, *enum_ty) {
+                                failed = Some(e);
+                            } else {
+                                // Pre-allocate one scratch alloca per distinct payload IR type in entry block.
+                                let i64_ty = b.i64();
+                                let one = b.const_int(i64_ty, 1);
+                                let mut field_slots: dark_lang_adt::map::FastMap<Ty, Value> =
+                                    dark_lang_adt::map::FastMap::default();
+                                for (_, pfields) in variants {
+                                    for &(_, _, fir, _) in pfields {
+                                        if let Some(ft) = fir
+                                            && !field_slots.contains_key(&ft)
+                                        {
+                                            let slot = b
+                                                .op("llvm.alloca")
+                                                .operand(one)
+                                                .attr("elem_type", Attr::ty(ft))
+                                                .result(ptr_ty)
+                                                .build()
+                                                .iter()
+                                                .next()
+                                                .copied()
+                                                .unwrap_or(Value::POISON);
+                                            field_slots.insert(ft, slot);
+                                        }
+                                    }
+                                }
+                                let val = b
+                                    .op("llvm.load")
+                                    .operand(ptr)
+                                    .result(ir_ty)
+                                    .build()
+                                    .iter()
+                                    .next()
+                                    .copied()
+                                    .unwrap_or(Value::POISON);
+                                for (vi, pfields) in variants {
+                                    match fx.is_variant(lw, b, NodeId::INVALID, *enum_ty, val, *vi) {
+                                        Ok(cond) => {
+                                            let then_b = b.block(&[]);
+                                            let next_b = b.block(&[]);
+                                            b.cond_br(cond, (then_b, &[]), (next_b, &[]));
+                                            b.at(then_b);
+                                            for &(fi, fty, fir, ref fg) in pfields.iter().rev() {
+                                                match fir {
+                                                    Some(ft) => {
+                                                        match fx.payload(lw, b, NodeId::INVALID, *enum_ty, val, *vi, fi, fty) {
+                                                            Ok(Some(pv)) => {
+                                                                let slot = field_slots[&ft];
+                                                                b.op("llvm.store").operand(pv).operand(slot).build();
+                                                                b.op("func.call")
+                                                                    .attr("callee", Attr::sym(fg))
+                                                                    .operand(slot)
+                                                                    .build();
+                                                            }
+                                                            Ok(None) => {
+                                                                b.op("func.call")
+                                                                    .attr("callee", Attr::sym(fg))
+                                                                    .operand(ptr)
+                                                                    .build();
+                                                            }
+                                                            Err(e) => {
+                                                                failed = Some(e);
+                                                                break;
+                                                            }
+                                                        }
+                                                    }
+                                                    None => {
+                                                        b.op("func.call")
+                                                            .attr("callee", Attr::sym(fg))
+                                                            .operand(ptr)
+                                                            .build();
+                                                    }
+                                                }
+                                            }
+                                            if !b.is_terminated() {
+                                                b.br(next_b, &[]);
+                                            }
+                                            b.at(next_b);
+                                        }
+                                        Err(e) => {
+                                            failed = Some(e);
+                                            break;
+                                        }
+                                    }
+                                    if failed.is_some() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        b.ret(&[]);
+        Values::new()
+    });
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    Ok(())
+}
+
 impl<'a> FnCx<'a> {
-    /// Interns (or looks up) the type-erased drop closure wrapper (`(%env, %ptr) -> ()`) for `target_ty`,
-    /// returning `Some(symbol)` when `target_ty` defines a `@drop` destructor.
-    pub(super) fn intern_drop_thunk(
+    /// Resolves a nominal type's own automatic `@drop` method to `(symbol, receiver_by_ptr, concrete_ir, uses_c_abi)`.
+    fn resolve_own_drop(
         &mut self,
         lw: &mut Lowerer,
         at: NodeId,
         target_ty: TypeId,
-    ) -> Result<Option<String>, String> {
-        if let Some(sym) = lw.drop_thunks.get(&target_ty) {
-            return Ok(Some(sym.clone()));
-        }
-        let Type::Nominal { entity, args } = self.s.types.get(target_ty).clone() else {
-            return Ok(None);
-        };
+        entity: EntityId,
+        args: &[CtValue],
+    ) -> Result<Option<(String, bool, Option<Ty>, bool)>, String> {
         let drop_fn = match find_drop_method(self.s, self.stages, entity) {
             Ok(Some(f)) => f,
             Ok(None) => return Ok(None),
@@ -386,27 +690,308 @@ impl<'a> FnCx<'a> {
             f: drop_fn,
             binders: Box::new([]),
             const_binders: Box::new([]),
-            ext: args.clone(),
+            ext: args.to_vec().into_boxed_slice(),
         };
         let target_symbol = lw.name(self.s, inst)?;
         lw.private_fns.insert(target_symbol.clone());
         let concrete_ir = self.ir(lw, at, target_ty)?;
-        let ptr_ty = Ty::from_ir(self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Ptr));
-        let thunk_sym = if concrete_ir.is_some() && receiver_by_ptr && !FnCx::uses_c_abi(drop_h) {
-            target_symbol
-        } else {
-            let tname = format!("drop_thunk${}${}", lw.module, lw.pending_thunks.len());
-            lw.pending_thunks.push(DynThunk {
-                name: tname.clone(),
-                receiver_by_ptr,
-                target_symbol,
-                arg_tys: Vec::new(),
-                ret_ty: None,
-                concrete_ir,
-            });
-            tname
+        Ok(Some((target_symbol, receiver_by_ptr, concrete_ir, FnCx::uses_c_abi(drop_h))))
+    }
+
+    /// Interns (or looks up) the recursive drop-glue function `@sym(%ptr: !llvm.ptr) -> ()` for `target_ty`.
+    /// Returns `Ok(None)` when `target_ty` does not need drop.
+    pub(super) fn intern_drop_glue(
+        &mut self,
+        lw: &mut Lowerer,
+        at: NodeId,
+        target_ty: TypeId,
+    ) -> Result<Option<String>, String> {
+        let target_ty = self.concrete(target_ty);
+        if let Some(cached) = lw.drop_glues.get(&target_ty) {
+            return Ok(cached.clone());
+        }
+        match self.sizer(lw).needs_drop(target_ty) {
+            Ok(false) => {
+                lw.drop_glues.insert(target_ty, None);
+                return Ok(None);
+            }
+            Ok(true) => {}
+            Err(SizeStop::Wait(k)) => {
+                if !lw.need.contains(&k) {
+                    lw.need.push(k);
+                }
+                return Err(format!("waits on {k:?}"));
+            }
+            Err(_) => {
+                lw.drop_glues.insert(target_ty, None);
+                return Ok(None);
+            }
+        }
+        let alloc_sym = |lw: &mut Lowerer| {
+            let id = lw.next_drop_glue;
+            lw.next_drop_glue += 1;
+            format!("drop_glue${}${id}", lw.module)
         };
-        let wrap_sym = lw.intern_fn_env_wrapper(&thunk_sym, &[ptr_ty], &[]);
+        match self.s.types.get(target_ty).clone() {
+            Type::Array { elem, len: CtValue::Int(n) } => {
+                if n <= 0 {
+                    lw.drop_glues.insert(target_ty, None);
+                    return Ok(None);
+                }
+                let sym = alloc_sym(lw);
+                lw.drop_glues.insert(target_ty, Some(sym.clone()));
+                let elem_glue = match self.intern_drop_glue(lw, at, elem) {
+                    Ok(Some(g)) => g,
+                    Ok(None) => {
+                        lw.drop_glues.insert(target_ty, None);
+                        return Ok(None);
+                    }
+                    Err(e) => {
+                        lw.drop_glues.remove(&target_ty);
+                        return Err(e);
+                    }
+                };
+                let elem_ir = match self.ir(lw, at, elem) {
+                    Ok(ir) => ir,
+                    Err(e) => {
+                        lw.drop_glues.remove(&target_ty);
+                        return Err(e);
+                    }
+                };
+                lw.pending_drop_glues.push(DropGluePlan {
+                    name: sym.clone(),
+                    kind: DropGlueKind::Array { len: n as u64, elem_ir, elem_glue },
+                });
+                Ok(Some(sym))
+            }
+            Type::Tuple { elems, .. } => {
+                let sym = alloc_sym(lw);
+                lw.drop_glues.insert(target_ty, Some(sym.clone()));
+                let mut fields = Vec::new();
+                for (i, &ety) in elems.iter().enumerate() {
+                    match self.intern_drop_glue(lw, at, ety) {
+                        Ok(Some(fg)) => {
+                            let off = self
+                                .sizer(lw)
+                                .keypath_byte_offset(target_ty, &[KeyPathStep::TupleIndex(i as u32)])
+                                .unwrap_or(0);
+                            fields.push((off, fg));
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            lw.drop_glues.remove(&target_ty);
+                            return Err(e);
+                        }
+                    }
+                }
+                if fields.is_empty() {
+                    lw.drop_glues.insert(target_ty, None);
+                    return Ok(None);
+                }
+                lw.pending_drop_glues.push(DropGluePlan {
+                    name: sym.clone(),
+                    kind: DropGlueKind::Fields { own_drop: None, fields },
+                });
+                Ok(Some(sym))
+            }
+            Type::Nominal { entity, args } => {
+                if Some(entity) == self.s.well_known.fixed_array {
+                    let (Some(CtValue::Type(elem)), Some(CtValue::Int(n))) = (args.first(), args.get(1)) else {
+                        lw.drop_glues.insert(target_ty, None);
+                        return Ok(None);
+                    };
+                    if *n <= 0 {
+                        lw.drop_glues.insert(target_ty, None);
+                        return Ok(None);
+                    }
+                    let sym = alloc_sym(lw);
+                    lw.drop_glues.insert(target_ty, Some(sym.clone()));
+                    let elem_glue = match self.intern_drop_glue(lw, at, *elem) {
+                        Ok(Some(g)) => g,
+                        Ok(None) => {
+                            lw.drop_glues.insert(target_ty, None);
+                            return Ok(None);
+                        }
+                        Err(e) => {
+                            lw.drop_glues.remove(&target_ty);
+                            return Err(e);
+                        }
+                    };
+                    let elem_ir = match self.ir(lw, at, *elem) {
+                        Ok(ir) => ir,
+                        Err(e) => {
+                            lw.drop_glues.remove(&target_ty);
+                            return Err(e);
+                        }
+                    };
+                    lw.pending_drop_glues.push(DropGluePlan {
+                        name: sym.clone(),
+                        kind: DropGlueKind::Array { len: *n as u64, elem_ir, elem_glue },
+                    });
+                    return Ok(Some(sym));
+                }
+                let own_drop_full = self.resolve_own_drop(lw, at, target_ty, entity, &args)?;
+                let kind = self.s.entities.get(entity).kind;
+                let Some(header) = self.s.entities.header(entity) else {
+                    let k = self.stages.key(UnitId::Entity(entity), EntityStage::Header);
+                    if !lw.need.contains(&k) {
+                        lw.need.push(k);
+                    }
+                    return Err(format!("waits on {k:?}"));
+                };
+                match (kind, header) {
+                    (EntityKind::Struct, Header::Record(h)) => {
+                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
+                            Ok(f) => f,
+                            Err(crate::comptime::fold::Stop::Wait(k)) => {
+                                if !lw.need.contains(&k) {
+                                    lw.need.push(k);
+                                }
+                                return Err(format!("waits on {k:?}"));
+                            }
+                            Err(_) => {
+                                lw.drop_glues.insert(target_ty, None);
+                                return Ok(None);
+                            }
+                        };
+                        let sym = alloc_sym(lw);
+                        lw.drop_glues.insert(target_ty, Some(sym.clone()));
+                        let mut fields = Vec::new();
+                        for f in resolved.iter().filter(|f| !f.compile_time && f.mode == Mode::Default) {
+                            let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
+                            match self.intern_drop_glue(lw, at, fty) {
+                                Ok(Some(fg)) => {
+                                    let off = self
+                                        .sizer(lw)
+                                        .keypath_byte_offset(target_ty, &[KeyPathStep::Field(f.name)])
+                                        .unwrap_or(0);
+                                    fields.push((off, fg));
+                                }
+                                Ok(None) => {}
+                                Err(e) => {
+                                    lw.drop_glues.remove(&target_ty);
+                                    return Err(e);
+                                }
+                            }
+                        }
+                        // Direct fast path: nominal `@drop` already has `(!llvm.ptr) -> ()` ABI and no droppable fields.
+                        if fields.is_empty()
+                            && let Some((ref target_sym, true, Some(_), false)) = own_drop_full
+                        {
+                            lw.drop_glues.insert(target_ty, Some(target_sym.clone()));
+                            return Ok(Some(target_sym.clone()));
+                        }
+                        if own_drop_full.is_none() && fields.is_empty() {
+                            lw.drop_glues.insert(target_ty, None);
+                            return Ok(None);
+                        }
+                        let own_drop = own_drop_full.map(|(s, p, ir, _)| (s, p, ir));
+                        lw.pending_drop_glues.push(DropGluePlan {
+                            name: sym.clone(),
+                            kind: DropGlueKind::Fields { own_drop, fields },
+                        });
+                        Ok(Some(sym))
+                    }
+                    (EntityKind::Enum, Header::Enum(h)) => {
+                        let sym = alloc_sym(lw);
+                        lw.drop_glues.insert(target_ty, Some(sym.clone()));
+                        let mut variants = Vec::new();
+                        for (vi, v) in h.variants.iter().enumerate() {
+                            let mut pfields = Vec::new();
+                            for (fi, &pty_raw) in v.payload.iter().enumerate() {
+                                let pty = crate::types::subst::subst(self.s, pty_raw, entity, &args);
+                                match self.intern_drop_glue(lw, at, pty) {
+                                    Ok(Some(pg)) => {
+                                        let fir = match self.ir(lw, at, pty) {
+                                            Ok(ir) => ir,
+                                            Err(e) => {
+                                                lw.drop_glues.remove(&target_ty);
+                                                return Err(e);
+                                            }
+                                        };
+                                        pfields.push((fi as u32, pty, fir, pg));
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        lw.drop_glues.remove(&target_ty);
+                                        return Err(e);
+                                    }
+                                }
+                            }
+                            if !pfields.is_empty() {
+                                variants.push((vi as u32, pfields));
+                            }
+                        }
+                        if variants.is_empty()
+                            && let Some((ref target_sym, true, Some(_), false)) = own_drop_full
+                        {
+                            lw.drop_glues.insert(target_ty, Some(target_sym.clone()));
+                            return Ok(Some(target_sym.clone()));
+                        }
+                        if own_drop_full.is_none() && variants.is_empty() {
+                            lw.drop_glues.insert(target_ty, None);
+                            return Ok(None);
+                        }
+                        let enum_ir = match self.ir(lw, at, target_ty) {
+                            Ok(ir) => ir,
+                            Err(e) => {
+                                lw.drop_glues.remove(&target_ty);
+                                return Err(e);
+                            }
+                        };
+                        let own_drop = own_drop_full.map(|(s, p, ir, _)| (s, p, ir));
+                        lw.pending_drop_glues.push(DropGluePlan {
+                            name: sym.clone(),
+                            kind: DropGlueKind::Enum { own_drop, enum_ty: target_ty, enum_ir, variants },
+                        });
+                        Ok(Some(sym))
+                    }
+                    _ => {
+                        let Some((target_sym, by_ptr, ir_ty, is_c_abi)) = own_drop_full else {
+                            lw.drop_glues.insert(target_ty, None);
+                            return Ok(None);
+                        };
+                        if by_ptr && ir_ty.is_some() && !is_c_abi {
+                            lw.drop_glues.insert(target_ty, Some(target_sym.clone()));
+                            return Ok(Some(target_sym));
+                        }
+                        let sym = alloc_sym(lw);
+                        lw.drop_glues.insert(target_ty, Some(sym.clone()));
+                        lw.pending_drop_glues.push(DropGluePlan {
+                            name: sym.clone(),
+                            kind: DropGlueKind::Fields {
+                                own_drop: Some((target_sym, by_ptr, ir_ty)),
+                                fields: Vec::new(),
+                            },
+                        });
+                        Ok(Some(sym))
+                    }
+                }
+            }
+            _ => {
+                lw.drop_glues.insert(target_ty, None);
+                Ok(None)
+            }
+        }
+    }
+
+    /// Interns (or looks up) the type-erased drop closure wrapper (`(%env, %ptr) -> ()`) for `target_ty`,
+    /// returning `Some(symbol)` when `target_ty` needs drop (nominal `@drop` or recursive drop glue).
+    pub(super) fn intern_drop_thunk(
+        &mut self,
+        lw: &mut Lowerer,
+        at: NodeId,
+        target_ty: TypeId,
+    ) -> Result<Option<String>, String> {
+        let target_ty = self.concrete(target_ty);
+        if let Some(sym) = lw.drop_thunks.get(&target_ty) {
+            return Ok(Some(sym.clone()));
+        }
+        let Some(glue_sym) = self.intern_drop_glue(lw, at, target_ty)? else {
+            return Ok(None);
+        };
+        let ptr_ty = Ty::from_ir(self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Ptr));
+        let wrap_sym = lw.intern_fn_env_wrapper(&glue_sym, &[ptr_ty], &[]);
         lw.drop_thunks.insert(target_ty, wrap_sym.clone());
         Ok(Some(wrap_sym))
     }

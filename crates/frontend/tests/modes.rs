@@ -917,3 +917,826 @@ main :: fn() -> i64 {
         "expected unknown `from(...)` target diagnostic:\n{diag_unknown}"
     );
 }
+
+#[test]
+fn explicit_drop_linear_types_end_to_end_and_diagnostics() {
+    // 1. Valid linear type usage: method-level `@drop(.explicit, msg?)`, multiple droppers,
+    //    returning, chaining `tx = tx.step()`, consuming across all branches of `if`/`match`,
+    //    `core.mem.forget`, and wrapping inside an RAII guard with automatic `@drop` (including `if self.tx is .some(tx)`).
+    let ok = r#"
+use core.base
+use core.ops
+use core.option.{ Option }
+use core.mem.{ forget }
+
+Tx :: struct {
+    id: i64,
+}
+
+extend Tx {
+    begin :: fn(id: i64) -> Tx = .{ id = id }
+    step :: fn(move self) -> Tx {
+        v := self
+        v.id = v.id + 1
+        return v
+    }
+    @drop(.explicit, "commit pending changes")
+    commit :: fn(move self) -> i64 = self.id * 10
+    @drop(.explicit, "discard pending changes")
+    rollback :: fn(move self) -> i64 = -self.id
+}
+
+Handle :: struct {
+    fd: i64,
+}
+
+extend Handle {
+    open :: fn(fd: i64) -> Handle = .{ fd = fd }
+    @drop(.explicit, "closes the underlying fd")
+    close :: fn(move self) -> i64 = self.fd + 100
+}
+
+TxGuard :: struct {
+    tx: Tx,
+}
+
+extend TxGuard {
+    @drop
+    drop :: fn(move self) {
+        _ = self.tx.rollback()
+    }
+}
+
+OptTxGuard :: struct {
+    tx: Option(Tx),
+}
+
+extend OptTxGuard {
+    @drop
+    drop :: fn(move self) {
+        if self.tx is .some(tx) {
+            _ = tx.rollback()
+        }
+    }
+}
+
+useBranches :: fn(cond: bool) -> i64 {
+    tx := Tx.begin(3)
+    tx = tx.step()
+    if cond {
+        return tx.commit()
+    } else {
+        return tx.rollback()
+    }
+}
+
+useMatch :: fn(opt: move Option(Tx)) -> i64 {
+    return match opt {
+        .some(t) => t.commit(),
+        .none => 0,
+    }
+}
+
+main :: fn() -> i64 {
+    a := useBranches(true)
+    b := useBranches(false)
+    c := useMatch(.some(Tx.begin(2)))
+    d := useMatch(.none)
+    h := Handle.open(5)
+    e := h.close()
+    tx_f := Tx.begin(9)
+    forget(move tx_f)
+    {
+        g := TxGuard.{ tx = Tx.begin(7) }
+        og := OptTxGuard.{ tx = .some(Tx.begin(8)) }
+        og2 := OptTxGuard.{ tx = .none }
+    }
+    return a + b + c + d + e
+}
+"#;
+    let (val, _ir) = run(ok, &[]);
+    // a = 40, b = -4, c = 20, d = 0, e = 105 => 161
+    assert_eq!(val, Value::Int(161));
+
+    // 2. Aggregated multi-dropper diagnostics (with messages, without messages, and single dropper with extra args)
+    let diag_multi = check_only(r#"
+use core.base
+
+Tx :: struct { id: i64 }
+extend Tx {
+    @drop(.explicit, "commit pending changes")
+    commit :: fn(move self) {}
+    @drop(.explicit, "discard pending changes")
+    rollback :: fn(move self) {}
+}
+
+Gate :: struct { id: i64 }
+extend Gate {
+    @drop(.explicit)
+    open :: fn(move self) {}
+    @drop(.explicit)
+    abort :: fn(move self) {}
+}
+
+RawBuf :: struct { ptr: i64 }
+extend RawBuf {
+    @drop(.explicit, "frees backing buffer")
+    deinit :: fn(move self, inout alloc: i64) {}
+}
+
+bad :: fn() {
+    tx := Tx.{ id = 1 }
+    g := Gate.{ id = 2 }
+    buf := RawBuf.{ ptr = 3 }
+}
+"#);
+    assert!(
+        diag_multi.contains("linear value `tx` of type `Tx` goes out of scope")
+            && diag_multi.contains("`.commit()`")
+            && diag_multi.contains("commit pending changes")
+            && diag_multi.contains("`.rollback()`")
+            && diag_multi.contains("discard pending changes"),
+        "expected aggregated multi-dropper messages:\n{diag_multi}"
+    );
+    assert!(
+        diag_multi.contains("consume `g` with `.open()` or `.abort()`"),
+        "expected concise multi-dropper call list:\n{diag_multi}"
+    );
+    assert!(
+        diag_multi.contains("consume `buf` with `.deinit(inout alloc)` — frees backing buffer"),
+        "expected single dropper signature + message:\n{diag_multi}"
+    );
+
+    // 3. Early return leak, overwrite leak, wildcard discard, unused temp, branch mismatch, match wildcard
+    let diag_cases = check_only(r#"
+use core.base
+use core.option.{ Option }
+Tx :: struct { id: i64 }
+extend Tx {
+    @drop(.explicit, "must consume Tx")
+    done :: fn(move self) {}
+}
+makeTx :: fn() -> Tx = .{ id = 1 }
+
+earlyRet :: fn(c: bool) {
+    tx := makeTx()
+    if c { return }
+    tx.done()
+}
+
+overwrite :: fn() {
+    tx := makeTx()
+    tx = makeTx()
+    tx.done()
+}
+
+discardVar :: fn() {
+    tx := makeTx()
+    _ = tx
+}
+
+unusedTemp :: fn() {
+    makeTx()
+}
+
+branchMismatch :: fn(c: bool) {
+    tx := makeTx()
+    if c {
+        tx.done()
+    }
+}
+
+matchWildcard :: fn(o: move Option(Tx)) {
+    match o {
+        .some(_) => {}
+        .none => {}
+    }
+}
+"#);
+    assert!(diag_cases.contains("is not consumed before returning"), "expected early return leak:\n{diag_cases}");
+    assert!(diag_cases.contains("is overwritten"), "expected overwrite leak:\n{diag_cases}");
+    assert!(diag_cases.contains("cannot be discarded with `_ = ...`"), "expected discard leak:\n{diag_cases}");
+    assert!(diag_cases.contains("is discarded"), "expected unused temp leak:\n{diag_cases}");
+    assert!(diag_cases.contains("is consumed on one branch"), "expected branch mismatch:\n{diag_cases}");
+    assert!(diag_cases.contains("is ignored by `_`"), "expected match wildcard leak:\n{diag_cases}");
+
+    // 4. Transitive linear wrapper (struct, tuple) reports specific linear field (`w.inner`, `t.0`)
+    let diag_trans = check_only(r#"
+use core.base
+Tx :: struct { id: i64 }
+extend Tx {
+    @drop(.explicit, "finish inner Tx")
+    done :: fn(move self) {}
+}
+Wrap :: struct { inner: Tx }
+bad :: fn() {
+    w := Wrap.{ inner = Tx.{ id = 1 } }
+    t := (Tx.{ id = 2 }, 10i64)
+}
+"#);
+    assert!(
+        diag_trans.contains("linear value `w.inner` of type `Tx`")
+            && diag_trans.contains("linear value `t.0` of type `Tx`")
+            && diag_trans.contains("finish inner Tx"),
+        "expected field-specific transitive linear diagnostics:\n{diag_trans}"
+    );
+
+    // 5. Strict declaration validation:
+    //    - `@drop(.explicit)` on struct is rejected
+    //    - `@copy` + `@drop(.explicit)` is rejected
+    //    - `@drop` + `@drop(.explicit)` on same type is rejected
+    //    - duplicate `@drop` is rejected
+    //    - `@drop(.explicit)` on non-`move self` or free fn is rejected
+    //    - `@drop` with extra params or non-unit return is rejected
+    //    - non-`@drop(.explicit)` `move self` helper forgetting to consume `self` is rejected!
+    let diag_decl = check_only(r#"
+use core.base
+
+@drop(.explicit, "nope")
+OnStruct :: struct { x: i64 }
+useOnStruct :: fn(s: OnStruct) {}
+
+@copy
+CopyBad :: struct { x: i64 }
+extend CopyBad {
+    @drop(.explicit)
+    finish :: fn(move self) {}
+}
+
+BothBad :: struct { x: i64 }
+extend BothBad {
+    @drop
+    drop :: fn(move self) {}
+    @drop(.explicit)
+    close :: fn(move self) {}
+}
+
+DupDrop :: struct { x: i64 }
+extend DupDrop {
+    @drop
+    drop1 :: fn(move self) {}
+    @drop
+    drop2 :: fn(move self) {}
+}
+
+BadSig :: struct { x: i64 }
+extend BadSig {
+    @drop(.explicit)
+    notMove :: fn(in self) {}
+}
+
+BadAutoSig :: struct { x: i64 }
+extend BadAutoSig {
+    @drop
+    drop :: fn(move self, extra: i64) -> i64 = extra
+}
+
+@drop(.explicit)
+freeDrop :: fn(x: i64) {}
+
+StrictTx :: struct { id: i64 }
+extend StrictTx {
+    @drop(.explicit)
+    commit :: fn(move self) {}
+    // NOT marked `@drop(.explicit)`: forgetting to consume `self` MUST fail!
+    leakyHelper :: fn(move self) -> i64 {
+        return self.id
+    }
+}
+"#);
+    let norm_decl: String = diag_decl.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        norm_decl.contains("must be placed on a `move self` method inside `extend OnStruct`"),
+        "expected struct-level @drop rejection:\n{diag_decl}"
+    );
+    assert!(
+        norm_decl.contains("`@copy` type `CopyBad` cannot declare `@drop(.explicit)`"),
+        "expected @copy + @drop(.explicit) rejection:\n{diag_decl}"
+    );
+    assert!(
+        norm_decl.contains("type `BothBad` cannot have both `@drop` and `@drop(.explicit)`"),
+        "expected @drop + @drop(.explicit) conflict:\n{diag_decl}"
+    );
+    assert!(
+        norm_decl.contains("type `DupDrop` cannot have multiple automatic `@drop` destructors"),
+        "expected duplicate @drop rejection:\n{diag_decl}"
+    );
+    assert!(
+        norm_decl.contains("must take `move self` as its first parameter"),
+        "expected non-move self rejection:\n{diag_decl}"
+    );
+    assert!(
+        norm_decl.contains("automatic `@drop` destructor cannot take extra parameters"),
+        "expected @drop extra param rejection:\n{diag_decl}"
+    );
+    assert!(
+        norm_decl.contains("can only be placed on a method inside `extend T`"),
+        "expected free fn @drop(.explicit) rejection:\n{diag_decl}"
+    );
+    assert!(
+        norm_decl.contains("linear value `self` of type `StrictTx` is not consumed before returning"),
+        "expected non-dropper `move self` helper leak to be caught:\n{diag_decl}"
+    );
+}
+
+#[test]
+fn nested_linear_fields_and_wrapper_field_consumption() {
+    // 1. Valid: consuming individual linear fields of wrapper structs & tuples, reassigning a moved linear field,
+    //    and consuming nested linear fields inside `@drop(.explicit)` and `@drop` methods.
+    let ok = r#"
+use core.base
+use core.ops
+
+Tx :: struct { id: i64 }
+extend Tx {
+    begin :: fn(id: i64) -> Tx = .{ id = id }
+    @drop(.explicit)
+    commit :: fn(move self) -> i64 = self.id * 10
+}
+
+Pair :: struct {
+    tx: Tx,
+    n: i64,
+}
+
+Outer :: struct {
+    tx: Tx,
+    tag: i64,
+}
+extend Outer {
+    @drop(.explicit)
+    close :: fn(move self) -> i64 {
+        return self.tx.commit() + self.tag
+    }
+}
+
+useWrapper :: fn() -> i64 {
+    p := Pair.{ tx = Tx.begin(3), n = 7 }
+    a := p.tx.commit()
+    // Reassign moved linear field and consume it again:
+    p.tx = Tx.begin(4)
+    b := p.tx.commit()
+    return a + b + p.n
+}
+
+useTuple :: fn() -> i64 {
+    t := (Tx.begin(2), 5i64)
+    v := t.0.commit()
+    return v + t.1
+}
+
+main :: fn() -> i64 {
+    o := Outer.{ tx = Tx.begin(1), tag = 9 }
+    return useWrapper() + useTuple() + o.close()
+}
+"#;
+    let (val, _ir) = run(ok, &[]);
+    // useWrapper = 30 + 40 + 7 = 77; useTuple = 20 + 5 = 25; o.close = 10 + 9 = 19 => 121
+    assert_eq!(val, Value::Int(121));
+
+    // 2. Diagnostics:
+    //    - `@drop(.explicit)` method forgetting to consume a nested linear field `self.tx`
+    //    - automatic `@drop` method forgetting to consume a nested linear field `self.tx`
+    //    - reading moved field `p.tx` after `p.tx.commit()`
+    //    - reading whole `p` after `p.tx.commit()` (partially moved value)
+    let diag = check_only(r#"
+use core.base
+use core.option.{ Option }
+
+Tx :: struct { id: i64 }
+extend Tx {
+    @drop(.explicit, "commit tx")
+    commit :: fn(move self) {}
+}
+
+OuterExplicit :: struct { tx: Tx }
+extend OuterExplicit {
+    @drop(.explicit)
+    close :: fn(move self) {}
+}
+
+OuterAuto :: struct { tx: Option(Tx) }
+extend OuterAuto {
+    @drop
+    drop :: fn(move self) {
+        if self.tx is .some(t) {
+            _ = t.id
+        }
+    }
+}
+
+Pair :: struct { tx: Tx, n: i64 }
+readWhole :: fn(p: in Pair) -> i64 = p.n
+
+badPartial :: fn() {
+    p := Pair.{ tx = Tx.{ id = 1 }, n = 2 }
+    p.tx.commit()
+    _ = p.tx.id
+    _ = readWhole(p)
+}
+"#);
+    assert!(
+        diag.contains("linear value `self.tx` of type `Tx` goes out of scope"),
+        "expected nested linear field leak inside @drop(.explicit):\n{diag}"
+    );
+    assert!(
+        diag.contains("linear value `t` of type `Tx` goes out of scope"),
+        "expected unconsumed `if self.tx is .some(t)` binding inside @drop:\n{diag}"
+    );
+    assert!(
+        diag.contains("use of moved field `p.tx`"),
+        "expected use of moved field diagnostic:\n{diag}"
+    );
+    assert!(
+        diag.contains("use of partially moved value `p`"),
+        "expected use of partially moved value diagnostic:\n{diag}"
+    );
+}
+
+#[test]
+fn defer_control_flow_and_linear_types_diagnostics() {
+    // 1. Valid: linear `@drop(.explicit)` consumed by `defer` on both early return and normal exit,
+    //    `out` param initialized by `defer`, and local `break`/`return` inside loop/closure within `defer`.
+    let ok = r#"
+use core.base
+use core.ops
+
+Tx :: struct { id: i64 }
+
+extend Tx {
+    begin :: fn(id: i64) -> Tx = .{ id = id }
+    @drop(.explicit, "closes tx")
+    close :: fn(move self) {}
+}
+
+work :: fn(t: in Tx) -> i64 = t.id
+
+runTx :: fn(early: bool) -> i64 {
+    tx := Tx.begin(10)
+    defer tx.close()
+    if early {
+        return work(tx)
+    }
+    return work(tx) + 5
+}
+
+initViaDefer :: fn(out r: i64) {
+    defer { r = 30 }
+}
+
+localInsideDefer :: fn() -> i64 {
+    acc := 0i64
+    defer {
+        i := 0i64
+        while i < 5 {
+            i = i + 1
+            if i == 2 { break }
+        }
+        f := fn() -> i64 { return i }
+        acc = f()
+    }
+    return 12
+}
+
+main :: fn() -> i64 {
+    x: i64
+    initViaDefer(out x)
+    return runTx(true) + runTx(false) + x + localInsideDefer()
+}
+"#;
+    let (val, _ir) = run(ok, &[]);
+    // 10 + 15 + 30 + 12 = 67
+    assert_eq!(val, Value::Int(67));
+
+    // 2. Escaping `return`, `break`, `continue` out of `defer` are rejected (E336)
+    let diag_escape = check_only(r#"
+use core.base
+
+badReturn :: fn() -> i64 {
+    defer { return 1 }
+    return 0
+}
+
+badBreak :: fn() {
+    while true {
+        defer { break }
+    }
+}
+
+badContinue :: fn() {
+    while true {
+        defer { continue }
+    }
+}
+"#);
+    assert!(
+        diag_escape.contains("error[E336]: cannot return out of a defer"),
+        "expected E336 for return in defer:\n{diag_escape}"
+    );
+    assert!(
+        diag_escape.contains("error[E336]: cannot break out of a defer"),
+        "expected E336 for break in defer:\n{diag_escape}"
+    );
+    assert!(
+        diag_escape.contains("error[E336]: cannot continue out of a defer"),
+        "expected E336 for continue in defer:\n{diag_escape}"
+    );
+
+    // 3. Compound `defer { ... }` blocks stay STRICT (never silently skip side effects on move),
+    //    duplicate deferred drops for the same variable in one scope are rejected,
+    //    and discarded linear values inside `defer` are rejected!
+    let diag_linear = check_only(r#"
+use core.base
+
+Tx :: struct { id: i64 }
+
+extend Tx {
+    begin :: fn(id: i64) -> Tx = .{ id = id }
+    @drop(.explicit)
+    close :: fn(move self) {}
+    @drop(.explicit)
+    rollback :: fn(move self) {}
+}
+
+movedBeforeCompoundDefer :: fn() {
+    tx := Tx.begin(1)
+    defer { tx.close() }
+    tx.close()
+}
+
+movedBeforeEarlyReturnCompoundDefer :: fn(c: bool) {
+    tx := Tx.begin(2)
+    defer { tx.close() }
+    if c {
+        tx.close()
+        return
+    }
+}
+
+duplicateDeferredDrop :: fn() {
+    tx := Tx.begin(3)
+    defer tx.rollback()
+    defer tx.close()
+}
+
+discardedLinearInDefer :: fn() {
+    defer Tx.begin(4)
+}
+"#);
+    assert_eq!(
+        diag_linear.matches("use of moved value `tx`").count(),
+        2,
+        "expected 2 strict use-after-move diagnostics for compound defer blocks:\n{diag_linear}"
+    );
+    assert!(
+        diag_linear.contains("duplicate deferred drop for `tx` in the same scope"),
+        "expected duplicate deferred drop diagnostic:\n{diag_linear}"
+    );
+    assert!(
+        diag_linear.contains("linear value of type `Tx` is discarded"),
+        "expected discarded linear diagnostic inside defer:\n{diag_linear}"
+    );
+}
+
+#[test]
+fn move_aware_deferred_explicit_drop_end_to_end() {
+    // Verifies auto-disarming `defer x.explicitDrop(...)` at runtime with an event log:
+    // 1. Fallible multi-step init (`initPair` returning `Result(Pair, i64)`):
+    //    - on error after `a` is created: `defer a.deinit(inout log)` RUNS!
+    //    - on success returning `.ok(Pair.{ a, b })`: `defer a.deinit(...)` is SKIPPED (no double drop)!
+    // 2. Transaction fallback (`defer tx.rollback()` + conditional `if doCommit { tx.commit() }`):
+    //    - when `doCommit == true`: only `commit` runs (rollback disarmed via drop flag)
+    //    - when `doCommit == false`: only `rollback` runs at scope exit
+    let src = r#"
+use core.base
+use core.ops
+use core.result.{ Result }
+use core.ptr.{ Ptr }
+
+Log :: struct {
+    items: FixedArray(i64, 16),
+    len: usize,
+}
+extend Log {
+    new :: fn() -> Log = .{
+        items = [0i64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        len = 0usize,
+    }
+    push :: fn(inout self, v: i64) {
+        self.items[self.len] = v
+        self.len = self.len + 1usize
+    }
+}
+
+Buf :: struct {
+    id: i64,
+    log: Ptr(Log),
+}
+extend Buf {
+    alloc :: fn(id: i64, log: Ptr(Log), fail: bool) -> Result(Buf, i64) {
+        if fail {
+            return .err(-id)
+        }
+        return .ok(Buf.{ id = id, log = log })
+    }
+    @drop(.explicit, "frees the buffer")
+    deinit :: fn(move self) {
+        unsafe { self.log.push(100 + self.id) }
+    }
+}
+
+Pair :: struct {
+    a: Buf,
+    b: Buf,
+}
+
+initPair :: fn(log: Ptr(Log), failB: bool) -> Result(Pair, i64) {
+    a := match Buf.alloc(1, log, false) {
+        .ok(v) => v,
+        .err(e) => return .err(e),
+    }
+    defer a.deinit()
+
+    b := match Buf.alloc(2, log, failB) {
+        .ok(v) => v,
+        .err(e) => return .err(e),
+    }
+    return .ok(Pair.{ a = a, b = b })
+}
+
+Tx :: struct {
+    id: i64,
+    log: Ptr(Log),
+}
+extend Tx {
+    begin :: fn(id: i64, log: Ptr(Log)) -> Tx = .{ id = id, log = log }
+    @drop(.explicit, "commit transaction")
+    commit :: fn(move self) {
+        unsafe { self.log.push(200 + self.id) }
+    }
+    @drop(.explicit, "rollback transaction")
+    rollback :: fn(move self) {
+        unsafe { self.log.push(300 + self.id) }
+    }
+}
+
+runTx :: fn(log: Ptr(Log), id: i64, doCommit: bool) {
+    tx := Tx.begin(id, log)
+    defer tx.rollback()
+    if doCommit {
+        tx.commit()
+    }
+    unsafe { log.push(50 + id) }
+}
+
+main :: fn() -> i64 {
+    log := Log.new()
+    lp := Ptr.of(&log)
+
+    // 1a. failB = true -> `a` deinit runs (101)
+    r1 := initPair(lp, true)
+    match r1 {
+        .ok(p) => { p.a.deinit(); p.b.deinit() }
+        .err(e) => { unsafe { lp.push(e) } }
+    }
+
+    // 1b. failB = false -> `defer a.deinit()` skipped on `.ok`, then caller frees `p.a` (101) and `p.b` (102) once!
+    r2 := initPair(lp, false)
+    match r2 {
+        .ok(p) => { p.a.deinit(); p.b.deinit() }
+        .err(e) => { unsafe { lp.push(e) } }
+    }
+
+    // 2a. doCommit = true -> commit (205), body (55), rollback SKIPPED!
+    runTx(lp, 5, true)
+
+    // 2b. doCommit = false -> body (56), rollback (306) at scope exit!
+    runTx(lp, 6, false)
+
+    // Expected log (len == 8): [101, -2, 101, 102, 205, 55, 56, 306]
+    if log.len != 8usize { return 900 }
+    if log.items[0] != 101 { return 1 }
+    if log.items[1] != -2  { return 2 }
+    if log.items[2] != 101 { return 3 }
+    if log.items[3] != 102 { return 4 }
+    if log.items[4] != 205 { return 5 }
+    if log.items[5] != 55  { return 6 }
+    if log.items[6] != 56  { return 7 }
+    if log.items[7] != 306 { return 8 }
+    return 0
+}
+"#;
+    let (val, _ir) = run(src, &[]);
+    assert_eq!(val, Value::Int(0));
+
+    // Also verify using `tx` after conditional move `if c { tx.commit() }` is STILL caught as use-after-move!
+    let diag = check_only(r#"
+use core.base
+Tx :: struct { id: i64 }
+extend Tx {
+    @drop(.explicit) commit :: fn(move self) {}
+    @drop(.explicit) rollback :: fn(move self) {}
+}
+peek :: fn(t: in Tx) -> i64 = t.id
+badUseAfterMaybeMove :: fn(c: bool) -> i64 {
+    tx := Tx.{ id = 1 }
+    defer tx.rollback()
+    if c { tx.commit() }
+    return peek(tx)
+}
+"#);
+    assert!(
+        diag.contains("use of moved value `tx`"),
+        "expected use-after-maybe-move diagnostic:\n{diag}"
+    );
+}
+
+#[test]
+fn monomorphized_generic_linear_checking() {
+    // 1. Valid generic calls with linear types (`id`, `swap`, `Option` match): zero extra bounds needed!
+    let ok = r#"
+use core.base
+use core.ops
+use core.option.{ Option }
+
+Tx :: struct { id: i64 }
+extend Tx {
+    begin :: fn(id: i64) -> Tx = .{ id = id }
+    @drop(.explicit)
+    commit :: fn(move self) -> i64 = self.id * 10
+}
+
+id :: fn($T: type, x: move T) -> T = x
+
+wrapOpt :: fn($T: type, x: move T) -> Option(T) {
+    return .some(x)
+}
+
+main :: fn() -> i64 {
+    t1 := id(Tx, Tx.begin(3))
+    o := wrapOpt(Tx, t1)
+    return match o {
+        .some(t) => t.commit(),
+        .none => 0,
+    }
+}
+"#;
+    let (val, _ir) = run(ok, &[]);
+    assert_eq!(val, Value::Int(30));
+
+    // 2. Invalid generic calls that drop linear `T` (direct, conditional branch, and transitive chain) are caught!
+    let diag = check_only(r#"
+use core.base
+use core.option.{ Option }
+
+Tx :: struct { id: i64 }
+extend Tx {
+    @drop(.explicit, "call `.commit()`")
+    commit :: fn(move self) {}
+}
+
+discard :: fn($T: type, x: move T) {}
+
+takeIf :: fn($T: type, c: bool, x: move T) -> Option(T) {
+    if c { return .some(x) }
+    return .none
+}
+
+forwardToDiscard :: fn($T: type, x: move T) {
+    discard(T, x)
+}
+
+badDirect :: fn() {
+    tx := Tx.{ id = 1 }
+    discard(Tx, tx)
+}
+
+badBranch :: fn(c: bool) {
+    tx := Tx.{ id = 2 }
+    o := takeIf(Tx, c, tx)
+    match o {
+        .some(t) => t.commit(),
+        .none => {},
+    }
+}
+
+badTransitive :: fn() {
+    tx := Tx.{ id = 3 }
+    forwardToDiscard(Tx, tx)
+}
+"#);
+    let norm_gen: String = diag.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        norm_gen.contains("in generic instantiation of `discard`")
+            && norm_gen.contains("linear value `x` of type `Tx`"),
+        "expected direct generic discard diagnostic:\n{diag}"
+    );
+    assert!(
+        norm_gen.contains("in generic instantiation of `takeIf`"),
+        "expected conditional generic drop diagnostic:\n{diag}"
+    );
+    assert!(
+        norm_gen.matches("in generic instantiation of `discard`").count() >= 2,
+        "expected transitive generic drop diagnostic (badDirect + badTransitive):\n{diag}"
+    );
+}

@@ -19,12 +19,137 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::comptime::value::{CtValue, KeyPathStep};
 
-use crate::ids::{EntityId, TypeId};
+use crate::ids::{EntityId, FileId, TypeId};
 use crate::session::Session;
+use crate::syntax::NodeKind as K;
 use crate::types::header::Header;
 use crate::types::ty::{FloatFormat, Type};
 use crate::units::entity::EntityKind;
 use crate::units::{EntityStage, Key, Stages, UnitId};
+
+/// Metadata for one `@drop(.explicit, msg?)` consuming method declared on a nominal type.
+#[derive(Clone, Debug)]
+pub struct ExplicitDropper {
+    pub entity: EntityId,
+    pub name: IdentifierId,
+    pub message: Option<String>,
+}
+
+/// Identifies a single owned linear field of a wrapper struct or tuple.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum LinearFieldKey {
+    Named(IdentifierId),
+    Tuple(u32),
+}
+
+/// Formats a `@drop(.explicit)` method call preview from its AST declaration, e.g. `.commit()` or `.deinit(inout alloc)`.
+pub fn format_dropper_call(s: &Session, dropper: &ExplicitDropper) -> String {
+    let mname = s.stores.identifiers().get(dropper.name);
+    let ent = s.entities.get(dropper.entity);
+    let tree = s.sources.tree(ent.file);
+    let tokens = s.sources.lexed(ent.file);
+    let func = tree.child(ent.node, 3);
+    let mut args = Vec::new();
+    if tree.kind(func) == K::Fn {
+        let plist = tree.child(func, 1);
+        for (idx, p) in tree.nodes(plist).enumerate() {
+            if idx == 0 {
+                // Skip `move self`.
+                continue;
+            }
+            if !matches!(tree.kind(p), K::Param | K::VariadicParam) {
+                continue;
+            }
+            let mode_node = tree.child(p, 1);
+            let name_node = tree.child(p, 2);
+            let mode_txt = if tree.kind(mode_node) != K::None {
+                tree.token(mode_node)
+                    .map(|tok| tokens.get_token_text(tok).into_owned())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let name_txt = tree
+                .token(name_node)
+                .map(|tok| tokens.get_token_text(tok).into_owned())
+                .unwrap_or_else(|| "_".to_owned());
+            if mode_txt.is_empty() {
+                args.push(name_txt);
+            } else {
+                args.push(format!("{mode_txt} {name_txt}"));
+            }
+        }
+    }
+    format!(".{mname}({})", args.join(", "))
+}
+
+/// True if `dropper` is callable from `caller_file` (same file, same package for `@private`, or public).
+pub fn is_dropper_visible(s: &Session, caller_file: FileId, dropper: &ExplicitDropper) -> bool {
+    let ent = s.entities.get(dropper.entity);
+    if ent.file == caller_file {
+        return true;
+    }
+    let same_pkg = s.sources.get(ent.file).package == s.sources.get(caller_file).package;
+    ent.visible_from(same_pkg)
+}
+
+/// Builds the aggregated `help:` line for an unconsumed linear value, combining all `@drop(.explicit)` methods
+/// (and hiding `@private` method names while preserving their custom guidance message).
+pub fn format_explicit_drop_help(
+    s: &Session,
+    caller_file: FileId,
+    target_desc: &str,
+    droppers: &[ExplicitDropper],
+) -> String {
+    let visible: SmallVec<[&ExplicitDropper; 4]> =
+        droppers.iter().filter(|d| is_dropper_visible(s, caller_file, d)).collect();
+    if visible.is_empty() {
+        // Private droppers (e.g. capability tokens discharged internally by another type):
+        // hide private method names and surface any custom messages written on them.
+        let msgs: SmallVec<[&str; 2]> =
+            droppers.iter().filter_map(|d| d.message.as_deref()).collect();
+        if msgs.len() == 1 {
+            return msgs[0].to_owned();
+        }
+        if msgs.len() > 1 {
+            let lines: Vec<String> = msgs.iter().map(|m| format!("  - {m}")).collect();
+            return format!("consume `{target_desc}`:\n{}", lines.join("\n"));
+        }
+        return format!(
+            "consume `{target_desc}` by passing it to a `move` parameter, returning it, or passing it to `core.mem.forget`"
+        );
+    }
+    if visible.len() == 1 {
+        let d = visible[0];
+        let call = format_dropper_call(s, d);
+        return match &d.message {
+            Some(msg) => format!("consume `{target_desc}` with `{call}` — {msg}"),
+            None => format!("consume `{target_desc}` with `{call}`"),
+        };
+    }
+    let any_msg = visible.iter().any(|d| d.message.is_some());
+    if !any_msg {
+        let calls: Vec<String> = visible.iter().map(|d| format!("`{}`", format_dropper_call(s, d))).collect();
+        let joined = if calls.len() == 2 {
+            format!("{} or {}", calls[0], calls[1])
+        } else {
+            let (last, rest) = calls.split_last().expect("len >= 2");
+            format!("{}, or {last}", rest.join(", "))
+        };
+        return format!("consume `{target_desc}` with {joined}");
+    }
+    let lines: Vec<String> = visible
+        .iter()
+        .map(|d| {
+            let call = format_dropper_call(s, d);
+            match &d.message {
+                Some(msg) => format!("  - `{call}` — {msg}"),
+                None => format!("  - `{call}`"),
+            }
+        })
+        .collect();
+    format!("consume `{target_desc}` with one of:\n{}", lines.join("\n"))
+}
 
 /// Where a type's values go in memory.
 #[derive(Debug, Clone)]
@@ -2185,8 +2310,9 @@ impl<'a> Sizer<'a> {
             let has_drop_member = members.iter().any(|&(_, e)| {
                 let ent = self.s.entities.get(e);
                 let tree = self.s.sources.tree(ent.file);
-                tree.attr(self.s.sources.lexed(ent.file), tree.child(ent.node, 0), self.s.common.drop)
-                    .is_some()
+                let attrs = tree.child(ent.node, 0);
+                tree.attr(self.s.sources.lexed(ent.file), attrs, self.s.common.drop).is_some()
+                    && crate::types::header::parse_explicit_drop_attr(self.s, ent.file, attrs).is_none()
             });
             if !has_drop_member {
                 continue;
@@ -2199,6 +2325,203 @@ impl<'a> Sizer<'a> {
             }
         }
         Ok(false)
+    }
+
+    /// Returns all `@drop(.explicit, msg?)` consuming methods declared directly on nominal type `entity`
+    /// (in `entity`'s defining file). Empty if `entity` has no direct `@drop(.explicit)` methods.
+    pub fn entity_explicit_droppers(&self, entity: EntityId) -> Result<SmallVec<[ExplicitDropper; 2]>, SizeStop> {
+        let mut out = SmallVec::new();
+        let file = self.s.entities.get(entity).file;
+        let Some(scope) = self.s.sources.get(file).scope.get() else {
+            return Ok(out);
+        };
+        for (ext, members) in scope.extensions() {
+            let mut ext_matches: SmallVec<[ExplicitDropper; 2]> = SmallVec::new();
+            for &(mname, e) in members {
+                let ent = self.s.entities.get(e);
+                let tree = self.s.sources.tree(ent.file);
+                if let Some(message) =
+                    crate::types::header::parse_explicit_drop_attr(self.s, ent.file, tree.child(ent.node, 0))
+                {
+                    ext_matches.push(ExplicitDropper { entity: e, name: mname, message });
+                }
+            }
+            if ext_matches.is_empty() {
+                continue;
+            }
+            let Header::Extension { target, .. } = self.header_eager(*ext)? else {
+                continue;
+            };
+            if matches!(self.s.types.get(*target), Type::Nominal { entity: te, .. } if *te == entity) {
+                out.extend(ext_matches);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Returns `true` if nominal type `entity` has an automatic `@drop` destructor in its defining file.
+    pub fn entity_has_auto_drop(&self, entity: EntityId) -> Result<bool, SizeStop> {
+        self.entity_has_drop(entity)
+    }
+
+    /// Returns the direct `@drop(.explicit)` methods on `ty` itself (not transitive fields).
+    pub fn direct_explicit_droppers(&self, ty: TypeId) -> Result<SmallVec<[ExplicitDropper; 2]>, SizeStop> {
+        match self.s.types.get(ty) {
+            Type::Nominal { entity, .. } => self.entity_explicit_droppers(*entity),
+            _ => Ok(SmallVec::new()),
+        }
+    }
+
+    /// Returns the owned linear fields of a struct or tuple `ty` (used for field-level linear consumption
+    /// and enforcing linear field consumption inside `@drop` / `@drop(.explicit)` methods).
+    pub fn linear_fields_of(&self, ty: TypeId) -> Result<SmallVec<[(LinearFieldKey, TypeId); 4]>, SizeStop> {
+        let mut out = SmallVec::new();
+        match self.s.types.get(ty).clone() {
+            Type::Tuple { elems, .. } => {
+                for (i, &e) in elems.iter().enumerate() {
+                    if self.explicit_drop_info(e)?.is_some() {
+                        out.push((LinearFieldKey::Tuple(i as u32), e));
+                    }
+                }
+            }
+            Type::Nominal { entity, args } => {
+                let kind = self.s.entities.get(entity).kind;
+                if kind == EntityKind::Struct
+                    && let Header::Record(h) = self.header_eager(entity)?
+                {
+                    let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
+                        Ok(f) => f,
+                        Err(crate::comptime::fold::Stop::Wait(k)) => return Err(SizeStop::Wait(k)),
+                        Err(_) => return Ok(out),
+                    };
+                    let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, &args);
+                    for f in resolved.iter().filter(|f| !f.compile_time) {
+                        if f.mode != crate::types::header::Mode::Default {
+                            continue;
+                        }
+                        let fty = sub(f.ty);
+                        if self.explicit_drop_info(fty)?.is_some() {
+                            out.push((LinearFieldKey::Named(f.name), fty));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(out)
+    }
+
+    /// Returns `Some((linear_ty, droppers))` iff `ty` has `@drop(.explicit)` methods
+    /// or transitively contains a linear type without an enclosing automatic `@drop` RAII guard.
+    pub fn explicit_drop_info(
+        &self,
+        ty: TypeId,
+    ) -> Result<Option<(TypeId, SmallVec<[ExplicitDropper; 2]>)>, SizeStop> {
+        let mut seen = SmallVec::<[EntityId; 8]>::new();
+        self.explicit_drop_info_inner(ty, &mut seen)
+    }
+
+    fn explicit_drop_info_inner(
+        &self,
+        ty: TypeId,
+        seen: &mut SmallVec<[EntityId; 8]>,
+    ) -> Result<Option<(TypeId, SmallVec<[ExplicitDropper; 2]>)>, SizeStop> {
+        match self.s.types.get(ty).clone() {
+            Type::Int { .. }
+            | Type::Index { .. }
+            | Type::Float { .. }
+            | Type::Within { .. }
+            | Type::Mask { .. }
+            | Type::Ptr { .. }
+            | Type::MemRef { .. }
+            | Type::Fn { .. }
+            | Type::Unit
+            | Type::Never
+            | Type::Error
+            | Type::Type => Ok(None),
+            Type::Array { elem, len: CtValue::Int(n) } => {
+                if n <= 0 {
+                    return Ok(None);
+                }
+                self.explicit_drop_info_inner(elem, seen)
+            }
+            Type::Tuple { elems, .. } => {
+                for &e in elems.iter() {
+                    if let Some(info) = self.explicit_drop_info_inner(e, seen)? {
+                        return Ok(Some(info));
+                    }
+                }
+                Ok(None)
+            }
+            Type::Nominal { entity, args } => {
+                if Some(entity) == self.s.well_known.ptr
+                    || Some(entity) == self.s.well_known.slice
+                    || Some(entity) == self.s.well_known.default_string
+                    || Some(entity) == self.s.well_known.key_path
+                    || Some(entity) == self.s.well_known.field_path
+                    || Some(entity) == self.s.well_known.case_path
+                {
+                    return Ok(None);
+                }
+                if seen.contains(&entity) {
+                    return Ok(None);
+                }
+                let droppers = self.entity_explicit_droppers(entity)?;
+                if !droppers.is_empty() {
+                    return Ok(Some((ty, droppers)));
+                }
+                // A wrapper with an automatic `@drop` RAII destructor handles cleanup of its inner linear fields.
+                if self.entity_has_drop(entity)? {
+                    return Ok(None);
+                }
+                seen.push(entity);
+                let kind = self.s.entities.get(entity).kind;
+                let header = self.header_eager(entity)?;
+                let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, &args);
+                let res = match (kind, header) {
+                    (EntityKind::Struct, Header::Record(h)) => {
+                        let resolved = match self.s.resolve_record_fields_cached(self.stages, entity, &args, h) {
+                            Ok(f) => f,
+                            Err(crate::comptime::fold::Stop::Wait(k)) => {
+                                seen.pop();
+                                return Err(SizeStop::Wait(k));
+                            }
+                            Err(_) => {
+                                seen.pop();
+                                return Ok(None);
+                            }
+                        };
+                        let mut found = None;
+                        for f in resolved.iter().filter(|f| !f.compile_time) {
+                            if f.mode != crate::types::header::Mode::Default {
+                                continue;
+                            }
+                            if let Some(info) = self.explicit_drop_info_inner(sub(f.ty), seen)? {
+                                found = Some(info);
+                                break;
+                            }
+                        }
+                        Ok(found)
+                    }
+                    (EntityKind::Enum, Header::Enum(h)) => {
+                        let mut found = None;
+                        'variants: for v in &h.variants {
+                            for &p in &v.payload {
+                                if let Some(info) = self.explicit_drop_info_inner(sub(p), seen)? {
+                                    found = Some(info);
+                                    break 'variants;
+                                }
+                            }
+                        }
+                        Ok(found)
+                    }
+                    _ => Ok(None),
+                };
+                seen.pop();
+                res
+            }
+            _ => Ok(None),
+        }
     }
 
     fn header_eager(&self, e: EntityId) -> Result<&'a Header, SizeStop> {

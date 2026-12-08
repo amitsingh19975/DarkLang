@@ -323,7 +323,8 @@ extend HeapAllocator: Allocator {
         _ = (align, at)
         grown: []u8 = #ir(%b = buf, %n = newSize) {
             %m = memref.realloc %b(%n) {unchecked} : memref<?xi8> to memref<?xi8>
-            scf.yield %m : memref<?xi8>
+            %s = memref.leak %m : memref<?xi8>
+            scf.yield %s : memref<?xi8>
         }
         return (grown, true)
     }

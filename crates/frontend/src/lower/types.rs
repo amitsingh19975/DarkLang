@@ -187,10 +187,21 @@ impl<'a> FnCx<'a> {
         }
         drop(check_ty);
         for node in &self.core.nodes {
-            if let crate::desugar::core::Kind::Call { f, .. } = &node.kind
-                && crate::comptime::target::is_target_binding(self.s, *f)
-            {
-                crate::comptime::target::prewarm_target_binding(self.s, self.stages, *f, &mut lw.need);
+            match &node.kind {
+                crate::desugar::core::Kind::Call { f, .. }
+                    if crate::comptime::target::is_target_binding(self.s, *f) =>
+                {
+                    crate::comptime::target::prewarm_target_binding(self.s, self.stages, *f, &mut lw.need);
+                }
+                crate::desugar::core::Kind::Drop { ty, .. } => {
+                    let cty = self.concrete(*ty);
+                    if let Err(crate::types::layout::SizeStop::Wait(key)) = self.sizer(lw).needs_drop(cty)
+                        && !lw.need.contains(&key)
+                    {
+                        lw.need.push(key);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -255,6 +266,16 @@ impl<'a> FnCx<'a> {
         }
         let Ok(ty) = self.solve(p.ty, i as usize) else { return false };
         param_mode_by_ptr(self.s, self.stages, self.h, self.inst_param_mode(p), ty, self.comptime_vm)
+    }
+
+    pub(super) fn param_is_move(&self, i: u16) -> bool {
+        if self.is_closure {
+            return false;
+        }
+        self.h
+            .params
+            .get(i as usize)
+            .is_some_and(|p| self.inst_param_mode(p) == crate::types::header::Mode::Move)
     }
 
     /// Whether this function returns a borrowed `!llvm.ptr` projection (`-> inout T`, or `-> in T` when `T` passes by pointer).

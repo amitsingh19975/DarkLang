@@ -744,7 +744,7 @@ impl CheckTask {
             keys
         };
         s.check_caches = caches;
-        if !walk.is_done() {
+        if !walk.is_done() || !keys.is_empty() {
             if using_local {
                 self.parked = Some(Box::new(CheckParked { walk, local_side: Some(side) }));
             } else {

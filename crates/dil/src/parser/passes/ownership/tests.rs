@@ -2464,216 +2464,6 @@ fn only_resources_and_buffers_take_a_mode() {
     assert!(passed, "{report}");
 }
 
-/// The program after `insert-drops`, and whether `verify-ownership` then passes.
-fn dropped(src: &str) -> (String, bool) {
-    let mut c = run(src);
-    assert!(!c.has_error, "{}", c.diagnostics);
-    let capture = StringConsumer::new();
-    let consumer: Arc<dyn Consumer> = capture.clone();
-    let codes = dark_lang_diagnostics::code_registry();
-    let mut registry = PassRegistry::new();
-    register_standard(&mut registry);
-    let pipeline = Pipeline::parse("insert-drops, verify-ownership", &registry).unwrap();
-    let mut manager = PassManager::new();
-    manager.set_pipeline(pipeline).keep_going(true);
-    let ok = manager
-        .run(&c.ctx, &mut c.module, &consumer, &codes)
-        .is_ok();
-    let mut text = String::new();
-    crate::parser::ir::dumper::Writer::new(&mut text)
-        .write_module(&c.ctx, &c.module)
-        .expect("prints");
-    (
-        if ok {
-            text
-        } else {
-            format!("{text}\n{}", capture.take())
-        },
-        ok,
-    )
-}
-
-/// The lines of `text` that mention `needle`, in order.
-fn lines_with<'a>(text: &'a str, needle: &str) -> Vec<&'a str> {
-    text.lines()
-        .filter(|l| l.contains(needle))
-        .map(str::trim)
-        .collect()
-}
-
-#[test]
-fn an_owner_is_dropped_after_its_last_use_and_the_last_made_goes_first() {
-    let (text, ok) = dropped(&format!(
-        "{DECLS}func.func @f(%n: index) {{\n %a = memref.alloc(%n) : {BUF}\n %b = memref.alloc(%n) : {BUF}\n \
-         func.call @both(%a, %b) : ({BUF}, {BUF}) -> ()\n %r = func.call @peek(%b) : ({BUF}) -> i32\n func.return\n}}"
-    ));
-    assert!(ok, "{text}");
-    // %a is last used by @both and goes at once; %b after @peek
-    let body = text.split("func.func @f").nth(1).unwrap();
-    let at = |needle: &str| {
-        body.find(needle)
-            .unwrap_or_else(|| panic!("{needle}: {body}"))
-    };
-    assert!(
-        at("call @both") < at("dealloc %a")
-            && at("dealloc %a") < at("call @peek")
-            && at("call @peek") < at("dealloc %b"),
-        "{body}"
-    );
-    // two owners that die at the same op: the one made last first
-    let (text, ok) = dropped(&format!(
-        "{DECLS}func.func @f(%n: index) {{\n %a = memref.alloc(%n) : {BUF}\n %b = memref.alloc(%n) : {BUF}\n \
-         func.call @both(%a, %b) : ({BUF}, {BUF}) -> ()\n func.return\n}}"
-    ));
-    assert!(ok, "{text}");
-    assert_eq!(
-        lines_with(&text, "dealloc"),
-        [
-            "memref.dealloc %b : memref<?xi32>",
-            "memref.dealloc %a : memref<?xi32>"
-        ],
-        "{text}"
-    );
-}
-
-#[test]
-fn a_drop_that_is_written_is_left_alone() {
-    let (text, ok) = dropped(&format!(
-        "{DECLS}func.func @f(%n: index) {{\n %a = memref.alloc(%n) : {BUF}\n memref.dealloc %a : {BUF}\n func.return\n}}"
-    ));
-    assert!(ok, "{text}");
-    assert_eq!(lines_with(&text, "dealloc").len(), 1, "{text}");
-    // moved on, or left on purpose
-    let (text, ok) = dropped(&format!(
-        "{DECLS}func.func @f(%n: index) {{\n %a = memref.alloc(%n) : {BUF}\n func.call @take(%a) : ({BUF}) -> ()\n %b = memref.alloc(%n) : {BUF}\n memref.leak %b : {BUF}\n func.return\n}}"
-    ));
-    assert!(ok, "{text}");
-    assert!(lines_with(&text, "dealloc").is_empty(), "{text}");
-}
-
-#[test]
-fn views_keep_the_owner_alive_and_a_branch_drops_on_the_way_that_needs_it() {
-    let w = "memref<2xi32, strided<[1], offset: ?>>";
-    let (text, ok) = dropped(&format!(
-        "{DECLS}func.func @f(%n: index) -> i32 {{\n %a = memref.alloc(%n) : {BUF}\n %w = memref.subview %a[0][2][1] : {BUF} to {w}\n %z = arith.constant 0 : index\n \
-         %v = memref.load %w[%z] : {w}\n func.return %v : i32\n}}"
-    ));
-    assert!(ok, "{text}");
-    let body = text.split("func.func @f").nth(1).unwrap();
-    assert!(
-        body.find("memref.load").unwrap() < body.find("dealloc %a").unwrap(),
-        "{body}"
-    );
-    // used on one way only: the other drops on its own edge
-    let (text, ok) = dropped(&format!(
-        "{DECLS}func.func @f(%n: index, %c: i1) -> i32 {{\n %a = memref.alloc(%n) : {BUF}\n cf.cond_br %c, ^use, ^skip\n^use:\n %x = func.call @peek(%a) : ({BUF}) -> i32\n \
-         func.return %x : i32\n^skip:\n %k = arith.constant 0 : i32\n func.return %k : i32\n}}"
-    ));
-    assert!(ok, "{text}");
-    assert_eq!(lines_with(&text, "dealloc").len(), 2, "{text}");
-    // one way gives it away and the other keeps it
-    let (text, ok) = dropped(&format!(
-        "{DECLS}func.func @f(%n: index, %c: i1) {{\n %a = memref.alloc(%n) : {BUF}\n cf.cond_br %c, ^give, ^keep\n^give:\n func.call @take(%a) : ({BUF}) -> ()\n cf.br ^done\n\
-         ^keep:\n func.call @fill(%a) : ({BUF}) -> ()\n cf.br ^done\n^done:\n func.return\n}}"
-    ));
-    assert!(ok, "{text}");
-    assert_eq!(lines_with(&text, "dealloc").len(), 1, "{text}");
-}
-
-#[test]
-fn owners_made_in_a_loop_are_dropped_in_it() {
-    let (text, ok) = dropped(&format!(
-        "{DECLS}func.func @f(%n: index) {{\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n %o = memref.alloc(%n) : {BUF}\n \
-         scf.for %i = %c0 to %n step %c1 {{\n %t = memref.alloc(%n) : {BUF}\n func.call @fill(%t) : ({BUF}) -> ()\n %x = func.call @peek(%o) : ({BUF}) -> i32\n }}\n func.return\n}}"
-    ));
-    assert!(ok, "{text}");
-    let body = text.split("func.func @f").nth(1).unwrap();
-    let (inner, outer) = (
-        body.find("dealloc %t").unwrap(),
-        body.find("dealloc %o").unwrap(),
-    );
-    assert!(
-        inner < body.find("func.return").unwrap() && inner < outer,
-        "{body}"
-    );
-}
-
-#[test]
-fn a_resource_is_dropped_by_its_drop_function_and_a_struct_is_left_to_the_front_end() {
-    let (text, ok) = dropped(&format!(
-        "{RES_WITH_DROP}func.func @f() -> i32 {{\n %f = func.call @open() : () -> !res.fd\n %r = func.call @read(%f) : (!res.fd) -> i32\n func.return %r : i32\n}}"
-    ));
-    assert!(ok, "{text}");
-    assert_eq!(lines_with(&text, "call @close").len(), 1, "{text}");
-    // the front end knows what a struct's destructor does
-    let st = "struct<a: memref<?xi32>>";
-    let (text, ok) = dropped(&format!(
-        "{DECLS}func.func @f(%n: index) {{\n %a = memref.alloc(%n) : {BUF}\n %s = struct.make %a : {st}\n func.return\n}}"
-    ));
-    assert!(!ok && text.contains("E169"), "{text}");
-    // a type with no drop function is not dropped either
-    let (text, ok) = dropped(&format!(
-        "{RES}func.func @f() {{\n %f = func.call @open() : () -> !res.fd\n func.return\n}}"
-    ));
-    assert!(!ok && text.contains("E169"), "{text}");
-}
-
-#[test]
-fn a_drop_function_takes_one_owned_value_and_there_is_one_for_a_type() {
-    let (report, passed) = check(
-        "func.func private @c(!res.fd {borrow}) attributes {drop}",
-        "verify-ownership",
-    );
-    assert!(!passed && report.contains("E171"), "{report}");
-    let (report, passed) = check(
-        "func.func private @a(!res.fd {own}) attributes {drop}\nfunc.func private @b(!res.fd {own}) attributes {drop}",
-        "verify-ownership",
-    );
-    assert!(!passed && report.contains("E171"), "{report}");
-}
-
-const RES_WITH_DROP: &str = "func.func private @open() -> !res.fd attributes {res_attrs = [{own}]}\n\
-    func.func private @close(!res.fd {own}) attributes {drop}\n\
-    func.func private @read(!res.fd {borrow}) -> i32\n";
-
-#[test]
-fn a_type_marked_manual_is_dropped_by_the_front_end() {
-    // a memref type the front end drops itself: nothing is inserted, and a missing drop is E169
-    let manual =
-        format!("func.func private @release({BUF} {{own}}) attributes {{drop = \"manual\"}}\n");
-    let leaky = format!(
-        "{manual}func.func @f(%n: index) {{\n %a = memref.alloc(%n) : {BUF}\n func.return\n}}"
-    );
-    let (text, ok) = dropped(&leaky);
-    assert!(
-        !ok && text.contains("E169")
-            && lines_with(text.split("error[").next().unwrap(), "dealloc").is_empty(),
-        "{text}"
-    );
-    // written, it passes
-    let (text, ok) = dropped(&format!(
-        "{manual}func.func @f(%n: index) {{\n %a = memref.alloc(%n) : {BUF}\n func.call @release(%a) : ({BUF}) -> ()\n func.return\n}}"
-    ));
-    assert!(ok, "{text}");
-    // another memref type is still dropped for it
-    let (text, ok) = dropped(&format!(
-        "{manual}func.func @f(%n: index) {{\n %a = memref.alloc(%n) : memref<?xf32>\n func.return\n}}"
-    ));
-    assert!(ok && lines_with(&text, "dealloc").len() == 1, "{text}");
-    // a resource marked manual is not dropped either, though it has a function that could
-    let (text, ok) = dropped(&format!(
-        "func.func private @open() -> !res.fd attributes {{res_attrs = [{{own}}]}}\nfunc.func private @close(!res.fd {{own}}) attributes {{drop = \"manual\"}}\n\
-         func.func @f() {{\n %f = func.call @open() : () -> !res.fd\n func.return\n}}"
-    ));
-    assert!(!ok && text.contains("E169"), "{text}");
-    // any other value is a mistake
-    let (report, passed) = check(
-        "func.func private @c(!res.fd {own}) attributes {drop = \"sometimes\"}",
-        "verify-ownership",
-    );
-    assert!(!passed && report.contains("E171"), "{report}");
-}
-
 #[test]
 fn a_reshaped_or_transposed_view_borrows_the_buffer_like_a_window() {
     let body = |use_view: &str, free: &str| {
@@ -2735,12 +2525,6 @@ fn an_atomic_update_writes_and_realloc_moves_the_buffer() {
     assert!(!ok && report.contains("E163"), "{report}");
     let (report, ok) = check(&grow(""), "verify-ownership");
     assert!(!ok && report.contains("E169"), "{report}");
-    // dropped for you
-    let (text, ok) = dropped(&grow(""));
-    assert!(
-        ok && lines_with(&text, "memref.dealloc %b").len() == 1,
-        "{text}"
-    );
 }
 
 #[test]
@@ -2778,19 +2562,6 @@ fn a_chosen_region_moves_what_every_choice_moves() {
     // one way keeps it: nothing frees it on that way
     let (report, ok) = check(&switch(&take, &fill), "verify-ownership");
     assert!(!ok && report.contains("E169"), "{report}");
-    // `insert-drops` goes into the ways of the op: the one that keeps it frees it after its last use there
-    let (text, ok) = dropped(&switch(&take, &fill));
-    assert!(ok, "{text}");
-    assert_eq!(lines_with(&text, "memref.dealloc %a").len(), 1, "{text}");
-    let body = text.split("default {").nth(1).unwrap();
-    assert!(
-        body.find("call @fill").unwrap() < body.find("dealloc %a").unwrap(),
-        "{text}"
-    );
-    // a way that does not touch it drops it where the way begins
-    let (text, ok) = dropped(&switch(&take, ""));
-    assert!(ok, "{text}");
-    assert_eq!(lines_with(&text, "memref.dealloc %a").len(), 1, "{text}");
     let (report, ok) = check(
         &switch(&take, &format!("{fill}\n memref.dealloc %a : {BUF}")),
         "verify-ownership",
@@ -2911,12 +2682,12 @@ fn naming_the_parameters_of_a_declaration_points_at_the_name() {
     assert!(at > start, "{}", c.diagnostics);
 }
 
-/// A buffer lent to a function whose result is a buffer of its own is dropped after the call: the result is not a view of what was lent, so the owner does not have to
-/// live as long as it (it was a leak, E169, at the return of the result).
+/// A buffer lent to a function whose result is a buffer of its own can be freed right after the call:
+/// the result is not a view of what was lent, so freeing the lent buffer before returning the result is valid.
 #[test]
-fn a_buffer_lent_to_a_function_with_an_owned_result_is_dropped_after_the_call() {
+fn a_buffer_lent_to_a_function_with_an_owned_result_can_be_freed_after_the_call() {
     let source = "func.func @copy(%x: memref<4xi64> {borrow}) -> memref<4xi64> attributes {res_attrs = [{own}]} {\n %r = memref.alloc() : memref<4xi64>\n memref.copy %x, %r : memref<4xi64> to memref<4xi64>\n func.return %r : memref<4xi64>\n}\n\
-        func.func @make() -> memref<4xi64> attributes {res_attrs = [{own}]} {\n %m = memref.alloc() : memref<4xi64>\n %r = func.call @copy(%m) : (memref<4xi64>) -> memref<4xi64>\n func.return %r : memref<4xi64>\n}";
+        func.func @make() -> memref<4xi64> attributes {res_attrs = [{own}]} {\n %m = memref.alloc() : memref<4xi64>\n %r = func.call @copy(%m) : (memref<4xi64>) -> memref<4xi64>\n memref.dealloc %m : memref<4xi64>\n func.return %r : memref<4xi64>\n}";
     let (report, ok) = check(source, "ownership");
     assert!(ok && !report.contains("E169"), "{report}");
 }
@@ -3257,34 +3028,6 @@ fn strip_omits_writeonly_when_out_param_is_read_after_write() {
     assert!(
         t2.contains("%o: memref<4xf32> {noalias, writeonly, nocapture}"),
         "{t2}"
-    );
-}
-
-#[test]
-fn insert_drops_does_not_dealloc_container_holding_owned_slot() {
-    let src = "func.func @full_slot() {\n \
-         %arr = memref.alloc() : memref<memref<4xi32>>\n \
-         %inner = memref.alloc() : memref<4xi32>\n \
-         memref.store %inner, %arr[] : memref<memref<4xi32>>\n \
-         func.return\n}";
-    let mut c = run(src);
-    assert!(!c.has_error, "{}", c.diagnostics);
-    let capture = StringConsumer::new();
-    let consumer: Arc<dyn Consumer> = capture.clone();
-    let codes = dark_lang_diagnostics::code_registry();
-    let mut registry = PassRegistry::new();
-    register_standard(&mut registry);
-    let pipeline = Pipeline::parse("insert-drops", &registry).expect("pipeline");
-    let mut manager = PassManager::new();
-    manager.set_pipeline(pipeline).keep_going(true);
-    let _ = manager.run(&c.ctx, &mut c.module, &consumer, &codes);
-    let mut text = String::new();
-    crate::parser::ir::dumper::Writer::new(&mut text)
-        .write_module(&c.ctx, &c.module)
-        .expect("prints");
-    assert!(
-        !text.contains("memref.dealloc"),
-        "must not auto-dealloc a container whose slot still owns a buffer:\n{text}"
     );
 }
 

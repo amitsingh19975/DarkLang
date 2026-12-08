@@ -1,0 +1,1666 @@
+//! Single-place last-use `@drop` insertion pass over desugared [`Body`] IR.
+//!
+//! All automatic `@drop` (`Kind::Drop`) placement for Dark values happens here (once per function
+//! and closure body, after `defer` expansion and `Kind::MarkMoved` emission):
+//!
+//! - **Last-use destruction**: every owned local and `move` parameter is dropped immediately after
+//!   its last use (and the last use of any borrow/view/pointer/closure derived from it), rather than
+//!   waiting until lexical scope exit.
+//! - **Seamless `defer` interleaving**: because `defer` statements are expanded at every scope exit
+//!   before this pass runs, any variable referenced by a `defer` stays live until that `defer` runs
+//!   and is dropped immediately after it (interleaving `defer` and `@drop` in strict LIFO order
+//!   across nested scopes and early exits), while variables *not* referenced by any `defer` drop
+//!   eagerly at their last use before `defer` runs.
+//! - **Branch-precise drops**: on `Kind::If`, if a value is live on one arm and not the other, it is
+//!   dropped at the entry of the arm that does not use it (synthesizing an `else` block when needed).
+//! - **Loop safety**: outer values used inside a loop stay live across every iteration and drop right
+//!   after the loop finishes; values declared inside a loop body drop at their last use per iteration
+//!   (and before `break`/`continue` when still live).
+//! - **Tie-breaking**: multiple values dying at the same point drop in reverse creation order (LIFO).
+
+use dark_lang_adt::map::FastMap;
+use smallvec::SmallVec;
+
+use super::core::{
+    Arg, AssertLabel, Body, CoreId, CoreRange, DropTarget, DynSource, Kind, LocalId, LoopId, Node, Place, Root,
+};
+use crate::ids::TypeId;
+use crate::session::Session;
+use crate::syntax::NodeId;
+use crate::types::ty::Type;
+
+/// Compact bitset over a function's owned droppable targets (inline `u64` for `<= 64` targets).
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct TargetSet {
+    words: SmallVec<[u64; 1]>,
+}
+
+impl TargetSet {
+    #[inline]
+    fn empty(count: usize) -> Self {
+        let nwords = count.div_ceil(64).max(1);
+        let mut words = SmallVec::with_capacity(nwords);
+        words.resize(nwords, 0);
+        Self { words }
+    }
+
+    #[inline]
+    fn insert(&mut self, idx: usize) -> bool {
+        let w = idx / 64;
+        let bit = 1u64 << (idx % 64);
+        let prev = self.words[w];
+        self.words[w] = prev | bit;
+        (prev & bit) == 0
+    }
+
+    #[inline]
+    fn remove(&mut self, idx: usize) {
+        let w = idx / 64;
+        let bit = 1u64 << (idx % 64);
+        self.words[w] &= !bit;
+    }
+
+    #[inline]
+    fn contains(&self, idx: usize) -> bool {
+        let w = idx / 64;
+        (self.words[w] & (1u64 << (idx % 64))) != 0
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.words.iter().all(|&w| w == 0)
+    }
+
+    #[inline]
+    fn union_with(&mut self, other: &TargetSet) -> bool {
+        let mut changed = false;
+        for (a, &b) in self.words.iter_mut().zip(other.words.iter()) {
+            let next = *a | b;
+            if next != *a {
+                *a = next;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    #[inline]
+    fn diff_with(&mut self, other: &TargetSet) {
+        for (a, &b) in self.words.iter_mut().zip(other.words.iter()) {
+            *a &= !b;
+        }
+    }
+
+    #[inline]
+    fn intersect_with(&mut self, other: &TargetSet) {
+        for (a, &b) in self.words.iter_mut().zip(other.words.iter()) {
+            *a &= b;
+        }
+    }
+
+    #[inline]
+    fn diff(&self, other: &TargetSet) -> TargetSet {
+        let mut out = self.clone();
+        out.diff_with(other);
+        out
+    }
+
+    #[inline]
+    fn union(&self, other: &TargetSet) -> TargetSet {
+        let mut out = self.clone();
+        out.union_with(other);
+        out
+    }
+
+    /// Iterates set target indices in descending (LIFO / reverse-creation) order.
+    fn iter_rev(&self) -> SmallVec<[usize; 4]> {
+        let mut out = SmallVec::new();
+        for (wi, &word) in self.words.iter().enumerate().rev() {
+            let mut w = word;
+            while w != 0 {
+                let bit = 63 - w.leading_zeros() as usize;
+                out.push(wi * 64 + bit);
+                w &= !(1u64 << bit);
+            }
+        }
+        out
+    }
+}
+
+/// Inserts all `Kind::Drop` nodes into `body` in one unified last-use pass.
+pub(super) fn insert_last_use_drops(
+    s: &Session,
+    body: &mut Body,
+    owned_targets: &[(DropTarget, TypeId)],
+) {
+    if owned_targets.is_empty() {
+        return;
+    }
+
+    let n = owned_targets.len();
+    let mut local_to_idx: FastMap<LocalId, usize> = FastMap::default();
+    let mut param_to_idx: FastMap<u16, usize> = FastMap::default();
+    for (idx, &(target, _)) in owned_targets.iter().enumerate() {
+        match target {
+            DropTarget::Local(l) => {
+                local_to_idx.entry(l).or_insert(idx);
+            }
+            DropTarget::Param(p) => {
+                param_to_idx.entry(p).or_insert(idx);
+            }
+        }
+    }
+
+    let num_locals = body.locals.len();
+    let mut pass = DropPass {
+        s,
+        body,
+        targets: owned_targets,
+        n,
+        local_to_idx,
+        param_to_idx,
+        local_deps: vec![TargetSet::empty(n); num_locals],
+        pinned: TargetSet::empty(n),
+        exits: FastMap::default(),
+    };
+
+    pass.build_deps();
+
+    let root = pass.body.root;
+    let empty = TargetSet::empty(n);
+    let (mut new_root, live_entry, unreach) = pass.process_node(root, &empty, false);
+
+    // Any owned `move` parameter never used anywhere in the body drops immediately at function entry
+    // in reverse parameter order (LIFO).
+    if !unreach {
+        let mut unused_params = TargetSet::empty(n);
+        for (idx, &(target, _)) in owned_targets.iter().enumerate() {
+            if matches!(target, DropTarget::Param(_)) && !live_entry.contains(idx) {
+                unused_params.insert(idx);
+            }
+        }
+        if !unused_params.is_empty() {
+            let at = pass.body.node(new_root).at;
+            new_root = pass.prepend_drops(new_root, &unused_params, at);
+        }
+    }
+
+    pass.body.root = new_root;
+}
+
+struct DropPass<'a> {
+    s: &'a Session,
+    body: &'a mut Body,
+    targets: &'a [(DropTarget, TypeId)],
+    n: usize,
+    local_to_idx: FastMap<LocalId, usize>,
+    param_to_idx: FastMap<u16, usize>,
+    /// For each `LocalId`, the set of owned targets it may hold a borrow/view/pointer/closure to.
+    local_deps: Vec<TargetSet>,
+    /// Owned targets whose raw address/derived pointer escapes into opaque memory (`#ir`, deref store,
+    /// `KeyPathSet`, or outer param): kept live until the end of their declaring block.
+    pinned: TargetSet,
+    /// Active `LoopId` -> `(break_live_after, continue_live_after)`.
+    exits: FastMap<LoopId, (TargetSet, TargetSet)>,
+}
+
+impl<'a> DropPass<'a> {
+    #[inline]
+    fn unit(&self) -> TypeId {
+        self.s.types.unit()
+    }
+
+    #[inline]
+    fn push_node(&mut self, kind: Kind, ty: TypeId, at: NodeId) -> CoreId {
+        self.body.nodes.push(Node { kind, ty, at });
+        CoreId(self.body.nodes.len() as u32 - 1)
+    }
+
+    #[inline]
+    fn push_items(&mut self, slice: &[CoreId]) -> CoreRange {
+        if slice.is_empty() {
+            return CoreRange::EMPTY;
+        }
+        let start = self.body.items.len() as u32;
+        self.body.items.extend_from_slice(slice);
+        CoreRange { start, len: slice.len() as u32 }
+    }
+
+    #[inline]
+    fn hidden_temp(&mut self, at: NodeId, ty: TypeId) -> LocalId {
+        let id = LocalId(self.body.locals.len() as u32);
+        self.body.locals.push(super::core::Local { ty, assigned: false, at });
+        self.local_deps.push(TargetSet::empty(self.n));
+        id
+    }
+
+    #[inline]
+    fn target_idx(&self, t: DropTarget) -> Option<usize> {
+        match t {
+            DropTarget::Local(l) => self.local_to_idx.get(&l).copied(),
+            DropTarget::Param(p) => self.param_to_idx.get(&p).copied(),
+        }
+    }
+
+    /// True if a value of type `ty` could possibly carry a pointer, slice, view, closure, or
+    /// borrow (directly or inside a struct/tuple/array/enum). Plain copy scalars return `false`.
+    fn is_borrow_carrying_ty(&self, ty: TypeId) -> bool {
+        if Some(ty) == self.default_bool_ty() {
+            return false;
+        }
+        !matches!(
+            self.s.types.get(ty),
+            Type::Int { .. }
+                | Type::Index { .. }
+                | Type::Float { .. }
+                | Type::Within { .. }
+                | Type::Mask { .. }
+                | Type::Unit
+                | Type::Never
+                | Type::Error
+                | Type::Type
+                | Type::Deferred
+        )
+    }
+
+    fn default_bool_ty(&self) -> Option<TypeId> {
+        let e = self.s.well_known.default_bool?;
+        match self.s.entities.header(e) {
+            Some(crate::types::header::Header::Constant(crate::comptime::value::CtValue::Type(t))) => Some(*t),
+            _ => None,
+        }
+    }
+
+    /// Adds direct target + transitive dependency bits for `local` into `out`.
+    #[inline]
+    fn add_local_uses(&self, l: LocalId, out: &mut TargetSet) {
+        if let Some(&idx) = self.local_to_idx.get(&l) {
+            out.insert(idx);
+        }
+        if let Some(deps) = self.local_deps.get(l.0 as usize) {
+            out.union_with(deps);
+        }
+    }
+
+    #[inline]
+    fn add_param_uses(&self, p: u16, out: &mut TargetSet) {
+        if let Some(&idx) = self.param_to_idx.get(&p) {
+            out.insert(idx);
+        }
+    }
+
+    #[inline]
+    fn add_target_uses(&self, t: DropTarget, out: &mut TargetSet) {
+        match t {
+            DropTarget::Local(l) => self.add_local_uses(l, out),
+            DropTarget::Param(p) => self.add_param_uses(p, out),
+        }
+    }
+
+    /// Collects owned targets whose borrow/pointer/view/closure can flow out of expression `id`.
+    fn expr_borrow_sources(&self, id: CoreId, out: &mut TargetSet) {
+        let node = self.body.node(id);
+        let ty = node.ty;
+        match &node.kind {
+            Kind::Local(l) => {
+                if self.is_borrow_carrying_ty(ty) {
+                    self.add_local_uses(*l, out);
+                }
+            }
+            Kind::Param(p) => {
+                if self.is_borrow_carrying_ty(ty) {
+                    self.add_param_uses(*p, out);
+                }
+            }
+            Kind::AddrOf(inner) => {
+                self.collect_any_target_refs(*inner, out);
+            }
+            Kind::SliceFromArray { array: Some(a), .. } => {
+                self.collect_any_target_refs(*a, out);
+            }
+            Kind::MakeClosure { captures, .. } => {
+                for a in self.body.args(*captures) {
+                    match a {
+                        Arg::Value(v) => self.collect_any_target_refs(*v, out),
+                        Arg::Place(p) => self.place_target_refs(*p, out),
+                        _ => {}
+                    }
+                }
+            }
+            Kind::MakeDyn { source, owned: false, .. } => match source {
+                DynSource::Place(p) => self.place_target_refs(*p, out),
+                DynSource::Value(v) => self.collect_any_target_refs(*v, out),
+            },
+            Kind::MakeDyn { source, owned: true, .. } => match source {
+                DynSource::Place(p) => self.place_target_refs(*p, out),
+                DynSource::Value(v) => self.expr_borrow_sources(*v, out),
+            },
+            Kind::Call { args, .. } | Kind::IndirectCall { args, .. } => {
+                if self.is_borrow_carrying_ty(ty) {
+                    for a in self.body.args(*args) {
+                        match a {
+                            Arg::Place(p) => self.place_target_refs(*p, out),
+                            Arg::Value(v) => {
+                                if self.is_borrow_carrying_ty(self.body.node(*v).ty) {
+                                    self.expr_borrow_sources(*v, out);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Kind::DynCall { receiver, args, .. } => {
+                if self.is_borrow_carrying_ty(ty) {
+                    self.expr_borrow_sources(*receiver, out);
+                    for a in self.body.args(*args) {
+                        match a {
+                            Arg::Place(p) => self.place_target_refs(*p, out),
+                            Arg::Value(v) => {
+                                if self.is_borrow_carrying_ty(self.body.node(*v).ty) {
+                                    self.expr_borrow_sources(*v, out);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Kind::Struct(items)
+            | Kind::Tuple(items)
+            | Kind::Array(items)
+            | Kind::Variant { payload: items, .. } => {
+                for &it in self.body.items(*items) {
+                    self.expr_borrow_sources(it, out);
+                }
+            }
+            Kind::Union { value, .. }
+            | Kind::Field { base: value, .. }
+            | Kind::Element { base: value, .. }
+            | Kind::ArrayElem { base: value, .. }
+            | Kind::Payload { value, .. }
+            | Kind::Deref(value)
+            | Kind::DynField { receiver: value, .. } => {
+                if self.is_borrow_carrying_ty(ty) {
+                    self.expr_borrow_sources(*value, out);
+                }
+            }
+            Kind::ArrayIndex { base, .. } | Kind::KeyPathGet { base, .. } => {
+                if self.is_borrow_carrying_ty(ty) {
+                    self.expr_borrow_sources(*base, out);
+                }
+            }
+            Kind::Block { value: Some(v), .. } => self.expr_borrow_sources(*v, out),
+            Kind::If { then, otherwise, .. } => {
+                if self.is_borrow_carrying_ty(ty) {
+                    self.expr_borrow_sources(*then, out);
+                    if let Some(els) = otherwise {
+                        self.expr_borrow_sources(*els, out);
+                    }
+                }
+            }
+            Kind::Scope { body, .. } => {
+                if self.is_borrow_carrying_ty(ty) {
+                    self.collect_any_target_refs(*body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn place_target_refs(&self, p: Place, out: &mut TargetSet) {
+        match p.root {
+            Root::Local(l) => self.add_local_uses(l, out),
+            Root::Param(idx) => self.add_param_uses(idx, out),
+            Root::Expr(e) => self.collect_any_target_refs(e, out),
+        }
+    }
+
+    fn collect_any_target_refs(&self, id: CoreId, out: &mut TargetSet) {
+        let mut dummy_moves = TargetSet::empty(self.n);
+        self.collect_uses_and_moves(id, out, &mut dummy_moves);
+    }
+
+    /// Fixed-point propagation of borrow/pointer/view/closure dependencies across locals.
+    fn build_deps(&mut self) {
+        let num_nodes = self.body.nodes.len();
+        for _ in 0..8 {
+            let mut changed = false;
+            for i in 0..num_nodes {
+                let id = CoreId(i as u32);
+                match self.body.nodes[i].kind.clone() {
+                    Kind::Let { local, value } => {
+                        if self.is_borrow_carrying_ty(self.body.local(local).ty) {
+                            let mut srcs = TargetSet::empty(self.n);
+                            self.expr_borrow_sources(value, &mut srcs);
+                            if let Some(&self_idx) = self.local_to_idx.get(&local) {
+                                srcs.remove(self_idx);
+                            }
+                            if self.local_deps[local.0 as usize].union_with(&srcs) {
+                                changed = true;
+                            }
+                        }
+                    }
+                    Kind::Assign { place, value } => {
+                        let mut srcs = TargetSet::empty(self.n);
+                        self.expr_borrow_sources(value, &mut srcs);
+                        if !srcs.is_empty() {
+                            match place.root {
+                                Root::Local(l) => {
+                                    if self.is_borrow_carrying_ty(self.body.local(l).ty) {
+                                        if let Some(&self_idx) = self.local_to_idx.get(&l) {
+                                            srcs.remove(self_idx);
+                                        }
+                                        if self.local_deps[l.0 as usize].union_with(&srcs) {
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                                Root::Param(_) | Root::Expr(_) => {
+                                    if self.pinned.union_with(&srcs) {
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Kind::KeyPathSet { value, .. } => {
+                        let mut srcs = TargetSet::empty(self.n);
+                        self.expr_borrow_sources(value, &mut srcs);
+                        if self.pinned.union_with(&srcs) {
+                            changed = true;
+                        }
+                    }
+                    Kind::Ir { values, .. } => {
+                        let mut srcs = TargetSet::empty(self.n);
+                        for (_, v) in values.iter() {
+                            self.expr_borrow_sources(*v, &mut srcs);
+                        }
+                        if self.pinned.union_with(&srcs) {
+                            changed = true;
+                        }
+                    }
+                    Kind::Call { args, .. } | Kind::IndirectCall { args, .. } => {
+                        let args_copy: SmallVec<[Arg; 6]> = self.body.args(args).iter().copied().collect();
+                        let mut all_srcs = TargetSet::empty(self.n);
+                        let mut has_place_dst = false;
+                        for &a in &args_copy {
+                            match a {
+                                Arg::Place(p) => {
+                                    has_place_dst = true;
+                                    self.place_target_refs(p, &mut all_srcs);
+                                }
+                                Arg::Value(v) => {
+                                    if self.is_borrow_carrying_ty(self.body.node(v).ty) {
+                                        self.expr_borrow_sources(v, &mut all_srcs);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if has_place_dst && !all_srcs.is_empty() {
+                            for &a in &args_copy {
+                                if let Arg::Place(p) = a {
+                                    match p.root {
+                                        Root::Local(l) => {
+                                            if self.is_borrow_carrying_ty(self.body.local(l).ty) {
+                                                let mut filtered = all_srcs.clone();
+                                                if let Some(&self_idx) = self.local_to_idx.get(&l) {
+                                                    filtered.remove(self_idx);
+                                                }
+                                                if self.local_deps[l.0 as usize].union_with(&filtered) {
+                                                    changed = true;
+                                                }
+                                            }
+                                        }
+                                        Root::Param(_) | Root::Expr(_) => {
+                                            let mut filtered = all_srcs.clone();
+                                            if let Root::Param(pi) = p.root
+                                                && let Some(&self_idx) = self.param_to_idx.get(&pi)
+                                            {
+                                                filtered.remove(self_idx);
+                                            }
+                                            if self.pinned.union_with(&filtered) {
+                                                changed = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        let _ = id;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// Collects all owned target uses and unconditional `MarkMoved` transfers inside subtree `id`.
+    fn collect_uses_and_moves(&self, id: CoreId, uses: &mut TargetSet, moves: &mut TargetSet) {
+        match &self.body.node(id).kind {
+            Kind::Local(l) => self.add_local_uses(*l, uses),
+            Kind::Param(p) => self.add_param_uses(*p, uses),
+            Kind::MarkMoved(t) => {
+                self.add_target_uses(*t, uses);
+                if let Some(idx) = self.target_idx(*t) {
+                    moves.insert(idx);
+                }
+            }
+            Kind::Drop { target, .. } => {
+                self.add_target_uses(*target, uses);
+            }
+            Kind::IfAlive { target, body } => {
+                self.add_target_uses(*target, uses);
+                let mut bm = TargetSet::empty(self.n);
+                self.collect_uses_and_moves(*body, uses, &mut bm);
+            }
+            Kind::Let { local, value } => {
+                let mut inner_uses = TargetSet::empty(self.n);
+                self.collect_uses_and_moves(*value, &mut inner_uses, moves);
+                if let Some(&idx) = self.local_to_idx.get(local) {
+                    inner_uses.remove(idx);
+                    moves.remove(idx);
+                }
+                uses.union_with(&inner_uses);
+            }
+            Kind::Assign { place, value } => {
+                self.collect_uses_and_moves(*value, uses, moves);
+                self.place_uses(*place, uses, moves);
+                if place.fields.is_empty() {
+                    let t = match place.root {
+                        Root::Local(l) => Some(DropTarget::Local(l)),
+                        Root::Param(p) => Some(DropTarget::Param(p)),
+                        Root::Expr(_) => None,
+                    };
+                    if let Some(t) = t
+                        && let Some(idx) = self.target_idx(t)
+                    {
+                        // Re-assigning arms the drop flag again.
+                        moves.remove(idx);
+                    }
+                }
+            }
+            Kind::Block { stmts, value } => {
+                let mut declared = TargetSet::empty(self.n);
+                for &st in self.body.items(*stmts) {
+                    let mut su = TargetSet::empty(self.n);
+                    self.collect_uses_and_moves(st, &mut su, moves);
+                    su.diff_with(&declared);
+                    uses.union_with(&su);
+                    if let Kind::Let { local, .. } = self.body.node(st).kind
+                        && let Some(&idx) = self.local_to_idx.get(&local)
+                    {
+                        declared.insert(idx);
+                        moves.remove(idx);
+                    }
+                }
+                if let Some(v) = value {
+                    let mut vu = TargetSet::empty(self.n);
+                    self.collect_uses_and_moves(*v, &mut vu, moves);
+                    vu.diff_with(&declared);
+                    uses.union_with(&vu);
+                }
+                moves.diff_with(&declared);
+            }
+            Kind::If { cond, then, otherwise } => {
+                self.collect_uses_and_moves(*cond, uses, moves);
+                let mut tm = TargetSet::empty(self.n);
+                self.collect_uses_and_moves(*then, uses, &mut tm);
+                if let Some(els) = otherwise {
+                    let mut em = TargetSet::empty(self.n);
+                    self.collect_uses_and_moves(*els, uses, &mut em);
+                    tm.intersect_with(&em);
+                    moves.union_with(&tm);
+                }
+            }
+            Kind::Scope { body, .. } => {
+                self.collect_uses_and_moves(*body, uses, moves);
+            }
+            Kind::While { cond, body, .. } => {
+                if let Some(c) = cond {
+                    self.collect_uses_and_moves(*c, uses, moves);
+                }
+                let mut body_moves = TargetSet::empty(self.n);
+                self.collect_uses_and_moves(*body, uses, &mut body_moves);
+            }
+            Kind::Counted { var, start, end, body, .. } => {
+                self.collect_uses_and_moves(*start, uses, moves);
+                self.collect_uses_and_moves(*end, uses, moves);
+                let mut bu = TargetSet::empty(self.n);
+                let mut bm = TargetSet::empty(self.n);
+                self.collect_uses_and_moves(*body, &mut bu, &mut bm);
+                if let Some(&idx) = self.local_to_idx.get(var) {
+                    bu.remove(idx);
+                }
+                uses.union_with(&bu);
+            }
+            Kind::Parallel(pl) => {
+                for ax in pl.axes.iter() {
+                    self.collect_uses_and_moves(ax.start, uses, moves);
+                    self.collect_uses_and_moves(ax.end, uses, moves);
+                }
+                let mut bu = TargetSet::empty(self.n);
+                let mut bm = TargetSet::empty(self.n);
+                self.collect_uses_and_moves(pl.body, &mut bu, &mut bm);
+                for &bl in pl.body_locals.iter() {
+                    if let Some(&idx) = self.local_to_idx.get(&bl) {
+                        bu.remove(idx);
+                    }
+                }
+                uses.union_with(&bu);
+            }
+            Kind::Call { args, .. } | Kind::IndirectCall { args, .. } | Kind::MakeClosure { captures: args, .. } => {
+                for a in self.body.args(*args) {
+                    match a {
+                        Arg::Value(v) => self.collect_uses_and_moves(*v, uses, moves),
+                        Arg::Place(p) => self.place_uses(*p, uses, moves),
+                        _ => {}
+                    }
+                }
+            }
+            Kind::DynCall { receiver, args, .. } => {
+                self.collect_uses_and_moves(*receiver, uses, moves);
+                for a in self.body.args(*args) {
+                    match a {
+                        Arg::Value(v) => self.collect_uses_and_moves(*v, uses, moves),
+                        Arg::Place(p) => self.place_uses(*p, uses, moves),
+                        _ => {}
+                    }
+                }
+            }
+            Kind::Struct(items)
+            | Kind::Tuple(items)
+            | Kind::Array(items)
+            | Kind::Variant { payload: items, .. }
+            | Kind::CtBuiltin { args: items, .. } => {
+                for &it in self.body.items(*items) {
+                    self.collect_uses_and_moves(it, uses, moves);
+                }
+            }
+            Kind::Union { value: e, .. }
+            | Kind::ArrayElem { base: e, .. }
+            | Kind::Field { base: e, .. }
+            | Kind::Deref(e)
+            | Kind::AddrOf(e)
+            | Kind::Element { base: e, .. }
+            | Kind::Is { value: e, .. }
+            | Kind::Payload { value: e, .. }
+            | Kind::Not(e)
+            | Kind::DynField { receiver: e, .. }
+            | Kind::VTableMeta { vtable: e, .. }
+            | Kind::IntAssume(e)
+            | Kind::IntBase(e)
+            | Kind::IntHolds { val: e, .. } => {
+                self.collect_uses_and_moves(*e, uses, moves);
+            }
+            Kind::ArrayIndex { base: a, index: b }
+            | Kind::Compare { a, b, .. }
+            | Kind::TypeCmp { lhs: a, rhs: b, .. }
+            | Kind::KeyPathGet { base: a, kp: b } => {
+                self.collect_uses_and_moves(*a, uses, moves);
+                self.collect_uses_and_moves(*b, uses, moves);
+            }
+            Kind::KeyPathSet { place, kp, value } => {
+                self.place_uses(*place, uses, moves);
+                self.collect_uses_and_moves(*kp, uses, moves);
+                self.collect_uses_and_moves(*value, uses, moves);
+            }
+            Kind::SliceFromArray { array: Some(a), .. } => {
+                self.collect_uses_and_moves(*a, uses, moves);
+            }
+            Kind::MakeDyn { source, .. } => match source {
+                DynSource::Place(p) => self.place_uses(*p, uses, moves),
+                DynSource::Value(v) => self.collect_uses_and_moves(*v, uses, moves),
+            },
+            Kind::Ir { values, .. } => {
+                for &(_, v) in values.iter() {
+                    self.collect_uses_and_moves(v, uses, moves);
+                }
+            }
+            Kind::Assert { cond, msg, labels, .. } => {
+                self.collect_uses_and_moves(*cond, uses, moves);
+                if let Some(m) = msg {
+                    self.collect_uses_and_moves(*m, uses, moves);
+                }
+                for lbl in labels.iter() {
+                    if let AssertLabel::Value { val, .. } = lbl {
+                        self.collect_uses_and_moves(*val, uses, moves);
+                    }
+                }
+            }
+            Kind::Panic { msg: Some(m) } | Kind::Return(Some(m)) | Kind::Break { value: Some(m), .. } => {
+                self.collect_uses_and_moves(*m, uses, moves);
+            }
+            Kind::TypeInfoField { ty_expr: Some(e), .. } => {
+                self.collect_uses_and_moves(*e, uses, moves);
+            }
+            Kind::CtQuote(idx) => {
+                let splices: SmallVec<[CoreId; 4]> =
+                    self.body.ct_quotes[*idx as usize].splices.iter().map(|&(_, c, _)| c).collect();
+                for c in splices {
+                    self.collect_uses_and_moves(c, uses, moves);
+                }
+            }
+            Kind::CtInterp(idx) => {
+                let args: SmallVec<[CoreId; 4]> =
+                    self.body.ct_interps[*idx as usize].args.iter().map(|&(c, _)| c).collect();
+                for c in args {
+                    self.collect_uses_and_moves(c, uses, moves);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn place_uses(&self, p: Place, uses: &mut TargetSet, moves: &mut TargetSet) {
+        match p.root {
+            Root::Local(l) => self.add_local_uses(l, uses),
+            Root::Param(idx) => self.add_param_uses(idx, uses),
+            Root::Expr(e) => self.collect_uses_and_moves(e, uses, moves),
+        }
+    }
+
+    /// Emits `Kind::Drop` nodes for every target in `set` in reverse creation order (LIFO).
+    fn emit_drops(&mut self, set: &TargetSet, at: NodeId, out: &mut SmallVec<[CoreId; 8]>) {
+        let unit = self.unit();
+        for idx in set.iter_rev() {
+            let (target, ty) = self.targets[idx];
+            out.push(self.push_node(Kind::Drop { target, ty }, unit, at));
+        }
+    }
+
+    /// Prepends `Kind::Drop` nodes for `set` before `node`, preserving `node`'s result type.
+    fn prepend_drops(&mut self, node: CoreId, set: &TargetSet, at: NodeId) -> CoreId {
+        if set.is_empty() {
+            return node;
+        }
+        let ty = self.body.node(node).ty;
+        let unit = self.unit();
+        let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
+        self.emit_drops(set, at, &mut stmts);
+        if let Kind::Block { stmts: inner, value } = self.body.node(node).kind {
+            stmts.extend_from_slice(self.body.items(inner));
+            let range = self.push_items(&stmts);
+            self.push_node(Kind::Block { stmts: range, value }, ty, at)
+        } else if ty == unit || ty == self.s.types.never() {
+            stmts.push(node);
+            let range = self.push_items(&stmts);
+            self.push_node(Kind::Block { stmts: range, value: None }, ty, at)
+        } else {
+            let range = self.push_items(&stmts);
+            self.push_node(Kind::Block { stmts: range, value: Some(node) }, ty, at)
+        }
+    }
+
+    /// Appends `Kind::Drop` nodes for `set` after `node`, preserving `node`'s value in a hidden temp if non-unit.
+    fn append_drops(&mut self, node: CoreId, set: &TargetSet, at: NodeId) -> CoreId {
+        if set.is_empty() {
+            return node;
+        }
+        let ty = self.body.node(node).ty;
+        let unit = self.unit();
+        let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
+        let value = if ty != unit && ty != self.s.types.never() {
+            let tmp = self.hidden_temp(at, ty);
+            stmts.push(self.push_node(Kind::Let { local: tmp, value: node }, unit, at));
+            Some(self.push_node(Kind::Local(tmp), ty, at))
+        } else {
+            stmts.push(node);
+            None
+        };
+        self.emit_drops(set, at, &mut stmts);
+        let range = self.push_items(&stmts);
+        self.push_node(Kind::Block { stmts: range, value }, ty, at)
+    }
+
+    #[inline]
+    fn is_control_flow(&self, id: CoreId) -> bool {
+        matches!(
+            self.body.node(id).kind,
+            Kind::Block { .. }
+                | Kind::If { .. }
+                | Kind::IfAlive { .. }
+                | Kind::Scope { .. }
+                | Kind::While { .. }
+                | Kind::Counted { .. }
+                | Kind::Parallel(_)
+                | Kind::Return(_)
+                | Kind::Break { .. }
+                | Kind::Continue(_)
+                | Kind::Unreachable
+        )
+    }
+
+    /// Rewrites nested control-flow sub-expressions inside a flat expression/statement `id`,
+    /// preserving outer targets in `keep_live` so sub-expressions never drop values still needed
+    /// by sibling operands of `id`.
+    fn process_nested_in_flat(&mut self, id: CoreId, keep_live: &TargetSet) {
+        let kind = self.body.node(id).kind.clone();
+        match kind {
+            Kind::Call { f, args } => {
+                let mut new_args: SmallVec<[Arg; 6]> = self.body.args(args).iter().copied().collect();
+                let mut changed = false;
+                for a in &mut new_args {
+                    if let Arg::Value(v) = a {
+                        let v2 = self.process_subexpr(*v, keep_live);
+                        if v2 != *v {
+                            *v = v2;
+                            changed = true;
+                        }
+                    } else if let Arg::Place(p) = a
+                        && let Root::Expr(e) = p.root
+                    {
+                        let e2 = self.process_subexpr(e, keep_live);
+                        if e2 != e {
+                            p.root = Root::Expr(e2);
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    let start = self.body.args.len() as u32;
+                    self.body.args.extend_from_slice(&new_args);
+                    let range = CoreRange { start, len: new_args.len() as u32 };
+                    self.body.nodes[id.0 as usize].kind = Kind::Call { f, args: range };
+                }
+            }
+            Kind::IndirectCall { callee, args } => {
+                let c2 = self.process_subexpr(callee, keep_live);
+                let mut new_args: SmallVec<[Arg; 6]> = self.body.args(args).iter().copied().collect();
+                let mut changed = c2 != callee;
+                for a in &mut new_args {
+                    if let Arg::Value(v) = a {
+                        let v2 = self.process_subexpr(*v, keep_live);
+                        if v2 != *v {
+                            *v = v2;
+                            changed = true;
+                        }
+                    } else if let Arg::Place(p) = a
+                        && let Root::Expr(e) = p.root
+                    {
+                        let e2 = self.process_subexpr(e, keep_live);
+                        if e2 != e {
+                            p.root = Root::Expr(e2);
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    let start = self.body.args.len() as u32;
+                    self.body.args.extend_from_slice(&new_args);
+                    let range = CoreRange { start, len: new_args.len() as u32 };
+                    self.body.nodes[id.0 as usize].kind = Kind::IndirectCall { callee: c2, args: range };
+                }
+            }
+            Kind::DynCall { receiver, trait_entity, slot, args } => {
+                let r2 = self.process_subexpr(receiver, keep_live);
+                let mut new_args: SmallVec<[Arg; 6]> = self.body.args(args).iter().copied().collect();
+                let mut changed = r2 != receiver;
+                for a in &mut new_args {
+                    if let Arg::Value(v) = a {
+                        let v2 = self.process_subexpr(*v, keep_live);
+                        if v2 != *v {
+                            *v = v2;
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    let start = self.body.args.len() as u32;
+                    self.body.args.extend_from_slice(&new_args);
+                    let range = CoreRange { start, len: new_args.len() as u32 };
+                    self.body.nodes[id.0 as usize].kind =
+                        Kind::DynCall { receiver: r2, trait_entity, slot, args: range };
+                }
+            }
+            Kind::Struct(items) => {
+                let mut list: SmallVec<[CoreId; 6]> = self.body.items(items).iter().copied().collect();
+                let mut changed = false;
+                for it in &mut list {
+                    let it2 = self.process_subexpr(*it, keep_live);
+                    if it2 != *it {
+                        *it = it2;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let range = self.push_items(&list);
+                    self.body.nodes[id.0 as usize].kind = Kind::Struct(range);
+                }
+            }
+            Kind::Tuple(items) => {
+                let mut list: SmallVec<[CoreId; 6]> = self.body.items(items).iter().copied().collect();
+                let mut changed = false;
+                for it in &mut list {
+                    let it2 = self.process_subexpr(*it, keep_live);
+                    if it2 != *it {
+                        *it = it2;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let range = self.push_items(&list);
+                    self.body.nodes[id.0 as usize].kind = Kind::Tuple(range);
+                }
+            }
+            Kind::Array(items) => {
+                let mut list: SmallVec<[CoreId; 6]> = self.body.items(items).iter().copied().collect();
+                let mut changed = false;
+                for it in &mut list {
+                    let it2 = self.process_subexpr(*it, keep_live);
+                    if it2 != *it {
+                        *it = it2;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let range = self.push_items(&list);
+                    self.body.nodes[id.0 as usize].kind = Kind::Array(range);
+                }
+            }
+            Kind::Variant { index, payload } => {
+                let mut list: SmallVec<[CoreId; 6]> = self.body.items(payload).iter().copied().collect();
+                let mut changed = false;
+                for it in &mut list {
+                    let it2 = self.process_subexpr(*it, keep_live);
+                    if it2 != *it {
+                        *it = it2;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let range = self.push_items(&list);
+                    self.body.nodes[id.0 as usize].kind = Kind::Variant { index, payload: range };
+                }
+            }
+            Kind::Assign { mut place, value } => {
+                let v2 = self.process_subexpr(value, keep_live);
+                let mut changed = v2 != value;
+                if let Root::Expr(e) = place.root {
+                    let e2 = self.process_subexpr(e, keep_live);
+                    if e2 != e {
+                        place.root = Root::Expr(e2);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.body.nodes[id.0 as usize].kind = Kind::Assign { place, value: v2 };
+                }
+            }
+            Kind::Union { field, value } => {
+                let v2 = self.process_subexpr(value, keep_live);
+                if v2 != value {
+                    self.body.nodes[id.0 as usize].kind = Kind::Union { field, value: v2 };
+                }
+            }
+            Kind::Field { base, name } => {
+                let b2 = self.process_subexpr(base, keep_live);
+                if b2 != base {
+                    self.body.nodes[id.0 as usize].kind = Kind::Field { base: b2, name };
+                }
+            }
+            Kind::Element { base, index } => {
+                let b2 = self.process_subexpr(base, keep_live);
+                if b2 != base {
+                    self.body.nodes[id.0 as usize].kind = Kind::Element { base: b2, index };
+                }
+            }
+            Kind::ArrayElem { base, index } => {
+                let b2 = self.process_subexpr(base, keep_live);
+                if b2 != base {
+                    self.body.nodes[id.0 as usize].kind = Kind::ArrayElem { base: b2, index };
+                }
+            }
+            Kind::ArrayIndex { base, index } => {
+                let b2 = self.process_subexpr(base, keep_live);
+                let i2 = self.process_subexpr(index, keep_live);
+                if b2 != base || i2 != index {
+                    self.body.nodes[id.0 as usize].kind = Kind::ArrayIndex { base: b2, index: i2 };
+                }
+            }
+            Kind::Deref(e) => {
+                let e2 = self.process_subexpr(e, keep_live);
+                if e2 != e {
+                    self.body.nodes[id.0 as usize].kind = Kind::Deref(e2);
+                }
+            }
+            Kind::AddrOf(e) => {
+                let e2 = self.process_subexpr(e, keep_live);
+                if e2 != e {
+                    self.body.nodes[id.0 as usize].kind = Kind::AddrOf(e2);
+                }
+            }
+            Kind::Is { value, index } => {
+                let v2 = self.process_subexpr(value, keep_live);
+                if v2 != value {
+                    self.body.nodes[id.0 as usize].kind = Kind::Is { value: v2, index };
+                }
+            }
+            Kind::Payload { value, index, field } => {
+                let v2 = self.process_subexpr(value, keep_live);
+                if v2 != value {
+                    self.body.nodes[id.0 as usize].kind = Kind::Payload { value: v2, index, field };
+                }
+            }
+            Kind::Not(e) => {
+                let e2 = self.process_subexpr(e, keep_live);
+                if e2 != e {
+                    self.body.nodes[id.0 as usize].kind = Kind::Not(e2);
+                }
+            }
+            Kind::Compare { op, a, b } => {
+                let a2 = self.process_subexpr(a, keep_live);
+                let b2 = self.process_subexpr(b, keep_live);
+                if a2 != a || b2 != b {
+                    self.body.nodes[id.0 as usize].kind = Kind::Compare { op, a: a2, b: b2 };
+                }
+            }
+            Kind::Assert { cond, msg, loc, labels } => {
+                let c2 = self.process_subexpr(cond, keep_live);
+                let m2 = msg.map(|m| self.process_subexpr(m, keep_live));
+                if c2 != cond || m2 != msg {
+                    self.body.nodes[id.0 as usize].kind = Kind::Assert { cond: c2, msg: m2, loc, labels };
+                }
+            }
+            Kind::MakeDyn { source, concrete, trait_entity, owned } => {
+                if let DynSource::Value(v) = source {
+                    let v2 = self.process_subexpr(v, keep_live);
+                    if v2 != v {
+                        self.body.nodes[id.0 as usize].kind = Kind::MakeDyn {
+                            source: DynSource::Value(v2),
+                            concrete,
+                            trait_entity,
+                            owned,
+                        };
+                    }
+                }
+            }
+            Kind::SliceFromArray { array: Some(a), elem_ty, len } => {
+                let a2 = self.process_subexpr(a, keep_live);
+                if a2 != a {
+                    self.body.nodes[id.0 as usize].kind =
+                        Kind::SliceFromArray { array: Some(a2), elem_ty, len };
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn process_subexpr(&mut self, id: CoreId, keep_live: &TargetSet) -> CoreId {
+        if self.is_control_flow(id) {
+            self.process_node(id, keep_live, false).0
+        } else {
+            self.process_nested_in_flat(id, keep_live);
+            id
+        }
+    }
+
+    /// Backward structured liveness & last-use drop placement.
+    /// Returns `(rewritten_node, live_before, is_unreachable)`.
+    fn process_node(&mut self, id: CoreId, live_after: &TargetSet, after_unreach: bool) -> (CoreId, TargetSet, bool) {
+        let at = self.body.node(id).at;
+        let ty = self.body.node(id).ty;
+        let kind = self.body.node(id).kind.clone();
+        match kind {
+            Kind::Unreachable => (id, TargetSet::empty(self.n), true),
+
+            Kind::Return(val) => {
+                let empty = TargetSet::empty(self.n);
+                let Some(v) = val else {
+                    return (id, empty, false);
+                };
+                if self.is_control_flow(v) {
+                    let (v2, v_live, _) = self.process_node(v, &empty, false);
+                    if v2 != v {
+                        self.body.nodes[id.0 as usize].kind = Kind::Return(Some(v2));
+                    }
+                    return (id, v_live, false);
+                }
+                let mut v_uses = TargetSet::empty(self.n);
+                let mut v_moves = TargetSet::empty(self.n);
+                self.collect_uses_and_moves(v, &mut v_uses, &mut v_moves);
+                self.process_nested_in_flat(v, &v_uses);
+                let dying = v_uses.diff(&v_moves);
+                if dying.is_empty() {
+                    return (id, v_uses, false);
+                }
+                let unit = self.unit();
+                let vty = self.body.node(v).ty;
+                let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
+                let ret_val = if vty != unit && vty != self.s.types.never() {
+                    let tmp = self.hidden_temp(at, vty);
+                    stmts.push(self.push_node(Kind::Let { local: tmp, value: v }, unit, at));
+                    Some(self.push_node(Kind::Local(tmp), vty, at))
+                } else {
+                    stmts.push(v);
+                    None
+                };
+                self.emit_drops(&dying, at, &mut stmts);
+                stmts.push(self.push_node(Kind::Return(ret_val), unit, at));
+                let range = self.push_items(&stmts);
+                let blk = self.push_node(Kind::Block { stmts: range, value: None }, unit, at);
+                (blk, v_uses, false)
+            }
+
+            Kind::Break { to, value } => {
+                let brk_live = self
+                    .exits
+                    .get(&to)
+                    .map(|(b, _)| b.clone())
+                    .unwrap_or_else(|| TargetSet::empty(self.n));
+                let Some(v) = value else {
+                    return (id, brk_live, false);
+                };
+                if self.is_control_flow(v) {
+                    let (v2, v_live, _) = self.process_node(v, &brk_live, false);
+                    if v2 != v {
+                        self.body.nodes[id.0 as usize].kind = Kind::Break { to, value: Some(v2) };
+                    }
+                    return (id, v_live, false);
+                }
+                let mut v_uses = TargetSet::empty(self.n);
+                let mut v_moves = TargetSet::empty(self.n);
+                self.collect_uses_and_moves(v, &mut v_uses, &mut v_moves);
+                let keep = brk_live.union(&v_uses);
+                self.process_nested_in_flat(v, &keep);
+                let dying = v_uses.diff(&brk_live).diff(&v_moves);
+                if dying.is_empty() {
+                    return (id, keep, false);
+                }
+                let unit = self.unit();
+                let vty = self.body.node(v).ty;
+                let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
+                let brk_val = if vty != unit && vty != self.s.types.never() {
+                    let tmp = self.hidden_temp(at, vty);
+                    stmts.push(self.push_node(Kind::Let { local: tmp, value: v }, unit, at));
+                    Some(self.push_node(Kind::Local(tmp), vty, at))
+                } else {
+                    stmts.push(v);
+                    None
+                };
+                self.emit_drops(&dying, at, &mut stmts);
+                stmts.push(self.push_node(Kind::Break { to, value: brk_val }, unit, at));
+                let range = self.push_items(&stmts);
+                let blk = self.push_node(Kind::Block { stmts: range, value: None }, unit, at);
+                (blk, keep, false)
+            }
+
+            Kind::Continue(to) => {
+                let cont_live = self
+                    .exits
+                    .get(&to)
+                    .map(|(_, c)| c.clone())
+                    .unwrap_or_else(|| TargetSet::empty(self.n));
+                (id, cont_live, false)
+            }
+
+            Kind::Scope { id: loop_id, body } => {
+                let prev = self.exits.insert(loop_id, (live_after.clone(), TargetSet::empty(self.n)));
+                let (body2, live_before, unreach) = self.process_node(body, live_after, after_unreach);
+                if let Some(p) = prev {
+                    self.exits.insert(loop_id, p);
+                } else {
+                    self.exits.remove(&loop_id);
+                }
+                if body2 != body {
+                    self.body.nodes[id.0 as usize].kind = Kind::Scope { id: loop_id, body: body2 };
+                }
+                (id, live_before, unreach)
+            }
+
+            Kind::IfAlive { target, body } => {
+                let (mut body2, live_body, body_unreach) = self.process_node(body, live_after, after_unreach);
+                let live_skip = live_after.clone();
+                let live_before = if !body_unreach && !after_unreach {
+                    let drop_in_body = live_skip.diff(&live_body);
+                    if !drop_in_body.is_empty() {
+                        body2 = self.prepend_drops(body2, &drop_in_body, at);
+                    }
+                    live_body.union(&live_skip)
+                } else if body_unreach {
+                    live_skip
+                } else {
+                    live_body
+                };
+                self.body.nodes[id.0 as usize].kind = Kind::IfAlive { target, body: body2 };
+                (id, live_before, body_unreach && after_unreach)
+            }
+
+            Kind::If { cond, then, otherwise } => {
+                let (mut then2, live_then, then_unreach) = self.process_node(then, live_after, after_unreach);
+                let (mut else2, live_else, else_unreach) = match otherwise {
+                    Some(els) => {
+                        let (e2, le, eu) = self.process_node(els, live_after, after_unreach);
+                        (Some(e2), le, eu)
+                    }
+                    None => (None, live_after.clone(), after_unreach),
+                };
+
+                let live_branches = match (then_unreach, else_unreach) {
+                    (false, false) => {
+                        let drop_in_else = live_then.diff(&live_else);
+                        let drop_in_then = live_else.diff(&live_then);
+                        if !drop_in_then.is_empty() {
+                            then2 = self.prepend_drops(then2, &drop_in_then, at);
+                        }
+                        if !drop_in_else.is_empty() {
+                            else2 = Some(match else2 {
+                                Some(els) => self.prepend_drops(els, &drop_in_else, at),
+                                None => {
+                                    let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
+                                    self.emit_drops(&drop_in_else, at, &mut stmts);
+                                    let range = self.push_items(&stmts);
+                                    self.push_node(Kind::Block { stmts: range, value: None }, self.unit(), at)
+                                }
+                            });
+                        }
+                        live_then.union(&live_else)
+                    }
+                    (true, false) => live_else,
+                    (false, true) => live_then,
+                    (true, true) => TargetSet::empty(self.n),
+                };
+
+                let (cond2, live_before, dying_after_cond) = if self.is_control_flow(cond) {
+                    let (c2, lc, _) = self.process_node(cond, &live_branches, false);
+                    (c2, lc, TargetSet::empty(self.n))
+                } else {
+                    let mut cu = TargetSet::empty(self.n);
+                    let mut cm = TargetSet::empty(self.n);
+                    self.collect_uses_and_moves(cond, &mut cu, &mut cm);
+                    let keep = live_branches.union(&cu);
+                    self.process_nested_in_flat(cond, &keep);
+                    let dying = cu.diff(&live_branches).diff(&cm);
+                    (cond, keep, dying)
+                };
+
+                self.body.nodes[id.0 as usize].kind = Kind::If {
+                    cond: cond2,
+                    then: then2,
+                    otherwise: else2,
+                };
+                if dying_after_cond.is_empty() {
+                    return (id, live_before, then_unreach && else_unreach);
+                }
+
+                // Evaluate `cond2` into a scalar bool temp, drop values whose last use was `cond2`, then branch.
+                let unit = self.unit();
+                let cty = self.body.node(cond2).ty;
+                let tmp = self.hidden_temp(at, cty);
+                let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
+                stmts.push(self.push_node(Kind::Let { local: tmp, value: cond2 }, unit, at));
+                self.emit_drops(&dying_after_cond, at, &mut stmts);
+                let cond_read = self.push_node(Kind::Local(tmp), cty, at);
+                self.body.nodes[id.0 as usize].kind = Kind::If {
+                    cond: cond_read,
+                    then: then2,
+                    otherwise: else2,
+                };
+                let value = if ty != unit && ty != self.s.types.never() {
+                    Some(id)
+                } else {
+                    stmts.push(id);
+                    None
+                };
+                let range = self.push_items(&stmts);
+                let blk = self.push_node(Kind::Block { stmts: range, value }, ty, at);
+                (blk, live_before, then_unreach && else_unreach)
+            }
+
+            Kind::While { id: loop_id, cond, body, exits } => {
+                let mut loop_uses = TargetSet::empty(self.n);
+                let mut dummy_moves = TargetSet::empty(self.n);
+                if let Some(c) = cond {
+                    self.collect_uses_and_moves(c, &mut loop_uses, &mut dummy_moves);
+                }
+                self.collect_uses_and_moves(body, &mut loop_uses, &mut dummy_moves);
+
+                let dying_after_loop = loop_uses.diff(live_after);
+                let header_live = live_after.union(&loop_uses);
+
+                let prev = self
+                    .exits
+                    .insert(loop_id, (header_live.clone(), header_live.clone()));
+                let (body2, _, _) = self.process_node(body, &header_live, false);
+                let cond2 = cond.map(|c| {
+                    if self.is_control_flow(c) {
+                        self.process_node(c, &header_live, false).0
+                    } else {
+                        self.process_nested_in_flat(c, &header_live);
+                        c
+                    }
+                });
+                if let Some(p) = prev {
+                    self.exits.insert(loop_id, p);
+                } else {
+                    self.exits.remove(&loop_id);
+                }
+
+                self.body.nodes[id.0 as usize].kind = Kind::While {
+                    id: loop_id,
+                    cond: cond2,
+                    body: body2,
+                    exits,
+                };
+                let out = self.append_drops(id, &dying_after_loop, at);
+                (out, header_live, false)
+            }
+
+            Kind::Counted { id: loop_id, var, start, end, step, inclusive, body, exits } => {
+                let mut loop_uses = TargetSet::empty(self.n);
+                let mut dummy_moves = TargetSet::empty(self.n);
+                self.collect_uses_and_moves(body, &mut loop_uses, &mut dummy_moves);
+                if let Some(&idx) = self.local_to_idx.get(&var) {
+                    loop_uses.remove(idx);
+                }
+
+                let mut bound_uses = TargetSet::empty(self.n);
+                let mut bound_moves = TargetSet::empty(self.n);
+                self.collect_uses_and_moves(start, &mut bound_uses, &mut bound_moves);
+                self.collect_uses_and_moves(end, &mut bound_uses, &mut bound_moves);
+
+                let dying_after_loop = loop_uses.diff(live_after);
+                let header_live = live_after.union(&loop_uses);
+                let dying_after_bounds = bound_uses.diff(&header_live).diff(&bound_moves);
+
+                let prev = self
+                    .exits
+                    .insert(loop_id, (header_live.clone(), header_live.clone()));
+                let (body2, _, _) = self.process_node(body, &header_live, false);
+                if let Some(p) = prev {
+                    self.exits.insert(loop_id, p);
+                } else {
+                    self.exits.remove(&loop_id);
+                }
+
+                let keep_bounds = header_live.union(&bound_uses);
+                let start2 = self.process_subexpr(start, &keep_bounds);
+                let end2 = self.process_subexpr(end, &keep_bounds);
+
+                if dying_after_bounds.is_empty() {
+                    self.body.nodes[id.0 as usize].kind = Kind::Counted {
+                        id: loop_id,
+                        var,
+                        start: start2,
+                        end: end2,
+                        step,
+                        inclusive,
+                        body: body2,
+                        exits,
+                    };
+                    let out = self.append_drops(id, &dying_after_loop, at);
+                    (out, keep_bounds, false)
+                } else {
+                    // Bounds use a droppable value that isn't needed inside or after the loop:
+                    // evaluate bounds first, drop the dead value before entering the loop.
+                    let unit = self.unit();
+                    let sty = self.body.node(start2).ty;
+                    let ety = self.body.node(end2).ty;
+                    let s_tmp = self.hidden_temp(at, sty);
+                    let e_tmp = self.hidden_temp(at, ety);
+                    let mut stmts: SmallVec<[CoreId; 8]> = SmallVec::new();
+                    stmts.push(self.push_node(Kind::Let { local: s_tmp, value: start2 }, unit, at));
+                    stmts.push(self.push_node(Kind::Let { local: e_tmp, value: end2 }, unit, at));
+                    self.emit_drops(&dying_after_bounds, at, &mut stmts);
+                    let s_read = self.push_node(Kind::Local(s_tmp), sty, at);
+                    let e_read = self.push_node(Kind::Local(e_tmp), ety, at);
+                    self.body.nodes[id.0 as usize].kind = Kind::Counted {
+                        id: loop_id,
+                        var,
+                        start: s_read,
+                        end: e_read,
+                        step,
+                        inclusive,
+                        body: body2,
+                        exits,
+                    };
+                    let loop_node = self.append_drops(id, &dying_after_loop, at);
+                    let value = if ty != unit && ty != self.s.types.never() {
+                        Some(loop_node)
+                    } else {
+                        stmts.push(loop_node);
+                        None
+                    };
+                    let range = self.push_items(&stmts);
+                    let blk = self.push_node(Kind::Block { stmts: range, value }, ty, at);
+                    (blk, keep_bounds, false)
+                }
+            }
+
+            Kind::Parallel(mut pl) => {
+                let mut loop_uses = TargetSet::empty(self.n);
+                let mut dummy_moves = TargetSet::empty(self.n);
+                self.collect_uses_and_moves(pl.body, &mut loop_uses, &mut dummy_moves);
+                for &bl in pl.body_locals.iter() {
+                    if let Some(&idx) = self.local_to_idx.get(&bl) {
+                        loop_uses.remove(idx);
+                    }
+                }
+                let dying_after_loop = loop_uses.diff(live_after);
+                let header_live = live_after.union(&loop_uses);
+                pl.body = self.process_node(pl.body, &header_live, false).0;
+                self.body.nodes[id.0 as usize].kind = Kind::Parallel(pl);
+                let out = self.append_drops(id, &dying_after_loop, at);
+                (out, header_live, false)
+            }
+
+            Kind::Block { stmts: stmt_range, value } => {
+                let orig_stmts: SmallVec<[CoreId; 8]> = self.body.items(stmt_range).iter().copied().collect();
+
+                // Any address-escaped target declared in this block stays pinned until block exit.
+                let mut pinned_here = TargetSet::empty(self.n);
+                for &st in &orig_stmts {
+                    if let Kind::Let { local, .. } = self.body.node(st).kind
+                        && let Some(&idx) = self.local_to_idx.get(&local)
+                        && self.pinned.contains(idx)
+                    {
+                        pinned_here.insert(idx);
+                    }
+                }
+                let pinned_dying = pinned_here.diff(live_after);
+                let mut live = live_after.union(&pinned_dying);
+
+                // Process trailing block value first (backwards!).
+                let mut new_value = value;
+                let mut trailing_after: SmallVec<[CoreId; 8]> = SmallVec::new();
+                if let Some(v) = value {
+                    if self.is_control_flow(v) {
+                        let (v2, v_live, _) = self.process_node(v, &live, after_unreach);
+                        new_value = Some(v2);
+                        live = v_live;
+                    } else {
+                        let mut vu = TargetSet::empty(self.n);
+                        let mut vm = TargetSet::empty(self.n);
+                        self.collect_uses_and_moves(v, &mut vu, &mut vm);
+                        let keep = live.union(&vu);
+                        self.process_nested_in_flat(v, &keep);
+                        let dying_v = vu.diff(&live).diff(&vm);
+                        if !dying_v.is_empty() || !pinned_dying.is_empty() {
+                            let unit = self.unit();
+                            let vty = self.body.node(v).ty;
+                            let tmp = self.hidden_temp(at, vty);
+                            trailing_after.push(self.push_node(Kind::Let { local: tmp, value: v }, unit, at));
+                            let all_end = dying_v.union(&pinned_dying);
+                            self.emit_drops(&all_end, at, &mut trailing_after);
+                            new_value = Some(self.push_node(Kind::Local(tmp), vty, at));
+                        }
+                        live = keep;
+                    }
+                } else if !pinned_dying.is_empty() {
+                    self.emit_drops(&pinned_dying, at, &mut trailing_after);
+                }
+
+                // Walk statements backwards, building `rev_stmts` in reverse order.
+                let mut rev_stmts: Vec<CoreId> = Vec::with_capacity(orig_stmts.len() + trailing_after.len() + 4);
+                for &st in trailing_after.iter().rev() {
+                    rev_stmts.push(st);
+                }
+
+                let mut block_unreach = if value.is_some() { false } else { after_unreach };
+                for &s in orig_stmts.iter().rev() {
+                    let s_at = self.body.node(s).at;
+                    let s_kind = self.body.node(s).kind.clone();
+                    match s_kind {
+                        Kind::Let { local, value: rhs } => {
+                            let mut dying = TargetSet::empty(self.n);
+                            if let Some(&idx) = self.local_to_idx.get(&local) {
+                                if !live.contains(idx) {
+                                    dying.insert(idx);
+                                }
+                                live.remove(idx);
+                            }
+
+                            if self.is_control_flow(rhs) {
+                                let (rhs2, rhs_live, rhs_unreach) = self.process_node(rhs, &live, block_unreach);
+                                if rhs2 != rhs {
+                                    self.body.nodes[s.0 as usize].kind = Kind::Let { local, value: rhs2 };
+                                }
+                                let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
+                                self.emit_drops(&dying, s_at, &mut drops);
+                                for &d in drops.iter().rev() {
+                                    rev_stmts.push(d);
+                                }
+                                rev_stmts.push(s);
+                                live = rhs_live;
+                                block_unreach = rhs_unreach;
+                            } else {
+                                let mut ru = TargetSet::empty(self.n);
+                                let mut rm = TargetSet::empty(self.n);
+                                self.collect_uses_and_moves(rhs, &mut ru, &mut rm);
+                                let keep = live.union(&ru);
+                                self.process_nested_in_flat(rhs, &keep);
+                                let rhs_dying = ru.diff(&live).diff(&rm);
+                                dying.union_with(&rhs_dying);
+                                let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
+                                self.emit_drops(&dying, s_at, &mut drops);
+                                for &d in drops.iter().rev() {
+                                    rev_stmts.push(d);
+                                }
+                                rev_stmts.push(s);
+                                live = keep;
+                            }
+                        }
+
+                        Kind::Assign { place, value: rhs } if place.fields.is_empty() => {
+                            let target_opt = match place.root {
+                                Root::Local(l) => Some(DropTarget::Local(l)),
+                                Root::Param(p) => Some(DropTarget::Param(p)),
+                                Root::Expr(_) => None,
+                            };
+                            let owned_idx = target_opt.and_then(|t| self.target_idx(t));
+
+                            if let (Some(target), Some(idx)) = (target_opt, owned_idx) {
+                                // Whole-target reassignment:
+                                // 1. If the newly assigned value is never used after, drop `target` right after.
+                                // 2. Evaluate `rhs` into a hidden temp FIRST (so `x = f(x.id)` reads old `x`),
+                                //    drop old `target`, then store the new value (re-arming `target`'s drop flag).
+                                let mut post_drops: SmallVec<[CoreId; 8]> = SmallVec::new();
+                                if !live.contains(idx) {
+                                    let mut post_set = TargetSet::empty(self.n);
+                                    post_set.insert(idx);
+                                    self.emit_drops(&post_set, s_at, &mut post_drops);
+                                }
+
+                                // `target` IS live entering the old-value `Kind::Drop(target)` before the store!
+                                let mut after_rhs_live = live.clone();
+                                after_rhs_live.insert(idx);
+
+                                let (rhs2, rhs_live, other_dying) = if self.is_control_flow(rhs) {
+                                    let (r2, rl, _) = self.process_node(rhs, &after_rhs_live, false);
+                                    (r2, rl, TargetSet::empty(self.n))
+                                } else {
+                                    let mut ru = TargetSet::empty(self.n);
+                                    let mut rm = TargetSet::empty(self.n);
+                                    self.collect_uses_and_moves(rhs, &mut ru, &mut rm);
+                                    let keep = after_rhs_live.union(&ru);
+                                    self.process_nested_in_flat(rhs, &keep);
+                                    let dying = ru.diff(&after_rhs_live).diff(&rm);
+                                    (rhs, keep, dying)
+                                };
+
+                                let unit = self.unit();
+                                let vty = self.body.node(rhs2).ty;
+                                let tmp = self.hidden_temp(s_at, vty);
+                                let mut seq: SmallVec<[CoreId; 8]> = SmallVec::new();
+                                seq.push(self.push_node(Kind::Let { local: tmp, value: rhs2 }, unit, s_at));
+                                seq.push(self.push_node(Kind::Drop { target, ty: place.ty }, unit, s_at));
+                                let read = self.push_node(Kind::Local(tmp), vty, s_at);
+                                seq.push(self.push_node(Kind::Assign { place, value: read }, unit, s_at));
+                                self.emit_drops(&other_dying, s_at, &mut seq);
+                                seq.extend(post_drops);
+
+                                for &step in seq.iter().rev() {
+                                    rev_stmts.push(step);
+                                }
+                                live = rhs_live;
+                            } else {
+                                // Non-droppable whole assignment: process like a flat statement.
+                                let mut su = TargetSet::empty(self.n);
+                                let mut sm = TargetSet::empty(self.n);
+                                self.collect_uses_and_moves(s, &mut su, &mut sm);
+                                let keep = live.union(&su);
+                                self.process_nested_in_flat(s, &keep);
+                                let dying = su.diff(&live).diff(&sm);
+                                let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
+                                self.emit_drops(&dying, s_at, &mut drops);
+                                for &d in drops.iter().rev() {
+                                    rev_stmts.push(d);
+                                }
+                                rev_stmts.push(s);
+                                live = keep;
+                            }
+                        }
+
+                        _ if self.is_control_flow(s) => {
+                            let (s2, s_live, s_unreach) = self.process_node(s, &live, block_unreach);
+                            rev_stmts.push(s2);
+                            live = s_live;
+                            block_unreach = s_unreach;
+                        }
+
+                        _ => {
+                            let mut su = TargetSet::empty(self.n);
+                            let mut sm = TargetSet::empty(self.n);
+                            self.collect_uses_and_moves(s, &mut su, &mut sm);
+                            let keep = live.union(&su);
+                            self.process_nested_in_flat(s, &keep);
+                            let dying = su.diff(&live).diff(&sm);
+                            let mut drops: SmallVec<[CoreId; 8]> = SmallVec::new();
+                            self.emit_drops(&dying, s_at, &mut drops);
+                            for &d in drops.iter().rev() {
+                                rev_stmts.push(d);
+                            }
+                            rev_stmts.push(s);
+                            live = keep;
+                        }
+                    }
+                }
+
+                rev_stmts.reverse();
+                let new_range = self.push_items(&rev_stmts);
+                self.body.nodes[id.0 as usize].kind = Kind::Block {
+                    stmts: new_range,
+                    value: new_value,
+                };
+                (id, live, block_unreach)
+            }
+
+            _ => {
+                // Flat expression at top of a region (e.g. single-expression `if` arm).
+                let mut eu = TargetSet::empty(self.n);
+                let mut em = TargetSet::empty(self.n);
+                self.collect_uses_and_moves(id, &mut eu, &mut em);
+                let keep = live_after.union(&eu);
+                self.process_nested_in_flat(id, &keep);
+                let dying = eu.diff(live_after).diff(&em);
+                let out = self.append_drops(id, &dying, at);
+                (out, keep, false)
+            }
+        }
+    }
+}

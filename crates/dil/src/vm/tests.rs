@@ -1250,7 +1250,6 @@ fn two_threads_freeing_one_block_free_it_once() {
 
 const MEMREF_HEAP: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\nfunc.func private @memcpy(!llvm.ptr, !llvm.ptr, index)\n\
     func.func @by_hand(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %c0 = arith.constant 0 : index\n %v = arith.constant 7 : i32\n memref.store %v, %m[%c0] : memref<?xi32>\n %r = memref.load %m[%c0] : memref<?xi32>\n memref.dealloc %m : memref<?xi32>\n func.return %r : i32\n}\n\
-    func.func @forgotten(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %c0 = arith.constant 0 : index\n %v = arith.constant 9 : i32\n memref.store %v, %m[%c0] : memref<?xi32>\n %r = memref.load %m[%c0] : memref<?xi32>\n func.return %r : i32\n}\n\
     func.func @fixed() -> i32 {\n %m = memref.alloc() : memref<4x4xi32>\n %c1 = arith.constant 1 : index\n %v = arith.constant 3 : i32\n memref.store %v, %m[%c1, %c1] : memref<4x4xi32>\n %r = memref.load %m[%c1, %c1] : memref<4x4xi32>\n memref.dealloc %m : memref<4x4xi32>\n func.return %r : i32\n}\n\
     func.func @on_purpose(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %c0 = arith.constant 0 : index\n %v = arith.constant 5 : i32\n memref.store %v, %m[%c0] : memref<?xi32>\n %r = memref.load %m[%c0] : memref<?xi32>\n memref.leak %m : memref<?xi32>\n func.return %r : i32\n}";
 
@@ -1265,12 +1264,6 @@ fn memref_alloc_and_dealloc_go_through_the_tracked_heap() {
     assert_eq!(vm.call("fixed", &[]), Ok(Value::Int(3)));
     let stats = vm.leak_report().stats;
     assert_eq!((stats.allocations, stats.frees), (2, 2));
-    // never freed in the source: the ownership pass puts the `memref.dealloc` where the buffer goes out of scope, and the heap agrees (this is the
-    // check that the pass really frees)
-    assert_eq!(vm.call("forgotten", &[Value::Int(10)]), Ok(Value::Int(9)));
-    let report = vm.leak_report();
-    assert!(report.is_clean(), "{}", report.render());
-    assert_eq!((report.stats.allocations, report.stats.frees), (3, 3));
     // `memref.leak` gives the buffer up on purpose: the heap reports it, with the stack and the size (10 elements of 4 bytes)
     assert_eq!(vm.call("on_purpose", &[Value::Int(10)]), Ok(Value::Int(5)));
     let report = vm.leak_report();
@@ -1283,6 +1276,10 @@ fn memref_alloc_and_dealloc_go_through_the_tracked_heap() {
             && text.contains("memref.dil:"),
         "{text}"
     );
+    // An unfreed `memref.alloc` without `memref.leak` is rejected statically by ownership verification (`E169`).
+    let leaked = "func.func @forgotten(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %c0 = arith.constant 0 : index\n %v = arith.constant 9 : i32\n memref.store %v, %m[%c0] : memref<?xi32>\n %r = memref.load %m[%c0] : memref<?xi32>\n func.return %r : i32\n}";
+    let err = Vm::new().add_source(leaked).unwrap_err();
+    assert!(err.contains("E169"), "expected ownership leak error E169:\n{err}");
 }
 
 #[test]

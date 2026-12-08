@@ -11,6 +11,7 @@
 
 mod control;
 pub mod core;
+mod drops;
 mod expr;
 mod pattern;
 
@@ -18,7 +19,7 @@ use dark_lang_common::index::Index;
 use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
-use self::core::{Arg, Body, ClosureBody, ClosureCapture, CoreId, CoreRange, Kind, Local, LocalId, LoopId, Node, Place, Root};
+use self::core::{Arg, Body, ClosureBody, ClosureCapture, CoreId, CoreRange, DropTarget, Kind, Local, LocalId, LoopId, Node, Place, Root};
 use crate::check::side::{CheckedQuote, ExpandedCode, Resolution, Side, SpliceValue};
 use crate::comptime::expansion::{ExpansionLoc, ExpansionRange, SpliceSpanMap, node_byte_span};
 use crate::comptime::value::CtValue;
@@ -102,19 +103,45 @@ fn run(
         label: None,
         block_depth: 0,
         defers: SmallVec::new(),
+        owned_targets: SmallVec::new(),
         bool_ty: None,
         slice_u8_ty: None,
         expanding_curried: None,
         stages,
         need,
     };
+    let base_fn = s.entities.instance_of(e).map_or(e, |of| of.f);
+    let is_mem_forget = s.well_known.mem_forget == Some(base_fn);
+    let is_auto_drop_fn = !comptime && {
+        let attrs = tree.child(entity.node, 0);
+        tree.attr(s.sources.lexed(file), attrs, s.common.drop).is_some()
+            && crate::types::header::parse_explicit_drop_attr(s, file, attrs).is_none()
+    };
+    if !comptime && !is_mem_forget {
+        for (i, p) in h.params.iter().enumerate() {
+            if !matches!(p.kind, crate::types::header::ParamKind::Run | crate::types::header::ParamKind::Pack) {
+                continue;
+            }
+            if is_auto_drop_fn && i == 0 {
+                continue;
+            }
+            if p.mode == Mode::Move || p.mode_binder.is_some() {
+                d.register_owned(DropTarget::Param(i as u16), p.ty);
+            }
+        }
+    }
     let root = if comptime {
         let v = d.expr(entity.node)?;
         d.node(Kind::Return(Some(v)), s.types.unit(), entity.node)
     } else {
         match tree.kind(body_node) {
             K::ExprBody => {
-                let v = d.expr(tree.child(body_node, 0))?;
+                let raw = d.expr(tree.child(body_node, 0))?;
+                let v = if d.returns_by_value() {
+                    d.consume_moved(raw, body_node)
+                } else {
+                    raw
+                };
                 d.node(Kind::Return(Some(v)), s.types.unit(), body_node)
             }
             K::Block => d.block(body_node)?,
@@ -122,7 +149,8 @@ fn run(
             _ => return Err(d.not_yet(body_node, "a function with no body")),
         }
     };
-    Ok(Body {
+    let owned_targets = d.owned_targets;
+    let mut body = Body {
         file,
         nodes: d.nodes,
         locals: d.locals,
@@ -136,7 +164,9 @@ fn run(
         local_consts: d.local_consts.into_boxed_slice(),
         loop_hints: d.loop_hints.into_boxed_slice(),
         root,
-    })
+    };
+    drops::insert_last_use_drops(s, &mut body, &owned_targets);
+    Ok(body)
 }
 
 /// A loop or a labeled block being desugared: what `break` and `continue` find.
@@ -264,9 +294,11 @@ pub(super) struct Desugarer<'a> {
     /// The label of the loop or block desugared next (`for x in xs outer@{ ... }`, `outer@{ ... }`).
     pub(super) label: Option<IdentifierId>,
     /// Current open block nesting depth (0 outside blocks, 1 in the outermost block, ...).
-    block_depth: usize,
+    pub(super) block_depth: usize,
     /// Flat stack of `(block_depth, deferred_stmt)` in source order (zero allocations per block without `defer`).
     defers: SmallVec<[(usize, NodeId); 4]>,
+    /// Owned droppable targets (`move` params and owned locals) in creation order; consumed by `drops::insert_last_use_drops`.
+    pub(super) owned_targets: SmallVec<[(DropTarget, TypeId); 8]>,
     /// Cached `bool` `TypeId` for this function.
     bool_ty: Option<TypeId>,
     /// Cached `Slice(u8)` `TypeId` for string literals in this function.
@@ -791,9 +823,86 @@ impl<'a> Desugarer<'a> {
         self.loops.pop().is_some_and(|f| f.exits)
     }
 
+    // MARK: Automatic Drop Helpers
+
+    #[inline]
+    pub(super) fn is_primitive_no_drop(&self, ty: TypeId) -> bool {
+        match self.s.types.get(ty) {
+            Type::Int { .. }
+            | Type::Index { .. }
+            | Type::Float { .. }
+            | Type::Within { .. }
+            | Type::Mask { .. }
+            | Type::Ptr { .. }
+            | Type::MemRef { .. }
+            | Type::Fn { .. }
+            | Type::Unit
+            | Type::Never
+            | Type::Error
+            | Type::Type
+            | Type::Deferred => true,
+            Type::Nominal { entity, .. } => {
+                Some(*entity) == self.s.well_known.ptr
+                    || Some(*entity) == self.s.well_known.slice
+                    || Some(*entity) == self.s.well_known.default_string
+                    || Some(*entity) == self.s.well_known.key_path
+                    || Some(*entity) == self.s.well_known.field_path
+                    || Some(*entity) == self.s.well_known.case_path
+            }
+            _ => false,
+        }
+    }
+
+    #[inline]
+    pub(super) fn returns_by_value(&self) -> bool {
+        !matches!(self.h.result_mode, Mode::In | Mode::Inout) && self.h.result_mode_binder.is_none()
+    }
+
+    #[inline]
+    pub(super) fn register_owned(&mut self, target: DropTarget, ty: TypeId) {
+        if !self.is_primitive_no_drop(ty) {
+            self.owned_targets.push((target, ty));
+        }
+    }
+
+    /// If `val` is a whole `Kind::Local` or `Kind::Param` of a potentially droppable type,
+    /// reads it into a hidden temporary and emits `Kind::MarkMoved(target)` so it will not be dropped twice.
+    pub(super) fn consume_moved(&mut self, val: CoreId, at: NodeId) -> CoreId {
+        let target = match self.nodes[val.0 as usize].kind {
+            Kind::Local(l) => DropTarget::Local(l),
+            Kind::Param(p) => DropTarget::Param(p),
+            _ => return val,
+        };
+        let ty = self.ty_of(val);
+        if self.is_primitive_no_drop(ty) {
+            return val;
+        }
+        let unit = self.unit();
+        let tmp = self.hidden(at, ty, false);
+        let s1 = self.node(Kind::Let { local: tmp, value: val }, unit, at);
+        let s2 = self.node(Kind::MarkMoved(target), unit, at);
+        let stmts = self.push_items(&[s1, s2]);
+        let out = self.node(Kind::Local(tmp), ty, at);
+        self.node(Kind::Block { stmts, value: Some(out) }, ty, at)
+    }
+
+    /// Binds an unused/discarded expression value to an owned hidden local so `drops::insert_last_use_drops`
+    /// drops it immediately after evaluation.
+    pub(super) fn bind_discarded_temp(&mut self, val: CoreId, at: NodeId) -> CoreId {
+        let ty = self.ty_of(val);
+        if self.is_primitive_no_drop(ty) {
+            return val;
+        }
+        let val = self.consume_moved(val, at);
+        let unit = self.unit();
+        let tmp = self.hidden(at, ty, false);
+        self.register_owned(DropTarget::Local(tmp), ty);
+        self.node(Kind::Let { local: tmp, value: val }, unit, at)
+    }
+
     // MARK: Statements
 
-    /// A block: its statements, and its last expression as its value; its `defer`s run at its end.
+    /// A block: its statements, and its last expression as its value; its `defer`s and automatic `@drop`s run at its end.
     pub(super) fn block(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         let stmts: SmallVec<[NodeId; 8]> = t.nodes(n).collect();
@@ -811,30 +920,43 @@ impl<'a> Desugarer<'a> {
                 let last = i + 1 == stmts.len();
                 if last && is_expression(t.kind(st)) && self.ty(st).is_ok_and(|ty| ty != self.unit()) {
                     value = Some(c);
+                } else if is_expression(t.kind(st))
+                    && !matches!(
+                        t.kind(st),
+                        K::Var | K::Assign | K::Return | K::Break | K::Continue | K::Defer | K::Discard | K::Const
+                    )
+                {
+                    out.push(self.bind_discarded_temp(c, st));
                 } else {
                     out.push(c);
                 }
             }
             Ok::<(), String>(())
         })();
-        // Pop this block's deferred statements in LIFO (reverse) order, with zero heap allocation when none exist.
+        // Pop this block's deferred statements in LIFO (reverse) order.
         let mut deferred: SmallVec<[NodeId; 4]> = SmallVec::new();
         while self.defers.last().is_some_and(|&(d, _)| d == depth) {
             deferred.push(self.defers.pop().expect("checked").1);
         }
         self.block_depth -= 1;
         result?;
+        let need_move_value = !(depth == 1 && !self.returns_by_value());
         if !deferred.is_empty() {
-            // the value first, then what was deferred, last first
+            // Evaluate the trailing value first (moving out of any local before running defers).
             if let Some(v) = value.take() {
+                let v = if need_move_value { self.consume_moved(v, n) } else { v };
                 let ty = self.ty_of(v);
                 let local = self.hidden(n, ty, false);
                 out.push(self.node(Kind::Let { local, value: v }, self.unit(), n));
                 value = Some(self.node(Kind::Local(local), ty, n));
             }
             for d in deferred {
-                out.push(self.stmt(d)?);
+                out.push(self.emit_defer_stmt(d)?);
             }
+        } else if let Some(v) = value
+            && need_move_value
+        {
+            value = Some(self.consume_moved(v, n));
         }
         let ty = value.map_or(self.unit(), |v| self.ty_of(v));
         let stmts = self.push_items(&out);
@@ -847,6 +969,75 @@ impl<'a> Desugarer<'a> {
         self.defers.last().is_some_and(|&(d, _)| d > depth)
     }
 
+    /// If `d` is a direct single call to a `@drop(.explicit)` method on a local or `move` param
+    /// (e.g. `defer a.deinit(inout alloc)` or `defer tx.rollback()`), returns its [`DropTarget`] so
+    /// lowering wraps it in `Kind::IfAlive` (auto-disarming on paths where the value was already moved).
+    fn detect_deferred_explicit_drop_target(&mut self, d: NodeId) -> Option<DropTarget> {
+        let t = self.tree;
+        let mut cur = d;
+        while t.kind(cur) == K::Paren {
+            cur = t.child(cur, 0);
+        }
+        if t.kind(cur) != K::Call {
+            return None;
+        }
+        let callee = t.child(cur, 0);
+        let res = match self.side.res(cur) {
+            Resolution::None => self.side.res(callee),
+            r => r,
+        };
+        let Resolution::Entity(f) = res else {
+            return None;
+        };
+        let ent = self.s.entities.get(f);
+        let ftree = self.s.sources.tree(ent.file);
+        crate::types::header::parse_explicit_drop_attr(self.s, ent.file, ftree.child(ent.node, 0))?;
+
+        let recv = if t.kind(callee) == K::Member {
+            let base = t.child(callee, 0);
+            let named_trait = t.kind(base) == K::Name && self.side.res(base) == Resolution::None;
+            if self.side.contains(base)
+                && self.side.ty(base) != Some(self.s.types.type_type())
+                && !named_trait
+            {
+                base
+            } else {
+                t.nodes(cur).nth(1)?
+            }
+        } else {
+            t.nodes(cur).nth(1)?
+        };
+        let mut r = recv;
+        loop {
+            match t.kind(r) {
+                K::Paren | K::WithMode => r = t.child(r, 0),
+                _ => break,
+            }
+        }
+        if t.kind(r) != K::Name {
+            return None;
+        }
+        match self.side.res(r) {
+            Resolution::Local(decl) => self
+                .local_of
+                .iter()
+                .rev()
+                .find_map(|&(sc, d, id)| (sc == self.current_scope && d == decl).then_some(DropTarget::Local(id))),
+            Resolution::Param(idx) => Some(DropTarget::Param(idx)),
+            _ => None,
+        }
+    }
+
+    fn emit_defer_stmt(&mut self, d: NodeId) -> Result<CoreId, String> {
+        let target = self.detect_deferred_explicit_drop_target(d);
+        let body = self.stmt(d)?;
+        if let Some(target) = target {
+            Ok(self.node(Kind::IfAlive { target, body }, self.unit(), d))
+        } else {
+            Ok(body)
+        }
+    }
+
     /// The deferred statements of the blocks opened since `depth`, innermost first: what leaving them runs.
     /// Temporarily removes the running defers from `self.defers` so a `return`/`break` inside a `defer`
     /// body cannot recursively re-trigger the same `defer`s infinitely.
@@ -855,7 +1046,7 @@ impl<'a> Desugarer<'a> {
         let saved: SmallVec<[(usize, NodeId); 4]> = self.defers.drain(keep..).collect();
         let res = (|| {
             for &(_, d) in saved.iter().rev() {
-                out.push(self.stmt(d)?);
+                out.push(self.emit_defer_stmt(d)?);
             }
             Ok(())
         })();
@@ -874,7 +1065,8 @@ impl<'a> Desugarer<'a> {
                     return if t.kind(value) == K::None {
                         Ok(self.node(Kind::Unit, unit, n))
                     } else {
-                        self.expr(value)
+                        let v = self.expr(value)?;
+                        Ok(self.bind_discarded_temp(v, n))
                     };
                 }
                 if t.kind(value) == K::None {
@@ -882,11 +1074,14 @@ impl<'a> Desugarer<'a> {
                     let local = self.local(n, ty);
                     // Uninitialized locals (`x: T`) live in a stack slot so `out` calls and later assignments write in place.
                     self.locals[local.0 as usize].assigned = true;
+                    self.register_owned(DropTarget::Local(local), ty);
                     return Ok(self.node(Kind::Unit, unit, n));
                 }
-                let v = self.expr(value)?;
+                let raw = self.expr(value)?;
+                let v = self.consume_moved(raw, n);
                 let ty = self.side.ty(n).ok_or_else(|| self.not_yet(n, "a local of no type"))?;
                 let local = self.local(n, ty);
+                self.register_owned(DropTarget::Local(local), ty);
                 Ok(self.node(Kind::Let { local, value: v }, unit, n))
             }
             K::Const => {
@@ -911,16 +1106,24 @@ impl<'a> Desugarer<'a> {
                 let local = self.local(n, ty);
                 Ok(self.node(Kind::Let { local, value: v }, unit, n))
             }
-            K::Discard => self.expr(t.child(n, 0)),
+            K::Discard => {
+                let v = self.expr(t.child(n, 0))?;
+                Ok(self.bind_discarded_temp(v, n))
+            }
             K::Return => {
                 let (_, value) = t.return_parts(n);
-                let v = if t.kind(value) == K::None { None } else { Some(self.expr(value)?) };
+                let v = if t.kind(value) == K::None {
+                    None
+                } else {
+                    let raw = self.expr(value)?;
+                    Some(if self.returns_by_value() { self.consume_moved(raw, n) } else { raw })
+                };
                 // a `return` leaves every loop it is in
                 for f in &mut self.loops {
                     f.exits = true;
                 }
                 if !self.defers.is_empty() {
-                    // the value first, then every open block's `defer`s
+                    // Evaluate the return value first, then every open block's `defer`s (LIFO).
                     let mut stmts = SmallVec::<[CoreId; 8]>::new();
                     let v = match v {
                         Some(v) => {
@@ -956,20 +1159,35 @@ impl<'a> Desugarer<'a> {
                     f.exits = true;
                 }
                 let (id, depth, opt_ty) = (self.loops[at].id, self.loops[at].defers, self.loops[at].option_ty);
-                let mut value = if is_break && t.kind(t.child(n, 1)) != K::None { Some(self.expr(t.child(n, 1))?) } else { None };
+                let mut value = if is_break && t.kind(t.child(n, 1)) != K::None {
+                    let raw = self.expr(t.child(n, 1))?;
+                    Some(self.consume_moved(raw, n))
+                } else {
+                    None
+                };
                 if let (Some(opt_ty), Some(v)) = (opt_ty, value) {
                     let some_idx = self.variant_index(opt_ty, self.s.common.some).unwrap_or(1);
                     let payload = self.push_items(&[v]);
                     value = Some(self.node(Kind::Variant { index: some_idx, payload }, opt_ty, n));
                 }
-                let kind = if is_break { Kind::Break { to: id, value } } else { Kind::Continue(id) };
                 if self.has_defers_after(depth) {
                     let mut stmts = SmallVec::<[CoreId; 8]>::new();
+                    let final_val = match value {
+                        Some(v) => {
+                            let ty = self.ty_of(v);
+                            let local = self.hidden(n, ty, false);
+                            stmts.push(self.node(Kind::Let { local, value: v }, unit, n));
+                            Some(self.node(Kind::Local(local), ty, n))
+                        }
+                        None => None,
+                    };
                     self.run_defers(depth, &mut stmts)?;
+                    let kind = if is_break { Kind::Break { to: id, value: final_val } } else { Kind::Continue(id) };
                     stmts.push(self.node(kind, unit, n));
                     let stmts = self.push_items(&stmts);
                     return Ok(self.node(Kind::Block { stmts, value: None }, unit, n));
                 }
+                let kind = if is_break { Kind::Break { to: id, value } } else { Kind::Continue(id) };
                 Ok(self.node(kind, unit, n))
             }
             K::Labeled => {
@@ -989,7 +1207,8 @@ impl<'a> Desugarer<'a> {
             K::Assign => {
                 let (lhs, rhs) = (t.child(n, 0), t.child(n, 1));
                 if t.kind(lhs) == K::Name && self.ident(lhs) == Some(self.s.common.wildcard) {
-                    return self.expr(rhs);
+                    let v = self.expr(rhs)?;
+                    return Ok(self.bind_discarded_temp(v, n));
                 }
                 if t.kind(lhs) == K::Index {
                     let base = t.child(lhs, 0);
@@ -999,7 +1218,8 @@ impl<'a> Desugarer<'a> {
                     }
                 }
                 let place = self.place(lhs)?;
-                let v = self.expr(rhs)?;
+                let raw = self.expr(rhs)?;
+                let v = self.consume_moved(raw, n);
                 Ok(self.node(Kind::Assign { place, value: v }, unit, n))
             }
             _ => self.expr(n),

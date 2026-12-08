@@ -12,10 +12,8 @@
 //!                      not changed since round 1), where the types are known
 //! lower-math         (not in the standard pipelines) a `math` function on a float is a call of the C library function
 //! bufferize          tensors become memrefs: `tensor` ops become `memref` ops, a tensor parameter a `{borrow}`
-//!                      buffer and a tensor result an `{own}` one (the `ownership` pass after it drops them)
-//! ownership          drops the owners a path ends without consuming at their last use (`memref.dealloc`,
-//!                      or the `{drop}` function of its type; what is already dropped is left alone), then
-//!                      checks ownership: `insert-drops` and `verify-ownership` from one dataflow
+//!                      buffer and a tensor result an `{own}` one (with `memref.dealloc` at the last use of temporaries)
+//! ownership          verifies ownership modes, borrows, moves, and leaks (`verify-ownership`; read-only)
 //! ownership-instances  the same on the instances: a generic body's values of a type
 //! verify-ownership-instances  the ownership of the instances: a generic body's values of a type
 //!                      parameter cannot be followed until the type is known
@@ -193,11 +191,7 @@ pub fn optimize_pipeline() -> Pipeline {
         .add(TypeVerifyPass)
         .add(VerifyTargetOpsPass)
         .add(BufferizePass)
-        .add(OwnershipVerifyPass {
-            drops: true,
-            fused: true,
-            ..OwnershipVerifyPass::default()
-        })
+        .add(OwnershipVerifyPass::default())
         .add(PurityVerifyPass)
         .add(simplify());
     pipeline
@@ -241,8 +235,6 @@ pub fn specialize_pipeline() -> Pipeline {
         .add(SpecializePass::default())
         .add(simplify_instances())
         .add(OwnershipVerifyPass {
-            drops: true,
-            fused: true,
             instances: true,
             ..OwnershipVerifyPass::default()
         })
@@ -351,23 +343,8 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("check-ranges", assume::check_ranges)
         .register("strip-ownership", StripOwnershipPass::default)
         .register("verify-ownership", OwnershipVerifyPass::default)
-        .register("insert-drops", || OwnershipVerifyPass {
-            drops: true,
-            ..OwnershipVerifyPass::default()
-        })
-        .register("insert-drops-instances", || OwnershipVerifyPass {
-            drops: true,
-            instances: true,
-            ..OwnershipVerifyPass::default()
-        })
-        .register("ownership", || OwnershipVerifyPass {
-            drops: true,
-            fused: true,
-            ..OwnershipVerifyPass::default()
-        })
+        .register("ownership", OwnershipVerifyPass::default)
         .register("ownership-instances", || OwnershipVerifyPass {
-            drops: true,
-            fused: true,
             instances: true,
             ..OwnershipVerifyPass::default()
         })
@@ -1077,11 +1054,11 @@ mod tests {
     fn the_standard_pipeline_is_the_two_pipelines_in_a_row() {
         assert_eq!(
             optimize_pipeline().describe(),
-            "module(verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, simplify)"
+            "module(verify-structure, verify-types, verify-target-ops, bufferize, verify-ownership, verify-purity, simplify)"
         );
         assert_eq!(
             specialize_pipeline().describe(),
-            "module(specialize, simplify-instances, ownership-instances, verify-dialects)"
+            "module(specialize, simplify-instances, verify-ownership-instances, verify-dialects)"
         );
         let mut registry = PassRegistry::new();
         register_standard(&mut registry);
@@ -1173,7 +1150,7 @@ mod tests {
         assert_eq!(parsed.describe(), standard_pipeline().describe());
         assert_eq!(
             parsed.describe(),
-            "module(verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, simplify, specialize, simplify-instances, ownership-instances, verify-dialects)"
+            "module(verify-structure, verify-types, verify-target-ops, bufferize, verify-ownership, verify-purity, simplify, specialize, simplify-instances, verify-ownership-instances, verify-dialects)"
         );
     }
 
@@ -1185,7 +1162,7 @@ mod tests {
         pipeline.verify_each(&|| Box::new(crate::parser::verify::TypeVerifyPass));
         assert_eq!(
             pipeline.describe(),
-            "module(verify-structure, verify-types, verify-target-ops, bufferize, verify-types, ownership, verify-types, verify-purity, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, ownership-instances, verify-types, verify-dialects)"
+            "module(verify-structure, verify-types, verify-target-ops, bufferize, verify-types, verify-ownership, verify-purity, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, verify-ownership-instances, verify-dialects)"
         );
     }
 

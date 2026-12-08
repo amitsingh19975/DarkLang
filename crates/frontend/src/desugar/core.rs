@@ -246,6 +246,13 @@ pub enum Arg {
     ModeForward { binder: u16, caller_binder: u16 },
 }
 
+/// Target of an automatic `@drop` destructor or move-tracking flag (`Kind::Drop` / `Kind::MarkMoved`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DropTarget {
+    Local(LocalId),
+    Param(u16),
+}
+
 /// A place assigned to: a local or a parameter, then fields (`p.x.y`).
 #[derive(Clone, Copy, Debug)]
 pub struct Place {
@@ -455,6 +462,13 @@ pub enum Kind {
     TypeInfoField { ty_node: NodeId, ty_expr: Option<CoreId>, field: IdentifierId },
     /// Static `.rodata` `TypeInfo` descriptor for `ty_node` (or concrete `target_ty` when `ty_node` is `None`).
     TypeInfo { ty_node: Option<NodeId>, target_ty: TypeId },
+    /// Runs automatic `@drop` / recursive drop glue on `target` if its drop flag is still live (no-op when `!needs_drop(ty)`).
+    Drop { target: DropTarget, ty: TypeId },
+    /// Move-aware deferred explicit drop (`defer x.deinit(...)` / `defer tx.rollback()`):
+    /// runs `body` only if `target`'s drop flag is still live, clearing the flag first.
+    IfAlive { target: DropTarget, body: CoreId },
+    /// Clears `target`'s drop flag after ownership transfer (no-op when `!needs_drop(ty)`).
+    MarkMoved(DropTarget),
     Return(Option<CoreId>),
     /// Not reached (after an exhaustive `match`'s arms).
     Unreachable,

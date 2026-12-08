@@ -638,6 +638,17 @@ impl DkAnalysis {
         if let Some(usage) = &facts.syntax_usage {
             md.push_str(&format!("\n\n**Syntax:** `{usage}`"));
         }
+        if !facts.explicit_droppers.is_empty() && matches!(e.kind, EntityKind::Struct | EntityKind::Enum) {
+            let items: Vec<String> = facts
+                .explicit_droppers
+                .iter()
+                .map(|(call, msg)| match msg {
+                    Some(m) => format!("- `{call}` — {m}"),
+                    None => format!("- `{call}`"),
+                })
+                .collect();
+            md.push_str(&format!("\n\n**Explicit drop:**\n{}", items.join("\n")));
+        }
         if matches!(e.kind, EntityKind::Function(_)) {
             if let Some(fdoc) = session.fn_doc(eid) {
                 if let Some(item) = &fdoc.item {
@@ -1023,6 +1034,57 @@ main :: fn() -> i64 {
         assert_eq!(
             copy_item.detail.as_deref(),
             Some("Copies bytes from [`src`] to [`dst`].")
+        );
+    }
+
+    #[test]
+    fn hover_surfaces_auto_drop_and_explicit_drop_consumers() {
+        let src = "\
+Tx :: struct { id: i64 }
+
+extend Tx {
+    @drop(.explicit, \"commit pending changes\")
+    commit :: fn(move self) {}
+
+    @drop(.explicit, \"discard pending changes\")
+    rollback :: fn(move self) {}
+}
+
+File :: struct { fd: i64 }
+
+extend File {
+    @drop
+    close :: fn(move self) {}
+}
+
+useTypes :: fn(t: in Tx, f: in File) {}
+";
+        let a = analyze(src);
+        assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+
+        let tx_off = src.find("in Tx").unwrap() + 3;
+        let tx_hover = a.hover(a.line_index.position(src, tx_off)).expect("hover on Tx");
+        let HoverContents::Markup(tx_md) = tx_hover.contents else {
+            panic!("expected markdown hover on Tx");
+        };
+        assert!(
+            tx_md.value.contains("`@drop(.explicit)`")
+                && tx_md.value.contains("**Explicit drop:**")
+                && tx_md.value.contains("`.commit()` — commit pending changes")
+                && tx_md.value.contains("`.rollback()` — discard pending changes"),
+            "unexpected Tx hover:\n{}",
+            tx_md.value
+        );
+
+        let file_off = src.find("in File").unwrap() + 3;
+        let file_hover = a.hover(a.line_index.position(src, file_off)).expect("hover on File");
+        let HoverContents::Markup(file_md) = file_hover.contents else {
+            panic!("expected markdown hover on File");
+        };
+        assert!(
+            file_md.value.contains("`@drop`") && !file_md.value.contains("@drop(.explicit)"),
+            "unexpected File hover:\n{}",
+            file_md.value
         );
     }
 }

@@ -2,7 +2,7 @@
 
 use smallvec::SmallVec;
 
-use super::core::{Cmp, CoreId, CoreRange, Kind, Place, Root};
+use super::core::{Cmp, CoreId, CoreRange, DropTarget, Kind, Place, Root};
 use super::{Desugarer, Tests, strip_parens};
 use crate::ids::TypeId;
 use crate::syntax::{NodeId, NodeKind as K, Tok};
@@ -244,6 +244,19 @@ impl<'a> Desugarer<'a> {
         let ty = self.side.ty(n).unwrap_or(self.unit());
         let mut stmts = Vec::new();
         let (subject, subject_ty) = self.subject(captures[0], &mut stmts)?;
+        // If `subject` created a fresh hidden temporary (not an outer local/param), register it as owned so
+        // `drops::insert_last_use_drops` drops it on any arm that does not consume its payload.
+        if !stmts.is_empty()
+            && !self.is_primitive_no_drop(subject_ty)
+            && let Kind::Local(l) = self.nodes[subject.0 as usize].kind
+        {
+            self.register_owned(DropTarget::Local(l), subject_ty);
+        }
+        let subject_target = match self.nodes[subject.0 as usize].kind {
+            Kind::Local(l) => Some(DropTarget::Local(l)),
+            Kind::Param(p) => Some(DropTarget::Param(p)),
+            _ => None,
+        };
         let is_open_enum = matches!(
             *self.s.types.get(subject_ty),
             Type::Nominal { entity, .. }
@@ -265,16 +278,44 @@ impl<'a> Desugarer<'a> {
                 let unguarded = t.kind(guard) == K::None;
                 let mut tests = Tests::default();
                 self.pattern(p, subject, subject_ty, &mut tests)?;
+                let has_droppable_binds = tests
+                    .binds
+                    .iter()
+                    .any(|&(local, _)| !self.is_primitive_no_drop(self.locals[local.0 as usize].ty));
                 let mut inner = SmallVec::<[CoreId; 4]>::new();
-                for (local, v) in tests.binds {
+                for &(local, v) in &tests.binds {
                     inner.push(self.node(Kind::Let { local, value: v }, self.unit(), arm));
                 }
-                let value = self.expr(body)?;
-                let leave = if ty != self.unit() && self.ty_of(value) != self.s.types.never() {
-                    self.node(Kind::Break { to: id, value: Some(value) }, self.unit(), arm)
+                let mut arm_body_stmts = SmallVec::<[CoreId; 6]>::new();
+                if has_droppable_binds {
+                    if let Some(st) = subject_target
+                        && !self.is_primitive_no_drop(subject_ty)
+                    {
+                        arm_body_stmts.push(self.node(Kind::MarkMoved(st), self.unit(), arm));
+                    }
+                    for &(local, _) in &tests.binds {
+                        let bty = self.locals[local.0 as usize].ty;
+                        self.register_owned(DropTarget::Local(local), bty);
+                    }
+                }
+                let raw_value = self.expr(body)?;
+                let value = if ty != self.unit() && self.ty_of(raw_value) != self.s.types.never() {
+                    self.consume_moved(raw_value, arm)
                 } else {
-                    let done = self.node(Kind::Break { to: id, value: None }, self.unit(), arm);
-                    let pair = self.push_items(&[value, done]);
+                    raw_value
+                };
+                let leave = if ty != self.unit() && self.ty_of(value) != self.s.types.never() {
+                    if !arm_body_stmts.is_empty() {
+                        arm_body_stmts.push(self.node(Kind::Break { to: id, value: Some(value) }, self.unit(), arm));
+                        let st = self.push_items(&arm_body_stmts);
+                        self.node(Kind::Block { stmts: st, value: None }, self.unit(), arm)
+                    } else {
+                        self.node(Kind::Break { to: id, value: Some(value) }, self.unit(), arm)
+                    }
+                } else {
+                    arm_body_stmts.push(value);
+                    arm_body_stmts.push(self.node(Kind::Break { to: id, value: None }, self.unit(), arm));
+                    let pair = self.push_items(&arm_body_stmts);
                     self.node(Kind::Block { stmts: pair, value: None }, self.unit(), arm)
                 };
                 let leave = if !unguarded {

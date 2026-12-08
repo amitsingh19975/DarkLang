@@ -100,7 +100,8 @@ extend String {
     @drop
     drop :: fn(move self) {
         if self.buf.len() > 0 {
-            self.alloc.free(self.buf, Align.of(u8))
+            alloc := self.alloc
+            alloc.free(self.buf, Align.of(u8))
         }
     }
 }

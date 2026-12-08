@@ -41,7 +41,7 @@ fn compile_and_lower(threads: usize) -> (String, String) {
             writeln!(
                 src,
                 "f_{m}_{i} :: fn(p: Pt{m}, s: Sh{m}, n: i32) -> i32 {{\n\
-                 \x20   acc := 0\n\
+                 \x20   acc: i32 = 0\n\
                  \x20   for j in 0..n {{ if j > 0 {{ acc += j }} }}\n\
                  \x20   v := match s {{ .c(r) => r + acc, .r(w, h) => w + h, .dot => 0 }}\n\
                  \x20   q := Pt{m}.{{ x = v, y = p.y }}\n\
@@ -58,7 +58,7 @@ fn compile_and_lower(threads: usize) -> (String, String) {
         writeln!(main_src, "use .m{m}").unwrap();
     }
     writeln!(main_src, "main :: fn(n: i32) -> i32 {{").unwrap();
-    writeln!(main_src, "    acc := 0").unwrap();
+    writeln!(main_src, "    acc: i32 = 0").unwrap();
     for m in 0..8 {
         writeln!(main_src, "    acc += f_{m}_0(Pt{m}.{{ x = {m}, y = 1 }}, .c({m}), n)").unwrap();
     }
@@ -91,7 +91,8 @@ fn compile_and_lower(threads: usize) -> (String, String) {
         })
         .expect("main");
 
-    let prog = lower(&mut fe, &[main_ent]).expect("lowers");
+    let prog = lower(&mut fe, &[main_ent])
+        .unwrap_or_else(|e| panic!("lowers: {e}\ndiagnostics:\n{}", consumer.take()));
     (prog.built.to_string(), consumer.take())
 }
 

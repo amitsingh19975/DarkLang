@@ -408,6 +408,12 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
         push_flag("willreturn");
         push_flag("nounwind");
     }
+    // Defined Dark functions never throw C++ exceptions; emit `nounwind` to cut `.eh_frame` bloat
+    // and enable LLVM IPA/inlining/tail-call optimizations (skip bodyless `@extern` and `naked`).
+    let has_body = module.op(op).regions.first().is_some_and(|&r| !module.region(r).blocks.is_empty());
+    if has_body && !is_naked {
+        push_flag("nounwind");
+    }
     if !passthrough.is_empty() {
         attrs.set(
             "passthrough",

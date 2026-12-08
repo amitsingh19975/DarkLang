@@ -10,18 +10,22 @@
 //! Designed to stay completely frictionless for normal code: primitives, `@copy` types, and normal `in`/`inout` calls
 //! incur zero extra ceremony and zero heap allocations when no `out`/uninit/`move` state is tracked.
 
-use dark_lang_adt::map::FastMap;
+use dark_lang_adt::map::{FastMap, FastSet};
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::{TokenIndex, TokenKind};
 use smallvec::SmallVec;
 
-use super::side::{CLOSURE_ESCAPE_COPY, NodeState, Resolution};
+use super::side::{CLOSURE_ESCAPE_COPY, NodeState, Resolution, Side};
 use super::{Checker, Problem, first};
-use crate::ids::TypeId;
+use crate::comptime::value::CtValue;
+use crate::ids::{EntityId, FileId, TypeId};
+use crate::session::Session;
 use crate::syntax::forms::BuiltinForm;
-use crate::syntax::{NodeId, NodeKind as K};
-use crate::types::header::{Header, Mode, ParamKind, ResultRegionResolution, is_copy, is_pinned, is_view_type};
+use crate::syntax::{NodeId, NodeKind as K, Tokens, Tree};
+use crate::types::header::{DropAttr, FnHeader, Header, Mode, ParamKind, ResultRegionResolution, is_copy, is_pinned, is_view_type};
+use crate::types::layout::{ExplicitDropper, LinearFieldKey, format_explicit_drop_help};
 use crate::types::ty::Type;
+use crate::units::{EntityStage, Key, Stages, UnitId};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum ClosureReqMode {
@@ -81,38 +85,146 @@ struct ClosureTracker {
 enum VarState {
     Uninit,
     Moved(TokenIndex),
+    /// Moved on *some* paths and still live on others (e.g. after `if cond { tx.commit() }` with `defer tx.rollback()`).
+    /// Reading/moving again is still an error, while a move-aware deferred drop runs conditionally via a drop flag.
+    MaybeMoved(TokenIndex),
+}
+
+#[derive(Clone, Debug)]
+struct LinearBinding {
+    decl: NodeId,
+    ty: TypeId,
+    /// When `true`, only the individual linear fields in `fields` must be consumed (plain wrapper struct/tuple
+    /// with no direct `@drop(.explicit)` of its own, or `self` inside a `@drop` / `@drop(.explicit)` method).
+    fields_only: bool,
+    /// Direct owned linear fields of `ty` (empty if `ty` is directly `@drop(.explicit)` with no linear fields, or enum/array).
+    fields: SmallVec<[(LinearFieldKey, TypeId); 4]>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DeferEntry {
+    inner: NodeId,
+    /// Present when `defer` is a direct single call to a `@drop(.explicit)` method on `(decl, field_opt)`.
+    /// Move-aware deferred drops auto-disarm on paths where the target was already moved (replacing `errdefer`).
+    drop_target: Option<(NodeId, Option<LinearFieldKey>)>,
+}
+
+/// Concrete type-argument substitution for monomorphized linear checking of a generic function/method.
+#[derive(Clone, Default, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct LinearSubst {
+    pub fn_owner: Option<EntityId>,
+    pub fn_args: SmallVec<[CtValue; 4]>,
+    pub ext_owner: Option<EntityId>,
+    pub ext_args: SmallVec<[CtValue; 4]>,
+}
+
+impl LinearSubst {
+    pub(crate) fn apply(&self, s: &Session, mut ty: TypeId) -> TypeId {
+        if let Some(ext) = self.ext_owner
+            && !self.ext_args.is_empty()
+        {
+            ty = crate::types::subst::subst(s, ty, ext, &self.ext_args);
+        }
+        if let Some(f) = self.fn_owner
+            && !self.fn_args.is_empty()
+        {
+            ty = crate::types::subst::subst(s, ty, f, &self.fn_args);
+        }
+        ty
+    }
+}
+
+/// One monomorphized linear violation found while checking a generic callee instantiation.
+#[derive(Clone, Debug)]
+pub(crate) struct LinearInstError {
+    pub file: FileId,
+    pub at: TokenIndex,
+    pub callee: EntityId,
+    pub message: String,
+    pub help: String,
+}
+
+#[derive(Default)]
+struct LinearTracker {
+    /// Lexical scopes of declared linear bindings (`@drop(.explicit, ...)`).
+    scopes: Vec<SmallVec<[LinearBinding; 4]>>,
+    /// Deferred statements registered in each lexical scope (parallel to `scopes`, in source order).
+    defers: Vec<SmallVec<[DeferEntry; 2]>>,
+    /// Enclosing breakable targets `(scope_depth, optional_label, is_loop)` for `break` / `continue`.
+    exits: SmallVec<[(usize, Option<dark_lang_common::value_store::IdentifierId>, bool); 4]>,
+    /// Generic calls whose concrete type arguments include a linear type, verified after walking the body.
+    generic_linear_calls: SmallVec<[(NodeId, EntityId, LinearSubst); 2]>,
+}
+
+impl LinearTracker {
+    fn has_deferred_drop(&self, decl: NodeId, field: Option<LinearFieldKey>) -> bool {
+        self.defers.iter().any(|scope| {
+            scope.iter().any(|d| match d.drop_target {
+                Some((td, tf)) => td == decl && (tf == field || tf.is_none()),
+                None => false,
+            })
+        })
+    }
+
+    fn allows_field_move(&self, decl: NodeId, field: LinearFieldKey) -> bool {
+        self.scopes.iter().any(|scope| {
+            scope.iter().any(|b| b.decl == decl && b.fields_only && b.fields.iter().any(|&(fk, _)| fk == field))
+        })
+    }
 }
 
 #[derive(Clone, Default)]
 struct ModeState {
-    /// Only non-`Init` variables (`Uninit` or `Moved`) are stored; absent means initialized and live.
+    /// Only non-`Init` variables (`Uninit`, `Moved`, or `MaybeMoved`) are stored; absent means initialized and live.
     vars: FastMap<NodeId, VarState>,
+    /// Per-field moved state for wrapper structs/tuples and `self` inside `@drop` / `@drop(.explicit)`.
+    moved_fields: FastMap<(NodeId, LinearFieldKey), VarState>,
     /// True once control flow has unconditionally exited (`return`, `break`, `continue`, `panic`).
     diverged: bool,
 }
 
 impl ModeState {
+    fn clear_decl(&mut self, decl: NodeId) {
+        self.vars.remove(&decl);
+        self.moved_fields.retain(|&(d, _), _| d != decl);
+    }
+
+    fn merge_var_state(a: Option<VarState>, b: Option<VarState>) -> Option<VarState> {
+        match (a, b) {
+            (None, None) => None,
+            (Some(VarState::Uninit), _) | (_, Some(VarState::Uninit)) => Some(VarState::Uninit),
+            (Some(VarState::Moved(t)), Some(VarState::Moved(_))) => Some(VarState::Moved(t)),
+            (Some(VarState::Moved(t) | VarState::MaybeMoved(t)), None)
+            | (None, Some(VarState::Moved(t) | VarState::MaybeMoved(t)))
+            | (Some(VarState::MaybeMoved(t)), Some(VarState::Moved(_) | VarState::MaybeMoved(_)))
+            | (Some(VarState::Moved(t)), Some(VarState::MaybeMoved(_))) => Some(VarState::MaybeMoved(t)),
+        }
+    }
+
     fn merge(a: &ModeState, b: &ModeState) -> ModeState {
         match (a.diverged, b.diverged) {
-            (true, true) => ModeState { vars: FastMap::default(), diverged: true },
+            (true, true) => ModeState { vars: FastMap::default(), moved_fields: FastMap::default(), diverged: true },
             (true, false) => b.clone(),
             (false, true) => a.clone(),
             (false, false) => {
                 let mut vars = FastMap::default();
-                for (&decl, &st) in &a.vars {
-                    vars.insert(decl, st);
+                for &decl in a.vars.keys().chain(b.vars.keys()) {
+                    if !vars.contains_key(&decl)
+                        && let Some(st) = Self::merge_var_state(a.vars.get(&decl).copied(), b.vars.get(&decl).copied())
+                    {
+                        vars.insert(decl, st);
+                    }
                 }
-                for (&decl, &st) in &b.vars {
-                    vars.entry(decl)
-                        .and_modify(|cur| {
-                            // `Uninit` dominates: must be initialized on EVERY path.
-                            if st == VarState::Uninit {
-                                *cur = VarState::Uninit;
-                            }
-                        })
-                        .or_insert(st);
+                let mut moved_fields = FastMap::default();
+                for &key in a.moved_fields.keys().chain(b.moved_fields.keys()) {
+                    if !moved_fields.contains_key(&key)
+                        && let Some(st) =
+                            Self::merge_var_state(a.moved_fields.get(&key).copied(), b.moved_fields.get(&key).copied())
+                    {
+                        moved_fields.insert(key, st);
+                    }
                 }
-                ModeState { vars, diverged: false }
+                ModeState { vars, moved_fields, diverged: false }
             }
         }
     }
@@ -120,21 +232,626 @@ impl ModeState {
 
 impl<'a> Checker<'a> {
     /// Runs the linear mode, initialization, closure capture/mode, and escape pass on the checked body.
-    pub(super) fn check_modes(&mut self) {
+    /// Returns `Err(keys)` if any nominal type/extension header needed for `@drop` / `@drop(.explicit)`
+    /// checking has not been built yet so the scheduler can run those headers and resume cleanly.
+    pub(super) fn check_modes(&mut self) -> Result<(), SmallVec<[crate::units::Key; 4]>> {
+        // Pre-warm `@drop` / `@drop(.explicit)` metadata for all types referenced in this body so
+        // `explicit_drop_of` / `needs_drop_of` never silently miss unbuilt headers under lazy/parallel scheduling.
+        let mut wait_keys: SmallVec<[crate::units::Key; 4]> = SmallVec::new();
+        {
+            let sizer = crate::types::layout::Sizer::new(self.s, self.stages);
+            let mut warm = |ty: TypeId| {
+                if self.is_primitive_no_drop(ty) {
+                    return;
+                }
+                if let Err(crate::types::layout::SizeStop::Wait(k)) = sizer.explicit_drop_info(ty)
+                    && !wait_keys.contains(&k)
+                {
+                    wait_keys.push(k);
+                }
+                if let Err(crate::types::layout::SizeStop::Wait(k)) = sizer.needs_drop(ty)
+                    && !wait_keys.contains(&k)
+                {
+                    wait_keys.push(k);
+                }
+            };
+            for p in &self.header.params {
+                warm(p.ty);
+            }
+            for idx in self.walk.start..=self.walk.end {
+                let nid = NodeId::new(idx as i32);
+                if self.side.contains(nid)
+                    && let Some(ty) = self.side.ty(nid)
+                {
+                    warm(ty);
+                }
+            }
+        }
+        if !wait_keys.is_empty() {
+            return Err(wait_keys);
+        }
+
         let body = NodeId::new(self.walk.end as i32);
         let mut state = ModeState::default();
         let mut closures = ClosureTracker::default();
+        let mut linear = LinearTracker::default();
+        let mut root_scope: SmallVec<[LinearBinding; 4]> = SmallVec::new();
+        let is_mem_forget = self.s.well_known.mem_forget == Some(self.me);
+        let is_drop_method = !matches!(self.header.drop_attr, DropAttr::None);
         for (i, p) in self.header.params.iter().enumerate() {
             if p.mode == Mode::Out
                 && let Some(&pnode) = self.param_nodes.get(i)
             {
                 state.vars.insert(pnode, VarState::Uninit);
+            } else if p.mode == Mode::Move
+                && !is_mem_forget
+                && let Some(&pnode) = self.param_nodes.get(i)
+            {
+                if i == 0 && is_drop_method {
+                    // Inside `@drop` or `@drop(.explicit)` on `Self`: `Self`'s own linear obligation is discharged,
+                    // but any linear fields of `Self` (e.g. `self.tx`) must STILL be explicitly consumed!
+                    let fields = self.linear_fields_of(p.ty);
+                    if !fields.is_empty() {
+                        root_scope.push(LinearBinding {
+                            decl: pnode,
+                            ty: p.ty,
+                            fields_only: true,
+                            fields,
+                        });
+                    }
+                } else if let Some(binding) = self.make_linear_binding(pnode, p.ty) {
+                    root_scope.push(binding);
+                }
             }
         }
+        linear.scopes.push(root_scope);
+        linear.defers.push(SmallVec::new());
         self.check_return_region_ambiguity(body);
-        self.mode_node(body, &mut state, &mut closures);
+        self.mode_node(body, &mut state, &mut closures, &mut linear);
         if !state.diverged {
             self.check_out_params_initialized(body, &state);
+            let root_vars = linear.scopes[0].clone();
+            for b in root_vars.iter().rev() {
+                self.check_binding_consumed(b.decl, b, &state, "goes out of scope");
+            }
+        }
+        linear.defers.pop();
+        linear.scopes.pop();
+        if !self.is_generic_fn() && !linear.generic_linear_calls.is_empty() {
+            let mut visited: FastSet<(EntityId, LinearSubst)> = FastSet::default();
+            for (call_node, callee, sub) in &linear.generic_linear_calls {
+                match check_linear_instance(
+                    self.s,
+                    self.stages,
+                    *callee,
+                    sub,
+                    Some((self.walk.file, self.side)),
+                    &mut visited,
+                ) {
+                    Ok(errs) => {
+                        for e in errs {
+                            let cname = self
+                                .s
+                                .entities
+                                .get(e.callee)
+                                .name
+                                .map(|n| self.s.stores.identifiers().get(n).to_owned())
+                                .unwrap_or_else(|| "generic function".to_owned());
+                            let mut err = Problem::BadArgMode(format!(
+                                "{} (in generic instantiation of `{cname}`)",
+                                e.message
+                            ))
+                            .help(e.help);
+                            if e.file == self.walk.file {
+                                err = err.note(e.at, format!("unconsumed linear value in `{cname}` here"));
+                            }
+                            self.mode_error(*call_node, err);
+                        }
+                    }
+                    Err(mut keys) => {
+                        wait_keys.append(&mut keys);
+                    }
+                }
+            }
+            if !wait_keys.is_empty() {
+                return Err(wait_keys);
+            }
+        }
+        Ok(())
+    }
+
+    fn is_generic_fn(&self) -> bool {
+        if self.header.has_generic_params {
+            return true;
+        }
+        if let Some(ext) = self.extension
+            && let Some(Header::Extension { binders, .. }) = self.s.entities.header(ext)
+            && !binders.is_empty()
+        {
+            return true;
+        }
+        false
+    }
+
+    #[inline]
+    fn is_primitive_no_drop(&self, ty: TypeId) -> bool {
+        matches!(
+            self.s.types.get(ty),
+            Type::Int { .. }
+                | Type::Index { .. }
+                | Type::Float { .. }
+                | Type::Within { .. }
+                | Type::Mask { .. }
+                | Type::Ptr { .. }
+                | Type::MemRef { .. }
+                | Type::Fn { .. }
+                | Type::Unit
+                | Type::Never
+                | Type::Error
+                | Type::Type
+                | Type::Deferred
+        )
+    }
+
+    fn explicit_drop_of(&self, ty: TypeId) -> Option<(TypeId, SmallVec<[ExplicitDropper; 2]>)> {
+        if self.is_primitive_no_drop(ty) {
+            return None;
+        }
+        crate::types::layout::Sizer::new(self.s, self.stages).explicit_drop_info(ty).ok().flatten()
+    }
+
+    fn linear_fields_of(&self, ty: TypeId) -> SmallVec<[(LinearFieldKey, TypeId); 4]> {
+        if self.is_primitive_no_drop(ty) {
+            return SmallVec::new();
+        }
+        crate::types::layout::Sizer::new(self.s, self.stages).linear_fields_of(ty).unwrap_or_default()
+    }
+
+    fn make_linear_binding(&self, decl: NodeId, ty: TypeId) -> Option<LinearBinding> {
+        self.explicit_drop_of(ty)?;
+        let sizer = crate::types::layout::Sizer::new(self.s, self.stages);
+        let direct = sizer.direct_explicit_droppers(ty).unwrap_or_default();
+        if !direct.is_empty() {
+            return Some(LinearBinding { decl, ty, fields_only: false, fields: SmallVec::new() });
+        }
+        let fields = sizer.linear_fields_of(ty).unwrap_or_default();
+        let fields_only = !fields.is_empty();
+        Some(LinearBinding { decl, ty, fields_only, fields })
+    }
+
+    fn needs_drop_of(&self, ty: TypeId) -> bool {
+        if self.is_primitive_no_drop(ty) {
+            return false;
+        }
+        crate::types::layout::Sizer::new(self.s, self.stages).needs_drop(ty).unwrap_or(false)
+    }
+
+    fn needs_owned_move(&self, ty: TypeId) -> bool {
+        if self.is_primitive_no_drop(ty) || is_copy(self.s, ty) {
+            return false;
+        }
+        self.explicit_drop_of(ty).is_some() || self.needs_drop_of(ty)
+    }
+
+    /// True for `move self` (parameter 0) inside an `extend T` method (allows extracting fields out of `self`).
+    fn is_ext_move_self_param(&self, param_idx: usize) -> bool {
+        param_idx == 0 && self.extension.is_some() && h_param_mode(self.header, 0) == Mode::Move
+    }
+
+    fn field_key_text(&self, key: LinearFieldKey) -> String {
+        match key {
+            LinearFieldKey::Named(id) => self.s.stores.identifiers().get(id).to_owned(),
+            LinearFieldKey::Tuple(idx) => idx.to_string(),
+        }
+    }
+
+    /// If `n` is a direct single-hop field/tuple access `x.f` or `x.0` on a local/param `x`,
+    /// returns `(decl, field_key, param_idx)`.
+    fn direct_field_place(&self, mut n: NodeId) -> Option<(NodeId, LinearFieldKey, Option<usize>)> {
+        let t = self.tree;
+        loop {
+            match t.kind(n) {
+                K::Paren | K::WithMode | K::Ascribe => n = t.child(n, 0),
+                _ => break,
+            }
+        }
+        if t.kind(n) != K::Member {
+            return None;
+        }
+        let base = t.child(n, 0);
+        let member = t.child(n, 1);
+        let (decl, true, param_idx) = self.root_decl(base)? else {
+            return None;
+        };
+        let tok = t.token(member)?;
+        let key = match self.tokens.get_kind(tok) {
+            crate::syntax::Tok::Identifier | crate::syntax::Tok::RawIdentifier => {
+                LinearFieldKey::Named(self.tokens.get_identifier(tok))
+            }
+            crate::syntax::Tok::IntLiteral => {
+                let idx: u32 = self.tokens.get_token_text(tok).parse().ok()?;
+                LinearFieldKey::Tuple(idx)
+            }
+            _ => return None,
+        };
+        Some((decl, key, param_idx))
+    }
+
+    fn returns_by_value(&self) -> bool {
+        !matches!(self.header.result_mode, Mode::In | Mode::Inout) && self.header.result_mode_binder.is_none()
+    }
+
+    fn report_unconsumed_linear(
+        &mut self,
+        at: NodeId,
+        decl: Option<NodeId>,
+        field: Option<LinearFieldKey>,
+        ty: TypeId,
+        reason: &str,
+    ) {
+        let Some((lin_ty, droppers)) = self.explicit_drop_of(ty) else {
+            return;
+        };
+        let ty_str = self.ty_name(lin_ty);
+        let target_desc = match (decl, field) {
+            (Some(d), Some(fk)) => format!("{}.{}", self.decl_name(d), self.field_key_text(fk)),
+            (Some(d), None) => self.decl_name(d),
+            (None, _) => ty_str.clone(),
+        };
+        let msg = if decl.is_some() {
+            format!("linear value `{target_desc}` of type `{ty_str}` {reason} without being explicitly consumed")
+        } else {
+            format!("linear value of type `{ty_str}` {reason} without being explicitly consumed")
+        };
+        let mut err = Problem::BadArgMode(msg);
+        if let Some(d) = decl
+            && d != at
+        {
+            let name = self.decl_name(d);
+            err = err.note(self.tree.span(d).start_index(), format!("`{name}` declared here"));
+        }
+        let help = format_explicit_drop_help(self.s, self.walk.file, &target_desc, &droppers);
+        self.mode_error(at, err.help(help));
+    }
+
+    fn check_binding_consumed(&mut self, at: NodeId, b: &LinearBinding, state: &ModeState, reason: &str) {
+        if matches!(state.vars.get(&b.decl), Some(VarState::Moved(_) | VarState::Uninit)) {
+            return;
+        }
+        if b.fields_only {
+            for &(fk, fty) in &b.fields {
+                if !matches!(state.moved_fields.get(&(b.decl, fk)), Some(VarState::Moved(_) | VarState::Uninit)) {
+                    self.report_unconsumed_linear(at, Some(b.decl), Some(fk), fty, reason);
+                }
+            }
+        } else {
+            self.report_unconsumed_linear(at, Some(b.decl), None, b.ty, reason);
+        }
+    }
+
+    /// Detects if a `defer <inner>` body is a direct single call to a `@drop(.explicit)` method on a local/param
+    /// (e.g. `defer a.deinit(inout alloc)` or `defer tx.rollback()`), returning `(decl, optional_field_key)`.
+    /// Compound `defer { ... }` blocks return `None` so arbitrary side effects are never silently skipped.
+    fn detect_deferred_explicit_drop(&self, inner: NodeId) -> Option<(NodeId, Option<LinearFieldKey>)> {
+        let t = self.tree;
+        let mut cur = inner;
+        while t.kind(cur) == K::Paren {
+            cur = t.child(cur, 0);
+        }
+        if t.kind(cur) != K::Call {
+            return None;
+        }
+        let callee = t.child(cur, 0);
+        let res = match self.side.res(cur) {
+            Resolution::None => self.side.res(callee),
+            r => r,
+        };
+        let Resolution::Entity(f) = res else {
+            return None;
+        };
+        let ent = self.s.entities.get(f);
+        let ftree = self.s.sources.tree(ent.file);
+        crate::types::header::parse_explicit_drop_attr(self.s, ent.file, ftree.child(ent.node, 0))?;
+
+        // Find the `self` receiver argument (method call `x.close(...)` or UFCS `T.close(x, ...)`).
+        let recv = if t.kind(callee) == K::Member {
+            let base = t.child(callee, 0);
+            let named_trait = t.kind(base) == K::Name && self.side.res(base) == Resolution::None;
+            if matches!(self.side.state(base), NodeState::Done)
+                && self.side.ty(base) != Some(self.s.types.type_type())
+                && !named_trait
+            {
+                base
+            } else {
+                t.nodes(cur).nth(1)?
+            }
+        } else {
+            t.nodes(cur).nth(1)?
+        };
+        let recv = self.unwrap_call_arg(recv);
+        if let Some((decl, true, _)) = self.root_decl(recv) {
+            return Some((decl, None));
+        }
+        None
+    }
+
+    fn run_defer_entry(
+        &mut self,
+        entry: DeferEntry,
+        state: &mut ModeState,
+        closures: &mut ClosureTracker,
+        linear: &mut LinearTracker,
+    ) {
+        let inner = entry.inner;
+        if let Some((decl, field_opt)) = entry.drop_target {
+            let cur_state = match field_opt {
+                None => state.vars.get(&decl).copied(),
+                Some(fk) => state.vars.get(&decl).copied().or_else(|| state.moved_fields.get(&(decl, fk)).copied()),
+            };
+            match cur_state {
+                // Definitely moved (e.g. returned in `.ok(...)` or already `.commit()`ed) or uninit -> auto-disarm!
+                Some(VarState::Moved(_) | VarState::Uninit) => return,
+                // Conditionally moved -> clear `MaybeMoved` temporarily so the deferred call's other args
+                // (`inout alloc`, etc.) are checked cleanly, then mark definitely moved below.
+                Some(VarState::MaybeMoved(_)) => match field_opt {
+                    None => {
+                        state.vars.remove(&decl);
+                    }
+                    Some(fk) => {
+                        state.moved_fields.remove(&(decl, fk));
+                    }
+                },
+                None => {}
+            }
+        }
+        let before = self.walk.problems.len();
+        let saved_diverged = state.diverged;
+        state.diverged = false;
+        let is_block = self.tree.kind(inner) == K::Block;
+        if !is_block {
+            linear.scopes.push(SmallVec::new());
+            linear.defers.push(SmallVec::new());
+        }
+        self.mode_node(inner, state, closures, linear);
+        if !is_block {
+            if !state.diverged
+                && !matches!(
+                    self.tree.kind(inner),
+                    K::Var | K::Assign | K::Return | K::Break | K::Continue | K::Defer | K::Discard
+                )
+                && let Some(sty) = self.expr_type(inner)
+                && self.explicit_drop_of(sty).is_some()
+                && self.root_decl(inner).is_none()
+            {
+                self.report_unconsumed_linear(inner, None, None, sty, "is discarded");
+            }
+            let inner_defers = linear.defers.pop().unwrap_or_default();
+            let inner_vars = linear.scopes.pop().unwrap_or_default();
+            if !state.diverged {
+                for d in inner_defers.into_iter().rev() {
+                    self.run_defer_entry(d, state, closures, linear);
+                }
+                for b in inner_vars.iter().rev() {
+                    self.check_binding_consumed(b.decl, b, state, "goes out of scope");
+                }
+            }
+        }
+        state.diverged = saved_diverged;
+        // Deduplicate mode errors when the same `defer` body runs on multiple exit paths.
+        let mut i = before;
+        while i < self.walk.problems.len() {
+            let at = self.walk.problems[i].0;
+            if self.walk.problems[..before].iter().any(|(pa, _)| *pa == at) {
+                self.walk.problems.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    fn unwind_scopes(
+        &mut self,
+        at: NodeId,
+        from_depth: usize,
+        state: &mut ModeState,
+        closures: &mut ClosureTracker,
+        linear: &mut LinearTracker,
+        reason: &str,
+    ) {
+        let top = linear.scopes.len();
+        for depth in (from_depth..top).rev() {
+            let defers = linear.defers[depth].clone();
+            for d in defers.into_iter().rev() {
+                self.run_defer_entry(d, state, closures, linear);
+            }
+            let vars = linear.scopes[depth].clone();
+            for b in vars.iter().rev() {
+                self.check_binding_consumed(at, b, state, reason);
+            }
+        }
+    }
+
+    fn resolve_exit_depth(&self, n: NodeId, is_break: bool, linear: &LinearTracker) -> usize {
+        let label_node = self.tree.child(n, 0);
+        let label = (self.tree.kind(label_node) != K::None)
+            .then(|| self.tree.token(label_node).map(|at| self.tokens.get_identifier(at)))
+            .flatten();
+        if let Some(lbl) = label {
+            if let Some(&(depth, _, _)) = linear.exits.iter().rev().find(|&&(_, l, is_loop)| {
+                l == Some(lbl) && (is_break || is_loop)
+            }) {
+                return depth;
+            }
+        }
+        linear
+            .exits
+            .iter()
+            .rev()
+            .find(|&&(_, _, is_loop)| is_loop)
+            .map(|&(depth, _, _)| depth)
+            .unwrap_or(linear.scopes.len())
+    }
+
+    fn check_linear_scope_range(
+        &mut self,
+        at: NodeId,
+        from_depth: usize,
+        state: &ModeState,
+        linear: &LinearTracker,
+        reason: &str,
+    ) {
+        for scope in linear.scopes.iter().skip(from_depth).rev() {
+            for b in scope.iter().rev() {
+                self.check_binding_consumed(at, b, state, reason);
+            }
+        }
+    }
+
+    fn check_linear_branch_mismatch(
+        &mut self,
+        at: NodeId,
+        a: &ModeState,
+        b: &ModeState,
+        linear: &LinearTracker,
+    ) {
+        if a.diverged || b.diverged {
+            return;
+        }
+        let report_mismatch = |this: &mut Self,
+                               decl: NodeId,
+                               field: Option<LinearFieldKey>,
+                               ty: TypeId,
+                               tok: TokenIndex| {
+            let Some((lin_ty, droppers)) = this.explicit_drop_of(ty) else {
+                return;
+            };
+            let target_desc = match field {
+                Some(fk) => format!("{}.{}", this.decl_name(decl), this.field_key_text(fk)),
+                None => this.decl_name(decl),
+            };
+            let ty_str = this.ty_name(lin_ty);
+            let help = format!(
+                "consume `{target_desc}` on every branch, register `defer {target_desc}.<drop>(...)`, or {}",
+                format_explicit_drop_help(this.s, this.walk.file, &target_desc, &droppers)
+            );
+            let err = Problem::BadArgMode(format!(
+                "linear value `{target_desc}` of type `{ty_str}` is consumed on one branch but not another"
+            ))
+            .note(this.tree.span(decl).start_index(), format!("`{}` declared here", this.decl_name(decl)))
+            .note(tok, format!("`{target_desc}` was consumed here"))
+            .help(help);
+            this.mode_error(at, err);
+        };
+        for scope in &linear.scopes {
+            for bnd in scope {
+                let sa = a.vars.get(&bnd.decl).copied();
+                let sb = b.vars.get(&bnd.decl).copied();
+                if bnd.fields_only {
+                    // Check each linear field independently (whole-var move on a branch covers all fields).
+                    for &(fk, fty) in &bnd.fields {
+                        if linear.has_deferred_drop(bnd.decl, Some(fk)) {
+                            continue;
+                        }
+                        let fa = sa.or_else(|| a.moved_fields.get(&(bnd.decl, fk)).copied());
+                        let fb = sb.or_else(|| b.moved_fields.get(&(bnd.decl, fk)).copied());
+                        let moved_tok = match (fa, fb) {
+                            (None, Some(VarState::Moved(tok) | VarState::MaybeMoved(tok)))
+                            | (Some(VarState::Moved(tok) | VarState::MaybeMoved(tok)), None) => Some(tok),
+                            _ => None,
+                        };
+                        if let Some(tok) = moved_tok {
+                            report_mismatch(self, bnd.decl, Some(fk), fty, tok);
+                        }
+                    }
+                } else {
+                    if linear.has_deferred_drop(bnd.decl, None) {
+                        continue;
+                    }
+                    let moved_tok = match (sa, sb) {
+                        (None, Some(VarState::Moved(tok) | VarState::MaybeMoved(tok)))
+                        | (Some(VarState::Moved(tok) | VarState::MaybeMoved(tok)), None) => Some(tok),
+                        _ => None,
+                    };
+                    if let Some(tok) = moved_tok {
+                        report_mismatch(self, bnd.decl, None, bnd.ty, tok);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Marks `expr` as moved when ownership is transferred (e.g. `return`, `let`, `=`, struct/tuple/array/enum init).
+    fn mark_expr_moved(&mut self, expr: NodeId, at_node: NodeId, state: &mut ModeState, linear: &LinearTracker) {
+        let t = self.tree;
+        let mut inner = expr;
+        loop {
+            match t.kind(inner) {
+                K::Paren | K::WithMode | K::Ascribe => inner = t.child(inner, 0),
+                _ => break,
+            }
+        }
+        let Some((decl, is_whole, param_idx)) = self.root_decl(inner) else {
+            return;
+        };
+        let Some(ty) = self.expr_type(inner) else {
+            return;
+        };
+        if !self.needs_owned_move(ty) {
+            return;
+        }
+        if let Some(pi) = param_idx
+            && matches!(h_param_mode(self.header, pi), Mode::Default | Mode::In | Mode::Inout)
+        {
+            let name = self.decl_name(decl);
+            let err = Problem::BadArgMode(format!("cannot move out of borrowed parameter `{name}`"))
+                .help(format!("change parameter `{name}` to `move`, or mark its type `@copy`"));
+            self.mode_error(at_node, err);
+            return;
+        }
+        let tok = t.span(at_node).start_index();
+        if is_whole {
+            state.vars.insert(decl, VarState::Moved(tok));
+        } else if let Some((fdecl, fk, _)) = self.direct_field_place(inner)
+            && (linear.allows_field_move(fdecl, fk) || param_idx.is_some_and(|pi| self.is_ext_move_self_param(pi)))
+        {
+            state.moved_fields.insert((fdecl, fk), VarState::Moved(tok));
+        } else if !param_idx.is_some_and(|pi| self.is_ext_move_self_param(pi)) {
+            let name = self.decl_name(decl);
+            let err = Problem::BadArgMode(format!("cannot move out of field of `{name}`"))
+                .help(format!("move `{name}` as a whole, or add a `move self` method to extract the field"));
+            self.mode_error(at_node, err);
+        }
+    }
+
+    fn collect_linear_pattern_bindings(
+        &mut self,
+        pat: NodeId,
+        scope: &mut SmallVec<[LinearBinding; 4]>,
+    ) {
+        let t = self.tree;
+        match t.kind(pat) {
+            K::PatBind => {
+                if let Some(ty) = self.side.ty(pat)
+                    && !scope.iter().any(|b| b.decl == pat)
+                    && let Some(binding) = self.make_linear_binding(pat, ty)
+                {
+                    scope.push(binding);
+                }
+            }
+            K::Wildcard => {
+                if let Some(ty) = self.side.ty(pat)
+                    && self.explicit_drop_of(ty).is_some()
+                {
+                    self.report_unconsumed_linear(pat, None, None, ty, "is ignored by `_`");
+                }
+            }
+            K::PatVariant | K::PatOr => {
+                let subs: SmallVec<[NodeId; 4]> = t.nodes(pat).collect();
+                for sub in subs {
+                    self.collect_linear_pattern_bindings(sub, scope);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -154,6 +871,12 @@ impl<'a> Checker<'a> {
             }
             K::Param | K::VariadicParam => {
                 let name = t.child(decl, 2);
+                if t.kind(name) == K::Name {
+                    return self.text(name);
+                }
+            }
+            K::PatBind => {
+                let name = t.child(decl, 1);
                 if t.kind(name) == K::Name {
                     return self.text(name);
                 }
@@ -195,6 +918,18 @@ impl<'a> Checker<'a> {
         Some((decl, is_whole, param_idx))
     }
 
+    fn side_ty_any(&self, n: NodeId) -> Option<TypeId> {
+        if self.side.contains(n) {
+            return self.side.ty(n);
+        }
+        for outer in self.outer_sides.iter().rev() {
+            if outer.contains(n) {
+                return outer.ty(n);
+            }
+        }
+        None
+    }
+
     fn expr_type(&self, mut n: NodeId) -> Option<TypeId> {
         let t = self.tree;
         while t.kind(n) == K::Paren {
@@ -207,28 +942,69 @@ impl<'a> Checker<'a> {
             if let Some(idx) = param_idx {
                 return self.header.params.get(idx).map(|p| p.ty);
             }
-            if let Some(ty) = self.side.ty(decl) {
+            if let Some(ty) = self.side_ty_any(decl) {
                 return Some(ty);
             }
         }
-        self.side.ty(n)
+        self.side_ty_any(n)
     }
 
     fn check_readable(&mut self, n: NodeId, decl: NodeId, state: &ModeState) {
-        let Some(&vs) = state.vars.get(&decl) else {
+        if let Some(&vs) = state.vars.get(&decl) {
+            let name = self.decl_name(decl);
+            match vs {
+                VarState::Uninit => {
+                    let p = Problem::BadArgMode(format!("cannot read uninitialized `{name}`"))
+                        .help(format!("assign `{name} = ...` or pass `&{name}` to an `out` parameter before reading it"));
+                    self.mode_error(n, p);
+                }
+                VarState::Moved(moved_at) | VarState::MaybeMoved(moved_at) => {
+                    let p = Problem::BadArgMode(format!("use of moved value `{name}`"))
+                        .note(moved_at, format!("`{name}` was moved here"))
+                        .help(format!("reassign `{name}` before using it again, or mark its type `@copy`"));
+                    self.mode_error(n, p);
+                }
+            }
             return;
-        };
-        let name = self.decl_name(decl);
-        match vs {
-            VarState::Uninit => {
-                let p = Problem::BadArgMode(format!("cannot read uninitialized `{name}`"))
-                    .help(format!("assign `{name} = ...` or pass `&{name}` to an `out` parameter before reading it"));
+        }
+        // Reject reading a whole binding if one of its linear fields was moved out (partial move).
+        if let Some((&(_, fk), &vs)) = state.moved_fields.iter().find(|&(&(d, _), _)| d == decl) {
+            let name = self.decl_name(decl);
+            let ftxt = self.field_key_text(fk);
+            if let VarState::Moved(moved_at) | VarState::MaybeMoved(moved_at) = vs {
+                let p = Problem::BadArgMode(format!("use of partially moved value `{name}`"))
+                    .note(moved_at, format!("field `{name}.{ftxt}` was moved here"))
+                    .help(format!("reassign `{name}.{ftxt}` or `{name}` before using `{name}` as a whole"));
                 self.mode_error(n, p);
             }
-            VarState::Moved(moved_at) => {
-                let p = Problem::BadArgMode(format!("use of moved value `{name}`"))
-                    .note(moved_at, format!("`{name}` was moved here"))
-                    .help(format!("reassign `{name}` before using it again, or mark its type `@copy`"));
+        }
+    }
+
+    fn check_field_readable(&mut self, n: NodeId, decl: NodeId, fk: LinearFieldKey, state: &ModeState) {
+        if let Some(&vs) = state.vars.get(&decl) {
+            let name = self.decl_name(decl);
+            match vs {
+                VarState::Uninit => {
+                    let p = Problem::BadArgMode(format!("cannot read uninitialized `{name}`"))
+                        .help(format!("assign `{name} = ...` or pass `&{name}` to an `out` parameter before reading it"));
+                    self.mode_error(n, p);
+                }
+                VarState::Moved(moved_at) | VarState::MaybeMoved(moved_at) => {
+                    let p = Problem::BadArgMode(format!("use of moved value `{name}`"))
+                        .note(moved_at, format!("`{name}` was moved here"))
+                        .help(format!("reassign `{name}` before using it again, or mark its type `@copy`"));
+                    self.mode_error(n, p);
+                }
+            }
+            return;
+        }
+        if let Some(&vs) = state.moved_fields.get(&(decl, fk)) {
+            let name = self.decl_name(decl);
+            let ftxt = self.field_key_text(fk);
+            if let VarState::Moved(moved_at) | VarState::MaybeMoved(moved_at) = vs {
+                let p = Problem::BadArgMode(format!("use of moved field `{name}.{ftxt}`"))
+                    .note(moved_at, format!("`{name}.{ftxt}` was moved here"))
+                    .help(format!("reassign `{name}.{ftxt}` before using it again"));
                 self.mode_error(n, p);
             }
         }
@@ -387,7 +1163,13 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn mode_node(&mut self, n: NodeId, state: &mut ModeState, closures: &mut ClosureTracker) {
+    fn mode_node(
+        &mut self,
+        n: NodeId,
+        state: &mut ModeState,
+        closures: &mut ClosureTracker,
+        linear: &mut LinearTracker,
+    ) {
         if state.diverged {
             return;
         }
@@ -423,7 +1205,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                     for expr in exprs.into_iter().rev() {
-                        self.mode_node(expr, state, closures);
+                        self.mode_node(expr, state, closures, linear);
                     }
                 }
             }
@@ -438,10 +1220,14 @@ impl<'a> Checker<'a> {
             }
             K::ExprBody => {
                 let inner = t.child(n, 0);
-                self.mode_node(inner, state, closures);
+                self.mode_node(inner, state, closures, linear);
+                if self.returns_by_value() {
+                    self.mark_expr_moved(inner, n, state, linear);
+                }
                 self.check_projection_return(inner);
                 self.check_closure_escape(inner, true, closures);
                 self.check_out_params_initialized(n, state);
+                self.check_linear_scope_range(n, 0, state, linear, "is not consumed before returning");
                 state.diverged = true;
             }
             K::Block => {
@@ -452,40 +1238,140 @@ impl<'a> Checker<'a> {
                     self.analyze_closure(n, state, closures);
                     return;
                 }
+                let is_root_body = n.index() == self.walk.end;
+                let block_ty = self.side.ty(n);
+                let yields_value = if is_root_body {
+                    let res = self.result();
+                    res != self.s.types.unit() && res != self.s.types.never() && res != self.s.types.error()
+                } else {
+                    block_ty.is_some_and(|ty| {
+                        ty != self.s.types.unit() && ty != self.s.types.never() && ty != self.s.types.error()
+                    })
+                };
+                linear.scopes.push(SmallVec::new());
+                linear.defers.push(SmallVec::new());
                 let stmts: SmallVec<[NodeId; 8]> = t.nodes(n).collect();
-                for s in stmts {
+                let count = stmts.len();
+                for (si, s) in stmts.into_iter().enumerate() {
                     if state.diverged {
                         break;
                     }
-                    self.mode_node(s, state, closures);
+                    self.mode_node(s, state, closures, linear);
+                    if state.diverged {
+                        break;
+                    }
+                    let is_trailing = yields_value && si + 1 == count;
+                    if is_trailing {
+                        if !is_root_body || self.returns_by_value() {
+                            self.mark_expr_moved(s, s, state, linear);
+                        }
+                    } else if !matches!(
+                        t.kind(s),
+                        K::Var | K::Assign | K::Return | K::Break | K::Continue | K::Defer | K::Discard
+                    ) && let Some(sty) = self.expr_type(s)
+                        && self.explicit_drop_of(sty).is_some()
+                        && self.root_decl(s).is_none()
+                    {
+                        self.report_unconsumed_linear(s, None, None, sty, "is discarded");
+                    }
+                }
+                let scope_defers = linear.defers.pop().unwrap_or_default();
+                let scope_vars = linear.scopes.pop().unwrap_or_default();
+                if !state.diverged {
+                    for d in scope_defers.into_iter().rev() {
+                        self.run_defer_entry(d, state, closures, linear);
+                    }
+                    for b in scope_vars.iter().rev() {
+                        self.check_binding_consumed(b.decl, b, state, "goes out of scope");
+                    }
                 }
             }
-            K::Unsafe | K::Paren | K::Discard | K::Ascribe | K::Suffixed | K::Prefixed | K::Spread => {
+            K::Discard => {
                 let children: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
                 for c in children {
-                    self.mode_node(c, state, closures);
+                    self.mode_node(c, state, closures, linear);
+                    if !state.diverged
+                        && let Some(ty) = self.expr_type(c)
+                        && self.explicit_drop_of(ty).is_some()
+                    {
+                        let decl_opt = self.root_decl(c).filter(|&(_, whole, _)| whole).map(|(d, _, _)| d);
+                        let field_opt = if decl_opt.is_none() {
+                            self.direct_field_place(c).map(|(d, fk, _)| (d, fk))
+                        } else {
+                            None
+                        };
+                        let (rdecl, rfield) = match (decl_opt, field_opt) {
+                            (Some(d), _) => (Some(d), None),
+                            (None, Some((d, fk))) => (Some(d), Some(fk)),
+                            (None, None) => (None, None),
+                        };
+                        self.report_unconsumed_linear(n, rdecl, rfield, ty, "cannot be discarded");
+                        if let Some(d) = decl_opt {
+                            state.vars.insert(d, VarState::Moved(t.span(n).start_index()));
+                        } else if let Some((d, fk)) = field_opt {
+                            state.moved_fields.insert((d, fk), VarState::Moved(t.span(n).start_index()));
+                        }
+                    }
+                }
+            }
+            K::Unsafe | K::Paren | K::Ascribe | K::Suffixed | K::Prefixed | K::Spread => {
+                let children: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
+                for c in children {
+                    self.mode_node(c, state, closures, linear);
                 }
             }
             K::Labeled => {
+                let lbl_node = t.child(n, 0);
+                let label = t.token(lbl_node).map(|at| self.tokens.get_identifier(at));
                 let inner = t.child(n, 1);
-                self.mode_node(inner, state, closures);
+                linear.exits.push((linear.scopes.len(), label, false));
+                self.mode_node(inner, state, closures, linear);
+                linear.exits.pop();
             }
             K::Defer => {
                 let inner = t.child(n, 0);
-                let mut defer_state = state.clone();
-                self.mode_node(inner, &mut defer_state, closures);
+                let drop_target = self.detect_deferred_explicit_drop(inner);
+                let entry = DeferEntry { inner, drop_target };
+                if let Some((decl, fk)) = drop_target
+                    && let Some(defers) = linear.defers.last()
+                    && let Some(prev) = defers.iter().find(|d| d.drop_target == Some((decl, fk)))
+                {
+                    let desc = match fk {
+                        Some(k) => format!("{}.{}", self.decl_name(decl), self.field_key_text(k)),
+                        None => self.decl_name(decl),
+                    };
+                    let err = Problem::BadArgMode(format!(
+                        "duplicate deferred drop for `{desc}` in the same scope"
+                    ))
+                    .note(t.span(prev.inner).start_index(), "previous deferred drop registered here")
+                    .help("keep a single fallback `defer` for this value, and call the alternate consumer explicitly on the branch that needs it");
+                    self.mode_error(n, err);
+                }
+                if let Some(defers) = linear.defers.last_mut() {
+                    defers.push(entry);
+                } else {
+                    self.run_defer_entry(entry, state, closures, linear);
+                }
             }
             K::Var => {
                 let value = t.child(n, 3);
                 if t.kind(value) == K::None {
                     state.vars.insert(n, VarState::Uninit);
                 } else {
-                    self.mode_node(value, state, closures);
+                    self.mode_node(value, state, closures, linear);
+                    self.mark_expr_moved(value, n, state, linear);
                     // Re-executing a local declaration inside a loop freshly initializes it.
-                    state.vars.remove(&n);
+                    state.clear_decl(n);
                     if let Some(cl) = self.resolve_closure_node(value, closures) {
                         closures.var_closures.insert(n, cl);
                     }
+                }
+                if let Some(ty) = self.side.ty(n)
+                    && let Some(binding) = self.make_linear_binding(n, ty)
+                    && let Some(scope) = linear.scopes.last_mut()
+                    && !scope.iter().any(|b| b.decl == n)
+                {
+                    scope.push(binding);
                 }
             }
             K::Name => {
@@ -495,15 +1381,43 @@ impl<'a> Checker<'a> {
             }
             K::Assign => {
                 let (lhs, rhs) = (t.child(n, 0), t.child(n, 1));
-                self.mode_node(rhs, state, closures);
+                self.mode_node(rhs, state, closures, linear);
                 if t.kind(lhs) == K::Name
                     && t.token(lhs).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.wildcard)
                 {
+                    if !state.diverged
+                        && let Some(ty) = self.expr_type(rhs)
+                        && self.explicit_drop_of(ty).is_some()
+                    {
+                        let decl_opt = self.root_decl(rhs).filter(|&(_, whole, _)| whole).map(|(d, _, _)| d);
+                        let field_opt = if decl_opt.is_none() {
+                            self.direct_field_place(rhs).map(|(d, fk, _)| (d, fk))
+                        } else {
+                            None
+                        };
+                        let (rdecl, rfield) = match (decl_opt, field_opt) {
+                            (Some(d), _) => (Some(d), None),
+                            (None, Some((d, fk))) => (Some(d), Some(fk)),
+                            (None, None) => (None, None),
+                        };
+                        self.report_unconsumed_linear(n, rdecl, rfield, ty, "cannot be discarded with `_ = ...`");
+                        if let Some(d) = decl_opt {
+                            state.vars.insert(d, VarState::Moved(t.span(n).start_index()));
+                        } else if let Some((d, fk)) = field_opt {
+                            state.moved_fields.insert((d, fk), VarState::Moved(t.span(n).start_index()));
+                        }
+                    }
                     return;
                 }
                 if let Some((decl, true, param_idx)) = self.root_decl(lhs) {
+                    if let Some(ty) = self.expr_type(lhs)
+                        && let Some(binding) = self.make_linear_binding(decl, ty)
+                    {
+                        self.check_binding_consumed(n, &binding, state, "is overwritten");
+                    }
+                    self.mark_expr_moved(rhs, n, state, linear);
                     // Whole-variable assignment initializes an `out`/uninit variable and restores a moved variable.
-                    state.vars.remove(&decl);
+                    state.clear_decl(decl);
                     if param_idx.is_some() {
                         // Storing a closure into an `inout`/`out` parameter lets it escape this function!
                         self.check_closure_escape(rhs, false, closures);
@@ -512,53 +1426,103 @@ impl<'a> Checker<'a> {
                     } else {
                         closures.var_closures.remove(&decl);
                     }
-                } else {
-                    // Partial place assignment (`s.x = v`, `m[r, c] = v`, `p.* = v`): check base and index expressions.
+                } else if let Some((decl, fk, _)) = self.direct_field_place(lhs) {
+                    self.mark_expr_moved(rhs, n, state, linear);
+                    if let Some(ty) = self.expr_type(lhs)
+                        && self.explicit_drop_of(ty).is_some()
+                    {
+                        let already_moved = matches!(
+                            state.vars.get(&decl).copied().or_else(|| state.moved_fields.get(&(decl, fk)).copied()),
+                            Some(VarState::Moved(_) | VarState::Uninit)
+                        );
+                        if !already_moved {
+                            self.report_unconsumed_linear(n, Some(decl), Some(fk), ty, "is overwritten");
+                        }
+                        state.moved_fields.remove(&(decl, fk));
+                    }
                     let escapes = self.place_escapes_function(lhs);
                     if escapes {
                         self.check_closure_escape(rhs, false, closures);
                     }
-                    self.mode_place_expr(lhs, state, closures);
+                    // Verify base binding itself isn't uninitialized or wholly moved (partial moves on other fields are OK).
+                    if let Some(&vs) = state.vars.get(&decl) {
+                        let name = self.decl_name(decl);
+                        match vs {
+                            VarState::Uninit => {
+                                let p = Problem::BadArgMode(format!("cannot assign field of uninitialized `{name}`"))
+                                    .help(format!("initialize `{name}` before assigning to its fields"));
+                                self.mode_error(lhs, p);
+                            }
+                            VarState::Moved(moved_at) | VarState::MaybeMoved(moved_at) => {
+                                let p = Problem::BadArgMode(format!("use of moved value `{name}`"))
+                                    .note(moved_at, format!("`{name}` was moved here"))
+                                    .help(format!("reassign `{name}` before using it again"));
+                                self.mode_error(lhs, p);
+                            }
+                        }
+                    }
+                } else {
+                    // Partial place assignment (`s.x.y = v`, `m[r, c] = v`, `p.* = v`): check base and index expressions.
+                    self.mark_expr_moved(rhs, n, state, linear);
+                    if let Some(ty) = self.expr_type(lhs)
+                        && self.explicit_drop_of(ty).is_some()
+                    {
+                        self.report_unconsumed_linear(n, None, None, ty, "is overwritten");
+                    }
+                    let escapes = self.place_escapes_function(lhs);
+                    if escapes {
+                        self.check_closure_escape(rhs, false, closures);
+                    }
+                    self.mode_place_expr(lhs, state, closures, linear);
                 }
             }
             K::Return => {
                 let (_, value) = t.return_parts(n);
                 if t.kind(value) != K::None {
-                    self.mode_node(value, state, closures);
+                    self.mode_node(value, state, closures, linear);
+                    if self.returns_by_value() {
+                        self.mark_expr_moved(value, n, state, linear);
+                    }
                     self.check_projection_return(value);
                     self.check_closure_escape(value, true, closures);
                 }
+                self.unwind_scopes(n, 0, state, closures, linear, "is not consumed before returning");
                 self.check_out_params_initialized(n, state);
                 state.diverged = true;
             }
             K::Break => {
                 let value = t.child(n, 1);
                 if t.kind(value) != K::None {
-                    self.mode_node(value, state, closures);
+                    self.mode_node(value, state, closures, linear);
+                    self.mark_expr_moved(value, n, state, linear);
                 }
+                let depth = self.resolve_exit_depth(n, true, linear);
+                self.unwind_scopes(n, depth, state, closures, linear, "is not consumed before `break`");
                 state.diverged = true;
             }
             K::Continue => {
+                let depth = self.resolve_exit_depth(n, false, linear);
+                self.unwind_scopes(n, depth, state, closures, linear, "is not consumed before `continue`");
                 state.diverged = true;
             }
-            K::Call => self.mode_call(n, state, closures),
+            K::Call => self.mode_call(n, state, closures, linear),
             K::Binary => {
                 let ops: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
                 if ops.len() == 2 {
-                    self.mode_node(ops[0], state, closures);
-                    self.mode_node(ops[1], state, closures);
+                    self.mode_node(ops[0], state, closures, linear);
+                    self.mode_node(ops[1], state, closures, linear);
                 }
             }
             K::Prefix | K::WithMode => {
                 let children: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
                 for c in children {
-                    self.mode_node(c, state, closures);
+                    self.mode_node(c, state, closures, linear);
                 }
             }
             K::Postfix => {
                 let children: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
                 for &c in &children {
-                    self.mode_node(c, state, closures);
+                    self.mode_node(c, state, closures, linear);
                 }
                 if let Some(plan) = self.side.deref_plan(n)
                     && plan.steps.first().is_some_and(|st| st.mode == super::side::DerefUseMode::Move)
@@ -585,19 +1549,30 @@ impl<'a> Checker<'a> {
                 }
             }
             K::Member => {
-                let base = t.child(n, 0);
-                self.mode_node(base, state, closures);
+                if let Some((decl, fk, _)) = self.direct_field_place(n) {
+                    self.check_field_readable(n, decl, fk, state);
+                } else {
+                    let base = t.child(n, 0);
+                    self.mode_node(base, state, closures, linear);
+                }
             }
             K::Index => {
                 let children: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
                 for c in children {
-                    self.mode_node(c, state, closures);
+                    self.mode_node(c, state, closures, linear);
                 }
             }
-            K::Tuple | K::Array | K::Interp => {
+            K::Tuple | K::Array => {
                 let children: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
                 for c in children {
-                    self.mode_node(c, state, closures);
+                    self.mode_node(c, state, closures, linear);
+                    self.mark_expr_moved(c, c, state, linear);
+                }
+            }
+            K::Interp => {
+                let children: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
+                for c in children {
+                    self.mode_node(c, state, closures, linear);
                 }
             }
             K::StructLit | K::ImplicitStruct => {
@@ -605,24 +1580,31 @@ impl<'a> Checker<'a> {
                 for c in children {
                     if t.kind(c) == K::FieldInit {
                         let val = t.child(c, 1);
-                        self.mode_node(val, state, closures);
+                        self.mode_node(val, state, closures, linear);
+                        self.mark_expr_moved(val, val, state, linear);
                     } else if t.kind(c) == K::StructBase {
                         let base = t.child(c, 0);
-                        self.mode_node(base, state, closures);
+                        self.mode_node(base, state, closures, linear);
                     }
                 }
             }
             K::Is | K::NotIs => {
                 let subject = t.child(n, 0);
-                self.mode_node(subject, state, closures);
+                self.mode_node(subject, state, closures, linear);
             }
-            K::Form => self.mode_form(n, state, closures),
+            K::Form => self.mode_form(n, state, closures, linear),
             _ => {}
         }
     }
 
     /// Walks sub-expressions inside a partial LHS place (`s.x = v`, `m[i, j] = v`, `p.* = v`).
-    fn mode_place_expr(&mut self, mut n: NodeId, state: &mut ModeState, closures: &mut ClosureTracker) {
+    fn mode_place_expr(
+        &mut self,
+        mut n: NodeId,
+        state: &mut ModeState,
+        closures: &mut ClosureTracker,
+        linear: &mut LinearTracker,
+    ) {
         let t = self.tree;
         loop {
             match t.kind(n) {
@@ -631,18 +1613,18 @@ impl<'a> Checker<'a> {
                 K::Index => {
                     let children: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
                     for &idx in children.iter().skip(1) {
-                        self.mode_node(idx, state, closures);
+                        self.mode_node(idx, state, closures, linear);
                     }
                     n = children[0];
                 }
                 K::Postfix => {
                     if let Some(op) = t.nodes(n).next() {
-                        self.mode_node(op, state, closures);
+                        self.mode_node(op, state, closures, linear);
                     }
                     return;
                 }
                 K::Call => {
-                    self.mode_call(n, state, closures);
+                    self.mode_call(n, state, closures, linear);
                     return;
                 }
                 K::Name => {
@@ -652,14 +1634,20 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 _ => {
-                    self.mode_node(n, state, closures);
+                    self.mode_node(n, state, closures, linear);
                     return;
                 }
             }
         }
     }
 
-    fn mode_call(&mut self, n: NodeId, state: &mut ModeState, closures: &mut ClosureTracker) {
+    fn mode_call(
+        &mut self,
+        n: NodeId,
+        state: &mut ModeState,
+        closures: &mut ClosureTracker,
+        linear: &mut LinearTracker,
+    ) {
         let t = self.tree;
         let callee = t.child(n, 0);
         // Check `builtin.panic(...)` divergence.
@@ -680,7 +1668,7 @@ impl<'a> Checker<'a> {
             }
         } else if !matches!(res, Resolution::Entity(_)) {
             // Indirect call through function value: check callee expression itself.
-            self.mode_node(callee, state, closures);
+            self.mode_node(callee, state, closures, linear);
         }
         all_args.extend_from_slice(&raw_args);
 
@@ -688,16 +1676,25 @@ impl<'a> Checker<'a> {
         if diverges {
             for a in all_args {
                 let inner = self.unwrap_call_arg(a);
-                self.mode_node(inner, state, closures);
+                self.mode_node(inner, state, closures, linear);
             }
             state.diverged = true;
             return;
         }
 
+        // Enum variant / tuple struct constructors move their payload arguments into the constructed value.
+        let is_data_ctor = self.side.ty(n).is_some_and(|ty| {
+            matches!(self.s.types.get(ty), Type::Nominal { entity, .. }
+                if matches!(self.s.entities.header(*entity), Some(Header::Enum(_) | Header::Record(_))))
+        });
+
         let Resolution::Entity(f) = res else {
             for a in all_args {
                 let inner = self.unwrap_call_arg(a);
-                self.mode_node(inner, state, closures);
+                self.mode_node(inner, state, closures, linear);
+                if is_data_ctor {
+                    self.mark_expr_moved(inner, a, state, linear);
+                }
             }
             return;
         };
@@ -705,14 +1702,17 @@ impl<'a> Checker<'a> {
         let Some(Header::Function(h)) = self.s.entities.header(f) else {
             for a in all_args {
                 let inner = self.unwrap_call_arg(a);
-                self.mode_node(inner, state, closures);
+                self.mode_node(inner, state, closures, linear);
+                if is_data_ctor {
+                    self.mark_expr_moved(inner, a, state, linear);
+                }
             }
             return;
         };
 
         // Align arguments with `h.params` (matching positional + named args, including named variadic packs).
         let mut out_inits: SmallVec<[NodeId; 2]> = SmallVec::new();
-        let mut moves: SmallVec<[(NodeId, TokenIndex); 2]> = SmallVec::new();
+        let mut moves: SmallVec<[(NodeId, Option<LinearFieldKey>, TokenIndex); 2]> = SmallVec::new();
         let variadic_idx = h.variadic_index();
         let named_v_pos = variadic_idx.and_then(|vi| {
             let v_name = h.params[vi].name;
@@ -734,14 +1734,37 @@ impl<'a> Checker<'a> {
                 }
                 (p, self.unwrap_call_arg(t.child(a, 1)))
             } else {
-                while h.params.get(pos_idx).is_some_and(|p| matches!(p.kind, ParamKind::Const | ParamKind::Bake)) {
+                let inner = self.unwrap_call_arg(a);
+                let arg_is_type = self.side.contains(inner)
+                    && (self.side.ty(inner) == Some(self.s.types.type_type())
+                        || matches!(
+                            self.side.res(inner),
+                            Resolution::Entity(te)
+                                if matches!(
+                                    self.s.entities.get(te).kind,
+                                    crate::units::entity::EntityKind::Struct
+                                        | crate::units::entity::EntityKind::Enum
+                                        | crate::units::entity::EntityKind::Union
+                                        | crate::units::entity::EntityKind::Trait
+                                )
+                        ));
+                let rem_args = all_args.len() - arg_i;
+                while h.params.get(pos_idx).is_some_and(|p| {
+                    matches!(p.kind, ParamKind::Const | ParamKind::Bake)
+                        && !(p.ty == self.s.types.type_type() && arg_is_type)
+                        && h.params[pos_idx + 1..]
+                            .iter()
+                            .filter(|q| !matches!(q.kind, ParamKind::Const | ParamKind::Bake))
+                            .count()
+                            >= rem_args
+                }) {
                     pos_idx += 1;
                 }
                 let p = h.params.get(pos_idx);
                 if p.is_some_and(|p| p.variadic.is_none() || named_v_pos.is_some()) {
                     pos_idx += 1;
                 }
-                (p, self.unwrap_call_arg(a))
+                (p, inner)
             };
             let call_mode_acc = self.side.call_mode(n).and_then(|(_, src)| match src {
                 super::side::ModeSource::Const(acc) => Some(acc),
@@ -759,10 +1782,15 @@ impl<'a> Checker<'a> {
             match mode {
                 Mode::Out => {
                     if let Some((decl, true, _)) = self.root_decl(inner) {
+                        if let Some(ty) = self.expr_type(inner)
+                            && let Some(binding) = self.make_linear_binding(decl, ty)
+                        {
+                            self.check_binding_consumed(a, &binding, state, "is overwritten by `out` parameter");
+                        }
                         // Whole variable passed to `out`: do NOT require initialized; mark initialized after call.
                         out_inits.push(decl);
                     } else {
-                        self.mode_place_expr(inner, state, closures);
+                        self.mode_place_expr(inner, state, closures, linear);
                     }
                 }
                 Mode::Move => {
@@ -782,19 +1810,31 @@ impl<'a> Checker<'a> {
                                 self.mode_error(a, err);
                             } else if is_whole {
                                 self.check_readable(inner, decl, state);
-                                moves.push((decl, t.span(a).start_index()));
+                                moves.push((decl, None, t.span(a).start_index()));
+                            } else if let Some((fdecl, fk, _)) = self.direct_field_place(inner)
+                                && (linear.allows_field_move(fdecl, fk)
+                                    || param_idx.is_some_and(|pi| self.is_ext_move_self_param(pi)))
+                            {
+                                self.check_field_readable(inner, fdecl, fk, state);
+                                moves.push((fdecl, Some(fk), t.span(a).start_index()));
                             } else {
-                                self.mode_node(inner, state, closures);
+                                self.mode_node(inner, state, closures, linear);
+                                if self.needs_owned_move(ty) {
+                                    let name = self.decl_name(decl);
+                                    let err = Problem::BadArgMode(format!("cannot move out of field of `{name}`"))
+                                        .help(format!("move `{name}` as a whole, or add a `move self` method to extract the field"));
+                                    self.mode_error(a, err);
+                                }
                             }
                         } else {
-                            self.mode_node(inner, state, closures);
+                            self.mode_node(inner, state, closures, linear);
                         }
                     } else {
-                        self.mode_node(inner, state, closures);
+                        self.mode_node(inner, state, closures, linear);
                     }
                 }
                 Mode::Default | Mode::In | Mode::Inout => {
-                    self.mode_node(inner, state, closures);
+                    self.mode_node(inner, state, closures, linear);
                 }
             }
             // Enforce closure capture mutability (`in` / `inout` / `move`) against the callee parameter's mode.
@@ -830,12 +1870,147 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        for (decl, tok) in moves {
-            state.vars.insert(decl, VarState::Moved(tok));
+        for (decl, fk, tok) in moves {
+            match fk {
+                None => {
+                    state.vars.insert(decl, VarState::Moved(tok));
+                }
+                Some(k) => {
+                    state.moved_fields.insert((decl, k), VarState::Moved(tok));
+                }
+            }
         }
         for decl in out_inits {
-            state.vars.remove(&decl);
+            state.clear_decl(decl);
         }
+        if f != self.s.well_known.mem_forget.unwrap_or(EntityId::new(-1))
+            && h.extern_.is_none()
+            && !self.is_generic_fn()
+            && let Some(sub) = self.build_generic_linear_subst(n, f, h, &all_args)
+        {
+            linear.generic_linear_calls.push((n, f, sub));
+        }
+    }
+
+    /// If `f` is a generic function or member of a generic extension and at least one concrete type argument
+    /// at call `n` contains a linear (`@drop(.explicit)`) type, returns the [`LinearSubst`] for monomorphized
+    /// linear verification.
+    fn build_generic_linear_subst(
+        &self,
+        call_node: NodeId,
+        f: EntityId,
+        h: &FnHeader,
+        all_args: &[NodeId],
+    ) -> Option<LinearSubst> {
+        let t = self.tree;
+        let f_ent = self.s.entities.get(f);
+        let ext_info = f_ent.owner.and_then(|ext| match self.s.entities.header(ext) {
+            Some(Header::Extension { target, binders, .. }) if !binders.is_empty() => Some((ext, *target, binders.len())),
+            _ => None,
+        });
+        let is_fn_generic = h.has_generic_params || !h.is_plain;
+        if !is_fn_generic && ext_info.is_none() {
+            return None;
+        }
+
+        let mut ext_owner = None;
+        let mut ext_args: SmallVec<[CtValue; 4]> = SmallVec::new();
+        if let Some((ext, target, nbind)) = ext_info {
+            ext_owner = Some(ext);
+            let mut binds: Vec<Option<CtValue>> = vec![None; nbind];
+            if let Some(&first_arg) = all_args.first()
+                && let Some(rty) = self.expr_type(self.unwrap_call_arg(first_arg))
+            {
+                crate::types::subst::unify(self.s, target, rty, ext, &mut binds);
+            }
+            if binds.iter().any(Option::is_none) {
+                for (p, &a) in h.params.iter().zip(all_args) {
+                    if let Some(aty) = self.expr_type(self.unwrap_call_arg(a)) {
+                        crate::types::subst::unify(self.s, p.ty, aty, ext, &mut binds);
+                    }
+                }
+            }
+            if binds.iter().any(Option::is_none)
+                && let Some(res_actual) = self.side.ty(call_node)
+            {
+                if let Some(res_pat) = h.result {
+                    crate::types::subst::unify(self.s, res_pat, res_actual, ext, &mut binds);
+                }
+                if binds.iter().any(Option::is_none) {
+                    crate::types::subst::unify(self.s, target, res_actual, ext, &mut binds);
+                }
+            }
+            for b in binds {
+                ext_args.push(b.unwrap_or(CtValue::Type(self.s.types.error())));
+            }
+        }
+
+        let mut fn_owner = None;
+        let mut fn_args: SmallVec<[CtValue; 4]> = SmallVec::new();
+        if is_fn_generic {
+            fn_owner = Some(f);
+            let mut binds: Vec<Option<CtValue>> = vec![None; h.params.len()];
+            // Align runtime and explicit type arguments against `h.params`.
+            let mut pos_idx = 0usize;
+            for &a in all_args {
+                let (p_idx_opt, inner) = if t.kind(a) == K::NamedArg {
+                    let pname = t.token(t.child(a, 0)).map(|tok| self.tokens.get_identifier(tok));
+                    let idx = pname.and_then(|id| h.params.iter().position(|p| p.name == id));
+                    (idx, self.unwrap_call_arg(t.child(a, 1)))
+                } else {
+                    let idx = pos_idx;
+                    if h.params.get(pos_idx).is_some_and(|p| p.variadic.is_none()) {
+                        pos_idx += 1;
+                    }
+                    (Some(idx), self.unwrap_call_arg(a))
+                };
+                if let Some(pi) = p_idx_opt
+                    && let Some(p) = h.params.get(pi)
+                {
+                    if p.kind == ParamKind::Const && p.ty == self.s.types.type_type() {
+                        if let Resolution::Entity(te) = self.side.res(inner)
+                            && matches!(
+                                self.s.entities.get(te).kind,
+                                crate::units::entity::EntityKind::Struct | crate::units::entity::EntityKind::Enum
+                            )
+                        {
+                            binds[pi] = Some(CtValue::Type(
+                                self.s.types.intern(Type::Nominal { entity: te, args: Box::new([]) }),
+                            ));
+                        }
+                    } else if let Some(aty) = self.expr_type(inner) {
+                        let pat = if let Some(ext) = ext_owner {
+                            crate::types::subst::subst(self.s, p.ty, ext, &ext_args)
+                        } else {
+                            p.ty
+                        };
+                        crate::types::subst::unify(self.s, pat, aty, f, &mut binds);
+                    }
+                }
+            }
+            if let Some(res_pat) = h.result
+                && let Some(res_actual) = self.side.ty(call_node)
+            {
+                let pat = if let Some(ext) = ext_owner {
+                    crate::types::subst::subst(self.s, res_pat, ext, &ext_args)
+                } else {
+                    res_pat
+                };
+                crate::types::subst::unify(self.s, pat, res_actual, f, &mut binds);
+            }
+            for b in binds {
+                fn_args.push(b.unwrap_or(CtValue::Type(self.s.types.error())));
+            }
+        }
+
+        let has_linear = ext_args
+            .iter()
+            .chain(fn_args.iter())
+            .any(|v| matches!(v, CtValue::Type(ty) if *ty != self.s.types.error() && self.explicit_drop_of(*ty).is_some()));
+        if !has_linear {
+            return None;
+        }
+        Some(LinearSubst { fn_owner, fn_args, ext_owner, ext_args })
     }
 
     fn unwrap_call_arg(&self, mut n: NodeId) -> NodeId {
@@ -852,14 +2027,24 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn mode_form(&mut self, n: NodeId, state: &mut ModeState, closures: &mut ClosureTracker) {
+    fn mode_form(
+        &mut self,
+        n: NodeId,
+        state: &mut ModeState,
+        closures: &mut ClosureTracker,
+        linear: &mut LinearTracker,
+    ) {
         let t = self.tree;
+        let form_yields_value = self.side.ty(n).is_some_and(|ty| {
+            ty != self.s.types.unit() && ty != self.s.types.never() && ty != self.s.types.error()
+        });
         match t.builtin_form(n) {
             Some(BuiltinForm::If | BuiltinForm::CtIf) => {
                 let captures: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
                 if captures.len() < 4 {
                     return;
                 }
+                linear.exits.push((linear.scopes.len(), Some(self.s.common.if_), false));
                 let mut arms: SmallVec<[(NodeId, NodeId); 4]> = SmallVec::new();
                 arms.push((captures[0], captures[1]));
                 for arm in t.nodes(captures[2]) {
@@ -876,12 +2061,56 @@ impl<'a> Checker<'a> {
                     if self.side.known(cond) == Some(false) {
                         continue;
                     }
-                    self.mode_node(cond, &mut fallthrough, closures);
+                    self.mode_node(cond, &mut fallthrough, closures, linear);
                     let mut branch = fallthrough.clone();
-                    self.mode_node(body, &mut branch, closures);
+                    // Handle `if x is .some(v) { ... }` when `x` has linear type (e.g. `Option(Tx)`):
+                    // consume `x` on the matched branch, track pattern bindings in a scope around `body`,
+                    // and if all non-matching variants have no linear payload (like `Option.none`), discharge `x` on `fallthrough`.
+                    let mut is_arm_scope: Option<SmallVec<[LinearBinding; 4]>> = None;
+                    if t.kind(cond) == K::Is {
+                        let subj = t.child(cond, 0);
+                        let pat = t.child(cond, 1);
+                        if let Some(subj_ty) = self.expr_type(subj)
+                            && self.explicit_drop_of(subj_ty).is_some()
+                        {
+                            self.mark_expr_moved(subj, cond, &mut branch, linear);
+                            let mut sc = SmallVec::new();
+                            self.collect_linear_pattern_bindings(pat, &mut sc);
+                            is_arm_scope = Some(sc);
+                            if self.non_matching_variants_are_non_linear(subj_ty, pat) {
+                                self.mark_expr_moved(subj, cond, &mut fallthrough, linear);
+                            }
+                        }
+                    }
+                    if let Some(sc) = is_arm_scope {
+                        linear.scopes.push(sc);
+                        linear.defers.push(SmallVec::new());
+                        self.mode_node(body, &mut branch, closures, linear);
+                        if form_yields_value && t.kind(body) != K::Block && !branch.diverged {
+                            self.mark_expr_moved(body, body, &mut branch, linear);
+                        }
+                        let arm_defers = linear.defers.pop().unwrap_or_default();
+                        let arm_vars = linear.scopes.pop().unwrap_or_default();
+                        if !branch.diverged {
+                            for d in arm_defers.into_iter().rev() {
+                                self.run_defer_entry(d, &mut branch, closures, linear);
+                            }
+                            for b in arm_vars.iter().rev() {
+                                self.check_binding_consumed(b.decl, b, &branch, "goes out of scope");
+                            }
+                        }
+                    } else {
+                        self.mode_node(body, &mut branch, closures, linear);
+                        if form_yields_value && t.kind(body) != K::Block && !branch.diverged {
+                            self.mark_expr_moved(body, body, &mut branch, linear);
+                        }
+                    }
                     merged = Some(match merged {
                         None => branch,
-                        Some(acc) => ModeState::merge(&acc, &branch),
+                        Some(acc) => {
+                            self.check_linear_branch_mismatch(n, &acc, &branch, linear);
+                            ModeState::merge(&acc, &branch)
+                        }
                     });
                     if self.side.known(cond) == Some(true) {
                         unconditional_taken = true;
@@ -891,28 +2120,45 @@ impl<'a> Checker<'a> {
                 if !unconditional_taken {
                     if let Some(els) = else_node {
                         let mut branch = fallthrough;
-                        self.mode_node(els, &mut branch, closures);
+                        self.mode_node(els, &mut branch, closures, linear);
+                        if form_yields_value && t.kind(els) != K::Block && !branch.diverged {
+                            self.mark_expr_moved(els, els, &mut branch, linear);
+                        }
                         merged = Some(match merged {
                             None => branch,
-                            Some(acc) => ModeState::merge(&acc, &branch),
+                            Some(acc) => {
+                                self.check_linear_branch_mismatch(n, &acc, &branch, linear);
+                                ModeState::merge(&acc, &branch)
+                            }
                         });
                     } else {
                         merged = Some(match merged {
                             None => fallthrough,
-                            Some(acc) => ModeState::merge(&acc, &fallthrough),
+                            Some(acc) => {
+                                self.check_linear_branch_mismatch(n, &acc, &fallthrough, linear);
+                                ModeState::merge(&acc, &fallthrough)
+                            }
                         });
                     }
                 }
                 if let Some(m) = merged {
                     *state = m;
                 }
+                linear.exits.pop();
             }
             Some(BuiltinForm::Match) => {
                 let captures: SmallVec<[NodeId; 3]> = t.nodes(n).collect();
                 if captures.len() < 2 {
                     return;
                 }
-                self.mode_node(captures[0], state, closures);
+                linear.exits.push((linear.scopes.len(), Some(self.s.common.match_), false));
+                self.mode_node(captures[0], state, closures, linear);
+                let scrutinee_linear = self
+                    .expr_type(captures[0])
+                    .is_some_and(|ty| self.explicit_drop_of(ty).is_some());
+                if scrutinee_linear {
+                    self.mark_expr_moved(captures[0], n, state, linear);
+                }
                 let base = state.clone();
                 let mut merged: Option<ModeState> = None;
                 for arm in t.nodes(captures[1]) {
@@ -922,26 +2168,49 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     let mut branch = base.clone();
-                    if t.kind(parts[1]) != K::None {
-                        self.mode_node(parts[1], &mut branch, closures);
+                    let mut arm_scope: SmallVec<[LinearBinding; 4]> = SmallVec::new();
+                    if scrutinee_linear {
+                        self.collect_linear_pattern_bindings(parts[0], &mut arm_scope);
                     }
-                    self.mode_node(parts[2], &mut branch, closures);
+                    linear.scopes.push(arm_scope);
+                    linear.defers.push(SmallVec::new());
+                    if t.kind(parts[1]) != K::None {
+                        self.mode_node(parts[1], &mut branch, closures, linear);
+                    }
+                    self.mode_node(parts[2], &mut branch, closures, linear);
+                    if form_yields_value && t.kind(parts[2]) != K::Block && !branch.diverged {
+                        self.mark_expr_moved(parts[2], parts[2], &mut branch, linear);
+                    }
+                    let arm_defers = linear.defers.pop().unwrap_or_default();
+                    let arm_vars = linear.scopes.pop().unwrap_or_default();
+                    if !branch.diverged {
+                        for d in arm_defers.into_iter().rev() {
+                            self.run_defer_entry(d, &mut branch, closures, linear);
+                        }
+                        for b in arm_vars.iter().rev() {
+                            self.check_binding_consumed(b.decl, b, &branch, "goes out of scope");
+                        }
+                    }
                     merged = Some(match merged {
                         None => branch,
-                        Some(acc) => ModeState::merge(&acc, &branch),
+                        Some(acc) => {
+                            self.check_linear_branch_mismatch(n, &acc, &branch, linear);
+                            ModeState::merge(&acc, &branch)
+                        }
                     });
                 }
                 if let Some(m) = merged {
                     *state = m;
                 }
+                linear.exits.pop();
             }
             Some(BuiltinForm::While) => {
                 let captures: SmallVec<[NodeId; 3]> = t.nodes(n).collect();
                 if captures.len() < 3 {
                     return;
                 }
-                self.mode_node(captures[0], state, closures);
-                self.mode_loop_body(captures[2], state, closures);
+                self.mode_node(captures[0], state, closures, linear);
+                self.mode_loop_body(n, captures[2], true, state, closures, linear);
             }
             Some(BuiltinForm::For) => {
                 let captures: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
@@ -951,24 +2220,43 @@ impl<'a> Checker<'a> {
                     for clause in t.nodes(clauses) {
                         let parts: SmallVec<[NodeId; 2]> = t.nodes(clause).collect();
                         if parts.len() >= 2 {
-                            self.mode_node(parts[1], state, closures);
+                            self.mode_node(parts[1], state, closures, linear);
                         }
                     }
                 }
-                self.mode_loop_body(body, state, closures);
+                self.mode_loop_body(n, body, true, state, closures, linear);
             }
             Some(BuiltinForm::Loop) => {
                 let Some(body) = t.nodes(n).last() else { return };
-                self.mode_loop_body(body, state, closures);
+                self.mode_loop_body(n, body, false, state, closures, linear);
             }
             _ => {}
         }
     }
 
-    fn mode_loop_body(&mut self, body: NodeId, state: &mut ModeState, closures: &mut ClosureTracker) {
+    fn mode_loop_body(
+        &mut self,
+        loop_node: NodeId,
+        body: NodeId,
+        may_skip_zero: bool,
+        state: &mut ModeState,
+        closures: &mut ClosureTracker,
+        linear: &mut LinearTracker,
+    ) {
         let before = state.clone();
         let mut iter1 = before.clone();
-        self.mode_node(body, &mut iter1, closures);
+        let body_label = if self.tree.kind(body) == K::Labeled {
+            self.tree.token(self.tree.child(body, 0)).map(|at| self.tokens.get_identifier(at))
+        } else {
+            None
+        };
+        let loop_inner = if self.tree.kind(body) == K::Labeled {
+            self.tree.child(body, 1)
+        } else {
+            body
+        };
+        linear.exits.push((linear.scopes.len(), body_label, true));
+        self.mode_node(loop_inner, &mut iter1, closures, linear);
         // If an outer variable that was live before the loop became moved on iteration 1 and wasn't
         // reinitialized before the end of the body, check iteration 2 so repeated moves in loops are caught.
         let newly_moved = !iter1.diverged
@@ -977,14 +2265,85 @@ impl<'a> Checker<'a> {
             });
         if newly_moved {
             let mut iter2 = iter1.clone();
-            self.mode_node(body, &mut iter2, closures);
+            self.mode_node(loop_inner, &mut iter2, closures, linear);
         }
-        // Conservative loop exit: `Uninit` from before persists (loop may run 0 times); any move in body persists.
-        for (&decl, &st) in &iter1.vars {
-            if matches!(st, VarState::Moved(_)) {
-                state.vars.entry(decl).or_insert(st);
+        linear.exits.pop();
+        if may_skip_zero {
+            for scope in &linear.scopes {
+                for bnd in scope {
+                    if !bnd.fields_only
+                        && !linear.has_deferred_drop(bnd.decl, None)
+                        && before.vars.get(&bnd.decl).is_none()
+                        && let Some(VarState::Moved(tok) | VarState::MaybeMoved(tok)) = iter1.vars.get(&bnd.decl)
+                        && let Some((lin_ty, droppers)) = self.explicit_drop_of(bnd.ty)
+                    {
+                        let name = self.decl_name(bnd.decl);
+                        let ty_str = self.ty_name(lin_ty);
+                        let help = format!(
+                            "consume `{name}` unconditionally outside the loop, register a fallback `defer`, or {}",
+                            format_explicit_drop_help(self.s, self.walk.file, &name, &droppers)
+                        );
+                        let err = Problem::BadArgMode(format!(
+                            "linear value `{name}` of type `{ty_str}` may not be consumed if the loop runs 0 times"
+                        ))
+                        .note(self.tree.span(bnd.decl).start_index(), format!("`{name}` declared here"))
+                        .note(*tok, format!("`{name}` was consumed inside the loop here"))
+                        .help(help);
+                        self.mode_error(loop_node, err);
+                    }
+                }
             }
         }
+        // Conservative loop exit: `Uninit` from before persists (loop may run 0 times); any move in body persists
+        // (as `MaybeMoved` if the loop may run 0 times, so a move-aware `defer` still runs if skipped).
+        for (&decl, &st) in &iter1.vars {
+            if let VarState::Moved(tok) | VarState::MaybeMoved(tok) = st {
+                let exit_st = if may_skip_zero && before.vars.get(&decl).is_none() {
+                    VarState::MaybeMoved(tok)
+                } else {
+                    st
+                };
+                state.vars.entry(decl).or_insert(exit_st);
+            }
+        }
+        for (&key, &st) in &iter1.moved_fields {
+            if let VarState::Moved(tok) | VarState::MaybeMoved(tok) = st {
+                let exit_st = if may_skip_zero && before.moved_fields.get(&key).is_none() {
+                    VarState::MaybeMoved(tok)
+                } else {
+                    st
+                };
+                state.moved_fields.entry(key).or_insert(exit_st);
+            }
+        }
+    }
+
+    /// True if `subj_ty` is an enum and every variant OTHER than the one matched by `pat` has no linear payload
+    /// (e.g. `Option(Tx)` matched against `.some(tx)` leaves only `.none`, which has no linear payload).
+    fn non_matching_variants_are_non_linear(&self, subj_ty: TypeId, pat: NodeId) -> bool {
+        let Type::Nominal { entity, args } = self.s.types.get(subj_ty).clone() else {
+            return false;
+        };
+        let Some(Header::Enum(h)) = self.s.entities.header(entity) else {
+            return false;
+        };
+        if self.tree.kind(pat) != K::PatVariant {
+            return false;
+        }
+        let vname_node = self.tree.child(pat, 0);
+        let Some(vtok) = self
+            .tree
+            .tokens(vname_node)
+            .chain(self.tree.tokens(pat))
+            .find(|&tok| self.tokens.get_kind(tok).is_identifier())
+        else {
+            return false;
+        };
+        let matched = self.tokens.get_identifier(vtok);
+        let sub = |t: TypeId| crate::types::subst::subst(self.s, t, entity, &args);
+        h.variants.iter().filter(|v| v.name != matched).all(|v| {
+            v.payload.iter().all(|&p| self.explicit_drop_of(sub(p)).is_none())
+        })
     }
 
     // ── Closure capture analysis, mode checking (`E328`/`E329`), and escape analysis (`E330`) ──
@@ -1077,7 +2436,9 @@ impl<'a> Checker<'a> {
                         }
                         let ty = self.side.ty(item).unwrap_or_else(|| self.s.types.error());
                         if t.kind(init_node) != K::None {
-                            self.mode_node(init_node, outer_state, closures);
+                            let mut cap_linear = LinearTracker::default();
+                            self.mode_node(init_node, outer_state, closures, &mut cap_linear);
+                            self.mark_expr_moved(init_node, item, outer_state, &cap_linear);
                             summary.has_any_capture = true;
                             summary.captures.push(CaptureFact {
                                 outer_decl: item,
@@ -2015,4 +3376,1026 @@ impl<'a> Checker<'a> {
 #[inline]
 fn h_param_mode(h: &crate::types::header::FnHeader, idx: usize) -> Mode {
     h.params.get(idx).map_or(Mode::Default, |p| p.mode)
+}
+
+/// Runs monomorphized linear checking on generic function/method `callee` under concrete type
+/// substitution `subst` (recursing transitively into any generic calls inside `callee`).
+/// Returns `Err(wait_keys)` if any required callee `EntityStage::Body` or nominal header is not ready yet.
+pub(crate) fn check_linear_instance(
+    s: &Session,
+    stages: &Stages,
+    callee: EntityId,
+    subst: &LinearSubst,
+    caller_side: Option<(FileId, &Side)>,
+    visited: &mut FastSet<(EntityId, LinearSubst)>,
+) -> Result<Vec<LinearInstError>, SmallVec<[Key; 4]>> {
+    if !visited.insert((callee, subst.clone())) {
+        return Ok(Vec::new());
+    }
+    if s.well_known.mem_forget == Some(callee) {
+        return Ok(Vec::new());
+    }
+    match stages.check_stage(UnitId::Entity(callee), EntityStage::Body) {
+        Ok(()) => {}
+        Err(Some(k)) => {
+            let mut ks = SmallVec::new();
+            ks.push(k);
+            return Err(ks);
+        }
+        Err(None) => return Ok(Vec::new()),
+    }
+    let Some(Header::Function(h)) = s.entities.header(callee) else {
+        return Ok(Vec::new());
+    };
+    if h.extern_.is_some() {
+        return Ok(Vec::new());
+    }
+    let ent = *s.entities.get(callee);
+    let side = match s.sides.get(&ent.file) {
+        Some(side) => side,
+        None => match caller_side {
+            Some((cf, cside)) if cf == ent.file => cside,
+            _ => return Ok(Vec::new()),
+        },
+    };
+    let tree = s.sources.tree(ent.file);
+    let tokens = s.sources.lexed(ent.file);
+    let func = tree.child(ent.node, 3);
+    if tree.kind(func) != K::Fn {
+        return Ok(Vec::new());
+    }
+    let body = tree.child(func, 4);
+    if tree.kind(body) == K::None {
+        return Ok(Vec::new());
+    }
+    let params_node = tree.child(func, 1);
+    let param_nodes: SmallVec<[NodeId; 8]> = tree
+        .nodes(params_node)
+        .filter(|&p| matches!(tree.kind(p), K::Param | K::VariadicParam))
+        .collect();
+
+    let mut inst = LinearInstChecker {
+        s,
+        stages,
+        file: ent.file,
+        me: callee,
+        header: h,
+        tree,
+        tokens,
+        side,
+        param_nodes,
+        subst,
+        body_root: body,
+        errors: Vec::new(),
+        nested_calls: SmallVec::new(),
+    };
+    inst.run()?;
+
+    let mut errors = inst.errors;
+    let nested = inst.nested_calls;
+    let mut wait_keys: SmallVec<[Key; 4]> = SmallVec::new();
+    for (nested_callee, nested_sub) in nested {
+        match check_linear_instance(s, stages, nested_callee, &nested_sub, caller_side, visited) {
+            Ok(mut sub_errs) => errors.append(&mut sub_errs),
+            Err(mut ks) => {
+                for k in ks.drain(..) {
+                    if !wait_keys.contains(&k) {
+                        wait_keys.push(k);
+                    }
+                }
+            }
+        }
+    }
+    if !wait_keys.is_empty() {
+        return Err(wait_keys);
+    }
+    Ok(errors)
+}
+
+/// Read-only monomorphized linear verifier over a generic function's already-checked [`Side`].
+struct LinearInstChecker<'a> {
+    s: &'a Session,
+    stages: &'a Stages,
+    file: FileId,
+    me: EntityId,
+    header: &'a FnHeader,
+    tree: &'a Tree,
+    tokens: &'a Tokens,
+    side: &'a Side,
+    param_nodes: SmallVec<[NodeId; 8]>,
+    subst: &'a LinearSubst,
+    body_root: NodeId,
+    errors: Vec<LinearInstError>,
+    nested_calls: SmallVec<[(EntityId, LinearSubst); 2]>,
+}
+
+impl<'a> LinearInstChecker<'a> {
+    #[inline]
+    fn sub(&self, ty: TypeId) -> TypeId {
+        self.subst.apply(self.s, ty)
+    }
+
+    fn explicit_drop_of(&self, ty: TypeId) -> Option<(TypeId, SmallVec<[ExplicitDropper; 2]>)> {
+        let ty = self.sub(ty);
+        if matches!(
+            self.s.types.get(ty),
+            Type::Int { .. }
+                | Type::Index { .. }
+                | Type::Float { .. }
+                | Type::Within { .. }
+                | Type::Mask { .. }
+                | Type::Ptr { .. }
+                | Type::MemRef { .. }
+                | Type::Fn { .. }
+                | Type::Unit
+                | Type::Never
+                | Type::Error
+                | Type::Type
+                | Type::Deferred
+        ) {
+            return None;
+        }
+        crate::types::layout::Sizer::new(self.s, self.stages).explicit_drop_info(ty).ok().flatten()
+    }
+
+    fn make_binding(&self, decl: NodeId, raw_ty: TypeId) -> Option<LinearBinding> {
+        let ty = self.sub(raw_ty);
+        self.explicit_drop_of(ty)?;
+        let sizer = crate::types::layout::Sizer::new(self.s, self.stages);
+        let direct = sizer.direct_explicit_droppers(ty).unwrap_or_default();
+        if !direct.is_empty() {
+            return Some(LinearBinding { decl, ty, fields_only: false, fields: SmallVec::new() });
+        }
+        let fields = sizer.linear_fields_of(ty).unwrap_or_default();
+        let fields_only = !fields.is_empty();
+        Some(LinearBinding { decl, ty, fields_only, fields })
+    }
+
+    fn run(&mut self) -> Result<(), SmallVec<[Key; 4]>> {
+        let mut state = ModeState::default();
+        let mut linear = LinearTracker::default();
+        let mut root_scope: SmallVec<[LinearBinding; 4]> = SmallVec::new();
+        let is_drop_method = !matches!(self.header.drop_attr, DropAttr::None);
+        for (i, p) in self.header.params.iter().enumerate() {
+            if p.mode == Mode::Out
+                && let Some(&pnode) = self.param_nodes.get(i)
+            {
+                state.vars.insert(pnode, VarState::Uninit);
+            } else if p.mode == Mode::Move
+                && let Some(&pnode) = self.param_nodes.get(i)
+            {
+                let pty = self.sub(p.ty);
+                if i == 0 && is_drop_method {
+                    let fields = crate::types::layout::Sizer::new(self.s, self.stages)
+                        .linear_fields_of(pty)
+                        .unwrap_or_default();
+                    if !fields.is_empty() {
+                        root_scope.push(LinearBinding {
+                            decl: pnode,
+                            ty: pty,
+                            fields_only: true,
+                            fields,
+                        });
+                    }
+                } else if let Some(b) = self.make_binding(pnode, pty) {
+                    root_scope.push(b);
+                }
+            }
+        }
+        linear.scopes.push(root_scope);
+        linear.defers.push(SmallVec::new());
+        let root = self.body_root;
+        self.walk(root, &mut state, &mut linear);
+        if !state.diverged && self.tree.kind(root) != K::Block {
+            let res_ty = self.header.result.map(|r| self.sub(r)).unwrap_or_else(|| self.s.types.unit());
+            if res_ty != self.s.types.unit() && res_ty != self.s.types.never() && res_ty != self.s.types.error() {
+                self.mark_moved(root, root, &mut state, &linear);
+            }
+        }
+        if !state.diverged {
+            let root_vars = linear.scopes[0].clone();
+            for b in root_vars.iter().rev() {
+                self.check_consumed(b.decl, b, &state, "goes out of scope");
+            }
+        }
+        linear.defers.pop();
+        linear.scopes.pop();
+        Ok(())
+    }
+
+    fn decl_name(&self, decl: NodeId) -> String {
+        let t = self.tree;
+        let node = match t.kind(decl) {
+            K::Var | K::PatBind => t.child(decl, 1),
+            K::Param | K::VariadicParam => t.child(decl, 2),
+            _ => decl,
+        };
+        t.token(node)
+            .map(|tok| self.tokens.get_token_text(tok).into_owned())
+            .unwrap_or_else(|| "_".to_owned())
+    }
+
+    fn field_text(&self, fk: LinearFieldKey) -> String {
+        match fk {
+            LinearFieldKey::Named(id) => self.s.stores.identifiers().get(id).to_owned(),
+            LinearFieldKey::Tuple(i) => i.to_string(),
+        }
+    }
+
+    fn ty_name(&self, ty: TypeId) -> String {
+        crate::types::display::name(self.s, ty)
+    }
+
+    fn expr_ty(&self, mut n: NodeId) -> Option<TypeId> {
+        let t = self.tree;
+        while t.kind(n) == K::Paren {
+            n = t.child(n, 0);
+        }
+        // `K::Name` carries placeholder `()` in `side.ty` on the fast walk; read its declaration's real type first!
+        if t.kind(n) == K::Name
+            && let Some((decl, true)) = self.root_decl(n)
+        {
+            if let Some(idx) = self.param_nodes.iter().position(|&p| p == decl) {
+                return self.header.params.get(idx).map(|p| self.sub(p.ty));
+            }
+            if self.side.contains(decl)
+                && let Some(ty) = self.side.ty(decl)
+            {
+                return Some(self.sub(ty));
+            }
+        }
+        if self.side.contains(n) {
+            self.side.ty(n).map(|ty| self.sub(ty))
+        } else {
+            None
+        }
+    }
+
+    fn root_decl(&self, mut n: NodeId) -> Option<(NodeId, bool)> {
+        let t = self.tree;
+        let mut whole = true;
+        loop {
+            match t.kind(n) {
+                K::Paren | K::WithMode | K::Ascribe => n = t.child(n, 0),
+                K::Member | K::Index => {
+                    whole = false;
+                    n = t.child(n, 0);
+                }
+                _ => break,
+            }
+        }
+        if t.kind(n) != K::Name || !self.side.contains(n) {
+            return None;
+        }
+        let decl = match self.side.res(n) {
+            Resolution::Local(d) => d,
+            Resolution::Param(i) => *self.param_nodes.get(i as usize)?,
+            _ => {
+                let at = t.token(n)?;
+                if !self.tokens.get_kind(at).is_identifier() {
+                    return None;
+                }
+                t.local(self.tokens.get_identifier(at), n)?
+            }
+        };
+        Some((decl, whole))
+    }
+
+    fn direct_field_place(&self, mut n: NodeId) -> Option<(NodeId, LinearFieldKey)> {
+        let t = self.tree;
+        loop {
+            match t.kind(n) {
+                K::Paren | K::WithMode | K::Ascribe => n = t.child(n, 0),
+                _ => break,
+            }
+        }
+        if t.kind(n) != K::Member {
+            return None;
+        }
+        let (decl, true) = self.root_decl(t.child(n, 0))? else {
+            return None;
+        };
+        let tok = t.token(t.child(n, 1))?;
+        let fk = match self.tokens.get_kind(tok) {
+            crate::syntax::Tok::Identifier | crate::syntax::Tok::RawIdentifier => {
+                LinearFieldKey::Named(self.tokens.get_identifier(tok))
+            }
+            crate::syntax::Tok::IntLiteral => {
+                let idx: u32 = self.tokens.get_token_text(tok).parse().ok()?;
+                LinearFieldKey::Tuple(idx)
+            }
+            _ => return None,
+        };
+        Some((decl, fk))
+    }
+
+    fn push_unconsumed(
+        &mut self,
+        at: NodeId,
+        decl: Option<NodeId>,
+        field: Option<LinearFieldKey>,
+        ty: TypeId,
+        reason: &str,
+    ) {
+        let Some((lin_ty, droppers)) = self.explicit_drop_of(ty) else {
+            return;
+        };
+        let ty_str = self.ty_name(lin_ty);
+        let target_desc = match (decl, field) {
+            (Some(d), Some(fk)) => format!("{}.{}", self.decl_name(d), self.field_text(fk)),
+            (Some(d), None) => self.decl_name(d),
+            (None, _) => ty_str.clone(),
+        };
+        let message = if decl.is_some() {
+            format!("linear value `{target_desc}` of type `{ty_str}` {reason} without being explicitly consumed")
+        } else {
+            format!("linear value of type `{ty_str}` {reason} without being explicitly consumed")
+        };
+        let help = format_explicit_drop_help(self.s, self.file, &target_desc, &droppers);
+        self.errors.push(LinearInstError {
+            file: self.file,
+            at: self.tree.span(at).start_index(),
+            callee: self.me,
+            message,
+            help,
+        });
+    }
+
+    fn check_consumed(&mut self, at: NodeId, b: &LinearBinding, state: &ModeState, reason: &str) {
+        if matches!(state.vars.get(&b.decl), Some(VarState::Moved(_) | VarState::Uninit)) {
+            return;
+        }
+        if b.fields_only {
+            for &(fk, fty) in &b.fields {
+                if !matches!(state.moved_fields.get(&(b.decl, fk)), Some(VarState::Moved(_) | VarState::Uninit)) {
+                    self.push_unconsumed(at, Some(b.decl), Some(fk), fty, reason);
+                }
+            }
+        } else {
+            self.push_unconsumed(at, Some(b.decl), None, b.ty, reason);
+        }
+    }
+
+    fn mark_moved(&self, expr: NodeId, at_node: NodeId, state: &mut ModeState, linear: &LinearTracker) {
+        let t = self.tree;
+        let mut inner = expr;
+        loop {
+            match t.kind(inner) {
+                K::Paren | K::WithMode | K::Ascribe => inner = t.child(inner, 0),
+                _ => break,
+            }
+        }
+        let Some(ty) = self.expr_ty(inner) else {
+            return;
+        };
+        if self.explicit_drop_of(ty).is_none() {
+            return;
+        }
+        let tok = t.span(at_node).start_index();
+        if let Some((decl, true)) = self.root_decl(inner) {
+            state.vars.insert(decl, VarState::Moved(tok));
+        } else if let Some((decl, fk)) = self.direct_field_place(inner)
+            && linear.allows_field_move(decl, fk)
+        {
+            state.moved_fields.insert((decl, fk), VarState::Moved(tok));
+        }
+    }
+
+    fn unwrap_arg(&self, mut n: NodeId) -> NodeId {
+        let t = self.tree;
+        loop {
+            match t.kind(n) {
+                K::Paren | K::WithMode => n = t.child(n, 0),
+                K::Prefix if t.token(n).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.amp) => {
+                    n = t.child(n, 0);
+                }
+                _ => return n,
+            }
+        }
+    }
+
+    fn detect_deferred_drop(&self, inner: NodeId) -> Option<NodeId> {
+        let t = self.tree;
+        let mut cur = inner;
+        while t.kind(cur) == K::Paren {
+            cur = t.child(cur, 0);
+        }
+        if t.kind(cur) != K::Call || !self.side.contains(cur) {
+            return None;
+        }
+        let callee = t.child(cur, 0);
+        let res = match self.side.res(cur) {
+            Resolution::None if self.side.contains(callee) => self.side.res(callee),
+            r => r,
+        };
+        let Resolution::Entity(f) = res else { return None };
+        let ent = self.s.entities.get(f);
+        let ftree = self.s.sources.tree(ent.file);
+        crate::types::header::parse_explicit_drop_attr(self.s, ent.file, ftree.child(ent.node, 0))?;
+        let recv = if t.kind(callee) == K::Member {
+            let base = t.child(callee, 0);
+            if self.side.contains(base) && self.side.ty(base) != Some(self.s.types.type_type()) {
+                base
+            } else {
+                t.nodes(cur).nth(1)?
+            }
+        } else {
+            t.nodes(cur).nth(1)?
+        };
+        let (decl, true) = self.root_decl(self.unwrap_arg(recv))? else { return None };
+        Some(decl)
+    }
+
+    fn run_defer(&mut self, entry: DeferEntry, state: &mut ModeState, linear: &mut LinearTracker) {
+        if let Some((decl, None)) = entry.drop_target {
+            match state.vars.get(&decl).copied() {
+                Some(VarState::Moved(_) | VarState::Uninit) => return,
+                Some(VarState::MaybeMoved(_)) => {
+                    state.vars.remove(&decl);
+                }
+                None => {}
+            }
+        }
+        let saved = state.diverged;
+        state.diverged = false;
+        self.walk(entry.inner, state, linear);
+        state.diverged = saved;
+    }
+
+    fn unwind(&mut self, at: NodeId, from: usize, state: &mut ModeState, linear: &mut LinearTracker, reason: &str) {
+        let top = linear.scopes.len();
+        for depth in (from..top).rev() {
+            let defers = linear.defers[depth].clone();
+            for d in defers.into_iter().rev() {
+                self.run_defer(d, state, linear);
+            }
+            let vars = linear.scopes[depth].clone();
+            for b in vars.iter().rev() {
+                self.check_consumed(at, b, state, reason);
+            }
+        }
+    }
+
+    fn collect_pat(&mut self, pat: NodeId, scope: &mut SmallVec<[LinearBinding; 4]>) {
+        let t = self.tree;
+        match t.kind(pat) {
+            K::PatBind => {
+                if self.side.contains(pat)
+                    && let Some(ty) = self.side.ty(pat)
+                    && !scope.iter().any(|b| b.decl == pat)
+                    && let Some(b) = self.make_binding(pat, ty)
+                {
+                    scope.push(b);
+                }
+            }
+            K::Wildcard => {
+                if self.side.contains(pat)
+                    && let Some(ty) = self.side.ty(pat)
+                    && self.explicit_drop_of(ty).is_some()
+                {
+                    self.push_unconsumed(pat, None, None, self.sub(ty), "is ignored by `_`");
+                }
+            }
+            K::PatVariant | K::PatOr => {
+                let subs: SmallVec<[NodeId; 4]> = t.nodes(pat).collect();
+                for s in subs {
+                    self.collect_pat(s, scope);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn walk(&mut self, n: NodeId, state: &mut ModeState, linear: &mut LinearTracker) {
+        let t = self.tree;
+        if state.diverged || t.kind(n) == K::None {
+            return;
+        }
+        if self.side.contains(n) && self.side.state(n) == NodeState::Skipped && !matches!(t.kind(n), K::Name) {
+            return;
+        }
+        match t.kind(n) {
+            K::ExprBody => {
+                let inner = t.child(n, 0);
+                self.walk(inner, state, linear);
+                if !state.diverged {
+                    self.mark_moved(inner, n, state, linear);
+                }
+            }
+            K::Block => {
+                let is_root = n == self.body_root;
+                let res_ty = if is_root {
+                    self.header.result.map(|r| self.sub(r)).unwrap_or_else(|| self.s.types.unit())
+                } else {
+                    self.expr_ty(n).unwrap_or_else(|| self.s.types.unit())
+                };
+                let yields = res_ty != self.s.types.unit()
+                    && res_ty != self.s.types.never()
+                    && res_ty != self.s.types.error();
+                linear.scopes.push(SmallVec::new());
+                linear.defers.push(SmallVec::new());
+                let stmts: SmallVec<[NodeId; 8]> = t.nodes(n).collect();
+                let count = stmts.len();
+                for (si, st) in stmts.into_iter().enumerate() {
+                    if state.diverged {
+                        break;
+                    }
+                    self.walk(st, state, linear);
+                    if state.diverged {
+                        break;
+                    }
+                    let is_trailing = yields && si + 1 == count;
+                    if is_trailing {
+                        self.mark_moved(st, st, state, linear);
+                    } else if !matches!(
+                        t.kind(st),
+                        K::Var | K::Assign | K::Return | K::Break | K::Continue | K::Defer | K::Discard
+                    ) && let Some(sty) = self.expr_ty(st)
+                        && self.explicit_drop_of(sty).is_some()
+                        && self.root_decl(st).is_none()
+                    {
+                        self.push_unconsumed(st, None, None, sty, "is discarded");
+                    }
+                }
+                let defers = linear.defers.pop().unwrap_or_default();
+                let vars = linear.scopes.pop().unwrap_or_default();
+                if !state.diverged {
+                    for d in defers.into_iter().rev() {
+                        self.run_defer(d, state, linear);
+                    }
+                    for b in vars.iter().rev() {
+                        self.check_consumed(b.decl, b, state, "goes out of scope");
+                    }
+                }
+            }
+            K::Defer => {
+                let inner = t.child(n, 0);
+                let drop_target = self.detect_deferred_drop(inner).map(|d| (d, None));
+                let entry = DeferEntry { inner, drop_target };
+                if let Some(defers) = linear.defers.last_mut() {
+                    defers.push(entry);
+                } else {
+                    self.run_defer(entry, state, linear);
+                }
+            }
+            K::Var => {
+                let val = t.child(n, 3);
+                if t.kind(val) == K::None {
+                    state.vars.insert(n, VarState::Uninit);
+                } else {
+                    self.walk(val, state, linear);
+                    self.mark_moved(val, n, state, linear);
+                    state.clear_decl(n);
+                }
+                if self.side.contains(n)
+                    && let Some(ty) = self.side.ty(n)
+                    && let Some(b) = self.make_binding(n, ty)
+                    && let Some(scope) = linear.scopes.last_mut()
+                    && !scope.iter().any(|x| x.decl == n)
+                {
+                    scope.push(b);
+                }
+            }
+            K::Discard => {
+                let cs: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
+                for c in cs {
+                    self.walk(c, state, linear);
+                    if !state.diverged
+                        && let Some(ty) = self.expr_ty(c)
+                        && self.explicit_drop_of(ty).is_some()
+                    {
+                        let decl = self.root_decl(c).filter(|&(_, w)| w).map(|(d, _)| d);
+                        self.push_unconsumed(n, decl, None, ty, "cannot be discarded");
+                        if let Some(d) = decl {
+                            state.vars.insert(d, VarState::Moved(t.span(n).start_index()));
+                        }
+                    }
+                }
+            }
+            K::Assign => {
+                let (lhs, rhs) = (t.child(n, 0), t.child(n, 1));
+                self.walk(rhs, state, linear);
+                if t.kind(lhs) == K::Name
+                    && t.token(lhs).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.wildcard)
+                {
+                    if !state.diverged
+                        && let Some(ty) = self.expr_ty(rhs)
+                        && self.explicit_drop_of(ty).is_some()
+                    {
+                        let decl = self.root_decl(rhs).filter(|&(_, w)| w).map(|(d, _)| d);
+                        self.push_unconsumed(n, decl, None, ty, "cannot be discarded with `_ = ...`");
+                        if let Some(d) = decl {
+                            state.vars.insert(d, VarState::Moved(t.span(n).start_index()));
+                        }
+                    }
+                    return;
+                }
+                if let Some((decl, true)) = self.root_decl(lhs) {
+                    if let Some(ty) = self.expr_ty(lhs)
+                        && let Some(b) = self.make_binding(decl, ty)
+                    {
+                        self.check_consumed(n, &b, state, "is overwritten");
+                    }
+                    self.mark_moved(rhs, n, state, linear);
+                    state.clear_decl(decl);
+                } else {
+                    self.mark_moved(rhs, n, state, linear);
+                    if let Some((decl, fk)) = self.direct_field_place(lhs) {
+                        state.moved_fields.remove(&(decl, fk));
+                    }
+                }
+            }
+            K::Return => {
+                let (_, val) = t.return_parts(n);
+                if t.kind(val) != K::None {
+                    self.walk(val, state, linear);
+                    self.mark_moved(val, n, state, linear);
+                }
+                self.unwind(n, 0, state, linear, "is not consumed before returning");
+                state.diverged = true;
+            }
+            K::Break => {
+                let val = t.child(n, 1);
+                if t.kind(val) != K::None {
+                    self.walk(val, state, linear);
+                    self.mark_moved(val, n, state, linear);
+                }
+                let depth = linear.exits.last().map_or(linear.scopes.len(), |&(d, _, _)| d);
+                self.unwind(n, depth, state, linear, "is not consumed before `break`");
+                state.diverged = true;
+            }
+            K::Continue => {
+                let depth = linear
+                    .exits
+                    .iter()
+                    .rev()
+                    .find(|&&(_, _, is_loop)| is_loop)
+                    .map_or(linear.scopes.len(), |&(d, _, _)| d);
+                self.unwind(n, depth, state, linear, "is not consumed before `continue`");
+                state.diverged = true;
+            }
+            K::Labeled => {
+                let lbl = t.token(t.child(n, 0)).map(|at| self.tokens.get_identifier(at));
+                linear.exits.push((linear.scopes.len(), lbl, false));
+                self.walk(t.child(n, 1), state, linear);
+                linear.exits.pop();
+            }
+            K::Call => self.walk_call(n, state, linear),
+            K::Tuple | K::Array => {
+                let cs: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
+                for c in cs {
+                    self.walk(c, state, linear);
+                    self.mark_moved(c, c, state, linear);
+                }
+            }
+            K::StructLit | K::ImplicitStruct => {
+                let cs: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
+                for c in cs {
+                    if t.kind(c) == K::FieldInit {
+                        let v = t.child(c, 1);
+                        self.walk(v, state, linear);
+                        self.mark_moved(v, v, state, linear);
+                    } else if t.kind(c) == K::StructBase {
+                        self.walk(t.child(c, 0), state, linear);
+                    }
+                }
+            }
+            K::Form => self.walk_form(n, state, linear),
+            K::Unsafe | K::Paren | K::Ascribe | K::Suffixed | K::Prefixed | K::Spread | K::Binary | K::Prefix | K::WithMode | K::Postfix | K::Index | K::Interp => {
+                let cs: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
+                for c in cs {
+                    self.walk(c, state, linear);
+                }
+            }
+            K::Member => self.walk(t.child(n, 0), state, linear),
+            K::Is | K::NotIs => self.walk(t.child(n, 0), state, linear),
+            _ => {}
+        }
+    }
+
+    fn walk_call(&mut self, n: NodeId, state: &mut ModeState, linear: &mut LinearTracker) {
+        let t = self.tree;
+        let callee = t.child(n, 0);
+        let res = if self.side.contains(n) {
+            match self.side.res(n) {
+                Resolution::None if self.side.contains(callee) => self.side.res(callee),
+                r => r,
+            }
+        } else {
+            Resolution::None
+        };
+        let raw_args: SmallVec<[NodeId; 6]> = t.nodes(n).skip(1).collect();
+        let mut all_args: SmallVec<[NodeId; 6]> = SmallVec::new();
+        if t.kind(callee) == K::Member {
+            let base = t.child(callee, 0);
+            if self.side.contains(base)
+                && matches!(self.side.state(base), NodeState::Done)
+                && self.side.ty(base) != Some(self.s.types.type_type())
+            {
+                all_args.push(base);
+            }
+        } else if !matches!(res, Resolution::Entity(_)) {
+            self.walk(callee, state, linear);
+        }
+        all_args.extend_from_slice(&raw_args);
+        if self.expr_ty(n) == Some(self.s.types.never()) {
+            for a in all_args {
+                self.walk(self.unwrap_arg(a), state, linear);
+            }
+            state.diverged = true;
+            return;
+        }
+        let is_ctor = self.expr_ty(n).is_some_and(|ty| {
+            matches!(self.s.types.get(ty), Type::Nominal { entity, .. }
+                if matches!(self.s.entities.header(*entity), Some(Header::Enum(_) | Header::Record(_))))
+        });
+        let Resolution::Entity(f) = res else {
+            for a in all_args {
+                let inner = self.unwrap_arg(a);
+                self.walk(inner, state, linear);
+                if is_ctor {
+                    self.mark_moved(inner, a, state, linear);
+                }
+            }
+            return;
+        };
+        let Some(Header::Function(h)) = self.s.entities.header(f) else {
+            for a in all_args {
+                let inner = self.unwrap_arg(a);
+                self.walk(inner, state, linear);
+                if is_ctor {
+                    self.mark_moved(inner, a, state, linear);
+                }
+            }
+            return;
+        };
+        let mut pos_idx = 0usize;
+        let mut moves: SmallVec<[(NodeId, Option<LinearFieldKey>, TokenIndex); 2]> = SmallVec::new();
+        let mut out_inits: SmallVec<[NodeId; 2]> = SmallVec::new();
+        for (arg_i, &a) in all_args.iter().enumerate() {
+            let (p_opt, inner) = if t.kind(a) == K::NamedArg {
+                let pname = t.token(t.child(a, 0)).map(|tok| self.tokens.get_identifier(tok));
+                (pname.and_then(|id| h.params.iter().find(|p| p.name == id)), self.unwrap_arg(t.child(a, 1)))
+            } else {
+                let inner = self.unwrap_arg(a);
+                let arg_is_type = self.side.contains(inner)
+                    && (self.side.ty(inner) == Some(self.s.types.type_type())
+                        || matches!(
+                            self.side.res(inner),
+                            Resolution::Entity(te)
+                                if matches!(
+                                    self.s.entities.get(te).kind,
+                                    crate::units::entity::EntityKind::Struct
+                                        | crate::units::entity::EntityKind::Enum
+                                        | crate::units::entity::EntityKind::Union
+                                        | crate::units::entity::EntityKind::Trait
+                                )
+                        ));
+                let rem_args = all_args.len() - arg_i;
+                while h.params.get(pos_idx).is_some_and(|p| {
+                    matches!(p.kind, ParamKind::Const | ParamKind::Bake)
+                        && !(p.ty == self.s.types.type_type() && arg_is_type)
+                        && h.params[pos_idx + 1..]
+                            .iter()
+                            .filter(|q| !matches!(q.kind, ParamKind::Const | ParamKind::Bake))
+                            .count()
+                            >= rem_args
+                }) {
+                    pos_idx += 1;
+                }
+                let p = h.params.get(pos_idx);
+                if p.is_some_and(|p| p.variadic.is_none()) {
+                    pos_idx += 1;
+                }
+                (p, inner)
+            };
+            let mode = p_opt.map_or(Mode::Default, |p| p.mode);
+            match mode {
+                Mode::Out => {
+                    if let Some((decl, true)) = self.root_decl(inner) {
+                        out_inits.push(decl);
+                    }
+                }
+                Mode::Move => {
+                    if let Some((decl, true)) = self.root_decl(inner) {
+                        moves.push((decl, None, t.span(a).start_index()));
+                    } else if let Some((decl, fk)) = self.direct_field_place(inner)
+                        && linear.allows_field_move(decl, fk)
+                    {
+                        moves.push((decl, Some(fk), t.span(a).start_index()));
+                    } else {
+                        self.walk(inner, state, linear);
+                    }
+                }
+                _ => self.walk(inner, state, linear),
+            }
+        }
+        for (d, fk, tok) in moves {
+            match fk {
+                None => {
+                    state.vars.insert(d, VarState::Moved(tok));
+                }
+                Some(k) => {
+                    state.moved_fields.insert((d, k), VarState::Moved(tok));
+                }
+            }
+        }
+        for d in out_inits {
+            state.clear_decl(d);
+        }
+        // Transitive generic call with a linear type argument!
+        if f != self.s.well_known.mem_forget.unwrap_or(EntityId::new(-1)) && h.extern_.is_none() {
+            let f_ent = self.s.entities.get(f);
+            let ext_info = f_ent.owner.and_then(|ext| match self.s.entities.header(ext) {
+                Some(Header::Extension { target, binders, .. }) if !binders.is_empty() => Some((ext, *target, binders.len())),
+                _ => None,
+            });
+            let is_fn_gen = h.has_generic_params || !h.is_plain;
+            if is_fn_gen || ext_info.is_some() {
+                let mut ext_owner = None;
+                let mut ext_args: SmallVec<[CtValue; 4]> = SmallVec::new();
+                if let Some((ext, target, nbind)) = ext_info {
+                    ext_owner = Some(ext);
+                    let mut binds: Vec<Option<CtValue>> = vec![None; nbind];
+                    if let Some(&fa) = all_args.first()
+                        && let Some(rty) = self.expr_ty(self.unwrap_arg(fa))
+                    {
+                        crate::types::subst::unify(self.s, target, rty, ext, &mut binds);
+                    }
+                    for b in binds {
+                        ext_args.push(b.unwrap_or(CtValue::Type(self.s.types.error())));
+                    }
+                }
+                let mut fn_owner = None;
+                let mut fn_args: SmallVec<[CtValue; 4]> = SmallVec::new();
+                if is_fn_gen {
+                    fn_owner = Some(f);
+                    let mut binds: Vec<Option<CtValue>> = vec![None; h.params.len()];
+                    let mut pi = 0usize;
+                    for &a in &all_args {
+                        let inner = self.unwrap_arg(a);
+                        if let Some(p) = h.params.get(pi) {
+                            if let Some(aty) = self.expr_ty(inner) {
+                                let pat = if let Some(ext) = ext_owner {
+                                    crate::types::subst::subst(self.s, p.ty, ext, &ext_args)
+                                } else {
+                                    p.ty
+                                };
+                                crate::types::subst::unify(self.s, pat, aty, f, &mut binds);
+                            }
+                            if p.variadic.is_none() {
+                                pi += 1;
+                            }
+                        }
+                    }
+                    for b in binds {
+                        fn_args.push(b.unwrap_or(CtValue::Type(self.s.types.error())));
+                    }
+                }
+                let has_lin = ext_args
+                    .iter()
+                    .chain(fn_args.iter())
+                    .any(|v| matches!(v, CtValue::Type(ty) if *ty != self.s.types.error() && self.explicit_drop_of(*ty).is_some()));
+                if has_lin {
+                    self.nested_calls.push((f, LinearSubst { fn_owner, fn_args, ext_owner, ext_args }));
+                }
+            }
+        }
+    }
+
+    fn walk_form(&mut self, n: NodeId, state: &mut ModeState, linear: &mut LinearTracker) {
+        let t = self.tree;
+        let yields = self.expr_ty(n).is_some_and(|ty| {
+            ty != self.s.types.unit() && ty != self.s.types.never() && ty != self.s.types.error()
+        });
+        match t.builtin_form(n) {
+            Some(BuiltinForm::If | BuiltinForm::CtIf) => {
+                let caps: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
+                if caps.len() < 4 {
+                    return;
+                }
+                let mut arms: SmallVec<[(NodeId, NodeId); 4]> = SmallVec::new();
+                arms.push((caps[0], caps[1]));
+                for arm in t.nodes(caps[2]) {
+                    let parts: SmallVec<[NodeId; 2]> = t.nodes(arm).collect();
+                    if parts.len() >= 2 {
+                        arms.push((parts[0], parts[1]));
+                    }
+                }
+                let else_node = (t.kind(caps[3]) != K::None).then_some(caps[3]);
+                let mut fallthrough = state.clone();
+                let mut merged: Option<ModeState> = None;
+                for (cond, body) in arms {
+                    if self.side.known(cond) == Some(false) {
+                        continue;
+                    }
+                    self.walk(cond, &mut fallthrough, linear);
+                    let mut branch = fallthrough.clone();
+                    self.walk(body, &mut branch, linear);
+                    if yields && t.kind(body) != K::Block && !branch.diverged {
+                        self.mark_moved(body, body, &mut branch, linear);
+                    }
+                    merged = Some(match merged {
+                        None => branch,
+                        Some(acc) => ModeState::merge(&acc, &branch),
+                    });
+                    if self.side.known(cond) == Some(true) {
+                        *state = merged.expect("set");
+                        return;
+                    }
+                }
+                let tail = if let Some(els) = else_node {
+                    let mut branch = fallthrough;
+                    self.walk(els, &mut branch, linear);
+                    if yields && t.kind(els) != K::Block && !branch.diverged {
+                        self.mark_moved(els, els, &mut branch, linear);
+                    }
+                    branch
+                } else {
+                    fallthrough
+                };
+                *state = match merged {
+                    None => tail,
+                    Some(acc) => ModeState::merge(&acc, &tail),
+                };
+            }
+            Some(BuiltinForm::Match) => {
+                let caps: SmallVec<[NodeId; 3]> = t.nodes(n).collect();
+                if caps.len() < 2 {
+                    return;
+                }
+                self.walk(caps[0], state, linear);
+                let subj_lin = self.expr_ty(caps[0]).is_some_and(|ty| self.explicit_drop_of(ty).is_some());
+                if subj_lin {
+                    self.mark_moved(caps[0], n, state, linear);
+                }
+                let base = state.clone();
+                let mut merged: Option<ModeState> = None;
+                for arm in t.nodes(caps[1]) {
+                    let parts: SmallVec<[NodeId; 3]> = t.nodes(arm).collect();
+                    if parts.len() < 3 {
+                        continue;
+                    }
+                    let mut branch = base.clone();
+                    let mut sc = SmallVec::new();
+                    if subj_lin {
+                        self.collect_pat(parts[0], &mut sc);
+                    }
+                    linear.scopes.push(sc);
+                    linear.defers.push(SmallVec::new());
+                    if t.kind(parts[1]) != K::None {
+                        self.walk(parts[1], &mut branch, linear);
+                    }
+                    self.walk(parts[2], &mut branch, linear);
+                    if yields && t.kind(parts[2]) != K::Block && !branch.diverged {
+                        self.mark_moved(parts[2], parts[2], &mut branch, linear);
+                    }
+                    let arm_defers = linear.defers.pop().unwrap_or_default();
+                    let arm_vars = linear.scopes.pop().unwrap_or_default();
+                    if !branch.diverged {
+                        for d in arm_defers.into_iter().rev() {
+                            self.run_defer(d, &mut branch, linear);
+                        }
+                        for b in arm_vars.iter().rev() {
+                            self.check_consumed(b.decl, b, &branch, "goes out of scope");
+                        }
+                    }
+                    merged = Some(match merged {
+                        None => branch,
+                        Some(acc) => ModeState::merge(&acc, &branch),
+                    });
+                }
+                if let Some(m) = merged {
+                    *state = m;
+                }
+            }
+            Some(BuiltinForm::While) => {
+                let caps: SmallVec<[NodeId; 3]> = t.nodes(n).collect();
+                if caps.len() >= 3 {
+                    self.walk(caps[0], state, linear);
+                    let mut iter = state.clone();
+                    linear.exits.push((linear.scopes.len(), None, true));
+                    self.walk(caps[2], &mut iter, linear);
+                    linear.exits.pop();
+                }
+            }
+            Some(BuiltinForm::For) => {
+                let caps: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
+                if let Some(&body) = caps.last() {
+                    let mut iter = state.clone();
+                    linear.exits.push((linear.scopes.len(), None, true));
+                    self.walk(body, &mut iter, linear);
+                    linear.exits.pop();
+                }
+            }
+            Some(BuiltinForm::Loop) => {
+                if let Some(body) = t.nodes(n).last() {
+                    linear.exits.push((linear.scopes.len(), None, true));
+                    self.walk(body, state, linear);
+                    linear.exits.pop();
+                }
+            }
+            _ => {}
+        }
+    }
 }

@@ -315,6 +315,7 @@ impl<'a> FnCx<'a> {
                     .operand(base)
                     .result(ptr_ty)
                     .attr("elem_type", Attr::ty(i8_ty))
+                    .attr("inbounds", Attr::unit())
                     .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(*offset).into())]))
                     .build();
                 gep.iter().next().copied().ok_or_else(|| self.not_yet(n, "constant arena offset pointer"))
@@ -338,6 +339,7 @@ impl<'a> FnCx<'a> {
                     .operand(base)
                     .result(ptr_ty)
                     .attr("elem_type", Attr::ty(i8_ty))
+                    .attr("inbounds", Attr::unit())
                     .attr("rawConstantIndices", Attr::List(vec![Attr::Int((*offset).into())]))
                     .build();
                 gep.iter().next().copied().ok_or_else(|| self.not_yet(n, "constant symbol offset pointer"))

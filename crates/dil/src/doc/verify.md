@@ -139,8 +139,7 @@ returning it, storing it, passing it to an `{own}` parameter (also through a cas
 `dealloc`, an `{own}` parameter, a return into an `{own}` result, a branch that passes it on, a store
 of it, and `memref.cast` (the result is the same object, so it is owned in turn). Errors: `E163` use
 after move, `E164` consuming a borrow, `E165` writing through a borrow, `E166` one value passed twice
-to a call with an exclusive parameter, `E167`/`E168` an `{out}` not written / read first, `E169` a leak (what `insert-drops` has not already dropped)
-(`verify-ownership` only), `E170` a join of owned and not owned, `E171` a bad mode, `E172` freeing
+to a call with an exclusive parameter, `E167`/`E168` an `{out}` not written / read first, `E169` a leak, `E170` a join of owned and not owned, `E171` a bad mode, `E172` freeing
 what is not owned. `strip-ownership` (in `LOWER`) replaces each mode by the hints a backend can use, on the parameter (or result) in `arg_attrs` / `res_attrs`: `own` is `noalias`; `borrow` is `readonly` and `nocapture`; `mut` is `noalias` and `nocapture`; `out` is `noalias`, `writeonly` and `nocapture`. They refer to the memory the buffer points at (for a memref, the pointers in its descriptor). The modes were checked by `verify-ownership`, so the hints can be relied on. Callees are found by name over
 the whole module; a call to a function that is not defined is unchecked. `copy` is a property of a
 type (the traits), not a mode; a clone is a function taking a `{borrow}` and giving an `{own}`.
@@ -221,13 +220,9 @@ made, through `make` and `unpack`.
 
 The verifier does not drop anything; it checks that every owned value is, on every path, freed
 (`memref.dealloc`), moved on (an `{own}` parameter or result, a store, a branch) or leaked on purpose; a
-path that ends without one is `E169` (the check is part of `verify-ownership`, always on). The pass
-`insert-drops` runs just before it and writes the drops the front end left out, at the last use of the
-owner and of its views, for a `memref` (`memref.dealloc`) and for a type with a function marked
-`attributes {drop}` (`func.func private @close(!res.fd {own}) attributes {drop}`). It leaves structs
-and memory that holds owners to the front end, so those still report `E169`; so does a type whose
-drop function is marked `attributes {drop = "manual"}`. A drop that is
-already written consumes the owner, so the pass adds nothing to it.
+path that ends without one is `E169` (the check is part of `verify-ownership`, always on). All language
+`@drop` placement lives in the frontend (`frontend/desugar/drops.rs`); `bufferize` inserts `memref.dealloc`
+for the temporary buffers it creates from value-semantic tensors.
 `memref.leak %b : T` gives up the lifetime of an owned buffer: it consumes `%b` (so a use, a free or a
 second leak after it is `E163`; only an owner can leak, so a borrow is `E164` and a stack slot `E173`),
 nothing frees it, and the views taken from it stay valid since their parent never dies. With a
