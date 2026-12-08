@@ -646,6 +646,10 @@ void __internal_dark_check(const void* ptr, uint64_t a, uint64_t b, uint64_t c) 
             cmd.arg("-framework").arg(fw);
             continue;
         }
+        if lib == "swiftCore" && cfg!(target_os = "macos") {
+            cmd.arg("-L/usr/lib/swift").arg("-lswiftCore");
+            continue;
+        }
         let p = Path::new(lib);
         if p.exists() {
             cmd.arg(p);

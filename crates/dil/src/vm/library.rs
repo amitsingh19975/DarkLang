@@ -217,6 +217,10 @@ pub fn bitcode_fallback_dylib(bc_path: &str) -> Result<String, String> {
                 cmd.arg("-framework").arg(fw);
                 continue;
             }
+            if line == "swiftCore" && cfg!(target_os = "macos") {
+                cmd.arg("-L/usr/lib/swift").arg("-lswiftCore");
+                continue;
+            }
             let p = Path::new(line);
             if p.exists() {
                 cmd.arg(p);

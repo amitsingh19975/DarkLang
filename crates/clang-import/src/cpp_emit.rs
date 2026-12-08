@@ -646,8 +646,8 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
 
     // 4. Build C++ trampoline TU (compiled to cached LLVM bitcode `.bc`)
     let mut wrap_cpp = String::new();
-    wrap_cpp.push_str("#include <cstddef>\n#include <cstdint>\n#include <cstdio>\n#include <cstdlib>\n#include <exception>\n#include <new>\n");
-    if spec.catch_exceptions {
+    wrap_cpp.push_str("#include <cstddef>\n#include <cstdint>\n#include <cstdio>\n#include <cstdlib>\n#include <cstring>\n#include <exception>\n#include <new>\n");
+    if spec.catch_exceptions || spec.swift_module.is_some() {
         wrap_cpp.push_str("#include <string>\n");
     }
     wrap_cpp.push_str(&build_virtual_tu(spec));
@@ -803,6 +803,21 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
             &mut extra_trait_impls,
         );
 
+        // Ergonomic `swift::String` synthesis (`fromStr`, `len`, `isEmpty`, `eqStr`, `copyBytes`)
+        if spec.swift_module.is_some() && (dname == "SwiftString" || cpp_ty == "swift::String") {
+            emit_swift_string_helpers(
+                dname,
+                cpp_ty,
+                &sym_pfx,
+                spec,
+                &existing_method_names,
+                &mut wrap_cpp,
+                &mut wrap_count,
+                &mut extern_decls,
+                &mut ext_body,
+            );
+        }
+
         if !ext_body.is_empty() {
             let _ = writeln!(fn_and_ext_decls, "extend {dname} {{");
             fn_and_ext_decls.push_str(&ext_body);
@@ -851,6 +866,9 @@ pub fn emit_cpp_module(spec: &CImportSpec, unit: &CUnit) -> Result<String, Strin
     // 5. Macros
     for m in &unit.macros {
         if !is_valid_ident(&m.name) || m.name.starts_with('_') {
+            continue;
+        }
+        if spec.swift_module.is_some() && m.name.starts_with("SWIFT_") {
             continue;
         }
         let dname = strip_and_sanitize(&m.name, &spec.strip_prefixes);
@@ -1485,7 +1503,9 @@ fn emit_cpp_method(
         return None;
     }
     let mname = sanitize_ident(&m.name);
-    if matches!(mname.as_str(), "new" | "init" | "create" | "delete" | "destroy" | "drop") {
+    if matches!(mname.as_str(), "new" | "create" | "delete" | "destroy" | "drop")
+        || (!m.is_static && mname == "init")
+    {
         return None;
     }
     let ret_plan = plan_ret(maps, &m.ret)?;
@@ -1771,6 +1791,96 @@ fn emit_cpp_container_traits(
     }
 }
 
+/// Synthesizes ergonomic Dark helpers for `swift::String` (`SwiftString`) in `use @swift(...)` modules:
+/// - `SwiftString.fromStr(s: str) -> SwiftString` (constructs a real Swift `String` from UTF-8 bytes)
+/// - `s.len() -> usize` / `s.isEmpty() -> bool` (exact UTF-8 byte count)
+/// - `s.eqStr(other: str) -> bool` (compares UTF-8 bytes directly against any Dark `str`)
+/// - `s.copyBytes(dst: Ptr(u8), cap: usize) -> usize` (copies NUL-terminated UTF-8 into `dst`)
+#[allow(clippy::too_many_arguments)]
+fn emit_swift_string_helpers(
+    dname: &str,
+    cpp_ty: &str,
+    sym_pfx: &str,
+    spec: &CImportSpec,
+    existing_methods: &HashSet<String>,
+    wrap_cpp: &mut String,
+    wrap_count: &mut usize,
+    extern_decls: &mut String,
+    ext_body: &mut String,
+) {
+    let from_sym = format!("{sym_pfx}_swstr_from_{}", *wrap_count);
+    *wrap_count += 1;
+    let len_sym = format!("{sym_pfx}_swstr_len_{}", *wrap_count);
+    *wrap_count += 1;
+    let eq_sym = format!("{sym_pfx}_swstr_eq_{}", *wrap_count);
+    *wrap_count += 1;
+    let copy_sym = format!("{sym_pfx}_swstr_copy_{}", *wrap_count);
+    *wrap_count += 1;
+
+    let _ = writeln!(
+        wrap_cpp,
+        "__attribute__((visibility(\"default\"))) void {from_sym}(void *__slot, const void *__p, std::size_t __n) noexcept {{ std::string __tmp(static_cast<const char *>(__p), __n); ::new (__slot) {cpp_ty}(__tmp); }}"
+    );
+    let _ = writeln!(
+        wrap_cpp,
+        "__attribute__((visibility(\"default\"))) std::size_t {len_sym}(const void *__self) noexcept {{ std::string __s = static_cast<std::string>(*static_cast<const {cpp_ty} *>(__self)); return __s.size(); }}"
+    );
+    let _ = writeln!(
+        wrap_cpp,
+        "__attribute__((visibility(\"default\"))) bool {eq_sym}(const void *__self, const void *__p, std::size_t __n) noexcept {{ std::string __s = static_cast<std::string>(*static_cast<const {cpp_ty} *>(__self)); return __s.size() == __n && (__n == 0 || std::memcmp(__s.data(), __p, __n) == 0); }}"
+    );
+    let _ = writeln!(
+        wrap_cpp,
+        "__attribute__((visibility(\"default\"))) std::size_t {copy_sym}(const void *__self, void *__dst, std::size_t __cap) noexcept {{ std::string __s = static_cast<std::string>(*static_cast<const {cpp_ty} *>(__self)); if (__cap == 0) return __s.size(); std::size_t __n = __s.size() < (__cap - 1) ? __s.size() : (__cap - 1); if (__n > 0) std::memcpy(__dst, __s.data(), __n); static_cast<char *>(__dst)[__n] = '\\0'; return __n; }}"
+    );
+
+    let _ = writeln!(
+        extern_decls,
+        "@unsafe\n@extern(__cpp_wrap_lib, name = \"{from_sym}\", cc = .c)\n{from_sym} :: fn(slot: Ptr({dname}), p: Ptr(u8), n: usize)"
+    );
+    let _ = writeln!(
+        extern_decls,
+        "@unsafe\n@extern(__cpp_wrap_lib, name = \"{len_sym}\", cc = .c)\n{len_sym} :: fn(self_ptr: Ptr({dname})) -> usize"
+    );
+    let _ = writeln!(
+        extern_decls,
+        "@unsafe\n@extern(__cpp_wrap_lib, name = \"{eq_sym}\", cc = .c)\n{eq_sym} :: fn(self_ptr: Ptr({dname}), p: Ptr(u8), n: usize) -> bool"
+    );
+    let _ = writeln!(
+        extern_decls,
+        "@unsafe\n@extern(__cpp_wrap_lib, name = \"{copy_sym}\", cc = .c)\n{copy_sym} :: fn(self_ptr: Ptr({dname}), dst: Ptr(u8), cap: usize) -> usize"
+    );
+
+    let from_safe = is_safe_item(spec, &["fromStr", &format!("{dname}.fromStr")]);
+    if !from_safe {
+        ext_body.push_str("    @unsafe\n");
+    }
+    let _ = writeln!(
+        ext_body,
+        "    @inline\n    fromStr :: fn(s: str) -> {dname} {{\n        ret_val := unsafe {{ mem.zeroed({dname}) }}\n        unsafe {{ {from_sym}(Ptr.of(ret_val), s.asBytes().asPtr(), s.len()) }}\n        return ret_val\n    }}"
+    );
+    if !existing_methods.contains("len") {
+        let _ = writeln!(
+            ext_body,
+            "    @inline\n    len :: fn(in self) -> usize = unsafe {{ {len_sym}(Ptr.of(self)) }}"
+        );
+    }
+    if !existing_methods.contains("isEmpty") {
+        let _ = writeln!(
+            ext_body,
+            "    @inline\n    isEmpty :: fn(in self) -> bool = unsafe {{ {len_sym}(Ptr.of(self)) }} == 0usize"
+        );
+    }
+    let _ = writeln!(
+        ext_body,
+        "    @inline\n    eqStr :: fn(in self, other: str) -> bool = unsafe {{ {eq_sym}(Ptr.of(self), other.asBytes().asPtr(), other.len()) }}"
+    );
+    let _ = writeln!(
+        ext_body,
+        "    @inline\n    @unsafe\n    copyBytes :: fn(in self, dst: Ptr(u8), cap: usize) -> usize = unsafe {{ {copy_sym}(Ptr.of(self), dst, cap) }}"
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_cpp_free_fn(
     f: &CFunction,
@@ -1891,6 +2001,15 @@ fn compile_cpp_bitcode(spec: &CImportSpec, wrapper_src: &str) -> Result<String, 
     let mut libs = Vec::new();
     let default_lib = if cfg!(target_os = "macos") { "c++" } else { "stdc++" };
     libs.push(default_lib.to_owned());
+    if spec.swift_module.is_some() {
+        libs.push("swiftCore".to_owned());
+    }
+    for fw in &spec.frameworks {
+        let entry = format!("framework:{fw}");
+        if !libs.contains(&entry) {
+            libs.push(entry);
+        }
+    }
     if let Some(lib) = &spec.library {
         let p = Path::new(lib);
         let entry = if p.exists() {

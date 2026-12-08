@@ -1821,6 +1821,8 @@ impl OrcJit {
                         "/usr/lib/libc++.1.dylib".to_owned()
                     } else if line == "objc" {
                         "/usr/lib/libobjc.A.dylib".to_owned()
+                    } else if line == "swiftCore" {
+                        "/usr/lib/swift/libswiftCore.dylib".to_owned()
                     } else if line == "c" {
                         "/usr/lib/libSystem.B.dylib".to_owned()
                     } else {

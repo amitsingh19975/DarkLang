@@ -545,6 +545,7 @@ impl Declarer<'_> {
                 "c" => dark_lang_clang_import::ClangLang::C,
                 "objc" => dark_lang_clang_import::ClangLang::ObjC,
                 "cpp" => dark_lang_clang_import::ClangLang::Cpp,
+                "swift" => dark_lang_clang_import::ClangLang::Swift,
                 _ => continue,
             };
             let mut spec = dark_lang_clang_import::CImportSpec {
@@ -674,6 +675,11 @@ impl Declarer<'_> {
                         "classes" | "class" | "protocols" | "protocol" => {
                             if let Some(vals) = read_strs(val_n) {
                                 spec.objc_classes.extend(vals);
+                            }
+                        }
+                        "module" | "mod" => {
+                            if let Some(val) = read_str(val_n) {
+                                spec.swift_module = Some(val);
                             }
                         }
                         _ => {}

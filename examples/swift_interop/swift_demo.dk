@@ -1,0 +1,46 @@
+//! Swift 6 interop example using `use @swift(...)`.
+//!
+//! Zero hand-written FFI glue: Dark invokes `swiftc -emit-library -cxx-interoperability-mode=default
+//! -emit-clang-header-path` on `MathKit.swift`, parses the generated C++ interop header via Clang,
+//! compiles `.bc` bitcode trampolines for LLVM LTO inlining, and bridges Swift ARC (`swift_release`)
+//! and ValueWitnessTable destructors straight into Dark `@drop`!
+//!
+//! Run (ORC JIT):
+//!   cargo run --bin dark -- examples/swift_interop/swift_demo.dk --run main
+//!
+//! Build & run standalone native binary (AOT):
+//!   cargo run --bin dark -- examples/swift_interop/swift_demo.dk -o /tmp/swift_demo && /tmp/swift_demo
+
+use std.core.base
+mem :: use std.core.mem
+use std.core.array.{ FixedArray }
+use std.core.ptr.{ Ptr }
+
+c :: use @c("stdio.h")
+sw :: use @swift("examples/swift_interop/MathKit.swift", safe = ["fib"])
+
+main :: fn() -> i64 {
+    // 1. Safe Swift free function (`fib(10) == 55`)
+    f10 := sw.fib(10)
+
+    // 2. Swift value-type `struct Vec2` with `static init`, methods, and automatic `@drop`
+    v := unsafe { sw.Vec2.init(3.0, 4.0) }
+    v2 := unsafe { v.scaled(2.0) } // (6, 8) -> lengthSq = 100.0
+    lsq := unsafe { v2.lengthSq() }
+    v_score := if lsq > 99.5 && lsq < 100.5 { 100i64 } else { 0i64 }
+
+    // 3. Swift reference-type `class Counter` with ARC managed automatically by Dark `@drop`!
+    ctr := unsafe { sw.Counter.init(10) }
+    unsafe { ctr.add(15) }
+    c_val := unsafe { ctr.get() } // 25
+
+    // 4. Real Swift `String` (`SwiftString`) passed into and returned from Swift `greet(_:)`
+    who := unsafe { sw.SwiftString.fromStr("Dark") }
+    greeting := unsafe { sw.greet(who) }
+    buf := mem.zeroInit(FixedArray(u8, 128))
+    _ := unsafe { greeting.copyBytes(buf.asPtr(), 128) }
+    unsafe { c.puts(buf.asPtr().cast(i8)) }
+
+    // 55 + 100 + 25 = 180
+    return f10 + v_score + c_val
+}

@@ -1,0 +1,106 @@
+//! Visual Dark + SwiftUI example using `use @swift(...)`.
+//!
+//! Computes an 800×600 smooth-colored Julia fractal (`c = -0.8 + 0.156i`) in pure Dark,
+//! then hands the RGBA8 pixel buffer directly to `SwiftJuliaUI.swift` to render inside
+//! a native macOS **SwiftUI** window (`NSHostingView` + `NSWindow`)!
+//!
+//! Build & run standalone native macOS GUI executable (AOT):
+//!   cargo run --bin dark -- examples/swift_interop/swift_julia_window.dk -o /tmp/dark_swiftui_julia && /tmp/dark_swiftui_julia
+//!
+//! Or run directly via ORC JIT:
+//!   cargo run --bin dark -- examples/swift_interop/swift_julia_window.dk --run main
+
+use std.core.base
+use std.core.convert.{ From }
+use std.core.ptr.{ Ptr }
+
+c :: use @c("stdio.h", "stdlib.h")
+ui :: use @swift(
+    "examples/swift_interop/SwiftJuliaUI.swift",
+    framework = ["AppKit", "SwiftUI", "Foundation"],
+)
+
+WIDTH :: 800i32
+HEIGHT :: 600i32
+MAX_ITER :: 112i32
+
+writeJuliaPixel :: fn(buf: Ptr(u8), x: i32, y: i32, iter: i32) {
+    off := ((y.to(i64) * 800i64 + x.to(i64)) * 4i64).to(usize)
+    if iter >= MAX_ITER {
+        unsafe {
+            buf.add(off).write(8u8)
+            buf.add(off + 1).write(10u8)
+            buf.add(off + 2).write(22u8)
+            buf.add(off + 3).write(255u8)
+        }
+        return
+    }
+
+    // Smooth neon magenta -> cyan -> gold Bernstein palette
+    t := iter.to(i64)
+    u := (MAX_ITER - iter).to(i64)
+    denom := 112i64 * 112i64 * 112i64 * 112i64
+    r_i := (14 * u * u * t * t * 255) / denom
+    g_i := (9 * u * t * t * t * 255) / denom
+    b_i := (12 * u * u * u * t * 255) / denom
+
+    r := if r_i > 255 { 255u8 } else { r_i.to(u8) }
+    g := if g_i > 255 { 255u8 } else { g_i.to(u8) }
+    b := if b_i > 255 { 255u8 } else { b_i.to(u8) }
+
+    unsafe {
+        buf.add(off).write(r)
+        buf.add(off + 1).write(g)
+        buf.add(off + 2).write(b)
+        buf.add(off + 3).write(255u8)
+    }
+}
+
+renderJulia :: fn(buf: Ptr(u8)) {
+    w_f := 800.0
+    h_f := 600.0
+    c_re := -0.8
+    c_im := 0.156
+    y := 0i32
+    while y < HEIGHT {
+        zy0 := -1.2 + (f64.from(y) / h_f) * 2.4
+        x := 0i32
+        while x < WIDTH {
+            zx := -1.6 + (f64.from(x) / w_f) * 3.2
+            zy := zy0
+            iter := 0i32
+            while iter < MAX_ITER {
+                zx2 := zx * zx
+                zy2 := zy * zy
+                if zx2 + zy2 > 4.0 {
+                    break
+                }
+                zy = 2.0 * zx * zy + c_im
+                zx = zx2 - zy2 + c_re
+                iter += 1
+            }
+            writeJuliaPixel(buf, x, y, iter)
+            x += 1
+        }
+        y += 1
+    }
+}
+
+main :: fn() -> i64 {
+    unsafe {
+        c.puts(c.cstr("[dark + SwiftUI] Rendering 800x600 Julia fractal in Dark and launching SwiftUI window...\0"))
+    }
+
+    pixels := unsafe { c.malloc(800u64 * 600u64 * 4u64) }
+    defer unsafe { c.free(pixels) }
+
+    renderJulia(pixels)
+
+    title := unsafe { ui.SwiftString.fromStr("Dark + SwiftUI — Julia Set Fractal") }
+    subtitle := unsafe { ui.SwiftString.fromStr("800x600 RGBA8 rendered in Dark, presented by Swift 6 + SwiftUI") }
+    unsafe {
+        ui.showJuliaWindow(title, subtitle, pixels, 800i64, 600i64)
+    }
+
+    return 0
+}

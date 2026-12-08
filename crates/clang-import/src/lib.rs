@@ -8,6 +8,7 @@
 pub mod cpp_emit;
 pub mod emit;
 pub mod objc_emit;
+pub mod swift;
 
 use std::ffi::{CStr, CString};
 use std::path::Path;
@@ -40,6 +41,7 @@ pub enum ClangLang {
     C,
     ObjC,
     Cpp,
+    Swift,
 }
 
 /// Specification for a `use @c(...)` / `use @cpp(...)` import directive.
@@ -78,6 +80,8 @@ pub struct CImportSpec {
     pub frameworks: Vec<String>,
     /// Objective-C class or protocol names to import from system/framework headers (e.g. `["NSString", "MTLDevice"]`).
     pub objc_classes: Vec<String>,
+    /// Swift module name for `use @swift(...)` (defaults to source filename stem or `"DarkSwiftMod"`).
+    pub swift_module: Option<String>,
 }
 
 impl Default for CImportSpec {
@@ -99,6 +103,7 @@ impl Default for CImportSpec {
             catch_exceptions: false,
             frameworks: Vec::new(),
             objc_classes: Vec::new(),
+            swift_module: None,
         }
     }
 }
@@ -513,14 +518,14 @@ pub fn build_clang_args(spec: &CImportSpec) -> Vec<String> {
             args.push("-fobjc-exceptions".to_owned());
             args.push("-fblocks".to_owned());
         }
-        ClangLang::Cpp => {
+        ClangLang::Cpp | ClangLang::Swift => {
             args.push("-x".to_owned());
             args.push("c++".to_owned());
             let std = spec.std.as_deref().unwrap_or("c++20");
             args.push(format!("-std={std}"));
         }
     }
-    if spec.lang == ClangLang::Cpp
+    if matches!(spec.lang, ClangLang::Cpp | ClangLang::Swift)
         && let Some(sysroot) = detect_sysroot()
     {
         let cxx_inc = Path::new(sysroot).join("usr/include/c++/v1");
@@ -556,7 +561,7 @@ pub fn extract_c_unit(spec: &CImportSpec) -> Result<CUnit, String> {
     let filename = match spec.lang {
         ClangLang::C => "dark_c_import.c",
         ClangLang::ObjC => "dark_objc_import.m",
-        ClangLang::Cpp => "dark_cpp_import.cpp",
+        ClangLang::Cpp | ClangLang::Swift => "dark_cpp_import.cpp",
     };
 
     let c_filename = CString::new(filename).map_err(|_| "invalid filename")?;
@@ -602,11 +607,11 @@ pub fn emit_bitcode_in_process(
     out_bc_path: &Path,
 ) -> Result<(), String> {
     let compiler = match spec.lang {
-        ClangLang::Cpp => env!("DARK_CLANGXX_BIN"),
+        ClangLang::Cpp | ClangLang::Swift => env!("DARK_CLANGXX_BIN"),
         ClangLang::C | ClangLang::ObjC => env!("DARK_CLANG_BIN"),
     };
     let ext = match spec.lang {
-        ClangLang::Cpp => "cpp",
+        ClangLang::Cpp | ClangLang::Swift => "cpp",
         ClangLang::ObjC => "m",
         ClangLang::C => "c",
     };
@@ -641,8 +646,13 @@ pub fn emit_bitcode_in_process(
     Ok(())
 }
 
-/// Imports a C/C++ header specification via Clang and emits a ready-to-compile Dark module source string.
+/// Imports a C/C++/ObjC/Swift header or source specification via Clang/Swift and emits a Dark module.
 pub fn import_c_to_dark(spec: &CImportSpec) -> Result<String, String> {
+    if spec.lang == ClangLang::Swift {
+        let cpp_spec = swift::prepare_swift_cpp_spec(spec)?;
+        let unit = extract_c_unit(&cpp_spec)?;
+        return emit::emit_dark_module(&cpp_spec, &unit);
+    }
     let unit = extract_c_unit(spec)?;
     emit::emit_dark_module(spec, &unit)
 }
@@ -811,5 +821,42 @@ mod tests {
         assert!(dark.contains("extend NSString: View(str)"), "{dark}");
         assert!(dark.contains("MTLDevice :: struct {"), "{dark}");
         assert!(dark.contains("MTLCreateSystemDefaultDevice :: fn("), "{dark}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn extracts_swift_module_structs_classes_and_strings() {
+        let swift_code = r#"
+            public struct Point2D {
+                public var x: Double
+                public var y: Double
+                public init(x: Double, y: Double) { self.x = x; self.y = y }
+                public func lengthSq() -> Double { return x * x + y * y }
+            }
+
+            public class Counter {
+                public var value: Int64
+                public init(start: Int64) { self.value = start }
+                public func add(_ delta: Int64) { self.value += delta }
+                public func get() -> Int64 { return self.value }
+            }
+
+            public func addInts(_ a: Int64, _ b: Int64) -> Int64 { a + b }
+            public func greet(_ name: String) -> String { "Hello " + name }
+        "#;
+        let spec = CImportSpec {
+            lang: ClangLang::Swift,
+            inline_header: Some(swift_code.to_owned()),
+            swift_module: Some("SwiftUnitProbe".to_owned()),
+            ..Default::default()
+        };
+        let dark = import_c_to_dark(&spec).expect("import Swift module to Dark");
+        assert!(dark.contains("Point2D :: struct {"), "{dark}");
+        assert!(dark.contains("Counter :: struct {"), "{dark}");
+        assert!(dark.contains("SwiftString :: swift_String"), "{dark}");
+        assert!(dark.contains("fromStr :: fn(s: str) -> swift_String"), "{dark}");
+        assert!(dark.contains("addInts :: fn("), "{dark}");
+        assert!(dark.contains("greet :: fn("), "{dark}");
+        assert!(dark.contains("@drop"), "{dark}");
     }
 }

@@ -128,7 +128,7 @@ struct Extractor {
         if (!NS || NS->isAnonymousNamespace()) return true;
         if (NS->isInline()) return false;
         llvm::StringRef Name = NS->getName();
-        if (Name.empty() || Name.starts_with("_") || Name == "std") {
+        if (Name.empty() || Name.starts_with("_") || Name == "std" || Name == "swift") {
             return true;
         }
         return false;
@@ -439,7 +439,7 @@ struct Extractor {
     ) {
         if (!CXX || !CXX->hasDefinition()) return;
         for (const CXXMethodDecl *M : CXX->methods()) {
-            if (!M || M->isDeleted() || M->isImplicit()) continue;
+            if (!M || M->isDeleted() || M->isImplicit() || M->isUnavailable()) continue;
             if (isa<CXXConstructorDecl>(M) || isa<CXXDestructorDecl>(M) || isa<CXXConversionDecl>(M)) continue;
             if (M->isOverloadedOperator()) continue;
             if (M->getAccess() != AS_public) continue;
@@ -574,7 +574,7 @@ struct Extractor {
                     if (!IsAbstract) {
                         bool EmittedDefault = false;
                         for (const CXXConstructorDecl *Ctor : CXX->ctors()) {
-                            if (!Ctor || Ctor->isDeleted() || Ctor->getAccess() != AS_public) continue;
+                            if (!Ctor || Ctor->isDeleted() || Ctor->isUnavailable() || Ctor->getAccess() != AS_public) continue;
                             if (Ctor->isCopyOrMoveConstructor()) continue;
                             if (Ctor->isDependentContext() || Ctor->getDescribedFunctionTemplate()) continue;
                             if (Ctor->param_empty()) {
@@ -718,7 +718,7 @@ struct Extractor {
             } else if (const auto *NS = dyn_cast<NamespaceDecl>(D)) {
                 if (!isSkippedNamespace(NS)) walkRecords(J, NS);
             } else if (const auto *RD = dyn_cast<RecordDecl>(D)) {
-                if (RD->isImplicit() || RD->getLocation().isInvalid()) continue;
+                if (RD->isImplicit() || RD->isUnavailable() || RD->getLocation().isInvalid()) continue;
                 if (IsCpp && SM.isInSystemHeader(RD->getLocation())) continue;
                 if (IsObjC && !isWantedObjCSysLoc(RD->getLocation(), RD->getNameAsString())) continue;
                 writeRecordDecl(J, RD);
@@ -804,7 +804,8 @@ struct Extractor {
             } else if (const auto *NS = dyn_cast<NamespaceDecl>(D)) {
                 if (!isSkippedNamespace(NS)) walkFunctions(J, NS, SeenFns);
             } else if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
-                if (FD->isImplicit() || FD->isDeleted()) continue;
+                if (isa<CXXMethodDecl>(FD)) continue;
+                if (FD->isImplicit() || FD->isDeleted() || FD->isUnavailable()) continue;
                 if (FD->isOverloadedOperator() || FD->isDependentContext() || FD->getDescribedFunctionTemplate()) {
                     continue;
                 }
