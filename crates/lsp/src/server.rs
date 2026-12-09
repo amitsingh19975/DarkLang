@@ -60,6 +60,7 @@ pub fn server_capabilities() -> ServerCapabilities {
         type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(true)),
         implementation_provider: Some(lsp_types::ImplementationProviderCapability::Simple(true)),
         code_lens_provider: Some(lsp_types::CodeLensOptions { resolve_provider: Some(true) }),
+        call_hierarchy_provider: Some(lsp_types::CallHierarchyServerCapability::Simple(true)),
         selection_range_provider: Some(lsp_types::SelectionRangeProviderCapability::Simple(true)),
         references_provider: Some(OneOf::Left(true)),
         document_highlight_provider: Some(OneOf::Left(true)),
@@ -290,6 +291,53 @@ impl Server {
             }
         }
         out
+    }
+
+    /// The analysis of `uri`: the open document's, or one built from its text on disk.
+    fn analysis_for(&self, uri: &Uri) -> Option<Arc<DkAnalysis>> {
+        if let Some(d) = self.dk_docs.get(uri) {
+            return Some(d.analysis.clone());
+        }
+        let text = uri_to_path(uri).and_then(|p| std::fs::read_to_string(p).ok())?;
+        let buffers: FastMap<Uri, String> = self.dk_docs.iter().map(|(u, d)| (u.clone(), d.text.clone())).collect();
+        Some(Arc::new(DkAnalysis::analyze_with_options(uri.clone(), &text, self.dk_lib_dir.as_deref(), &buffers)))
+    }
+
+    /// Who calls the item's function: this project's files, each analyzed on its own (as rename does).
+    fn incoming_calls(&self, item: &lsp_types::CallHierarchyItem) -> Option<Vec<lsp_types::CallHierarchyIncomingCall>> {
+        let (origin, key) = crate::frontend_calls::key_from_item(item)?;
+        let analysis = self.analysis_for(&origin)?;
+        let mut out = analysis.incoming_calls_in_file(&key, &origin);
+        let session = &analysis.frontend.session;
+        for (fid, other) in &analysis.file_uris {
+            let sf = session.sources.get(*fid);
+            if *other == origin || session.sources.package_name(sf.package) == "std" {
+                continue;
+            }
+            let Some(text) = self
+                .dk_docs
+                .get(other)
+                .map(|d| d.text.clone())
+                .or_else(|| uri_to_path(other).and_then(|p| std::fs::read_to_string(p).ok()))
+            else {
+                continue;
+            };
+            // A file that never mentions the name cannot call it.
+            if !text.contains(&key.name) {
+                continue;
+            }
+            if let Some(a) = self.analysis_for(other) {
+                out.extend(a.incoming_calls_in_file(&key, &origin));
+            }
+        }
+        Some(out)
+    }
+
+    /// What the item's function calls, read from the file that declares it.
+    fn outgoing_calls(&self, item: &lsp_types::CallHierarchyItem) -> Option<Vec<lsp_types::CallHierarchyOutgoingCall>> {
+        let origin = crate::frontend_calls::origin_of_item(item)?;
+        let analysis = self.analysis_for(&item.uri)?;
+        Some(analysis.outgoing_calls_at(item.selection_range.start, &origin))
     }
 
     /// Counts the references / implementations a lens stands for. References are counted across the project's
@@ -832,6 +880,26 @@ impl Server {
                 let lens: lsp_types::CodeLens = parse_params(req.params)?;
                 let resolved = self.resolve_code_lens(lens.clone()).unwrap_or(lens);
                 to_json(resolved)
+            }
+            lsp_types::request::CallHierarchyPrepare::METHOD => {
+                let p: lsp_types::CallHierarchyPrepareParams = parse_params(req.params)?;
+                let uri = p.text_document_position_params.text_document.uri.clone();
+                let pos = p.text_document_position_params.position;
+                let res = if is_dk_uri(&uri) {
+                    self.await_current_analysis(conn, &uri);
+                    self.dk_docs.get(&uri).and_then(|d| d.analysis.prepare_call_hierarchy(pos))
+                } else {
+                    None
+                };
+                to_json(res)
+            }
+            lsp_types::request::CallHierarchyIncomingCalls::METHOD => {
+                let p: lsp_types::CallHierarchyIncomingCallsParams = parse_params(req.params)?;
+                to_json(self.incoming_calls(&p.item))
+            }
+            lsp_types::request::CallHierarchyOutgoingCalls::METHOD => {
+                let p: lsp_types::CallHierarchyOutgoingCallsParams = parse_params(req.params)?;
+                to_json(self.outgoing_calls(&p.item))
             }
             lsp_types::request::SelectionRangeRequest::METHOD => {
                 let p: lsp_types::SelectionRangeParams = parse_params(req.params)?;

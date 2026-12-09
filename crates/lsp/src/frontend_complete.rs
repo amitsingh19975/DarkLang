@@ -94,7 +94,7 @@ fn matching_open_paren(t: &str) -> Option<usize> {
 
 impl DkAnalysis {
     /// The nominal entity a type denotes (`Option(i64)` -> `Option`; refinements look through to their base).
-    fn nominal_entity(&self, ty: TypeId) -> Option<EntityId> {
+    pub(crate) fn nominal_entity(&self, ty: TypeId) -> Option<EntityId> {
         let session = &self.frontend.session;
         match session.types.get(ty) {
             Type::Nominal { entity, .. } => Some(*entity),
@@ -504,7 +504,7 @@ impl DkAnalysis {
     }
 
     /// The function an initializer calls (`Self.new()`, `Type.make()`, `f()`, `value.method()`), when it resolves.
-    fn callee_entity_of_init(&self, init: dark_lang_frontend::syntax::NodeId) -> Option<EntityId> {
+    pub(crate) fn callee_entity_of_init(&self, init: dark_lang_frontend::syntax::NodeId) -> Option<EntityId> {
         use dark_lang_frontend::syntax::NodeKind as K;
         let session = &self.frontend.session;
         let (tree, tokens) = self.tree_tokens_pub()?;

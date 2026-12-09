@@ -2126,6 +2126,35 @@ main :: fn() -> i64 {
     }
 
     #[test]
+    fn call_hierarchy_lists_callers_and_callees_including_methods() {
+        let dir = std::env::temp_dir().join(format!("dark_lsp_calls_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = "helper :: fn(x: i64) -> i64 = x + 1\n\ntwice :: fn(x: i64) -> i64 {\n    return helper(helper(x))\n}\n\nCounter :: struct { n: i64 }\n\nextend Counter {\n    bump :: fn(self) -> i64 = helper(self.n)\n    both :: fn(self) -> i64 = self.bump() + twice(self.n)\n}\n";
+        let uri = path_to_uri(&dir.join("a.dk")).unwrap();
+        let a = DkAnalysis::analyze(uri.clone(), src);
+        let at = |needle: &str, d: usize| a.line_index.position(src, src.find(needle).unwrap() + d);
+        let names = |calls: Vec<lsp_types::CallHierarchyIncomingCall>| -> Vec<(String, usize)> {
+            let mut v: Vec<_> = calls.into_iter().map(|c| (c.from.name, c.from_ranges.len())).collect();
+            v.sort();
+            v
+        };
+        // prepare on the declaration and on a method call
+        let root = a.prepare_call_hierarchy(at("helper ::", 1)).expect("prepare")[0].clone();
+        assert_eq!(root.name, "helper");
+        let key = crate::frontend_calls::key_from_item(&root).expect("key").1;
+        // `twice` calls it twice, `bump` once; `both` does not call it directly
+        assert_eq!(names(a.incoming_calls_in_file(&key, &uri)), [("Counter.bump".to_owned(), 1), ("twice".to_owned(), 2)]);
+        let method = a.prepare_call_hierarchy(at("self.bump()", 6)).expect("method")[0].clone();
+        assert_eq!((method.name.as_str(), method.kind), ("Counter.bump", lsp_types::SymbolKind::METHOD));
+        // outgoing: what `both` calls, grouped by callee
+        let both = a.prepare_call_hierarchy(at("both ::", 1)).expect("prepare both")[0].clone();
+        let mut out: Vec<String> = a.outgoing_calls_at(both.selection_range.start, &uri).into_iter().map(|c| c.to.name).collect();
+        out.sort();
+        assert_eq!(out, ["Counter.bump", "twice"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn analysis_is_send_so_it_can_run_off_the_main_loop() {
         fn assert_send<T: Send>() {}
         assert_send::<DkAnalysis>();
