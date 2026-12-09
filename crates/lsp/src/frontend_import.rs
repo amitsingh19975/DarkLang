@@ -19,7 +19,7 @@ pub(crate) struct ImportCandidate {
 }
 
 /// Edit distance counting a swapped pair of neighbours as one edit (`coutn` -> `count`).
-fn levenshtein(a: &str, b: &str) -> usize {
+pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let mut rows: Vec<Vec<usize>> = vec![(0..=b.len()).collect()];
     for (i, ca) in a.iter().enumerate() {
@@ -133,6 +133,10 @@ impl DkAnalysis {
     }
 
     /// Names visible at `offset` (locals of the enclosing function, this file's items, imports) for "did you mean".
+    pub(crate) fn names_in_scope_pub(&self, offset: usize) -> Vec<String> {
+        self.names_in_scope(offset)
+    }
+
     fn names_in_scope(&self, offset: usize) -> Vec<String> {
         let session = &self.frontend.session;
         let ids = session.stores.identifiers();
@@ -181,7 +185,7 @@ impl DkAnalysis {
                 .into_iter()
                 .filter(|c| c != name)
                 .filter_map(|c| {
-                    let dist = levenshtein(name, &c);
+                    let dist = edit_distance(name, &c);
                     (dist <= limit).then_some((dist, c))
                 })
                 .collect();

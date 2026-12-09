@@ -2164,6 +2164,7 @@ impl DkAnalysis {
         actions.extend(self.name_fix_actions(range));
         actions.extend(self.match_arm_actions(range));
         actions.extend(self.unused_fix_actions(range));
+        actions.extend(self.call_and_type_fix_actions(range));
         actions.extend(self.quick_fixes
             .iter()
             .filter(|qf| qf.edits.iter().any(|e| overlaps(e.range, range)) || overlaps(qf.diagnostic_range, range))

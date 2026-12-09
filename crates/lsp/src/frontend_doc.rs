@@ -1914,6 +1914,82 @@ main :: fn() -> i64 {
         let _ = w.completion(w.line_index.position(weird, weird.find("v.len").unwrap() + 2));
     }
 
+    /// Applies the first quick fix titled `title` under `d` to `text` (the edits for `uri`), returning the new text.
+    fn apply_fix(a: &DkAnalysis, text: &str, uri: &lsp_types::Uri, title_prefix: &str) -> String {
+        let err = a
+            .diagnostics
+            .iter()
+            .find(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR) && {
+                a.code_actions(d.range).iter().any(|x| matches!(x, lsp_types::CodeActionOrCommand::CodeAction(c) if c.title.starts_with(title_prefix)))
+            })
+            .unwrap_or_else(|| panic!("no diagnostic offers `{title_prefix}`: {:?}", a.diagnostics.iter().map(|d| d.message.clone()).collect::<Vec<_>>()));
+        let action = a
+            .code_actions(err.range)
+            .into_iter()
+            .find_map(|x| match x {
+                lsp_types::CodeActionOrCommand::CodeAction(c) if c.title.starts_with(title_prefix) => Some(c),
+                _ => None,
+            })
+            .unwrap();
+        let mut edits = action.edit.unwrap().changes.unwrap().remove(uri).expect("edit for the file");
+        edits.sort_by_key(|e| std::cmp::Reverse((e.range.start.line, e.range.start.character)));
+        let li = LineIndex::new(text);
+        let mut out = text.to_owned();
+        for e in edits {
+            let (s, en) = (li.offset(text, e.range.start), li.offset(text, e.range.end));
+            out.replace_range(s..en, &e.new_text);
+        }
+        out
+    }
+
+    #[test]
+    fn quick_fixes_for_missing_argument_method_typo_literal_type_and_private_member() {
+        let dir = std::env::temp_dir().join(format!("dark_lsp_fixes_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib = "Box :: struct {\n    shown: i32,\n    @private(file)\n    secret: i32,\n}\n\nextend Box {\n    new :: fn() -> Box = .{ shown = 1, secret = 2 }\n    size :: fn(self) -> i32 = self.shown\n}\n";
+        std::fs::write(dir.join("lib.dk"), lib).unwrap();
+        let uri = path_to_uri(&dir.join("main.dk")).unwrap();
+        let errors = |a: &DkAnalysis| -> Vec<String> {
+            a.diagnostics
+                .iter()
+                .filter(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR))
+                .map(|d| d.message.clone())
+                .collect()
+        };
+        let head = "use .lib.{ Box }\n\nadd :: fn(a: i32, b: i32, scale: f64) -> i32 = a + b\n\nmain :: fn() -> i32 {\n";
+
+        // missing arguments: one fix per missing parameter, typed placeholders
+        let mut src = format!("{head}    x := add(1)\n    return 0\n}}\n");
+        for _ in 0..2 {
+            let a = DkAnalysis::analyze(uri.clone(), &src);
+            src = apply_fix(&a, &src, &uri, "Add missing argument");
+        }
+        assert!(src.contains("add(1, 0, 0.0)"), "{src}");
+        assert!(errors(&DkAnalysis::analyze(uri.clone(), &src)).is_empty(), "{src}");
+
+        // misspelled method
+        let src = format!("{head}    p := Box.new()\n    z := p.sizee()\n    return z\n}}\n");
+        let fixed = apply_fix(&DkAnalysis::analyze(uri.clone(), &src), &src, &uri, "Change to `.size`");
+        assert!(fixed.contains("p.size()"), "{fixed}");
+        assert!(errors(&DkAnalysis::analyze(uri.clone(), &fixed)).is_empty(), "{fixed}");
+
+        // a local initialised with an unsuffixed literal where `i32` is expected
+        let src = format!("{head}    cnt := 2\n    return add(cnt, 1, 1.0)\n}}\n");
+        let fixed = apply_fix(&DkAnalysis::analyze(uri.clone(), &src), &src, &uri, "Make `cnt`");
+        assert!(fixed.contains("cnt := 2i32"), "{fixed}");
+        assert!(errors(&DkAnalysis::analyze(uri.clone(), &fixed)).is_empty(), "{fixed}");
+
+        // a private field: the edit removes the attribute in the declaring file
+        let src = format!("{head}    p := Box.new()\n    return p.secret\n}}\n");
+        let a = DkAnalysis::analyze(uri.clone(), &src);
+        let lib_uri = path_to_uri(&dir.join("lib.dk")).unwrap();
+        let fixed_lib = apply_fix(&a, lib, &lib_uri, "Make `secret` public");
+        assert!(!fixed_lib.contains("@private"), "{fixed_lib}");
+        std::fs::write(dir.join("lib.dk"), &fixed_lib).unwrap();
+        assert!(errors(&DkAnalysis::analyze(uri.clone(), &src)).is_empty(), "private error remains");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn analysis_is_send_so_it_can_run_off_the_main_loop() {
         fn assert_send<T: Send>() {}
