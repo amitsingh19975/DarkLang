@@ -1853,6 +1853,33 @@ main :: fn() -> i64 {
     }
 
     #[test]
+    fn members_of_a_local_decided_per_instance_complete_and_navigate() {
+        let src = "Holder :: struct($T: type) {\n    len: i32,\n}\n\nextend Holder($T) {\n    new :: fn() -> Self = .{ len = 0 }\n    bump :: fn(inout self) {\n        self.len += 1\n    }\n\n    make :: fn(n: i32) -> Self {\n        v := Self.new()\n        v.len = n\n        v.bump()\n        return v\n    }\n}\n";
+        let a = analyze(src);
+        // go to definition on `len` / `bump` lands on the field / method declaration
+        let def_line = |needle: &str, d: usize| -> u32 {
+            let off = src.find(needle).unwrap() + d;
+            match a.goto_definition(a.line_index.position(src, off)) {
+                Some(lsp_types::GotoDefinitionResponse::Scalar(l)) => l.range.start.line,
+                other => panic!("no definition for {needle}: {other:?}"),
+            }
+        };
+        assert_eq!(def_line("v.len = n", 2), 1, "field `len` is declared on line 2");
+        assert_eq!(def_line("v.bump()", 2), 6, "method `bump` is declared on line 7");
+        // completion after `v.` lists the field and the methods
+        let src2 = src.replace("v.len = n\n", "v.\n");
+        let b = analyze(&src2);
+        let off = src2.find("v.\n").unwrap() + 2;
+        let labels: Vec<String> = b.completion(b.line_index.position(&src2, off)).into_iter().map(|i| i.label).collect();
+        assert!(labels.iter().any(|l| l == "len") && labels.iter().any(|l| l == "bump"), "{labels:?}");
+        // hover shows the field's declaration
+        let off = src.find("v.len = n").unwrap() + 2;
+        let h = a.hover(a.line_index.position(src, off)).expect("hover on v.len");
+        let lsp_types::HoverContents::Markup(m) = h.contents else { panic!() };
+        assert!(m.value.contains("len: i32"), "{}", m.value);
+    }
+
+    #[test]
     fn analysis_is_send_so_it_can_run_off_the_main_loop() {
         fn assert_send<T: Send>() {}
         assert_send::<DkAnalysis>();

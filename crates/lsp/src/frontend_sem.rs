@@ -231,7 +231,7 @@ impl DkAnalysis {
         best.map(|(t, _)| t)
     }
 
-    fn decl_type(&self, decl: NodeId) -> Option<TypeId> {
+    pub(crate) fn decl_type(&self, decl: NodeId) -> Option<TypeId> {
         let (tree, _) = self.tree_tokens()?;
         let side = self.frontend.session.sides.get(&self.file)?;
         if !side.contains(decl) {
@@ -385,7 +385,7 @@ impl DkAnalysis {
             let ty = recv
                 .filter(|&r| tree.kind(r) != K::None && side.contains(r))
                 .and_then(|r| match side.res(r) {
-                    Resolution::Local(d) => self.decl_type(d),
+                    Resolution::Local(d) => self.decl_type_for_members(d),
                     _ => side.ty(r),
                 })
                 .filter(|&t| self.type_entity(t, 0).is_some())
@@ -411,7 +411,10 @@ impl DkAnalysis {
         {
             return Some(Self::hover_md(md, self.line_index.range(&self.text, sp)));
         }
-        let r = self.resolution_at(offset)?;
+        let Some(r) = self.resolution_at(offset) else {
+            let (m, sp) = self.method_at(offset)?;
+            return Some(Self::hover_md(self.render_entity_hover(m), self.line_index.range(&self.text, sp)));
+        };
         let range = self.line_index.range(&self.text, r.span);
         let name = self.text.get(r.span.start()..r.span.end())?.to_owned();
         match r.res {
@@ -500,7 +503,10 @@ impl DkAnalysis {
         {
             return Some(loc);
         }
-        let r = self.resolution_at(offset)?;
+        let Some(r) = self.resolution_at(offset) else {
+            // A method on a receiver the checker left "decided per instance".
+            return self.method_at(offset).and_then(|(m, _)| self.location_for_entity(m));
+        };
         match r.res {
             Resolution::Local(decl) => {
                 let span = Self::decl_name_span(tokens, tree, decl)?;
@@ -896,7 +902,7 @@ impl DkAnalysis {
         {
             match r.res {
                 Resolution::Local(d) => {
-                    if let Some(t) = self.decl_type(d).filter(|t| !matches!(session.types.get(*t), Type::Error)) {
+                    if let Some(t) = self.decl_type_for_members(d) {
                         return Some(t);
                     }
                 }

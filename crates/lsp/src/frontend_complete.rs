@@ -487,9 +487,8 @@ impl DkAnalysis {
         in_str && interp == 0
     }
 
-    /// The result type as *written* by the function an initializer calls (`new :: fn() -> Self` gives `Self`):
-    /// what a generic body's `v := Self.new()` is, when the checker only knows "decided per instance".
-    pub(crate) fn declared_type_text_of_init(&self, init: dark_lang_frontend::syntax::NodeId) -> Option<String> {
+    /// The function an initializer calls (`Self.new()`, `Type.make()`, `f()`, `value.method()`), when it resolves.
+    fn callee_entity_of_init(&self, init: dark_lang_frontend::syntax::NodeId) -> Option<EntityId> {
         use dark_lang_frontend::syntax::NodeKind as K;
         let session = &self.frontend.session;
         let (tree, tokens) = self.tree_tokens_pub()?;
@@ -499,10 +498,10 @@ impl DkAnalysis {
         let callee = tree.nodes(init).next()?;
         let at = crate::frontend_doc::node_span(tokens, tree, callee).end();
         let owner = self.enclosing_entity_at_offset(at.saturating_sub(1));
-        let f = match tree.kind(callee) {
+        match tree.kind(callee) {
             K::Name => {
                 let sp = crate::frontend_doc::node_span(tokens, tree, callee);
-                self.resolve_path_entity(self.text.get(sp.start()..sp.end())?, owner)?
+                self.resolve_path_entity(self.text.get(sp.start()..sp.end())?, owner)
             }
             K::Member => {
                 let (base, name) = tree.nodes(callee).next().zip(tree.nodes(callee).nth(1))?;
@@ -522,14 +521,57 @@ impl DkAnalysis {
                 } else {
                     self.expr_type_ending_at(base_end)?
                 };
-                self.method_named(recv_ty, name)?
+                self.method_named(recv_ty, name)
             }
-            _ => return None,
-        };
+            _ => None,
+        }
+    }
+
+    /// The result type as *written* by the function an initializer calls (`new :: fn() -> Self` gives `Self`):
+    /// what a generic body's `v := Self.new()` is, when the checker only knows "decided per instance".
+    pub(crate) fn declared_type_text_of_init(&self, init: dark_lang_frontend::syntax::NodeId) -> Option<String> {
+        let f = self.callee_entity_of_init(init)?;
         let (_, proto) = self.entity_prototype(f)?;
         let ret = proto.rsplit_once("->")?.1;
         let ret = ret.split(" where ").next()?.split(" from(").next()?.trim();
         (!ret.is_empty()).then(|| ret.to_owned())
+    }
+
+    /// The nominal type an initializer's call produces, read from the callee's written result type
+    /// (`-> Self` is the callee's extension target). For locals the checker leaves "decided per instance".
+    fn init_result_type(&self, init: dark_lang_frontend::syntax::NodeId) -> Option<TypeId> {
+        let session = &self.frontend.session;
+        let f = self.callee_entity_of_init(init)?;
+        let ret = self.declared_type_text_of_init(init)?;
+        let entity = if ret == "Self" {
+            let ext = session.entities.get(f).owner?;
+            match session.entities.header(ext) {
+                Some(Header::Extension { target, .. }) => self.nominal_entity(*target)?,
+                _ => return None,
+            }
+        } else {
+            let at = session.entities.get(f).node;
+            let _ = at;
+            self.entity_of_type_text(&ret, self.text.len())?
+        };
+        Some(session.entities.nominal_type(entity, &session.types))
+    }
+
+    /// A local's type for member lookup: the checker's, or (when it is "decided per instance") what its initializer's
+    /// callee is declared to return.
+    pub(crate) fn decl_type_for_members(&self, decl: dark_lang_frontend::syntax::NodeId) -> Option<TypeId> {
+        use dark_lang_frontend::syntax::NodeKind as K;
+        let session = &self.frontend.session;
+        if let Some(t) = self.decl_type(decl)
+            && !matches!(session.types.get(t), Type::Deferred | Type::Error)
+        {
+            return Some(t);
+        }
+        let (tree, _) = self.tree_tokens_pub()?;
+        if tree.kind(decl) != K::Var {
+            return None;
+        }
+        self.init_result_type(tree.nodes(decl).nth(3)?)
     }
 
     /// The nominal entity `Self` denotes at `offset`: the target of the enclosing `extend T { .. }`.
@@ -560,6 +602,37 @@ impl DkAnalysis {
             detail: Some(format!("the extended type, {name}")),
             ..Default::default()
         })
+    }
+
+    /// A method named after `recv.` under `offset`, found on the receiver's type: for calls the checker could not
+    /// resolve (receiver "decided per instance"). Returns the method and the span of its name.
+    pub(crate) fn method_at(&self, offset: usize) -> Option<(EntityId, dark_lang_diagnostics::span::Span)> {
+        use dark_lang_frontend::check::side::Resolution;
+        use dark_lang_frontend::syntax::{NodeId, NodeKind as K};
+        let (tree, tokens) = self.tree_tokens_pub()?;
+        let side = self.frontend.session.sides.get(&self.file)?;
+        for i in 0..tree.len() {
+            let n = NodeId::new(i as i32);
+            if tree.kind(n) != K::Member {
+                continue;
+            }
+            let (Some(recv), Some(name)) = (tree.nodes(n).next(), tree.nodes(n).nth(1)) else { continue };
+            let tok = tree.token(name)?;
+            let start = tokens.get_token_offset(tok) as usize;
+            let text = tokens.get_token_text(tok);
+            let sp = dark_lang_diagnostics::span::Span::new(start, start + text.len());
+            if offset < sp.start() || offset > sp.end() {
+                continue;
+            }
+            let recv_end = crate::frontend_doc::node_span(tokens, tree, recv).end();
+            let ty = match side.contains(recv).then(|| side.res(recv)) {
+                Some(Resolution::Local(d)) => self.decl_type_for_members(d),
+                _ => None,
+            }
+            .or_else(|| self.expr_type_ending_at(recv_end))?;
+            return self.method_named(ty, &text).map(|m| (m, sp));
+        }
+        None
     }
 }
 
