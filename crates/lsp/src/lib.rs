@@ -4,6 +4,7 @@ pub mod analysis;
 pub mod diagnostics;
 pub mod document;
 pub mod frontend_doc;
+pub mod frontend_sem;
 pub mod handlers;
 pub mod index;
 pub mod server;

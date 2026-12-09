@@ -1733,3 +1733,304 @@ func.func @slice_bridge(%p: !llvm.ptr, %n: index) -> !llvm.ptr {
         assert!(items.iter().any(|i| i.label == "unchecked"), "missing `unchecked` for `{needle}`");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Dark (`.dk`) frontend LSP: full compiler-backed features.
+// ---------------------------------------------------------------------------------------------
+
+const DK_SEM_SRC: &str = "\
+Point :: struct {
+    x: i32,
+    y: i32,
+}
+
+Color :: enum {
+    red,
+    green,
+}
+
+add :: fn(a: i32, b: i32) -> i32 {
+    total := a + b
+    return total
+}
+
+main :: fn() -> i32 {
+    p := Point.{ x = 1, y = 2 }
+    sum := add(p.x, 2)
+    return sum
+}
+";
+
+fn dk_analyze(name: &str, src: &str) -> dark_lang_lsp::frontend_doc::DkAnalysis {
+    dark_lang_lsp::frontend_doc::DkAnalysis::analyze(test_uri(name), src)
+}
+
+fn dk_label(h: &lsp_types::Hover) -> String {
+    let HoverContents::Markup(m) = &h.contents else { panic!("markup") };
+    m.value.clone()
+}
+
+#[test]
+fn dk_compiler_type_errors_are_reported_and_clean_code_is_not() {
+    let clean = dk_analyze("sem_clean.dk", DK_SEM_SRC);
+    assert!(clean.diagnostics.is_empty(), "{:?}", clean.diagnostics);
+
+    let bad_src = "main :: fn() -> i32 {\n    x: i32 = \"hello\"\n    return x\n}\n";
+    let bad = dk_analyze("sem_bad.dk", bad_src);
+    assert!(
+        bad.diagnostics.iter().any(|d| d.source.as_deref() == Some("dark")
+            && d.severity == Some(lsp_types::DiagnosticSeverity::ERROR)),
+        "expected a compiler type error, got {:?}",
+        bad.diagnostics
+    );
+}
+
+#[test]
+fn dk_semantic_hover_goto_references_and_rename_for_locals() {
+    let a = dk_analyze("sem_locals.dk", DK_SEM_SRC);
+    let src = DK_SEM_SRC;
+
+    // Hover on a local use shows its inferred type.
+    let use_pos = find_pos(src, "return total");
+    let h = a
+        .hover(Position::new(use_pos.line, use_pos.character + "return ".len() as u32 + 1))
+        .expect("hover on local");
+    assert!(dk_label(&h).contains("total") && dk_label(&h).contains("i32"), "{}", dk_label(&h));
+
+    // Go-to-definition from the use jumps to `total := ...`.
+    let def = a
+        .goto_definition(Position::new(use_pos.line, use_pos.character + "return ".len() as u32 + 1))
+        .expect("goto def local");
+    let GotoDefinitionResponse::Scalar(loc) = def else { panic!("scalar") };
+    assert_eq!(loc.range.start.line, find_pos(src, "total := a").line);
+
+    // References + highlights for `total` (decl + use).
+    let decl_pos = find_pos(src, "total := a");
+    let refs = a.references(decl_pos, true).expect("refs");
+    assert_eq!(refs.len(), 2, "{refs:?}");
+    let hl = a.document_highlight(decl_pos).expect("highlights");
+    assert_eq!(hl.len(), 2);
+
+    // Rename the local.
+    let edit = a.rename(decl_pos, "acc").expect("rename local");
+    let edits = edit.changes.unwrap().into_values().next().unwrap();
+    assert_eq!(edits.len(), 2);
+    assert!(edits.iter().all(|e| e.new_text == "acc"));
+}
+
+#[test]
+fn dk_cross_entity_navigation_and_type_definition() {
+    let a = dk_analyze("sem_nav.dk", DK_SEM_SRC);
+    let src = DK_SEM_SRC;
+
+    // `add(...)` call -> definition of `add`.
+    let call = find_pos(src, "add(p.x");
+    let def = a.goto_definition(Position::new(call.line, call.character + 1)).expect("goto add");
+    let GotoDefinitionResponse::Scalar(loc) = def else { panic!("scalar") };
+    assert_eq!(loc.range.start.line, find_pos(src, "add :: fn").line);
+
+    // Type definition of `p` -> `Point` struct.
+    let p_use = find_pos(src, "p.x");
+    let td = a
+        .goto_type_definition(Position::new(p_use.line, p_use.character))
+        .expect("type definition of p");
+    let GotoDefinitionResponse::Scalar(tloc) = td else { panic!("scalar") };
+    assert_eq!(tloc.range.start.line, find_pos(src, "Point :: struct").line);
+
+    // References to `add` include its declaration and the call.
+    let refs = a
+        .references(find_pos(src, "add :: fn"), true)
+        .expect("refs to add");
+    assert!(refs.len() >= 2, "{refs:?}");
+}
+
+#[test]
+fn dk_document_symbols_folding_tokens_and_workspace_index() {
+    let a = dk_analyze("sem_syms.dk", DK_SEM_SRC);
+
+    let syms = a.document_symbols();
+    let names: Vec<_> = syms.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Point", "Color", "add", "main"], "{names:?}");
+    let point = &syms[0];
+    let fields: Vec<_> = point.children.as_ref().unwrap().iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(fields, ["x", "y"]);
+    let variants: Vec<_> = syms[1].children.as_ref().unwrap().iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(variants, ["red", "green"]);
+
+    let folds = a.folding_ranges();
+    assert!(folds.iter().any(|f| f.start_line == 0 && f.end_line >= 2), "{folds:?}");
+
+    let toks = a.semantic_tokens();
+    assert!(!toks.data.is_empty());
+    // Token types stay inside the shared legend.
+    let max = dark_lang_lsp::handlers::semantic_tokens::TOKEN_TYPES.len() as u32;
+    assert!(toks.data.iter().all(|t| t.token_type < max));
+    // `fn` keyword and function declarations are classified.
+    assert!(toks.data.iter().any(|t| t.token_type == 1));
+    assert!(toks.data.iter().any(|t| t.token_type == 3));
+    assert!(toks.data.iter().any(|t| t.token_type == 5));
+
+    let ws = WorkspaceIndex::new();
+    ws.index_dk_text(&a.uri, &a.text);
+    let all = ws.all_symbols();
+    for n in ["Point", "Color", "add", "main"] {
+        assert!(all.iter().any(|s| s.name == n), "missing {n}");
+    }
+}
+
+#[test]
+fn dk_completion_signature_inlay_format_and_code_actions() {
+    let src = "\
+Point :: struct { x: i32, y: i32 }
+
+add :: fn(a: i32, b: i32) -> i32 = a + b
+
+main :: fn() -> i32 {
+    p := Point.{ x = 1, y = 2 }
+    n := add(p.x, 2)
+    return n
+}
+";
+    let a = dk_analyze("sem_comp.dk", src);
+    assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+
+    // Attribute / directive completion.
+    let at_src = "@\nf :: fn() {}\n";
+    let at = dk_analyze("sem_at.dk", at_src);
+    let items = at.completion(Position::new(0, 1));
+    assert!(items.iter().any(|i| i.label == "inline"), "{:?}", items.iter().map(|i| &i.label).collect::<Vec<_>>());
+
+    // Identifier completion offers locals, functions, types, and keywords.
+    let ident_pos = find_pos(src, "return n");
+    let items = a.completion(Position::new(ident_pos.line, ident_pos.character + "return ".len() as u32));
+    for l in ["p", "n", "add", "Point", "i32", "fn"] {
+        assert!(items.iter().any(|i| i.label == l), "missing `{l}`");
+    }
+
+    // Signature help on a call.
+    let arg2 = find_pos(src, " 2)");
+    let arg2 = Position::new(arg2.line, arg2.character + 1);
+    let sig = a.signature_help(arg2).expect("sig help");
+    assert_eq!(sig.active_parameter, Some(1));
+    assert!(sig.signatures[0].label.contains("add"));
+
+    // Inlay hints: inferred local types + call parameter names.
+    let hints = a.inlay_hints(Range::new(Position::new(0, 0), Position::new(100, 0)));
+    let labels: Vec<String> = hints
+        .iter()
+        .map(|h| match &h.label {
+            lsp_types::InlayHintLabel::String(s) => s.clone(),
+            _ => String::new(),
+        })
+        .collect();
+    assert!(labels.iter().any(|l| l == ": Point"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == ": i32"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "b:") || labels.iter().any(|l| l == "a:"), "{labels:?}");
+
+    // Formatting re-indents and is idempotent.
+    let messy = "main :: fn() -> i32 {\nreturn 1   \n      }\n";
+    let opts = lsp_types::FormattingOptions {
+        tab_size: 4,
+        insert_spaces: true,
+        ..Default::default()
+    };
+    let formatted = dark_lang_lsp::frontend_sem::format_dk(messy, &opts);
+    assert_eq!(formatted, "main :: fn() -> i32 {\n    return 1\n}\n");
+    assert_eq!(dark_lang_lsp::frontend_sem::format_dk(&formatted, &opts), formatted);
+
+    // Code actions never fail on clean code.
+    assert!(a.code_actions(Range::new(Position::new(0, 0), Position::new(1, 0))).is_empty());
+}
+
+#[test]
+fn dk_lsp_protocol_semantic_tokens_symbols_and_type_definition() {
+    let mut client = TestClient::start();
+    let uri = test_uri("proto_sem.dk");
+    client.notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "dark".into(),
+            version: 1,
+            text: DK_SEM_SRC.into(),
+        },
+    });
+    let diags = client.recv_diagnostics();
+    assert!(diags.diagnostics.is_empty(), "{:?}", diags.diagnostics);
+
+    let toks = client
+        .request::<lsp_types::request::SemanticTokensFullRequest>(lsp_types::SemanticTokensParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("semantic tokens");
+    let lsp_types::SemanticTokensResult::Tokens(t) = toks else { panic!("tokens") };
+    assert!(!t.data.is_empty());
+
+    let syms = client
+        .request::<lsp_types::request::DocumentSymbolRequest>(lsp_types::DocumentSymbolParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("document symbols");
+    let lsp_types::DocumentSymbolResponse::Nested(n) = syms else { panic!("nested") };
+    assert_eq!(n.len(), 4);
+
+    let p_use = find_pos(DK_SEM_SRC, "p.x");
+    let td = client
+        .request::<lsp_types::request::GotoTypeDefinition>(lsp_types::request::GotoTypeDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: p_use,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("type definition");
+    let GotoDefinitionResponse::Scalar(loc) = td else { panic!("scalar") };
+    assert_eq!(loc.range.start.line, 0);
+
+    let refs = client
+        .request::<lsp_types::request::References>(lsp_types::ReferenceParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: find_pos(DK_SEM_SRC, "total := a"),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context: lsp_types::ReferenceContext { include_declaration: true },
+        })
+        .expect("references");
+    assert_eq!(refs.len(), 2);
+}
+
+#[test]
+fn dk_dot_member_completion_lists_fields_and_extension_methods() {
+    let src = "\
+Point :: struct { x: i32, y: i32 }
+
+extend Point {
+    norm :: fn(self) -> i32 = self.x + self.y
+}
+
+main :: fn() -> i32 {
+    p := Point.{ x = 1, y = 2 }
+    q := p.
+    return 0
+}
+";
+    let a = dk_analyze("sem_dot.dk", src);
+    let at = find_pos(src, "p.\n");
+    let items = a.completion(Position::new(at.line, at.character + 2));
+    let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
+    assert!(labels.contains(&"x") && labels.contains(&"y"), "fields missing: {labels:?}");
+    assert!(labels.contains(&"norm"), "method missing: {labels:?}");
+
+    // Tag completion after a bare dot.
+    let tag_src = "f :: fn() {\n    x := .\n}\n";
+    let t = dk_analyze("sem_tag.dk", tag_src);
+    let p = find_pos(tag_src, ".\n");
+    let items = t.completion(Position::new(p.line, p.character + 1));
+    assert!(items.iter().any(|i| i.label == "wrap") && items.iter().any(|i| i.label == "some"));
+}

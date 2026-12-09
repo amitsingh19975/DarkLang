@@ -1,6 +1,9 @@
---- Standalone Neovim config for testing `dark-lsp` straight from this repository.
+--- Standalone Neovim config for testing `dark-lsp` (Dark `.dk` and DIL `.dil`) straight from this repo.
 ---
 --- Usage:
+---   nvim -u editors/nvim/minimal_init.lua crates/frontend/examples/example1.dk
+---   nvim -u editors/nvim/minimal_init.lua examples/dil/jump_table.dil
+---   DARK_LIB_DIR=crates/frontend/src/stdlib nvim -u editors/nvim/minimal_init.lua file.dk
 ---   nvim -u editors/nvim/minimal_init.lua examples/dil/jump_table.dil
 ---   DARK_LSP_BIN=./target/debug/dark-lsp nvim -u editors/nvim/minimal_init.lua examples/dil/alias.dil
 ---   DARK_LSP_FULL_CHECKS=1 nvim -u editors/nvim/minimal_init.lua examples/dil/jump_table.dil
@@ -102,6 +105,7 @@ require("dark_lsp").setup({
   bin = vim.env.DARK_LSP_BIN,
   profile = vim.env.DARK_LSP_PROFILE, -- "debug" or "release" (optional)
   full_checks = vim.env.DARK_LSP_FULL_CHECKS == "1",
+  lib_dir = vim.env.DARK_LIB_DIR,
   inlay_hints = true,
   autocompletion = true,
   on_attach = function(_, bufnr)
@@ -109,18 +113,18 @@ require("dark_lsp").setup({
       local o = vim.tbl_extend("force", { buffer = bufnr, desc = desc }, extra or {})
       vim.keymap.set("n", lhs, rhs, o)
     end
-    map("K", vim.lsp.buf.hover, "DIL hover")
-    map("gd", vim.lsp.buf.definition, "DIL go to definition", { nowait = true })
-    map("gy", vim.lsp.buf.type_definition, "DIL go to type definition", { nowait = true })
+    map("K", vim.lsp.buf.hover, "Dark hover")
+    map("gd", vim.lsp.buf.definition, "Dark go to definition", { nowait = true })
+    map("gy", vim.lsp.buf.type_definition, "Dark go to type definition", { nowait = true })
     -- `nowait = true` avoids Neovim 0.11+'s 1000ms `timeoutlen` wait against built-in `grr`/`grn`/`gra`.
-    map("gr", vim.lsp.buf.references, "DIL references", { nowait = true })
-    map("<leader>rn", vim.lsp.buf.rename, "DIL rename")
-    map("<leader>ca", vim.lsp.buf.code_action, "DIL code action")
+    map("gr", vim.lsp.buf.references, "Dark references", { nowait = true })
+    map("<leader>rn", vim.lsp.buf.rename, "Dark rename")
+    map("<leader>ca", vim.lsp.buf.code_action, "Dark code action")
     map("<leader>f", function()
       vim.lsp.buf.format({ async = true })
-    end, "DIL format")
-    map("<leader>ds", vim.lsp.buf.document_symbol, "DIL document symbols")
-    map("<leader>ws", vim.lsp.buf.workspace_symbol, "DIL workspace symbols")
+    end, "Dark format")
+    map("<leader>ds", vim.lsp.buf.document_symbol, "Dark document symbols")
+    map("<leader>ws", vim.lsp.buf.workspace_symbol, "Dark workspace symbols")
     map("[d", vim.diagnostic.goto_prev, "Previous diagnostic")
     map("]d", vim.diagnostic.goto_next, "Next diagnostic")
   end,

@@ -63,12 +63,24 @@ pub struct QuickFix {
     pub is_preferred: bool,
 }
 
-/// Converts raw compiler diagnostics into LSP diagnostics and quick fixes.
+/// Converts raw compiler diagnostics into LSP diagnostics and quick fixes (tagged `"dark-ir"`).
 pub fn convert_diagnostics(
     uri: &Uri,
     line_index: &LineIndex,
     source: &str,
     diagnostics: Vec<Diagnostic>,
+) -> (Vec<LspDiagnostic>, Vec<QuickFix>) {
+    convert_diagnostics_with_source(uri, line_index, source, diagnostics, "dark-ir")
+}
+
+/// Converts raw compiler diagnostics into LSP diagnostics and quick fixes with an explicit LSP
+/// `diagnostic.source` tag (e.g. `"dark"` for `.dk` frontend or `"dark-ir"` for `.dil` IR).
+pub fn convert_diagnostics_with_source(
+    uri: &Uri,
+    line_index: &LineIndex,
+    source: &str,
+    diagnostics: Vec<Diagnostic>,
+    diag_source: &str,
 ) -> (Vec<LspDiagnostic>, Vec<QuickFix>) {
     let mut lsp_diags = Vec::with_capacity(diagnostics.len());
     let mut quick_fixes = Vec::new();
@@ -157,7 +169,7 @@ pub fn convert_diagnostics(
             severity,
             code,
             code_description: None,
-            source: Some("dark-ir".to_owned()),
+            source: Some(diag_source.to_owned()),
             message,
             related_information: (!related.is_empty()).then_some(related),
             tags: None,

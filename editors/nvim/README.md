@@ -1,6 +1,10 @@
-# Neovim Support for `dark-lsp` (`.dil`)
+# Neovim Support for `dark-lsp` (`.dk` and `.dil`)
 
-Self-contained Neovim plugin for Dark Intermediate Language (`.dil`) with zero external plugin dependencies (works on Neovim 0.10 and 0.11+).
+Self-contained Neovim plugin for **Dark** (`.dk`, filetype `dark`) and Dark Intermediate Language (`.dil`) with zero external plugin dependencies (works on Neovim 0.10 and 0.11+). One `dark-lsp` binary serves both languages.
+
+Dark (`.dk`) gets: compiler diagnostics + quick fixes, type-aware hover, completion (members, `@attr`, `#directive`, `.tag`, locals, stdlib), go-to-definition / type definition (cross-file incl. `std`), references, highlights, rename, document/workspace symbols, semantic tokens, folding, inlay hints (inferred local types, parameter names), signature help, formatting, plus a Vim syntax fallback.
+
+The Dark stdlib is auto-detected (`opts.lib_dir` → `$DARK_LIB_DIR` → walking up to `crates/frontend/src/stdlib`).
 
 ## Quick Test (Isolated Config)
 
@@ -8,7 +12,8 @@ Build the server (debug or release) and launch Neovim directly with the included
 
 ```bash
 cargo build -p dark-lang-lsp --bin dark-lsp
-nvim -u editors/nvim/minimal_init.lua examples/dil/jump_table.dil
+nvim -u editors/nvim/minimal_init.lua crates/frontend/examples/rewrite_unique_and_join.dk   # Dark
+nvim -u editors/nvim/minimal_init.lua examples/dil/jump_table.dil                           # DIL
 ```
 
 Point at any specific `dark-lsp` binary or profile via environment variables:
@@ -18,10 +23,12 @@ Point at any specific `dark-lsp` binary or profile via environment variables:
 DARK_LSP_BIN=/path/to/dark-lsp nvim -u editors/nvim/minimal_init.lua examples/dil/alias.dil
 
 # Prefer debug or release build from this repo's target/ directory
-DARK_LSP_PROFILE=release nvim -u editors/nvim/minimal_init.lua examples/dil/jump_table.dil
+DARK_LSP_PROFILE=release nvim -u editors/nvim/minimal_init.lua crates/frontend/examples/rewrite_unique_and_join.dk   # Dark
+nvim -u editors/nvim/minimal_init.lua examples/dil/jump_table.dil                           # DIL
 
 # Enable full STANDARD verification pipeline
-DARK_LSP_FULL_CHECKS=1 nvim -u editors/nvim/minimal_init.lua examples/dil/jump_table.dil
+DARK_LSP_FULL_CHECKS=1 nvim -u editors/nvim/minimal_init.lua crates/frontend/examples/rewrite_unique_and_join.dk   # Dark
+nvim -u editors/nvim/minimal_init.lua examples/dil/jump_table.dil                           # DIL
 ```
 
 ## Loading in Your Neovim Config
@@ -32,12 +39,13 @@ DARK_LSP_FULL_CHECKS=1 nvim -u editors/nvim/minimal_init.lua examples/dil/jump_t
 {
   dir = "/path/to/dark-lang/editors/nvim",
   name = "dark-lsp",
-  ft = "dil",
+  ft = { "dark", "dil" },
   opts = {
     -- Optional: point to a specific binary, or leave nil to auto-detect
     -- `target/release/dark-lsp` / `target/debug/dark-lsp` / `$PATH`.
     -- bin = "/path/to/dark-lsp",
     -- profile = "release", -- or "debug"
+    -- lib_dir = "/path/to/dark-lang/crates/frontend/src/stdlib", -- optional Dark stdlib root
     full_checks = false,
     inlay_hints = true,
   },
@@ -69,8 +77,8 @@ require("dark_lsp").setup({
 
 | Command | Description |
 |---|---|
-| `:DarkLspInfo` | Prints resolved binary path, client ID, root directory, and `full_checks` status |
-| `:DarkLspRestart` | Restarts `dark-lsp` on all open `.dil` buffers |
+| `:DarkLspInfo` | Prints resolved binary path, client ID, root directory, filetype, `lib_dir`, and `full_checks` status |
+| `:DarkLspRestart` | Restarts `dark-lsp` on all open `.dk` / `.dil` buffers |
 | `:DarkLspBuild [debug\|release]` | Builds `dark-lsp` with Cargo and automatically restarts the LSP client |
 | `:DarkLspExplainOwnership` | Runs `dark.explainOwnership` on the current buffer and shows the report in a split |
 | `:DarkLspAuditOwnership` | Runs `dark.auditOwnership` on the current buffer and shows the report in a split |

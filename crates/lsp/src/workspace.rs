@@ -189,6 +189,7 @@ impl WorkspaceIndex {
                 match path.extension().and_then(|e| e.to_str()) {
                     Some("dil") => self.index_dil_file(&path, &ctx),
                     Some("dilm") => self.index_dilm_file(&path),
+                    Some("dk") => self.index_dk_file(&path),
                     _ => {}
                 }
             }
@@ -237,6 +238,72 @@ impl WorkspaceIndex {
             });
         }
         self.replace_uri_symbols(uri, syms);
+    }
+
+    /// Indexes top-level declarations of Dark (`.dk`) source `text` for `uri` with a fast
+    /// parse-free line scan (no compiler session needed for workspace symbol discovery).
+    pub fn index_dk_text(&self, uri: &Uri, text: &str) {
+        let line_index = LineIndex::new(text);
+        let mut syms = Vec::new();
+        let mut offset = 0usize;
+        for line in text.split_inclusive('\n') {
+            let start = offset;
+            offset += line.len();
+            let b = line.as_bytes();
+            if b.is_empty() || !(b[0].is_ascii_alphabetic() || b[0] == b'_') {
+                continue;
+            }
+            let end = b
+                .iter()
+                .position(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
+                .unwrap_or(b.len());
+            let name = &line[..end];
+            let rest = line[end..].trim_start();
+            let (kind, rhs) = if let Some(r) = rest.strip_prefix("::") {
+                let r = r.trim_start();
+                let kind = if r.starts_with("fn") {
+                    SymbolKindTag::Function
+                } else if r.starts_with("struct")
+                    || r.starts_with("enum")
+                    || r.starts_with("union")
+                    || r.starts_with("trait")
+                {
+                    SymbolKindTag::TypeDef
+                } else if r.starts_with("use") {
+                    continue;
+                } else {
+                    SymbolKindTag::Global
+                };
+                (kind, r)
+            } else if rest.starts_with(":=") || rest.starts_with(':') {
+                (SymbolKindTag::Global, rest)
+            } else {
+                continue;
+            };
+            let sp = dark_lang_diagnostics::span::Span::new(start, start + end);
+            syms.push(WorkspaceSymbol {
+                name: name.to_owned(),
+                qualified: name.to_owned(),
+                kind,
+                uri: uri.clone(),
+                range: line_index.range(text, sp),
+                container: None,
+                signature: format!("{name} :: {}", rhs.trim_end().chars().take(60).collect::<String>()),
+            });
+        }
+        self.replace_uri_symbols(uri.clone(), syms);
+    }
+
+    fn index_dk_file(&self, path: &Path) {
+        let Some(uri) = path_to_uri(path) else {
+            return;
+        };
+        if self.by_uri.contains_key(&uri) {
+            return;
+        }
+        if let Ok(text) = std::fs::read_to_string(path) {
+            self.index_dk_text(&uri, &text);
+        }
     }
 
     fn index_dilm_file(&self, path: &Path) {

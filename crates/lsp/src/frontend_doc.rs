@@ -1,70 +1,274 @@
-//! Phase 4 LSP support for Dark (`.dk`) files powered by `dark_lang_frontend::doc`:
+//! Full LSP analysis for Dark (`.dk`) frontend files backed by `dark_lang_frontend`:
+//! - Full compiler pipeline (`std` + sibling modules, `FileStage::Imported`, type decl checks,
+//!   `EntityStage::Header` & `EntityStage::Body`) with filtered live diagnostics & quick fixes
 //! - Live doc diagnostics (`DetachedDocComment`, `MisplacedInnerDoc`, `DuplicateReturnDoc`,
-//!   `InvalidDocAttr`, `BrokenDocLink`)
-//! - Hover (signature + compiler-fact badges + `DocBlock` Markdown + `return_doc`, works both on
-//!   code identifiers and inside `` [`...`] `` intra-doc links)
-//! - Completion (visible declarations with `DocBlock.summary`)
-//! - Signature help (active parameter highlight + inline `///` parameter docs + `return_doc`)
-//! - Go-to-definition (code identifiers AND `` [`...`] `` intra-doc links)
-//! - Rename (updates symbol/parameter occurrences AND matching `` [`...`] `` intra-doc links)
+//!   `InvalidDocAttr`, `BrokenDocLink`, `MissingSafetyDoc`)
+//! - Type-aware hover, go-to-definition (same-file & cross-file), go-to-type-definition,
+//!   references, document highlights, document symbols, workspace symbols, semantic tokens,
+//!   context-aware & dot-member completion, signature help (free & method calls), folding ranges,
+//!   inlay hints, code actions, formatting, and scoped rename.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+use dark_lang_adt::map::FastMap;
+use dark_lang_common::index::Index;
+use dark_lang_common::lexer::token_buffer::TokenIndex;
+use dark_lang_diagnostics::consumer::Consumer;
 use dark_lang_diagnostics::span::Span;
+use dark_lang_frontend::check::side::Resolution;
 use dark_lang_frontend::doc::{DocDiagnostic, ResolvedLink};
 use dark_lang_frontend::ids::{EntityId, FileId};
 use dark_lang_frontend::session::Frontend;
-use dark_lang_frontend::syntax::{NodeId, NodeKind as K, Tokens, Tree};
+use dark_lang_frontend::syntax::{NodeId, NodeKind as K, Tok, Tokens, Tree};
+use dark_lang_frontend::types::display as ty_display;
+use dark_lang_frontend::types::header::Header;
+use dark_lang_frontend::types::ty::Type;
 use dark_lang_frontend::units::entity::EntityKind;
-use dark_lang_frontend::units::{FileStage, UnitId};
+use dark_lang_frontend::units::{EntityStage, FileStage, UnitId};
+use dark_lang_frontend::workspace::Workspace;
 use lsp_types::{
-    CompletionItem, CompletionItemKind, Diagnostic, DiagnosticSeverity, Documentation,
-    GotoDefinitionResponse, Hover, HoverContents, Location, MarkupContent, MarkupKind,
-    NumberOrString, ParameterInformation, ParameterLabel, Position, SignatureHelp,
-    SignatureInformation, TextEdit, Uri, WorkspaceEdit,
+    CompletionItem, Diagnostic, DiagnosticSeverity, Documentation, GotoDefinitionResponse, Hover, HoverContents,
+    Location, MarkupContent, MarkupKind, NumberOrString, ParameterInformation, ParameterLabel,
+    Position, SignatureHelp, SignatureInformation, TextEdit, Uri, WorkspaceEdit,
 };
 
+use crate::diagnostics::{
+    LspDiagnosticConsumer, QuickFix, convert_diagnostics_with_source,
+};
 use crate::document::LineIndex;
+use crate::workspace::{path_to_uri, uri_to_path};
 
 pub fn is_dk_uri(uri: &Uri) -> bool {
     uri.as_str().ends_with(".dk")
 }
 
-/// Analyzed `.dk` document snapshot holding the parsed/declared [`Frontend`] session and LSP index.
+/// Analyzed `.dk` document snapshot holding the type-checked [`Frontend`] session, cross-file URI
+/// map, diagnostics, and quick fixes.
 pub struct DkAnalysis {
     pub uri: Uri,
     pub text: String,
     pub line_index: LineIndex,
     pub frontend: Frontend,
     pub file: FileId,
+    pub file_uris: FastMap<FileId, Uri>,
     pub diagnostics: Vec<Diagnostic>,
+    pub quick_fixes: Vec<QuickFix>,
 }
 
 impl DkAnalysis {
+    /// Analyzes a single `.dk` buffer with automatic `stdlib` discovery and sibling-file loading.
     pub fn analyze(uri: Uri, text: &str) -> Self {
-        let line_index = LineIndex::new(text);
-        let capture = StringConsumer::new();
-        let consumer: Arc<dyn Consumer> = capture;
-        let mut frontend = Frontend::new(consumer);
-        let pkg = frontend.add_package("app");
-        let name = uri
-            .as_str()
-            .rsplit('/')
-            .next()
-            .unwrap_or("file.dk");
-        let file = frontend.add_file(pkg, name, text.to_owned());
-        let key = frontend.key(UnitId::File(file), FileStage::Imported);
-        let _ = frontend.run(&[key]);
+        Self::analyze_with_options(uri, text, None, &FastMap::default())
+    }
 
+    /// Analyzes a `.dk` buffer with an optional explicit `lib_dir` and live open-buffer overrides.
+    pub fn analyze_with_options(
+        uri: Uri,
+        text: &str,
+        lib_dir: Option<&Path>,
+        open_buffers: &FastMap<Uri, String>,
+    ) -> Self {
+        let line_index = LineIndex::new(text);
+        let consumer = Arc::new(LspDiagnosticConsumer::new());
+        let dyn_consumer: Arc<dyn Consumer> = consumer.clone();
+        let mut frontend = Frontend::new(dyn_consumer);
+        frontend.set_threads(1);
+
+        let file_path = uri_to_path(&uri);
+        let canonical_file = file_path.as_deref().and_then(|p| std::fs::canonicalize(p).ok());
+        let resolved_lib_dir = locate_stdlib(lib_dir, file_path.as_deref());
+
+        let mut file_uris: FastMap<FileId, Uri> = FastMap::default();
+        let mut self_file: Option<FileId> = None;
+
+        // 1. Mount `std` library when available.
+        if let Some(ref root) = resolved_lib_dir {
+            let std_dir = root.join("std");
+            if std_dir.is_dir() {
+                let std_pkg = frontend.add_package("std");
+                let canonical_std = std::fs::canonicalize(&std_dir).unwrap_or_else(|_| std_dir.clone());
+                let editing_in_std = canonical_file
+                    .as_ref()
+                    .is_some_and(|cf| cf.starts_with(&canonical_std))
+                    || open_buffers.keys().any(|u| {
+                        uri_to_path(u)
+                            .and_then(|p| std::fs::canonicalize(p).ok())
+                            .is_some_and(|cp| cp.starts_with(&canonical_std))
+                    });
+
+                if editing_in_std {
+                    // Mount `std` manually so live in-memory buffers override disk copies.
+                    let mut std_paths = Vec::new();
+                    collect_dk_files_recursive(&canonical_std, "", &mut std_paths);
+                    for (rel_name, abs_path) in std_paths {
+                        let candidate_uri = path_to_uri(&abs_path);
+                        let is_self = canonical_file.as_ref().is_some_and(|cf| cf == &abs_path)
+                            || candidate_uri.as_ref() == Some(&uri);
+                        let content = if is_self {
+                            text.to_owned()
+                        } else if let Some(u) = &candidate_uri
+                            && let Some(buf) = open_buffers.get(u)
+                        {
+                            buf.clone()
+                        } else if let Ok(s) = std::fs::read_to_string(&abs_path) {
+                            s
+                        } else {
+                            continue;
+                        };
+                        let fid = frontend.add_file(std_pkg, &rel_name, content);
+                        if is_self {
+                            self_file = Some(fid);
+                            file_uris.insert(fid, uri.clone());
+                        } else if let Some(u) = candidate_uri {
+                            file_uris.insert(fid, u);
+                        }
+                    }
+                    // If the user opened an unsaved file path inside `std` not yet on disk:
+                    if self_file.is_none()
+                        && let Some(ref fp) = file_path
+                        && let Ok(rel) = fp.strip_prefix(&std_dir)
+                    {
+                        let rel_name = rel.to_string_lossy().replace('\\', "/");
+                        let fid = frontend.add_file(std_pkg, &rel_name, text.to_owned());
+                        self_file = Some(fid);
+                        file_uris.insert(fid, uri.clone());
+                    }
+                } else if let Ok(std_ids) = frontend.add_dir(std_pkg, &std_dir) {
+                    for fid in std_ids {
+                        let rel = frontend.session.sources.get(fid).text.id().to_owned();
+                        let abs = std_dir.join(&rel);
+                        if let Some(u) = path_to_uri(&abs) {
+                            file_uris.insert(fid, u);
+                        }
+                    }
+                }
+                frontend.set_workspace(Workspace::std(std_pkg));
+            }
+        }
+
+        // 2. Mount the open file (and direct sibling `.dk` modules in the same folder) in `app`.
+        let file = if let Some(fid) = self_file {
+            fid
+        } else {
+            let app = frontend.add_package("app");
+            let name = file_path
+                .as_deref()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .or_else(|| uri.as_str().rsplit('/').next())
+                .unwrap_or("file.dk");
+            let fid = frontend.add_file(app, name, text.to_owned());
+            file_uris.insert(fid, uri.clone());
+
+            // Load direct sibling `.dk` files so `use .helper` resolves cross-file without eager parsing.
+            if let Some(parent) = file_path.as_deref().and_then(Path::parent)
+                && parent.is_dir()
+            {
+                let mut sibs: Vec<PathBuf> = std::fs::read_dir(parent)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("dk"))
+                    .collect();
+                sibs.sort();
+                const MAX_SIBLINGS: usize = 64;
+                for sib in sibs.into_iter().take(MAX_SIBLINGS) {
+                    let Some(sib_name) = sib.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if sib_name == name {
+                        continue;
+                    }
+                    let sib_uri = path_to_uri(&sib);
+                    if sib_uri.as_ref() == Some(&uri) {
+                        continue;
+                    }
+                    let sib_text = sib_uri
+                        .as_ref()
+                        .and_then(|u| open_buffers.get(u).cloned())
+                        .or_else(|| std::fs::read_to_string(&sib).ok());
+                    if let Some(content) = sib_text {
+                        let sfid = frontend.add_file(app, sib_name, content);
+                        if let Some(u) = sib_uri {
+                            file_uris.insert(sfid, u);
+                        }
+                    }
+                }
+            }
+            fid
+        };
+
+        // 3. Run frontend stages: Imported -> type decls -> headers -> bodies for this file.
+        let import_key = frontend.key(UnitId::File(file), FileStage::Imported);
+        let _ = frontend.run(&[import_key]);
+
+        // Only proceed with semantic stages if the file was lexed & parsed successfully.
+        if frontend.session.sources.get(file).tree.get().is_some() {
+            frontend.check_type_decls(&[file]);
+
+            let mut header_keys = Vec::new();
+            let mut body_keys = Vec::new();
+            for raw in 0..frontend.session.entities.len() {
+                let eid = EntityId::new(raw as i32);
+                let ent = *frontend.session.entities.get(eid);
+                if ent.kind == EntityKind::Extension && ent.file != file {
+                    // Extension headers (their target types) power member completion.
+                    header_keys.push(frontend.key(UnitId::Entity(eid), EntityStage::Header));
+                    continue;
+                }
+                if ent.file != file {
+                    continue;
+                }
+                match ent.kind {
+                    EntityKind::Function(_) | EntityKind::Extension => {
+                        header_keys.push(frontend.key(UnitId::Entity(eid), EntityStage::Header));
+                        body_keys.push(frontend.key(UnitId::Entity(eid), EntityStage::Body));
+                    }
+                    EntityKind::Constant
+                    | EntityKind::Variable
+                    | EntityKind::Struct
+                    | EntityKind::Enum
+                    | EntityKind::Union
+                    | EntityKind::Trait => {
+                        header_keys.push(frontend.key(UnitId::Entity(eid), EntityStage::Header));
+                    }
+                    _ => {}
+                }
+            }
+            if !header_keys.is_empty() {
+                let _ = frontend.run(&header_keys);
+            }
+            if !body_keys.is_empty() {
+                let _ = frontend.run(&body_keys);
+            }
+        }
+
+        // 4. Filter compiler diagnostics strictly to `file` so unrelated stdlib/sibling issues
+        //    never pollute the active editor buffer.
+        let self_source_id = frontend.session.sources.get(file).text.id().to_owned();
+        let raw_diags: Vec<_> = consumer
+            .take_all()
+            .into_iter()
+            .filter(|d| {
+                d.primary_label()
+                    .and_then(|l| l.source())
+                    .is_none_or(|src| src == self_source_id)
+            })
+            .collect();
+
+        let (mut diagnostics, quick_fixes) =
+            convert_diagnostics_with_source(&uri, &line_index, text, raw_diags, "dark");
+
+        // 5. Merge live documentation diagnostics (`dark-doc`).
         let mut doc_diags = frontend.session.check_file_docs(file);
         doc_diags.extend(frontend.session.check_file_doc_links(file));
-
-        let diagnostics = doc_diags
-            .into_iter()
-            .map(|d| to_lsp_diagnostic(&line_index, text, d))
-            .collect();
+        for d in doc_diags {
+            diagnostics.push(to_lsp_diagnostic(&line_index, text, d));
+        }
 
         Self {
             uri,
@@ -72,11 +276,14 @@ impl DkAnalysis {
             line_index,
             frontend,
             file,
+            file_uris,
             diagnostics,
+            quick_fixes,
         }
     }
 
-    /// Hover at `pos`: checks intra-doc links first, then code identifiers/declarations.
+    /// Hover at `pos`: intra-doc links, keywords/attributes, type-checked locals/params/calls/fields,
+    /// declarations, and expression types.
     pub fn hover(&self, pos: Position) -> Option<Hover> {
         let offset = self.line_index.offset(&self.text, pos);
 
@@ -96,9 +303,10 @@ impl DkAnalysis {
             });
         }
 
-        // 2. Cursor on an identifier in code?
-        let (word, span) = word_at_offset(&self.text, offset)?;
-        if let Some(md) = builtin_dk_keyword_hover(&word) {
+        // 2. Built-in Dark keyword / attribute / rewrite fact hover.
+        if let Some((word, span)) = word_at_offset(&self.text, offset)
+            && let Some(md) = builtin_dk_keyword_hover(&word)
+        {
             return Some(Hover {
                 contents: HoverContents::Markup(MarkupContent {
                     kind: MarkupKind::Markdown,
@@ -107,6 +315,14 @@ impl DkAnalysis {
                 range: Some(self.line_index.range(&self.text, span)),
             });
         }
+
+        // 3. Semantic CST + type-checker hover (locals, params, fields, calls, methods, expressions).
+        if let Some(hover) = self.semantic_hover(offset) {
+            return Some(hover);
+        }
+
+        // 4. Fallback to doc-link resolution on identifier at cursor (covers declarations, type headers).
+        let (word, span) = word_at_offset(&self.text, offset)?;
         let owner = self.enclosing_entity_at_offset(offset);
         let resolved = self
             .frontend
@@ -122,79 +338,52 @@ impl DkAnalysis {
         })
     }
 
-    /// Completion items for all visible declarations in this `.dk` file, with `DocBlock.summary`.
-    pub fn completion(&self, _pos: Position) -> Vec<CompletionItem> {
-        let mut items = Vec::new();
-        let session = &self.frontend.session;
-        for raw in 0..session.entities.len() {
-            let eid = EntityId::new(raw as i32);
-            let e = *session.entities.get(eid);
-            if e.file != self.file
-                || e.owner.is_some()
-                || matches!(
-                    e.kind,
-                    EntityKind::Import(_)
-                        | EntityKind::Comptime
-                        | EntityKind::Instance
-                        | EntityKind::Extension
-                )
-            {
-                continue;
-            }
-            let Some(name_id) = e.name else { continue };
-            let name = session.stores.identifiers().get(name_id).to_owned();
-            let kind = match e.kind {
-                EntityKind::Function(_) => CompletionItemKind::FUNCTION,
-                EntityKind::Struct | EntityKind::Union => CompletionItemKind::STRUCT,
-                EntityKind::Enum => CompletionItemKind::ENUM,
-                EntityKind::Trait => CompletionItemKind::INTERFACE,
-                EntityKind::Constant => CompletionItemKind::CONSTANT,
-                EntityKind::Variable => CompletionItemKind::VARIABLE,
-                _ => CompletionItemKind::TEXT,
-            };
-            let doc = session.entity_doc(eid);
-            let detail = doc.as_ref().and_then(|d| d.summary.clone());
-            let documentation = doc.as_ref().map(|d| {
-                Documentation::MarkupContent(MarkupContent {
-                    kind: MarkupKind::Markdown,
-                    value: d.raw_markdown.clone(),
-                })
-            });
-            items.push(CompletionItem {
-                label: name,
-                kind: Some(kind),
-                detail,
-                documentation,
-                ..Default::default()
-            });
-        }
-        // Built-in rewrite / optimization language constructs (`rewrite`, `@fact`, `@cost`, built-in facts).
-        for &(label, kind, detail, doc) in BUILTIN_DK_COMPLETIONS {
-            items.push(CompletionItem {
-                label: label.to_owned(),
-                kind: Some(kind),
-                detail: Some(detail.to_owned()),
-                documentation: Some(Documentation::MarkupContent(MarkupContent {
-                    kind: MarkupKind::Markdown,
-                    value: doc.to_owned(),
-                })),
-                ..Default::default()
-            });
-        }
-        items
+    /// Completion items (convenience wrapper with `snippet_support = false`).
+    pub fn completion(&self, pos: Position) -> Vec<CompletionItem> {
+        self.completion_with_options(pos, false)
     }
 
-    /// Signature help at `callee(arg0, |)` showing inline `///` parameter docs and `return_doc`.
+    /// Signature help at `callee(arg0, |)` or `obj.method(arg0, |)` showing parameter docs & return doc.
     pub fn signature_help(&self, pos: Position) -> Option<SignatureHelp> {
         let offset = self.line_index.offset(&self.text, pos);
-        let (callee, active_param) = enclosing_call(&self.text, offset)?;
+        let (callee_raw, active_param, is_method_syntax) = enclosing_call_info(&self.text, offset)?;
         let session = &self.frontend.session;
-        let resolved = session.resolve_doc_link(self.file, None, &callee);
-        let candidates: Vec<EntityId> = match resolved {
-            ResolvedLink::Entity(e) => vec![e],
-            ResolvedLink::OverloadSet(v) => v,
-            _ => return None,
-        };
+
+        // First try resolving via the checked CST `K::Call` enclosing `offset` (handles methods,
+        // overloads, and stdlib imports accurately).
+        let mut candidates: Vec<EntityId> = Vec::new();
+        let mut skip_self = false;
+
+        if let Some((call_eid, is_method)) = self.call_entity_at_offset(offset) {
+            candidates.push(call_eid);
+            skip_self = is_method;
+        }
+
+        if candidates.is_empty() && is_method_syntax {
+            // Try dot-receiver method resolution (e.g. while user is still typing `obj.method(`).
+            if let Some((recv_expr, method_name)) = callee_raw.rsplit_once('.') {
+                let methods = self.resolve_receiver_methods(recv_expr.trim(), method_name, offset);
+                if !methods.is_empty() {
+                    candidates = methods;
+                    skip_self = true;
+                }
+            }
+        }
+
+        if candidates.is_empty() {
+            let resolved = session.resolve_doc_link(self.file, None, &callee_raw);
+            match resolved {
+                ResolvedLink::Entity(e) => candidates.push(e),
+                ResolvedLink::OverloadSet(v) => candidates.extend(v),
+                _ => {
+                    // Try lookup across file scope, globs, and preludes.
+                    let id = session.stores.identifiers().find(&callee_raw);
+                    if id.is_valid() {
+                        candidates.extend(self.lookup_visible_entities(id));
+                    }
+                }
+            }
+        }
 
         let mut signatures = Vec::new();
         for eid in candidates {
@@ -202,38 +391,47 @@ impl DkAnalysis {
             if !matches!(e.kind, EntityKind::Function(_)) {
                 continue;
             }
-            let tokens = session.sources.lexed(e.file);
-            let tree = session.sources.tree(e.file);
+            let Some(tokens) = session.sources.get(e.file).lexed.get() else {
+                continue;
+            };
+            let Some(tree) = session.sources.get(e.file).tree.get() else {
+                continue;
+            };
             let sig_label = fn_signature_line(tokens, tree, e.node);
             let fdoc = session.fn_doc(eid);
 
             let mut param_infos = Vec::new();
-            if tree.kind(e.node) == K::Const {
-                let fn_node = tree.child(e.node, 3);
-                if tree.kind(fn_node) == K::Fn {
-                    let params_node = tree.child(fn_node, 1);
-                    if tree.kind(params_node) == K::Params {
-                        let mut pi = 0usize;
-                        for p in tree.nodes(params_node) {
-                            if matches!(tree.kind(p), K::Param | K::VariadicParam | K::IrParam) {
-                                let label = node_text(tokens, tree, p);
-                                let pdoc = fdoc
-                                    .as_ref()
-                                    .and_then(|fd| fd.params.get(pi))
-                                    .and_then(|o| o.as_ref())
-                                    .map(|d| {
-                                        Documentation::MarkupContent(MarkupContent {
-                                            kind: MarkupKind::Markdown,
-                                            value: d.raw_markdown.clone(),
-                                        })
-                                    });
-                                param_infos.push(ParameterInformation {
-                                    label: ParameterLabel::Simple(label),
-                                    documentation: pdoc,
-                                });
-                                pi += 1;
-                            }
+            let mut has_self_first = false;
+            if tree.kind(e.node) == K::Const
+                && let Some(fn_node) = tree.nodes(e.node).nth(3)
+                && tree.kind(fn_node) == K::Fn
+                && let Some(params_node) = tree.nodes(fn_node).nth(1)
+                && tree.kind(params_node) == K::Params
+            {
+                let mut pi = 0usize;
+                for p in tree.nodes(params_node) {
+                    if matches!(tree.kind(p), K::Param | K::VariadicParam | K::IrParam) {
+                        let label = node_text(tokens, tree, p);
+                        if pi == 0 && is_self_param_label(&label) {
+                            has_self_first = true;
                         }
+                        if !(skip_self && pi == 0 && has_self_first) {
+                            let pdoc = fdoc
+                                .as_ref()
+                                .and_then(|fd| fd.params.get(pi))
+                                .and_then(|o| o.as_ref())
+                                .map(|d| {
+                                    Documentation::MarkupContent(MarkupContent {
+                                        kind: MarkupKind::Markdown,
+                                        value: d.raw_markdown.clone(),
+                                    })
+                                });
+                            param_infos.push(ParameterInformation {
+                                label: ParameterLabel::Simple(label),
+                                documentation: pdoc,
+                            });
+                        }
+                        pi += 1;
                     }
                 }
             }
@@ -278,31 +476,39 @@ impl DkAnalysis {
         })
     }
 
-    /// Go-to-definition at `pos`: works on `` [`...`] `` intra-doc links AND code identifiers.
+    /// Go-to-definition at `pos`: works on `` [`...`] `` intra-doc links, locals, parameters,
+    /// fields, methods, and top-level entities (same-file and cross-file into siblings & `std`).
     pub fn goto_definition(&self, pos: Position) -> Option<GotoDefinitionResponse> {
         let offset = self.line_index.offset(&self.text, pos);
-        let resolved = if let Some((owner, link)) = self.link_at_offset(offset) {
-            self.frontend
-                .session
-                .resolve_doc_link(self.file, owner, &link.raw_target)
-        } else {
-            let (word, _) = word_at_offset(&self.text, offset)?;
-            let owner = self.enclosing_entity_at_offset(offset);
-            self.frontend
-                .session
-                .resolve_doc_link(self.file, owner, &word)
-        };
 
-        let target_span = self.definition_span(&resolved)?;
-        let range = self.line_index.range(&self.text, target_span);
-        Some(GotoDefinitionResponse::Scalar(Location {
-            uri: self.uri.clone(),
-            range,
-        }))
+        // 1. Intra-doc link?
+        if let Some((owner, link)) = self.link_at_offset(offset) {
+            let resolved = self
+                .frontend
+                .session
+                .resolve_doc_link(self.file, owner, &link.raw_target);
+            let loc = self.definition_location(&resolved)?;
+            return Some(GotoDefinitionResponse::Scalar(loc));
+        }
+
+        // 2. Semantic CST resolution (locals, params, fields, method calls, cross-file entities).
+        if let Some(loc) = self.semantic_goto_definition(offset) {
+            return Some(GotoDefinitionResponse::Scalar(loc));
+        }
+
+        // 3. Fallback to doc-link resolution on word under cursor.
+        let (word, _) = word_at_offset(&self.text, offset)?;
+        let owner = self.enclosing_entity_at_offset(offset);
+        let resolved = self
+            .frontend
+            .session
+            .resolve_doc_link(self.file, owner, &word);
+        let loc = self.definition_location(&resolved)?;
+        Some(GotoDefinitionResponse::Scalar(loc))
     }
 
-    /// Prepare rename at `pos`: returns the identifier range if cursor is on a renameable symbol
-    /// or intra-doc link.
+    /// Prepare rename at `pos`: returns the identifier range if cursor is on a renameable local,
+    /// parameter, top-level symbol, or intra-doc link.
     pub fn prepare_rename(&self, pos: Position) -> Option<lsp_types::PrepareRenameResponse> {
         let offset = self.line_index.offset(&self.text, pos);
         if let Some((owner, link)) = self.link_at_offset(offset) {
@@ -318,50 +524,90 @@ impl DkAnalysis {
             return None;
         }
         let (word, span) = word_at_offset(&self.text, offset)?;
+        if is_dk_keyword(&word) {
+            return None;
+        }
+        if self.resolve_local_or_param_at(offset).is_some() {
+            return Some(lsp_types::PrepareRenameResponse::Range(
+                self.line_index.range(&self.text, span),
+            ));
+        }
         let owner = self.enclosing_entity_at_offset(offset);
         let res = self
             .frontend
             .session
             .resolve_doc_link(self.file, owner, &word);
-        res.is_resolved()
-            .then(|| lsp_types::PrepareRenameResponse::Range(self.line_index.range(&self.text, span)))
+        res.is_resolved().then(|| {
+            lsp_types::PrepareRenameResponse::Range(self.line_index.range(&self.text, span))
+        })
     }
 
-    /// Rename symbol or function parameter at `pos`, updating code occurrences AND matching
-    /// `` [`...`] `` intra-doc links in doc comments.
+    /// Rename local variable, function parameter, or top-level symbol at `pos`, updating code
+    /// occurrences AND matching `` [`...`] `` intra-doc links in doc comments.
     pub fn rename(&self, pos: Position, new_name: &str) -> Option<WorkspaceEdit> {
         let offset = self.line_index.offset(&self.text, pos);
-        let (target_name, target_resolved) = if let Some((owner, link)) = self.link_at_offset(offset)
+
+        // Check local variable rename first (strictly scoped via Side resolution).
+        if self.link_at_offset(offset).is_none()
+            && let Some(Resolution::Local(decl_node)) = self.resolve_local_or_param_at(offset)
+            && !self
+                .frontend
+                .session
+                .sources
+                .get(self.file)
+                .tree
+                .get()
+                .is_some_and(|t| matches!(t.kind(decl_node), K::Param | K::VariadicParam))
         {
-            let res = self
-                .frontend
-                .session
-                .resolve_doc_link(self.file, owner, &link.raw_target);
-            if !res.is_resolved() {
-                return None;
+            let spans = self.local_occurrence_spans(decl_node);
+            if !spans.is_empty() {
+                let edits: Vec<TextEdit> = spans
+                    .into_iter()
+                    .map(|sp| TextEdit {
+                        range: self.line_index.range(&self.text, sp),
+                        new_text: new_name.to_owned(),
+                    })
+                    .collect();
+                let mut changes = HashMap::new();
+                changes.insert(self.uri.clone(), edits);
+                return Some(WorkspaceEdit {
+                    changes: Some(changes),
+                    ..Default::default()
+                });
             }
-            let short = link
-                .raw_target
-                .split('.')
-                .next_back()
-                .unwrap_or(&link.raw_target)
-                .split('(')
-                .next()
-                .unwrap_or(&link.raw_target)
-                .to_owned();
-            (short, res)
-        } else {
-            let (word, _) = word_at_offset(&self.text, offset)?;
-            let owner = self.enclosing_entity_at_offset(offset);
-            let res = self
-                .frontend
-                .session
-                .resolve_doc_link(self.file, owner, &word);
-            if !res.is_resolved() {
-                return None;
-            }
-            (word, res)
-        };
+        }
+
+        let (target_name, target_resolved) =
+            if let Some((owner, link)) = self.link_at_offset(offset) {
+                let res = self
+                    .frontend
+                    .session
+                    .resolve_doc_link(self.file, owner, &link.raw_target);
+                if !res.is_resolved() {
+                    return None;
+                }
+                let short = link
+                    .raw_target
+                    .split('.')
+                    .next_back()
+                    .unwrap_or(&link.raw_target)
+                    .split('(')
+                    .next()
+                    .unwrap_or(&link.raw_target)
+                    .to_owned();
+                (short, res)
+            } else {
+                let (word, _) = word_at_offset(&self.text, offset)?;
+                let owner = self.enclosing_entity_at_offset(offset);
+                let res = self
+                    .frontend
+                    .session
+                    .resolve_doc_link(self.file, owner, &word);
+                if !res.is_resolved() {
+                    return None;
+                }
+                (word, res)
+            };
 
         let mut spans: Vec<Span> = Vec::new();
         let session = &self.frontend.session;
@@ -376,9 +622,8 @@ impl DkAnalysis {
             _ => None,
         };
         for i in 0..tokens.size() {
-            let tok = dark_lang_common::lexer::token_buffer::TokenIndex::new(i as i32);
-            if tokens.get_kind(tok) == dark_lang_frontend::syntax::Tok::Identifier
-                && tokens.get_token_text(tok) == target_name
+            let tok = TokenIndex::new(i as i32);
+            if tokens.get_kind(tok) == Tok::Identifier && tokens.get_token_text(tok) == target_name
             {
                 let s = tokens.get_token_offset(tok) as usize;
                 let sp = Span::new(s, s + target_name.len());
@@ -392,11 +637,13 @@ impl DkAnalysis {
         for (owner, link) in self.all_doc_links() {
             let res = session.resolve_doc_link(self.file, owner, &link.raw_target);
             if res == target_resolved {
-                // Find the identifier occurrence inside `link.span`.
                 if let Some(sub) = self.text.get(link.span.start()..link.span.end())
                     && let Some(rel) = find_ident_in_target(sub, &target_name)
                 {
-                    let sp = Span::new(link.span.start() + rel, link.span.start() + rel + target_name.len());
+                    let sp = Span::new(
+                        link.span.start() + rel,
+                        link.span.start() + rel + target_name.len(),
+                    );
                     if !spans.contains(&sp) {
                         spans.push(sp);
                     }
@@ -423,7 +670,28 @@ impl DkAnalysis {
         })
     }
 
-    fn all_doc_links(&self) -> Vec<(Option<EntityId>, dark_lang_frontend::doc::DocLink)> {
+    pub(crate) fn location_for_file_span(&self, fid: FileId, span: Span) -> Option<Location> {
+        let uri = self.file_uris.get(&fid)?.clone();
+        let range = if fid == self.file {
+            self.line_index.range(&self.text, span)
+        } else {
+            let src = self.frontend.session.sources.get(fid).text.source();
+            let li = LineIndex::new(src);
+            li.range(src, span)
+        };
+        Some(Location { uri, range })
+    }
+
+    pub(crate) fn location_for_entity(&self, eid: EntityId) -> Option<Location> {
+        let session = &self.frontend.session;
+        let ent = *session.entities.get(eid);
+        let tokens = session.sources.get(ent.file).lexed.get()?;
+        let tree = session.sources.get(ent.file).tree.get()?;
+        let span = entity_name_span(tokens, tree, ent.node);
+        self.location_for_file_span(ent.file, span)
+    }
+
+    pub(crate) fn all_doc_links(&self) -> Vec<(Option<EntityId>, dark_lang_frontend::doc::DocLink)> {
         let mut out = Vec::new();
         let session = &self.frontend.session;
         if let Some(fdoc) = session.file_doc(self.file) {
@@ -469,7 +737,7 @@ impl DkAnalysis {
         out
     }
 
-    fn link_at_offset(
+    pub(crate) fn link_at_offset(
         &self,
         offset: usize,
     ) -> Option<(Option<EntityId>, dark_lang_frontend::doc::DocLink)> {
@@ -478,10 +746,11 @@ impl DkAnalysis {
             .find(|(_, l)| offset >= l.span.start() && offset <= l.span.end())
     }
 
-    fn enclosing_entity_at_offset(&self, offset: usize) -> Option<EntityId> {
+    pub(crate) fn enclosing_entity_at_offset(&self, offset: usize) -> Option<EntityId> {
         let session = &self.frontend.session;
-        let tokens = session.sources.lexed(self.file);
-        let tree = session.sources.tree(self.file);
+        let tokens = session.sources.get(self.file).lexed.get()?;
+        let tree = session.sources.get(self.file).tree.get()?;
+        let mut best: Option<(EntityId, usize)> = None;
         for raw in 0..session.entities.len() {
             let eid = EntityId::new(raw as i32);
             let e = *session.entities.get(eid);
@@ -490,77 +759,62 @@ impl DkAnalysis {
             }
             let sp = node_span(tokens, tree, e.node);
             if offset >= sp.start() && offset <= sp.end() {
-                return Some(eid);
+                let len = sp.end().saturating_sub(sp.start());
+                if best.is_none_or(|(_, blen)| len < blen) {
+                    best = Some((eid, len));
+                }
             }
         }
-        None
+        best.map(|(eid, _)| eid)
     }
 
-    fn definition_span(&self, resolved: &ResolvedLink) -> Option<Span> {
+    pub(crate) fn definition_location(&self, resolved: &ResolvedLink) -> Option<Location> {
         let session = &self.frontend.session;
-        let tokens = session.sources.lexed(self.file);
-        let tree = session.sources.tree(self.file);
         match resolved {
-            ResolvedLink::Entity(e) => {
-                let ent = session.entities.get(*e);
-                (ent.file == self.file).then(|| node_span(tokens, tree, ent.node))
-            }
-            ResolvedLink::OverloadSet(v) => v.first().and_then(|e| {
-                let ent = session.entities.get(*e);
-                (ent.file == self.file).then(|| node_span(tokens, tree, ent.node))
-            }),
+            ResolvedLink::Entity(e) => self.location_for_entity(*e),
+            ResolvedLink::OverloadSet(v) => v.first().and_then(|e| self.location_for_entity(*e)),
             ResolvedLink::Param { owner, index } | ResolvedLink::GenericParam { owner, index } => {
                 let ent = session.entities.get(*owner);
-                if ent.file != self.file || tree.kind(ent.node) != K::Const {
-                    return None;
-                }
-                let fn_node = tree.child(ent.node, 3);
-                if tree.kind(fn_node) != K::Fn {
-                    return None;
-                }
-                let params = tree.child(fn_node, 1);
-                let p = tree
-                    .nodes(params)
-                    .filter(|&c| matches!(tree.kind(c), K::Param | K::VariadicParam | K::IrParam))
-                    .nth(*index)?;
-                Some(node_span(tokens, tree, p))
+                let tokens = session.sources.get(ent.file).lexed.get()?;
+                let tree = session.sources.get(ent.file).tree.get()?;
+                let p = param_node_of_fn(tree, ent.node, *index)?;
+                self.location_for_file_span(ent.file, node_span(tokens, tree, p))
             }
             ResolvedLink::Field { owner, index } => {
                 let ent = session.entities.get(*owner);
-                if ent.file != self.file || tree.kind(ent.node) != K::Const {
+                let tokens = session.sources.get(ent.file).lexed.get()?;
+                let tree = session.sources.get(ent.file).tree.get()?;
+                if tree.kind(ent.node) != K::Const {
                     return None;
                 }
-                let val = tree.child(ent.node, 3);
+                let val = tree.nodes(ent.node).nth(3)?;
                 let f = tree
                     .nodes(val)
                     .filter(|&c| matches!(tree.kind(c), K::Field | K::CtField | K::UsingField))
                     .nth(*index)?;
-                Some(node_span(tokens, tree, f))
+                self.location_for_file_span(ent.file, node_span(tokens, tree, f))
             }
             ResolvedLink::Variant { owner, index } => {
                 let ent = session.entities.get(*owner);
-                if ent.file != self.file || tree.kind(ent.node) != K::Const {
+                let tokens = session.sources.get(ent.file).lexed.get()?;
+                let tree = session.sources.get(ent.file).tree.get()?;
+                if tree.kind(ent.node) != K::Const {
                     return None;
                 }
-                let val = tree.child(ent.node, 3);
+                let val = tree.nodes(ent.node).nth(3)?;
                 let v = tree
                     .nodes(val)
                     .filter(|&c| tree.kind(c) == K::Variant)
                     .nth(*index)?;
-                Some(node_span(tokens, tree, v))
+                self.location_for_file_span(ent.file, node_span(tokens, tree, v))
             }
-            ResolvedLink::Conformance { ext, .. } => {
-                let ent = session.entities.get(*ext);
-                (ent.file == self.file).then(|| node_span(tokens, tree, ent.node))
-            }
+            ResolvedLink::Conformance { ext, .. } => self.location_for_entity(*ext),
             _ => None,
         }
     }
 
-    fn render_resolved_hover(&self, resolved: &ResolvedLink) -> Option<String> {
+    pub(crate) fn render_resolved_hover(&self, resolved: &ResolvedLink) -> Option<String> {
         let session = &self.frontend.session;
-        let tokens = session.sources.lexed(self.file);
-        let tree = session.sources.tree(self.file);
         match resolved {
             ResolvedLink::Entity(eid) => Some(self.render_entity_hover(*eid)),
             ResolvedLink::OverloadSet(v) => v.first().map(|&e| self.render_entity_hover(e)),
@@ -571,12 +825,9 @@ impl DkAnalysis {
                     .and_then(|fd| fd.params.get(*index))
                     .and_then(|o| o.as_ref());
                 let ent = session.entities.get(*owner);
-                let fn_node = tree.child(ent.node, 3);
-                let params = tree.child(fn_node, 1);
-                let p = tree
-                    .nodes(params)
-                    .filter(|&c| matches!(tree.kind(c), K::Param | K::VariadicParam | K::IrParam))
-                    .nth(*index)?;
+                let tokens = session.sources.get(ent.file).lexed.get()?;
+                let tree = session.sources.get(ent.file).tree.get()?;
+                let p = param_node_of_fn(tree, ent.node, *index)?;
                 let mut md = format!("```dark\n{}\n```", node_text(tokens, tree, p));
                 if let Some(d) = pdoc {
                     md.push_str("\n\n");
@@ -586,7 +837,9 @@ impl DkAnalysis {
             }
             ResolvedLink::Field { owner, index } => {
                 let ent = session.entities.get(*owner);
-                let val = tree.child(ent.node, 3);
+                let tokens = session.sources.get(ent.file).lexed.get()?;
+                let tree = session.sources.get(ent.file).tree.get()?;
+                let val = tree.nodes(ent.node).nth(3)?;
                 let f = tree
                     .nodes(val)
                     .filter(|&c| matches!(tree.kind(c), K::Field | K::CtField | K::UsingField))
@@ -600,7 +853,9 @@ impl DkAnalysis {
             }
             ResolvedLink::Variant { owner, index } => {
                 let ent = session.entities.get(*owner);
-                let val = tree.child(ent.node, 3);
+                let tokens = session.sources.get(ent.file).lexed.get()?;
+                let tree = session.sources.get(ent.file).tree.get()?;
+                let val = tree.nodes(ent.node).nth(3)?;
                 let v = tree
                     .nodes(val)
                     .filter(|&c| tree.kind(c) == K::Variant)
@@ -616,7 +871,7 @@ impl DkAnalysis {
         }
     }
 
-    fn render_entity_hover(&self, eid: EntityId) -> String {
+    pub(crate) fn render_entity_hover(&self, eid: EntityId) -> String {
         let session = &self.frontend.session;
         let e = *session.entities.get(eid);
         let tokens = session.sources.lexed(e.file);
@@ -624,6 +879,24 @@ impl DkAnalysis {
         let sig = fn_signature_line(tokens, tree, e.node);
         let facts = session.entity_facts(eid);
         let mut md = format!("```dark\n{sig}\n```");
+
+        // Include resolved type summary for constants/globals/type-aliases when available.
+        if let Some(hdr) = session.entities.header(eid) {
+            match hdr {
+                Header::Constant(dark_lang_frontend::comptime::value::CtValue::Type(tid)) => {
+                    if !matches!(session.types.get(*tid), Type::Error) {
+                        md.push_str(&format!("\n\nType alias: `{}`", ty_display::name(session, *tid)));
+                    }
+                }
+                Header::Variable(Some(tid)) => {
+                    if !matches!(session.types.get(*tid), Type::Error) {
+                        md.push_str(&format!("\n\nType: `{}`", ty_display::name(session, *tid)));
+                    }
+                }
+                _ => {}
+            }
+        }
+
         let badges = facts.badges();
         if !badges.is_empty() {
             md.push_str("\n\n");
@@ -638,7 +911,9 @@ impl DkAnalysis {
         if let Some(usage) = &facts.syntax_usage {
             md.push_str(&format!("\n\n**Syntax:** `{usage}`"));
         }
-        if !facts.explicit_droppers.is_empty() && matches!(e.kind, EntityKind::Struct | EntityKind::Enum) {
+        if !facts.explicit_droppers.is_empty()
+            && matches!(e.kind, EntityKind::Struct | EntityKind::Enum)
+        {
             let items: Vec<String> = facts
                 .explicit_droppers
                 .iter()
@@ -664,8 +939,140 @@ impl DkAnalysis {
             md.push_str("\n\n");
             md.push_str(&doc.raw_markdown);
         }
+        if e.file != self.file {
+            let mod_name = &session.sources.get(e.file).module;
+            if !mod_name.is_empty() {
+                md.push_str(&format!("\n\n*Defined in `{mod_name}`*"));
+            }
+        }
         md
     }
+}
+
+/// Locates the `stdlib` root containing `std/core/base.dk`.
+pub(crate) fn locate_stdlib(explicit: Option<&Path>, file_path: Option<&Path>) -> Option<PathBuf> {
+    let is_valid = |p: &Path| p.join("std").join("core").is_dir();
+
+    if let Some(p) = explicit {
+        if is_valid(p) {
+            return Some(p.to_path_buf());
+        }
+        if p.file_name().and_then(|n| n.to_str()) == Some("std")
+            && let Some(parent) = p.parent()
+            && is_valid(parent)
+        {
+            return Some(parent.to_path_buf());
+        }
+    }
+
+    if let Ok(env_dir) = std::env::var("DARK_LIB_DIR") {
+        let p = PathBuf::from(env_dir);
+        if is_valid(&p) {
+            return Some(p);
+        }
+    }
+
+    // Walk upward from the edited file (or cwd) to find `crates/frontend/src/stdlib` or `stdlib`.
+    let start = file_path
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok());
+    if let Some(mut cur) = start {
+        for _ in 0..10 {
+            let cand1 = cur.join("crates/frontend/src/stdlib");
+            if is_valid(&cand1) {
+                return Some(cand1);
+            }
+            let cand2 = cur.join("stdlib");
+            if is_valid(&cand2) {
+                return Some(cand2);
+            }
+            if is_valid(&cur) {
+                return Some(cur);
+            }
+            if !cur.pop() {
+                break;
+            }
+        }
+    }
+
+    let manifest_fallback = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../frontend/src/stdlib"
+    ));
+    if is_valid(manifest_fallback) {
+        return Some(manifest_fallback.to_path_buf());
+    }
+
+    None
+}
+
+fn collect_dk_files_recursive(dir: &Path, rel_prefix: &str, out: &mut Vec<(String, PathBuf)>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            let Some(sub) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let next = if rel_prefix.is_empty() {
+                sub.to_owned()
+            } else {
+                format!("{rel_prefix}/{sub}")
+            };
+            collect_dk_files_recursive(&p, &next, out);
+        } else if p.extension().and_then(|e| e.to_str()) == Some("dk") {
+            let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let rel = if rel_prefix.is_empty() {
+                fname.to_owned()
+            } else {
+                format!("{rel_prefix}/{fname}")
+            };
+            out.push((rel, p));
+        }
+    }
+}
+
+pub(crate) fn param_node_of_fn(tree: &Tree, decl_node: NodeId, index: usize) -> Option<NodeId> {
+    if tree.kind(decl_node) != K::Const {
+        return None;
+    }
+    let fn_node = tree.nodes(decl_node).nth(3)?;
+    if tree.kind(fn_node) != K::Fn {
+        return None;
+    }
+    let params = tree.nodes(fn_node).nth(1)?;
+    if tree.kind(params) != K::Params {
+        return None;
+    }
+    tree.nodes(params)
+        .filter(|&c| matches!(tree.kind(c), K::Param | K::VariadicParam | K::IrParam))
+        .nth(index)
+}
+
+pub(crate) fn entity_name_span(tokens: &Tokens, tree: &Tree, node: NodeId) -> Span {
+    if matches!(tree.kind(node), K::Const | K::Var)
+        && let Some(name_node) = tree.nodes(node).nth(1)
+    {
+        let sp = node_span(tokens, tree, name_node);
+        if !sp.is_empty() {
+            return sp;
+        }
+    }
+    node_span(tokens, tree, node)
+}
+
+fn is_self_param_label(label: &str) -> bool {
+    let trimmed = label.trim();
+    trimmed == "self"
+        || trimmed.ends_with(" self")
+        || trimmed.starts_with("self:")
+        || trimmed.contains(" self:")
 }
 
 fn to_lsp_diagnostic(line_index: &LineIndex, text: &str, diag: DocDiagnostic) -> Diagnostic {
@@ -732,8 +1139,11 @@ fn to_lsp_diagnostic(line_index: &LineIndex, text: &str, diag: DocDiagnostic) ->
     }
 }
 
-fn word_at_offset(text: &str, offset: usize) -> Option<(String, Span)> {
+pub(crate) fn word_at_offset(text: &str, offset: usize) -> Option<(String, Span)> {
     let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
     let mut pos = offset.min(bytes.len());
     if pos == bytes.len() && pos > 0 {
         pos -= 1;
@@ -756,8 +1166,8 @@ fn word_at_offset(text: &str, offset: usize) -> Option<(String, Span)> {
     Some((text[start..end].to_owned(), Span::new(start, end)))
 }
 
-/// Finds the enclosing call `(callee_name, active_param_index)` for a cursor at `offset`.
-fn enclosing_call(text: &str, offset: usize) -> Option<(String, usize)> {
+/// Finds the enclosing call `(callee_text, active_param_index, is_method_syntax)` for a cursor at `offset`.
+pub(crate) fn enclosing_call_info(text: &str, offset: usize) -> Option<(String, usize, bool)> {
     let bytes = text.as_bytes();
     let mut i = offset.min(bytes.len());
     let mut depth = 0i32;
@@ -768,7 +1178,6 @@ fn enclosing_call(text: &str, offset: usize) -> Option<(String, usize)> {
             b')' => depth += 1,
             b'(' => {
                 if depth == 0 {
-                    // Read identifier immediately before `(`.
                     let mut end = i;
                     while end > 0 && bytes[end - 1].is_ascii_whitespace() {
                         end -= 1;
@@ -783,7 +1192,8 @@ fn enclosing_call(text: &str, offset: usize) -> Option<(String, usize)> {
                     }
                     let callee = text[start..end].trim();
                     if !callee.is_empty() {
-                        return Some((callee.to_owned(), commas));
+                        let is_method = callee.contains('.');
+                        return Some((callee.to_owned(), commas, is_method));
                     }
                     return None;
                 }
@@ -812,7 +1222,7 @@ fn find_ident_in_target(target: &str, ident: &str) -> Option<usize> {
     None
 }
 
-fn node_span(tokens: &Tokens, tree: &Tree, node: NodeId) -> Span {
+pub(crate) fn node_span(tokens: &Tokens, tree: &Tree, node: NodeId) -> Span {
     let cn = tree.cst.node(node);
     if cn.children.is_empty() || !cn.token.is_valid() {
         return Span::new(0, 0);
@@ -823,7 +1233,7 @@ fn node_span(tokens: &Tokens, tree: &Tree, node: NodeId) -> Span {
     Span::new(s, e)
 }
 
-fn node_text(tokens: &Tokens, tree: &Tree, node: NodeId) -> String {
+pub(crate) fn node_text(tokens: &Tokens, tree: &Tree, node: NodeId) -> String {
     let sp = node_span(tokens, tree, node);
     tokens
         .source
@@ -834,89 +1244,136 @@ fn node_text(tokens: &Tokens, tree: &Tree, node: NodeId) -> String {
         .to_owned()
 }
 
-fn fn_signature_line(tokens: &Tokens, tree: &Tree, node: NodeId) -> String {
-    if tree.kind(node) == K::Const && tree.kind(tree.child(node, 3)) == K::Fn {
-        let fn_node = tree.child(node, 3);
-        let body = tree.child(fn_node, 4);
-        if tree.kind(body) != K::None {
-            let b_cn = tree.cst.node(body);
-            let n_cn = tree.cst.node(node);
-            if !b_cn.children.is_empty() && b_cn.token.is_valid() && n_cn.token.is_valid() {
-                let s = tokens.get_token_offset(n_cn.token.start_index()) as usize;
-                let e = tokens.get_token_offset(b_cn.token.start_index()) as usize;
-                if e > s {
-                    return tokens.source.as_str()[s..e].trim().to_owned();
-                }
+pub(crate) fn fn_signature_line(tokens: &Tokens, tree: &Tree, node: NodeId) -> String {
+    if tree.kind(node) == K::Const
+        && let Some(fn_node) = tree.nodes(node).nth(3)
+        && tree.kind(fn_node) == K::Fn
+        && let Some(body) = tree.nodes(fn_node).nth(4)
+        && tree.kind(body) != K::None
+    {
+        let b_cn = tree.cst.node(body);
+        let n_cn = tree.cst.node(node);
+        if !b_cn.children.is_empty() && b_cn.token.is_valid() && n_cn.token.is_valid() {
+            let s = tokens.get_token_offset(n_cn.token.start_index()) as usize;
+            let e = tokens.get_token_offset(b_cn.token.start_index()) as usize;
+            if e > s {
+                return tokens.source.as_str()[s..e].trim().to_owned();
             }
         }
     }
-    node_text(tokens, tree, node)
+    let text = node_text(tokens, tree, node);
+    if let Some(first_brace) = text.find('{') {
+        let head = text[..first_brace].trim();
+        if !head.is_empty() && text.lines().count() > 6 {
+            return format!("{head} {{ ... }}");
+        }
+    }
+    text
 }
 
-const BUILTIN_DK_COMPLETIONS: &[(&str, CompletionItemKind, &str, &str)] = &[
+pub(crate) fn is_dk_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "fn" | "struct"
+            | "enum"
+            | "union"
+            | "trait"
+            | "extend"
+            | "use"
+            | "return"
+            | "break"
+            | "continue"
+            | "defer"
+            | "if"
+            | "else"
+            | "for"
+            | "while"
+            | "loop"
+            | "match"
+            | "in"
+            | "inout"
+            | "out"
+            | "move"
+            | "where"
+            | "unsafe"
+            | "using"
+            | "some"
+            | "is"
+            | "within"
+            | "from"
+            | "and"
+            | "or"
+            | "not"
+            | "true"
+            | "false"
+            | "rewrite"
+    )
+}
+
+pub(crate) const BUILTIN_DK_COMPLETIONS: &[(&str, lsp_types::CompletionItemKind, &str, &str)] = &[
     (
         "rewrite",
-        CompletionItemKind::KEYWORD,
+        lsp_types::CompletionItemKind::KEYWORD,
         "Algebraic rewrite block (`hl-egraph`)",
         "Declares directed (`=>`), bidirectional (`<=>`), `@fact` propagation, or multi-pattern join rewrite rules optimized by Stage 1 `hl-egraph` with DAG-aware `@cost` extraction.",
     ),
     (
         "@pure",
-        CompletionItemKind::KEYWORD,
+        lsp_types::CompletionItemKind::KEYWORD,
         "Mark function or operator as pure (`pure` in IR)",
         "Promises the function or operator (`fn`, `fn.op.*`, `@extern`) has no observable external side effects. Verified on bodies by `verify-purity` and implies `@noexit`.",
     ),
     (
         "@inline",
-        CompletionItemKind::PROPERTY,
+        lsp_types::CompletionItemKind::PROPERTY,
         "Function inlining hint (`inlinehint`)",
         "Hints the DIL/MLIR/LLVM inliner to prefer inlining this function (`@inline` / `@inline(hint)` → `inlinehint`). Use `@inline(always)` to force inlining (`alwaysinline`) or `@inline(never)` to forbid it (`noinline`).",
     ),
     (
         "@inline(always)",
-        CompletionItemKind::PROPERTY,
+        lsp_types::CompletionItemKind::PROPERTY,
         "Force function inlining (`alwaysinline`)",
         "Forces inlining of this function in DIL, MLIR tiering, and LLVM regardless of cost heuristics (`alwaysinline`).",
     ),
     (
         "@inline(never)",
-        CompletionItemKind::PROPERTY,
+        lsp_types::CompletionItemKind::PROPERTY,
         "Forbid function inlining (`noinline`)",
         "Prevents this function from being inlined in DIL, MLIR tiering, and LLVM (`noinline`).",
     ),
     (
         "@fact",
-        CompletionItemKind::PROPERTY,
+        lsp_types::CompletionItemKind::PROPERTY,
         "E-class lattice fact attribute",
         "Marks a compile-time predicate function as a lattice fact (`@fact` or `@fact(join = .or | .and | .agree | .intersect)`) propagated across e-classes by `hl-egraph`.",
     ),
     (
         "@cost",
-        CompletionItemKind::PROPERTY,
+        lsp_types::CompletionItemKind::PROPERTY,
         "Lexicographic cost model attribute",
         "Annotates a function's `(alloc, work, cycles)` cost (`@cost(alloc = 0, work = .logN, cycles = 18)`) used by Stage 1 `hl-egraph` DAG extraction.",
     ),
     (
         "Unique",
-        CompletionItemKind::FUNCTION,
+        lsp_types::CompletionItemKind::FUNCTION,
         "Built-in linearity fact (unique ownership)",
         "Built-in `rewrite` guard fact: true when the matched value has a single linear use in the extracted DAG and zero external uses (enables safe in-place buffer donation).",
     ),
     (
         "Pure",
-        CompletionItemKind::FUNCTION,
+        lsp_types::CompletionItemKind::FUNCTION,
         "Built-in purity fact",
         "Built-in `rewrite` guard fact: true when the matched expression has no observable side effects.",
     ),
     (
         "Const",
-        CompletionItemKind::FUNCTION,
+        lsp_types::CompletionItemKind::FUNCTION,
         "Built-in compile-time constant fact",
         "Built-in `rewrite` guard fact: true when the matched e-class contains a compile-time integer or boolean constant.",
     ),
     (
         "Range",
-        CompletionItemKind::FUNCTION,
+        lsp_types::CompletionItemKind::FUNCTION,
         "Built-in value range fact (`Range(x).lo` / `Range(x).hi`)",
         "Built-in `rewrite` guard fact exposing inclusive `[lo, hi]` integer bounds inferred from `T within lo..=hi` types, constants, and return ranges.",
     ),

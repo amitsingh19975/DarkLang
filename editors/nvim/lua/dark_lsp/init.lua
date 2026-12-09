@@ -1,4 +1,4 @@
---- Neovim LSP integration for Dark Intermediate Language (.dil) via `dark-lsp`.
+--- Neovim LSP integration for Dark (`.dk`) and Dark Intermediate Language (`.dil`) via `dark-lsp`.
 ---
 --- Supports:
 ---   - Explicit binary path (`opts.bin` or `DARK_LSP_BIN` env var) or custom `opts.cmd`
@@ -140,9 +140,30 @@ local function setup_highlights()
     ["@lsp.typemod.variable.static.dil"] = "@constant",
     ["@lsp.typemod.function.declaration.dil"] = "@function",
   }
+  -- `.dk` (filetype `dark`) shares the exact same token legend as `.dil`.
+  local all = {}
   for group, target in pairs(links) do
+    all[group] = target
+    all[(group:gsub("%.dil$", ".dark"))] = target
+  end
+  for group, target in pairs(all) do
     vim.api.nvim_set_hl(0, group, { link = target, default = true })
   end
+end
+
+local FILETYPES = { "dark", "dil" }
+
+local function is_dark_ft(ft)
+  return ft == "dark" or ft == "dil"
+end
+
+--- Resolves the Dark standard library root (`opts.lib_dir` or `$DARK_LIB_DIR`), if configured.
+local function resolve_lib_dir()
+  local dir = state.opts.lib_dir or vim.env.DARK_LIB_DIR
+  if dir and dir ~= "" then
+    return vim.fn.expand(dir)
+  end
+  return nil
 end
 
 local function open_report_buffer(title, text)
@@ -203,11 +224,13 @@ local function attach_buffer(bufnr)
     init_options = {
       dark = {
         fullChecks = opts.full_checks == true,
+        libDir = resolve_lib_dir(),
       },
     },
     settings = {
       dark = {
         fullChecks = opts.full_checks == true,
+        libDir = resolve_lib_dir(),
       },
     },
     on_attach = function(client, buf)
@@ -233,6 +256,13 @@ local function attach_buffer(bufnr)
             -- Skip line comments and inside string literals.
             if before:find("//", 1, true) then
               return
+            end
+            -- Dark: trigger on `@attr`, `#directive`, `.member` / `.tag` as you type the first letter.
+            if vim.bo[buf].filetype == "dark" then
+              if before:match("[@#]%a*$") or before:match("%.%a*$") then
+                vim.lsp.completion.get()
+                return
+              end
             end
             local _, quotes = before:gsub('"', "")
             if quotes % 2 == 1 then
@@ -271,6 +301,8 @@ local function register_commands()
       "  resolved cmd : " .. (cmd and table.concat(cmd, " ") or ("<missing: " .. tostring(err) .. ">")),
       "  attached     : " .. (client and ("yes (client id " .. client.id .. ")") or "no"),
       "  root_dir     : " .. (client and tostring(client.config.root_dir) or "<none>"),
+      "  filetype     : " .. vim.bo[bufnr].filetype,
+      "  lib_dir      : " .. tostring(resolve_lib_dir() or "<auto-detect>"),
       "  full_checks  : " .. tostring(state.opts.full_checks == true),
     }
     vim.notify(table.concat(lines, "\n"), vim.log.levels.INFO)
@@ -282,12 +314,12 @@ local function register_commands()
     end
     vim.defer_fn(function()
       for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-        if vim.api.nvim_buf_is_loaded(bufnr) and vim.bo[bufnr].filetype == "dil" then
+        if vim.api.nvim_buf_is_loaded(bufnr) and is_dark_ft(vim.bo[bufnr].filetype) then
           attach_buffer(bufnr)
         end
       end
     end, 150)
-  end, { desc = "Restart dark-lsp on all open .dil buffers" })
+  end, { desc = "Restart dark-lsp on all open .dk / .dil buffers" })
 
   vim.api.nvim_create_user_command("DarkLspBuild", function(cmd_opts)
     local profile = (cmd_opts.args ~= "" and cmd_opts.args) or state.opts.profile or "debug"
@@ -329,13 +361,14 @@ local function register_commands()
   end, { desc = "Format current .dil buffer canonically via compiler dumper" })
 end
 
---- Configures and enables `dark-lsp` for `.dil` files.
+--- Configures and enables `dark-lsp` for `.dk` (Dark) and `.dil` (DIL) files.
 ---
 --- Options (`opts`):
 --- - `bin` (`string?`): Explicit path to the `dark-lsp` executable (overrides `DARK_LSP_BIN` & auto-detect).
 --- - `cmd` (`string[]|string?`): Full command override (e.g. `{ "/path/to/dark-lsp", "--stdio" }`).
 --- - `profile` (`"debug"|"release"|nil`): Preferred Cargo build profile when auto-detecting from `target/`.
 --- - `repo_root` (`string?`): Path to the `dark-lang` workspace root (auto-detected by default).
+--- - `lib_dir` (`string?`): Dark stdlib root containing `std/` (default: `$DARK_LIB_DIR`, else auto-detected).
 --- - `full_checks` (`boolean?`): Enable full `STANDARD` verification pipeline (default `false`).
 --- - `inlay_hints` (`boolean?`): Auto-enable LSP inlay hints on attach (default `true`).
 --- - `root_markers` (`string[]?`): Workspace root markers (default `{ "Cargo.toml", ".git" }`).
@@ -345,7 +378,7 @@ function M.setup(opts)
   state.opts = vim.tbl_deep_extend("force", {}, opts or {})
   state.configured = true
 
-  vim.filetype.add({ extension = { dil = "dil" } })
+  vim.filetype.add({ extension = { dil = "dil", dk = "dark" } })
   setup_highlights()
   register_commands()
 
@@ -361,15 +394,15 @@ function M.setup(opts)
 
   vim.api.nvim_create_autocmd("FileType", {
     group = state.augroup,
-    pattern = "dil",
+    pattern = FILETYPES,
     callback = function(ev)
       attach_buffer(ev.buf)
     end,
   })
 
-  -- Attach immediately to any already-open `.dil` buffers.
+  -- Attach immediately to any already-open `.dk` / `.dil` buffers.
   for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.api.nvim_buf_is_loaded(bufnr) and vim.bo[bufnr].filetype == "dil" then
+    if vim.api.nvim_buf_is_loaded(bufnr) and is_dark_ft(vim.bo[bufnr].filetype) then
       attach_buffer(bufnr)
     end
   end
