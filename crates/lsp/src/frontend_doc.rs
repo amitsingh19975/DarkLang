@@ -373,6 +373,11 @@ impl DkAnalysis {
             return Some(hover);
         }
 
+        // 3b. Literals (their type) and operators (the function they resolved to).
+        if let Some(h) = self.literal_operator_hover(offset) {
+            return Some(h);
+        }
+
         // 4. Fallback to doc-link resolution on identifier at cursor (covers declarations, type headers).
         let (word, span) = word_at_offset(&self.text, offset)?;
         let owner = self.enclosing_entity_at_offset(offset);
@@ -606,6 +611,9 @@ impl DkAnalysis {
         let (word, span) = word_at_offset(&self.text, offset)?;
         if is_dk_keyword(&word) {
             return None;
+        }
+        if self.rename_key_at(pos).is_some() {
+            return Some(lsp_types::PrepareRenameResponse::Range(self.line_index.range(&self.text, span)));
         }
         if self.resolve_local_or_param_at(offset).is_some() {
             return Some(lsp_types::PrepareRenameResponse::Range(
@@ -1797,6 +1805,51 @@ main :: fn() -> i64 {
             }
         }
         assert!(panics.is_empty(), "panicked on prefixes ending at bytes {panics:?}");
+    }
+
+    #[test]
+    fn references_and_rename_work_for_fields_and_variants() {
+        let dir = std::env::temp_dir().join(format!("dark_lsp_member_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = "Color :: enum { red, green }\n\nP :: struct {\n    x: i64,\n    y: i64,\n}\n\nextend P {\n    sum :: fn(self) -> i64 = self.x + self.y\n}\n\nmain :: fn() -> i64 {\n    p := P.{ x = 1, y = 2 }\n    c: Color = .red\n    if c == .green { return 0 }\n    return p.x + p.sum()\n}\n";
+        let a = DkAnalysis::analyze(path_to_uri(&dir.join("m.dk")).unwrap(), src);
+        let at = |needle: &str, d: usize| a.line_index.position(src, src.find(needle).unwrap() + d);
+        // Field `x`: declaration, `self.x`, the literal's `x =`, and `p.x`.
+        let refs = a.references(at("x: i64", 0), true).expect("field references");
+        assert_eq!(refs.len(), 4, "{refs:?}");
+        let key = a.rename_key_at(at("p.x", 2)).expect("field is renamable");
+        assert_eq!(key.member.as_deref(), Some("x"));
+        assert_eq!(a.rename_edits_by_key(&key, "px").len(), 4);
+        // `y` is a different field and stays out of `x`'s occurrences.
+        assert_eq!(a.references(at("y: i64", 0), true).unwrap().len(), 3);
+        // Variant `red`: declaration and `.red`.
+        assert_eq!(a.references(at("red,", 0), true).expect("variant references").len(), 2);
+        let key = a.rename_key_at(at(".red", 1)).expect("variant is renamable");
+        assert_eq!(a.rename_edits_by_key(&key, "crimson").len(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_local_decided_per_instance_shows_its_written_type_not_the_internal_placeholder() {
+        let src = "Holder :: struct($T: type) {\n    len: i64,\n}\n\nextend Holder($T) {\n    new :: fn() -> Self = .{ len = 0 }\n\n    make :: fn(n: i64) -> Self {\n        v := Self.new()\n        v.len = n\n        return v\n    }\n}\n";
+        let a = analyze(src);
+        assert!(
+            !a.diagnostics.iter().any(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR)),
+            "{:?}",
+            a.diagnostics
+        );
+        let all = lsp_types::Range::new(lsp_types::Position::new(0, 0), a.line_index.position(src, src.len()));
+        let hints: Vec<String> = a
+            .inlay_hints(all)
+            .into_iter()
+            .map(|h| match h.label { lsp_types::InlayHintLabel::String(s) => s, _ => String::new() })
+            .collect();
+        assert!(hints.iter().any(|h| h == ": Self"), "{hints:?}");
+        assert!(!hints.iter().any(|h| h.contains("known per instance")), "{hints:?}");
+        let off = src.find("v := Self.new()").unwrap();
+        let h = a.hover(a.line_index.position(src, off)).expect("hover on v");
+        let lsp_types::HoverContents::Markup(m) = h.contents else { panic!() };
+        assert!(m.value.contains("(local) v: Self") && !m.value.contains("known per instance"), "{}", m.value);
     }
 
     #[test]

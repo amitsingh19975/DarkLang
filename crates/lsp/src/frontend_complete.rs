@@ -240,10 +240,15 @@ impl DkAnalysis {
                         return of_ty(self.field_type(session.entities.nominal_type(ty_ent, &session.types), field));
                     }
                 }
-                // `name: Type = .|`
-                if let Some(colon) = line.rfind(':')
-                    && trailing_ident(line[..colon].trim_end()) != ""
-                    && !line[colon..].starts_with("::")
+                // `name :: fn(..) -> Type = .|`: the function's result type.
+                if let Some(arrow) = line.rfind("->") {
+                    return self.entity_of_type_text(&line[arrow + 2..], lhs.len());
+                }
+                // `name: Type = .|` (a single colon, not the `::` of a declaration).
+                let lb = line.as_bytes();
+                if let Some(colon) = (0..lb.len()).rev().find(|&i| {
+                    lb[i] == b':' && (i == 0 || lb[i - 1] != b':') && lb.get(i + 1) != Some(&b':')
+                }) && trailing_ident(line[..colon].trim_end()) != ""
                 {
                     return self.entity_of_type_text(&line[colon + 1..], lhs.len());
                 }
@@ -340,6 +345,10 @@ impl DkAnalysis {
         let path = trailing_path(t);
         if path.is_empty() || self.resolve_local_or_param_at(recv_end.saturating_sub(1)).is_some() {
             return None;
+        }
+        // `Self` inside `extend T { .. }` names the extended type.
+        if path == "Self" {
+            return self.self_type_entity(recv_end.saturating_sub(1));
         }
         let owner = self.enclosing_entity_at_offset(recv_end.saturating_sub(1));
         self.resolve_path_entity(path, owner).filter(|e| {
@@ -477,4 +486,80 @@ impl DkAnalysis {
         }
         in_str && interp == 0
     }
+
+    /// The result type as *written* by the function an initializer calls (`new :: fn() -> Self` gives `Self`):
+    /// what a generic body's `v := Self.new()` is, when the checker only knows "decided per instance".
+    pub(crate) fn declared_type_text_of_init(&self, init: dark_lang_frontend::syntax::NodeId) -> Option<String> {
+        use dark_lang_frontend::syntax::NodeKind as K;
+        let session = &self.frontend.session;
+        let (tree, tokens) = self.tree_tokens_pub()?;
+        if tree.kind(init) != K::Call {
+            return None;
+        }
+        let callee = tree.nodes(init).next()?;
+        let at = crate::frontend_doc::node_span(tokens, tree, callee).end();
+        let owner = self.enclosing_entity_at_offset(at.saturating_sub(1));
+        let f = match tree.kind(callee) {
+            K::Name => {
+                let sp = crate::frontend_doc::node_span(tokens, tree, callee);
+                self.resolve_path_entity(self.text.get(sp.start()..sp.end())?, owner)?
+            }
+            K::Member => {
+                let (base, name) = tree.nodes(callee).next().zip(tree.nodes(callee).nth(1))?;
+                let nsp = crate::frontend_doc::node_span(tokens, tree, name);
+                let name = self.text.get(nsp.start()..nsp.end())?;
+                let base_end = crate::frontend_doc::node_span(tokens, tree, base).end();
+                let base_text = trailing_path(self.text.get(..base_end)?.trim_end());
+                let recv_ty = if base_text == "Self" {
+                    // Inside `extend T { .. }`: `Self` is the extension's target.
+                    let ext = session.entities.get(owner?).owner?;
+                    match session.entities.header(ext) {
+                        Some(Header::Extension { target, .. }) => *target,
+                        _ => return None,
+                    }
+                } else if let Some(te) = self.type_named_by_receiver(base_end) {
+                    session.entities.nominal_type(te, &session.types)
+                } else {
+                    self.expr_type_ending_at(base_end)?
+                };
+                self.method_named(recv_ty, name)?
+            }
+            _ => return None,
+        };
+        let (_, proto) = self.entity_prototype(f)?;
+        let ret = proto.rsplit_once("->")?.1;
+        let ret = ret.split(" where ").next()?.split(" from(").next()?.trim();
+        (!ret.is_empty()).then(|| ret.to_owned())
+    }
+
+    /// The nominal entity `Self` denotes at `offset`: the target of the enclosing `extend T { .. }`.
+    pub(crate) fn self_type_entity(&self, offset: usize) -> Option<EntityId> {
+        let session = &self.frontend.session;
+        let mut cur = self.enclosing_entity_at_offset(offset)?;
+        for _ in 0..4 {
+            let ent = *session.entities.get(cur);
+            if ent.kind == EntityKind::Extension {
+                return match session.entities.header(cur) {
+                    Some(Header::Extension { target, .. }) => self.nominal_entity(*target),
+                    _ => None,
+                };
+            }
+            cur = ent.owner?;
+        }
+        None
+    }
+
+    /// The `Self` type name, offered inside `extend T { .. }` bodies and signatures.
+    pub(crate) fn self_type_item(&self, offset: usize) -> Option<CompletionItem> {
+        let session = &self.frontend.session;
+        let e = self.self_type_entity(offset)?;
+        let name = session.stores.identifiers().get(session.entities.get(e).name?);
+        Some(CompletionItem {
+            label: "Self".to_owned(),
+            kind: Some(CompletionItemKind::CLASS),
+            detail: Some(format!("the extended type, {name}")),
+            ..Default::default()
+        })
+    }
 }
+

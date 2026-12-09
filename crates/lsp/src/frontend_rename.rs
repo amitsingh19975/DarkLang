@@ -17,7 +17,10 @@ use dark_lang_frontend::check::side::Resolution;
 #[derive(Clone, Debug)]
 pub struct RenameKey {
     pub decl_uri: Uri,
+    /// The symbol, or the type owning `member`.
     pub name: String,
+    /// A field or variant of the type `name`.
+    pub member: Option<String>,
 }
 
 fn renamable(kind: EntityKind) -> bool {
@@ -40,6 +43,14 @@ impl DkAnalysis {
         if self.link_at_offset(offset).is_some() {
             return None;
         }
+        // A field or variant: keyed by its owning type plus its name.
+        if let Some((ResolvedLink::Field { owner, .. } | ResolvedLink::Variant { owner, .. }, sp)) =
+            self.field_link_at(offset)
+        {
+            let mut key = self.key_of_entity(owner)?;
+            key.member = Some(self.text.get(sp.start()..sp.end())?.to_owned());
+            return Some(key);
+        }
         let Resolution::Entity(e) = self.resolution_at(offset)?.res else {
             return None;
         };
@@ -57,7 +68,7 @@ impl DkAnalysis {
             return None;
         }
         let name = session.stores.identifiers().get(ent.name?).to_owned();
-        Some(RenameKey { decl_uri: self.file_uris.get(&ent.file)?.clone(), name })
+        Some(RenameKey { decl_uri: self.file_uris.get(&ent.file)?.clone(), name, member: None })
     }
 
     /// Entities of this session that `key` denotes (overloads rename together).
@@ -77,6 +88,22 @@ impl DkAnalysis {
     pub fn rename_edits_by_key(&self, key: &RenameKey, new_name: &str) -> Vec<TextEdit> {
         let session = &self.frontend.session;
         let mut spans: Vec<Span> = Vec::new();
+        if let Some(member) = &key.member {
+            for e in self.entities_of_key(key) {
+                if let Some(link) = self.member_link(e, member) {
+                    for (sp, _) in self.member_occurrences(&link) {
+                        if !spans.contains(&sp) {
+                            spans.push(sp);
+                        }
+                    }
+                }
+            }
+            spans.sort_by_key(|s| s.start());
+            return spans
+                .into_iter()
+                .map(|sp| TextEdit { range: self.line_index.range(&self.text, sp), new_text: new_name.to_owned() })
+                .collect();
+        }
         for e in self.entities_of_key(key) {
             for (sp, _) in self.entity_occurrences(e) {
                 if !spans.contains(&sp) {

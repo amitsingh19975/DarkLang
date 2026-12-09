@@ -225,3 +225,70 @@ impl DkAnalysis {
     }
 }
 
+impl DkAnalysis {
+    /// Hover on a literal (its type) or an operator (the operator function it resolved to, and the result type).
+    pub(crate) fn literal_operator_hover(&self, offset: usize) -> Option<lsp_types::Hover> {
+        use dark_lang_diagnostics::span::Span;
+        let (tree, tokens) = self.tree_tokens_pub()?;
+        let side = self.frontend.session.sides.get(&self.file)?;
+        // Smallest literal under the cursor, or the operator token of a binary / prefix / postfix expression.
+        let mut best: Option<(usize, Span, dark_lang_frontend::syntax::NodeId, bool)> = None;
+        for i in 0..tree.len() {
+            let n = dark_lang_frontend::syntax::NodeId::new(i as i32);
+            if !side.contains(n) {
+                continue;
+            }
+            let (span, is_op) = match tree.kind(n) {
+                K::Int | K::Real | K::Str | K::Char | K::Bool => (crate::frontend_doc::node_span(tokens, tree, n), false),
+                K::Binary | K::Prefix | K::Postfix => {
+                    let Some(tok) = tree.token(n) else { continue };
+                    let s = tokens.get_token_offset(tok) as usize;
+                    (Span::new(s, s + tokens.get_token_text(tok).len()), true)
+                }
+                _ => continue,
+            };
+            if span.is_empty() || offset < span.start() || offset > span.end() {
+                continue;
+            }
+            let len = span.end() - span.start();
+            if best.is_none_or(|(l, ..)| len < l) {
+                best = Some((len, span, n, is_op));
+            }
+        }
+        let (_, span, n, is_op) = best?;
+        let ty = side.ty(n).and_then(|t| self.type_name(t));
+        let mut md = String::new();
+        if is_op {
+            let expr = crate::frontend_doc::node_text(tokens, tree, n);
+            let one_line: String = expr.split_whitespace().collect::<Vec<_>>().join(" ");
+            let shown = if one_line.chars().count() > 80 { format!("{}…", one_line.chars().take(80).collect::<String>()) } else { one_line };
+            if let Resolution::Entity(e) = side.res(n) {
+                md.push_str(&self.render_entity_hover(e));
+                md.push_str("\n\n---\n");
+            }
+            md.push_str(&format!("```dark\n{shown}\n```"));
+        } else {
+            md.push_str(&format!("```dark\n{}\n```", &self.text[span.start()..span.end()]));
+        }
+        if let Some(t) = ty {
+            md.push_str(&format!("\n\nType: `{t}`"));
+        } else if !is_op {
+            // The checker left it untyped (e.g. inside an anonymous literal): say what kind of literal it is.
+            let kind = match tree.kind(n) {
+                K::Int => "integer literal (type from context, `isize` by default)",
+                K::Real => "real literal (type from context)",
+                K::Str => "`str`",
+                K::Char => "`char`",
+                _ => "`bool`",
+            };
+            md.push_str(&format!("\n\nType: {kind}"));
+        }
+        Some(lsp_types::Hover {
+            contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
+                kind: lsp_types::MarkupKind::Markdown,
+                value: md,
+            }),
+            range: Some(self.line_index.range(&self.text, span)),
+        })
+    }
+}

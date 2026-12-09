@@ -273,7 +273,7 @@ impl Server {
                 continue;
             };
             // Cheap pre-filter: a file that never mentions the name cannot use it.
-            if !text.contains(&key.name) {
+            if !text.contains(key.member.as_deref().unwrap_or(&key.name)) {
                 continue;
             }
             let mut buffers: FastMap<Uri, String> = FastMap::default();

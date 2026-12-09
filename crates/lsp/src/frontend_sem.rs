@@ -202,7 +202,8 @@ impl DkAnalysis {
 
     pub(crate) fn type_name(&self, t: TypeId) -> Option<String> {
         let session = &self.frontend.session;
-        if matches!(session.types.get(t), Type::Error) {
+        // `Error` and `Deferred` ("known per instance") are the checker's, not something to show.
+        if matches!(session.types.get(t), Type::Error | Type::Deferred) {
             return None;
         }
         Some(ty_display::name(session, t))
@@ -279,38 +280,7 @@ impl DkAnalysis {
     pub(crate) fn field_link_at(&self, offset: usize) -> Option<(ResolvedLink, Span)> {
         let (tree, tokens) = self.tree_tokens()?;
         let session = &self.frontend.session;
-        let member_index = |owner: EntityId, name: &str| -> Option<ResolvedLink> {
-            let ent = *session.entities.get(owner);
-            let src = session.sources.get(ent.file);
-            let (t2, tk2) = (src.tree.get()?, src.lexed.get()?);
-            let body = t2.nodes(ent.node).nth(3)?;
-            let (mut fi, mut vi) = (0, 0);
-            for c in t2.nodes(body) {
-                let is_field = matches!(t2.kind(c), K::Field | K::CtField | K::UsingField);
-                if !is_field && t2.kind(c) != K::Variant {
-                    continue;
-                }
-                let matches_name = t2
-                    .nodes(c)
-                    .nth(1)
-                    .and_then(|n| t2.token(n))
-                    .is_some_and(|tok| tk2.get_token_text(tok) == name);
-                let link = if is_field {
-                    ResolvedLink::Field { owner, index: fi }
-                } else {
-                    ResolvedLink::Variant { owner, index: vi }
-                };
-                if matches_name {
-                    return Some(link);
-                }
-                if is_field {
-                    fi += 1;
-                } else {
-                    vi += 1;
-                }
-            }
-            None
-        };
+        let member_index = |owner: EntityId, name: &str| self.member_link(owner, name);
         // Declaration inside a type body of this file.
         for raw in 0..session.entities.len() {
             let eid = EntityId::new(raw as i32);
@@ -382,7 +352,11 @@ impl DkAnalysis {
                 }
                 // `Type.{ field = value }`: the literal's type owns the field.
                 K::StructLit if side.contains(n) => {
-                    let owner = side.ty(n).and_then(|t| self.type_entity(t, 0));
+                    let all = node_span(tokens, tree, n);
+                    let owner = side.ty(n).and_then(|t| self.type_entity(t, 0)).or_else(|| {
+                        // Anonymous `.{ .. }`: the type the position expects.
+                        self.text[all.start()..].starts_with(".{").then(|| self.expected_entity_for_dot(all.start())).flatten()
+                    });
                     for f in tree.nodes(n).filter(|&f| tree.kind(f) == K::FieldInit) {
                         if let Some(name) = tree.nodes(f).next()
                             && let Some(sp) = Self::name_token_span(tokens, tree, name)
@@ -415,6 +389,11 @@ impl DkAnalysis {
                     _ => side.ty(r),
                 })
                 .filter(|&t| self.type_entity(t, 0).is_some())
+                // `self.x`, chains and other receivers the checker left untyped: type the written expression.
+                .or_else(|| {
+                    recv.and_then(|r| self.expr_type_ending_at(node_span(tokens, tree, r).end()))
+                        .filter(|&t| self.type_entity(t, 0).is_some())
+                })
                 .or_else(|| side.ty(n));
             let Some(owner) = ty.and_then(|t| self.type_entity(t, 0)) else { continue };
             if let Some(l) = member_index(owner, &self.text[sp.start()..sp.end()]) {
@@ -437,7 +416,10 @@ impl DkAnalysis {
         let name = self.text.get(r.span.start()..r.span.end())?.to_owned();
         match r.res {
             Resolution::Local(decl) => {
-                let ty = self.decl_type(decl).and_then(|t| self.type_name(t));
+                let mut ty = self.decl_type(decl).and_then(|t| self.type_name(t));
+                if ty.is_none() && tree.kind(decl) == K::Var {
+                    ty = tree.nodes(decl).nth(3).and_then(|init| self.declared_type_text_of_init(init));
+                }
                 let kind = tree.kind(decl);
                 if matches!(kind, K::Param | K::VariadicParam) {
                     let text = node_text(tokens, tree, decl);
@@ -579,6 +561,93 @@ impl DkAnalysis {
         Some(lsp_types::GotoDefinitionResponse::Scalar(loc))
     }
 
+    /// The field or variant `name` of the type `owner` (declared in any file), as a doc link.
+    pub(crate) fn member_link(&self, owner: EntityId, name: &str) -> Option<ResolvedLink> {
+        let session = &self.frontend.session;
+            let ent = *session.entities.get(owner);
+            let src = session.sources.get(ent.file);
+            let (t2, tk2) = (src.tree.get()?, src.lexed.get()?);
+            let body = t2.nodes(ent.node).nth(3)?;
+            let (mut fi, mut vi) = (0, 0);
+            for c in t2.nodes(body) {
+                let is_field = matches!(t2.kind(c), K::Field | K::CtField | K::UsingField);
+                if !is_field && t2.kind(c) != K::Variant {
+                    continue;
+                }
+                let matches_name = t2
+                    .nodes(c)
+                    .nth(1)
+                    .and_then(|n| t2.token(n))
+                    .is_some_and(|tok| tk2.get_token_text(tok) == name);
+                let link = if is_field {
+                    ResolvedLink::Field { owner, index: fi }
+                } else {
+                    ResolvedLink::Variant { owner, index: vi }
+                };
+                if matches_name {
+                    return Some(link);
+                }
+                if is_field {
+                    fi += 1;
+                } else {
+                    vi += 1;
+                }
+            }
+            None
+    }
+
+    /// Every occurrence in this file of the field / variant `link` denotes (declaration flagged).
+    pub(crate) fn member_occurrences(&self, link: &ResolvedLink) -> Vec<(Span, bool)> {
+        let Some((_, tokens)) = self.tree_tokens() else { return Vec::new() };
+        let session = &self.frontend.session;
+        let (ResolvedLink::Field { owner, index } | ResolvedLink::Variant { owner, index }) = link else {
+            return Vec::new();
+        };
+        let ent = *session.entities.get(*owner);
+        // Declaration name span (when the owner is declared in this file) and the member's name.
+        let src = session.sources.get(ent.file);
+        let (Some(otree), Some(otokens)) = (src.tree.get(), src.lexed.get()) else { return Vec::new() };
+        let Some(body) = otree.nodes(ent.node).nth(3) else { return Vec::new() };
+        let is_field = matches!(link, ResolvedLink::Field { .. });
+        let Some(decl) = otree
+            .nodes(body)
+            .filter(|&c| {
+                if is_field {
+                    matches!(otree.kind(c), K::Field | K::CtField | K::UsingField)
+                } else {
+                    otree.kind(c) == K::Variant
+                }
+            })
+            .nth(*index)
+        else {
+            return Vec::new();
+        };
+        let Some(name) = otree
+            .nodes(decl)
+            .nth(1)
+            .and_then(|n| otree.token(n))
+            .map(|tok| otokens.get_token_text(tok).to_string())
+        else {
+            return Vec::new();
+        };
+        let decl_span = (ent.file == self.file)
+            .then(|| Self::decl_name_span(otokens, otree, decl))
+            .flatten();
+        let mut out: Vec<(Span, bool)> = Vec::new();
+        for i in 0..tokens.size() {
+            let tok = TokenIndex::new(i as i32);
+            if tokens.get_kind(tok) != Tok::Identifier || tokens.get_token_text(tok) != name.as_str() {
+                continue;
+            }
+            let s = tokens.get_token_offset(tok) as usize;
+            let sp = Span::new(s, s + name.len());
+            if self.field_link_at(s).is_some_and(|(l, _)| l == *link) {
+                out.push((sp, decl_span == Some(sp)));
+            }
+        }
+        out
+    }
+
     /// Every occurrence (declaration first) of entity `e` in this file: resolved names plus type-position
     /// identifiers that resolve to it.
     pub(crate) fn entity_occurrences(&self, e: EntityId) -> Vec<(Span, bool)> {
@@ -628,6 +697,14 @@ impl DkAnalysis {
     fn symbol_occurrences(&self, offset: usize) -> Option<(Vec<(Span, bool)>, Option<EntityId>)> {
         let (tree, tokens) = self.tree_tokens()?;
         let session = &self.frontend.session;
+        // Fields and variants carry no checker resolution: resolve them structurally.
+        if let Some((link, _)) = self.field_link_at(offset) {
+            let mut occ = self.member_occurrences(&link);
+            occ.sort_by_key(|(s, _)| s.start());
+            if !occ.is_empty() {
+                return Some((occ, None));
+            }
+        }
         let r = self.resolution_at(offset)?;
         let names = self.name_resolutions();
         let mut out: Vec<(Span, bool)> = Vec::new();
@@ -1515,6 +1592,7 @@ impl DkAnalysis {
         for &(label, kind, detail, doc) in BUILTIN_DK_COMPLETIONS {
             items.push(builtin_item(label, kind, detail, doc));
         }
+        items.extend(self.self_type_item(offset));
         items.extend(self.auto_import_items(&self.text[prefix_start..offset.min(self.text.len())]));
         dedup_items(&mut items);
         items
@@ -1986,7 +2064,11 @@ impl DkAnalysis {
                         .into_iter()
                         .filter(|k| side.contains(*k))
                         .find_map(|k| side.ty(k));
-                    let Some(name) = ty.and_then(|t| self.type_name(t)) else {
+                    let Some(name) = ty
+                        .and_then(|t| self.type_name(t))
+                        // Decided per instance (generic body): show the callee's written result type.
+                        .or_else(|| self.declared_type_text_of_init(kids[3]))
+                    else {
                         continue;
                     };
                     hints.push(InlayHint {

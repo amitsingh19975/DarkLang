@@ -10,6 +10,12 @@ const PRELUDE: &str = "Color :: enum {\n    red,\n    green,\n    pink,\n}\n\nP 
 
 /// `(name, body with the cursor at `|`, labels that must appear, labels that must not)`
 const CASES: &[(&str, &str, &[&str], &[&str])] = &[
+    ("self_static", "extend P {\n    fresh :: fn() -> P = Self.|\n}\n", &["origin"], &["len2", "x"]),
+    ("self_static_pfx", "extend P {\n    fresh :: fn() -> P = Self.or|\n}\n", &["origin"], &[]),
+    ("self_variants", "extend Color {\n    first :: fn() -> Color = Self.|\n}\n", &["red", "green", "pink"], &[]),
+    ("self_chain", "extend P {\n    fresh :: fn() -> P {\n        return Self.origin().|\n    }\n}\n", &["x", "y", "len2"], &["origin"]),
+    ("self_as_type", "extend P {\n    fresh :: fn() -> Se| = .{ x = 0, y = 0 }\n}\n", &["Self"], &[]),
+    ("self_as_type_in_body", "extend P {\n    fresh :: fn() -> P {\n        v: Se| = Self.origin()\n        return v\n    }\n}\n", &["Self"], &[]),
     ("let_annot_spaced_colon", "main :: fn() -> i64 {\n    a : Color = .|\n    return 0\n}\n", &["red", "green", "pink"], &["ok", "wrap"]),
     ("let_annot_in_busy_fn", "main :: fn(x: i64) -> i64 {\n    a : Color = .|\n    assert(x > 0)\n    tmp: i64 = 1\n    return tmp\n}\n", &["red", "green", "pink"], &["ok"]),
     ("let_annot", "main :: fn() -> i64 {\n    a: Color = .|\n    return 0\n}\n", &["red", "green", "pink"], &["ok", "wrap"]),
