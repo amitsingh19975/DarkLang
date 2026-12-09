@@ -18,6 +18,7 @@ pub mod frontend_rename;
 pub mod frontend_sem;
 pub mod handlers;
 pub mod index;
+pub mod project;
 pub mod server;
 pub mod workspace;
 

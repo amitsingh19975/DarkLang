@@ -121,6 +121,7 @@ pub fn run_connection(conn: &Connection) -> Result<(), Box<dyn Error + Send + Sy
     let init_params: InitializeParams = serde_json::from_value(init_params_val)?;
 
     let mut server = Server::new(init_params);
+    server.register_watchers(conn);
     server.main_loop(conn)
 }
 
@@ -169,6 +170,13 @@ pub struct Server {
     inflight: FastMap<Uri, i32>,
     done_tx: crossbeam_channel::Sender<DkAnalysisDone>,
     done_rx: crossbeam_channel::Receiver<DkAnalysisDone>,
+    /// Requests the client cancelled (`$/cancelRequest`) before the server got to them.
+    cancelled: FastSet<RequestId>,
+    /// The client can watch files for us (`workspace/didChangeWatchedFiles` via dynamic registration).
+    watch_files: bool,
+    /// The client shows `$/progress` for tokens the server creates.
+    progress_supported: bool,
+    progress_active: bool,
 }
 
 impl Server {
@@ -191,6 +199,9 @@ impl Server {
                 roots.push(p);
             }
         }
+
+        // Project files are discovered under the workspace folder that contains each open document.
+        crate::project::set_workspace_roots(roots.clone());
 
         if !roots.is_empty() {
             let ws = workspace.clone();
@@ -218,8 +229,25 @@ impl Server {
             .and_then(|ci| ci.snippet_support)
             .unwrap_or(false);
 
+        let watch_files = init
+            .capabilities
+            .workspace
+            .as_ref()
+            .and_then(|w| w.did_change_watched_files.as_ref())
+            .and_then(|d| d.dynamic_registration)
+            .unwrap_or(false);
+        let progress_supported = init
+            .capabilities
+            .window
+            .as_ref()
+            .and_then(|w| w.work_done_progress)
+            .unwrap_or(false);
         let (done_tx, done_rx) = crossbeam_channel::unbounded();
         Self {
+            cancelled: FastSet::default(),
+            watch_files,
+            progress_supported,
+            progress_active: false,
             inflight: FastMap::default(),
             done_tx,
             done_rx,
@@ -363,6 +391,107 @@ impl Server {
         Some(analysis.finish_lens(lens, &kind, count, pos))
     }
 
+    /// Asks the client to tell us when any `.dk` file changes on disk (created, deleted, saved elsewhere).
+    fn register_watchers(&mut self, conn: &Connection) {
+        if !self.watch_files {
+            return;
+        }
+        let params = lsp_types::RegistrationParams {
+            registrations: vec![lsp_types::Registration {
+                id: "dark-watch-dk".to_owned(),
+                method: "workspace/didChangeWatchedFiles".to_owned(),
+                register_options: Some(serde_json::json!({ "watchers": [{ "globPattern": "**/*.dk" }] })),
+            }],
+        };
+        let id = RequestId::from(self.next_server_req_id);
+        self.next_server_req_id += 1;
+        let _ = conn.sender.send(Message::Request(Request::new(
+            id,
+            "client/registerCapability".to_owned(),
+            serde_json::to_value(params).unwrap_or(Value::Null),
+        )));
+    }
+
+    /// Re-analyzes every open `.dk` document except `except` and republishes its diagnostics: another project
+    /// file changed, and what an open file imports from it may have changed with it.
+    fn refresh_open_docs(&mut self, conn: &Connection, except: Option<&Uri>) {
+        let uris: Vec<Uri> = self.dk_docs.keys().filter(|u| Some(*u) != except).cloned().collect();
+        for uri in uris {
+            let Some((text, version)) = self.dk_docs.get(&uri).map(|s| (s.text.clone(), s.version)) else { continue };
+            if has_interop_import(&text) {
+                self.spawn_dk_analysis(conn, uri, text, version);
+                continue;
+            }
+            let analysis = self.analyze_dk(&uri, &text);
+            let diags = analysis.diagnostics.clone();
+            if let Some(state) = self.dk_docs.get_mut(&uri) {
+                state.analysis = analysis;
+            }
+            let _ = publish_diagnostics(conn, uri, Some(version), diags);
+        }
+    }
+
+    /// Shows "Dark: importing foreign headers" in the editor while background analyses run.
+    fn begin_progress(&mut self, conn: &Connection) {
+        if !self.progress_supported || self.progress_active {
+            return;
+        }
+        self.progress_active = true;
+        let token = lsp_types::NumberOrString::String("dark-analysis".to_owned());
+        let id = RequestId::from(self.next_server_req_id);
+        self.next_server_req_id += 1;
+        let _ = conn.sender.send(Message::Request(Request::new(
+            id,
+            "window/workDoneProgress/create".to_owned(),
+            serde_json::to_value(lsp_types::WorkDoneProgressCreateParams { token: token.clone() }).unwrap_or(Value::Null),
+        )));
+        let begin = lsp_types::ProgressParams {
+            token,
+            value: lsp_types::ProgressParamsValue::WorkDone(lsp_types::WorkDoneProgress::Begin(
+                lsp_types::WorkDoneProgressBegin {
+                    title: "Dark".to_owned(),
+                    message: Some("importing foreign headers".to_owned()),
+                    cancellable: Some(false),
+                    percentage: None,
+                },
+            )),
+        };
+        let _ = conn.sender.send(Message::Notification(Notification::new(
+            "$/progress".to_owned(),
+            serde_json::to_value(begin).unwrap_or(Value::Null),
+        )));
+    }
+
+    fn end_progress(&mut self, conn: &Connection) {
+        if !self.progress_active {
+            return;
+        }
+        self.progress_active = false;
+        let end = lsp_types::ProgressParams {
+            token: lsp_types::NumberOrString::String("dark-analysis".to_owned()),
+            value: lsp_types::ProgressParamsValue::WorkDone(lsp_types::WorkDoneProgress::End(
+                lsp_types::WorkDoneProgressEnd { message: None },
+            )),
+        };
+        let _ = conn.sender.send(Message::Notification(Notification::new(
+            "$/progress".to_owned(),
+            serde_json::to_value(end).unwrap_or(Value::Null),
+        )));
+    }
+
+    /// Notes a `$/cancelRequest` so the request it names is answered with `RequestCancelled` instead of being run.
+    fn note_cancel(&mut self, params: Value) {
+        let Ok(p) = serde_json::from_value::<lsp_types::CancelParams>(params) else { return };
+        let id = match p.id {
+            lsp_types::NumberOrString::Number(n) => RequestId::from(n),
+            lsp_types::NumberOrString::String(s) => RequestId::from(s),
+        };
+        if self.cancelled.len() > 1024 {
+            self.cancelled.clear();
+        }
+        self.cancelled.insert(id);
+    }
+
     /// Placeholder analysis for a document whose foreign imports are still loading: built from the text
     /// with the imports neutralized (fast, no clang) but reporting the real text, so the editor can
     /// start working immediately.
@@ -376,8 +505,9 @@ impl Server {
 
     /// Analyzes `text` on a worker thread (clang import included) and hands the result back through
     /// `done_rx`; the main loop keeps answering requests from the previous analysis meanwhile.
-    fn spawn_dk_analysis(&mut self, uri: Uri, text: String, version: i32) {
+    fn spawn_dk_analysis(&mut self, conn: &Connection, uri: Uri, text: String, version: i32) {
         self.inflight.insert(uri.clone(), version);
+        self.begin_progress(conn);
         let mut buffers: FastMap<Uri, String> = FastMap::default();
         for (u, s) in &self.dk_docs {
             if *u != uri {
@@ -407,6 +537,9 @@ impl Server {
     fn install_done(&mut self, conn: &Connection, done: DkAnalysisDone) {
         if self.inflight.get(&done.uri) == Some(&done.version) {
             self.inflight.remove(&done.uri);
+        }
+        if self.inflight.is_empty() {
+            self.end_progress(conn);
         }
         let Some(state) = self.dk_docs.get_mut(&done.uri) else {
             return;
@@ -444,7 +577,18 @@ impl Server {
         let done_rx = self.done_rx.clone();
         loop {
             crossbeam_channel::select! {
-                recv(conn.receiver) -> msg => return msg.ok(),
+                recv(conn.receiver) -> msg => {
+                    let msg = msg.ok()?;
+                    // Look at what is already queued behind it: a cancel for a queued request is noticed before
+                    // that request runs, so superseded hovers and completions are dropped, not computed.
+                    while let Ok(next) = conn.receiver.try_recv() {
+                        match next {
+                            Message::Notification(n) if n.method == "$/cancelRequest" => self.note_cancel(n.params),
+                            other => self.pending.push_back(other),
+                        }
+                    }
+                    return Some(msg);
+                }
                 recv(done_rx) -> done => {
                     if let Ok(done) = done {
                         self.install_done(conn, done);
@@ -461,9 +605,18 @@ impl Server {
                     if conn.handle_shutdown(&req)? {
                         return Ok(());
                     }
+                    if self.cancelled.remove(&req.id) {
+                        conn.sender.send(Message::Response(Response::new_err(
+                            req.id,
+                            ErrorCode::RequestCanceled as i32,
+                            "request cancelled by the client".to_owned(),
+                        )))?;
+                        continue;
+                    }
                     let resp = self.handle_request(conn, req);
                     conn.sender.send(Message::Response(resp))?;
                 }
+                Message::Notification(notif) if notif.method == "$/cancelRequest" => self.note_cancel(notif.params),
                 Message::Notification(notif) => {
                     self.handle_notification(conn, notif)?;
                 }
@@ -498,7 +651,7 @@ impl Server {
                     // Placeholder diagnostics would be cascades of the missing import: wait for the real ones.
                     let diags = if background { Vec::new() } else { analysis.diagnostics.clone() };
                     if background {
-                        self.spawn_dk_analysis(uri.clone(), text.clone(), version);
+                        self.spawn_dk_analysis(conn, uri.clone(), text.clone(), version);
                     }
                     self.dk_docs.insert(
                         uri.clone(),
@@ -572,7 +725,7 @@ impl Server {
                             if has_interop_import(&text) {
                                 // Clang may be slow: keep serving the last analysis, install the new one when ready.
                                 let version = self.dk_docs.get(&uri).map_or(0, |s| s.version);
-                                self.spawn_dk_analysis(uri, text, version);
+                                self.spawn_dk_analysis(conn, uri, text, version);
                                 continue;
                             }
                             let analysis = self.analyze_dk(&uri, &text);
@@ -613,17 +766,20 @@ impl Server {
                             // A header may have changed on disk: forget memoized imports, re-import off-thread.
                             dark_lang_clang_import::clear_import_cache();
                             let version = self.dk_docs.get(&uri).map_or(0, |s| s.version);
-                            self.spawn_dk_analysis(uri, text, version);
-                            return Ok(());
+                            self.spawn_dk_analysis(conn, uri.clone(), text, version);
+                        } else {
+                            let analysis = self.analyze_dk(&uri, &text);
+                            self.workspace.index_dk_text(&uri, &text);
+                            let diags = analysis.diagnostics.clone();
+                            if let Some(state) = self.dk_docs.get_mut(&uri) {
+                                let version = Some(state.version);
+                                state.analysis = analysis;
+                                publish_diagnostics(conn, uri.clone(), version, diags)?;
+                            }
                         }
-                        let analysis = self.analyze_dk(&uri, &text);
-                        self.workspace.index_dk_text(&uri, &text);
-                        let diags = analysis.diagnostics.clone();
-                        if let Some(state) = self.dk_docs.get_mut(&uri) {
-                            let version = Some(state.version);
-                            state.analysis = analysis;
-                            publish_diagnostics(conn, uri, version, diags)?;
-                        }
+                        // The saved file may be imported by the other open ones.
+                        crate::project::invalidate_scan();
+                        self.refresh_open_docs(conn, Some(&uri));
                     }
                 } else {
                     let text_opt = params.text.or_else(|| self.docs.get_text(&uri));
@@ -640,6 +796,11 @@ impl Server {
                         publish_diagnostics(conn, uri, version, analysis.diagnostics.clone())?;
                     }
                 }
+            }
+            lsp_types::notification::DidChangeWatchedFiles::METHOD => {
+                // A `.dk` file was created, deleted or changed on disk (git checkout, another editor, a formatter).
+                crate::project::invalidate_scan();
+                self.refresh_open_docs(conn, None);
             }
             DidCloseTextDocument::METHOD => {
                 let params: lsp_types::DidCloseTextDocumentParams =

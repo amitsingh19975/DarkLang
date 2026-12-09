@@ -48,6 +48,11 @@ struct TestClient {
 
 impl TestClient {
     fn start() -> Self {
+        Self::start_with(InitializeParams::default())
+    }
+
+    /// Starts the server for a client that advertises `params`' capabilities.
+    fn start_with(params: InitializeParams) -> Self {
         let (client_conn, server_conn) = Connection::memory();
         let handle = thread::spawn(move || {
             run_connection(&server_conn).expect("server exited cleanly");
@@ -57,8 +62,7 @@ impl TestClient {
             next_id: 1,
             server_thread: Some(handle),
         };
-        let init: lsp_types::InitializeResult =
-            client.request::<Initialize>(InitializeParams::default());
+        let init: lsp_types::InitializeResult = client.request::<Initialize>(params);
         assert!(init.capabilities.hover_provider.is_some());
         assert!(init.capabilities.completion_provider.is_some());
         assert!(init.capabilities.semantic_tokens_provider.is_some());
@@ -2091,3 +2095,157 @@ fn dk_completion_hides_inaccessible_private_members() {
     assert!(!ids.iter().any(|i| i.label == "fileOnly"), "file-private fn leaked");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn open_dk(client: &TestClient, uri: &Uri, version: i32, text: &str) {
+    client.notify::<DidOpenTextDocument>(lsp_types::DidOpenTextDocumentParams {
+        text_document: lsp_types::TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "dark".to_owned(),
+            version,
+            text: text.to_owned(),
+        },
+    });
+}
+
+#[test]
+fn a_request_cancelled_while_queued_is_answered_without_running() {
+    let mut client = TestClient::start();
+    let uri = test_uri("cancel.dk");
+    // The server is busy analysing this while the next three messages arrive and queue up behind it.
+    open_dk(&client, &uri, 1, "add :: fn(a: i32, b: i32) -> i32 = a + b\n");
+    let hover = |id: i32| {
+        Message::Request(Request::new(
+            RequestId::from(id),
+            "textDocument/hover".to_owned(),
+            serde_json::json!({
+                "textDocument": { "uri": uri.as_str() },
+                "position": { "line": 0, "character": 1 }
+            }),
+        ))
+    };
+    client.conn.sender.send(hover(100)).unwrap();
+    client
+        .conn
+        .sender
+        .send(Message::Notification(Notification::new(
+            "$/cancelRequest".to_owned(),
+            serde_json::json!({ "id": 100 }),
+        )))
+        .unwrap();
+    client.conn.sender.send(hover(101)).unwrap();
+    let mut answers = std::collections::HashMap::new();
+    while answers.len() < 2 {
+        if let Message::Response(r) = client.conn.receiver.recv().expect("server channel open") {
+            answers.insert(r.id.to_string(), r.error.map(|e| e.code));
+        }
+    }
+    // -32800 is LSP's RequestCancelled; the other request is answered normally.
+    assert_eq!(answers["100"], Some(-32800), "{answers:?}");
+    assert_eq!(answers["101"], None, "{answers:?}");
+    client.shutdown();
+}
+
+#[test]
+fn saving_a_file_refreshes_the_diagnostics_of_other_open_files() {
+    let dir = std::env::temp_dir().join(format!("dark_lsp_it_refresh_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib_src = "helper :: fn() -> i32 = 1\n";
+    let main_src = "use .lib.{ helper }\n\nmain :: fn() -> i32 = helper()\n";
+    std::fs::write(dir.join("lib.dk"), lib_src).unwrap();
+    std::fs::write(dir.join("main.dk"), main_src).unwrap();
+    let lib = Uri::from_str(&format!("file://{}", dir.join("lib.dk").display())).unwrap();
+    let main = Uri::from_str(&format!("file://{}", dir.join("main.dk").display())).unwrap();
+
+    let mut client = TestClient::start();
+    open_dk(&client, &lib, 1, lib_src);
+    let _ = client.recv_diagnostics();
+    open_dk(&client, &main, 1, main_src);
+    let first = client.recv_diagnostics();
+    assert!(first.diagnostics.iter().all(|d| d.severity != Some(lsp_types::DiagnosticSeverity::ERROR)), "{first:?}");
+
+    // `lib.dk` loses `helper`, and is saved: `main.dk` must now report the broken import.
+    let broken = "other :: fn() -> i32 = 2\n";
+    client.notify::<DidChangeTextDocument>(lsp_types::DidChangeTextDocumentParams {
+        text_document: lsp_types::VersionedTextDocumentIdentifier { uri: lib.clone(), version: 2 },
+        content_changes: vec![TextDocumentContentChangeEvent { range: None, range_length: None, text: broken.to_owned() }],
+    });
+    client.notify::<lsp_types::notification::DidSaveTextDocument>(lsp_types::DidSaveTextDocumentParams {
+        text_document: lsp_types::TextDocumentIdentifier { uri: lib.clone() },
+        text: Some(broken.to_owned()),
+    });
+    // Wait for it, but never forever: a missing refresh must fail the test, not hang it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut main_errors = None;
+    while main_errors.is_none() {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match client.conn.receiver.recv_timeout(left) {
+            Ok(Message::Notification(n)) if n.method == PublishDiagnostics::METHOD => {
+                let d: PublishDiagnosticsParams = serde_json::from_value(n.params).unwrap();
+                if d.uri == main {
+                    main_errors = Some(d.diagnostics);
+                }
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    let main_errors = main_errors.expect("main.dk was re-analysed after lib.dk was saved");
+    assert!(
+        main_errors.iter().any(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR)),
+        "{main_errors:?}"
+    );
+    client.shutdown();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_server_asks_the_client_to_watch_dk_files_when_it_can() {
+    let mut params = InitializeParams::default();
+    params.capabilities.workspace = Some(lsp_types::WorkspaceClientCapabilities {
+        did_change_watched_files: Some(lsp_types::DidChangeWatchedFilesClientCapabilities {
+            dynamic_registration: Some(true),
+            relative_pattern_support: None,
+        }),
+        ..Default::default()
+    });
+    let client = TestClient::start_with(params);
+    let registration = loop {
+        if let Message::Request(r) = client.conn.receiver.recv().expect("server channel open") {
+            break r;
+        }
+    };
+    assert_eq!(registration.method, "client/registerCapability");
+    let text = registration.params.to_string();
+    assert!(text.contains("workspace/didChangeWatchedFiles") && text.contains("**/*.dk"), "{text}");
+    client.shutdown();
+}
+
+#[test]
+fn a_foreign_import_reports_progress_to_clients_that_show_it() {
+    let mut params = InitializeParams::default();
+    params.capabilities.window = Some(lsp_types::WindowClientCapabilities {
+        work_done_progress: Some(true),
+        ..Default::default()
+    });
+    let client = TestClient::start_with(params);
+    let uri = test_uri("progress.dk");
+    open_dk(&client, &uri, 1, "c :: use @c(\"stdio.h\")\n\nmain :: fn() -> i32 = 0\n");
+    let (mut created, mut began, mut ended) = (false, false, false);
+    while !ended {
+        match client.conn.receiver.recv().expect("server channel open") {
+            Message::Request(r) if r.method == "window/workDoneProgress/create" => created = true,
+            Message::Notification(n) if n.method == "$/progress" => {
+                let kind = n.params["value"]["kind"].as_str().unwrap_or_default().to_owned();
+                match kind.as_str() {
+                    "begin" => began = true,
+                    "end" => ended = true,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(created && began && ended);
+    client.shutdown();
+}
+

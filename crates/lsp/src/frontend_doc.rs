@@ -163,52 +163,62 @@ impl DkAnalysis {
             }
         }
 
-        // 2. Mount the open file (and direct sibling `.dk` modules in the same folder) in `app`.
+        // 2. Mount the open file and the project around it in `app`, the way the compiler mounts a package folder:
+        //    every `.dk` file under the project root, named by its relative path (`util/strings.dk` is module
+        //    `util.strings`), so `use .util.strings` and `use .sibling` resolve without eager parsing.
         let file = if let Some(fid) = self_file {
             fid
         } else {
             let app = frontend.add_package("app");
-            let name = file_path
+            let basename = file_path
                 .as_deref()
                 .and_then(|p| p.file_name())
                 .and_then(|n| n.to_str())
                 .or_else(|| uri.as_str().rsplit('/').next())
-                .unwrap_or("file.dk");
-            let fid = frontend.add_file(app, name, text.to_owned());
+                .unwrap_or("file.dk")
+                .to_owned();
+            let stdlib_skip: Vec<PathBuf> = resolved_lib_dir
+                .iter()
+                .filter_map(|d| std::fs::canonicalize(d).ok())
+                .collect();
+            let project = file_path
+                .as_deref()
+                .and_then(|fp| crate::project::project_files(fp, &stdlib_skip));
+            // The open file's name relative to the project root.
+            let name = project
+                .as_ref()
+                .zip(file_path.as_deref().map(crate::project::canonical_path))
+                .and_then(|((root, _), cf)| cf.strip_prefix(root).ok().map(Path::to_path_buf))
+                .map_or_else(|| basename.clone(), |rel| rel.to_string_lossy().replace('\\', "/"));
+            let fid = frontend.add_file(app, &name, text.to_owned());
             file_uris.insert(fid, uri.clone());
-
-            // Load direct sibling `.dk` files so `use .helper` resolves cross-file without eager parsing.
-            if let Some(parent) = file_path.as_deref().and_then(Path::parent)
-                && parent.is_dir()
-            {
-                let mut sibs: Vec<PathBuf> = std::fs::read_dir(parent)
-                    .ok()
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("dk"))
-                    .collect();
-                sibs.sort();
-                const MAX_SIBLINGS: usize = 64;
-                for sib in sibs.into_iter().take(MAX_SIBLINGS) {
-                    let Some(sib_name) = sib.file_name().and_then(|n| n.to_str()) else {
-                        continue;
-                    };
-                    if sib_name == name {
+            // The project root as the editor spells it (not symlink-resolved), so every file's URI matches the
+            // path its buffer would be opened by: the open file's path minus its name relative to the root.
+            let display_root = file_path.as_deref().and_then(|fp| {
+                let mut p = fp.to_path_buf();
+                for _ in Path::new(&name).components() {
+                    p = p.parent()?.to_path_buf();
+                }
+                Some(p)
+            });
+            if let Some((_, files)) = project {
+                for pf in files {
+                    if pf.rel == name {
                         continue;
                     }
-                    let sib_uri = path_to_uri(&sib);
-                    if sib_uri.as_ref() == Some(&uri) {
+                    let pf_uri = display_root
+                        .as_ref()
+                        .map_or_else(|| path_to_uri(&pf.path), |r| path_to_uri(&r.join(&pf.rel)));
+                    if pf_uri.as_ref() == Some(&uri) {
                         continue;
                     }
-                    let sib_text = sib_uri
+                    let content = pf_uri
                         .as_ref()
                         .and_then(|u| open_buffers.get(u).cloned())
-                        .or_else(|| std::fs::read_to_string(&sib).ok());
-                    if let Some(content) = sib_text {
-                        let sfid = frontend.add_file(app, sib_name, content);
-                        if let Some(u) = sib_uri {
+                        .or_else(|| std::fs::read_to_string(&pf.path).ok());
+                    if let Some(content) = content {
+                        let sfid = frontend.add_file(app, &pf.rel, content);
+                        if let Some(u) = pf_uri {
                             file_uris.insert(sfid, u);
                         }
                     }
@@ -2152,6 +2162,46 @@ main :: fn() -> i64 {
         out.sort();
         assert_eq!(out, ["Counter.bump", "twice"]);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn project_files_resolve_nested_modules_and_the_workspace_root() {
+        let _lock = crate::project::ROOTS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("dark_lsp_proj_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        write("helper.dk", "help :: fn() -> i64 = 1\n");
+        write("util/strings.dk", "shout :: fn(x: i64) -> i64 = x * 2\n");
+        write("util/math.dk", "use .strings.{ shout }\n\nloud :: fn(x: i64) -> i64 = shout(shout(x))\n");
+        write("util/uses_root.dk", "use app.helper.{ help }\nuse .strings.{ shout }\n\nboth :: fn() -> i64 = help() + shout(1)\n");
+        let main = "use .util.strings.{ shout }\nuse .util.math.{ loud }\nuse .helper.{ help }\n\nmain :: fn() -> i64 {\n    return shout(1) + loud(2) + help()\n}\n";
+        write("main.dk", main);
+        let errors = |rel: &str| -> Vec<String> {
+            let path = root.join(rel);
+            let text = std::fs::read_to_string(&path).unwrap();
+            let a = DkAnalysis::analyze(path_to_uri(&path).unwrap(), &text);
+            a.diagnostics
+                .iter()
+                .filter(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR))
+                .map(|d| d.message.clone())
+                .collect()
+        };
+        crate::project::set_workspace_roots(Vec::new());
+        crate::project::invalidate_scan();
+        // modules in subfolders resolve from the project's top, and a sibling in the same folder from inside it
+        assert!(errors("main.dk").is_empty(), "{:?}", errors("main.dk"));
+        assert!(errors("util/math.dk").is_empty());
+        // reaching the root from a subfolder needs to know the root: the package-qualified form works once it does
+        assert!(!errors("util/uses_root.dk").is_empty(), "without a workspace the root is unknown");
+        crate::project::set_workspace_roots(vec![root.clone()]);
+        crate::project::invalidate_scan();
+        assert!(errors("util/uses_root.dk").is_empty(), "{:?}", errors("util/uses_root.dk"));
+        crate::project::set_workspace_roots(Vec::new());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

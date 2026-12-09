@@ -75,6 +75,18 @@ require("dark_lsp").setup({
 4. Built binary inside this repo (`target/release/dark-lsp` or `target/debug/dark-lsp`, preferring `opts.profile` or the most recently built binary)
 5. `dark-lsp` on `$PATH`
 
+## Projects
+
+`dark-lsp` treats the editor's workspace folder as the project root and mounts every `.dk` file under it the way the
+compiler mounts a package folder: a file's module name is its path relative to the root (`util/strings.dk` is
+`util.strings`). `use .util.strings.{ f }` and `use .sibling` resolve from there, and `use app.helper.{ f }` reaches a
+root-level module from a subfolder. Rename, references and call hierarchy search all of these files.
+
+- The root is the folder `root_markers` finds (default `Cargo.toml`, `.git`); with none, the open file's own folder.
+- Hidden folders (`.git`, `.dark`), `target`, `node_modules`, `build`, `dist`, `out` and the standard library are skipped.
+- A project of more than 300 `.dk` files, or too many files to scan, falls back to the open file's folder.
+- Saving a file, or changing one on disk (git checkout, a formatter), refreshes the diagnostics of the other open files.
+
 ## Commands
 
 | Command | Description |
