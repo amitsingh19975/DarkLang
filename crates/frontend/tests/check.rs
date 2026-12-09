@@ -1049,6 +1049,25 @@ g :: fn(b: Box(u8)) {
     assert_eq!(types, ["bool", "u8"]);
 }
 
+/// `Self.new()` in a generic extension is `Deferred` until an instance fixes `Self`; writing one of its fields
+/// (`v.len = n`) is the instance's to check, as reading one already was, and not an "no field" error.
+#[test]
+fn a_field_write_through_a_deferred_receiver_is_left_to_the_instance() {
+    let (_, _, report) = checked(
+        "Holder :: struct($T: type) { len: i32 }
+extend Holder($T) {
+    new :: fn() -> Self = .{ len = 0 }
+    make :: fn(n: i32) -> Self {
+        v := Self.new()
+        v.len = n
+        return v
+    }
+}
+",
+    );
+    assert!(codes(&report).is_empty(), "{report}");
+}
+
 #[test]
 fn inline_ir_takes_its_type_from_its_bindings_or_where_it_goes() {
     let (fe, f, report) = checked(

@@ -1254,6 +1254,11 @@ impl<'a> Checker<'a> {
                 if let Some(r) = self.tuple_field(base, field) {
                     return r;
                 }
+                // a member of what a generic body doesn't know yet is the instance's (as in `member_read`):
+                // `v := Self.new()` is `Deferred` until an instance fixes `Self`, and `v.len = n` is checked then
+                if base == self.s.types.deferred() || matches!(self.s.types.get(base), Type::Param { .. }) {
+                    return Ok(self.s.types.deferred());
+                }
                 let name = self.tokens.get_identifier(t.token(field).expect("a name"));
                 match self.field_lookup(base, name)? {
                     FieldLookup::Found(ty) => Ok(ty),
