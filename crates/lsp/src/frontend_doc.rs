@@ -312,7 +312,7 @@ impl DkAnalysis {
             None
         };
 
-        Self {
+        let mut analysis = Self {
             uri,
             text: text.to_owned(),
             line_index,
@@ -323,7 +323,10 @@ impl DkAnalysis {
             quick_fixes,
             provisional: false,
             patched,
-        }
+        };
+        let unused = analysis.unused_variable_diagnostics();
+        analysis.diagnostics.extend(unused);
+        analysis
     }
 
     /// Hover at `pos`: intra-doc links, keywords/attributes, type-checked locals/params/calls/fields,
@@ -1727,6 +1730,76 @@ main :: fn() -> i64 {
     }
 
     #[test]
+    fn non_exhaustive_match_offers_missing_arms_and_wildcard() {
+        let src = "Color :: enum { red, green, blue }\n\nname :: fn(c: Color) -> i32 {\n    return match c {\n        .red => 1\n    }\n}\n";
+        let a = analyze(src);
+        let pos = a.line_index.position(src, src.find("match c").unwrap());
+        let acts = a.code_actions(lsp_types::Range::new(pos, pos));
+        let edits = |title: &str| -> Vec<lsp_types::TextEdit> {
+            acts.iter()
+                .find_map(|x| match x {
+                    lsp_types::CodeActionOrCommand::CodeAction(c) if c.title.starts_with(title) => {
+                        c.edit.as_ref().unwrap().changes.as_ref().unwrap().values().next().cloned()
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing action {title}; diags={:?}", a.diagnostics.iter().map(|d| d.message.clone()).collect::<Vec<_>>()))
+        };
+        let e = edits("Add missing match arms");
+        // Comma after the previous last arm, then one arm per missing variant, indented like `.red`.
+        assert_eq!(e[0].new_text, ",");
+        assert!(e[1].new_text.contains("        .green => panic(") && e[1].new_text.contains("        .blue => panic("), "{e:?}");
+        assert_eq!(e[1].range.start.line, 5);
+        assert!(edits("Add wildcard arm")[1].new_text.contains("_ => panic("));
+    }
+
+    #[test]
+    fn unused_variables_warn_conservatively_and_offer_an_underscore_fix() {
+        let src = "main :: fn() -> i32 {\n    unused := 1i32\n    _kept := 2i32\n    used := 3i32\n    return used\n}\n";
+        let a = analyze(src);
+        let warns: Vec<_> = a.diagnostics.iter().filter(|d| d.message.starts_with("unused variable")).collect();
+        assert_eq!(warns.len(), 1, "{:?}", a.diagnostics);
+        assert!(warns[0].message.contains("`unused`"));
+        assert_eq!(warns[0].severity, Some(lsp_types::DiagnosticSeverity::WARNING));
+        let acts = a.code_actions(warns[0].range);
+        assert!(acts.iter().any(|x| matches!(x, lsp_types::CodeActionOrCommand::CodeAction(c) if c.title.contains("underscore"))));
+        // A name used only inside a string interpolation counts as used.
+        let src = "main :: fn() -> i32 {\n    n := 1i32\n    s := \"v={n}\"\n    return 0i32\n}\n";
+        let a = analyze(src);
+        assert!(!a.diagnostics.iter().any(|d| d.message.contains("`n`")), "{:?}", a.diagnostics);
+    }
+
+    /// Typing leaves the file broken at every keystroke: no feature may panic on any prefix of a real program.
+    #[test]
+    fn features_survive_every_prefix_of_a_program() {
+        let full = include_str!("../tests/fixtures/prefix_program.dk");
+        let mut panics = Vec::new();
+        for end in (1..=full.len()).step_by(7).chain([full.len()]) {
+            if !full.is_char_boundary(end) {
+                continue;
+            }
+            let src = &full[..end];
+            let r = std::panic::catch_unwind(|| {
+                let a = analyze(src);
+                let pos = a.line_index.position(src, src.len());
+                let _ = a.hover(pos);
+                let _ = a.completion(pos);
+                let _ = a.signature_help(pos);
+                let _ = a.goto_definition(pos);
+                let _ = a.references(pos, true);
+                let _ = a.implementations(pos);
+                let _ = a.selection_range(pos);
+                let _ = a.code_actions(lsp_types::Range::new(pos, pos));
+                let _ = a.rename(pos, "renamed");
+            });
+            if r.is_err() {
+                panics.push(end);
+            }
+        }
+        assert!(panics.is_empty(), "panicked on prefixes ending at bytes {panics:?}");
+    }
+
+    #[test]
     fn analysis_is_send_so_it_can_run_off_the_main_loop() {
         fn assert_send<T: Send>() {}
         assert_send::<DkAnalysis>();
@@ -1788,7 +1861,7 @@ main :: fn() {
 }
 ";
         let a = analyze(src);
-        assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+        assert!(a.diagnostics.iter().all(|d| d.severity != Some(lsp_types::DiagnosticSeverity::ERROR)), "{:?}", a.diagnostics);
         let hover_md = |needle: &str, delta: usize| -> String {
             let off = src.find(needle).unwrap() + delta;
             let h = a.hover(a.line_index.position(src, off)).expect(needle);

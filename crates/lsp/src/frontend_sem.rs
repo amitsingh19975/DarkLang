@@ -71,7 +71,7 @@ impl DkAnalysis {
     }
 
     /// The span of the name a declaration node introduces.
-    fn decl_name_span(tokens: &Tokens, tree: &Tree, decl: NodeId) -> Option<Span> {
+    pub(crate) fn decl_name_span(tokens: &Tokens, tree: &Tree, decl: NodeId) -> Option<Span> {
         let idx = match tree.kind(decl) {
             K::Param | K::VariadicParam => 2,
             K::Var | K::Const | K::PatBind | K::Field | K::CtField | K::UsingField | K::Variant => 1,
@@ -200,7 +200,7 @@ impl DkAnalysis {
             .collect()
     }
 
-    fn type_name(&self, t: TypeId) -> Option<String> {
+    pub(crate) fn type_name(&self, t: TypeId) -> Option<String> {
         let session = &self.frontend.session;
         if matches!(session.types.get(t), Type::Error) {
             return None;
@@ -330,6 +330,26 @@ impl DkAnalysis {
                 {
                     return Some((l, sp));
                 }
+            }
+        }
+        // Match-arm patterns `.green => ..`: the scrutinee's type owns the variant.
+        for i in 0..tree.len() {
+            let n = NodeId::new(i as i32);
+            if tree.kind(n) != K::PatVariant {
+                continue;
+            }
+            let all = node_span(tokens, tree, n);
+            let Some(text) = self.text.get(all.start()..all.end()) else { continue };
+            let Some(rest) = text.strip_prefix('.') else { continue };
+            let len = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+            let sp = Span::new(all.start() + 1, all.start() + 1 + len);
+            if len > 0
+                && offset >= sp.start()
+                && offset <= sp.end()
+                && let Some(owner) = self.expected_entity_for_dot(all.start())
+                && let Some(l) = member_index(owner, &self.text[sp.start()..sp.end()])
+            {
+                return Some((l, sp));
             }
         }
         // Use: `recv.name` / `.name`.
@@ -785,7 +805,7 @@ impl DkAnalysis {
     }
 
     /// Type of the receiver expression ending right before `end` (an identifier or member chain).
-    fn receiver_type_before(&self, end: usize) -> Option<TypeId> {
+    pub(crate) fn receiver_type_before(&self, end: usize) -> Option<TypeId> {
         let (tree, tokens) = self.tree_tokens()?;
         let side = self.frontend.session.sides.get(&self.file)?;
         let session = &self.frontend.session;
@@ -883,7 +903,7 @@ impl DkAnalysis {
     }
 
     /// `(name, entity)` of every extension member whose extension targets `ty`.
-    fn extension_members_for(&self, ty: TypeId) -> Vec<(String, EntityId)> {
+    pub(crate) fn extension_members_for(&self, ty: TypeId) -> Vec<(String, EntityId)> {
         let session = &self.frontend.session;
         let mut out = Vec::new();
         let ty_ent = match session.types.get(ty) {
@@ -1103,18 +1123,27 @@ impl DkAnalysis {
     }
 
     /// Whether the function's first parameter is `self` (an instance method, callable as `x.f()`).
-    fn takes_self(&self, eid: EntityId) -> bool {
+    pub(crate) fn takes_self(&self, eid: EntityId) -> bool {
         let session = &self.frontend.session;
         match session.entities.header(eid) {
             Some(Header::Function(h)) => h
                 .params
                 .first()
                 .is_some_and(|p| p.name == session.common.self_),
-            _ => true,
+            // Header not computed yet (nothing called it): read the first parameter from the syntax.
+            _ => {
+                let ent = *session.entities.get(eid);
+                let sf = session.sources.get(ent.file);
+                let (Some(tree), Some(tokens)) = (sf.tree.get(), sf.lexed.get()) else { return true };
+                param_node_of_fn(tree, ent.node, 0)
+                    .and_then(|p| Self::decl_name_span(tokens, tree, p))
+                    .and_then(|sp| tokens.source.as_str().get(sp.start()..sp.end()))
+                    .is_some_and(|name| name == "self")
+            }
         }
     }
 
-    fn function_item(&self, label: String, eid: EntityId, kind: CompletionItemKind) -> CompletionItem {
+    pub(crate) fn function_item(&self, label: String, eid: EntityId, kind: CompletionItemKind) -> CompletionItem {
         CompletionItem {
             label,
             kind: Some(kind),
@@ -1145,6 +1174,16 @@ impl DkAnalysis {
             && let Some(p) = &self.patched
         {
             return p.completion_with_options(pos, snippets);
+        }
+
+        // Nothing to complete inside comments and string text (interpolations `{x.|}` still complete).
+        if self.in_comment_or_string(offset) {
+            return Vec::new();
+        }
+
+        // `use std.core.|`: module paths.
+        if let Some(items) = self.use_path_items(offset) {
+            return items;
         }
 
         // Inside a foreign import `@c(...)`: header names / option keys.
@@ -1193,9 +1232,15 @@ impl DkAnalysis {
                 && before.as_bytes()[recv_end - 1] != b','
                 && before.as_bytes()[recv_end - 1] != b'='
                 && dot == recv_end;
+            // `Color.|` / `P.|`: variants and associated functions, never instance members.
+            if has_receiver && let Some(e) = self.type_named_by_receiver(recv_end) {
+                let mut items = self.type_member_items(e);
+                dedup_items(&mut items);
+                return items;
+            }
             if has_receiver {
                 let mut found = false;
-                if let Some(ty) = self.receiver_type_before(recv_end) {
+                if let Some(ty) = self.receiver_type_before(recv_end).or_else(|| self.expr_type_ending_at(recv_end)) {
                     found = true;
                     let session = &self.frontend.session;
                     let mut tys = vec![ty];
@@ -1298,6 +1343,10 @@ impl DkAnalysis {
                     return items;
                 }
             }
+            // `a: Color = .|`, `paint(.|)`, `return .|`, `match c { .| }`: members of the expected type.
+            if !has_receiver && let Some(items) = self.implicit_member_items(dot) {
+                return items;
+            }
             // Implicit member / tag literal (`.wrap`, `.some(...)`).
             for t in ["wrap", "clamp", "try", "some", "none", "ok", "err", "explicit", "static"] {
                 items.push(CompletionItem {
@@ -1306,6 +1355,11 @@ impl DkAnalysis {
                     ..Default::default()
                 });
             }
+            return items;
+        }
+
+        // `P.{ | }` / `.{ x = 1, | }`: the literal's remaining field names.
+        if let Some(items) = self.struct_literal_field_items(prefix_start) {
             return items;
         }
 
@@ -2013,6 +2067,8 @@ impl DkAnalysis {
         let overlaps = |a: Range, b: Range| !(a.end < b.start || b.end < a.start);
         let mut actions = self.expansion_code_actions(range);
         actions.extend(self.name_fix_actions(range));
+        actions.extend(self.match_arm_actions(range));
+        actions.extend(self.unused_fix_actions(range));
         actions.extend(self.quick_fixes
             .iter()
             .filter(|qf| qf.edits.iter().any(|e| overlaps(e.range, range)) || overlaps(qf.diagnostic_range, range))

@@ -1,0 +1,480 @@
+//! Completion that needs the type a position expects or an expression's type:
+//!
+//! - `a: Color = .|`, `paint(.|)`, `return .|`, `c == .|`, `Q.{ c = .| }`, `match c { .| }` list the variants
+//!   (and static functions) of the *expected* type. The checker cannot say what a half-typed `.` expects, so the
+//!   expectation is derived from declarations: annotation, parameter, return type, field, scrutinee.
+//! - `p.len2().|` / `a.b.|` complete on the type of a call or field chain.
+//! - `use std.core.|` completes module paths.
+
+use dark_lang_frontend::doc::ResolvedLink;
+use dark_lang_frontend::ids::{EntityId, TypeId};
+use dark_lang_frontend::types::header::Header;
+use dark_lang_frontend::types::ty::Type;
+use dark_lang_frontend::units::entity::EntityKind;
+use lsp_types::{CompletionItem, CompletionItemKind};
+
+use crate::frontend_doc::DkAnalysis;
+
+fn is_id(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// The identifier that ends `s` (empty when `s` does not end in one).
+fn trailing_ident(s: &str) -> &str {
+    let start = s.bytes().rposition(|b| !is_id(b)).map_or(0, |i| i + 1);
+    &s[start..]
+}
+
+/// The `a.b.c` chain that ends `s` (identifiers joined by dots, no spaces).
+fn trailing_path(s: &str) -> &str {
+    let start = s.bytes().rposition(|b| !(is_id(b) || b == b'.')).map_or(0, |i| i + 1);
+    s[start..].trim_start_matches('.')
+}
+
+/// Index of the innermost bracket that is still open at the end of `text` (skipping strings and comments).
+fn innermost_opener(text: &str) -> Option<(usize, u8)> {
+    let bytes = text.as_bytes();
+    let mut stack: Vec<(usize, u8)> = Vec::new();
+    let (mut i, mut in_str) = (0usize, false);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if in_str => i += 1,
+            b'"' => in_str = !in_str,
+            b'/' if !in_str && bytes.get(i + 1) == Some(&b'/') => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'(' | b'[' | b'{' if !in_str => stack.push((i, bytes[i])),
+            b')' | b']' | b'}' if !in_str => {
+                stack.pop();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    stack.pop()
+}
+
+/// Index of the `(` matching the `)` that ends `t`.
+fn matching_open_paren(t: &str) -> Option<usize> {
+    let bytes = t.as_bytes();
+    let mut depth = 0i32;
+    for i in (0..bytes.len()).rev() {
+        match bytes[i] {
+            b')' => depth += 1,
+            b'(' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+impl DkAnalysis {
+    /// The nominal entity a type denotes (`Option(i64)` -> `Option`; refinements look through to their base).
+    fn nominal_entity(&self, ty: TypeId) -> Option<EntityId> {
+        let session = &self.frontend.session;
+        match session.types.get(ty) {
+            Type::Nominal { entity, .. } => Some(*entity),
+            Type::Within { base, .. } => self.nominal_entity(*base),
+            _ => None,
+        }
+    }
+
+    /// The entity a written path denotes: the doc-link resolution, then (for a single name) anything the file can
+    /// see through its prelude. Import aliases are followed to the item they name.
+    pub(crate) fn resolve_path_entity(&self, path: &str, owner: Option<EntityId>) -> Option<EntityId> {
+        let session = &self.frontend.session;
+        match session.resolve_doc_link(self.file, owner, path) {
+            ResolvedLink::Entity(e) => return Some(e),
+            ResolvedLink::OverloadSet(v) if !v.is_empty() => return Some(v[0]),
+            _ => {}
+        }
+        if path.is_empty() || path.contains('.') {
+            return None;
+        }
+        let id = session.stores.identifiers().intern(path);
+        let mut e = *self.lookup_visible_entities(id).first()?;
+        // Follow `use .vec.{ Vec }` style aliases to the declaration.
+        for _ in 0..4 {
+            let ent = *session.entities.get(e);
+            let dark_lang_frontend::units::entity::EntityKind::Import(
+                dark_lang_frontend::units::entity::Import::Item { from, item },
+            ) = ent.kind
+            else {
+                break;
+            };
+            let next = *session.sources.get(from).scope.get()?.get(item).first()?;
+            if next == e {
+                break;
+            }
+            e = next;
+        }
+        Some(e)
+    }
+
+    /// Entity a type written as text names (`Color`, `Option(i64)`, `std.dict.Dict(..)`).
+    fn entity_of_type_text(&self, text: &str, at: usize) -> Option<EntityId> {
+        let head = text.trim().trim_start_matches(['*', '&']);
+        let end = head.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).unwrap_or(head.len());
+        let head = &head[..end];
+        if head.is_empty() {
+            return None;
+        }
+        let owner = self.enclosing_entity_at_offset(at.saturating_sub(1));
+        self.resolve_path_entity(head, owner)
+    }
+
+    /// Type of the expression that ends at byte `end`: a local / parameter, a field chain, or a call.
+    pub(crate) fn expr_type_ending_at(&self, end: usize) -> Option<TypeId> {
+        let session = &self.frontend.session;
+        let t = self.text.get(..end)?.trim_end();
+        let e = t.len();
+        if t.ends_with(')') {
+            let open = matching_open_paren(t)?;
+            let callee = t[..open].trim_end();
+            let name = trailing_ident(callee);
+            if name.is_empty() {
+                return None;
+            }
+            let before = &callee[..callee.len() - name.len()];
+            if let Some(recv) = before.strip_suffix('.') {
+                // `Type.assoc()`: the function is looked up on the named type itself.
+                let recv_ty = match self.type_named_by_receiver(recv.len()) {
+                    Some(te) => session.entities.nominal_type(te, &session.types),
+                    // `value.method()`: on the receiver's type.
+                    None => self.expr_type_ending_at(recv.len())?,
+                };
+                let f = self.method_named(recv_ty, name)?;
+                return self.fn_result(f);
+            }
+            let owner = self.enclosing_entity_at_offset(e.saturating_sub(1));
+            self.resolve_path_entity(trailing_path(callee), owner).and_then(|f| self.fn_result(f))
+        } else {
+            let name = trailing_ident(t);
+            if name.is_empty() {
+                return None;
+            }
+            let before = &t[..e - name.len()];
+            if let Some(recv) = before.strip_suffix('.') {
+                let recv_ty = self.expr_type_ending_at(recv.len())?;
+                return self.field_type(recv_ty, name);
+            }
+            self.receiver_type_before(e)
+        }
+    }
+
+    fn method_named(&self, ty: TypeId, name: &str) -> Option<EntityId> {
+        let session = &self.frontend.session;
+        let mut tys = vec![ty];
+        if let Type::Ptr { pointee } = session.types.get(ty) {
+            tys.push(*pointee);
+        }
+        tys.into_iter()
+            .flat_map(|t| self.extension_members_for(t))
+            .find(|(n, _)| n == name)
+            .map(|(_, e)| e)
+    }
+
+    fn fn_result(&self, f: EntityId) -> Option<TypeId> {
+        match self.frontend.session.entities.header(f) {
+            Some(Header::Function(h)) => h.result.filter(|t| !matches!(self.frontend.session.types.get(*t), Type::Error)),
+            _ => None,
+        }
+    }
+
+    fn field_type(&self, ty: TypeId, name: &str) -> Option<TypeId> {
+        let session = &self.frontend.session;
+        let mut tys = vec![ty];
+        if let Type::Ptr { pointee } = session.types.get(ty) {
+            tys.push(*pointee);
+        }
+        for t in tys {
+            if let Type::Nominal { entity, .. } = session.types.get(t)
+                && let Some(Header::Record(h)) = session.entities.header(*entity)
+                && let Some(f) = h.fields.iter().find(|f| session.stores.identifiers().get(f.name) == name)
+            {
+                return Some(f.ty);
+            }
+        }
+        None
+    }
+
+    /// The type a `.name` written with its dot at byte `dot` is expected to have, as a nominal entity.
+    pub(crate) fn expected_entity_for_dot(&self, dot: usize) -> Option<EntityId> {
+        let session = &self.frontend.session;
+        let before = self.text.get(..dot)?;
+        let t = before.trim_end();
+        let owner = self.enclosing_entity_at_offset(dot.saturating_sub(1));
+        let of_ty = |ty: Option<TypeId>| ty.and_then(|t| self.nominal_entity(t));
+
+        // `return .|`
+        if t.ends_with("return") && !t[..t.len() - 6].bytes().last().is_some_and(is_id) {
+            let f = owner?;
+            return of_ty(self.fn_result(f));
+        }
+        match t.bytes().last()? {
+            b'=' => {
+                if t.ends_with("==") || t.ends_with("!=") {
+                    // `lhs == .|`
+                    return of_ty(self.expr_type_ending_at(t.len() - 2));
+                }
+                if t.ends_with("<=") || t.ends_with(">=") {
+                    return None;
+                }
+                let lhs = t[..t.len() - 1].trim_end();
+                let line_start = lhs.rfind('\n').map_or(0, |i| i + 1);
+                let line = &lhs[line_start..];
+                // Inside `Type.{ field = .| }`: the field's declared type.
+                if let Some((o, b'{')) = innermost_opener(lhs) {
+                    let head = self.text[..o].trim_end();
+                    if let Some(ty_text) = head.strip_suffix('.') {
+                        let ty_ent = self.entity_of_type_text(trailing_path(ty_text), o)?;
+                        let field = trailing_ident(lhs);
+                        return of_ty(self.field_type(session.entities.nominal_type(ty_ent, &session.types), field));
+                    }
+                }
+                // `name: Type = .|`
+                if let Some(colon) = line.rfind(':')
+                    && trailing_ident(line[..colon].trim_end()) != ""
+                    && !line[colon..].starts_with("::")
+                {
+                    return self.entity_of_type_text(&line[colon + 1..], lhs.len());
+                }
+                // `target = .|` assigns to something typed.
+                of_ty(self.expr_type_ending_at(lhs.len()))
+            }
+            b'(' | b',' | b'{' | b'}' => {
+                let (o, bracket) = innermost_opener(before)?;
+                match bracket {
+                    b'(' => self.call_argument_entity(o, before),
+                    b'{' => {
+                        // `match scrutinee { .| }`
+                        let head = self.text[..o].trim_end();
+                        let pos = head.rfind("match")?;
+                        if head[pos + 5..].contains(['\n', '{', ';']) || head[..pos].bytes().last().is_some_and(is_id) {
+                            return None;
+                        }
+                        of_ty(self.expr_type_ending_at(head.len()))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Entity of the parameter type at the argument position of the call whose `(` is at `open`.
+    fn call_argument_entity(&self, open: usize, before: &str) -> Option<EntityId> {
+        let session = &self.frontend.session;
+        let args = &before[open + 1..];
+        // Commas at depth 0 in the arguments written so far give the argument index.
+        let (mut depth, mut idx, mut in_str) = (0i32, 0usize, false);
+        for b in args.bytes() {
+            match b {
+                b'"' => in_str = !in_str,
+                b'(' | b'[' | b'{' if !in_str => depth += 1,
+                b')' | b']' | b'}' if !in_str => depth -= 1,
+                b',' if !in_str && depth == 0 => idx += 1,
+                _ => {}
+            }
+        }
+        let callee = self.text[..open].trim_end();
+        let name = trailing_ident(callee);
+        if name.is_empty() {
+            return None;
+        }
+        let owner = self.enclosing_entity_at_offset(open.saturating_sub(1));
+        let path_before = &callee[..callee.len() - name.len()];
+        let (f, shift) = if let Some(recv) = path_before.strip_suffix('.') {
+            let recv_path = trailing_path(recv);
+            let is_type = matches!(
+                session.resolve_doc_link(self.file, owner, recv_path),
+                ResolvedLink::Entity(e) if matches!(
+                    session.entities.get(e).kind,
+                    EntityKind::Struct | EntityKind::Enum | EntityKind::Union | EntityKind::Trait
+                )
+            );
+            if is_type {
+                match session.resolve_doc_link(self.file, owner, trailing_path(callee)) {
+                    ResolvedLink::Entity(f) => (f, 0),
+                    _ => return None,
+                }
+            } else {
+                let recv_ty = self.expr_type_ending_at(recv.len())?;
+                (self.method_named(recv_ty, name)?, 1)
+            }
+        } else {
+            match session.resolve_doc_link(self.file, owner, name) {
+                ResolvedLink::Entity(f) => (f, 0),
+                ResolvedLink::OverloadSet(v) => (*v.first()?, 0),
+                _ => return None,
+            }
+        };
+        let Some(Header::Function(h)) = session.entities.header(f) else { return None };
+        let has_self = h.params.first().is_some_and(|p| p.name == session.common.self_);
+        let param = h.params.get(idx + if has_self { shift } else { 0 })?;
+        self.nominal_entity(param.ty)
+    }
+
+    /// Variants and static functions of the type an implicit `.name` (dot at `dot`) is expected to have.
+    pub(crate) fn implicit_member_items(&self, dot: usize) -> Option<Vec<CompletionItem>> {
+        let e = self.expected_entity_for_dot(dot)?;
+        let items = self.type_member_items(e);
+        (!items.is_empty()).then_some(items)
+    }
+
+    /// The type entity a written path (`Color`, `std.dict.Dict`) names, unless a local or parameter shadows it.
+    pub(crate) fn type_named_by_receiver(&self, recv_end: usize) -> Option<EntityId> {
+        let mut t = self.text.get(..recv_end)?.trim_end();
+        // `Vec(i64).|`: a generic type applied to arguments names the same type.
+        if t.ends_with(')') {
+            t = t[..matching_open_paren(t)?].trim_end();
+        }
+        let path = trailing_path(t);
+        if path.is_empty() || self.resolve_local_or_param_at(recv_end.saturating_sub(1)).is_some() {
+            return None;
+        }
+        let owner = self.enclosing_entity_at_offset(recv_end.saturating_sub(1));
+        self.resolve_path_entity(path, owner).filter(|e| {
+            matches!(self.frontend.session.entities.get(*e).kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union)
+        })
+    }
+
+    /// Variants (enums) and associated functions that take no `self` of the type `e`: what `Type.|` offers.
+    pub(crate) fn type_member_items(&self, e: EntityId) -> Vec<CompletionItem> {
+        let session = &self.frontend.session;
+        let mut items = Vec::new();
+        if let Some(Header::Enum(h)) = session.entities.header(e) {
+            for v in &h.variants {
+                items.push(CompletionItem {
+                    label: session.stores.identifiers().get(v.name).to_owned(),
+                    kind: Some(CompletionItemKind::ENUM_MEMBER),
+                    detail: session.entities.get(e).name.map(|n| format!("variant of {}", session.stores.identifiers().get(n))),
+                    ..Default::default()
+                });
+            }
+        }
+        let nt = session.entities.nominal_type(e, &session.types);
+        for (name, m) in self.extension_members_for(nt) {
+            if !self.takes_self(m) {
+                items.push(self.function_item(name, m, CompletionItemKind::FUNCTION));
+            }
+        }
+        items
+    }
+
+    /// Module-path completion inside `use ...` (before any `{`).
+    pub(crate) fn use_path_items(&self, offset: usize) -> Option<Vec<CompletionItem>> {
+        let before = self.text.get(..offset)?;
+        let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
+        let t = line.trim_start();
+        let path = t.strip_prefix("use ").or_else(|| line.split(":: use ").nth(1))?.trim_start();
+        if !path.bytes().all(|b| is_id(b) || b == b'.') {
+            return None;
+        }
+        let session = &self.frontend.session;
+        let sources = &session.sources;
+        let module_item = |label: &str, detail: &str| CompletionItem {
+            label: label.to_owned(),
+            kind: Some(CompletionItemKind::MODULE),
+            detail: Some(detail.to_owned()),
+            ..Default::default()
+        };
+        let Some(dot) = path.rfind('.') else {
+            // `use st|`: package names.
+            return Some(sources.package_names().iter().map(|p| module_item(p, "package")).collect());
+        };
+        let dir = &path[..dot];
+        let (pkg, prefix) = if let Some(rel) = dir.strip_prefix('.') {
+            (sources.get(self.file).package, rel.trim_start_matches('.').to_owned())
+        } else {
+            let (first, rest) = dir.split_once('.').unwrap_or((dir, ""));
+            (sources.package_named(first)?, rest.to_owned())
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for f in sources.files_of(pkg) {
+            let m = &sources.get(f).module;
+            let seg = if prefix.is_empty() {
+                m.split('.').next()
+            } else {
+                m.strip_prefix(&format!("{prefix}.")).and_then(|r| r.split('.').next())
+            };
+            if let Some(s) = seg.filter(|s| !s.is_empty()) {
+                seen.insert(s.to_owned());
+            }
+        }
+        (!seen.is_empty()).then(|| seen.iter().map(|s| module_item(s, "module")).collect())
+    }
+
+    /// Field names offered where a struct literal expects one: `P.{ | }`, `.{ x = 1, | }` with an expected type.
+    pub(crate) fn struct_literal_field_items(&self, prefix_start: usize) -> Option<Vec<CompletionItem>> {
+        let session = &self.frontend.session;
+        let before = self.text.get(..prefix_start)?;
+        let (open, bracket) = innermost_opener(before)?;
+        if bracket != b'{' {
+            return None;
+        }
+        let head = self.text[..open].trim_end();
+        let inside = &before[open + 1..];
+        // Name position: right after `{` or `,`, not while writing a value after `=`.
+        let last_item = inside.rsplit(',').next().unwrap_or(inside);
+        if last_item.contains('=') || last_item.contains('{') {
+            return None;
+        }
+        let ty_head = head.strip_suffix('.')?;
+        let entity = if trailing_path(ty_head).is_empty() {
+            self.expected_entity_for_dot(head.len() - 1)?
+        } else {
+            self.entity_of_type_text(trailing_path(ty_head), open)?
+        };
+        let Some(Header::Record(h)) = session.entities.header(entity) else { return None };
+        let used: Vec<&str> = inside
+            .split(',')
+            .filter_map(|part| part.split('=').next().map(str::trim))
+            .collect();
+        let items: Vec<CompletionItem> = h
+            .fields
+            .iter()
+            .map(|f| (session.stores.identifiers().get(f.name), f.ty))
+            .filter(|(name, _)| !used.contains(name))
+            .map(|(name, ty)| CompletionItem {
+                label: name.to_owned(),
+                kind: Some(CompletionItemKind::FIELD),
+                detail: self.type_name(ty),
+                insert_text: Some(format!("{name} = ")),
+                ..Default::default()
+            })
+            .collect();
+        (!items.is_empty()).then_some(items)
+    }
+
+    /// Whether `offset` is inside a `//` comment or a string literal (outside any `{..}` interpolation).
+    pub(crate) fn in_comment_or_string(&self, offset: usize) -> bool {
+        let before = &self.text[..offset.min(self.text.len())];
+        let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
+        let bytes = line.as_bytes();
+        let (mut in_str, mut interp, mut i) = (false, 0i32, 0usize);
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' if in_str => i += 1,
+                b'"' => {
+                    in_str = !in_str;
+                    interp = 0;
+                }
+                b'{' if in_str => interp += 1,
+                b'}' if in_str && interp > 0 => interp -= 1,
+                b'/' if !in_str && bytes.get(i + 1) == Some(&b'/') => return true,
+                _ => {}
+            }
+            i += 1;
+        }
+        in_str && interp == 0
+    }
+}

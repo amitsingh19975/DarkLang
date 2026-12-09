@@ -1446,7 +1446,12 @@ main :: fn() {
         }],
     });
     let diags2 = client.recv_diagnostics();
-    assert!(diags2.diagnostics.is_empty(), "expected 0 diagnostics after fix: {:?}", diags2.diagnostics);
+    let errors: Vec<_> = diags2
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity != Some(lsp_types::DiagnosticSeverity::WARNING))
+        .collect();
+    assert!(errors.is_empty(), "expected 0 errors after fix: {:?}", diags2.diagnostics);
 
     client.shutdown();
 }

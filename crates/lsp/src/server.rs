@@ -58,6 +58,8 @@ pub fn server_capabilities() -> ServerCapabilities {
         hover_provider: Some(HoverProviderCapability::Simple(true)),
         definition_provider: Some(OneOf::Left(true)),
         type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(true)),
+        implementation_provider: Some(lsp_types::ImplementationProviderCapability::Simple(true)),
+        selection_range_provider: Some(lsp_types::SelectionRangeProviderCapability::Simple(true)),
         references_provider: Some(OneOf::Left(true)),
         document_highlight_provider: Some(OneOf::Left(true)),
         document_symbol_provider: Some(OneOf::Left(true)),
@@ -791,6 +793,39 @@ impl Server {
                     None => item,
                 };
                 to_json(resolved)
+            }
+            lsp_types::request::SelectionRangeRequest::METHOD => {
+                let p: lsp_types::SelectionRangeParams = parse_params(req.params)?;
+                let res = if is_dk_uri(&p.text_document.uri) {
+                    self.dk_docs.get(&p.text_document.uri).map(|d| {
+                        p.positions
+                            .iter()
+                            .map(|pos| {
+                                d.analysis.selection_range(*pos).unwrap_or(lsp_types::SelectionRange {
+                                    range: lsp_types::Range::new(*pos, *pos),
+                                    parent: None,
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                } else {
+                    None
+                };
+                to_json(res)
+            }
+            lsp_types::request::GotoImplementation::METHOD => {
+                let p: lsp_types::request::GotoImplementationParams = parse_params(req.params)?;
+                let uri = &p.text_document_position_params.text_document.uri;
+                let pos = p.text_document_position_params.position;
+                let res = if is_dk_uri(uri) {
+                    self.dk_docs
+                        .get(uri)
+                        .and_then(|d| d.analysis.implementations(pos))
+                        .map(lsp_types::GotoDefinitionResponse::Array)
+                } else {
+                    None
+                };
+                to_json(res)
             }
             PrepareRenameRequest::METHOD => {
                 let p: lsp_types::TextDocumentPositionParams = parse_params(req.params)?;

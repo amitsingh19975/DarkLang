@@ -1,0 +1,43 @@
+/// A color.
+Color :: enum {
+    red,
+    green,
+    pink,
+}
+
+/// A point.
+P :: struct {
+    /// horizontal
+    x: i64,
+    y: i64,
+}
+
+extend P {
+    /// Squared length.
+    len2 :: fn(self) -> i64 = self.x * self.x + self.y * self.y
+    origin :: fn() -> P = .{ x = 0, y = 0 }
+    moved :: fn(self) -> P = self
+}
+
+/// Paints it.
+paint :: fn(c: Color) -> i64 = 1
+
+two :: fn(n: i64, c: Color) -> i64 = n
+
+name :: fn(c: Color) -> i64 {
+    return match c {
+        .red => 1,
+        .green => 2,
+        .pink => 3,
+    }
+}
+
+main :: fn() -> i64 {
+    p := P.origin()
+    q := p.moved()
+    a: Color = .red
+    b := Color.green
+    n := paint(a) + two(1, b) + p.len2() + q.x
+    s := name(a)
+    return n + s
+}

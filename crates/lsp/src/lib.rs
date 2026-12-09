@@ -3,8 +3,11 @@
 pub mod analysis;
 pub mod diagnostics;
 pub mod document;
+pub mod frontend_assists;
+pub mod frontend_complete;
 pub mod frontend_doc;
 pub mod frontend_expand;
+pub mod frontend_impl;
 pub mod frontend_import;
 pub mod frontend_interop;
 pub mod frontend_rename;
