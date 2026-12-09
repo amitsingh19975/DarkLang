@@ -12,6 +12,7 @@ local state = {
   configured = false,
   opts = {},
   augroup = nil,
+  last_args = {},
 }
 
 --- Resolves the repository root containing `editors/nvim/lua/dark_lsp/init.lua`.
@@ -340,6 +341,16 @@ local function compiler_lib_dir()
   return nil
 end
 
+--- `--run fn --arg a --arg b`: the compiler takes each argument of the called function as its own `--arg`
+--- (integers and floats).
+local function run_args(fn, values)
+  local args = { "--run", fn }
+  for _, v in ipairs(values) do
+    vim.list_extend(args, { "--arg", v })
+  end
+  return args
+end
+
 --- Runs `args` (after the compiler driver and the file) in a terminal split at the bottom.
 local function run_dark(file, args)
   local cmd, cwd = dark_command()
@@ -360,9 +371,25 @@ end
 
 --- Code-lens commands run by the client (the server returns them in lenses but does not advertise them).
 local function register_lens_commands()
+  -- `▶ Run` on a `main` with parameters asks for their values (numbers, space separated) and remembers them.
   vim.lsp.commands["dark.run"] = function(command)
-    local uri, fn = command.arguments[1], command.arguments[2]
-    run_dark(vim.uri_to_fname(uri), { "--run", fn })
+    local uri, fn, params = command.arguments[1], command.arguments[2], command.arguments[3] or {}
+    local file = vim.uri_to_fname(uri)
+    if #params == 0 then
+      run_dark(file, { "--run", fn })
+      return
+    end
+    local key = file .. "::" .. fn
+    vim.ui.input({
+      prompt = ("%s(%s) arguments: "):format(fn, table.concat(params, ", ")),
+      default = state.last_args[key] or "",
+    }, function(input)
+      if input == nil then
+        return
+      end
+      state.last_args[key] = input
+      run_dark(file, run_args(fn, vim.split(input, "%s+", { trimempty = true })))
+    end)
   end
   vim.lsp.commands["dark.doctest"] = function(command)
     local uri, name = command.arguments[1], command.arguments[2]
@@ -389,10 +416,18 @@ end
 
 local function register_commands()
   register_lens_commands()
+  -- `:DarkRun`, `:DarkRun add 7 8`, `:DarkRun 40 2` (a leading number means `main`'s arguments).
   vim.api.nvim_create_user_command("DarkRun", function(cmd_opts)
-    local fn = cmd_opts.args ~= "" and cmd_opts.args or "main"
-    run_dark(vim.api.nvim_buf_get_name(0), { "--run", fn })
-  end, { nargs = "?", desc = "Run `main` (or the named function) of the current .dk file with the dark compiler" })
+    local words = cmd_opts.fargs
+    local fn = "main"
+    if words[1] and not words[1]:match("^%-?[%d.]") then
+      fn = table.remove(words, 1)
+    end
+    run_dark(vim.api.nvim_buf_get_name(0), run_args(fn, words))
+  end, {
+    nargs = "*",
+    desc = "Run `main` (or the named function) of the current .dk file; trailing numbers are passed as --arg",
+  })
   vim.api.nvim_create_user_command("DarkCodeLens", function()
     vim.lsp.codelens.run()
   end, { desc = "Run the code lens under the cursor (▶ Run, references, ...)" })

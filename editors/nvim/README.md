@@ -81,7 +81,7 @@ require("dark_lsp").setup({
 |---|---|
 | `:DarkLspInfo` | Prints resolved binary path, client ID, root directory, filetype, `lib_dir`, and `full_checks` status |
 | `:DarkLspRestart [debug\|release]` | Restarts `dark-lsp` on all open `.dk` / `.dil` buffers, optionally switching to the `debug` or `release` build |
-| `:DarkRun [function]` | Runs `main` (or the named function) of the current `.dk` file with the `dark` compiler in a terminal split |
+| `:DarkRun [function] [args...]` | Runs `main` (or the named function) of the current `.dk` file with the `dark` compiler in a terminal split; numbers after the name are passed as `--arg` (`:DarkRun add 7 8`, `:DarkRun 40 2`). `▶ Run` on a `main` with parameters asks for them |
 | `:DarkExpand` | Opens the generated code of the `Code` macro call under the cursor |
 | `:DarkCodeLens` | Runs the code lens under the cursor (`▶ Run`, `▶ Run examples`, reference / implementation counts) |
 | `:DarkLspBuild [debug\|release]` | Builds `dark-lsp` with Cargo and automatically restarts the LSP client |

@@ -73,11 +73,23 @@ impl DkAnalysis {
             let range = self.line_index.range(&self.text, span);
             let lens = |command: Option<Command>, data: Option<Value>| CodeLens { range, command, data };
             if name == "main" && matches!(kind, EntityKind::Function(_)) {
+                // `name: type` of each parameter: the client asks for matching `--arg` values.
+                let params: Vec<String> = match session.entities.header(eid) {
+                    Some(dark_lang_frontend::types::header::Header::Function(h)) => h
+                        .params
+                        .iter()
+                        .map(|p| {
+                            let n = session.stores.identifiers().get(p.name);
+                            self.type_name(p.ty).map_or_else(|| n.to_owned(), |t| format!("{n}: {t}"))
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
                 lenses.push(lens(
                     Some(Command {
                         title: "▶ Run".to_owned(),
                         command: CMD_RUN.to_owned(),
-                        arguments: Some(vec![json!(self.uri.as_str()), json!("main")]),
+                        arguments: Some(vec![json!(self.uri.as_str()), json!("main"), json!(params)]),
                     }),
                     None,
                 ));

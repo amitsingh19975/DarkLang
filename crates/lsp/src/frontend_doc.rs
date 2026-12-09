@@ -2011,6 +2011,14 @@ main :: fn() -> i64 {
         assert_eq!(titled(13), ["▶ Run", "lazy:references"]);
         let run = lenses.iter().find_map(|l| l.command.as_ref().filter(|c| c.command == "dark.run")).unwrap();
         assert_eq!(run.arguments.as_ref().unwrap()[1], "main");
+        // a `main` that takes parameters tells the client what to ask for
+        let with_params = analyze("main :: fn(x: i64, y: i64) -> i64 = x + y\n");
+        let run = with_params
+            .code_lenses()
+            .into_iter()
+            .find_map(|l| l.command.filter(|c| c.command == "dark.run"))
+            .unwrap();
+        assert_eq!(run.arguments.as_ref().unwrap()[2], serde_json::json!(["x: i64", "y: i64"]));
         // finishing a lazy lens gives it a count title and the command that shows them
         let lazy = lenses.iter().find(|l| l.command.is_none()).unwrap().clone();
         let (kind, pos) = DkAnalysis::lens_position(&lazy).unwrap();
