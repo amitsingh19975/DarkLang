@@ -180,16 +180,26 @@ impl<K> TokenizedBuffer<K> {
 }
 
 impl<K: TokenKind> TokenizedBuffer<K> {
+    /// The identifier of an identifier token. Total: asked of any other token (error recovery leaves a format string
+    /// or a stray symbol where a name should be) it is the empty identifier, which names nothing, never a payload that
+    /// means something else.
     pub fn get_identifier(&self, index: TokenIndex) -> IdentifierId {
-        debug_assert!(self.get_token_info(index).kind.is_identifier());
-        let idx = self.get_token_info(index).payload;
-        IdentifierId::new(idx)
+        let info = self.get_token_info(index);
+        if info.kind.is_identifier() {
+            IdentifierId::new(info.payload)
+        } else {
+            self.value_store.identifiers().intern("")
+        }
     }
 
+    /// The value of an integer literal token; `0` for any other token (see [`Self::get_identifier`]).
     pub fn get_int_literal(&self, index: TokenIndex) -> IntId {
-        debug_assert!(self.get_token_info(index).kind.is_integer_literal());
-        let idx = self.get_token_info(index).payload;
-        IntId::new(idx)
+        let info = self.get_token_info(index);
+        if info.kind.is_integer_literal() {
+            IntId::new(info.payload)
+        } else {
+            self.value_store.intern_int_i64(0)
+        }
     }
 
     pub fn get_real_literal(&self, index: TokenIndex) -> RealId {
@@ -198,16 +208,24 @@ impl<K: TokenKind> TokenizedBuffer<K> {
         RealId::new(idx)
     }
 
+    /// The text of a string literal token; the empty string for any other token (see [`Self::get_identifier`]).
     pub fn get_string_literal(&self, index: TokenIndex) -> StringLiteralId {
-        debug_assert!(self.get_token_info(index).kind.is_string_literal());
-        let idx = self.get_token_info(index).payload;
-        StringLiteralId::new(idx)
+        let info = self.get_token_info(index);
+        if info.kind.is_string_literal() {
+            StringLiteralId::new(info.payload)
+        } else {
+            self.value_store.string_literals().intern("")
+        }
     }
 
+    /// The character of a char literal token; `'\0'` for any other token (see [`Self::get_identifier`]).
     pub fn get_char_literal(&self, index: TokenIndex) -> char {
         let info = self.get_token_info(index);
-        debug_assert!(info.kind.is_char_literal());
-        char::from(info.char_literal())
+        if info.kind.is_char_literal() {
+            char::from(info.char_literal())
+        } else {
+            '\0'
+        }
     }
 
     pub fn get_type_literal_size(&self, index: TokenIndex) -> IntId {

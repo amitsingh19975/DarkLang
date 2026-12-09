@@ -386,6 +386,10 @@ impl<'a> Folder<'a> {
     /// Evaluates `arr[i]` on a compile-time `Array` or `Bytes` value.
     pub(crate) fn fold_index(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
+        // `a[` with its index never typed has the base alone
+        if tree.arity(n) < 2 {
+            return self.fail(env, n, Problem::NeedsVm);
+        }
         let base = self.fold(env, tree.child(n, 0))?;
         let idx = self.fold(env, tree.child(n, 1))?;
         self.generic_stop(&[base.clone(), idx.clone()])?;

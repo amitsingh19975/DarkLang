@@ -75,7 +75,20 @@ impl DkAnalysis {
         lib_dir: Option<&Path>,
         open_buffers: &FastMap<Uri, String>,
     ) -> Self {
-        Self::analyze_impl(uri, text, lib_dir, open_buffers, true)
+        // A bug in the front end on some half-typed program must not take the editor's server down: the buffer is
+        // then analysed as empty (no diagnostics, no answers) until the next edit changes the program.
+        let run = |text: &str| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Self::analyze_impl(uri.clone(), text, lib_dir, open_buffers, true)
+            }))
+        };
+        match run(text) {
+            Ok(a) => a,
+            Err(payload) => {
+                eprintln!("dark-lsp: the front end panicked analysing {}: {}", uri.as_str(), panic_message(&payload));
+                run("").unwrap_or_else(|p| std::panic::resume_unwind(p))
+            }
+        }
     }
 
     fn analyze_impl(
@@ -2345,3 +2358,12 @@ useTypes :: fn(t: in Tx, f: in File) {}
     }
 }
 
+
+/// The text of a caught panic.
+pub(crate) fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic".to_owned())
+}

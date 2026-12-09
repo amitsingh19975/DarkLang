@@ -618,7 +618,15 @@ impl Server {
                 }
                 Message::Notification(notif) if notif.method == "$/cancelRequest" => self.note_cancel(notif.params),
                 Message::Notification(notif) => {
-                    self.handle_notification(conn, notif)?;
+                    let method = notif.method.clone();
+                    let outcome =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle_notification(conn, notif)));
+                    match outcome {
+                        Ok(r) => r?,
+                        Err(payload) => {
+                            eprintln!("dark-lsp: `{method}` panicked: {}", crate::frontend_doc::panic_message(&payload));
+                        }
+                    }
                 }
                 Message::Response(_) => {
                     // Responses to server-initiated requests (e.g. `workspace/applyEdit`).
@@ -851,9 +859,17 @@ impl Server {
 
     fn handle_request(&mut self, conn: &Connection, req: Request) -> Response {
         let id = req.id.clone();
-        match self.dispatch_request(conn, req) {
-            Ok(result) => Response::new_ok(id, result),
-            Err((code, msg)) => Response::new_err(id, code as i32, msg),
+        let method = req.method.clone();
+        // a panic in one request answers that request with an error; the server and its documents live on
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.dispatch_request(conn, req)));
+        match outcome {
+            Ok(Ok(result)) => Response::new_ok(id, result),
+            Ok(Err((code, msg))) => Response::new_err(id, code as i32, msg),
+            Err(payload) => {
+                let msg = crate::frontend_doc::panic_message(&payload);
+                eprintln!("dark-lsp: `{method}` panicked: {msg}");
+                Response::new_err(id, ErrorCode::InternalError as i32, format!("internal error in `{method}`: {msg}"))
+            }
         }
     }
 
