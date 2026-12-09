@@ -31,7 +31,11 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     }));
 
     let (connection, io_threads) = Connection::stdio();
-    dark_lang_lsp::run_connection(&connection)?;
+    let result = dark_lang_lsp::run_connection(&connection);
+    // The writer thread only ends once every sender is gone: joining while `connection` is alive hangs
+    // forever and leaves the process behind after the editor quits.
+    drop(connection);
     io_threads.join()?;
+    result?;
     Ok(())
 }

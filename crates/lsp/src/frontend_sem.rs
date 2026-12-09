@@ -55,6 +55,10 @@ pub(crate) struct ResolvedName {
 }
 
 impl DkAnalysis {
+    pub(crate) fn tree_tokens_pub(&self) -> Option<(&Tree, &Tokens)> {
+        self.tree_tokens()
+    }
+
     fn tree_tokens(&self) -> Option<(&Tree, &Tokens)> {
         let src = self.frontend.session.sources.get(self.file);
         Some((src.tree.get()?, src.lexed.get()?))
@@ -555,6 +559,51 @@ impl DkAnalysis {
         Some(lsp_types::GotoDefinitionResponse::Scalar(loc))
     }
 
+    /// Every occurrence (declaration first) of entity `e` in this file: resolved names plus type-position
+    /// identifiers that resolve to it.
+    pub(crate) fn entity_occurrences(&self, e: EntityId) -> Vec<(Span, bool)> {
+        let mut out: Vec<(Span, bool)> = Vec::new();
+        let Some((tree, tokens)) = self.tree_tokens() else { return out };
+        let session = &self.frontend.session;
+        let names = self.name_resolutions();
+                let en = *session.entities.get(e);
+                if en.file == self.file {
+                    out.push((entity_name_span(tokens, tree, en.node), true));
+                }
+                for n in &names {
+                    if n.res == Resolution::Entity(e) && !out.iter().any(|(s, _)| *s == n.span) {
+                        out.push((n.span, false));
+                    }
+                }
+                // Type-position uses carry no resolution: match identifier tokens by resolved name.
+                if let Some(nm) = en.name {
+                    let text = session.stores.identifiers().get(nm);
+                    let target = dark_lang_frontend::doc::ResolvedLink::Entity(e);
+                    for i in 0..tokens.size() {
+                        let tok = TokenIndex::new(i as i32);
+                        if tokens.get_kind(tok) != Tok::Identifier
+                            || tokens.get_token_text(tok) != text
+                        {
+                            continue;
+                        }
+                        let s = tokens.get_token_offset(tok) as usize;
+                        let sp = Span::new(s, s + text.len());
+                        if out.iter().any(|(x, _)| *x == sp) {
+                            continue;
+                        }
+                        if i > 0 && tokens.get_kind(TokenIndex::new(i as i32 - 1)) == Tok::Dot {
+                            continue;
+                        }
+                        let owner = self.enclosing_entity_at_offset(s);
+                        if session.resolve_doc_link(self.file, owner, text) == target {
+                            out.push((sp, false));
+                        }
+                    }
+                }
+        out.sort_by_key(|(s, _)| s.start());
+        out
+    }
+
     /// Occurrence spans (declaration first) of the symbol under the cursor.
     fn symbol_occurrences(&self, offset: usize) -> Option<(Vec<(Span, bool)>, Option<EntityId>)> {
         let (tree, tokens) = self.tree_tokens()?;
@@ -609,40 +658,8 @@ impl DkAnalysis {
             }
             Resolution::Entity(e) => {
                 ent = Some(e);
-                let en = *session.entities.get(e);
-                if en.file == self.file {
-                    out.push((entity_name_span(tokens, tree, en.node), true));
-                }
-                for n in &names {
-                    if n.res == Resolution::Entity(e) && !out.iter().any(|(s, _)| *s == n.span) {
-                        out.push((n.span, false));
-                    }
-                }
-                // Type-position uses carry no resolution: match identifier tokens by resolved name.
-                if let Some(nm) = en.name {
-                    let text = session.stores.identifiers().get(nm);
-                    let target = dark_lang_frontend::doc::ResolvedLink::Entity(e);
-                    for i in 0..tokens.size() {
-                        let tok = TokenIndex::new(i as i32);
-                        if tokens.get_kind(tok) != Tok::Identifier
-                            || tokens.get_token_text(tok) != text
-                        {
-                            continue;
-                        }
-                        let s = tokens.get_token_offset(tok) as usize;
-                        let sp = Span::new(s, s + text.len());
-                        if out.iter().any(|(x, _)| *x == sp) {
-                            continue;
-                        }
-                        if i > 0 && tokens.get_kind(TokenIndex::new(i as i32 - 1)) == Tok::Dot {
-                            continue;
-                        }
-                        let owner = self.enclosing_entity_at_offset(s);
-                        if session.resolve_doc_link(self.file, owner, text) == target {
-                            out.push((sp, false));
-                        }
-                    }
-                }
+                out = self.entity_occurrences(e);
+                return Some((out, ent));
             }
             Resolution::None => return None,
         }
@@ -1444,6 +1461,7 @@ impl DkAnalysis {
         for &(label, kind, detail, doc) in BUILTIN_DK_COMPLETIONS {
             items.push(builtin_item(label, kind, detail, doc));
         }
+        items.extend(self.auto_import_items(&self.text[prefix_start..offset.min(self.text.len())]));
         dedup_items(&mut items);
         items
     }
@@ -1994,6 +2012,7 @@ impl DkAnalysis {
     pub fn code_actions(&self, range: Range) -> Vec<CodeActionOrCommand> {
         let overlaps = |a: Range, b: Range| !(a.end < b.start || b.end < a.start);
         let mut actions = self.expansion_code_actions(range);
+        actions.extend(self.name_fix_actions(range));
         actions.extend(self.quick_fixes
             .iter()
             .filter(|qf| qf.edits.iter().any(|e| overlaps(e.range, range)) || overlaps(qf.diagnostic_range, range))

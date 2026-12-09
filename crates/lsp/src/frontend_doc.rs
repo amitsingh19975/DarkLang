@@ -654,6 +654,16 @@ impl DkAnalysis {
             }
         }
 
+        // Top-level symbols: precise occurrences (not every identifier with the same text).
+        if let Some(key) = self.rename_key_at(pos) {
+            let edits = self.rename_edits_by_key(&key, new_name);
+            if !edits.is_empty() {
+                let mut changes = HashMap::new();
+                changes.insert(self.uri.clone(), edits);
+                return Some(WorkspaceEdit { changes: Some(changes), ..Default::default() });
+            }
+        }
+
         let (target_name, target_resolved) =
             if let Some((owner, link)) = self.link_at_offset(offset) {
                 let res = self
@@ -1360,7 +1370,7 @@ pub(crate) fn enclosing_call_info(text: &str, offset: usize) -> Option<(String, 
     None
 }
 
-fn find_ident_in_target(target: &str, ident: &str) -> Option<usize> {
+pub(crate) fn find_ident_in_target(target: &str, ident: &str) -> Option<usize> {
     let bytes = target.as_bytes();
     let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     let mut search = 0usize;
@@ -1669,6 +1679,51 @@ main :: fn() -> i64 {
         assert!(acts.iter().any(|x| matches!(x, lsp_types::CodeActionOrCommand::CodeAction(c) if c.title.contains("Show expansion"))));
         let other = a.line_index.position(src, src.find("return").unwrap());
         assert!(a.code_actions(lsp_types::Range::new(other, other)).is_empty());
+    }
+
+    #[test]
+    fn rename_of_a_symbol_skips_shadowing_params_and_doc_links_are_included() {
+        let dir = std::env::temp_dir().join(format!("dark_lsp_rename_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = "/// Doubles; see [`double`].\ndouble :: fn(x: i32) -> i32 = x * 2\n\ntriple :: fn(double: i32) -> i32 = double * 3\n";
+        let a = DkAnalysis::analyze(path_to_uri(&dir.join("a.dk")).unwrap(), src);
+        let pos = a.line_index.position(src, src.find("double ::").unwrap() + 1);
+        let key = a.rename_key_at(pos).expect("project symbol");
+        let edits = a.rename_edits_by_key(&key, "twice");
+        // The doc link and the declaration; the parameter named `double` is a different symbol.
+        assert_eq!(edits.len(), 2, "{edits:?}");
+        assert!(edits.iter().all(|e| e.range.start.line < 2));
+        // A parameter is not a project symbol.
+        let param = a.line_index.position(src, src.find("(double:").unwrap() + 1);
+        assert!(a.rename_key_at(param).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn misspelled_name_offers_did_you_mean_and_unimported_std_offers_import() {
+        let src = "//! Demo.\n\nuse std.core.option.{ Option }\n\nmain :: fn() -> i32 {\n    count := 2i32\n    return coutn\n}\n";
+        let a = analyze(src);
+        let off = src.find("coutn").unwrap();
+        let pos = a.line_index.position(src, off);
+        let acts = a.code_actions(lsp_types::Range::new(pos, pos));
+        let titles: Vec<String> = acts
+            .iter()
+            .filter_map(|x| match x { lsp_types::CodeActionOrCommand::CodeAction(c) => Some(c.title.clone()), _ => None })
+            .collect();
+        assert!(titles.iter().any(|t| t == "Change to `count`"), "{titles:?} diags={:?}", a.diagnostics.iter().map(|d| d.message.clone()).collect::<Vec<_>>());
+        // An unimported library function (`info`): offered as an import that extends the use block.
+        let src = "//! Demo.\n\nuse std.core.option.{ Option }\n\nmain :: fn() -> i32 {\n    x := info()\n    return 1i32\n}\n";
+        let a = analyze(src);
+        let pos = a.line_index.position(src, src.find("info()").unwrap());
+        let acts = a.code_actions(lsp_types::Range::new(pos, pos));
+        let import = acts.iter().find_map(|x| match x {
+            lsp_types::CodeActionOrCommand::CodeAction(c) if c.title.starts_with("Import `info`") => Some(c),
+            _ => None,
+        });
+        let c = import.unwrap_or_else(|| panic!("no import fix; diags={:?}", a.diagnostics.iter().map(|d| d.message.clone()).collect::<Vec<_>>()));
+        let edit = c.edit.as_ref().unwrap().changes.as_ref().unwrap().values().next().unwrap()[0].clone();
+        assert_eq!(edit.new_text, "use std.core.build.{ info }\n");
+        assert_eq!(edit.range.start.line, 3);
     }
 
     #[test]

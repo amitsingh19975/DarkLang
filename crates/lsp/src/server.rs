@@ -246,6 +246,49 @@ impl Server {
         ))
     }
 
+    /// Edits renaming `key` in every other project file (open buffer or disk text), each file analyzed on its
+    /// own because name resolution is per file. Library (`std`) files are never touched.
+    fn rename_in_other_files(
+        &self,
+        analysis: &DkAnalysis,
+        current: &Uri,
+        key: &crate::frontend_rename::RenameKey,
+        new_name: &str,
+    ) -> Vec<(Uri, Vec<TextEdit>)> {
+        let session = &analysis.frontend.session;
+        let mut out = Vec::new();
+        for (fid, other) in &analysis.file_uris {
+            let sf = session.sources.get(*fid);
+            if other == current || session.sources.package_name(sf.package) == "std" {
+                continue;
+            }
+            let Some(text) = self
+                .dk_docs
+                .get(other)
+                .map(|d| d.text.clone())
+                .or_else(|| uri_to_path(other).and_then(|p| std::fs::read_to_string(p).ok()))
+            else {
+                continue;
+            };
+            // Cheap pre-filter: a file that never mentions the name cannot use it.
+            if !text.contains(&key.name) {
+                continue;
+            }
+            let mut buffers: FastMap<Uri, String> = FastMap::default();
+            for (u, d) in &self.dk_docs {
+                if u != other {
+                    buffers.insert(u.clone(), d.text.clone());
+                }
+            }
+            let a = DkAnalysis::analyze_with_options(other.clone(), &text, self.dk_lib_dir.as_deref(), &buffers);
+            let edits = a.rename_edits_by_key(key, new_name);
+            if !edits.is_empty() {
+                out.push((other.clone(), edits));
+            }
+        }
+        out
+    }
+
     /// Placeholder analysis for a document whose foreign imports are still loading: built from the text
     /// with the imports neutralized (fast, no clang) but reporting the real text, so the editor can
     /// start working immediately.
@@ -768,10 +811,23 @@ impl Server {
                 let uri = &p.text_document_position.text_document.uri;
                 let pos = p.text_document_position.position;
                 if is_dk_uri(uri) {
-                    let edit = self
-                        .dk_docs
-                        .get(uri)
-                        .and_then(|d| d.analysis.rename(pos, &p.new_name));
+                    let uri = uri.clone();
+                    self.await_current_analysis(conn, &uri);
+                    let Some(analysis) = self.dk_docs.get(&uri).map(|d| d.analysis.clone()) else {
+                        return to_json(Option::<WorkspaceEdit>::None);
+                    };
+                    let mut edit = analysis.rename(pos, &p.new_name);
+                    // A project symbol is used in other files too: merge their edits.
+                    if let Some(key) = analysis.rename_key_at(pos) {
+                        let mut changes = edit.take().and_then(|e| e.changes).unwrap_or_default();
+                        for (other, edits) in self.rename_in_other_files(&analysis, &uri, &key, &p.new_name) {
+                            changes.insert(other, edits);
+                        }
+                        edit = (!changes.is_empty()).then(|| WorkspaceEdit {
+                            changes: Some(changes),
+                            ..Default::default()
+                        });
+                    }
                     return to_json(edit);
                 }
                 let Some(analysis) = self.docs.get_analysis(uri) else {
