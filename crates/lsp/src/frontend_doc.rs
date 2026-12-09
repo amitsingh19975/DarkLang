@@ -1991,6 +1991,35 @@ main :: fn() -> i64 {
     }
 
     #[test]
+    fn code_lenses_run_main_run_examples_and_count_references() {
+        let src = "/// Adds.\n///\n/// ```dark\n/// assert(add(1, 2) == 3)\n/// ```\nadd :: fn(a: i32, b: i32) -> i32 = a + b\n\nShape :: trait {\n    area :: fn(self) -> i32\n}\n\n_hidden :: fn() = ()\n\nmain :: fn() -> i32 {\n    return add(1, 2)\n}\n";
+        let a = analyze(src);
+        let lenses = a.code_lenses();
+        let titled = |line: u32| -> Vec<String> {
+            lenses
+                .iter()
+                .filter(|l| l.range.start.line == line)
+                .map(|l| l.command.as_ref().map_or_else(|| format!("lazy:{}", l.data.as_ref().unwrap()["kind"].as_str().unwrap()), |c| c.title.clone()))
+                .collect()
+        };
+        // `add` (line 6): examples to run, and a lazily counted reference lens.
+        assert_eq!(titled(5), ["▶ Run examples", "lazy:references"]);
+        // the trait gets references and implementations; `_hidden` gets nothing.
+        assert_eq!(titled(7), ["lazy:references", "lazy:implementations"]);
+        assert!(titled(11).is_empty());
+        // `main` can be run.
+        assert_eq!(titled(13), ["▶ Run", "lazy:references"]);
+        let run = lenses.iter().find_map(|l| l.command.as_ref().filter(|c| c.command == "dark.run")).unwrap();
+        assert_eq!(run.arguments.as_ref().unwrap()[1], "main");
+        // finishing a lazy lens gives it a count title and the command that shows them
+        let lazy = lenses.iter().find(|l| l.command.is_none()).unwrap().clone();
+        let (kind, pos) = DkAnalysis::lens_position(&lazy).unwrap();
+        let done = a.finish_lens(lazy, &kind, 2, pos);
+        assert_eq!(done.command.as_ref().unwrap().title, "2 references");
+        assert_eq!(done.command.as_ref().unwrap().command, "dark.showReferences");
+    }
+
+    #[test]
     fn analysis_is_send_so_it_can_run_off_the_main_loop() {
         fn assert_send<T: Send>() {}
         assert_send::<DkAnalysis>();

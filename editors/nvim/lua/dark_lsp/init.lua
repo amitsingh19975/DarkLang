@@ -238,6 +238,20 @@ local function attach_buffer(bufnr)
       if opts.inlay_hints ~= false and vim.lsp.inlay_hint then
         pcall(vim.lsp.inlay_hint.enable, true, { bufnr = buf })
       end
+      if opts.codelens ~= false and vim.lsp.codelens and vim.bo[buf].filetype == "dark" then
+        if vim.lsp.codelens.enable then
+          pcall(vim.lsp.codelens.enable, true, { bufnr = buf })
+        else
+          -- Neovim < 0.12: refresh lenses by hand.
+          vim.api.nvim_create_autocmd({ "BufEnter", "InsertLeave", "BufWritePost" }, {
+            buffer = buf,
+            callback = function()
+              pcall(vim.lsp.codelens.refresh, { bufnr = buf })
+            end,
+          })
+          pcall(vim.lsp.codelens.refresh, { bufnr = buf })
+        end
+      end
       if opts.autocompletion == true and vim.lsp.completion then
         pcall(vim.lsp.completion.enable, true, client.id, buf, { autotrigger = true })
         -- Neovim's built-in `vim.lsp.completion` only auto-triggers on server `triggerCharacters`
@@ -292,7 +306,96 @@ local function attach_buffer(bufnr)
   return client_id
 end
 
+--- The `dark` compiler driver: `opts.dark_bin`, `$DARK_BIN`, the repo's `target/{release,debug}/dark`, or
+--- `dark` on `$PATH`; as a last resort `cargo run` from the repo root.
+--- @return string[] cmd prefix, string|nil cwd
+local function dark_command()
+  local explicit = state.opts.dark_bin or vim.env.DARK_BIN
+  if explicit and explicit ~= "" then
+    return { vim.fn.expand(explicit) }, nil
+  end
+  local root = detect_repo_root()
+  for _, profile in ipairs({ "release", "debug" }) do
+    local bin = root .. "/target/" .. profile .. "/dark"
+    if vim.fn.executable(bin) == 1 then
+      return { bin }, nil
+    end
+  end
+  if vim.fn.executable("dark") == 1 then
+    return { "dark" }, nil
+  end
+  return { "cargo", "run", "-q", "-p", "dark-lang-cli", "--" }, root
+end
+
+--- The stdlib folder to hand the compiler (`core/` + `std/`): the configured one, else the repo's.
+local function compiler_lib_dir()
+  local dir = resolve_lib_dir()
+  if dir then
+    return dir
+  end
+  local repo = detect_repo_root() .. "/crates/frontend/src/stdlib"
+  if vim.fn.isdirectory(repo) == 1 then
+    return repo
+  end
+  return nil
+end
+
+--- Runs `args` (after the compiler driver and the file) in a terminal split at the bottom.
+local function run_dark(file, args)
+  local cmd, cwd = dark_command()
+  cmd = vim.list_extend(vim.deepcopy(cmd), { file })
+  local lib = compiler_lib_dir()
+  if lib then
+    vim.list_extend(cmd, { "--lib-dir", lib })
+  end
+  vim.list_extend(cmd, args)
+  vim.cmd("botright 14new")
+  if vim.fn.has("nvim-0.11") == 1 then
+    vim.fn.jobstart(cmd, { term = true, cwd = cwd })
+  else
+    vim.fn.termopen(cmd, { cwd = cwd })
+  end
+  vim.cmd("normal! G")
+end
+
+--- Code-lens commands run by the client (the server returns them in lenses but does not advertise them).
+local function register_lens_commands()
+  vim.lsp.commands["dark.run"] = function(command)
+    local uri, fn = command.arguments[1], command.arguments[2]
+    run_dark(vim.uri_to_fname(uri), { "--run", fn })
+  end
+  vim.lsp.commands["dark.doctest"] = function(command)
+    local uri, name = command.arguments[1], command.arguments[2]
+    run_dark(vim.uri_to_fname(uri), { "--doctest", "--doctest-filter", name })
+  end
+  local function at_position(command, action)
+    local uri, pos = command.arguments[1], command.arguments[2]
+    local buf = vim.uri_to_bufnr(uri)
+    vim.api.nvim_set_current_buf(buf)
+    vim.api.nvim_win_set_cursor(0, { pos.line + 1, pos.character })
+    action()
+  end
+  vim.lsp.commands["dark.showReferences"] = function(command)
+    at_position(command, function()
+      vim.lsp.buf.references()
+    end)
+  end
+  vim.lsp.commands["dark.showImplementations"] = function(command)
+    at_position(command, function()
+      vim.lsp.buf.implementation()
+    end)
+  end
+end
+
 local function register_commands()
+  register_lens_commands()
+  vim.api.nvim_create_user_command("DarkRun", function(cmd_opts)
+    local fn = cmd_opts.args ~= "" and cmd_opts.args or "main"
+    run_dark(vim.api.nvim_buf_get_name(0), { "--run", fn })
+  end, { nargs = "?", desc = "Run `main` (or the named function) of the current .dk file with the dark compiler" })
+  vim.api.nvim_create_user_command("DarkCodeLens", function()
+    vim.lsp.codelens.run()
+  end, { desc = "Run the code lens under the cursor (▶ Run, references, ...)" })
   vim.api.nvim_create_user_command("DarkLspInfo", function()
     local bufnr = vim.api.nvim_get_current_buf()
     local cmd, err = M.resolve_cmd(state.opts)
@@ -413,6 +516,8 @@ end
 --- - `lib_dir` (`string?`): Dark stdlib root containing `std/` (default: `$DARK_LIB_DIR`, else auto-detected).
 --- - `full_checks` (`boolean?`): Enable full `STANDARD` verification pipeline (default `false`).
 --- - `inlay_hints` (`boolean?`): Auto-enable LSP inlay hints on attach (default `true`).
+--- - `codelens` (`boolean?`): Show code lenses (`▶ Run`, reference counts) in `.dk` buffers (default `true`).
+--- - `dark_bin` (`string?`): The `dark` compiler driver used by `▶ Run` / `:DarkRun` (default: `$DARK_BIN`, repo build, `$PATH`, else `cargo run`).
 --- - `root_markers` (`string[]?`): Workspace root markers (default `{ "Cargo.toml", ".git" }`).
 --- - `capabilities` (`table?`): Custom LSP client capabilities (e.g. from `blink.cmp` / `cmp_nvim_lsp`).
 --- - `on_attach` (`fun(client, bufnr)?`): Callback invoked when `dark-lsp` attaches to a buffer.

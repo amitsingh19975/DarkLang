@@ -48,6 +48,8 @@ nvim -u editors/nvim/minimal_init.lua examples/dil/jump_table.dil               
     -- lib_dir = "/path/to/dark-lang/crates/frontend/src/stdlib", -- optional Dark stdlib root
     full_checks = false,
     inlay_hints = true,
+    -- codelens = true,   -- `▶ Run`, `▶ Run examples`, reference counts above declarations
+    -- dark_bin = "/path/to/dark", -- compiler driver for `▶ Run` (default: $DARK_BIN, repo build, $PATH)
   },
   config = function(_, opts)
     vim.g.dark_lsp_auto_setup = false
@@ -79,6 +81,9 @@ require("dark_lsp").setup({
 |---|---|
 | `:DarkLspInfo` | Prints resolved binary path, client ID, root directory, filetype, `lib_dir`, and `full_checks` status |
 | `:DarkLspRestart [debug\|release]` | Restarts `dark-lsp` on all open `.dk` / `.dil` buffers, optionally switching to the `debug` or `release` build |
+| `:DarkRun [function]` | Runs `main` (or the named function) of the current `.dk` file with the `dark` compiler in a terminal split |
+| `:DarkExpand` | Opens the generated code of the `Code` macro call under the cursor |
+| `:DarkCodeLens` | Runs the code lens under the cursor (`▶ Run`, `▶ Run examples`, reference / implementation counts) |
 | `:DarkLspBuild [debug\|release]` | Builds `dark-lsp` with Cargo and automatically restarts the LSP client |
 | `:DarkLspExplainOwnership` | Runs `dark.explainOwnership` on the current buffer and shows the report in a split |
 | `:DarkLspAuditOwnership` | Runs `dark.auditOwnership` on the current buffer and shows the report in a split |

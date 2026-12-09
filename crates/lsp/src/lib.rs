@@ -11,6 +11,7 @@ pub mod frontend_expand;
 pub mod frontend_impl;
 pub mod frontend_import;
 pub mod frontend_interop;
+pub mod frontend_lens;
 pub mod frontend_rename;
 pub mod frontend_sem;
 pub mod handlers;

@@ -59,6 +59,7 @@ pub fn server_capabilities() -> ServerCapabilities {
         definition_provider: Some(OneOf::Left(true)),
         type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(true)),
         implementation_provider: Some(lsp_types::ImplementationProviderCapability::Simple(true)),
+        code_lens_provider: Some(lsp_types::CodeLensOptions { resolve_provider: Some(true) }),
         selection_range_provider: Some(lsp_types::SelectionRangeProviderCapability::Simple(true)),
         references_provider: Some(OneOf::Left(true)),
         document_highlight_provider: Some(OneOf::Left(true)),
@@ -289,6 +290,29 @@ impl Server {
             }
         }
         out
+    }
+
+    /// Counts the references / implementations a lens stands for. References are counted across the project's
+    /// other files too (each analyzed only if it mentions the name), as rename does.
+    fn resolve_code_lens(&self, lens: lsp_types::CodeLens) -> Option<lsp_types::CodeLens> {
+        let (kind, pos) = DkAnalysis::lens_position(&lens)?;
+        let uri: Uri = lens.data.as_ref()?.get("uri")?.as_str()?.parse().ok()?;
+        let analysis = self.dk_docs.get(&uri)?.analysis.clone();
+        let count = if kind == "implementations" {
+            analysis.implementations(pos).map_or(0, |v| v.len())
+        } else if let Some(key) = analysis.rename_key_at(pos) {
+            // Every occurrence in this file and the others, minus the declaration itself.
+            let here = analysis.rename_edits_by_key(&key, "_").len();
+            let elsewhere: usize = self
+                .rename_in_other_files(&analysis, &uri, &key, "_")
+                .iter()
+                .map(|(_, e)| e.len())
+                .sum();
+            (here + elsewhere).saturating_sub(1)
+        } else {
+            analysis.references(pos, false).map_or(0, |v| v.len())
+        };
+        Some(analysis.finish_lens(lens, &kind, count, pos))
     }
 
     /// Placeholder analysis for a document whose foreign imports are still loading: built from the text
@@ -792,6 +816,21 @@ impl Server {
                     Some(d) => d.analysis.resolve_completion(item),
                     None => item,
                 };
+                to_json(resolved)
+            }
+            lsp_types::request::CodeLensRequest::METHOD => {
+                let p: lsp_types::CodeLensParams = parse_params(req.params)?;
+                let res = if is_dk_uri(&p.text_document.uri) {
+                    self.await_current_analysis(conn, &p.text_document.uri);
+                    self.dk_docs.get(&p.text_document.uri).map(|d| d.analysis.code_lenses())
+                } else {
+                    None
+                };
+                to_json(res)
+            }
+            lsp_types::request::CodeLensResolve::METHOD => {
+                let lens: lsp_types::CodeLens = parse_params(req.params)?;
+                let resolved = self.resolve_code_lens(lens.clone()).unwrap_or(lens);
                 to_json(resolved)
             }
             lsp_types::request::SelectionRangeRequest::METHOD => {
