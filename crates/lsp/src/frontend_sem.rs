@@ -200,6 +200,17 @@ impl DkAnalysis {
             .collect()
     }
 
+    /// How to show a local's type: the checker's name, except when it is unknown or still holds a generic body's
+    /// binders (`Holder($0)`, "decided per instance"), where what the initializer writes (`Self`) reads better.
+    pub(crate) fn local_type_label(&self, ty: Option<TypeId>, init: NodeId) -> Option<String> {
+        let open = ty.is_some_and(|t| self.frontend.session.types.is_open(t));
+        match ty {
+            Some(t) if !open => self.type_name(t).or_else(|| self.declared_type_text_of_init(init)),
+            Some(t) => self.declared_type_text_of_init(init).or_else(|| self.type_name(t)),
+            None => self.declared_type_text_of_init(init),
+        }
+    }
+
     pub(crate) fn type_name(&self, t: TypeId) -> Option<String> {
         let session = &self.frontend.session;
         // `Error` and `Deferred` ("known per instance") are the checker's, not something to show.
@@ -419,10 +430,10 @@ impl DkAnalysis {
         let name = self.text.get(r.span.start()..r.span.end())?.to_owned();
         match r.res {
             Resolution::Local(decl) => {
-                let mut ty = self.decl_type(decl).and_then(|t| self.type_name(t));
-                if ty.is_none() && tree.kind(decl) == K::Var {
-                    ty = tree.nodes(decl).nth(3).and_then(|init| self.declared_type_text_of_init(init));
-                }
+                let ty = match (tree.kind(decl) == K::Var).then(|| tree.nodes(decl).nth(3)).flatten() {
+                    Some(init) => self.local_type_label(self.decl_type(decl), init),
+                    None => self.decl_type(decl).and_then(|t| self.type_name(t)),
+                };
                 let kind = tree.kind(decl);
                 if matches!(kind, K::Param | K::VariadicParam) {
                     let text = node_text(tokens, tree, decl);
@@ -2070,11 +2081,7 @@ impl DkAnalysis {
                         .into_iter()
                         .filter(|k| side.contains(*k))
                         .find_map(|k| side.ty(k));
-                    let Some(name) = ty
-                        .and_then(|t| self.type_name(t))
-                        // Decided per instance (generic body): show the callee's written result type.
-                        .or_else(|| self.declared_type_text_of_init(kids[3]))
-                    else {
+                    let Some(name) = self.local_type_label(ty, kids[3]) else {
                         continue;
                     };
                     hints.push(InlayHint {

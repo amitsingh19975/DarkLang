@@ -15,6 +15,22 @@ use lsp_types::{CompletionItem, CompletionItemKind};
 
 use crate::frontend_doc::DkAnalysis;
 
+thread_local! {
+    /// Depth of nested initializer typing: `v := v.x`-style cycles in broken code must end.
+    static DEPTH: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs `f` unless initializer typing is already nested too deeply (aliases of aliases are short; cycles are not).
+fn guarded<R>(f: impl FnOnce() -> Option<R>) -> Option<R> {
+    if DEPTH.get() >= 8 {
+        return None;
+    }
+    DEPTH.set(DEPTH.get() + 1);
+    let r = f();
+    DEPTH.set(DEPTH.get() - 1);
+    r
+}
+
 fn is_id(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
@@ -527,9 +543,33 @@ impl DkAnalysis {
         }
     }
 
-    /// The result type as *written* by the function an initializer calls (`new :: fn() -> Self` gives `Self`):
-    /// what a generic body's `v := Self.new()` is, when the checker only knows "decided per instance".
+    /// How a local's initializer writes its type, when the checker only knows "decided per instance": a call's
+    /// declared result (`new :: fn() -> Self` gives `Self`), a struct literal's type head (`Self.{ .. }`), or the
+    /// same for another local the initializer names (`b := a`), looking through parentheses.
     pub(crate) fn declared_type_text_of_init(&self, init: dark_lang_frontend::syntax::NodeId) -> Option<String> {
+        use dark_lang_frontend::check::side::Resolution;
+        use dark_lang_frontend::syntax::NodeKind as K;
+        let (tree, tokens) = self.tree_tokens_pub()?;
+        match tree.kind(init) {
+            K::Call => self.callee_result_text(init),
+            K::Paren => tree.nodes(init).next().and_then(|c| self.declared_type_text_of_init(c)),
+            K::StructLit => {
+                let head = tree.nodes(init).next()?;
+                let sp = crate::frontend_doc::node_span(tokens, tree, head);
+                let text = self.text.get(sp.start()..sp.end())?.trim();
+                (!text.is_empty() && text != ".").then(|| text.to_owned())
+            }
+            K::Name => {
+                let side = self.frontend.session.sides.get(&self.file)?;
+                let Resolution::Local(d) = side.res(init) else { return None };
+                guarded(|| tree.nodes(d).nth(3).and_then(|i| self.declared_type_text_of_init(i)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The declared result type text of the function a call initializer invokes.
+    fn callee_result_text(&self, init: dark_lang_frontend::syntax::NodeId) -> Option<String> {
         let f = self.callee_entity_of_init(init)?;
         let (_, proto) = self.entity_prototype(f)?;
         let ret = proto.rsplit_once("->")?.1;
@@ -537,24 +577,53 @@ impl DkAnalysis {
         (!ret.is_empty()).then(|| ret.to_owned())
     }
 
-    /// The nominal type an initializer's call produces, read from the callee's written result type
-    /// (`-> Self` is the callee's extension target). For locals the checker leaves "decided per instance".
-    fn init_result_type(&self, init: dark_lang_frontend::syntax::NodeId) -> Option<TypeId> {
+    /// The nominal type an initializer produces, for locals the checker leaves "decided per instance": a call's
+    /// declared result (`-> Self` is the callee's extension target), a struct literal's named type, another local, a
+    /// field chain, or a parenthesized form of those.
+    fn init_type(&self, init: dark_lang_frontend::syntax::NodeId) -> Option<TypeId> {
+        use dark_lang_frontend::check::side::Resolution;
+        use dark_lang_frontend::syntax::NodeKind as K;
         let session = &self.frontend.session;
-        let f = self.callee_entity_of_init(init)?;
-        let ret = self.declared_type_text_of_init(init)?;
-        let entity = if ret == "Self" {
-            let ext = session.entities.get(f).owner?;
-            match session.entities.header(ext) {
-                Some(Header::Extension { target, .. }) => self.nominal_entity(*target)?,
-                _ => return None,
+        let (tree, tokens) = self.tree_tokens_pub()?;
+        let nominal = |e: EntityId| session.entities.nominal_type(e, &session.types);
+        match tree.kind(init) {
+            K::Call => {
+                let f = self.callee_entity_of_init(init)?;
+                let ret = self.callee_result_text(init)?;
+                let entity = if ret == "Self" {
+                    let ext = session.entities.get(f).owner?;
+                    match session.entities.header(ext) {
+                        Some(Header::Extension { target, .. }) => self.nominal_entity(*target)?,
+                        _ => return None,
+                    }
+                } else {
+                    self.entity_of_type_text(&ret, self.text.len())?
+                };
+                Some(nominal(entity))
             }
-        } else {
-            let at = session.entities.get(f).node;
-            let _ = at;
-            self.entity_of_type_text(&ret, self.text.len())?
-        };
-        Some(session.entities.nominal_type(entity, &session.types))
+            K::Paren => tree.nodes(init).next().and_then(|c| self.init_type(c)),
+            K::StructLit => {
+                let head = tree.nodes(init).next()?;
+                let sp = crate::frontend_doc::node_span(tokens, tree, head);
+                let text = self.text.get(sp.start()..sp.end())?.trim();
+                let entity = if text == "Self" {
+                    self.self_type_entity(sp.start())?
+                } else {
+                    self.entity_of_type_text(text, sp.start())?
+                };
+                Some(nominal(entity))
+            }
+            K::Name => {
+                let side = self.frontend.session.sides.get(&self.file)?;
+                match side.res(init) {
+                    Resolution::Local(d) => guarded(|| self.decl_type_for_members(d)),
+                    _ => None,
+                }
+            }
+            // `a.b.c`: through the receiver's fields.
+            K::Member => self.expr_type_ending_at(crate::frontend_doc::node_span(tokens, tree, init).end()),
+            _ => None,
+        }
     }
 
     /// A local's type for member lookup: the checker's, or (when it is "decided per instance") what its initializer's
@@ -571,7 +640,7 @@ impl DkAnalysis {
         if tree.kind(decl) != K::Var {
             return None;
         }
-        self.init_result_type(tree.nodes(decl).nth(3)?)
+        guarded(|| self.init_type(tree.nodes(decl).nth(3)?))
     }
 
     /// The nominal entity `Self` denotes at `offset`: the target of the enclosing `extend T { .. }`.

@@ -1880,6 +1880,41 @@ main :: fn() -> i64 {
     }
 
     #[test]
+    fn deferred_locals_keep_their_members_through_aliases_literals_and_fields() {
+        let src = "Holder :: struct($T: type) {\n    len: i32,\n}\n\nextend Holder($T) {\n    new :: fn() -> Self = .{ len = 0 }\n    bump :: fn(inout self) {\n        self.len += 1\n    }\n\n    make :: fn(n: i32) -> Self {\n        a := Self.new()\n        b := a\n        c := (b)\n        c.len = n\n        d := Self.{ len = 1 }\n        d.bump()\n        e := d\n        e.len = n\n        return c\n    }\n}\n";
+        let a = analyze(src);
+        assert!(!a.diagnostics.iter().any(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR)), "{:?}", a.diagnostics);
+        let def_line = |needle: &str, d: usize| -> u32 {
+            let off = src.find(needle).unwrap() + d;
+            match a.goto_definition(a.line_index.position(src, off)) {
+                Some(lsp_types::GotoDefinitionResponse::Scalar(l)) => l.range.start.line,
+                other => panic!("no definition for {needle}: {other:?}"),
+            }
+        };
+        // `c` is an alias of an alias of `Self.new()`; `d` a `Self.{ .. }` literal; `e` an alias of `d`.
+        assert_eq!(def_line("c.len = n", 2), 1);
+        assert_eq!(def_line("d.bump()", 2), 6);
+        assert_eq!(def_line("e.len = n", 2), 1);
+        // completion through an alias lists the members, and hints show the written type
+        let src2 = src.replace("c.len = n\n", "c.\n");
+        let b = analyze(&src2);
+        let off = src2.find("c.\n").unwrap() + 2;
+        let labels: Vec<String> = b.completion(b.line_index.position(&src2, off)).into_iter().map(|i| i.label).collect();
+        assert!(labels.iter().any(|l| l == "len") && labels.iter().any(|l| l == "bump"), "{labels:?}");
+        let all = lsp_types::Range::new(lsp_types::Position::new(0, 0), a.line_index.position(src, src.len()));
+        let hints: Vec<String> = a
+            .inlay_hints(all)
+            .into_iter()
+            .map(|h| match h.label { lsp_types::InlayHintLabel::String(s) => s, _ => String::new() })
+            .collect();
+        assert_eq!(hints.iter().filter(|h| *h == ": Self").count(), 5, "{hints:?}");
+        // an initializer that mentions its own name must not recurse forever
+        let weird = "Holder :: struct($T: type) { len: i32 }\nextend Holder($T) {\n    f :: fn() -> Self {\n        v := Self.new()\n        v := v.len\n        return v\n    }\n}\n";
+        let w = analyze(weird);
+        let _ = w.completion(w.line_index.position(weird, weird.find("v.len").unwrap() + 2));
+    }
+
+    #[test]
     fn analysis_is_send_so_it_can_run_off_the_main_loop() {
         fn assert_send<T: Send>() {}
         assert_send::<DkAnalysis>();
