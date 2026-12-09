@@ -377,6 +377,54 @@ fn errors_are_reported_and_kept_as_tokens() {
 }
 
 #[test]
+fn a_b_glued_to_a_char_literal_is_one_byte_literal_token() {
+    // `b'a'` is one char-literal token that starts at its `b`; its text keeps the prefix and its payload is the byte
+    let (t, report) = lexed(r"b'a' b'\x41' b'\xFF' b'\x00' b'\n' b'\'' b'\\' b' '");
+    assert!(report.is_empty(), "{report}");
+    let literals: Vec<(String, u32)> = (1..t.size() - 1)
+        .map(|i| (t.get_token_text(token(&t, i)).into_owned(), t.get_char_literal(token(&t, i)) as u32))
+        .collect();
+    assert_eq!(
+        literals,
+        [
+            ("b'a'".to_owned(), 97),
+            (r"b'\x41'".to_owned(), 0x41),
+            (r"b'\xFF'".to_owned(), 0xFF),
+            (r"b'\x00'".to_owned(), 0),
+            (r"b'\n'".to_owned(), 10),
+            (r"b'\''".to_owned(), 39),
+            (r"b'\\'".to_owned(), 92),
+            ("b' '".to_owned(), 32),
+        ]
+    );
+    for i in 1..t.size() - 1 {
+        assert_eq!(t.get_kind(token(&t, i)), Tok::CharLiteral);
+    }
+    // a name `b` that is not glued to the quote, and names that merely end in `b`, are unchanged
+    assert_eq!(ok("b 'a'"), ["Identifier:b", "CharLiteral:'a'"]);
+    assert_eq!(ok("ab'c'"), ["Identifier:ab", "CharLiteral:'c'"]);
+    // a byte holds one ASCII character or a `\xNN` escape
+    for (src, code) in [
+        ("b'é'", "E342"),
+        (r"b'\u{1F600}'", "E342"),
+        (r"b'\u{e9}'", "E342"),
+        ("b'ab'", "E035"),
+        ("b''", "E028"),
+    ] {
+        let (_, report) = lexed(src);
+        assert_eq!(codes(&report), [code], "for `{src}`:\n{report}");
+    }
+    // a Latin-1 character is offered as its escape
+    let (_, report) = lexed("b'é'");
+    assert!(report.contains("xE9"), "{report}");
+    // a char literal still rejects `\x`, which is a byte's escape only
+    let (_, report) = lexed(r"'\xE9'");
+    assert_eq!(codes(&report), ["E033"], "{report}");
+    let (_, report) = lexed("b'a");
+    assert!(codes(&report).contains(&"E030"), "{report}");
+}
+
+#[test]
 fn a_mismatched_bracket_is_balanced_by_a_recovery_token() {
     let (t, report) = lexed("f(a, [b)");
     assert_eq!(codes(&report), ["E038"]);

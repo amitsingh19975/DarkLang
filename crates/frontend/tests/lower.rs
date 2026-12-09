@@ -4807,6 +4807,60 @@ main :: fn() -> i64 {
     assert_eq!(vm.call(&main, &[]), Ok(Value::Int(0)));
 }
 
+/// The program of [`byte_literals_are_u8_and_a_char_becomes_a_byte_only_checked`]: `main` returns 0 when every check holds.
+const BYTE_PROGRAM: &str = "
+classify :: fn(c: u8) -> i64 {
+    return match c {
+        b'a' => 1,
+        b'b'..=b'y' => 2,
+        b'z' => 3,
+        b'\\xFF' => 4,
+        _ => 0,
+    }
+}
+
+CT_BYTE :: b'q'
+
+byteOf :: fn(c: char) -> i64 {
+    return match c.to(u8, .try) {
+        .ok(b) => b.to(i64),
+        .err(_) => -1,
+    }
+}
+
+main :: fn() -> i64 {
+    x := b'a'
+    y: u8 = x
+    if x != 97u8 || y != b'a' { return -1 }
+    if b'\\xFF' != 255u8 || b'\\x00' != 0u8 || b'\\n' != 10u8 || b'\\'' != 39u8 { return -2 }
+    if classify(b'a') != 1 || classify(b'm') != 2 || classify(b'z') != 3 { return -3 }
+    if classify(b'\\xFF') != 4 || classify(b'#') != 0 { return -3 }
+    if CT_BYTE != 113u8 { return -4 }
+    bytes := [b'h', b'i']
+    if bytes[0] != 104u8 || bytes[1] != 105u8 { return -5 }
+    if byteOf('a') != 97 || byteOf('\\u{e9}') != 233 || byteOf('€') != -1 { return -6 }
+    if '€'.to(u8, .wrap) != 0xACu8 { return -7 }
+    if 'a'.to(i64) != 97 { return -8 }
+    return 0
+}
+";
+
+/// `b'a'` is a `u8` whatever its context (`\xNN` is any byte, and it matches in patterns); a `char` becomes a byte only
+/// checked (`.to(u8, .try)`, `U+0000..=U+00FF`) or truncated on request (`.to(u8, .wrap)`), never silently.
+#[test]
+fn byte_literals_are_u8_and_a_char_becomes_a_byte_only_checked() {
+    assert_eq!(run(BYTE_PROGRAM, &[]).unwrap(), Value::Int(0));
+    // not a context-typed literal: it never becomes an `i32`
+    let err = lowered("main :: fn() -> i32 {\n    x: i32 = b'a'\n    return x\n}\n").unwrap_err();
+    assert!(err.contains("expected i32, found u8"), "{err}");
+    // a byte is ASCII or a `\xNN` escape
+    let err = lowered("main :: fn() -> u8 = b'é'\n").unwrap_err();
+    assert!(err.contains("byte literal") && err.contains("E342"), "{err}");
+    // a lossy `.to` is refused: the narrow target needs `.try` or `.wrap`
+    let err = lowered("main :: fn() -> u8 = '€'.to(u8)\n").unwrap_err();
+    assert!(err.contains("no `.to`"), "{err}");
+}
+
 #[test]
 fn char_unicode_scalar_niche_patterns_methods_and_comptime_run() {
     let src = "

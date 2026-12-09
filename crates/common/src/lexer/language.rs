@@ -36,6 +36,9 @@ pub trait Language: Sized + 'static {
     const FORMAT_SPEC: Option<Self::Kind> = None;
     /// `Some(kind)`: `` `name` `` is one token of this kind whose payload is `name`.
     const RAW_IDENTIFIER: Option<Self::Kind> = None;
+    /// `b'a'`, `b'\xFF'`: a `b` glued to a char literal is a byte literal, one `CHAR_LITERAL` token whose text starts
+    /// with the `b` (its payload is the byte).
+    const BYTE_LITERAL: bool = false;
     /// `//` must be followed by whitespace (E026).
     const COMMENT_NEEDS_SPACE: bool = false;
     /// Text of another language inside this one's (IR in a `.dk` file): see [`Section`].

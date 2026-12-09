@@ -222,6 +222,11 @@ pub mod diganostic_error {
         CharLiteralUnderflow("E034") { msg: ["incomplete UTF-8 sequence in character literal"] };
         CharLiteralOverflow("E035") { msg: ["too many characters in character literal"] };
         CharLiteralInvalidUTF8("E036") { msg: ["invalid UTF-8 in character literal"] };
+        ByteLiteralNotAscii("E342", ch: String) {
+            msg: ["a byte literal holds one ASCII character or a " code("\\xNN") " escape, not " code(ch)]
+            , help: ["write a byte above " code("0x7F") " as " code("b'\\xE9'") "; for a Unicode character use a " code("char") " literal such as " code("'é'") ", and for UTF-8 text a string"]
+            , class: User
+        };
         TooManyTokens("E037") { msg: ["too many tokens in source file; split it into multiple files"] };
         UnmatchedOpening("E038") { msg: ["opening symbol without a corresponding closing symbol"] };
         UnmatchedClosing("E039") { msg: ["closing symbol without a corresponding opening symbol"] };

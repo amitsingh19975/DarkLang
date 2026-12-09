@@ -159,6 +159,9 @@ impl<'a> Checker<'a> {
             K::Char => {
                 let at = t.token(lit).expect("a char literal's token");
                 let ch = self.tokens.get_char_literal(at);
+                if crate::syntax::is_byte_literal(self.tokens, at) {
+                    return Ok(self.byte_fits(ch as u32 as u8, ty) == Some(true));
+                }
                 Ok(self.char_fits(ch, ty) == Some(true))
             }
             K::Bool => Ok(self.default_type(DefaultType::Bool)? == ty),

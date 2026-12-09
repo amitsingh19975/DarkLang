@@ -11,7 +11,7 @@ mod call;
 mod closure;
 mod code;
 mod control;
-mod data;
+pub(crate) mod data;
 mod dyn_;
 mod expr;
 mod generic;
@@ -1382,6 +1382,10 @@ impl<'a> Checker<'a> {
             K::Name | K::None => {
                 self.side.set(n, NodeState::Skipped, None);
                 Visit::Done(self.unit())
+            }
+            // `b'a'` is a `u8` already; `5` and `'a'` wait for what reads them
+            K::Char if t.token(n).is_some_and(|at| crate::syntax::is_byte_literal(self.tokens, at)) => {
+                Visit::Done(self.u8_type())
             }
             K::Int | K::Char => Visit::Soft,
             K::Bool => match self.default_type(DefaultType::Bool) {

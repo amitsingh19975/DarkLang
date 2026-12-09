@@ -68,6 +68,12 @@ impl<'a> Checker<'a> {
             K::Real => Ok(Val::Real(n)),
             K::Char => {
                 let at = self.tree.token(n).expect("a char literal's token");
+                // `b'a'` is a `u8` whatever its context; `'a'` is a literal its context types
+                if crate::syntax::is_byte_literal(self.tokens, at) {
+                    let u8_ty = self.u8_type();
+                    self.side.set(n, NodeState::Done, Some(u8_ty));
+                    return Ok(Val::Typed(u8_ty));
+                }
                 Ok(Val::Char(self.tokens.get_char_literal(at)))
             }
             K::Paren => self.value(self.tree.child(n, 0)),
@@ -684,6 +690,24 @@ impl<'a> Checker<'a> {
 
     /// True if `ty` is the core `char` Unicode scalar type.
     #[inline]
+    /// The type of a byte literal (`b'a'`): `u8`.
+    pub(super) fn u8_type(&self) -> TypeId {
+        self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false, scalable: false })
+    }
+
+    /// Whether a byte literal's value `b` fits `ty`: a `u8`, or a refinement of one whose range holds it.
+    pub(super) fn byte_fits(&self, b: u8, ty: TypeId) -> Option<bool> {
+        match self.s.types.get(ty) {
+            Type::Int { bits: 8, lanes: 1, signed: false, scalable: false } => Some(true),
+            Type::Within { .. } => match crate::types::ty::within_range(self.s, ty) {
+                Some((_, range, false)) if range.bits == 8 => Some(range.holds(u128::from(b))),
+                _ => None,
+            },
+            Type::Error => Some(true),
+            _ => None,
+        }
+    }
+
     pub(super) fn is_char_ty(&self, ty: TypeId) -> bool {
         matches!(
             self.s.types.get(ty),

@@ -40,10 +40,20 @@ extend char {
     @inline(.always)
     toU32 :: fn(self) -> u32 = self.raw.get()
 
-    /// Converts this character's Unicode scalar value to scalar integer type `U`.
+    /// Converts this character's Unicode scalar value to a scalar integer type wide enough to hold every
+    /// `char` (32 bits or more). A narrower target can lose the value: use `.to(U, .try)` (checked, e.g. a byte
+    /// for `'a'`) or `.to(U, .wrap)` (truncating).
     @inline
-    to :: fn(self, $U: type) -> U where Integer(U) && U.Info.lanes == 1 && !U.Info.flags.scalable && U != u32 {
+    to :: fn(self, $U: type) -> U
+    where Integer(U) && U.Info.lanes == 1 && !U.Info.flags.scalable && U.Info.bits >= 32 && U != u32 {
         return self.raw.get().to(U)
+    }
+
+    /// Truncates this character's scalar value to its low bits as scalar integer type `U` (`'€'.to(u8, .wrap)` is
+    /// `0xAC`). Use `.to(U, .try)` to refuse a value that does not fit.
+    @inline
+    to :: fn(self, $U: type, .wrap) -> U where Integer(U) && U.Info.lanes == 1 && !U.Info.flags.scalable {
+        return self.raw.get().to(U, .wrap)
     }
 
     /// Converts a `u32` code point to a [`char`], returning `.none` if it is a
@@ -255,3 +265,19 @@ extend char: TryFrom(u32) {
 @doc(hidden)
 @compiler(Literal.default.char)
 CharLiteralType :: char
+
+/// A byte from a character: `'a'.to(u8, .try)` or `u8.tryFrom('a')` is `.ok(97)`. Only `U+0000..=U+00FF` fits a
+/// byte (`'é'` is `0xE9`); anything above is a [`RangeError`]. For a byte that is known when writing, `b'a'` is a `u8`
+/// literal directly.
+extend u8: TryFrom(char) {
+    Error :: RangeError
+
+    @inline
+    tryFrom :: fn(value: move char) -> Result(u8, RangeError) {
+        code := value.toU32()
+        if code <= 0xFF {
+            return .ok(code.to(u8, .wrap))
+        }
+        return .err(RangeError.{})
+    }
+}

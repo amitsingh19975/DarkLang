@@ -22,6 +22,12 @@ use super::Tok;
 
 pub type Tokens = TokenizedBuffer<Tok>;
 
+/// Whether the char-literal token `at` is a byte literal (`b'a'`, `b'\xFF'`): its text starts with the `b`, which
+/// the lexer keeps in the token. A byte literal is a `u8`, whatever its context.
+pub fn is_byte_literal(tokens: &Tokens, at: dark_lang_common::lexer::token_buffer::TokenIndex) -> bool {
+    tokens.source.as_bytes().get(tokens.get_token_offset(at) as usize) == Some(&b'b')
+}
+
 /// Process-wide content-keyed lexed template (error/warning-free sources only).
 /// Remaps token store IDs into the caller's [`SharedValueStores`] via [`SharedValueStores::absorb`]
 /// so unchanged stdlib/source files skip lexing completely while producing identical tokens.
@@ -173,6 +179,8 @@ impl Language for Dark {
     const REAL_LITERAL: Tok = Tok::RealLiteral;
     const STRING_LITERAL: Tok = Tok::StringLiteral;
     const CHAR_LITERAL: Tok = Tok::CharLiteral;
+    // `b'a'`, `b'\xFF'` (a byte, typed `u8`)
+    const BYTE_LITERAL: bool = true;
     const FORMAT_BEGIN: Tok = Tok::FormatBegin;
     const FORMAT_TEXT: Tok = Tok::FormatText;
     const FORMAT_END: Tok = Tok::FormatEnd;

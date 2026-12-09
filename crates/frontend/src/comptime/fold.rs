@@ -404,6 +404,12 @@ impl<'a> Folder<'a> {
 
     /// Folds a character literal into either `CtValue::Int` (when expected to be an integer like `u8`)
     /// or `CtValue::Record([(raw, CtValue::Int(code))])` matching `core.char.char`'s transparent layout.
+    /// `b'a'` folds to its byte, a `u8`.
+    fn fold_byte_value(&mut self, ch: char) -> CtValue {
+        self.last_expr_ty = Some(self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false, scalable: false }));
+        CtValue::Int(i128::from(ch as u32))
+    }
+
     fn fold_char_value(&mut self, ch: char, expected: Option<TypeId>) -> CtValue {
         let code = i128::from(ch as u32);
         if let Some(exp) = expected
@@ -456,6 +462,9 @@ impl<'a> Folder<'a> {
                     return self.fail(env, n, Problem::NeedsVm);
                 }
                 let ch = tokens.get_char_literal(at);
+                if crate::syntax::is_byte_literal(tokens, at) {
+                    return Ok(self.fold_byte_value(ch));
+                }
                 Ok(self.fold_char_value(ch, None))
             }
             K::Int => self.int(env, n),
@@ -758,6 +767,9 @@ impl<'a> Folder<'a> {
                     return self.fail(env, n, Problem::NeedsVm);
                 }
                 let ch = tokens.get_char_literal(at);
+                if crate::syntax::is_byte_literal(tokens, at) {
+                    return Ok(self.fold_byte_value(ch));
+                }
                 return Ok(self.fold_char_value(ch, Some(exp_ty)));
             }
             K::Paren => return self.fold_expected(env, tree.child(n, 0), Some(exp_ty)),
@@ -4663,6 +4675,10 @@ impl<'a> Folder<'a> {
 
     fn prefix(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
+        // `..` alone is the full range: a prefix with no operand, which no operator here applies to
+        if tree.arity(n) == 0 {
+            return self.fail(env, n, Problem::NeedsVm);
+        }
         let op = self
             .tokens(env.file)
             .get_token_text(tree.token(n).expect("an operator"));
@@ -4815,8 +4831,16 @@ impl<'a> Folder<'a> {
     /// A name leaf's identifier and token.
     #[inline]
     pub fn ident(&self, f: FileId, n: NodeId) -> (IdentifierId, TokenIndex) {
-        let at = self.tree(f).token(n).expect("a name's token");
-        (self.tokens(f).get_identifier(at), at)
+        let tree = self.tree(f);
+        let tokens = self.tokens(f);
+        // a name that is missing (`x.` and nothing after it) has no token: the parser has reported it, and the empty
+        // name here finds nothing, so folding fails instead of crashing
+        match tree.token(n) {
+            Some(at) if matches!(tokens.get_kind(at), Tok::Identifier | Tok::RawIdentifier) => {
+                (tokens.get_identifier(at), at)
+            }
+            other => (self.s.stores.identifiers().intern(""), other.unwrap_or_else(|| tree.span(n).start_index())),
+        }
     }
 
     #[inline]

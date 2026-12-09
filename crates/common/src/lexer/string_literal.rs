@@ -6,7 +6,7 @@ use dark_lang_diagnostics::{
     basic::Fix,
     emitter::Emitter,
     errors::diganostic_error::{
-        CharLiteralControlCharacter, CharLiteralHexEscape, CharLiteralOverflow, CharLiteralRaw,
+        ByteLiteralNotAscii, CharLiteralControlCharacter, CharLiteralHexEscape, CharLiteralOverflow, CharLiteralRaw,
         ContentBeforeStringTerminator, DecimalEscapeSequence, EmptyCharLiteral,
         HexadecimalEscapeMissingDigits, HexadecimalEscapeNotValid,
         InvalidHorizontalWhitespaceInString, MismatchedIndentInString, UnicodeEscapeDigitsTooLarge,
@@ -73,6 +73,11 @@ impl<'a> StringLiteral<'a> {
     pub fn lex_span(input: &'a str) -> Option<&'a str> {
         let bytes = input.as_bytes();
         if bytes.first() == Some(&b'f') && bytes[1..].iter().find(|&&b| b != b'#') == Some(&b'"') {
+            let inner = Self::lex_with(&input[1..], StringMode::Plain)?;
+            return Some(&input[..1 + inner.text().len()]);
+        }
+        // `b'a'`: a byte literal is its `b` and the char literal after it
+        if bytes.first() == Some(&b'b') && bytes.get(1) == Some(&b'\'') {
             let inner = Self::lex_with(&input[1..], StringMode::Plain)?;
             return Some(&input[..1 + inner.text().len()]);
         }
@@ -366,6 +371,38 @@ impl<'a> StringLiteral<'a> {
         &self,
         emitter: &'a Emitter<'a, (*const u8, usize)>,
     ) -> Option<CharLiteralValue> {
+        self.single_char(emitter, false).map(Into::into)
+    }
+
+    /// The value of the char literal after a `b` prefix (`b'a'`, `b'\xFF'`): one ASCII character, or a `\xNN` escape
+    /// (any byte). Anything else (`b'é'`, `b'\u{1F600}'`) is [`ByteLiteralNotAscii`].
+    pub fn compute_byte_value(&self, emitter: &'a Emitter<'a, (*const u8, usize)>) -> Option<u8> {
+        let ch = self.single_char(emitter, true)?;
+        // `\xNN` has two hex digits, so it never exceeds U+00FF: it is the byte itself.
+        if self.content.starts_with("\\x") || (ch as u32) <= 0x7F {
+            return u8::try_from(ch as u32).ok();
+        }
+        let loc = (self.source.as_ptr(), self.source.len());
+        let mut error = emitter.error(loc, ByteLiteralNotAscii::diag(ch.to_string()));
+        if (ch as u32) <= 0xFF {
+            // a Latin-1 character is a byte that has to be spelled `\xNN`
+            error = error.fix(Fix::rel_replace(
+                Span::from_size(0, loc.1),
+                format!("'\\x{:02X}'", ch as u32),
+                Some(format!("Write the byte as `\\x{:02X}`", ch as u32)),
+            ));
+        }
+        error.emit().expect("should not fail");
+        None
+    }
+
+    /// The one character a char literal holds, after escapes; `\x` escapes are an error unless `allow_hex_escape`
+    /// (a byte literal's).
+    fn single_char(
+        &self,
+        emitter: &'a Emitter<'a, (*const u8, usize)>,
+        allow_hex_escape: bool,
+    ) -> Option<char> {
         debug_assert!(self.is_char());
         debug_assert!(self.is_terminated());
         if self.hash_level != 0 {
@@ -440,7 +477,7 @@ impl<'a> StringLiteral<'a> {
         }
 
         // \x escape in a char literal — must use \u{NN} instead.
-        if self.content.starts_with("\\x") {
+        if !allow_hex_escape && self.content.starts_with("\\x") {
             emitter
                 .error(
                     loc,
@@ -456,7 +493,7 @@ impl<'a> StringLiteral<'a> {
             return None;
         }
 
-        Some(ch.into())
+        Some(ch)
     }
 
     pub fn decode_unicode_escape(

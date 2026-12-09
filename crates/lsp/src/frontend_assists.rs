@@ -278,6 +278,8 @@ impl DkAnalysis {
                 K::Int => "integer literal (type from context, `isize` by default)",
                 K::Real => "real literal (type from context)",
                 K::Str => "`str`",
+                // an untyped `b'a'` is still a byte
+                K::Char if self.text.get(span.start()..).is_some_and(|s| s.starts_with('b')) => "`u8`",
                 K::Char => "`char`",
                 _ => "`bool`",
             };

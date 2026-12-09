@@ -1366,6 +1366,12 @@ impl<'a, L: Language> Lexer<'a, L> {
             p = start + scan_identifier_prefix(&bytes[start..]).len();
         }
 
+        // `b'a'`: a byte literal
+        if L::BYTE_LITERAL && p == start + 1 && bytes[start] == b'b' && bytes.get(p) == Some(&b'\'') {
+            self.lex_byte_literal(position);
+            return;
+        }
+
         // `f"..."` / `f#"..."#`: Python-style interpolated format string
         if p == start + 1
             && bytes[start] == b'f'
@@ -1388,6 +1394,32 @@ impl<'a, L: Language> Lexer<'a, L> {
         {
             self.section_word = Some((token, self.open_groups.len()));
         }
+    }
+
+    /// `b'a'` / `b'\xFF'`: the char literal after a `b`, lexed as one char-literal token that starts at the `b` and
+    /// carries the byte.
+    #[cold]
+    #[inline(never)]
+    fn lex_byte_literal(&mut self, position: &mut usize) {
+        let start = *position;
+        let Some(literal) = StringLiteral::lex_with(&self.text[start + 1..], StringMode::Plain) else {
+            self.lex_error(position);
+            return;
+        };
+        let size = 1 + literal.text().len();
+        *position += size;
+        if !literal.is_terminated() {
+            self.unterminated_string(start, size, true);
+            self.token_with(L::ERROR, start, size as i32);
+            return;
+        }
+        match self.use_source_emitter(|e| literal.compute_byte_value(e)) {
+            Some(byte) => {
+                let value: super::token_info::CharLiteralValue = char::from(byte).into();
+                self.token_with(L::CHAR_LITERAL, start, value.value)
+            }
+            None => self.token_with(L::ERROR, start, size as i32),
+        };
     }
 
     /// `` `name` ``: Kotlin/Swift-style backtick raw identifier.

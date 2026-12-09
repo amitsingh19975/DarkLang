@@ -112,6 +112,27 @@ f##"a literal #{x} and ##{y} put in"##                        // one more `#` wh
   {%n:u}"`, as `base.dk` writes its overflow checks).
 - A raw string replaces Rust's `r"..."` and `r#"..."#`: the `#` count is the only knob, as in Swift (`#"..."#`, `f#"..."#`).
 
+### Characters and bytes
+
+A character literal `'x'` is a Unicode scalar: its type is `char`, or a `u8` where an ASCII character is expected (`c: u8 = 'a'`). A `b` glued
+to a character literal is a **byte literal**: `b'a'` is always a `u8`, whatever its context, so `c := b'a'` is a `u8` and `x: i32 = b'a'` is an
+error.
+
+```text
+c := b'a'                  // u8, 97
+nl := b'\n'                // the ASCII escapes work: \n \t \r \0 \' \\
+top := b'\xFF'             // any byte is written \xNN: 255
+match c { b'a' => 1, b'b'..=b'y' => 2, _ => 0 }   // literals and ranges are patterns, typed `u8`
+```
+
+- **One token.** `b'a'` is one character-literal token that starts at its `b` (its text keeps the prefix); a `b` that is not glued to the quote
+  (`b 'a'`), or ends a longer name (`ab'c'`), is an ordinary name followed by a character literal.
+- **What it holds.** One ASCII character, or a `\xNN` escape. `b'\xE9'` is `0xE9`; `b'é'` and `b'\u{1F600}'` are `E342` (the fix offers the
+  `\xNN` for a Latin-1 character). A plain character literal still rejects `\x` (`E033`): that escape is a byte's.
+- **From a `char` to a byte** is checked: `'a'.to(u8, .try)` (or `u8.tryFrom('a')`) is `.ok(97)`, and `.err(RangeError)` above `U+00FF` (`'é'` is `0xE9`).
+  `'€'.to(u8, .wrap)` truncates to the low bits on request. The plain `c.to(U)` takes only integer types of 32 bits or more, which hold every `char`,
+  so a narrow target can never lose the value silently.
+
 ## 3. Declarations and attributes
 
 ```text
