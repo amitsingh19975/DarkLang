@@ -3,15 +3,17 @@
 //! folding, inlay hints, code actions and formatting.
 
 use dark_lang_adt::map::FastMap;
+use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::span::Span;
 use dark_lang_frontend::check::side::Resolution;
+use dark_lang_frontend::doc::ResolvedLink;
 use dark_lang_frontend::ids::{EntityId, TypeId};
 use dark_lang_frontend::syntax::{NodeId, NodeKind as K, Tok, Tokens, Tree};
 use dark_lang_frontend::types::display as ty_display;
 use dark_lang_frontend::types::header::Header;
 use dark_lang_frontend::types::ty::Type;
-use dark_lang_frontend::units::entity::{EntityKind, Import};
+use dark_lang_frontend::units::entity::{EntityKind, Import, Visibility};
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CompletionItem, CompletionItemKind,
     Documentation, DocumentHighlight, DocumentHighlightKind, DocumentSymbol, FoldingRange,
@@ -268,9 +270,144 @@ impl DkAnalysis {
         }
     }
 
+    /// The field / variant under `offset`: its declaration name inside a type body, or the member
+    /// name of `recv.name` / `.name` whose receiver (or expected) type is a user type.
+    pub(crate) fn field_link_at(&self, offset: usize) -> Option<(ResolvedLink, Span)> {
+        let (tree, tokens) = self.tree_tokens()?;
+        let session = &self.frontend.session;
+        let member_index = |owner: EntityId, name: &str| -> Option<ResolvedLink> {
+            let ent = *session.entities.get(owner);
+            let src = session.sources.get(ent.file);
+            let (t2, tk2) = (src.tree.get()?, src.lexed.get()?);
+            let body = t2.nodes(ent.node).nth(3)?;
+            let (mut fi, mut vi) = (0, 0);
+            for c in t2.nodes(body) {
+                let is_field = matches!(t2.kind(c), K::Field | K::CtField | K::UsingField);
+                if !is_field && t2.kind(c) != K::Variant {
+                    continue;
+                }
+                let matches_name = t2
+                    .nodes(c)
+                    .nth(1)
+                    .and_then(|n| t2.token(n))
+                    .is_some_and(|tok| tk2.get_token_text(tok) == name);
+                let link = if is_field {
+                    ResolvedLink::Field { owner, index: fi }
+                } else {
+                    ResolvedLink::Variant { owner, index: vi }
+                };
+                if matches_name {
+                    return Some(link);
+                }
+                if is_field {
+                    fi += 1;
+                } else {
+                    vi += 1;
+                }
+            }
+            None
+        };
+        // Declaration inside a type body of this file.
+        for raw in 0..session.entities.len() {
+            let eid = EntityId::new(raw as i32);
+            let e = *session.entities.get(eid);
+            if e.file != self.file || !matches!(e.kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union) {
+                continue;
+            }
+            let Some(body) = tree.nodes(e.node).nth(3) else { continue };
+            for c in tree.nodes(body) {
+                if !matches!(tree.kind(c), K::Field | K::CtField | K::UsingField | K::Variant) {
+                    continue;
+                }
+                if let Some(sp) = Self::decl_name_span(tokens, tree, c)
+                    && offset >= sp.start()
+                    && offset <= sp.end()
+                    && let Some(l) = member_index(eid, &self.text[sp.start()..sp.end()])
+                {
+                    return Some((l, sp));
+                }
+            }
+        }
+        // Use: `recv.name` / `.name`.
+        let side = session.sides.get(&self.file)?;
+        for i in 0..tree.len() {
+            let n = NodeId::new(i as i32);
+            match tree.kind(n) {
+                // `.red`: the expected type is the node's own type.
+                K::ImplicitMember if side.contains(n) => {
+                    let all = node_span(tokens, tree, n);
+                    let sp = Span::new(all.start() + 1, all.end());
+                    // A variant constructor call `.some(x)`: the call's result type is the enum.
+                    let call_ty = (0..tree.len())
+                        .map(|k| NodeId::new(k as i32))
+                        .find(|&c| {
+                            tree.kind(c) == K::Call && tree.nodes(c).next() == Some(n)
+                        })
+                        .and_then(|c| side.ty(c));
+                    if offset >= sp.start()
+                        && offset <= sp.end()
+                        && let Some(owner) = side
+                            .ty(n)
+                            .and_then(|t| self.type_entity(t, 0))
+                            .or_else(|| call_ty.and_then(|t| self.type_entity(t, 0)))
+                        && let Some(l) = member_index(owner, &self.text[sp.start()..sp.end()])
+                    {
+                        return Some((l, sp));
+                    }
+                    continue;
+                }
+                // `Type.{ field = value }`: the literal's type owns the field.
+                K::StructLit if side.contains(n) => {
+                    let owner = side.ty(n).and_then(|t| self.type_entity(t, 0));
+                    for f in tree.nodes(n).filter(|&f| tree.kind(f) == K::FieldInit) {
+                        if let Some(name) = tree.nodes(f).next()
+                            && let Some(sp) = Self::name_token_span(tokens, tree, name)
+                            && offset >= sp.start()
+                            && offset <= sp.end()
+                            && let Some(owner) = owner
+                            && let Some(l) = member_index(owner, &self.text[sp.start()..sp.end()])
+                        {
+                            return Some((l, sp));
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            if tree.kind(n) != K::Member {
+                continue;
+            }
+            let mut kids = tree.nodes(n);
+            let (recv, name) = (kids.next(), kids.next());
+            let Some(name) = name else { continue };
+            let Some(sp) = Self::name_token_span(tokens, tree, name) else { continue };
+            if offset < sp.start() || offset > sp.end() {
+                continue;
+            }
+            let ty = recv
+                .filter(|&r| tree.kind(r) != K::None && side.contains(r))
+                .and_then(|r| match side.res(r) {
+                    Resolution::Local(d) => self.decl_type(d),
+                    _ => side.ty(r),
+                })
+                .filter(|&t| self.type_entity(t, 0).is_some())
+                .or_else(|| side.ty(n));
+            let Some(owner) = ty.and_then(|t| self.type_entity(t, 0)) else { continue };
+            if let Some(l) = member_index(owner, &self.text[sp.start()..sp.end()]) {
+                return Some((l, sp));
+            }
+        }
+        None
+    }
+
     pub(crate) fn semantic_hover(&self, offset: usize) -> Option<Hover> {
         let (tree, tokens) = self.tree_tokens()?;
         let session = &self.frontend.session;
+        if let Some((link, sp)) = self.field_link_at(offset)
+            && let Some(md) = self.render_resolved_hover(&link)
+        {
+            return Some(Self::hover_md(md, self.line_index.range(&self.text, sp)));
+        }
         let r = self.resolution_at(offset)?;
         let range = self.line_index.range(&self.text, r.span);
         let name = self.text.get(r.span.start()..r.span.end())?.to_owned();
@@ -279,8 +416,12 @@ impl DkAnalysis {
                 let ty = self.decl_type(decl).and_then(|t| self.type_name(t));
                 let kind = tree.kind(decl);
                 if matches!(kind, K::Param | K::VariadicParam) {
-                    let mut md = format!("```dark\n{}\n```", node_text(tokens, tree, decl));
-                    if let Some(t) = ty {
+                    let text = node_text(tokens, tree, decl);
+                    let mut md = format!("```dark\n{text}\n```");
+                    // An annotated parameter already shows its type; only `self` needs the resolved one.
+                    if !text.contains(':')
+                        && let Some(t) = ty
+                    {
                         md.push_str(&format!("\n\nType: `{t}`"));
                     }
                     return Some(Self::hover_md(md, range));
@@ -295,8 +436,11 @@ impl DkAnalysis {
                 let owner = self.enclosing_entity_at_offset(offset)?;
                 let ent = session.entities.get(owner);
                 let p = param_node_of_fn(tree, ent.node, i as usize)?;
-                let mut md = format!("```dark\n{}\n```", node_text(tokens, tree, p));
-                if let Some(t) = self.node_type_at(offset).and_then(|t| self.type_name(t)) {
+                let text = node_text(tokens, tree, p);
+                let mut md = format!("```dark\n{text}\n```");
+                if !text.contains(':')
+                    && let Some(t) = self.node_type_at(offset).and_then(|t| self.type_name(t))
+                {
                     md.push_str(&format!("\n\nType: `{t}`"));
                 }
                 if let Some(d) = session
@@ -310,8 +454,20 @@ impl DkAnalysis {
             }
             Resolution::Entity(e) => {
                 let mut md = self.render_entity_hover(e);
+                if let Some(section) = self.expansion_hover_section(offset) {
+                    md.push_str("\n\n");
+                    md.push_str(&section);
+                }
                 if let Some(t) = self.node_type_at(offset).and_then(|t| self.type_name(t))
-                    && !matches!(session.entities.get(e).kind, EntityKind::Function(_))
+                    && t != "()"
+                    && !matches!(
+                        session.entities.get(e).kind,
+                        EntityKind::Function(_)
+                            | EntityKind::Struct
+                            | EntityKind::Enum
+                            | EntityKind::Union
+                            | EntityKind::Trait
+                    )
                 {
                     md.push_str(&format!("\n\nType: `{t}`"));
                 }
@@ -333,6 +489,11 @@ impl DkAnalysis {
 
     pub(crate) fn semantic_goto_definition(&self, offset: usize) -> Option<Location> {
         let (tree, tokens) = self.tree_tokens()?;
+        if let Some((link, _)) = self.field_link_at(offset)
+            && let Some(loc) = self.definition_location(&link)
+        {
+            return Some(loc);
+        }
         let r = self.resolution_at(offset)?;
         match r.res {
             Resolution::Local(decl) => {
@@ -636,6 +797,33 @@ impl DkAnalysis {
                 _ => {}
             }
         }
+        // 2. Unchecked body (`x.` parses badly): match the identifier against the enclosing
+        //    function's parameters, then its locals, by name.
+        if let Some(owner) = self.enclosing_entity_at_offset(trimmed_end.saturating_sub(1)) {
+            let oent = *session.entities.get(owner);
+            let tail: String = self.text[..trimmed_end]
+                .chars()
+                .rev()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            if !tail.is_empty() {
+                for i in 0..64 {
+                    let Some(p) = param_node_of_fn(tree, oent.node, i) else { break };
+                    if Self::decl_name_span(tokens, tree, p)
+                        .and_then(|sp| self.text.get(sp.start()..sp.end()))
+                        == Some(tail.as_str())
+                        && let Some(Header::Function(h)) = session.entities.header(owner)
+                        && let Some(par) = h.params.get(i)
+                        && !matches!(session.types.get(par.ty), Type::Error)
+                    {
+                        return Some(par.ty);
+                    }
+                }
+            }
+        }
         let mut exact: Option<TypeId> = None;
         let mut text_match: Option<(usize, TypeId)> = None;
         let ident = self.text.get(..end)?.trim_end();
@@ -705,7 +893,7 @@ impl DkAnalysis {
                     (Type::Nominal { entity, .. }, Some(te)) => *entity == te,
                     _ => false,
                 };
-            if matches_ty {
+            if matches_ty && self.accessible(ent.file, ent.visibility) {
                 out.push((session.stores.identifiers().get(name).to_owned(), eid));
             }
         }
@@ -733,42 +921,196 @@ impl DkAnalysis {
 
     // ------------------------------------------------------------ completion
 
-    fn function_item(&self, label: String, eid: EntityId, kind: CompletionItemKind) -> CompletionItem {
+    /// `(attributes, prototype)` of a declaration: attributes (`@pure @inline`) split from the
+    /// one-line prototype (`name :: fn(a: i32, b: i32) -> i32`), so docs lead with the signature.
+    pub(crate) fn entity_prototype(&self, eid: EntityId) -> Option<(String, String)> {
         let session = &self.frontend.session;
         let e = *session.entities.get(eid);
-        let detail = session
-            .sources
-            .get(e.file)
-            .lexed
-            .get()
-            .zip(session.sources.get(e.file).tree.get())
-            .map(|(tk, tr)| {
-                fn_signature_line(tk, tr, e.node)
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned()
+        let tokens = session.sources.get(e.file).lexed.get()?;
+        let tree = session.sources.get(e.file).tree.get()?;
+        let node_sp = node_span(tokens, tree, e.node);
+        let name_sp = entity_name_span(tokens, tree, e.node);
+        if node_sp.is_empty() || name_sp.is_empty() || name_sp.start() < node_sp.start() {
+            return None;
+        }
+        let src = tokens.source.as_str();
+        let attrs = strip_noise_attrs(&collapse_ws(src.get(node_sp.start()..name_sp.start())?));
+        let mut end = node_sp.end();
+        if tree.kind(e.node) == K::Const
+            && let Some(val) = tree.nodes(e.node).nth(3)
+        {
+            if tree.kind(val) == K::Fn {
+                if let Some(body) = tree.nodes(val).nth(4)
+                    && tree.kind(body) != K::None
+                {
+                    let bn = tree.cst.node(body);
+                    if bn.token.is_valid() {
+                        end = tokens.get_token_offset(bn.token.start_index()) as usize;
+                    }
+                }
+            } else if matches!(tree.kind(val), K::Struct | K::Enum | K::Union | K::Trait)
+                && let Some(rel) = src.get(name_sp.start()..end)?.find('{')
+            {
+                end = name_sp.start() + rel;
+            }
+        }
+        if end <= name_sp.start() {
+            end = node_sp.end();
+        }
+        let mut sig = collapse_ws(src.get(name_sp.start()..end.min(src.len()))?);
+        if let Some(stripped) = sig.strip_suffix(" =") {
+            sig = stripped.to_owned();
+        }
+        if sig.chars().count() > 240 {
+            sig = sig.chars().take(240).collect::<String>() + "…";
+        }
+        Some((attrs, sig))
+    }
+
+    /// `**Parameters**` markdown list (`- `name: T` — doc`) of a function, empty when none.
+    pub(crate) fn params_markdown(&self, eid: EntityId) -> String {
+        let session = &self.frontend.session;
+        let e = *session.entities.get(eid);
+        let fdoc = session.fn_doc(eid);
+        let (Some(tokens), Some(tree)) = (
+            session.sources.get(e.file).lexed.get(),
+            session.sources.get(e.file).tree.get(),
+        ) else {
+            return String::new();
+        };
+        let mut lines = Vec::new();
+        for i in 0..64 {
+            let Some(p) = param_node_of_fn(tree, e.node, i) else { break };
+            let text = collapse_ws(&node_text(tokens, tree, p));
+            let doc = fdoc
+                .as_ref()
+                .and_then(|fd| fd.params.get(i))
+                .and_then(|o| o.as_ref())
+                .map(|d| collapse_ws(&d.raw_markdown));
+            lines.push(match doc {
+                Some(d) if !d.is_empty() => format!("- `{text}` — {d}"),
+                _ => format!("- `{text}`"),
             });
-        let documentation = session
-            .fn_doc(eid)
-            .and_then(|fd| fd.item.clone())
-            .map(|d| {
-                Documentation::MarkupContent(MarkupContent {
-                    kind: MarkupKind::Markdown,
-                    value: d.raw_markdown.clone(),
-                })
-            });
+        }
+        if lines.is_empty() || (lines.len() == 1 && lines[0] == "- `self`") {
+            String::new()
+        } else {
+            format!("\n\n**Parameters**\n{}", lines.join("\n"))
+        }
+    }
+
+    /// Full markdown for a declaration: prototype block, parameter list with docs, summary, returns.
+    pub(crate) fn entity_markdown(&self, eid: EntityId) -> String {
+        let session = &self.frontend.session;
+        let e = *session.entities.get(eid);
+        let mut md = String::new();
+        if let Some((attrs, sig)) = self.entity_prototype(eid) {
+            md.push_str("```dark\n");
+            if !attrs.is_empty() {
+                md.push_str(&attrs);
+                md.push('\n');
+            }
+            md.push_str(&sig);
+            md.push_str("\n```");
+        }
+        if matches!(e.kind, EntityKind::Function(_)) {
+            md.push_str(&self.params_markdown(eid));
+            if let Some(fd) = session.fn_doc(eid) {
+                if let Some(item) = &fd.item {
+                    md.push_str("\n\n");
+                    md.push_str(&item.raw_markdown);
+                }
+                if let Some(ret) = &fd.return_doc {
+                    md.push_str("\n\n**Returns:** ");
+                    md.push_str(&ret.raw_markdown);
+                }
+            }
+        } else if let Some(doc) = session.entity_doc(eid) {
+            md.push_str("\n\n");
+            md.push_str(&doc.raw_markdown);
+        }
+        if e.file != self.file {
+            let m = &session.sources.get(e.file).module;
+            if let Some(line) = self.interop_defined_in(e.file) {
+                md.push_str(&format!("\n\n{line}"));
+            } else if !m.is_empty() {
+                md.push_str(&format!("\n\n*Defined in `{m}`*"));
+            }
+        }
+        md
+    }
+
+    fn entity_data(&self, eid: EntityId) -> serde_json::Value {
+        serde_json::json!({ "uri": self.uri.as_str(), "e": eid.value() })
+    }
+
+    /// `completionItem/resolve`: fills prototype `detail` and full markdown `documentation` lazily.
+    pub fn resolve_completion(&self, mut item: CompletionItem) -> CompletionItem {
+        let Some(raw) = item.data.as_ref().and_then(|d| d.get("e")).and_then(|v| v.as_i64()) else {
+            return item;
+        };
+        let eid = EntityId::new(raw as i32);
+        if (raw as usize) >= self.frontend.session.entities.len() {
+            return item;
+        }
+        if let Some((_, sig)) = self.entity_prototype(eid) {
+            // The prototype lives in the docs code block; clients (e.g. Neovim) render `detail`
+            // above the docs, so keeping it too would show the signature twice.
+            let _ = sig;
+            item.detail = None;
+        }
+        let md = self.entity_markdown(eid);
+        if !md.is_empty() {
+            item.documentation = Some(Documentation::MarkupContent(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: md,
+            }));
+        }
+        item
+    }
+
+    /// Whether a declaration in `file` with visibility `vis` may be named from the open file:
+    /// same file always, `@private` (package) within the same package, public everywhere.
+    pub(crate) fn accessible(&self, file: dark_lang_frontend::ids::FileId, vis: Visibility) -> bool {
+        if file == self.file {
+            return true;
+        }
+        match vis {
+            Visibility::Public => true,
+            Visibility::Package => {
+                let s = &self.frontend.session.sources;
+                s.get(file).package == s.get(self.file).package
+            }
+            Visibility::File => false,
+        }
+    }
+
+    /// Whether the function's first parameter is `self` (an instance method, callable as `x.f()`).
+    fn takes_self(&self, eid: EntityId) -> bool {
+        let session = &self.frontend.session;
+        match session.entities.header(eid) {
+            Some(Header::Function(h)) => h
+                .params
+                .first()
+                .is_some_and(|p| p.name == session.common.self_),
+            _ => true,
+        }
+    }
+
+    fn function_item(&self, label: String, eid: EntityId, kind: CompletionItemKind) -> CompletionItem {
         CompletionItem {
             label,
             kind: Some(kind),
-            detail,
-            documentation,
+            detail: self.entity_prototype(eid).map(|(_, s)| s),
+            data: Some(self.entity_data(eid)),
             ..Default::default()
         }
     }
 
     pub fn completion_with_options(&self, pos: Position, snippets: bool) -> Vec<CompletionItem> {
+        if self.provisional {
+            return Vec::new();
+        }
         let offset = self.line_index.offset(&self.text, pos);
         let before = &self.text[..offset.min(self.text.len())];
         let bytes = before.as_bytes();
@@ -780,6 +1122,18 @@ impl DkAnalysis {
         let prefix_start = ws;
         let prev = if ws > 0 { Some(bytes[ws - 1]) } else { None };
         let mut items: Vec<CompletionItem> = Vec::new();
+
+        // A dangling `expr.` breaks parsing: complete against the placeholder-patched analysis.
+        if prev == Some(b'.')
+            && let Some(p) = &self.patched
+        {
+            return p.completion_with_options(pos, snippets);
+        }
+
+        // Inside a foreign import `@c(...)`: header names / option keys.
+        if let Some(items) = self.interop_completion(offset) {
+            return items;
+        }
 
         // Attribute completion `@...`.
         if prev == Some(b'@') {
@@ -835,7 +1189,16 @@ impl DkAnalysis {
                         if let Type::Nominal { entity, .. } = session.types.get(t)
                             && let Some(Header::Record(h)) = session.entities.header(*entity)
                         {
-                            for f in &h.fields {
+                            for f in h.fields.iter().filter(|f| {
+                                self.accessible(
+                                    session.entities.get(*entity).file,
+                                    match f.visibility {
+                                        dark_lang_frontend::comptime::value::CtVisibility::Public => Visibility::Public,
+                                        dark_lang_frontend::comptime::value::CtVisibility::Package => Visibility::Package,
+                                        dark_lang_frontend::comptime::value::CtVisibility::File => Visibility::File,
+                                    },
+                                )
+                            }) {
                                 items.push(CompletionItem {
                                     label: session.stores.identifiers().get(f.name).to_owned(),
                                     kind: Some(CompletionItemKind::FIELD),
@@ -845,7 +1208,9 @@ impl DkAnalysis {
                             }
                         }
                         for (name, eid) in self.extension_members_for(t) {
-                            items.push(self.function_item(name, eid, CompletionItemKind::METHOD));
+                            if self.takes_self(eid) {
+                                items.push(self.function_item(name, eid, CompletionItemKind::METHOD));
+                            }
                         }
                     }
                 }
@@ -856,23 +1221,48 @@ impl DkAnalysis {
                     let session = &self.frontend.session;
                     let ent = *session.entities.get(e);
                     match ent.kind {
-                        EntityKind::Import(Import::Module(f)) => {
-                            if let Some(sc) = session.sources.get(f).scope.get() {
-                                for id in sc.names() {
-                                    for &m in sc.get(id) {
-                                        let me = session.entities.get(m);
-                                        if me.visible_from(false) {
-                                            items.push(item_for_entity(
-                                                self,
-                                                session.stores.identifiers().get(id),
-                                                m,
-                                            ));
-                                        }
-                                    }
+                        EntityKind::Import(Import::Module(f)) => self.push_module_members(f, &mut items),
+                        EntityKind::Enum => {
+                            let nt = session.entities.nominal_type(e, &session.types);
+                            for (name, m) in self.extension_members_for(nt) {
+                                if !self.takes_self(m) {
+                                    items.push(self.function_item(name, m, CompletionItemKind::FUNCTION));
+                                }
+                            }
+                            if let Some(Header::Enum(h)) = session.entities.header(e) {
+                                for v in &h.variants {
+                                    items.push(CompletionItem {
+                                        label: session.stores.identifiers().get(v.name).to_owned(),
+                                        kind: Some(CompletionItemKind::ENUM_MEMBER),
+                                        ..Default::default()
+                                    });
                                 }
                             }
                         }
-                        EntityKind::Enum => {
+                        _ => {}
+                    }
+                }
+                if items.is_empty() && let Some(path) = self.dotted_path_ending_at(recv_end) {
+                    // Module aliases / paths carry no checker resolution: resolve the written path.
+                    let session = &self.frontend.session;
+                    match session.resolve_doc_link(self.file, self.enclosing_entity_at_offset(offset), &path) {
+                        ResolvedLink::Module(f) => {
+                            found = true;
+                            self.push_module_members(f, &mut items);
+                        }
+                        ResolvedLink::Entity(e)
+                            if matches!(
+                                session.entities.get(e).kind,
+                                EntityKind::Struct | EntityKind::Enum | EntityKind::Union
+                            ) =>
+                        {
+                            found = true;
+                            let nt = session.entities.nominal_type(e, &session.types);
+                            for (name, m) in self.extension_members_for(nt) {
+                                if !self.takes_self(m) {
+                                    items.push(self.function_item(name, m, CompletionItemKind::FUNCTION));
+                                }
+                            }
                             if let Some(Header::Enum(h)) = session.entities.header(e) {
                                 for v in &h.variants {
                                     items.push(CompletionItem {
@@ -957,19 +1347,22 @@ impl DkAnalysis {
                 EntityKind::Variable => CompletionItemKind::VARIABLE,
                 _ => CompletionItemKind::TEXT,
             };
-            let doc = session.entity_doc(eid);
-            let detail = doc.as_ref().and_then(|d| d.summary.clone());
-            let documentation = doc.as_ref().map(|d| {
-                Documentation::MarkupContent(MarkupContent {
-                    kind: MarkupKind::Markdown,
-                    value: d.raw_markdown.clone(),
+            let documentation = {
+                let md = self.entity_markdown(eid);
+                (!md.is_empty()).then(|| {
+                    Documentation::MarkupContent(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value: md,
+                    })
                 })
-            });
+            };
+            let detail = self.entity_prototype(eid).map(|(_, s)| s);
             items.push(CompletionItem {
                 label: name,
                 kind: Some(kind),
                 detail,
                 documentation,
+                data: Some(self.entity_data(eid)),
                 ..Default::default()
             });
         }
@@ -990,7 +1383,8 @@ impl DkAnalysis {
                 for id in ms.names() {
                     for &ent in ms.get(id) {
                         let en = session.entities.get(ent);
-                        if en.visible_from(false)
+                        if self.accessible(en.file, en.visibility)
+                            && !matches!(en.kind, EntityKind::Import(_))
                             && !matches!(en.kind, EntityKind::Import(_) | EntityKind::Instance)
                         {
                             items.push(item_for_entity(
@@ -1052,6 +1446,36 @@ impl DkAnalysis {
         }
         dedup_items(&mut items);
         items
+    }
+
+    /// The public items of module `f` as completion items.
+    fn push_module_members(&self, f: dark_lang_frontend::ids::FileId, items: &mut Vec<CompletionItem>) {
+        let session = &self.frontend.session;
+        let Some(sc) = session.sources.get(f).scope.get() else { return };
+        for id in sc.names() {
+            for &m in sc.get(id) {
+                let me = session.entities.get(m);
+                let name = session.stores.identifiers().get(id);
+                if self.accessible(me.file, me.visibility)
+                    && !matches!(me.kind, EntityKind::Import(_))
+                    && !name.starts_with("__")
+                {
+                    items.push(item_for_entity(self, name, m));
+                }
+            }
+        }
+    }
+
+    /// The `a.b.c` identifier chain ending at byte `end`.
+    fn dotted_path_ending_at(&self, end: usize) -> Option<String> {
+        let bytes = self.text.as_bytes();
+        let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let mut start = end;
+        while start > 0 && (is_id(bytes[start - 1]) || bytes[start - 1] == b'.') {
+            start -= 1;
+        }
+        let path = &self.text[start..end];
+        (!path.is_empty() && !path.starts_with('.') && !path.ends_with('.')).then(|| path.to_owned())
     }
 
     fn resolution_before(&self, end: usize) -> Option<Resolution> {
@@ -1569,7 +1993,8 @@ impl DkAnalysis {
 
     pub fn code_actions(&self, range: Range) -> Vec<CodeActionOrCommand> {
         let overlaps = |a: Range, b: Range| !(a.end < b.start || b.end < a.start);
-        self.quick_fixes
+        let mut actions = self.expansion_code_actions(range);
+        actions.extend(self.quick_fixes
             .iter()
             .filter(|qf| qf.edits.iter().any(|e| overlaps(e.range, range)) || overlaps(qf.diagnostic_range, range))
             .map(|qf| {
@@ -1585,8 +2010,8 @@ impl DkAnalysis {
                     is_preferred: Some(qf.is_preferred),
                     ..Default::default()
                 })
-            })
-            .collect()
+            }));
+        actions
     }
 
     // ------------------------------------------------------------ formatting
@@ -1638,8 +2063,54 @@ fn item_for_entity(a: &DkAnalysis, name: &str, e: EntityId) -> CompletionItem {
     CompletionItem {
         label: name.to_owned(),
         kind: Some(kind),
+        detail: matches!(session.entities.get(e).kind, EntityKind::Function(_))
+            .then(|| a.entity_prototype(e).map(|(_, s)| s))
+            .flatten(),
+        data: Some(a.entity_data(e)),
         ..Default::default()
     }
+}
+
+/// Drops compiler-internal attributes (`@compiler(...)`) from a displayed attribute list.
+fn strip_noise_attrs(attrs: &str) -> String {
+    let mut chunks: Vec<String> = Vec::new();
+    let mut depth = 0i32;
+    for c in attrs.chars() {
+        match c {
+            '@' if depth == 0 => chunks.push(String::from("@")),
+            _ => {
+                if let Some(last) = chunks.last_mut() {
+                    last.push(c);
+                }
+                match c {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    chunks
+        .into_iter()
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.starts_with("@compiler"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Collapses a possibly multi-line source snippet into one line, dropping `//` comment lines.
+fn collapse_ws(s: &str) -> String {
+    let joined = s
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("//"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    joined
+        .replace("( ", "(")
+        .replace(" )", ")")
+        .replace(",)", ")")
+        .replace(", )", ")")
 }
 
 fn dedup_items(items: &mut Vec<CompletionItem>) {

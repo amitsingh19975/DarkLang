@@ -59,10 +59,11 @@ function M.resolve_cmd(opts)
 
   -- 2. Repo build outputs (`target/release/dark-lsp`, `target/debug/dark-lsp`).
   local repo_root = opts.repo_root or detect_repo_root()
+  local profile_pref = opts.profile or vim.g.dark_lsp_profile or vim.env.DARK_LSP_PROFILE
   local profiles
-  if opts.profile == "debug" then
+  if profile_pref == "debug" then
     profiles = { "debug", "release" }
-  elseif opts.profile == "release" then
+  elseif profile_pref == "release" then
     profiles = { "release", "debug" }
   else
     -- Prefer whichever built binary is newest, defaulting to release then debug.
@@ -308,7 +309,15 @@ local function register_commands()
     vim.notify(table.concat(lines, "\n"), vim.log.levels.INFO)
   end, { desc = "Show dark-lsp binary path and connection info" })
 
-  vim.api.nvim_create_user_command("DarkLspRestart", function()
+  vim.api.nvim_create_user_command("DarkLspRestart", function(cmd_opts)
+    local arg = cmd_opts.args
+    if arg == "debug" or arg == "release" then
+      state.opts.profile = arg
+      vim.g.dark_lsp_profile = arg
+    elseif arg ~= "" then
+      vim.notify("DarkLspRestart: expected `debug` or `release`, got `" .. arg .. "`", vim.log.levels.ERROR)
+      return
+    end
     for _, client in ipairs(vim.lsp.get_clients({ name = "dark_lsp" })) do
       client:stop(true)
     end
@@ -318,8 +327,18 @@ local function register_commands()
           attach_buffer(bufnr)
         end
       end
+      local cmd = M.resolve_cmd(state.opts)
+      if cmd then
+        vim.notify("dark-lsp restarted: " .. cmd[1], vim.log.levels.INFO)
+      end
     end, 150)
-  end, { desc = "Restart dark-lsp on all open .dk / .dil buffers" })
+  end, {
+    nargs = "?",
+    complete = function()
+      return { "debug", "release" }
+    end,
+    desc = "Restart dark-lsp on all open .dk / .dil buffers (optionally `debug` or `release`)",
+  })
 
   vim.api.nvim_create_user_command("DarkLspBuild", function(cmd_opts)
     local profile = (cmd_opts.args ~= "" and cmd_opts.args) or state.opts.profile or "debug"
@@ -355,6 +374,29 @@ local function register_commands()
   vim.api.nvim_create_user_command("DarkLspAuditOwnership", function()
     exec_command(vim.api.nvim_get_current_buf(), "dark.auditOwnership", "DIL: Audit Ownership")
   end, { desc = "Run dark.auditOwnership on the current .dil buffer" })
+
+  vim.api.nvim_create_user_command("DarkExpand", function()
+    -- Opens `.dark/expansions.dk` at the `Code` expansion of the call under the cursor.
+    local bufnr = vim.api.nvim_get_current_buf()
+    local client = get_client(bufnr)
+    if not client then
+      vim.notify("dark-lsp is not attached to this buffer", vim.log.levels.WARN)
+      return
+    end
+    local pos = vim.api.nvim_win_get_cursor(0)
+    local params = vim.lsp.util.make_range_params(0, client.offset_encoding)
+    client:request("textDocument/codeAction", { textDocument = params.textDocument, range = params.range, context = { diagnostics = {} } }, function(err, actions)
+      local act
+      for _, a in ipairs(actions or {}) do
+        if a.command and a.command.command == "dark.showExpansion" then act = a.command break end
+      end
+      if err or not act then
+        vim.notify("No Code expansion under the cursor", vim.log.levels.INFO)
+        return
+      end
+      client:exec_cmd(act, { bufnr = bufnr })
+    end, bufnr)
+  end, { desc = "Open the generated Code expansion of the call under the cursor" })
 
   vim.api.nvim_create_user_command("DarkLspFormatCanonical", function()
     exec_command(vim.api.nvim_get_current_buf(), "dark.formatCanonical", nil)

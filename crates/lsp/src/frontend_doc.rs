@@ -55,6 +55,11 @@ pub struct DkAnalysis {
     pub file_uris: FastMap<FileId, Uri>,
     pub diagnostics: Vec<Diagnostic>,
     pub quick_fixes: Vec<QuickFix>,
+    /// Built without the foreign imports (they are still loading): answers nothing it could get wrong.
+    pub provisional: bool,
+    /// Analysis of a copy of the text with a placeholder name after each dangling `expr.` (the
+    /// half-typed member access that otherwise breaks parsing); powers member completion.
+    pub patched: Option<Box<DkAnalysis>>,
 }
 
 impl DkAnalysis {
@@ -69,6 +74,16 @@ impl DkAnalysis {
         text: &str,
         lib_dir: Option<&Path>,
         open_buffers: &FastMap<Uri, String>,
+    ) -> Self {
+        Self::analyze_impl(uri, text, lib_dir, open_buffers, true)
+    }
+
+    fn analyze_impl(
+        uri: Uri,
+        text: &str,
+        lib_dir: Option<&Path>,
+        open_buffers: &FastMap<Uri, String>,
+        allow_patch: bool,
     ) -> Self {
         let line_index = LineIndex::new(text);
         let consumer = Arc::new(LspDiagnosticConsumer::new());
@@ -202,13 +217,26 @@ impl DkAnalysis {
             fid
         };
 
+        // Foreign imports (`use @c("local.h")`) search the open file's folder for headers.
+        if let Some(parent) = file_path.as_deref().and_then(Path::parent) {
+            dark_lang_clang_import::add_default_search_dir(parent);
+        }
+
         // 3. Run frontend stages: Imported -> type decls -> headers -> bodies for this file.
+        let t0 = std::time::Instant::now();
+        let trace = std::env::var_os("DARK_LSP_TRACE").is_some();
         let import_key = frontend.key(UnitId::File(file), FileStage::Imported);
         let _ = frontend.run(&[import_key]);
+        if trace {
+            eprintln!("TRACE imported {:?}", t0.elapsed());
+        }
 
         // Only proceed with semantic stages if the file was lexed & parsed successfully.
         if frontend.session.sources.get(file).tree.get().is_some() {
             frontend.check_type_decls(&[file]);
+            if trace {
+                eprintln!("TRACE type_decls {:?}", t0.elapsed());
+            }
 
             let mut header_keys = Vec::new();
             let mut body_keys = Vec::new();
@@ -242,8 +270,14 @@ impl DkAnalysis {
             if !header_keys.is_empty() {
                 let _ = frontend.run(&header_keys);
             }
+            if trace {
+                eprintln!("TRACE headers({}) {:?}", header_keys.len(), t0.elapsed());
+            }
             if !body_keys.is_empty() {
                 let _ = frontend.run(&body_keys);
+            }
+            if trace {
+                eprintln!("TRACE bodies {:?}", t0.elapsed());
             }
         }
 
@@ -270,6 +304,14 @@ impl DkAnalysis {
             diagnostics.push(to_lsp_diagnostic(&line_index, text, d));
         }
 
+        let patched = if allow_patch {
+            patch_dangling_dots(text).map(|p| {
+                Box::new(Self::analyze_impl(uri.clone(), &p, lib_dir, open_buffers, false))
+            })
+        } else {
+            None
+        };
+
         Self {
             uri,
             text: text.to_owned(),
@@ -279,6 +321,8 @@ impl DkAnalysis {
             file_uris,
             diagnostics,
             quick_fixes,
+            provisional: false,
+            patched,
         }
     }
 
@@ -303,6 +347,11 @@ impl DkAnalysis {
             });
         }
 
+        // 1b. Foreign-language import (`@c("vec2.h", strip = ...)`): language, headers, option keys.
+        if let Some(h) = self.interop_hover(offset) {
+            return Some(h);
+        }
+
         // 2. Built-in Dark keyword / attribute / rewrite fact hover.
         if let Some((word, span)) = word_at_offset(&self.text, offset)
             && let Some(md) = builtin_dk_keyword_hover(&word)
@@ -324,6 +373,22 @@ impl DkAnalysis {
         // 4. Fallback to doc-link resolution on identifier at cursor (covers declarations, type headers).
         let (word, span) = word_at_offset(&self.text, offset)?;
         let owner = self.enclosing_entity_at_offset(offset);
+        // 4a. Dotted path ending at the cursor (`cio.IoError`, `use std.core.io`): module-alias members
+        // in type position and `use` paths carry no checker resolution.
+        if let Some(path) = dotted_path_to_offset(&self.text, span)
+            && path != word
+        {
+            let resolved = self.frontend.session.resolve_doc_link(self.file, owner, &path);
+            if let Some(md) = self.render_resolved_hover(&resolved) {
+                return Some(Hover {
+                    contents: HoverContents::Markup(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value: md,
+                    }),
+                    range: Some(self.line_index.range(&self.text, span)),
+                });
+            }
+        }
         let resolved = self
             .frontend
             .session
@@ -491,14 +556,26 @@ impl DkAnalysis {
             return Some(GotoDefinitionResponse::Scalar(loc));
         }
 
+        // 1b. Header string of an interop import.
+        if let Some(loc) = self.interop_definition(offset) {
+            return Some(GotoDefinitionResponse::Scalar(loc));
+        }
+
         // 2. Semantic CST resolution (locals, params, fields, method calls, cross-file entities).
         if let Some(loc) = self.semantic_goto_definition(offset) {
             return Some(GotoDefinitionResponse::Scalar(loc));
         }
 
         // 3. Fallback to doc-link resolution on word under cursor.
-        let (word, _) = word_at_offset(&self.text, offset)?;
+        let (word, span) = word_at_offset(&self.text, offset)?;
         let owner = self.enclosing_entity_at_offset(offset);
+        if let Some(path) = dotted_path_to_offset(&self.text, span)
+            && let Some(loc) = self.definition_location(
+                &self.frontend.session.resolve_doc_link(self.file, owner, &path),
+            )
+        {
+            return Some(GotoDefinitionResponse::Scalar(loc));
+        }
         let resolved = self
             .frontend
             .session
@@ -685,6 +762,9 @@ impl DkAnalysis {
     pub(crate) fn location_for_entity(&self, eid: EntityId) -> Option<Location> {
         let session = &self.frontend.session;
         let ent = *session.entities.get(eid);
+        if !self.file_uris.contains_key(&ent.file) {
+            return self.interop_location_for_entity(eid);
+        }
         let tokens = session.sources.get(ent.file).lexed.get()?;
         let tree = session.sources.get(ent.file).tree.get()?;
         let span = entity_name_span(tokens, tree, ent.node);
@@ -809,6 +889,9 @@ impl DkAnalysis {
                 self.location_for_file_span(ent.file, node_span(tokens, tree, v))
             }
             ResolvedLink::Conformance { ext, .. } => self.location_for_entity(*ext),
+            ResolvedLink::Module(fid) => self
+                .interop_module_location(*fid)
+                .or_else(|| self.location_for_file_span(*fid, Span::new(0, 0))),
             _ => None,
         }
     }
@@ -867,6 +950,22 @@ impl DkAnalysis {
                 }
                 Some(md)
             }
+            ResolvedLink::Module(fid) => {
+                if let Some(md) = self.render_interop_module(*fid) {
+                    return Some(md);
+                }
+                let sf = session.sources.get(*fid);
+                let mut md = format!(
+                    "```dark\nmodule {}.{}\n```",
+                    session.sources.package_name(sf.package),
+                    sf.module
+                );
+                if let Some(d) = session.file_doc(*fid) {
+                    md.push_str("\n\n");
+                    md.push_str(&d.raw_markdown);
+                }
+                Some(md)
+            }
             _ => None,
         }
     }
@@ -878,7 +977,11 @@ impl DkAnalysis {
         let tree = session.sources.tree(e.file);
         let sig = fn_signature_line(tokens, tree, e.node);
         let facts = session.entity_facts(eid);
-        let mut md = format!("```dark\n{sig}\n```");
+        let mut md = match self.entity_prototype(eid) {
+            Some((attrs, proto)) if !attrs.is_empty() => format!("```dark\n{attrs}\n{proto}\n```"),
+            Some((_, proto)) => format!("```dark\n{proto}\n```"),
+            None => format!("```dark\n{sig}\n```"),
+        };
 
         // Include resolved type summary for constants/globals/type-aliases when available.
         if let Some(hdr) = session.entities.header(eid) {
@@ -925,6 +1028,7 @@ impl DkAnalysis {
             md.push_str(&format!("\n\n**Explicit drop:**\n{}", items.join("\n")));
         }
         if matches!(e.kind, EntityKind::Function(_)) {
+            md.push_str(&self.params_markdown(eid));
             if let Some(fdoc) = session.fn_doc(eid) {
                 if let Some(item) = &fdoc.item {
                     md.push_str("\n\n");
@@ -941,7 +1045,9 @@ impl DkAnalysis {
         }
         if e.file != self.file {
             let mod_name = &session.sources.get(e.file).module;
-            if !mod_name.is_empty() {
+            if let Some(line) = self.interop_defined_in(e.file) {
+                md.push_str(&format!("\n\n{line}"));
+            } else if !mod_name.is_empty() {
                 md.push_str(&format!("\n\n*Defined in `{mod_name}`*"));
             }
         }
@@ -1036,6 +1142,36 @@ fn collect_dk_files_recursive(dir: &Path, rel_prefix: &str, out: &mut Vec<(Strin
             out.push((rel, p));
         }
     }
+}
+
+/// Inserts `_` after every dangling member-access dot (`expr.` at the end of a line, not `..`),
+/// returning the patched text only if something changed. Line numbers are preserved and only
+/// columns after the dot move, so cursor positions right after the dot stay valid.
+fn patch_dangling_dots(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut changed = false;
+    for (i, line) in text.split_inclusive('\n').enumerate() {
+        let _ = i;
+        let body = line.trim_end_matches(['\n', '\r']);
+        let t = body.trim_end();
+        let dangling = t.ends_with('.')
+            && !t.ends_with("..")
+            && t.len() >= 2
+            && !t.trim_start().starts_with("//")
+            && t[..t.len() - 1]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ')' | ']'));
+        if dangling {
+            out.push_str(&line[..t.len()]);
+            out.push('_');
+            out.push_str(&line[t.len()..]);
+            changed = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    changed.then_some(out)
 }
 
 pub(crate) fn param_node_of_fn(tree: &Tree, decl_node: NodeId, index: usize) -> Option<NodeId> {
@@ -1164,6 +1300,24 @@ pub(crate) fn word_at_offset(text: &str, offset: usize) -> Option<(String, Span)
         end += 1;
     }
     Some((text[start..end].to_owned(), Span::new(start, end)))
+}
+
+/// The `a.b.c` identifier chain that ends with the word `span` (no spaces or calls in between).
+fn dotted_path_to_offset(text: &str, span: Span) -> Option<String> {
+    let bytes = text.as_bytes();
+    let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut start = span.start();
+    while start > 0 && bytes[start - 1] == b'.' {
+        let mut s = start - 1;
+        while s > 0 && is_id(bytes[s - 1]) {
+            s -= 1;
+        }
+        if s == start - 1 {
+            break;
+        }
+        start = s;
+    }
+    (start < span.start()).then(|| text[start..span.end()].to_owned())
 }
 
 /// Finds the enclosing call `(callee_text, active_param_index, is_method_syntax)` for a cursor at `offset`.
@@ -1485,13 +1639,125 @@ main :: fn() -> i64 {
         let edits = edit.changes.unwrap().remove(&a.uri).unwrap();
         assert_eq!(edits.len(), 3, "expected doc link + param + body use: {edits:?}");
 
-        // 5. Completion includes `copy` with its summary.
+        // 5. Completion includes `copy` with its prototype and a full doc (params + summary).
         let comp = a.completion(Position::new(10, 0));
         let copy_item = comp.iter().find(|c| c.label == "copy").expect("copy completion");
         assert_eq!(
             copy_item.detail.as_deref(),
-            Some("Copies bytes from [`src`] to [`dst`].")
+            Some("copy :: fn(dst: i64, src: i64) -> i64")
         );
+        let Some(Documentation::MarkupContent(doc)) = &copy_item.documentation else {
+            panic!("expected documentation");
+        };
+        assert!(doc.value.contains("@pure"), "{}", doc.value);
+        assert!(doc.value.contains("**Parameters**"), "{}", doc.value);
+        assert!(doc.value.contains("`dst: i64` — Destination buffer."), "{}", doc.value);
+        assert!(doc.value.contains("Copies bytes from"), "{}", doc.value);
+    }
+
+    #[test]
+    fn code_expansion_shows_in_hover_and_code_action() {
+        let src = "use std.core.assert.{ assert }\n\nmain :: fn() -> i32 {\n    x := 2\n    assert(x == 2, \"two\")\n    return x\n}\n";
+        let a = analyze(src);
+        let off = src.find("assert(x").unwrap() + 2;
+        let h = a.hover(a.line_index.position(src, off)).expect("hover");
+        let HoverContents::Markup(m) = h.contents else { panic!() };
+        assert!(m.value.contains("Expands to") && m.value.contains("builtin.assert"), "{}", m.value);
+        // A code action on the call opens the expansion; elsewhere there is none.
+        let pos = a.line_index.position(src, off);
+        let acts = a.code_actions(lsp_types::Range::new(pos, pos));
+        assert!(acts.iter().any(|x| matches!(x, lsp_types::CodeActionOrCommand::CodeAction(c) if c.title.contains("Show expansion"))));
+        let other = a.line_index.position(src, src.find("return").unwrap());
+        assert!(a.code_actions(lsp_types::Range::new(other, other)).is_empty());
+    }
+
+    #[test]
+    fn analysis_is_send_so_it_can_run_off_the_main_loop() {
+        fn assert_send<T: Send>() {}
+        assert_send::<DkAnalysis>();
+    }
+
+    #[test]
+    fn c_interop_import_hover_definition_and_completion() {
+        let dir = std::env::temp_dir().join(format!("dark_lsp_interop_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("calc.h"), "#pragma once\n/* adds */\nint calc_add(int a, int b);\n").unwrap();
+        let src = "k :: use @c(\"calc.h\", strip = [\"calc_\"])\n\nmain :: fn() -> i32 {\n    return unsafe { k.add(1, 2) }\n}\n";
+        let uri = path_to_uri(&dir.join("main.dk")).unwrap();
+        let a = DkAnalysis::analyze(uri, src);
+        let hover_md = |needle: &str, delta: usize| -> String {
+            let off = src.find(needle).unwrap() + delta;
+            let h = a.hover(a.line_index.position(src, off)).expect(needle);
+            let HoverContents::Markup(m) = h.contents else { panic!() };
+            m.value
+        };
+        // Alias, header string, option key and imported function all explain the import.
+        assert!(hover_md("k ::", 0).contains("C import"));
+        assert!(hover_md("\"calc.h\"", 2).contains("calc.h"));
+        assert!(hover_md("strip", 0).contains("prefixes"));
+        let f = hover_md("k.add", 2);
+        assert!(f.contains("Imported from `calc.h`"), "{f}");
+        assert!(!f.contains("__c_import"), "{f}");
+        // Go-to-definition lands in the real header, on the C declaration.
+        let off = src.find("k.add").unwrap() + 2;
+        let Some(GotoDefinitionResponse::Scalar(loc)) = a.goto_definition(a.line_index.position(src, off)) else {
+            panic!("definition");
+        };
+        assert!(loc.uri.as_str().ends_with("calc.h"));
+        assert_eq!(loc.range.start.line, 2);
+        // Member completion on the alias lists the stripped names.
+        let off = src.find("k.add").unwrap() + 2;
+        let items = a.completion(a.line_index.position(src, off));
+        assert!(items.iter().any(|i| i.label == "add"), "{:?}", items.iter().map(|i| &i.label).collect::<Vec<_>>());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn hover_resolves_fields_variants_and_params() {
+        let src = "\
+/// A point.
+Point :: struct {
+    /// x coord
+    x: i32,
+    y: i32,
+}
+
+Color :: enum { red, green }
+
+add :: fn(a: i32, b: i32) -> i32 = a + b
+
+main :: fn() {
+    p := Point.{ x = 1, y = 2 }
+    q := p.x
+    c: Color = .red
+}
+";
+        let a = analyze(src);
+        assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+        let hover_md = |needle: &str, delta: usize| -> String {
+            let off = src.find(needle).unwrap() + delta;
+            let h = a.hover(a.line_index.position(src, off)).expect(needle);
+            let HoverContents::Markup(m) = h.contents else { panic!() };
+            m.value
+        };
+        // Field use, field init, and field declaration all show the documented field.
+        for (needle, d) in [("p.x", 2), ("x = 1", 0), ("x: i32", 0)] {
+            let md = hover_md(needle, d);
+            assert!(md.contains("x: i32") && md.contains("x coord"), "{needle}: {md}");
+        }
+        // Implicit variant.
+        assert!(hover_md(".red", 1).contains("red"));
+        // Annotated params show no bogus `Type:` line; type names show no `Type:` line.
+        assert!(!hover_md("a + b", 0).contains("Type:"));
+        assert!(!hover_md("Color = ", 0).contains("Type:"));
+        // Go-to-definition on a field use lands on the declaration.
+        let off = src.find("p.x").unwrap() + 2;
+        let Some(GotoDefinitionResponse::Scalar(loc)) =
+            a.goto_definition(a.line_index.position(src, off))
+        else {
+            panic!("definition");
+        };
+        assert_eq!(loc.range.start.line, 3);
     }
 
     #[test]
@@ -1545,3 +1811,4 @@ useTypes :: fn(t: in Tx, f: in File) {}
         );
     }
 }
+

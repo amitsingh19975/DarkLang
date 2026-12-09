@@ -78,7 +78,7 @@ require("dark_lsp").setup({
 | Command | Description |
 |---|---|
 | `:DarkLspInfo` | Prints resolved binary path, client ID, root directory, filetype, `lib_dir`, and `full_checks` status |
-| `:DarkLspRestart` | Restarts `dark-lsp` on all open `.dk` / `.dil` buffers |
+| `:DarkLspRestart [debug\|release]` | Restarts `dark-lsp` on all open `.dk` / `.dil` buffers, optionally switching to the `debug` or `release` build |
 | `:DarkLspBuild [debug\|release]` | Builds `dark-lsp` with Cargo and automatically restarts the LSP client |
 | `:DarkLspExplainOwnership` | Runs `dark.explainOwnership` on the current buffer and shows the report in a split |
 | `:DarkLspAuditOwnership` | Runs `dark.auditOwnership` on the current buffer and shows the report in a split |

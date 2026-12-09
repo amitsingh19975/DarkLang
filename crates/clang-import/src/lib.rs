@@ -689,6 +689,29 @@ pub fn emit_bitcode_in_process(
 
 /// Imports a C/C++/ObjC/Swift/Python/Rust specification and emits a ready-to-compile Dark module.
 pub fn import_c_to_dark(spec: &CImportSpec) -> Result<String, String> {
+    // One import at a time (the clang shim is not re-entrant); successful results are memoized so
+    // concurrent or repeated requests for the same spec (editors re-analyze on every keystroke) are free.
+    let cache = IMPORT_CACHE.get_or_init(Default::default);
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(hit) = guard.get(spec) {
+        return Ok(hit.clone());
+    }
+    let src = import_c_to_dark_uncached(spec)?;
+    guard.insert(spec.clone(), src.clone());
+    Ok(src)
+}
+
+type ImportCache = Mutex<std::collections::HashMap<CImportSpec, String>>;
+static IMPORT_CACHE: OnceLock<ImportCache> = OnceLock::new();
+
+/// Forgets memoized imports (call when a header changed on disk, e.g. on save in an editor).
+pub fn clear_import_cache() {
+    if let Some(c) = IMPORT_CACHE.get() {
+        c.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+fn import_c_to_dark_uncached(spec: &CImportSpec) -> Result<String, String> {
     match spec.lang {
         ClangLang::Swift => {
             let cpp_spec = swift::prepare_swift_cpp_spec(spec)?;

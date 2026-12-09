@@ -71,6 +71,7 @@ pub fn server_capabilities() -> ServerCapabilities {
         ),
         folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
         completion_provider: Some(CompletionOptions {
+            resolve_provider: Some(true),
             trigger_characters: Some(vec![
                 ".".into(),
                 "%".into(),
@@ -101,6 +102,7 @@ pub fn server_capabilities() -> ServerCapabilities {
                 CMD_EXPLAIN_OWNERSHIP.to_owned(),
                 CMD_AUDIT_OWNERSHIP.to_owned(),
                 CMD_FORMAT_CANONICAL.to_owned(),
+                crate::frontend_expand::CMD_SHOW_EXPANSION.to_owned(),
             ],
             ..Default::default()
         }),
@@ -124,6 +126,31 @@ struct DkDocState {
     analysis: Arc<DkAnalysis>,
 }
 
+/// A finished background analysis of a `.dk` document (see [`Server::spawn_dk_analysis`]).
+struct DkAnalysisDone {
+    uri: Uri,
+    version: i32,
+    analysis: Arc<DkAnalysis>,
+}
+
+/// Whether `text` pulls in a foreign language through `use @c(...)` / `@cpp` / `@objc` / `@swift` /
+/// `@python` / `@rust`. Those run clang (seconds for system headers), so they analyze off the main loop.
+fn has_interop_import(text: &str) -> bool {
+    ["@c(", "@cpp(", "@objc(", "@swift(", "@python(", "@py(", "@rust(", "@rs("]
+        .iter()
+        .any(|p| text.contains(p))
+}
+
+/// `text` with every interop import attribute renamed to an unknown one of the same length, so a
+/// placeholder analysis (positions intact) can be built without invoking clang.
+fn neutralize_interop_imports(text: &str) -> String {
+    let mut out = text.to_owned();
+    for name in ["cpp", "objc", "swift", "python", "rust", "py", "rs", "c"] {
+        out = out.replace(&format!("@{name}("), &format!("@{}(", "x".repeat(name.len())));
+    }
+    out
+}
+
 pub struct Server {
     ctx: Arc<dark_lang_dil::parser::ir::context::Context>,
     docs: DocumentStore,
@@ -134,6 +161,10 @@ pub struct Server {
     snippet_support: bool,
     pending: VecDeque<Message>,
     next_server_req_id: i32,
+    /// Document versions whose background analysis has not landed yet.
+    inflight: FastMap<Uri, i32>,
+    done_tx: crossbeam_channel::Sender<DkAnalysisDone>,
+    done_rx: crossbeam_channel::Receiver<DkAnalysisDone>,
 }
 
 impl Server {
@@ -183,7 +214,11 @@ impl Server {
             .and_then(|ci| ci.snippet_support)
             .unwrap_or(false);
 
+        let (done_tx, done_rx) = crossbeam_channel::unbounded();
         Self {
+            inflight: FastMap::default(),
+            done_tx,
+            done_rx,
             ctx,
             docs: DocumentStore::new(),
             dk_docs: FastMap::default(),
@@ -211,11 +246,95 @@ impl Server {
         ))
     }
 
+    /// Placeholder analysis for a document whose foreign imports are still loading: built from the text
+    /// with the imports neutralized (fast, no clang) but reporting the real text, so the editor can
+    /// start working immediately.
+    fn placeholder_dk(&self, uri: &Uri, text: &str) -> Arc<DkAnalysis> {
+        let mut a = Arc::into_inner(self.analyze_dk(uri, &neutralize_interop_imports(text)))
+            .expect("fresh analysis is uniquely owned");
+        a.text = text.to_owned();
+        a.provisional = true;
+        Arc::new(a)
+    }
+
+    /// Analyzes `text` on a worker thread (clang import included) and hands the result back through
+    /// `done_rx`; the main loop keeps answering requests from the previous analysis meanwhile.
+    fn spawn_dk_analysis(&mut self, uri: Uri, text: String, version: i32) {
+        self.inflight.insert(uri.clone(), version);
+        let mut buffers: FastMap<Uri, String> = FastMap::default();
+        for (u, s) in &self.dk_docs {
+            if *u != uri {
+                buffers.insert(u.clone(), s.text.clone());
+            }
+        }
+        let lib_dir = self.dk_lib_dir.clone();
+        let tx = self.done_tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("dark-lsp-analysis".into())
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let analysis = Arc::new(DkAnalysis::analyze_with_options(
+                    uri.clone(),
+                    &text,
+                    lib_dir.as_deref(),
+                    &buffers,
+                ));
+                let _ = tx.send(DkAnalysisDone { uri, version, analysis });
+            });
+        if let Err(e) = spawned {
+            eprintln!("dark-lsp: cannot start analysis thread: {e}");
+        }
+    }
+
+    /// Installs a finished background analysis if its document has not changed since.
+    fn install_done(&mut self, conn: &Connection, done: DkAnalysisDone) {
+        if self.inflight.get(&done.uri) == Some(&done.version) {
+            self.inflight.remove(&done.uri);
+        }
+        let Some(state) = self.dk_docs.get_mut(&done.uri) else {
+            return;
+        };
+        if state.version != done.version {
+            return;
+        }
+        let diags = done.analysis.diagnostics.clone();
+        state.analysis = done.analysis;
+        let (text, version) = (state.text.clone(), state.version);
+        self.workspace.index_dk_text(&done.uri, &text);
+        let _ = publish_diagnostics(conn, done.uri, Some(version), diags);
+    }
+
+    /// Blocks (bounded) until the in-flight analysis of the document's current text lands. Completion
+    /// needs the analysis of what was just typed (`c.`), not the previous snapshot, so it waits for clang.
+    fn await_current_analysis(&mut self, conn: &Connection, uri: &Uri) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while let Some(&v) = self.inflight.get(uri) {
+            if self.dk_docs.get(uri).map(|s| s.version) != Some(v) {
+                self.inflight.remove(uri);
+                break;
+            }
+            match self.done_rx.recv_deadline(deadline) {
+                Ok(done) => self.install_done(conn, done),
+                Err(_) => break,
+            }
+        }
+    }
+
     fn next_message(&mut self, conn: &Connection) -> Option<Message> {
         if let Some(msg) = self.pending.pop_front() {
             return Some(msg);
         }
-        conn.receiver.recv().ok()
+        let done_rx = self.done_rx.clone();
+        loop {
+            crossbeam_channel::select! {
+                recv(conn.receiver) -> msg => return msg.ok(),
+                recv(done_rx) -> done => {
+                    if let Ok(done) = done {
+                        self.install_done(conn, done);
+                    }
+                }
+            }
+        }
     }
 
     fn main_loop(&mut self, conn: &Connection) -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -252,9 +371,18 @@ impl Server {
                 let version = params.text_document.version;
                 let text = params.text_document.text;
                 if is_dk_uri(&uri) {
-                    let analysis = self.analyze_dk(&uri, &text);
+                    let background = has_interop_import(&text);
+                    let analysis = if background {
+                        self.placeholder_dk(&uri, &text)
+                    } else {
+                        self.analyze_dk(&uri, &text)
+                    };
                     self.workspace.index_dk_text(&uri, &text);
-                    let diags = analysis.diagnostics.clone();
+                    // Placeholder diagnostics would be cascades of the missing import: wait for the real ones.
+                    let diags = if background { Vec::new() } else { analysis.diagnostics.clone() };
+                    if background {
+                        self.spawn_dk_analysis(uri.clone(), text.clone(), version);
+                    }
                     self.dk_docs.insert(
                         uri.clone(),
                         DkDocState {
@@ -324,6 +452,12 @@ impl Server {
                 for uri in dirty {
                     if is_dk_uri(&uri) {
                         if let Some(text) = self.dk_docs.get(&uri).map(|s| s.text.clone()) {
+                            if has_interop_import(&text) {
+                                // Clang may be slow: keep serving the last analysis, install the new one when ready.
+                                let version = self.dk_docs.get(&uri).map_or(0, |s| s.version);
+                                self.spawn_dk_analysis(uri, text, version);
+                                continue;
+                            }
                             let analysis = self.analyze_dk(&uri, &text);
                             self.workspace.index_dk_text(&uri, &text);
                             let diags = analysis.diagnostics.clone();
@@ -358,6 +492,13 @@ impl Server {
                         }
                     }
                     if let Some(text) = self.dk_docs.get(&uri).map(|s| s.text.clone()) {
+                        if has_interop_import(&text) {
+                            // A header may have changed on disk: forget memoized imports, re-import off-thread.
+                            dark_lang_clang_import::clear_import_cache();
+                            let version = self.dk_docs.get(&uri).map_or(0, |s| s.version);
+                            self.spawn_dk_analysis(uri, text, version);
+                            return Ok(());
+                        }
                         let analysis = self.analyze_dk(&uri, &text);
                         self.workspace.index_dk_text(&uri, &text);
                         let diags = analysis.diagnostics.clone();
@@ -572,6 +713,10 @@ impl Server {
                 let uri = &p.text_document_position.text_document.uri;
                 let pos = p.text_document_position.position;
                 let snippets = self.snippet_support;
+                if is_dk_uri(uri) {
+                    let uri = uri.clone();
+                    self.await_current_analysis(conn, &uri);
+                }
                 let res = if is_dk_uri(uri) {
                     self.dk_docs
                         .get(uri)
@@ -590,7 +735,20 @@ impl Server {
                 };
                 to_json(res)
             }
-            ResolveCompletionItem::METHOD => Ok(req.params),
+            ResolveCompletionItem::METHOD => {
+                let item: lsp_types::CompletionItem = parse_params(req.params.clone())?;
+                let uri = item
+                    .data
+                    .as_ref()
+                    .and_then(|d| d.get("uri"))
+                    .and_then(Value::as_str)
+                    .and_then(|s| Uri::from_str(s).ok());
+                let resolved = match uri.and_then(|u| self.dk_docs.get(&u)) {
+                    Some(d) => d.analysis.resolve_completion(item),
+                    None => item,
+                };
+                to_json(resolved)
+            }
             PrepareRenameRequest::METHOD => {
                 let p: lsp_types::TextDocumentPositionParams = parse_params(req.params)?;
                 let uri = &p.text_document.uri;
@@ -707,6 +865,37 @@ impl Server {
             .ok_or_else(|| (ErrorCode::InvalidParams, "missing document URI argument".into()))?;
         let uri = Uri::from_str(uri_str)
             .map_err(|e| (ErrorCode::InvalidParams, format!("invalid URI: {e}")))?;
+        if command == crate::frontend_expand::CMD_SHOW_EXPANSION {
+            let arg = |i: usize| arguments.get(i).and_then(Value::as_u64).map(|n| n as u32);
+            let (Some(line), Some(col)) = (arg(1), arg(2)) else {
+                return Err((ErrorCode::InvalidParams, "expected [uri, line, column]".into()));
+            };
+            self.await_current_analysis(conn, &uri);
+            let analysis = self
+                .dk_docs
+                .get(&uri)
+                .map(|d| d.analysis.clone())
+                .ok_or_else(|| (ErrorCode::InvalidParams, format!("document not open: {uri_str}")))?;
+            let (path, range) = analysis
+                .write_expansion_file(line, col)
+                .map_err(|e| (ErrorCode::InternalError, e))?;
+            let target = crate::workspace::path_to_uri(&path)
+                .ok_or_else(|| (ErrorCode::InternalError, "bad expansion path".to_owned()))?;
+            let req_id = RequestId::from(self.next_server_req_id);
+            self.next_server_req_id += 1;
+            let show = lsp_types::ShowDocumentParams {
+                uri: target,
+                external: None,
+                take_focus: Some(true),
+                selection: Some(range),
+            };
+            let _ = conn.sender.send(Message::Request(Request::new(
+                req_id,
+                lsp_types::request::ShowDocument::METHOD.to_owned(),
+                serde_json::to_value(show).unwrap_or(Value::Null),
+            )));
+            return Ok(Value::String(path.display().to_string()));
+        }
         let analysis = self
             .docs
             .get_analysis(&uri)

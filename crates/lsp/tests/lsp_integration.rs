@@ -1406,7 +1406,11 @@ main :: fn() {
         })
         .expect("completion");
     let items = completion_items(comp);
-    assert!(items.iter().any(|i| i.label == "Point" && i.detail.as_deref() == Some("A 2D point.")));
+    assert!(items.iter().any(|i| {
+        i.label == "Point"
+            && i.detail.as_deref() == Some("Point :: struct")
+            && format!("{:?}", i.documentation).contains("A 2D point.")
+    }));
 
     // 6. PrepareRename + Rename `a` updates parameter + body + intra-doc links `[`a`]`.
     let param_a_pos = find_pos(src, "a: i32");
@@ -2033,4 +2037,52 @@ main :: fn() -> i32 {
     let p = find_pos(tag_src, ".\n");
     let items = t.completion(Position::new(p.line, p.character + 1));
     assert!(items.iter().any(|i| i.label == "wrap") && items.iter().any(|i| i.label == "some"));
+}
+
+#[test]
+fn dk_std_method_completion_resolves_prototype_and_docs() {
+    let src = "f :: fn(dst: Slice(u8)) {\n    n := dst.\n}\n";
+    let a = dk_analyze("sem_std_dot.dk", src);
+    let at = find_pos(src, "dst.\n");
+    let items = a.completion(Position::new(at.line, at.character + 4));
+    let len = items.iter().find(|i| i.label == "len").expect("`len` method on Slice");
+    // Prototype is the declaration (not the attribute line like `@inline(.always)`).
+    let sig = len.detail.clone().expect("prototype detail");
+    assert!(sig.starts_with("len ::") && sig.contains("fn("), "{sig}");
+    assert!(!sig.contains('@'), "{sig}");
+    // Docs resolve lazily with the prototype in a code block.
+    let resolved = a.resolve_completion(len.clone());
+    let Some(lsp_types::Documentation::MarkupContent(m)) = resolved.documentation else {
+        panic!("expected resolved docs");
+    };
+    assert!(m.value.starts_with("```dark"), "{}", m.value);
+    assert!(m.value.contains("len ::"), "{}", m.value);
+}
+
+#[test]
+fn dk_completion_hides_inaccessible_private_members() {
+    let dir = std::env::temp_dir().join(format!("dark_lsp_vis_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("lib.dk"),
+        "Secret :: struct {\n    @private(file) hidden: i32,\n    @private pkg: i32,\n    shown: i32,\n}\n\nextend Secret {\n    @private(file) hid :: fn(self) -> i32 = self.hidden\n    @private pk :: fn(self) -> i32 = self.pkg\n    pub :: fn(self) -> i32 = self.shown\n}\n\nmake :: fn() -> Secret = Secret.{ hidden = 1, pkg = 2, shown = 3 }\n\n@private(file) fileOnly :: fn() {}\n",
+    )
+    .unwrap();
+    let main_src = "use .lib\n\nmain :: fn() {\n    s := make()\n    n := s.\n}\n";
+    let main_path = dir.join("main.dk");
+    std::fs::write(&main_path, main_src).unwrap();
+    let uri = dark_lang_lsp::workspace::path_to_uri(&main_path).unwrap();
+    let a = dark_lang_lsp::frontend_doc::DkAnalysis::analyze(uri, main_src);
+
+    let at = find_pos(main_src, "s.\n");
+    let items = a.completion(Position::new(at.line, at.character + 2));
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert!(labels.contains(&"shown") && labels.contains(&"pub"), "{labels:?}");
+    assert!(labels.contains(&"pkg") && labels.contains(&"pk"), "package-visible hidden: {labels:?}");
+    assert!(!labels.contains(&"hidden"), "file-private field leaked: {labels:?}");
+    assert!(!labels.contains(&"hid"), "file-private method leaked: {labels:?}");
+
+    let ids = a.completion(Position::new(3, 4));
+    assert!(!ids.iter().any(|i| i.label == "fileOnly"), "file-private fn leaked");
+    let _ = std::fs::remove_dir_all(&dir);
 }
