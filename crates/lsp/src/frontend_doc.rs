@@ -1798,6 +1798,12 @@ main :: fn() -> i64 {
                 let _ = a.implementations(pos);
                 let _ = a.selection_range(pos);
                 let _ = a.code_actions(lsp_types::Range::new(pos, pos));
+                // a selection of the last few characters exercises the refactorings on half-written code
+                let mut sel = src.len().saturating_sub(12);
+                while !src.is_char_boundary(sel) {
+                    sel += 1;
+                }
+                let _ = a.code_actions(lsp_types::Range::new(a.line_index.position(src, sel), pos));
                 let _ = a.rename(pos, "renamed");
             });
             if r.is_err() {
@@ -2025,6 +2031,98 @@ main :: fn() -> i64 {
         let done = a.finish_lens(lazy, &kind, 2, pos);
         assert_eq!(done.command.as_ref().unwrap().title, "2 references");
         assert_eq!(done.command.as_ref().unwrap().command, "dark.showReferences");
+    }
+
+    /// The `title_prefix` refactoring offered for `selection` (a substring of `src`), if any, applied to `src`.
+    fn refactor(src: &str, selection: &str, title_prefix: &str) -> Option<String> {
+        let a = analyze(src);
+        let start = src.find(selection).unwrap_or_else(|| panic!("`{selection}` not in source"));
+        let range = lsp_types::Range::new(a.line_index.position(src, start), a.line_index.position(src, start + selection.len()));
+        let action = a.code_actions(range).into_iter().find_map(|x| match x {
+            lsp_types::CodeActionOrCommand::CodeAction(c) if c.title.starts_with(title_prefix) => Some(c),
+            _ => None,
+        })?;
+        let mut edits = action.edit?.changes?.remove(&a.uri)?;
+        edits.sort_by_key(|e| std::cmp::Reverse((e.range.start.line, e.range.start.character)));
+        let li = LineIndex::new(src);
+        let mut out = src.to_owned();
+        for e in edits {
+            out.replace_range(li.offset(src, e.range.start)..li.offset(src, e.range.end), &e.new_text);
+        }
+        Some(out)
+    }
+
+    fn error_count(src: &str) -> usize {
+        analyze(src).diagnostics.iter().filter(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR)).count()
+    }
+
+    #[test]
+    fn extract_variable_hoists_the_selection_only_where_that_is_safe() {
+        let head = "add :: fn(a: i64, b: i64) -> i64 = a + b\n\nmain :: fn(x: i64) -> i64 {\n";
+        // a call inside a larger expression
+        let src = format!("{head}    y := add(x, 2) * 3\n    return y\n}}\n");
+        let out = refactor(&src, "add(x, 2)", "Extract into variable").expect("offered");
+        assert!(out.contains("    add2 := add(x, 2)\n    y := add2 * 3\n"), "{out}");
+        assert_eq!(error_count(&out), 0, "{out}");
+        // an all-literal expression keeps the type it has in context (it would default to isize alone)
+        let src = format!("{head}    return 2 * 3 + x\n}}\n");
+        let out = refactor(&src, "2 * 3", "Extract into variable").expect("offered");
+        assert!(out.contains("value: i64 = 2 * 3\n    return value + x"), "{out}");
+        assert_eq!(error_count(&out), 0, "{out}");
+        // never out of the right side of `&&` (conditionally evaluated), a `while` condition, or a match arm
+        let src = format!("{head}    if x > 0 && add(x, 1) > 2 {{\n        return 1\n    }}\n    return 0\n}}\n");
+        assert!(refactor(&src, "add(x, 1) > 2", "Extract into variable").is_none());
+        let src = format!("{head}    while add(x, 1) > 2 {{\n        return 1\n    }}\n    return 0\n}}\n");
+        assert!(refactor(&src, "add(x, 1) > 2", "Extract into variable").is_none());
+        // the left side of `&&` is always evaluated: fine
+        let src = format!("{head}    if add(x, 1) > 2 && x > 0 {{\n        return 1\n    }}\n    return 0\n}}\n");
+        assert!(refactor(&src, "add(x, 1) > 2", "Extract into variable").is_some());
+    }
+
+    #[test]
+    fn inline_variable_replaces_uses_and_refuses_when_it_could_change_behaviour() {
+        let head = "add :: fn(a: i64, b: i64) -> i64 = a + b\n\nmain :: fn(x: i64) -> i64 {\n";
+        // a call used once, in the next statement
+        let src = format!("{head}    y := add(x, 2)\n    return y * 3\n}}\n");
+        let out = refactor(&src, "y * 3", "Inline variable").expect("offered");
+        assert!(out.contains("    return add(x, 2) * 3\n") && !out.contains("y :="), "{out}");
+        assert_eq!(error_count(&out), 0, "{out}");
+        // a binary initializer is parenthesized where precedence matters
+        let src = format!("{head}    y := x + 2\n    return y * 3\n}}\n");
+        let out = refactor(&src, "y * 3", "Inline variable").expect("offered");
+        assert!(out.contains("return (x + 2) * 3"), "{out}");
+        assert_eq!(error_count(&out), 0, "{out}");
+        // a pure initializer can be inlined into several uses
+        let src = format!("{head}    y := x\n    return y * y\n}}\n");
+        let out = refactor(&src, "y * y", "Inline variable").expect("offered");
+        assert!(out.contains("return x * x"), "{out}");
+        // never when the variable is assigned, or a call would be evaluated twice
+        let src = format!("{head}    y := 1\n    y = 2\n    return y\n}}\n");
+        assert!(refactor(&src, "return y", "Inline variable").is_none());
+        let src = format!("{head}    y := add(x, 1)\n    return y * y\n}}\n");
+        assert!(refactor(&src, "y * y", "Inline variable").is_none());
+    }
+
+    #[test]
+    fn extract_function_takes_captures_as_parameters_and_refuses_what_escapes() {
+        let head = "add :: fn(a: i64, b: i64) -> i64 = a + b\n\nemit :: fn(v: i64) {\n}\n\nmain :: fn(x: i64) -> i64 {\n";
+        // an expression: captures `x`, returns what it computes
+        let src = format!("{head}    return add(x, 2) * 3\n}}\n");
+        let out = refactor(&src, "add(x, 2) * 3", "Extract into function").expect("offered");
+        assert!(out.contains("return extracted(x)") && out.contains("extracted :: fn(x: i64) -> i64 = add(x, 2) * 3"), "{out}");
+        assert_eq!(error_count(&out), 0, "{out}");
+        // whole statements that leave nothing behind
+        let src = format!("{head}    emit(x)\n    emit(x + 1)\n    return x\n}}\n");
+        let out = refactor(&src, "emit(x)\n    emit(x + 1)", "Extract into function").expect("offered");
+        assert!(out.contains("    extracted(x)\n    return x") && out.contains("extracted :: fn(x: i64) {\n    emit(x)\n    emit(x + 1)\n}"), "{out}");
+        assert_eq!(error_count(&out), 0, "{out}");
+        // a local used after the selection, a `return` inside it, and assignment to a capture all refuse
+        let src = format!("{head}    a := x + 1\n    b := a * 2\n    return b\n}}\n");
+        assert!(refactor(&src, "a := x + 1\n    b := a * 2", "Extract into function").is_none());
+        let src = format!("{head}    if x > 0 {{\n        return 1\n    }}\n    return 0\n}}\n");
+        assert!(refactor(&src, "if x > 0 {\n        return 1\n    }", "Extract into function").is_none());
+        let src = format!("{head}    n := 1\n    n = n + 1\n    return n\n}}\n");
+        assert!(refactor(&src, "n = n + 1", "Extract into function").is_none());
     }
 
     #[test]
