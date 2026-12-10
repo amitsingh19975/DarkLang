@@ -225,15 +225,15 @@ boundLe :: fn(a: Bound, b: Bound) -> bool {
 
 @private(file)
 segIn :: fn(a: Bound, b: Bound, c: Bound, d: Bound) -> bool =
-    boundLe(c, a) && boundLe(b, d)
+boundLe(c, a) && boundLe(b, d)
 
 @private(file)
 segOverlaps :: fn(a: Bound, b: Bound, c: Bound, d: Bound) -> bool =
-    boundLe(a, d) && boundLe(c, b)
+boundLe(a, d) && boundLe(c, b)
 
 @private(file)
 valToBound :: fn($T: type, x: T) -> Bound
-    where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable && T.Info.bits <= 128
+where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable && T.Info.bits <= 128
 {
     #if Signed(T) {
         if x < 0 {
@@ -325,9 +325,9 @@ segOverlapsSpan :: fn(a: Bound, b: Bound, dst: IntSpan) -> bool {
 
 @private(file)
 intSubset :: fn($Src: type, $Dst: type) -> bool
-    where Integer(Src) && Integer(Dst) &&
-          Src.Info.lanes == 1 && !Src.Info.flags.scalable &&
-          Dst.Info.lanes == 1 && !Dst.Info.flags.scalable
+where Integer(Src) && Integer(Dst) &&
+Src.Info.lanes == 1 && !Src.Info.flags.scalable &&
+Dst.Info.lanes == 1 && !Dst.Info.flags.scalable
 {
     s := intSpan(Src)
     d := intSpan(Dst)
@@ -342,9 +342,9 @@ intSubset :: fn($Src: type, $Dst: type) -> bool
 
 @private(file)
 intOverlaps :: fn($Src: type, $Dst: type) -> bool
-    where Integer(Src) && Integer(Dst) &&
-          Src.Info.lanes == 1 && !Src.Info.flags.scalable &&
-          Dst.Info.lanes == 1 && !Dst.Info.flags.scalable
+where Integer(Src) && Integer(Dst) &&
+Src.Info.lanes == 1 && !Src.Info.flags.scalable &&
+Dst.Info.lanes == 1 && !Dst.Info.flags.scalable
 {
     s := intSpan(Src)
     d := intSpan(Dst)
@@ -356,7 +356,7 @@ intOverlaps :: fn($Src: type, $Dst: type) -> bool
 
 @private(file)
 intFitsFloat :: fn($Src: type, sig: usize) -> bool
-    where Integer(Src) && Src.Info.lanes == 1 && !Src.Info.flags.scalable
+where Integer(Src) && Src.Info.lanes == 1 && !Src.Info.flags.scalable
 {
     if sig >= 127 {
         return false
@@ -454,7 +454,7 @@ LosslessInt :: fn($Src: type, $Dst: type) -> bool {
             return false
         }
         #if Src.Info.lanes == 1 && !Src.Info.flags.scalable &&
-            Dst.Info.lanes == 1 && !Dst.Info.flags.scalable {
+        Dst.Info.lanes == 1 && !Dst.Info.flags.scalable {
             return intSubset(Src, Dst)
         }
         return false
@@ -519,7 +519,7 @@ LosslessIntToFloat :: fn($Src: type, $Dst: type) -> bool {
 /// Compile-time predicate: `true` iff `Src` converts provably losslessly into numeric type `Dst`.
 @private(file)
 LosslessNumeric :: fn($Src: type, $Dst: type) -> bool =
-    LosslessInt(Src, Dst) || LosslessFloat(Src, Dst) || LosslessIntToFloat(Src, Dst)
+LosslessInt(Src, Dst) || LosslessFloat(Src, Dst) || LosslessIntToFloat(Src, Dst)
 
 /// Compile-time predicate: `true` iff scalar integer `Src` needs a runtime range check to convert
 /// into scalar integer `Dst`, and the two types share at least one representable value.
@@ -538,7 +538,7 @@ FallibleInt :: fn($Src: type, $Dst: type) -> bool {
             return false
         }
         #if Src.Info.lanes == 1 && !Src.Info.flags.scalable &&
-            Dst.Info.lanes == 1 && !Dst.Info.flags.scalable {
+        Dst.Info.lanes == 1 && !Dst.Info.flags.scalable {
             return intOverlaps(Src, Dst)
         }
         return false
@@ -625,8 +625,8 @@ FallibleFloatToInt :: fn($Src: type, $Dst: type) -> bool {
         return false
     } else {
         return Src.Info.lanes == 1 && !Src.Info.flags.scalable &&
-            Dst.Info.lanes == 1 && !Dst.Info.flags.scalable &&
-            Dst.Info.bits <= 1023
+        Dst.Info.lanes == 1 && !Dst.Info.flags.scalable &&
+        Dst.Info.bits <= 1023
     }
 }
 

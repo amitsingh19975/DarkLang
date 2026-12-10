@@ -444,22 +444,35 @@ impl Tree {
     /// The attribute `@name` or `@name(arg)` among a declaration's `Attrs`: `Some(None)` written without an argument,
     /// `Some(Some(arg))` with one.
     /// Returns the `NodeKind::Attr` node matching `name` inside `attrs` (`NodeKind::Attrs`), if present.
-    pub(crate) fn attr_node(&self, tokens: &Tokens, attrs: NodeId, name: IdentifierId) -> Option<NodeId> {
+    pub(crate) fn attr_node(
+        &self,
+        tokens: &Tokens,
+        attrs: NodeId,
+        name: IdentifierId,
+    ) -> Option<NodeId> {
         if self.kind(attrs) != NodeKind::Attrs {
             return Option::None;
         }
-        self.nodes(attrs).filter(|&a| self.kind(a) == NodeKind::Attr).find(|&a| {
-            self.nodes(a).next().is_some_and(|p| {
-                self.kind(p) == NodeKind::Name
-                    && self.token(p).is_some_and(|at| {
-                        tokens.get_kind(at) == super::Tok::Identifier && tokens.get_identifier(at) == name
-                    })
+        self.nodes(attrs)
+            .filter(|&a| self.kind(a) == NodeKind::Attr)
+            .find(|&a| {
+                self.nodes(a).next().is_some_and(|p| {
+                    self.kind(p) == NodeKind::Name
+                        && self.token(p).is_some_and(|at| {
+                            tokens.get_kind(at) == super::Tok::Identifier
+                                && tokens.get_identifier(at) == name
+                        })
+                })
             })
-        })
     }
 
     /// Returns `Some(arg)` when `attrs` (`NodeKind::Attrs`) has an attribute `@name` (with optional first arg).
-    pub(crate) fn attr(&self, tokens: &Tokens, attrs: NodeId, name: IdentifierId) -> Option<Option<NodeId>> {
+    pub(crate) fn attr(
+        &self,
+        tokens: &Tokens,
+        attrs: NodeId,
+        name: IdentifierId,
+    ) -> Option<Option<NodeId>> {
         let attr = self.attr_node(tokens, attrs, name)?;
         Some(self.nodes(attr).nth(1))
     }
@@ -541,7 +554,11 @@ impl Tree {
     #[inline]
     pub fn children3(&self, n: NodeId) -> (NodeId, NodeId, NodeId) {
         let mut it = self.nodes(n);
-        (it.next().expect("child 0"), it.next().expect("child 1"), it.next().expect("child 2"))
+        (
+            it.next().expect("child 0"),
+            it.next().expect("child 1"),
+            it.next().expect("child 2"),
+        )
     }
 
     /// The first four sub-nodes in a single pass over CST children.
