@@ -56,6 +56,13 @@ pub enum Problem {
         name: String,
     },
     NotAType,
+    /// An `enum`'s value (its variant named) that is missing, repeated, on a payload variant, of another type, or on an
+    /// open enum.
+    EnumValueNeeded(String),
+    EnumValueTwice { variant: String, first: String },
+    EnumValuePayload(String),
+    EnumValueType { variant: String, ty: String },
+    EnumOpenValue(String),
     NeedsVm,
     /// A compile-time `#ir` snippet trapped during VM evaluation (e.g. `cf.assert` failure).
     ComptimeFailed(String),

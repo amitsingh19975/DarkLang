@@ -1185,6 +1185,12 @@ impl Lowerer {
             if crate::comptime::host::is_impure_compiler_binding(s, inst.f) {
                 f.attr("ct_impure", Attr::unit());
             }
+            // what the function promises is checked of its callers in this module too
+            if h.pure || s.vm.loaded().pure_functions.contains(name) {
+                f.attr("pure", Attr::unit());
+            } else if h.noexit {
+                f.attr("noexit", Attr::unit());
+            }
             f.declare();
             return Ok(());
         }

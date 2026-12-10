@@ -155,6 +155,7 @@ impl<'a> Checker<'a> {
         if let Some(cached) = self.walk.evaluated_code.get(&n).cloned() {
             return match cached {
                 CtValue::Code(code) => self.finish_code_expansion(n, *code, "#insert"),
+                val @ CtValue::Int(_) => self.spliced_number(n, val),
                 val => match self.ct_value_type(&val) {
                     Ok(ty) => {
                         self.side.set_expansion(n, ExpandedCode::Const(val));
@@ -166,11 +167,11 @@ impl<'a> Checker<'a> {
         }
         let expr = self.tree.child(n, 0);
         let env = self.env();
-        let (res, problems, emitted) = {
+        let (res, problems, emitted, folded_ty) = {
             let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
             folder.generic = self.instance.is_none();
             let res = folder.fold(&env, expr);
-            (res, folder.problems, folder.emitted_diags)
+            (res, folder.problems, folder.emitted_diags, folder.last_expr_ty)
         };
         match res {
             Ok(CtValue::Code(code)) => {
@@ -181,6 +182,17 @@ impl<'a> Checker<'a> {
             Ok(val) => {
                 self.drain_emitted_diags(n, emitted);
                 self.walk.evaluated_code.insert(n, val.clone());
+                if matches!(val, CtValue::Int(_)) {
+                    return self.spliced_number(n, val);
+                }
+                // a struct's value doesn't say its struct: what was folded does (`v.rawValue(E)`)
+                if matches!(val, CtValue::Record(_))
+                    && let Some(ty) = folded_ty
+                    && matches!(self.s.types.get(ty), Type::Nominal { .. })
+                {
+                    self.side.set_expansion(n, ExpandedCode::Const(val));
+                    return Visit::Done(ty);
+                }
                 match self.ct_value_type(&val) {
                     Ok(ty) => {
                         // a key path spliced in is known to what lowers `extract` and the like
@@ -200,6 +212,12 @@ impl<'a> Checker<'a> {
                 self.report_fold_errors(n, problems)
             }
         }
+    }
+
+    /// A spliced integer is a literal: it takes the type of what reads it, as the number written there would.
+    fn spliced_number(&mut self, n: NodeId, val: CtValue) -> Visit {
+        self.side.set_expansion(n, ExpandedCode::Const(val));
+        Visit::Soft
     }
 
     fn report_fold_errors(&mut self, n: NodeId, problems: Vec<crate::comptime::fold::Located>) -> Visit {

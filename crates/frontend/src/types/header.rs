@@ -693,8 +693,13 @@ impl RecordHeader {
 pub struct Variant {
     pub name: IdentifierId,
     pub payload: Vec<TypeId>,
-    /// `a = 1`: its tag, written.
-    pub value: Option<i128>,
+    /// The number that says a value is this variant: written (`a = 1`), else one more than the previous variant's,
+    /// starting at 0.
+    pub tag: i128,
+    /// Whether `tag` is what a value says (written, or a `char`'s or `bool`'s), not just the variant's place.
+    pub explicit: bool,
+    /// The variant's value in an enum backed by one ([`EnumHeader::raw`]).
+    pub raw: Option<CtValue>,
     pub binding: Option<String>,
 }
 
@@ -704,6 +709,8 @@ pub struct EnumHeader {
     pub repr: Vec<IdentifierId>,
     /// `enum: u8`: the tag's type, written after `:` on the `enum` header.
     pub tag: Option<TypeId>,
+    /// `enum: str` (`char`, `bool`, a struct): what each variant's value is, when it isn't the integer tag itself.
+    pub raw: Option<TypeId>,
     pub variant: Option<IdentifierId>,
     /// Explicit `: Copy` assertion on the declaration (plain enums are structurally `Copy` by default).
     pub copy: bool,
@@ -2296,6 +2303,7 @@ struct TypeClauses {
     pinned_node: Option<NodeId>,
     marker_checks: SmallVec<[(TypeMarkerCheck, NodeId); 2]>,
     tag: Option<TypeId>,
+    raw: Option<TypeId>,
 }
 
 /// Recognizes one of the built-in marker assertion names (`Sized`, `Movable`, `Pod`, `Zst`,
@@ -2390,6 +2398,7 @@ fn parse_type_clauses(
         pinned_node: None,
         marker_checks: SmallVec::new(),
         tag: None,
+        raw: None,
     };
     let tree = f.tree(env.file);
     let tokens = f.tokens(env.file);
@@ -2441,7 +2450,12 @@ fn parse_type_clauses(
 
     if tree.kind(supers_node) != K::Supers {
         if allow_tag && tree.kind(supers_node) != K::None && tree.kind(supers_node) != K::WithFrom {
-            out.tag = Some(f.ty_or_error(env, supers_node)?);
+            let ty = f.ty_or_error(env, supers_node)?;
+            if is_tag_type(f.s, ty) {
+                out.tag = Some(ty);
+            } else {
+                out.raw = Some(ty);
+            }
         }
         return Ok(out);
     }
@@ -2513,7 +2527,7 @@ fn parse_type_clauses(
         // Qualified path or enum backing integer tag: fold at most once!
         if allow_tag && out.tag.is_none() {
             let ty = f.ty_or_error(env, item)?;
-            if matches!(f.s.types.get(ty), Type::Int { .. } | Type::Error) {
+            if is_tag_type(f.s, ty) {
                 out.tag = Some(ty);
                 continue;
             }
@@ -2528,6 +2542,15 @@ fn parse_type_clauses(
                 matches!(f.s.types.get(ty), Type::Nominal { entity, .. } if *entity == mt)
             }) {
                 out.marker_checks.push((TypeMarkerCheck::Move, item));
+                continue;
+            }
+            let is_value = match f.s.types.get(ty) {
+                Type::Mask { lanes: 1, scalable: false } => true,
+                Type::Nominal { entity, .. } => f.s.entities.get(*entity).kind == EntityKind::Struct,
+                _ => false,
+            };
+            if is_value && out.raw.is_none() {
+                out.raw = Some(ty);
                 continue;
             }
         } else {
@@ -3091,6 +3114,64 @@ fn field_visibility(
     CtVisibility::Public
 }
 
+/// What an enum's values are when they aren't its tags.
+#[derive(PartialEq, Eq)]
+enum Backing {
+    Str,
+    Char,
+    Bool,
+    Struct,
+}
+
+impl Backing {
+    /// Whether a folded constant is a value of this kind.
+    fn takes(&self, value: &CtValue) -> bool {
+        match self {
+            Backing::Str => matches!(value, CtValue::Bytes(_)),
+            Backing::Bool => matches!(value, CtValue::Bool(_)),
+            Backing::Char | Backing::Struct => matches!(value, CtValue::Record(_)),
+        }
+    }
+}
+
+fn backing_kind(s: &crate::session::Session, ty: TypeId) -> Backing {
+    match s.types.get(ty) {
+        Type::Mask { .. } => Backing::Bool,
+        Type::Nominal { entity, .. } if Some(*entity) == s.well_known.char_type => Backing::Char,
+        Type::Nominal { entity, .. } if s.entities.get(*entity).name.is_some_and(|n| s.stores.identifiers().get(n) == "str") => {
+            Backing::Str
+        }
+        _ => Backing::Struct,
+    }
+}
+
+/// Whether the type after `enum:` is the tag's own (an integer), rather than what the variants' values are.
+fn is_tag_type(s: &crate::session::Session, ty: TypeId) -> bool {
+    matches!(s.types.get(ty), Type::Int { .. } | Type::Index { .. } | Type::Error)
+}
+
+/// The integer type of the tags of the enum `h`: the one written (`enum: u8`), else the smallest of 8, 16, 32 and 64
+/// bits that holds every tag, signed when one is negative.
+pub fn enum_tag_type(s: &crate::session::Session, h: &EnumHeader) -> TypeId {
+    if let Some(written) = h.tag {
+        return written;
+    }
+    let last = h.variants.len().saturating_sub(1) as i128;
+    let largest = h.variants.iter().map(|v| v.tag).max().unwrap_or(0).max(last);
+    let smallest = h.variants.iter().map(|v| v.tag).min().unwrap_or(0).min(0);
+    let signed = smallest < 0;
+    let fits = |bits: u32| {
+        if signed {
+            let half = 1i128 << (bits - 1);
+            smallest >= -half && largest < half
+        } else {
+            largest < 1i128 << bits
+        }
+    };
+    let bits = [8u16, 16, 32].into_iter().find(|&b| fits(u32::from(b))).unwrap_or(64);
+    s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false })
+}
+
 /// `@repr(c)` / `enum($T: type): u8, ~Copy { variants }`: its parameters, reprs, tag type, variant and variants with payload types.
 fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: NodeId) -> Result<Header, Stop> {
     let (params, variant) = generic_params(f, e, &mut env, en)?;
@@ -3105,6 +3186,7 @@ fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: 
     let c = &f.s.common;
     let tokens = f.tokens(env.file);
     let mut variants = Vec::new();
+    let mut next = 0i128;
     for v in tree.nodes(en).skip(3).filter(|&v| tree.kind(v) == K::Variant) {
         // (attrs | None, name, payload `Tuple` | None, value | None)
         let name = tree.child(v, 1);
@@ -3119,20 +3201,92 @@ fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: 
                 payload.push(f.ty_or_error(&env, ty)?);
             }
         }
-        let value = match Some(tree.child(v, 3)).filter(|&d| tree.kind(d) != K::None) {
-            Some(d) => match f.fold(&env, d) {
-                Ok(CtValue::Int(i)) => Some(i),
-                Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
-                _ => None,
-            },
-            None => None,
+        let written = Some(tree.child(v, 3)).filter(|&d| tree.kind(d) != K::None);
+        let name = f.ident(env.file, name).0;
+        let variant = f.s.stores.identifiers().get(name).to_owned();
+        let report = |f: &mut Folder<'_>, node: NodeId, problem: Problem| {
+            let at = f.tree(env.file).span(node).start_index();
+            f.problems.push(Located { file: env.file, at, node: Some(node), problem });
         };
+        let (tag, explicit, raw) = match clauses.raw {
+            // the tag is the value
+            None => {
+                let value = match written {
+                    Some(d) => match f.fold(&env, d) {
+                        Ok(CtValue::Int(i)) => Some(i),
+                        Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                        // `b = .a`: another name for a variant (section 39), not read here
+                        _ if tree.kind(d) == K::ImplicitMember => None,
+                        _ => {
+                            let ty = tag.map_or_else(|| "integer".to_owned(), |t| crate::types::display::name(f.s, t));
+                            report(f, d, Problem::EnumValueType { variant: variant.clone(), ty });
+                            None
+                        }
+                    },
+                    None => None,
+                };
+                (value.unwrap_or(next), value.is_some(), None)
+            }
+            // the values are of another type: a `char` or a `bool` is still its own tag, anything else is numbered by place
+            Some(backing) => {
+                if !payload.is_empty() {
+                    report(f, v, Problem::EnumValuePayload(variant.clone()));
+                }
+                let kind = backing_kind(f.s, backing);
+                let value = match written {
+                    Some(d) => match f.fold_expected(&env, d, Some(backing)) {
+                        Ok(value) if kind.takes(&value) => Some(value),
+                        Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                        _ => {
+                            let ty = crate::types::display::name(f.s, backing);
+                            report(f, d, Problem::EnumValueType { variant: variant.clone(), ty });
+                            None
+                        }
+                    },
+                    None if kind == Backing::Str => Some(CtValue::Bytes(variant.as_bytes().into())),
+                    None => {
+                        report(f, v, Problem::EnumValueNeeded(variant.clone()));
+                        None
+                    }
+                };
+                let place = variants.len() as i128;
+                let (tag, explicit) = match (&kind, &value) {
+                    (Backing::Char, Some(CtValue::Record(fields))) => match fields.first() {
+                        Some((_, CtValue::Int(code))) => (*code, true),
+                        _ => (place, false),
+                    },
+                    (Backing::Bool, Some(CtValue::Bool(b))) => (i128::from(*b), true),
+                    _ => (place, false),
+                };
+                (tag, explicit, value)
+            }
+        };
+        // one value, one variant (`from` needs one answer)
+        let repeats = variants.iter().find(|first: &&Variant| match (&raw, &first.raw) {
+            (Some(value), Some(other)) => value == other,
+            (None, None) => clauses.raw.is_none() && first.tag == tag && written.is_none_or(|d| tree.kind(d) != K::ImplicitMember),
+            _ => false,
+        });
+        if let Some(first) = repeats {
+            let first = f.s.stores.identifiers().get(first.name).to_owned();
+            report(f, written.unwrap_or(v), Problem::EnumValueTwice { variant, first });
+        }
+        next = tag + 1;
         variants.push(Variant {
-            name: f.ident(env.file, name).0,
+            name,
             payload,
-            value,
+            tag,
+            explicit,
+            raw,
             binding: tree.compiler_binding(tokens, tree.child(v, 0), c.compiler),
         });
+    }
+    if let Some(backing) = clauses.raw
+        && repr.contains(&f.s.stores.identifiers().intern("open"))
+    {
+        let ty = crate::types::display::name(f.s, backing);
+        let at = f.tree(env.file).span(decl).start_index();
+        f.problems.push(Located { file: env.file, at, node: Some(decl), problem: Problem::EnumOpenValue(ty) });
     }
     if copy && !no_copy {
         let mut seen = smallvec::SmallVec::<[EntityId; 8]>::new();
@@ -3227,6 +3381,7 @@ fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: 
         params,
         repr,
         tag,
+        raw: clauses.raw,
         variant,
         copy,
         no_copy,

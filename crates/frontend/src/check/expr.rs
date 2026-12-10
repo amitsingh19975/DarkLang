@@ -112,6 +112,10 @@ impl<'a> Checker<'a> {
             K::Binary if self.side.state(n) == NodeState::Soft && self.walk.deferred_calls.contains_key(&n) => {
                 Ok(Val::DeferredCall(n))
             }
+            K::Insert if self.side.state(n) == NodeState::Soft => match self.side.expansion(n) {
+                Some(super::side::ExpandedCode::Const(CtValue::Int(i))) => Ok(Val::Int(*i)),
+                _ => Err(Visit::Error),
+            },
             K::ImplicitMember => match self.implicit_name(n) {
                 Some(id) => Ok(Val::Member(id)),
                 None => Err(Visit::Error),

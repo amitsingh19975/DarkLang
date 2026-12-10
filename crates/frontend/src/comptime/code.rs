@@ -1128,6 +1128,19 @@ impl<'a> Folder<'a> {
                     index: *index as u32,
                 }))))
             }
+            // reflection: the value of a variant of the enum `E` (`Variant.rawValue(E)`)
+            (CtValue::Record(fields), "rawValue", [CtValue::Type(root)]) => {
+                let Some(CtValue::Int(index)) = fields.iter().find(|(k, _)| self.text(*k) == "index").map(|(_, v)| v) else {
+                    return Ok(None);
+                };
+                let Type::Nominal { entity, .. } = self.s.types.get(*root) else { return self.bad(env, n, "an enum") };
+                let Header::Enum(h) = self.header(*entity)? else { return self.bad(env, n, "an enum") };
+                let Some(variant) = usize::try_from(*index).ok().and_then(|i| h.variants.get(i)) else {
+                    return self.bad(env, n, "a variant of this enum");
+                };
+                self.last_expr_ty = Some(h.raw.unwrap_or_else(|| crate::types::header::enum_tag_type(self.s, h)));
+                Ok(Some(variant.raw.clone().unwrap_or(CtValue::Int(variant.tag))))
+            }
             (CtValue::Record(fields), "ty", []) => {
                 let ty = fields.iter().find(|(k, _)| self.text(*k) == "type").map(|(_, v)| v);
                 match ty {

@@ -1,0 +1,176 @@
+//! What every `enum` has: its tag; and for a plain one (no variant holds a payload) its value and the way back
+//! from a value.
+//!
+//! A plain enum may be backed by another type, whose values are written on the variants: `enum: str` (a variant that
+//! writes none takes its name), `enum: char`, `enum: bool`, or a struct. A `char` or `bool` enum is still its tag; for
+//! the others the tag is the variant's place.
+//!
+//! All of it is written here from the type's record ([`VariantsInfo`]), which says the tag's type and where the layout
+//! the compiler chose keeps it.
+
+use .assert.{ unreachable }
+use .base
+use .char
+use .char.{ char }
+use .cmp
+use .str.{ str }
+use .keypath.{ CasePath }
+use .mem
+use .option.{ Option }
+use .ptr.{ Ptr }
+use .reflection
+use .reflection.{ VariantsInfo, EnumRaw }
+use.syntax .syntax
+
+/// The integer type of the tags of the enum `E`: the one written (`enum: u8`), else the smallest that holds them all.
+EnumTag :: fn($E: type) -> type {
+    #match E.Info.detail {
+        .some(d) => {
+            #match d.* {
+                .variants(info) => { return info.tag.* }
+                _ => { return u8 }
+            }
+        }
+        .none => { return u8 }
+    }
+}
+
+/// Whether no variant of the enum `E` holds a payload.
+isPlain :: fn($E: type) -> bool {
+    #match E.Info.detail {
+        .some(d) => {
+            #match d.* {
+                .variants(info) => { return !info.hasPayload }
+                _ => { return false }
+            }
+        }
+        .none => { return false }
+    }
+}
+
+extend $E where E.Info.kind == .variants {
+    /// The number that says which variant `self` is. A plain enum is that number, so this costs nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```text
+    /// Color :: enum: u8 { red, green = 5, blue }
+    /// Color.green.tag()     // 5, a u8
+    /// Color.blue.tag()      // 6
+    /// ```
+    @inline(.always)
+    tag :: fn(self) -> EnumTag(E) {
+        #match E.Info.detail {
+            .some(d) => {
+                #match d.* {
+                    .variants(info) => {
+                        #if info.layout == .unitTag {
+                            return unsafe { Ptr.of(self).cast(EnumTag(E)).read() }
+                        } else #if info.tagSize != 0 {
+                            return unsafe { Ptr.of(self).cast(u8).add(info.tagOffset).cast(EnumTag(E)).read() }
+                        } else {
+                            // the layout stores no tag (one variant, or the others hidden in a payload): ask which it is
+                            #for v in info.variants {
+                                if #insert(v.casePath(E)).extract(self) is .some(_) { return #insert(v.value) }
+                            }
+                            unsafe { unreachable() }
+                        }
+                    }
+                    _ => { unsafe { unreachable() } }
+                }
+            }
+            .none => { unsafe { unreachable() } }
+        }
+    }
+}
+
+extend $E where E.Info.kind == .variants && isPlain(E) {
+    /// The value written on the variant `self` is: what `enum: T` backs it with, or its tag for an integer enum. Free
+    /// for integer, `char` and `bool` enums, which are that value.
+    ///
+    /// # Examples
+    ///
+    /// ```text
+    /// Planet :: enum: str { mercury = "Mercury", venus }
+    /// Planet.mercury.raw()    // "Mercury"
+    /// Planet.venus.raw()      // "venus"
+    /// ```
+    @inline(.always)
+    raw :: fn(self) -> EnumRaw(E) {
+        #if EnumRaw(E) == EnumTag(E) {
+            return self.tag()
+        } else #if EnumRaw(E) == bool {
+            return self.tag() != 0
+        } else #if EnumRaw(E) == char {
+            return unsafe { char.fromU32Unchecked(self.tag().to(u32)) }
+        } else {
+            #match E.Info.detail {
+                .some(d) => {
+                    #match d.* {
+                        .variants(info) => {
+                            #for v in info.variants {
+                                known: EnumTag(E) = #insert(v.value)
+                                if self.tag() == known { return #insert(v.rawValue(E)) }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                .none => {}
+            }
+            unsafe { unreachable() }
+        }
+    }
+
+    /// The variant whose value is `raw`, or `.none` when no variant has it.
+    ///
+    /// # Examples
+    ///
+    /// ```text
+    /// Color :: enum: u8 { red, green = 5, blue }
+    /// Color.from(5u8)         // .some(.green)
+    /// Color.from(1u8)         // .none
+    /// Planet.from("venus")    // .some(.venus)
+    /// ```
+    from :: fn(raw: EnumRaw(E)) -> Option(E) {
+        #match E.Info.detail {
+            .some(d) => {
+                #match d.* {
+                    .variants(info) => {
+                        #for v in info.variants {
+                            known: EnumRaw(E) = #insert(v.rawValue(E))
+                            if raw == known { return .some(#insert(v.casePath(E)).embed(())) }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            .none => {}
+        }
+        return .none
+    }
+
+    /// The variant whose tag is `tag`, which must be one of the enum's: any other value is undefined behaviour. The enum
+    /// is its tag, so this costs nothing.
+    @inline(.always)
+    @unsafe
+    fromUnchecked :: fn(tag: EnumTag(E)) -> E {
+        #if E.Info.size == 0 {
+            // one variant, with nothing to store
+            #match E.Info.detail {
+                .some(d) => {
+                    #match d.* {
+                        .variants(info) => {
+                            #for v in info.variants { return #insert(v.casePath(E)).embed(()) }
+                        }
+                        _ => {}
+                    }
+                }
+                .none => {}
+            }
+            unsafe { unreachable() }
+        } else {
+            return unsafe { Ptr.of(tag).cast(E).read() }
+        }
+    }
+}

@@ -551,6 +551,25 @@ impl<'a> Checker<'a> {
                 });
             }
         }
+        // A method written for a type replaces a blanket `extend $T` one that takes the same arguments, whatever the two
+        // return: an enum's own `tag` is the one meant, not the one every enum has.
+        if fits.len() > 1 {
+            let blanket = |f: EntityId| {
+                self.s.entities.get(f).owner.is_some_and(|x| {
+                    matches!(self.s.entities.header(x), Some(Header::Extension { target, .. }) if matches!(self.s.types.get(*target), Type::Param { .. }))
+                })
+            };
+            // the parameters after the receiver
+            let rest = |f: EntityId| match self.s.entities.header(f) {
+                Some(Header::Function(h)) => h.params.iter().skip(1).map(|p| p.ty).collect::<SmallVec<[TypeId; 4]>>(),
+                _ => SmallVec::new(),
+            };
+            let own: SmallVec<[SmallVec<[TypeId; 4]>; 2]> =
+                fits.iter().filter(|(f, _, _)| !blanket(*f) && self.s.entities.get(*f).owner.is_some()).map(|(f, _, _)| rest(*f)).collect();
+            if !own.is_empty() {
+                fits.retain(|(f, _, _)| !blanket(*f) || !own.contains(&rest(*f)));
+            }
+        }
         // Prefer the more specific signature (section 20): a member of an `extend` of some type beats one of a blanket
         // `extend $T`, and then a candidate whose parameters name fewer open type parameters beats one that is generic
         // over them, so a type's own `eq` (a generic type's too) beats the structural one. Candidates that give different

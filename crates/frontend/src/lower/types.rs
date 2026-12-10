@@ -44,7 +44,7 @@ impl<'a> FnCx<'a> {
     }
 
     /// True when `ty` is a non-pinned, non-C-repr all-compile-time zero-sized struct erased at runtime.
-    fn is_erased_zst(&self, ty: TypeId) -> bool {
+    pub(super) fn is_erased_zst(&self, ty: TypeId) -> bool {
         is_erased_zst(self.s, ty)
     }
 
@@ -956,9 +956,18 @@ pub(crate) fn is_erased_zst(s: &crate::session::Session, ty: TypeId) -> bool {
     let Type::Nominal { entity, .. } = s.types.get(ty) else {
         return false;
     };
-    if s.entities.get(*entity).kind != EntityKind::Struct
-        || crate::types::header::is_pinned(s, ty)
-    {
+    if crate::types::header::is_pinned(s, ty) {
+        return false;
+    }
+    // an enum of at most one variant that holds nothing and has no tag written has nothing to store, like a struct of
+    // no fields: building one gives no value, so no parameter or local waits for one
+    if let Some(Header::Enum(h)) = s.entities.header(*entity) {
+        return h.variants.len() <= 1
+            && h.tag.is_none()
+            && h.repr.is_empty()
+            && h.variants.iter().all(|v| v.payload.is_empty() && !v.explicit);
+    }
+    if s.entities.get(*entity).kind != EntityKind::Struct {
         return false;
     }
     matches!(

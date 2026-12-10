@@ -253,6 +253,8 @@ fn shape_or_type(p: &mut Parser) -> CompletedMarker {
     }
 
     let m = p.start();
+    // the last name of the run is the element type's (`?xstruct`): its `<...>` is read its way
+    let mut element = String::new();
     if p.at(Hash) {
         value_param(p);
     } else {
@@ -268,6 +270,9 @@ fn shape_or_type(p: &mut Parser) -> CompletedMarker {
         if p.at(Hash) {
             value_param(p);
         } else {
+            if p.at(Identifier) {
+                element = p.nth_text(0).to_string();
+            }
             p.bump_any();
         }
     }
@@ -277,7 +282,16 @@ fn shape_or_type(p: &mut Parser) -> CompletedMarker {
     }
     // the element type may carry parameters of its own: `x4xvector<4xf32>`
     if p.at(LAngle) && p.glued() {
-        type_params(p, Params::Shaped);
+        let kind = if element.ends_with("struct") {
+            Params::Fields
+        } else if element.ends_with("tuple") {
+            Params::Tuple
+        } else if element.ends_with("complex") {
+            Params::Types
+        } else {
+            Params::Shaped
+        };
+        type_params(p, kind);
     }
     m.complete(p, NodeKind::ShapeDims)
 }

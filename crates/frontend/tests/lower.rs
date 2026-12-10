@@ -8419,3 +8419,192 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
 }
+
+#[test]
+fn a_trait_written_as_a_function_is_a_value_too() {
+    // `Copy` is a `fn.trait`
+    let src = "use std.core.reflection.{ TypeInfo }\nPoint :: struct { x: i32 }\n\
+        copies :: fn(t: type) -> bool = t.Info.satisfies(Copy)\nYES :: #run copies(Point)\n\
+        main :: fn() -> i64 {\n    if !YES { return 1 }\n    return 0\n}\n";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn every_enum_has_a_tag_and_a_plain_one_comes_back_from_it() {
+    let src = r#"
+Color :: enum: u8 { red, green = 5, blue }
+Shape :: enum { empty, circle(f64), rect(f64, f64) }
+Err :: enum: i32 { bad = -2, ok = 0 }
+
+main :: fn() -> i64 {
+    if Color.green.tag() != 5u8 { return 1 }
+    if Color.blue.tag() != 6u8 { return 2 }
+    if Shape.rect(1.0, 2.0).tag() != 2u8 { return 3 }
+    s := Shape.circle(1.0)
+    if s.tag() != 1u8 { return 4 }
+    if Err.bad.tag() != -2i32 { return 5 }
+    n: u8 = 6
+    if !(Color.from(n) is .some(.blue)) { return 6 }
+    if !(Color.from(1u8) is .none) { return 7 }
+    if !(Err.from(-2i32) is .some(.bad)) { return 8 }
+    c := unsafe { Color.fromUnchecked(5u8) }
+    if c != .green { return 9 }
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+    // layouts that store no tag, generic enums, constants, reflection's values, a type's own `tag`
+    let layouts = r#"
+use std.core.reflection.{ TypeInfo, TypeDetail }
+
+Color :: enum: u8 { red, green = 5, blue }
+Only :: enum { one }
+Wrap :: enum { it(i64) }
+@repr(packed) Small :: enum { none, flag(bool) }
+Gen :: enum($T: type) { nothing, thing(T) }
+Own :: enum { a, b }
+extend Own { tag :: fn(self) -> i64 = 99 }
+
+KNOWN :: Color.blue.tag()
+RAN :: #run Color.green.tag()
+
+// the written values reach reflection too
+values :: fn(t: type) -> i64 {
+    n: i64 = 0
+    match t.Info.detail {
+        .some(d) => {
+            match unsafe { d.* } {
+                .variants(info) => { for v in info.variants { n = n * 10 + v.value } }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    return n
+}
+VALUES :: #run values(Color)
+
+main :: fn() -> i64 {
+    if KNOWN != 6u8 || RAN != 5u8 { return 1 }
+    if VALUES != 56 { return 2 }
+    if Only.one.tag() != 0u8 { return 3 }
+    if Wrap.it(4).tag() != 0u8 { return 4 }
+    a: Small = .flag(true)
+    b: Small = .none
+    if a.tag() != 1u8 || b.tag() != 0u8 { return 5 }
+    g: Gen(i64) = .thing(3)
+    if g.tag() != 1u8 { return 6 }
+    o: Option(i64) = .some(1)
+    p: Option(i64) = .none
+    if o.tag() == p.tag() { return 7 }
+    if Own.b.tag() != 99 { return 8 }
+    if !(Only.from(0u8) is .some(.one)) { return 9 }
+    return 0
+}
+"#;
+    assert_eq!(run(layouts, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn an_enum_that_stores_nothing_is_passed_and_matched() {
+    let src = "Only :: enum { one }\ntake :: fn(o: Only) -> i64 = if o is .one { 0 } else { 1 }\n\
+        main :: fn() -> i64 {\n    x: Only = .one\n    return take(x) + take(.one)\n}\n";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn an_enum_backed_by_a_value_gives_it_and_comes_back_from_it() {
+    for (src, what) in [
+        (r#"
+Planet :: enum: str { mercury = "Mercury", venus, earth }
+
+main :: fn() -> i64 {
+    if Planet.mercury.raw() != "Mercury" { return 1 }
+    if Planet.venus.raw() != "venus" { return 2 }
+    if Planet.earth.tag() != 2u8 { return 3 }
+    if !(Planet.from("venus") is .some(.venus)) { return 4 }
+    if !(Planet.from("pluto") is .none) { return 5 }
+    p: Planet = .earth
+    if p.raw() != "earth" { return 6 }
+    return 0
+}
+"#, "str"),
+        (r#"
+Key :: enum: char { quit = 'q', help = '?' }
+Flag :: enum: bool { off = false, on = true }
+Status :: enum: u16 { ok = 200, notFound = 404 }
+
+main :: fn() -> i64 {
+    if Key.quit.tag() != 113u8 { return 1 }
+    if Key.help.raw() != '?' { return 2 }
+    if !(Key.from('q') is .some(.quit)) { return 3 }
+    if !(Key.from('z') is .none) { return 4 }
+    if !Flag.on.raw() || Flag.off.raw() { return 5 }
+    if !(Flag.from(true) is .some(.on)) { return 6 }
+    if Status.notFound.raw() != 404u16 { return 7 }
+    if !(Status.from(200u16) is .some(.ok)) { return 8 }
+    return 0
+}
+"#, "char, bool, integer"),
+        (r#"
+Rgb :: struct { r: u8, g: u8, b: u8 }
+Color :: enum: Rgb {
+    red = Rgb.{ r = 255, g = 0, b = 0 },
+    green = Rgb.{ r = 0, g = 255, b = 0 },
+}
+
+main :: fn() -> i64 {
+    c: Color = .green
+    v := c.raw()
+    if v.g != 255 || v.r != 0 { return 1 }
+    if Color.red.tag() != 0u8 { return 2 }
+    if !(Color.from(Rgb.{ r = 255, g = 0, b = 0 }) is .some(.red)) { return 3 }
+    if !(Color.from(Rgb.{ r = 1, g = 2, b = 3 }) is .none) { return 4 }
+    return 0
+}
+"#, "struct"),
+        (r#"
+Planet :: enum: str { mercury, venus }
+NAME :: #run Planet.venus.raw()
+finds :: fn(s: str) -> bool = Planet.from(s) is .some(.venus)
+FOUND :: #run finds("venus")
+
+describe :: fn(p: Planet) -> i64 = match p { .mercury => 1, .venus => 2 }
+
+main :: fn() -> i64 {
+    if NAME != "venus" { return 1 }
+    if !FOUND { return 2 }
+    if describe(.venus) != 2 { return 3 }
+    if Planet.mercury == Planet.venus { return 4 }
+    return 0
+}
+"#, "at compile time"),
+    ] {
+        assert_eq!(run(src, &[]).unwrap(), Value::Int(0), "{what}");
+    }
+}
+
+#[test]
+fn an_enum_value_that_wont_do_is_reported() {
+    for (decl, code) in [
+        ("R :: struct { r: u8 }\nE :: enum: R { a }", "E343"),
+        ("E :: enum: str { x = \"a\", y = \"a\" }", "E344"),
+        ("E :: enum: u8 { a = 1, b = 1 }", "E344"),
+        ("E :: enum: char { q(i64) = 'q' }", "E345"),
+        ("E :: enum: bool { a = 3 }", "E346"),
+        ("E :: enum { a = \"x\" }", "E346"),
+        ("@repr(open) E :: enum: str { a }", "E347"),
+    ] {
+        let src = format!("{decl}\nmain :: fn() -> i64 {{\n    e: E = undefined\n    return 0\n}}\n");
+        let (_, report) = lowered_reporting(&src);
+        assert!(report.contains(code), "{decl}: expected {code}\n{report}");
+    }
+}
+
+#[test]
+fn a_string_is_compared_while_compiling() {
+    // a function loaded earlier and only declared later is still known to be pure
+    let src = "same :: fn(a: str) -> bool = a == \"venus\"\nS :: #run same(\"venus\")\nT :: #run same(\"mars\")\n\
+        main :: fn() -> i64 = if S && !T { 0 } else { 1 }\n";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}

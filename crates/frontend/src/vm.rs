@@ -172,6 +172,8 @@ pub struct Loaded {
     /// The loaded symbols a pure function doesn't reach: other libraries' functions, mutable globals, and the
     /// functions that reach one of those.
     pub impure: ConcurrentSet<String>,
+    /// The loaded functions the IR found pure: a later module that only declares one says so of the declaration.
+    pub pure_functions: ConcurrentSet<String>,
     /// Each `@extern` symbol's first declaration in the session: every other declaration of it must agree (its library,
     /// `@pure`), in this module or another.
     pub externs: ConcurrentMap<String, crate::ids::EntityId>,

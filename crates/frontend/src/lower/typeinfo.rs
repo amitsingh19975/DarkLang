@@ -468,7 +468,7 @@ where
                     let desc = enum_desc(s, &sizer, &el, &payload_tys);
                     let mut vars = Vec::with_capacity(h.variants.len());
                     for (i, v) in h.variants.iter().enumerate() {
-                        let disc = v.value.unwrap_or(i as i128) as i64;
+                        let disc = v.tag as i64;
                         let mut p_ptrs = Vec::with_capacity(v.payload.len());
                         for &pt in v.payload.iter() {
                             let sub_pt = crate::types::subst::subst(s, pt, entity, &args);
@@ -496,6 +496,8 @@ where
                         (intern("isOpen"), CtValue::Bool(is_open)),
                         (intern("hasNiche"), CtValue::Bool(has_niche)),
                         (intern("layout"), CtValue::Variant { ty: layout_ent, index: layout_index }),
+                        (intern("tag"), make_ti_ptr(crate::types::header::enum_tag_type(s, h))?),
+                        (intern("raw"), make_ti_ptr(h.raw.unwrap_or_else(|| crate::types::header::enum_tag_type(s, h)))?),
                         (intern("tagOffset"), CtValue::Int(i128::from(desc.tag_offset))),
                         (intern("tagSize"), CtValue::Int(i128::from(desc.tag_size))),
                         (intern("niche"), {

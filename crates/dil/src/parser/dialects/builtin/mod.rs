@@ -145,3 +145,22 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for BuiltinDialect {
         }
     }
 }
+
+#[cfg(test)]
+mod element_tests {
+    use crate::testing::convert::run;
+
+    /// A shaped type's element is read by its own syntax: a struct's fields, not shape parameters.
+    #[test]
+    fn a_shaped_type_of_structs_and_tuples_parses() {
+        for ty in [
+            "memref<?xstruct<reorder, at: i32, text: memref<?xi8>>>",
+            "memref<4xtuple<i32, i8>>",
+            "tensor<?xcomplex<f32>>",
+            "memref<?xstruct<a: i32>, 1>",
+        ] {
+            let c = run(&format!("func.func private @f({ty})"));
+            assert!(!c.has_error, "{ty}: {}", c.diagnostics);
+        }
+    }
+}

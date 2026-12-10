@@ -118,7 +118,7 @@ pub use niche_simd::NicheSimdPass;
 pub use ownership::{AuditOwnershipPass, OwnershipVerifyPass, StripOwnershipPass};
 pub use pea::PeaPass;
 pub use promote::PromoteAllocsPass;
-pub use purity::{PurityPass, PurityVerifyPass};
+pub use purity::{PurityPass, PurityVerifyPass, pure_function_names};
 pub use rls::RlsPass;
 pub use shaped_schedule::ShapedSchedulePass;
 pub use simplify::{simplify, simplify_instances, simplify_patterns};

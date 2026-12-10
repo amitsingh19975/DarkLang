@@ -154,18 +154,11 @@ fn enum_variant_word(s: &Session, enum_entity: crate::ids::EntityId, tag: i128) 
     let crate::types::header::Header::Enum(h) = s.entities.header(enum_entity)? else {
         return None;
     };
-    let mut next = 0i128;
-    for v in &h.variants {
-        let value = v.value.unwrap_or(next);
-        if value == tag {
-            return Some(match &v.binding {
-                Some(b) => b.rsplit('.').next().unwrap_or(b),
-                None => s.stores.identifiers().get(v.name),
-            });
-        }
-        next = value + 1;
-    }
-    None
+    let v = h.variants.iter().find(|v| v.tag == tag)?;
+    Some(match &v.binding {
+        Some(b) => b.rsplit('.').next().unwrap_or(b),
+        None => s.stores.identifiers().get(v.name),
+    })
 }
 
 /// Registers all compile-time `type` host intrinsics on `vm` (called once on `CompileVm` initialization).

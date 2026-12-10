@@ -1175,6 +1175,26 @@ pub mod diganostic_error {
             msg: [val(detail)]
             , class: User
         };
+        EnumValueNeeded("E343", variant: &str) {
+            msg: [code(variant) " needs a value: only an integer or a " code("str") " enum can leave it out"]
+            , class: User
+        };
+        EnumValueTwice("E344", variant: &str, first: &str) {
+            msg: [code(variant) " has the same value as " code(first)]
+            , class: User
+        };
+        EnumValuePayload("E345", variant: &str) {
+            msg: [code(variant) " holds a payload, which a variant of an enum backed by a value can't"]
+            , class: User
+        };
+        EnumValueType("E346", variant: &str, ty: &str) {
+            msg: [code(variant) " needs a constant of type " code(ty) " for its value"]
+            , class: User
+        };
+        EnumOpenValue("E347", ty: &str) {
+            msg: ["only an integer enum can be " code("@repr(open)") ", not one backed by " code(ty)]
+            , class: User
+        };
         ExternBody("E301", name: &str) {
             msg: [code(name) " is " code("@extern") ", so it has no body here: its body is in the library"]
             , class: User

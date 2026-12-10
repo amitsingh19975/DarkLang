@@ -3622,14 +3622,36 @@ Errno :: enum: i32 {
   covers `.again` covers it. A `match` with an arm for both is a warning (the second is unreachable).
 - Explicit values leave gaps, and `Option(E)` uses the first unused value as its none (section 4), so `Option(Errno)` is still 4 bytes.
 
+### Backed by another type: `enum: T`
+
+```text
+Planet :: enum: str { mercury = "Mercury", venus }   // a variant that writes no value takes its name
+Key    :: enum: char { quit = 'q', help = '?' }
+Colour :: enum: Rgb { red = Rgb.{ r = 255, g = 0, b = 0 } }
+
+Planet.venus.raw()                       // "venus"
+Planet.from("Mercury")                   // Option(Planet)
+```
+
+- `T` is `str`, `char`, `bool` or a struct with `==`. No variant holds a payload; every variant but a `str` one writes its value; two variants
+  can't have the same value. Only an integer enum can be `open`.
+- A `char` or `bool` enum is still its tag (`raw()` is free). For `str` and structs the tag is the variant's place, and `raw()` picks the
+  constant by it.
+- All of `raw()`, `from`, `tag()` is library code (`core.enum`) over the type's record; the compiler only reads and checks the values and
+  gives a variant's to compile-time code (`Variant.rawValue(E)`).
+
 ### Conversions
 
 ```text
 n := e.tag()                             // the tag, of the enum's tag type; for every enum, payload enums too
+v := e.raw()                             // a plain enum's value: its tag, or what `enum: T` writes
 xs[Color.green.tag().to(usize)]          // an enum as an array index
 e := Errno.from(n)                       // Option(Errno): none for a value that is no variant
-e := unsafe { Errno.fromUnchecked(n) }   // a value that is no variant is undefined behaviour
+e := unsafe { Errno.fromUnchecked(n) }   // from a tag; one that is no variant's is undefined behaviour
 ```
+
+*Not built yet:* an alias (`b = .a`) still makes a variant of its own, `from` of an open enum still gives an `Option`, and a constant holding a
+generic enum's value (`F :: #run give()`) loses the type's arguments.
 
 - `e.tag()` goes from an enum to its tag, an integer of the enum's tag type (`enum: u8`: a `u8`); every enum has it. An integer to an
   enum can fail, so it is `E.from(n) -> Option(E)`.

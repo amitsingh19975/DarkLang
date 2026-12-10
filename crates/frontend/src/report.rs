@@ -7,7 +7,7 @@ use dark_lang_diagnostics::basic::{DiagnosticBuilder, Fix};
 use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousName, BadArguments, ComptimeFailed, ExportArguments, ExportGeneric, ExportName, ExternArguments, ExternBody, ExternLibrary, InvalidCopyDecl, InvalidDropAttr, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
+    AmbiguousName, BadArguments, ComptimeFailed, EnumOpenValue, EnumValueNeeded, EnumValuePayload, EnumValueTwice, EnumValueType, ExportArguments, ExportGeneric, ExportName, ExternArguments, ExternBody, ExternLibrary, InvalidCopyDecl, InvalidDropAttr, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
     PinnedCopyConflict, SomeNeedsBound, TooDeep, TraitParamNeedsSome, UnexpectedTraitMember, UnknownBuilder, UnknownName,
 };
 use dark_lang_diagnostics::span::Span;
@@ -420,6 +420,41 @@ pub fn fold_report<'e>(
             diag_msg!("invalid " code("@extern") " argument"),
         )
         .help(rich_text(help)),
+        FoldProblem::EnumValueNeeded(variant) => with_primary_label(
+            emitter.error(at, EnumValueNeeded::diag(variant)),
+            at,
+            len,
+            diag_msg!(found(variant) " has no value"),
+        )
+        .help(diag_msg!("write one: " code("name = value"))),
+        FoldProblem::EnumValueTwice { variant, first } => with_primary_label(
+            emitter.error(at, EnumValueTwice::diag(variant, first)),
+            at,
+            len,
+            diag_msg!("the value of " found(first) " again"),
+        )
+        .help(diag_msg!("give each variant its own value, so that " code("from") " has one answer")),
+        FoldProblem::EnumValuePayload(variant) => with_primary_label(
+            emitter.error(at, EnumValuePayload::diag(variant)),
+            at,
+            len,
+            diag_msg!("a payload here"),
+        )
+        .help(diag_msg!("remove the payload, or the type after " code("enum:"))),
+        FoldProblem::EnumValueType { variant, ty } => with_primary_label(
+            emitter.error(at, EnumValueType::diag(variant, ty)),
+            at,
+            len,
+            diag_msg!("expected a " expected(ty) " constant"),
+        )
+        .help(diag_msg!("the value is computed while compiling, from literals and constants")),
+        FoldProblem::EnumOpenValue(ty) => with_primary_label(
+            emitter.error(at, EnumOpenValue::diag(ty)),
+            at,
+            len,
+            diag_msg!("open, but backed by " found(ty)),
+        )
+        .help(diag_msg!("an open enum accepts any integer of its tag type: back it with an integer")),
         FoldProblem::NotATrait(name) => with_primary_label(
             emitter.error(at, NotATrait::diag(name)),
             at,

@@ -965,33 +965,17 @@ impl<'a> Sizer<'a> {
         let c = &self.s.common;
         let is_repr_c = header.repr.contains(&c.c);
         let has_explicit_tag = header.tag.is_some();
-        let has_explicit_values = header.variants.iter().any(|v| v.value.is_some());
+        let has_explicit_values = header.variants.iter().any(|v| v.explicit);
         let sub = |t: TypeId| crate::types::subst::subst(self.s, t, e, args);
 
-        let (tag_ir, tag_bits) = match header.tag {
-            Some(t) => {
-                let ir = self.ir(t)?;
-                let bits = match self.ctx.get_type(ir) {
-                    Some(Ir::Integer(b) | Ir::Signed(b) | Ir::Unsigned(b)) => *b,
-                    Some(Ir::Index) => self.rules.pointer_width,
-                    _ => layout_for(self.rules, self.ctx, ir).map_or(8, |l| (l.size * 8) as u32),
-                };
-                (ir, bits)
-            }
-            None => {
-                let mut largest = header.variants.len().saturating_sub(1) as i128;
-                let mut next = 0i128;
-                for v in &header.variants {
-                    let tv = v.value.unwrap_or(next);
-                    largest = largest.max(tv);
-                    next = tv + 1;
-                }
-                let bits = [8u32, 16, 32, 64]
-                    .into_iter()
-                    .find(|&b| largest < 1i128 << b)
-                    .unwrap_or(64);
-                (self.ctx.intern_type(Ir::Integer(bits)), bits)
-            }
+        let (tag_ir, tag_bits) = {
+            let ir = self.ir(crate::types::header::enum_tag_type(self.s, header))?;
+            let bits = match self.ctx.get_type(ir) {
+                Some(Ir::Integer(b) | Ir::Signed(b) | Ir::Unsigned(b)) => *b,
+                Some(Ir::Index) => self.rules.pointer_width,
+                _ => layout_for(self.rules, self.ctx, ir).map_or(8, |l| (l.size * 8) as u32),
+            };
+            (ir, bits)
         };
 
         let mut data_variants: SmallVec<[(u32, SmallVec<[TypeId; 4]>, SmallVec<[IrType; 4]>); 4]> = SmallVec::new();
@@ -2864,11 +2848,8 @@ impl From<SizeStop> for KeyPathOffsetErr {
 fn enum_tag_values_unsigned(h: &crate::types::header::EnumHeader, bits: u32) -> SmallVec<[u128; 8]> {
     let mask = if bits >= 128 { u128::MAX } else { (1u128 << bits) - 1 };
     let mut used = SmallVec::<[u128; 8]>::with_capacity(h.variants.len());
-    let mut next = 0i128;
     for v in &h.variants {
-        let tv = v.value.unwrap_or(next);
-        used.push((tv as u128) & mask);
-        next = tv + 1;
+        used.push((v.tag as u128) & mask);
     }
     used
 }

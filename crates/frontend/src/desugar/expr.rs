@@ -938,10 +938,9 @@ impl<'a> Desugarer<'a> {
                     Ok(self.node(Kind::Const(v.clone()), ty, n))
                 }
                 _ if ty == self.s.types.type_type()
-                    && matches!(
-                        self.s.entities.get(e).kind,
-                        EntityKind::Struct | EntityKind::Enum | EntityKind::Union | EntityKind::Trait
-                    ) =>
+                    && (matches!(self.s.entities.get(e).kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union)
+                        // a trait however it is written (`Copy` is a `fn.trait`)
+                        || crate::types::traits::is_trait(self.s.entities.get(e).kind)) =>
                 {
                     let nom = self.s.entities.nominal_type(e, &self.s.types);
                     Ok(self.node(Kind::Const(CtValue::Type(nom)), ty, n))

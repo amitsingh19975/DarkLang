@@ -67,15 +67,7 @@ impl FnCx<'_> {
         let Some(Header::Enum(h)) = self.s.entities.header(*entity) else {
             return Err(self.not_yet(at, "a variant of a type that is no enum"));
         };
-        let mut next = 0i128;
-        for (i, var) in h.variants.iter().enumerate() {
-            let value = var.value.unwrap_or(next);
-            if i as u32 == index {
-                return Ok(value);
-            }
-            next = value + 1;
-        }
-        Err(self.not_yet(at, "a variant the enum doesn't have"))
+        h.variants.get(index as usize).map(|v| v.tag).ok_or_else(|| self.not_yet(at, "a variant the enum doesn't have"))
     }
 
     /// Tests whether enum value `v` (of type `ety`) holds variant `index`, returning an `i1` boolean.

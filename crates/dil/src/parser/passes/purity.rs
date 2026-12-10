@@ -500,6 +500,12 @@ pub fn infer_effects(
     map
 }
 
+/// The names of the functions of `module` that are pure, marked or inferred: what a host that later only declares one
+/// of them (it holds the body already) needs to say of the declaration, which has no body to infer from.
+pub fn pure_function_names(module: &Module, ctx: &Context) -> Vec<String> {
+    pure_functions(module, ctx, module.root).into_iter().map(|name| module.get_ident(name).to_owned()).collect()
+}
+
 /// The names of all pure functions in `root`: both explicitly marked `pure` (including declarations)
 /// and defined functions whose bodies are automatically inferred pure via a bottom-up fixed point
 /// (no side effects, no traps, no mutable globals, provably terminating, and calling only pure functions).

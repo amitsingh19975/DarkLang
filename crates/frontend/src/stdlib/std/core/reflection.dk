@@ -2,8 +2,8 @@
 //! [`TypeDetail`]).
 //!
 //! `T.Info` (via [`typeInfo`]) exposes a flat, cache-friendly hot descriptor whose common fields
-//! (`size`, `align`, `kind`, `flags`, `bits`, `lanes`, `format`, `id`, `name`, `drop`) are O(1)
-//! direct reads with zero indirection or variant matching.
+//! (`size`, `align`, `kind`, `flags`, `bits`, `lanes`, `format`, `name`) are O(1) direct reads with
+//! zero indirection or variant matching.
 //!
 //! Structural metadata (`fields`, `variants`, `params`, element/pointee types, `within` ranges)
 //! lives in cold [`TypeDetail`] behind `detail: Option(Ptr(TypeDetail))`:
@@ -12,6 +12,29 @@
 //! - At runtime, only types whose `TypeInfo` actually escapes (e.g. `Any`, trait-object vtables)
 //!   are emitted into `.rodata`, and under `InfoLevel.minimal` `detail` is `.none` so binaries
 //!   never carry unused field/variant tables.
+//!
+//! # Reading `detail`
+//!
+//! `detail` is a pointer to an enum, so reading it is two `match`es. The other examples here show
+//! only the arm they are about, inside this shape:
+//!
+//! ```dark
+//! describe :: fn(T: type) -> usize {
+//!     match T.Info.detail {
+//!         .some(d) => {
+//!             match unsafe { d.* } {
+//!                 .record(r) => { return r.members.len() }
+//!                 _ => {}
+//!             }
+//!         }
+//!         .none => {}      // a type with nothing more to say, such as `i32`
+//!     }
+//!     return 0
+//! }
+//!
+//! Point :: struct { x: i32, y: i32 }
+//! COUNT :: #run describe(Point)    // 2
+//! ```
 
 use .base
 use.syntax .syntax
@@ -38,6 +61,22 @@ ParamMode :: enum: u2 {
 /// Top-level category discriminant for [`TypeInfo.kind`].
 ///
 /// Enables O(1) category checks (`T.Info.kind == .int`) without touching cold [`TypeDetail`].
+///
+/// # Examples
+///
+/// ```text
+/// Point :: struct { x: i32, y: i32 }
+/// Shape :: enum { empty, circle(f64), rect(f64, f64) }
+///
+/// i32.Info.kind              // .int
+/// f32.Info.kind              // .float
+/// bool.Info.kind             // .mask
+/// Ptr(i32).Info.kind         // .pointer
+/// Slice(i32).Info.kind       // .slice
+/// FixedArray(i32, 3).Info.kind   // .array
+/// Point.Info.kind            // .record
+/// Shape.Info.kind            // .variants
+/// ```
 @compiler(Type.kind)
 TypeKind :: enum: u8 {
     /// Unit type `()`.
@@ -75,6 +114,19 @@ TypeKind :: enum: u8 {
 }
 
 /// Packed layout, ownership, validity, and representation flags on [`TypeInfo`].
+///
+/// # Examples
+///
+/// ```text
+/// Point :: struct { x: i32, y: i32 }
+///
+/// i32.Info.flags.copy           // true
+/// i32.Info.flags.signed         // true   (`u32`: false)
+/// i32.Info.flags.allBitsValid   // true   (`bool`: false, only 0 and 1 are values)
+/// Point.Info.flags.noPadding    // true
+/// Point.Info.flags.needsDrop    // false
+/// Point.Info.flags.sized        // true
+/// ```
 @repr(packed)
 TypeFlags :: struct {
     /// Type is trivially copyable (`Copy`).
@@ -110,6 +162,20 @@ TypeFlags :: struct {
 /// Hot properties live directly on this struct for O(1) access without matching; cold structural
 /// metadata is stored behind `detail` and stripped at runtime when unused or under
 /// `InfoLevel.minimal`.
+///
+/// # Examples
+///
+/// ```text
+/// Point :: struct { x: i32, y: i32 }
+///
+/// Point.Info.name            // "Point"
+/// Point.Info.size            // 8
+/// Point.Info.align.bytes()   // 4
+/// Point.Info.kind            // .record
+/// i32.Info.bits              // 32
+/// i32.Info.lanes             // 1
+/// f64.Info.format            // .f64
+/// ```
 @repr(c)
 TypeInfo :: struct {
     /// Byte size of this type on the current target (`0` for ZSTs and unsized types).
@@ -133,6 +199,13 @@ TypeInfo :: struct {
 }
 
 /// Inclusive value range metadata for a restricted integer (`T within lo..=hi`).
+///
+/// # Examples
+///
+/// ```text
+/// Percent :: i32 within 1..=100
+/// // the `.intRange(r)` arm for `Percent`: r.lo == 1, r.hi == 100
+/// ```
 @repr(c)
 IntRangeInfo :: struct {
     /// Inclusive lower bound.
@@ -142,6 +215,14 @@ IntRangeInfo :: struct {
 }
 
 /// Fixed-length inline array metadata (`[N]T`).
+///
+/// # Examples
+///
+/// ```text
+/// // the `.array(a)` arm for `FixedArray(i32, 3)`
+/// a.len                      // 3
+/// unsafe { a.elem.* }.size   // 4
+/// ```
 @repr(c)
 ArrayInfo :: struct {
     /// Element type descriptor.
@@ -151,6 +232,20 @@ ArrayInfo :: struct {
 }
 
 /// Reflected descriptor of a `struct`, `union`, or `tuple` field.
+///
+/// # Examples
+///
+/// ```text
+/// Point :: struct { x: i32, y: i32 }
+///
+/// // the `.record(r)` arm for `Point`
+/// for m in r.members {
+///     m.name                       // "x", then "y"
+///     m.offset                     // 0, then 4
+///     unsafe { m.type.* }.size     // 4
+///     unsafe { m.type.asType() }   // i32, at compile time
+/// }
+/// ```
 @repr(c)
 Member :: struct {
     /// Field name (or positional index `"0"`, `"1"`, … for unnamed tuples).
@@ -170,6 +265,13 @@ Member :: struct {
 }
 
 /// Structural metadata for a `struct`, `union`, or `tuple` type.
+///
+/// # Examples
+///
+/// ```text
+/// Point :: struct { x: i32, y: i32 }
+/// // the `.record(r)` arm for `Point`: r.members.len() == 2, r.isUnion == false
+/// ```
 @repr(c)
 RecordInfo :: struct {
     /// Contiguous slice of field descriptors ([`Member`]).
@@ -181,6 +283,14 @@ RecordInfo :: struct {
 }
 
 /// How an `enum` is laid out in memory ([`VariantsInfo.layout`]).
+///
+/// # Examples
+///
+/// ```text
+/// Dir :: enum: u8 { north, south }
+/// // the `.variants(e)` arm for `Dir`:          e.layout == .unitTag, e.tagSize == 1
+/// // the `.variants(e)` arm for `Option(*i32)`: e.layout == .niche,   e.tagSize == 0
+/// ```
 EnumLayoutKind :: enum: u8 {
     /// No variants: a zero-sized type.
     empty,
@@ -199,6 +309,20 @@ EnumLayoutKind :: enum: u8 {
 }
 
 /// Reflected descriptor of an `enum` variant.
+///
+/// # Examples
+///
+/// ```text
+/// Shape :: enum { empty, circle(f64), rect(f64, f64) }
+///
+/// // the `.variants(e)` arm for `Shape`
+/// for v in e.variants {
+///     v.name             // "empty", "circle", "rect"
+///     v.index            // 0, 1, 2
+///     v.isUnit           // true, false, false
+///     v.payload.len()    // 0, 1, 2
+/// }
+/// ```
 @repr(c)
 Variant :: struct {
     /// Variant name.
@@ -221,6 +345,13 @@ Variant :: struct {
 
 /// Where a niche enum keeps its variants: unit variants are encoded in bit patterns a payload value never takes, so no
 /// tag is stored ([`VariantsInfo.layout`] is `.niche`).
+///
+/// # Examples
+///
+/// ```text
+/// // `Option(*i32)` needs no tag: a pointer is never null, so null stands for `.none`
+/// // in its `.variants(e)` arm: e.hasNiche == true, e.niche.isPointer == true
+/// ```
 @repr(c)
 NicheInfo :: struct {
     /// Byte offset from the start of the enum value of the integer or pointer that holds the pattern.
@@ -239,6 +370,13 @@ NicheInfo :: struct {
 
 
 /// Structural metadata for an `enum` type.
+///
+/// # Examples
+///
+/// ```text
+/// Dir :: enum: u8 { north, south }
+/// // the `.variants(e)` arm for `Dir`: e.variants.len() == 2, e.hasPayload == false, e.layout == .unitTag
+/// ```
 @repr(c)
 VariantsInfo :: struct {
     /// Contiguous slice of variant descriptors ([`Variant`]).
@@ -253,6 +391,12 @@ VariantsInfo :: struct {
     hasNiche:   bool,
     /// The memory layout the compiler chose.
     layout:     EnumLayoutKind,
+    /// The integer type of the tags: the one written (`enum: u8`), else the smallest that holds them all. It is the type
+    /// of [`Variant.value`] in memory, whether or not the layout stores a tag.
+    tag:        Ptr(TypeInfo),
+    /// What each variant's value is: the type after `enum:` when it is not the tag's own (`str`, `char`, `bool`, a
+    /// struct), else the same as [`VariantsInfo.tag`].
+    raw:        Ptr(TypeInfo),
     /// Byte offset of the stored tag integer (valid when [`VariantsInfo.tagSize`] is not `0`).
     tagOffset:  usize,
     /// Bytes of the stored tag, which holds the variant's [`Variant.value`] (`0`: no tag is stored).
@@ -262,6 +406,9 @@ VariantsInfo :: struct {
 }
 
 /// Reflected descriptor of a function parameter.
+///
+/// A function type keeps only its parameters' types, so `name` is `"p0"`, `"p1"`, ... and `mode` is
+/// `.in` whatever the function declares.
 @repr(c)
 Param :: struct {
     /// Parameter name.
@@ -273,6 +420,18 @@ Param :: struct {
 }
 
 /// Structural metadata for a function type (`fn(...) -> R`).
+///
+/// # Examples
+///
+/// ```text
+/// combine :: fn(a: i32, b: i32) -> i64 = a.to(i64) + b.to(i64)
+///
+/// // the `.function(f)` arm for `combine.Type`
+/// f.params.len()                 // 2
+/// unsafe { f.result.* }.size     // 8
+/// ```
+///
+/// `isUnsafe` and `isVariadic` are not recorded on a function type yet, and are `false`.
 @repr(c)
 FunctionInfo :: struct {
     /// Contiguous slice of parameter descriptors ([`Param`]).
@@ -289,6 +448,21 @@ FunctionInfo :: struct {
 ///
 /// Only emitted for types that carry structural metadata beyond the hot [`TypeInfo`] header and
 /// omitted completely under `InfoLevel.minimal`.
+///
+/// # Examples
+///
+/// ```text
+/// // which variant a type has
+/// //   i32 within 1..=100  ->  .intRange
+/// //   Ptr(i64)            ->  .pointer(info of i64)
+/// //   Slice(u8)           ->  .slice(info of u8)
+/// //   FixedArray(i32, 3)  ->  .array
+/// //   a struct or tuple   ->  .record
+/// //   an enum             ->  .variants
+/// //   a function          ->  .function
+/// //   Dyn(Shape)          ->  .dynTrait(the trait's name)
+/// // a plain `i32` has no detail: `i32.Info.detail` is `.none`
+/// ```
 @repr(c)
 TypeDetail :: enum: u8 {
     /// Restricted integer bounds (`T within lo..=hi`).
@@ -336,6 +510,14 @@ extend TypeInfo {
 
     /// Whether the type this record describes satisfies trait `Tr`, asked by code that runs while compiling (a `#run`,
     /// or a compile-time call that loops, such as a `where` condition).
+    ///
+    /// # Examples
+    ///
+    /// ```text
+    /// Point :: struct { x: i32, y: i32 }
+    /// copies :: fn(t: type) -> bool = t.Info.satisfies(Copy) && t.Info.asType() == t
+    /// YES :: #run copies(Point)    // true
+    /// ```
     satisfies :: fn(self, Tr: type) -> bool = typeSatisfies(self.asType(), Tr)
 }
 
@@ -373,6 +555,24 @@ extend Variant {
     /// them for several) when `x` is this variant, and `.none` otherwise.
     @compiler(Variant.casePath)
     casePath :: fn(self, $T: type) -> CasePath(T, ())
+
+    /// This variant's value in the enum `E`: what was written after `=` (the name, for a `str` enum that left it out),
+    /// or its tag.
+    @compiler(Variant.rawValue)
+    rawValue :: fn(self, $E: type) -> EnumRaw(E)
+}
+
+/// The type of the values of the enum `E` ([`VariantsInfo.raw`]).
+EnumRaw :: fn($E: type) -> type {
+    #match E.Info.detail {
+        .some(d) => {
+            #match d.* {
+                .variants(info) => { return info.raw.* }
+                _ => { return u8 }
+            }
+        }
+        .none => { return u8 }
+    }
 }
 
 extend Param {

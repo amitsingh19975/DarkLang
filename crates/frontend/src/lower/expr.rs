@@ -1326,7 +1326,13 @@ impl<'a> FnCx<'a> {
                         return Ok(Some(cmp));
                     }
                 }
-                let v = self.lower(lw, b, source, *value)?.ok_or_else(|| self.not_yet(at, "an enum of no run-time value"))?;
+                let Some(v) = self.lower(lw, b, source, *value)? else {
+                    // an enum that stores nothing has one variant, which the value is
+                    if self.is_erased_zst(ety) {
+                        return Ok(Some(b.const_bool(true)));
+                    }
+                    return Err(self.not_yet(at, "an enum of no run-time value"));
+                };
                 Ok(Some(self.is_variant(lw, b, at, ety, v, *index)?))
             }
             Kind::Payload { value, index, field } => {

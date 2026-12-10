@@ -63,6 +63,7 @@ pub fn run(s: &Session, stages: &Stages, e: EntityId, built: &Built, name: &str)
     // what this module defines, and whether each is pure, before the VM lowers it
     let pure = purity(built, name, &s.vm.loaded().impure);
     vm.add_built_named(built, name).map_err(|e| e.to_string())?;
+    note_pure(s, built);
     let value = {
         let _host = super::host::HostCxGuard::enter(s, stages, entity.file, dark_lang_common::lexer::token_buffer::TokenIndex::INVALID);
         vm.call(name, &[])?
@@ -73,12 +74,20 @@ pub fn run(s: &Session, stages: &Stages, e: EntityId, built: &Built, name: &str)
     Ok(Ran { value, pure })
 }
 
+/// Records which of a loaded module's functions are pure.
+fn note_pure(s: &Session, built: &Built) {
+    for name in dark_lang_dil::parser::passes::pure_function_names(&built.module, &built.ctx) {
+        s.vm.loaded().pure_functions.insert(name);
+    }
+}
+
 /// Loads a lowered function or concrete generic instance `e` (`name` in `built`) into the session's VM using the
 /// fast comptime loader and records its [`FnEntry`] for direct concurrent invocation from `Folder`.
 pub fn load_fn(s: &Session, e: EntityId, built: Arc<Built>, name: String) -> Result<FnEntry, String> {
     let vm = s.vm.vm();
     let pure = purity(&built, &name, &s.vm.loaded().impure);
     vm.add_comptime_built(&built, &name)?;
+    note_pure(s, &built);
     let entry = FnEntry { name, built, pure };
     s.vm.loaded().fn_entries.insert(e, entry.clone());
     Ok(entry)
@@ -1610,15 +1619,7 @@ fn bind_arena(v: &mut CtValue, placeholder: &Arc<ConstArena>, arena: &Arc<ConstA
 }
 
 fn find_variant_by_tag(h: &crate::types::header::EnumHeader, tag: i128) -> Option<u32> {
-    let mut next = 0i128;
-    for (index, var) in h.variants.iter().enumerate() {
-        let value = var.value.unwrap_or(next);
-        if value == tag {
-            return Some(index as u32);
-        }
-        next = value + 1;
-    }
-    None
+    h.variants.iter().position(|v| v.tag == tag).map(|i| i as u32)
 }
 
 /// `i` as a value of `bits` bits: sign-extended for a signed type, the bits alone for an unsigned one.
@@ -2301,15 +2302,7 @@ impl<'a> Writer<'a> {
 }
 
 fn variant_tag(h: &crate::types::header::EnumHeader, index: u32) -> Option<i128> {
-    let mut next = 0i128;
-    for (i, var) in h.variants.iter().enumerate() {
-        let value = var.value.unwrap_or(next);
-        if i == index as usize {
-            return Some(value);
-        }
-        next = value + 1;
-    }
-    None
+    h.variants.get(index as usize).map(|v| v.tag)
 }
 
 fn int_to_vm(i: i128, bits: u32, signed: bool) -> Option<Value> {
