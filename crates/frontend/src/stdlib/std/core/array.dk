@@ -6,6 +6,11 @@
 builtin :: use @compiler(builtin)
 use .assert
 use .base
+use .cmp
+use .cmp.{ PartialEq, Eq }
+use .int.{ UInt }
+use .mem.{ sizeOf, alignOf, eqBytes }
+use.syntax .syntax
 use .index
 use .iter.{ Shaped }
 use .ptr.{ Ptr }
@@ -75,3 +80,59 @@ extend FixedArray($T, $N): View(Slice(T)) {
     @inline(.always)
     asView :: fn($m self) -> Slice(T) where m != .move = unsafe { Slice(T).fromRaw(self.asPtr(), N) }
 }
+
+// MARK: Equality
+
+/// Whether two `T`s are equal exactly when their bytes are: integers that fill their bytes, `bool` and pointers. A type
+/// that can write an `eq` of its own isn't, nor is a float: `-0.0` is `0.0`, and NaN is not itself. (No fast-math flag
+/// changes that: `nsz` says a zero's sign doesn't matter, not that there is no `-0.0`.)
+@private(file)
+sameBytes :: fn($T: type) -> bool =
+    T.Info.kind == .int && T.Info.lanes == 1 && !T.Info.flags.scalable && T.Info.bits == sizeOf(T) * 8 ||
+    T.Info.kind == .mask && T.Info.lanes == 1 && !T.Info.flags.scalable ||
+    T.Info.kind == .pointer
+
+/// Whether the bytes of `a` and `b` are the same: one wide load when they are few, else [`eqBytes`].
+@private(file)
+@inline
+eqStorage :: fn(a: in $A, b: in A) -> bool {
+    #if sizeOf(A) == 0 {
+        return true
+    } else #if sizeOf(A) <= 32 {
+        return #ir(!I = UInt(sizeOf(A) * 8), #align = alignOf(A).to(i64), %a = Ptr.of(a), %b = Ptr.of(b)) -> bool {
+            %x = "llvm.load"(%a) <{alignment = #align}> : (!llvm.ptr) -> I
+            %y = "llvm.load"(%b) <{alignment = #align}> : (!llvm.ptr) -> I
+            %r = arith.cmpi eq, %x, %y : I
+            scf.yield %r : i1
+        }
+    } else {
+        left := unsafe { Slice(u8).fromRaw(Ptr.of(a).cast(u8), sizeOf(A)) }
+        right := unsafe { Slice(u8).fromRaw(Ptr.of(b).cast(u8), sizeOf(A)) }
+        return eqBytes(left, right)
+    }
+}
+
+/// Arrays are equal when their elements are, one by one. Integers, `bool`s and pointers are compared many at a time.
+///
+/// # Examples
+///
+/// ```text
+/// a: FixedArray(u8, 4) = [1, 2, 3, 4]
+/// a == a                      // true
+/// ```
+extend FixedArray($T, $N): PartialEq where PartialEq(T) {
+    eq :: fn(in self, other: in Self) -> bool {
+        #if sameBytes(T) {
+            return eqStorage(self, other)
+        } else {
+            i := 0usize
+            while i < N {
+                if !self[i].eq(other[i]) { return false }
+                i = i +% 1
+            }
+            return true
+        }
+    }
+}
+
+extend FixedArray($T, $N): Eq where Eq(T) {}

@@ -8821,3 +8821,51 @@ fn a_function_that_can_end_without_its_result_is_reported() {
         assert!(!report.contains("E349"), "{body}\n{report}");
     }
 }
+
+#[test]
+fn arrays_are_equal_when_their_elements_are() {
+    let src = r#"
+P :: struct { id: FixedArray(u8, 4), n: u32 }
+Big :: struct { h: FixedArray(u64, 8) }
+F :: struct { v: FixedArray(f64, 2) }
+Name :: struct { text: str }
+
+same :: fn() -> bool {
+    a: FixedArray(u8, 4) = [1, 2, 3, 4]
+    return a == a
+}
+CT :: #run same()
+
+main :: fn() -> i64 {
+    a: FixedArray(u8, 4) = [1, 2, 3, 4]
+    b: FixedArray(u8, 4) = [1, 2, 3, 5]
+    if !(a == a) || a == b || !(a != b) { return 1 }
+    c: FixedArray(i32, 3) = [1, -2, 3]
+    d: FixedArray(i32, 3) = [1, -2, 3]
+    if c != d { return 2 }
+    e: FixedArray(u64, 8) = [1, 2, 3, 4, 5, 6, 7, 8]
+    f: FixedArray(u64, 8) = [1, 2, 3, 4, 5, 6, 7, 9]
+    if e == f || !(e == e) { return 3 }
+    g: FixedArray(bool, 3) = [true, false, true]
+    h: FixedArray(bool, 3) = [true, true, true]
+    if g == h || g != g { return 4 }
+    // floats go element by element: NaN is not itself, -0.0 is 0.0
+    nan := 0.0 / 0.0
+    x: FixedArray(f64, 2) = [nan, 1.0]
+    z: FixedArray(f64, 2) = [0.0, 1.0]
+    nz: FixedArray(f64, 2) = [-0.0, 1.0]
+    if x == x || !(z == nz) { return 5 }
+    s: FixedArray(str, 2) = ["ab", "cd"]
+    t: FixedArray(str, 2) = ["ab", "ce"]
+    if s == t || !(s == s) { return 6 }
+    p := P.{ id = a, n = 7 }
+    q := P.{ id = b, n = 7 }
+    if p == q || !(p == p) { return 7 }
+    if !(Big.{ h = e } == Big.{ h = e }) || Big.{ h = e } == Big.{ h = f } { return 8 }
+    if F.{ v = x } == F.{ v = x } { return 9 }
+    if !CT { return 10 }
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
