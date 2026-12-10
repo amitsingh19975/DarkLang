@@ -8885,3 +8885,78 @@ fn an_ir_spread_that_is_not_a_set_of_attributes_is_reported() {
         assert!(report.contains("E350") && report.contains(why), "{spread}\n{report}");
     }
 }
+
+#[test]
+fn a_view_in_a_payload_is_bound_by_is_and_compared() {
+    // the binding is stored on the only way to where it is read; `&&`, `||`, `!is` and `while` too
+    let src = r#"
+E :: enum { s(str), n(i32), pair(str, str) }
+
+len :: fn(x: in E) -> usize {
+    if x is .s(v) && v.len() > 1 { return v.len() }
+    if x is .s(w) || x is .n(_) { return 100 }
+    if x !is .pair(_, _) { return 200 }
+    if x is .pair(a, b) { return a.len() * 10 + b.len() }
+    return 0
+}
+
+main :: fn() -> i64 {
+    if len(.s("abc")) != 3 { return 1 }
+    if len(.s("a")) != 100 { return 2 }
+    if len(.n(5)) != 100 { return 3 }
+    if len(.pair("ab", "c")) != 21 { return 4 }
+    // a loop whose test binds
+    x: E = .s("abcd")
+    seen: usize = 0
+    while x is .s(v) {
+        seen += v.len()
+        x = .n(1)
+    }
+    if seen != 4 { return 5 }
+    // as a value, and in an `if` that is one
+    yes := x is .n(k) && k == 1
+    got := if x is .n(k) { k } else { 0 }
+    if !yes || got != 1 { return 6 }
+    o: Option(str) = .some("hey")
+    if o is .some(t) { if t.len() != 3 { return 7 } } else { return 8 }
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+    let eq = r#"
+E :: enum { s(str), n(i32), two(str, i32) }
+
+held :: fn(x: in E) -> usize {
+    if (\E.s).extract(x) is .some(v) { return v.len() }
+    return 0
+}
+
+main :: fn() -> i64 {
+    if held(.s("ab")) != 2 || held(.n(1)) != 0 { return 1 }
+    if E.s("a") != E.s("a") || E.s("a") == E.s("b") { return 2 }
+    if E.two("q", 4) != E.two("q", 4) || E.two("q", 4) == E.two("r", 4) { return 3 }
+    return 0
+}
+"#;
+    assert_eq!(run(eq, &[]).unwrap(), Value::Int(0));
+    // in a counted loop what the condition binds is not one of the loop's running values
+    let counted = r#"
+use std.core.range
+total :: fn(xs: []Option(str), reps: i64) -> usize {
+    sum := 0usize
+    r := 0i64
+    while r < reps {
+        for x in xs {
+            if x is .some(s) && s.len() > 1 { sum += s.len() }
+        }
+        r += 1
+    }
+    return sum
+}
+main :: fn() -> i64 {
+    a: FixedArray(Option(str), 3) = [.some("ab"), .none, .some("cde")]
+    return total(a.asView(), 2).to(i64) - 10
+}
+"#;
+    assert_eq!(run(counted, &[]).unwrap(), Value::Int(0));
+}

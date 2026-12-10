@@ -157,7 +157,12 @@ impl<'a> FnCx<'a> {
         then: CoreId,
         otherwise: Option<CoreId>,
     ) -> Result<Option<Value>, String> {
-        let c = self.lower(lw, b, source, cond)?.ok_or_else(|| self.not_yet(at, "a condition of no value"))?;
+        // a condition made of tests (`&&`, `||`, `x is p`) is jumps to the arms; any other is a value to branch on
+        let c = if self.chooses_branches(cond) {
+            None
+        } else {
+            Some(self.lower(lw, b, source, cond)?.ok_or_else(|| self.not_yet(at, "a condition of no value"))?)
+        };
         let result = self.ir(lw, at, ty)?;
         let carried_locals: SmallVec<[LocalId; 4]> = self.iter_arg_locals.clone();
         let pre_carried: SmallVec<[Value; 4]> = carried_locals
@@ -177,7 +182,15 @@ impl<'a> FnCx<'a> {
         let mut join = if else_block.is_none() { Some(b.block(&args)) } else { None };
         let false_edge = else_block.or(join).expect("an else edge");
         let false_args: &[Value] = if else_block.is_none() { &pre_carried } else { &[] };
-        b.cond_br(c, (then_block, &[]), (false_edge, false_args));
+        match c {
+            Some(c) => b.cond_br(c, (then_block, &[]), (false_edge, false_args)),
+            None => {
+                let no = b.block(&[]);
+                self.branch_on(lw, b, source, cond, then_block, no)?;
+                b.at(no);
+                b.br(false_edge, false_args);
+            }
+        }
         for (block, arm) in std::iter::once((then_block, then)).chain(else_block.zip(otherwise)) {
             for (&l, &pv) in carried_locals.iter().zip(&pre_carried) {
                 self.slots[l.0 as usize] = Slot::Value(pv);
@@ -207,6 +220,66 @@ impl<'a> FnCx<'a> {
             }
             // every branch left: what follows isn't reached
             None => Ok(None),
+        }
+    }
+
+    /// Whether `cond` chooses between tests (`a && b`, `a || b`, `x is p` that binds): [`Self::branch_on`] lowers it.
+    pub(super) fn chooses_branches(&self, cond: CoreId) -> bool {
+        match &self.core.node(cond).kind {
+            Kind::If { otherwise: Some(_), .. } => true,
+            Kind::Not(c) => self.chooses_branches(*c),
+            Kind::Block { value: Some(v), .. } => self.chooses_branches(*v),
+            _ => false,
+        }
+    }
+
+    /// Goes to `yes` where `cond` holds and to `no` where it doesn't, without making it a value first. What a pattern
+    /// binds is then stored on the only way to where it is read; joining the two ways into a `bool` and testing that
+    /// would leave a path, as the ownership checks see it, on which a bound buffer was never stored.
+    fn branch_on(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        cond: CoreId,
+        yes: Block,
+        no: Block,
+    ) -> Result<(), String> {
+        let core = self.core;
+        let at = core.node(cond).at;
+        match &core.node(cond).kind {
+            Kind::If { cond, then, otherwise: Some(otherwise) } => {
+                let (first, second) = (b.block(&[]), b.block(&[]));
+                self.branch_on(lw, b, source, *cond, first, second)?;
+                b.at(first);
+                self.branch_on(lw, b, source, *then, yes, no)?;
+                b.at(second);
+                self.branch_on(lw, b, source, *otherwise, yes, no)
+            }
+            Kind::Not(c) => self.branch_on(lw, b, source, *c, no, yes),
+            Kind::Bool(v) => {
+                b.br(if *v { yes } else { no }, &[]);
+                Ok(())
+            }
+            Kind::Block { stmts, value: Some(value) } => {
+                for &st in core.items(*stmts) {
+                    if b.is_terminated() {
+                        return Ok(());
+                    }
+                    self.lower(lw, b, source, st)?;
+                }
+                if b.is_terminated() {
+                    return Ok(());
+                }
+                self.branch_on(lw, b, source, *value, yes, no)
+            }
+            _ => {
+                let v = self.lower(lw, b, source, cond)?.ok_or_else(|| self.not_yet(at, "a condition of no value"))?;
+                if !b.is_terminated() {
+                    b.cond_br(v, (yes, &[]), (no, &[]));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -593,7 +666,8 @@ impl<'a> FnCx<'a> {
                     }
                 }
                 Kind::If { cond, then, otherwise } => {
-                    scan(fx, *cond, in_nested_cf, candidates, forbidden);
+                    // what a condition assigns is what its pattern binds, not a running value of the loop
+                    scan(fx, *cond, true, candidates, forbidden);
                     scan(fx, *then, in_nested_cf, candidates, forbidden);
                     if let Some(els) = otherwise {
                         scan(fx, *els, in_nested_cf, candidates, forbidden);
@@ -1125,6 +1199,10 @@ impl<'a> FnCx<'a> {
                     (true, false) => IntPredicate::Ule,
                 };
                 b.cmpi(pred, cur, end)
+            }
+            (None, Some(c)) if self.chooses_branches(c) => {
+                self.branch_on(lw, b, source, c, body_block, fall_out)?;
+                Value::POISON
             }
             (None, Some(c)) => {
                 let at = self.core.node(c).at;

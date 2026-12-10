@@ -1427,7 +1427,7 @@ impl<'a> FnCx<'a> {
             }
             Kind::If { cond, then, otherwise } => self.if_(lw, b, source, at, ty, *cond, *then, *otherwise),
             Kind::While { id: loop_id, cond, body, exits } => {
-                let res = if *exits {
+                let res = if *exits || cond.is_some_and(|c| self.chooses_branches(c)) {
                     self.cf_loop(lw, b, source, at, ty, *loop_id, None, *cond, *body)
                 } else {
                     self.scf_while(lw, b, source, *cond, *body)

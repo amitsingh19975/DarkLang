@@ -7,7 +7,6 @@
 
 use .array.{ FixedArray }
 use .base
-use .enum
 use .char.{ char }
 use .dyn.{ Dyn }
 use .mem.{ UninitBuffer, UninitSlice, copyNonOverlapping }
@@ -394,21 +393,12 @@ debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
                             }
                         } else {
                             // the variant `x` is, found through its case path, then what it holds
-                            #if holdsNoSlice(T) {
-                                // the variant `x` is, found through its case path, then what it holds
-                                #for v in vi.variants {
-                                    if #insert(v.casePath(T)).extract(x) is .some(held) {
-                                        w.write(v.name.asBytes())
-                                        debugHeld(held, inout w, f)
-                                        return
-                                    }
-                                }
-                            } else {
-                                // (a slice can't be taken out of a payload yet: the name, and that it holds something)
-                                which := x.name()
-                                w.write(which.asBytes())
-                                for v in vi.variants {
-                                    if v.name == which && v.payload.len() > 0 { w.write("(..)".asBytes()) }
+                            // the variant `x` is, found through its case path, then what it holds
+                            #for v in vi.variants {
+                                if #insert(v.casePath(T)).extract(x) is .some(held) {
+                                    w.write(v.name.asBytes())
+                                    debugHeld(held, inout w, f)
+                                    return
                                 }
                             }
                         }
@@ -471,34 +461,6 @@ debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
             .none => w.write(T.Info.name.asBytes()),
         }
     }
-}
-
-/// Whether `T` holds no slice (a `str` is one), looking through structs, tuples and enums. A plain `type` parameter,
-/// so a `#if` runs it, loops and all, on the compile-time VM.
-@private(file)
-holdsNoSlice :: fn(T: type) -> bool {
-    if T.Info.kind == .slice { return false }
-    match T.Info.detail {
-        .some(d) => {
-            match unsafe { d.* } {
-                .record(r) => {
-                    for m in r.members {
-                        if !unsafe { holdsNoSlice(m.type.asType()) } { return false }
-                    }
-                }
-                .variants(vi) => {
-                    for v in vi.variants {
-                        for p in v.payload {
-                            if !unsafe { holdsNoSlice(p.asType()) } { return false }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        .none => {}
-    }
-    return true
 }
 
 /// What a variant holds, after its name: nothing for a unit variant; several values are a tuple, which writes its own

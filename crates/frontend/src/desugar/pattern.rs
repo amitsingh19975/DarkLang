@@ -1,5 +1,8 @@
 //! Pattern, `is` / `!is`, and `match` desugaring for [`Desugarer`].
 
+use crate::comptime::value::CtKeyPath;
+use crate::types::header::Header;
+use crate::check::side::Resolution;
 use smallvec::SmallVec;
 
 use super::core::{Cmp, CoreId, CoreRange, DropTarget, Kind, Place, Root};
@@ -179,6 +182,40 @@ impl<'a> Desugarer<'a> {
     }
 
     /// The local a subject is read from: a local or a parameter as it is, anything else bound once.
+    /// `written is pattern` as `path.extract(root) is .some(inner)` of a case path known here, whose variant holds one
+    /// value: the root, the variant's place and `inner`.
+    fn extracted(&self, written: NodeId, pattern: NodeId) -> Option<(NodeId, u32, NodeId)> {
+        let t = self.tree;
+        let call = self.unwrap_parens(written);
+        if t.kind(call) != K::Call || t.kind(pattern) != K::PatVariant {
+            return None;
+        }
+        let callee = t.child(call, 0);
+        let is_extract = [callee, call].iter().any(|&at| {
+            matches!(self.side.res(at), Resolution::Entity(f) if Some(f) == self.s.well_known.case_path_extract)
+        });
+        if !is_extract || t.kind(callee) != K::Member {
+            return None;
+        }
+        let root = t.nodes(call).nth(1)?;
+        let Some(CtKeyPath::Case { root: of, index, .. }) = self.side.keypath(self.unwrap_parens(t.child(callee, 0))) else {
+            return None;
+        };
+        let Type::Nominal { entity, .. } = self.s.types.get(*of) else { return None };
+        let Some(Header::Enum(h)) = self.s.entities.header(*entity) else { return None };
+        if h.variants.get(*index as usize)?.payload.len() != 1 {
+            return None;
+        }
+        let mut parts = t.nodes(pattern);
+        let path = parts.next()?;
+        let named_some = t
+            .tokens(path)
+            .any(|at| matches!(self.tokens.get_kind(at), Tok::Identifier | Tok::RawIdentifier)
+                && self.tokens.get_identifier(at) == self.s.common.some);
+        let (inner, more) = (parts.next()?, parts.next());
+        (named_some && more.is_none()).then_some((root, *index, inner))
+    }
+
     fn subject(&mut self, n: NodeId, stmts: &mut Vec<CoreId>) -> Result<(CoreId, TypeId), String> {
         let ty = self.ty(n)?;
         let v = self.expr(n)?;
@@ -195,9 +232,22 @@ impl<'a> Desugarer<'a> {
         let t = self.tree;
         let bool_ty = self.ty(n)?;
         let mut stmts = Vec::new();
-        let (subject, ty) = self.subject(t.child(n, 0), &mut stmts)?;
         let mut tests = Tests::default();
-        self.pattern(t.child(n, 1), subject, ty, &mut tests)?;
+        // `path.extract(x) is .some(p)` is `x` being that variant and `p` its payload: no `Option` is made, which for a
+        // payload that is a view (a `str`) would be a borrowed buffer stored where it may not be
+        match self.extracted(t.child(n, 0), t.child(n, 1)) {
+            Some((root, index, inner)) => {
+                let (subject, ty) = self.subject(root, &mut stmts)?;
+                tests.conds.push(self.node(Kind::Is { value: subject, index }, bool_ty, n));
+                let held = self.payload_type(ty, index, 0).ok_or_else(|| self.not_yet(n, "a payload pattern beyond the payload"))?;
+                let value = self.node(Kind::Payload { value: subject, index, field: 0 }, held, inner);
+                self.pattern(inner, value, held, &mut tests)?;
+            }
+            None => {
+                let (subject, ty) = self.subject(t.child(n, 0), &mut stmts)?;
+                self.pattern(t.child(n, 1), subject, ty, &mut tests)?;
+            }
+        }
         // Fast path: when `x is p` / `x !is p` introduces no bindings, emit the predicate directly
         // without a redundant 3-block `if cond { true } else { false }` branch.
         if tests.binds.is_empty() {

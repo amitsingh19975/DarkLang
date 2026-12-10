@@ -8,10 +8,12 @@ use std.core.build.{ info }
 Color :: enum { red, black }
 P :: struct { x: i32, c: Color }
 Shape :: enum { empty, circle(f64), pair(i32, bool) }
+Named :: enum { s(str), two(str, i32) }
 Line :: struct { from: P, tags: FixedArray(Color, 2) }
 
 main :: fn() {
     println(f"{Color:?} {Color=} {i32} {Option(i32)}")
+    println(f"{Named.s("hi"):?} {Named.two("q", 4):?}")
     n := 1u8
     println(f"{n.Type}")
     println(f"{P.{ x = 1, c = .red }:?}")
@@ -42,6 +44,7 @@ fn types_nested_values_and_compiler_records_print() {
     for line in [
         "Color Color = Color i32 Option(i32)",
         "u8",
+        "s(\"hi\") two(\"q\", 4)",
         "P { x: 1, c: red }",
         "circle(2.0) empty pair(1, true)",
         "[red, black] (1, [red, black])",
