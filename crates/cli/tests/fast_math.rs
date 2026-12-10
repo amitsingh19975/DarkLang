@@ -39,6 +39,15 @@ fn the_build_says_which_fast_math_flags_are_on() {
         let (ok, out, err) = run(flags);
         assert!(ok && out == said, "{flags:?}: {out}\n{err}");
     }
+    // the float operators carry them
+    std::fs::write(&file, "twice :: fn(a: f64) -> f64 = a * a - a / a\nmain :: fn() -> i64 = if twice(2.0) > 0.0 { 0 } else { 1 }\n").unwrap();
+    for (flags, said) in [(&["--dump-ir"][..], "none"), (&["--dump-ir", "--fast-math=nnan,reassoc"], "reassoc,nnan")] {
+        let (ok, out, err) = run(flags);
+        for op in ["arith.mulf", "arith.subf", "arith.divf", "arith.cmpf ogt"] {
+            let line = out.lines().find(|l| l.contains(op)).unwrap_or("");
+            assert!(ok && line.contains(&format!("{{fastmath = \"{said}\"}}")), "{flags:?} {op}: {line}\n{err}");
+        }
+    }
     let (ok, _, err) = run(&["--fast-math=quick"]);
     assert!(!ok && err.contains("`quick` is not a fast-math flag"), "{err}");
     std::fs::remove_dir_all(&dir).ok();
