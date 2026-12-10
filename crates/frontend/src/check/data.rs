@@ -1105,7 +1105,10 @@ impl<'a> Checker<'a> {
                 if expr_ty == self.s.types.error() {
                     continue;
                 }
-                let use_debug = parsed.style == 1;
+                // a type prints as its name, a `str`
+                let names_type = expr_ty == self.s.types.type_type();
+                let expr_ty = if names_type { self.default_type(DefaultType::String)? } else { expr_ty };
+                let use_debug = parsed.style == 1 && !names_type;
                 let method_name = if use_debug { self.s.common.debug } else { self.s.common.show };
                 let fmt_file = self.s.entities.get(self.s.well_known.fmt_writer.expect("checked above")).file;
                 let methods = self.methods_with_extra_files(expr_ty, method_name, &[fmt_file])?;
@@ -1131,9 +1134,20 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
-    /// Selects the `(self, w: inout Dyn(Writer), f: Format)` method from `candidates`, resolving its header.
+    /// Selects the `(self, w: inout Dyn(Writer), f: Format)` method from `candidates`, resolving its header: one a type
+    /// writes before the one a blanket `extend $T` gives every type of its shape (`str`'s own over a struct's).
     fn pick_fmt_method(&mut self, candidates: &[super::Method]) -> Result<Option<crate::ids::EntityId>, Visit> {
         for m in candidates {
+            self.header(m.f)?;
+        }
+        let blanket = |m: &super::Method| {
+            self.s.entities.get(m.f).owner.is_some_and(|x| {
+                matches!(self.s.entities.header(x), Some(Header::Extension { target, .. }) if matches!(self.s.types.get(*target), Type::Param { .. }))
+            })
+        };
+        let mut candidates: SmallVec<[super::Method; 4]> = candidates.iter().cloned().collect();
+        candidates.sort_by_key(|m| blanket(m));
+        for m in &candidates {
             self.header(m.f)?;
             if let Some(Header::Function(h)) = self.s.entities.header(m.f) {
                 let run_params = h.params.iter().filter(|p| p.kind == crate::types::header::ParamKind::Run).count();

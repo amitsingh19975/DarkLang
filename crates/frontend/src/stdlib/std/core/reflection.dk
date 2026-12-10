@@ -37,6 +37,8 @@
 //! ```
 
 use .base
+use .dyn.{ Dyn }
+use .fmt.{ Debug, Writer, Format }
 use.syntax .syntax
 use .keypath.{ CasePath }
 use .mem.{ Align }
@@ -589,4 +591,64 @@ extend $F where F.Info.kind == .function {
     /// Return type of the function (`()` for void functions).
     @compiler(Type.fn_result)
     Result : type
+}
+
+// MARK: Printing the records
+
+// A record's pointers are to data the compiler wrote, which lives as long as the program: they can be followed, where a
+// pointer of yours (which may dangle) prints as its address.
+
+extend TypeDetail: Debug {
+    /// The case and what it holds: `variants(VariantsInfo { ... })`.
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) {
+        match self {
+            .intRange(held) => {
+                w.write("intRange(".asBytes())
+                held.debug(inout w, f)
+            }
+            .pointer(held) => {
+                w.write("pointer(".asBytes())
+                held.debug(inout w, f)
+            }
+            .slice(held) => {
+                w.write("slice(".asBytes())
+                held.debug(inout w, f)
+            }
+            .array(held) => {
+                w.write("array(".asBytes())
+                held.debug(inout w, f)
+            }
+            .record(held) => {
+                w.write("record(".asBytes())
+                held.debug(inout w, f)
+            }
+            .variants(held) => {
+                w.write("variants(".asBytes())
+                held.debug(inout w, f)
+            }
+            .function(held) => {
+                w.write("function(".asBytes())
+                held.debug(inout w, f)
+            }
+            .dynTrait(held) => {
+                w.write("dynTrait(".asBytes())
+                held.debug(inout w, f)
+            }
+        }
+        w.write(")".asBytes())
+    }
+}
+
+extend Ptr(TypeDetail): Debug {
+    /// What is there: `variants(VariantsInfo { ... })`.
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) {
+        unsafe { self.*.debug(inout w, f) }
+    }
+}
+
+extend Ptr(TypeInfo): Debug {
+    /// The name of the type it describes. (Following it would not end: a type's record can lead back to itself.)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) {
+        unsafe { w.write(self.*.name.asBytes()) }
+    }
 }

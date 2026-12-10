@@ -1,0 +1,58 @@
+//! What `{x:?}` writes for types, nested values and the compiler's own records.
+
+use std::process::Command;
+
+const PROGRAM: &str = r#"use std.io.{ println }
+use std.core.build.{ info }
+
+Color :: enum { red, black }
+P :: struct { x: i32, c: Color }
+Shape :: enum { empty, circle(f64), pair(i32, bool) }
+Line :: struct { from: P, tags: FixedArray(Color, 2) }
+
+main :: fn() {
+    println(f"{Color:?} {Color=} {i32} {Option(i32)}")
+    n := 1u8
+    println(f"{n.Type}")
+    println(f"{P.{ x = 1, c = .red }:?}")
+    println(f"{Shape.circle(2.0):?} {Shape.empty:?} {Shape.pair(1, true):?}")
+    both: FixedArray(Color, 2) = [.red, .black]
+    println(f"{both:?} {(1, both):?}")
+    println(f"{info().fastMath.noNans:?} {info():?}")
+    println(f"{Color.Info:?}")
+    println(f"{Line.{ from = P.{ x = 1, c = .red }, tags = both }:#?}")
+}
+"#;
+
+#[test]
+fn types_nested_values_and_compiler_records_print() {
+    let dir = std::env::temp_dir().join(format!("dark-print-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("print.dk");
+    std::fs::write(&file, PROGRAM).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+        .arg(&file)
+        .args(["--lib-dir", lib, "--run", "main", "--no-jit"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    for line in [
+        "Color Color = Color i32 Option(i32)",
+        "u8",
+        "P { x: 1, c: red }",
+        "circle(2.0) empty pair(1, true)",
+        "[red, black] (1, [red, black])",
+        "false BuildInfo { fastMath: FastMath { flags: \"none\"",
+        "TypeInfo { size: 1",
+        // the record's pointers are followed
+        "detail: .some(variants(VariantsInfo { variants: [Variant { name: \"red\"",
+        // each level of `{x:#?}` sits under what holds it
+        "Line {\n  from: P {\n    x: 1,\n    c: red\n  },\n  tags: [\n    red,\n    black\n  ]\n}",
+    ] {
+        assert!(said.contains(line), "no `{line}` in\n{said}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

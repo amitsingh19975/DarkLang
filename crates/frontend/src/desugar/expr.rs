@@ -4047,7 +4047,43 @@ impl<'a> Desugarer<'a> {
                 }
                 K::Placeholder => {
                     let expr_node = t.child(c, 0);
-                    let expr_ty = self.ty(expr_node)?;
+                    let mut expr_ty = self.ty(expr_node)?;
+                    // a type has no value at run time: its name is what is written (the checker chose `str`'s `show`)
+                    let mut type_name = None;
+                    if expr_ty == self.s.types.type_type() {
+                        let str_ty = self
+                            .s
+                            .well_known
+                            .default_string
+                            .and_then(|e| match self.s.entities.header(e) {
+                                Some(Header::Constant(CtValue::Type(t))) => Some(*t),
+                                _ => None,
+                            })
+                            .ok_or_else(|| self.not_yet(expr_node, "printing a type without `str`"))?;
+                        // `v.Type`: `v` has no value while compiling, but its type is known here
+                        let of_value = (t.kind(expr_node) == K::Member)
+                            .then(|| t.children2(expr_node))
+                            .filter(|&(_, field)| t.token(field).is_some_and(|at| self.tokens.get_identifier(at) == self.s.stores.identifiers().intern("Type")))
+                            .map(|(base, _)| base)
+                            .filter(|&base| matches!(self.side.res(base), Resolution::Local(_) | Resolution::Param(_)) || t.kind(base) == K::Name);
+                        // (reading the name gives its type; the read itself is not used)
+                        let of_value = match of_value.and_then(|base| self.expr(base).ok()) {
+                            Some(read) => Some(self.nodes[read.0 as usize].ty),
+                            None => None,
+                        }
+                        .filter(|&of| of != self.unit() && of != self.s.types.type_type() && !self.s.types.has_param(of));
+                        type_name = Some(match of_value {
+                            Some(of) => {
+                                let name = crate::types::display::name(self.s, of);
+                                self.node(Kind::Const(CtValue::Bytes(Arc::from(name.as_bytes()))), str_ty, expr_node)
+                            }
+                            None => {
+                                let field = self.s.common.name;
+                                self.node(Kind::TypeInfoField { ty_node: expr_node, ty_expr: None, field }, str_ty, expr_node)
+                            }
+                        });
+                        expr_ty = str_ty;
+                    }
                     let parsed = crate::check::data::parse_format_spec(self.s, t, self.tokens, c)
                         .map_err(|e| self.not_yet(c, &e))?;
 
@@ -4055,7 +4091,10 @@ impl<'a> Desugarer<'a> {
                     let is_copy = crate::types::header::is_copy(self.s, expr_ty)
                         && !crate::types::header::is_pinned(self.s, expr_ty);
                     let (cap_local, by_ref) = if is_copy {
-                        let val_core = self.expr(expr_node)?;
+                        let val_core = match type_name {
+                            Some(v) => v,
+                            None => self.expr(expr_node)?,
+                        };
                         let cap_local = child.hidden(expr_node, expr_ty, false);
                         closure_captures.push(super::core::ClosureCapture {
                             local: cap_local,

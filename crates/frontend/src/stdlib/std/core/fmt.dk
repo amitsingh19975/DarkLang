@@ -7,6 +7,7 @@
 
 use .array.{ FixedArray }
 use .base
+use .enum
 use .char.{ char }
 use .dyn.{ Dyn }
 use .mem.{ UninitBuffer, UninitSlice, copyNonOverlapping }
@@ -17,6 +18,7 @@ use .reflection
 use .result.{ Result }
 use .slice.{ Slice }
 use .str.{ str }
+use std.core.assert.{ assert }
 use.syntax .syntax      // the forms: `if`, `for`, `match`
 
 // =====================================================================================================================
@@ -316,10 +318,57 @@ Debug :: trait {
     debug :: fn(self, w: inout Dyn(Writer), f: Format) { debugFields(self, inout w, f) }
 }
 
+/// Passes what is written on to [`to`], with two more spaces after every line break: `{x:#?}` writes a nested value
+/// through one, so each level sits under what holds it, however deep.
+@private(file)
+Indented :: struct {
+    to: Dyn(Writer),
+}
+
+extend Indented: Writer {
+    write :: fn(inout self, bytes: Slice(u8)) {
+        n := bytes.len()
+        from := 0usize
+        i := 0usize
+        while i < n {
+            if bytes[i] == b'\n' {
+                i = i +% 1
+                self.to.write(bytes.slice(from, i))
+                self.to.write("  ".asBytes())
+                from = i
+            } else {
+                i = i +% 1
+            }
+        }
+        if from < n {
+            self.to.write(bytes.slice(from, n))
+        }
+    }
+}
+
+/// `x`'s [`Debug`] form as one part of a larger value: indented a level under it when pretty.
+@private(file)
+debugNested :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
+    if f.pretty {
+        pad := Indented.{ to = w }
+        out: Dyn(Writer) = pad
+        x.debug(inout out, f)
+    } else {
+        x.debug(inout w, f)
+    }
+}
+
+/// A struct, tuple or enum that writes no [`Debug`] of its own has the reflection one, so what holds one prints too: an
+/// enum field, an array of structs, the compiler's own records (`info()`, `T.Info`).
+extend $T: Debug where T.Info.kind == .record || T.Info.kind == .tuple || T.Info.kind == .variants {
+    /// Formats `self` by its parts (see [`debugFields`]).
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) { debugFields(self, inout w, f) }
+}
+
 /// Default compile-time reflection implementation of [`Debug`].
 ///
-/// Unrolls struct and tuple fields at compile time, prints enum variant names for unit enums,
-/// prints pointer addresses without dereferencing them, and handles arrays and slices.
+/// Unrolls struct and tuple fields at compile time (`Point { x: 1, y: 2 }`, `(1, 2)`), prints an enum's variant with
+/// what it holds (`red`, `circle(2.0)`), and prints pointer addresses without dereferencing them.
 @compiler(Fmt.debugFields)
 debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
     #if T.Info.kind == .unit {
@@ -344,8 +393,46 @@ debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
                                 w.write(T.Info.name.asBytes())
                             }
                         } else {
-                            w.write(T.Info.name.asBytes())
+                            // the variant `x` is, found through its case path, then what it holds
+                            #if holdsNoSlice(T) {
+                                // the variant `x` is, found through its case path, then what it holds
+                                #for v in vi.variants {
+                                    if #insert(v.casePath(T)).extract(x) is .some(held) {
+                                        w.write(v.name.asBytes())
+                                        debugHeld(held, inout w, f)
+                                        return
+                                    }
+                                }
+                            } else {
+                                // (a slice can't be taken out of a payload yet: the name, and that it holds something)
+                                which := x.name()
+                                w.write(which.asBytes())
+                                for v in vi.variants {
+                                    if v.name == which && v.payload.len() > 0 { w.write("(..)".asBytes()) }
+                                }
+                            }
                         }
+                    }
+                    _ => w.write(T.Info.name.asBytes()),
+                }
+            }
+            .none => w.write(T.Info.name.asBytes()),
+        }
+    } else #if T.Info.kind == .tuple {
+        #match T.Info.detail {
+            .some(d) => {
+                #match d.* {
+                    .record(r) => {
+                        w.write("(".asBytes())
+                        first := true
+                        #for m in r.members {
+                            if !first {
+                                w.write(", ".asBytes())
+                            }
+                            first = false
+                            x.#insert(m.index).debug(inout w, f)
+                        }
+                        w.write(")".asBytes())
                     }
                     _ => w.write(T.Info.name.asBytes()),
                 }
@@ -370,7 +457,11 @@ debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
                             }
                             w.write(m.name.asBytes())
                             w.write(": ".asBytes())
-                            x.#insert(m.ident()).debug(inout w, f)
+                            // a private field is the type's own business: named, its value not shown
+                            #match m.isPrivate {
+                                true => { w.write("..".asBytes()) }
+                                false => { debugNested(x.#insert(m.ident()), inout w, f) }
+                            }
                         }
                         w.write(if f.pretty { "\n}".asBytes() } else { " }".asBytes() })
                     }
@@ -379,6 +470,47 @@ debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
             }
             .none => w.write(T.Info.name.asBytes()),
         }
+    }
+}
+
+/// Whether `T` holds no slice (a `str` is one), looking through structs, tuples and enums. A plain `type` parameter,
+/// so a `#if` runs it, loops and all, on the compile-time VM.
+@private(file)
+holdsNoSlice :: fn(T: type) -> bool {
+    if T.Info.kind == .slice { return false }
+    match T.Info.detail {
+        .some(d) => {
+            match unsafe { d.* } {
+                .record(r) => {
+                    for m in r.members {
+                        if !unsafe { holdsNoSlice(m.type.asType()) } { return false }
+                    }
+                }
+                .variants(vi) => {
+                    for v in vi.variants {
+                        for p in v.payload {
+                            if !unsafe { holdsNoSlice(p.asType()) } { return false }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    return true
+}
+
+/// What a variant holds, after its name: nothing for a unit variant; several values are a tuple, which writes its own
+/// parentheses.
+@private(file)
+debugHeld :: fn(held: $P, w: inout Dyn(Writer), f: Format) {
+    #if P.Info.kind == .tuple {
+        held.debug(inout w, f)
+    } else #if P.Info.kind != .unit {
+        w.write("(".asBytes())
+        held.debug(inout w, f)
+        w.write(")".asBytes())
     }
 }
 
@@ -559,23 +691,23 @@ writeEscapedByte :: fn(w: inout Dyn(Writer), b: u8, quoteChar: u8) {
         w.write("\\\\".asBytes())
     } else if b == quoteChar {
         if quoteChar == '"' { w.write("\\\"".asBytes()) } else { w.write("\\'".asBytes()) }
-    } else if b == '\n' {
-        w.write("\\n".asBytes())
-    } else if b == '\r' {
-        w.write("\\r".asBytes())
-    } else if b == '\t' {
-        w.write("\\t".asBytes())
-    } else if b == 0u8 {
-        w.write("\\0".asBytes())
-    } else {
-        esc := UninitBuffer(u8, 4).new()
-        u := esc.asUninit()
-        u.writeAt(0, '\\')
-        u.writeAt(1, 'x')
-        u.writeAt(2, hexDigitLower((b >>% 4u8) & 0xFu8))
-        u.writeAt(3, hexDigitLower(b & 0xFu8))
-        w.write(unsafe { u.assumeInit() })
-    }
+} else if b == '\n' {
+w.write("\\n".asBytes())
+} else if b == '\r' {
+w.write("\\r".asBytes())
+} else if b == '\t' {
+w.write("\\t".asBytes())
+} else if b == 0u8 {
+w.write("\\0".asBytes())
+} else {
+esc := UninitBuffer(u8, 4).new()
+u := esc.asUninit()
+u.writeAt(0, '\\')
+u.writeAt(1, 'x')
+u.writeAt(2, hexDigitLower((b >>% 4u8) & 0xFu8))
+u.writeAt(3, hexDigitLower(b & 0xFu8))
+w.write(unsafe { u.assumeInit() })
+}
 }
 
 // =====================================================================================================================
@@ -1468,15 +1600,15 @@ extend str: Display, Debug {
                     w.write(unsafe { bytes.sliceUnchecked(runStart, i) })
                 }
                 writeEscapedByte(inout w, b, '"')
-                runStart = i +% 1
-            }
-            i = i +% 1
+            runStart = i +% 1
         }
-        if n > runStart {
-            w.write(unsafe { bytes.sliceUnchecked(runStart, n) })
-        }
-        w.write("\"".asBytes())
+        i = i +% 1
     }
+    if n > runStart {
+        w.write(unsafe { bytes.sliceUnchecked(runStart, n) })
+    }
+    w.write("\"".asBytes())
+}
 }
 
 extend Ptr($T): Debug {
@@ -1536,7 +1668,7 @@ extend Slice($T): Debug where Debug(T) {
             if f.pretty {
                 w.write("  ".asBytes())
             }
-            self[i].debug(inout w, f)
+            debugNested(self[i], inout w, f)
             i = i +% 1
         }
         w.write(if f.pretty { "\n]".asBytes() } else { "]".asBytes() })
