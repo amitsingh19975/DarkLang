@@ -964,7 +964,12 @@ irTypeBind :: fn.syntax(!, .glued, name: .iden, =, t: .type) {
 }
 
 @private
-irBinds :: fn.syntax("(", binds: .many(.oneOf(irBind, irTypeBind), ","), ")") {
+irAttrBind :: fn.syntax(#, .glued, name: .iden, =, v: .expr) {
+    builtin.node.irAttrBind(name, v)
+}
+
+@private
+irBinds :: fn.syntax("(", binds: .many(.oneOf(irBind, irTypeBind, irAttrBind), ","), ")") {
     binds
 }
 
@@ -973,7 +978,9 @@ irResult :: fn.syntax(->, t: .type) {
     t
 }
 
-/// Inline DIL IR snippet (`#ir(%x = expr, !T = Type) -> R { ... }`) parsed directly by the DIL parser.
+/// Inline DIL IR snippet (`#ir(%x = expr, !T = Type, #a = constant) -> R { ... }`) parsed directly by the DIL parser.
+/// `%x` is a value at run time, `!T` a type, and `#a` an attribute: an integer, `bool`, float or `str` known while
+/// compiling, written in the IR where a constant has to be (`hint = #a`). An integer keeps its type, so `2i32` is `2 : i32`.
 _ :: fn.syntax(#, .glued, ir, binds: .opt(irBinds), result: .opt(irResult), body: .irRegion) -> expr {
     builtin.node.irSnippet(binds, result, body)
 }

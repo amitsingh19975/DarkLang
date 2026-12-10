@@ -6097,7 +6097,11 @@ evalMemPart5 :: fn() -> i64 {
         if mem.volatileRead(vsl.asPtr()) != 99u64 { return -26 }
     }
     mem.prefetchRead(vsl.asPtr())
+    mem.prefetchRead(vsl.asPtr(), .none)
+    mem.prefetchRead(vsl.asPtr(), .low, .icache)
+    mem.prefetchRead(vsl.asPtr(), cacheType = .icache)
     mem.prefetchWrite(vsl.asPtr())
+    mem.prefetchWrite(vsl.asPtr(), .moderate)
 
     secret: [8]u8 = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
     secSl: Slice(u8) = secret
@@ -8595,7 +8599,7 @@ fn an_enum_value_that_wont_do_is_reported() {
         ("E :: enum { a = \"x\" }", "E346"),
         ("@repr(open) E :: enum: str { a }", "E347"),
     ] {
-        let src = format!("{decl}\nmain :: fn() -> i64 {{\n    e: E = undefined\n    return 0\n}}\n");
+        let src = format!("use std.core.option.{{ Option }}\n{decl}\nmain :: fn() -> i64 {{\n    x: Option(E) = .none\n    return 0\n}}\n");
         let (_, report) = lowered_reporting(&src);
         assert!(report.contains(code), "{decl}: expected {code}\n{report}");
     }
@@ -8680,5 +8684,108 @@ main :: fn() -> i64 {
     return 0
 }
 "#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn an_ir_snippet_takes_a_constant_as_an_attribute() {
+    for src in [
+        r##"
+konst :: fn($v: i64) -> i64 {
+    return #ir(#v = v) -> i64 {
+        %c = "arith.constant"() <{value = #v}> : () -> i64
+        scf.yield %c : i64
+    }
+}
+main :: fn() -> i64 = konst(40) + konst(2) - 42
+"##,
+        r##"
+N :: 5
+main :: fn() -> i64 {
+    r: i64 = #ir(#v = N * 8 + 2) -> i64 {
+        %c = "arith.constant"() <{value = #v}> : () -> i64
+        scf.yield %c : i64
+    }
+    return r - 42
+}
+"##,
+        r##"
+konst :: fn($v: i64) -> i64 {
+    return #ir(#v = v) -> i64 {
+        %c = "arith.constant"() <{value = #v}> : () -> i64
+        scf.yield %c : i64
+    }
+}
+R :: #run konst(7)
+main :: fn() -> i64 = R - 7
+"##,
+        r##"
+konst :: fn($v: bool) -> bool {
+    return #ir(#v = v) -> bool {
+        %c = "arith.constant"() <{value = #v}> : () -> i1
+        scf.yield %c : i1
+    }
+}
+main :: fn() -> i64 = if konst(true) && !konst(false) { 0 } else { 1 }
+"##,
+    ] {
+        assert_eq!(run(src, &[]).unwrap(), Value::Int(0), "{src}");
+    }
+    // what is only known at run time can't be one
+    for src in [
+        r##"
+main :: fn() -> i64 {
+    x := 3i64
+    r: i64 = #ir(#v = x) -> i64 {
+        %c = "arith.constant"() <{value = #v}> : () -> i64
+        scf.yield %c : i64
+    }
+    return r
+}
+"##,
+        r##"
+main :: fn() -> i64 {
+    x := 3i64
+    r: i64 = #ir(#v = x + 1) -> i64 {
+        %c = "arith.constant"() <{value = #v}> : () -> i64
+        scf.yield %c : i64
+    }
+    return r
+}
+"##,
+        r##"
+f :: fn(x: i64) -> i64 {
+    r: i64 = #ir(#v = x) -> i64 {
+        %c = "arith.constant"() <{value = #v}> : () -> i64
+        scf.yield %c : i64
+    }
+    return r
+}
+main :: fn() -> i64 = f(1)
+"##,
+    ] {
+        let (_, report) = lowered_reporting(src);
+        assert!(report.contains("E348"), "{src}\n{report}");
+    }
+}
+
+#[test]
+fn an_ir_snippet_from_parsed_code_is_lowered() {
+    // its nodes are in the parsed text, not in the function's file
+    let src = r##"
+use std.core.ptr.{ Ptr }
+use std.core.syntax.{ Code }
+use.syntax std.core.syntax
+
+build :: fn.code() -> Code = Code.parse(#"#ir(%p = ptr) -> () { "llvm.intr.prefetch"(%p) <{rw = 0 : i32, hint = 2 : i32, cache = 1 : i32}> : (!llvm.ptr) -> () }"#)
+hint :: fn(ptr: Ptr(i64)) {
+    #insert(build())
+}
+main :: fn() -> i64 {
+    x: i64 = 0
+    hint(Ptr.of(x))
+    return 0
+}
+"##;
     assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
 }

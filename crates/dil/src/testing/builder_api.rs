@@ -1022,6 +1022,7 @@ mod sections {
                 section,
                 &[(a, args[0]), (bb, args[1])],
                 &[("T", i64)],
+                &[],
                 &[i64],
                 &consumer,
                 dark_lang_diagnostics::code_registry(),

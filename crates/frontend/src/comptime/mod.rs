@@ -5,7 +5,7 @@ pub mod diag;
 pub mod expansion;
 pub mod fold;
 pub mod host;
-mod ir_fold;
+pub(crate) mod ir_fold;
 pub mod meta;
 pub mod run;
 pub mod schema;

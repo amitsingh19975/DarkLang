@@ -33,6 +33,7 @@ use .base
 use .build.{ NativeSimd }
 use .cmp
 use .cmp.{ PartialEq, Eq, Ordering, PartialOrd }
+use .enum
 use.export .keypath.{ offsetOf }
 use .option.{ Option }
 use .ptr.{ Ptr }
@@ -1432,7 +1433,7 @@ replace :: fn(inout dst: $T, src: T) -> T {
 @inline
 @unsafe
 zeroed :: fn($T: type) -> T {
-    assert(sizeOf(T) > 0, "mem.zeroed requires a non-zero-sized type")
+    #run assert(sizeOf(T) > 0, "mem.zeroed requires a non-zero-sized type")
     slot: Ptr(T) = #ir(!T = T) {
         %one = arith.constant 1 : i64
         %p = llvm.alloca %one x T : (i64) -> !llvm.ptr
@@ -1458,7 +1459,7 @@ zeroed :: fn($T: type) -> T {
 @inline
 @unsafe
 transmute :: fn(val: move $T, $U: type) -> U {
-    assert(sizeOf(T) == sizeOf(U) && sizeOf(T) > 0, "mem.transmute requires non-zero-sized types of equal size")
+    #run assert(sizeOf(T) == sizeOf(U) && sizeOf(T) > 0, "mem.transmute requires non-zero-sized types of equal size")
     slot: Ptr(T) = #ir(!T = T) {
         %one = arith.constant 1 : i64
         %p = llvm.alloca %one x T : (i64) -> !llvm.ptr
@@ -1697,19 +1698,49 @@ blackBox :: fn(val: $T) -> T {
     }
 }
 
-/// Issues a non-faulting hardware cache prefetch hint for reading [`ptr`] into L1 data cache.
+/// How long prefetched data is worth keeping in the cache: [`prefetchRead`] and [`prefetchWrite`] take it.
+Locality :: enum: u8 {
+    /// No temporal locality: used once, so it can be dropped right away.
+    none = 0,
+    /// Low locality.
+    low = 1,
+    /// Moderate locality.
+    moderate = 2,
+    /// High locality: keep it in every level of the cache.
+    high = 3,
+}
+
+/// Which cache [`prefetchRead`] fills.
+CacheType :: enum: u8 {
+    /// The instruction cache.
+    icache = 0,
+    /// The data cache.
+    dcache = 1,
+}
+
+/// Issues a non-faulting hardware cache prefetch hint for reading [`ptr`]. `locality` and `cacheType` are part of the
+/// instruction, so they are known while compiling.
+///
+/// # Examples
+///
+/// ```text
+/// mem.prefetchRead(p)                     // into the data cache, to stay
+/// mem.prefetchRead(p, .none)              // read once
+/// mem.prefetchRead(code, .high, .icache)  // instructions about to run
+/// ```
 @inline(.always)
-prefetchRead :: fn(ptr: Ptr($T)) {
-    #ir(%p = ptr) -> () {
-        "llvm.intr.prefetch"(%p) <{rw = 0 : i32, hint = 3 : i32, cache = 1 : i32}> : (!llvm.ptr) -> ()
+prefetchRead :: fn(ptr: Ptr($T), $locality: Locality = .high, $cacheType: CacheType = .dcache) {
+    #ir(%p = ptr, #hint = locality.to(i32), #cache = cacheType.to(i32)) -> () {
+        "llvm.intr.prefetch"(%p) <{rw = 0 : i32, hint = #hint, cache = #cache}> : (!llvm.ptr) -> ()
     }
 }
 
-/// Issues a non-faulting hardware cache prefetch hint for writing [`ptr`] into L1 data cache.
+/// Issues a non-faulting hardware cache prefetch hint for writing [`ptr`] into the data cache. `locality` is known
+/// while compiling, as in [`prefetchRead`].
 @inline(.always)
-prefetchWrite :: fn(ptr: Ptr($T)) {
-    #ir(%p = ptr) -> () {
-        "llvm.intr.prefetch"(%p) <{rw = 1 : i32, hint = 3 : i32, cache = 1 : i32}> : (!llvm.ptr) -> ()
+prefetchWrite :: fn(ptr: Ptr($T), $locality: Locality = .high) {
+    #ir(%p = ptr, #hint = locality.to(i32)) -> () {
+        "llvm.intr.prefetch"(%p) <{rw = 1 : i32, hint = #hint, cache = 1 : i32}> : (!llvm.ptr) -> ()
     }
 }
 

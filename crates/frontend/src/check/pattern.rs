@@ -1184,6 +1184,11 @@ impl<'a> Checker<'a> {
                 Ok(_) => Visit::Done(self.unit()),
                 Err(v) => v,
             },
+            // `#a = constant`: an attribute of the IR
+            BuiltinForm::IrAttrBind => match self.value(captures[1]).and_then(|v| self.settle(captures[1], v)) {
+                Ok(ty) => self.ir_attribute(captures[0], captures[1], ty),
+                Err(v) => v,
+            },
             // `%x = value`: a value the IR gets
             BuiltinForm::IrBind => match self.value(captures[1]).and_then(|v| self.settle(captures[1], v)) {
                 Ok(_) => Visit::Done(self.unit()),

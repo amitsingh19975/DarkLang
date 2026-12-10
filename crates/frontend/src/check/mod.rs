@@ -277,6 +277,8 @@ pub enum Problem {
     RunReadsLocal(String),
     /// A run-time value (named) given to a `$` parameter.
     NotCompileTime(String),
+    /// A `#ir` attribute binding (named, with its `#`) that has no constant to be.
+    IrAttribute(String),
     NeedsUnsafe(&'static str),
     NotAPointer(String),
     NotIndexable(String),

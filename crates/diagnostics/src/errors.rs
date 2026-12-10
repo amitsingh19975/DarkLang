@@ -1195,6 +1195,10 @@ pub mod diganostic_error {
             msg: ["only an integer enum can be " code("@repr(open)") ", not one backed by " code(ty)]
             , class: User
         };
+        IrAttribute("E348", name: &str) {
+            msg: [code(name) " needs an integer, bool, float or str known while compiling"]
+            , class: User
+        };
         ExternBody("E301", name: &str) {
             msg: [code(name) " is " code("@extern") ", so it has no body here: its body is in the library"]
             , class: User

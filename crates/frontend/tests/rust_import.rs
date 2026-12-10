@@ -21,7 +21,7 @@ const CORE_FILES: &[&str] = &[
     "ptr.dk", "mem.dk", "array.dk", "slice.dk", "view.dk", "char.dk", "str.dk", "cmp.dk",
     "convert.dk", "error.dk", "option.dk", "result.dk", "range.dk", "iter.dk", "trait.dk",
     "literal.dk", "loc.dk", "diag.dk", "assert.dk", "compiler.dk", "reflection.dk", "dyn.dk",
-    "keypath.dk", "fmt.dk", "loop.dk", "meta.dk", "build.dk",
+    "keypath.dk", "enum.dk", "fmt.dk", "loop.dk", "meta.dk", "build.dk",
 ];
 
 fn run_dark(src: &str, args: &[Value]) -> Result<Value, String> {

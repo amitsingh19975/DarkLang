@@ -140,6 +140,13 @@ pub struct Section<'a> {
     pub source: u32,
 }
 
+/// What the host of an IR section gives it by name.
+pub struct Given<'a> {
+    pub values: &'a [(dark_lang_common::value_store::IdentifierId, crate::parser::ir::ids::ValueId)],
+    pub types: &'a [(&'a str, TypeId)],
+    pub attrs: &'a [(&'a str, crate::parser::ir::ids::AttrId)],
+}
+
 /// Converts `section`'s region into `module` as a region of `parent`, which must be in it. The section names the values and
 /// types the front end gives it: `values` by their names (`%a` is the identifier `a`), `types` by the bare names its types use
 /// (`: T`, as a `where` clause names them). Returns the module, the region (none for a section with no region) and whether it
@@ -149,8 +156,7 @@ pub fn convert_region_into(
     module: Module,
     parent: crate::parser::ir::ids::OpId,
     section: Section<'_>,
-    values: &[(dark_lang_common::value_store::IdentifierId, crate::parser::ir::ids::ValueId)],
-    types: &[(&str, TypeId)],
+    given: Given<'_>,
     consumer: &Arc<dyn Consumer>,
     codes: Arc<DiagnosticCodeRegistry>,
 ) -> (Module, Option<crate::parser::ir::ids::RegionId>, bool) {
@@ -160,9 +166,12 @@ pub fn convert_region_into(
     let mut c = Converter::new(ctx, section.buf, section.cst, &emitter, module);
     c.foreign = Some(section.source);
     c.prepare();
-    // what the front end gives the section: an outer scope of values, and names for types
-    c.scopes.push(ops::Scope::with_values(values.iter().copied()));
-    c.local_types.push(types.iter().map(|&(n, t)| (n.to_owned(), t)).collect());
+    // what the front end gives the section: an outer scope of values, and names for types and attributes
+    c.scopes.push(ops::Scope::with_values(given.values.iter().copied()));
+    c.local_types.push(given.types.iter().map(|&(n, t)| (n.to_owned(), t)).collect());
+    for &(name, attr) in given.attrs {
+        c.give_attr_alias(name, attr);
+    }
     c.cur_block = c.module.op(parent).parent;
     let region_node = c
         .child_nodes(section.cst.root)

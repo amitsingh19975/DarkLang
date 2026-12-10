@@ -447,7 +447,15 @@ pub enum Kind {
     /// `mem.dropFn(T)`: the drop code of the type `ty_node` names, or the null pointer that is `.none`.
     DropFn { ty_node: NodeId },
     /// `#ir(%x = v, !T = type) -> R { IR }` (the form node): the values and the types it binds.
-    Ir { form: NodeId, values: Box<[(IdentifierId, CoreId)]>, types: Box<[(IdentifierId, NodeId)]> },
+    Ir {
+        /// The file `form` and the type and attribute nodes are in: not the function's when a quote brought them.
+        file: FileId,
+        form: NodeId,
+        values: Box<[(IdentifierId, CoreId)]>,
+        types: Box<[(IdentifierId, NodeId)]>,
+        /// `#a = constant`: the node to fold at the instance, and its type.
+        attrs: Box<[(IdentifierId, NodeId, TypeId)]>,
+    },
     /// Statements in order, then the value (none: `()`).
     Block { stmts: CoreRange, value: Option<CoreId> },
     /// A block `break` can leave with a value (`l@ { }`, a `match`): its value is the `break`s'.

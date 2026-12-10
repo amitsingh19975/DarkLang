@@ -621,8 +621,7 @@ impl<'b> FuncBuilder<'b> {
             module,
             self.op,
             section,
-            &param_vals,
-            &ir_types,
+            crate::parser::convert::Given { values: &param_vals, types: &ir_types, attrs: &[] },
             consumer,
             codes,
         );

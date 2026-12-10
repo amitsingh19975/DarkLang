@@ -42,6 +42,17 @@ impl Consumer for SilentConsumer {
     }
 }
 
+/// The IR attribute a compile-time value is, for an `#ir`'s `#a = value`; `ir` is the type of a number.
+pub(crate) fn ir_attr(value: &CtValue, ir: Option<Ty>) -> Option<Attr> {
+    Some(match (value, ir) {
+        (CtValue::Int(v), Some(ty)) => Attr::int_of(ty, *v),
+        (CtValue::Bool(v), _) => Attr::bool(*v),
+        (CtValue::Float(bits), Some(ty)) => Attr::float(ty, f64::from_bits(*bits)),
+        (CtValue::Bytes(bytes), _) => Attr::str(String::from_utf8_lossy(bytes)),
+        _ => return None,
+    })
+}
+
 impl<'a> Folder<'a> {
     /// Evaluates a pure `#ir(%x = v, !T = type) [-> R] { ... }` snippet at compile time on the session DIL VM.
     pub(super) fn fold_ir(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
@@ -51,9 +62,10 @@ impl<'a> Folder<'a> {
         let ret_node = tree.child(n, 1);
         let body_node = tree.child(n, 2);
 
-        // 1. Parse explicit `%x = expr` and `!T = type` bindings from child 0.
+        // 1. Parse explicit `%x = expr`, `!T = type` and `#a = constant` bindings from child 0.
         let mut explicit_vals: SmallVec<[(IdentifierId, NodeId); 4]> = SmallVec::new();
         let mut explicit_types: SmallVec<[(IdentifierId, NodeId); 4]> = SmallVec::new();
+        let mut explicit_attrs: SmallVec<[(IdentifierId, NodeId); 2]> = SmallVec::new();
         if tree.kind(binds_node) != K::None {
             for bind in tree.nodes(binds_node).collect::<SmallVec<[NodeId; 4]>>() {
                 let parts: SmallVec<[NodeId; 2]> = tree.nodes(bind).collect();
@@ -70,6 +82,10 @@ impl<'a> Folder<'a> {
                     Some(BuiltinForm::IrTypeBind) => {
                         let (name, _) = self.ident(env.file, parts[0]);
                         explicit_types.push((name, parts[1]));
+                    }
+                    Some(BuiltinForm::IrAttrBind) => {
+                        let (name, _) = self.ident(env.file, parts[0]);
+                        explicit_attrs.push((name, parts[1]));
                     }
                     _ => {}
                 }
@@ -92,6 +108,16 @@ impl<'a> Folder<'a> {
             } else {
                 type_binds.push((name, ir));
             }
+        }
+
+        let mut attr_binds: SmallVec<[(IdentifierId, CtValue, Option<IrType>); 2]> = SmallVec::new();
+        for (name, node) in explicit_attrs {
+            let value = self.fold(env, node)?;
+            let ir = match self.last_expr_ty {
+                Some(ty) if matches!(value, CtValue::Int(_) | CtValue::Float(_)) => Some(self.ir_ty_for_fold(env, node, ty)?),
+                _ => None,
+            };
+            attr_binds.push((name, value, ir));
         }
 
         // 3. Resolve return `TypeId`: explicit `-> R`, else enclosing function's concrete return type, else `()`.
@@ -201,6 +227,7 @@ impl<'a> Folder<'a> {
             val_tys: val_binds.iter().map(|&(name, ir, _)| (name, ir)).collect(),
             type_tys: type_binds.iter().copied().collect(),
             ret_ty: ret_ir,
+            attrs: attr_binds.iter().map(|(name, value, ir)| (*name, value.clone(), *ir)).collect(),
         };
         let cached = self.s.vm.loaded().ir_folds.get(&key).map(|e| e.clone());
         let (sym, built) = match cached {
@@ -225,6 +252,13 @@ impl<'a> Folder<'a> {
                 let ret_specs: SmallVec<[Ty; 1]> = ret_ir.map(Ty::from_ir).into_iter().collect();
                 let type_specs: SmallVec<[(&str, Ty); 4]> =
                     type_binds.iter().map(|&(name, ir)| (ids.get(name), Ty::from_ir(ir))).collect();
+                let mut attr_specs: SmallVec<[(&str, Attr); 2]> = SmallVec::new();
+                for (name, value, ir) in &attr_binds {
+                    let Some(attr) = ir_attr(value, ir.map(Ty::from_ir)) else {
+                        return self.fail(env, n, Problem::NeedsVm);
+                    };
+                    attr_specs.push((ids.get(*name), attr));
+                }
                 let consumer: Arc<dyn Consumer> = Arc::new(SilentConsumer);
                 let tokens_arc = self.s.sources.lexed_arc(env.file).clone();
 
@@ -239,7 +273,7 @@ impl<'a> Folder<'a> {
                         .collect();
                     let section = Section { buf: tokens_arc, cst, source: source_id };
                     if let Some(out) =
-                        b.ir_section(section, &bound_vals, &type_specs, &ret_specs, &consumer, self.s.codes.clone())
+                        b.ir_section(section, &bound_vals, &type_specs, &attr_specs, &ret_specs, &consumer, self.s.codes.clone())
                     {
                         let out_vals: SmallVec<[dark_lang_dil::builder::Value; 1]> = out.iter().copied().collect();
                         b.ret(&out_vals);

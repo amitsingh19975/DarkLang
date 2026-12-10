@@ -2888,6 +2888,7 @@ impl<'a> Desugarer<'a> {
         let binds = t.child(n, 0);
         let mut values = Vec::new();
         let mut types = Vec::new();
+        let mut attrs = Vec::new();
         if t.kind(binds) != K::None {
             for bind in t.nodes(binds).collect::<SmallVec<[NodeId; 4]>>() {
                 let parts: SmallVec<[NodeId; 2]> = t.nodes(bind).collect();
@@ -2901,12 +2902,16 @@ impl<'a> Desugarer<'a> {
                         let name = self.ident(parts[0]).ok_or_else(|| self.not_yet(bind, "a type binding with no name"))?;
                         types.push((name, parts[1]));
                     }
+                    Some(BuiltinForm::IrAttrBind) => {
+                        let name = self.ident(parts[0]).ok_or_else(|| self.not_yet(bind, "an attribute binding with no name"))?;
+                        attrs.push((name, parts[1], self.ty(parts[1])?));
+                    }
                     _ => {}
                 }
             }
         }
         let ty = self.ty(n)?;
-        Ok(self.node(Kind::Ir { form: n, values: values.into(), types: types.into() }, ty, n))
+        Ok(self.node(Kind::Ir { file: self.file, form: n, values: values.into(), types: types.into(), attrs: attrs.into() }, ty, n))
     }
 
     // MARK: KeyPaths

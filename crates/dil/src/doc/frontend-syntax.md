@@ -578,11 +578,14 @@ total := #ir(%p = &count) -> index {      // explicit bindings: addresses, expre
 ```
 
 - `#ir` is an ordinary stdlib form, not a compiler directive (`core/syntax.dk`). A binding gives the IR a value
-  (`%p = expr`) or a type (`!T = type`, which the IR text names `T`):
+  (`%p = expr`), a type (`!T = type`, which the IR text names `T`) or an attribute (`#a = constant`, written `#a` in the
+  IR where a constant has to be: `hint = #a`). An attribute is an integer, `bool`, float or `str` known while compiling,
+  a `$` parameter included; an integer keeps its type, so `#a = 2i32` is `2 : i32`.
   ```text
   @private irBind     :: fn.syntax(name: .ssa, =, v: .expr) { builtin.node.irBind(name, v) }
   @private irTypeBind :: fn.syntax(!, .glued, name: .iden, =, t: .type) { builtin.node.irTypeBind(name, t) }
-  @private irBinds    :: fn.syntax("(", binds: .many(.oneOf(irBind, irTypeBind), ","), ")") { binds }
+  @private irAttrBind :: fn.syntax(#, .glued, name: .iden, =, v: .expr) { builtin.node.irAttrBind(name, v) }
+  @private irBinds    :: fn.syntax("(", binds: .many(.oneOf(irBind, irTypeBind, irAttrBind), ","), ")") { binds }
   @private irResult   :: fn.syntax(->, t: .type) { t }
   irSnippet :: fn.syntax(#, .glued, ir, binds: .opt(irBinds), result: .opt(irResult), body: .irRegion) -> expr {
       builtin.node.irSnippet(binds, result, body)

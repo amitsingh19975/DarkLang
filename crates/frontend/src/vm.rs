@@ -118,6 +118,7 @@ pub struct IrFoldKey {
     pub val_tys: Box<[(IdentifierId, IrType)]>,
     pub type_tys: Box<[(IdentifierId, IrType)]>,
     pub ret_ty: Option<IrType>,
+    pub attrs: Box<[(IdentifierId, crate::comptime::value::CtValue, Option<IrType>)]>,
 }
 
 /// Session-wide cache of comptime VM IR types, byte layouts, and enum layouts so repeated host

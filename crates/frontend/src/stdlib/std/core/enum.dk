@@ -66,6 +66,13 @@ variantCount :: fn($E: type) -> usize {
     }
 }
 
+/// Writes `value` as element `at` of the array starting at `first`, for `all()`. A function of its own: a method call
+/// on the pointer inside a `#for` over the variants is sometimes left unresolved (a compiler bug).
+@private
+storeVariant :: fn(first: Ptr($E), at: u32, value: move E) {
+    unsafe { first.add(at.to(usize)).write(value) }
+}
+
 extend $E where E.Info.kind == .variants {
     /// The name of the variant `self` is, as it is declared. On every enum.
     ///
@@ -149,7 +156,7 @@ extend $E where E.Info.kind == .variants && isPlain(E) {
                 #match d.* {
                     .variants(info) => {
                         #for v in info.variants {
-                            unsafe { first.add(v.index.to(usize)).write(#insert(v.casePath(E)).embed(())) }
+                            storeVariant(first, #insert(v.index), #insert(v.casePath(E)).embed(()))
                         }
                     }
                     _ => {}
@@ -238,8 +245,10 @@ extend $E where E.Info.kind == .variants && isPlain(E) {
         return .none
     }
 
-    /// The variant whose tag is `tag`, which must be one of the enum's: any other value is undefined behaviour. The enum
-    /// is its tag, so this costs nothing.
+    /// The variant whose tag is `tag`. The enum is its tag, so this costs nothing.
+    ///
+    /// > [!SAFETY]
+    /// > `tag` must be the tag of one of the enum's variants: any other value is undefined behaviour.
     @inline(.always)
     @unsafe
     fromUnchecked :: fn(tag: EnumTag(E)) -> E {

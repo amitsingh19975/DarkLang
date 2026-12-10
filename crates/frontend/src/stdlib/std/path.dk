@@ -1,3 +1,5 @@
+//! File system paths: [`Path`] and the operations on the text of one.
+
 use std.core.base
 use std.core.build.{ target }
 use std.core.cmp.{ PartialEq }

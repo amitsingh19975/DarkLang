@@ -486,6 +486,19 @@ impl<'a> Checker<'a> {
         Ok(Some((Arranged::Owned(out), h)))
     }
 
+    /// Whether the expression `n` of `file` (an extension's `where`) names a trait.
+    fn names_a_trait(&self, file: crate::ids::FileId, n: NodeId) -> bool {
+        use crate::names::scope::{Lookup, lookup_fast};
+        let tree = self.s.sources.tree(file);
+        let named = tree.kind(n) == K::Name
+            && tree.token(n).is_some_and(|at| {
+                let id = self.s.sources.lexed(file).get_identifier(at);
+                matches!(lookup_fast(&self.s.sources, &self.s.entities, file, id), Lookup::Found(found)
+                    if found.iter().any(|&e| self.s.entities.get(e).kind == crate::units::entity::EntityKind::Trait))
+            });
+        named || tree.nodes(n).any(|c| self.names_a_trait(file, c))
+    }
+
     /// `resolve` for arguments already read.
     pub(super) fn resolve_vals(
         &mut self,
@@ -552,11 +565,15 @@ impl<'a> Checker<'a> {
             }
         }
         // A method written for a type replaces a blanket `extend $T` one that takes the same arguments, whatever the two
-        // return: an enum's own `tag` is the one meant, not the one every enum has.
+        // return: an enum's own `tag` is the one meant, not the one every enum has. Not a blanket over a trait's types
+        // (`extend $A where Allocator(A)`): that one adds to what each of them has, an overload by result among them.
         if fits.len() > 1 {
-            let blanket = |f: EntityId| {
-                self.s.entities.get(f).owner.is_some_and(|x| {
-                    matches!(self.s.entities.header(x), Some(Header::Extension { target, .. }) if matches!(self.s.types.get(*target), Type::Param { .. }))
+            let default_for = |f: EntityId| {
+                self.s.entities.get(f).owner.is_some_and(|x| match self.s.entities.header(x) {
+                    Some(Header::Extension { target, where_, .. }) if matches!(self.s.types.get(*target), Type::Param { .. }) => {
+                        !where_.is_some_and(|w| self.names_a_trait(self.s.entities.get(x).file, w))
+                    }
+                    _ => false,
                 })
             };
             // the parameters after the receiver
@@ -564,10 +581,13 @@ impl<'a> Checker<'a> {
                 Some(Header::Function(h)) => h.params.iter().skip(1).map(|p| p.ty).collect::<SmallVec<[TypeId; 4]>>(),
                 _ => SmallVec::new(),
             };
-            let own: SmallVec<[SmallVec<[TypeId; 4]>; 2]> =
-                fits.iter().filter(|(f, _, _)| !blanket(*f) && self.s.entities.get(*f).owner.is_some()).map(|(f, _, _)| rest(*f)).collect();
+            let own: SmallVec<[SmallVec<[TypeId; 4]>; 2]> = fits
+                .iter()
+                .filter(|(f, _, _)| !default_for(*f) && self.s.entities.get(*f).owner.is_some())
+                .map(|(f, _, _)| rest(*f))
+                .collect();
             if !own.is_empty() {
-                fits.retain(|(f, _, _)| !blanket(*f) || !own.contains(&rest(*f)));
+                fits.retain(|(f, _, _)| !default_for(*f) || !own.contains(&rest(*f)));
             }
         }
         // Prefer the more specific signature (section 20): a member of an `extend` of some type beats one of a blanket

@@ -489,6 +489,36 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `#a = value` of an `#ir` (its type `ty`): a constant an attribute can hold. It is folded at each instance (it may
+    /// be a `$` parameter), so what is checked here is that it reads nothing of run time and has such a type.
+    pub(super) fn ir_attribute(&mut self, name: NodeId, value: NodeId, ty: TypeId) -> Visit {
+        use crate::types::header::ParamKind;
+        let t = self.tree;
+        let holds = match self.s.types.get(ty) {
+            Type::Int { .. } | Type::Index { .. } | Type::Float { .. } | Type::Mask { .. } | Type::Error => true,
+            Type::Nominal { entity, .. } => {
+                self.s.entities.get(*entity).name.is_some_and(|n| self.s.stores.identifiers().get(n) == "str")
+            }
+            _ => false,
+        };
+        let mut pending: smallvec::SmallVec<[NodeId; 8]> = smallvec::smallvec![value];
+        let mut run_time = false;
+        while let Some(n) = pending.pop() {
+            run_time |= t.kind(n) == K::Name
+                && match self.side.res(n) {
+                    super::side::Resolution::Local(decl) => t.kind(decl) != K::Const,
+                    super::side::Resolution::Param(i) => self.header.params.get(i as usize).is_some_and(|p| p.kind == ParamKind::Run),
+                    _ => false,
+                };
+            pending.extend(t.nodes(n));
+        }
+        if holds && !run_time {
+            return Visit::Done(self.unit());
+        }
+        let name = format!("#{}", self.text(name));
+        self.report(value, super::Problem::IrAttribute(name))
+    }
+
     /// Quietly folds a compile-time constant expression without recording diagnostics.
     pub(super) fn fold_const_quiet(&mut self, n: NodeId) -> Result<Option<crate::comptime::value::CtValue>, Visit> {
         let env = self.env();

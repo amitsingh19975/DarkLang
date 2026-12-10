@@ -45,7 +45,7 @@ const CORE_FILES: &[&str] = &[
     "compiler.dk",
     "reflection.dk",
     "dyn.dk",
-    "keypath.dk",
+    "keypath.dk", "enum.dk",
     "fmt.dk",
     "loop.dk",
     "meta.dk",

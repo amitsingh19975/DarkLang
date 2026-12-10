@@ -1104,7 +1104,9 @@ impl<'a> FnCx<'a> {
                 let ptr = self.expr_ptr(lw, b, source, *inner)?;
                 Ok(Some(ptr))
             }
-            Kind::Ir { form, values, types } => self.ir_snippet(lw, b, source, *form, values, types, ty),
+            Kind::Ir { file, form, values, types, attrs } => {
+                self.ir_snippet(lw, b, source, (*file, *form), values, types, attrs, ty)
+            }
             Kind::Block { stmts, value } => {
                 for &st in core.items(*stmts) {
                     if b.is_terminated() {
@@ -2831,12 +2833,13 @@ impl<'a> FnCx<'a> {
         lw: &mut Lowerer,
         b: &mut Builder,
         source: u32,
-        n: NodeId,
+        (file, n): (crate::ids::FileId, NodeId),
         binds: &[(IdentifierId, CoreId)],
         type_binds: &[(IdentifierId, NodeId)],
+        attr_binds: &[(IdentifierId, NodeId, TypeId)],
         ty: TypeId,
     ) -> Result<Option<Value>, String> {
-        let t = self.tree;
+        let t = self.s.sources.tree(file);
         let body = t.child(n, 2);
         let ids = self.s.stores.identifiers();
         let mut values: SmallVec<[(IdentifierId, Value); 4]> =
@@ -2853,7 +2856,7 @@ impl<'a> FnCx<'a> {
         }
         let mut types: SmallVec<[(&str, Ty); 2]> = SmallVec::new();
         for &(name, written) in type_binds {
-            let folded = self.fold_type(written)?;
+            let folded = self.fold_type_in(file, written)?;
             match self.ir(lw, written, folded)? {
                 Some(ir) => types.push((ids.get(name), ir)),
                 None if results.is_empty() => zst_erased = true,
@@ -2863,16 +2866,29 @@ impl<'a> FnCx<'a> {
         if zst_erased {
             return Ok(None);
         }
-        let tokens = self.s.sources.lexed_arc(self.file).clone();
+        let mut attrs: SmallVec<[(&str, Attr); 2]> = SmallVec::new();
+        for &(name, written, written_ty) in attr_binds {
+            let value = self.fold_value_or_wait_in(lw, file, written)?;
+            let concrete = self.concrete(written_ty);
+            let ir = self.ir(lw, written, concrete)?;
+            let attr = crate::comptime::ir_fold::ir_attr(&value, ir)
+                .ok_or_else(|| self.not_yet(written, "an attribute of a value that isn't a number, bool or str"))?;
+            attrs.push((ids.get(name), attr));
+        }
+        let tokens = self.s.sources.lexed_arc(file).clone();
         let open = TokenIndex::new(t.span(body).start_index().value() + 1);
         // parsed with the file; one that didn't parse was reported then, and its body never checked
-        let cst = t.ir_section(body).ok_or_else(|| format!("the IR at {} didn't parse", place(self.s, self.file, open)))?;
+        let cst = t.ir_section(body).ok_or_else(|| format!("the IR at {} didn't parse", place(self.s, file, open)))?;
         let consumer = self.s.consumer.clone();
-        let section = Section { buf: tokens, cst, source };
-        self.locate(b, source, n);
+        // (a quote's snippet is written in the quote's file: its ops are located there)
+        let written_in = lw.source(self.s, file);
+        let section = Section { buf: tokens, cst, source: written_in };
+        if file == self.file {
+            self.locate(b, source, n);
+        }
         let out = b
-            .ir_section(section, &values, &types, &results, &consumer, self.s.codes.clone())
-            .ok_or_else(|| format!("the IR at {} doesn't convert", place(self.s, self.file, open)))?;
+            .ir_section(section, &values, &types, &attrs, &results, &consumer, self.s.codes.clone())
+            .ok_or_else(|| format!("the IR at {} doesn't convert", place(self.s, file, open)))?;
         Ok(out.iter().next().copied())
     }
 

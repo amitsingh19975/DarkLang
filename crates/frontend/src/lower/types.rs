@@ -745,9 +745,13 @@ impl<'a> FnCx<'a> {
 
     /// A type written in the body, folded in this instance (`Base(a.Type)` with `a` the instance's).
     pub(super) fn fold_type(&self, n: NodeId) -> Result<TypeId, String> {
-        let env = self.fold_env();
+        self.fold_type_in(self.file, n)
+    }
+
+    pub(super) fn fold_type_in(&self, file: FileId, n: NodeId) -> Result<TypeId, String> {
+        let env = self.fold_env_in(file);
         let mut folder = Folder::new(self.s, self.stages);
-        folder.ty(&env, n).map_err(|_| self.not_yet(n, "a type its instance can't fold"))
+        folder.ty(&env, n).map_err(|_| self.not_yet_in(file, n, "a type its instance can't fold"))
     }
 
     /// A value written in the body that this instance knows at compile time (`intSpec(a.Type).bits`).
@@ -815,12 +819,6 @@ impl<'a> FnCx<'a> {
             }
             Err(_) => Err(self.not_yet_in(file, n, "a trait question its instance can't answer")),
         }
-    }
-
-    /// What a folded expression of the body sees: the parameters (types, the instance's binders), the extension's,
-    /// and any local compile-time constants declared in this body.
-    fn fold_env(&self) -> Env {
-        self.fold_env_in(self.file)
     }
 
     fn fold_env_in(&self, file: FileId) -> Env {

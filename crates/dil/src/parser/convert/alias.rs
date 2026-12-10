@@ -56,6 +56,12 @@ impl Converter<'_> {
         }
     }
 
+    /// `#name` stands for `attr`, which the host made: there is no text of it to convert.
+    pub(super) fn give_attr_alias(&mut self, name: &str, attr: AttrId) {
+        let entry = Entry { value: self.cst.root, state: State::Done(attr), syms: Vec::new() };
+        self.attr_aliases.insert(name.to_owned(), entry);
+    }
+
     pub(super) fn has_type_alias(&self, name: &str) -> bool {
         self.type_aliases.contains_key(name)
     }

@@ -931,8 +931,8 @@ impl Builder {
     }
 
     /// An IR section of a front end's file (an `#ir` snippet), converted where the builder is: an `scf.execute_region` with
-    /// results of `results`, whose region is the section's. The section names `values` (`%a` is the identifier `a`) and
-    /// `types` (`: T`) as given. Returns the results, or none when the section had errors (reported to `consumer`, at the
+    /// results of `results`, whose region is the section's. The section names `values` (`%a` is the identifier `a`),
+    /// `types` (`: T`) and `attrs` (`#a`) as given. Returns the results, or none when the section had errors (reported to `consumer`, at the
     /// front end's tokens).
     #[track_caller]
     pub fn ir_section(
@@ -940,6 +940,7 @@ impl Builder {
         section: crate::parser::convert::Section<'_>,
         values: &[(IdentifierId, Value)],
         types: &[(&str, Ty)],
+        attrs: &[(&str, Attr)],
         results: &[Ty],
         consumer: &Arc<dyn Consumer>,
         codes: Arc<dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry>,
@@ -956,8 +957,12 @@ impl Builder {
         let module = std::mem::replace(&mut self.module, placeholder);
         let values: Vec<(IdentifierId, ValueId)> = values.iter().map(|&(n, v)| (n, v.id)).collect();
         let types: Vec<(&str, crate::parser::ir::ids::TypeId)> = types.iter().map(|&(n, t)| (n, t.0)).collect();
+        // (an attribute is made in the context, so the lent module need not be back)
+        let attrs: Vec<(&str, crate::parser::ir::ids::AttrId)> =
+            attrs.iter().map(|(n, a)| (*n, self.attr_id(a, Location::caller()))).collect();
+        let given = crate::parser::convert::Given { values: &values, types: &types, attrs: &attrs };
         let (module, region, failed) =
-            crate::parser::convert::convert_region_into(&self.ctx, module, op, section, &values, &types, consumer, codes);
+            crate::parser::convert::convert_region_into(&self.ctx, module, op, section, given, consumer, codes);
         self.module = module;
         if !failed && results.is_empty()
             && let Some(r) = region
