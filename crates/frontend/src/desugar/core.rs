@@ -370,6 +370,8 @@ pub enum Kind {
     Const(CtValue),
     /// An expression known at compile time per instance (`intSpec(a.Type).bits`): folded with the instance's bindings.
     Fold { file: FileId, node: NodeId },
+    /// `PartialEq(T)` where a `bool` is wanted: whether `T` satisfies the trait, answered per instance.
+    TraitHolds { file: FileId, node: NodeId },
     /// Compile-time `type == type` or `type != type` comparison (lowers to `arith.cmpi` on `i64` in comptime VM mode).
     TypeCmp { lhs: CoreId, rhs: CoreId, eq: bool },
     /// Compile-time `builtin.{integer,float,mask,index,array,ptr,memref,never}.*` call lowered to `@__ct_*` host call.

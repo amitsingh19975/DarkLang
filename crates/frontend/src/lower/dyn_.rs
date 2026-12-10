@@ -3,6 +3,7 @@
 //! Emits deduplicated static constant vtable globals (`llvm.mlir.global constant` with `relocs`),
 //! erased receiver thunks (`func.func`), and `func.call_indirect` dispatch.
 
+use crate::comptime::value::CtPtr;
 use dark_lang_common::value_store::IdentifierId;
 use dark_lang_dil::builder::prelude::*;
 use dark_lang_dil::parser::ir::types::{Type as IrType, TypeSig};
@@ -489,8 +490,11 @@ impl<'a> FnCx<'a> {
         write_word(&mut bytes, 0, obj_layout.size);
         write_word(&mut bytes, 1, obj_layout.align);
         if self.s.build.info_level != crate::workspace::InfoLevel::None {
-            let ti_sym = self.intern_type_info(lw, at, concrete)?;
-            relocs.push((2 * pw as u32, ti_sym, 0));
+            match self.type_info_const(lw, at, concrete)? {
+                CtPtr::Symbol { name, offset } => relocs.push((2 * pw as u32, name.to_string(), offset)),
+                CtPtr::Vm(record) => write_word(&mut bytes, 2, record as u64),
+                _ => return Err(self.not_yet(at, "a vtable's type record")),
+            }
         }
 
         for m in &layout.methods {

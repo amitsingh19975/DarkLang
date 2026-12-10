@@ -258,7 +258,7 @@ impl<'a> FnCx<'a> {
             return flags.get(i as usize).copied().unwrap_or(false);
         }
         let Some(p) = self.h.params.get(i as usize) else { return false };
-        if !matches!(p.kind, ParamKind::Run | ParamKind::Pack) {
+        if !self.passed_at_run(i as usize, p.kind) {
             return false;
         }
         if i == 0 && self.s.is_view_receiver_by_ptr(self.inst.f) {
@@ -301,11 +301,24 @@ impl<'a> FnCx<'a> {
         Ty::from_ir(ctx.intern_type(Ir::Struct { fields, layout: StructLayout::REORDER }))
     }
 
+    /// Whether parameter `i` is an argument of this instance: an ordinary one, or a `$$` value it holds no baked value
+    /// for.
+    pub(super) fn passed_at_run(&self, i: usize, kind: ParamKind) -> bool {
+        match kind {
+            ParamKind::Run | ParamKind::Pack => true,
+            ParamKind::Const => false,
+            ParamKind::Bake => {
+                self.h.params.get(i).is_some_and(|p| p.ty != self.s.types.type_type())
+                    && !self.inst.const_binders.iter().any(|&(at, _)| at == i as u16)
+            }
+        }
+    }
+
     /// Each parameter's IR type; none for a compile-time one (`$U: type`), which the instance holds instead, and for `()`.
     pub(super) fn param_types(&self, lw: &mut Lowerer) -> Result<Vec<Option<Ty>>, String> {
         let mut out = Vec::with_capacity(self.h.params.len());
         for (i, p) in self.h.params.iter().enumerate() {
-            if !matches!(p.kind, ParamKind::Run | ParamKind::Pack) {
+            if !self.passed_at_run(i, p.kind) {
                 out.push(None);
                 continue;
             }
@@ -660,7 +673,7 @@ impl<'a> FnCx<'a> {
                 Type::Dependent { .. } => self.solve(p.ty, i)?,
                 _ => self.concrete(p.ty),
             };
-            if matches!(p.kind, ParamKind::Run | ParamKind::Pack) {
+            if self.passed_at_run(i, p.kind) {
                 env.bind(p.name, CtValue::Typed(pt));
             } else if let Some(Some(t)) = self.inst.binders.get(i) {
                 env.bind(p.name, CtValue::Type(*t));
@@ -784,6 +797,22 @@ impl<'a> FnCx<'a> {
                 Err(format!("waits on {key:?}"))
             }
             Err(_) => Err(self.not_yet_in(file, n, "a compile-time value its instance can't fold")),
+        }
+    }
+
+    /// Whether the subject of the trait question `n` satisfies it, in this instance.
+    pub(super) fn trait_holds_or_wait(&self, lw: &mut Lowerer, file: FileId, n: NodeId) -> Result<CtValue, String> {
+        let env = self.fold_env_in(file);
+        let mut folder = Folder::new(self.s, self.stages);
+        match folder.trait_holds(&env, n) {
+            Ok(v) => Ok(v),
+            Err(crate::comptime::fold::Stop::Wait(key)) => {
+                if !lw.need.contains(&key) {
+                    lw.need.push(key);
+                }
+                Err(format!("waits on {key:?}"))
+            }
+            Err(_) => Err(self.not_yet_in(file, n, "a trait question its instance can't answer")),
         }
     }
 

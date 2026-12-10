@@ -118,8 +118,6 @@ TypeInfo :: struct {
     bits:   usize,
     /// SIMD lane count (`1` for scalars, `N` for fixed/scalable vectors, `0` otherwise).
     lanes:  usize,
-    /// Stable 64-bit structural type identity hash.
-    id:     u64,
     /// Human-readable display name of this type.
     name:   str,
     /// Cold structural metadata (fields, variants, params, element/pointee types, `within` range).

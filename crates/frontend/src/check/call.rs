@@ -96,6 +96,38 @@ impl<'a> Checker<'a> {
 
     /// Checks a direct call `n` whose callee resolved to entity `f` (used by both unqualified `f(...)`
     /// and module-qualified `mod.f(...)` calls).
+    /// A `$x` parameter given a `:=` local or an ordinary parameter: neither has a value while compiling (E307). A `$$x`
+    /// takes them, and is passed at run time.
+    fn run_time_const_arg(&mut self, n: NodeId, h: &crate::types::header::FnHeader) -> Option<Visit> {
+        use crate::types::header::ParamKind;
+        let t = self.tree;
+        let type_ty = self.s.types.type_type();
+        let mut position = 0;
+        for a in t.nodes(n).skip(1) {
+            let (param, value) = if t.kind(a) == K::NamedArg {
+                let name = t.token(t.child(a, 0)).map(|tok| self.tokens.get_identifier(tok));
+                (h.params.iter().find(|p| Some(p.name) == name), t.child(a, 1))
+            } else {
+                position += 1;
+                (h.params.get(position - 1), a)
+            };
+            let Some(param) = param else { continue };
+            if param.kind != ParamKind::Const || param.ty == type_ty || param.value_match.is_some() || t.kind(value) != K::Name {
+                continue;
+            }
+            let run_time = match self.side.res(value) {
+                Resolution::Local(decl) => t.kind(decl) == K::Var,
+                Resolution::Param(i) => self.header.params.get(i as usize).is_some_and(|p| p.kind == ParamKind::Run),
+                _ => false,
+            };
+            if run_time {
+                let name = self.text(value);
+                return Some(self.report(value, Problem::NotCompileTime(name)));
+            }
+        }
+        None
+    }
+
     pub(super) fn call_entity(&mut self, n: NodeId, callee: NodeId, f: EntityId) -> Visit {
         let t = self.tree;
         self.side.resolve(callee, Resolution::Entity(f));
@@ -143,7 +175,15 @@ impl<'a> Checker<'a> {
         // a generic, variadic, value-matched, or spread/splice call is solved as an overload set of one
         let has_spread = t.nodes(n).skip(1).any(|a| matches!(t.kind(a), K::Spread | K::ArgSplice));
         if h.has_generic_params || h.has_variadic() || has_spread || h.params.iter().any(|p| p.value_match.is_some()) {
-            return self.overloaded_call(n, &[f]);
+            let visit = self.overloaded_call(n, &[f]);
+            if matches!(visit, Visit::Done(_))
+                && !h.has_variadic()
+                && !has_spread
+                && let Some(failed) = self.run_time_const_arg(n, h)
+            {
+                return failed;
+            }
+            return visit;
         }
         // every argument's value first: a wait comes before any report, so a resume reports nothing twice
         let mut positional = SmallVec::<[(NodeId, Val); 4]>::new();

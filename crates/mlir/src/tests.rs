@@ -895,6 +895,36 @@ mod shared {
         );
     }
 
+    /// Two types of one name and shape have type records of the same bytes, and their addresses are what tells them
+    /// apart (`Any.is`): optimising must not make one of them.
+    #[test]
+    fn identical_constants_keep_their_own_addresses_ahead_of_time() {
+        let src = "\
+            llvm.mlir.global internal constant @\"ti$m$0\"(dense<[7, 8, 9, 10]> : vector<4xi8>) : !llvm.array<4 x i8>
+            llvm.mlir.global internal constant @\"ti$m$1\"(dense<[7, 8, 9, 10]> : vector<4xi8>) : !llvm.array<4 x i8>
+            func.func @first() -> !llvm.ptr {
+              %a = llvm.mlir.addressof @\"ti$m$0\" : !llvm.ptr
+              func.return %a : !llvm.ptr
+            }
+            func.func @second() -> !llvm.ptr {
+              %b = llvm.mlir.addressof @\"ti$m$1\" : !llvm.ptr
+              func.return %b : !llvm.ptr
+            }";
+        let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
+        let context = jit::context();
+        let mut module = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        let globals = crate::build::static_data(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        jit::lower(&context, &mut module).expect("lowers");
+        let opts = crate::aot::AotOptions { opt_level: 3, emit_llvm: Some("unused.ll".into()), ..Default::default() };
+        let ir = crate::aot::emit_native_from_llvm_dialect(&module, &globals, &opts)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .llvm_ir
+            .expect("the IR was asked for");
+        let records: Vec<&str> = ir.lines().filter(|l| l.starts_with("@\"ti$")).collect();
+        assert_eq!(records.len(), 2, "{ir}");
+        assert!(records.iter().all(|l| !l.contains(" unnamed_addr") && !l.contains("= alias")), "{records:?}");
+    }
+
     #[test]
     fn tier1_llvm_dereferenceable_align_unnamed_addr_and_tail_call() {
         let src = "\

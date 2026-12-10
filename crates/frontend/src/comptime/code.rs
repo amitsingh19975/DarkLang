@@ -366,7 +366,17 @@ impl<'a> Folder<'a> {
         let skip = usize::from(tree.kind(n) == K::StructLit);
         let inits: SmallVec<[NodeId; 4]> = tree.nodes(n).skip(skip).collect();
         let mut fields = Vec::with_capacity(inits.len());
+        let mut base = None;
         for init in inits {
+            if tree.kind(init) == K::StructBase {
+                let value = self.fold(env, tree.child(init, 0))?;
+                self.generic_stop(std::slice::from_ref(&value))?;
+                let CtValue::Record(from) = value else {
+                    return self.fail(env, init, Problem::NeedsVm);
+                };
+                base = Some(from);
+                continue;
+            }
             if tree.kind(init) != K::FieldInit {
                 return self.fail(env, init, Problem::NeedsVm);
             }
@@ -379,6 +389,17 @@ impl<'a> Folder<'a> {
                 self.fold(env, val_node)?
             };
             fields.push((name, val));
+        }
+        // `..base`: its fields, with the ones written here over them
+        if let Some(from) = base {
+            let mut all = from.into_vec();
+            for (name, val) in fields {
+                match all.iter_mut().find(|(n, _)| *n == name) {
+                    Some(field) => field.1 = val,
+                    None => all.push((name, val)),
+                }
+            }
+            return Ok(CtValue::Record(all.into_boxed_slice()));
         }
         Ok(CtValue::Record(fields.into_boxed_slice()))
     }

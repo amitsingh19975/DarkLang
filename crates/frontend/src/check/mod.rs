@@ -275,6 +275,8 @@ pub enum Problem {
     IsBindingHere { name: String, where_: &'static str },
     /// `#run f(x)` with `x` a local of the function around it (named).
     RunReadsLocal(String),
+    /// A run-time value (named) given to a `$` parameter.
+    NotCompileTime(String),
     NeedsUnsafe(&'static str),
     NotAPointer(String),
     NotIndexable(String),
@@ -1238,7 +1240,12 @@ impl Walk {
                                     c.side.set(n, NodeState::Done, Some(unit));
                                     continue;
                                 }
-                                K::Int | K::Real | K::ImplicitMember | K::ImplicitStruct => {
+                                K::Int | K::Real | K::ImplicitMember => {
+                                    c.side.set(n, NodeState::Soft, None);
+                                    continue;
+                                }
+                                // (with a base it has a type of its own: checked)
+                                K::ImplicitStruct if !c.tree.nodes(n).any(|i| c.tree.kind(i) == K::StructBase) => {
                                     c.side.set(n, NodeState::Soft, None);
                                     continue;
                                 }
@@ -1468,7 +1475,8 @@ impl<'a> Checker<'a> {
                 Ok(_) => Visit::Soft,
                 Err(v) => v,
             },
-            K::ImplicitMember | K::ImplicitStruct => Visit::Soft,
+            K::ImplicitMember => Visit::Soft,
+            K::ImplicitStruct => self.implicit_struct(n),
             K::KeyPath => self.keypath_visit(n),
             K::Member => self.member_read(n),
             K::ClosureParam => self.closure_param(n),

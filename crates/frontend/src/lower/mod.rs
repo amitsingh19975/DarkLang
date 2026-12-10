@@ -39,8 +39,6 @@ use crate::units::{EntityStage, Key, Stages, UnitId};
 pub struct Program {
     pub built: Built,
     pub roots: Vec<(EntityId, String)>,
-    /// The static type records the module holds, by symbol.
-    pub type_records: Vec<(TypeId, String)>,
 }
 
 /// One instance of a function: its binders' types, and its extension's arguments for a member of a generic extension.
@@ -179,6 +177,7 @@ impl LowerSession {
                 arenas: FastMap::default(),
                 vtables: FastMap::default(),
                 type_infos: FastMap::default(),
+                type_details: FastMap::default(),
                 drop_thunks: FastMap::default(),
                 drop_glues: FastMap::default(),
                 pending_drop_glues: Vec::new(),
@@ -418,7 +417,6 @@ impl LowerSession {
         }
         // relocatable compile-time constant blobs (snapshotted `#run` pointer arenas and non-byte slices)
         let i64_ty = b.i64();
-        let type_records = std::mem::take(&mut lw.type_infos).into_iter().collect();
         for g in lw.globals {
             let n = g.bytes.len().max(g.align as usize).max(1);
             let ctx = s.vm.context();
@@ -462,7 +460,7 @@ impl LowerSession {
             op.build();
         }
         let built = b.finish().map_err(|e| LowerStop::Fail(format!("the lowered IR is wrong (a lowering bug):\n{e}")))?;
-        Ok(Program { built, roots: named_roots, type_records })
+        Ok(Program { built, roots: named_roots })
     }
 }
 
@@ -710,6 +708,8 @@ pub(super) struct Lowerer {
     pub(super) vtables: FastMap<(TypeId, EntityId), String>,
     /// Deduplicated static `.rodata` `TypeInfo` globals per concrete `TypeId`.
     pub(super) type_infos: FastMap<TypeId, String>,
+    /// The `detail` global of each distinct value: records stay each type's own and may point at one detail.
+    pub(super) type_details: FastMap<CtValue, String>,
     /// Deduplicated type-erased drop glue wrappers (`(%env, %ptr) -> ()`) per concrete `TypeId`.
     pub(super) drop_thunks: FastMap<TypeId, String>,
     /// Deduplicated recursive drop-glue functions (`(!llvm.ptr) -> ()`) per concrete `TypeId`.

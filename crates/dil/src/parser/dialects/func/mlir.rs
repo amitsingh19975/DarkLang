@@ -115,6 +115,10 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
     if module.get_string(module.op(op).name) != "func.func" {
         return;
     }
+    // a declaration is private: MLIR forbids a public function with no body
+    if module.op(op).regions.is_empty() && attrs.get("sym_visibility").is_none() {
+        attrs.set("sym_visibility", MlirAttr::Str("private".to_owned()));
+    }
     // a value parameter used as a dimension of the signature is written `?` in MLIR, which has no other way to: `gen.dims` says which
     // dimension is which parameter, four numbers each (0 for an input or 1 for a result, its position, the dimension, the parameter), so
     // `gen-specialize` binds it from the sizes at a call and gives the instance those sizes

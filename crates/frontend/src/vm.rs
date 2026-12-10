@@ -22,7 +22,6 @@ use dark_lang_common::value_store::{IdentifierId, SharedValueStores};
 use dark_lang_dil::builder::Built;
 use dark_lang_dil::parser::ir::context::Context;
 use dark_lang_dil::parser::ir::ids::TypeId as IrType;
-use dark_lang_common::runtime::Symbol;
 use dark_lang_dil::vm::Vm;
 
 use crate::comptime::value::CtValue;
@@ -147,10 +146,12 @@ pub struct CompileVm {
     host_layouts: Arc<HostLayoutCache>,
     /// A compile-time `type` value is the address of the type's record: where each type's is.
     type_slots: Arc<ConcurrentMap<crate::ids::TypeId, usize>>,
-    /// Every address that is a type's record, back to the type: its slot, and the copies loaded modules hold.
+    /// Each record's address back to its type.
     record_types: Arc<ConcurrentMap<usize, crate::ids::TypeId>>,
     /// The types whose slot has been written.
     written_records: Arc<ConcurrentSet<crate::ids::TypeId>>,
+    /// Where each `detail` written is, by its value: types that describe alike share one.
+    type_details: Arc<ConcurrentMap<CtValue, usize>>,
 }
 
 /// A lowered and VM-loaded function or concrete generic instance ready for direct compile-time invocation.
@@ -200,6 +201,7 @@ impl CompileVm {
             type_slots: Arc::default(),
             record_types: Arc::default(),
             written_records: Arc::default(),
+            type_details: Arc::default(),
         }
     }
 
@@ -233,16 +235,10 @@ impl CompileVm {
             .ok_or_else(|| "this pointer is not a type's record".to_owned())
     }
 
-    /// Notes the static records a loaded module holds (`symbol` for each type), so a pointer to one gives its type.
-    pub fn note_records(&self, records: &[(crate::ids::TypeId, String)]) {
-        let runtime = self.vm().runtime();
-        for (ty, symbol) in records {
-            if let Some(Symbol::Data(id)) = runtime.lookup(symbol)
-                && let Some(at) = runtime.data_address(id)
-            {
-                self.record_types.insert(at, *ty);
-            }
-        }
+    /// The `detail`s written, by value. Only what a record points at is shared: the record itself, whose address is the
+    /// type, is each type's own.
+    pub fn type_details(&self) -> &ConcurrentMap<CtValue, usize> {
+        &self.type_details
     }
 
     /// The types whose records have been written into their slots.

@@ -14,7 +14,7 @@ use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
     AmbiguousOverload, BadArgMode, BadArguments, BadPositionalParam, BreakValues,
     ClosureCaptureNotAllowed, ClosureEscape, ClosureModeViolation, ClosureNeedsTypes,
-    ContinueBlock, DeferEscape, IndexOutOfBounds, InterpIntoStr, IsBindingHere, RunReadsLocal,
+    ContinueBlock, DeferEscape, IndexOutOfBounds, InterpIntoStr, IsBindingHere, NotCompileTime, RunReadsLocal,
     AmbiguousResult, CtIfUnknown, IsMatchesAll, NeedsUnsafe, NotAPrefix, NotASuffix, NotAPointer, NotIndexable, OutsideLoop, UnknownLabel, LiteralDoesntFit, MemberNeedsType,
     MissingField, NoDefaultType, NoOverload, NoSuchField, NoVariant, NotAValue, NotAssignable,
     NotCallable, NotCheckedYet, NotExhaustive, NotIterable, PatternMismatch, PayloadCount,
@@ -531,6 +531,18 @@ fn checked_report<'e>(
             if !has_help {
                 b = b.help(diag_msg!(
                     "bindings introduced by " code("is") " are only in scope where the pattern is guaranteed to match"
+                ));
+            }
+            b
+        }
+        Problem::NotCompileTime(name) => {
+            let mut b = attach(
+                emitter.error(at, NotCompileTime::diag(&name)),
+                diag_msg!(found(&name) " is a runtime value, and this parameter is " code("$") ": known while compiling"),
+            );
+            if !has_help {
+                b = b.help(diag_msg!(
+                    "pass a constant, or declare the parameter " code("$$") " to take either"
                 ));
             }
             b

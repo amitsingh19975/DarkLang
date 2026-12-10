@@ -304,8 +304,36 @@ impl<'a> FnCx<'a> {
         Ok(out.iter().next().copied())
     }
 
+    /// The pointer a constant holds at `at` when it points at a value folded while compiling: a type's record.
+    fn serialize_type_record(
+        &mut self,
+        lw: &mut Lowerer,
+        n: NodeId,
+        bytes: &mut [u8],
+        relocs: &mut Vec<(u32, String, i64)>,
+        at: usize,
+        inner: &CtValue,
+    ) -> Result<(), String> {
+        let CtValue::Type(ty) = inner else { return Ok(()) };
+        match self.type_info_const(lw, n, *ty)? {
+            CtPtr::Symbol { name, offset } => relocs.push((at as u32, name.to_string(), offset)),
+            CtPtr::Vm(address) => self.serialize_record_address(lw, bytes, at, address)?,
+            _ => return Err("a type record that is nowhere".into()),
+        }
+        Ok(())
+    }
+
+    fn serialize_record_address(&self, lw: &Lowerer, bytes: &mut [u8], at: usize, address: usize) -> Result<(), String> {
+        if !lw.reuse {
+            return Err("a compile-time VM address can't be part of a program's constant".into());
+        }
+        let width = self.s.rules.pointer_width as usize / 8;
+        bytes[at..at + width].copy_from_slice(&address.to_ne_bytes()[..width]);
+        Ok(())
+    }
+
     /// Lowers a compile-time pointer (`Null` or an offset into a relocatable `ConstArena` global).
-    fn const_ptr(&mut self, lw: &mut Lowerer, b: &mut Builder, n: NodeId, ptr: &CtPtr) -> Result<Value, String> {
+    pub(super) fn const_ptr(&mut self, lw: &mut Lowerer, b: &mut Builder, n: NodeId, ptr: &CtPtr) -> Result<Value, String> {
         let ptr_ty = b.ptr();
         match ptr {
             CtPtr::Null => {
@@ -362,19 +390,17 @@ impl<'a> FnCx<'a> {
                     .build();
                 gep.iter().next().copied().ok_or_else(|| self.not_yet(n, "constant symbol offset pointer"))
             }
+            // a record in the compile-time VM's memory: only code that runs there refers to it by address
+            CtPtr::Vm(address) if lw.reuse => {
+                let address = b.const_int(b.i64(), *address as i64);
+                let out = b.op("llvm.inttoptr").operand(address).result(ptr_ty).build();
+                out.iter().next().copied().ok_or_else(|| self.not_yet(n, "type record address"))
+            }
             CtPtr::Vm(_) => Err(self.not_yet(n, "a compile-time VM address as a constant")),
             CtPtr::Value(inner) => {
                 if let CtValue::Type(target_ty) = inner.as_ref() {
-                    let sym = self.intern_type_info(lw, n, *target_ty)?;
-                    return b
-                        .op("llvm.mlir.addressof")
-                        .attr("global_name", Attr::sym(sym))
-                        .result(ptr_ty)
-                        .build()
-                        .iter()
-                        .next()
-                        .copied()
-                        .ok_or_else(|| self.not_yet(n, "constant TypeInfo pointer"));
+                    let record = self.type_info_const(lw, n, *target_ty)?;
+                    return self.const_ptr(lw, b, n, &record);
                 }
                 Err(self.not_yet(n, "comptime-only value pointer in runtime code"))
             }
@@ -508,8 +534,9 @@ impl<'a> FnCx<'a> {
                     CtPtr::Symbol { name, offset } => {
                         relocs.push((at as u32, name.to_string(), *offset));
                     }
-                    CtPtr::Null | CtPtr::Value(_) => {}
-                    CtPtr::Vm(_) => return Err("a compile-time VM address can't be part of a constant".into()),
+                    CtPtr::Null => {}
+                    CtPtr::Value(inner) => self.serialize_type_record(lw, n, bytes, relocs, at, inner)?,
+                    CtPtr::Vm(address) => self.serialize_record_address(lw, bytes, at, *address)?,
                 }
                 Ok(())
             }
@@ -610,8 +637,9 @@ impl<'a> FnCx<'a> {
                             CtPtr::Symbol { name, offset } => {
                                 relocs.push((at as u32, name.to_string(), *offset));
                             }
-                            CtPtr::Null | CtPtr::Value(_) => {}
-                            CtPtr::Vm(_) => return Err("a compile-time VM address can't be part of a constant".into()),
+                            CtPtr::Null => {}
+                            CtPtr::Value(inner) => self.serialize_type_record(lw, n, bytes, relocs, at, inner)?,
+                            CtPtr::Vm(address) => self.serialize_record_address(lw, bytes, at, *address)?,
                         }
                         return Ok(());
                     }

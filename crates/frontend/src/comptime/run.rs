@@ -13,7 +13,6 @@ use std::sync::Arc;
 
 use crate::workspace::InfoLevel;
 use crate::vm::TYPE_RECORD_SIZE;
-use crate::lower::Program;
 use crate::lower::typeinfo::reflection_entity;
 
 use dark_lang_adt::map::{FastMap, FastSet};
@@ -51,8 +50,7 @@ pub struct Ran {
 
 /// Loads the lowered computed argument `e` (its function is `name` in `built`) into the session's VM, runs it, and reads
 /// its value as its type says.
-pub fn run(s: &Session, stages: &Stages, e: EntityId, program: &Program, name: &str) -> Result<Ran, String> {
-    let built = &program.built;
+pub fn run(s: &Session, stages: &Stages, e: EntityId, built: &Built, name: &str) -> Result<Ran, String> {
     let entity = s.entities.get(e);
     // the instance of a `#run` that reads its function's `$` parameters is checked apart, with the instance's binders
     let side = if s.entities.is_computed(e) && entity.kind == crate::units::entity::EntityKind::Instance {
@@ -65,7 +63,6 @@ pub fn run(s: &Session, stages: &Stages, e: EntityId, program: &Program, name: &
     // what this module defines, and whether each is pure, before the VM lowers it
     let pure = purity(built, name, &s.vm.loaded().impure);
     vm.add_built_named(built, name).map_err(|e| e.to_string())?;
-    s.vm.note_records(&program.type_records);
     let value = {
         let _host = super::host::HostCxGuard::enter(s, stages, entity.file, dark_lang_common::lexer::token_buffer::TokenIndex::INVALID);
         vm.call(name, &[])?
@@ -78,13 +75,10 @@ pub fn run(s: &Session, stages: &Stages, e: EntityId, program: &Program, name: &
 
 /// Loads a lowered function or concrete generic instance `e` (`name` in `built`) into the session's VM using the
 /// fast comptime loader and records its [`FnEntry`] for direct concurrent invocation from `Folder`.
-pub fn load_fn(s: &Session, e: EntityId, program: Program, name: String) -> Result<FnEntry, String> {
-    let type_records = program.type_records;
-    let built = Arc::new(program.built);
+pub fn load_fn(s: &Session, e: EntityId, built: Arc<Built>, name: String) -> Result<FnEntry, String> {
     let vm = s.vm.vm();
     let pure = purity(&built, &name, &s.vm.loaded().impure);
     vm.add_comptime_built(&built, &name)?;
-    s.vm.note_records(&type_records);
     let entry = FnEntry { name, built, pure };
     s.vm.loaded().fn_entries.insert(e, entry.clone());
     Ok(entry)
@@ -250,25 +244,35 @@ pub(crate) enum NoRecord {
 /// The address of `ty`'s `TypeInfo` record, which is `ty`'s value, written once along with the records it points to.
 pub(crate) fn type_record(s: &Session, stages: &Stages, ty: TypeId) -> Result<usize, NoRecord> {
     // published only when the whole graph is written, so nobody takes a half-built record for a written one
-    let mut pending = FastSet::default();
+    let mut pending = Pending::default();
     let at = write_type_record(s, stages, ty, &mut pending)?;
-    for ty in pending {
+    for (value, detail) in pending.details {
+        s.vm.type_details().entry(value).or_insert(detail);
+    }
+    for ty in pending.types {
         s.vm.written_records().insert(ty);
     }
     Ok(at)
+}
+
+/// What one request for a record has written and not published yet.
+#[derive(Default)]
+struct Pending {
+    types: FastSet<TypeId>,
+    details: Vec<(CtValue, usize)>,
 }
 
 fn write_type_record(
     s: &Session,
     stages: &Stages,
     ty: TypeId,
-    pending: &mut FastSet<TypeId>,
+    pending: &mut Pending,
 ) -> Result<usize, NoRecord> {
     use crate::lower::typeinfo::{build_type_detail_ct, type_info_ct};
     use crate::types::layout::{SizeStop, type_summary};
     let at = s.vm.type_value(ty);
     // (a type that refers to itself finds itself pending)
-    if pending.contains(&ty) || s.vm.written_records().contains(&ty) {
+    if pending.types.contains(&ty) || s.vm.written_records().contains(&ty) {
         return Ok(at);
     }
     let missing = || NoRecord::Failed("`core.reflection` is missing a type record's parts".into());
@@ -297,7 +301,7 @@ fn write_type_record(
     if writer.ir_layout(info_ir).map_err(NoRecord::Failed)?.0 > TYPE_RECORD_SIZE {
         return Err(NoRecord::Failed("`TypeInfo` has outgrown the memory kept for a record".into()));
     }
-    pending.insert(ty);
+    pending.types.insert(ty);
 
     let mut detail = none.clone();
     if s.build.info_level == InfoLevel::Full {
@@ -314,8 +318,16 @@ fn write_type_record(
         }
         match built {
             Ok(Some(value)) => {
-                let at = writer.alloc_value(detail_ty).map_err(NoRecord::Failed)?;
-                writer.store(at, detail_ty, &value).map_err(NoRecord::Failed)?;
+                let shared = s.vm.type_details().get(&value).map(|at| *at);
+                let at = match shared.or_else(|| pending.details.iter().find(|(v, _)| *v == value).map(|&(_, at)| at)) {
+                    Some(at) => at,
+                    None => {
+                        let at = writer.alloc_value(detail_ty).map_err(NoRecord::Failed)?;
+                        writer.store(at, detail_ty, &value).map_err(NoRecord::Failed)?;
+                        pending.details.push((value, at));
+                        at
+                    }
+                };
                 detail = some(at);
             }
             Ok(None) => {}
@@ -799,6 +811,10 @@ impl<'a> Reader<'a> {
                 let addr = *addr as u64 as usize;
                 if addr == 0 {
                     return Ok(CtValue::Ptr(CtPtr::Null));
+                }
+                // a type's record stays that: a copy of it would be no type's
+                if let Ok(ty) = self.s.vm.type_at(addr) {
+                    return Ok(CtValue::Ptr(CtPtr::Value(Arc::new(CtValue::Type(ty)))));
                 }
                 let offset = self.snapshot_pointee(addr, pointee)?;
                 Ok(CtValue::Ptr(CtPtr::Arena {
@@ -1978,6 +1994,13 @@ impl<'a> Writer<'a> {
             }
             (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Null)) => Ok(Value::Int(0)),
             (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Vm(at))) => Ok(Value::Int(*at as i64)),
+            (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Value(inner))) if matches!(**inner, CtValue::Type(_)) => {
+                let CtValue::Type(of) = **inner else { return Err(cant("not a type's record")) };
+                match type_record(self.s, self.stages, of) {
+                    Ok(record) => Ok(Value::Int(record as i64)),
+                    Err(_) => Err(cant("its type's record isn't ready")),
+                }
+            }
             (Type::MemRef { elem }, _) => match v {
                 CtValue::Bytes(bs) if is_byte(self.s, elem) => self.write_bytes_memref(bs),
                 CtValue::Array(items) => {

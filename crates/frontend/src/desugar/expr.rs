@@ -1765,6 +1765,11 @@ impl<'a> Desugarer<'a> {
         {
             return Ok(self.node(Kind::Fold { file: self.file, node: n }, self.s.types.type_type(), n));
         }
+        // `PartialEq(T)`: whether `T` satisfies the trait, answered while compiling
+        if crate::types::traits::is_trait(self.s.entities.get(f).kind) {
+            let ty = self.ty(n)?;
+            return Ok(self.node(Kind::TraitHolds { file: self.file, node: n }, ty, n));
+        }
         let Some(Header::Function(h)) = self.header(f) else {
             return Err(self.not_yet(n, "a call of something that is no function"));
         };
@@ -2052,7 +2057,7 @@ impl<'a> Desugarer<'a> {
                 }
                 return Err(self.not_yet(n, "a call that leaves a parameter to its default"));
             };
-            if matches!(p.kind, ParamKind::Const | ParamKind::Bake) {
+            if matches!(p.kind, ParamKind::Const | ParamKind::Bake) && !(p.kind == ParamKind::Bake && p.ty != type_ty && !self.is_known(a)) {
                 if p.ty == type_ty {
                     out.push(Arg::Type(a));
                 } else {
@@ -2644,6 +2649,26 @@ impl<'a> Desugarer<'a> {
         Ok(None)
     }
 
+    /// Whether a `$$` argument is known while compiling: written with literals, constants, `$` parameters and operators
+    /// on those, or `#run`. A call is not, so that baking never runs one the program didn't ask to run now.
+    fn is_known(&self, n: NodeId) -> bool {
+        let t = self.tree;
+        match t.kind(n) {
+            K::Int | K::Real | K::Str | K::Char | K::Bool | K::ImplicitMember | K::Run => true,
+            K::NamedArg => self.is_known(t.child(n, 1)),
+            K::Paren | K::Prefix | K::Binary => t.nodes(n).all(|c| self.is_known(c)),
+            // `Color.red`
+            K::Member => matches!(self.side.res(t.child(n, 0)), Resolution::Entity(_)),
+            K::Name => match self.side.res(n) {
+                Resolution::Local(decl) => t.kind(decl) == K::Const,
+                Resolution::Param(i) => self.h.params.get(i as usize).is_some_and(|p| p.kind == ParamKind::Const),
+                Resolution::Entity(e) => self.s.entities.get(e).kind == EntityKind::Constant,
+                Resolution::None => true,
+            },
+            _ => false,
+        }
+    }
+
     /// The record of a type that is a value while a `#run` executes: a call of `typeInfo`, whose `$$T` takes it as an
     /// ordinary argument.
     fn type_info_lookup(&mut self, n: NodeId, ty_node: NodeId) -> Result<CoreId, String> {
@@ -2695,7 +2720,7 @@ impl<'a> Desugarer<'a> {
         if matches!(self.side.res(n), Resolution::Entity(_)) {
             return self.name(n);
         }
-        // `T.Info.{size, align, bits, lanes, id, kind, format, name}` and
+        // `T.Info.{size, align, bits, lanes, kind, format, name}` and
         // `T.Info.flags.{copy, needsDrop, zeroValid, noPadding, allBitsValid, sized, pinned, signed, scalable, isPacked, isTransparent, comptimeOnly}`:
         // fold directly from the per-`TypeId` cached `TypeSummary` without needing a runtime blob.
         if let Some(fname) = self.ident(field) {
@@ -2704,7 +2729,6 @@ impl<'a> Desugarer<'a> {
                 || fname == c.align
                 || fname == c.bits
                 || fname == c.lanes
-                || fname == c.id
                 || fname == c.kind
                 || fname == c.format
                 || fname == c.name

@@ -6219,7 +6219,7 @@ checkAll :: fn() -> i64 {
     if RawUnion.Info.kind != .`union` { return 23 }
     if Dyn(Showable).Info.kind != .dyn { return 24 }
     if Ptr(u8).Info.kind != .pointer || Ptr(u8).Info.flags.zeroValid { return 13 }
-    if i32.Info.id == u32.Info.id || i32.Info.id != i32.Info.id { return 14 }
+    if Ptr.of(i32.Info) == Ptr.of(u32.Info) || Ptr.of(i32.Info) != Ptr.of(i32.Info) { return 14 }
     if i32.Info.name != "i32" || f64.Info.name != "f64" { return 15 }
 
     // 3. Dynamic VM `fn(T: type)` results
@@ -7953,4 +7953,343 @@ main :: fn() -> i64 {
 }
 "#;
     assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn a_type_info_call_is_a_constant_like_the_member_form() {
+    let src = r#"
+use std.core.reflection.{ TypeInfo, typeInfo }
+
+Pt :: struct { x: i64, y: u8 }
+B :: typeInfo(i64).size
+C :: typeInfo(Pt).size
+N :: typeInfo(Pt).name
+F :: typeInfo(i64).flags.signed
+D :: typeInfo(Pt).detail
+arr: FixedArray(u8, typeInfo(u32).size) = undefined
+
+main :: fn() -> i64 {
+    if B != 8 { return 1 }
+    if C != 16 { return 2 }
+    if N != "Pt" { return 3 }
+    if !F { return 4 }
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn a_dollar_dollar_argument_is_baked_when_known_and_passed_otherwise() {
+    // each parameter on its own, beside ordinary ones
+    let mixed = r#"
+Pt :: struct { x: i64, y: i64 }
+pick :: fn(p: Pt, $$a: i64, b: i64, $$c: i64) -> i64 = p.x + a * 100 + b * 10 + c
+
+K :: 3
+
+run :: fn(v: i64) -> i64 {
+    w := v + 1
+    p := Pt.{ x = 1000, y = 0 }
+    r := pick(p, v, 1, K)       // a at run time, c baked
+    s := pick(p, K - 1, v, w)   // a baked, c at run time
+    return r * 10000 + s
+}
+
+main :: fn() -> i64 {
+    // r = 1000 + 500 + 10 + 3 = 1513 ; s = 1000 + 200 + 50 + 6 = 1256
+    if run(5) != 15131256 { return run(5) }
+    return 0
+}
+"#;
+    assert_eq!(run(mixed, &[]).unwrap(), Value::Int(0));
+    // from inside a baked function, with constants, operators, and `#run`
+    let nested = r#"
+add :: fn($$a: i64, $$b: i64) -> i64 = a * 10 + b
+K :: 3
+wrap :: fn($n: i64, $$m: i64) -> i64 = add(n, m) + add(m, K) + add(-K, (K + 1) * 2)
+run :: fn(v: i64) -> i64 = wrap(2, v)
+main :: fn() -> i64 {
+    // add(2, 5)=25, add(5, 3)=53, add(-3, 8)=-22
+    if run(5) != 56 { return run(5) }
+    c :: #run add(1, 2)
+    if c != 12 { return 99 }
+    return 0
+}
+"#;
+    assert_eq!(run(nested, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn a_dollar_parameter_refuses_a_run_time_value() {
+    let src = "twice :: fn($n: i64) -> i64 = n * 2\nmain :: fn(x: i64) -> i64 = twice(x)\n";
+    let (result, report) = lowered_reporting(src);
+    assert!(result.is_err() || !report.is_empty());
+    assert!(report.contains("x isn't known at compile time"), "{report}");
+}
+
+#[test]
+fn compile_time_code_has_one_record_for_a_type() {
+    // `back` writes `i32`'s record into its code and looks it up from a type that is a value: one address
+    let src = r#"
+back :: fn(t: type) -> bool {
+    n: i64 = 0
+    if Ptr.of(i32.Info) == Ptr.of(t.Info) { n += 1 }
+    if unsafe { Ptr.of(i32.Info).*.asType() }.Info.size == 4 { n += 1 }
+    return n == 2
+}
+
+B :: #run back(i32)
+
+// the same fields, and still two types with two records
+First :: struct { x: i64, y: u8 }
+Second :: struct { x: i64, y: u8 }
+apart :: fn(s: type, t: type) -> bool = Ptr.of(s.Info) != Ptr.of(t.Info)
+APART :: #run apart(First, Second)
+KEPT :: #run Ptr.of(i32.Info)
+
+main :: fn() -> i64 {
+    if !B { return 2 }
+    if !APART || Ptr.of(First.Info) == Ptr.of(Second.Info) { return 4 }
+    // a record pointer a `#run` returned is the program's record of that type
+    if KEPT != Ptr.of(i32.Info) { return 3 }
+    return 0
+}
+"#;
+    assert_eq!(run(&format!("use std.core.reflection.{{ TypeInfo }}\n{src}"), &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn types_that_look_alike_are_never_equal() {
+    let src = r#"
+use std.core.reflection.{ TypeInfo }
+use std.core.option.{ Option }
+
+First :: struct { x: i64, y: u8 }
+Second :: struct { x: i64, y: u8 }
+Swapped :: struct { y: u8, x: i64 }
+Renamed :: struct { a: i64, b: u8 }
+Newtype :: struct { x: i64 }
+Red :: enum { none, one(i64) }
+Blue :: enum { none, one(i64) }
+Wrap :: struct($T: type) { value: T }
+Alias :: First
+
+// while compiling: as `type` values, and by the addresses of their records
+apartNow :: fn(s: type, t: type) -> bool = s != t && Ptr.of(s.Info) != Ptr.of(t.Info)
+sameNow :: fn(s: type, t: type) -> bool = s == t && Ptr.of(s.Info) == Ptr.of(t.Info)
+// two records, and one description of the members behind both
+shared :: fn(s: type, t: type) -> bool {
+    match s.Info.detail {
+        .some(a) => {
+            match t.Info.detail {
+                .some(b) => { return a == b && Ptr.of(s.Info) != Ptr.of(t.Info) }
+                .none => { return false }
+            }
+        }
+        .none => { return false }
+    }
+}
+SHARED :: #run shared(First, Second)
+UNSHARED :: #run shared(First, Swapped)
+
+// while running
+apartLater :: fn($S: type, $T: type) -> bool = Ptr.of(S.Info) != Ptr.of(T.Info)
+// the same of the types of two values: how a tuple's type is named here
+apartValues :: fn(a: $A, b: $B) -> bool = Ptr.of(A.Info) != Ptr.of(B.Info)
+
+APART0 :: #run apartNow(First, Second)
+APART1 :: #run apartNow(First, Swapped)
+APART2 :: #run apartNow(First, Renamed)
+APART6 :: #run apartNow(i64, u64)
+APART7 :: #run apartNow(i32, f32)
+APART8 :: #run apartNow(Newtype, i64)
+APART9 :: #run apartNow(Red, Blue)
+APART10 :: #run apartNow(Wrap(First), Wrap(Second))
+APART11 :: #run apartNow(Wrap(i64), Wrap(u64))
+APART12 :: #run apartNow(Option(i32), Option(u32))
+APART13 :: #run apartNow(FixedArray(i32, 3), FixedArray(i32, 4))
+APART14 :: #run apartNow(Ptr(First), Ptr(Second))
+SAME0 :: #run sameNow(First, Alias)
+SAME1 :: #run sameNow(Wrap(i64), Wrap(i64))
+
+main :: fn() -> i64 {
+    if !APART0 { return 100 }
+    if !apartLater(First, Second) { return 200 }
+    if !APART1 { return 101 }
+    if !apartLater(First, Swapped) { return 201 }
+    if !APART2 { return 102 }
+    if !apartLater(First, Renamed) { return 202 }
+    if !APART6 { return 106 }
+    if !apartLater(i64, u64) { return 206 }
+    if !APART7 { return 107 }
+    if !apartLater(i32, f32) { return 207 }
+    if !APART8 { return 108 }
+    if !apartLater(Newtype, i64) { return 208 }
+    if !APART9 { return 109 }
+    if !apartLater(Red, Blue) { return 209 }
+    if !APART10 { return 110 }
+    if !apartLater(Wrap(First), Wrap(Second)) { return 210 }
+    if !APART11 { return 111 }
+    if !apartLater(Wrap(i64), Wrap(u64)) { return 211 }
+    if !APART12 { return 112 }
+    if !apartLater(Option(i32), Option(u32)) { return 212 }
+    if !APART13 { return 113 }
+    if !apartLater(FixedArray(i32, 3), FixedArray(i32, 4)) { return 213 }
+    if !APART14 { return 114 }
+    if !apartLater(Ptr(First), Ptr(Second)) { return 214 }
+    if !SAME0 { return 300 }
+    if apartLater(First, Alias) { return 400 }
+    if !SAME1 { return 301 }
+    if apartLater(Wrap(i64), Wrap(i64)) { return 401 }
+    if !SHARED || UNSHARED { return 600 }
+    pair := (1i64, 2u8)
+    if !apartValues(First.{ x = 1, y = 2 }, pair) { return 500 }
+    if !apartValues(pair, (2u8, 1i64)) { return 501 }
+    if !apartValues(pair, (x = 1i64, y = 2u8)) { return 502 }
+    if !apartValues((x = 1i64, y = 2u8), (a = 1i64, b = 2u8)) { return 503 }
+    if apartValues(pair, (3i64, 4u8)) { return 504 }
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn types_of_one_name_and_shape_in_two_modules_are_never_equal() {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("std");
+    fe.set_workspace(Workspace::core(core));
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
+        .expect("the core library");
+    let app = fe.add_package("app");
+    fe.add_file(app, "other.dk", "Pt :: struct { x: i64, y: u8 }\nHolder :: struct { p: Pt }\n".to_owned());
+    let src = r#"
+use std.core.base
+use std.core.reflection.{ TypeInfo }
+other :: use .other
+
+// `other` has a `Pt` and a `Holder` of the same names and fields: their records hold the same bytes
+Pt :: struct { x: i64, y: u8 }
+Holder :: struct { p: Pt }
+
+apartNow :: fn(s: type, t: type) -> bool = s != t && Ptr.of(s.Info) != Ptr.of(t.Info)
+PTS :: #run apartNow(Pt, other.Pt)
+HOLDERS :: #run apartNow(Holder, other.Holder)
+
+main :: fn() -> i64 {
+    if !PTS { return 1 }
+    if !HOLDERS { return 2 }
+    if Ptr.of(Pt.Info) == Ptr.of(other.Pt.Info) { return 3 }
+    if Ptr.of(Holder.Info) == Ptr.of(other.Holder.Info) { return 4 }
+    if Pt.Info.name != other.Pt.Info.name || Pt.Info.size != other.Pt.Info.size { return 5 }
+    return 0
+}
+"#;
+    let file = fe.add_file(app, "main.dk", src.to_owned());
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done), "{}", consumer.take());
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == file && entity.name.is_some_and(|n| fe.session.stores.identifiers().get(n) == "main")
+        })
+        .expect("a main");
+    let lowered = lower(&mut fe, &[main]).unwrap_or_else(|e| panic!("{e}\n{}", consumer.take()));
+    let report = consumer.take();
+    assert!(report.is_empty(), "{report}");
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&lowered.built).expect("loads");
+    assert_eq!(vm.call(&lowered.roots[0].1, &[]), Ok(Value::Int(0)));
+}
+
+#[test]
+fn a_trait_asked_about_a_type_is_a_bool_in_a_body() {
+    // `PartialEq` has a parameter with a default (`Self`): where a `bool` is wanted, `PartialEq(T)` asks about `T`
+    let src = r#"
+Test :: struct { a: i32, b: f32 }
+Opaque :: struct { f: fn(_: i64) -> i64 }
+
+asks :: fn($T: type) -> i64 = if PartialEq(T) { 1 } else { 0 }
+
+main :: fn() -> i64 {
+    if !PartialEq(Test) { return 1 }
+    if PartialEq(Opaque) { return 2 }
+    if PartialEq(Test).to(i64) != 1 { return 3 }
+    if asks(Test) != 1 || asks(Opaque) != 0 { return 4 }
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn a_constant_asking_a_trait_about_a_type_is_a_bool() {
+    let src = r#"
+Test :: struct { a: i32, b: f32 }
+Opaque :: struct { f: fn(_: i64) -> i64 }
+
+YES :: PartialEq(Test)
+NO :: PartialEq(Opaque)
+BOTH :: PartialEq(i64) && !PartialEq(Opaque)
+
+main :: fn() -> i64 {
+    if !YES { return 1 }
+    if NO { return 2 }
+    if !BOTH { return 3 }
+    if YES.to(i64) != 1 { return 4 }
+    k :: PartialEq(i64)
+    if !k { return 5 }
+    j :: PartialEq(Opaque)
+    if j { return 6 }
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn an_unnamed_struct_takes_its_type_from_what_it_spreads() {
+    // alone, nested, of a generic struct, as an argument to a function of a named type and of a generic one
+    let body = r#"
+Test :: struct { a: i32, b: f32 }
+Wrap :: struct($T: type) { v: T, n: i32 }
+
+take :: fn(t: Test) -> i32 = t.a
+same :: fn(x: $T) -> T = x
+
+main :: fn() -> i64 {
+    a := Test.{ a = 3, b = 5.0 }
+    b := .{ b = 2.0, ..a }
+    if b.a != 3 || b.b != 2.0 { return 1 }
+    if a.b != 5.0 { return 2 }
+    c := .{ ..b }
+    if c.a != 3 || c.b != 2.0 { return 3 }
+    d := .{ a = 9, ..(.{ b = 1.0, ..a }) }
+    if d.a != 9 || d.b != 1.0 { return 4 }
+    w := Wrap(i64).{ v = 7, n = 1 }
+    x := .{ n = 2, ..w }
+    if x.v != 7 || x.n != 2 { return 5 }
+    if take(.{ a = 4, ..a }) != 4 { return 6 }
+    e := same(.{ a = 8, ..a })
+    if e.a != 8 { return 7 }
+    return 0
+}
+"#;
+    assert_eq!(run(body, &[]).unwrap(), Value::Int(0));
+    // in constants, which are read while compiling
+    let constants = r#"
+Test :: struct { a: i32, b: f32 }
+A :: Test.{ a = 3, b = 5.0 }
+B :: .{ b = 2.0, ..A }
+C :: Test.{ a = 8, ..B }
+OK :: B.a == 3 && B.b == 2.0 && C.a == 8 && C.b == 2.0
+main :: fn() -> i64 {
+    if !OK { return 1 }
+    return 0
+}
+"#;
+    assert_eq!(run(constants, &[]).unwrap(), Value::Int(0));
 }

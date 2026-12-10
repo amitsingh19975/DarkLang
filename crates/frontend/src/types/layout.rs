@@ -3070,7 +3070,6 @@ pub struct TypeSummary {
     pub bits: u32,
     pub lanes: u32,
     pub flags: TypeFlags,
-    pub id: u64,
 }
 
 /// Thread-safe per-`TypeId` cache of [`TypeSummary`] stored on [`Session`].
@@ -3089,17 +3088,6 @@ impl TypeSummaryCache {
     pub fn insert(&self, ty: TypeId, summary: TypeSummary) {
         self.map.insert(ty, summary);
     }
-}
-
-/// Stable 64-bit FNV-1a structural hash of a canonical type display string.
-fn type_id_hash(s: &Session, ty: TypeId) -> u64 {
-    let name = crate::types::display::name(s, ty);
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in name.as_bytes() {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
 }
 
 /// Computes (or returns the cached) [`TypeSummary`] for concrete type `ty`.
@@ -3149,7 +3137,6 @@ pub fn type_summary(s: &Session, stages: &Stages, ty: TypeId) -> Result<TypeSumm
         bits: prim.bits,
         lanes: prim.lanes,
         flags,
-        id: type_id_hash(s, ty),
     };
     s.type_summaries.insert(ty, summary);
     Ok(summary)
@@ -3161,22 +3148,21 @@ pub mod type_info_field {
     pub const ALIGN: i64 = 1;
     pub const BITS: i64 = 2;
     pub const LANES: i64 = 3;
-    pub const ID: i64 = 4;
-    pub const KIND: i64 = 5;
-    pub const FORMAT: i64 = 6;
-    pub const COPY: i64 = 7;
-    pub const NEEDS_DROP: i64 = 8;
-    pub const ZERO_VALID: i64 = 9;
-    pub const NO_PADDING: i64 = 10;
-    pub const ALL_BITS_VALID: i64 = 11;
-    pub const SIZED: i64 = 12;
-    pub const PINNED: i64 = 13;
-    pub const SIGNED: i64 = 14;
-    pub const SCALABLE: i64 = 15;
-    pub const IS_PACKED: i64 = 16;
-    pub const IS_TRANSPARENT: i64 = 17;
-    pub const COMPTIME_ONLY: i64 = 18;
-    pub const EXPLICIT_DROP: i64 = 19;
+    pub const KIND: i64 = 4;
+    pub const FORMAT: i64 = 5;
+    pub const COPY: i64 = 6;
+    pub const NEEDS_DROP: i64 = 7;
+    pub const ZERO_VALID: i64 = 8;
+    pub const NO_PADDING: i64 = 9;
+    pub const ALL_BITS_VALID: i64 = 10;
+    pub const SIZED: i64 = 11;
+    pub const PINNED: i64 = 12;
+    pub const SIGNED: i64 = 13;
+    pub const SCALABLE: i64 = 14;
+    pub const IS_PACKED: i64 = 15;
+    pub const IS_TRANSPARENT: i64 = 16;
+    pub const COMPTIME_ONLY: i64 = 17;
+    pub const EXPLICIT_DROP: i64 = 18;
 }
 
 /// Maps a `TypeInfo` / `TypeFlags` field identifier to its [`type_info_field`] tag.
@@ -3190,8 +3176,6 @@ pub fn type_info_field_tag(c: &crate::ids::CommonIds, field: IdentifierId) -> Op
         f::BITS
     } else if field == c.lanes {
         f::LANES
-    } else if field == c.id {
-        f::ID
     } else if field == c.kind {
         f::KIND
     } else if field == c.format {
@@ -3258,7 +3242,6 @@ pub fn eval_type_info_field(
             Ok(match tag {
                 f::SIZE => i128::from(summary.size),
                 f::ALIGN => i128::from(summary.align_log2),
-                f::ID => i128::from(summary.id),
                 f::COPY => i128::from(summary.flags.contains(TypeFlags::COPY)),
                 f::NEEDS_DROP => i128::from(summary.flags.contains(TypeFlags::NEEDS_DROP)),
                 f::ZERO_VALID => i128::from(summary.flags.contains(TypeFlags::ZERO_VALID)),

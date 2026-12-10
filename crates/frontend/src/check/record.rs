@@ -836,6 +836,32 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `.{ ... }` takes the type it is given. With a struct as its base (`..a`) there is only one it can be, `a`'s, so it
+    /// is that at once, whatever it is passed to. Another base (a named tuple) fills a struct the literal is given.
+    pub(super) fn implicit_struct(&mut self, n: NodeId) -> Visit {
+        let t = self.tree;
+        let Some(base) = t.nodes(n).find(|&i| t.kind(i) == K::StructBase).map(|i| t.child(i, 0)) else {
+            return Visit::Soft;
+        };
+        match self.value(base) {
+            Ok(Val::Typed(ty)) => {
+                match self.record_of(ty) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => return Visit::Soft,
+                    Err(v) => return v,
+                }
+                let inits: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
+                match self.fields(n, ty, &inits) {
+                    Ok(()) => Visit::Done(ty),
+                    Err(v) => v,
+                }
+            }
+            // the base waits for a type itself: so does this
+            Ok(_) => Visit::Soft,
+            Err(v) => v,
+        }
+    }
+
     /// A struct value's fields (`FieldInit`s: `x = 1`, or `y` for `y = y`): each one the struct has, of its type, and
     /// every field with no default given, unless a base (`..base`, last) gives the rest: a value of the same type.
     pub(super) fn fields(&mut self, n: NodeId, ty: TypeId, inits: &[NodeId]) -> Result<(), Visit> {

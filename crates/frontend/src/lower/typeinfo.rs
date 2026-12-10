@@ -1348,6 +1348,25 @@ impl<'a> FnCx<'a> {
         Ok(Some(raw_ptr))
     }
 
+    /// Where the record of `ty` is, as a constant. A module for the compile-time VM points at the one record kept for the
+    /// type there, so a record's address means the same type in every module; a program holds its own static record.
+    pub(super) fn type_info_const(&mut self, lw: &mut Lowerer, at: NodeId, ty: TypeId) -> Result<CtPtr, String> {
+        use crate::comptime::run::NoRecord;
+        if !lw.reuse {
+            return Ok(CtPtr::Symbol { name: Arc::from(self.intern_type_info(lw, at, ty)?), offset: 0 });
+        }
+        match crate::comptime::run::type_record(self.s, self.stages, self.concrete(ty)) {
+            Ok(record) => Ok(CtPtr::Vm(record)),
+            Err(NoRecord::Wait(k)) => {
+                if !lw.need.contains(&k) {
+                    lw.need.push(k);
+                }
+                Err(format!("waits on {k:?}"))
+            }
+            Err(NoRecord::Failed(why)) => Err(self.not_yet(at, &why)),
+        }
+    }
+
     /// Interns (or looks up) the deduplicated static `.rodata` `TypeInfo` global for `target_ty`.
     ///
     /// Cycle-safe for self-referential types: reserves `@ti$...` in `lw.type_infos` before
@@ -1426,35 +1445,41 @@ impl<'a> FnCx<'a> {
             }
             match detail_opt {
                 Ok(Some(detail_val)) => {
-                    let detail_ty = self.s.entities.nominal_type(detail_ent, &self.s.types);
-                    let detail_ir = match self.ir(lw, at, detail_ty) {
-                        Ok(Some(ir)) => ir,
-                        Ok(None) => {
-                            lw.type_infos.remove(&target_ty);
-                            return Err(self.not_yet(at, "TypeDetail has no IR layout"));
-                        }
-                        Err(e) => {
+                    let dsym = if let Some(shared) = lw.type_details.get(&detail_val) {
+                        shared.clone()
+                    } else {
+                        let detail_ty = self.s.entities.nominal_type(detail_ent, &self.s.types);
+                        let detail_ir = match self.ir(lw, at, detail_ty) {
+                            Ok(Some(ir)) => ir,
+                            Ok(None) => {
+                                lw.type_infos.remove(&target_ty);
+                                return Err(self.not_yet(at, "TypeDetail has no IR layout"));
+                            }
+                            Err(e) => {
+                                lw.type_infos.remove(&target_ty);
+                                return Err(e);
+                            }
+                        };
+                        let detail_layout = layout_for(self.s.rules, self.s.vm.context(), detail_ir.ir())
+                            .ok_or_else(|| self.not_yet(at, "TypeDetail layout"))?;
+                        let mut dbytes = vec![0u8; detail_layout.size as usize];
+                        let mut drelocs = Vec::new();
+                        if let Err(e) = self.serialize_ct_into_bytes(
+                            lw,
+                            at,
+                            &mut dbytes,
+                            &mut drelocs,
+                            0,
+                            detail_ty,
+                            &detail_val,
+                        ) {
                             lw.type_infos.remove(&target_ty);
                             return Err(e);
                         }
+                        let dsym = lw.add_global(dbytes, (detail_layout.align as u32).clamp(1, 16), drelocs);
+                        lw.type_details.insert(detail_val, dsym.clone());
+                        dsym
                     };
-                    let detail_layout = layout_for(self.s.rules, self.s.vm.context(), detail_ir.ir())
-                        .ok_or_else(|| self.not_yet(at, "TypeDetail layout"))?;
-                    let mut dbytes = vec![0u8; detail_layout.size as usize];
-                    let mut drelocs = Vec::new();
-                    if let Err(e) = self.serialize_ct_into_bytes(
-                        lw,
-                        at,
-                        &mut dbytes,
-                        &mut drelocs,
-                        0,
-                        detail_ty,
-                        &detail_val,
-                    ) {
-                        lw.type_infos.remove(&target_ty);
-                        return Err(e);
-                    }
-                    let dsym = lw.add_global(dbytes, (detail_layout.align as u32).clamp(1, 16), drelocs);
                     CtValue::VariantOf {
                         ty: opt_ent,
                         index: some_idx,
@@ -1521,7 +1546,6 @@ pub(crate) fn type_info_ct(
         (c.size, CtValue::Int(i128::from(summary.size))),
         (c.bits, CtValue::Int(i128::from(summary.bits))),
         (c.lanes, CtValue::Int(i128::from(summary.lanes))),
-        (c.id, CtValue::Int(i128::from(summary.id))),
         (c.name, CtValue::Bytes(Arc::from(display.as_bytes()))),
         (c.detail, detail),
         (c.align, align),

@@ -1071,7 +1071,7 @@ impl RunTask {
             self.lower = None;
             let name = program.roots[0].1.clone();
             s.vm_epoch += 1;
-            match crate::comptime::run::load_fn(s, e, program, name) {
+            match crate::comptime::run::load_fn(s, e, std::sync::Arc::new(program.built), name) {
                 Ok(_) => {
                     cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Runnable));
                     return Step::Done;
@@ -1119,7 +1119,7 @@ impl RunTask {
         let name = program.roots[0].1.clone();
         s.comptime_runs += 1;
         s.vm_epoch += 1;
-        match crate::comptime::run::run(s, cx.stages(), e, &program, &name) {
+        match crate::comptime::run::run(s, cx.stages(), e, &program.built, &name) {
             Ok(ran) => {
                 if let Some(k) = key
                     && ran.pure

@@ -123,7 +123,7 @@ impl<'a> Checker<'a> {
                     Err(Visit::Error)
                 }
             }
-            K::ImplicitStruct => Ok(Val::Struct(n)),
+            K::ImplicitStruct if self.side.state(n) == NodeState::Soft => Ok(Val::Struct(n)),
             K::KeyPath if self.side.state(n) == NodeState::Soft => Ok(Val::KeyPath(n)),
             K::Closure | K::MoveClosure | K::Fn if self.side.state(n) == NodeState::Soft => Ok(Val::Closure(n)),
             K::Labeled
@@ -1241,7 +1241,17 @@ impl<'a> Checker<'a> {
                 let name = format!(".{}", self.s.stores.identifiers().get(name));
                 self.problem(n, Problem::NeedsType(name))
             }
-            Val::Struct(_) => self.problem(n, Problem::NeedsType(".{ }".into())),
+            Val::Struct(lit) => {
+                // a base that is no struct, with nothing else to say what the literal is: say that, not that it has no type
+                let tree = self.tree;
+                if let Some(base) = tree.nodes(lit).find(|&i| tree.kind(i) == K::StructBase).map(|i| tree.child(i, 0))
+                    && let Ok(Val::Typed(found)) = self.value(base)
+                {
+                    let found = self.ty_name(found);
+                    return self.problem(base, Problem::Mismatch { expected: "a struct".into(), found });
+                }
+                self.problem(n, Problem::NeedsType(".{ }".into()))
+            }
             Val::KeyPath(kp) => self.problem(n, Problem::NeedsType(self.text(kp))),
             Val::DynCast(c) => self.settle_dyn_cast(n, c),
             Val::Branch(br) => self.settle_branch(n, br),

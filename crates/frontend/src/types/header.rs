@@ -744,7 +744,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             if is_generic_ext {
                 f.generic = true;
             }
-            let folded = f.fold(&env, tree.child(n, 3));
+            let folded = f.fold_constant(&env, tree.child(n, 3));
             let const_ty = f.last_expr_ty;
             f.generic = prev_generic;
             let value = match folded {

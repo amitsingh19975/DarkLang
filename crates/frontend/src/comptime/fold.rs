@@ -758,6 +758,9 @@ impl<'a> Folder<'a> {
         let Some(exp_ty) = expected else {
             return self.fold(env, n);
         };
+        if matches!(self.s.types.get(exp_ty), Type::Mask { lanes: 1, scalable: false }) && self.has_trait_question(env, n)? {
+            return self.fold_question(env, n);
+        }
         let tree = self.tree(env.file);
         match tree.kind(n) {
             K::Char => {
@@ -1727,6 +1730,10 @@ impl<'a> Folder<'a> {
         }
         let tr_file = self.s.entities.get(tr).file;
         let mut def_env = Env::new(tr_file);
+        let self_type = self.s.common.self_type;
+        if let Some((_, subject)) = env.vars.iter().rev().find(|(name, _)| *name == self_type) {
+            def_env.bind(self_type, subject.clone());
+        }
         let mut out = SmallVec::<[CtValue; 4]>::with_capacity(params.len());
         for (i, p) in params.iter().enumerate() {
             let val = if let Some(v) = slots[i].take() {
@@ -1785,31 +1792,7 @@ impl<'a> Folder<'a> {
             false
         };
         if is_predicate {
-            let subj_val = self.fold(env, args[0])?;
-            let CtValue::Type(subject) = subj_val else {
-                return self.generic_stop(std::slice::from_ref(&subj_val)).and_then(|_| {
-                    self.fail(
-                        env,
-                        n,
-                        Problem::BadArguments {
-                            what: "a type as trait subject".to_owned(),
-                        },
-                    )
-                });
-            };
-            let trait_args = self.resolve_trait_call_args(env, n, tr, &params, &args[1..])?;
-            if self.s.types.is_open(subject)
-                || trait_args.iter().any(|v| match v {
-                    CtValue::Type(ty) => self.s.types.is_open(*ty),
-                    CtValue::Param { .. } => true,
-                    _ => false,
-                })
-            {
-                return Err(Stop::Generic);
-            }
-            let from = self.call_site_file.unwrap_or(env.file);
-            let ok = crate::types::traits::satisfies_trait_args(self, from, tr, &trait_args, subject)?;
-            return Ok(CtValue::Bool(ok));
+            return self.trait_predicate(env, n, tr, &params, args);
         }
         let trait_args = self.resolve_trait_call_args(env, n, tr, &params, args)?;
         let ty = self.s.types.intern(Type::Nominal {
@@ -1817,6 +1800,164 @@ impl<'a> Folder<'a> {
             args: trait_args.into_boxed_slice(),
         });
         Ok(CtValue::Type(ty))
+    }
+
+    /// A constant's value, and any value a `bool` is wanted of: it means what the same expression means in a body, so
+    /// `PartialEq(T)` asks about `T`, alone or under `!`, `&&` and `||`. Anywhere else a trait applied is a type.
+    pub fn fold_constant(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        if self.has_trait_question(env, n)? {
+            return self.fold_question(env, n);
+        }
+        self.fold(env, n)
+    }
+
+    /// The operator of `n` when it is one that makes a `bool` of `bool`s, or none for brackets.
+    fn logic_operator(&self, env: &Env, n: NodeId) -> Option<Option<&'static str>> {
+        let tree = self.tree(env.file);
+        match tree.kind(n) {
+            K::Paren => Some(None),
+            K::Prefix | K::Binary => {
+                let text = self.tokens(env.file).get_token_text(tree.token(n)?);
+                ["!", "&&", "||"].into_iter().find(|&op| op == text.as_ref() && (op == "!") == (tree.kind(n) == K::Prefix)).map(Some)
+            }
+            _ => None,
+        }
+    }
+
+    fn has_trait_question(&mut self, env: &Env, n: NodeId) -> Result<bool, Stop> {
+        if self.logic_operator(env, n).is_none() {
+            return self.is_trait_question(env, n);
+        }
+        let operands: SmallVec<[NodeId; 2]> = self.tree(env.file).nodes(n).collect();
+        for operand in operands {
+            if self.has_trait_question(env, operand)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn fold_question(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        let Some(operator) = self.logic_operator(env, n) else {
+            return if self.is_trait_question(env, n)? { self.trait_holds(env, n) } else { self.fold(env, n) };
+        };
+        let first = self.tree(env.file).child(n, 0);
+        let value = self.fold_question(env, first)?;
+        let Some(operator) = operator else { return Ok(value) };
+        let CtValue::Bool(value) = value else { return self.fold(env, n) };
+        Ok(CtValue::Bool(match operator {
+            "!" => !value,
+            "&&" if !value => false,
+            "||" if value => true,
+            _ => {
+                let second = self.tree(env.file).child(n, 1);
+                match self.fold_question(env, second)? {
+                    CtValue::Bool(second) => second,
+                    _ => return self.fold(env, n),
+                }
+            }
+        }))
+    }
+
+    /// Whether `n` is a trait asked about a type: a call of a trait whose first argument is a type and which leaves out
+    /// none of the trait's required arguments (the checker's reading of such a call as a `bool`).
+    fn is_trait_question(&mut self, env: &Env, n: NodeId) -> Result<bool, Stop> {
+        let tree = self.tree(env.file);
+        if tree.kind(n) != K::Call {
+            return Ok(false);
+        }
+        let callee = tree.child(n, 0);
+        let args: SmallVec<[NodeId; 4]> = tree.nodes(n).skip(1).collect();
+        let Some(&first) = args.first() else { return Ok(false) };
+        if !matches!(tree.kind(callee), K::Name | K::Member) || matches!(tree.kind(first), K::NamedArg | K::Wildcard | K::Hole) {
+            return Ok(false);
+        }
+        // looking is not evaluating: a throwaway folder, so that a call that is no question leaves no trace here
+        let mut probe = Folder::new(self.s, self.stages);
+        let tr = match probe.fold(env, callee) {
+            Ok(CtValue::Function(f)) => f,
+            Ok(CtValue::Type(t)) => match self.s.types.get(t) {
+                Type::Nominal { entity, .. } => *entity,
+                _ => return Ok(false),
+            },
+            Err(Stop::Wait(key)) => return Err(Stop::Wait(key)),
+            _ => return Ok(false),
+        };
+        if !crate::types::traits::is_trait(self.s.entities.get(tr).kind) {
+            return Ok(false);
+        }
+        let Header::Trait(th) = self.header(tr)? else { return Ok(false) };
+        let required = th.params.iter().filter(|p| p.default.is_none()).count();
+        if args.len() < 1 + required || args.len() > 1 + th.params.len() {
+            return Ok(false);
+        }
+        match probe.fold(env, first) {
+            Err(Stop::Wait(key)) => Err(Stop::Wait(key)),
+            subject => Ok(matches!(subject, Ok(CtValue::Type(_)))),
+        }
+    }
+
+    /// `Tr(Subject, args...)` as the question it asks. Where a trait has a parameter with a default, `Tr(X)` is also
+    /// the trait with that argument (a type): only whoever wants a `bool` can tell, and asks this.
+    pub fn trait_holds(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        let tree = self.tree(env.file);
+        let callee = tree.child(n, 0);
+        let args: SmallVec<[NodeId; 4]> = tree.nodes(n).skip(1).collect();
+        let tr = match self.fold(env, callee)? {
+            CtValue::Function(f) => f,
+            CtValue::Type(t) => match self.s.types.get(t) {
+                Type::Nominal { entity, .. } => *entity,
+                _ => return self.fail(env, callee, Problem::NotATrait("this".to_owned())),
+            },
+            _ => return self.fail(env, callee, Problem::NotATrait("this".to_owned())),
+        };
+        let params = match self.header(tr)? {
+            Header::Trait(th) => th.params.clone(),
+            _ => return self.fail(env, callee, Problem::NotATrait("this".to_owned())),
+        };
+        if args.is_empty() {
+            return self.fail(env, n, Problem::BadArguments { what: "a type as trait subject".to_owned() });
+        }
+        self.trait_predicate(env, n, tr, &params, &args)
+    }
+
+    /// Whether the subject `args[0]` satisfies `tr` applied to the arguments after it.
+    fn trait_predicate(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        tr: EntityId,
+        params: &[crate::types::header::Generic],
+        args: &[NodeId],
+    ) -> Result<CtValue, Stop> {
+        let subj_val = self.fold(env, args[0])?;
+        let CtValue::Type(subject) = subj_val else {
+            return self.generic_stop(std::slice::from_ref(&subj_val)).and_then(|_| {
+                self.fail(
+                    env,
+                    n,
+                    Problem::BadArguments {
+                        what: "a type as trait subject".to_owned(),
+                    },
+                )
+            });
+        };
+        // a parameter's default may name `Self`, which here is the subject
+        let mut with_self = env.clone();
+        with_self.bind(self.s.common.self_type, CtValue::Type(subject));
+        let trait_args = self.resolve_trait_call_args(&with_self, n, tr, params, &args[1..])?;
+        if self.s.types.is_open(subject)
+            || trait_args.iter().any(|v| match v {
+                CtValue::Type(ty) => self.s.types.is_open(*ty),
+                CtValue::Param { .. } => true,
+                _ => false,
+            })
+        {
+            return Err(Stop::Generic);
+        }
+        let from = self.call_site_file.unwrap_or(env.file);
+        let ok = crate::types::traits::satisfies_trait_args(self, from, tr, &trait_args, subject)?;
+        Ok(CtValue::Bool(ok))
     }
 
     fn call_callee(
@@ -3423,7 +3564,7 @@ impl<'a> Folder<'a> {
         }
     }
 
-    /// Folds `T.Info.{size, align, bits, lanes, id, kind, format, name}` and `T.Info.flags.*`
+    /// Folds `T.Info.{size, align, bits, lanes, kind, format, name}` and `T.Info.flags.*`
     /// directly from `type_prim_info` / the cached `TypeSummary` in O(1) with zero blob construction.
     fn try_type_info_field(
         &mut self,
@@ -3438,7 +3579,6 @@ impl<'a> Folder<'a> {
             || fname == c.align
             || fname == c.bits
             || fname == c.lanes
-            || fname == c.id
             || fname == c.kind
             || fname == c.format
             || fname == c.name
@@ -3478,12 +3618,26 @@ impl<'a> Folder<'a> {
             }
             tree.child(base_node, 0)
         };
-        if tree.kind(info_node) != K::Member
-            || tok_ident(tree.child(info_node, 1)) != Some(c.info)
-        {
-            return Ok(None);
-        }
-        let ty_node = tree.child(info_node, 0);
+        let ty_node = match tree.kind(info_node) {
+            K::Member if tok_ident(tree.child(info_node, 1)) == Some(c.info) => tree.child(info_node, 0),
+            // `typeInfo(T)` is `T.Info` written as a call
+            K::Call => {
+                let callee = tree.child(info_node, 0);
+                let mut args = tree.nodes(info_node).skip(1);
+                let (Some(lookup), Some(arg), None) = (self.s.well_known.type_info, args.next(), args.next()) else {
+                    return Ok(None);
+                };
+                // (the name first: folding any other callee here would report its problems twice)
+                if tree.kind(callee) != K::Name || tok_ident(callee) != self.s.entities.get(lookup).name {
+                    return Ok(None);
+                }
+                if !matches!(self.fold(env, callee)?, CtValue::Function(f) if f == lookup) {
+                    return Ok(None);
+                }
+                arg
+            }
+            _ => return Ok(None),
+        };
         let CtValue::Type(target_ty) = self.fold(env, ty_node)? else {
             return Ok(None);
         };
@@ -3640,15 +3794,6 @@ impl<'a> Folder<'a> {
                 c.log2,
                 CtValue::Int(i128::from(summary.align_log2)),
             )]))));
-        }
-        if fname == c.id {
-            self.last_expr_ty = Some(self.s.types.intern(Type::Int {
-                bits: 64,
-                lanes: 1,
-                signed: false,
-                scalable: false,
-            }));
-            return Ok(Some(CtValue::Int(i128::from(summary.id))));
         }
         self.last_expr_ty = Some(self.s.types.intern(Type::Mask {
             lanes: 1,

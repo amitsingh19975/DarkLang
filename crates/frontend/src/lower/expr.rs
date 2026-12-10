@@ -449,6 +449,11 @@ impl<'a> FnCx<'a> {
                 let v = self.fold_value_or_wait_in(lw, *file, *node)?;
                 self.constant(lw, b, at, ty, &v)
             }
+            Kind::TraitHolds { file, node } => {
+                let ty = self.concrete(ty);
+                let v = self.trait_holds_or_wait(lw, *file, *node)?;
+                self.constant(lw, b, at, ty, &v)
+            }
             Kind::TypeCmp { lhs, rhs, eq } => {
                 if !lw.reuse {
                     let resolve_ty = |fx: &mut Self, lw: &mut Lowerer, cid: CoreId| -> Result<Option<TypeId>, String> {
@@ -1799,20 +1804,11 @@ impl<'a> FnCx<'a> {
                     Some(tn) => self.fold_type(*tn)?,
                     None => self.concrete(*target_ty),
                 };
-                let sym = self.intern_type_info(lw, at, resolved)?;
+                let record = self.type_info_const(lw, at, resolved)?;
                 let Some(ir) = self.ir(lw, at, ty)? else {
                     return Ok(None);
                 };
-                let ptr_ty = b.ptr();
-                let ptr = b
-                    .op("llvm.mlir.addressof")
-                    .attr("global_name", Attr::sym(sym))
-                    .result(ptr_ty)
-                    .build()
-                    .iter()
-                    .next()
-                    .copied()
-                    .ok_or_else(|| self.not_yet(at, "TypeInfo addressof"))?;
+                let ptr = self.const_ptr(lw, b, at, &record)?;
                 Ok(b.op("llvm.load").operand(ptr).result(ir).build().iter().next().copied())
             }
             Kind::Return(v) => {
@@ -3118,16 +3114,8 @@ impl<'a> FnCx<'a> {
                     Some(tn) => self.fold_type(*tn)?,
                     None => self.concrete(*target_ty),
                 };
-                let sym = self.intern_type_info(lw, at, resolved)?;
-                let ptr_ty = b.ptr();
-                b.op("llvm.mlir.addressof")
-                    .attr("global_name", Attr::sym(sym))
-                    .result(ptr_ty)
-                    .build()
-                    .iter()
-                    .next()
-                    .copied()
-                    .ok_or_else(|| self.not_yet(at, "TypeInfo addressof"))
+                let record = self.type_info_const(lw, at, resolved)?;
+                self.const_ptr(lw, b, at, &record)
             }
             Kind::Local(l) => match self.slots[l.0 as usize] {
                 Slot::Ptr(ptr, _) => Ok(ptr),
@@ -3418,7 +3406,7 @@ impl<'a> FnCx<'a> {
                 Kind::Compare { a, b, .. } => {
                     scan(core, *a, target, depth + 1) || scan(core, *b, target, depth + 1)
                 }
-                Kind::Int(_) | Kind::BigInt(_) | Kind::Real(_) | Kind::Bool(_) | Kind::Bytes(_) | Kind::Const(_) | Kind::Fold { .. } | Kind::Unit => false,
+                Kind::Int(_) | Kind::BigInt(_) | Kind::Real(_) | Kind::Bool(_) | Kind::Bytes(_) | Kind::Const(_) | Kind::Fold { .. } | Kind::TraitHolds { .. } | Kind::Unit => false,
                 Kind::TypeCmp { lhs, rhs, .. } => {
                     scan(core, *lhs, target, depth + 1) || scan(core, *rhs, target, depth + 1)
                 }
