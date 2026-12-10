@@ -1159,6 +1159,8 @@ fn run_frontend(args: &Args) {
                     PanicArg::Short => PanicFormat::Short,
                 };
                 let level = if args.release { args.opt.max(3) } else { args.opt };
+                // the runner reads the program from text, which names the front end's sources by number
+                lowered.built.ctx.extension::<dark_lang_dil::parser::ir::source::SourceRegistry>().hand_down();
                 let result = run_source_with(
                     lowered.built.text(),
                     Job {

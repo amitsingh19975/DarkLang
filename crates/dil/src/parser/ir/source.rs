@@ -144,12 +144,31 @@ impl<K: TokenKind + Send + Sync> TokenSource for TokenizedBuffer<K> {
 }
 
 /// The front-end sources of a context: a `Loc::Source` names one by its index.
-#[derive(Default)]
 pub struct SourceRegistry {
     sources: AppendVec<Arc<dyn TokenSource>>,
 }
 
+/// The sources a new context starts with (see [`SourceRegistry::hand_down`]).
+static HANDED_DOWN: OnceLock<Vec<Arc<dyn TokenSource>>> = OnceLock::new();
+
+impl Default for SourceRegistry {
+    fn default() -> Self {
+        let sources = AppendVec::default();
+        for source in HANDED_DOWN.get().into_iter().flatten() {
+            sources.push(source.clone());
+        }
+        Self { sources }
+    }
+}
+
 impl SourceRegistry {
+    /// Every context made from now on starts with these sources, under the same numbers. IR written as text names a source
+    /// only by number (`source(3, ..)`), so a program that hands its text to something that reads it into its own context
+    /// (the VM, the JIT, a debugger) calls this first, or their reports can't show the code. For the process, once.
+    pub fn hand_down(&self) {
+        HANDED_DOWN.get_or_init(|| (0..).map_while(|i| self.get(i)).collect());
+    }
+
     pub fn add(&self, source: Arc<dyn TokenSource>) -> u32 {
         self.sources.push(source) as u32
     }

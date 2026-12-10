@@ -189,7 +189,9 @@ fn an_enums_variants() {
     // `enum: u8` names the tag's type; `@repr(...)` carries layout words
     assert!(e.repr.is_empty());
     assert_eq!(e.tag, Some(alias(&fe, f, "u8")));
-    assert_eq!(e.variants[0].value, Some(1));
+    // a written value, and the next one counting up from it
+    assert_eq!((e.variants[0].tag, e.variants[0].explicit), (1, true));
+    assert_eq!((e.variants[1].tag, e.variants[1].explicit), (2, false));
     let Header::Enum(gt) = header(&fe, f, "GenTag") else { panic!() };
     assert_eq!(gt.params.len(), 1);
     assert_eq!(gt.repr.len(), 1);
