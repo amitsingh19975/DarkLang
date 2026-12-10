@@ -1480,6 +1480,11 @@ transmute :: fn(val: move $T, $U: type) -> U {
 @inline(.always)
 drop :: fn(val: move $T) {}
 
+/// The function that drops a `T` through a pointer to it, for a container that holds values by address; `.none` when
+/// a `T` has nothing to drop.
+@compiler(mem.dropFn)
+dropFn :: fn($T: type) -> Option(fn.thin(_: Ptr(u8)) -> ())
+
 /// Consumes [`val`] without running its `@drop` destructor (e.g. when transferring raw ownership).
 ///
 /// # Examples

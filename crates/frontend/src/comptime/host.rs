@@ -12,7 +12,6 @@
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
-use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_dil::vm::{Value, Vm};
 
@@ -125,8 +124,8 @@ fn with_cx<R>(f: impl FnOnce(&Session, &Stages) -> Result<R, String>) -> Result<
 #[inline]
 fn arg_type(args: &[Value], idx: usize) -> Result<TypeId, String> {
     match args.get(idx) {
-        Some(Value::Int(raw)) => Ok(TypeId::new(*raw as i32)),
-        _ => Err(format!("expected `type` handle at arg {idx}")),
+        Some(Value::Int(raw)) => with_cx(|s, _| s.vm.type_at(*raw as usize)),
+        _ => Err(format!("expected a `type` at arg {idx}")),
     }
 }
 
@@ -147,8 +146,8 @@ fn arg_bool(args: &[Value], idx: usize) -> Result<bool, String> {
 }
 
 #[inline]
-fn type_val(ty: TypeId) -> Value {
-    Value::Int(i64::from(ty.value()))
+fn type_val(s: &Session, ty: TypeId) -> Value {
+    Value::Int(s.vm.type_value(ty) as i64)
 }
 
 fn enum_variant_word(s: &Session, enum_entity: crate::ids::EntityId, tag: i128) -> Option<&str> {
@@ -183,8 +182,8 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         with_cx(|s, _| {
             let ty = arg_type(args, 0)?;
             match s.types.get(ty) {
-                Type::Int { .. } | Type::Index { .. } => Ok(type_val(ty)),
-                Type::Within { base, .. } => Ok(type_val(*base)),
+                Type::Int { .. } | Type::Index { .. } => Ok(type_val(s, ty)),
+                Type::Within { base, .. } => Ok(type_val(s, *base)),
                 _ => Err("integer.base expects an integer type".to_owned()),
             }
         })
@@ -249,7 +248,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
                 return Err("integer.make requires at least 1 bit and 1 lane".to_owned());
             };
             let ty = s.types.intern(Type::Int { bits, lanes, signed, scalable });
-            Ok(type_val(ty))
+            Ok(type_val(s, ty))
         })
     });
 
@@ -259,7 +258,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
             let lo = i128::from(arg_int(args, 1)?);
             let hi = i128::from(arg_int(args, 2)?);
             let ty = crate::types::ty::make_within(s, base, lo, hi, false).map_err(|e| e.to_string())?;
-            Ok(type_val(ty))
+            Ok(type_val(s, ty))
         })
     });
 
@@ -302,7 +301,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
                 return Err("float.make requires at least 1 lane".to_owned());
             };
             let ty = s.types.intern(Type::Float { format, lanes, scalable });
-            Ok(type_val(ty))
+            Ok(type_val(s, ty))
         })
     });
 
@@ -321,7 +320,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
                 return Err("mask.make requires at least 1 lane".to_owned());
             };
             let ty = s.types.intern(Type::Mask { lanes, scalable });
-            Ok(type_val(ty))
+            Ok(type_val(s, ty))
         })
     });
 
@@ -339,7 +338,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
                 sign_raw != 0
             };
             let ty = s.types.intern(Type::Index { signed });
-            Ok(type_val(ty))
+            Ok(type_val(s, ty))
         })
     });
 
@@ -354,7 +353,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
                 return Err("scalable SIMD vectors cannot be stored in an array".to_owned());
             }
             let ty = s.types.intern(Type::Array { elem, len: CtValue::Int(i128::from(len)) });
-            Ok(type_val(ty))
+            Ok(type_val(s, ty))
         })
     });
 
@@ -362,7 +361,7 @@ pub(crate) fn register_host_fns(vm: &Vm) {
         with_cx(|s, _| {
             let pointee = arg_type(args, 0)?;
             let ty = s.types.intern(Type::Ptr { pointee });
-            Ok(type_val(ty))
+            Ok(type_val(s, ty))
         })
     });
 
@@ -373,12 +372,12 @@ pub(crate) fn register_host_fns(vm: &Vm) {
                 return Err("scalable SIMD vectors cannot be stored in a Slice".to_owned());
             }
             let ty = s.types.intern(Type::MemRef { elem });
-            Ok(type_val(ty))
+            Ok(type_val(s, ty))
         })
     });
 
     let _ = vm.add_host_function("__ct_never_make", |_args| {
-        with_cx(|s, _| Ok(type_val(s.types.never())))
+        with_cx(|s, _| Ok(type_val(s, s.types.never())))
     });
 
     let _ = vm.add_host_function("__ct_type_size_of", |args| {
@@ -610,7 +609,7 @@ pub(crate) fn ensure_token_quote_host_registered(
                                 let Value::Int(raw) = *v else {
                                     return Err("expected type id in #tokens #insert".into());
                                 };
-                                let ty = TypeId::new(raw as i32);
+                                let ty = s.vm.type_at(raw as usize)?;
                                 let name = crate::types::display::name(s, ty);
                                 let ts = super::token_stream::lex_token_stream(&name);
                                 if ts.len() == 1
@@ -710,9 +709,9 @@ pub(crate) fn is_vm_compiler_binding(s: &Session, f: EntityId) -> bool {
     let ts = &wk.token_stream;
     let sk = &wk.schema;
     let some = Some(f);
-    some == wk.type_info_at
+    some == wk.type_info
+        || some == wk.type_of_record
         || some == wk.satisfies
-        || some == wk.type_from_id
         || some == d.new
         || some == d.at
         || some == d.code
@@ -811,13 +810,23 @@ pub(crate) fn ensure_compiler_binding_registered(
     if vm.has_function(sym) {
         return;
     }
-    if Some(f) == s.well_known.type_info_at {
+    if Some(f) == s.well_known.type_of_record {
+        // a record's address is its type's value already: only that it is one is checked
+        let _ = vm.add_host_function(sym, |vm_args| {
+            let Some(&Value::Int(record)) = vm_args.first() else {
+                return Err("asType expects a type's record".into());
+            };
+            with_cx(|s, _| s.vm.type_at(record as usize).map(|_| Value::Int(record)))
+        });
+        return;
+    }
+    if Some(f) == s.well_known.type_info {
         let _ = vm.add_host_function(sym, move |vm_args| {
             let Some(Value::Int(id)) = vm_args.first() else {
-                return Err("typeInfoAt expects a type".into());
+                return Err("typeInfo expects a type".into());
             };
-            let id = *id;
-            with_cx(|s, stages| type_info_address(s, stages, TypeId::new(id as i32)))
+            let record = *id as usize;
+            with_cx(|s, stages| type_info_address(s, stages, s.vm.type_at(record)?))
         });
         return;
     }
@@ -859,38 +868,18 @@ pub(crate) fn ensure_compiler_binding_registered(
     });
 }
 
-/// The address in the VM of `ty`'s type record. Written directly when it holds only data; a type with drop code takes
-/// `infoPtr(ty)` made an instance, loaded and called. A wait is left for the `#run` that asked, which tries again.
+/// `ty`'s record, written: the address that is also `ty`'s value. A wait is left for the `#run` that asked, which
+/// tries again.
 fn type_info_address(s: &Session, stages: &Stages, ty: TypeId) -> Result<Value, String> {
     use super::run::NoRecord;
     match super::run::type_record(s, stages, ty) {
-        Ok(at) => return Ok(Value::Int(at as i64)),
+        Ok(at) => Ok(Value::Int(at as i64)),
         Err(NoRecord::Wait(key)) => {
             WAIT_KEY.with(|w| w.set(Some(key)));
-            return Err("waiting for a type's record".into());
+            Err("waiting for a type's record".into())
         }
-        Err(NoRecord::Failed(why)) => return Err(why),
-        Err(NoRecord::NeedsLowering) => {}
+        Err(NoRecord::Failed(why)) => Err(why),
     }
-    let f = s.well_known.type_info_ptr.ok_or("missing `core.reflection.infoPtr`")?;
-    let of = crate::units::entity::InstanceOf {
-        f,
-        binders: Box::new([Some(ty)]),
-        const_binders: Box::new([]),
-        ext: Box::new([]),
-        run: None,
-    };
-    let target = s.entities.get_or_create_instance(stages, of, *s.entities.get(f));
-    match stages.check_stage(crate::units::UnitId::Entity(target), crate::units::EntityStage::Runnable) {
-        Ok(()) => {}
-        Err(Some(key)) => {
-            WAIT_KEY.with(|w| w.set(Some(key)));
-            return Err("waiting for a type's record".into());
-        }
-        Err(None) => return Err(format!("no type record for {}", crate::types::display::name(s, ty))),
-    }
-    let name = s.vm.loaded().fn_entries.get(&target).map(|e| e.name.clone()).ok_or("`infoPtr` isn't loaded")?;
-    s.vm.vm().call(&name, &[]).map_err(|e| e.to_string())
 }
 
 /// Registers a direct zero-clone VM closure for hot `TokenStream`, `Token`, `Code`, and `Loc` bindings
@@ -1419,13 +1408,6 @@ fn dispatch_compiler_binding(
             }
             Err(_) => Ok(CtValue::Bool(false)),
         };
-    }
-    if some == s.well_known.type_from_id {
-        let [CtValue::Int(id)] = args else {
-            return Err("typeFromId expects a record's id".into());
-        };
-        let ty = s.type_ids.get(&(*id as u64)).map(|t| *t).ok_or("typeFromId: no type record has this id")?;
-        return Ok(CtValue::Type(ty));
     }
     if some == d.new {
         let [lv, mv] = args else {

@@ -40,7 +40,9 @@ impl<'a> FnCx<'a> {
             (Type::Mask { lanes: 1, scalable: false }, CtValue::Bool(x)) => Ok(Some(b.const_bool(*x))),
             (Type::Type, CtValue::Type(t)) => {
                 let t = self.concrete(*t);
-                Ok(Some(b.const_int(ir, i64::from(t.value()))))
+                // in the compile-time VM a type is the address of its record; a program only tells types apart
+                let value = if lw.reuse { self.s.vm.type_value(t) as i64 } else { i64::from(t.value()) };
+                Ok(Some(b.const_int(ir, value)))
             }
             (Type::Mask { lanes, scalable: false }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
                 let elem_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });

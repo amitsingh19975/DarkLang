@@ -122,8 +122,6 @@ TypeInfo :: struct {
     id:     u64,
     /// Human-readable display name of this type.
     name:   str,
-    /// Optional thin type-erased destructor pointer (`fn.thin(Ptr(u8)) -> ()`), `.none` when `!flags.needsDrop`.
-    drop:   Option(fn.thin(_: Ptr(u8)) -> ()),
     /// Cold structural metadata (fields, variants, params, element/pointee types, `within` range).
     detail: Option(Ptr(TypeDetail)),
     /// Power-of-two alignment requirement (`1`-byte [`Align`]).
@@ -326,35 +324,33 @@ VTableHeader :: struct {
     info:  Ptr(TypeInfo),
 }
 
-/// Returns an immutable reference to the [`TypeInfo`] descriptor for compile-time type `T`.
+/// The [`TypeInfo`] record of `T`, which is what `T.Info` means. A `T` known while compiling gives its static record; one
+/// that is only a value while a `#run` executes (`for t in types { t.Info }`) is looked up then.
 @compiler(Type.info)
-typeInfo :: fn($T: type) -> in TypeInfo
+typeInfo :: fn(T: type) -> in TypeInfo
 
+/// In code running while compiling, a `type` is the address of its record, so a record found in another record (a
+/// member's `type`, a variant's payload) is a type again at no cost.
 extend TypeInfo {
+    /// The type this record describes. `self` must be the record where it lies (`T.Info`, `m.type.*`): a copy of one
+    /// is at an address that is no type.
+    asType :: fn(self) -> type = typeOfRecord(Ptr.of(self))
+
     /// Whether the type this record describes satisfies trait `Tr`, asked by code that runs while compiling (a `#run`,
     /// or a compile-time call that loops, such as a `where` condition).
-    satisfies :: fn(self, Tr: type) -> bool = typeSatisfies(TypeInfo.typeFromId(self.id), Tr)
-
-    /// The type whose record has this `id`: how code walking a record gets a member's type back.
-    @compiler(Type.fromId)
-    typeFromId :: fn(id: u64) -> type
+    satisfies :: fn(self, Tr: type) -> bool = typeSatisfies(self.asType(), Tr)
 }
+
+/// The compiler's answer behind [`TypeInfo.asType`].
+@private(file)
+@compiler(Type.ofRecord)
+typeOfRecord :: fn(record: Ptr(TypeInfo)) -> type
 
 /// The compiler's answer behind [`TypeInfo.satisfies`].
 @private(file)
 @compiler(Type.satisfies)
 typeSatisfies :: fn(T: type, Tr: type) -> bool
 
-/// The address of `T`'s static [`TypeInfo`] record (what [`typeInfoAt`] instantiates).
-@compiler(Type.infoPtr)
-infoPtr :: fn($T: type) -> Ptr(TypeInfo) {
-    return Ptr.of(T.Info)
-}
-
-/// The record of a type that is only a value while a `#run` executes (`for t in types { t.Info }`): the compiler makes
-/// `T`'s record on first use. `t.Info` calls this.
-@compiler(Type.infoAt)
-typeInfoAt :: fn(T: type) -> Ptr(TypeInfo)
 
 extend Member {
     /// Returns this field's interned compile-time [`Ident`] for `#insert(...)` splicing.

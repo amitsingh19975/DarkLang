@@ -7,7 +7,7 @@
 //!   created via [`AnyView.of`] / [`Any.view`] or implicitly coerced from [`Any`] via [`View`].
 
 use std.core.base
-use std.core.mem.{ sizeOf, alignOf, isZst, forget }
+use std.core.mem.{ sizeOf, alignOf, isZst, forget, dropFn }
 use std.core.marker.{ Copy, Move }
 use std.core.reflection
 use std.core.dyn.{ Dyn }
@@ -261,7 +261,7 @@ extend Any {
     @inline
     newIn :: fn(ctx: Context, x: move $T, at: Loc = #loc) -> Any
     where !T.Info.flags.comptimeOnly && !T.Info.flags.explicitDrop && Move(T) {
-        return Any.newWithDrop(move x, T.Info.drop, ctx, at)
+        return Any.newWithDrop(move x, dropFn(T), ctx, at)
     }
 
     /// Moves [`x`] into an owned [`Any`] with custom destructor [`drop`] using [`ctx`] when heap-allocated.

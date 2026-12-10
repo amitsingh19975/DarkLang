@@ -6302,7 +6302,7 @@ Node :: struct {
     next: Option(Ptr(Node)),
 }
 
-// Type with `@drop` destructor to test `TypeInfo.drop` + `Any.box` destruction!
+// Type with `@drop` destructor to test `mem.dropFn` + `Any.box` destruction!
 DropTracker :: struct {
     counter: Ptr(i64),
     delta: i64,
@@ -6468,7 +6468,7 @@ main :: fn() -> i64 {
         .none => return 37,
     }
 
-    // 5. `Any.box` + dynamic `@drop` destructor via `TypeInfo.drop`!
+    // 5. `Any.box` + dynamic `@drop` destructor via `mem.dropFn`!
     dropped: i64 = 0
     ctx := Context.default()
     boxed := Any.box(ctx, DropTracker.{ counter = Ptr.of(dropped), delta = 55 })
@@ -7524,7 +7524,7 @@ testRecursiveGlue :: fn(log: Ptr(Log)) {
     {
         arr: FixedArray(Tracker, 2) = [Tracker.new(107, log), Tracker.new(108, log)]
     }
-    // 6. Box(PairWrap) automatic cleanup via recursive `T.Info.drop` (no manual `.drop()`!)
+    // 6. Box(PairWrap) automatic cleanup via recursive `mem.dropFn(T)` (no manual `.drop()`!)
     {
         bp := Box(PairWrap).new(PairWrap.{ first = Tracker.new(109, log), second = Tracker.new(110, log) })
         assert(bp.first.id == 109 && bp.second.id == 110)
@@ -7871,4 +7871,86 @@ main :: fn() -> i64 {
 }
 "#;
     assert_eq!(run_with_std(src, &[]), Ok(Value::Int(42)));
+}
+
+#[test]
+fn types_of_one_name_in_two_modules_are_two_types_to_compile_time_code() {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("std");
+    fe.set_workspace(Workspace::core(core));
+    fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))
+        .expect("the core library");
+    let app = fe.add_package("app");
+    // `other`'s `Pt` holds a function, so what holds it doesn't compare; this file's `Pt` is a number
+    fe.add_file(app, "other.dk", "use std.core.base\nPt :: struct { f: fn(_: i64) -> i64 }\nHolder :: struct { p: Pt }\n".to_owned());
+    let src = "use std.core.base\nuse .other.{ Holder }\nPt :: struct { x: i64 }\nGood :: struct { p: Pt }\n\
+        compares :: fn(a: Good, b: Holder) -> bool {\n    x := a == a\n    y := b == b\n    return x\n}\n\
+        main :: fn() -> i64 {\n    a := Good.{ p = Pt.{ x = 1 } }\n    if !(a == a) { return 1 }\n    return 0\n}\n";
+    let file = fe.add_file(app, "main.dk", src.to_owned());
+    fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]);
+    let compares = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == file && entity.name.is_some_and(|n| fe.session.stores.identifiers().get(n) == "compares")
+        })
+        .expect("compares");
+    let _ = lower(&mut fe, &[compares]);
+    let report = consumer.take();
+    assert!(report.contains("no `==` takes Holder and Holder"), "{report}");
+    assert!(!report.contains("takes Good"), "{report}");
+}
+
+#[test]
+fn one_type_info_serves_a_static_type_and_a_type_that_is_a_value() {
+    // `sizeBoth` takes its type as a value, so both forms look the record up while it runs; `main` names the type
+    let src = "use std.core.reflection.{ TypeInfo, typeInfo }\n\
+        sizeBoth :: fn(t: type) -> usize = t.Info.size + typeInfo(t).size\n\
+        A :: sizeBoth(i32)\n\
+        main :: fn() -> i64 {\n    if A != 8 { return 1 }\n    if typeInfo(u8).size != 1 { return 2 }\n    return 0\n}\n";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn a_type_record_where_it_lies_is_a_type_again() {
+    // `sizes` goes from a type to its record and back; `parts` does the same through each member's record pointer
+    let src = r#"
+Pt :: struct { x: i64, y: u8 }
+
+sizes :: fn(t: type) -> usize {
+    same := t.Info.asType()
+    n: usize = same.Info.size
+    return n
+}
+
+parts :: fn(t: type) -> usize {
+    n: usize = 0
+    match t.Info.detail {
+        .some(d) => {
+            match unsafe { d.* } {
+                .record(r) => {
+                    for m in r.members {
+                        part := unsafe { m.type.asType() }
+                        n += part.Info.size
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    return n
+}
+
+A :: sizes(i64)
+B :: parts(Pt)
+
+main :: fn() -> i64 {
+    if A != 8 { return 1 }
+    if B != 9 { return 2 }
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
 }

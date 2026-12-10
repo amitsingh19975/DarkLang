@@ -22,6 +22,7 @@ use dark_lang_common::value_store::{IdentifierId, SharedValueStores};
 use dark_lang_dil::builder::Built;
 use dark_lang_dil::parser::ir::context::Context;
 use dark_lang_dil::parser::ir::ids::TypeId as IrType;
+use dark_lang_common::runtime::Symbol;
 use dark_lang_dil::vm::Vm;
 
 use crate::comptime::value::CtValue;
@@ -131,6 +132,9 @@ pub struct HostLayoutCache {
     pub enum_layouts: ConcurrentMap<crate::ids::TypeId, Arc<crate::types::layout::EnumLayout>>,
 }
 
+/// Bytes kept for each type's record. Fixed, so a type has its value before the layout of `TypeInfo` is known.
+pub const TYPE_RECORD_SIZE: usize = 256;
+
 /// A handle to the session's compile-time VM and IR context. Cloning shares them.
 #[derive(Clone)]
 pub struct CompileVm {
@@ -141,7 +145,12 @@ pub struct CompileVm {
     handles: Arc<CtHandles>,
     empty_built: Arc<OnceLock<Arc<Built>>>,
     host_layouts: Arc<HostLayoutCache>,
-    type_records: Arc<ConcurrentMap<crate::ids::TypeId, usize>>,
+    /// A compile-time `type` value is the address of the type's record: where each type's is.
+    type_slots: Arc<ConcurrentMap<crate::ids::TypeId, usize>>,
+    /// Every address that is a type's record, back to the type: its slot, and the copies loaded modules hold.
+    record_types: Arc<ConcurrentMap<usize, crate::ids::TypeId>>,
+    /// The types whose slot has been written.
+    written_records: Arc<ConcurrentSet<crate::ids::TypeId>>,
 }
 
 /// A lowered and VM-loaded function or concrete generic instance ready for direct compile-time invocation.
@@ -188,7 +197,9 @@ impl CompileVm {
             handles: Arc::default(),
             empty_built: Arc::default(),
             host_layouts: Arc::default(),
-            type_records: Arc::default(),
+            type_slots: Arc::default(),
+            record_types: Arc::default(),
+            written_records: Arc::default(),
         }
     }
 
@@ -197,9 +208,46 @@ impl CompileVm {
         &self.handles
     }
 
-    /// Where each type's record was written in VM memory (`comptime::run::type_record`).
-    pub fn type_records(&self) -> &ConcurrentMap<crate::ids::TypeId, usize> {
-        &self.type_records
+    /// What `ty` is as a value in compile-time code: the address of its record. The memory is kept the first time the
+    /// type is asked for and written when something reads it (`comptime::run::type_record`).
+    pub fn type_value(&self, ty: crate::ids::TypeId) -> usize {
+        if let Some(at) = self.type_slots.get(&ty) {
+            return *at;
+        }
+        let at = *self.type_slots.entry(ty).or_insert_with(|| {
+            let block = self.vm().heap().aligned_alloc(16, TYPE_RECORD_SIZE);
+            assert!(!block.is_null(), "out of memory for a type record");
+            // SAFETY: a fresh writable block of that size
+            unsafe { std::ptr::write_bytes(block as *mut u8, 0, TYPE_RECORD_SIZE) };
+            block as usize
+        });
+        self.record_types.insert(at, ty);
+        at
+    }
+
+    /// The type whose record is at `address`.
+    pub fn type_at(&self, address: usize) -> Result<crate::ids::TypeId, String> {
+        self.record_types
+            .get(&address)
+            .map(|ty| *ty)
+            .ok_or_else(|| "this pointer is not a type's record".to_owned())
+    }
+
+    /// Notes the static records a loaded module holds (`symbol` for each type), so a pointer to one gives its type.
+    pub fn note_records(&self, records: &[(crate::ids::TypeId, String)]) {
+        let runtime = self.vm().runtime();
+        for (ty, symbol) in records {
+            if let Some(Symbol::Data(id)) = runtime.lookup(symbol)
+                && let Some(at) = runtime.data_address(id)
+            {
+                self.record_types.insert(at, *ty);
+            }
+        }
+    }
+
+    /// The types whose records have been written into their slots.
+    pub fn written_records(&self) -> &ConcurrentSet<crate::ids::TypeId> {
+        &self.written_records
     }
 
     /// Session-wide layout cache for comptime VM host marshaling.

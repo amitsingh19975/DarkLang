@@ -1628,6 +1628,9 @@ impl<'a> Desugarer<'a> {
         if Some(f) == self.s.well_known.type_info
             && let Some(&arg) = args.first()
         {
+            if self.is_type_value(arg) {
+                return self.type_info_lookup(n, arg);
+            }
             let ty = self.ty(n)?;
             return Ok(self.node(
                 Kind::TypeInfo { ty_node: Some(arg), target_ty: crate::ids::TypeId::INVALID },
@@ -1696,6 +1699,13 @@ impl<'a> Desugarer<'a> {
                 return Ok(any_struct);
             }
         }
+        if Some(f) == self.s.well_known.drop_fn
+            && let Some(&arg) = args.last()
+        {
+            let ty = self.ty(n)?;
+            let ty_node = self.unwrap_parens(arg);
+            return Ok(self.node(Kind::DropFn { ty_node }, ty, n));
+        }
         if Some(f) == self.s.well_known.any_drop_thunk
             && let Some(&arg) = args.last()
         {
@@ -1712,7 +1722,9 @@ impl<'a> Desugarer<'a> {
             if Some(f) == self.s.well_known.ptr_of
                 && ((t.kind(inner) == K::Member && self.ident(t.child(inner, 1)) == Some(self.s.common.info))
                     || (t.kind(inner) == K::Call
-                        && matches!(self.side.res(inner), Resolution::Entity(e) if Some(e) == self.s.well_known.type_info)))
+                        && [inner, t.child(inner, 0)]
+                            .iter()
+                            .any(|&at| matches!(self.side.res(at), Resolution::Entity(e) if Some(e) == self.s.well_known.type_info))))
             {
                 let ti_expr = self.expr(inner)?;
                 return Ok(self.node(Kind::AddrOf(ti_expr), ty, n));
@@ -2632,6 +2644,21 @@ impl<'a> Desugarer<'a> {
         Ok(None)
     }
 
+    /// The record of a type that is a value while a `#run` executes: a call of `typeInfo`, whose `$$T` takes it as an
+    /// ordinary argument.
+    fn type_info_lookup(&mut self, n: NodeId, ty_node: NodeId) -> Result<CoreId, String> {
+        let (Some(lookup), Some(info_ty)) = (self.s.well_known.type_info, crate::lower::typeinfo::type_info_struct_ty(self.s)) else {
+            return Err(self.not_yet(n, "a type record lookup without `core.reflection`"));
+        };
+        // nothing else names the lookup, so ask for its header here (waiting for it if need be)
+        if self.header(lookup).is_none() {
+            return Err(self.not_yet(n, "a type record lookup that isn't declared yet"));
+        }
+        let value = self.expr(ty_node)?;
+        let args = self.push_args(&[Arg::Value(value)]);
+        Ok(self.node(Kind::Call { f: lookup, args }, info_ty, n))
+    }
+
     /// `s.field`, `t.0`: a run-time field of a struct, an element of a tuple; a member of a compile-time value is folded.
     /// Whether `n` reads a `type` that only has a value at run time: a local, or a plain `T: type` parameter (a `$T` one
     /// is known per instance).
@@ -2739,23 +2766,10 @@ impl<'a> Desugarer<'a> {
         }
         // `t.Info` of a type that is a run-time value (a local, or a plain `T: type` parameter, in code that executes in
         // a `#run`): looked up while it runs
-        if self.ident(field) == Some(self.s.common.info)
-            && self.is_type_value(base)
-            && let Some(lookup) = self.s.well_known.type_info_at
-            && let Some(ptr_ent) = self.s.well_known.ptr
-            && let Some(info_ty) = crate::lower::typeinfo::type_info_struct_ty(self.s)
-        {
-            // nothing else names the lookup, so ask for its header here (waiting for it if need be)
-            if self.header(lookup).is_none() {
-                return Err(self.not_yet(n, "a type record lookup that isn't declared yet"));
-            }
-            let value = self.expr(base)?;
-            let args = self.push_args(&[Arg::Value(value)]);
-            let ptr_ty = self.s.types.intern(Type::Nominal { entity: ptr_ent, args: Box::new([CtValue::Type(info_ty)]) });
-            let call = self.node(Kind::Call { f: lookup, args }, ptr_ty, n);
-            return Ok(self.node(Kind::Deref(call), info_ty, n));
+        if self.ident(field) == Some(self.s.common.info) && self.is_type_value(base) {
+            return self.type_info_lookup(n, base);
         }
-        // `T.Info`: whole `TypeInfo` descriptor (for `ptrOf(T.Info)`, `T.Info.detail`, `T.Info.drop`, or `in TypeInfo`).
+        // `T.Info`: whole `TypeInfo` descriptor (for `ptrOf(T.Info)`, `T.Info.detail`, or `in TypeInfo`).
         if self.ident(field) == Some(self.s.common.info) && bty == self.s.types.type_type() {
             return Ok(self.node(
                 Kind::TypeInfo { ty_node: Some(base), target_ty: crate::ids::TypeId::INVALID },

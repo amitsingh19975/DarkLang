@@ -2358,7 +2358,7 @@ extend Pool($T) {
   - structs run their own `@drop` (if any) first, then drop each owned droppable field in reverse declaration order;
   - enums dispatch on their active variant (across all layouts including `Niche`, `Tagged`, `TaggedFlat`) and drop its payload fields;
   - tuples and `FixedArray(T, N)` / raw arrays drop their droppable elements.
-  `T.Info.drop` points to this recursive glue (or `.none` when `!needsDrop(T)`), so `Box(T)` and `Any` automatically run nested field/enum/array
+  `mem.dropFn(T)` is this recursive glue (or `.none` when `!needsDrop(T)`); the glue is not part of `TypeInfo`, whose records are data only, so `Box(T)` and `Any` automatically run nested field/enum/array
   destructors without extra user code.
 - **Linear types via `@drop(.explicit, message?)` (built).** Annotate one or more `move self` consuming methods in `T`'s defining file with
   `@drop(.explicit)` or `@drop(.explicit, "...")` to forbid implicit dropping (consistent with `@drop`, it is placed on the dropping method(s),

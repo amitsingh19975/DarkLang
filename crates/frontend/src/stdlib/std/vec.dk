@@ -11,7 +11,7 @@ use std.core.iter.{ Shaped }
 use std.core.marker.{ Copy, Move }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
-use std.core.mem.{ UninitSlice, copyNonOverlapping, sizeOf, isZst, forget }
+use std.core.mem.{ UninitSlice, copyNonOverlapping, sizeOf, isZst, forget, dropFn }
 use std.core.slice.{ Slice }
 use std.core.view.{ View }
 use .allocator.{ Align, Allocator }
@@ -275,7 +275,7 @@ extend Vec($T) {
     @drop
     drop :: fn(move self) {
         #if T.Info.flags.needsDrop {
-            match T.Info.drop {
+            match dropFn(T) {
                 .some(glue) => {
                     i: usize = 0
                     while i < self.len {

@@ -12,7 +12,7 @@ use std.core.deref.{ Deref }
 use std.core.dyn.{ Dyn }
 use std.core.loc.{ Loc }
 use std.core.marker.{ Move }
-use std.core.mem.{ sizeOf, isZst, forget }
+use std.core.mem.{ sizeOf, isZst, forget, dropFn }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.slice.{ Slice }
@@ -123,7 +123,7 @@ extend Box($T) {
     @drop
     drop :: fn(move self) {
         unsafe {
-            match T.Info.drop {
+            match dropFn(T) {
                 .some(glue) => glue(self.ptr.cast(u8)),
                 .none => {},
             }

@@ -3151,7 +3151,6 @@ pub fn type_summary(s: &Session, stages: &Stages, ty: TypeId) -> Result<TypeSumm
         flags,
         id: type_id_hash(s, ty),
     };
-    s.type_ids.insert(summary.id, ty);
     s.type_summaries.insert(ty, summary);
     Ok(summary)
 }

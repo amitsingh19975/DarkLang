@@ -442,6 +442,8 @@ pub enum Kind {
     VTableMeta { vtable: CoreId, slot: u32 },
     /// `Any.dropThunk(T, $drop)` -> thin `fn.thin(Ptr(u8)) -> ()` pointer invoking the `MemberPath` consuming method.
     MemberDropThunk { drop_node: NodeId },
+    /// `mem.dropFn(T)`: the drop code of the type `ty_node` names, or the null pointer that is `.none`.
+    DropFn { ty_node: NodeId },
     /// `#ir(%x = v, !T = type) -> R { IR }` (the form node): the values and the types it binds.
     Ir { form: NodeId, values: Box<[(IdentifierId, CoreId)]>, types: Box<[(IdentifierId, NodeId)]> },
     /// Statements in order, then the value (none: `()`).

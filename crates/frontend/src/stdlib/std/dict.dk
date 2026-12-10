@@ -11,7 +11,7 @@ use std.core.dyn.{ Dyn }
 use std.core.marker.{ Move }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
-use std.core.mem.{ Layout, sizeOf, isZst }
+use std.core.mem.{ Layout, sizeOf, isZst, dropFn }
 use std.core.simd
 use std.core.slice.{ Slice }
 use std.core.str.{ str }
@@ -546,7 +546,7 @@ extend Dict($K, $V) {
                 while i < cap {
                     if unsafe { self.ctrl.getUnchecked(i) } < CTRL_EMPTY {
                         #if K.Info.flags.needsDrop {
-                            match K.Info.drop {
+                            match dropFn(K) {
                                 .some(glue) => {
                                     unsafe {
                                         p := if isZst(K) { Ptr(K).dangling() } else { self.keys.asPtr().add(i) }
@@ -557,7 +557,7 @@ extend Dict($K, $V) {
                             }
                         }
                         #if V.Info.flags.needsDrop {
-                            match V.Info.drop {
+                            match dropFn(V) {
                                 .some(glue) => {
                                     unsafe {
                                         p := if isZst(V) { Ptr(V).dangling() } else { self.vals.asPtr().add(i) }

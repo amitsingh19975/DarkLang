@@ -58,14 +58,14 @@ partsSatisfy :: fn(T: type, Tr: type) -> bool {
                 .record(r) => {
                     if r.isUnion { return false }
                     for m in r.members {
-                        if !unsafe { m.type.* }.satisfies(Tr) { return false }
+                        if !unsafe { m.type.satisfies(Tr) } { return false }
                     }
                     return true
                 }
                 .variants(vi) => {
                     for v in vi.variants {
                         for p in v.payload {
-                            if !unsafe { p.* }.satisfies(Tr) { return false }
+                            if !unsafe { p.satisfies(Tr) } { return false }
                         }
                     }
                     return true

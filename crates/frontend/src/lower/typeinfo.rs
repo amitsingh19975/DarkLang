@@ -1209,6 +1209,38 @@ impl<'a> FnCx<'a> {
         Ok(Some(glue_sym))
     }
 
+    /// Lowers `Kind::DropFn` (`mem.dropFn(T)`). An `Option` of a thin function is the pointer itself, null for `.none`.
+    pub(super) fn lower_drop_fn(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        at: NodeId,
+        ty_node: NodeId,
+    ) -> Result<Option<Value>, String> {
+        let target = self.fold_type(ty_node)?;
+        let summary = match type_summary(self.s, self.stages, target) {
+            Ok(summary) => summary,
+            Err(SizeStop::Wait(k)) => {
+                if !lw.need.contains(&k) {
+                    lw.need.push(k);
+                }
+                return Err(format!("waits on {k:?}"));
+            }
+            Err(_) => return Err(self.not_yet(at, "`dropFn` of an unsized or erroneous type")),
+        };
+        let has_drop = summary.flags.contains(TypeFlags::NEEDS_DROP) && !summary.flags.contains(TypeFlags::COMPTIME_ONLY);
+        let glue = if has_drop { self.intern_drop_thunk(lw, at, target)? } else { None };
+        let ptr_ty = b.ptr();
+        let Some(glue) = glue else {
+            let zero = b.const_int(b.i64(), 0);
+            return Ok(b.op("llvm.inttoptr").operand(zero).result(ptr_ty).build().iter().next().copied());
+        };
+        let fn_ty = self.fn_ir_type(&[ptr_ty], &[]);
+        let function = b.op("func.constant").attr("value", Attr::sym(&glue)).result(fn_ty).build().iter().next().copied();
+        let function = function.ok_or_else(|| self.not_yet(at, "drop function constant"))?;
+        Ok(b.op("builtin.unrealized_conversion_cast").operand(function).result(ptr_ty).build().iter().next().copied())
+    }
+
     /// Lowers `Kind::MemberDropThunk` (`Any.dropThunk($T, $drop)`): folds `drop_node` into a concrete
     /// `MemberPath(T, fn(T) -> ())`, synthesizes a thin `(!llvm.ptr) -> ()` wrapper calling that
     /// consuming method (or `intern_drop_glue` if the method is an automatic `@drop`), and returns
@@ -1373,29 +1405,6 @@ impl<'a> FnCx<'a> {
         let none_idx = enum_variant_index(self.s, opt_ent, "none").unwrap_or(0);
         let some_idx = enum_variant_index(self.s, opt_ent, "some").unwrap_or(1);
 
-        // 1. Optional type-erased drop glue thunk
-        let drop_ct = if summary.flags.contains(TypeFlags::NEEDS_DROP)
-            && !summary.flags.contains(TypeFlags::COMPTIME_ONLY)
-        {
-            match self.intern_drop_thunk(lw, at, target_ty) {
-                Ok(Some(drop_sym)) => CtValue::VariantOf {
-                    ty: opt_ent,
-                    index: some_idx,
-                    payload: Box::new([CtValue::Ptr(CtPtr::Symbol {
-                        name: Arc::from(drop_sym),
-                        offset: 0,
-                    })]),
-                },
-                Ok(None) => CtValue::Variant { ty: opt_ent, index: none_idx },
-                Err(e) => {
-                    lw.type_infos.remove(&target_ty);
-                    return Err(e);
-                }
-            }
-        } else {
-            CtValue::Variant { ty: opt_ent, index: none_idx }
-        };
-
         // 2. Cold `TypeDetail` global (only under `InfoLevel::Full` and when type has structural metadata)
         let detail_ct = if self.s.build.info_level == InfoLevel::Full {
             let mut nested_err: Option<String> = None;
@@ -1470,7 +1479,7 @@ impl<'a> FnCx<'a> {
         };
 
         // 3. Serialize the hot `TypeInfo` struct into `@ti$...`
-        let ti_val = type_info_ct(self.s, target_ty, &summary, tk_ent, ff_ent, drop_ct, detail_ct);
+        let ti_val = type_info_ct(self.s, target_ty, &summary, tk_ent, ff_ent, detail_ct);
 
         let ti_ir = match self.ir(lw, at, ti_ty) {
             Ok(Some(ir)) => ir,
@@ -1496,14 +1505,13 @@ impl<'a> FnCx<'a> {
     }
 }
 
-/// The value of `ty`'s `TypeInfo` record, from its summary and its already built `drop` and `detail`.
+/// The value of `ty`'s `TypeInfo` record, from its summary and its already built `detail`.
 pub(crate) fn type_info_ct(
     s: &Session,
     ty: TypeId,
     summary: &TypeSummary,
     type_kind: EntityId,
     float_format: EntityId,
-    drop: CtValue,
     detail: CtValue,
 ) -> CtValue {
     let c = &s.common;
@@ -1515,7 +1523,6 @@ pub(crate) fn type_info_ct(
         (c.lanes, CtValue::Int(i128::from(summary.lanes))),
         (c.id, CtValue::Int(i128::from(summary.id))),
         (c.name, CtValue::Bytes(Arc::from(display.as_bytes()))),
-        (c.drop, drop),
         (c.detail, detail),
         (c.align, align),
         (c.kind, CtValue::Variant { ty: type_kind, index: u32::from(summary.kind as u8) }),
