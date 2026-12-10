@@ -76,6 +76,35 @@ struct BuildInfoSchema {
     hot_reload: IdentifierId,
     link_libc: IdentifierId,
     safety_checks: IdentifierId,
+    /// The `fastMath` field, and its record's: `flags`, then one `bool` for each flag.
+    fast_math: (IdentifierId, IdentifierId, [IdentifierId; 7]),
+}
+
+/// The fields of `core.build.FastMath` and the flag each says.
+const FAST_MATH_FIELDS: [(&str, u8); 7] = {
+    use dark_lang_dil::parser::dialects::arith::fastmath::FastMath;
+    [
+        ("reassoc", FastMath::REASSOC),
+        ("noNans", FastMath::NNAN),
+        ("noInfs", FastMath::NINF),
+        ("noSignedZeros", FastMath::NSZ),
+        ("reciprocal", FastMath::ARCP),
+        ("contract", FastMath::CONTRACT),
+        ("approxFunctions", FastMath::AFN),
+    ]
+};
+
+fn fast_math_schema(s: &Session, stages: &Stages, h: &RecordHeader) -> Result<(IdentifierId, IdentifierId, [IdentifierId; 7]), Stop> {
+    let (name, ty) = find_field(s, h, "fastMath")?;
+    let entity = nominal_entity(s, ty).ok_or(Stop::Failed)?;
+    let Header::Record(rh) = header_of(s, stages, entity)? else {
+        return Err(Stop::Failed);
+    };
+    let mut flags = [name; 7];
+    for (slot, (field, _)) in flags.iter_mut().zip(FAST_MATH_FIELDS) {
+        *slot = find_field(s, rh, field)?.0;
+    }
+    Ok((name, find_field(s, rh, "flags")?.0, flags))
 }
 
 fn find_field<'a>(s: &Session, h: &'a RecordHeader, name: &str) -> Result<(IdentifierId, TypeId), Stop> {
@@ -137,6 +166,7 @@ fn build_info_schema(s: &Session, stages: &Stages) -> Result<BuildInfoSchema, St
         hot_reload: find_field(s, rh, "hotReload")?.0,
         link_libc: find_field(s, rh, "linkLibc")?.0,
         safety_checks: find_field(s, rh, "safetyChecks")?.0,
+        fast_math: fast_math_schema(s, stages, rh)?,
     })
 }
 
@@ -164,6 +194,9 @@ pub fn build_info_value(s: &Session, stages: &Stages) -> Result<CtValue, Stop> {
     let target = build_target_value(s, stages, &s.build.target)?;
     let host = build_target_value(s, stages, &s.build.host)?;
     let b = &s.build;
+    let (fast_math, flags, fields) = schema.fast_math;
+    let mut math: Vec<(IdentifierId, CtValue)> = vec![(flags, CtValue::Bytes(b.fast_math.names().into_bytes().into()))];
+    math.extend(fields.into_iter().zip(FAST_MATH_FIELDS).map(|(field, (_, flag))| (field, CtValue::Bool(b.fast_math.has(flag)))));
     Ok(CtValue::Record(std::sync::Arc::from([
         (schema.target, target),
         (schema.host, host),
@@ -175,6 +208,7 @@ pub fn build_info_value(s: &Session, stages: &Stages) -> Result<CtValue, Stop> {
         (schema.hot_reload, CtValue::Bool(b.hot_reload)),
         (schema.link_libc, CtValue::Bool(b.link_libc)),
         (schema.safety_checks, CtValue::Bool(b.safety_checks)),
+        (fast_math, CtValue::Record(math.into())),
     ])))
 }
 

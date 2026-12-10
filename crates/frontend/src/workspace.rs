@@ -80,6 +80,8 @@ pub struct BuildConfig {
     pub link_libc: bool,
     /// Whether runtime safety checks (`assert`, bounds checks, overflow checks) are enabled.
     pub safety_checks: bool,
+    /// The fast-math flags the build allows float code to use (`core.build.info().fastMath`); none by default.
+    pub fast_math: dark_lang_dil::parser::dialects::arith::fastmath::FastMath,
     /// User-supplied compile-time constants (`core.build.define`).
     pub defines: FastMap<String, CtValue>,
 }
@@ -100,6 +102,7 @@ impl BuildConfig {
             hot_reload: false,
             link_libc,
             safety_checks: Self::default_safety_checks(BuildMode::Debug),
+            fast_math: Default::default(),
             defines: FastMap::default(),
         }
     }

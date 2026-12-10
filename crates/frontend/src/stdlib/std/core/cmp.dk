@@ -1,6 +1,7 @@
 //! Equality and ordering comparison traits ([`PartialEq`], [`Eq`], [`Ordering`], [`PartialOrd`]).
 
 use .base
+use .build.{ info }
 use .ops
 use .option.{ Option }
 use.syntax .syntax
@@ -31,12 +32,13 @@ extend $T: PartialEq where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scal
 /// Integer equality is reflexive, symmetric and transitive.
 extend $T: Eq where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {}
 
-/// Scalar IEEE 754 equality (`oeq`): `NaN` equals nothing, so a float is `PartialEq` but not `Eq`.
+/// Scalar IEEE 754 equality (`oeq`): `NaN` equals nothing, so a float is `PartialEq` but not `Eq`. It carries the build's
+/// fast-math flags ([`info`]`().fastMath`).
 extend $T: PartialEq where Floating(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
     @inline(.always)
     eq :: fn(in self, other: in Self) -> bool {
-        return #ir(!T = Self, %a = self, %b = other) {
-            %r = arith.cmpf oeq, %a, %b : T
+        return #ir(!T = Self, %a = self, %b = other, #fm = info().fastMath.flags) {
+            %r = arith.cmpf oeq, %a, %b {fastmath = #fm} : T
             scf.yield %r : i1
         }
     }

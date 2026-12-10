@@ -361,6 +361,33 @@ NativeSimd :: fn($T: type) -> type {
     }
 }
 
+/// The fast-math flags a build allows: what float code may assume or change. All off unless `--fast-math` says.
+///
+/// # Examples
+///
+/// ```text
+/// #if info().fastMath.noNans { ... }                      // choose at compile time
+/// #ir(#fm = info().fastMath.flags, ...) { ... {fastmath = #fm} : f64 }   // or hand them to the IR
+/// ```
+FastMath :: struct {
+    /// The flags as the IR writes them (`"nnan,nsz"`, `"none"`): for an `#ir`'s `{fastmath = #flags}`.
+    flags:           str,
+    /// A chain of one operation may be regrouped.
+    reassoc:         bool,
+    /// No operand or result is a NaN.
+    noNans:          bool,
+    /// No operand or result is an infinity.
+    noInfs:          bool,
+    /// The sign of a zero doesn't matter.
+    noSignedZeros:   bool,
+    /// A division may be a product by the reciprocal.
+    reciprocal:      bool,
+    /// A product and a sum may be one fused operation.
+    contract:        bool,
+    /// Functions may be approximated.
+    approxFunctions: bool,
+}
+
 /// Active build configuration for the current compilation unit.
 ///
 /// # Examples
@@ -373,6 +400,8 @@ NativeSimd :: fn($T: type) -> type {
 /// }
 /// ```
 BuildInfo :: struct {
+    /// Which fast-math flags float code may use (`dark --fast-math[=nnan,nsz]`).
+    fastMath:  FastMath,
     /// Target machine this compilation emits code for.
     target:    Target,
     /// Host machine running the compiler and compile-time VM.

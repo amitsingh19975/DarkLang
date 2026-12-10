@@ -352,7 +352,7 @@ extend $T where Floating(T) {
     }
 }
 
-// ---- floats: strict IEEE, no fast-math flags ----
+// ---- floats: strict IEEE; `==` and `!=` carry the build's fast-math flags ----
 
 /// Strict IEEE 754 floating-point addition.
 @inline
@@ -411,8 +411,8 @@ extend $T where Floating(T) {
 /// Scalar IEEE 754 ordered equality comparison (`oeq`).
 @inline
 == :: fn.op(a: some Floating, b: a.Type) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-    return #ir(!T = a.Type) {
-        %r = arith.cmpf oeq, %a, %b : T
+    return #ir(!T = a.Type, #fm = info().fastMath.flags) {
+        %r = arith.cmpf oeq, %a, %b {fastmath = #fm} : T
         scf.yield %r : i1
     }
 }
@@ -420,8 +420,8 @@ extend $T where Floating(T) {
 /// Scalar IEEE 754 unordered inequality comparison (`une`).
 @inline
 != :: fn.op(a: some Floating, b: a.Type) -> bool where a.Type.Info.lanes == 1 && !a.Type.Info.flags.scalable {
-    return #ir(!T = a.Type) {
-        %r = arith.cmpf une, %a, %b : T
+    return #ir(!T = a.Type, #fm = info().fastMath.flags) {
+        %r = arith.cmpf une, %a, %b {fastmath = #fm} : T
         scf.yield %r : i1
     }
 }

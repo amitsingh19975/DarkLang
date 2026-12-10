@@ -371,6 +371,11 @@ struct Args {
     #[arg(long, default_value_t = false, conflicts_with = "safety_checks")]
     no_safety_checks: bool,
 
+    /// For a `.dk` program: the fast-math flags float code may use (`reassoc,nnan,ninf,nsz,arcp,contract,afn`; all of
+    /// them with no value). `info().fastMath` says which are on.
+    #[arg(long, value_name = "FLAGS", num_args = 0..=1, require_equals = true, default_missing_value = "fast")]
+    fast_math: Option<String>,
+
     /// With `--run`: do not print what the program never freed.
     #[arg(long, default_value_t = false, requires = "run")]
     no_leak_report: bool,
@@ -755,6 +760,12 @@ fn run_frontend(args: &Args) {
         build.safety_checks = true;
     } else if args.no_safety_checks {
         build.safety_checks = false;
+    }
+    if let Some(flags) = &args.fast_math {
+        build.fast_math = dark_lang_dil::parser::dialects::arith::fastmath::parse(flags).unwrap_or_else(|e| {
+            eprintln!("error: --fast-math: {e}");
+            std::process::exit(1);
+        });
     }
     fe.set_build_config(build);
     let mut files = Vec::new();
