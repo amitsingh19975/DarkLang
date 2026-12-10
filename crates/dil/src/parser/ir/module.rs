@@ -149,6 +149,17 @@ impl Module {
         }
     }
 
+    /// The top-level op that defines the symbol `name`. From the symbol tables, so asking once for every call of a
+    /// module stays linear; a module whose tables lack it (built without them) is scanned.
+    pub fn top_level_symbol(&self, name: IdentifierId) -> Option<OpId> {
+        let block = self.module_block();
+        let defines = |op: OpId| self.ops.get(op).is_some_and(|o| o.sym_name == name && o.parent == block);
+        self.symbols
+            .lookup(self.root, name)
+            .filter(|&op| defines(op))
+            .or_else(|| self.block_ops(block).find(|&op| defines(op)))
+    }
+
     pub fn block_ops(&self, block: BlockId) -> BlockOps<'_> {
         BlockOps {
             module: self,
@@ -544,5 +555,26 @@ impl Iterator for BlockOps<'_> {
         let op = self.current;
         self.current = self.module.ops[op].next;
         Some(op)
+    }
+}
+
+#[cfg(test)]
+mod symbol_lookup_tests {
+    use crate::testing::convert::run;
+
+    #[test]
+    fn top_level_symbol_finds_each_function_with_or_without_the_tables() {
+        let mut c = run("func.func private @a()\nfunc.func private @b()\n");
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let names: Vec<_> = c.module.block_ops(c.module.module_block()).map(|op| (c.module.op(op).sym_name, op)).collect();
+        assert_eq!(names.len(), 2);
+        for &(name, op) in &names {
+            assert_eq!(c.module.top_level_symbol(name), Some(op));
+        }
+        // an erased function is not found, and a module whose tables are empty is scanned
+        c.module.remove_op(names[0].1);
+        assert_eq!(c.module.top_level_symbol(names[0].0), None);
+        c.module.symbols = Default::default();
+        assert_eq!(c.module.top_level_symbol(names[1].0), Some(names[1].1));
     }
 }

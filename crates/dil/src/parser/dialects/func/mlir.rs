@@ -493,8 +493,8 @@ pub(super) fn convert(
             // a C function (`lib = "..."`) that takes or returns a struct by value: LLVM does not follow the C ABI for an aggregate (it returns `{i32, i32}` in two
             // registers, where C packs `div_t` into one), so the call is made by the VM, which has libffi, and the function that makes it stays there
             if let Some(&callee) = path.last() {
-                let declared = module.block_ops(module.module_block()).find(|&d| {
-                    module.op(d).sym_name == callee && module.get_string(module.op(d).name) == "func.func" && ir_attr(ctx, module, d, "lib").is_some()
+                let declared = module.top_level_symbol(callee).filter(|&d| {
+                    module.get_string(module.op(d).name) == "func.func" && ir_attr(ctx, module, d, "lib").is_some()
                 });
                 if let Some(MlirAttr::Ir(AttrValue::Type(ty, _))) = declared.and_then(|d| ir_attr(ctx, module, d, "function_type")) {
                     if let Ok(sig) = crate::vm::ffi::Signature::of(ctx, ty, false) {
@@ -508,10 +508,7 @@ pub(super) fn convert(
             let Some(&callee) = path.last() else {
                 return Ok(false);
             };
-            if !module
-                .block_ops(module.module_block())
-                .any(|d| module.op(d).sym_name == callee && is_runtime(d))
-            {
+            if !module.top_level_symbol(callee).is_some_and(is_runtime) {
                 return Ok(false);
             }
             let cell = format!(
