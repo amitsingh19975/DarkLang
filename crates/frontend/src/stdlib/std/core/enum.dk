@@ -262,3 +262,30 @@ extend $E where E.Info.kind == .variants && isPlain(E) {
         }
     }
 }
+
+extend CasePath($Root, $Payload) where Root.Info.kind == .variants {
+    /// The tag of the variant this path names, asked without a value of it (so without a payload).
+    ///
+    /// # Examples
+    ///
+    /// ```text
+    /// Shape :: enum { empty, circle(f64) }
+    /// (\Shape.circle).tag()    // 1, what `Shape.circle(2.0).tag()` gives
+    /// ```
+    tag :: fn(self) -> EnumTag(Root) {
+        #match Root.Info.detail {
+            .some(d) => {
+                #match d.* {
+                    .variants(info) => {
+                        #for v in info.variants {
+                            if self.index() == v.index.to(usize) { return #insert(v.value) }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            .none => {}
+        }
+        unsafe { unreachable() }
+    }
+}

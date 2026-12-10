@@ -8659,3 +8659,26 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run(more, &[]).unwrap(), Value::Int(0));
 }
+
+#[test]
+fn a_case_path_has_its_variants_tag() {
+    let src = r#"
+Shape :: enum { empty, circle(f64), square(f64) }
+Msg :: enum: u16 { quit = 10, text(i64) = 20, other }
+Color :: enum { red, green }
+
+circle :: fn() -> u8 = (\Shape.circle).tag()
+C :: #run circle()
+
+main :: fn() -> i64 {
+    if (\Shape.empty).tag() != 0u8 { return 1 }
+    if (\Shape.square).tag() != Shape.square(2.0).tag() { return 2 }
+    p := \Msg.text
+    if p.tag() != 20u16 || (\Msg.other).tag() != 21u16 { return 3 }
+    if (\Color.green).tag() != Color.green.tag() { return 4 }
+    if C != 1u8 || (\Option(i64).some).tag() != Option(i64).some(4).tag() { return 5 }
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
