@@ -99,6 +99,19 @@ pub fn build_with<'c>(
     build_impl(context, compiled, runtime, None, true)
 }
 
+/// Whether the function `name` gets a `name$boxed` entry the VM can call: its parameters and result are single values.
+/// One that passes a struct by value gets none, and stays in the VM.
+pub(crate) fn has_entry(compiled: &Compiled, name: &str) -> bool {
+    let module = &compiled.module;
+    module.block_ops(module.module_block()).any(|op| {
+        let data = module.op(op);
+        data.sym_name.is_valid()
+            && module.get_ident(data.sym_name) == name
+            && matches!(ir_attr(&compiled.ctx, module, op, "function_type"), Some(MlirAttr::Ir(AttrValue::Type(ty, _)))
+                if Signature::of(&compiled.ctx, ty, false).and_then(Signature::scalars).is_ok())
+    })
+}
+
 /// A module with only the functions in `only` defined (and their `f$boxed` entries); every other function of the program is declared, so a
 /// call to one compiled earlier in the same JIT resolves to it. The static data is declared in every module and put in the runtime when
 /// `register_data` (once per program). This is how the tiering thread compiles a function and what it calls, not the whole program.
@@ -511,6 +524,7 @@ fn build_impl_data<'c>(
     let body = module.body();
     let mut errors = Vec::new();
     let mut main = Builder::new(context, &compiled.module, &compiled.ctx);
+    main.partial = only.is_some();
     main.aliases = inlines
         .iter()
         .map(|n| (n.name.clone(), n.copy_name()))
@@ -1099,6 +1113,42 @@ fn build_osr_with<'c>(
     Err(errors.join("\n"))
 }
 
+/// The places in `blocks` (a region's, the entry first) in reverse postorder of the branches, then those nothing
+/// branches to.
+fn flow_order(module: &DilModule, blocks: &[dark_lang_dil::parser::ir::ids::BlockId]) -> Vec<usize> {
+    let places: FastMap<_, usize> = blocks.iter().enumerate().map(|(i, &b)| (b, i)).collect();
+    let targets = |at: usize| -> Vec<usize> {
+        let tail = module.block_tail(blocks[at]);
+        if !tail.is_valid() {
+            return Vec::new();
+        }
+        module.op(tail).successors.iter().filter_map(|s| places.get(&s.block).copied()).collect()
+    };
+    let mut seen = vec![false; blocks.len()];
+    let mut done = Vec::with_capacity(blocks.len());
+    let mut stack: Vec<(usize, Vec<usize>)> = Vec::new();
+    if !blocks.is_empty() {
+        seen[0] = true;
+        stack.push((0, targets(0)));
+    }
+    while let Some((at, pending)) = stack.last_mut() {
+        match pending.pop() {
+            Some(next) if !seen[next] => {
+                seen[next] = true;
+                stack.push((next, targets(next)));
+            }
+            Some(_) => {}
+            None => {
+                done.push(*at);
+                stack.pop();
+            }
+        }
+    }
+    done.reverse();
+    done.extend((0..blocks.len()).filter(|&i| !seen[i]));
+    done
+}
+
 struct Builder<'c, 'm> {
     ctx: &'c Context,
     ours: &'m DilModule,
@@ -1134,6 +1184,9 @@ struct Builder<'c, 'm> {
     /// Symbols targeted by `llvm.mlir.global` relocations: must stay externally visible in ORC JIT
     /// so `OrcJit::write_relocations` can resolve their addresses even if `private` in DIL.
     reloc_targets: FastSet<String>,
+    /// This module holds only some of the program's functions (the JIT compiles them a group at a time): none of them is
+    /// private to it, since a module made later calls them, and takes their address, by name.
+    partial: bool,
     /// Entry block of the enclosing function being built (for hoisting static `llvm.alloca`s out of cold blocks).
     func_entry: Option<MlirBlock>,
     /// Next insertion index at the start of `func_entry` so consecutive `in_entry` ops stay in emission order.
@@ -1196,6 +1249,7 @@ impl<'c, 'm> Builder<'c, 'm> {
             aliases: FastMap::default(),
             private_next: false,
             reloc_targets,
+            partial: false,
             func_entry: None,
             func_entry_pos: 0,
         }
@@ -2131,7 +2185,7 @@ impl<'c, 'm> Builder<'c, 'm> {
         } else if !self.declare_only
             && is_callable
             && op.sym_name.is_valid()
-            && self.reloc_targets.contains(self.ours.get_ident(op.sym_name))
+            && (self.partial || self.reloc_targets.contains(self.ours.get_ident(op.sym_name)))
         {
             // Keep functions referenced by surviving runtime relocations (e.g. vtables) exported
             // so `OrcJit::write_relocations` can resolve them.
@@ -2545,9 +2599,11 @@ impl<'c, 'm> Builder<'c, 'm> {
             self.func_entry = refs.first().map(|b| b.to_raw());
             self.func_entry_pos = 0;
         }
-        for (b, block) in blocks.iter().zip(&refs) {
-            for op in self.ours.block_ops(*b).collect::<Vec<_>>() {
-                self.place(op, block)?;
+        // filled in control-flow order, whatever order they are listed in: a value is made where it dominates its uses, which
+        // can be a block listed after one that uses it, and it has to have been built by then
+        for at in flow_order(self.ours, &blocks) {
+            for op in self.ours.block_ops(blocks[at]).collect::<Vec<_>>() {
+                self.place(op, &refs[at])?;
             }
         }
         drop(refs);

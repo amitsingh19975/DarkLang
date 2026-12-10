@@ -30,6 +30,11 @@ pub const FOR_MLIR: &str = "flatten-symbols, flatten-modules, lower-scalable-vec
 /// global `devirtualize`).
 pub const FOR_MLIR_LIBRARY: &str = "flatten-symbols, flatten-modules, lower-scalable-vectors, flatten-scalable-aggregates, lower-packed, erase-generics-for-library, promote-allocs, licm-early, devirtualize-local, speculate-guards, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, export-facts, strip-ownership, lower-asserts, assume-ranges, dead-fields, elim-empty-structs, licm, symbol-dce, check-mlir";
 
+/// [`FOR_MLIR`] for code that runs beside the VM on the same memory (tiering): without the passes that lay a datum out
+/// again from what this build alone sees (`compact-vtables`, `dedup-vtables`, `dead-fields`, `elim-empty-structs`).
+/// The VM keeps the layouts as they were written, and both sides read each other's tables and structs.
+pub const FOR_MLIR_BESIDE_VM: &str = "flatten-symbols, flatten-modules, lower-scalable-vectors, flatten-scalable-aggregates, lower-packed, erase-generics, promote-allocs, licm-early, devirtualize, speculate-guards, hl-egraph, pea, cell-reuse, rls, aos-to-soa, niche-simd, shaped-schedule, export-facts, strip-ownership, lower-asserts, assume-ranges, devirtualize, speculate-devirt-loops, licm, symbol-dce, check-mlir";
+
 /// A module that went through the passes.
 pub struct Compiled {
     pub ctx: Arc<Context>,
@@ -80,20 +85,31 @@ impl Compiled {
     }
 }
 
+/// Who sees what a build makes: that decides which passes may change it.
+#[derive(Clone, Copy)]
+enum World {
+    /// This is the whole program.
+    Closed,
+    /// A library: a generic function MLIR holds stays for the programs that import it (`erase-generics-for-library`).
+    Library,
+    /// The VM runs the same program on the same memory.
+    BesideVm,
+}
+
 /// Compiles `src` for the machine it runs on (the JIT is native: no triple to name); the diagnostics are the error.
 pub fn compile(src: &str) -> Result<Compiled, String> {
-    compile_with(src, None, false)
+    compile_with(src, None, false, World::Closed)
 }
 
 /// [`compile`], and with `check` a call before each `llvm.load` and `llvm.store` that asks the runtime whether the access is to memory the program has (the
 /// `check-accesses` pass; the declaration of what it calls is added after the program's last line, so nothing it wrote moves).
 pub fn compile_checked(src: &str, check: bool) -> Result<Compiled, String> {
-    compile_with(src, None, check)
+    compile_with(src, None, check, World::Closed)
 }
 
 /// [`compile`] for another machine (a triple), to look at the IR it gets there: JIT code only runs on the machine it is built for.
 pub fn compile_for(src: &str, triple: &str) -> Result<Compiled, String> {
-    compile_with(src, Some(triple), false)
+    compile_with(src, Some(triple), false, World::Closed)
 }
 
 /// A program for the JIT: source text, or a module the [`dark_lang_dil::builder::Builder`] made, which needs no parsing.
@@ -162,7 +178,12 @@ impl Program {
 
     /// The program through the checks and the passes of the MLIR path, for the machine this runs on.
     pub fn compile(&self, check: bool) -> Result<Compiled, String> {
-        self.compile_for_target(None, check)
+        self.compile_in(None, check, World::Closed)
+    }
+
+    /// [`Self::compile`] for code that runs beside the VM ([`FOR_MLIR_BESIDE_VM`]): what the tiering JIT compiles.
+    pub fn compile_beside_vm(&self, check: bool) -> Result<Compiled, String> {
+        self.compile_in(None, check, World::BesideVm)
     }
 
     /// Like [`Self::compile`], targeting an explicit [`dark_lang_features::target::TargetSpec`]
@@ -172,23 +193,36 @@ impl Program {
         target: Option<&dark_lang_features::target::TargetSpec>,
         check: bool,
     ) -> Result<Compiled, String> {
+        self.compile_in(target, check, World::Closed)
+    }
+
+    fn compile_in(
+        &self,
+        target: Option<&dark_lang_features::target::TargetSpec>,
+        check: bool,
+        world: World,
+    ) -> Result<Compiled, String> {
         match self {
-            Program::Text(text) => match target {
-                Some(t) => compile_with(text, Some(&t.to_string()), check),
-                None => compile_checked(text, check),
-            },
+            Program::Text(text) => {
+                compile_with(text, target.map(|t| t.to_string()).as_deref(), check, world)
+            }
             Program::Built(built) => {
                 let mut module = built.module.clone();
                 module.target = target
                     .cloned()
                     .unwrap_or_else(|| dark_lang_features::target::TargetSpec::host(true));
-                run_pipeline(built.ctx.clone(), module, check)
+                run_pipeline(built.ctx.clone(), module, check, world)
             }
         }
     }
 }
 
-fn compile_with(src: &str, target: Option<&str>, check: bool) -> Result<Compiled, String> {
+fn compile_with(
+    src: &str,
+    target: Option<&str>,
+    check: bool,
+    world: World,
+) -> Result<Compiled, String> {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
     let ctx = Arc::new(Context::new());
@@ -214,7 +248,7 @@ fn compile_with(src: &str, target: Option<&str>, check: bool) -> Result<Compiled
         Some(t) => t.parse().map_err(|e| format!("{e}"))?,
         None => dark_lang_features::target::TargetSpec::host(true),
     };
-    run_pipeline(ctx, converted.module, check)
+    run_pipeline(ctx, converted.module, check, world)
 }
 
 /// A module that is made (parsed with `vm::parse_module`, or built) through the checks and the passes of the MLIR path, as [`compile`] does for text.
@@ -222,7 +256,7 @@ pub fn compile_module(
     ctx: Arc<Context>,
     module: dark_lang_dil::parser::ir::module::Module,
 ) -> Result<Compiled, String> {
-    run_pipeline(ctx, module, false)
+    run_pipeline(ctx, module, false, World::Closed)
 }
 
 /// A library through the checks and the passes of the MLIR path, as [`compile_module`] does, except that a generic function MLIR holds stays when
@@ -231,35 +265,25 @@ pub fn compile_library(
     ctx: Arc<Context>,
     module: dark_lang_dil::parser::ir::module::Module,
 ) -> Result<Compiled, String> {
-    run_pipeline_with(ctx, module, false, true)
+    run_pipeline(ctx, module, false, World::Library)
 }
 
 /// The standard checks and the passes of the MLIR path on a module that is made (parsed or built).
 fn run_pipeline(
     ctx: Arc<Context>,
-    module: dark_lang_dil::parser::ir::module::Module,
-    check: bool,
-) -> Result<Compiled, String> {
-    run_pipeline_with(ctx, module, check, false)
-}
-
-/// [`run_pipeline`]; `keep_generics` keeps the generic functions MLIR holds (`erase-generics-for-library`).
-fn run_pipeline_with(
-    ctx: Arc<Context>,
     mut module: dark_lang_dil::parser::ir::module::Module,
     check: bool,
-    keep_generics: bool,
+    world: World,
 ) -> Result<Compiled, String> {
     // what an op costs on the target is what LLVM says it costs there (the e-graph of `simplify` asks)
     crate::costs::install();
     // what the runtime provides (the allocator, the memory checks) resolves in the checks and is declared where the code is built: nothing is added to the program
     module.export_symbols(dark_lang_dil::vm::runtime_symbols());
     // the standard checks, with only the specialization MLIR cannot do itself
-    // (a library keeps the generic functions MLIR holds, for the programs that import it)
-    let for_mlir = if keep_generics {
-        FOR_MLIR_LIBRARY
-    } else {
-        FOR_MLIR
+    let for_mlir = match world {
+        World::Closed => FOR_MLIR,
+        World::Library => FOR_MLIR_LIBRARY,
+        World::BesideVm => FOR_MLIR_BESIDE_VM,
     };
     let spec = if check {
         format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, check-accesses, {for_mlir}")

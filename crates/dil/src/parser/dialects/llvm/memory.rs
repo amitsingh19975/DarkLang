@@ -16,6 +16,7 @@
 //! A GEP index or an `alloca` count may be an `index` here (the IR's own addresses are that); it is cast to an address-wide integer when the op goes to
 //! MLIR. A GEP of an aggregate with several indices goes to MLIR as the byte offset the IR's layout gives (`ir::layout`), so that the JIT and the VM agree.
 
+use crate::parser::dialects::memref::mlir::descriptor_of;
 use std::fmt;
 
 use dark_lang_common::index::Index as _;
@@ -1288,12 +1289,15 @@ pub(super) fn mlir_convert(
             let count = wide(ctx, module, emit, data.operands[0].value);
             let ty = result_type(module, op, 0).ok_or("no result")?;
             let mut keep = own.clone();
-            if let Some(AttrValue::Type(elem, _)) = attr(ctx, module, data, "elem_type")
-                && matches!(ctx.get_type(elem.base()), Some(Type::Index))
-            {
-                let w = ctx.intern_type(Type::Integer(module.target.pointer_width()));
-                keep.retain(|(k, _)| k != "elem_type");
-                keep.push(("elem_type".into(), MlirAttr::Type(w)));
+            if let Some(AttrValue::Type(elem, _)) = attr(ctx, module, data, "elem_type") {
+                let held = descriptor_of(ctx, module, *elem).or_else(|| {
+                    matches!(ctx.get_type(elem.base()), Some(Type::Index))
+                        .then(|| ctx.intern_type(Type::Integer(module.target.pointer_width())))
+                });
+                if let Some(held) = held {
+                    keep.retain(|(k, _)| k != "elem_type");
+                    keep.push(("elem_type".into(), MlirAttr::Type(held)));
+                }
             }
             let made = emit.op(ALLOCA, &[count], &[ty], as_refs(&keep));
             emit.replace_with(&made);
@@ -1304,7 +1308,9 @@ pub(super) fn mlir_convert(
                 return Err("no element type".into());
             };
             let elem = *elem;
-            let elem_llvm = if matches!(ctx.get_type(elem.base()), Some(Type::Index)) {
+            let elem_llvm = if let Some(descriptor) = descriptor_of(ctx, module, elem) {
+                descriptor
+            } else if matches!(ctx.get_type(elem.base()), Some(Type::Index)) {
                 ctx.intern_type(Type::Integer(module.target.pointer_width()))
             } else {
                 elem
@@ -1384,7 +1390,17 @@ pub(super) fn mlir_convert(
         }
         "llvm.load" => {
             let ty = result_type(module, op, 0).ok_or("no result")?;
-            if matches!(ctx.get_type(ty.base()), Some(Type::Index)) {
+            // a memref in memory reached through a raw pointer is its descriptor
+            if let Some(descriptor) = descriptor_of(ctx, module, ty) {
+                let mut attrs = crate::parser::passes::to_mlir::own_attrs(ctx, module, op);
+                super::normalize_op_attrs(ctx, module, op, &mut attrs)?;
+                let norm = attrs.into_vec();
+                let operands = operands_of(module, op);
+                let loaded = emit.op("llvm.load", &operands, &[descriptor], as_refs(&norm));
+                let made = emit.op("builtin.unrealized_conversion_cast", &loaded, &[ty], vec![]);
+                emit.replace_with(&made);
+                Ok(true)
+            } else if matches!(ctx.get_type(ty.base()), Some(Type::Index)) {
                 let mut attrs = crate::parser::passes::to_mlir::own_attrs(ctx, module, op);
                 super::normalize_op_attrs(ctx, module, op, &mut attrs)?;
                 let norm = attrs.into_vec();
@@ -1400,7 +1416,17 @@ pub(super) fn mlir_convert(
         }
         "llvm.store" => {
             let val_id = data.operands.first().ok_or("no value")?.value;
-            if matches!(ctx.get_type(module.value(val_id).ty.base()), Some(Type::Index)) {
+            if let Some(descriptor) = descriptor_of(ctx, module, module.value(val_id).ty) {
+                let mut attrs = crate::parser::passes::to_mlir::own_attrs(ctx, module, op);
+                super::normalize_op_attrs(ctx, module, op, &mut attrs)?;
+                let norm = attrs.into_vec();
+                let val = emit.op("builtin.unrealized_conversion_cast", &[MlirValue::Ir(val_id)], &[descriptor], vec![])[0];
+                let mut operands = vec![val];
+                operands.extend(data.operands[1..].iter().map(|u| MlirValue::Ir(u.value)));
+                emit.op("llvm.store", &operands, &[], as_refs(&norm));
+                emit.replace_with(&[]);
+                Ok(true)
+            } else if matches!(ctx.get_type(module.value(val_id).ty.base()), Some(Type::Index)) {
                 let mut attrs = crate::parser::passes::to_mlir::own_attrs(ctx, module, op);
                 super::normalize_op_attrs(ctx, module, op, &mut attrs)?;
                 let norm = attrs.into_vec();

@@ -53,7 +53,7 @@ mod specs;
 
 pub(crate) use lower::{address_of, descriptor_type, unranked_descriptor_type};
 
-mod mlir;
+pub(crate) mod mlir;
 
 #[cfg(test)]
 mod atomic_tests;

@@ -1480,7 +1480,9 @@ impl Native {
                     self.registered.push(address);
                 }
                 // (the boxed entry is code of its own, after the function: its frames are not the function's)
-                if let Ok(address) = self.orc.lookup(&format!("{function}$boxed")) {
+                if build::has_entry(&self.compiled, function)
+                    && let Ok(address) = self.orc.lookup(&format!("{function}$boxed"))
+                {
                     dark_lang_dil::vm::heap::register_native(&format!("{function}$boxed"), address);
                     self.registered.push(address);
                 }
@@ -1502,6 +1504,10 @@ impl Native {
                 }
             }
             self.done.extend(closure);
+        }
+        // (asked of the JIT, a symbol that was never made is an error LLVM prints)
+        if !build::has_entry(&self.compiled, name) {
+            return Err(format!("`{name}` passes a struct by value: it stays in the VM"));
         }
         self.orc.lookup(&format!("{name}$boxed"))
     }
@@ -1532,7 +1538,7 @@ impl Tiering {
         // trap cleanly back to the VM call instead of terminating the host compiler process.
         crate::guard::install();
         // Compile once here to discover functions and hand the result straight to the worker.
-        let probe = program.compile(policy.check)?;
+        let probe = program.compile_beside_vm(policy.check)?;
         let mut functions = Vec::new();
         let mut forced = Vec::new();
         for op in probe.module.block_ops(probe.module.module_block()) {
@@ -2091,7 +2097,7 @@ fn build_native(
 ) -> Result<Native, String> {
     let compiled = match precompiled {
         Some(compiled) => compiled,
-        None => source.compile(check)?,
+        None => source.compile_beside_vm(check)?,
     };
     let orc = match jit {
         Some(shared) => shared,

@@ -10,6 +10,7 @@
 //! `reorder`), so the layout LLVM computes for the struct is the one `llvm.getelementptr` uses. A packed struct is an integer by now
 //! (`lower-packed`).
 
+use crate::parser::dialects::memref::mlir::descriptor_of;
 use crate::parser::{
     dialects::llvm::LlvmTypes,
     ir::{
@@ -68,9 +69,12 @@ fn is_index(ctx: &Context, ty: TypeId) -> bool {
     matches!(ctx.get_type(ty.base()), Some(Type::Index))
 }
 
-/// An `index` is a 64 bit integer inside an `!llvm.struct` or `!llvm.array` (the `llvm` dialect has no `index` type): `value`, of type `ty`, as a field holds it.
-fn to_field(ctx: &Context, emit: &mut MlirEmit, value: MlirValue, ty: TypeId) -> MlirValue {
-    if is_index(ctx, ty) {
+/// An `!llvm.struct` or `!llvm.array` holds only LLVM types: an `index` is a 64 bit integer there, and a memref (a
+/// `str`, a slice) its descriptor. `value`, of type `ty`, as a field holds it.
+fn to_field(ctx: &Context, module: &Module, emit: &mut MlirEmit, value: MlirValue, ty: TypeId) -> MlirValue {
+    if let Some(descriptor) = descriptor_of(ctx, module, ty) {
+        emit.op("builtin.unrealized_conversion_cast", &[value], &[descriptor], vec![])[0]
+    } else if is_index(ctx, ty) {
         let i64t = ctx.intern_type(Type::Integer(64));
         emit.op("arith.index_cast", &[value], &[i64t], vec![])[0]
     } else {
@@ -79,8 +83,10 @@ fn to_field(ctx: &Context, emit: &mut MlirEmit, value: MlirValue, ty: TypeId) ->
 }
 
 /// A field of type `ty` read as `extractvalue` gives it, as the IR's type says.
-fn from_field(ctx: &Context, emit: &mut MlirEmit, extracted: MlirValue, ty: TypeId) -> MlirValue {
-    if is_index(ctx, ty) {
+fn from_field(ctx: &Context, module: &Module, emit: &mut MlirEmit, extracted: MlirValue, ty: TypeId) -> MlirValue {
+    if descriptor_of(ctx, module, ty).is_some() {
+        emit.op("builtin.unrealized_conversion_cast", &[extracted], &[ty], vec![])[0]
+    } else if is_index(ctx, ty) {
         emit.op("arith.index_cast", &[extracted], &[ty], vec![])[0]
     } else {
         extracted
@@ -88,8 +94,10 @@ fn from_field(ctx: &Context, emit: &mut MlirEmit, extracted: MlirValue, ty: Type
 }
 
 /// The type `extractvalue` returns for a field of type `ty`.
-fn in_field(ctx: &Context, ty: TypeId) -> TypeId {
-    if is_index(ctx, ty) {
+fn in_field(ctx: &Context, module: &Module, ty: TypeId) -> TypeId {
+    if let Some(descriptor) = descriptor_of(ctx, module, ty) {
+        descriptor
+    } else if is_index(ctx, ty) {
         ctx.intern_type(Type::Integer(64))
     } else {
         ty
@@ -177,7 +185,7 @@ pub(super) fn convert(
             };
             let mut acc = emit.op("llvm.mlir.undef", &[], &[ty], vec![])[0];
             for (at, &part) in operands.iter().enumerate() {
-                let part = to_field(ctx, emit, part, elem);
+                let part = to_field(ctx, module, emit, part, elem);
                 acc = emit.op(
                     "llvm.insertvalue",
                     &[acc, part],
@@ -198,7 +206,7 @@ pub(super) fn convert(
             let mut acc = emit.op("llvm.mlir.undef", &[], &[ty], vec![])[0];
             for (at, declared) in physical_order(module, ctx, &fields, layout).into_iter().enumerate() {
                 let part = *operands.get(declared).ok_or("a field without a value")?;
-                let part = to_field(ctx, emit, part, fields[declared].ty);
+                let part = to_field(ctx, module, emit, part, fields[declared].ty);
                 acc = emit.op(
                     "llvm.insertvalue",
                     &[acc, part],
@@ -224,10 +232,10 @@ pub(super) fn convert(
             let result = emit.op(
                 "llvm.extractvalue",
                 &[s],
-                &[in_field(ctx, wanted)],
+                &[in_field(ctx, module, wanted)],
                 vec![("position", position_attr(at))],
             );
-            let result = from_field(ctx, emit, result[0], wanted);
+            let result = from_field(ctx, module, emit, result[0], wanted);
             emit.replace_with(&[result]);
         }
         "struct.insert" | "array.insert" => {
@@ -247,7 +255,7 @@ pub(super) fn convert(
             .ok_or("no such field")?;
             // `llvm.insertvalue` takes the container first, then the value
             let stored = module.value(module.op(op).operands[0].value).ty;
-            let v = to_field(ctx, emit, v, stored);
+            let v = to_field(ctx, module, emit, v, stored);
             let result = emit.op(
                 "llvm.insertvalue",
                 &[s, v],
@@ -272,10 +280,10 @@ pub(super) fn convert(
                 let extracted = emit.op(
                     "llvm.extractvalue",
                     &[s],
-                    &[in_field(ctx, wanted)],
+                    &[in_field(ctx, module, wanted)],
                     vec![("position", position_attr(at))],
                 )[0];
-                values.push(from_field(ctx, emit, extracted, wanted));
+                values.push(from_field(ctx, module, emit, extracted, wanted));
             }
             emit.replace_with(&values);
         }
@@ -299,7 +307,7 @@ pub(super) fn convert_type(
         return Some(ctx.extension::<LlvmTypes>().array_of(
             ctx,
             module,
-            convert(in_field(ctx, elem)),
+            convert(in_field(ctx, module, elem)),
             u32::try_from(len.value()?).ok()?,
         ));
     }
@@ -318,7 +326,7 @@ pub(super) fn convert_type(
             if matches!(ctx.get_type(ty.base()), Some(Type::Func(_))) {
                 convert(ptr)
             } else {
-                convert(in_field(ctx, ty))
+                convert(in_field(ctx, module, ty))
             }
         })
         .collect();

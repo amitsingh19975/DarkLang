@@ -143,6 +143,28 @@ pub(super) fn attrs(
     Ok(())
 }
 
+/// MLIR's own descriptor of the ranked memref `ty` as a struct (`(alloc, aligned, offset, sizes, strides)`, which
+/// `builtin.unrealized_conversion_cast` turns into the memref and back): what a memref is where only LLVM types go, a
+/// struct's field or memory reached through a raw pointer. `None` for any other type.
+pub(crate) fn descriptor_of(
+    ctx: &Context,
+    module: &Module,
+    ty: crate::parser::ir::ids::TypeId,
+) -> Option<crate::parser::ir::ids::TypeId> {
+    use crate::parser::ir::types::{Dim, Field, StructLayout, Type};
+    let Some(Type::Memref { dims, .. }) = ctx.get_type(ty.base()) else { return None };
+    let rank = dims.len() as u64;
+    let word = ctx.intern_type(Type::Integer(module.target.pointer_width()));
+    let ptr = ctx.intern_type(Type::Ptr);
+    let mut fields = vec![("alloc", ptr), ("aligned", ptr), ("offset", word)];
+    if rank > 0 {
+        let per_dim = ctx.intern_type(Type::Array { elem: word, len: Dim::Fixed(rank) });
+        fields.extend([("sizes", per_dim), ("strides", per_dim)]);
+    }
+    let fields = fields.into_iter().map(|(n, ty)| Field { name: module.intern_string(n), ty }).collect();
+    Some(ctx.intern_type(Type::Struct { fields, layout: StructLayout::empty() }))
+}
+
 /// Builds a rank-1 MLIR `memref<?xT>` (or `memref<NxT>`) descriptor from a raw `!llvm.ptr` and `index` length:
 /// `!llvm.struct<(ptr, ptr, i64, array<1 x i64>, array<1 x i64>)>` cast via `builtin.unrealized_conversion_cast`
 /// (which cancels out during MLIR's `convert-memref-to-llvm` + `reconcile-unrealized-casts`).
@@ -154,30 +176,10 @@ fn build_rank1_memref(
     len_index: crate::parser::ir::mlir::MlirValue,
     res_ty: crate::parser::ir::ids::TypeId,
 ) -> crate::parser::ir::mlir::MlirValue {
-    use crate::parser::ir::types::{Dim, Field, StructLayout, Type};
+    use crate::parser::ir::types::Type;
     let word = ctx.intern_type(Type::Integer(module.target.pointer_width()));
-    let ptr_ty = ctx.intern_type(Type::Ptr);
-    let arr1 = ctx.intern_type(Type::Array {
-        elem: word,
-        len: Dim::Fixed(1),
-    });
-    let fields = [
-        ("alloc", ptr_ty),
-        ("aligned", ptr_ty),
-        ("offset", word),
-        ("sizes", arr1),
-        ("strides", arr1),
-    ]
-    .into_iter()
-    .map(|(n, ty)| Field {
-        name: module.intern_string(n),
-        ty,
-    })
-    .collect();
-    let desc_ty = ctx.intern_type(Type::Struct {
-        fields,
-        layout: StructLayout::empty(),
-    });
+    // (a rank 1 memref has a descriptor: the callers give no other)
+    let desc_ty = descriptor_of(ctx, module, res_ty).unwrap_or(res_ty);
     let c0 = emit.op("arith.constant", &[], &[word], vec![("value", MlirAttr::Int(0, Some(word)))])[0];
     let c1 = emit.op("arith.constant", &[], &[word], vec![("value", MlirAttr::Int(1, Some(word)))])[0];
     let len_w = emit.op("arith.index_cast", &[len_index], &[word], vec![])[0];
@@ -201,36 +203,10 @@ fn extract_aligned_ptr(
     mem: crate::parser::ir::mlir::MlirValue,
     mem_ty: Option<crate::parser::ir::ids::TypeId>,
 ) -> crate::parser::ir::mlir::MlirValue {
-    use crate::parser::ir::types::{Dim, Field, StructLayout, Type};
+    use crate::parser::ir::types::Type;
     let word = ctx.intern_type(Type::Integer(module.target.pointer_width()));
     let ptr_ty = ctx.intern_type(Type::Ptr);
-    if let Some(mty) = mem_ty
-        && let Some(Type::Memref { dims, .. }) = ctx.get_type(mty.base())
-    {
-        let rank = dims.len() as u64;
-        let fields = if rank == 0 {
-            vec![
-                Field { name: module.intern_string("alloc"), ty: ptr_ty },
-                Field { name: module.intern_string("aligned"), ty: ptr_ty },
-                Field { name: module.intern_string("offset"), ty: word },
-            ]
-        } else {
-            let arr = ctx.intern_type(Type::Array {
-                elem: word,
-                len: Dim::Fixed(rank),
-            });
-            vec![
-                Field { name: module.intern_string("alloc"), ty: ptr_ty },
-                Field { name: module.intern_string("aligned"), ty: ptr_ty },
-                Field { name: module.intern_string("offset"), ty: word },
-                Field { name: module.intern_string("sizes"), ty: arr },
-                Field { name: module.intern_string("strides"), ty: arr },
-            ]
-        };
-        let desc_ty = ctx.intern_type(Type::Struct {
-            fields: fields.into_iter().collect(),
-            layout: StructLayout::empty(),
-        });
+    if let Some(desc_ty) = mem_ty.and_then(|mty| descriptor_of(ctx, module, mty)) {
         let desc = emit.op("builtin.unrealized_conversion_cast", &[mem], &[desc_ty], vec![])[0];
         return emit.op(
             "llvm.extractvalue",
