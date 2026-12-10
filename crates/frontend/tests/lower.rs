@@ -8293,3 +8293,129 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run(constants, &[]).unwrap(), Value::Int(0));
 }
+
+#[test]
+fn a_run_in_a_generic_function_with_ordinary_parameters() {
+    // `T` declared each way, with an ordinary parameter beside it: as a statement and as a local's value
+    let src = r#"
+use std.core.mem.{ sizeOf }
+
+Box :: struct($T: type) { v: T }
+
+explicit :: fn(x: i64, $T: type) -> i64 {
+    #run assert(sizeOf(T) == 4)
+    n := #run sizeOf(T)
+    return x + n.to(i64)
+}
+fromValue :: fn(x: $T) -> i64 {
+    #run assert(sizeOf(T) == 4)
+    n := #run sizeOf(T)
+    return n.to(i64)
+}
+fromInside :: fn(x: Box($T)) -> i64 {
+    #run assert(sizeOf(T) == 4)
+    n := #run sizeOf(T)
+    return n.to(i64)
+}
+extend Box($T) {
+    size :: fn(self) -> i64 {
+        #run assert(sizeOf(T) > 0)
+        n := #run sizeOf(T)
+        return n.to(i64)
+    }
+}
+
+main :: fn() -> i64 {
+    if explicit(10, i32) != 14 { return 1 }
+    if fromValue(1i32) != 4 { return 2 }
+    if fromInside(Box(i32).{ v = 1 }) != 4 { return 3 }
+    if Box(i32).{ v = 1 }.size() != 4 || Box(u8).{ v = 1 }.size() != 1 { return 4 }
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn a_some_function_parameter_introduces_its_result_type() {
+    let src = r#"
+Maybe :: enum($T) { some(T), none }
+
+extend Maybe($T) {
+    map :: fn($mode self, f: some fn(val: mode T) -> $U) -> Maybe(U) = match self {
+        .some(v) => .some(f(v)),
+        .none => .none
+    }
+}
+
+main :: fn() -> i64 {
+    o: Maybe(i32) = .some(3)
+    p := o.map { |v| v.to(i64) + 1 }
+    return match p { .some(v) => v, .none => 0 }
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(4));
+}
+
+#[test]
+fn an_extension_sees_the_parameters_of_the_traits_it_conforms_to() {
+    // the argument written or the default, in a signature and a body, of a generic extension, of a trait declared later
+    let src = r#"
+Test :: struct { a: i32 }
+Wrap :: struct($T: type) { v: T }
+
+// the argument written
+extend Test: PartialEq(i32) {
+    eq :: fn(in self, other: in Rhs) -> bool {
+        n: Rhs = other
+        return self.a == n
+    }
+}
+
+// a generic extension: `Rhs` is `Self`, per instance
+extend Wrap($T): PartialEq where PartialEq(T) {
+    eq :: fn(in self, other: in Rhs) -> bool {
+        o: Rhs = other
+        return self.v.eq(o.v)
+    }
+}
+
+// a trait declared after what extends it, with two parameters, one by default
+extend Test: Joins(i64) {
+    join :: fn(self, other: Other) -> Out = self.a.to(i64) + other
+}
+Joins :: trait($Other: type, $Out: type = Other) {
+    join :: fn(self, other: Other) -> Out
+}
+
+main :: fn() -> i64 {
+    t := Test.{ a = 3 }
+    if !t.eq(3i32) { return 1 }
+    w := Wrap(i64).{ v = 4 }
+    x := Wrap(i64).{ v = 4 }
+    if !w.eq(x) { return 2 }
+    if t.join(10) != 13 { return 3 }
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn a_generic_types_own_eq_beats_the_structural_one() {
+    let src = r#"
+Wrap :: struct($T: type) { v: T }
+
+extend Wrap($T): PartialEq where PartialEq(T) {
+    eq :: fn(in self, other: in Self) -> bool = false
+}
+
+main :: fn() -> i64 {
+    w := Wrap(i64).{ v = 4 }
+    x := Wrap(i64).{ v = 4 }
+    if w == x { return 1 }
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}

@@ -1863,13 +1863,21 @@ impl<'a> Checker<'a> {
     /// `#run` is computed once per instance of the function (with that instance's binders), not once.
     fn run_reads_comptime_params(&self, inner: NodeId) -> bool {
         use crate::types::header::ParamKind;
-        let names: SmallVec<[IdentifierId; 4]> = self
+        let mut names: SmallVec<[IdentifierId; 4]> = self
             .header
             .params
             .iter()
             .filter(|p| matches!(p.kind, ParamKind::Const | ParamKind::Bake))
             .map(|p| p.name)
             .collect();
+        // and those declared in a parameter's type (`x: $T`, `x: Box($T)`), or by the `extend` around the function
+        names.extend(self.header.params.iter().filter_map(|p| p.binder));
+        names.extend(self.header.nested_binders.iter().copied());
+        if let Some(extension) = self.extension
+            && let Some(Header::Extension { binders, .. }) = self.s.entities.header(extension)
+        {
+            names.extend(binders.iter().copied());
+        }
         if names.is_empty() {
             return false;
         }

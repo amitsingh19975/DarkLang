@@ -277,7 +277,9 @@ impl<'a> Checker<'a> {
             return Ok(Some(type_ty));
         }
         let Header::Extension { target, binders, .. } = self.header(ext)? else { return Ok(None) };
-        let Some(i) = binders.iter().position(|&b| b == id) else { return Ok(None) };
+        let Some(i) = binders.iter().position(|&b| b == id) else {
+            return Ok(self.is_trait_param(id).then_some(type_ty));
+        };
         // a value parameter of the extended type (`N` of `extend FixedArray($T, $N)`) has that parameter's type
         let me = self.s.types.intern(Type::Param { owner: ext, index: i as u16 });
         if let Type::Nominal { entity, args } = self.s.types.get(*target)
@@ -288,6 +290,17 @@ impl<'a> Checker<'a> {
             return Ok(Some(p.ty));
         }
         Ok(Some(type_ty))
+    }
+
+    /// Whether `id` names a parameter of a trait the surrounding `extend` conforms to (`Rhs` of `PartialEq`): bound per
+    /// extension, so never a name the file resolves once.
+    fn is_trait_param(&self, id: IdentifierId) -> bool {
+        let Some(ext) = self.extension else { return false };
+        let Some(Header::Extension { traits, .. }) = self.s.entities.header(ext) else { return false };
+        traits.iter().any(|&written| {
+            matches!(self.s.types.get(written), Type::Nominal { entity, .. }
+                if matches!(self.s.entities.header(*entity), Some(Header::Trait(of)) if of.params.iter().any(|p| p.name == id)))
+        })
     }
 
     /// A scalar constant of the enclosing function read by a compile-time expression: its initializer, folded, written
@@ -2494,7 +2507,8 @@ impl<'a> Checker<'a> {
                         })))
                 || self.extension.is_some_and(|ext| {
                     matches!(self.s.entities.header(ext), Some(Header::Extension { binders, .. }) if binders.contains(&id))
-                });
+                })
+                || self.is_trait_param(id);
             if !shadowed {
                 if let Some(&ty) = self.caches.type_names.get(&(self.walk.file, id)) {
                     return Ok(ty);
@@ -2630,6 +2644,7 @@ impl<'a> Checker<'a> {
                 }
                 let target = crate::types::subst::subst(self.s, *target, ext, &of.ext);
                 env.bind(self.s.common.self_type, CtValue::Type(target));
+                crate::types::header::bind_trait_params(&folder, &mut env, ext);
             }
         }
         for (i, p) in self.header.params.iter().enumerate() {

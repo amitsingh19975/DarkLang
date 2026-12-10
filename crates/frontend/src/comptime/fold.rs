@@ -205,7 +205,7 @@ pub struct CallMemo {
 
 pub struct Folder<'a> {
     pub s: &'a Session,
-    pub(super) stages: &'a Stages,
+    pub(crate) stages: &'a Stages,
     /// Optional mutable handle to `Session::check_caches` (supplied by `HeaderTask`), so repeated lookups and plain
     /// type names (`i32`, `Point`, `Shape`) are cached and shared with `CheckTask`.
     pub(crate) caches: Option<&'a mut crate::check::CheckCaches>,

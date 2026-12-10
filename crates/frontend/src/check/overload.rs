@@ -551,18 +551,25 @@ impl<'a> Checker<'a> {
                 });
             }
         }
-        // Prefer the more specific signature (section 20): a candidate whose parameters name fewer open type
-        // parameters beats one that is generic over them, so a type's own `eq` beats a blanket `extend $T` one.
-        // Candidates that give different results are left to the expected type (overloading on the result).
+        // Prefer the more specific signature (section 20): a member of an `extend` of some type beats one of a blanket
+        // `extend $T`, and then a candidate whose parameters name fewer open type parameters beats one that is generic
+        // over them, so a type's own `eq` (a generic type's too) beats the structural one. Candidates that give different
+        // results are left to the expected type (overloading on the result).
         if fits.len() > 1 && fits.iter().all(|(_, fit, _)| fit.result == fits[0].1.result) {
-            let open_params = |f: EntityId| match self.s.entities.header(f) {
-                Some(Header::Function(h)) => h.params.iter().filter(|p| self.s.types.has_param(p.ty)).count(),
-                _ => usize::MAX,
+            let generality = |f: EntityId| {
+                let blanket = self.s.entities.get(f).owner.is_some_and(|x| {
+                    matches!(self.s.entities.header(x), Some(Header::Extension { target, .. }) if matches!(self.s.types.get(*target), Type::Param { .. }))
+                });
+                let open = match self.s.entities.header(f) {
+                    Some(Header::Function(h)) => h.params.iter().filter(|p| self.s.types.has_param(p.ty)).count(),
+                    _ => usize::MAX,
+                };
+                (blanket, open)
             };
-            if let Some(best) = fits.iter().map(|(f, _, _)| open_params(*f)).min()
-                && fits.iter().any(|(f, _, _)| open_params(*f) != best)
+            if let Some(best) = fits.iter().map(|(f, _, _)| generality(*f)).min()
+                && fits.iter().any(|(f, _, _)| generality(*f) != best)
             {
-                fits.retain(|(f, _, _)| open_params(*f) == best);
+                fits.retain(|(f, _, _)| generality(*f) == best);
             }
         }
         if fits.len() > 1 {

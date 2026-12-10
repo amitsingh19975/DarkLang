@@ -1614,6 +1614,7 @@ impl DkAnalysis {
             items.push(builtin_item(label, kind, detail, doc));
         }
         items.extend(self.self_type_item(offset));
+        items.extend(self.trait_member_items(offset, prefix_start, snippets));
         items.extend(self.auto_import_items(&self.text[prefix_start..offset.min(self.text.len())]));
         dedup_items(&mut items);
         items

@@ -41,6 +41,7 @@ impl DkAnalysis {
     pub(crate) fn import_candidates(&self) -> Vec<ImportCandidate> {
         let session = &self.frontend.session;
         let mut out = Vec::new();
+        let uses = use_statements(&self.text);
         // The prelude is imported into every file by the compiler: never suggest importing its names.
         let prelude_names: std::collections::HashSet<_> = session
             .sources
@@ -75,7 +76,11 @@ impl DkAnalysis {
             }
             let name = session.stores.identifiers().get(name_id);
             // Already nameable under that name (imported, declared, prelude): nothing to add.
-            if name.starts_with('_') || prelude_names.contains(&name_id) || !self.lookup_visible_entities(name_id).is_empty() {
+            if name.starts_with('_')
+                || prelude_names.contains(&name_id)
+                || uses.iter().any(|u| u.names.iter().any(|n| *n == name))
+                || !self.lookup_visible_entities(name_id).is_empty()
+            {
                 continue;
             }
             out.push(ImportCandidate { name: name.to_owned(), entity: eid, module: format!("{pkg}.{}", sf.module) });
@@ -83,25 +88,25 @@ impl DkAnalysis {
         out
     }
 
-    /// The edit that makes `module.name` nameable: extends an existing `use module.{ .. }` or adds a line
-    /// after the last top-level `use` (or after the file's `//!` header).
-    pub(crate) fn import_edit(&self, module: &str, name: &str) -> TextEdit {
-        let prefix = format!("use {module}.{{");
-        let lines: Vec<&str> = self.text.split('\n').collect();
-        if let Some((i, line)) = lines.iter().enumerate().find(|(_, l)| l.trim_start().starts_with(&prefix))
-            && let Some(close) = line.rfind('}')
-        {
-            let before = line[..close].trim_end();
-            let sep = if before.ends_with('{') { " " } else { ", " };
-            let new = format!("{before}{sep}{name} }}{}", &line[close + 1..]);
-            return TextEdit {
-                range: Range::new(
-                    lsp_types::Position::new(i as u32, 0),
-                    lsp_types::Position::new(i as u32, line.chars().map(char::len_utf16).sum::<usize>() as u32),
-                ),
-                new_text: new,
-            };
+    /// The edit that makes `module.name` nameable: extends an existing `use module.{ .. }` (on one line or several) or
+    /// adds a line after the last top-level `use` (or after the file's `//!` header). Read from the text as it is now, so
+    /// that an analysis a keystroke behind never writes the same import twice: none when the file already imports `name`.
+    pub(crate) fn import_edit(&self, module: &str, name: &str) -> Option<TextEdit> {
+        let uses = use_statements(&self.text);
+        if uses.iter().any(|u| u.names.iter().any(|n| *n == name)) {
+            return None;
         }
+        if let Some(close) = uses.iter().find(|u| u.module == module).and_then(|u| u.close) {
+            // after the last item (or the `{`), before the white space that leads to the `}`
+            let at = self.text[..close].trim_end().len();
+            let new_text = match self.text[..at].chars().next_back() {
+                Some('{') | Some(',') => format!(" {name}"),
+                _ => format!(", {name}"),
+            };
+            let position = self.line_index.position(&self.text, at);
+            return Some(TextEdit { range: Range::new(position, position), new_text });
+        }
+        let lines: Vec<&str> = self.text.split('\n').collect();
         // Anchor: after the last top-level `use` of the leading import block, else after the `//!` header.
         let (mut last_use, mut header_end) = (None, 0usize);
         for (i, l) in lines.iter().enumerate() {
@@ -126,10 +131,10 @@ impl DkAnalysis {
                 (at, format!("use {module}.{{ {name} }}\n\n"))
             }
         };
-        TextEdit {
+        Some(TextEdit {
             range: Range::new(lsp_types::Position::new(line as u32, 0), lsp_types::Position::new(line as u32, 0)),
             new_text: text,
-        }
+        })
     }
 
     /// Names visible at `offset` (locals of the enclosing function, this file's items, imports) for "did you mean".
@@ -204,7 +209,11 @@ impl DkAnalysis {
             imports.sort_by(|a, b| a.module.len().cmp(&b.module.len()).then(a.module.cmp(&b.module)));
             for c in imports.into_iter().take(4) {
                 let title = format!("Import `{}` from `{}`", c.name, c.module);
-                let edit = self.import_edit(&c.module, &c.name);
+                // a name used twice is two diagnostics and one import
+                if out.iter().any(|a| matches!(a, CodeActionOrCommand::CodeAction(a) if a.title == title)) {
+                    continue;
+                }
+                let Some(edit) = self.import_edit(&c.module, &c.name) else { continue };
                 out.push(self.fix_action(title, d, vec![edit], false));
             }
         }
@@ -234,7 +243,8 @@ impl DkAnalysis {
         self.import_candidates()
             .into_iter()
             .filter(|c| c.name.to_lowercase().starts_with(&lower) && seen.insert((c.name.clone(), c.module.clone())))
-            .map(|c| CompletionItem {
+            .filter_map(|c| Some((self.import_edit(&c.module, &c.name)?, c)))
+            .map(|(edit, c)| CompletionItem {
                 label: c.name.clone(),
                 kind: Some(match self.frontend.session.entities.get(c.entity).kind {
                     EntityKind::Function(_) => CompletionItemKind::FUNCTION,
@@ -245,14 +255,75 @@ impl DkAnalysis {
                 }),
                 detail: Some(format!("auto-import {}", c.module)),
                 sort_text: Some(format!("~{}", c.name)),
-                additional_text_edits: Some(vec![self.import_edit(&c.module, &c.name)]),
+                additional_text_edits: Some(vec![edit]),
                 ..Default::default()
             })
             .collect()
     }
 }
 
+/// A `use` statement as written: its module path, the names in its braces, and where the braces close.
+struct UseStatement<'a> {
+    module: &'a str,
+    names: Vec<&'a str>,
+    close: Option<usize>,
+}
+
+/// The `use` statements of `text` (`use m.{ a, b }`, over any number of lines; `use.export`, `x :: use m`).
+fn use_statements(text: &str) -> Vec<UseStatement<'_>> {
+    let is_path = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    let mut out = Vec::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let trimmed = line.trim_start();
+        let keyword = if trimmed.starts_with("use ") || trimmed.starts_with("use.") {
+            start + (line.len() - trimmed.len())
+        } else if !trimmed.starts_with("//")
+            && let Some(i) = line.find(":: use ")
+        {
+            start + i + 3
+        } else {
+            continue;
+        };
+        // past `use`, or `use.export`
+        let after = &text[keyword + 3..];
+        let after = after.trim_start_matches(|c: char| !c.is_whitespace()).trim_start();
+        let path_len = after.find(|c: char| !is_path(c)).unwrap_or(after.len());
+        let module = after[..path_len].trim_end_matches('.');
+        let rest = &after[path_len..];
+        let mut statement = UseStatement { module, names: Vec::new(), close: None };
+        if rest.starts_with('{')
+            && let Some(end) = rest.find('}')
+        {
+            statement.close = Some(text.len() - rest.len() + end);
+            statement.names = rest[1..end]
+                .split(',')
+                // `a as b` is known by `b`
+                .filter_map(|item| item.split_whitespace().last())
+                .collect();
+        }
+        out.push(statement);
+    }
+    out
+}
+
 /// `no <name> here` → `<name>`.
 fn unresolved_name(d: &Diagnostic) -> Option<&str> {
     d.message.strip_prefix("no ")?.strip_suffix(" here").filter(|n| !n.is_empty() && !n.contains(' '))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::use_statements;
+
+    #[test]
+    fn use_statements_reads_single_and_multi_line_imports() {
+        let src = "use std.core.mem.{ sizeOf }\nuse std.core.option.{\n    Option,\n    Result as R,\n}\nm :: use std.core.build\n// use not.this.{ x }\n";
+        let uses = use_statements(src);
+        assert_eq!(uses.iter().map(|u| u.module).collect::<Vec<_>>(), ["std.core.mem", "std.core.option", "std.core.build"]);
+        assert_eq!(uses[1].names, ["Option", "R"]);
+        assert_eq!(&src[uses[1].close.unwrap()..][..1], "}");
+    }
 }

@@ -395,6 +395,86 @@ impl DkAnalysis {
         items
     }
 
+    /// Where a member of an `extend T: Trait { .. }` goes: the members its traits ask for and it doesn't have yet, each
+    /// written out, and all of them at once when there are several.
+    pub(crate) fn trait_member_items(&self, offset: usize, prefix_start: usize, snippets: bool) -> Vec<CompletionItem> {
+        let session = &self.frontend.session;
+        let line_start = self.text[..prefix_start].rfind('\n').map_or(0, |i| i + 1);
+        if !self.text[line_start..prefix_start].trim().is_empty() {
+            return Vec::new();
+        }
+        let Some(mut ext) = self.enclosing_entity_at_offset(offset) else { return Vec::new() };
+        if session.entities.get(ext).kind != EntityKind::Extension {
+            let Some(owner) = session.entities.get(ext).owner else { return Vec::new() };
+            ext = owner;
+        }
+        let Some(Header::Extension { traits, .. }) = session.entities.header(ext) else { return Vec::new() };
+        let Some((tree, tokens)) = self.tree_tokens_pub() else { return Vec::new() };
+        // directly inside the block's braces, not inside a member's body
+        let start = crate::frontend_doc::node_span(tokens, tree, session.entities.get(ext).node).start();
+        let depth = self.text[start..prefix_start]
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or(l))
+            .flat_map(str::chars)
+            .fold(0i32, |depth, c| match c {
+                '{' => depth + 1,
+                '}' => depth - 1,
+                _ => depth,
+            });
+        if depth != 1 {
+            return Vec::new();
+        }
+        let written: Vec<_> = (0..session.entities.len())
+            .map(|i| session.entities.get(EntityId::new(i as i32)))
+            .filter(|e| e.owner == Some(ext))
+            .filter_map(|e| e.name)
+            .collect();
+        let mut missing: Vec<(String, String, String)> = Vec::new();
+        for &of in traits {
+            let Type::Nominal { entity, .. } = session.types.get(of) else { continue };
+            let Some(Header::Trait(header)) = session.entities.header(*entity) else { continue };
+            let trait_name = session.entities.get(*entity).name.map(|n| session.stores.identifiers().get(n).to_owned()).unwrap_or_default();
+            for requirement in &header.required {
+                let name = session.stores.identifiers().get(requirement.name).to_owned();
+                if written.contains(&requirement.name) || missing.iter().any(|(n, ..)| *n == name) {
+                    continue;
+                }
+                let stub = dark_lang_frontend::types::traits::stub(session, requirement);
+                let body = match requirement.kind {
+                    dark_lang_frontend::types::traits::ReqKind::AssocType => stub.replace("<a type>", if snippets { "${0:type}" } else { "" }),
+                    _ => format!("{} {{\n\t{}\n}}", stub.trim_end(), if snippets { "$0" } else { "" }),
+                };
+                missing.push((name, body, trait_name.clone()));
+            }
+        }
+        let item = |label: String, text: String, detail: String, order: usize| CompletionItem {
+            filter_text: Some(label.split_whitespace().next().unwrap_or("").to_owned()),
+            label,
+            kind: Some(CompletionItemKind::METHOD),
+            detail: Some(detail),
+            sort_text: Some(format!("!{order:03}")),
+            insert_text: Some(text),
+            insert_text_format: Some(if snippets { lsp_types::InsertTextFormat::SNIPPET } else { lsp_types::InsertTextFormat::PLAIN_TEXT }),
+            ..Default::default()
+        };
+        let mut items: Vec<_> = missing
+            .iter()
+            .enumerate()
+            .map(|(i, (name, body, of))| item(name.clone(), body.clone(), format!("required by `{of}`"), i + 1))
+            .collect();
+        if missing.len() > 1 {
+            // only the first stop is kept: one snippet has one `$0`
+            let all = missing
+                .iter()
+                .enumerate()
+                .map(|(i, (_, body, _))| if i == 0 { body.clone() } else { body.replace("$0", "").replace("${0:type}", "") })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            items.push(item("implement all missing members".to_owned(), all, format!("{} members", missing.len()), 0));
+        }
+        items
+    }
+
     /// Module-path completion inside `use ...` (before any `{`).
     pub(crate) fn use_path_items(&self, offset: usize) -> Option<Vec<CompletionItem>> {
         let before = self.text.get(..offset)?;

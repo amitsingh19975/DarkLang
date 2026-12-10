@@ -646,6 +646,7 @@ impl<'a> FnCx<'a> {
                 }
             }
             env.bind(self.s.common.self_type, CtValue::Type(self.concrete(*target)));
+            crate::types::header::bind_trait_params(&folder, &mut env, ext);
         }
         for (k, &b) in self.h.nested_binders.iter().enumerate() {
             let idx = (crate::types::header::NESTED_BINDERS + k as u16) as usize;

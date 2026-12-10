@@ -730,8 +730,13 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
     let mut is_generic_ext = false;
     if let Some(ext) = entity.owner {
         match f.header(ext)? {
-            Header::Extension { target, binders, .. } => {
+            Header::Extension { target, binders, traits, .. } => {
                 is_generic_ext = !binders.is_empty();
+                for &written in traits {
+                    if let Type::Nominal { entity, .. } = f.s.types.get(written).clone() {
+                        f.header(entity)?;
+                    }
+                }
                 extension_env(f, &mut env, ext, *target, binders);
             }
             _ => return Err(Stop::Failed),
@@ -1085,7 +1090,24 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                             Mode::In => Some(0),
                             _ => None,
                         };
+                        // `some fn(T) -> $U`: the binders the signature introduces, as in a plain function type
+                        let in_some_fn = tree.kind(ty_node) == K::SomeType
+                            && tree.kind(tree.child(ty_node, 0)) == K::FnType
+                            && holds_binder(tree, ty_node);
+                        if in_some_fn {
+                            f.binders = Some((e, std::mem::take(&mut nested)));
+                            f.binder_base = NESTED_BINDERS;
+                        }
                         let res = param_type(f, &mut env, e, index, kind, ty_node);
+                        if in_some_fn {
+                            f.binder_base = 0;
+                            nested = f.binders.take().map(|(_, names)| names).unwrap_or_default();
+                            collect_binders(f, env.file, ty_node, &mut nested);
+                            for (k, &b) in nested.iter().enumerate() {
+                                let index = NESTED_BINDERS + k as u16;
+                                env.bind(b, CtValue::Type(f.s.types.intern(Type::Param { owner: e, index })));
+                            }
+                        }
                         f.inferred_access = prev_acc;
                         res?
                     };
@@ -4671,6 +4693,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
                     }
                 }
                 env.bind(s.common.self_type, CtValue::Type(concrete(*target)));
+                bind_trait_params(f, &mut env, x);
             }
             _ => return Err(Stop::Failed),
         }
@@ -4833,5 +4856,42 @@ pub fn extension_env(f: &Folder<'_>, env: &mut Env, ext: EntityId, target: TypeI
     env.bind(f.s.common.self_type, CtValue::Type(target));
     for (i, &b) in binders.iter().enumerate() {
         env.bind(b, CtValue::Type(f.s.types.intern(Type::Param { owner: ext, index: i as u16 })));
+    }
+    bind_trait_params(f, env, ext);
+}
+
+/// Binds the names of the parameters of each trait `ext` conforms to (`Rhs` of `PartialEq`): the argument the extension
+/// gives, else the parameter's default. It reads `Self` and the extension's binders from `env`, so whoever rebinds
+/// those (an instance of a generic extension) calls it again.
+pub fn bind_trait_params(f: &Folder<'_>, env: &mut Env, ext: EntityId) {
+    let Some(Header::Extension { binders, traits, .. }) = f.s.entities.header(ext) else { return };
+    let self_type = f.s.common.self_type;
+    let Some(&CtValue::Type(me)) = env.get(self_type) else { return };
+    let values: Vec<CtValue> = binders
+        .iter()
+        .enumerate()
+        .map(|(i, &b)| env.get(b).cloned().unwrap_or_else(|| CtValue::Type(f.s.types.intern(Type::Param { owner: ext, index: i as u16 }))))
+        .collect();
+    for &written in traits {
+        let Type::Nominal { entity, args } = f.s.types.get(written).clone() else { continue };
+        let Some(Header::Trait(of)) = f.s.entities.header(entity) else { continue };
+        for (i, p) in of.params.iter().enumerate() {
+            // the extension's own names win
+            if p.name == self_type || binders.contains(&p.name) {
+                continue;
+            }
+            let value = match args.get(i) {
+                Some(&CtValue::Type(t)) if t != f.s.types.deferred() => CtValue::Type(crate::types::subst::subst(f.s, t, ext, &values)),
+                Some(CtValue::Type(_)) | None => {
+                    let Some(default) = p.default else { continue };
+                    let mut defaults = Env::new(f.s.entities.get(entity).file);
+                    defaults.bind(self_type, CtValue::Type(me));
+                    let Ok(value) = Folder::new(f.s, f.stages).fold(&defaults, default) else { continue };
+                    value
+                }
+                Some(given) => given.clone(),
+            };
+            env.bind(p.name, value);
+        }
     }
 }

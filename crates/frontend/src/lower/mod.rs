@@ -1149,11 +1149,13 @@ impl Lowerer {
         let map_pre = |lw: &Self, e: String| {
             if !lw.need.is_empty() { FnFail::NeedBeforeEmit } else { FnFail::Fail(e) }
         };
-        let mut params = fx.param_types(self).map_err(|e| map_pre(self, e))?;
-        // a computed expression has no run-time parameters, even as the instance of a function that has some
-        if comptime {
-            params.iter_mut().for_each(|p| *p = None);
-        }
+        // a computed expression has no run-time parameters, even as the instance of a function that has some: that
+        // function's aren't looked at
+        let params = if comptime {
+            vec![None; fx.h.params.len()]
+        } else {
+            fx.param_types(self).map_err(|e| map_pre(self, e))?
+        };
         let result = if comptime {
             match &core.node(core.root).kind {
                 crate::desugar::core::Kind::Return(Some(v)) => {

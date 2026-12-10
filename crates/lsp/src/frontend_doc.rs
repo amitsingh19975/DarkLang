@@ -391,6 +391,11 @@ impl DkAnalysis {
             });
         }
 
+        // 2b. A trait's parameter (`Rhs`), in the trait or in an `extend` of it.
+        if let Some(h) = self.trait_param_hover(offset) {
+            return Some(h);
+        }
+
         // 3. Semantic CST + type-checker hover (locals, params, fields, calls, methods, expressions).
         if let Some(hover) = self.semantic_hover(offset) {
             return Some(hover);
@@ -432,6 +437,72 @@ impl DkAnalysis {
             }),
             range: Some(self.line_index.range(&self.text, span)),
         })
+    }
+
+    /// Hover on the name of a trait's parameter: inside the trait, how it is declared; inside an `extend` conforming to
+    /// the trait, what it stands for there.
+    fn trait_param_hover(&self, offset: usize) -> Option<Hover> {
+        use dark_lang_frontend::types::header::Header;
+        use dark_lang_frontend::comptime::value::CtValue;
+        use dark_lang_frontend::types::ty::Type;
+        let (word, span) = word_at_offset(&self.text, offset)?;
+        let session = &self.frontend.session;
+        let name = session.stores.identifiers().find(&word);
+        let mut at = self.enclosing_entity_at_offset(offset)?;
+        if !matches!(session.entities.get(at).kind, EntityKind::Trait | EntityKind::Extension) {
+            at = session.entities.get(at).owner?;
+        }
+        // the traits in view, with the arguments each is given
+        let traits: Vec<(EntityId, Vec<Option<String>>)> = match session.entities.header(at)? {
+            Header::Trait(_) => vec![(at, Vec::new())],
+            Header::Extension { traits, .. } => traits
+                .iter()
+                .filter_map(|&written| match session.types.get(written) {
+                    Type::Nominal { entity, args } => {
+                        let given = args.iter().map(|a| match a {
+                            CtValue::Type(t) if *t != session.types.deferred() => Some(dark_lang_frontend::types::display::name(session, *t)),
+                            _ => None,
+                        });
+                        Some((*entity, given.collect()))
+                    }
+                    _ => None,
+                })
+                .collect(),
+            _ => return None,
+        };
+        let me = match session.entities.header(at)? {
+            Header::Extension { target, .. } => Some(dark_lang_frontend::types::display::name(session, *target)),
+            _ => None,
+        };
+        for (tr, given) in traits {
+            let Some(Header::Trait(of)) = session.entities.header(tr) else { continue };
+            let Some((index, param)) = of.params.iter().enumerate().find(|(_, p)| p.name == name) else { continue };
+            let entity = *session.entities.get(tr);
+            let source = session.sources.get(entity.file);
+            let (tokens, tree) = (source.lexed.get()?, source.tree.get()?);
+            let default = param.default.map(|d| node_text(tokens, tree, d));
+            let trait_name = session.stores.identifiers().get(entity.name?);
+            let declared = match &default {
+                Some(d) => format!("${word}: type = {d}"),
+                None => format!("${word}: type"),
+            };
+            let mut md = format!("```dark\n{declared}\n```\nParameter of trait `{trait_name}`.");
+            if let Some(me) = &me {
+                // the argument written, else the default, where `Self` is the type extended
+                let stands_for = match given.get(index).cloned().flatten() {
+                    Some(written) => Some(written),
+                    None => default.as_deref().map(|d| if d == "Self" { me.clone() } else { d.to_owned() }),
+                };
+                if let Some(stands_for) = stands_for {
+                    md.push_str(&format!("\n\nHere `{word}` is `{stands_for}`."));
+                }
+            }
+            return Some(Hover {
+                contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value: md }),
+                range: Some(self.line_index.range(&self.text, span)),
+            });
+        }
+        None
     }
 
     /// Completion items (convenience wrapper with `snippet_support = false`).
@@ -1758,6 +1829,72 @@ main :: fn() -> i64 {
         let edit = c.edit.as_ref().unwrap().changes.as_ref().unwrap().values().next().unwrap()[0].clone();
         assert_eq!(edit.new_text, "use std.core.build.{ info }\n");
         assert_eq!(edit.range.start.line, 3);
+    }
+
+    #[test]
+    fn an_import_is_never_written_twice() {
+        // a list over several lines gets the name inside it, not a second `use`
+        let src = "use std.core.build.{\n    target,\n}\n\nmain :: fn() -> i32 {\n    x := info()\n    y := info()\n    return 1i32\n}\n";
+        let a = analyze(src);
+        let (from, to) = (src.find("info()").unwrap(), src.rfind("info()").unwrap());
+        let acts = a.code_actions(lsp_types::Range::new(a.line_index.position(src, from), a.line_index.position(src, to)));
+        let imports: Vec<_> = acts
+            .iter()
+            .filter_map(|x| match x {
+                lsp_types::CodeActionOrCommand::CodeAction(c) if c.title.starts_with("Import `info`") => Some(c),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(imports.len(), 1, "one fix for the two uses");
+        let edit = imports[0].edit.as_ref().unwrap().changes.as_ref().unwrap().values().next().unwrap()[0].clone();
+        assert_eq!((edit.new_text.as_str(), edit.range.start.line), (" info", 1));
+        // already imported in the text: nothing to write, whatever the analysis knows
+        let a = analyze("use std.core.build.{ info }\n\nmain :: fn() -> i32 = 1i32\n");
+        assert!(a.import_edit("std.core.build", "info").is_none());
+        assert!(a.import_edit("std.core.other", "info").is_none());
+        assert!(a.auto_import_items("info").iter().all(|i| i.label != "info"));
+    }
+
+    #[test]
+    fn hover_says_what_a_trait_parameter_stands_for() {
+        let src = "Test :: struct { a: i32 }\nOther :: struct { a: i32 }\n\n\
+            Joins :: trait($With: type = Self) {\n    join :: fn(self, other: With) -> i32\n}\n\n\
+            extend Test: Joins {\n    join :: fn(self, other: With) -> i32 = 1i32\n}\n\n\
+            extend Other: Joins(i64) {\n    join :: fn(self, other: With) -> i32 = 2i32\n}\n";
+        let a = analyze(src);
+        let hover = |nth: usize| -> String {
+            let at = src.match_indices("other: With").nth(nth).expect("a use").0 + "other: ".len();
+            match a.hover(a.line_index.position(src, at)).expect("a hover").contents {
+                lsp_types::HoverContents::Markup(m) => m.value,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(hover(0).contains("$With: type = Self") && hover(0).contains("trait `Joins`"), "{}", hover(0));
+        assert!(!hover(0).contains("Here"), "{}", hover(0));
+        assert!(hover(1).contains("Here `With` is `Test`"), "{}", hover(1));
+        assert!(hover(2).contains("Here `With` is `i64`"), "{}", hover(2));
+    }
+
+    #[test]
+    fn completion_inside_an_extend_writes_the_missing_members() {
+        let src = "Test :: struct { a: i32 }\n\nShape :: trait($Unit: type = i32) {\n    area :: fn(self) -> Unit\n    sides :: fn(self) -> i32\n    name :: fn(self) -> i32\n}\n\nextend Test: Shape {\n    name :: fn(self) -> i32 {\n        return 1i32\n    }\n    \n}\n";
+        let a = analyze(src);
+        let at = src.rfind("    \n}").unwrap() + 4;
+        let items = a.completion(a.line_index.position(src, at));
+        let get = |label: &str| items.iter().find(|i| i.label == label).and_then(|i| i.insert_text.clone());
+        assert_eq!(get("area").as_deref(), Some("area :: fn(self) -> Unit {\n\t\n}"));
+        assert!(get("sides").is_some() && get("name").is_none_or(|t| !t.contains("::")), "what is written isn't offered again");
+        let all = get("implement all missing members").expect("all at once");
+        assert!(all.contains("area ::") && all.contains("sides ::") && !all.contains("name ::"), "{all}");
+        // a library trait: its parameter's name is written as the trait writes it, which an `extend` can use
+        let std = "Test :: struct { a: i32 }\n\nextend Test: PartialEq {\n    \n}\n";
+        let s = analyze(std);
+        let items = s.completion(s.line_index.position(std, std.rfind("    \n}").unwrap() + 4));
+        let eq = items.iter().find(|i| i.label == "eq").and_then(|i| i.insert_text.clone()).unwrap_or_default();
+        assert!(eq.starts_with("eq :: fn(in self, other: in Rhs) -> bool {"), "{eq:?}");
+        // not inside a member's body
+        let inside = src.find("return 1i32").unwrap();
+        assert!(a.completion(a.line_index.position(src, inside)).iter().all(|i| i.label != "implement all missing members"));
     }
 
     #[test]

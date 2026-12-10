@@ -493,7 +493,7 @@ pub fn has_field(f: &mut Folder<'_>, t: TypeId, name: IdentifierId, ty: NodeId, 
 
 /// A required member as the declaration to write: the sugar's as the trait writes it (`area :: fn(self) -> f64`), a
 /// registration's from its name and signature (`r.method("bark", fn() -> i32)` is `bark :: fn(self) -> i32`).
-fn stub(s: &crate::session::Session, r: &Requirement) -> String {
+pub fn stub(s: &crate::session::Session, r: &Requirement) -> String {
     let file = s.entities.get(r.of).file;
     let (t, toks) = (s.sources.tree(file), s.sources.lexed(file));
     let text = |n: NodeId| {
