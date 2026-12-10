@@ -861,6 +861,25 @@ pub(crate) fn global_data(
     Ok(out)
 }
 
+/// The little-endian bytes of the integer a `dense<v>` splat of type `ty` repeats, and how many each element takes;
+/// `None` unless the element is an integer of whole bytes, up to 128 bits.
+fn splat_element(
+    ctx: &Context,
+    module: &Module,
+    ty: crate::parser::ir::ids::TypeId,
+    value: &AttrValue,
+) -> Option<([u8; 16], usize)> {
+    use crate::parser::ir::types::Type;
+    let AttrValue::Int(id, _) = value else { return None };
+    let element = match ctx.get_type(ty)? {
+        Type::Tensor { elem, .. } | Type::Vector { elem, .. } => *elem,
+        _ => return None,
+    };
+    let Type::Integer(bits) = ctx.get_type(element)? else { return None };
+    (bits % 8 == 0 && (8..=128).contains(bits)).then_some(())?;
+    Some((module.get_int(*id)?.to_le_bytes(), *bits as usize / 8))
+}
+
 /// The data of a global of `size` bytes: `value` laid out in the target's byte order, or zeros.
 pub(crate) fn data_of(
     module: &Module,
@@ -897,6 +916,20 @@ pub(crate) fn data_of(
             data: DenseData::Splat(v),
             ..
         }) if matches!(&**v, AttrValue::Int(id, _) if module.get_int(*id) == Some(0)) => {}
+        // one integer of whole bytes for every element (a string of one character, or of one repeated)
+        Some(AttrValue::Dense {
+            ty,
+            data: DenseData::Splat(v),
+            ..
+        }) if splat_element(ctx, module, *ty, v).is_some() => {
+            let (mut element, width) = splat_element(ctx, module, *ty, v).ok_or("a splat of no integer")?;
+            if !module.target.is_little_endian() {
+                element[..width].reverse();
+            }
+            for chunk in bytes.chunks_mut(width) {
+                chunk.copy_from_slice(&element[..chunk.len()]);
+            }
+        }
         Some(_) => {
             return Err(
                 "this initial value is not laid out yet (dense data of whole bytes, or a zero splat)"

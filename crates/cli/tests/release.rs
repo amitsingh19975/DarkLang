@@ -29,3 +29,36 @@ fn a_function_with_loops_is_inlined_more_than_once() {
     assert!(out.status.success(), "{said}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_constant_of_one_repeated_byte_is_compiled() {
+    // a string of one character is such a `dense<v>` splat, which only the zero one was compiled
+    let dir = std::env::temp_dir().join(format!("dark-splat-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("splat.dil");
+    std::fs::write(
+        &file,
+        "llvm.mlir.global private constant @s(dense<7> : tensor<3xi8>) : !llvm.array<3 x i8>\n\
+         llvm.mlir.global private constant @w(dense<258> : tensor<2xi32>) : !llvm.array<2 x i32>\n\
+         func.func @main() -> i64 {\n  \
+           %p = llvm.mlir.addressof @s : !llvm.ptr\n  \
+           %q = llvm.getelementptr %p[2] : (!llvm.ptr) -> !llvm.ptr, i8\n  \
+           %a = llvm.load %q : !llvm.ptr -> i8\n  \
+           %r = llvm.mlir.addressof @w : !llvm.ptr\n  \
+           %t = llvm.getelementptr %r[1] : (!llvm.ptr) -> !llvm.ptr, i32\n  \
+           %b = llvm.load %t : !llvm.ptr -> i32\n  \
+           %x = arith.extsi %a : i8 to i64\n  \
+           %y = arith.extsi %b : i32 to i64\n  \
+           %z = arith.addi %x, %y : i64\n  \
+           func.return %z : i64\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+        .arg(&file)
+        .args(["--run", "main", "--jit-eager"])
+        .output()
+        .unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && said.contains("265"), "{said}");
+    std::fs::remove_dir_all(&dir).ok();
+}
