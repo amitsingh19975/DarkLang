@@ -2154,31 +2154,6 @@ fn is_defined_inside(module: &Module, val: ValueId, container: OpId) -> bool {
     false
 }
 
-fn rename_subtree_values(ed: &mut crate::parser::pass::Editor<'_>, root: OpId) {
-    let (module, _, _) = ed.parts();
-    let mut names: Vec<(ValueId, String)> = Vec::new();
-    let mut visit = |op: OpId| {
-        for &(r, _) in &module.op(op).results {
-            names.push((r, format!("r{}", dark_lang_adt::arena::ArenaKey::index(r))));
-        }
-        for &rgn in &module.op(op).regions {
-            for &b in &module.region(rgn).blocks {
-                for &a in &module.block(b).args {
-                    names.push((a, format!("a{}", dark_lang_adt::arena::ArenaKey::index(a))));
-                }
-            }
-        }
-    };
-    visit(root);
-    for op in ops_under(module, root) {
-        visit(op);
-    }
-    for (v, name) in names {
-        let ident = module.intern_ident(&name);
-        module.value_mut(v).name = ident;
-    }
-}
-
 fn plan_loop_versioning(
     module: &Module,
     ctx: &Context,
@@ -2563,7 +2538,7 @@ fn apply_loop_versioning(
             module.append_op(arm, clone);
             uses.add_tree(module, clone);
         }
-        rename_subtree_values(ed, clone);
+        super::inline::rename_values(ed, clone);
 
         // Specialize every `dyn.call` & `dyn.slot_word` on `plan.vt_val` inside `clone`.
         let target_spec = &plan.targets[i];

@@ -545,25 +545,20 @@ fn callsites(ed: &mut crate::parser::pass::Editor<'_>, copy: OpId, call: OpId) {
     }
 }
 
-/// Gives the values of the copy new names (`r<n>` for a result, `a<n>` for an argument), so that
-/// the caller does not name two values alike.
-fn rename_values(ed: &mut crate::parser::pass::Editor<'_>, copy: OpId) {
+/// Gives the values of the copy `root` (its own blocks' arguments too) new names (`r<n>` for a result, `a<n>` for an
+/// argument, `n` the value's own slot), so that the function it goes into does not name two values alike.
+pub(super) fn rename_values(ed: &mut crate::parser::pass::Editor<'_>, root: OpId) {
+    use dark_lang_adt::arena::ArenaKey;
     let (module, _, _) = ed.parts();
     let mut names: Vec<(ValueId, String)> = Vec::new();
-    for op in ops_under(module, copy) {
+    for op in std::iter::once(root).chain(ops_under(module, root)) {
         for (r, _) in module.op(op).results.iter() {
-            names.push((
-                *r,
-                format!("r{}", dark_lang_adt::arena::ArenaKey::index(*r)),
-            ));
+            names.push((*r, format!("r{}", r.index())));
         }
         for region in module.op(op).regions.iter() {
             for &b in module.region(*region).blocks.iter() {
                 for a in module.block(b).args.iter() {
-                    names.push((
-                        *a,
-                        format!("a{}", dark_lang_adt::arena::ArenaKey::index(*a)),
-                    ));
+                    names.push((*a, format!("a{}", a.index())));
                 }
             }
         }
