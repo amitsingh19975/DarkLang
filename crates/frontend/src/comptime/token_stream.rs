@@ -699,7 +699,7 @@ pub(crate) fn dark_token_in(s: &crate::session::Session, file: FileId, index: To
 /// Evaluates `Code.tokens()` returning `Slice(Token)` without requiring a `Folder`.
 pub(crate) fn code_to_tokens_in(s: &crate::session::Session, code: &CtCode) -> CtValue {
     let (file, node) = match code {
-        CtCode::Empty => return CtValue::Array(Box::new([])),
+        CtCode::Empty => return CtValue::Array(std::sync::Arc::from([])),
         CtCode::Node { file, node } => (*file, *node),
         CtCode::Quote { file, body, .. } => (*file, *body),
     };
@@ -717,7 +717,7 @@ pub(crate) fn code_to_tokens_in(s: &crate::session::Session, code: &CtCode) -> C
         }
         out.push(CtValue::Token(Box::new(dark_token_in(s, file, ti))));
     }
-    CtValue::Array(out.into_boxed_slice())
+    CtValue::Array(out.into())
 }
 
 /// Converts a Dark [`CtCode`] fragment directly into a balanced [`CtTokenStream`].

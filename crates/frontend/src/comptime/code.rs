@@ -95,7 +95,7 @@ pub(crate) fn code_nodes_in(s: &crate::session::Session, code: &CtCode) -> CtVal
             .map(|c| CtValue::Code(Box::new(CtCode::Node { file: *file, node: c })))
             .collect(),
     };
-    CtValue::Array(items)
+    CtValue::Array(items.into())
 }
 
 fn syntax_enum_entity(s: &crate::session::Session, enum_name: &str) -> EntityId {
@@ -138,7 +138,7 @@ pub(crate) fn code_form_in(s: &crate::session::Session, code: &CtCode) -> CtValu
             let op_bytes = CtValue::Bytes(Arc::from(op.as_bytes()));
             let lhs = wrap(tree.child(node, 0));
             let rhs = wrap(tree.child(node, 1));
-            CtValue::VariantOf { ty: form_ty, index: 7, payload: Box::new([op_bytes, lhs, rhs]) }
+            CtValue::VariantOf { ty: form_ty, index: 7, payload: std::sync::Arc::from([op_bytes, lhs, rhs]) }
         }
         K::Call => {
             let callee = wrap(tree.child(node, 0));
@@ -146,13 +146,13 @@ pub(crate) fn code_form_in(s: &crate::session::Session, code: &CtCode) -> CtValu
             CtValue::VariantOf {
                 ty: form_ty,
                 index: 6,
-                payload: Box::new([callee, CtValue::Array(args)]),
+                payload: std::sync::Arc::from([callee, CtValue::Array(args.into())]),
             }
         }
         K::Var | K::Const => CtValue::VariantOf {
             ty: form_ty,
             index: 1,
-            payload: Box::new([wrap(node)]),
+            payload: std::sync::Arc::from([wrap(node)]),
         },
         K::Form => match tree.builtin_form(node) {
             Some(BuiltinForm::While) => {
@@ -161,7 +161,7 @@ pub(crate) fn code_form_in(s: &crate::session::Session, code: &CtCode) -> CtValu
                     return CtValue::VariantOf {
                         ty: form_ty,
                         index: 4,
-                        payload: Box::new([wrap(c), wrap(b)]),
+                        payload: std::sync::Arc::from([wrap(c), wrap(b)]),
                     };
                 }
                 other()
@@ -173,7 +173,7 @@ pub(crate) fn code_form_in(s: &crate::session::Session, code: &CtCode) -> CtValu
                     return CtValue::VariantOf {
                         ty: form_ty,
                         index: 5,
-                        payload: Box::new([wrap(sc), CtValue::Array(arm_list)]),
+                        payload: std::sync::Arc::from([wrap(sc), CtValue::Array(arm_list.into())]),
                     };
                 }
                 other()
@@ -183,7 +183,7 @@ pub(crate) fn code_form_in(s: &crate::session::Session, code: &CtCode) -> CtValu
         _ => CtValue::VariantOf {
             ty: form_ty,
             index: 0,
-            payload: Box::new([wrap(node)]),
+            payload: std::sync::Arc::from([wrap(node)]),
         },
     }
 }
@@ -357,7 +357,7 @@ impl<'a> Folder<'a> {
         for e in elems {
             out.push(self.fold(env, e)?);
         }
-        Ok(CtValue::Array(out.into_boxed_slice()))
+        Ok(CtValue::Array(out.into()))
     }
 
     /// Evaluates a struct literal `T.{ a = 1 }` or `.{ a = 1 }` at compile time.
@@ -392,16 +392,16 @@ impl<'a> Folder<'a> {
         }
         // `..base`: its fields, with the ones written here over them
         if let Some(from) = base {
-            let mut all = from.into_vec();
+            let mut all = from.to_vec();
             for (name, val) in fields {
                 match all.iter_mut().find(|(n, _)| *n == name) {
                     Some(field) => field.1 = val,
                     None => all.push((name, val)),
                 }
             }
-            return Ok(CtValue::Record(all.into_boxed_slice()));
+            return Ok(CtValue::Record(all.into()));
         }
-        Ok(CtValue::Record(fields.into_boxed_slice()))
+        Ok(CtValue::Record(fields.into()))
     }
 
     /// Evaluates `arr[i]` on a compile-time `Array` or `Bytes` value.
@@ -483,7 +483,7 @@ impl<'a> Folder<'a> {
             env.vars.truncate(mark);
             env.var_types.truncate(ty_mark);
         }
-        Ok(BlockFlow::Value(CtValue::Tuple(Box::new([]))))
+        Ok(BlockFlow::Value(CtValue::Tuple(std::sync::Arc::from([]))))
     }
 
     pub(crate) fn match_ct_pattern(&mut self, env: &mut Env, pat: NodeId, val: &CtValue) -> Result<bool, Stop> {
@@ -780,7 +780,7 @@ impl<'a> Folder<'a> {
         let val = self.fold(env, iter_node)?;
         self.generic_stop(std::slice::from_ref(&val))?;
         match val {
-            CtValue::Array(items) | CtValue::Tuple(items) => Ok(items.into_vec()),
+            CtValue::Array(items) | CtValue::Tuple(items) => Ok(items.to_vec()),
             CtValue::Bytes(bs) => Ok(bs.iter().map(|&b| CtValue::Int(i128::from(b))).collect()),
             CtValue::Record(fields) => {
                 let start = fields
@@ -843,7 +843,7 @@ impl<'a> Folder<'a> {
                 env.var_types.truncate(ty_mark);
             }
         }
-        Ok(BlockFlow::Value(CtValue::Tuple(Box::new([]))))
+        Ok(BlockFlow::Value(CtValue::Tuple(std::sync::Arc::from([]))))
     }
 
     /// Evaluates `if` / `#if` (`else if` / `else`) at compile time, visiting only the selected branch.
@@ -886,7 +886,7 @@ impl<'a> Folder<'a> {
         if tree.kind(captures[3]) != K::None {
             self.fold_branch_flow_expected(env, captures[3], expected)
         } else {
-            Ok(BlockFlow::Value(CtValue::Tuple(Box::new([]))))
+            Ok(BlockFlow::Value(CtValue::Tuple(std::sync::Arc::from([]))))
         }
     }
 
@@ -918,13 +918,13 @@ impl<'a> Folder<'a> {
         let tree = self.tree(env.file);
         let stmts: SmallVec<[NodeId; 8]> = tree.nodes(block).collect();
         if stmts.is_empty() {
-            return Ok(BlockFlow::Value(CtValue::Tuple(Box::new([]))));
+            return Ok(BlockFlow::Value(CtValue::Tuple(std::sync::Arc::from([]))));
         }
         let mark = env.vars.len();
         let ty_mark = env.var_types.len();
         let last_idx = stmts.len() - 1;
         let res = (|| {
-            let mut last_val = CtValue::Tuple(Box::new([]));
+            let mut last_val = CtValue::Tuple(std::sync::Arc::from([]));
             for (idx, &raw_stmt) in stmts.iter().enumerate() {
                 let is_discard = tree.kind(raw_stmt) == K::Discard;
                 let stmt = if is_discard { tree.child(raw_stmt, 0) } else { raw_stmt };
@@ -939,7 +939,7 @@ impl<'a> Folder<'a> {
                         };
                         let rhs = tree.child(stmt, 3);
                         let (val, rhs_ty) = if tree.kind(rhs) == K::None {
-                            (CtValue::Tuple(Box::new([])), None)
+                            (CtValue::Tuple(std::sync::Arc::from([])), None)
                         } else {
                             let v = self.fold_expected(env, rhs, ann_ty)?;
                             (v, self.last_expr_ty)
@@ -953,7 +953,7 @@ impl<'a> Folder<'a> {
                                 env.bind(name, val);
                             }
                         }
-                        last_val = CtValue::Tuple(Box::new([]));
+                        last_val = CtValue::Tuple(std::sync::Arc::from([]));
                     }
                     K::Assign => {
                         let lhs = tree.child(stmt, 0);
@@ -973,12 +973,12 @@ impl<'a> Folder<'a> {
                                 env.bind(name, val);
                             }
                         }
-                        last_val = CtValue::Tuple(Box::new([]));
+                        last_val = CtValue::Tuple(std::sync::Arc::from([]));
                     }
                     K::Return => {
                         let (_, vnode) = tree.return_parts(stmt);
                         let val = if tree.kind(vnode) == K::None {
-                            CtValue::Tuple(Box::new([]))
+                            CtValue::Tuple(std::sync::Arc::from([]))
                         } else {
                             self.fold_expected(env, vnode, env.expected_ret_ty)?
                         };
@@ -988,7 +988,7 @@ impl<'a> Folder<'a> {
                         match self.fold_if_flow_expected(env, stmt, tail_expected)? {
                             BlockFlow::Return(v) => return Ok(BlockFlow::Return(v)),
                             BlockFlow::Value(v) => {
-                                last_val = if is_discard { CtValue::Tuple(Box::new([])) } else { v };
+                                last_val = if is_discard { CtValue::Tuple(std::sync::Arc::from([])) } else { v };
                             }
                         }
                     }
@@ -996,7 +996,7 @@ impl<'a> Folder<'a> {
                         match self.fold_match_flow_expected(env, stmt, tail_expected)? {
                             BlockFlow::Return(v) => return Ok(BlockFlow::Return(v)),
                             BlockFlow::Value(v) => {
-                                last_val = if is_discard { CtValue::Tuple(Box::new([])) } else { v };
+                                last_val = if is_discard { CtValue::Tuple(std::sync::Arc::from([])) } else { v };
                             }
                         }
                     }
@@ -1004,19 +1004,19 @@ impl<'a> Folder<'a> {
                         match self.fold_ct_for_flow(env, stmt)? {
                             BlockFlow::Return(v) => return Ok(BlockFlow::Return(v)),
                             BlockFlow::Value(_) => {
-                                last_val = CtValue::Tuple(Box::new([]));
+                                last_val = CtValue::Tuple(std::sync::Arc::from([]));
                             }
                         }
                     }
                     K::Block => match self.fold_block_flow_expected(env, stmt, tail_expected)? {
                         BlockFlow::Return(v) => return Ok(BlockFlow::Return(v)),
                         BlockFlow::Value(v) => {
-                            last_val = if is_discard { CtValue::Tuple(Box::new([])) } else { v };
+                            last_val = if is_discard { CtValue::Tuple(std::sync::Arc::from([])) } else { v };
                         }
                     },
                     _ => {
                         let v = self.fold_expected(env, stmt, tail_expected)?;
-                        last_val = if is_discard { CtValue::Tuple(Box::new([])) } else { v };
+                        last_val = if is_discard { CtValue::Tuple(std::sync::Arc::from([])) } else { v };
                     }
                 }
             }

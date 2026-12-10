@@ -672,7 +672,7 @@ impl<'a> Folder<'a> {
                     .iter()
                     .map(|fs| CtValue::FieldSpec(Box::new(fs.clone())))
                     .collect();
-                Ok(Some(CtValue::Array(arr)))
+                Ok(Some(CtValue::Array(arr.into())))
             }
             _ => Ok(None),
         }

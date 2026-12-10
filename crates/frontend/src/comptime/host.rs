@@ -1478,7 +1478,7 @@ fn dispatch_compiler_binding(
                 diag: (**diag).clone(),
             });
         });
-        return Ok(CtValue::Tuple(Box::new([])));
+        return Ok(CtValue::Tuple(std::sync::Arc::from([])));
     }
     if some == d.meta_report {
         if args.len() < 2 {
@@ -1499,7 +1499,7 @@ fn dispatch_compiler_binding(
                 diag,
             });
         });
-        return Ok(CtValue::Tuple(Box::new([])));
+        return Ok(CtValue::Tuple(std::sync::Arc::from([])));
     }
     if super::target::is_target_binding(s, f) {
         return match super::target::eval_target_binding(s, stages, f, args, true) {
@@ -1632,7 +1632,7 @@ fn option_some(s: &Session, inner: CtValue) -> CtValue {
     CtValue::VariantOf {
         ty: s.well_known.option.unwrap_or(EntityId::INVALID),
         index: 1,
-        payload: Box::new([inner]),
+        payload: std::sync::Arc::from([inner]),
     }
 }
 
@@ -1785,7 +1785,7 @@ fn token_tree_to_ct(tt: &super::value::CtTokenTree) -> CtValue {
         super::value::CtTokenTree::Group { delim, stream } => CtValue::VariantOf {
             ty: EntityId::INVALID,
             index: 0,
-            payload: Box::new([
+            payload: std::sync::Arc::from([
                 CtValue::Variant { ty: EntityId::INVALID, index: delimiter_index(*delim) },
                 CtValue::TokenStream(Box::new(stream.clone())),
             ]),
@@ -1793,17 +1793,17 @@ fn token_tree_to_ct(tt: &super::value::CtTokenTree) -> CtValue {
         super::value::CtTokenTree::Ident(tok) => CtValue::VariantOf {
             ty: EntityId::INVALID,
             index: 1,
-            payload: Box::new([CtValue::Token(Box::new(tok.clone()))]),
+            payload: std::sync::Arc::from([CtValue::Token(Box::new(tok.clone()))]),
         },
         super::value::CtTokenTree::Punct(tok) => CtValue::VariantOf {
             ty: EntityId::INVALID,
             index: 2,
-            payload: Box::new([CtValue::Token(Box::new(tok.clone()))]),
+            payload: std::sync::Arc::from([CtValue::Token(Box::new(tok.clone()))]),
         },
         super::value::CtTokenTree::Literal(tok) => CtValue::VariantOf {
             ty: EntityId::INVALID,
             index: 3,
-            payload: Box::new([CtValue::Token(Box::new(tok.clone()))]),
+            payload: std::sync::Arc::from([CtValue::Token(Box::new(tok.clone()))]),
         },
     }
 }
@@ -2082,7 +2082,7 @@ fn dispatch_token_stream_binding(
             [CtValue::TokenStream(stream)] => {
                 let mut out = Vec::with_capacity(stream.len());
                 stream.for_each(&mut |tt| out.push(token_tree_to_ct(tt)));
-                Ok(CtValue::Array(out.into_boxed_slice()))
+                Ok(CtValue::Array(out.into()))
             }
             _ => Err("TokenStream.trees expects (self)".into()),
         });
@@ -2142,7 +2142,7 @@ fn dispatch_token_stream_binding(
         return Some(match args {
             [CtValue::TokenStream(stream)] => {
                 let out: Box<[CtValue]> = stream.trivia.iter().map(|t| CtValue::Token(Box::new(t.clone()))).collect();
-                Ok(CtValue::Array(out))
+                Ok(CtValue::Array(out.into()))
             }
             _ => Err("TokenStream.comments expects (self)".into()),
         });
@@ -2152,7 +2152,7 @@ fn dispatch_token_stream_binding(
             [CtValue::TokenStream(stream)] => {
                 let out: Box<[CtValue]> =
                     collect_all_tokens(stream).into_iter().map(|t| CtValue::Token(Box::new(t))).collect();
-                Ok(CtValue::Array(out))
+                Ok(CtValue::Array(out.into()))
             }
             _ => Err("TokenStream.allTokens expects (self)".into()),
         });
@@ -2183,13 +2183,13 @@ fn dispatch_token_stream_binding(
                         ),
                         None => option_none(s),
                     };
-                    out.push(CtValue::Record(Box::new([
+                    out.push(CtValue::Record(std::sync::Arc::from([
                         (span_id, ct_value_of_token_span(tok.span)),
                         (kind_id, kind_val),
                         (mod_id, mod_val),
                     ])));
                 }
-                Ok(CtValue::Array(out.into_boxed_slice()))
+                Ok(CtValue::Array(out.into()))
             }
             _ => Err("TokenStream.semanticTokens expects (self)".into()),
         });
@@ -2210,17 +2210,17 @@ fn default_to_ct_variant(def: &super::value::CtDefault) -> CtValue {
         super::value::CtDefault::Value(v) => CtValue::VariantOf {
             ty: EntityId::INVALID,
             index: 1,
-            payload: Box::new([(**v).clone()]),
+            payload: std::sync::Arc::from([(**v).clone()]),
         },
         super::value::CtDefault::Code(c) => CtValue::VariantOf {
             ty: EntityId::INVALID,
             index: 2,
-            payload: Box::new([CtValue::Code(c.clone())]),
+            payload: std::sync::Arc::from([CtValue::Code(c.clone())]),
         },
         super::value::CtDefault::Node { file, node } => CtValue::VariantOf {
             ty: EntityId::INVALID,
             index: 2,
-            payload: Box::new([CtValue::Code(Box::new(super::value::CtCode::Node {
+            payload: std::sync::Arc::from([CtValue::Code(Box::new(super::value::CtCode::Node {
                 file: *file,
                 node: *node,
             }))]),
@@ -2250,7 +2250,7 @@ fn field_spec_to_ct_record(s: &Session, fs: &super::value::CtFieldSpec) -> CtVal
         super::value::CtVisibility::Package => 1,
         super::value::CtVisibility::File => 2,
     };
-    CtValue::Record(Box::new([
+    CtValue::Record(std::sync::Arc::from([
         (ids.intern("name"), CtValue::Bytes(Arc::from(ids.get(fs.name).as_bytes()))),
         (ids.intern("type"), CtValue::Type(fs.ty)),
         (ids.intern("mode"), CtValue::Variant { ty: EntityId::INVALID, index: u32::from(fs.mode) }),
@@ -2322,7 +2322,7 @@ fn dispatch_schema_binding(
             [v] => Ok(CtValue::VariantOf {
                 ty: EntityId::INVALID,
                 index: 1,
-                payload: Box::new([v.clone()]),
+                payload: std::sync::Arc::from([v.clone()]),
             }),
             _ => Err("Default.of expects (val)".into()),
         });
@@ -2577,7 +2577,7 @@ fn dispatch_schema_binding(
         return Some(match args {
             [CtValue::Schema(recv)] => {
                 let out: Box<[CtValue]> = recv.fields.iter().map(|fs| field_spec_to_ct_record(s, fs)).collect();
-                Ok(CtValue::Array(out))
+                Ok(CtValue::Array(out.into()))
             }
             _ => Err("Schema.fields expects (self)".into()),
         });

@@ -432,7 +432,7 @@ impl<'a> Folder<'a> {
             let char_ty = self.s.entities.nominal_type(char_ent, &self.s.types);
             self.last_expr_ty = Some(char_ty);
             let raw_id = self.s.stores.identifiers().intern("raw");
-            return CtValue::Record(Box::new([(raw_id, CtValue::Int(code))]));
+            return CtValue::Record(std::sync::Arc::from([(raw_id, CtValue::Int(code))]));
         }
         CtValue::Int(code)
     }
@@ -934,7 +934,7 @@ impl<'a> Folder<'a> {
         Ok(CtValue::VariantOf {
             ty,
             index,
-            payload: values.into_boxed_slice(),
+            payload: values.into(),
         })
     }
 
@@ -2247,7 +2247,7 @@ impl<'a> Folder<'a> {
                 }
                 Some(a) if p.value_match.is_some() => {
                     let _ = a;
-                    (Some(CtValue::Tuple(Box::new([]))), Some(self.s.types.unit()))
+                    (Some(CtValue::Tuple(std::sync::Arc::from([]))), Some(self.s.types.unit()))
                 }
                 Some(a) => {
                     let expected =
@@ -3712,7 +3712,7 @@ impl<'a> Folder<'a> {
                 Some(dval) => CtValue::VariantOf {
                     ty: opt_ent,
                     index: some_idx,
-                    payload: Box::new([CtValue::Ptr(crate::comptime::value::CtPtr::Value(
+                    payload: std::sync::Arc::from([CtValue::Ptr(crate::comptime::value::CtPtr::Value(
                         std::sync::Arc::new(dval),
                     ))]),
                 },
@@ -3797,7 +3797,7 @@ impl<'a> Folder<'a> {
             if let Some(align_ent) = self.s.well_known.align_ty {
                 self.last_expr_ty = Some(self.s.entities.nominal_type(align_ent, &self.s.types));
             }
-            return Ok(Some(CtValue::Record(Box::new([(
+            return Ok(Some(CtValue::Record(std::sync::Arc::from([(
                 c.log2,
                 CtValue::Int(i128::from(summary.align_log2)),
             )]))));
@@ -4585,7 +4585,7 @@ impl<'a> Folder<'a> {
             };
             Ok(CtValue::Type(self.s.types.intern(ty)))
         } else {
-            Ok(CtValue::Tuple(vals.into_boxed_slice()))
+            Ok(CtValue::Tuple(vals.into()))
         }
     }
 

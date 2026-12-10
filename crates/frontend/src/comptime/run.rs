@@ -153,10 +153,10 @@ pub fn call_loaded_fn(
     };
     let emitted = super::host::take_emitted_diags();
     if matches!(s.types.get(ret_ty), Type::Unit | Type::Never) {
-        return Ok((CtValue::Tuple(Box::new([])), emitted));
+        return Ok((CtValue::Tuple(std::sync::Arc::from([])), emitted));
     }
     if crate::lower::types::is_erased_zst(s, ret_ty) {
-        return Ok((CtValue::Record(Box::new([])), emitted));
+        return Ok((CtValue::Record(std::sync::Arc::from([])), emitted));
     }
     let out_val = if crate::lower::types::result_mode_by_ptr(s, stages, h, ret_ty, true) {
         let Value::Int(addr) = raw_out else {
@@ -296,7 +296,7 @@ fn write_type_record(
         _ => return Err(missing()),
     };
     let none = CtValue::Variant { ty: option, index: 1 - some_index };
-    let some = |at: usize| CtValue::VariantOf { ty: option, index: some_index, payload: Box::new([CtValue::Ptr(CtPtr::Vm(at))]) };
+    let some = |at: usize| CtValue::VariantOf { ty: option, index: some_index, payload: std::sync::Arc::from([CtValue::Ptr(CtPtr::Vm(at))]) };
     let info_ty = s.entities.nominal_type(reflection_entity(s, "TypeInfo").ok_or_else(missing)?, &s.types);
 
     let vm = s.vm.vm();
@@ -453,7 +453,7 @@ fn read_value_mode(
                 return Ok(CtValue::float(*f));
             }
             (Type::Within { base, .. }, _) => cur = *base,
-            (Type::Unit, _) => return Ok(CtValue::Tuple(Box::new([]))),
+            (Type::Unit, _) => return Ok(CtValue::Tuple(std::sync::Arc::from([]))),
             (Type::Type, Value::Int(raw)) => return s.vm.type_at(*raw as usize).map(CtValue::Type),
             _ => break,
         }
@@ -789,7 +789,7 @@ impl<'a> Reader<'a> {
                     .collect::<Result<Box<[_]>, _>>()?;
                 Ok(CtValue::Vector(out))
             }
-            (Type::Unit, _) => Ok(CtValue::Tuple(Box::new([]))),
+            (Type::Unit, _) => Ok(CtValue::Tuple(std::sync::Arc::from([]))),
             (Type::Type, Value::Int(raw)) => self.s.vm.type_at(*raw as usize).map(CtValue::Type),
             (Type::Tuple { elems, .. }, Value::Struct(fields)) if elems.len() == fields.len() => {
                 let out = elems
@@ -797,7 +797,7 @@ impl<'a> Reader<'a> {
                     .zip(fields.iter())
                     .map(|(&t, f)| self.read(t, f))
                     .collect::<Result<Box<[_]>, _>>()?;
-                Ok(CtValue::Tuple(out))
+                Ok(CtValue::Tuple(out.into()))
             }
             (Type::Array { elem, .. }, Value::Struct(items)) => {
                 if is_byte(self.s, elem) {
@@ -814,7 +814,7 @@ impl<'a> Reader<'a> {
                     .iter()
                     .map(|i| self.read(elem, i))
                     .collect::<Result<Box<[_]>, _>>()?;
-                Ok(CtValue::Array(out))
+                Ok(CtValue::Array(out.into()))
             }
             (Type::Ptr { pointee }, Value::Int(addr)) => {
                 let addr = *addr as u64 as usize;
@@ -868,7 +868,7 @@ impl<'a> Reader<'a> {
                                 return Err(cant("transparent with other than one field"));
                             };
                             let fty = crate::types::subst::subst(self.s, only.ty, entity, &args);
-                            return Ok(CtValue::Record(Box::new([(only.name, self.read(fty, v)?)])));
+                            return Ok(CtValue::Record(std::sync::Arc::from([(only.name, self.read(fty, v)?)])));
                         }
                         let Value::Struct(values) = v else {
                             return Err(cant("not a struct in the VM"));
@@ -890,7 +890,7 @@ impl<'a> Reader<'a> {
                             }
                             crate::types::layout::EnumLayout::SingleVariant { variant, payload_tys, .. } => {
                                 let ct_payload = self.read_enum_payload(payload_tys, v, &cant)?;
-                                Ok(CtValue::VariantOf { ty: entity, index: *variant, payload: ct_payload })
+                                Ok(CtValue::VariantOf { ty: entity, index: *variant, payload: ct_payload.into() })
                             }
                             crate::types::layout::EnumLayout::UnitTag { .. } => {
                                 let Value::Int(tag) = v else {
@@ -907,7 +907,7 @@ impl<'a> Reader<'a> {
                                     return Ok(CtValue::Variant { ty: entity, index: vi });
                                 }
                                 let ct_payload = self.read_enum_payload(payload_tys, v, &cant)?;
-                                Ok(CtValue::VariantOf { ty: entity, index: *data_variant, payload: ct_payload })
+                                Ok(CtValue::VariantOf { ty: entity, index: *data_variant, payload: ct_payload.into() })
                             }
                             crate::types::layout::EnumLayout::SingleDataTagged { data_variant, payload_tys, .. } => {
                                 let Value::Struct(parts) = v else {
@@ -1026,7 +1026,7 @@ impl<'a> Reader<'a> {
             return Ok(CtValue::Bytes(self.read_bytes_checked(ptr, len)?.into()));
         }
         if len_usize == 0 {
-            return Ok(CtValue::Array(Box::new([])));
+            return Ok(CtValue::Array(std::sync::Arc::from([])));
         }
         let elem_ir = self.ir_type(elem)?;
         let (elem_size, _) = self.ir_layout(elem_ir)?;
@@ -1600,17 +1600,22 @@ fn bind_arena(v: &mut CtValue, placeholder: &Arc<ConstArena>, arena: &Arc<ConstA
             *slot = arena.clone();
         }
         CtValue::Record(fields) => {
-            for (_, fv) in fields.iter_mut() {
+            for (_, fv) in Arc::make_mut(fields).iter_mut() {
                 bind_arena(fv, placeholder, arena);
             }
         }
-        CtValue::Tuple(elems) | CtValue::Array(elems) | CtValue::Vector(elems) => {
+        CtValue::Tuple(elems) | CtValue::Array(elems) => {
+            for e in Arc::make_mut(elems).iter_mut() {
+                bind_arena(e, placeholder, arena);
+            }
+        }
+        CtValue::Vector(elems) => {
             for e in elems.iter_mut() {
                 bind_arena(e, placeholder, arena);
             }
         }
         CtValue::VariantOf { payload, .. } => {
-            for p in payload.iter_mut() {
+            for p in Arc::make_mut(payload).iter_mut() {
                 bind_arena(p, placeholder, arena);
             }
         }

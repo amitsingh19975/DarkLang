@@ -204,7 +204,7 @@ impl<'a> Folder<'a> {
             if matches!(self.s.types.get(ty), Type::Unit | Type::Never) {
                 if ret_ir.is_none() {
                     self.last_expr_ty = Some(ret_ty);
-                    return Ok(CtValue::Tuple(Box::new([])));
+                    return Ok(CtValue::Tuple(std::sync::Arc::from([])));
                 }
                 return self.fail(env, expr_node, Problem::NeedsVm);
             }
@@ -326,7 +326,7 @@ impl<'a> Folder<'a> {
         };
         if ret_ir.is_none() {
             self.last_expr_ty = Some(ret_ty);
-            return Ok(CtValue::Tuple(Box::new([])));
+            return Ok(CtValue::Tuple(std::sync::Arc::from([])));
         }
         match super::run::read_value(self.s, self.stages, vm, &built, ret_ty, &vm_out) {
             Ok(ct) => {

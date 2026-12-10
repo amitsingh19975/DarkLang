@@ -233,14 +233,14 @@ where
         Some(CtValue::VariantOf {
             ty: detail_ent,
             index: idx,
-            payload: Box::new([payload]),
+            payload: std::sync::Arc::from([payload]),
         })
     };
 
     match s.types.get(target_ty).clone() {
         Type::Within { .. } => {
             if let Some((_, range, _)) = crate::types::ty::within_range(s, target_ty) {
-                let rec = CtValue::Record(Box::new([
+                let rec = CtValue::Record(std::sync::Arc::from([
                     (intern("lo"), CtValue::Int(range.lo as i128)),
                     (intern("hi"), CtValue::Int(range.hi as i128)),
                 ]));
@@ -262,7 +262,7 @@ where
                 _ => 0,
             };
             let elem_ptr = make_ti_ptr(elem)?;
-            let rec = CtValue::Record(Box::new([
+            let rec = CtValue::Record(std::sync::Arc::from([
                 (intern("elem"), elem_ptr),
                 (intern("len"), CtValue::Int(n)),
             ]));
@@ -286,7 +286,7 @@ where
                     .unwrap_or_else(|| i.to_string());
                 let fptr = make_ti_ptr(et)?;
                 let pinned = crate::types::header::is_pinned(s, et);
-                members.push(CtValue::Record(Box::new([
+                members.push(CtValue::Record(std::sync::Arc::from([
                     (k_name, CtValue::Bytes(Arc::from(fname.as_bytes()))),
                     (k_type, fptr),
                     (k_offset, CtValue::Int(i128::from(off))),
@@ -296,8 +296,8 @@ where
                     (k_index, CtValue::Int(i as i128)),
                 ])));
             }
-            let rec = CtValue::Record(Box::new([
-                (intern("members"), CtValue::Array(members.into_boxed_slice())),
+            let rec = CtValue::Record(std::sync::Arc::from([
+                (intern("members"), CtValue::Array(members.into())),
                 (intern("isUnion"), CtValue::Bool(false)),
                 (intern("isReordered"), CtValue::Bool(false)),
             ]));
@@ -311,15 +311,15 @@ where
             for (i, &pt) in params.iter().enumerate() {
                 let pname = format!("p{i}");
                 let p_ptr = make_ti_ptr(pt)?;
-                ps.push(CtValue::Record(Box::new([
+                ps.push(CtValue::Record(std::sync::Arc::from([
                     (k_name, CtValue::Bytes(Arc::from(pname.as_bytes()))),
                     (k_type, p_ptr),
                     (k_mode, param_mode_variant(pm_ent, Mode::In)),
                 ])));
             }
             let res_ptr = make_ti_ptr(result)?;
-            let rec = CtValue::Record(Box::new([
-                (intern("params"), CtValue::Array(ps.into_boxed_slice())),
+            let rec = CtValue::Record(std::sync::Arc::from([
+                (intern("params"), CtValue::Array(ps.into())),
                 (intern("result"), res_ptr),
                 (intern("isUnsafe"), CtValue::Bool(false)),
                 (intern("isVariadic"), CtValue::Bool(false)),
@@ -344,7 +344,7 @@ where
             if Some(entity) == wk.fixed_array {
                 if let (Some(CtValue::Type(elem)), Some(CtValue::Int(n))) = (args.first(), args.get(1)) {
                     let elem_ptr = make_ti_ptr(*elem)?;
-                    let rec = CtValue::Record(Box::new([
+                    let rec = CtValue::Record(std::sync::Arc::from([
                         (intern("elem"), elem_ptr),
                         (intern("len"), CtValue::Int(*n)),
                     ]));
@@ -410,7 +410,7 @@ where
                         let is_priv = !matches!(f.visibility, CtVisibility::Public);
                         let is_pin = crate::types::header::is_pinned(s, fty);
                         let fname = ids.get(f.name);
-                        members.push(CtValue::Record(Box::new([
+                        members.push(CtValue::Record(std::sync::Arc::from([
                             (k_name, CtValue::Bytes(Arc::from(fname.as_bytes()))),
                             (k_type, fptr),
                             (k_offset, CtValue::Int(i128::from(off))),
@@ -420,8 +420,8 @@ where
                             (k_index, CtValue::Int(member_index)),
                         ])));
                     }
-                    let rec = CtValue::Record(Box::new([
-                        (intern("members"), CtValue::Array(members.into_boxed_slice())),
+                    let rec = CtValue::Record(std::sync::Arc::from([
+                        (intern("members"), CtValue::Array(members.into())),
                         (intern("isUnion"), CtValue::Bool(is_union)),
                         (intern("isReordered"), CtValue::Bool(is_reordered)),
                     ]));
@@ -475,10 +475,10 @@ where
                             p_ptrs.push(make_ti_ptr(sub_pt)?);
                         }
                         let vname = ids.get(v.name);
-                        vars.push(CtValue::Record(Box::new([
+                        vars.push(CtValue::Record(std::sync::Arc::from([
                             (k_name, CtValue::Bytes(Arc::from(vname.as_bytes()))),
                             (k_value, CtValue::Int(i128::from(disc))),
-                            (k_payload, CtValue::Array(p_ptrs.into_boxed_slice())),
+                            (k_payload, CtValue::Array(p_ptrs.into())),
                             (k_index, CtValue::Int(i as i128)),
                             (k_is_unit, CtValue::Bool(v.payload.is_empty())),
                             (
@@ -489,8 +489,8 @@ where
                             (k_has_niche_value, CtValue::Bool(desc.niche_values[i].is_some())),
                         ])));
                     }
-                    let rec = CtValue::Record(Box::new([
-                        (intern("variants"), CtValue::Array(vars.into_boxed_slice())),
+                    let rec = CtValue::Record(std::sync::Arc::from([
+                        (intern("variants"), CtValue::Array(vars.into())),
                         (intern("tagBits"), CtValue::Int(i128::from(tag_bits))),
                         (intern("hasPayload"), CtValue::Bool(has_payload)),
                         (intern("isOpen"), CtValue::Bool(is_open)),
@@ -502,7 +502,7 @@ where
                         (intern("tagSize"), CtValue::Int(i128::from(desc.tag_size))),
                         (intern("niche"), {
                             let n = desc.niche.as_ref();
-                            CtValue::Record(Box::new([
+                            CtValue::Record(std::sync::Arc::from([
                                 (intern("offset"), CtValue::Int(n.map_or(0, |n| i128::from(n.offset)))),
                                 (intern("size"), CtValue::Int(n.map_or(0, |n| i128::from(n.size)))),
                                 (intern("start"), CtValue::Int(n.map_or(0, |n| n.start as i128))),
@@ -1485,7 +1485,7 @@ impl<'a> FnCx<'a> {
                     CtValue::VariantOf {
                         ty: opt_ent,
                         index: some_idx,
-                        payload: Box::new([CtValue::Ptr(CtPtr::Symbol {
+                        payload: std::sync::Arc::from([CtValue::Ptr(CtPtr::Symbol {
                             name: Arc::from(dsym),
                             offset: 0,
                         })]),
@@ -1543,8 +1543,8 @@ pub(crate) fn type_info_ct(
 ) -> CtValue {
     let c = &s.common;
     let display = crate::types::display::name(s, ty);
-    let align = CtValue::Record(Box::new([(c.log2, CtValue::Int(i128::from(summary.align_log2)))]));
-    CtValue::Record(Box::new([
+    let align = CtValue::Record(std::sync::Arc::from([(c.log2, CtValue::Int(i128::from(summary.align_log2)))]));
+    CtValue::Record(std::sync::Arc::from([
         (c.size, CtValue::Int(i128::from(summary.size))),
         (c.bits, CtValue::Int(i128::from(summary.bits))),
         (c.lanes, CtValue::Int(i128::from(summary.lanes))),

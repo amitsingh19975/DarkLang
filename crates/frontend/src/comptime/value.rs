@@ -701,7 +701,9 @@ pub enum CtValue {
     /// (`a.Type`).
     Typed(TypeId),
     /// A record a builder makes (`builtin.integer.spec(T)`): its fields by name.
-    Record(Box<[(IdentifierId, CtValue)]>),
+    /// (Aggregates are shared: bindings are copied at every fold, and a type's record holds all its members, so copying
+    /// the elements made a `#for` over them quadratic.)
+    Record(Arc<[(IdentifierId, CtValue)]>),
     /// A path in the compiler's `builtin` module (`builtin.integer.make`), from an import of it.
     Builtin(Box<[IdentifierId]>),
     /// A float (up to 64 bits), by its `f64` bits (so a value can be a key: section 3's cache).
@@ -711,15 +713,15 @@ pub enum CtValue {
     /// Bytes: a `str` (its UTF-8), a `Slice(u8)`, a `FixedArray(u8, N)`.
     Bytes(Arc<[u8]>),
     /// A tuple's elements, in order.
-    Tuple(Box<[CtValue]>),
+    Tuple(Arc<[CtValue]>),
     /// A fixed array's or a slice's elements, in order (bytes are `Bytes`).
-    Array(Box<[CtValue]>),
+    Array(Arc<[CtValue]>),
     /// A fixed-width SIMD vector's lanes, in order (`lanes > 1`).
     Vector(Box<[CtValue]>),
     /// A compile-time pointer (`Ptr(T)`): null or pointing into a relocatable [`ConstArena`].
     Ptr(CtPtr),
     /// A variant of an enum with its payload (`.some(3)`): the enum, the variant's place, the payload's values.
-    VariantOf { ty: EntityId, index: u32, payload: Box<[CtValue]> },
+    VariantOf { ty: EntityId, index: u32, payload: Arc<[CtValue]> },
     /// A resolved key path (`\Point.y`, `\Writer.write`, `\Option(i32).some`).
     KeyPath(Box<CtKeyPath>),
     /// A compile-time `Code` syntax fragment (`#code { ... }`, `Code.empty()`, or a quoted argument).

@@ -51,7 +51,7 @@ fn nominal_entity(s: &Session, ty: crate::ids::TypeId) -> Option<EntityId> {
 
 fn option_some(s: &Session, value: CtValue) -> Result<CtValue, Stop> {
     let opt = s.well_known.option.ok_or(Stop::Failed)?;
-    Ok(CtValue::VariantOf { ty: opt, index: 1, payload: Box::new([value]) })
+    Ok(CtValue::VariantOf { ty: opt, index: 1, payload: std::sync::Arc::from([value]) })
 }
 
 fn option_none(s: &Session) -> Result<CtValue, Stop> {
@@ -72,7 +72,7 @@ pub fn build_span(
     let file_id = find_field(s, rh, "file")?.0;
     let line_id = find_field(s, rh, "line")?.0;
     let col_id = find_field(s, rh, "col")?.0;
-    Ok(CtValue::Record(Box::new([
+    Ok(CtValue::Record(std::sync::Arc::from([
         (file_id, CtValue::Bytes(file.as_bytes().into())),
         (line_id, CtValue::Int(i128::from(line))),
         (col_id, CtValue::Int(i128::from(col))),
@@ -102,7 +102,7 @@ pub fn build_args(s: &Session, stages: &Stages, raw_args: &[String]) -> Result<C
         .iter()
         .map(|arg| CtValue::Bytes(arg.as_bytes().into()))
         .collect();
-    Ok(CtValue::Record(Box::new([(raw_id, CtValue::Array(items))])))
+    Ok(CtValue::Record(std::sync::Arc::from([(raw_id, CtValue::Array(items.into()))])))
 }
 
 /// Builds a `core.compiler.Artifact` (`{ path, target, size }`) value.
@@ -118,7 +118,7 @@ pub fn build_artifact(
     let path_id = find_field(s, rh, "path")?.0;
     let target_id = find_field(s, rh, "target")?.0;
     let size_id = find_field(s, rh, "size")?.0;
-    Ok(CtValue::Record(Box::new([
+    Ok(CtValue::Record(std::sync::Arc::from([
         (path_id, CtValue::Bytes(path.as_bytes().into())),
         (target_id, CtValue::Bytes(target.as_bytes().into())),
         (size_id, CtValue::Int(i128::from(size))),
@@ -142,7 +142,7 @@ pub fn build_result(
     let artifacts_id = find_field(s, rh, "artifacts")?.0;
     let errors_id = find_field(s, rh, "errors")?.0;
     let workspace_id = find_field(s, rh, "workspace")?.0;
-    Ok(CtValue::Record(Box::new([
+    Ok(CtValue::Record(std::sync::Arc::from([
         (ok_id, CtValue::Bool(ok)),
         (artifacts_id, CtValue::Array(artifacts.into())),
         (errors_id, CtValue::Array(errors.into())),
@@ -171,7 +171,7 @@ pub fn build_package(
         Some(span) => option_some(s, span)?,
         None => option_none(s)?,
     };
-    Ok(CtValue::Record(Box::new([
+    Ok(CtValue::Record(std::sync::Arc::from([
         (name_id, CtValue::Bytes(name.as_bytes().into())),
         (path_id, CtValue::Bytes(path.as_bytes().into())),
         (license_id, CtValue::Bytes(license.as_bytes().into())),
@@ -197,7 +197,7 @@ pub fn build_param_decl(s: &Session, stages: &Stages, param: &Param) -> Result<C
         Mode::Move => 3,
     };
     let name_str = s.stores.identifiers().get(param.name);
-    Ok(CtValue::Record(Box::new([
+    Ok(CtValue::Record(std::sync::Arc::from([
         (name_id, CtValue::Bytes(name_str.as_bytes().into())),
         (ident_id, CtValue::Member(param.name)),
         (type_id, CtValue::Type(param.ty)),
@@ -217,7 +217,7 @@ pub fn build_signature(s: &Session, stages: &Stages, fh: &FnHeader) -> Result<Ct
         params.push(build_param_decl(s, stages, p)?);
     }
     let result_ty = fh.result.unwrap_or_else(|| s.types.unit());
-    Ok(CtValue::Record(Box::new([
+    Ok(CtValue::Record(std::sync::Arc::from([
         (params_id, CtValue::Array(params.into())),
         (result_id, CtValue::Type(result_ty)),
     ])))
@@ -234,7 +234,7 @@ pub fn build_output(
     let rh = record_header(s, stages, entity)?;
     let target_id = find_field(s, rh, "target")?.0;
     let symbols_id = find_field(s, rh, "symbols")?.0;
-    Ok(CtValue::Record(Box::new([
+    Ok(CtValue::Record(std::sync::Arc::from([
         (target_id, CtValue::Bytes(target.as_bytes().into())),
         (symbols_id, CtValue::Array(symbols.into())),
     ])))

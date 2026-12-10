@@ -1342,7 +1342,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                             } else if matches!(p.kind, ParamKind::Const | ParamKind::Bake) {
                                 CtValue::Param { owner: e, index: i as u16 }
                             } else {
-                                CtValue::Tuple(Box::new([]))
+                                CtValue::Tuple(std::sync::Arc::from([]))
                             }
                         })
                         .collect()

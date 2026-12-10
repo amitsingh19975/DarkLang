@@ -547,6 +547,8 @@ fn remove_unreachable(ed: &mut Editor<'_>, region: RegionId) -> bool {
 fn skip_forwarding(ed: &mut Editor<'_>, region: RegionId) -> bool {
     let blocks: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
     let mut did = false;
+    // made once and kept as branches move: making it per block is quadratic in a long chain of tests
+    let mut into = predecessors(ed.module(), region);
     for &b in blocks.iter().skip(1) {
         let module = ed.module();
         let (head, tail) = (module.block(b).head, module.block(b).tail);
@@ -564,12 +566,12 @@ fn skip_forwarding(ed: &mut Editor<'_>, region: RegionId) -> bool {
         if next == b {
             continue;
         }
-        let into = predecessors(module, region);
-        for (op, i) in into.get(&b).cloned().unwrap_or_default() {
+        for (op, i) in into.remove(&b).unwrap_or_default() {
             if op == head {
                 continue;
             }
             ed.retarget_successor(op, i, next, &args);
+            into.entry(next).or_default().push((op, i));
             did = true;
         }
     }
@@ -579,10 +581,11 @@ fn skip_forwarding(ed: &mut Editor<'_>, region: RegionId) -> bool {
 /// A block entered by one `cf.br` only is part of the block that ends in it.
 fn merge_chains(ed: &mut Editor<'_>, region: RegionId) -> bool {
     let blocks: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
+    // the edges name branch ops, which stay the same when they move to another block: one map serves every merge
+    let into = predecessors(ed.module(), region);
+    let mut did = false;
     for &b in blocks.iter().skip(1) {
-        let into = predecessors(ed.module(), region);
-        let edges = into.get(&b).cloned().unwrap_or_default();
-        let [(branch, 0)] = edges.as_slice() else {
+        let Some([(branch, 0)]) = into.get(&b).map(Vec::as_slice) else {
             continue;
         };
         let branch = *branch;
@@ -605,9 +608,9 @@ fn merge_chains(ed: &mut Editor<'_>, region: RegionId) -> bool {
         }
         ed.erase_op(branch);
         ed.erase_block(b);
-        return true;
+        did = true;
     }
-    false
+    did
 }
 
 #[cfg(test)]

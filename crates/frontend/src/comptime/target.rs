@@ -146,7 +146,7 @@ pub fn build_target_value(s: &Session, stages: &Stages, spec: &TargetSpec) -> Re
     let abi = Abi::for_target(&spec.triple);
     let endian_idx = if spec.is_little_endian() { 0 } else { 1 };
     let triple = spec.triple.to_string();
-    Ok(CtValue::Record(Box::new([
+    Ok(CtValue::Record(std::sync::Arc::from([
         (schema.arch.0, CtValue::Variant { ty: schema.arch.1, index: spec.triple.arch as u32 }),
         (schema.os.0, CtValue::Variant { ty: schema.os.1, index: spec.triple.os.target_id() }),
         (schema.env.0, CtValue::Variant { ty: schema.env.1, index: spec.triple.env as u32 }),
@@ -164,7 +164,7 @@ pub fn build_info_value(s: &Session, stages: &Stages) -> Result<CtValue, Stop> {
     let target = build_target_value(s, stages, &s.build.target)?;
     let host = build_target_value(s, stages, &s.build.host)?;
     let b = &s.build;
-    Ok(CtValue::Record(Box::new([
+    Ok(CtValue::Record(std::sync::Arc::from([
         (schema.target, target),
         (schema.host, host),
         (schema.mode.0, CtValue::Variant { ty: schema.mode.1, index: b.mode as u32 }),
@@ -276,7 +276,7 @@ pub fn eval_define(s: &Session, stages: &Stages, ty: TypeId, name: &str) -> Resu
         Ok(CtValue::VariantOf {
             ty: opt,
             index: some_idx,
-            payload: Box::new([val.clone()]),
+            payload: std::sync::Arc::from([val.clone()]),
         })
     } else {
         Ok(CtValue::Variant { ty: opt, index: none_idx })
