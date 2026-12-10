@@ -1195,6 +1195,10 @@ pub mod diganostic_error {
             msg: ["only an integer enum can be " code("@repr(open)") ", not one backed by " code(ty)]
             , class: User
         };
+        MissingReturn("E349", ty: &str) {
+            msg: ["this function can end without returning a " code(ty)]
+            , class: User
+        };
         IrAttribute("E348", name: &str) {
             msg: [code(name) " needs an integer, bool, float or str known while compiling"]
             , class: User

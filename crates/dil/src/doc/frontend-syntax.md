@@ -544,6 +544,9 @@ g :: fn.ir(%ctx: !llvm.ptr, %cap: index, %x: $T) -> Array(T) {   // the existing
 step :: fn(n: Code) -> Code                                    // a builtin: no body, the attribute is the implementation
 ```
 
+- **A block body gives its result only by `return`.** A trailing expression is not one. A plain function with a result that can
+  reach the end of its block is an error (E349); what never gets there is fine: `return` on every path, a call that gives `never`
+  (`panic`), `for { }` or `while true` with no `break`. Inline IR and code a macro wrote are taken at their word.
 - **An expression body** is `= expr` after the signature, as in Kotlin: `len :: fn(self) -> usize = self.bytes.len`. It is the body
   `{ return expr }` and nothing more, so it is for one line; anything with statements is a block. The expression ends where a statement does
   (section 44); `where` comes before the `=` (`fn(a: $T) -> T where Numeric(T) = a + a`). It works for `fn` and `fn.op`; a form and an

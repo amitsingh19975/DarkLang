@@ -18,6 +18,7 @@ mod generic;
 mod infer;
 mod keypath;
 pub(crate) mod modes;
+mod returns;
 mod overload;
 mod pattern;
 mod record;
@@ -277,6 +278,8 @@ pub enum Problem {
     RunReadsLocal(String),
     /// A run-time value (named) given to a `$` parameter.
     NotCompileTime(String),
+    /// A body that can end without giving the function's result (of this type).
+    MissingReturn(String),
     /// A `#ir` attribute binding (named, with its `#`) that has no constant to be.
     IrAttribute(String),
     NeedsUnsafe(&'static str),
@@ -1290,10 +1293,11 @@ impl Walk {
             // a node waits on another of this body (a closure's body on the type its reader gives its parameters):
             // what moved may let it go on now
             if c.walk.deferred.is_empty() || (!progressed && !keys.is_empty()) {
-                if c.walk.is_done() && c.walk.problems.is_empty()
-                    && let Err(wait_keys) = c.check_modes()
-                {
-                    return wait_keys;
+                if c.walk.is_done() && c.walk.problems.is_empty() {
+                    if let Err(wait_keys) = c.check_modes() {
+                        return wait_keys;
+                    }
+                    c.check_missing_return();
                 }
                 return keys;
             }

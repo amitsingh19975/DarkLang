@@ -14,7 +14,7 @@ use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
     AmbiguousOverload, BadArgMode, BadArguments, BadPositionalParam, BreakValues,
     ClosureCaptureNotAllowed, ClosureEscape, ClosureModeViolation, ClosureNeedsTypes,
-    ContinueBlock, DeferEscape, IndexOutOfBounds, InterpIntoStr, IsBindingHere, NotCompileTime, IrAttribute, RunReadsLocal,
+    ContinueBlock, DeferEscape, IndexOutOfBounds, InterpIntoStr, IsBindingHere, NotCompileTime, IrAttribute, MissingReturn, RunReadsLocal,
     AmbiguousResult, CtIfUnknown, IsMatchesAll, NeedsUnsafe, NotAPrefix, NotASuffix, NotAPointer, NotIndexable, OutsideLoop, UnknownLabel, LiteralDoesntFit, MemberNeedsType,
     MissingField, NoDefaultType, NoOverload, NoSuchField, NoVariant, NotAValue, NotAssignable,
     NotCallable, NotCheckedYet, NotExhaustive, NotIterable, PatternMismatch, PayloadCount,
@@ -532,6 +532,13 @@ fn checked_report<'e>(
                 b = b.help(diag_msg!(
                     "bindings introduced by " code("is") " are only in scope where the pattern is guaranteed to match"
                 ));
+            }
+            b
+        }
+        Problem::MissingReturn(ty) => {
+            let mut b = attach(emitter.error(at, MissingReturn::diag(&ty)), diag_msg!("control can go on past here"));
+            if !has_help {
+                b = b.help(diag_msg!("end every path with " code("return") ", or write the body as " code("= expression")));
             }
             b
         }

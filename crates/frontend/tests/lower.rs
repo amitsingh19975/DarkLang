@@ -8789,3 +8789,35 @@ main :: fn() -> i64 {
 "##;
     assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
 }
+
+#[test]
+fn a_function_that_can_end_without_its_result_is_reported() {
+    let main = "main :: fn() -> i64 = 0\n";
+    for body in [
+        "y := x",
+        "x",
+        "if x > 0 { return 1 }",
+        "if x > 0 { return 1 } else { y := x }",
+        "while x > 0 { return 1 }",
+        "while true { if x > 0 { break } }",
+        "for { if x > 0 { break } }",
+    ] {
+        let (_, report) = lowered_reporting(&format!("main :: fn() -> i64 = f(1)\nf :: fn(x: i64) -> i64 {{\n    {body}\n}}\n"));
+        assert!(report.contains("E349"), "{body}\n{report}");
+    }
+    // every way through returns, or never gets to the end
+    for body in [
+        "return x",
+        "if x > 0 { return 1 } else if x < 0 { return 2 } else { return 3 }",
+        "while true { if x > 0 { return 1 } }",
+        "while true {\n        while x > 0 { break }\n        return 1\n    }",
+        "for { if x > 0 { return 1 } }",
+        "{ return x }",
+        "return x;",
+        "if x > 0 { return 1; } else { return 2; };",
+        "#if 1 == 2 { return 1 } else { return x }",
+    ] {
+        let (_, report) = lowered_reporting(&format!("f :: fn(x: i64) -> i64 {{\n    {body}\n}}\n{main}"));
+        assert!(!report.contains("E349"), "{body}\n{report}");
+    }
+}
