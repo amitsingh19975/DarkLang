@@ -13,9 +13,9 @@ use super::{
 use crate::parser::ir::{
     context::Context,
     ids::TypeId,
-    layout::{field_offsets, layout_of},
+    layout::{bit_offsets, bit_size, field_offsets, layout_of},
     module::Module,
-    types::{FloatKind, Type, VecDim},
+    types::{FloatKind, StructLayout, Type, VecDim},
 };
 
 /// Whether the VM's memory holds a number least significant byte first: the machine's own order (memory is shared with native code, C and the
@@ -248,6 +248,13 @@ pub unsafe fn load(
             unsafe { load(module, ctx, address + step, part) }?,
         ])));
     }
+    if is_packed(ctx, ty) {
+        let size = size_of(module, ctx, ty)?.min(16);
+        let mut bytes = [0u8; 16];
+        // SAFETY: the caller's contract
+        unsafe { std::ptr::copy_nonoverlapping(address as *const u8, bytes.as_mut_ptr(), size) };
+        return unpack(module, ctx, ty, get_uint(&bytes[..size], NATIVE_LITTLE));
+    }
     if let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()).cloned() {
         let offsets = field_offsets(module, ctx, ty).ok_or("an aggregate with no layout")?;
         // SAFETY: as above
@@ -282,6 +289,58 @@ pub unsafe fn load(
     };
     // SAFETY: a scalar slot: nothing is dereferenced for these kinds
     Ok(unsafe { from_raw(kind, raw) })
+}
+
+fn is_packed(ctx: &Context, ty: TypeId) -> bool {
+    matches!(ctx.get_type(ty.base()), Some(Type::Struct { layout, .. }) if layout.contains(StructLayout::PACKED))
+}
+
+/// The value of type `ty` that the low bits of `bits` hold. A packed struct is one integer, its fields at bit positions in it.
+fn unpack(module: &Module, ctx: &Context, ty: TypeId, bits: u128) -> Result<Value, String> {
+    if is_packed(ctx, ty) {
+        let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()).cloned() else {
+            return Err("a packed type that is no struct".into());
+        };
+        let offsets = bit_offsets(module, ctx, ty).ok_or("a packed struct with no layout")?;
+        let items = fields
+            .iter()
+            .zip(offsets)
+            .map(|(f, at)| {
+                let width = bit_size(module, ctx, f.ty).ok_or("a packed field with no size")?;
+                let mask = if width >= 128 { u128::MAX } else { (1u128 << width) - 1 };
+                unpack(module, ctx, f.ty, (bits >> at) & mask)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        return Ok(Value::Struct(Arc::new(items)));
+    }
+    let raw = RawValue {
+        lo: bits as u64,
+        hi: (bits >> 64) as u64,
+    };
+    // SAFETY: a packed field is a scalar: nothing is dereferenced for these kinds
+    Ok(unsafe { from_raw(Kind::of(ctx, ty)?, raw) })
+}
+
+/// The inverse of [`unpack`].
+fn pack(module: &Module, ctx: &Context, ty: TypeId, value: &Value) -> Result<u128, String> {
+    if is_packed(ctx, ty) {
+        let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()).cloned() else {
+            return Err("a packed type that is no struct".into());
+        };
+        let Value::Struct(items) = value else {
+            return Err("a struct type holds a struct value".into());
+        };
+        let offsets = bit_offsets(module, ctx, ty).ok_or("a packed struct with no layout")?;
+        let mut out = 0u128;
+        for ((f, at), item) in fields.iter().zip(offsets).zip(items.iter()) {
+            let width = bit_size(module, ctx, f.ty).ok_or("a packed field with no size")?;
+            let mask = if width >= 128 { u128::MAX } else { (1u128 << width) - 1 };
+            out |= (pack(module, ctx, f.ty, item)? & mask) << at;
+        }
+        return Ok(out);
+    }
+    let raw = to_raw(Kind::of(ctx, ty)?, value, &mut Vec::new())?;
+    Ok((u128::from(raw.hi) << 64) | u128::from(raw.lo))
 }
 
 /// Writes `value`, of type `ty`, at `address`.
@@ -329,6 +388,14 @@ pub unsafe fn store(
         }
         return Ok(());
     }
+    if is_packed(ctx, ty) {
+        let size = size_of(module, ctx, ty)?.min(16);
+        let mut bytes = [0u8; 16];
+        put_uint(&mut bytes[..size], pack(module, ctx, ty, value)?, NATIVE_LITTLE);
+        // SAFETY: the caller's contract
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), address as *mut u8, size) };
+        return Ok(());
+    }
     if let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()).cloned() {
         let Value::Struct(items) = value else {
             return Err("a struct type holds a struct value".into());
@@ -360,4 +427,42 @@ pub unsafe fn store(
     // SAFETY: the caller's contract
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), address as *mut u8, size) };
     Ok(())
+}
+
+#[cfg(test)]
+mod packed_tests {
+    use super::*;
+    use crate::parser::ir::attr::AttrValue;
+    use crate::testing::convert::run;
+
+    #[test]
+    fn a_packed_struct_is_stored_as_one_integer() {
+        let c = run("func.func private @f(struct<packed, a: i1, b: i3, c: i1, d: struct<packed, x: i8>>)");
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let f = c.module.block_ops(c.module.module_block()).next().expect("a function");
+        let key = c.module.attr_key("function_type");
+        let Some(AttrValue::Dict(items, _)) = c.ctx.get_attr(c.module.op(f).attrs) else {
+            panic!("no attributes")
+        };
+        let Some(AttrValue::Type(function, _)) = items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| c.ctx.get_attr(*v)) else {
+            panic!("no function type")
+        };
+        let Some(Type::Func(signature)) = c.ctx.get_type(function.base()) else {
+            panic!("not a function")
+        };
+        let ty = signature.inputs[0];
+        let nested = Value::Struct(Arc::new(vec![Value::Int(0x7f)]));
+        let value = Value::Struct(Arc::new(vec![Value::Int(1), Value::Int(5), Value::Int(1), nested]));
+        let mut bytes = [0u8; 2];
+        let address = bytes.as_mut_ptr() as usize;
+        // SAFETY: the struct is 13 bits, so 2 bytes
+        unsafe { store(&c.module, &c.ctx, address, ty, &value) }.expect("stores");
+        assert_eq!(u16::from_ne_bytes(bytes), 1 | (5 << 1) | (1 << 4) | (0x7f << 5));
+        // SAFETY: as above
+        let back = unsafe { load(&c.module, &c.ctx, address, ty) }.expect("loads");
+        let Value::Struct(back) = back else { panic!("not a struct") };
+        assert!(matches!(back[0], Value::Int(v) if v & 1 == 1));
+        assert!(matches!(back[1], Value::Int(v) if v & 7 == 5));
+        assert!(matches!(&back[3], Value::Struct(x) if matches!(x[0], Value::Int(0x7f))));
+    }
 }

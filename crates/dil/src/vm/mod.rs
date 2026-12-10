@@ -733,6 +733,8 @@ struct Inner {
     heap: Arc<heap::Heap>,
     /// Print the memory report when the last handle of the VM goes (see [`Vm::set_leak_report`]).
     leak_report: std::sync::atomic::AtomicBool,
+    /// This is a compiler's own VM (see [`Vm::set_compile_time`]).
+    compile_time: std::sync::atomic::AtomicBool,
     /// What moves a loop that gets hot into native code while it runs (see [`osr`]).
     osr: RwLock<Option<Arc<dyn osr::OsrHook>>>,
     /// What is told of the blocks that never run (see [`deopt`]).
@@ -911,6 +913,7 @@ impl Vm {
                 asm_thunks: ConcurrentMap::default(),
                 heap: heap::Heap::new(),
                 leak_report: std::sync::atomic::AtomicBool::new(true),
+                compile_time: std::sync::atomic::AtomicBool::new(false),
                 debugging: std::sync::atomic::AtomicBool::new(false),
             }),
         }
@@ -931,6 +934,21 @@ impl Vm {
         self.inner
             .leak_report
             .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Makes this a compiler's own VM, for running code while compiling: no JIT is ever attached and nobody reads what it
+    /// leaves allocated. Calls are then neither counted nor looked up in the runtime (both write to memory every thread
+    /// shares, most of what a short function costs when many threads run it), no leak report is printed, and a failed call
+    /// does not visit the heap to label what it left (such a VM fails a call each time it has to wait).
+    pub fn set_compile_time(&self) {
+        self.set_leak_report(false);
+        self.inner
+            .compile_time
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn is_compile_time(&self) -> bool {
+        self.inner.compile_time.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// [`Vm::call_traced`] for a function whose result is a pointer marked `own`: the block it points at is handed to the host as an [`heap::OwnedBlock`]
@@ -2082,11 +2100,7 @@ impl Vm {
     /// The entry the runtime holds for a function (the hook of a JIT decides, or the runtime counts the call).
     fn entry_of(&self, id: FuncId) -> usize {
         // a debugger steps IR: native code (a JIT's entries) is never entered while one is installed
-        if self
-            .inner
-            .debugging
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
+        if self.inner.debugging.load(std::sync::atomic::Ordering::Relaxed) || self.is_compile_time() {
             return IN_VM;
         }
         match &*self.inner.hook.read().expect("not poisoned") {
@@ -2128,7 +2142,7 @@ impl Vm {
         if outermost {
             isolate::clear_termination();
         }
-        let before = outermost.then(|| self.inner.heap.allocation_count());
+        let before = (outermost && !self.is_compile_time()).then(|| self.inner.heap.allocation_count());
         let result = self.call_inner(name, args);
         DEPTH.with(|d| d.set(d.get() - 1));
         if let (Err(error), Some(before)) = (&result, before) {
