@@ -6,6 +6,8 @@ use dark_lang_adt::map::FastMap;
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::span::Span;
+use dark_lang_frontend::comptime::fold::Folder;
+use dark_lang_frontend::types::traits::{callable_as_method, members_of};
 use dark_lang_frontend::check::side::Resolution;
 use dark_lang_frontend::doc::ResolvedLink;
 use dark_lang_frontend::ids::{EntityId, TypeId};
@@ -997,38 +999,53 @@ impl DkAnalysis {
     }
 
     /// `(name, entity)` of every extension member whose extension targets `ty`.
+    /// The members of the extensions that apply to `ty` here, general ones (`extend $T where Integer(T)`) included: what
+    /// the checker's method lookup would find.
     pub(crate) fn extension_members_for(&self, ty: TypeId) -> Vec<(String, EntityId)> {
         let session = &self.frontend.session;
-        let mut out = Vec::new();
-        let ty_ent = match session.types.get(ty) {
-            Type::Nominal { entity, .. } => Some(*entity),
-            _ => None,
-        };
-        for raw in 0..session.entities.len() {
-            let eid = EntityId::new(raw as i32);
-            let ent = *session.entities.get(eid);
-            let (Some(owner), Some(name)) = (ent.owner, ent.name) else {
-                continue;
-            };
-            if !matches!(ent.kind, EntityKind::Function(_)) {
-                continue;
-            }
-            if session.entities.get(owner).kind != EntityKind::Extension {
-                continue;
-            }
-            let Some(Header::Extension { target, .. }) = session.entities.header(owner) else {
-                continue;
-            };
-            let matches_ty = *target == ty
-                || match (session.types.get(*target), ty_ent) {
-                    (Type::Nominal { entity, .. }, Some(te)) => *entity == te,
-                    _ => false,
-                };
-            if matches_ty && self.accessible(ent.file, ent.visibility) {
-                out.push((session.stores.identifiers().get(name).to_owned(), eid));
+        let mut folder = Folder::new(session, self.frontend.sched.stages());
+        let mut members: Vec<EntityId> =
+            members_of(&mut folder, self.file, ty, None).unwrap_or_default().into_iter().map(|(e, _)| e).collect();
+        // a generic type with its arguments not known (named bare, `Vec.`, or inside its own generic declaration) can't
+        // be matched against an extension's target: those of the same struct or enum are offered
+        if let Type::Nominal { entity, args } = session.types.get(ty)
+            && (args.is_empty() || session.types.is_open(ty) || session.types.has_param(ty))
+        {
+            for raw in 0..session.entities.len() {
+                let eid = EntityId::new(raw as i32);
+                let Some(owner) = session.entities.get(eid).owner else { continue };
+                if matches!(session.entities.header(owner), Some(Header::Extension { target, .. })
+                    if matches!(session.types.get(*target), Type::Nominal { entity: t, .. } if t == entity))
+                    && !members.contains(&eid)
+                {
+                    members.push(eid);
+                }
             }
         }
-        out
+        members
+            .into_iter()
+            .filter_map(|eid| {
+                let ent = *session.entities.get(eid);
+                let name = ent.name?;
+                (matches!(ent.kind, EntityKind::Function(_)) && self.accessible(ent.file, ent.visibility))
+                    .then(|| (session.stores.identifiers().get(name).to_owned(), eid))
+            })
+            .collect()
+    }
+
+    /// The free functions `x.f(...)` can name for a value of type `ty` (universal call syntax).
+    pub(crate) fn free_methods_for(&self, ty: TypeId) -> Vec<(String, EntityId)> {
+        let session = &self.frontend.session;
+        let mut folder = Folder::new(session, self.frontend.sched.stages());
+        callable_as_method(&mut folder, self.file, ty)
+            .into_iter()
+            .filter_map(|eid| {
+                let ent = *session.entities.get(eid);
+                let name = session.stores.identifiers().get(ent.name?);
+                (self.accessible(ent.file, ent.visibility) && name.starts_with(|c: char| c.is_alphabetic() || c == '_'))
+                    .then(|| (name.to_owned(), eid))
+            })
+            .collect()
     }
 
     pub(crate) fn resolve_receiver_methods(
@@ -1040,14 +1057,16 @@ impl DkAnalysis {
         let Some(rstart) = self.text.get(..offset).and_then(|t| t.rfind(recv_expr)) else {
             return Vec::new();
         };
-        let Some(ty) = self.receiver_type_before(rstart + recv_expr.len()) else {
+        let end = rstart + recv_expr.len();
+        let Some(ty) = self.expr_type_ending_at(end).or_else(|| self.receiver_type_before(end)) else {
             return Vec::new();
         };
-        self.extension_members_for(ty)
-            .into_iter()
-            .filter(|(n, _)| n == method)
-            .map(|(_, e)| e)
-            .collect()
+        let named = |all: Vec<(String, EntityId)>| -> Vec<EntityId> {
+            all.into_iter().filter(|(n, _)| n == method).map(|(_, e)| e).collect()
+        };
+        // the type's own member wins over a free function of the name
+        let members = named(self.extension_members_for(ty));
+        if members.is_empty() { named(self.free_methods_for(ty)) } else { members }
     }
 
     // ------------------------------------------------------------ completion
@@ -1247,6 +1266,22 @@ impl DkAnalysis {
         }
     }
 
+    /// Whether a completion item can be written where a type goes: a type, a trait, a module on the way to one, a
+    /// function or constant that gives a type (`UInt(8)`, `str`), or a `$T` in scope.
+    fn names_a_type(&self, item: &CompletionItem) -> bool {
+        let detail = item.detail.as_deref().unwrap_or("");
+        match item.kind {
+            Some(CompletionItemKind::STRUCT | CompletionItemKind::ENUM | CompletionItemKind::INTERFACE | CompletionItemKind::MODULE) => true,
+            Some(CompletionItemKind::KEYWORD) => {
+                detail == "primitive type" || matches!(item.label.as_str(), "fn" | "some" | "dyn")
+            }
+            Some(CompletionItemKind::FUNCTION) => detail.ends_with("-> type") || detail.contains("-> type "),
+            Some(CompletionItemKind::VARIABLE) => detail == "type",
+            Some(CompletionItemKind::CONSTANT) => item.label.starts_with(|c: char| c.is_uppercase()) && !item.label.chars().all(|c| c.is_uppercase() || c == '_' || c.is_ascii_digit()) || detail == "type",
+            _ => item.label == "Self",
+        }
+    }
+
     pub fn completion_with_options(&self, pos: Position, snippets: bool) -> Vec<CompletionItem> {
         if self.provisional {
             return Vec::new();
@@ -1280,6 +1315,11 @@ impl DkAnalysis {
             return items;
         }
 
+        // `@compiler(|)`, `builtin.|`, `#ir.|`: the compiler's names.
+        if let Some(items) = self.compiler_name_items(offset) {
+            return items;
+        }
+
         // Inside a foreign import `@c(...)`: header names / option keys.
         if let Some(items) = self.interop_completion(offset) {
             return items;
@@ -1308,7 +1348,7 @@ impl DkAnalysis {
         }
         // Comptime directives `#...`.
         if prev == Some(b'#') {
-            for d in ["run", "insert", "code", "tokens", "if", "ir", "loc", "known", "assert"] {
+            for d in ["run", "insert", "code", "tokens", "if", "match", "for", "ir", "loc", "known", "assert"] {
                 items.push(CompletionItem {
                     label: d.to_owned(),
                     kind: Some(CompletionItemKind::KEYWORD),
@@ -1343,7 +1383,7 @@ impl DkAnalysis {
             }
             if has_receiver {
                 let mut found = !items.is_empty();
-                if let Some(ty) = self.receiver_type_before(recv_end).or_else(|| self.expr_type_ending_at(recv_end)) {
+                if let Some(ty) = self.expr_type_ending_at(recv_end).or_else(|| self.receiver_type_before(recv_end)) {
                     found = true;
                     let session = &self.frontend.session;
                     let mut tys = vec![ty];
@@ -1380,6 +1420,18 @@ impl DkAnalysis {
                             if self.takes_self(eid) {
                                 items.push(self.function_item(name, eid, CompletionItemKind::METHOD));
                             }
+                        }
+                    }
+                    // universal call syntax: free functions that take the value first, after its own members (which win)
+                    if !matches!(session.types.get(ty), Type::Unit) {
+                        let own: Vec<String> = items.iter().map(|i| i.label.clone()).collect();
+                        for (name, eid) in self.free_methods_for(ty) {
+                            if own.contains(&name) {
+                                continue;
+                            }
+                            let mut item = self.function_item(name.clone(), eid, CompletionItemKind::FUNCTION);
+                            item.sort_text = Some(format!("~{name}"));
+                            items.push(item);
                         }
                     }
                 }
@@ -1454,6 +1506,16 @@ impl DkAnalysis {
             if !has_receiver && let Some(items) = self.implicit_member_items(dot) {
                 return items;
             }
+            // nothing is known of the receiver: it may be a module path written out (`std.core.|`), else say nothing
+            // rather than offer unrelated tags
+            if has_receiver {
+                if let Some(path) = self.dotted_path_ending_at(recv_end)
+                    && let Some(modules) = self.module_path_items(&format!("{path}."))
+                {
+                    items.extend(modules);
+                }
+                return items;
+            }
             // Implicit member / tag literal (`.wrap`, `.some(...)`).
             for t in ["wrap", "clamp", "try", "some", "none", "ok", "err", "explicit", "static"] {
                 items.push(CompletionItem {
@@ -1464,6 +1526,9 @@ impl DkAnalysis {
             }
             return items;
         }
+
+        // where a type is written, only types (and what leads to one) are offered
+        let types_only = in_type_position(&self.text[..prefix_start]);
 
         // `P.{ | }` / `.{ x = 1, | }`: the literal's remaining field names.
         if let Some(items) = self.struct_literal_field_items(prefix_start) {
@@ -1626,6 +1691,9 @@ impl DkAnalysis {
         items.extend(self.trait_member_items(offset, prefix_start, snippets));
         items.extend(self.auto_import_items(&self.text[prefix_start..offset.min(self.text.len())]));
         dedup_items(&mut items);
+        if types_only {
+            items.retain(|item| self.names_a_type(item));
+        }
         items
     }
 
@@ -1649,7 +1717,7 @@ impl DkAnalysis {
 
     /// The `a.b.c` identifier chain ending at byte `end`.
     /// The record type `T.Info` gives (`core.reflection.TypeInfo`).
-    fn type_info_type(&self) -> Option<TypeId> {
+    pub(crate) fn type_info_type(&self) -> Option<TypeId> {
         let session = &self.frontend.session;
         match session.entities.header(session.well_known.type_info?)? {
             Header::Function(h) => h.result,
@@ -2543,4 +2611,45 @@ fn scan_line(line: &str, mut in_string: bool, leading_closes: &mut isize, net: &
         i += 1;
     }
     in_string
+}
+
+/// Whether what follows `before` (the text up to the name being typed) is where a type is written: after `x:`, `->` or
+/// `extend`, or among the arguments of a type written there (`Option(|)`, a variant's payload).
+fn in_type_position(before: &str) -> bool {
+    let text = before.trim_end();
+    if text.ends_with("->") || text.ends_with(" extend") || text == "extend" || text.ends_with("\nextend") {
+        return true;
+    }
+    // `x: |`, `enum: |` (not `x :: |`, and a `:` inside brackets of a value is not written in Dark)
+    if let Some(head) = text.strip_suffix(':') {
+        return !head.ends_with(':') && head.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == ')');
+    }
+    // `T(|`, `T(a, |`: as the bracket's callee is
+    if let Some(head) = text.strip_suffix('(') {
+        return callee_names_type(head);
+    }
+    let Some(head) = text.strip_suffix(',') else { return false };
+    let mut depth = 0i32;
+    for (i, c) in head.char_indices().rev().take(400) {
+        match c {
+            ')' | ']' => depth += 1,
+            '(' | '[' if depth > 0 => depth -= 1,
+            '(' => return callee_names_type(&head[..i]),
+            '{' | '}' | '\n' => break,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether the arguments of the call or application of `head`'s last name are types: it is written where a type is, or
+/// it is a variant of an enum's body.
+fn callee_names_type(head: &str) -> bool {
+    let name_start = head.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len();
+    if name_start == head.len() {
+        return false;
+    }
+    let before = &head[..name_start];
+    let line = before.rsplit('\n').next().unwrap_or("");
+    line.contains(":: enum") && line.trim_end().ends_with(['{', ',']) || in_type_position(before)
 }

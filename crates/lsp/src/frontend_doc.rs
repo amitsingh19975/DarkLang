@@ -263,9 +263,20 @@ impl DkAnalysis {
 
             let mut header_keys = Vec::new();
             let mut body_keys = Vec::new();
+            // the free functions of what this file sees: `x.f(...)` can name any of them, so completion needs their
+            // first parameters
+            let visible = dark_lang_frontend::names::scope::visible_modules(&frontend.session.sources, file);
             for raw in 0..frontend.session.entities.len() {
                 let eid = EntityId::new(raw as i32);
                 let ent = *frontend.session.entities.get(eid);
+                if ent.file != file
+                    && ent.owner.is_none()
+                    && matches!(ent.kind, EntityKind::Function(dark_lang_frontend::units::entity::Flavour::Plain))
+                    && visible.contains(&ent.file)
+                {
+                    header_keys.push(frontend.key(UnitId::Entity(eid), EntityStage::Header));
+                    continue;
+                }
                 if ent.kind == EntityKind::Extension && ent.file != file {
                     // Extension headers (their target types) power member completion.
                     header_keys.push(frontend.key(UnitId::Entity(eid), EntityStage::Header));
@@ -288,6 +299,17 @@ impl DkAnalysis {
                         header_keys.push(frontend.key(UnitId::Entity(eid), EntityStage::Header));
                     }
                     _ => {}
+                }
+            }
+            // the reflection records, which `.Info` members are completed from before anything has read one
+            if let Some(info) = frontend.session.well_known.type_info {
+                let reflection = frontend.session.entities.get(info).file;
+                for raw in 0..frontend.session.entities.len() {
+                    let eid = EntityId::new(raw as i32);
+                    let ent = *frontend.session.entities.get(eid);
+                    if ent.file == reflection && (eid == info || matches!(ent.kind, EntityKind::Struct | EntityKind::Enum)) {
+                        header_keys.push(frontend.key(UnitId::Entity(eid), EntityStage::Header));
+                    }
                 }
             }
             if !header_keys.is_empty() {
@@ -552,9 +574,20 @@ impl DkAnalysis {
             }
         }
 
+        // `x.f(...)` naming a free function: `x` is its first argument
+        let receiver_is_value = is_method_syntax
+            && callee_raw.rsplit_once('.').is_some_and(|(recv, _)| {
+                self.text
+                    .get(..offset)
+                    .and_then(|t| t.rfind(&callee_raw))
+                    .and_then(|at| self.expr_type_ending_at(at + recv.len()))
+                    .is_some_and(|t| !matches!(session.types.get(t), Type::Unit))
+            });
+
         let mut signatures = Vec::new();
         for eid in candidates {
             let e = *session.entities.get(eid);
+            let universal = receiver_is_value && e.owner.is_none();
             if !matches!(e.kind, EntityKind::Function(_)) {
                 continue;
             }
@@ -582,7 +615,7 @@ impl DkAnalysis {
                         if pi == 0 && is_self_param_label(&label) {
                             has_self_first = true;
                         }
-                        if !(skip_self && pi == 0 && has_self_first) {
+                        if !(pi == 0 && (skip_self && has_self_first || universal)) {
                             let pdoc = fdoc
                                 .as_ref()
                                 .and_then(|fd| fd.params.get(pi))
@@ -1259,32 +1292,32 @@ fn collect_dk_files_recursive(dir: &Path, rel_prefix: &str, out: &mut Vec<(Strin
     }
 }
 
-/// Inserts `_` after every dangling member-access dot (`expr.` at the end of a line, not `..`),
-/// returning the patched text only if something changed. Line numbers are preserved and only
-/// columns after the dot move, so cursor positions right after the dot stay valid.
+/// Inserts `_` after every dangling member-access dot (`expr.` with no name after it: at a line's end, or before a
+/// closing bracket, `,` or `;`; not `..`), returning the patched text only if something changed. Line numbers are
+/// preserved and only columns after the dot move, so cursor positions right after the dot stay valid.
 fn patch_dangling_dots(text: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len() + 8);
     let mut changed = false;
-    for (i, line) in text.split_inclusive('\n').enumerate() {
-        let _ = i;
-        let body = line.trim_end_matches(['\n', '\r']);
-        let t = body.trim_end();
-        let dangling = t.ends_with('.')
-            && !t.ends_with("..")
-            && t.len() >= 2
-            && !t.trim_start().starts_with("//")
-            && t[..t.len() - 1]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ')' | ']'));
-        if dangling {
-            out.push_str(&line[..t.len()]);
-            out.push('_');
-            out.push_str(&line[t.len()..]);
-            changed = true;
-        } else {
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with("//") {
             out.push_str(line);
+            continue;
         }
+        let bytes = line.as_bytes();
+        let mut from = 0;
+        for (i, _) in line.match_indices('.') {
+            let before = line[..i].chars().next_back();
+            let after = bytes[i + 1..].iter().find(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
+            let dangling = before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '"' | '}'))
+                && matches!(after, None | Some(b',' | b')' | b']' | b';' | b'}'));
+            if dangling {
+                out.push_str(&line[from..=i]);
+                out.push('_');
+                from = i + 1;
+                changed = true;
+            }
+        }
+        out.push_str(&line[from..]);
     }
     changed.then_some(out)
 }
@@ -1913,6 +1946,79 @@ main :: fn() -> i64 {
             assert!(["size", "kind", "flags", "satisfies"].iter().all(|m| members.iter().any(|l| l == m)), "{receiver}: {members:?}");
         }
         assert!(at("i32.Info.flags.").iter().any(|l| l == "needsDrop"));
+    }
+
+    /// The completion labels at `<|>` in `src`.
+    fn labels_at(src: &str) -> Vec<String> {
+        let offset = src.find("<|>").expect("a cursor");
+        let src = src.replace("<|>", "");
+        let a = analyze(&src);
+        a.completion(a.line_index.position(&src, offset)).into_iter().map(|i| i.label).collect()
+    }
+
+    fn offers(src: &str, wanted: &[&str], unwanted: &[&str]) {
+        let got = labels_at(src);
+        let missing: Vec<_> = wanted.iter().filter(|w| !got.iter().any(|g| g == *w)).collect();
+        let extra: Vec<_> = unwanted.iter().filter(|w| got.iter().any(|g| g == *w)).collect();
+        assert!(missing.is_empty() && extra.is_empty(), "{src}\nmissing {missing:?}, unwanted {extra:?}, of {got:?}");
+    }
+
+    #[test]
+    fn completion_after_a_value_offers_the_functions_that_take_it_first() {
+        const H: &str = "P :: struct { x: i32 }\nadd :: fn(a: i32, b: i32) -> i32 = a + b\n\
+            shift :: fn(p: P, d: i32) -> P = .{ x = p.x + d }\nnone :: fn() -> i32 = 0\n";
+        let body = |line: &str| format!("{H}main :: fn() {{\n    n: i32 = 1\n    p := P.{{ x = 1 }}\n    {line}\n}}\n");
+        // its own methods too (`to` is a general `extend`), and not what takes something else or nothing
+        offers(&body("n.<|>"), &["add", "to"], &["shift", "none"]);
+        offers(&body("p.<|>"), &["x", "shift"], &["add"]);
+        offers(&body("p.shift(1).<|>"), &["x", "shift"], &[]);
+        offers(&body("p.x.<|>"), &["add"], &["shift"]);
+        offers(&body("add(n.<|>, 1)"), &["add"], &[]);
+        // `x` is the first argument of the signature shown
+        let src = body("r := n.add(<|>)");
+        let offset = src.find("<|>").unwrap();
+        let src = src.replace("<|>", "");
+        let a = analyze(&src);
+        let help = a.signature_help(a.line_index.position(&src, offset)).expect("signature help");
+        assert_eq!(help.signatures[0].parameters.as_ref().map(Vec::len), Some(1), "{help:?}");
+    }
+
+    #[test]
+    fn completion_where_a_type_is_written_offers_types() {
+        const H: &str = "P :: struct { x: i32 }\nhelper :: fn() -> i32 = 1\n";
+        for line in ["f :: fn(a: <|>) {}\n", "f :: fn() -> <|>\n", "Q :: struct {\n    f: <|>\n}\n", "f :: fn(a: Option(<|>)) {}\n"] {
+            offers(&format!("{H}{line}"), &["P", "i32"], &["helper", "return"]);
+        }
+        offers(&format!("{H}main :: fn() {{\n    x := <|>\n}}\n"), &["helper", "P"], &[]);
+        offers("f :: fn(a: std.core.<|>) {}\n", &["option"], &[]);
+    }
+
+    #[test]
+    fn completion_knows_the_types_in_code_that_is_checked_only_when_expanded() {
+        let reflect = |inner: &str| {
+            format!(
+                "f :: fn($T: type) {{\n    #match T.Info.detail {{\n        .some(d) => {{\n            #match d.* {{\n                \
+                 .record(r) => {{\n                    {inner}\n                }}\n                _ => {{}}\n            }}\n        }}\n        \
+                 .none => {{}}\n    }}\n}}\n"
+            )
+        };
+        offers(&reflect("r.<|>"), &["members"], &[]);
+        offers(&reflect("#for m in r.members {\n    m.<|>\n}"), &["name", "offset", "ident"], &[]);
+        offers(
+            "use std.core.syntax.{ Code }\nP :: struct { x: i32 }\nm :: fn() -> Code {\n    return #code {\n        p := P.{ x = 1 }\n        p.<|>\n    }\n}\n",
+            &["x"],
+            &[],
+        );
+    }
+
+    #[test]
+    fn completion_names_the_compilers_own_things() {
+        offers("@compiler(<|>)\nf :: fn() -> i32\n", &["Fmt.Writer", "Target.buildInfo"], &["return"]);
+        offers("@compiler(Fmt.<|>)\nf :: fn() -> i32\n", &["Writer", "debugFields"], &[]);
+        offers("builtin :: use @compiler(builtin)\nf :: fn() -> i32 = builtin.<|>\n", &["integer", "node"], &[]);
+        offers("builtin :: use @compiler(builtin)\nf :: fn() -> i32 = builtin.integer.<|>\n", &["make"], &["node"]);
+        offers("main :: fn() {\n    #ir.<|>\n}\n", &["strict"], &["wrap"]);
+        offers("main :: fn() {\n    #<|>\n}\n", &["match", "for", "ir"], &[]);
     }
 
     #[test]

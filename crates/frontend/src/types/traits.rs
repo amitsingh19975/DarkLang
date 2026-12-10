@@ -956,10 +956,12 @@ fn matching_extensions<'a>(
 
 /// The members named `name` that `from` sees on `ty`, from the extensions of `ty` (its own file's, `from`'s and what
 /// `from` imports): each entity, with its extension's arguments for a generic extension. What the checker's method lookup
-/// finds, read through a folder (waiting on headers).
+/// finds, read through a folder (waiting on headers). With no `name`, every member (for editor tools): an extension that
+/// can't be decided yet is then left out, not waited for.
 pub fn members_of(f: &mut Folder<'_>, from: crate::ids::FileId, ty: TypeId, name: Option<IdentifierId>) -> Result<Vec<(EntityId, Vec<CtValue>)>, Stop> {
     let s = f.s;
-    let cacheable = !s.types.is_open(ty) && f.assoc_overrides.is_empty();
+    // (not the whole list: what was left out may be decided later)
+    let cacheable = name.is_some() && !s.types.is_open(ty) && f.assoc_overrides.is_empty();
     if cacheable {
         if let Some(caches) = f.caches.as_deref()
             && let Some(hit) = caches.ext_members.get(&(from, ty, name))
@@ -997,7 +999,12 @@ pub fn members_of(f: &mut Folder<'_>, from: crate::ids::FileId, ty: TypeId, name
                 if name.is_some_and(|n| !members.iter().any(|&(m, _)| m == n)) {
                     continue;
                 }
-                let Header::Extension { target, binders, where_, .. } = f.header(*ext)? else { continue };
+                let header = match f.header(*ext) {
+                    Ok(h) => h,
+                    Err(_) if name.is_none() => continue,
+                    Err(stop) => return Err(stop),
+                };
+                let Header::Extension { target, binders, where_, .. } = header else { continue };
                 let target = *target;
                 let binders = binders.clone();
                 let where_ = *where_;
@@ -1006,10 +1013,13 @@ pub fn members_of(f: &mut Folder<'_>, from: crate::ids::FileId, ty: TypeId, name
                     continue;
                 }
                 let Some(args) = binds.into_iter().collect::<Option<Vec<CtValue>>>() else { continue };
-                if let Some(w) = where_
-                    && !extension_where_holds(f, from, *ext, ty, &binders, &args, w)?
-                {
-                    continue;
+                if let Some(w) = where_ {
+                    match extension_where_holds(f, from, *ext, ty, &binders, &args, w) {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(_) if name.is_none() => continue,
+                        Err(stop) => return Err(stop),
+                    }
                 }
                 for &(m, e) in members.iter() {
                     if name.is_none_or(|n| n == m) {
@@ -1034,6 +1044,80 @@ pub fn members_of(f: &mut Folder<'_>, from: crate::ids::FileId, ty: TypeId, name
         }
     }
     res
+}
+
+/// Whether a parameter written `param` could take a value of `ty`, going by shape: what is generic or only known per
+/// call (`$T`, `Ptr($T)`, a computed type) takes anything there.
+fn shape_takes(s: &crate::session::Session, param: TypeId, ty: TypeId) -> bool {
+    if param == ty {
+        return true;
+    }
+    match (s.types.get(param), s.types.get(ty)) {
+        (Type::Param { .. } | Type::Deferred | Type::Dependent { .. }, _) => true,
+        (Type::Ptr { pointee: a }, Type::Ptr { pointee: b }) | (Type::MemRef { elem: a }, Type::MemRef { elem: b }) => {
+            shape_takes(s, *a, *b)
+        }
+        (Type::Array { elem: a, .. }, Type::Array { elem: b, .. }) => shape_takes(s, *a, *b),
+        (Type::Nominal { entity: a, args: given }, Type::Nominal { entity: b, args }) => {
+            a == b
+                && given.iter().zip(args.iter()).all(|(x, y)| match (x, y) {
+                    (CtValue::Type(x), CtValue::Type(y)) => shape_takes(s, *x, *y),
+                    _ => true,
+                })
+        }
+        _ => false,
+    }
+}
+
+/// The free functions `from` can call as `x.f(...)` on a value of type `ty` (universal call syntax, section 21): those a
+/// plain call would find, and those of `ty`'s own module, whose first parameter takes it. For editor tools: a function
+/// whose header isn't computed is left out, and of its conditions only the first parameter's bound is asked.
+pub fn callable_as_method(f: &mut Folder<'_>, from: crate::ids::FileId, ty: TypeId) -> Vec<EntityId> {
+    use dark_lang_common::index::Index;
+    use crate::types::header::ParamKind;
+    use crate::units::entity::{Flavour, Import};
+    let s = f.s;
+    let mut candidates: Vec<EntityId> = Vec::new();
+    let mut files = crate::names::scope::visible_modules(&s.sources, from);
+    if let Type::Nominal { entity, .. } = s.types.get(ty) {
+        files.push(s.entities.get(*entity).file);
+    }
+    for file in files {
+        let Some(scope) = s.sources.get(file).scope.get() else { continue };
+        candidates.extend(scope.entities());
+        for &(module, name) in scope.imported_items() {
+            if let Some(theirs) = s.sources.get(module).scope.get() {
+                candidates.extend_from_slice(theirs.get(name));
+            }
+        }
+    }
+    candidates.sort_unstable_by_key(|e| e.index());
+    candidates.dedup();
+    let type_ty = s.types.type_type();
+    candidates.retain(|&e| {
+        let entity = s.entities.get(e);
+        if matches!(entity.kind, EntityKind::Import(Import::Module(_)))
+            || !matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Ir))
+            || entity.owner.is_some()
+        {
+            return false;
+        }
+        let Ok(Header::Function(h)) = f.header(e) else { return false };
+        let Some(first) = h.params.first() else { return false };
+        // a `$T: type` takes a type, not a value
+        if first.ty == type_ty || !matches!(first.kind, ParamKind::Run | ParamKind::Bake | ParamKind::Const) {
+            return false;
+        }
+        let (param_ty, bound) = (first.ty, first.bound);
+        if !shape_takes(s, param_ty, ty) {
+            return false;
+        }
+        match bound {
+            Some(tr) => satisfies_trait(f, from, tr, ty).unwrap_or(false),
+            None => true,
+        }
+    });
+    candidates
 }
 
 /// Associated types and constants inferred from an extension's witness methods for a trait.

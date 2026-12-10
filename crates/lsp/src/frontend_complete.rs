@@ -6,6 +6,8 @@
 //! - `p.len2().|` / `a.b.|` complete on the type of a call or field chain.
 //! - `use std.core.|` completes module paths.
 
+use dark_lang_frontend::types::subst::subst;
+use dark_lang_frontend::comptime::value::CtValue;
 use dark_lang_frontend::doc::ResolvedLink;
 use dark_lang_frontend::ids::{EntityId, TypeId};
 use dark_lang_frontend::types::header::Header;
@@ -152,6 +154,12 @@ impl DkAnalysis {
         let session = &self.frontend.session;
         let t = self.text.get(..end)?.trim_end();
         let e = t.len();
+        if t.ends_with('"') {
+            // a string literal
+            let owner = self.enclosing_entity_at_offset(e.saturating_sub(1));
+            let ResolvedLink::Entity(str_) = session.resolve_doc_link(self.file, owner, "str") else { return None };
+            return Some(session.entities.nominal_type(str_, &session.types));
+        }
         if t.ends_with(')') {
             let open = matching_open_paren(t)?;
             let callee = t[..open].trim_end();
@@ -167,11 +175,16 @@ impl DkAnalysis {
                     // `value.method()`: on the receiver's type.
                     None => self.expr_type_ending_at(recv.len())?,
                 };
-                let f = self.method_named(recv_ty, name)?;
+                let f = self.method_named(recv_ty, name).or_else(|| {
+                    self.free_methods_for(recv_ty).into_iter().find(|(n, _)| n == name).map(|(_, e)| e)
+                })?;
                 return self.fn_result(f);
             }
             let owner = self.enclosing_entity_at_offset(e.saturating_sub(1));
-            self.resolve_path_entity(trailing_path(callee), owner).and_then(|f| self.fn_result(f))
+            // (`Vec(i64)` is a type, not a value of `type`: type receivers are completed from the type)
+            self.resolve_path_entity(trailing_path(callee), owner)
+                .and_then(|f| self.fn_result(f))
+                .filter(|&t| t != session.types.type_type())
         } else {
             let name = trailing_ident(t);
             if name.is_empty() {
@@ -182,8 +195,98 @@ impl DkAnalysis {
                 let recv_ty = self.expr_type_ending_at(recv.len())?;
                 return self.field_type(recv_ty, name);
             }
-            self.receiver_type_before(e)
+            self.receiver_type_before(e).or_else(|| self.binding_type(name, e))
         }
+    }
+
+    /// The type of the name `name` read at `at`, from how it is declared: for bodies the checker hasn't typed (a `#code`
+    /// quote, a `#for` or `#match` over a type's record, which are checked only once expanded).
+    pub(crate) fn binding_type(&self, name: &str, at: usize) -> Option<TypeId> {
+        self.binding_type_in(name, at, 0)
+    }
+
+    fn binding_type_in(&self, name: &str, at: usize, depth: usize) -> Option<TypeId> {
+        if depth > 6 || name.is_empty() {
+            return None;
+        }
+        let session = &self.frontend.session;
+        let before = self.text.get(..at)?;
+        let whole = |i: usize| i == 0 || !before.as_bytes()[i - 1].is_ascii_alphanumeric() && before.as_bytes()[i - 1] != b'_';
+        // the nearest of: `for name in xs`, `.variant(name)`, `name: T`, `name := T.{`
+        let looped = before.rfind(&format!("for {name} in "));
+        let matched = before.match_indices(&format!("({name})")).filter(|&(i, _)| {
+            let variant = trailing_ident(&before[..i]);
+            !variant.is_empty() && before[..i - variant.len()].ends_with('.')
+        }).map(|(i, _)| i).last();
+        let declared = [format!("{name}: "), format!("{name} := ")]
+            .iter()
+            .filter_map(|p| before.rmatch_indices(p.as_str()).find(|&(i, _)| whole(i)).map(|(i, m)| (i, i + m.len())))
+            .max();
+        let nearest = looped.into_iter().chain(matched).chain(declared.map(|d| d.0)).max()?;
+        if Some(nearest) == looped {
+            let rest = &before[nearest + "for  in ".len() + name.len()..];
+            let xs = rest.split(['{', '\n']).next()?.trim();
+            let of = self.value_type(xs, nearest, depth + 1)?;
+            return match session.types.get(of) {
+                Type::Array { elem, .. } => Some(*elem),
+                Type::Nominal { args, .. } => match args.first() {
+                    Some(CtValue::Type(t)) => Some(*t),
+                    _ => None,
+                },
+                _ => None,
+            };
+        }
+        if Some(nearest) == matched {
+            let variant = trailing_ident(&before[..nearest]);
+            let head = &before[..nearest - variant.len() - 1];
+            let subject = &head[head.rfind("match ")? + "match ".len()..];
+            let subject = subject.split(['{', '\n']).next()?.trim();
+            let of = self.value_type(subject, nearest - variant.len() - 1, depth + 1)?;
+            let Type::Nominal { entity, args } = session.types.get(of) else { return None };
+            let Some(Header::Enum(h)) = session.entities.header(*entity) else { return None };
+            let held = h.variants.iter().find(|v| session.stores.identifiers().get(v.name) == variant)?.payload.first().copied()?;
+            return Some(subst(session, held, *entity, args));
+        }
+        let (_, after) = declared?;
+        let written: String =
+            before[after..].chars().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.')).collect();
+        let type_name = written.trim_end_matches('.');
+        let owner = self.enclosing_entity_at_offset(at.saturating_sub(1));
+        let entity = self.resolve_path_entity(type_name, owner)?;
+        match session.entities.get(entity).kind {
+            EntityKind::Struct | EntityKind::Enum | EntityKind::Union => {
+                Some(session.entities.nominal_type(entity, &session.types))
+            }
+            EntityKind::Function(_) => self.fn_result(entity),
+            _ => None,
+        }
+    }
+
+    /// The type of the written chain `a.b.*.c` (read at `at`), a type's reflection record (`T.Info`) included.
+    fn value_type(&self, written: &str, at: usize, depth: usize) -> Option<TypeId> {
+        let session = &self.frontend.session;
+        let mut parts = written.split('.');
+        let first = parts.next()?;
+        let mut rest: Vec<&str> = parts.collect();
+        let mut ty = match rest.iter().position(|&p| p == "Info") {
+            Some(info) => {
+                rest.drain(..=info);
+                self.type_info_type()?
+            }
+            None => self.binding_type_in(first, at, depth)?,
+        };
+        for part in rest {
+            ty = match (part, session.types.get(ty)) {
+                ("*", Type::Ptr { pointee }) => *pointee,
+                // `Ptr(T)` is a library struct holding the pointer
+                ("*", Type::Nominal { args, .. }) => match args.first() {
+                    Some(CtValue::Type(t)) => *t,
+                    _ => return None,
+                },
+                _ => self.field_type(ty, part)?,
+            };
+        }
+        Some(ty)
     }
 
     fn method_named(&self, ty: TypeId, name: &str) -> Option<EntityId> {
@@ -484,6 +587,57 @@ impl DkAnalysis {
         if !path.bytes().all(|b| is_id(b) || b == b'.') {
             return None;
         }
+        self.module_path_items(path)
+    }
+
+    /// The compiler's own names: `@compiler(|)` bindings, `builtin.|` paths and `#ir.|`. They are read from the sources
+    /// that use them (the compiler tree declares every one), so there is no list to keep.
+    pub(crate) fn compiler_name_items(&self, offset: usize) -> Option<Vec<CompletionItem>> {
+        let before = self.text.get(..offset)?;
+        let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
+        let written = &line[line.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '.').len()..];
+        let head = &line[..line.len() - written.len()];
+        let item = |label: &str, kind: CompletionItemKind, detail: &str| CompletionItem {
+            label: label.to_owned(),
+            kind: Some(kind),
+            detail: Some(detail.to_owned()),
+            ..Default::default()
+        };
+        if head.ends_with('#') && written.starts_with("ir.") {
+            return Some(vec![item("strict", CompletionItemKind::KEYWORD, "an #ir that takes nothing from the build")]);
+        }
+        let binding = head.ends_with("@compiler(");
+        if !binding && !written.starts_with("builtin.") {
+            return None;
+        }
+        // what has been typed up to its last `.`: the names that go on from there are offered, a segment at a time (all
+        // of a binding's when nothing is typed yet)
+        let dir = &written[..written.rfind('.').map_or(0, |i| i + 1)];
+        let sources = &self.frontend.session.sources;
+        let mut names = std::collections::BTreeSet::new();
+        for package in sources.package_names() {
+            let Some(package) = sources.package_named(&package) else { continue };
+            for file in sources.files_of(package) {
+                let text = sources.get(file).text.as_str();
+                let (marker, keep) = if binding { ("@compiler(", 0) } else { ("builtin.", "builtin.".len()) };
+                for (at, _) in text.match_indices(marker) {
+                    let from = at + marker.len() - keep;
+                    let name: String =
+                        text[from..].chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.').collect();
+                    let Some(rest) = name.strip_prefix(dir) else { continue };
+                    let next = if dir.is_empty() { rest } else { rest.split('.').next().unwrap_or("") };
+                    if !next.is_empty() {
+                        names.insert(next.trim_end_matches('.').to_owned());
+                    }
+                }
+            }
+        }
+        let detail = if binding { "compiler binding" } else { "compiler builtin" };
+        Some(names.iter().map(|n| item(n, CompletionItemKind::PROPERTY, detail)).collect())
+    }
+
+    /// What can follow the last `.` of the written module path `path` (`std.core.`): its package's modules there.
+    pub(crate) fn module_path_items(&self, path: &str) -> Option<Vec<CompletionItem>> {
         let session = &self.frontend.session;
         let sources = &session.sources;
         let module_item = |label: &str, detail: &str| CompletionItem {
