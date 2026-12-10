@@ -227,8 +227,10 @@ pub struct WellKnownBindings {
     pub any_drop_thunk: Option<EntityId>,
     pub member_ident: Option<EntityId>,
     pub variant_ident: Option<EntityId>,
-    /// `partsSatisfy(T, Trait)`: whether every part of `T` (fields, tuple elements, payloads) satisfies `Trait`.
-    pub parts_satisfy: Option<EntityId>,
+    /// `satisfies(T, Trait)`: whether `T` satisfies `Trait`, asked by code running at compile time (`core.base`).
+    pub satisfies: Option<EntityId>,
+    /// `typeFromId(id)`: the type whose record has this `id` (`core.base`).
+    pub type_from_id: Option<EntityId>,
     /// `typeInfoAt(T)`: the record of a type known only while a `#run` executes (`core.reflection`).
     pub type_info_at: Option<EntityId>,
     /// `infoPtr($T)`: the address of `T`'s record, instantiated by the lookup above.
@@ -379,6 +381,9 @@ pub struct Session {
     pub check_caches: CheckCaches,
     /// Per-`TypeId` cached hot `TypeInfo` summaries (`size`, `align`, `kind`, `flags`, `bits`, `lanes`, `format`, `id`).
     pub type_summaries: crate::types::layout::TypeSummaryCache,
+    /// The type behind each record's `id`, noted as records are summarised: how a `#run` that holds a record gets the
+    /// type back (`typeFromId`).
+    pub type_ids: dark_lang_adt::map::ConcurrentMap<u64, crate::ids::TypeId>,
     /// The places a compile-time problem was reported at: each is reported once.
     pub reported: FastSet<(FileId, TokenIndex)>,
     /// Deduplication hashes for user-emitted compile-time `Diag`s (so retries never duplicate
@@ -457,6 +462,7 @@ impl Session {
             trait_cache: crate::types::traits::TraitCache::default(),
             check_caches: CheckCaches::default(),
             type_summaries: crate::types::layout::TypeSummaryCache::default(),
+            type_ids: Default::default(),
             reported: FastSet::default(),
             reported_custom: FastSet::default(),
             rules,
@@ -906,7 +912,8 @@ impl Session {
             "Any.dropThunk" => self.well_known.any_drop_thunk = Some(id),
             "Member.ident" => self.well_known.member_ident = Some(id),
             "Variant.ident" => self.well_known.variant_ident = Some(id),
-            "Type.partsSatisfy" => self.well_known.parts_satisfy = Some(id),
+            "Type.satisfies" => self.well_known.satisfies = Some(id),
+            "Type.fromId" => self.well_known.type_from_id = Some(id),
             "Type.infoAt" => self.well_known.type_info_at = Some(id),
             "Type.infoPtr" => self.well_known.type_info_ptr = Some(id),
             "Param.ident" => self.well_known.param_ident = Some(id),

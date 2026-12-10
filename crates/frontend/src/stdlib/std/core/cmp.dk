@@ -42,10 +42,45 @@ extend $T: PartialEq where Floating(T) && T.Info.lanes == 1 && !T.Info.flags.sca
     }
 }
 
+/// Whether `T` is a struct, tuple or enum. Asked before [`partsSatisfy`]: the compiler answers it at once, so a
+/// comparison of two numbers never waits for code to be compiled and run.
+@private(file)
+hasParts :: fn($T: type) -> bool = T.Info.kind == .record || T.Info.kind == .tuple || T.Info.kind == .variants
+
+/// Whether every part of the struct, tuple or enum `T` (each field, each element, each variant's payload values)
+/// satisfies `Tr`. A type with no parts to look at (a scalar, a pointer, a union) answers `false`. Takes plain `type`
+/// parameters, so a `where` that calls it runs it, loops and all, on the compile-time VM.
+@private(file)
+partsSatisfy :: fn(T: type, Tr: type) -> bool {
+    match T.Info.detail {
+        .some(d) => {
+            match unsafe { d.* } {
+                .record(r) => {
+                    if r.isUnion { return false }
+                    for m in r.members {
+                        if !unsafe { m.type.* }.satisfies(Tr) { return false }
+                    }
+                    return true
+                }
+                .variants(vi) => {
+                    for v in vi.variants {
+                        for p in v.payload {
+                            if !unsafe { p.* }.satisfies(Tr) { return false }
+                        }
+                    }
+                    return true
+                }
+                _ => { return false }
+            }
+        }
+        .none => { return false }
+    }
+}
+
 /// Structural equality: a struct, a tuple or an enum is equal to another of its type when each part is, so a type whose
 /// parts are comparable needs no `eq` of its own. A type that writes one (`extend T: PartialEq { eq :: ... }`) keeps it:
 /// the more specific member wins.
-extend $T: PartialEq where partsSatisfy(T, PartialEq) {
+extend $T: PartialEq where hasParts(T) && partsSatisfy(T, PartialEq) {
     eq :: fn(in self, other: in Self) -> bool = eqParts(self, other)
 }
 
@@ -87,7 +122,7 @@ eqParts :: fn(a: in $T, b: in T) -> bool {
 Eq :: trait: PartialEq {}
 
 /// A type is `Eq` when each of its parts is (a float part is not: NaN is not equal to itself).
-extend $T: Eq where partsSatisfy(T, Eq) {}
+extend $T: Eq where hasParts(T) && partsSatisfy(T, Eq) {}
 
 /// `bool` equality, written with `&&`, `||` and `!` so it needs no `==` (that operator dispatches to this trait).
 extend bool: PartialEq, Eq {

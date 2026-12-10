@@ -330,6 +330,21 @@ VTableHeader :: struct {
 @compiler(Type.info)
 typeInfo :: fn($T: type) -> in TypeInfo
 
+extend TypeInfo {
+    /// Whether the type this record describes satisfies trait `Tr`, asked by code that runs while compiling (a `#run`,
+    /// or a compile-time call that loops, such as a `where` condition).
+    satisfies :: fn(self, Tr: type) -> bool = typeSatisfies(TypeInfo.typeFromId(self.id), Tr)
+
+    /// The type whose record has this `id`: how code walking a record gets a member's type back.
+    @compiler(Type.fromId)
+    typeFromId :: fn(id: u64) -> type
+}
+
+/// The compiler's answer behind [`TypeInfo.satisfies`].
+@private(file)
+@compiler(Type.satisfies)
+typeSatisfies :: fn(T: type, Tr: type) -> bool
+
 /// The address of `T`'s static [`TypeInfo`] record (what [`typeInfoAt`] instantiates).
 @compiler(Type.infoPtr)
 infoPtr :: fn($T: type) -> Ptr(TypeInfo) {

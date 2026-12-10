@@ -37,6 +37,8 @@ pub enum CtPtr {
     },
     /// Compile-time pointer to an immutable folded value (e.g. `T.Info.detail` for `#match d.*` / `#for`).
     Value(Arc<CtValue>),
+    /// An address in the compile-time VM's memory: a type record written there for running code.
+    Vm(usize),
 }
 
 /// One navigation step in a field/tuple [`CtKeyPath`].

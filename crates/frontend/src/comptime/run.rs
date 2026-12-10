@@ -11,6 +11,8 @@
 
 use std::sync::Arc;
 
+use crate::workspace::InfoLevel;
+
 use dark_lang_adt::map::{FastMap, FastSet};
 use dark_lang_common::index::Index;
 use dark_lang_dil::builder::Built;
@@ -57,7 +59,6 @@ pub fn run(s: &Session, stages: &Stages, e: EntityId, built: &Built, name: &str)
     };
     let ty = side.ty(entity.node).ok_or("no type")?;
     let vm = s.vm.vm();
-    vm.set_leak_report(false);
     // what this module defines, and whether each is pure, before the VM lowers it
     let pure = purity(built, name, &s.vm.loaded().impure);
     vm.add_built_named(built, name).map_err(|e| e.to_string())?;
@@ -75,7 +76,6 @@ pub fn run(s: &Session, stages: &Stages, e: EntityId, built: &Built, name: &str)
 /// fast comptime loader and records its [`FnEntry`] for direct concurrent invocation from `Folder`.
 pub fn load_fn(s: &Session, e: EntityId, built: Arc<Built>, name: String) -> Result<FnEntry, String> {
     let vm = s.vm.vm();
-    vm.set_leak_report(false);
     let pure = purity(&built, &name, &s.vm.loaded().impure);
     vm.add_comptime_built(&built, &name)?;
     let entry = FnEntry { name, built, pure };
@@ -231,6 +231,106 @@ pub(crate) fn write_value_for_host(
     let out = writer.write(ty, v)?;
     writer.transfer_allocs_to_host();
     Ok(out)
+}
+
+/// Why a type record couldn't be written into VM memory.
+pub(crate) enum NoRecord {
+    /// A type's members or layout aren't known yet.
+    Wait(crate::units::Key),
+    /// The record holds a pointer to drop code, which only lowering can make.
+    NeedsLowering,
+    Failed(String),
+}
+
+/// The address of `ty`'s `TypeInfo` record in VM memory, written once per type with the records it points to: reading
+/// `T.Info` in running compile-time code then costs no function to check, lower and load per type.
+pub(crate) fn type_record(s: &Session, stages: &Stages, ty: TypeId) -> Result<usize, NoRecord> {
+    if let Some(at) = s.vm.type_records().get(&ty) {
+        return Ok(*at);
+    }
+    // published only when the whole graph is written, so nobody ever reads a half-built record
+    let mut pending = FastMap::default();
+    let at = write_type_record(s, stages, ty, &mut pending)?;
+    for (ty, at) in pending {
+        s.vm.type_records().insert(ty, at);
+    }
+    Ok(at)
+}
+
+fn write_type_record(
+    s: &Session,
+    stages: &Stages,
+    ty: TypeId,
+    pending: &mut FastMap<TypeId, usize>,
+) -> Result<usize, NoRecord> {
+    use crate::lower::typeinfo::{build_type_detail_ct, reflection_entity, type_info_ct};
+    use crate::types::layout::{SizeStop, TypeFlags, type_summary};
+    if let Some(&at) = pending.get(&ty) {
+        return Ok(at);
+    }
+    if let Some(at) = s.vm.type_records().get(&ty) {
+        return Ok(*at);
+    }
+    let missing = || NoRecord::Failed("`core.reflection` is missing a type record's parts".into());
+    let size_stop = |stop: SizeStop| match stop {
+        SizeStop::Wait(key) => NoRecord::Wait(key),
+        _ => NoRecord::Failed(format!("no type record for {}", crate::types::display::name(s, ty))),
+    };
+    let summary = type_summary(s, stages, ty).map_err(size_stop)?;
+    if summary.flags.contains(TypeFlags::NEEDS_DROP) && !summary.flags.contains(TypeFlags::COMPTIME_ONLY) {
+        return Err(NoRecord::NeedsLowering);
+    }
+    let option = s.well_known.option.ok_or_else(missing)?;
+    let some_index = match s.entities.header(option) {
+        Some(Header::Enum(h)) => h.variants.iter().position(|v| !v.payload.is_empty()).unwrap_or(1) as u32,
+        _ => return Err(missing()),
+    };
+    let none = CtValue::Variant { ty: option, index: 1 - some_index };
+    let some = |at: usize| CtValue::VariantOf { ty: option, index: some_index, payload: Box::new([CtValue::Ptr(CtPtr::Vm(at))]) };
+    let info_ty = s.entities.nominal_type(reflection_entity(s, "TypeInfo").ok_or_else(missing)?, &s.types);
+
+    let vm = s.vm.vm();
+    let mut writer = Writer::new(s, stages, vm, s.vm.host_built(), true);
+    // the record types' own layouts may not be computed yet
+    let detail_ty = s.entities.nominal_type(reflection_entity(s, "TypeDetail").ok_or_else(missing)?, &s.types);
+    for record_ty in [info_ty, detail_ty] {
+        writer.sizer().ir(record_ty).map_err(size_stop)?;
+    }
+    // the address is taken first: a type that refers to itself points back to it
+    let at = writer.alloc_value(info_ty).map_err(NoRecord::Failed)?;
+    pending.insert(ty, at);
+
+    let mut detail = none.clone();
+    if s.build.info_level == InfoLevel::Full {
+        let mut child_stop = None;
+        let built = build_type_detail_ct(s, stages, ty, |child| match write_type_record(s, stages, child, pending) {
+            Ok(at) => Ok(CtValue::Ptr(CtPtr::Vm(at))),
+            Err(stop) => {
+                child_stop = Some(stop);
+                Err(SizeStop::Unsized(crate::types::layout::Unsized::Error, None))
+            }
+        });
+        if let Some(stop) = child_stop {
+            return Err(stop);
+        }
+        match built {
+            Ok(Some(value)) => {
+                let at = writer.alloc_value(detail_ty).map_err(NoRecord::Failed)?;
+                writer.store(at, detail_ty, &value).map_err(NoRecord::Failed)?;
+                detail = some(at);
+            }
+            Ok(None) => {}
+            Err(SizeStop::Wait(key)) => return Err(NoRecord::Wait(key)),
+            Err(_) => {}
+        }
+    }
+    let type_kind = s.well_known.type_kind.ok_or_else(missing)?;
+    let float_format = s.well_known.float_format.ok_or_else(missing)?;
+    let value = type_info_ct(s, ty, &summary, type_kind, float_format, none, detail);
+    writer.store(at, info_ty, &value).map_err(NoRecord::Failed)?;
+    // the records live as long as the VM
+    writer.allocs.clear();
+    Ok(at)
 }
 
 /// Fast zero-`Arc` string writer for comptime host intrinsics (`Token.text`, `Code.text`, `TokenStream.text`):
@@ -1776,6 +1876,21 @@ impl<'a> Writer<'a> {
         ]))
     }
 
+    /// Fresh VM memory for one value of `ty`.
+    fn alloc_value(&mut self, ty: TypeId) -> Result<usize, String> {
+        let ir = self.ir_type(ty)?;
+        let (size, align) = self.ir_layout(ir)?;
+        self.alloc_aligned(size, align)
+    }
+
+    /// Writes `v` of type `ty` at `at`, memory [`Self::alloc_value`] made.
+    fn store(&mut self, at: usize, ty: TypeId, v: &CtValue) -> Result<(), String> {
+        let value = self.write(ty, v)?;
+        let ir = self.ir_type(ty)?;
+        // SAFETY: `at` is an aligned writable allocation of `ty`'s size in the VM heap.
+        unsafe { self.vm_store(at, ir, &value) }
+    }
+
     fn write_bytes_memref(&mut self, bytes: &[u8]) -> Result<Value, String> {
         let addr = if bytes.is_empty() {
             1usize
@@ -1863,6 +1978,7 @@ impl<'a> Writer<'a> {
                 Ok(Value::Struct(Arc::new(vals)))
             }
             (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Null)) => Ok(Value::Int(0)),
+            (Type::Ptr { .. }, CtValue::Ptr(CtPtr::Vm(at))) => Ok(Value::Int(*at as i64)),
             (Type::MemRef { elem }, _) => match v {
                 CtValue::Bytes(bs) if is_byte(self.s, elem) => self.write_bytes_memref(bs),
                 CtValue::Array(items) => {
@@ -1954,6 +2070,13 @@ impl<'a> Writer<'a> {
                                 other => other,
                             };
                             return self.write(fty, fv);
+                        }
+                        // a packed struct of `bool`s given as its integer (`TypeInfo.flags`): one field a bit, in order
+                        if let CtValue::Int(bits) = v
+                            && h.repr.contains(&self.s.common.packed)
+                        {
+                            let flags = (0..fields.len()).map(|i| Value::Int(((*bits >> i) & 1) as i64));
+                            return Ok(Value::Struct(Arc::new(flags.collect())));
                         }
                         let CtValue::Record(vals) = v else {
                             return Err(cant("expected record value"));

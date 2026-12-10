@@ -106,16 +106,16 @@ pub(crate) fn register_temp_allocs(iter: impl IntoIterator<Item = *mut std::ffi:
 }
 
 fn with_cx_site<R>(f: impl FnOnce(&Session, &Stages, FileId, TokenIndex) -> Result<R, String>) -> Result<R, String> {
-    HOST_CX.with(|cell| {
-        let guard = cell.borrow();
-        let Some(ptrs) = guard.as_ref() else {
-            return Err("compile-time VM host intrinsic called outside active session".to_owned());
-        };
-        // SAFETY: `HostCxGuard` is stack-scoped inside `call_loaded_fn` while `&Session` and `&Stages` are live.
-        let s = unsafe { &*ptrs.s };
-        let stages = unsafe { &*ptrs.stages };
-        f(s, stages, ptrs.call_file, ptrs.call_at)
-    })
+    // the borrow ends before `f` runs: a query may itself run code on the VM (checking a trait can evaluate a `where`),
+    // which installs its own context for the nested call
+    let ptrs = HOST_CX.with(|cell| cell.borrow().as_ref().map(|p| (p.s, p.stages, p.call_file, p.call_at)));
+    let Some((s, stages, call_file, call_at)) = ptrs else {
+        return Err("compile-time VM host intrinsic called outside active session".to_owned());
+    };
+    // SAFETY: `HostCxGuard` is stack-scoped inside `call_loaded_fn` while `&Session` and `&Stages` are live.
+    let s = unsafe { &*s };
+    let stages = unsafe { &*stages };
+    f(s, stages, call_file, call_at)
 }
 
 fn with_cx<R>(f: impl FnOnce(&Session, &Stages) -> Result<R, String>) -> Result<R, String> {
@@ -711,6 +711,8 @@ pub(crate) fn is_vm_compiler_binding(s: &Session, f: EntityId) -> bool {
     let sk = &wk.schema;
     let some = Some(f);
     some == wk.type_info_at
+        || some == wk.satisfies
+        || some == wk.type_from_id
         || some == d.new
         || some == d.at
         || some == d.code
@@ -857,9 +859,19 @@ pub(crate) fn ensure_compiler_binding_registered(
     });
 }
 
-/// The address in the VM of `ty`'s static type record: `infoPtr(ty)` made an instance, loaded and called. When the
-/// instance isn't loaded yet the wait is left for the `#run` that asked, which tries again.
+/// The address in the VM of `ty`'s type record. Written directly when it holds only data; a type with drop code takes
+/// `infoPtr(ty)` made an instance, loaded and called. A wait is left for the `#run` that asked, which tries again.
 fn type_info_address(s: &Session, stages: &Stages, ty: TypeId) -> Result<Value, String> {
+    use super::run::NoRecord;
+    match super::run::type_record(s, stages, ty) {
+        Ok(at) => return Ok(Value::Int(at as i64)),
+        Err(NoRecord::Wait(key)) => {
+            WAIT_KEY.with(|w| w.set(Some(key)));
+            return Err("waiting for a type's record".into());
+        }
+        Err(NoRecord::Failed(why)) => return Err(why),
+        Err(NoRecord::NeedsLowering) => {}
+    }
     let f = s.well_known.type_info_ptr.ok_or("missing `core.reflection.infoPtr`")?;
     let of = crate::units::entity::InstanceOf {
         f,
@@ -1386,6 +1398,35 @@ fn dispatch_compiler_binding(
     let d = &s.well_known.diag;
     let some = Some(f);
 
+    if some == s.well_known.satisfies {
+        let [CtValue::Type(ty), tr] = args else {
+            return Err("satisfies expects (type, trait)".into());
+        };
+        let tr = match tr {
+            CtValue::Function(e) => *e,
+            CtValue::Type(t) => match s.types.get(*t) {
+                Type::Nominal { entity, .. } => *entity,
+                _ => return Err("satisfies: not a trait".into()),
+            },
+            _ => return Err("satisfies: not a trait".into()),
+        };
+        let mut folder = crate::comptime::fold::Folder::new(s, stages);
+        return match crate::types::traits::satisfies_trait(&mut folder, call_file, tr, *ty) {
+            Ok(holds) => Ok(CtValue::Bool(holds)),
+            Err(crate::comptime::fold::Stop::Wait(key)) => {
+                WAIT_KEY.with(|w| w.set(Some(key)));
+                Err("waiting for a trait's members".into())
+            }
+            Err(_) => Ok(CtValue::Bool(false)),
+        };
+    }
+    if some == s.well_known.type_from_id {
+        let [CtValue::Int(id)] = args else {
+            return Err("typeFromId expects a record's id".into());
+        };
+        let ty = s.type_ids.get(&(*id as u64)).map(|t| *t).ok_or("typeFromId: no type record has this id")?;
+        return Ok(CtValue::Type(ty));
+    }
     if some == d.new {
         let [lv, mv] = args else {
             return Err("Diag.new expects (level, msg)".into());

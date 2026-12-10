@@ -141,6 +141,7 @@ pub struct CompileVm {
     handles: Arc<CtHandles>,
     empty_built: Arc<OnceLock<Arc<Built>>>,
     host_layouts: Arc<HostLayoutCache>,
+    type_records: Arc<ConcurrentMap<crate::ids::TypeId, usize>>,
 }
 
 /// A lowered and VM-loaded function or concrete generic instance ready for direct compile-time invocation.
@@ -187,12 +188,18 @@ impl CompileVm {
             handles: Arc::default(),
             empty_built: Arc::default(),
             host_layouts: Arc::default(),
+            type_records: Arc::default(),
         }
     }
 
     /// Handle arena for opaque compile-time objects passed across the DIL VM boundary as `i64`.
     pub fn handles(&self) -> &CtHandles {
         &self.handles
+    }
+
+    /// Where each type's record was written in VM memory (`comptime::run::type_record`).
+    pub fn type_records(&self) -> &ConcurrentMap<crate::ids::TypeId, usize> {
+        &self.type_records
     }
 
     /// Session-wide layout cache for comptime VM host marshaling.
@@ -213,6 +220,7 @@ impl CompileVm {
     pub fn vm(&self) -> &Vm {
         self.vm.get_or_init(|| {
             let vm = Vm::new();
+            vm.set_compile_time();
             crate::comptime::host::register_host_fns(&vm);
             vm
         })

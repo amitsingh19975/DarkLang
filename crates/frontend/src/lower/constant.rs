@@ -360,6 +360,7 @@ impl<'a> FnCx<'a> {
                     .build();
                 gep.iter().next().copied().ok_or_else(|| self.not_yet(n, "constant symbol offset pointer"))
             }
+            CtPtr::Vm(_) => Err(self.not_yet(n, "a compile-time VM address as a constant")),
             CtPtr::Value(inner) => {
                 if let CtValue::Type(target_ty) = inner.as_ref() {
                     let sym = self.intern_type_info(lw, n, *target_ty)?;
@@ -506,6 +507,7 @@ impl<'a> FnCx<'a> {
                         relocs.push((at as u32, name.to_string(), *offset));
                     }
                     CtPtr::Null | CtPtr::Value(_) => {}
+                    CtPtr::Vm(_) => return Err("a compile-time VM address can't be part of a constant".into()),
                 }
                 Ok(())
             }
@@ -607,6 +609,7 @@ impl<'a> FnCx<'a> {
                                 relocs.push((at as u32, name.to_string(), *offset));
                             }
                             CtPtr::Null | CtPtr::Value(_) => {}
+                            CtPtr::Vm(_) => return Err("a compile-time VM address can't be part of a constant".into()),
                         }
                         return Ok(());
                     }

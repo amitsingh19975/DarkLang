@@ -222,69 +222,6 @@ impl<'a> Folder<'a> {
         Ok(CtSchema { root: None, fields: Arc::from(out) })
     }
 
-    /// `partsSatisfy(T, Trait)` of `core.base`: whether every part of the struct, tuple or enum `T` (each field, each
-    /// element, each variant's payload values) satisfies `Trait`. A type with no parts to look at (a scalar, a pointer, a
-    /// union) answers `false`. The compile-time folder has no loop over a type's parts and can't ask a trait of a type
-    /// inside a function body, so this one query is the compiler's; what it is used for is library code.
-    pub(super) fn eval_parts_satisfy(
-        &mut self,
-        env: &Env,
-        n: NodeId,
-        f: EntityId,
-        args: &[NodeId],
-    ) -> Result<Option<CtValue>, Stop> {
-        if Some(f) != self.s.well_known.parts_satisfy {
-            return Ok(None);
-        }
-        let [a_ty, a_tr] = args else {
-            return self.fail(env, n, Problem::BadArguments { what: "a type and a trait for `partsSatisfy`".into() });
-        };
-        let CtValue::Type(ty) = self.fold(env, *a_ty)? else {
-            return self.fail(env, *a_ty, Problem::NotAType);
-        };
-        let tr = match self.fold(env, *a_tr)? {
-            CtValue::Function(e) => e,
-            CtValue::Type(t) => match self.s.types.get(t) {
-                Type::Nominal { entity, .. } => *entity,
-                _ => return self.fail(env, *a_tr, Problem::BadArguments { what: "a trait".into() }),
-            },
-            _ => return self.fail(env, *a_tr, Problem::BadArguments { what: "a trait".into() }),
-        };
-        if self.s.types.is_open(ty) {
-            return Err(Stop::Generic);
-        }
-        let parts: Vec<TypeId> = match self.s.types.get(ty).clone() {
-            Type::Tuple { elems, .. } => elems.to_vec(),
-            Type::Nominal { entity, args } => {
-                let kind = self.s.entities.get(entity).kind;
-                match (kind, self.header(entity)?) {
-                    (EntityKind::Struct, Header::Record(h)) => {
-                        let fields = self.s.resolve_record_fields_cached(self.stages, entity, &args, h)?;
-                        fields
-                            .iter()
-                            .filter(|fl| !fl.compile_time)
-                            .map(|fl| crate::types::subst::subst(self.s, fl.ty, entity, &args))
-                            .collect()
-                    }
-                    (EntityKind::Enum, Header::Enum(h)) => h
-                        .variants
-                        .iter()
-                        .flat_map(|v| v.payload.iter())
-                        .map(|&p| crate::types::subst::subst(self.s, p, entity, &args))
-                        .collect(),
-                    _ => return Ok(Some(CtValue::Bool(false))),
-                }
-            }
-            _ => return Ok(Some(CtValue::Bool(false))),
-        };
-        for p in parts {
-            if !crate::types::traits::satisfies_trait(self, env.file, tr, p)? {
-                return Ok(Some(CtValue::Bool(false)));
-            }
-        }
-        Ok(Some(CtValue::Bool(true)))
-    }
-
     /// Intercepts free function calls to `core.schema` (`fieldsOf`, `paramsOf`, `Public`, `Pick`, `Omit`, `Partial`, `Required`, `Params`, `Default.of`).
     pub(super) fn eval_schema_fn(
         &mut self,

@@ -2020,9 +2020,6 @@ impl<'a> Folder<'a> {
             if let Some(v) = self.eval_schema_fn(env, n, f, args)? {
                 return Ok(v);
             }
-            if let Some(v) = self.eval_parts_satisfy(env, n, f, args)? {
-                return Ok(v);
-            }
         }
         let Header::Function(h) = self.header(f)? else {
             return Err(Stop::Failed);

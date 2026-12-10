@@ -29,12 +29,6 @@ never :: builtin.never.make()
 @compiler(Literal.default.bool)
 BoolLiteralType :: bool
 
-/// Compile-time predicate: whether every part of [`T`] satisfies trait [`Tr`]: each field of a struct, each element of a
-/// tuple, each payload value of an enum's variants. A type with no parts to look at (a scalar, a pointer, a union)
-/// answers `false`. The compile-time folder has no loop over a type's parts, so the compiler answers this one query.
-@compiler(Type.partsSatisfy)
-partsSatisfy :: fn($T: type, Tr: type) -> bool
-
 /// Compile-time predicate returning `true` iff [`T`] is a [`Mask`] (or [`bool`]) type.
 MaskType :: fn(T: type) -> bool = builtin.mask.is(T)
 

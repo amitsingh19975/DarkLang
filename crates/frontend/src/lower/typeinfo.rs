@@ -15,7 +15,7 @@ use crate::ids::{EntityId, TypeId};
 use crate::session::Session;
 use crate::syntax::NodeId;
 use crate::types::header::{Header, Mode};
-use crate::types::layout::{EnumLayout, SizeStop, Sizer, TypeFlags, type_summary};
+use crate::types::layout::{EnumLayout, SizeStop, Sizer, TypeFlags, TypeSummary, type_summary};
 use crate::types::ty::Type;
 use crate::units::entity::EntityKind;
 use crate::units::{EntityStage, Stages, UnitId};
@@ -1470,22 +1470,7 @@ impl<'a> FnCx<'a> {
         };
 
         // 3. Serialize the hot `TypeInfo` struct into `@ti$...`
-        let c = &self.s.common;
-        let display = crate::types::display::name(self.s, target_ty);
-        let align_rec = CtValue::Record(Box::new([(c.log2, CtValue::Int(i128::from(summary.align_log2)))]));
-        let ti_val = CtValue::Record(Box::new([
-            (c.size, CtValue::Int(i128::from(summary.size))),
-            (c.bits, CtValue::Int(i128::from(summary.bits))),
-            (c.lanes, CtValue::Int(i128::from(summary.lanes))),
-            (c.id, CtValue::Int(i128::from(summary.id))),
-            (c.name, CtValue::Bytes(Arc::from(display.as_bytes()))),
-            (c.drop, drop_ct),
-            (c.detail, detail_ct),
-            (c.align, align_rec),
-            (c.kind, CtValue::Variant { ty: tk_ent, index: u32::from(summary.kind as u8) }),
-            (c.format, CtValue::Variant { ty: ff_ent, index: u32::from(summary.format) }),
-            (c.flags, CtValue::Int(i128::from(summary.flags.bits()))),
-        ]));
+        let ti_val = type_info_ct(self.s, target_ty, &summary, tk_ent, ff_ent, drop_ct, detail_ct);
 
         let ti_ir = match self.ir(lw, at, ti_ty) {
             Ok(Some(ir)) => ir,
@@ -1509,6 +1494,34 @@ impl<'a> FnCx<'a> {
         lw.add_named_global(sym.clone(), bytes, (ti_layout.align as u32).clamp(1, 16), relocs);
         Ok(sym)
     }
+}
+
+/// The value of `ty`'s `TypeInfo` record, from its summary and its already built `drop` and `detail`.
+pub(crate) fn type_info_ct(
+    s: &Session,
+    ty: TypeId,
+    summary: &TypeSummary,
+    type_kind: EntityId,
+    float_format: EntityId,
+    drop: CtValue,
+    detail: CtValue,
+) -> CtValue {
+    let c = &s.common;
+    let display = crate::types::display::name(s, ty);
+    let align = CtValue::Record(Box::new([(c.log2, CtValue::Int(i128::from(summary.align_log2)))]));
+    CtValue::Record(Box::new([
+        (c.size, CtValue::Int(i128::from(summary.size))),
+        (c.bits, CtValue::Int(i128::from(summary.bits))),
+        (c.lanes, CtValue::Int(i128::from(summary.lanes))),
+        (c.id, CtValue::Int(i128::from(summary.id))),
+        (c.name, CtValue::Bytes(Arc::from(display.as_bytes()))),
+        (c.drop, drop),
+        (c.detail, detail),
+        (c.align, align),
+        (c.kind, CtValue::Variant { ty: type_kind, index: u32::from(summary.kind as u8) }),
+        (c.format, CtValue::Variant { ty: float_format, index: u32::from(summary.format) }),
+        (c.flags, CtValue::Int(i128::from(summary.flags.bits()))),
+    ]))
 }
 
 /// Extracts a field's `IdentifierId` from a compile-time `Member`/`Variant`/`Param` record (`{ name: Bytes(...) }`).
