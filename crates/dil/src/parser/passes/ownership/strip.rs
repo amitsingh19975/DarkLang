@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::Ordering::Relaxed;
 
 /// Replaces the modes by the hints a backend can use (`noalias`, `readonly`, `writeonly`, `nocapture`;
 /// see `function_hints`): the modes say what the program may do and are checked before this runs, the
@@ -30,10 +31,12 @@ impl Pass for StripOwnershipPass {
             return Ok(());
         }
         let mut patterns = crate::parser::rewrite::PatternSet::new();
+        // built once: the patterns change attributes, not which functions there are
+        let by_symbol = callees(module);
         patterns
             .on("func.func")
             .named("strip-function-modes")
-            .run(strip_function);
+            .run(move |rw, op| strip_function(rw, &by_symbol, op));
         for name in [
             "struct.make",
             "struct.insert",
@@ -64,6 +67,7 @@ impl Pass for StripOwnershipPass {
 ///   parameter's `holds`, or by the function body (storing/returning/escaping the handle).
 /// * On `res_attrs`, only `{own}` emits `noalias` (`readonly`/`writeonly`/`nocapture` are invalid
 ///   on return values).
+#[derive(Clone)]
 pub(in crate::parser::passes) struct FuncHints {
     pub(in crate::parser::passes) params: Vec<Vec<&'static str>>,
     pub(in crate::parser::passes) results: Vec<Vec<&'static str>>,
@@ -99,7 +103,28 @@ fn dict_has_key(module: &Module, list: Option<&AttrValue>, index: usize, key: &s
     entries.iter().any(|(k, _)| module.get_string(*k) == key)
 }
 
-fn find_callee(module: &Module, ctx: &Context, call_op: OpId) -> Option<OpId> {
+/// What a pass asking for the hints of many functions keeps between them: each function by its symbol, so a call's
+/// callee is found without searching every op, and the hints already worked out for a callee, so a function called from
+/// many places (and what it calls in turn) is analysed once. Build it once per pass ([`callees`]).
+#[derive(Default)]
+pub(in crate::parser::passes) struct Callees {
+    by_symbol: AHashMap<dark_lang_common::value_store::IdentifierId, OpId>,
+    /// Only results with no recursive call answered conservatively on the way: those depend on where the walk started.
+    known: std::sync::Mutex<AHashMap<OpId, FuncHints>>,
+    /// Set when a recursive call was answered conservatively since it was last cleared.
+    cut: std::sync::atomic::AtomicBool,
+}
+
+pub(in crate::parser::passes) fn callees(module: &Module) -> Callees {
+    let func_name = module.intern_string("func.func");
+    let mut out = Callees::default();
+    for (id, op) in module.ops.iter().filter(|(_, op)| op.name == func_name) {
+        out.by_symbol.entry(op.sym_name).or_insert(id);
+    }
+    out
+}
+
+fn find_callee(module: &Module, ctx: &Context, callees: &Callees, call_op: OpId) -> Option<OpId> {
     let m = Matchers::new(module, ctx);
     let AttrValue::SymbolRef(parts, _) = m.attr(call_op, "callee")? else {
         return None;
@@ -107,28 +132,24 @@ fn find_callee(module: &Module, ctx: &Context, call_op: OpId) -> Option<OpId> {
     if parts.len() != 1 {
         return None;
     }
-    let sym = parts[0];
-    let func_name = module.intern_string("func.func");
-    module
-        .ops
-        .iter()
-        .find(|(_, op)| op.name == func_name && op.sym_name == sym)
-        .map(|(id, _)| id)
+    callees.by_symbol.get(&parts[0]).copied()
 }
 
 /// Computes the sound LLVM/MLIR hints for all parameters and results of `func`.
 pub(in crate::parser::passes) fn function_hints(
     module: &Module,
     ctx: &Context,
+    callees: &Callees,
     func: OpId,
 ) -> FuncHints {
     let mut visited = AHashSet::new();
-    function_hints_inner(module, ctx, func, &mut visited)
+    function_hints_inner(module, ctx, callees, func, &mut visited)
 }
 
 fn function_hints_inner(
     module: &Module,
     ctx: &Context,
+    callees: &Callees,
     func: OpId,
     visited: &mut AHashSet<OpId>,
 ) -> FuncHints {
@@ -276,7 +297,7 @@ fn function_hints_inner(
             if let (Some(entry), Some(users)) = (entry_block, users.as_ref()) {
                 if matches!(mode, Mode::Borrow | Mode::Mut | Mode::Out) {
                     if let Some(&arg) = module.block(entry).args.get(i) {
-                        analyze_param_body(module, ctx, users, arg, visited)
+                        analyze_param_body(module, ctx, callees, users, arg, visited)
                     } else {
                         (false, false)
                     }
@@ -330,6 +351,7 @@ fn function_hints_inner(
 fn analyze_param_body(
     module: &Module,
     ctx: &Context,
+    callees: &Callees,
     users: &AHashMap<ValueId, Vec<OpId>>,
     arg: ValueId,
     visited: &mut AHashSet<OpId>,
@@ -510,7 +532,7 @@ fn analyze_param_body(
                     }
                     // Direct function call: inspect callee's hints (cycle-safe).
                     "func.call" => {
-                        if let Some(callee) = find_callee(module, ctx, op) {
+                        if let Some(callee) = find_callee(module, ctx, callees, op) {
                             let callee_args = Matchers::new(module, ctx).attr(callee, "arg_attrs");
                             let explicit_wo = dict_has_key(module, callee_args, pos, "writeonly");
                             let explicit_nc = dict_has_key(module, callee_args, pos, "nocapture");
@@ -518,6 +540,7 @@ fn analyze_param_body(
                                 // Already stripped or explicitly annotated: neither reads nor captures.
                             } else if visited.contains(&callee) {
                                 // Recursive call cycle: be conservative.
+                                callees.cut.store(true, Relaxed);
                                 if !explicit_wo {
                                     may_read = true;
                                 }
@@ -525,7 +548,16 @@ fn analyze_param_body(
                                     may_capture = true;
                                 }
                             } else {
-                                let ch = function_hints_inner(module, ctx, callee, visited);
+                                let known = callees.known.lock().unwrap_or_else(|e| e.into_inner()).get(&callee).cloned();
+                                let ch = known.unwrap_or_else(|| {
+                                    let before = callees.cut.swap(false, Relaxed);
+                                    let hints = function_hints_inner(module, ctx, callees, callee, visited);
+                                    if !callees.cut.load(Relaxed) {
+                                        callees.known.lock().unwrap_or_else(|e| e.into_inner()).insert(callee, hints.clone());
+                                    }
+                                    callees.cut.fetch_or(before, Relaxed);
+                                    hints
+                                });
                                 let ph = ch.params.get(pos).map_or(&[][..], |v| v.as_slice());
                                 if !explicit_wo && !ph.contains(&"writeonly") {
                                     may_read = true;
@@ -641,11 +673,12 @@ pub(super) fn strip_marks(
     })
 }
 
-pub(super) fn strip_function(
+fn strip_function(
     rw: &mut crate::parser::rewrite::Rewriter<'_, '_>,
+    by_symbol: &Callees,
     op: OpId,
 ) -> crate::parser::rewrite::Outcome {
-    let hints = function_hints(rw.module(), rw.ctx(), op);
+    let hints = function_hints(rw.module(), rw.ctx(), by_symbol, op);
     let mut edits: Vec<(&'static str, Option<AttrValue>)> = Vec::new();
     for (key, per_item) in [("arg_attrs", &hints.params), ("res_attrs", &hints.results)] {
         let Some(list) = rw.m().attr(op, key) else {

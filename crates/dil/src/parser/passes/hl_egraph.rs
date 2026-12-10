@@ -3101,7 +3101,7 @@ fn collect_func_seeded_facts(
     {
         let na_k = module.attr_key("noalias");
         let llvm_na_k = module.attr_key("llvm.noalias");
-        let ownership_hints = super::ownership::function_hints(module, ctx, func);
+        let ownership_hints = super::ownership::function_hints(module, ctx, &super::ownership::callees(module), func);
         for (i, (&arg_v, entry_attr)) in args.iter().zip(entries.iter()).enumerate() {
             let explicit_noalias = matches!(
                 entry_attr,

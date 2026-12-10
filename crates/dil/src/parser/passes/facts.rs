@@ -29,7 +29,7 @@ use crate::parser::{
     pass::{Effect, Pass, PassCx, PassResult},
     passes::{
         mem_opt::{Alias, Root, roots_of},
-        ownership::{function_hints, parameter_modes},
+        ownership::{callees, function_hints, parameter_modes},
         purity::pure_functions,
     },
 };
@@ -119,6 +119,8 @@ impl Pass for ExportFactsPass {
         let mut ed = cx.edit()?;
         let (mut hinted, mut readonly) = (0u64, 0u64);
         let unit = ctx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+        // the hints below change attributes, not which functions there are
+        let by_symbol = callees(ed.module());
         for f in functions {
             let signature = {
                 let m = crate::parser::rewrite::Matchers::new(ed.module(), ctx);
@@ -132,7 +134,7 @@ impl Pass for ExportFactsPass {
             };
             let Some(sig) = signature else { continue };
             // the hints of the modes (computed with the sound preconditions from `strip.rs`)
-            let hints = function_hints(ed.module(), ctx, f);
+            let hints = function_hints(ed.module(), ctx, &by_symbol, f);
             for (key, types, per_item) in [
                 ("arg_attrs", sig.inputs.to_vec(), &hints.params),
                 ("res_attrs", sig.outputs.to_vec(), &hints.results),

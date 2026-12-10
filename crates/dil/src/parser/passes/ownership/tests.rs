@@ -3031,3 +3031,17 @@ fn strip_omits_writeonly_when_out_param_is_read_after_write() {
     );
 }
 
+
+/// Stripping the modes asks what each callee does with a buffer. A callee is analysed once, not once per path to it:
+/// thirty functions, each calling the next twice, are 2^30 paths.
+#[test]
+fn strip_analyses_each_callee_once() {
+    const DEPTH: usize = 30;
+    let mut src = format!("func.func @f{DEPTH}(%b: memref<?xi32> {{borrow}}) {{\n  func.return\n}}\n");
+    for i in (0..DEPTH).rev() {
+        let call = format!("  func.call @f{}(%b) : (memref<?xi32>) -> ()\n", i + 1);
+        src.push_str(&format!("func.func @f{i}(%b: memref<?xi32> {{borrow}}) {{\n{call}{call}  func.return\n}}\n"));
+    }
+    let (report, ok) = check(&src, "strip-ownership");
+    assert!(ok, "{report}");
+}
