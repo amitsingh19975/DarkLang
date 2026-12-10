@@ -609,6 +609,20 @@ impl<'a> Checker<'a> {
 
     /// Type-checks an in-file CST subtree (`#match` chosen arm or one `#for` iteration) into its own
     /// `Side::slice`, keeping access to enclosing runtime locals, parameters, and compile-time bindings.
+    /// Whether `body` (nodes from `start`) reads a local declared before it, in this walk, that has no type yet.
+    fn reads_untyped_local(&self, body: NodeId, start: usize) -> bool {
+        let t = self.tree;
+        (start..=body.index()).map(|i| NodeId::new(i as i32)).any(|n| {
+            t.kind(n) == K::Name
+                && t.token(n)
+                    .and_then(|at| t.local(self.tokens.get_identifier(at), n))
+                    .is_some_and(|decl| {
+                        (self.walk.start..start).contains(&decl.index())
+                            && matches!(self.side.state(decl), NodeState::Deferred | NodeState::Unvisited)
+                    })
+        })
+    }
+
     fn check_unrolled_body(
         &mut self,
         body: NodeId,
@@ -621,6 +635,11 @@ impl<'a> Checker<'a> {
 
         let start = first(self.tree, body).index();
         let end = body.index();
+        // The body is checked by a walk of its own, which can't move this one along: a call in it on a local still waiting
+        // here would find nothing to wait for and be left unresolved. So the expansion waits.
+        if self.reads_untyped_local(body, start) {
+            return Err(Visit::Blocked);
+        }
         let mut sub_side = Side::slice(start, end - start + 1);
         let mut sub_walk = self.caches.quote_walk.take().unwrap_or_else(|| Box::new(Walk::empty()));
         sub_walk.reset(

@@ -66,13 +66,6 @@ variantCount :: fn($E: type) -> usize {
     }
 }
 
-/// Writes `value` as element `at` of the array starting at `first`, for `all()`. A function of its own: a method call
-/// on the pointer inside a `#for` over the variants is sometimes left unresolved (a compiler bug).
-@private
-storeVariant :: fn(first: Ptr($E), at: u32, value: move E) {
-    unsafe { first.add(at.to(usize)).write(value) }
-}
-
 extend $E where E.Info.kind == .variants {
     /// The name of the variant `self` is, as it is declared. On every enum.
     ///
@@ -156,7 +149,7 @@ extend $E where E.Info.kind == .variants && isPlain(E) {
                 #match d.* {
                     .variants(info) => {
                         #for v in info.variants {
-                            storeVariant(first, #insert(v.index), #insert(v.casePath(E)).embed(()))
+                            unsafe { first.add(v.index.to(usize)).write(#insert(v.casePath(E)).embed(())) }
                         }
                     }
                     _ => {}
