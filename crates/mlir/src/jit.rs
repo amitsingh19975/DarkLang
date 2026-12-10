@@ -91,11 +91,8 @@ pub fn lower_with(context: &Context, module: &mut Module, canonicalize: bool) ->
         }
         manager.add_pass(pass::conversion::create_scf_to_control_flow());
     }
-    if has.math || has.memref {
+    if has.memref {
         let functions = manager.nested_under("func.func");
-        if has.math {
-            functions.add_pass(pass::math::create_math_expand_ops_pass());
-        }
         if has.memref {
             functions.add_pass(pass::memref::create_expand_ops_pass());
             functions.add_pass(pass::memref::create_expand_strided_metadata_pass());

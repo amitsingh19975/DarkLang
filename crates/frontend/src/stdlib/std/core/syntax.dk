@@ -994,7 +994,7 @@ _ :: fn.syntax(#, .glued, ir, binds: .opt(irBinds), result: .opt(irResult), body
     builtin.node.irSnippet(binds, result, body)
 }
 
-/// [`#ir`] that takes nothing from the build: what looks for NaN, or depends on the exact order of its float ops.
+/// `#ir` that takes nothing from the build: what looks for NaN, or depends on the exact order of its float ops.
 _ :: fn.syntax(#, .glued, ir, .glued, ".", .glued, strict, binds: .opt(irBinds), result: .opt(irResult), body: .irRegion) -> expr {
     builtin.node.irSnippet(binds, result, body)
 }

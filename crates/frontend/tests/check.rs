@@ -238,6 +238,20 @@ f :: fn(x: u8) -> i32 {
 }
 
 #[test]
+fn a_generic_function_may_name_a_type_it_computes() {
+    let (_, _, report) = checked(
+        "Same :: fn($T: type) -> type = T
+f :: fn(x: $T) -> T {
+    U :: Same(T)
+    y: U = x
+    return y
+}
+",
+    );
+    assert_eq!(codes(&report), Vec::<&str>::new(), "{report}");
+}
+
+#[test]
 fn a_block_sees_the_locals_around_it_and_keeps_its_own() {
     let (_, _, report) = checked(
         "f :: fn() {

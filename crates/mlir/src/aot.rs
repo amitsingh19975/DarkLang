@@ -159,12 +159,7 @@ pub struct AotArtifacts {
 /// Compiles `program` ahead of time through DIL → MLIR → LLVM IR → native object code,
 /// writing any requested `.ll` / `.s` / `.o` / linked executable outputs.
 pub fn compile_aot(program: &Program, opts: &AotOptions) -> Result<AotArtifacts, String> {
-    let mut compiled = program.compile_for_target(opts.target.as_ref(), false)?;
-    // If any struct/load/store carries a `memref` (e.g. `Result(str, E)`, `Chars`), lower memref
-    // values to LLVM descriptor structs upfront so MLIR never sees a `memref` inside `llvm.insertvalue`.
-    if needs_memref_descriptor_lowering(&compiled) {
-        compiled.lower_for_vm()?;
-    }
+    let compiled = program.compile_for_target(opts.target.as_ref(), false)?;
     let (mut auto_bc, auto_libs) = collect_external_libs(&compiled);
     for bc in &opts.bitcode_files {
         if !auto_bc.contains(bc) {
@@ -529,39 +524,6 @@ unsafe fn materialize_static_data(
             LLVMSetValueName2(def, item.name.as_ptr() as *const c_char, item.name.len());
         }
     }
-}
-
-/// True when `compiled` contains a struct or `llvm.load`/`llvm.store` holding a `memref` value.
-fn needs_memref_descriptor_lowering(compiled: &crate::frontend::Compiled) -> bool {
-    use dark_lang_dil::parser::ir::types::Type;
-    fn has_memref(ctx: &dark_lang_dil::parser::ir::context::Context, ty: dark_lang_dil::parser::ir::ids::TypeId) -> bool {
-        match ctx.get_type(ty.base()) {
-            Some(Type::Memref { .. }) => true,
-            Some(Type::Struct { fields, .. }) => fields.iter().any(|f| has_memref(ctx, f.ty)),
-            Some(Type::Array { elem, .. }) => has_memref(ctx, *elem),
-            _ => false,
-        }
-    }
-    let ctx = &compiled.ctx;
-    let m = &compiled.module;
-    for (_, op) in m.ops.iter() {
-        match m.get_string(op.name) {
-            "struct.make" | "struct.extract" | "struct.insert" | "llvm.load" | "llvm.store" => {
-                for &(r, _) in &op.results {
-                    if has_memref(ctx, m.value(r).ty) {
-                        return true;
-                    }
-                }
-                for u in &op.operands {
-                    if has_memref(ctx, m.value(u.value).ty) {
-                        return true;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    false
 }
 
 /// Links an emitted object file with a minimal C runtime shim into a standalone native executable.

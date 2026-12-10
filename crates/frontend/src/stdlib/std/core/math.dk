@@ -1,0 +1,784 @@
+//! Math functions and constants for integers and floating-point numbers.
+//!
+//! Every function here works lane by lane on SIMD vectors as it does on scalars: `x.sin()` of an `f32x4` is the four
+//! sines, `f32x4.PI` is `PI` in every lane, and a test such as `isNan` returns one mask lane per lane.
+//!
+//! `abs`, `sqrt`, `floor`, `ceil`, `round`, `trunc`, `min`, `max`, `clamp`, `fma` and `copysign` are in
+//! [`std.core.float`]; checked, wrapping and bit-level integer operations are in [`std.core.int`].
+//!
+//! The VM rounds the transcendental functions correctly, a native build asks the system's math library: results can
+//! differ in the last digit.
+
+builtin :: use @compiler(builtin)
+use .base
+use .ops
+use .simd.{ SimdElem, SimdMask }
+use.syntax .syntax
+
+// ---- helpers ----
+
+/// The type of one lane of [`T`]: `T` itself when it is a scalar (`usize` stays `usize`).
+@private(file)
+ElemOf :: fn($T: type) -> type {
+    #if T.Info.lanes == 1 && !T.Info.flags.scalable {
+        return T
+    } else {
+        return SimdElem(T)
+    }
+}
+
+/// `value` in every lane of [`T`] (itself when `T` is a scalar).
+@private(file)
+@inline(.always)
+filled :: fn($T: type, value: ElemOf(T)) -> T {
+    #if T.Info.lanes == 1 && !T.Info.flags.scalable {
+        return value
+    } else {
+        return #ir(!V = T, %v = value) {
+            %r = vector.splat %v : V
+            scf.yield %r : V
+        }
+    }
+}
+
+/// Whether any lane of `mask` is set.
+@private(file)
+@inline(.always)
+anyLane :: fn(mask: some MaskType) -> bool {
+    #if mask.Type.Info.lanes == 1 && !mask.Type.Info.flags.scalable {
+        return mask
+    } else {
+        return mask.any()
+    }
+}
+
+/// Lane by lane: `yes` where `mask` is set, `no` elsewhere.
+@private(file)
+@inline(.always)
+choose :: fn(mask: some MaskType, yes: $V, no: V) -> V {
+    return #ir(!V = V, !M = mask.Type, %m = mask, %y = yes, %n = no) {
+        %r = arith.select %m, %y, %n : V
+        scf.yield %r : V
+    }
+}
+
+/// The unsigned integer type that holds the bits of each lane of the float type [`T`].
+@private(file)
+BitsOf :: fn($T: type) -> type = UInt(T.Info.bits, T.Info.lanes, T.Info.flags.scalable)
+
+/// Explicit mantissa bits of the float type [`T`].
+@private(file)
+mantissaBits :: fn($T: type) -> usize {
+    #if T.Info.format == .f16 {
+        return 10
+    } else #if T.Info.format == .bf16 {
+        return 7
+    } else #if T.Info.format == .f32 {
+        return 23
+    } else #if T.Info.format == .f64 {
+        return 52
+    } else {
+        return 112
+    }
+}
+
+/// The float of [`T`] whose bit pattern, in every lane, is `bits`.
+@private(file)
+@inline(.always)
+fromLaneBits :: fn($T: type, bits: ElemOf(BitsOf(T))) -> T {
+    return T.fromBits(filled(BitsOf(T), bits))
+}
+
+/// The bit pattern of positive infinity: the exponent all ones.
+@private(file)
+infinityBits :: fn($T: type) -> ElemOf(BitsOf(T)) {
+    U :: ElemOf(BitsOf(T))
+    one: U = 1
+    p := mantissaBits(T)
+    exponent := T.Info.bits - 1 - p
+    return ((one << exponent.to(U, .wrap)) - 1) << p.to(U, .wrap)
+}
+
+/// A constant in every lane of [`T`]: `value` rounded to `T`, or for `f128`, which a compile-time literal cannot hold,
+/// the pattern `wide`.
+@private(file)
+constant :: fn($T: type, value: ElemOf(T), $wide: u128) -> T {
+    #if T.Info.format == .f128 {
+        return fromLaneBits(T, wide)
+    } else {
+        return filled(T, value)
+    }
+}
+
+/// Infinity with the top mantissa bit set.
+@private(file)
+quietNanBits :: fn($T: type) -> ElemOf(BitsOf(T)) {
+    U :: ElemOf(BitsOf(T))
+    one: U = 1
+    return infinityBits(T) | (one << (mantissaBits(T) - 1).to(U, .wrap))
+}
+
+/// The largest finite pattern with the sign bit set.
+@private(file)
+lowestBits :: fn($T: type) -> ElemOf(BitsOf(T)) {
+    U :: ElemOf(BitsOf(T))
+    one: U = 1
+    return (infinityBits(T) - 1) | (one << (T.Info.bits - 1).to(U, .wrap))
+}
+
+@private(file)
+smallestNormalBits :: fn($T: type) -> ElemOf(BitsOf(T)) {
+    U :: ElemOf(BitsOf(T))
+    one: U = 1
+    return one << mantissaBits(T).to(U, .wrap)
+}
+
+/// `2^-mantissaBits`: the exponent field holds the bias less the mantissa bits.
+@private(file)
+epsilonBits :: fn($T: type) -> ElemOf(BitsOf(T)) {
+    U :: ElemOf(BitsOf(T))
+    one: U = 1
+    p := mantissaBits(T)
+    bias := (one << (T.Info.bits - 2 - p).to(U, .wrap)) - 1
+    return (bias - p.to(U, .wrap)) << p.to(U, .wrap)
+}
+
+// ---- constants and limits ----
+
+extend $T where Floating(T) {
+    /// Archimedes' constant.
+    PI :: constant(Self, 3.14159265358979323846264338327950288, 0x4000921fb54442d18469898cc51701b8)
+    /// A full turn in radians, `2 * PI`.
+    TAU :: constant(Self, 6.28318530717958647692528676655900577, 0x4001921fb54442d18469898cc51701b8)
+    /// `PI / 2`.
+    FRAC_PI_2 :: constant(Self, 1.57079632679489661923132169163975144, 0x3fff921fb54442d18469898cc51701b8)
+    /// `PI / 4`.
+    FRAC_PI_4 :: constant(Self, 0.785398163397448309615660845819875721, 0x3ffe921fb54442d18469898cc51701b8)
+    /// Euler's number.
+    E :: constant(Self, 2.71828182845904523536028747135266250, 0x40005bf0a8b1457695355fb8ac404e7a)
+    /// The natural logarithm of 2.
+    LN_2 :: constant(Self, 0.693147180559945309417232121458176568, 0x3ffe62e42fefa39ef35793c7673007e6)
+    /// The natural logarithm of 10.
+    LN_10 :: constant(Self, 2.30258509299404568401799145468436421, 0x400026bb1bbb5551582dd4adac5705a6)
+    /// The base 2 logarithm of `E`.
+    LOG2_E :: constant(Self, 1.44269504088896340735992468100189214, 0x3fff71547652b82fe1777d0ffda0d23b)
+    /// The base 10 logarithm of `E`.
+    LOG10_E :: constant(Self, 0.434294481903251827651128918916605082, 0x3ffdbcb7b1526e50e32a6ab7555f5a68)
+    /// The square root of 2.
+    SQRT_2 :: constant(Self, 1.41421356237309504880168872420969808, 0x3fff6a09e667f3bcc908b2fb1366ea95)
+    /// `1 / sqrt(2)`.
+    FRAC_1_SQRT_2 :: constant(Self, 0.707106781186547524400844362104849039, 0x3ffe6a09e667f3bcc908b2fb1366ea95)
+    /// Positive infinity.
+    INFINITY :: fromLaneBits(Self, infinityBits(Self))
+    /// A quiet NaN. It is equal to nothing, itself included: test with `isNan`.
+    NAN :: fromLaneBits(Self, quietNanBits(Self))
+    /// The largest finite value.
+    MAX :: fromLaneBits(Self, infinityBits(Self) - 1)
+    /// The smallest finite value, `-MAX`.
+    MIN :: fromLaneBits(Self, lowestBits(Self))
+    /// The smallest positive value with full precision.
+    MIN_POSITIVE :: fromLaneBits(Self, smallestNormalBits(Self))
+    /// The gap between 1 and the next value above it.
+    EPSILON :: fromLaneBits(Self, epsilonBits(Self))
+}
+
+// ---- bit patterns and classification ----
+
+extend $T where Floating(T) {
+    /// The bits of each lane as an unsigned integer.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(1.0f32.toBits() == 0x3f800000u32)
+    /// ```
+    @inline
+    toBits :: fn(self) -> BitsOf(T) {
+        return #ir(!F = T, !B = BitsOf(T)) {
+            %r = arith.bitcast %self : F to B
+            scf.yield %r : B
+        }
+    }
+
+    /// The float whose bits are `bits`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(f32.fromBits(0x3f800000) == 1.0)
+    /// ```
+    @inline
+    fromBits :: fn(bits: BitsOf(T)) -> Self {
+        return #ir(!F = Self, !B = BitsOf(T), %b = bits) {
+            %r = arith.bitcast %b : B to F
+            scf.yield %r : F
+        }
+    }
+
+    /// Whether the value is NaN.
+    @inline
+    isNan :: fn(self) -> SimdMask(T) {
+        return #ir(!F = T, !M = SimdMask(T)) {
+            %r = math.isnan %self : F
+            scf.yield %r : M
+        }
+    }
+
+    /// Whether the value is positive or negative infinity.
+    @inline
+    isInf :: fn(self) -> SimdMask(T) {
+        return #ir(!F = T, !M = SimdMask(T)) {
+            %r = math.isinf %self : F
+            scf.yield %r : M
+        }
+    }
+
+    /// Whether the value is neither infinite nor NaN.
+    @inline
+    isFinite :: fn(self) -> SimdMask(T) {
+        return #ir(!F = T, !M = SimdMask(T)) {
+            %r = math.isfinite %self : F
+            scf.yield %r : M
+        }
+    }
+
+    /// Whether the value is not zero, subnormal, infinite or NaN.
+    @inline
+    isNormal :: fn(self) -> SimdMask(T) {
+        return #ir(!F = T, !M = SimdMask(T)) {
+            %r = math.isnormal %self : F
+            scf.yield %r : M
+        }
+    }
+
+    /// Whether the sign bit is set: true of `-0.0` too.
+    @inline
+    isSignNegative :: fn(self) -> SimdMask(T) {
+        U :: ElemOf(BitsOf(T))
+        zero: U = 0
+        shift: U = (T.Info.bits - 1).to(U, .wrap)
+        return (self.toBits() >> filled(BitsOf(T), shift)) .!= filled(BitsOf(T), zero)
+    }
+
+    /// `1.0` or `-1.0` by the sign bit; NaN stays NaN.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert((-3.5).signum() == -1.0)
+    /// ```
+    @inline
+    signum :: fn(self) -> T = choose(self.isNan(), self, filled(T, 1.0).copysign(self))
+}
+
+// ---- rounding, ordering and arithmetic ----
+
+extend $T where Floating(T) {
+    /// The nearest integral value, a half going to the even one.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(2.5.roundEven() == 2.0)
+    /// ```
+    @inline
+    roundEven :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.roundeven %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The smaller value, NaN if either is NaN (`min` ignores a NaN).
+    @inline
+    minimum :: fn(self, other: T) -> T {
+        return #ir(!F = T) {
+            %r = arith.minimumf %self, %other : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The larger value, NaN if either is NaN (`max` ignores a NaN).
+    @inline
+    maximum :: fn(self, other: T) -> T {
+        return #ir(!F = T) {
+            %r = arith.maximumf %self, %other : F
+            scf.yield %r : F
+        }
+    }
+
+    /// `1 / self`.
+    @inline
+    recip :: fn(self) -> T = filled(T, 1.0) / self
+
+    /// The point a fraction `t` of the way from `self` to `other`, exact at both ends.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(2.0.lerp(4.0, 0.5) == 3.0)
+    /// ```
+    @inline
+    lerp :: fn(self, other: T, t: T) -> T = self * (filled(T, 1.0) - t) + other * t
+}
+
+// ---- powers, exponentials and logarithms ----
+
+extend $T where Floating(T) {
+    /// `self` to the power `exponent`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(2.0.pow(10.0) == 1024.0)
+    /// ```
+    @inline
+    pow :: fn(self, exponent: T) -> T {
+        return #ir(!F = T) {
+            %r = math.powf %self, %exponent : F
+            scf.yield %r : F
+        }
+    }
+
+    /// `self` to the integer power `exponent`, the same in every lane.
+    @inline
+    powi :: fn(self, exponent: i32) -> T {
+        Exponents :: SInt(32, T.Info.lanes, T.Info.flags.scalable)
+        return #ir(!F = T, !I = Exponents, %n = filled(Exponents, exponent)) {
+            %r = math.fpowi %self, %n : F, I
+            scf.yield %r : F
+        }
+    }
+
+    /// The cube root.
+    @inline
+    cbrt :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.cbrt %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// `1 / sqrt(self)`.
+    @inline
+    rsqrt :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.rsqrt %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// `E` to the power `self`.
+    @inline
+    exp :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.exp %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// 2 to the power `self`.
+    @inline
+    exp2 :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.exp2 %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// 10 to the power `self`.
+    @inline
+    exp10 :: fn(self) -> T = filled(T, 10.0).pow(self)
+
+    /// `exp(self) - 1`, accurate near zero.
+    @inline
+    expm1 :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.expm1 %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The natural logarithm.
+    @inline
+    ln :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.log %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The base 2 logarithm.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(8.0.log2() == 3.0)
+    /// ```
+    @inline
+    log2 :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.log2 %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The base 10 logarithm.
+    @inline
+    log10 :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.log10 %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// `ln(1 + self)`, accurate near zero.
+    @inline
+    log1p :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.log1p %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The logarithm to the base `base`. `log2` and `log10` are more accurate for theirs.
+    @inline
+    log :: fn(self, base: T) -> T = self.ln() / base.ln()
+
+    /// The error function.
+    @inline
+    erf :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.erf %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// `1 - erf(self)`, accurate where that is near zero.
+    @inline
+    erfc :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.erfc %self : F
+            scf.yield %r : F
+        }
+    }
+
+}
+
+// ---- trigonometry ----
+
+extend $T where Floating(T) {
+    /// The sine of an angle in radians.
+    @inline
+    sin :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.sin %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The cosine of an angle in radians.
+    @inline
+    cos :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.cos %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The tangent of an angle in radians.
+    @inline
+    tan :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.tan %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The arcsine, in radians.
+    @inline
+    asin :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.asin %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The arccosine, in radians.
+    @inline
+    acos :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.acos %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The arctangent, in radians.
+    @inline
+    atan :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.atan %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The angle of the point `(x, self)`, in radians: `y.atan2(x)`.
+    @inline
+    atan2 :: fn(self, x: T) -> T {
+        return #ir(!F = T) {
+            %r = math.atan2 %self, %x : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The hyperbolic sine.
+    @inline
+    sinh :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.sinh %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The hyperbolic cosine.
+    @inline
+    cosh :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.cosh %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The hyperbolic tangent.
+    @inline
+    tanh :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.tanh %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The inverse hyperbolic sine.
+    @inline
+    asinh :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.asinh %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The inverse hyperbolic cosine.
+    @inline
+    acosh :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.acosh %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// The inverse hyperbolic tangent.
+    @inline
+    atanh :: fn(self) -> T {
+        return #ir(!F = T) {
+            %r = math.atanh %self : F
+            scf.yield %r : F
+        }
+    }
+
+    /// An angle in degrees as radians.
+    @inline
+    toRadians :: fn(self) -> T = self * (Self.PI / filled(T, 180.0))
+
+    /// An angle in radians as degrees.
+    @inline
+    toDegrees :: fn(self) -> T = self * (filled(T, 180.0) / Self.PI)
+
+    /// The length of `(self, other)`, `sqrt(self * self + other * other)`, without overflowing on the way.
+    /// Infinite when either is, even if the other is NaN.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(3.0.hypot(4.0) == 5.0)
+    /// ```
+    hypot :: fn(self, other: T) -> T {
+        x := self.abs()
+        y := other.abs()
+        big := x.maximum(y)
+        small := x.minimum(y)
+        // (the ratio is at most 1, so squaring it cannot overflow)
+        ratio := small / choose(big .== filled(T, 0.0), filled(T, 1.0), big)
+        length := big * (filled(T, 1.0) + ratio * ratio).sqrt()
+        return choose(x.isInf() .| y.isInf(), Self.INFINITY, length)
+    }
+}
+
+// ---- integers ----
+
+/// The absolute value of `v` as the unsigned type of its width.
+@private(file)
+@inline(.always)
+magnitude :: fn(v: some Integer) -> UnsignedOf(v.Type) {
+    #if v.Type.Info.flags.signed {
+        return v.unsignedAbs()
+    } else {
+        return v
+    }
+}
+
+/// `value` as an unsigned integer in every lane of [`T`].
+@private(file)
+@inline(.always)
+every :: fn($T: type, value: ElemOf(T)) -> T = filled(T, value)
+
+/// Greatest common divisor, lane by lane (Euclid: a lane that is done is left as it is).
+@private(file)
+gcdLanes :: fn(first: $U, second: U) -> U where Unsigned(U) {
+    zero: ElemOf(U) = 0
+    one: ElemOf(U) = 1
+    a := first
+    b := second
+    while anyLane(b .!= every(U, zero)) {
+        live := b .!= every(U, zero)
+        rest := a % choose(live, b, every(U, one))
+        a = choose(live, b, a)
+        b = choose(live, rest, every(U, zero))
+    }
+    return a
+}
+
+/// Integer square root, a bit of the root at a time: the same steps for every lane.
+@private(file)
+isqrtLanes :: fn(value: $U) -> U where Unsigned(U) {
+    one: ElemOf(U) = 1
+    two: ElemOf(U) = 2
+    zero: ElemOf(U) = 0
+    // the highest even power of two the type holds
+    top: ElemOf(U) = one << ((U.Info.bits - 1) / 2 * 2).to(ElemOf(U), .wrap)
+    rest := value
+    root := every(U, zero)
+    bit := top
+    while bit != zero {
+        trial := root + every(U, bit)
+        take := rest .>= trial
+        rest = choose(take, rest -% trial, rest)
+        halved := root >> every(U, one)
+        root = choose(take, halved + every(U, bit), halved)
+        bit = bit >> two
+    }
+    return root
+}
+
+/// How many times `base` divides into `value` before it drops below `base`, lane by lane.
+@private(file)
+ilogLanes :: fn(value: $U, base: U) -> U where Unsigned(U) {
+    one: ElemOf(U) = 1
+    zero: ElemOf(U) = 0
+    rest := value
+    count := every(U, zero)
+    while anyLane(rest .>= base) {
+        live := rest .>= base
+        rest = choose(live, rest / base, rest)
+        count = choose(live, count + every(U, one), count)
+    }
+    return count
+}
+
+extend $T where Integer(T) {
+    /// Greatest common divisor of the magnitudes; `0.gcd(0)` is `0`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(12u32.gcd(18) == 6)
+    /// assert((-12i32).gcd(18) == 6u32)
+    /// ```
+    gcd :: fn(self, other: Base(T)) -> UnsignedOf(T) = gcdLanes(magnitude(self), magnitude(other))
+
+    /// Least common multiple of the magnitudes, `0` if either is zero; overflows as `*` does.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(4u32.lcm(6) == 12)
+    /// ```
+    lcm :: fn(self, other: Base(T)) -> UnsignedOf(T) {
+        U :: UnsignedOf(T)
+        zero: ElemOf(U) = 0
+        one: ElemOf(U) = 1
+        divisor := self.gcd(other)
+        whole := magnitude(self) / choose(divisor .== every(U, zero), every(U, one), divisor)
+        return whole * magnitude(other)
+    }
+
+    /// The largest integer whose square is at most `self`. Traps on a negative value.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(17u32.isqrt() == 4)
+    /// ```
+    isqrt :: fn(self) -> Base(T) {
+        #if T.Info.flags.signed {
+            zero: ElemOf(T) = 0
+            #ir(%ok = !anyLane(self .< filled(Base(T), zero))) -> () {
+                cf.assert %ok, "isqrt of a negative number"
+            }
+        }
+        return isqrtLanes(magnitude(self)).to(Base(T), .wrap)
+    }
+}
+
+extend $T where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
+    /// The logarithm to the base `base`, rounded down. Traps unless `self > 0` and `base >= 2`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(80u32.ilog(3) == 3)
+    /// ```
+    ilog :: fn(self, base: Base(T)) -> usize {
+        one: ElemOf(T) = 1
+        zero: ElemOf(T) = 0
+        #ir(%ok = !anyLane(self .<= filled(Base(T), zero))) -> () {
+            cf.assert %ok, "ilog of a value that is not positive"
+        }
+        #ir(%ok = !anyLane(base .<= filled(Base(T), one))) -> () {
+            cf.assert %ok, "ilog to a base below 2"
+        }
+        return ilogLanes(magnitude(self), magnitude(base)).to(usize, .wrap)
+    }
+
+    /// The base 10 logarithm, rounded down. Traps unless `self > 0`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert(999u32.ilog10() == 2)
+    /// ```
+    ilog10 :: fn(self) -> usize where T.Info.bits >= 5 {
+        ten: ElemOf(T) = 10
+        return self.ilog(filled(Base(T), ten))
+    }
+}
+
+extend $T where Integer(T) && (T.Info.lanes > 1 || T.Info.flags.scalable) {
+    /// The logarithm to the base `base`, rounded down. Traps unless `self > 0` and `base >= 2`.
+    ilog :: fn(self, base: Base(T)) -> Base(T) {
+        one: ElemOf(T) = 1
+        zero: ElemOf(T) = 0
+        #ir(%ok = !anyLane(self .<= filled(Base(T), zero))) -> () {
+            cf.assert %ok, "ilog of a value that is not positive"
+        }
+        #ir(%ok = !anyLane(base .<= filled(Base(T), one))) -> () {
+            cf.assert %ok, "ilog to a base below 2"
+        }
+        return ilogLanes(magnitude(self), magnitude(base)).to(Base(T), .wrap)
+    }
+
+    /// The base 10 logarithm, rounded down. Traps unless `self > 0`.
+    ilog10 :: fn(self) -> Base(T) where T.Info.bits >= 5 {
+        ten: ElemOf(T) = 10
+        return self.ilog(filled(Base(T), ten))
+    }
+}

@@ -2022,9 +2022,16 @@ impl<'a> FnCx<'a> {
         };
         let r = self.tokens.value_store.get_real(&self.tokens.get_real_literal(at));
         let value = dark_lang_dil::vm::num::literal(kind, &r.mantissa, &r.exponent, r.is_decimal)
-            .and_then(|v| v.float())
             .map_err(|e| self.not_yet(n, &format!("a float literal ({e})")))?;
         let ir = self.ir(lw, n, ty)?.ok_or_else(|| self.not_yet(n, "a float of no type"))?;
+        // an `f128` is more than the builder's `f64` holds: it is written as its bits
+        if let dark_lang_dil::vm::Value::BigFloat(wide) = &value {
+            let bits = dark_lang_dil::vm::boxed::f128_to_bits(wide);
+            let i128_ty = Ty::from_ir(self.s.vm.context().intern_type(dark_lang_dil::parser::ir::types::Type::Integer(128)));
+            let raw = b.const_int(i128_ty, bits as i128);
+            return Ok(b.op("arith.bitcast").operand(raw).result(ir).build().iter().next().copied());
+        }
+        let value = value.float().map_err(|e| self.not_yet(n, &format!("a float literal ({e})")))?;
         Ok(Some(b.const_float(ir, value)))
     }
 

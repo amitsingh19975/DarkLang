@@ -75,6 +75,7 @@ unsafe extern "C" {
         name: *const std::ffi::c_char,
     ) -> mlir_sys::MlirAttribute;
     fn dark_mlir_set_gep_nowrap_flags(op: mlir_sys::MlirOperation, flags: u32);
+    fn dark_wide_integer_attr(ty: mlir_sys::MlirType, words: *const u64, count: isize) -> mlir_sys::MlirAttribute;
 }
 
 /// The builtin `f80` type.
@@ -1644,15 +1645,24 @@ impl<'c, 'm> Builder<'c, 'm> {
     /// `want`: the type an untyped literal is written in.
     fn attr(&self, value: &AttrValue, want: Option<Type<'c>>) -> Result<Attribute<'c>, String> {
         Ok(match value {
-            AttrValue::Int(..) => {
-                let n = self
-                    .int_of(value)
-                    .ok_or("an integer that does not fit 64 bits")?;
-                IntegerAttribute::new(
-                    want.unwrap_or_else(|| IntegerType::new(self.ctx, 64).into()),
-                    n,
-                )
-                .into()
+            AttrValue::Int(id, _) => {
+                let ty = want.unwrap_or_else(|| IntegerType::new(self.ctx, 64).into());
+                match self.int_of(value) {
+                    Some(n) => IntegerAttribute::new(ty, n).into(),
+                    // wider than 64 bits (`i128`): its words, which the C API has no call for
+                    None => {
+                        let n = self.ours.integer(*id).ok_or("an integer that is not there")?;
+                        let width = IntegerType::try_from(ty)
+                            .map_err(|_| format!("{n} is no constant of {ty}"))?
+                            .width();
+                        let bits = n.clone().keep_bits(width);
+                        let words: Vec<u64> = (0..width.div_ceil(64))
+                            .map(|i| (bits.clone() >> (64 * i)).to_u64_wrapping())
+                            .collect();
+                        // SAFETY: an integer type, and `words` outlives the call, which copies them
+                        unsafe { Attribute::from_raw(dark_wide_integer_attr(ty.to_raw(), words.as_ptr(), words.len() as isize)) }
+                    }
+                }
             }
             AttrValue::Real(id, _) => FloatAttribute::new(
                 self.ctx,

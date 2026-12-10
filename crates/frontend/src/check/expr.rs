@@ -2326,6 +2326,12 @@ impl<'a> Checker<'a> {
                 match folder.fold_expected(&env, value, expected) {
                     Ok(ct_val) => self.walk.local_consts.push((name_id, ct_val, resolved)),
                     Err(Stop::Wait(k)) => return Visit::Wait(k),
+                    // a type made from a type parameter (`U :: BitsOf(T)`) is each instance's to compute: until
+                    // then the name is a type that is not known yet
+                    Err(Stop::Generic) if resolved == self.s.types.type_type() => {
+                        let deferred = self.s.types.intern(Type::Deferred);
+                        self.walk.local_consts.push((name_id, CtValue::Type(deferred), resolved));
+                    }
                     Err(_) => {}
                 }
             }

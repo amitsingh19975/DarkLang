@@ -44,11 +44,13 @@ main :: fn() -> i64 {
         x = .n(1)
     }
     println(f"{sum} {seen} {len(.s("abc"))}")
+    // (a float's first digit, which a binary once lost)
+    println(f"{1024.0} {2.5:.2}")
     return 0
 }
 "#;
 
-const SAID: &str = "n=1 s=hi [red, black, green]\n950 4 3\n";
+const SAID: &str = "n=1 s=hi [red, black, green]\n950 4 3\n1024 2.50\n";
 
 fn run(program: &Path, args: &[&str]) -> String {
     let out = Command::new(program).args(args).output().unwrap();

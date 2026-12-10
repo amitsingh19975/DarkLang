@@ -525,8 +525,9 @@ fn float_binary(name: &str, kind: FloatKind, a: &Value, b: &Value) -> Result<Val
     float_value(kind, r)
 }
 
-/// `arith.bitcast` between an integer and a float of the same width (up to 64 bits), or between two integers.
+/// `arith.bitcast` between an integer and a float of the same width, or between two integers.
 fn bitcast(frame: &VmFrame<'_>, a: &Lane) -> Result<Value, String> {
+    use crate::vm::boxed::{f16_bits, f16_from_bits, f128_from_bits, f128_to_bits};
     let (from, to) = (a.ty(0), a.result);
     let v = a.v(0)?;
     match (float_kind(frame.ctx, from), float_kind(frame.ctx, to)) {
@@ -534,11 +535,31 @@ fn bitcast(frame: &VmFrame<'_>, a: &Lane) -> Result<Value, String> {
             let bits = frame.int_bits(to)?;
             Ok(from_integer(unsigned(&v, frame.int_bits(from)?)?, bits))
         }
-        (Some(FloatKind::F32), None) => Ok(Value::Int((v.float()? as f32).to_bits() as i64)),
-        (Some(FloatKind::F64), None) => Ok(Value::Int(v.float()?.to_bits() as i64)),
-        (None, Some(FloatKind::F32)) => Ok(Value::Float(f32::from_bits(v.int()? as u32) as f64)),
-        (None, Some(FloatKind::F64)) => Ok(Value::Float(f64::from_bits(v.int()? as u64))),
-        _ => Err("this bitcast is not interpreted (f32 and f64 with integers of the same width, and integers with integers)".into()),
+        (Some(kind), None) => {
+            let pattern = match kind {
+                FloatKind::F16 => Integer::from(f16_bits(v.float()?)),
+                // (`bf16` is the top half of an `f32`)
+                FloatKind::BF16 => Integer::from((v.float()? as f32).to_bits() >> 16),
+                FloatKind::F32 => Integer::from((v.float()? as f32).to_bits()),
+                FloatKind::F64 => Integer::from(v.float()?.to_bits()),
+                FloatKind::F128 => Integer::from(f128_to_bits(&to_big(&v, kind)?)),
+                _ => return Err("this bitcast is not interpreted (`f16`, `bf16`, `f32`, `f64` and `f128`)".into()),
+            };
+            Ok(from_integer(pattern, frame.int_bits(to)?))
+        }
+        (None, Some(kind)) => {
+            let pattern = unsigned(&v, frame.int_bits(from)?)?;
+            let low = pattern.to_u64_wrapping();
+            Ok(match kind {
+                FloatKind::F16 => Value::Float(f16_from_bits(low as u16)),
+                FloatKind::BF16 => Value::Float(f64::from(f32::from_bits((low as u32) << 16))),
+                FloatKind::F32 => Value::Float(f64::from(f32::from_bits(low as u32))),
+                FloatKind::F64 => Value::Float(f64::from_bits(low)),
+                FloatKind::F128 => float_value(kind, f128_from_bits(pattern.to_u128_wrapping()))?,
+                _ => return Err("this bitcast is not interpreted (`f16`, `bf16`, `f32`, `f64` and `f128`)".into()),
+            })
+        }
+        _ => Err("this bitcast is not interpreted (between two float types)".into()),
     }
 }
 

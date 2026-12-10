@@ -317,7 +317,7 @@ Debug :: trait {
     debug :: fn(self, w: inout Dyn(Writer), f: Format) { debugFields(self, inout w, f) }
 }
 
-/// Passes what is written on to [`to`], with two more spaces after every line break: `{x:#?}` writes a nested value
+/// Passes what is written on to `to`, with two more spaces after every line break: `{x:#?}` writes a nested value
 /// through one, so each level sits under what holds it, however deep.
 @private(file)
 Indented :: struct {

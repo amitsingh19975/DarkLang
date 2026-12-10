@@ -986,11 +986,12 @@ fn read_float(m: &Matchers<'_>, v: ValueId) -> Option<Scalar> {
 
 /// `x` as a decimal constant of type `ty`, with the shortest digits that read back as the same value.
 fn float_constant(m: &Matchers<'_>, ty: TypeId, x: Scalar) -> Option<(AttrId, TypeId)> {
-    let (finite, text) = match x {
-        Scalar::F32(v) => (v.is_finite(), format!("{v:e}")),
-        Scalar::F64(v) => (v.is_finite(), format!("{v:e}")),
+    // a mantissa and an exponent hold no infinity, NaN or negative zero: those are not folded
+    let (writable, text) = match x {
+        Scalar::F32(v) => (v.is_finite() && !(v == 0.0 && v.is_sign_negative()), format!("{v:e}")),
+        Scalar::F64(v) => (v.is_finite() && !(v == 0.0 && v.is_sign_negative()), format!("{v:e}")),
     };
-    if !finite {
+    if !writable {
         return None;
     }
     let (digits, exp) = text.split_once('e')?;

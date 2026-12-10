@@ -252,3 +252,10 @@ extern "C" void dark_guard_abort() {
   }
   std::abort();
 }
+
+// An integer attribute wider than the C API's `int64_t`: `words` are its two's complement, the least significant first.
+extern "C" MlirAttribute dark_wide_integer_attr(MlirType type, const uint64_t *words, intptr_t count) {
+  auto integer = llvm::cast<mlir::IntegerType>(unwrap(type));
+  llvm::APInt value(integer.getWidth(), llvm::ArrayRef<uint64_t>(words, static_cast<size_t>(count)));
+  return wrap(mlir::IntegerAttr::get(integer, value));
+}

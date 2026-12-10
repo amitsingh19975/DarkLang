@@ -48,7 +48,27 @@ impl<'a> FnCx<'a> {
                 let elem_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
                 self.const_vector(lw, b, n, ir, elem_ty, vals)
             }
-            (Type::Float { lanes: 1, scalable: false, .. }, CtValue::Float(bits)) => Ok(Some(b.const_float(ir, f64::from_bits(*bits)))),
+            (Type::Float { format, lanes: 1, scalable: false }, CtValue::Float(bits)) => {
+                let value = f64::from_bits(*bits);
+                if value.is_finite() && !(value == 0.0 && value.is_sign_negative()) {
+                    return Ok(Some(b.const_float(ir, value)));
+                }
+                // an infinity, a NaN or a negative zero is no number to write: its bits as an `f64`, then narrowed (which keeps what it is)
+                let i64_ty = Ty::from_ir(self.s.vm.context().intern_type(Ir::Integer(64)));
+                let raw = b.const_int(i64_ty, i128::from(*bits as i64));
+                let wide_ty = match format {
+                    FloatFormat::F64 => ir,
+                    _ => b.f64(),
+                };
+                let mut out = b.op("arith.bitcast").operand(raw).result(wide_ty).build().iter().next().copied();
+                if format != FloatFormat::F64
+                    && let Some(wide) = out
+                {
+                    let convert = if format == FloatFormat::F128 { "arith.extf" } else { "arith.truncf" };
+                    out = b.op(convert).operand(wide).result(ir).build().iter().next().copied();
+                }
+                Ok(out)
+            }
             (Type::Float { format: FloatFormat::F128, lanes: 1, scalable: false }, CtValue::Float128(bits)) => {
                 let i128_ty = Ty::from_ir(self.s.vm.context().intern_type(Ir::Integer(128)));
                 let raw = b.const_int(i128_ty, *bits as i128);
