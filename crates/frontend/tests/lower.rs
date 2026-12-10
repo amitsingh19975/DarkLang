@@ -8608,3 +8608,54 @@ fn a_string_is_compared_while_compiling() {
         main :: fn() -> i64 = if S && !T { 0 } else { 1 }\n";
     assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
 }
+
+#[test]
+fn an_enum_names_counts_lists_and_converts_its_variants() {
+    let src = r#"
+Color :: enum { red, green, blue }
+Status :: enum: u16 { ok = 200, notFound = 404 }
+Planet :: enum: str { mercury = "Mercury", venus }
+Shape :: enum { empty, circle(f64) }
+
+main :: fn() -> i64 {
+    if Color.green.name() != "green" { return 1 }
+    if Shape.circle(1.0).name() != "circle" || Shape.empty.name() != "empty" { return 2 }
+    if Color.count() != 3 { return 3 }
+    all := Color.all()
+    n: u32 = 0
+    for c in all { n = n * 10 + c.to(u32) + 1 }
+    if n != 123 { return 4 }
+    if all[2] != .blue { return 5 }
+    if Status.notFound.to(u32) != 404u32 { return 6 }
+    wide: i64 = Status.ok.to()
+    if wide != 200 { return 7 }
+    if !(Status.ok.to(u8, .try) is .ok(200)) { return 8 }
+    if !(Status.notFound.to(u8, .try) is .err(_)) { return 9 }
+    if Planet.mercury.to(str) != "Mercury" { return 10 }
+    if Planet.mercury.name() != "mercury" { return 11 }
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+    // at compile time, as an array length, and a type's own methods in their place
+    let more = r#"
+Color :: enum { red, green }
+N :: Color.count()
+named :: fn() -> bool = Color.green.name() == "green"
+S :: #run named()
+
+Own :: enum { one, two }
+extend Own {
+    name :: fn(self) -> i64 = 7
+    to :: fn(self, $U: type) -> U = 5
+}
+
+main :: fn() -> i64 {
+    xs: FixedArray(i64, Color.count()) = [1, 2]
+    if N != 2 || !S || xs[1] != 2 { return 1 }
+    if Own.two.name() != 7 || Own.two.to(i64) != 5 { return 2 }
+    return 0
+}
+"#;
+    assert_eq!(run(more, &[]).unwrap(), Value::Int(0));
+}

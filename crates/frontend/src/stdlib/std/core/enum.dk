@@ -12,10 +12,15 @@ use .assert.{ unreachable }
 use .base
 use .char
 use .char.{ char }
+use .array.{ FixedArray }
 use .cmp
+use .convert
+use .convert.{ To, TryTo, TryError }
+use .result.{ Result }
 use .str.{ str }
 use .keypath.{ CasePath }
 use .mem
+use .mem.{ UninitBuffer }
 use .option.{ Option }
 use .ptr.{ Ptr }
 use .reflection
@@ -48,7 +53,46 @@ isPlain :: fn($E: type) -> bool {
     }
 }
 
+/// How many variants the enum `E` has.
+variantCount :: fn($E: type) -> usize {
+    #match E.Info.detail {
+        .some(d) => {
+            #match d.* {
+                .variants(info) => { return info.variants.len() }
+                _ => { return 0 }
+            }
+        }
+        .none => { return 0 }
+    }
+}
+
 extend $E where E.Info.kind == .variants {
+    /// The name of the variant `self` is, as it is declared. On every enum.
+    ///
+    /// # Examples
+    ///
+    /// ```text
+    /// Shape :: enum { empty, circle(f64) }
+    /// Shape.circle(1.0).name()    // "circle"
+    /// ```
+    name :: fn(self) -> str {
+        #match E.Info.detail {
+            .some(d) => {
+                #match d.* {
+                    .variants(info) => {
+                        #for v in info.variants {
+                            known: EnumTag(E) = #insert(v.value)
+                            if self.tag() == known { return v.name }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            .none => {}
+        }
+        unsafe { unreachable() }
+    }
+
     /// The number that says which variant `self` is. A plain enum is that number, so this costs nothing.
     ///
     /// # Examples
@@ -85,6 +129,50 @@ extend $E where E.Info.kind == .variants {
 }
 
 extend $E where E.Info.kind == .variants && isPlain(E) {
+    /// How many variants there are.
+    @inline(.always)
+    count :: fn() -> usize = variantCount(E)
+
+    /// Every variant, in the order declared.
+    ///
+    /// # Examples
+    ///
+    /// ```text
+    /// Color :: enum { red, green, blue }
+    /// for c in Color.all() { print(c.name()) }    // red, green, blue
+    /// ```
+    all :: fn() -> FixedArray(E, variantCount(E)) {
+        slots := UninitBuffer(E, variantCount(E)).new()
+        first := slots.asPtr()
+        #match E.Info.detail {
+            .some(d) => {
+                #match d.* {
+                    .variants(info) => {
+                        #for v in info.variants {
+                            unsafe { first.add(v.index.to(usize)).write(#insert(v.casePath(E)).embed(())) }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            .none => {}
+        }
+        // every slot was written above
+        return unsafe { first.cast(FixedArray(E, variantCount(E))).read() }
+    }
+
+    /// The variant's value ([`raw`](Self.raw)) converted to `U`, where that loses nothing: `Color.red.to(u32)`.
+    @inline(.always)
+    to :: fn(self, $U: type) -> U where To(EnumRaw(E), U) = self.raw().to(U)
+
+    /// [`to`](Self.to) with `U` from where the value goes.
+    @inline(.always)
+    to :: fn(self) -> $U where To(EnumRaw(E), U) = self.raw().to(U)
+
+    /// The variant's value converted to `U` where it may not fit: `Status.ok.to(u8, .try)`.
+    @inline(.always)
+    to :: fn(self, $U: type, .try) -> Result(U, TryError(U, EnumRaw(E))) where TryTo(EnumRaw(E), U) = self.raw().to(U, .try)
+
     /// The value written on the variant `self` is: what `enum: T` backs it with, or its tag for an integer enum. Free
     /// for integer, `char` and `bool` enums, which are that value.
     ///

@@ -3648,10 +3648,17 @@ v := e.raw()                             // a plain enum's value: its tag, or wh
 xs[Color.green.tag().to(usize)]          // an enum as an array index
 e := Errno.from(n)                       // Option(Errno): none for a value that is no variant
 e := unsafe { Errno.fromUnchecked(n) }   // from a tag; one that is no variant's is undefined behaviour
+
+e.name()                                 // the variant's name, on every enum
+Color.count()                            // how many variants a plain enum has
+Color.all()                              // each of them, a FixedArray in the order declared
+Status.ok.to(u32)                        // a plain enum's value converted, where nothing is lost
+Status.ok.to(u8, .try)                   // where it may not fit
 ```
 
 *Not built yet:* an alias (`b = .a`) still makes a variant of its own, `from` of an open enum still gives an `Option`, and a constant holding a
-generic enum's value (`F :: #run give()`) loses the type's arguments.
+generic enum's value (`F :: #run give()`) loses the type's arguments; `all()` of an enum with one variant fails, since arrays of values that
+store nothing aren't lowered; a payload variant's tag can't be asked without a value.
 
 - `e.tag()` goes from an enum to its tag, an integer of the enum's tag type (`enum: u8`: a `u8`); every enum has it. An integer to an
   enum can fail, so it is `E.from(n) -> Option(E)`.
