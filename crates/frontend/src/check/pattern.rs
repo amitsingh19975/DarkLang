@@ -1189,6 +1189,11 @@ impl<'a> Checker<'a> {
                 Ok(ty) => self.ir_attribute(captures[0], captures[1], ty),
                 Err(v) => v,
             },
+            // `..set`: attributes for the ops that take them
+            BuiltinForm::IrSpread => match self.value(captures[0]).and_then(|v| self.settle(captures[0], v)) {
+                Ok(ty) => self.ir_spread(captures[0], ty),
+                Err(v) => v,
+            },
             // `%x = value`: a value the IR gets
             BuiltinForm::IrBind => match self.value(captures[1]).and_then(|v| self.settle(captures[1], v)) {
                 Ok(_) => Visit::Done(self.unit()),

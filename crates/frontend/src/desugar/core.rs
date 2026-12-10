@@ -455,6 +455,10 @@ pub enum Kind {
         types: Box<[(IdentifierId, NodeId)]>,
         /// `#a = constant`: the node to fold at the instance, and its type.
         attrs: Box<[(IdentifierId, NodeId, TypeId)]>,
+        /// `..set`: each set of attributes given to the ops that take them.
+        spreads: Box<[(NodeId, TypeId)]>,
+        /// `#ir.strict`: nothing from the build.
+        strict: bool,
     },
     /// Statements in order, then the value (none: `()`).
     Block { stmts: CoreRange, value: Option<CoreId> },

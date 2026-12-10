@@ -584,6 +584,12 @@ total := #ir(%p = &count) -> index {      // explicit bindings: addresses, expre
   (`%p = expr`), a type (`!T = type`, which the IR text names `T`) or an attribute (`#a = constant`, written `#a` in the
   IR where a constant has to be: `hint = #a`). An attribute is an integer, `bool`, float or `str` known while compiling,
   a `$` parameter included; an integer keeps its type, so `#a = 2i32` is `2 : i32`.
+- **Attributes by default.** Ops of a snippet that take fast-math flags and write none get the build's (`--fast-math`);
+  without the flag nothing is added. `..set` gives attributes the same way, from a named tuple or a struct known while
+  compiling whose fields are `fastmath`, `overflowFlags`, `alignment`, `nontemporal` or `volatile_` (a `bool` field is a
+  flag, there when true), over what the build says: `..(fastmath = "nsz")`. `#ir.strict` takes nothing from the build,
+  for what looks for NaN or depends on the exact order of its ops. An op's own attribute always wins, and
+  `math.isnan` and its like are never given fast-math flags. (`fn.ir` bodies are as written.)
   ```text
   @private irBind     :: fn.syntax(name: .ssa, =, v: .expr) { builtin.node.irBind(name, v) }
   @private irTypeBind :: fn.syntax(!, .glued, name: .iden, =, t: .type) { builtin.node.irTypeBind(name, t) }

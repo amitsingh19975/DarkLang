@@ -1104,8 +1104,10 @@ impl<'a> FnCx<'a> {
                 let ptr = self.expr_ptr(lw, b, source, *inner)?;
                 Ok(Some(ptr))
             }
-            Kind::Ir { file, form, values, types, attrs } => {
-                self.ir_snippet(lw, b, source, (*file, *form), values, types, attrs, ty)
+            Kind::Ir { file, form, values, types, attrs, spreads, strict } => {
+                let out = self.ir_snippet(lw, b, source, (*file, *form), values, types, attrs, ty)?;
+                self.ir_defaults(lw, b, *file, spreads, *strict)?;
+                Ok(out)
             }
             Kind::Block { stmts, value } => {
                 for &st in core.items(*stmts) {
@@ -2828,6 +2830,62 @@ impl<'a> FnCx<'a> {
     /// `#ir(%x = v, !T = type) -> R { IR }`: the IR converted where it is, with the parameters, the bindings' values and
     /// the bound types named as it names them.
     #[allow(clippy::too_many_arguments)]
+    /// Gives the ops of the `#ir` just made what its header spreads, then what the build says (not to a `#ir.strict`).
+    fn ir_defaults(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        file: crate::ids::FileId,
+        spreads: &[(NodeId, TypeId)],
+        strict: bool,
+    ) -> Result<(), String> {
+        let ids = self.s.stores.identifiers();
+        let mut given: SmallVec<[(&str, Attr); 2]> = SmallVec::new();
+        // a later spread's attribute is the one kept
+        for &(written, written_ty) in spreads.iter().rev() {
+            let value = self.fold_value_or_wait_in(lw, file, written)?;
+            let concrete = self.concrete(written_ty);
+            let fields: SmallVec<[(IdentifierId, TypeId, Option<CtValue>); 2]> = match (self.s.types.get(concrete), &value) {
+                (Type::Tuple { elems, names }, CtValue::Tuple(values)) => {
+                    names.iter().zip(elems.iter()).zip(values.iter()).map(|((&n, &t), v)| (n, t, Some(v.clone()))).collect()
+                }
+                (Type::Nominal { entity, .. }, CtValue::Record(values)) => match self.s.entities.header(*entity) {
+                    Some(Header::Record(h)) => h
+                        .fields
+                        .iter()
+                        .map(|f| (f.name, f.ty, values.iter().find(|(n, _)| *n == f.name).map(|(_, v)| v.clone())))
+                        .collect(),
+                    _ => return Err(self.not_yet(written, "a spread that isn't a set of attributes")),
+                },
+                _ => return Err(self.not_yet(written, "a spread that isn't a set of attributes")),
+            };
+            for (name, field_ty, value) in fields {
+                let name = ids.get(name);
+                let Some(value) = value else { continue };
+                if given.iter().any(|(n, _)| *n == name) {
+                    continue;
+                }
+                let attr = match value {
+                    // a flag: there when true
+                    CtValue::Bool(true) => Attr::Unit,
+                    CtValue::Bool(false) => continue,
+                    other => {
+                        let ir = self.ir(lw, written, field_ty)?;
+                        crate::comptime::ir_fold::ir_attr(&other, ir)
+                            .ok_or_else(|| self.not_yet(written, "an attribute of a value that isn't a number, bool or str"))?
+                    }
+                };
+                given.push((name, attr));
+            }
+        }
+        let math = self.s.build.fast_math;
+        if !strict && math != Default::default() && !given.iter().any(|(n, _)| *n == "fastmath") {
+            given.push(("fastmath", Attr::str(math.names())));
+        }
+        b.default_attrs(&given);
+        Ok(())
+    }
+
     fn ir_snippet(
         &mut self,
         lw: &mut Lowerer,

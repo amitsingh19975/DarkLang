@@ -1199,6 +1199,10 @@ pub mod diganostic_error {
             msg: ["this function can end without returning a " code(ty)]
             , class: User
         };
+        IrSpread("E350", why: &str) {
+            msg: [code("..") " in an " code("#ir") " takes a set of attributes: " val(why)]
+            , class: User
+        };
         IrAttribute("E348", name: &str) {
             msg: [code(name) " needs an integer, bool, float or str known while compiling"]
             , class: User

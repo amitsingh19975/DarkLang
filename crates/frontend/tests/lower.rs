@@ -8869,3 +8869,19 @@ main :: fn() -> i64 {
 "#;
     assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
 }
+
+#[test]
+fn an_ir_spread_that_is_not_a_set_of_attributes_is_reported() {
+    for (spread, why) in [
+        ("..(fastmth = \"nsz\")", "isn't one"),
+        ("..(1, 2)", "no named fields"),
+        ("..(fastmath = x)", "run-time value"),
+    ] {
+        let src = format!(
+            "main :: fn() -> i64 {{\n    x := \"nsz\"\n    return #ir({spread}) -> i64 {{\n        \
+             %c = arith.constant 1 : i64\n        scf.yield %c : i64\n    }}\n}}\n"
+        );
+        let (_, report) = lowered_reporting(&src);
+        assert!(report.contains("E350") && report.contains(why), "{spread}\n{report}");
+    }
+}

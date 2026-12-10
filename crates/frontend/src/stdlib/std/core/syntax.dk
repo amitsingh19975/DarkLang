@@ -969,7 +969,12 @@ irAttrBind :: fn.syntax(#, .glued, name: .iden, =, v: .expr) {
 }
 
 @private
-irBinds :: fn.syntax("(", binds: .many(.oneOf(irBind, irTypeBind, irAttrBind), ","), ")") {
+irSpread :: fn.syntax("..", v: .expr) {
+    builtin.node.irSpread(v)
+}
+
+@private
+irBinds :: fn.syntax("(", binds: .many(.oneOf(irBind, irTypeBind, irAttrBind, irSpread), ","), ")") {
     binds
 }
 
@@ -981,6 +986,15 @@ irResult :: fn.syntax(->, t: .type) {
 /// Inline DIL IR snippet (`#ir(%x = expr, !T = Type, #a = constant) -> R { ... }`) parsed directly by the DIL parser.
 /// `%x` is a value at run time, `!T` a type, and `#a` an attribute: an integer, `bool`, float or `str` known while
 /// compiling, written in the IR where a constant has to be (`hint = #a`). An integer keeps its type, so `2i32` is `2 : i32`.
+///
+/// Its ops that take fast-math flags and write none get the build's (`--fast-math`). `..set` gives attributes the same
+/// way, from a named tuple or a struct whose fields are their names (`fastmath`, `overflowFlags`, `alignment`,
+/// `nontemporal`, `volatile_`), over what the build says. `#ir.strict` takes nothing from the build.
 _ :: fn.syntax(#, .glued, ir, binds: .opt(irBinds), result: .opt(irResult), body: .irRegion) -> expr {
+    builtin.node.irSnippet(binds, result, body)
+}
+
+/// [`#ir`] that takes nothing from the build: what looks for NaN, or depends on the exact order of its float ops.
+_ :: fn.syntax(#, .glued, ir, .glued, ".", .glued, strict, binds: .opt(irBinds), result: .opt(irResult), body: .irRegion) -> expr {
     builtin.node.irSnippet(binds, result, body)
 }

@@ -141,6 +141,7 @@ pub enum BuiltinForm {
     IrBind,
     IrTypeBind,
     IrAttrBind,
+    IrSpread,
     /// `#if`: an `if` whose condition is known at compile time; only the arm it picks is checked and lowered.
     CtIf,
     /// `#match`: a `match` evaluated at compile time; only the matching arm is checked and lowered.
@@ -169,6 +170,7 @@ impl BuiltinForm {
             "irBind" => BuiltinForm::IrBind,
             "irTypeBind" => BuiltinForm::IrTypeBind,
             "irAttrBind" => BuiltinForm::IrAttrBind,
+            "irSpread" => BuiltinForm::IrSpread,
             "ctIf" => BuiltinForm::CtIf,
             "ctMatch" => BuiltinForm::CtMatch,
             "ctFor" => BuiltinForm::CtFor,

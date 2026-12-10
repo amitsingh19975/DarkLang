@@ -2889,6 +2889,10 @@ impl<'a> Desugarer<'a> {
         let mut values = Vec::new();
         let mut types = Vec::new();
         let mut attrs = Vec::new();
+        let mut spreads = Vec::new();
+        let strict = t.tokens(n).any(|at| {
+            self.tokens.get_kind(at) == Tok::Identifier && self.s.stores.identifiers().get(self.tokens.get_identifier(at)) == "strict"
+        });
         if t.kind(binds) != K::None {
             for bind in t.nodes(binds).collect::<SmallVec<[NodeId; 4]>>() {
                 let parts: SmallVec<[NodeId; 2]> = t.nodes(bind).collect();
@@ -2902,6 +2906,7 @@ impl<'a> Desugarer<'a> {
                         let name = self.ident(parts[0]).ok_or_else(|| self.not_yet(bind, "a type binding with no name"))?;
                         types.push((name, parts[1]));
                     }
+                    Some(BuiltinForm::IrSpread) => spreads.push((parts[0], self.ty(parts[0])?)),
                     Some(BuiltinForm::IrAttrBind) => {
                         let name = self.ident(parts[0]).ok_or_else(|| self.not_yet(bind, "an attribute binding with no name"))?;
                         attrs.push((name, parts[1], self.ty(parts[1])?));
@@ -2911,7 +2916,7 @@ impl<'a> Desugarer<'a> {
             }
         }
         let ty = self.ty(n)?;
-        Ok(self.node(Kind::Ir { file: self.file, form: n, values: values.into(), types: types.into(), attrs: attrs.into() }, ty, n))
+        Ok(self.node(Kind::Ir { file: self.file, form: n, values: values.into(), types: types.into(), attrs: attrs.into(), spreads: spreads.into(), strict }, ty, n))
     }
 
     // MARK: KeyPaths

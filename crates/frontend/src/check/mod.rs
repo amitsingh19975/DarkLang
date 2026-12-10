@@ -278,6 +278,8 @@ pub enum Problem {
     RunReadsLocal(String),
     /// A run-time value (named) given to a `$` parameter.
     NotCompileTime(String),
+    /// An `#ir`'s `..set` that isn't a set of attributes, and why.
+    IrSpread(String),
     /// A body that can end without giving the function's result (of this type).
     MissingReturn(String),
     /// A `#ir` attribute binding (named, with its `#`) that has no constant to be.

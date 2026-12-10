@@ -4565,6 +4565,8 @@ impl<'a> Folder<'a> {
         let mut vals = Vec::with_capacity(items.len());
         let mut all_types = !items.is_empty();
         for e in items {
+            // `(x = 1)`: a named element is its value (the names are the tuple type's)
+            let e = if tree.kind(e) == K::NamedArg { tree.child(e, 1) } else { e };
             let v = self.fold(env, e)?;
             if !matches!(v, CtValue::Type(_)) {
                 all_types = false;

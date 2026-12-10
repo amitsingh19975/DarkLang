@@ -88,6 +88,7 @@ use crate::{
 };
 
 mod attr;
+mod defaults;
 mod dialects;
 mod error;
 mod func;
@@ -96,6 +97,7 @@ mod op;
 mod typedef;
 mod types;
 
+pub use defaults::DEFAULTABLE;
 pub use attr::{Attr, IntValue};
 pub use dialects::{
     Aff, AffMap, AffSet, AffineCx, AffineOps, AggregateOps, ArithOps, AsmArg, AsmBlock, AsmBody,

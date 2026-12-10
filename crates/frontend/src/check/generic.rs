@@ -489,29 +489,75 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `#a = value` of an `#ir` (its type `ty`): a constant an attribute can hold. It is folded at each instance (it may
-    /// be a `$` parameter), so what is checked here is that it reads nothing of run time and has such a type.
-    pub(super) fn ir_attribute(&mut self, name: NodeId, value: NodeId, ty: TypeId) -> Visit {
-        use crate::types::header::ParamKind;
-        let t = self.tree;
-        let holds = match self.s.types.get(ty) {
+    /// Whether a value of `ty` can be an IR attribute: an integer, `bool`, float or `str`.
+    fn attribute_type(&self, ty: TypeId) -> bool {
+        match self.s.types.get(ty) {
             Type::Int { .. } | Type::Index { .. } | Type::Float { .. } | Type::Mask { .. } | Type::Error => true,
             Type::Nominal { entity, .. } => {
                 self.s.entities.get(*entity).name.is_some_and(|n| self.s.stores.identifiers().get(n) == "str")
             }
             _ => false,
-        };
+        }
+    }
+
+    /// Whether `value` reads a local or a parameter that only has a value at run time.
+    fn reads_run_time(&self, value: NodeId) -> bool {
+        use crate::types::header::ParamKind;
+        let t = self.tree;
         let mut pending: smallvec::SmallVec<[NodeId; 8]> = smallvec::smallvec![value];
-        let mut run_time = false;
         while let Some(n) = pending.pop() {
-            run_time |= t.kind(n) == K::Name
+            let run_time = t.kind(n) == K::Name
                 && match self.side.res(n) {
                     super::side::Resolution::Local(decl) => t.kind(decl) != K::Const,
                     super::side::Resolution::Param(i) => self.header.params.get(i as usize).is_some_and(|p| p.kind == ParamKind::Run),
                     _ => false,
                 };
+            if run_time {
+                return true;
+            }
             pending.extend(t.nodes(n));
         }
+        false
+    }
+
+    /// `..set` of an `#ir` (its type `ty`): a named tuple or a struct, known while compiling, whose fields are attributes
+    /// a snippet can be given.
+    pub(super) fn ir_spread(&mut self, value: NodeId, ty: TypeId) -> Visit {
+        if self.reads_run_time(value) {
+            return self.report(value, super::Problem::IrSpread("this reads a run-time value".into()));
+        }
+        let ids = self.s.stores.identifiers();
+        let fields: Vec<(&str, TypeId)> = match self.s.types.get(ty) {
+            Type::Tuple { elems, names } if names.len() == elems.len() => {
+                names.iter().zip(elems.iter()).map(|(&n, &t)| (ids.get(n), t)).collect()
+            }
+            Type::Nominal { entity, .. } => match self.s.entities.header(*entity) {
+                Some(Header::Record(h)) => h.fields.iter().map(|f| (ids.get(f.name), f.ty)).collect(),
+                _ => Vec::new(),
+            },
+            Type::Error => return Visit::Done(self.unit()),
+            _ => Vec::new(),
+        };
+        if fields.is_empty() {
+            return self.report(value, super::Problem::IrSpread("this has no named fields".into()));
+        }
+        for (name, field_ty) in fields {
+            if !dark_lang_dil::builder::DEFAULTABLE.contains(&name) {
+                let known = dark_lang_dil::builder::DEFAULTABLE.join(", ");
+                return self.report(value, super::Problem::IrSpread(format!("`{name}` isn't one ({known})")));
+            }
+            if !self.attribute_type(field_ty) {
+                return self.report(value, super::Problem::IrSpread(format!("`{name}` isn't a number, bool or str")));
+            }
+        }
+        Visit::Done(self.unit())
+    }
+
+    /// `#a = value` of an `#ir` (its type `ty`): a constant an attribute can hold. It is folded at each instance (it may
+    /// be a `$` parameter), so what is checked here is that it reads nothing of run time and has such a type.
+    pub(super) fn ir_attribute(&mut self, name: NodeId, value: NodeId, ty: TypeId) -> Visit {
+        let holds = self.attribute_type(ty);
+        let run_time = self.reads_run_time(value);
         if holds && !run_time {
             return Visit::Done(self.unit());
         }
