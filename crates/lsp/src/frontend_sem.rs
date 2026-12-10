@@ -1363,6 +1363,10 @@ impl DkAnalysis {
                                 });
                             }
                         }
+                        // a module alias has the placeholder type `()`: its members are the module's, not `()`'s (which has `eq`)
+                        if matches!(session.types.get(t), Type::Unit) {
+                            continue;
+                        }
                         for (name, eid) in self.extension_members_for(t) {
                             if self.takes_self(eid) {
                                 items.push(self.function_item(name, eid, CompletionItemKind::METHOD));

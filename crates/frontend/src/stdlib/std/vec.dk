@@ -3,15 +3,15 @@
 //! Type shorthand: `[..]T` desugars to `Vec(T)`.
 
 use std.core.base
-use std.core.assert.{ debugAssert, panic }
+use std.core.assert.{ assert, debugAssert, panic }
 use std.core.array.{ FixedArray }
 use std.core.dyn.{ Dyn }
 use std.core.index.{ Index }
 use std.core.iter.{ Shaped }
-use std.core.marker.{ Move }
+use std.core.marker.{ Copy, Move }
 use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
-use std.core.mem.{ UninitSlice, sizeOf, isZst, forget }
+use std.core.mem.{ UninitSlice, copyNonOverlapping, sizeOf, isZst, forget }
 use std.core.slice.{ Slice }
 use std.core.view.{ View }
 use .allocator.{ Align, Allocator }
@@ -125,6 +125,33 @@ extend Vec($T) {
             return UninitSlice(T).empty()
         }
         return unsafe { UninitSlice(T).fromRaw(self.buf.asPtr().add(self.len), self.buf.len() -% self.len) }
+    }
+
+    /// Forces the length of this vector to [`newLen`] without initializing or dropping elements.
+    ///
+    /// Pairs with [`Vec.spareCapacity`] after writing elements directly into spare storage.
+    ///
+    /// > [!SAFETY]
+    /// > [`newLen`] must be `<= self.cap()`, and every element in `0..newLen` must be validly initialized.
+    @inline
+    @unsafe
+    setLen :: fn(inout self, newLen: usize) {
+        assert(isZst(T) || newLen <= self.buf.len(), "Vec.setLen exceeds capacity")
+        self.len = newLen
+    }
+
+    /// Appends all elements from [`src`] in bulk using `std.core.mem.copyNonOverlapping`.
+    @inline
+    extendFromSlice :: fn(inout self, src: []T) where Copy(T) {
+        n := src.len()
+        if n == 0 {
+            return
+        }
+        self.reserve(n)
+        if !isZst(T) {
+            unsafe { copyNonOverlapping(self.buf.asPtr().add(self.len), src.asPtr(), n) }
+        }
+        self.len = self.len +% n
     }
 
     /// Removes all elements while keeping allocated capacity.

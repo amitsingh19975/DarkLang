@@ -551,6 +551,20 @@ impl<'a> Checker<'a> {
                 });
             }
         }
+        // Prefer the more specific signature (section 20): a candidate whose parameters name fewer open type
+        // parameters beats one that is generic over them, so a type's own `eq` beats a blanket `extend $T` one.
+        // Candidates that give different results are left to the expected type (overloading on the result).
+        if fits.len() > 1 && fits.iter().all(|(_, fit, _)| fit.result == fits[0].1.result) {
+            let open_params = |f: EntityId| match self.s.entities.header(f) {
+                Some(Header::Function(h)) => h.params.iter().filter(|p| self.s.types.has_param(p.ty)).count(),
+                _ => usize::MAX,
+            };
+            if let Some(best) = fits.iter().map(|(f, _, _)| open_params(*f)).min()
+                && fits.iter().any(|(f, _, _)| open_params(*f) != best)
+            {
+                fits.retain(|(f, _, _)| open_params(*f) == best);
+            }
+        }
         if fits.len() > 1 {
             self.disambiguate_fits_by_mode(n, &mut fits);
         }

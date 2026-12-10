@@ -17,16 +17,106 @@ PartialEq :: trait($Rhs: type = Self) {
     }
 }
 
+/// Scalar integer equality (`==` dispatches here through [`PartialEq`]).
+extend $T: PartialEq where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool {
+        return #ir(!T = Base(Self), %a = self, %b = other) {
+            %r = arith.cmpi eq, %a, %b : T
+            scf.yield %r : i1
+        }
+    }
+}
+
+/// Integer equality is reflexive, symmetric and transitive.
+extend $T: Eq where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {}
+
+/// Scalar IEEE 754 equality (`oeq`): `NaN` equals nothing, so a float is `PartialEq` but not `Eq`.
+extend $T: PartialEq where Floating(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool {
+        return #ir(!T = Self, %a = self, %b = other) {
+            %r = arith.cmpf oeq, %a, %b : T
+            scf.yield %r : i1
+        }
+    }
+}
+
+/// Structural equality: a struct, a tuple or an enum is equal to another of its type when each part is, so a type whose
+/// parts are comparable needs no `eq` of its own. A type that writes one (`extend T: PartialEq { eq :: ... }`) keeps it:
+/// the more specific member wins.
+extend $T: PartialEq where partsSatisfy(T, PartialEq) {
+    eq :: fn(in self, other: in Self) -> bool = eqParts(self, other)
+}
+
+/// The part-by-part comparison behind the structural [`PartialEq`]: a struct's or tuple's members in order, an enum's
+/// variant (read through its case path) and then its payload.
+@private(file)
+eqParts :: fn(a: in $T, b: in T) -> bool {
+    #match T.Info.detail {
+        .some(d) => {
+            #match d.* {
+                .record(r) => {
+                    // a tuple's elements are read by position, a struct's by name
+                    #for m in r.members {
+                        #if T.Info.kind == .tuple {
+                            if !a.#insert(m.index).eq(b.#insert(m.index)) { return false }
+                        } else {
+                            if !a.#insert(m.ident()).eq(b.#insert(m.ident())) { return false }
+                        }
+                    }
+                    return true
+                }
+                .variants(vi) => {
+                    #for v in vi.variants {
+                        if #insert(v.casePath(T)).extract(a) is .some(pa) {
+                            if #insert(v.casePath(T)).extract(b) is .some(pb) { return pa.eq(pb) }
+                            return false
+                        }
+                    }
+                    return false
+                }
+                _ => { return false }
+            }
+        }
+        .none => { return false }
+    }
+}
+
 /// Marker trait for full equivalence relations (reflexive, symmetric, transitive).
 Eq :: trait: PartialEq {}
 
+/// A type is `Eq` when each of its parts is (a float part is not: NaN is not equal to itself).
+extend $T: Eq where partsSatisfy(T, Eq) {}
+
+/// `bool` equality, written with `&&`, `||` and `!` so it needs no `==` (that operator dispatches to this trait).
+extend bool: PartialEq, Eq {
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool = (self && other) || (!self && !other)
+}
+
+/// `()` has one value: any two are equal.
+extend (): PartialEq, Eq {
+    @inline(.always)
+    eq :: fn(in self, other: in Self) -> bool = true
+}
+
+/// Whether `T` compares with a primitive `==`: a scalar integer or float (`int.dk`, `float.dk`). The library's
+/// foundation files use those before this file can be imported, so they stay; this file conforms the types to
+/// [`PartialEq`] above, for generic code that asks for the trait, and the operator below leaves them alone. No `eq`
+/// here uses `==`: the operator dispatches to `eq`, so that would be a cycle.
+@private(file)
+primitiveEq :: fn($T: type) -> bool {
+    return (Integer(T) || Floating(T)) && T.Info.lanes == 1 && !T.Info.flags.scalable
+}
+
 /// Equality operator (`a == b`) dispatching to [`PartialEq.eq`].
 @inline(.always)
-== :: fn.op(a: in $T where PartialEq(T), b: in T) -> bool = a.eq(b)
+== :: fn.op(a: in $T where PartialEq(T) && !primitiveEq(T), b: in T) -> bool = a.eq(b)
 
 /// Inequality operator (`a != b`) dispatching to [`PartialEq.neq`].
 @inline(.always)
-!= :: fn.op(a: in $T where PartialEq(T), b: in T) -> bool = !a.eq(b)
+!= :: fn.op(a: in $T where PartialEq(T) && !primitiveEq(T), b: in T) -> bool = !a.eq(b)
 
 /// Result of comparing two values.
 Ordering :: enum: i8 {

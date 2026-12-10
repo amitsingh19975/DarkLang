@@ -926,6 +926,11 @@ impl<'a> Sizer<'a> {
         Some(self.of(ir, Some(StructLayout::REORDER)).ok()?.offsets)
     }
 
+    /// Byte offsets of the fields of the IR struct or tuple type `ir`, in field order (`None` if it has no layout).
+    pub fn ir_offsets(&self, ir: IrType) -> Option<Vec<u64>> {
+        Some(self.of(ir, Some(StructLayout::REORDER)).ok()?.offsets)
+    }
+
     /// Computes the full physical [`EnumLayout`] for an enum `TypeId` (`Type::Nominal`).
     pub fn enum_layout_of(&self, ty: TypeId) -> Result<EnumLayout, SizeStop> {
         let Type::Nominal { entity, args } = self.s.types.get(ty) else {

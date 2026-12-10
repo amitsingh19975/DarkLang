@@ -2013,9 +2013,9 @@ findBytes :: fn(haystack: Slice(u8), needle: Slice(u8)) -> Option(usize) {
     i := 0usize
     while i +% w2 <= limit {
         d0 := (unsafe { ByteVec.loadPtr(p.add(i)) } ^ firstVec)
-            | (unsafe { ByteVec.loadPtr(p.add(i +% lastOff)) } ^ lastVec)
+        | (unsafe { ByteVec.loadPtr(p.add(i +% lastOff)) } ^ lastVec)
         d1 := (unsafe { ByteVec.loadPtr(p.add(i +% w)) } ^ firstVec)
-            | (unsafe { ByteVec.loadPtr(p.add(i +% w +% lastOff)) } ^ lastVec)
+        | (unsafe { ByteVec.loadPtr(p.add(i +% w +% lastOff)) } ^ lastVec)
         if d0.min(d1).reduceMin() == 0u8 {
             if d0.reduceMin() == 0u8 {
                 cand := d0 .== zero
@@ -2042,7 +2042,7 @@ findBytes :: fn(haystack: Slice(u8), needle: Slice(u8)) -> Option(usize) {
     }
     while i +% w <= limit {
         d := (unsafe { ByteVec.loadPtr(p.add(i)) } ^ firstVec)
-            | (unsafe { ByteVec.loadPtr(p.add(i +% lastOff)) } ^ lastVec)
+        | (unsafe { ByteVec.loadPtr(p.add(i +% lastOff)) } ^ lastVec)
         if d.reduceMin() == 0u8 {
             cand := d .== zero
             while cand.firstSet() is .some(off) {
@@ -2059,7 +2059,7 @@ findBytes :: fn(haystack: Slice(u8), needle: Slice(u8)) -> Option(usize) {
         if findByte(unsafe { haystack.sliceUnchecked(i, limit) }, first) is .some(rel) {
             pos := i +% rel
             if unsafe { p.add(pos +% lastOff).read() } == last
-                && (m == 2 || eqBytes(unsafe { haystack.sliceUnchecked(pos +% 1, pos +% lastOff) }, midNeedle))
+            && (m == 2 || eqBytes(unsafe { haystack.sliceUnchecked(pos +% 1, pos +% lastOff) }, midNeedle))
             {
                 return .some(pos)
             }
@@ -2108,9 +2108,9 @@ rfindBytes :: fn(haystack: Slice(u8), needle: Slice(u8)) -> Option(usize) {
     while pos >= w2 {
         base := pos -% w2
         d1 := (unsafe { ByteVec.loadPtr(p.add(base +% w)) } ^ firstVec)
-            | (unsafe { ByteVec.loadPtr(p.add(base +% w +% lastOff)) } ^ lastVec)
+        | (unsafe { ByteVec.loadPtr(p.add(base +% w +% lastOff)) } ^ lastVec)
         d0 := (unsafe { ByteVec.loadPtr(p.add(base)) } ^ firstVec)
-            | (unsafe { ByteVec.loadPtr(p.add(base +% lastOff)) } ^ lastVec)
+        | (unsafe { ByteVec.loadPtr(p.add(base +% lastOff)) } ^ lastVec)
         if d1.min(d0).reduceMin() == 0u8 {
             if d1.reduceMin() == 0u8 {
                 cand := d1 .== zero
@@ -2138,7 +2138,7 @@ rfindBytes :: fn(haystack: Slice(u8), needle: Slice(u8)) -> Option(usize) {
     while pos >= w {
         base := pos -% w
         d := (unsafe { ByteVec.loadPtr(p.add(base)) } ^ firstVec)
-            | (unsafe { ByteVec.loadPtr(p.add(base +% lastOff)) } ^ lastVec)
+        | (unsafe { ByteVec.loadPtr(p.add(base +% lastOff)) } ^ lastVec)
         if d.reduceMin() == 0u8 {
             cand := d .== zero
             while cand.lastSet() is .some(off) {
@@ -2154,7 +2154,7 @@ rfindBytes :: fn(haystack: Slice(u8), needle: Slice(u8)) -> Option(usize) {
     while pos > 0 {
         if rfindByte(unsafe { haystack.sliceUnchecked(0, pos) }, first) is .some(start) {
             if unsafe { p.add(start +% lastOff).read() } == last
-                && (m == 2 || eqBytes(unsafe { haystack.sliceUnchecked(start +% 1, start +% lastOff) }, midNeedle))
+            && (m == 2 || eqBytes(unsafe { haystack.sliceUnchecked(start +% 1, start +% lastOff) }, midNeedle))
             {
                 return .some(start)
             }

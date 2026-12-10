@@ -567,7 +567,7 @@ impl IrDialect for LlvmDialect {
             DumpItem::Operation(op) => match module.get_string(op.name) {
                 "llvm.inline_asm" => inline_asm(w, ctx, module, op),
                 "llvm.extractvalue" => extractvalue(w, ctx, module, op),
-                name @ ("llvm.insertvalue" | "llvm.mlir.undef") => memory(w, ctx, module, op, name),
+                name @ "llvm.insertvalue" => memory(w, ctx, module, op, name),
                 name if self::syntax::handles(name) => self::syntax::dump(w, ctx, module, op),
                 name if self::memory::handles(name) => self::memory::dump(w, ctx, module, op),
                 _ => None,

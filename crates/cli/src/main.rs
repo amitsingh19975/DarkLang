@@ -918,6 +918,17 @@ fn run_frontend(args: &Args) {
         eprintln!("error: the build is stuck: {report:?}");
         std::process::exit(1);
     }
+    // the program's top-level `#run`s execute while it compiles, one at a time so their effects keep source order
+    for run in fe.top_level_runs(program) {
+        if consumer.seen_error() {
+            break;
+        }
+        let key = fe.key(UnitId::Entity(run), EntityStage::Runnable);
+        if let Outcome::Stuck(report) = fe.run(&[key]) {
+            eprintln!("error: the build is stuck: {report:?}");
+            std::process::exit(1);
+        }
+    }
     if let Err(e) = fe.write_expansion_file() {
         eprintln!("warning: failed to write expansion file: {e}");
     }

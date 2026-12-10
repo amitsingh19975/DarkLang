@@ -1851,8 +1851,50 @@ impl<'a> Checker<'a> {
     }
 
     /// `#run e`: `e`'s type, once it ran (its entity's `Runnable`); its value is what lowering writes here.
+    /// Whether the `#run` expression `inner` reads a `$` parameter of the function whose body is being checked: such a
+    /// `#run` is computed once per instance of the function (with that instance's binders), not once.
+    fn run_reads_comptime_params(&self, inner: NodeId) -> bool {
+        use crate::types::header::ParamKind;
+        let names: SmallVec<[IdentifierId; 4]> = self
+            .header
+            .params
+            .iter()
+            .filter(|p| matches!(p.kind, ParamKind::Const | ParamKind::Bake))
+            .map(|p| p.name)
+            .collect();
+        if names.is_empty() {
+            return false;
+        }
+        let t = self.tree;
+        let mut first = inner;
+        while let Some(c) = t.nodes(first).next() {
+            first = c;
+        }
+        (first.index()..=inner.index()).any(|i| {
+            let n = NodeId::new(i as i32);
+            t.kind(n) == K::Name && t.token(n).is_some_and(|at| names.contains(&self.tokens.get_identifier(at)))
+        })
+    }
+
     fn run(&mut self, n: NodeId) -> Visit {
         let inner = self.tree.child(n, 0);
+        // a `#run` that reads the function's `$` parameters: nothing to compute in the generic body, and one run per
+        // instance in an instance's
+        if self.params != NodeId::INVALID && self.run_reads_comptime_params(inner) {
+            let Some(of) = self.instance.clone() else {
+                return Visit::Done(self.s.types.deferred());
+            };
+            let e = self.s.entities.get_or_create_run_instance(self.stages, &of, inner);
+            match self.stages.check_stage(UnitId::Entity(e), EntityStage::Runnable) {
+                Ok(()) => {}
+                Err(None) => return Visit::Error,
+                Err(Some(key)) => return Visit::Wait(key),
+            }
+            return match self.s.instance_sides.get(&e).and_then(|side| side.ty(inner)) {
+                Some(t) => Visit::Done(t),
+                None => Visit::Error,
+            };
+        }
         let Some(e) = self.s.entities.computed(self.walk.file, inner) else {
             return self.unchecked(n, "`#run` in a quote");
         };
@@ -2276,12 +2318,17 @@ impl<'a> Checker<'a> {
     }
 
     /// The value of `n`, the root of a computed argument (section 3), given its type: a literal its default.
-    pub fn settle_root(&mut self, n: NodeId) {
-        if let Ok(v) = self.value(n)
-            && let Ok(t) = self.settle(n, v)
-        {
-            self.side.set(n, NodeState::Done, Some(t));
+    /// Settles a computed expression's value (a literal takes its default type). `Some(key)`: it needs a header that isn't
+    /// made yet (an operator's, say), so the check waits and settles again; dropping that would leave the expression
+    /// unchecked with nothing reported.
+    pub fn settle_root(&mut self, n: NodeId) -> Option<crate::units::Key> {
+        let settled = self.value(n).and_then(|v| self.settle(n, v));
+        match settled {
+            Ok(t) => self.side.set(n, NodeState::Done, Some(t)),
+            Err(Visit::Wait(key)) => return Some(key),
+            Err(_) => {}
         }
+        None
     }
 
     pub(super) fn unchecked_val<T>(&mut self, n: NodeId, what: &str) -> Result<T, Visit> {

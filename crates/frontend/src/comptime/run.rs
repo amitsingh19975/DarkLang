@@ -49,7 +49,12 @@ pub struct Ran {
 /// its value as its type says.
 pub fn run(s: &Session, stages: &Stages, e: EntityId, built: &Built, name: &str) -> Result<Ran, String> {
     let entity = s.entities.get(e);
-    let side = s.sides.get(&entity.file).ok_or("no side table")?;
+    // the instance of a `#run` that reads its function's `$` parameters is checked apart, with the instance's binders
+    let side = if s.entities.is_computed(e) && entity.kind == crate::units::entity::EntityKind::Instance {
+        s.instance_sides.get(&e).ok_or("no side table")?
+    } else {
+        s.sides.get(&entity.file).ok_or("no side table")?
+    };
     let ty = side.ty(entity.node).ok_or("no type")?;
     let vm = s.vm.vm();
     vm.set_leak_report(false);

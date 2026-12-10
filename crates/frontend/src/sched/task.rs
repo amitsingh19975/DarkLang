@@ -792,10 +792,21 @@ impl CheckTask {
         let tree = s.sources.tree(entity.file);
         // a computed argument is its own body: the expression (no parameters)
         let comptime = entity.kind == EntityKind::Comptime;
+        // the instance of a `#run` that reads its function's `$` parameters: the expression, checked with the function
+        // instance's binders (it is the instance's, and its function's parameters are what it may read)
+        let run_of = s.entities.instance_of(e).filter(|of| of.run.is_some());
         // an extension (and any declaration that isn't a function) has no slot 3 to read
-        let func = if comptime || !matches!(entity.kind, EntityKind::Function(_) | EntityKind::Instance) { entity.node } else { tree.child(entity.node, 3) };
+        let func = if let Some(of) = &run_of {
+            tree.child(s.entities.get(of.f).node, 3)
+        } else if comptime || !matches!(entity.kind, EntityKind::Function(_) | EntityKind::Instance) {
+            entity.node
+        } else {
+            tree.child(entity.node, 3)
+        };
         let body = if comptime {
             Some(entity.node)
+        } else if let Some(of) = &run_of {
+            of.run
         } else {
             matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Op | Flavour::Suffix | Flavour::Prefix) | EntityKind::Instance)
                 .then(|| tree.child(func, 4))
@@ -928,10 +939,10 @@ impl CheckTask {
                 ct_locals: &[],
                 callsite_scope: None,
             };
-            let keys = Walk::resume(&mut c);
+            let mut keys = Walk::resume(&mut c);
             // a computed argument's value, settled: a literal takes its default type
-            if comptime && keys.is_empty() && c.walk.is_done() {
-                c.settle_root(body);
+            if (comptime || run_of.is_some()) && keys.is_empty() && c.walk.is_done() {
+                keys.extend(c.settle_root(body));
             }
             keys
         };
@@ -1041,8 +1052,10 @@ impl RunTask {
     fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
         let e = self.entity;
         let entity = *s.entities.get(e);
+        // the instance of a `#run` that reads its function's `$` parameters is computed like any `#run`, with its binders
+        let run_instance = s.entities.instance_of(e).is_some_and(|of| of.run.is_some());
         // On-demand lowering and VM loading for plain functions and concrete generic instances called at comptime.
-        if matches!(entity.kind, EntityKind::Function(_) | EntityKind::Instance) {
+        if !run_instance && matches!(entity.kind, EntityKind::Function(_) | EntityKind::Instance) {
             let desugared = cx.stages().key(UnitId::Entity(e), EntityStage::Desugared);
             match cx.need(desugared) {
                 Need::Ready => {}
@@ -1073,14 +1086,23 @@ impl RunTask {
             Need::Failed => return Step::Fail,
         }
         // its expression didn't check: that is reported, and there is nothing to run
-        if s.sides.get(&entity.file).is_none_or(|side| side.state(entity.node) != crate::check::side::NodeState::Done) {
+        let checked = if run_instance {
+            s.instance_sides.get(&e).is_some_and(|side| side.state(entity.node) == crate::check::side::NodeState::Done)
+        } else {
+            s.sides.get(&entity.file).is_some_and(|side| side.state(entity.node) == crate::check::side::NodeState::Done)
+        };
+        if !checked {
             return Step::Fail;
         }
         // a pure call already run, with these arguments: its value (section 3's cache)
-        let key = match self.call_key(s, cx) {
-            Ok(k) => k,
-            Err(Stop::Wait(k)) => return Step::wait(k),
-            Err(_) => None,
+        let key = if run_instance {
+            None
+        } else {
+            match self.call_key(s, cx) {
+                Ok(k) => k,
+                Err(Stop::Wait(k)) => return Step::wait(k),
+                Err(_) => None,
+            }
         };
         if let Some(v) = key.as_ref().and_then(|k| s.comptime_cache.get(k)) {
             s.comptime.insert(e, v.clone());
@@ -1108,7 +1130,11 @@ impl RunTask {
                 cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Runnable));
                 Step::Done
             }
-            Err(why) => self.fail(s, &why),
+            // a lookup made while it ran needs something not ready yet: run again once it is
+            Err(why) => match crate::comptime::host::take_wait_key() {
+                Some(key) => Step::wait(key),
+                None => self.fail(s, &why),
+            },
         }
     }
 

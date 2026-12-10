@@ -732,7 +732,13 @@ impl<'a> FnCx<'a> {
                 let v = self.params.get(*i as usize).copied().flatten();
                 match v {
                     Some(ptr) if self.param_by_ptr(*i) => {
-                        let Some(elem_ty) = self.param_type(lw, *i as usize)? else {
+                        let elem = if self.is_closure {
+                            let cty = self.concrete(ty);
+                            self.ir(lw, at, cty)?
+                        } else {
+                            self.param_type(lw, *i as usize)?
+                        };
+                        let Some(elem_ty) = elem else {
                             return Ok(None);
                         };
                         Ok(b.op("llvm.load").operand(ptr).result(elem_ty).build().iter().next().copied())
@@ -4022,10 +4028,13 @@ impl<'a> FnCx<'a> {
         let ptr_ty = b.ptr();
         let mut fn_inputs: SmallVec<[Ty; 8]> = SmallVec::with_capacity(1 + cl.params.len());
         fn_inputs.push(ptr_ty);
-        for &pty in cl.params.iter() {
+        for (pi, &pty) in cl.params.iter().enumerate() {
             let cty = self.concrete(pty);
+            let mode = cl.param_modes.get(pi).copied().unwrap_or(crate::types::header::Mode::Default);
+            let by_ptr = matches!(mode, crate::types::header::Mode::Inout | crate::types::header::Mode::Out)
+                || self.type_pass_by_ptr(cty);
             if let Some(ir) = self.ir(lw, at, cty)? {
-                fn_inputs.push(if self.type_pass_by_ptr(cty) { ptr_ty } else { ir });
+                fn_inputs.push(if by_ptr { ptr_ty } else { ir });
             }
         }
         let res_ty = self.concrete(cl.result);

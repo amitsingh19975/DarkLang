@@ -131,14 +131,13 @@ runCore :: fn() -> Result(u64, cio.IoError) {
         .some(_) => assert(false),
     }
 
-    // 3. readExact + unexpectedEof + skip
+    // 3. readExactUninit + unexpectedEof + skip (zero pre-zeroing!)
     r2 := cio.Reader.fromStr("abcdef")
     assert(r2.skip(2usize)? == 2usize)
-    exact := [0u8, 0u8, 0u8]
-    exactSl: Slice(u8) = exact
-    r2.readExact(inout exactSl)?
-    assert(exactSl[0] == 99u8 && exactSl[2] == 101u8)
-    match r2.readExact(inout exactSl) {
+    exactBuf := UninitBuffer(u8, 3).new()
+    exactSl := r2.readExactUninit(exactBuf.asUninit())?
+    assert(exactSl.len() == 3 && exactSl[0] == 99u8 && exactSl[2] == 101u8)
+    match r2.readExactUninit(exactBuf.asUninit()) {
         .ok(_) => assert(false),
         .err(e) => assert(e.isEof()),
     }

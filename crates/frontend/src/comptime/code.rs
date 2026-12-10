@@ -1062,6 +1062,61 @@ impl<'a> Folder<'a> {
     ) -> Result<Option<CtValue>, Stop> {
         let m = self.text(method_name);
         match (base, m, args) {
+            // reflection: the type a descriptor's `Ptr(TypeInfo)` points to (`Variant.payloadType(i)`, `Member.ty()`)
+            (CtValue::Record(fields), "payloadType", [CtValue::Int(i)]) => {
+                let payload = fields.iter().find(|(k, _)| self.text(*k) == "payload").map(|(_, v)| v);
+                let Some(CtValue::Array(items)) = payload else { return Ok(None) };
+                match usize::try_from(*i).ok().and_then(|i| items.get(i)) {
+                    Some(CtValue::Ptr(crate::comptime::value::CtPtr::Value(inner))) => match &**inner {
+                        CtValue::Type(ty) => Ok(Some(CtValue::Type(*ty))),
+                        _ => Ok(None),
+                    },
+                    _ => self.bad(env, n, "a payload index of this variant"),
+                }
+            }
+            // reflection: the case path of a variant of the enum `T` (`Variant.casePath(T)`), as `\T.variant` is
+            (CtValue::Record(fields), "casePath", [CtValue::Type(root)]) => {
+                let get = |name: &str| fields.iter().find(|(k, _)| self.text(*k) == name).map(|(_, v)| v);
+                let (Some(CtValue::Bytes(name)), Some(CtValue::Int(index)), Some(CtValue::Array(payload))) =
+                    (get("name"), get("index"), get("payload"))
+                else {
+                    return Ok(None);
+                };
+                let Ok(name) = std::str::from_utf8(name) else { return Ok(None) };
+                let variant = self.s.stores.identifiers().intern(name);
+                let mut tys: SmallVec<[TypeId; 4]> = SmallVec::new();
+                for p in payload.iter() {
+                    match p {
+                        CtValue::Ptr(crate::comptime::value::CtPtr::Value(inner)) => match &**inner {
+                            CtValue::Type(ty) => tys.push(*ty),
+                            _ => return Ok(None),
+                        },
+                        _ => return Ok(None),
+                    }
+                }
+                // a case path's payload: `()` for none, the value's type for one, a tuple of them for several
+                let payload = match tys.as_slice() {
+                    [] => self.s.types.intern(Type::Unit),
+                    [one] => *one,
+                    many => self.s.types.intern(Type::Tuple { elems: many.iter().copied().collect(), names: Box::new([]) }),
+                };
+                Ok(Some(CtValue::KeyPath(Box::new(crate::comptime::value::CtKeyPath::Case {
+                    root: *root,
+                    payload,
+                    variant,
+                    index: *index as u32,
+                }))))
+            }
+            (CtValue::Record(fields), "ty", []) => {
+                let ty = fields.iter().find(|(k, _)| self.text(*k) == "type").map(|(_, v)| v);
+                match ty {
+                    Some(CtValue::Ptr(crate::comptime::value::CtPtr::Value(inner))) => match &**inner {
+                        CtValue::Type(ty) => Ok(Some(CtValue::Type(*ty))),
+                        _ => Ok(None),
+                    },
+                    _ => Ok(None),
+                }
+            }
             (CtValue::Bytes(b), "len", []) => Ok(Some(CtValue::Int(b.len() as i128))),
             (CtValue::Array(items), "len", []) => Ok(Some(CtValue::Int(items.len() as i128))),
             (CtValue::Code(code), _, _) => self.eval_code_method(env, n, code, method_name, args),

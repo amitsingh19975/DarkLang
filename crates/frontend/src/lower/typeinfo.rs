@@ -57,6 +57,138 @@ fn param_mode_variant(pm_ent: EntityId, mode: Mode) -> CtValue {
     CtValue::Variant { ty: pm_ent, index: idx }
 }
 
+/// Where an enum keeps its tag, its payload values and its niche, in bytes from the start of the enum value: the layout
+/// lowering uses, told to `core.reflection` so library code can read a variant and its payload through a pointer.
+struct EnumDesc {
+    tag_offset: u64,
+    /// Bytes of the stored tag (`0`: none stored: an enum with one variant, or one that lives in a niche).
+    tag_size: u8,
+    /// Per variant, the byte offset of each payload value.
+    payload: Vec<Vec<u64>>,
+    niche: Option<NicheDesc>,
+    /// Per variant, the bit pattern that stands for it in the niche (a unit variant of a niche enum).
+    niche_values: Vec<Option<u128>>,
+}
+
+struct NicheDesc {
+    offset: u64,
+    /// Bytes of the leaf that holds the pattern.
+    size: u8,
+    start: u128,
+    count: u128,
+    is_pointer: bool,
+    data_variant: u32,
+}
+
+fn enum_desc(s: &Session, sizer: &Sizer, el: &EnumLayout, tys: &[Vec<TypeId>]) -> EnumDesc {
+    let mut d = EnumDesc {
+        tag_offset: 0,
+        tag_size: 0,
+        payload: tys.iter().map(|p| vec![0; p.len()]).collect(),
+        niche: None,
+        niche_values: vec![None; tys.len()],
+    };
+    // a variant's payload is its one value, or a tuple of them (the layout `payload_ir` lowers)
+    let tuple_offsets = |p: &[TypeId]| -> Option<Vec<u64>> {
+        if p.len() < 2 {
+            return Some(vec![0; p.len()]);
+        }
+        let tup = s.types.intern(Type::Tuple { elems: p.iter().copied().collect(), names: Box::new([]) });
+        sizer.tuple_offsets(tup)
+    };
+    let bytes = |bits: u32| bits.div_ceil(8) as u8;
+    match el {
+        EnumLayout::Empty { .. } => {}
+        EnumLayout::SingleVariant { variant, .. } => {
+            if let Some(o) = tuple_offsets(&tys[*variant as usize]) {
+                d.payload[*variant as usize] = o;
+            }
+        }
+        EnumLayout::UnitTag { tag_bits, .. } => d.tag_size = bytes(*tag_bits),
+        EnumLayout::Niche { payload_ir, data_variant, niche, unit_niches, .. } => {
+            let dv = *data_variant as usize;
+            if let Some(o) = tuple_offsets(&tys[dv]) {
+                d.payload[dv] = o;
+            }
+            for &(vi, pattern) in unit_niches {
+                d.niche_values[vi as usize] = Some(pattern);
+            }
+            // the leaf: walk the path from the payload's IR value through its structs
+            let ctx = s.vm.context();
+            let (mut offset, mut cur) = (0u64, *payload_ir);
+            for step in &niche.path {
+                match step {
+                    crate::types::layout::NicheStep::Field { index, .. } => {
+                        let Some(offs) = sizer.ir_offsets(cur) else { return d };
+                        let Some(&o) = offs.get(*index) else { return d };
+                        offset += o;
+                        let Some(dark_lang_dil::parser::ir::types::Type::Struct { fields, .. }) = ctx.get_type(cur) else {
+                            return d;
+                        };
+                        let Some(f) = fields.get(*index) else { return d };
+                        cur = f.ty;
+                    }
+                    crate::types::layout::NicheStep::ArrayElem0 => {
+                        let Some(dark_lang_dil::parser::ir::types::Type::Array { elem, .. }) = ctx.get_type(cur) else {
+                            return d;
+                        };
+                        cur = *elem;
+                    }
+                    crate::types::layout::NicheStep::FlatTag { tag_ir } => cur = *tag_ir,
+                }
+            }
+            // a `memref` leaf is read through its aligned pointer, the second word of its descriptor
+            if niche.is_memref {
+                offset += 8;
+            }
+            d.niche = Some(NicheDesc {
+                offset,
+                size: if niche.is_ptr || niche.is_memref { 8 } else { bytes(niche.storage_bits) },
+                start: niche.start,
+                count: niche.count,
+                is_pointer: niche.is_ptr || niche.is_memref,
+                data_variant: *data_variant,
+            });
+        }
+        EnumLayout::SingleDataTagged { ir, tag_bits, data_variant, .. } => {
+            d.tag_size = bytes(*tag_bits);
+            if let Some(offs) = sizer.ir_offsets(*ir) {
+                d.tag_offset = offs.first().copied().unwrap_or(0);
+                let dv = *data_variant as usize;
+                for (f, slot) in d.payload[dv].iter_mut().enumerate() {
+                    *slot = offs.get(1 + f).copied().unwrap_or(0);
+                }
+            }
+        }
+        EnumLayout::Tagged { ir, tag_bits, .. } => {
+            d.tag_size = bytes(*tag_bits);
+            if let Some(outer) = sizer.ir_offsets(*ir) {
+                d.tag_offset = outer.first().copied().unwrap_or(0);
+                let base = outer.get(1).copied().unwrap_or(0);
+                for (vi, p) in tys.iter().enumerate() {
+                    let inner = tuple_offsets(p).unwrap_or_else(|| vec![0; p.len()]);
+                    for (f, slot) in d.payload[vi].iter_mut().enumerate() {
+                        *slot = base + inner.get(f).copied().unwrap_or(0);
+                    }
+                }
+            }
+        }
+        EnumLayout::TaggedFlat { tag_bits, variants, .. } => {
+            d.tag_size = bytes(*tag_bits);
+            for (vi, fv) in variants.iter().enumerate() {
+                let Some(fv) = fv else { continue };
+                let Some(offs) = sizer.ir_offsets(fv.struct_ir) else { continue };
+                for (pos, &logical) in fv.field_order.iter().enumerate() {
+                    if let Some(slot) = d.payload[vi].get_mut(logical) {
+                        *slot = offs.get(1 + pos).copied().unwrap_or(0);
+                    }
+                }
+            }
+        }
+    }
+    d
+}
+
 /// Builds a `CtValue` representing `core.reflection.TypeDetail` for `target_ty` (or `None` for
 /// primitives that carry no cold structural metadata).
 ///
@@ -77,6 +209,20 @@ where
     let Some(pm_ent) = reflection_entity(s, "ParamMode") else {
         return Ok(None);
     };
+    let Some(layout_ent) = reflection_entity(s, "EnumLayoutKind") else {
+        return Ok(None);
+    };
+    // The reflection enums' headers must be resolved before their variants can be indexed (a program that never
+    // names them would otherwise see `detail == .none` at compile time).
+    for ent in [detail_ent, pm_ent, layout_ent] {
+        if s.entities.header(ent).is_none() {
+            let key = stages.key(UnitId::Entity(ent), EntityStage::Header);
+            if stages.failed(key) {
+                return Ok(None);
+            }
+            return Err(SizeStop::Wait(key));
+        }
+    }
     let ids = s.stores.identifiers();
     let intern = |name: &str| ids.intern(name);
     let wk = &s.well_known;
@@ -130,6 +276,7 @@ where
             let k_mode = intern("mode");
             let k_is_private = intern("isPrivate");
             let k_is_pinned = intern("isPinned");
+            let k_index = intern("index");
             let mut members = Vec::with_capacity(elems.len());
             for (i, &et) in elems.iter().enumerate() {
                 let off = offsets.as_ref().and_then(|o| o.get(i).copied()).unwrap_or(0);
@@ -146,6 +293,7 @@ where
                     (k_mode, param_mode_variant(pm_ent, Mode::Move)),
                     (k_is_private, CtValue::Bool(false)),
                     (k_is_pinned, CtValue::Bool(pinned)),
+                    (k_index, CtValue::Int(i as i128)),
                 ])));
             }
             let rec = CtValue::Record(Box::new([
@@ -249,11 +397,13 @@ where
                     let k_mode = intern("mode");
                     let k_is_private = intern("isPrivate");
                     let k_is_pinned = intern("isPinned");
+                    let k_index = intern("index");
                     let mut members = Vec::with_capacity(resolved.len());
                     for (idx, f) in resolved.iter().enumerate() {
                         if f.compile_time {
                             continue;
                         }
+                        let member_index = members.len() as i128;
                         let fty = crate::types::subst::subst(s, f.ty, entity, &args);
                         let off = offsets.as_ref().and_then(|o| o.get(idx).copied()).unwrap_or(0);
                         let fptr = make_ti_ptr(fty)?;
@@ -267,6 +417,7 @@ where
                             (k_mode, param_mode_variant(pm_ent, f.mode)),
                             (k_is_private, CtValue::Bool(is_priv)),
                             (k_is_pinned, CtValue::Bool(is_pin)),
+                            (k_index, CtValue::Int(member_index)),
                         ])));
                     }
                     let rec = CtValue::Record(Box::new([
@@ -289,11 +440,32 @@ where
                         | EnumLayout::TaggedFlat { tag_bits, .. } => (*tag_bits as u8, false),
                         EnumLayout::Niche { .. } => (0u8, true),
                     };
+                    // the order of `core.reflection.EnumLayoutKind`
+                    let layout_index = match &el {
+                        EnumLayout::Empty { .. } => 0,
+                        EnumLayout::SingleVariant { .. } => 1,
+                        EnumLayout::UnitTag { .. } => 2,
+                        EnumLayout::Niche { .. } => 3,
+                        EnumLayout::SingleDataTagged { .. } => 4,
+                        EnumLayout::Tagged { .. } => 5,
+                        EnumLayout::TaggedFlat { .. } => 6,
+                    };
                     let has_payload = h.variants.iter().any(|v| !v.payload.is_empty());
                     let is_open = h.repr.contains(&s.common.open);
                     let k_name = intern("name");
                     let k_value = intern("value");
                     let k_payload = intern("payload");
+                    let k_index = intern("index");
+                    let k_is_unit = intern("isUnit");
+                    let k_offsets = intern("payloadOffsets");
+                    let k_niche_value = intern("nicheValue");
+                    let k_has_niche_value = intern("hasNicheValue");
+                    let payload_tys: Vec<Vec<TypeId>> = h
+                        .variants
+                        .iter()
+                        .map(|v| v.payload.iter().map(|&pt| crate::types::subst::subst(s, pt, entity, &args)).collect())
+                        .collect();
+                    let desc = enum_desc(s, &sizer, &el, &payload_tys);
                     let mut vars = Vec::with_capacity(h.variants.len());
                     for (i, v) in h.variants.iter().enumerate() {
                         let disc = v.value.unwrap_or(i as i128) as i64;
@@ -307,6 +479,14 @@ where
                             (k_name, CtValue::Bytes(Arc::from(vname.as_bytes()))),
                             (k_value, CtValue::Int(i128::from(disc))),
                             (k_payload, CtValue::Array(p_ptrs.into_boxed_slice())),
+                            (k_index, CtValue::Int(i as i128)),
+                            (k_is_unit, CtValue::Bool(v.payload.is_empty())),
+                            (
+                                k_offsets,
+                                CtValue::Array(desc.payload[i].iter().map(|&o| CtValue::Int(i128::from(o))).collect()),
+                            ),
+                            (k_niche_value, CtValue::Int(desc.niche_values[i].unwrap_or(0) as i128)),
+                            (k_has_niche_value, CtValue::Bool(desc.niche_values[i].is_some())),
                         ])));
                     }
                     let rec = CtValue::Record(Box::new([
@@ -315,6 +495,20 @@ where
                         (intern("hasPayload"), CtValue::Bool(has_payload)),
                         (intern("isOpen"), CtValue::Bool(is_open)),
                         (intern("hasNiche"), CtValue::Bool(has_niche)),
+                        (intern("layout"), CtValue::Variant { ty: layout_ent, index: layout_index }),
+                        (intern("tagOffset"), CtValue::Int(i128::from(desc.tag_offset))),
+                        (intern("tagSize"), CtValue::Int(i128::from(desc.tag_size))),
+                        (intern("niche"), {
+                            let n = desc.niche.as_ref();
+                            CtValue::Record(Box::new([
+                                (intern("offset"), CtValue::Int(n.map_or(0, |n| i128::from(n.offset)))),
+                                (intern("size"), CtValue::Int(n.map_or(0, |n| i128::from(n.size)))),
+                                (intern("start"), CtValue::Int(n.map_or(0, |n| n.start as i128))),
+                                (intern("count"), CtValue::Int(n.map_or(0, |n| n.count as i128))),
+                                (intern("isPointer"), CtValue::Bool(n.is_some_and(|n| n.is_pointer))),
+                                (intern("dataVariant"), CtValue::Int(n.map_or(0, |n| i128::from(n.data_variant)))),
+                            ]))
+                        }),
                     ]));
                     Ok(variant_of("variants", rec))
                 }

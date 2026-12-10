@@ -692,7 +692,7 @@ if <c> { <then> } [else if <c> { <body> }...] [else { <body> }]
   whose first token is there (one index by the token's interned id, no hash); the one whose leading tokens all match and whose first
   capture can start wins (more leading tokens, then a token, a block, any other capture), with no backtracking. A token is matched by kind
   and interned id. A form's own bracket token (`"{"`) bounds what follows until its closer, and an expression capture outside such
-  brackets is a head that a `{` ends. A `.many`/`.some` separator may be left out after an element ending in `}` (section 37). Errors come
+  brackets is a head that a `{` ends. A `.many`/`.some` separator may be left out after an element ending in `}`, or before an element on a new line inside `{ }` (section 37). Errors come
   from the matcher: the item it was on is the one marked in the usage line. The table is read-only and shared, so files parse in parallel.
 - **Forms are compiled.** When a form is added, its items become a flat program of small ops (a token, a leaf, a test of
   an optional part, a loop head, a choice of a `.oneOf`), with its sub-forms inlined and how each part starts flattened
@@ -2783,7 +2783,7 @@ Line ends and jumps: a required `;`; semicolon insertion in the lexer (Go's: it 
     specializations (structure first, then a holding `where` over none, two holding is an error), and the failure listing.
 30. Vectors (section 36): whether `Lanes` is a named type or a plain `UInt`; the tile type for two-dimensional scalable vectors (SME);
     the strict sizeless rule for scalable vectors; whether the compiler infers streaming mode or an attribute sets it.
-31. `match` (section 37): the type pattern for union and `Any` values (`T as name`, or an `is`-style form); `using #match` for declarations; a `#match` with a run-time guard.
+31. `match` (section 37): the type pattern is `T as name` (decided); open are `using #match` for declarations, a `#match` with a run-time guard, the deferred items of section 37 (refutable declarations, bit patterns, enum remainder types) and which of its decisions the first build keeps.
 32. Names (sections 2 and 19): whether the camelCase rule for fields, methods, functions, variants and attributes (and PascalCase for types) is a lint or an error
     (raw strings are decided: `#"..."#` and `f#"..."#`, section 2; raw identifiers use Kotlin/Swift backticks `` `name` ``).
 33. Provenance (section 26): the type record's `drop` slot that `Any.drop` needs (and `clone`);
@@ -3158,16 +3158,14 @@ match value {
 }
 ```
 
-- An arm is `pattern [if guard] => expression-or-block`, and arms are separated by commas. After an arm that ends in `}` the comma is optional (the
-  same inference as the `;` after a block-like statement). A trailing comma is allowed.
+- An arm is `pattern [if guard] => expression-or-block`, and arms are separated by commas. After an arm that ends in `}`, or when the next arm starts on a new line, the comma is
+  optional (the same inference as the `;` after a block-like statement). A trailing comma is allowed.
 - The value of the `match` is the value of the chosen arm, so all arms have one type. A `never` arm (`return`, `break`) is ignored in the join, and
   the expected-type rule for `Option(T)` of section 31 applies. A scrutinee that is a place is matched by reference (section 4). `match x {` follows the
   `if` condition rule: `x` does not take a trailing closure (while `T.{ ... }` struct literals are unambiguous).
-- Patterns: `_`, a binder, a literal or a constant, a range (`1..=9`), a variant (`.some(v)`), a struct (`Point.{ x = 0, y }` or `.{ x = 0, y }`), a tuple, an
-  or-pattern `a | b` (each alternative binds the same names with the same types), nested. The binding rules are those of `is` (section 31). Binding
-  modes (borrow, `move`, `inout`) are the parked pattern-matching question.
-- Exhaustive: a value not covered is a compile-time error that names it. The catch-all is `_`. An integer is covered by its range (a restricted
-  `u8 within 0..=99` needs no `_` once `0..=99` is covered). An arm that can never match is a warning.
+- Patterns are described below (the grammar, `as`, predicates, constants, slices, modes). Exhaustiveness and unreachable arms are in
+  "Exhaustiveness". A value not covered is a compile-time error that names it; an arm that can never match is a warning.
+- The catch-all is `_`. It needs no marker even on an enum: tools show what it covers (see "Diagnostics and tools"), and a project may turn a lint on.
 
 ```text
 area :: fn(s: in Shape) -> f32 {
@@ -3178,6 +3176,225 @@ area :: fn(s: in Shape) -> f32 {
     }
 }
 ```
+
+### Patterns
+
+```text
+pat  := alt [as name]                   // `as` is the loosest pattern operator
+alt  := [|] prim { | prim }             // a leading `|` lets a long or-pattern sit one alternative per line
+prim := _                               // anything, binds nothing
+      | name                            // a binder: always a new name (below)
+      | literal | lo..hi | lo..=hi | lo.. | ..hi | ..=hi
+      | .variant(pat, ...)  | T.variant(pat, ...)
+      | T.{ field = pat, field, .. }  | .{ field = pat, field }       // a struct; a field left out is `_`
+      | (pat, ...)  | (name = pat, ...)                              // a tuple, positional or named (all or none, E252)
+      | [pat, ..rest, pat]                                             // a slice or fixed array
+      | T                                                              // a type: a union member or a `dyn` value
+      | section                                                        // a predicate: `_ > 0`, `isDigit(_)`
+      | section is pat                                                 // a view: `parseInt(_) is .ok(n)`
+```
+
+- **One rule for `as`: the left side is what must match, the right side is the name you get.** `IoError as e` (a type pattern, as before),
+  `1..=9 as n`, `(.a | .b) as k`, `.some(.{ port = 1..=1023 }) as p`. Rust's `n @ 1..=9` is not used: it puts the name first and the
+  test after it. `as` binds looser than `|`, so `.a | .b as k` names the whole or-pattern.
+- **A struct pattern may leave fields out without `..`.** Adding a field to a struct can't change what an existing pattern means, so
+  there is nothing to protect; `..` may still be written for the reader. Tools show the fields a pattern leaves out.
+- **Or-patterns** bind the same names with the same types and the same mode in every alternative (E-code as for `is`). An alternative that an
+  earlier one already covers is a warning.
+- **Destructuring parameters.** An irrefutable pattern may stand where a parameter name does: `dist :: fn(.{ x, y }: Point) -> f32`.
+  It is the rule `for` already follows (section 38); a refutable pattern there is an error that names it.
+
+### Constants are never bare
+
+A bare identifier in a pattern is **always a binder**. It never means "compare with the constant of that name", which is how Rust turns a
+typo or a missing import into a catch-all.
+
+```text
+MAX :: 10
+match n {
+    _ == MAX => "limit",        // the constant: a predicate
+    _ > MAX  => "over",
+    x        => "under {x}",    // a new name
+}
+```
+
+- A binder with the same name as a constant or a variant in scope is an error that says to write `_ == NAME` (or to rename the binder).
+  Variants are written with their dot (`.none`), so they have no such problem.
+- A mistyped name still binds, but it matches everything, so the arms below it are reported as unreachable (see "Exhaustiveness").
+
+### Predicate patterns (sections)
+
+The partial application of section 21 is a pattern. A *section* is an expression with one hole `_` that is a whole operand or argument
+(`_ > 0`, `_ == MAX`, `isDigit(_)`, `clamp(_, 0, 255) == 7`), and it matches when applying it to the value gives `true`.
+
+```text
+match (a, b) {
+    (.some(_ > 0), .some(_ > 0)) => "both positive",
+    (.none, _ == other)          => "none and other",
+    (.some(isDigit(_)), _)       => "a digit",
+    _                            => "other",
+}
+```
+
+- **One level, as everywhere sections are used** (section 21): `_ % 2 == 0` is an error that says to use a guard. This keeps patterns readable.
+- A predicate nests at any depth and needs no name; a guard (`if`) sits outside the pattern and needs a binder. A guard still serves what a
+  section can't say. A predicate and a name combine with `as`: `(_ > 0) as n`.
+- **Evaluation.** A predicate runs in arm order, left to right, at most once per arm per match, and is skipped when an earlier part of its arm
+  fails. It must be free of effects in the sense of section 43 (function facts); a function with an effect is an error here.
+
+#### `f(_) is pat`: views and extractors, with no new declaration
+
+To match what a function makes of the value, apply the function to the hole and match its result with `is`:
+
+```text
+match tok {
+    "+" | "-"                              => .op(tok),
+    parseInt(_) is .ok(n)                  => .push(n),
+    stripPrefix(_, "cmd:") is .some(rest)  => run(rest),
+    _                                      => .error,
+}
+```
+
+- `section` alone is `section is true`. Any function works: there is no `@pattern` attribute, no extractor declaration and no argument-order
+  rule (the other arguments are the call's own).
+- **Sharing.** When the function is pure (section 43) its result for the scrutinee is computed once and shared by the arms that apply the same
+  function to the same arguments, and those arms are checked against the result's type as one column. A function that is not known pure is
+  called per arm and is opaque to exhaustiveness, like a guard.
+- A *total* view is therefore exhaustive without a marker: `polar(_) is (r, _) if r < 1.0` followed by `polar(_) is (_, a)` covers every
+  `(f64, f64)`, because the arms are patterns over one shared result.
+
+### Slices, arrays and strings
+
+```text
+match xs {                         // xs: Slice(T)
+    []                 => "empty",
+    [x]                => "one {x}",
+    [first, ..rest]    => "first {first}, then {rest.len} more",   // `rest` is a Slice(T), a view of the scrutinee
+}
+match pair { [a, b] => a + b }     // a FixedArray(T, 2): its length is known, so one arm is exhaustive
+match xs { [.., last] => last, [] => 0 }
+match xs { [a, .., b] => a + b, _ => 0 }
+```
+
+- Elements are patterns, and one `..` or `..name` takes the rest. A fixed array of the wrong length is a type error; a slice is checked by
+  length class (`0`, `1`, ..., `n` or more), so `[]` with `[first, ..rest]` is exhaustive.
+- **`..x` inside `[ ]` is always the rest binder.** A prefix range there is parenthesized (`(..HI)`); constants are not bare in a pattern anyway.
+- `rest` is a projection of the scrutinee (section 26), so its mode follows "Binding modes". A growable `Array(T)` or `String` is matched through
+  its view: `match xs[..] { ... }`.
+- **Strings.** A literal pattern on a `str` (or a `String`'s view) compares the bytes; `"GET" | "POST" => ...` is an or-pattern of literals. A string is
+  never exhaustive without a catch-all. A prefix or suffix is a view: `stripPrefix(_, "cmd:") is .some(rest)`.
+
+### Binding modes
+
+The mode is set **once, by the scrutinee**; a binder may only ask for the same or a stricter one. There is no `ref`, no `ref mut` and no `&` pattern,
+and the mode never changes inside a nested pattern.
+
+| scrutinee | bindings are |
+|---|---|
+| a place (a variable, a field, an `in` parameter) | read-only views of its parts; a view ends with its arm |
+| `match inout x`, or `inout v` on one binder | mutable views; needs a mutable place |
+| `match move x`, or `move v` on one binder | the part, moved out; needs an owned place. After an arm that moved, `x` is partly moved on the paths through that arm |
+| a value (a call result, a temporary) | owned by the match: each binder takes its part (a copy for a copy type) |
+| a tuple literal `(a, b)` | a tuple *of places*: nothing is built, and each element keeps its own mode, so `match (self, other)` borrows both |
+
+- A binder in a place-match is a projection of the scrutinee (section 26): writing through an `inout` binder writes the original.
+- A **guard** sees every binding as a read-only view, even a `move` one; the move happens after the guard passes.
+- A `move` binder under an or-pattern moves in every alternative.
+
+### Exhaustiveness
+
+Exhaustiveness and unreachable arms are one algorithm, Maranget's usefulness over a matrix of the arms' patterns: an arm is *useful* if some
+value reaches it that no unguarded arm above it matches, and the `match` is exhaustive if a catch-all row would be useful (no arm is). The constructors
+it splits on are the variants of an enum, `true` and `false`, a tuple's or struct's fields, an integer's interval segments (below), and a slice's
+length classes.
+
+- **An arm no value can reach is a warning**, not an error (it is often a half-finished edit). It carries a second label on the arm or arms
+  that cover it, and the same warning applies to an alternative of an or-pattern. A mistyped name that became a binder shows up here: every arm
+  below it is unreachable. A pattern the checker can't model is never reported: a doubtful arm is not called dead.
+- A guarded arm never counts towards covering later arms (its guard may fail), but it is itself checked for being reachable.
+- **Opaque patterns** (a guard, a predicate with a non-constant operand, `f(_) is pat` for a function not known pure) never cover anything, so
+  a `match` that relies on one needs a catch-all.
+
+#### Interval sets
+
+A predicate whose operand is a compile-time constant on an ordered scalar (an integer, a `char`, a `bool`) is exact: it is turned into a set of
+intervals, the same representation a range pattern has.
+
+```text
+_ >= 0   ->  [0, max]          _ < 0   ->  [min, -1]          _ == 5   ->  [5, 5]
+_ != 5   ->  [min, 4] u [6, max]                               1..=9    ->  [1, 9]
+```
+
+For each column the checker collects every arm's interval boundaries, splits the type's domain into the segments they make, and uses each segment
+as a constructor: a sort per column, O(k log k) for k arms. Results:
+
+- `_ < 0 | _ >= 0` is exhaustive on an integer type, and `0..=255` on a `u8` needs no `_` (as does `0..=99` on `u8 within 0..=99`).
+- A missing case is named as a range, `` `i32.min..=-1` ``, not just "not exhaustive"; an arm inside an earlier arm's interval is unreachable.
+- **Floats are never exhaustive from comparisons**: `_ >= 0.0` and `_ < 0.0` both miss NaN, so a catch-all is required. (A pattern that
+  claimed otherwise would be unsound.) A float literal or range may still appear in an arm.
+- **It is not a general solver.** No SMT, no search, no timeouts. The rule is one sentence: comparisons with constants on ordered scalars are tracked
+  exactly, everything else needs a catch-all. A predicate with a run-time bound (`_ < n`) is opaque. (Later: two arms that compare against the
+  same pure local value, `_ < n` and `_ >= n`, may share it as one symbolic boundary.)
+
+### Remainder typing
+
+After the unguarded arms above it, a binder (or `_`) at a position whose type is a union has the type of **what is left**. With the error unions of
+section 42 that handles some errors and forwards the rest with no conversion:
+
+```text
+handle :: fn(r: Result(Config, IoError | ParseError)) -> Result(Config, ParseError) {
+    return match r {
+        .ok(c)             => .ok(c),
+        .err(IoError as e) => .ok(Config.fallback(e)),   // handled here
+        .err(rest)         => .err(rest),                // rest: ParseError
+    }
+}
+```
+
+- When one member remains, the binder has that member's type; when none remains the arm is unreachable (a warning), and the `match` needs no catch-all.
+- It applies at any depth where the position's type is a union, and it needs no syntax. Only unions now: a "variants of `E` except `.a`" type for
+  enums is not part of this design.
+
+### Narrowing into refinement types
+
+A pattern that restricts an integer gives its binder a restricted type (section 24): `1..=9 as n` binds `n: u8 within 1..=9`, and so does a
+predicate with a constant (`(_ >= 0) as n`). The restriction is a fact the optimizer uses, so an index in range by construction needs no bounds check
+(as in section 38):
+
+```text
+match i { 0..=7 as k => table[k], _ => 0 }      // `k: usize within 0..=7`; the check on table[k] folds away
+```
+
+### Diagnostics and tools
+
+- Existing: E284 (the `match` leaves out ...) names the uncovered values; with interval sets it names ranges. New (codes assigned when built):
+  the unreachable-arm warning with its covering label, the redundant-alternative warning, a binder named like a constant or a variant, a
+  predicate with an effect, a refutable pattern where an irrefutable one is needed.
+- Language server: a `_` arm shows what it covers as an inlay hint (`_  // .none`), with the same list on hover; a code action expands `_` into
+  the arms it stands for; another adds the missing arms of an exhaustiveness error; a struct pattern shows the fields it leaves out; an
+  unreachable arm is greyed. An opt-in lint (off by default) forbids `_` over an enum for a project that wants it.
+
+### Not in this design
+
+- **Rejected:** `@pattern` extractor declarations (a section and `is` do the job, above); `ref`, `ref mut` and `&` patterns; `n @ pat`; an `else`
+  arm in place of `_`; multi-clause functions that dispatch by pattern (they collide with the overload rules); modular or SMT reasoning for
+  exhaustiveness; postfix `.match { }` (a second way to write one thing).
+- **Deferred:** a refutable declaration with `else` (`.some(x) := e else { return }`), until `e else |err| { }` (section 42) is refined; bit patterns for
+  integers (`0b10xx_0001`, `x` is don't-care: it tests `value & mask == bits`, and exhaustiveness splits by mask, for decoders and the VM's
+  instruction set); remainder types for enum variants; symbolic boundaries; `@nonexhaustive` on a library enum (no `_` needed inside its package,
+  required from another); `@cold` and `@likely` on an arm.
+
+### Build order
+
+1. A warning path in the checker, and unreachable arms (usefulness over the existing matrix).
+2. Interval sets: range patterns, constant predicates, `char`, with the float rule.
+3. `as` sub-binding, a leading `|`, the binder-versus-constant error.
+4. The tuple-of-places scrutinee and the binding-mode rules.
+5. Slice, array and string patterns.
+6. Remainder typing for unions.
+7. Refinement narrowing.
+8. `section is pat`, with purity sharing (needs the function facts of section 43).
+9. Destructuring parameters; the language-server actions and hints.
 
 ### Compile-time `#match`
 
@@ -3571,11 +3788,12 @@ compile time, with nothing to balance.
 answer :: #run fib(30)
 size   :: #run sizeOf(Header) * 4         // the whole expression
 
-table :: #run {                           // a block's value is its last expression
+table :: #run {                           // several statements: `return` says the value, as in a `fn` body
     t: FixedArray(u8, 256) = ---
     for i in 0..256 { t[i] = crc(i) }
-    t
+    return t
 }
+one :: #run { fib(30) }                   // one expression is the value (`return fib(30)` is the same)
 
 #insert(bindings("vulkan.xml"))           // at item level: the declarations it returns are inserted
 #run { check(Config); log("built") }      // at item level, a block run for its effects only

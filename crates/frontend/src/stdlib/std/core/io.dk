@@ -16,7 +16,8 @@ use .cmp.{ PartialEq, Eq }
 use .dyn.{ Dyn }
 use .error.{ Error }
 fmt :: use .fmt
-use .mem.{ UninitSlice, fillBytes, findByte }
+use .mem.{ UninitBuffer, UninitSlice, copyNonOverlapping, fillBytes, findByte }
+mem :: use .mem
 use .option.{ Option }
 use .ptr.{ Ptr }
 use .result.{ Result }
@@ -94,35 +95,13 @@ extend IoError: PartialEq, Eq {
     eq :: fn(in self, other: in Self) -> bool = self.kindVal == other.kindVal && self.rawVal == other.rawVal
 }
 
-@private(file)
-writeDecimalI32 :: fn(w: inout Dyn(fmt.Writer), value: i32) {
-    if value == 0 {
-        w.write("0".asBytes())
-        return
-    }
-    n: i64 = value.to(i64)
-    if n < 0 {
-        w.write("-".asBytes())
-        n = 0i64 - n
-    }
-    buf: [12]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    sl: Slice(u8) = buf
-    pos := 12usize
-    while n > 0 {
-        pos = pos -% 1
-        sl[pos] = 48u8 +% (n % 10i64).to(u8, .wrap)
-        n = n / 10i64
-    }
-    w.write(unsafe { sl.sliceUnchecked(pos, 12) })
-}
-
 extend IoError: Error {
     /// Streams a human-readable description of this error into [`w`] without allocating.
     writeError :: fn(in self, w: inout Dyn(fmt.Writer)) {
         w.write(self.kindVal.description().asBytes())
         if self.rawVal != 0 {
             w.write(" (os error ".asBytes())
-            writeDecimalI32(inout w, self.rawVal)
+            self.rawVal.show(inout w, fmt.Format.{})
             w.write(")".asBytes())
         }
     }
@@ -277,7 +256,8 @@ extend Writer {
             return extra
         }
         rem := self.end -% consumed
-        self.buf.copyWithin(consumed, self.end, 0usize)
+        base := self.buf.asPtr()
+        unsafe { mem.copy(base, base.add(consumed), rem) }
         self.end = rem
         return 0usize
     }
@@ -293,8 +273,7 @@ extend Writer {
         }
         avail := self.buf.len() -% self.end
         if n <= avail {
-            dst := unsafe { self.buf.sliceUnchecked(self.end, self.end +% n) }
-            dst.copyFrom(data)
+            unsafe { copyNonOverlapping(self.buf.asPtr().add(self.end), data.asPtr(), n) }
             self.end = self.end +% n
             return .ok(n)
         }
@@ -317,9 +296,7 @@ extend Writer {
         avail := self.buf.len() -% self.end
         take := if data.len() < avail { data.len() } else { avail }
         if take > 0 {
-            dst := unsafe { self.buf.sliceUnchecked(self.end, self.end +% take) }
-            src := unsafe { data.sliceUnchecked(0usize, take) }
-            dst.copyFrom(src)
+            unsafe { copyNonOverlapping(self.buf.asPtr().add(self.end), data.asPtr(), take) }
             self.end = self.end +% take
             return .ok(take)
         }
@@ -335,8 +312,7 @@ extend Writer {
         }
         avail := self.buf.len() -% self.end
         if n <= avail {
-            dst := unsafe { self.buf.sliceUnchecked(self.end, self.end +% n) }
-            dst.copyFrom(data)
+            unsafe { copyNonOverlapping(self.buf.asPtr().add(self.end), data.asPtr(), n) }
             self.end = self.end +% n
             return .ok(())
         }
@@ -351,8 +327,7 @@ extend Writer {
             rem := unsafe { data.sliceUnchecked(off, total) }
             avail := self.buf.len() -% self.end
             if rem.len() <= avail {
-                dst := unsafe { self.buf.sliceUnchecked(self.end, self.end +% rem.len()) }
-                dst.copyFrom(rem)
+                unsafe { copyNonOverlapping(self.buf.asPtr().add(self.end), rem.asPtr(), rem.len()) }
                 self.end = self.end +% rem.len()
                 return .ok(())
             }
@@ -389,13 +364,8 @@ extend Writer {
     splatByte :: fn(inout self, b: u8, count: usize) -> Result((), IoError) {
         rem := count
         if self.buf.len() == 0 {
-            chunk: [64]u8 = [
-                b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,
-                b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,
-                b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,
-                b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,
-            ]
-            chunkSl: Slice(u8) = chunk
+            chunkBuf := UninitBuffer(u8, 64).new()
+            chunkSl := chunkBuf.initFill(b)
             while rem > 0 {
                 step := if rem > 64usize { 64usize } else { rem }
                 self.writeAll(unsafe { chunkSl.sliceUnchecked(0usize, step) })?
@@ -579,7 +549,8 @@ extend Reader {
             self.end = 0usize
         } else if self.end == self.buf.len() && self.seek > 0 {
             rem := self.end -% self.seek
-            self.buf.copyWithin(self.seek, self.end, 0usize)
+            base := self.buf.asPtr()
+            unsafe { mem.copy(base, base.add(self.seek), rem) }
             self.seek = 0usize
             self.end = rem
         }
@@ -625,14 +596,13 @@ extend Reader {
     @private(file)
     readByteSlow :: fn(inout self) -> Result(Option(u8), IoError) {
         if self.buf.len() == 0 {
-            one := [0u8]
-            dst := unsafe { UninitSlice(u8).fromRaw(one.asPtr(), 1usize) }
+            one := UninitBuffer(u8, 1).new()
             fill := self.fillFn
-            n := fill(self.ctx, dst)?
+            n := fill(self.ctx, one.asUninit())?
             if n == 0 {
                 return .ok(.none)
             }
-            return .ok(.some(one[0]))
+            return .ok(.some(unsafe { one.asPtr().read() }))
         }
         got := self.fillMore()?
         if got == 0 {
@@ -651,9 +621,7 @@ extend Reader {
         avail := self.end -% self.seek
         if avail > 0 {
             take := if dst.len() < avail { dst.len() } else { avail }
-            outSl := unsafe { dst.sliceUnchecked(0usize, take) }
-            srcSl := unsafe { self.buf.sliceUnchecked(self.seek, self.seek +% take) }
-            outSl.copyFrom(srcSl)
+            unsafe { copyNonOverlapping(dst.asPtr(), self.buf.asPtr().add(self.seek), take) }
             self.consume(take)
             return .ok(take)
         }
@@ -668,9 +636,7 @@ extend Reader {
             return .ok(0usize)
         }
         take := if dst.len() < got { dst.len() } else { got }
-        outSl := unsafe { dst.sliceUnchecked(0usize, take) }
-        srcSl := unsafe { self.buf.sliceUnchecked(self.seek, self.seek +% take) }
-        outSl.copyFrom(srcSl)
+        unsafe { copyNonOverlapping(dst.asPtr(), self.buf.asPtr().add(self.seek), take) }
         self.consume(take)
         return .ok(take)
     }
@@ -717,6 +683,24 @@ extend Reader {
             off = off +% n
         }
         return .ok(())
+    }
+
+    /// Reads exactly `dst.len()` bytes into uninitialized [`dst`] without pre-zeroing, returning the initialized slice.
+    ///
+    /// Fails with [`IoErrorKind.unexpectedEof`] on premature EOF.
+    readExactUninit :: fn(inout self, dst: UninitSlice(u8)) -> Result(Slice(u8), IoError) from(dst) {
+        off := 0usize
+        total := dst.len()
+        while off < total {
+            rem := dst.slice(off, total)
+            got := self.readUninit(rem)?
+            n := got.len()
+            if n == 0 {
+                return .err(IoError.ofKind(.unexpectedEof))
+            }
+            off = off +% n
+        }
+        return .ok(unsafe { dst.assumeInit() })
     }
 
     /// Reads bytes up to (and consuming) delimiter byte [`delim`] into uninitialized [`dst`],

@@ -64,6 +64,8 @@ pub struct ClosureBody {
     pub at: NodeId,
     /// Explicit / positional closure parameter types (does NOT include the leading `%env: !llvm.ptr`).
     pub params: Box<[TypeId]>,
+    /// Parameter passing modes matching `params` (`Mode::InOut`/`Mode::Out` force `!llvm.ptr` ABI).
+    pub param_modes: Box<[crate::types::header::Mode]>,
     pub result: TypeId,
     pub captures: Box<[ClosureCapture]>,
     /// True when lowered for a thin function pointer (`fn.thin(...)`): emits no `%env` parameter and no captures.

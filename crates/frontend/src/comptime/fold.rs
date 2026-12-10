@@ -1756,6 +1756,7 @@ impl<'a> Folder<'a> {
         tr: EntityId,
         args: &[NodeId],
     ) -> Result<CtValue, Stop> {
+
         let params: Vec<crate::types::header::Generic> = match self.header(tr)? {
             Header::Trait(th) => th.params.clone(),
             _ => Vec::new(),
@@ -2017,6 +2018,9 @@ impl<'a> Folder<'a> {
     ) -> Result<CtValue, Stop> {
         if recv.is_none() {
             if let Some(v) = self.eval_schema_fn(env, n, f, args)? {
+                return Ok(v);
+            }
+            if let Some(v) = self.eval_parts_satisfy(env, n, f, args)? {
                 return Ok(v);
             }
         }
@@ -3371,6 +3375,7 @@ impl<'a> Folder<'a> {
                 binders: binders_box,
                 const_binders: const_binders_box,
                 ext: ext_box,
+                run: None,
             };
             self.s
                 .entities

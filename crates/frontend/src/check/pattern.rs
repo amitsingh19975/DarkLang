@@ -761,6 +761,13 @@ impl<'a> Checker<'a> {
             Some(Val::Typed(t)) => Some(*t),
             _ => None,
         });
+        // a `.variant` or a struct literal fits a declared type by reading its declaration: wait for it, since `fits`
+        // answers "no" for one not made yet, and the join would then settle to `()` for a reason of task order
+        if let Some(t) = typed
+            && let Type::Nominal { entity, .. } = self.s.types.get(t)
+        {
+            self.header(*entity)?;
+        }
         match typed {
             Some(t) if live.iter().all(|&(_, v)| self.fits(v.expect("a value"), t)) => {
                 for &(n, v) in &live {

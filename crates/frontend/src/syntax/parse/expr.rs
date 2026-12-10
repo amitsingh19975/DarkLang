@@ -1,5 +1,6 @@
 //! Expressions, Pratt driver (`Host` / `Grammar`), literals, blocks, closures, calls, and struct literals.
 
+use dark_lang_common::cst::CstChild;
 use dark_lang_common::cst::Mark;
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
@@ -468,7 +469,14 @@ impl Parser<'_> {
                         self.has_run = true;
                     }
                     self.bump();
-                    self.expr();
+                    let block = self.kind() == Tok::LBrace
+                        && !self.op_is(self.pos + 1, self.w.bar)
+                        && !self.op_is(self.pos + 1, self.w.bar_bar);
+                    if block {
+                        self.run_block();
+                    } else {
+                        self.expr();
+                    }
                     return self.finish(m, K::Run);
                 }
                 if w == self.w.code && self.kind_at(self.pos + 1) == Tok::LBrace {
@@ -864,6 +872,42 @@ impl Parser<'_> {
 
     pub(super) fn block(&mut self) -> NodeId {
         self.block_of(false)
+    }
+
+    /// The block of `#run { ... }`, built as the call of a `fn()` with no parameters: `(fn() { ... })()`. A block of one
+    /// expression gives its value (`fn() = expr`); a longer one gives what its `return` says, as any `fn` body does, and
+    /// `return` may be written either way.
+    fn run_block(&mut self) -> NodeId {
+        let call = self.mark();
+        let func = self.mark();
+        self.open_scope();
+        self.none(); // the flavour
+        let params = self.mark();
+        self.finish(params, K::Params);
+        self.none(); // the result type: inferred
+        self.none(); // `where`
+        let body = self.mark();
+        let block = self.block();
+        let (first, second) = {
+            let mut statements = self.b.cst().children_of(block).iter().filter_map(|c| match c {
+                CstChild::Node(n) => Some(n),
+                CstChild::Token(_) => None,
+            });
+            (statements.next(), statements.next())
+        };
+        let single = match (first, second) {
+            (Some(only), None) => !matches!(
+                self.kind_of(only),
+                K::Var | K::Const | K::Assign | K::Return | K::Break | K::Continue | K::Discard | K::Defer
+            ),
+            _ => false,
+        };
+        if single {
+            self.finish(body, K::ExprBody);
+        }
+        self.close_scope();
+        self.finish(func, K::Fn);
+        self.finish(call, K::Call)
     }
 
     /// A block of items (`.itemBlock`: the branches of `using #if` at item level).

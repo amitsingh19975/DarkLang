@@ -207,7 +207,8 @@ impl LowerSession {
                     && let Some(of) = s.entities.instance_of(r)
                 {
                     Instance {
-                        f: of.f,
+                        // a `#run` instance is lowered as its own function, with its function instance's binders
+                        f: if of.run.is_some() { r } else { of.f },
                         binders: of.binders.clone(),
                         const_binders: of.const_binders.clone(),
                         ext: of.ext.clone(),
@@ -215,7 +216,7 @@ impl LowerSession {
                 } else {
                     Instance { f: r, binders: Box::new([]), const_binders: Box::new([]), ext: Box::new([]) }
                 };
-                let name = if s.entities.get(r).kind == EntityKind::Comptime {
+                let name = if s.entities.is_computed(r) {
                     let name = format!("comptime${}", r.index());
                     lw.names.insert(inst.clone(), name.clone());
                     lw.queue.push_back(inst);
@@ -538,6 +539,7 @@ fn body_of(s: &Session, stages: &Stages, inst: &Instance) -> EntityId {
         binders: inst.binders.clone(),
         const_binders: inst.const_binders.clone(),
         ext: inst.ext.clone(),
+        run: None,
     };
     s.entities.get_or_create_instance(stages, of, entity)
 }
@@ -1140,11 +1142,15 @@ impl Lowerer {
             last_exp_loc: None,
         };
         // a computed argument (section 3) is a function of no parameters whose body is its expression
-        let comptime = entity.kind == EntityKind::Comptime;
+        let comptime = s.entities.is_computed(inst.f);
         let map_pre = |lw: &Self, e: String| {
             if !lw.need.is_empty() { FnFail::NeedBeforeEmit } else { FnFail::Fail(e) }
         };
-        let params = fx.param_types(self).map_err(|e| map_pre(self, e))?;
+        let mut params = fx.param_types(self).map_err(|e| map_pre(self, e))?;
+        // a computed expression has no run-time parameters, even as the instance of a function that has some
+        if comptime {
+            params.iter_mut().for_each(|p| *p = None);
+        }
         let result = if comptime {
             match &core.node(core.root).kind {
                 crate::desugar::core::Kind::Return(Some(v)) => {
@@ -1487,9 +1493,11 @@ impl Lowerer {
                 smallvec::SmallVec::with_capacity(1 + cl.params.len());
             // Thin closures (`fn.thin(...)`) have no captures and emit directly with NO `%env` parameter.
             param_ir_tys.push(if cl.is_thin { None } else { Some(ptr_ty) });
-            for &pty in cl.params.iter() {
+            for (pi, &pty) in cl.params.iter().enumerate() {
                 let cty = fx.concrete(pty);
-                let by_ptr = fx.type_pass_by_ptr(cty);
+                let mode = cl.param_modes.get(pi).copied().unwrap_or(crate::types::header::Mode::Default);
+                let by_ptr = matches!(mode, crate::types::header::Mode::Inout | crate::types::header::Mode::Out)
+                    || fx.type_pass_by_ptr(cty);
                 param_by_ptr_flags.push(by_ptr);
                 let ir = fx.ir(self, cl.at, cty).map_err(|e| map_err(self, e))?;
                 param_ir_tys.push(ir.map(|t| if by_ptr { ptr_ty } else { t }));

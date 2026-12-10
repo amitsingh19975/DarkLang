@@ -4847,6 +4847,299 @@ main :: fn() -> i64 {
 
 /// `b'a'` is a `u8` whatever its context (`\xNN` is any byte, and it matches in patterns); a `char` becomes a byte only
 /// checked (`.to(u8, .try)`, `U+0000..=U+00FF`) or truncated on request (`.to(u8, .wrap)`), never silently.
+/// Of two members that both fit, the one whose parameters are less generic wins: a type's own member beats a blanket
+/// `extend $T` one instead of being an ambiguity.
+#[test]
+fn a_types_own_member_beats_a_blanket_extension() {
+    let program = "
+Tagged :: trait { tag :: fn(in self) -> i64 }
+extend $T: Tagged where T.Info.kind == .record {
+    tag :: fn(in self) -> i64 = 1
+}
+Plain :: struct { y: i64 }
+Custom :: struct { x: i64 }
+extend Custom: Tagged {
+    tag :: fn(in self) -> i64 = 2
+}
+main :: fn() -> i64 {
+    if Plain.{ y = 0 }.tag() != 1 { return 1 }
+    if Custom.{ x = 0 }.tag() != 2 { return 2 }
+    return 0
+}
+";
+    assert_eq!(run(program, &[]).unwrap(), Value::Int(0));
+}
+
+/// Structs, tuples and enums compare part by part with no `eq` written; a type's own `eq` wins; integers, floats, `bool`
+/// and `()` conform to `PartialEq` in the library (a float is not `Eq`).
+#[test]
+fn structural_equality_comes_from_the_library_through_type_info() {
+    let program = "
+Shape :: enum { circle(i64), rect(i64, i64), point }
+Pt :: struct { x: i64, y: i64 }
+Wrap :: struct { s: Shape, p: Pt, o: ?i64, flag: bool }
+Custom :: struct { x: i64, junk: i64 }
+extend Custom: PartialEq { eq :: fn(in self, other: in Self) -> bool = self.x == other.x }
+
+same :: fn(a: $T, b: T) -> bool where PartialEq(T) = a == b
+
+main :: fn() -> i64 {
+    if !(Shape.rect(1, 2) == Shape.rect(1, 2)) { return 1 }
+    if Shape.rect(1, 2) == Shape.rect(1, 3) { return 2 }
+    if Shape.point == Shape.circle(1) { return 3 }
+    w1 := Wrap.{ s = .rect(1, 2), p = Pt.{ x = 1, y = 2 }, o = .some(5), flag = true }
+    w2 := Wrap.{ s = .rect(1, 2), p = Pt.{ x = 1, y = 2 }, o = .some(5), flag = true }
+    w3 := Wrap.{ s = .rect(1, 2), p = Pt.{ x = 1, y = 2 }, o = .none, flag = true }
+    if !(w1 == w2) { return 4 }
+    if w1 == w3 { return 5 }
+    if !(Custom.{ x = 1, junk = 1 } == Custom.{ x = 1, junk = 9 }) { return 6 }
+    if !same(7i64, 7i64) || same(7i64, 8i64) { return 7 }
+    if !same(1.5, 1.5) || same(1.5, 2.5) { return 8 }
+    nan := 0.0 / 0.0
+    if same(nan, nan) { return 9 }
+    if !same(true, true) || same(true, false) { return 10 }
+    t1: (i64, i64, i64) = (1, 2, 3)
+    t2: (i64, i64, i64) = (1, 2, 3)
+    t3: (i64, i64, i64) = (1, 2, 4)
+    if !same(t1, t2) || same(t1, t3) { return 11 }
+    return 0
+}
+";
+    assert_eq!(run(program, &[]).unwrap(), Value::Int(0));
+}
+
+/// `T.Info` says where an enum keeps its tag and payload, and a variant gives its case path and a tuple its elements by
+/// a position known at compile time.
+#[test]
+fn type_info_describes_enum_layouts_and_hands_out_case_paths() {
+    let program = "
+Shape :: enum { circle(i64), rect(i64, i64), point }
+
+describe :: fn() -> i64 {
+    n: i64 = 0
+    #match Shape.Info.detail {
+        .some(d) => {
+            #match d.* {
+                .variants(vi) => {
+                    #for v in vi.variants {
+                        #if v.isUnit { n += 1 }
+                        n += v.index.to(i64) * 10
+                    }
+                    #if vi.layout == .tagged { n += 1000 }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    return n
+}
+
+pick :: fn(a: in Shape) -> i64 {
+    #match Shape.Info.detail {
+        .some(d) => {
+            #match d.* {
+                .variants(vi) => {
+                    #for v in vi.variants {
+                        if #insert(v.casePath(Shape)).extract(a) is .some(p) { return v.index.to(i64) + 100 }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    return -1
+}
+
+tsum :: fn(a: in (i64, i64)) -> i64 {
+    n: i64 = 0
+    #match (i64, i64).Info.detail {
+        .some(d) => {
+            #match d.* {
+                .record(r) => { #for m in r.members { n += a.#insert(m.index) } }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    return n
+}
+
+main :: fn() -> i64 {
+    if describe() != 1031 { return 1 }
+    if pick(.rect(1, 2)) != 101 || pick(.point) != 102 { return 2 }
+    if tsum((3, 4)) != 7 { return 3 }
+    return 0
+}
+";
+    assert_eq!(run(program, &[]).unwrap(), Value::Int(0));
+}
+
+/// A `#run` inside a generic function reads the function's `$` parameters and is computed once per instance; it still
+/// can't read a run-time parameter.
+#[test]
+fn a_run_reads_the_dollar_parameters_of_its_function_once_per_instance() {
+    let program = "
+Pt :: struct { x: i64, y: i64, z: bool }
+size :: fn($T: type) -> usize {
+    return #run T.Info.size
+}
+main :: fn() -> i64 {
+    if size(i64) != 8 { return 1 }
+    if size(Pt) != 24 { return 2 }
+    if size(u8) != 1 { return 3 }
+    return 0
+}
+";
+    assert_eq!(run(program, &[]).unwrap(), Value::Int(0));
+    let err = lowered("f :: fn($T: type, n: usize) -> usize {\n    return #run n\n}\nmain :: fn() -> usize = f(u8, 3)\n").unwrap_err();
+    assert!(err.contains("E307") || err.contains("only exists at run time"), "{err}");
+}
+
+/// `#run { }` gives a single expression's value, or what `return` says (as a `fn` body does); a bare operator expression
+/// computes (its wait for an operator's header is not dropped); it reads a scalar constant of the function around it.
+#[test]
+fn a_run_takes_a_block_operators_and_local_constants() {
+    let program = "
+twice :: fn(n: i64) -> i64 = n * 2
+K :: #run {
+    a: i64 = 3
+    return a + 4
+}
+ONE :: #run { 3i64 + 4 }
+RET :: #run { return 5i64 }
+total :: #run {
+    s: i64 = 0
+    for i in 0i64..10i64 { s += i }
+    return s
+}
+plain :: fn() -> i64 {
+    return #run 3i64 + 4
+}
+sized :: fn($T: type) -> usize {
+    extra :: 3usize
+    return #run {
+        n: usize = T.Info.size
+        return n + extra
+    }
+}
+main :: fn() -> i64 {
+    k :: 21
+    if K != 7 || total != 45 || ONE != 7 || RET != 5 { return 1 }
+    if plain() != 7 { return 2 }
+    if sized(i64) != 11 || sized(u8) != 4 { return 3 }
+    if #run twice(k) != 42 { return 4 }
+    return 0
+}
+";
+    assert_eq!(run(program, &[]).unwrap(), Value::Int(0));
+}
+
+/// In a `#run`, which executes on the VM, a `type` is a value: compared, passed to functions and kept in arrays.
+#[test]
+fn types_are_values_inside_a_run() {
+    let program = "
+same :: fn(a: type, b: type) -> bool {
+    return a == b
+}
+both :: fn(T: type) -> bool {
+    return same(T, T) && !same(T, u8)
+}
+countI64 :: fn() -> i64 {
+    ts: FixedArray(type, 3) = [i64, u8, i64]
+    n: i64 = 0
+    for t in ts {
+        if same(t, i64) {
+            n += 1
+        }
+    }
+    return n
+}
+A :: #run both(i64)
+B :: #run countI64()
+main :: fn() -> i64 {
+    if !A || B != 2 { return 1 }
+    return 0
+}
+";
+    assert_eq!(run(program, &[]).unwrap(), Value::Int(0));
+}
+
+/// `.Info` of a type that is only a value while a `#run` executes is looked up as it runs, members and payloads too.
+#[test]
+fn a_run_reads_the_info_of_type_values() {
+    let program = "
+Pt :: struct { x: i64, y: u8, z: u32 }
+Shape :: enum { circle(i64), rect(i64, i64), point }
+
+memberBytes :: fn(T: type) -> usize {
+    n: usize = 0
+    match T.Info.detail {
+        .some(d) => {
+            match unsafe { d.* } {
+                .record(r) => {
+                    for m in r.members {
+                        n += unsafe { m.type.* }.size
+                    }
+                }
+                .variants(vi) => {
+                    for v in vi.variants {
+                        for p in v.payload {
+                            n += unsafe { p.* }.size
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    return n
+}
+total :: fn() -> usize {
+    ts: FixedArray(type, 2) = [Pt, Shape]
+    n: usize = 0
+    for t in ts {
+        n = n * 1000 + memberBytes(t) * 10 + t.Info.name.len()
+    }
+    return n
+}
+K :: #run total()
+main :: fn() -> i64 {
+    if K != 132 * 1000 + 245 { return 1 }
+    return 0
+}
+";
+    assert_eq!(run(program, &[]).unwrap(), Value::Int(0));
+}
+
+/// Match arms may be separated by a line end instead of a comma; both forms mean the same.
+#[test]
+fn match_arms_on_their_own_lines_need_no_commas() {
+    let program = "
+f :: fn(a: ?i64, b: ?i64) -> bool {
+    return match (a, b) {
+        (.some(l), .some(r)) => l == r
+        (.none, .none) => true
+        _ => false
+    }
+}
+g :: fn(a: ?i64, b: ?i64) -> bool {
+    return match (a, b) {
+        (.some(l), .some(r)) => l == r,
+        (.none, .none) => true,
+        _ => false,
+    }
+}
+main :: fn() -> i64 {
+    if f(.some(1), .some(1)) && g(.none, .none) && !f(.some(1), .none) { return 0 }
+    return 1
+}
+";
+    assert_eq!(run(program, &[]).unwrap(), Value::Int(0));
+}
+
 #[test]
 fn byte_literals_are_u8_and_a_char_becomes_a_byte_only_checked() {
     assert_eq!(run(BYTE_PROGRAM, &[]).unwrap(), Value::Int(0));

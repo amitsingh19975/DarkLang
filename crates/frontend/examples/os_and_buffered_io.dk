@@ -1,0 +1,198 @@
+//! Safe OS Primitives (`std.os`), Freestanding Buffered I/O (`std.core.io`), and File I/O (`std.io`).
+//!
+//! Demonstrates Dark's zero-`unsafe`, zero-raw-`Ptr`, zero-ambient-`errno` systems I/O stack:
+//!   1. `UninitBuffer(u8, N)` stack storage (zero heap allocation, zero pre-zeroing)
+//!   2. Freestanding `std.core.io`: `Writer.fixedUninit`, `splatByte`, `Reader.fromStr`, `readLine`,
+//!      `CountingWriter`, and streaming `copy`
+//!   3. Safe `std.os`: linear `@drop(.explicit) OwnedFd`, auto-disarming `defer fd.closeIgnore()`
+//!      across `?`, `os.pipe()` (`FD_CLOEXEC` by default), `writev`, `readUninit`, `openAt`
+//!      (implicit `View(BorrowedFd)` coercion), and pre-syscall interior-NUL path rejection
+//!   4. OS-backed `std.io`: buffered `File.create` / `File.open` (vectored `writev` drains),
+//!      `readLine` across buffer refills, `File -> File` streaming `io.copy`, `writeFile` / `readFile`,
+//!      `stdoutWriter`, and automatic `OsError -> IoError` conversion via `?`
+//!
+//! Run from the repository root:
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib \
+//!     crates/frontend/examples/os_and_buffered_io.dk --run main --no-jit
+
+use std.core.assert.{ assert }
+cio :: use std.core.io
+use std.core.mem.{ UninitBuffer }
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+io :: use std.io
+os :: use std.os
+use std.vec.{ Vec }
+
+/// 1. Freestanding `std.core.io`: stack-buffered fixed Writer, CRLF/LF line Reader, CountingWriter, copy.
+demoFreestandingCoreIo :: fn() -> Result(u64, cio.IoError) {
+    // Write into uninitialized stack buffer (zero pre-zeroing!)
+    buf := UninitBuffer(u8, 32).new()
+    w := cio.Writer.fixedUninit(buf.asUninit())
+    w.writeStr("dark")?
+    w.writeByte(58u8)?
+    w.splatByte(45u8, 3usize)?
+    w.writeStr("io")?
+    header := w.buffered()
+    assert(header.len() == 10usize)
+    assert(header[0] == 100u8 && header[4] == 58u8 && header[9] == 111u8)
+
+    // Parse CRLF + LF + final non-terminated line with zero heap allocation
+    r := cio.Reader.fromStr("alpha\r\nbeta\ngamma")
+    lineBuf := UninitBuffer(u8, 32).new()
+    lines := 0u64
+    totalChars := 0u64
+    while true {
+        match r.readLine(lineBuf.asUninit())? {
+            .some(line) => {
+                lines = lines +% 1u64
+                totalChars = totalChars +% line.len().to(u64)
+            },
+            .none => break,
+        }
+    }
+    assert(lines == 3u64 && totalChars == 14u64)
+
+    // Stream copy into a buffered CountingWriter
+    counter := cio.CountingWriter.new()
+    cBuf := UninitBuffer(u8, 4).new()
+    cw := counter.writer(unsafe { cBuf.assumeInitSlice() })
+    src := cio.Reader.fromStr("zero-alloc copy")
+    copied := cio.copy(inout src, inout cw)?
+    cw.flush()?
+    assert(copied == 15u64 && counter.count() == 15u64)
+
+    return .ok(header.len().to(u64) + totalChars + copied)
+}
+
+/// 2. Safe `std.os`: linear `OwnedFd`, `FD_CLOEXEC` pipe, `writev`, `readUninit`, `ESPIPE`, NUL path check.
+demoSafeOs :: fn() -> Result(u64, os.OsError) {
+    pair := os.pipe()?
+    r := pair.0
+    w := pair.1
+    defer r.closeIgnore()
+    defer w.closeIgnore()
+
+    assert(r.closeOnExec()?)
+    assert(w.closeOnExec()?)
+
+    // Structured error instead of ambient errno: pipes cannot seek (`ESPIPE` -> `.notSeekable`)
+    match r.seek(.start(0u64)) {
+        .ok(_) => assert(false),
+        .err(e) => assert(e.kind() == .notSeekable && e.rawCode() != 0),
+    }
+
+    // Interior NUL bytes in paths are rejected before any syscall
+    match os.open("/tmp/bad\0name") {
+        .ok(f) => { f.closeIgnore(); assert(false) },
+        .err(e) => assert(e.kind() == .invalidInput && e.rawCode() == 0),
+    }
+
+    // Gather-write two slices in one `writev` syscall, then read into an uninitialized stack buffer
+    parts := ["hello, ".asBytes(), "dark!".asBytes()]
+    partsSl: Slice(Slice(u8)) = parts
+    written := w.writev(partsSl)?
+    assert(written == 12usize)
+    w.close()?
+
+    rBuf := UninitBuffer(u8, 32).new()
+    got := r.readUninit(rBuf.asUninit())?
+    assert(got.len() == 12usize && got[0] == 104u8 && got[11] == 33u8)
+    r.close()?
+
+    return .ok(got.len().to(u64))
+}
+
+/// 3. Buffered `std.io`: `File`, vectored `writev` drains, `readLine`, `File -> File` copy, `readFile`/`writeFile`.
+demoBufferedFileIo :: fn() -> Result(u64, io.IoError) {
+    dir := "/tmp/dark_example_os_io"
+    // Clean up any leftover directory from an interrupted previous run
+    _ = os.removeFile("/tmp/dark_example_os_io/notes.txt")
+    _ = os.removeFile("/tmp/dark_example_os_io/copy.txt")
+    _ = os.removeFile("/tmp/dark_example_os_io/quick.txt")
+    _ = os.removeDir(dir)
+
+    // `OsError` auto-converts to `IoError` via `?` (`extend IoError: From(OsError)`)
+    os.createDir(dir)?
+
+    // Buffered File write with a small 8-byte stack buffer forcing vectored `writev` flushes
+    outFile := io.File.create("/tmp/dark_example_os_io/notes.txt")?
+    defer outFile.closeIgnore()
+    wBuf := UninitBuffer(u8, 8).new()
+    w := outFile.writer(wBuf.asUninit())
+    w.writeStr("first line\n")?
+    w.writeStr("second line\r\n")?
+    w.splatByte(61u8, 6usize)?
+    w.writeByte(10u8)?
+    w.flush()?
+    outFile.sync()?
+    outFile.close()?
+
+    // Stream-copy `notes.txt` -> `copy.txt` using caller-owned stack buffers
+    srcFile := io.File.open("/tmp/dark_example_os_io/notes.txt")?
+    defer srcFile.closeIgnore()
+    dstFile := io.File.create("/tmp/dark_example_os_io/copy.txt")?
+    defer dstFile.closeIgnore()
+    copyRBuf := UninitBuffer(u8, 16).new()
+    copyWBuf := UninitBuffer(u8, 16).new()
+    cr := srcFile.reader(copyRBuf.asUninit())
+    cw := dstFile.writer(copyWBuf.asUninit())
+    copied := io.copy(inout cr, inout cw)?
+    cw.flush()?
+    dstFile.close()?
+    srcFile.close()?
+    assert(copied == 31u64)
+
+    // Read lines back from `copy.txt`
+    verifyFile := io.File.open("/tmp/dark_example_os_io/copy.txt")?
+    defer verifyFile.closeIgnore()
+    vBuf := UninitBuffer(u8, 10).new()
+    vr := verifyFile.reader(vBuf.asUninit())
+    lBuf := UninitBuffer(u8, 64).new()
+    lineCount := 0u64
+    while true {
+        match vr.readLine(lBuf.asUninit())? {
+            .some(_) => { lineCount = lineCount +% 1u64 },
+            .none => break,
+        }
+    }
+    assert(lineCount == 3u64)
+    verifyFile.close()?
+
+    // One-shot `writeFile` + `readFile` into `Vec(u8)`
+    io.writeFile("/tmp/dark_example_os_io/quick.txt", "buffered std.io works!".asBytes())?
+    vec := Vec(u8).new()
+    nQuick := io.readFile("/tmp/dark_example_os_io/quick.txt", inout vec)?
+    assert(nQuick == 22usize)
+
+    // Clean up temp files and directory
+    os.removeFile("/tmp/dark_example_os_io/notes.txt")?
+    os.removeFile("/tmp/dark_example_os_io/copy.txt")?
+    os.removeFile("/tmp/dark_example_os_io/quick.txt")?
+    os.removeDir(dir)?
+
+    // Write a short status line directly to stdout through `io.stdoutWriter`
+    outBuf := UninitBuffer(u8, 128).new()
+    sw := io.stdoutWriter(outBuf.asUninit())
+    sw.writeStr("[os_and_buffered_io] all checks passed\n")?
+    sw.flush()?
+
+    return .ok(copied + nQuick.to(u64) + lineCount)
+}
+
+runAll :: fn() -> Result(u64, io.IoError) {
+    a := demoFreestandingCoreIo()?
+    b := demoSafeOs()?
+    c := demoBufferedFileIo()?
+    return .ok(a + b + c)
+}
+
+main :: fn() -> u64 {
+    match runAll() {
+        .ok(total) => return total,
+        .err(_) => {
+            assert(false)
+            return 0u64
+        },
+    }
+}

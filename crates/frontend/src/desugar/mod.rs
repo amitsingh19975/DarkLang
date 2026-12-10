@@ -28,7 +28,6 @@ use crate::session::Session;
 use crate::syntax::{NodeId, NodeKind as K, Tokens, Tree};
 use crate::types::header::{FnHeader, Header, Mode};
 use crate::types::ty::Type;
-use crate::units::entity::EntityKind;
 
 /// Why desugaring stopped: the headers it needs and that aren't made yet (the task waits on them and starts over), or
 /// what isn't desugared yet, and where.
@@ -61,7 +60,7 @@ fn run(
     let entity = s.entities.get(e);
     let file = entity.file;
     let tree = s.sources.tree(file);
-    let comptime = entity.kind == EntityKind::Comptime;
+    let comptime = s.entities.is_computed(e);
     let body_node = if comptime { entity.node } else { tree.child(tree.child(entity.node, 3), 4) };
     let est_nodes = if comptime {
         16
@@ -827,7 +826,7 @@ impl<'a> Desugarer<'a> {
     /// The place of the declaration `decl` among the function's parameters, when it is one (`self`).
     pub(super) fn param_of(&self, decl: NodeId) -> Option<u16> {
         let entity = self.s.entities.get(self.me);
-        if entity.kind == EntityKind::Comptime {
+        if self.s.entities.is_computed(self.me) {
             return None;
         }
         let params = self.tree.child(self.tree.child(entity.node, 3), 1);

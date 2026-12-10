@@ -300,6 +300,45 @@ impl<'a> Checker<'a> {
                 folder.generic = self.instance.is_none();
                 folder.fold(&env, expr)
             };
+            // `x.#insert(m.index)`: a tuple's element by a position known at compile time, as `x.0` is
+            if let Ok(CtValue::Int(i)) = &folded {
+                let i = *i;
+                self.side.set_expansion(field, super::side::ExpandedCode::Const(CtValue::Int(i)));
+                let ty = match self.value(base) {
+                    Ok(Val::Typed(ty)) => ty,
+                    Ok(v @ Val::DeferredCall(_)) => match self.settle(base, v) {
+                        Ok(ty) => ty,
+                        Err(v) => return v,
+                    },
+                    Ok(_) => return self.unchecked(n, "a member of a literal"),
+                    Err(v) => return v,
+                };
+                let (ty, plan) = match self.auto_deref_read(n, ty) {
+                    Ok(t) => t,
+                    Err(v) => return v,
+                };
+                if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Param { .. }) {
+                    return Visit::Done(self.s.types.deferred());
+                }
+                let elem = match self.s.types.get(ty) {
+                    Type::Tuple { elems, .. } => usize::try_from(i).ok().and_then(|i| elems.get(i).copied()),
+                    _ => None,
+                };
+                return match elem {
+                    Some(e) => {
+                        if !plan.steps.is_empty() {
+                            self.side.set_deref_plan(n, plan);
+                        }
+                        Visit::Done(e)
+                    }
+                    None if ty == self.s.types.error() => Visit::Error,
+                    None => {
+                        let name = self.ty_name(ty);
+                        let p = Problem::NoField { name: i.to_string(), ty: name, suggestion: None };
+                        self.report(field, p.help("a position is a tuple's element"))
+                    }
+                };
+            }
             let name = match folded {
                 Ok(CtValue::Member(id)) => id,
                 Ok(CtValue::Bytes(raw)) => match std::str::from_utf8(&raw) {

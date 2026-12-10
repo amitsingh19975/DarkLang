@@ -18,6 +18,7 @@ py :: use @python("stats_helper.py", safe = ["add"])
 pymath :: use @python("math")
 
 main :: fn() -> i64 {
+    unsafe { c.cstr("test")}
     // 1. Safe typed Python function (`add(18, 24) == 42`)
     sum := py.add(18, 24)
 

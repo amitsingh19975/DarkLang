@@ -2,12 +2,15 @@
 //!
 //! For borrowed immutable string views without an allocator, see `std.core.str.str`.
 
+use std.core.assert.{ panic }
 use std.core.base
+use std.core.char.{ char }
 use std.core.cmp
+use std.core.mem.{ UninitBuffer, copyNonOverlapping }
 use std.core.str.{ str }
 use std.core.slice.{ Slice }
 use std.core.dyn.{ Dyn }
-use std.core.fmt.{ Writer, Format, Text, FromInterpolation }
+use std.core.fmt.{ Display, Debug, Writer, Format, Text, FromInterpolation }
 use std.core.ptr.{ Ptr }
 use std.core.view.{ View }
 use .allocator.{ Align, Allocator }
@@ -95,6 +98,57 @@ extend String {
     @compiler(String.view)
     view :: fn(in self) -> str = unsafe { str.fromBytesUnchecked(self.buf.sliceUnchecked(0, self.len)) }
 
+    /// Clears this string's contents while retaining its allocated capacity.
+    @inline(.always)
+    clear :: fn(inout self) {
+        self.len = 0
+    }
+
+    /// Ensures capacity for at least [`additional`] more bytes beyond `self.len`.
+    @inline
+    reserve :: fn(inout self, additional: usize) {
+        needed := self.len + additional
+        if needed > self.buf.len() {
+            self.growTo(needed)
+        }
+    }
+
+    /// Appends UTF-8 string slice [`s`] to the end of this string.
+    @inline
+    pushStr :: fn(inout self, s: str) {
+        self.write(s.asBytes())
+    }
+
+    /// Appends a single Unicode scalar [`c`] encoded as UTF-8 to the end of this string.
+    @inline
+    pushChar :: fn(inout self, c: char) {
+        tmp := UninitBuffer(u8, 4).new()
+        sl := unsafe { tmp.assumeInitSlice() }
+        n := c.encodeUtf8(inout sl)
+        self.write(unsafe { sl.sliceUnchecked(0, n) })
+    }
+
+    @private(file)
+    @cold
+    @inline(.never)
+    growTo :: fn(inout self, minCap: usize) {
+        oldCap := self.buf.len()
+        doubled := if oldCap == 0 { 32 } else { oldCap * 2 }
+        newCap := if minCap > doubled { minCap } else { doubled }
+        if oldCap == 0 {
+            match self.alloc.alloc(newCap, Align.of(u8), #loc) {
+                .some(bytes) => { self.buf = bytes },
+                .none => panic("String allocation failed (out of memory)"),
+            }
+        } else {
+            res := self.alloc.resize(self.buf, newCap, Align.of(u8), #loc)
+            if !res.1 {
+                panic("String resize failed (out of memory)")
+            }
+            self.buf = res.0
+        }
+    }
+
     /// Frees the backing buffer through this string's provenance allocator if any capacity was allocated.
     @inline
     @drop
@@ -133,16 +187,25 @@ extend String: Writer {
     /// w.print(f"score = {42}")
     /// assert(buf.view().len() == 10)
     /// ```
-    @compiler(Fmt.stringWrite) write :: fn(inout self, bytes: Slice(u8))
+    @inline
+    write :: fn(inout self, bytes: Slice(u8)) {
+        n := bytes.len()
+        if n == 0 {
+            return
+        }
+        self.reserve(n)
+        unsafe { copyNonOverlapping(self.buf.asPtr().add(self.len), bytes.asPtr(), n) }
+        self.len = self.len +% n
+    }
 }
 
-extend String {
+extend String: Display, Debug {
     /// Formats this string for display by delegating to [`String.view`].
     @inline
-    show  :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().show(w, f)
+    show  :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().show(inout w, f)
     /// Formats this string quoted and escaped for debugging via [`String.view`].
     @inline
-    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().debug(w, f)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().debug(inout w, f)
 }
 
 extend String: View(str) {

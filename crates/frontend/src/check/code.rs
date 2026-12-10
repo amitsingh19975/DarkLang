@@ -183,6 +183,10 @@ impl<'a> Checker<'a> {
                 self.walk.evaluated_code.insert(n, val.clone());
                 match self.ct_value_type(&val) {
                     Ok(ty) => {
+                        // a key path spliced in is known to what lowers `extract` and the like
+                        if let CtValue::KeyPath(kp) = &val {
+                            self.side.set_keypath(n, (**kp).clone());
+                        }
                         self.side.set_expansion(n, ExpandedCode::Const(val));
                         Visit::Done(ty)
                     }
@@ -636,17 +640,17 @@ impl<'a> Checker<'a> {
                 ct_locals: &all_ct,
                 callsite_scope: self.callsite_scope,
             };
-            let keys = Walk::resume(&mut sub);
+            let mut keys = Walk::resume(&mut sub);
             if keys.is_empty() {
                 if self.tree.kind(body) == K::Block {
                     if let Some(last) = self.tree.nodes(body).last()
                         && is_value_stmt(self.tree.kind(last))
                         && sub.side.state(last) == NodeState::Soft
                     {
-                        sub.settle_root(last);
+                        keys.extend(sub.settle_root(last));
                     }
                 } else if sub.side.state(body) == NodeState::Soft {
-                    sub.settle_root(body);
+                    keys.extend(sub.settle_root(body));
                 }
             }
             keys
@@ -730,7 +734,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn ct_value_type(&mut self, val: &CtValue) -> Result<TypeId, Visit> {
+    pub(super) fn ct_value_type(&mut self, val: &CtValue) -> Result<TypeId, Visit> {
         match val {
             CtValue::Bytes(_) => self.default_type(DefaultType::String),
             CtValue::Union { ty, .. } => Ok(*ty),
@@ -741,6 +745,22 @@ impl<'a> Checker<'a> {
             }
             CtValue::Float(_) | CtValue::Float128(_) => self.default_type(DefaultType::Float),
             CtValue::Type(_) => Ok(self.s.types.type_type()),
+            // a key path made at compile time (`variant.casePath(T)`) has the type its literal `\T.variant` has
+            CtValue::KeyPath(kp) => {
+                let wk = &self.s.well_known;
+                let (entity, args): (Option<EntityId>, [TypeId; 2]) = match &**kp {
+                    crate::comptime::value::CtKeyPath::Field { root, value, .. } => (wk.key_path, [*root, *value]),
+                    crate::comptime::value::CtKeyPath::Member { root, sig, .. } => (wk.member_path, [*root, *sig]),
+                    crate::comptime::value::CtKeyPath::Case { root, payload, .. } => (wk.case_path, [*root, *payload]),
+                };
+                match entity {
+                    Some(entity) => Ok(self.s.types.intern(Type::Nominal {
+                        entity,
+                        args: Box::new([CtValue::Type(args[0]), CtValue::Type(args[1])]),
+                    })),
+                    None => Ok(self.unit()),
+                }
+            }
             CtValue::Loc { .. } => Ok(self
                 .s
                 .well_known

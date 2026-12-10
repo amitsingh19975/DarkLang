@@ -559,7 +559,7 @@ main :: fn() -> i64 {
     // bool -> Int, char <-> Int
     b1 := true.to(u8) + false.to(u8)          // 1
     ch1 := 'A'.to(u32)                        // 65
-    ch2 := 'A'.to(u8)                         // 65
+    ch2 := 'A'.to(u8, .wrap)                  // 65 (a narrow target is explicit)
     chOk := match 65u32.to(char, .try) { .ok(c) => c == 'A', .err(_) => false }
     chBad := match 0xD800u32.to(char, .try) { .ok(_) => false, .err(_) => true }
 

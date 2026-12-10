@@ -986,6 +986,8 @@ impl<'a> Checker<'a> {
     /// `{x}`, `{x:spec}`, a spec's `{w}` hole: each value settles to its type.
     pub(super) fn placeholder(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
+        let is_spec = t.kind(n) == K::FormatSpec;
+        let usize_ty = if is_spec { Some(self.s.types.intern(Type::Index { signed: false })) } else { None };
         for e in t.nodes(n) {
             match t.kind(e) {
                 K::None | K::SpecText => {}
@@ -995,7 +997,11 @@ impl<'a> Checker<'a> {
                     _ => {}
                 },
                 _ => {
-                    if let Err(v) = self.value(e).and_then(|v| self.settle(e, v)) {
+                    if let Some(usz) = usize_ty {
+                        if let Err(v) = self.value(e).and_then(|v| self.fit(e, v, usz)) {
+                            return v;
+                        }
+                    } else if let Err(v) = self.value(e).and_then(|v| self.settle(e, v)) {
                         return v;
                     }
                 }
@@ -1028,27 +1034,396 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn fit_interp(&mut self, at: NodeId, n: NodeId, expected: TypeId) -> Result<(), Visit> {
-        let done = |c: &mut Self| {
-            c.side.set(n, NodeState::Done, Some(expected));
-            Ok(())
-        };
-        if expected == self.s.types.error() || self.interp_target(expected) {
-            return done(self);
+        if expected == self.s.types.error() {
+            self.side.set(n, NodeState::Done, Some(expected));
+            return Ok(());
         }
         // `str` is a view of bytes that exist: an interpolated string makes new ones at run time,
         // but inside compile-time `Code` functions (`assert`, etc.) it evaluates to a compile-time `str`.
         if self.s.well_known.default_string.is_some() && self.default_type(DefaultType::String)? == expected {
             if self.header.is_code_fn() {
-                return done(self);
+                self.side.set(n, NodeState::Done, Some(expected));
+                return Ok(());
             }
             let help = "write `String` (it allocates), or pass it where a `Text` goes (`print`, `log`, `panic`)";
             return self.problem(at, Problem::InterpIntoStr.help(help));
         }
-        // a type with the `FromInterpolation` hook
-        if !self.methods(expected, self.s.common.from_text)?.is_empty() {
-            return done(self);
+
+        let is_text = matches!(
+            self.s.types.get(expected),
+            Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.text
+        );
+        if !is_text {
+            let hooks = self.methods(expected, self.s.common.from_text)?;
+            if let Some(hook) = hooks.first() {
+                self.header(hook.f)?;
+                self.side.resolve(n, super::side::Resolution::Entity(hook.f));
+            } else if !self.interp_target(expected) {
+                let expected = self.ty_name(expected);
+                return self.problem(at, Problem::Mismatch { expected, found: "an interpolated string".into() });
+            }
         }
-        let expected = self.ty_name(expected);
-        self.problem(at, Problem::Mismatch { expected, found: "an interpolated string".into() })
+
+        // Resolve runtime formatting types and each placeholder's `show` / `debug` / `debugFields` method.
+        let wk = &self.s.well_known;
+        let fmt_entities = [
+            wk.text,
+            wk.fmt_writer,
+            wk.fmt_format,
+            wk.fmt_text_align,
+            wk.fmt_sign,
+            wk.fmt_style,
+            wk.fmt_debug_fields,
+            wk.option,
+            wk.dyn_ty,
+            wk.slice,
+        ];
+        for ent in fmt_entities.into_iter().flatten() {
+            self.header(ent)?;
+        }
+
+        if self.s.well_known.fmt_format.is_some() {
+            let placeholders: SmallVec<[NodeId; 8]> = self
+                .tree
+                .nodes(n)
+                .filter(|&c| self.tree.kind(c) == K::Placeholder)
+                .collect();
+            for p in placeholders {
+                let spec_node = self.tree.child(p, 1);
+                let parsed = match parse_format_spec(self.s, self.tree, self.tokens, p) {
+                    Ok(ps) => ps,
+                    Err(msg) => {
+                        let err_at = if self.tree.kind(spec_node) == K::FormatSpec { spec_node } else { p };
+                        return self.problem(err_at, Problem::Arguments(format!("invalid format specifier: {msg}")));
+                    }
+                };
+                let expr_node = self.tree.child(p, 0);
+                let expr_ty = match self.side.ty(expr_node) {
+                    Some(t) if t != self.s.types.unit() => t,
+                    _ => self.value(expr_node).and_then(|v| self.settle(expr_node, v))?,
+                };
+                if expr_ty == self.s.types.error() {
+                    continue;
+                }
+                let use_debug = parsed.style == 1;
+                let method_name = if use_debug { self.s.common.debug } else { self.s.common.show };
+                let fmt_file = self.s.entities.get(self.s.well_known.fmt_writer.expect("checked above")).file;
+                let methods = self.methods_with_extra_files(expr_ty, method_name, &[fmt_file])?;
+                if let Some(chosen) = self.pick_fmt_method(&methods)? {
+                    self.side.resolve(p, super::side::Resolution::Entity(chosen));
+                } else if use_debug {
+                    if let Some(df) = self.s.well_known.fmt_debug_fields {
+                        self.header(df)?;
+                        self.side.resolve(p, super::side::Resolution::Entity(df));
+                    }
+                } else {
+                    let found = self.ty_name(expr_ty);
+                    return self.problem(
+                        expr_node,
+                        Problem::Mismatch { expected: "a type implementing `Display`".into(), found }
+                            .help("implement `Display` (`show`) for this type, or use `{x:?}` for `Debug` formatting"),
+                    );
+                }
+            }
+        }
+
+        self.side.set(n, NodeState::Done, Some(expected));
+        Ok(())
     }
+
+    /// Selects the `(self, w: inout Dyn(Writer), f: Format)` method from `candidates`, resolving its header.
+    fn pick_fmt_method(&mut self, candidates: &[super::Method]) -> Result<Option<crate::ids::EntityId>, Visit> {
+        for m in candidates {
+            self.header(m.f)?;
+            if let Some(Header::Function(h)) = self.s.entities.header(m.f) {
+                let run_params = h.params.iter().filter(|p| p.kind == crate::types::header::ParamKind::Run).count();
+                if run_params == 3 {
+                    return Ok(Some(m.f));
+                }
+            }
+        }
+        if let Some(m) = candidates.first() {
+            self.header(m.f)?;
+            return Ok(Some(m.f));
+        }
+        Ok(None)
+    }
+}
+
+/// A width or precision value inside a format specifier (`{x:8}`, `{x:{w}}`, `{x:.2}`, `{x:.{p}}`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) enum SpecValue {
+    #[default]
+    None,
+    Const(usize),
+    Dynamic(NodeId),
+}
+
+/// Parsed `[fill][align][sign][#][0][width][,][.precision][type]` format specifier for a `K::Placeholder`.
+#[derive(Clone, Debug)]
+pub(crate) struct ParsedFormatSpec {
+    /// `0=display, 1=debug, 2=hex, 3=upperHex, 4=binary, 5=octal, 6=exp, 7=upperExp`
+    pub style: u8,
+    pub pretty: bool,
+    pub alternate: bool,
+    /// `0=minus, 1=plus, 2=space`
+    pub sign: u8,
+    pub fill: u8,
+    /// `None`, `Some(0=left)`, `Some(1=right)`, `Some(2=center)`
+    pub align: Option<u8>,
+    pub zero_pad: bool,
+    pub thousands: bool,
+    pub width: SpecValue,
+    pub precision: SpecValue,
+    /// True when the placeholder had `{expr=}` debug-echo syntax.
+    pub has_eq: bool,
+}
+
+impl Default for ParsedFormatSpec {
+    fn default() -> Self {
+        Self {
+            style: 0,
+            pretty: false,
+            alternate: false,
+            sign: 0,
+            fill: b' ',
+            align: None,
+            zero_pad: false,
+            thousands: false,
+            width: SpecValue::None,
+            precision: SpecValue::None,
+            has_eq: false,
+        }
+    }
+}
+
+/// Parses a `K::Placeholder`'s optional `=` echo flag and `K::FormatSpec` (`[fill][align][sign][#][0][width][,][.precision][type]`).
+pub(crate) fn parse_format_spec(
+    s: &crate::session::Session,
+    tree: &crate::syntax::Tree,
+    tokens: &dark_lang_common::lexer::token_buffer::TokenizedBuffer<crate::syntax::Tok>,
+    placeholder: NodeId,
+) -> Result<ParsedFormatSpec, String> {
+    let mut out = ParsedFormatSpec::default();
+    let has_eq = tree.tokens(placeholder).any(|tok| tokens.get_kind(tok) == crate::syntax::Tok::Eq);
+    out.has_eq = has_eq;
+    let spec_node = tree.child(placeholder, 1);
+    if tree.kind(spec_node) != K::FormatSpec {
+        if has_eq {
+            out.style = 1; // `.debug`
+        }
+        return Ok(out);
+    }
+
+    enum Piece<'a> {
+        Text(&'a [u8]),
+        Hole(NodeId),
+    }
+
+    let mut pieces: SmallVec<[Piece<'_>; 4]> = SmallVec::new();
+    for c in tree.nodes(spec_node) {
+        match tree.kind(c) {
+            K::SpecText => {
+                if let Some(tok) = tree.token(c)
+                    && tokens.get_kind(tok) == crate::syntax::Tok::FormatSpec
+                {
+                    let lit = dark_lang_common::value_store::StringLiteralId::new(tokens.get_token_info(tok).payload);
+                    let bytes = s.stores.string_literals().get(lit).as_bytes();
+                    if !bytes.is_empty() {
+                        pieces.push(Piece::Text(bytes));
+                    }
+                }
+            }
+            K::None => {}
+            _ => pieces.push(Piece::Hole(c)),
+        }
+    }
+
+    let mut pi = 0usize;
+    let mut bi = 0usize;
+
+    let advance_empty = |pi: &mut usize, bi: &mut usize| {
+        while *pi < pieces.len() {
+            match pieces[*pi] {
+                Piece::Text(b) if *bi >= b.len() => {
+                    *pi += 1;
+                    *bi = 0;
+                }
+                _ => break,
+            }
+        }
+    };
+
+    let peek_byte = |pi: usize, bi: usize| -> Option<u8> {
+        match pieces.get(pi)? {
+            Piece::Text(b) => b.get(bi).copied(),
+            Piece::Hole(_) => None,
+        }
+    };
+
+    let peek_byte_at = |pi: usize, bi: usize, off: usize| -> Option<u8> {
+        match pieces.get(pi)? {
+            Piece::Text(b) => b.get(bi + off).copied(),
+            Piece::Hole(_) => None,
+        }
+    };
+
+    let parse_align_byte = |b: u8| -> Option<u8> {
+        match b {
+            b'<' => Some(0),
+            b'>' => Some(1),
+            b'^' => Some(2),
+            _ => None,
+        }
+    };
+
+    advance_empty(&mut pi, &mut bi);
+
+    // 1. `[fill][align]`
+    if let Some(b1) = peek_byte_at(pi, bi, 1)
+        && let Some(al) = parse_align_byte(b1)
+        && let Some(b0) = peek_byte(pi, bi)
+    {
+        out.fill = b0;
+        out.align = Some(al);
+        bi += 2;
+        advance_empty(&mut pi, &mut bi);
+    } else if let Some(b0) = peek_byte(pi, bi)
+        && let Some(al) = parse_align_byte(b0)
+    {
+        out.align = Some(al);
+        bi += 1;
+        advance_empty(&mut pi, &mut bi);
+    }
+
+    // 2. `[sign]`
+    if let Some(b) = peek_byte(pi, bi) {
+        match b {
+            b'+' => {
+                out.sign = 1;
+                bi += 1;
+                advance_empty(&mut pi, &mut bi);
+            }
+            b'-' => {
+                out.sign = 0;
+                bi += 1;
+                advance_empty(&mut pi, &mut bi);
+            }
+            b' ' => {
+                out.sign = 2;
+                bi += 1;
+                advance_empty(&mut pi, &mut bi);
+            }
+            _ => {}
+        }
+    }
+
+    // 3. `[#]`
+    if peek_byte(pi, bi) == Some(b'#') {
+        out.alternate = true;
+        bi += 1;
+        advance_empty(&mut pi, &mut bi);
+    }
+
+    // 4. `[0]`
+    if peek_byte(pi, bi) == Some(b'0') {
+        out.zero_pad = true;
+        bi += 1;
+        advance_empty(&mut pi, &mut bi);
+    }
+
+    // 5. `[width]` (dynamic `{w}` hole or ASCII digits)
+    if let Some(Piece::Hole(hole)) = pieces.get(pi) {
+        out.width = SpecValue::Dynamic(*hole);
+        pi += 1;
+        bi = 0;
+        advance_empty(&mut pi, &mut bi);
+    } else if peek_byte(pi, bi).is_some_and(|b| b.is_ascii_digit()) {
+        let mut val: usize = 0;
+        while let Some(b) = peek_byte(pi, bi)
+            && b.is_ascii_digit()
+        {
+            val = val
+                .checked_mul(10)
+                .and_then(|v| v.checked_add((b - b'0') as usize))
+                .ok_or_else(|| "format width overflows usize".to_string())?;
+            bi += 1;
+            advance_empty(&mut pi, &mut bi);
+        }
+        out.width = SpecValue::Const(val);
+    }
+
+    // 6. `[,]`
+    if peek_byte(pi, bi) == Some(b',') {
+        out.thousands = true;
+        bi += 1;
+        advance_empty(&mut pi, &mut bi);
+    }
+
+    // 7. `[.precision]`
+    if peek_byte(pi, bi) == Some(b'.') {
+        bi += 1;
+        advance_empty(&mut pi, &mut bi);
+        if let Some(Piece::Hole(hole)) = pieces.get(pi) {
+            out.precision = SpecValue::Dynamic(*hole);
+            pi += 1;
+            bi = 0;
+            advance_empty(&mut pi, &mut bi);
+        } else if peek_byte(pi, bi).is_some_and(|b| b.is_ascii_digit()) {
+            let mut val: usize = 0;
+            while let Some(b) = peek_byte(pi, bi)
+                && b.is_ascii_digit()
+            {
+                val = val
+                    .checked_mul(10)
+                    .and_then(|v| v.checked_add((b - b'0') as usize))
+                    .ok_or_else(|| "format precision overflows usize".to_string())?;
+                bi += 1;
+                advance_empty(&mut pi, &mut bi);
+            }
+            out.precision = SpecValue::Const(val);
+        } else {
+            return Err("expected precision digits or `{expr}` after `.`".to_string());
+        }
+    }
+
+    // 8. `[type]`
+    let mut explicit_style = false;
+    if let Some(b) = peek_byte(pi, bi) {
+        let st = match b {
+            b'?' => Some(1),
+            b'x' => Some(2),
+            b'X' => Some(3),
+            b'b' => Some(4),
+            b'o' => Some(5),
+            b'e' => Some(6),
+            b'E' => Some(7),
+            _ => None,
+        };
+        if let Some(st) = st {
+            out.style = st;
+            explicit_style = true;
+            if st == 1 && out.alternate {
+                out.pretty = true;
+            }
+            bi += 1;
+            advance_empty(&mut pi, &mut bi);
+        }
+    }
+
+    if pi < pieces.len() {
+        return match pieces[pi] {
+            Piece::Hole(_) => Err("unexpected `{...}` hole in format specifier".to_string()),
+            Piece::Text(b) => {
+                let rem = std::str::from_utf8(&b[bi..]).unwrap_or("?");
+                Err(format!("unexpected trailing characters `{rem}`"))
+            }
+        };
+    }
+
+    if has_eq && !explicit_style {
+        out.style = 1; // `{x=}` defaults to `.debug` unless overridden by `:spec`
+    }
+
+    Ok(out)
 }

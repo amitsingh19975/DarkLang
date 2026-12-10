@@ -887,7 +887,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         (false, true) => return TaskOut::Step(Step::Fail),
     }
     let tree = s.sources.tree(entity.file);
-    let comptime = entity.kind == EntityKind::Comptime;
+    let comptime = s.entities.is_computed(e);
     // an extension (and any declaration that isn't a function) has no slot 3 to read
     let func = if comptime || !matches!(entity.kind, EntityKind::Function(_) | EntityKind::Instance) { entity.node } else { tree.child(entity.node, 3) };
     let body = if comptime {
@@ -999,9 +999,9 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
             ct_locals: &[],
             callsite_scope: None,
         };
-        let keys = Walk::resume(&mut c);
+        let mut keys = Walk::resume(&mut c);
         if comptime && keys.is_empty() && c.walk.is_done() {
-            c.settle_root(body);
+            keys.extend(c.settle_root(body));
         }
         keys
     };

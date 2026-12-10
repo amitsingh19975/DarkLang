@@ -227,6 +227,12 @@ pub struct WellKnownBindings {
     pub any_drop_thunk: Option<EntityId>,
     pub member_ident: Option<EntityId>,
     pub variant_ident: Option<EntityId>,
+    /// `partsSatisfy(T, Trait)`: whether every part of `T` (fields, tuple elements, payloads) satisfies `Trait`.
+    pub parts_satisfy: Option<EntityId>,
+    /// `typeInfoAt(T)`: the record of a type known only while a `#run` executes (`core.reflection`).
+    pub type_info_at: Option<EntityId>,
+    /// `infoPtr($T)`: the address of `T`'s record, instantiated by the lookup above.
+    pub type_info_ptr: Option<EntityId>,
     pub param_ident: Option<EntityId>,
     pub witness: Option<EntityId>,
     pub witness_vtable: Option<EntityId>,
@@ -255,6 +261,12 @@ pub struct WellKnownBindings {
     pub target_has_feature: Option<EntityId>,
     pub target_simd_lanes: Option<EntityId>,
     pub target_define: Option<EntityId>,
+    pub fmt_writer: Option<EntityId>,
+    pub fmt_format: Option<EntityId>,
+    pub fmt_text_align: Option<EntityId>,
+    pub fmt_sign: Option<EntityId>,
+    pub fmt_style: Option<EntityId>,
+    pub fmt_debug_fields: Option<EntityId>,
     pub meta: MetaBindings,
     pub build: BuildBindings,
     pub schema: SchemaBindings,
@@ -762,6 +774,12 @@ impl Session {
                     self.well_known.text = self.extend_target_entity(id);
                 }
             }
+            "Fmt.Writer" => self.well_known.fmt_writer = Some(id),
+            "Fmt.Format" => self.well_known.fmt_format = Some(id),
+            "Fmt.TextAlign" => self.well_known.fmt_text_align = Some(id),
+            "Fmt.Sign" => self.well_known.fmt_sign = Some(id),
+            "Fmt.Style" => self.well_known.fmt_style = Some(id),
+            "Fmt.debugFields" => self.well_known.fmt_debug_fields = Some(id),
             "Option" => self.well_known.option = Some(id),
             "Result" => self.well_known.result = Some(id),
             "Return" => self.well_known.return_scope = Some(id),
@@ -888,6 +906,9 @@ impl Session {
             "Any.dropThunk" => self.well_known.any_drop_thunk = Some(id),
             "Member.ident" => self.well_known.member_ident = Some(id),
             "Variant.ident" => self.well_known.variant_ident = Some(id),
+            "Type.partsSatisfy" => self.well_known.parts_satisfy = Some(id),
+            "Type.infoAt" => self.well_known.type_info_at = Some(id),
+            "Type.infoPtr" => self.well_known.type_info_ptr = Some(id),
             "Param.ident" => self.well_known.param_ident = Some(id),
             "Witness" => self.well_known.witness = Some(id),
             "Witness.vtable" => {
@@ -1418,6 +1439,20 @@ impl Frontend {
 
     pub fn key<S: Stage>(&self, unit: UnitId, stage: S) -> Key {
         self.sched.stages().key(unit, stage)
+    }
+
+    /// The `#run` statements written at the top level of `file`, in source order. Nothing reads their values, so a
+    /// compiler that means to execute them has to ask for them (a tool that only analyses, like a language server, doesn't:
+    /// editing must not run code). Call after the file is declared.
+    pub fn top_level_runs(&self, file: FileId) -> Vec<EntityId> {
+        let tree = self.session.sources.tree(file);
+        if !tree.has_run || tree.is_empty() {
+            return Vec::new();
+        }
+        tree.nodes(tree.root())
+            .filter(|&n| tree.kind(n) == crate::syntax::NodeKind::Run)
+            .filter_map(|n| self.session.entities.computed(file, tree.child(n, 0)))
+            .collect()
     }
 
     /// Validates all `struct`, `enum`, and `union` declarations in `files`: builds their headers

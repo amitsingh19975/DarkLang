@@ -710,7 +710,8 @@ pub(crate) fn is_vm_compiler_binding(s: &Session, f: EntityId) -> bool {
     let ts = &wk.token_stream;
     let sk = &wk.schema;
     let some = Some(f);
-    some == d.new
+    some == wk.type_info_at
+        || some == d.new
         || some == d.at
         || some == d.code
         || some == d.label
@@ -808,6 +809,16 @@ pub(crate) fn ensure_compiler_binding_registered(
     if vm.has_function(sym) {
         return;
     }
+    if Some(f) == s.well_known.type_info_at {
+        let _ = vm.add_host_function(sym, move |vm_args| {
+            let Some(Value::Int(id)) = vm_args.first() else {
+                return Err("typeInfoAt expects a type".into());
+            };
+            let id = *id;
+            with_cx(|s, stages| type_info_address(s, stages, TypeId::new(id as i32)))
+        });
+        return;
+    }
     // Zero-clone, zero-allocation fast-path closures for the hottest opaque-handle `TokenStream`,
     // `Token`, `Code`, and `Loc` intrinsics (bypasses `CtValue` marshaling, handle cloning, and `Writer`).
     if param_specs.iter().all(|&(_, by_ptr)| !by_ptr)
@@ -844,6 +855,30 @@ pub(crate) fn ensure_compiler_binding_registered(
             super::run::write_value_for_host(s, stages, ret_ty, &ct_ret)
         })
     });
+}
+
+/// The address in the VM of `ty`'s static type record: `infoPtr(ty)` made an instance, loaded and called. When the
+/// instance isn't loaded yet the wait is left for the `#run` that asked, which tries again.
+fn type_info_address(s: &Session, stages: &Stages, ty: TypeId) -> Result<Value, String> {
+    let f = s.well_known.type_info_ptr.ok_or("missing `core.reflection.infoPtr`")?;
+    let of = crate::units::entity::InstanceOf {
+        f,
+        binders: Box::new([Some(ty)]),
+        const_binders: Box::new([]),
+        ext: Box::new([]),
+        run: None,
+    };
+    let target = s.entities.get_or_create_instance(stages, of, *s.entities.get(f));
+    match stages.check_stage(crate::units::UnitId::Entity(target), crate::units::EntityStage::Runnable) {
+        Ok(()) => {}
+        Err(Some(key)) => {
+            WAIT_KEY.with(|w| w.set(Some(key)));
+            return Err("waiting for a type's record".into());
+        }
+        Err(None) => return Err(format!("no type record for {}", crate::types::display::name(s, ty))),
+    }
+    let name = s.vm.loaded().fn_entries.get(&target).map(|e| e.name.clone()).ok_or("`infoPtr` isn't loaded")?;
+    s.vm.vm().call(&name, &[]).map_err(|e| e.to_string())
 }
 
 /// Registers a direct zero-clone VM closure for hot `TokenStream`, `Token`, `Code`, and `Loc` bindings

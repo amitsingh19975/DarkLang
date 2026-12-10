@@ -290,9 +290,53 @@ impl<'a> Checker<'a> {
         Ok(Some(type_ty))
     }
 
+    /// A scalar constant of the enclosing function read by a compile-time expression: its initializer, folded, written
+    /// where it is read. An integer with no written type stays a literal, so it takes the type its reader wants. Other
+    /// kinds of constant, and ones made from other local constants, are not visible here yet (E307).
+    fn outer_const(&mut self, n: NodeId, decl: NodeId) -> Result<Val, Visit> {
+        let t = self.tree;
+        let (_, _, ty_node, value) = t.children4(decl);
+        let written = if t.kind(ty_node) == K::None {
+            None
+        } else {
+            match self.fold_type_with_infer(ty_node) {
+                Ok(ty) => Some(ty),
+                Err(v) => return Err(v),
+            }
+        };
+        let env = self.env();
+        let folded = {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            folder.fold_expected(&env, value, written)
+        };
+        let val = match folded {
+            Ok(val @ (CtValue::Int(_) | CtValue::Bool(_) | CtValue::Float(_))) => val,
+            Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+            _ => {
+                let name = self.text(n);
+                let at = t.token(decl).unwrap_or(self.tokens_at(decl));
+                let p = Problem::RunReadsLocal(name.clone())
+                    .help("only a number or `bool` constant made from literals and top-level constants can be read here; move others to the top level")
+                    .note(at, format!("`{name}` is declared here"));
+                return self.problem(n, p);
+            }
+        };
+        self.side.set_expansion(n, super::side::ExpandedCode::Const(val.clone()));
+        match (written, &val) {
+            (Some(ty), _) => Ok(Val::Typed(ty)),
+            (None, CtValue::Int(i)) => Ok(Val::Int(*i)),
+            (None, _) => self.ct_value_type(&val).map(Val::Typed),
+        }
+    }
+
     /// A local read: its declaration's type (a parameter's from the header).
     fn local(&mut self, n: NodeId, decl: NodeId) -> Result<Val, Visit> {
         let t = self.tree;
+        // a compile-time expression may read a constant of the function around it (`k :: 21`): its value is known
+        let computed = self.params == NodeId::INVALID || self.instance.as_ref().is_some_and(|of| of.run.is_some());
+        if computed && t.kind(decl) == K::Const && !(self.walk.start..=self.walk.end).contains(&decl.index()) {
+            return self.outer_const(n, decl);
+        }
         // a compile-time expression (`#run e`, a computed argument) sees only what it declares: the function around it
         // runs later
         if self.params == NodeId::INVALID && !(self.walk.start..=self.walk.end).contains(&decl.index()) {
@@ -317,12 +361,29 @@ impl<'a> Checker<'a> {
             return Err(Visit::Error);
         }
         if matches!(t.kind(decl), K::Param | K::VariadicParam) {
-            if let Some(index) = self.param_nodes.iter().position(|&p| p == decl) {
+            if let Some(index) = self.param_nodes.iter().position(|&p| p == decl)
+                && !(self.instance.as_ref().is_some_and(|of| of.run.is_some())
+                    && self.header.params.get(index).is_none_or(|p| matches!(p.kind, crate::types::header::ParamKind::Run)))
+            {
                 self.side.resolve(n, Resolution::Param(index as u16));
                 return match self.header.params.get(index) {
                     Some(p) => Ok(Val::Typed(p.ty)),
                     None => Err(Visit::Error),
                 };
+            }
+            // a `#run` instance reads the function's `$` parameters only: this is a run-time one
+            if self.instance.as_ref().is_some_and(|of| of.run.is_some())
+                && self.param_nodes.iter().position(|&p| p == decl).is_none_or(|i| {
+                    self.header.params.get(i).is_none_or(|p| matches!(p.kind, crate::types::header::ParamKind::Run))
+                })
+                && !(self.walk.start..=self.walk.end).contains(&decl.index())
+            {
+                let name = self.text(n);
+                let at = self.tree.token(decl).unwrap_or(self.tokens_at(decl));
+                let p = Problem::RunReadsLocal(name.clone())
+                    .help("it can use literals, constants and `$` parameters; to use this value, make it a constant (`x :: 3`)")
+                    .note(at, format!("`{name}` is declared here"));
+                return self.problem(n, p);
             }
             // Parameter of an inline `fn(...)` expression inside this body.
             self.side.resolve(n, Resolution::Local(decl));

@@ -15,6 +15,7 @@
 
 use .base
 use.syntax .syntax
+use .keypath.{ CasePath }
 use .mem.{ Align }
 use .option.{ Option }
 use .ptr.{ Ptr }
@@ -168,6 +169,8 @@ Member :: struct {
     isPrivate: bool,
     /// Field is address-pinned.
     isPinned:  bool,
+    /// Position in [`RecordInfo.members`] (a tuple's element number).
+    index:     u32,
 }
 
 /// Structural metadata for a `struct`, `union`, or `tuple` type.
@@ -181,6 +184,24 @@ RecordInfo :: struct {
     isReordered: bool,
 }
 
+/// How an `enum` is laid out in memory ([`VariantsInfo.layout`]).
+EnumLayoutKind :: enum: u8 {
+    /// No variants: a zero-sized type.
+    empty,
+    /// One payload variant and nothing else: no tag is stored.
+    single,
+    /// Only unit variants: the value is its tag integer.
+    unitTag,
+    /// One payload variant and unit variants stored in unused bit patterns of that payload.
+    niche,
+    /// One payload variant plus unit variants: the tag and the payload fields share one struct.
+    singleDataTagged,
+    /// Several payload variants: a tag followed by a payload union.
+    tagged,
+    /// Several payload variants whose fields are packed beside the tag, per variant.
+    taggedFlat,
+}
+
 /// Reflected descriptor of an `enum` variant.
 @repr(c)
 Variant :: struct {
@@ -190,7 +211,36 @@ Variant :: struct {
     value:   i64,
     /// Payload field type descriptors (empty for unit variants, 1+ for payload variants).
     payload: Slice(Ptr(TypeInfo)),
+    /// Position in [`VariantsInfo.variants`]: what [`Variant.casePath`] reads the variant by.
+    index:   u32,
+    /// `true` for a variant with no payload.
+    isUnit:  bool,
+    /// Byte offset of each payload value from the start of the enum value (`payload.len()` of them).
+    payloadOffsets: Slice(usize),
+    /// In a niche enum, the bit pattern at [`NicheInfo.offset`] that stands for this unit variant.
+    nicheValue:     u128,
+    /// `true` if [`Variant.nicheValue`] is meaningful: this is a unit variant of a niche enum.
+    hasNicheValue:  bool,
 }
+
+/// Where a niche enum keeps its variants: unit variants are encoded in bit patterns a payload value never takes, so no
+/// tag is stored ([`VariantsInfo.layout`] is `.niche`).
+@repr(c)
+NicheInfo :: struct {
+    /// Byte offset from the start of the enum value of the integer or pointer that holds the pattern.
+    offset:      usize,
+    /// Bytes of that leaf (`0`: the enum has no niche).
+    size:        u8,
+    /// The first pattern a payload value never takes.
+    start:       u128,
+    /// How many consecutive patterns (counting up from `start`, wrapping) stand for unit variants.
+    count:       u128,
+    /// `true` if the leaf is a pointer (non-null and aligned).
+    isPointer:   bool,
+    /// The variant that holds a payload: the leaf has any other pattern.
+    dataVariant: u32,
+}
+
 
 /// Structural metadata for an `enum` type.
 @repr(c)
@@ -205,6 +255,14 @@ VariantsInfo :: struct {
     isOpen:     bool,
     /// `true` if unit variants are niche-packed into the payload.
     hasNiche:   bool,
+    /// The memory layout the compiler chose.
+    layout:     EnumLayoutKind,
+    /// Byte offset of the stored tag integer (valid when [`VariantsInfo.tagSize`] is not `0`).
+    tagOffset:  usize,
+    /// Bytes of the stored tag, which holds the variant's [`Variant.value`] (`0`: no tag is stored).
+    tagSize:    u8,
+    /// Where a niche enum keeps its variants (`size == 0` for any other layout).
+    niche:      NicheInfo,
 }
 
 /// Reflected descriptor of a function parameter.
@@ -272,16 +330,40 @@ VTableHeader :: struct {
 @compiler(Type.info)
 typeInfo :: fn($T: type) -> in TypeInfo
 
+/// The address of `T`'s static [`TypeInfo`] record (what [`typeInfoAt`] instantiates).
+@compiler(Type.infoPtr)
+infoPtr :: fn($T: type) -> Ptr(TypeInfo) {
+    return Ptr.of(T.Info)
+}
+
+/// The record of a type that is only a value while a `#run` executes (`for t in types { t.Info }`): the compiler makes
+/// `T`'s record on first use. `t.Info` calls this.
+@compiler(Type.infoAt)
+typeInfoAt :: fn(T: type) -> Ptr(TypeInfo)
+
 extend Member {
     /// Returns this field's interned compile-time [`Ident`] for `#insert(...)` splicing.
     @compiler(Member.ident)
     ident :: fn(self) -> Ident
+
+    /// This field's type as a compile-time `type` (`type` as a value, where [`Member.type`] is its descriptor).
+    @compiler(Member.ty)
+    ty :: fn(self) -> type
 }
 
 extend Variant {
     /// Returns this variant's interned compile-time [`Ident`] for `#insert(...)` splicing.
     @compiler(Variant.ident)
     ident :: fn(self) -> Ident
+
+    /// The type of payload value `i` (`payload[i]` as a compile-time `type`).
+    @compiler(Variant.payloadType)
+    payloadType :: fn(self, i: usize) -> type
+
+    /// The case path of this variant of the enum `T`, as `\T.variant` writes it: `extract(x)` is the payload (a tuple of
+    /// them for several) when `x` is this variant, and `.none` otherwise.
+    @compiler(Variant.casePath)
+    casePath :: fn(self, $T: type) -> CasePath(T, ())
 }
 
 extend Param {

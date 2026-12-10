@@ -503,22 +503,32 @@ impl<'a> Desugarer<'a> {
             }
             K::Interp => {
                 let ty = self.ty(n)?;
-                let mut args: Vec<(CoreId, TypeId)> = Vec::new();
-                for c in t.nodes(n) {
-                    if t.kind(c) == K::Placeholder {
-                        let expr_node = t.child(c, 0);
-                        let expr_core = self.expr(expr_node)?;
-                        let expr_ty = self.nodes[expr_core.0 as usize].ty;
-                        args.push((expr_core, expr_ty));
-                    }
-                }
-                let idx = self.ct_interps.len() as u32;
-                self.ct_interps.push(super::core::CtInterpData {
-                    file: self.file,
-                    node: n,
-                    args: args.into_boxed_slice(),
+                let is_ct_str = self.s.well_known.default_string.is_some_and(|e| {
+                    matches!(
+                        self.s.entities.header(e),
+                        Some(Header::Constant(CtValue::Type(t))) if *t == ty
+                    )
                 });
-                Ok(self.node(Kind::CtInterp(idx), ty, n))
+                if is_ct_str || self.s.well_known.fmt_format.is_none() {
+                    let mut args: Vec<(CoreId, TypeId)> = Vec::new();
+                    for c in t.nodes(n) {
+                        if t.kind(c) == K::Placeholder {
+                            let expr_node = t.child(c, 0);
+                            let expr_core = self.expr(expr_node)?;
+                            let expr_ty = self.nodes[expr_core.0 as usize].ty;
+                            args.push((expr_core, expr_ty));
+                        }
+                    }
+                    let idx = self.ct_interps.len() as u32;
+                    self.ct_interps.push(super::core::CtInterpData {
+                        file: self.file,
+                        node: n,
+                        args: args.into_boxed_slice(),
+                    });
+                    Ok(self.node(Kind::CtInterp(idx), ty, n))
+                } else {
+                    self.desugar_runtime_interp(n, ty)
+                }
             }
             K::HashName => {
                 let ty = self.ty(n)?;
@@ -606,6 +616,15 @@ impl<'a> Desugarer<'a> {
             K::Name => self.name(n),
             K::Run => {
                 let inner = t.child(n, 0);
+                // a `#run` that reads the function's `$` parameters ran once for this instance
+                if let Some(of) = self.s.entities.instance_of(self.me)
+                    && of.run.is_none()
+                    && let Some(re) = self.s.entities.instance(&crate::units::entity::InstanceOf { run: Some(inner), ..(*of).clone() })
+                {
+                    let v = self.s.comptime.get(&re).ok_or_else(|| self.not_yet(n, "a `#run` that didn't run"))?.clone();
+                    let ty = self.ty(n)?;
+                    return Ok(self.node(Kind::Const(v), ty, n));
+                }
                 let e = self.s.entities.computed(self.file, inner).ok_or_else(|| self.not_yet(n, "`#run` in a quote"))?;
                 let v = self.s.comptime.get(&e).ok_or_else(|| self.not_yet(n, "a `#run` that didn't run"))?.clone();
                 let ty = self.ty(n)?;
@@ -1744,9 +1763,13 @@ impl<'a> Desugarer<'a> {
         // it is folded per instance; inside a comptime `type`-value function (taking/returning `type`), keep the real
         // `Kind::Call` so it runs directly on the comptime DIL VM with `type` lowered to `i64(TypeId)`.
         let type_ty = self.s.types.type_type();
-        let in_ct_type_fn = self.h.result == Some(type_ty)
+        // a computed body (`#run`) executes on the VM, where a `type` is a value: such calls are real calls there
+        let in_ct_type_fn = self.s.entities.is_computed(self.me)
+            || self.h.result == Some(type_ty)
             || self.h.params.iter().any(|p| p.kind == ParamKind::Run && p.ty == type_ty);
-        if !in_ct_type_fn && h.params.iter().any(|p| p.kind == ParamKind::Run && p.ty == type_ty) {
+        // an argument read from a local (a type in `for t in ts`) is known only where the code runs: nothing to fold
+        let from_local = args.iter().any(|&a| matches!(self.side.res(a), Resolution::Local(_)));
+        if !in_ct_type_fn && !from_local && h.params.iter().any(|p| p.kind == ParamKind::Run && p.ty == type_ty) {
             let ty = self.ty(n)?;
             return Ok(self.node(Kind::Fold { file: self.file, node: n }, ty, n));
         }
@@ -2610,6 +2633,30 @@ impl<'a> Desugarer<'a> {
     }
 
     /// `s.field`, `t.0`: a run-time field of a struct, an element of a tuple; a member of a compile-time value is folded.
+    /// Whether `n` reads a `type` that only has a value at run time: a local, or a plain `T: type` parameter (a `$T` one
+    /// is known per instance).
+    fn is_type_value(&self, n: NodeId) -> bool {
+        match self.side.res(n) {
+            Resolution::Local(_) => self.ty(n).ok() == Some(self.s.types.type_type()) || self.side.ty(n) == Some(self.s.types.type_type()),
+            Resolution::Param(i) => self
+                .h
+                .params
+                .get(i as usize)
+                .is_some_and(|p| p.kind == ParamKind::Run && p.ty == self.s.types.type_type()),
+            _ => false,
+        }
+    }
+
+    /// The position `x.#insert(m.index)` spliced in for a tuple's element.
+    fn spliced_index(&self, field: NodeId) -> Option<u32> {
+        match self.side.expansion(field) {
+            Some(crate::check::side::ExpandedCode::Const(CtValue::Int(i))) if self.tree.kind(field) == K::Insert => {
+                u32::try_from(*i).ok()
+            }
+            _ => None,
+        }
+    }
+
     fn member(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         let (base, field) = (t.child(n, 0), t.child(n, 1));
@@ -2659,6 +2706,8 @@ impl<'a> Desugarer<'a> {
             if let Some(info_node) = info_node
                 && t.kind(info_node) == K::Member
                 && self.ident(t.child(info_node, 1)) == Some(c.info)
+                // a type that is a run-time value is read from its record, looked up while the code runs (below)
+                && !self.is_type_value(t.child(info_node, 0))
             {
                 let ty_node = t.child(info_node, 0);
                 let ty = self.ty(n)?;
@@ -2688,6 +2737,24 @@ impl<'a> Desugarer<'a> {
         if self.ident(field) == Some(self.s.common.type_field) && ty == self.s.types.type_type() {
             return Ok(self.node(Kind::Const(CtValue::Type(bty)), ty, n));
         }
+        // `t.Info` of a type that is a run-time value (a local, or a plain `T: type` parameter, in code that executes in
+        // a `#run`): looked up while it runs
+        if self.ident(field) == Some(self.s.common.info)
+            && self.is_type_value(base)
+            && let Some(lookup) = self.s.well_known.type_info_at
+            && let Some(ptr_ent) = self.s.well_known.ptr
+            && let Some(info_ty) = crate::lower::typeinfo::type_info_struct_ty(self.s)
+        {
+            // nothing else names the lookup, so ask for its header here (waiting for it if need be)
+            if self.header(lookup).is_none() {
+                return Err(self.not_yet(n, "a type record lookup that isn't declared yet"));
+            }
+            let value = self.expr(base)?;
+            let args = self.push_args(&[Arg::Value(value)]);
+            let ptr_ty = self.s.types.intern(Type::Nominal { entity: ptr_ent, args: Box::new([CtValue::Type(info_ty)]) });
+            let call = self.node(Kind::Call { f: lookup, args }, ptr_ty, n);
+            return Ok(self.node(Kind::Deref(call), info_ty, n));
+        }
         // `T.Info`: whole `TypeInfo` descriptor (for `ptrOf(T.Info)`, `T.Info.detail`, `T.Info.drop`, or `in TypeInfo`).
         if self.ident(field) == Some(self.s.common.info) && bty == self.s.types.type_type() {
             return Ok(self.node(
@@ -2704,7 +2771,9 @@ impl<'a> Desugarer<'a> {
             let cur_ty = self.ty_of(cur);
             if let Type::Tuple { names, .. } = self.s.types.get(cur_ty) {
                 let names: &'a [IdentifierId] = names;
-                let index = if t.kind(field) == K::Name
+                let index = if let Some(i) = self.spliced_index(field) {
+                    Some(i)
+                } else if t.kind(field) == K::Name
                     && self.tokens.get_kind(t.token(field).expect("a name")) == Tok::IntLiteral
                 {
                     let at = t.token(field).expect("a literal");
@@ -2727,7 +2796,9 @@ impl<'a> Desugarer<'a> {
         // a tuple's element, by its place or its name
         if let Type::Tuple { names, .. } = self.s.types.get(bty) {
             let names: &'a [IdentifierId] = names;
-            let index = if t.kind(field) == K::Name && self.tokens.get_kind(t.token(field).expect("a name")) == Tok::IntLiteral {
+            let index = if let Some(i) = self.spliced_index(field) {
+                Some(i)
+            } else if t.kind(field) == K::Name && self.tokens.get_kind(t.token(field).expect("a name")) == Tok::IntLiteral {
                 let at = t.token(field).expect("a literal");
                 self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_u32()
             } else {
@@ -2906,6 +2977,7 @@ impl<'a> Desugarer<'a> {
                 binders: cc.binders.clone(),
                 const_binders: cc.const_binders.clone(),
                 ext: cc.ext.clone(),
+                run: None,
             };
             self.s.entities.get_or_create_instance(self.stages, of, *callee_base)
         } else {
@@ -3587,12 +3659,35 @@ impl<'a> Desugarer<'a> {
         }
 
         let mut prologue: SmallVec<[CoreId; 4]> = SmallVec::new();
+        let mut param_modes = vec![crate::types::header::Mode::Default; params.len()];
+        let mode_of_param = |p: NodeId| -> crate::types::header::Mode {
+            for c in t.nodes(p) {
+                if matches!(t.kind(c), K::Mode | K::WithMode)
+                    && let Some(at) = t.token(c)
+                {
+                    let id = self.tokens.get_identifier(at);
+                    if id == self.s.common.in_ {
+                        return crate::types::header::Mode::In;
+                    } else if id == self.s.common.inout {
+                        return crate::types::header::Mode::Inout;
+                    } else if id == self.s.common.out {
+                        return crate::types::header::Mode::Out;
+                    } else if id == self.s.common.move_ {
+                        return crate::types::header::Mode::Move;
+                    }
+                }
+            }
+            crate::types::header::Mode::Default
+        };
         match t.kind(inner) {
             K::Closure => {
                 let params_node = t.child(inner, 1);
                 if t.kind(params_node) != K::None {
                     for (i, p) in t.nodes(params_node).enumerate() {
                         let Some(&pty) = params.get(i) else { break };
+                        if let Some(slot) = param_modes.get_mut(i) {
+                            *slot = mode_of_param(p);
+                        }
                         let pat = t.child(p, 0);
                         let param_idx = 1 + i as u16;
                         match t.kind(pat) {
@@ -3628,6 +3723,9 @@ impl<'a> Desugarer<'a> {
                         continue;
                     }
                     let Some(&pty) = params.get(idx) else { break };
+                    if let Some(slot) = param_modes.get_mut(idx) {
+                        *slot = mode_of_param(p);
+                    }
                     let param_idx = 1 + idx as u16;
                     let name_node = t.child(p, 2);
                     let cs = child.closure_state.as_mut().unwrap();
@@ -3749,6 +3847,7 @@ impl<'a> Desugarer<'a> {
         self.closures.push(super::core::ClosureBody {
             at: n,
             params,
+            param_modes: param_modes.into_boxed_slice(),
             result,
             captures: closure_captures,
             is_thin,
@@ -3757,6 +3856,372 @@ impl<'a> Desugarer<'a> {
 
         let captures_range = self.push_args(&parent_args);
         Ok(self.node(Kind::MakeClosure { closure: closure_idx, captures: captures_range }, fn_ty, n))
+    }
+
+    /// Desugars a runtime interpolated string (`f"hello {x:04x}"`) into a zero-allocation stack
+    /// closure wrapped in `std.core.fmt.Text` (and optionally materialized via `FromInterpolation.fromText`).
+    fn desugar_runtime_interp(&mut self, n: NodeId, ty: TypeId) -> Result<CoreId, String> {
+        let t = self.tree;
+        let wk = &self.s.well_known;
+        let text_entity = wk.text.ok_or_else(|| self.not_yet(n, "interpolated string without `std.core.fmt.Text`"))?;
+        let writer_entity = wk.fmt_writer.ok_or_else(|| self.not_yet(n, "interpolated string without `std.core.fmt.Writer`"))?;
+        let format_entity = wk.fmt_format.ok_or_else(|| self.not_yet(n, "interpolated string without `std.core.fmt.Format`"))?;
+        let align_entity = wk.fmt_text_align.ok_or_else(|| self.not_yet(n, "interpolated string without `std.core.fmt.TextAlign`"))?;
+        let sign_entity = wk.fmt_sign.ok_or_else(|| self.not_yet(n, "interpolated string without `std.core.fmt.Sign`"))?;
+        let style_entity = wk.fmt_style.ok_or_else(|| self.not_yet(n, "interpolated string without `std.core.fmt.Style`"))?;
+        let option_entity = wk.option.ok_or_else(|| self.not_yet(n, "interpolated string without `Option`"))?;
+        let dyn_entity = wk.dyn_ty.ok_or_else(|| self.not_yet(n, "interpolated string without `Dyn`"))?;
+
+        let unit = self.unit();
+        let bool_ty = self.s.types.intern(Type::Mask { lanes: 1, scalable: false });
+        let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false, scalable: false });
+        let usize_ty = self.s.types.intern(Type::Index { signed: false });
+        let slice_u8_ty = match self.slice_u8_ty {
+            Some(s_ty) => s_ty,
+            None => {
+                let slice_ent = wk.slice.ok_or_else(|| self.not_yet(n, "interpolated string without `Slice`"))?;
+                let s_ty = self.s.types.intern(Type::Nominal {
+                    entity: slice_ent,
+                    args: Box::new([CtValue::Type(u8_ty)]),
+                });
+                self.slice_u8_ty = Some(s_ty);
+                s_ty
+            }
+        };
+
+        let text_ty = self.s.types.intern(Type::Nominal { entity: text_entity, args: Box::new([]) });
+        let writer_ty = self.s.types.intern(Type::Nominal { entity: writer_entity, args: Box::new([]) });
+        let dyn_writer_ty = self.s.types.intern(Type::Nominal {
+            entity: dyn_entity,
+            args: Box::new([CtValue::Type(writer_ty)]),
+        });
+        let format_ty = self.s.types.intern(Type::Nominal { entity: format_entity, args: Box::new([]) });
+        let align_ty = self.s.types.intern(Type::Nominal { entity: align_entity, args: Box::new([]) });
+        let sign_ty = self.s.types.intern(Type::Nominal { entity: sign_entity, args: Box::new([]) });
+        let style_ty = self.s.types.intern(Type::Nominal { entity: style_entity, args: Box::new([]) });
+        let opt_align_ty = self.s.types.intern(Type::Nominal {
+            entity: option_entity,
+            args: Box::new([CtValue::Type(align_ty)]),
+        });
+        let opt_usize_ty = self.s.types.intern(Type::Nominal {
+            entity: option_entity,
+            args: Box::new([CtValue::Type(usize_ty)]),
+        });
+        let render_fn_ty = self.s.types.intern(Type::Fn {
+            params: Box::new([dyn_writer_ty]),
+            result: unit,
+            thin: false,
+        });
+
+        let some_idx = self.variant_index(opt_usize_ty, self.s.common.some).unwrap_or(1);
+        let none_idx = if some_idx == 1 { 0 } else { 1 };
+
+        let mut child = Desugarer {
+            s: self.s,
+            me: self.me,
+            file: self.file,
+            tree: self.tree,
+            tokens: self.tokens,
+            side: self.side,
+            h: self.h,
+            nodes: Vec::with_capacity(32),
+            locals: Vec::with_capacity(8),
+            args: Vec::with_capacity(16),
+            items: Vec::with_capacity(32),
+            fields: Vec::new(),
+            exp_locs: Vec::new(),
+            closures: Vec::new(),
+            ct_quotes: Vec::new(),
+            ct_token_quotes: Vec::new(),
+            ct_interps: Vec::new(),
+            local_consts: Vec::new(),
+            loop_hints: Vec::new(),
+            parallel_reduces: SmallVec::new(),
+            in_reduce: false,
+            closure_state: None,
+            local_of: SmallVec::new(),
+            ref_locals: SmallVec::new(),
+            current_scope: self.current_scope,
+            next_scope: self.next_scope,
+            expansion_at: self.expansion_at,
+            active_exp: self.active_exp,
+            splices: self.splices,
+            quote_frames: self.quote_frames.clone(),
+            inline_frames: SmallVec::new(),
+            active_inline_params: SmallVec::new(),
+            loops: SmallVec::new(),
+            next_loop: 0,
+            label: None,
+            block_depth: 0,
+            defers: SmallVec::new(),
+            owned_targets: SmallVec::new(),
+            bool_ty: self.bool_ty,
+            slice_u8_ty: Some(slice_u8_ty),
+            expanding_curried: None,
+            stages: self.stages,
+            need: self.need,
+        };
+
+        let mut outer_stmts: SmallVec<[CoreId; 4]> = SmallVec::new();
+        let mut closure_captures: Vec<super::core::ClosureCapture> = Vec::new();
+        let mut parent_args: SmallVec<[Arg; 8]> = SmallVec::new();
+        let mut body_stmts: SmallVec<[CoreId; 16]> = SmallVec::new();
+
+        let emit_write_bytes = |child: &mut Desugarer<'_>, stmts: &mut SmallVec<[CoreId; 16]>, bytes: Arc<[u8]>, at: NodeId| {
+            if bytes.is_empty() {
+                return;
+            }
+            let w_val = child.node(Kind::Param(1), dyn_writer_ty, at);
+            let bytes_node = child.node(Kind::Bytes(bytes), slice_u8_ty, at);
+            let args = child.push_args(&[Arg::Value(bytes_node)]);
+            let call = child.node(
+                Kind::DynCall { receiver: w_val, trait_entity: writer_entity, slot: crate::types::traits::VTABLE_HEADER_WORDS, args },
+                unit,
+                at,
+            );
+            stmts.push(call);
+        };
+
+        let children: SmallVec<[NodeId; 16]> = t.nodes(n).collect();
+        for c in children {
+            match t.kind(c) {
+                K::InterpText => {
+                    if let Some(tok) = t.token(c)
+                        && self.tokens.get_kind(tok) == Tok::FormatText
+                    {
+                        let lit = dark_lang_common::value_store::StringLiteralId::new(
+                            self.tokens.get_token_info(tok).payload,
+                        );
+                        let s = self.s.stores.string_literals().get(lit);
+                        if !s.is_empty() {
+                            emit_write_bytes(&mut child, &mut body_stmts, Arc::from(s.as_bytes()), c);
+                        }
+                    }
+                }
+                K::Placeholder => {
+                    let expr_node = t.child(c, 0);
+                    let expr_ty = self.ty(expr_node)?;
+                    let parsed = crate::check::data::parse_format_spec(self.s, t, self.tokens, c)
+                        .map_err(|e| self.not_yet(c, &e))?;
+
+                    // 1. Capture the placeholder expression (value for Copy, pointer borrow for non-Copy/Pinned).
+                    let is_copy = crate::types::header::is_copy(self.s, expr_ty)
+                        && !crate::types::header::is_pinned(self.s, expr_ty);
+                    let (cap_local, by_ref) = if is_copy {
+                        let val_core = self.expr(expr_node)?;
+                        let cap_local = child.hidden(expr_node, expr_ty, false);
+                        closure_captures.push(super::core::ClosureCapture {
+                            local: cap_local,
+                            ty: expr_ty,
+                            by_ref: false,
+                        });
+                        parent_args.push(Arg::Value(val_core));
+                        (cap_local, false)
+                    } else {
+                        let place = match self.place(expr_node) {
+                            Ok(p) => p,
+                            Err(_) => {
+                                let val_core = self.expr(expr_node)?;
+                                let tmp = self.hidden(expr_node, expr_ty, false);
+                                self.owned_targets.push((super::core::DropTarget::Local(tmp), expr_ty));
+                                outer_stmts.push(self.node(Kind::Let { local: tmp, value: val_core }, unit, expr_node));
+                                Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: expr_ty }
+                            }
+                        };
+                        let ptr_ty = self.s.types.intern(Type::Ptr { pointee: expr_ty });
+                        let cap_local = child.hidden(expr_node, ptr_ty, false);
+                        closure_captures.push(super::core::ClosureCapture {
+                            local: cap_local,
+                            ty: expr_ty,
+                            by_ref: true,
+                        });
+                        parent_args.push(Arg::Place(place));
+                        (cap_local, true)
+                    };
+
+                    // 2. Capture any dynamic width/precision holes (`{x:>{w}.{p}}`) in source order.
+                    let width_cap = match parsed.width {
+                        crate::check::data::SpecValue::Dynamic(hole) => {
+                            let h_core = self.expr(hole)?;
+                            let h_local = child.hidden(hole, usize_ty, false);
+                            closure_captures.push(super::core::ClosureCapture {
+                                local: h_local,
+                                ty: usize_ty,
+                                by_ref: false,
+                            });
+                            parent_args.push(Arg::Value(h_core));
+                            Some(h_local)
+                        }
+                        _ => None,
+                    };
+                    let prec_cap = match parsed.precision {
+                        crate::check::data::SpecValue::Dynamic(hole) => {
+                            let h_core = self.expr(hole)?;
+                            let h_local = child.hidden(hole, usize_ty, false);
+                            closure_captures.push(super::core::ClosureCapture {
+                                local: h_local,
+                                ty: usize_ty,
+                                by_ref: false,
+                            });
+                            parent_args.push(Arg::Value(h_core));
+                            Some(h_local)
+                        }
+                        _ => None,
+                    };
+
+                    // 3. Emit `{x=}` source prefix `"expr = "` if requested.
+                    if parsed.has_eq {
+                        let span = t.span(expr_node);
+                        let expr_src = crate::report::source_text(self.tokens, span.start_index(), span.end_index());
+                        let expr_src = expr_src.trim();
+                        let mut label = String::with_capacity(expr_src.len() + 3);
+                        label.push_str(expr_src);
+                        label.push_str(" = ");
+                        emit_write_bytes(&mut child, &mut body_stmts, Arc::from(label.as_bytes()), expr_node);
+                    }
+
+                    // 4. Construct `Format` struct in declaration order:
+                    //    (style, pretty, alternate, sign, fill, align, zeroPad, thousands, width, precision)
+                    let style_val = child.node(
+                        Kind::Variant { index: u32::from(parsed.style), payload: CoreRange::EMPTY },
+                        style_ty,
+                        c,
+                    );
+                    let pretty_val = child.node(Kind::Bool(parsed.pretty), bool_ty, c);
+                    let alt_val = child.node(Kind::Bool(parsed.alternate), bool_ty, c);
+                    let sign_val = child.node(
+                        Kind::Variant { index: u32::from(parsed.sign), payload: CoreRange::EMPTY },
+                        sign_ty,
+                        c,
+                    );
+                    let fill_val = child.node(Kind::Int(i128::from(parsed.fill)), u8_ty, c);
+                    let align_val = match parsed.align {
+                        Some(al) => {
+                            let inner = child.node(
+                                Kind::Variant { index: u32::from(al), payload: CoreRange::EMPTY },
+                                align_ty,
+                                c,
+                            );
+                            let pay = child.push_items(&[inner]);
+                            child.node(Kind::Variant { index: some_idx, payload: pay }, opt_align_ty, c)
+                        }
+                        None => child.node(Kind::Variant { index: none_idx, payload: CoreRange::EMPTY }, opt_align_ty, c),
+                    };
+                    let zero_val = child.node(Kind::Bool(parsed.zero_pad), bool_ty, c);
+                    let thou_val = child.node(Kind::Bool(parsed.thousands), bool_ty, c);
+                    let width_val = match (parsed.width, width_cap) {
+                        (crate::check::data::SpecValue::Const(v), _) => {
+                            let iv = child.node(Kind::Int(v as i128), usize_ty, c);
+                            let pay = child.push_items(&[iv]);
+                            child.node(Kind::Variant { index: some_idx, payload: pay }, opt_usize_ty, c)
+                        }
+                        (_, Some(loc)) => {
+                            let lv = child.node(Kind::Local(loc), usize_ty, c);
+                            let pay = child.push_items(&[lv]);
+                            child.node(Kind::Variant { index: some_idx, payload: pay }, opt_usize_ty, c)
+                        }
+                        _ => child.node(Kind::Variant { index: none_idx, payload: CoreRange::EMPTY }, opt_usize_ty, c),
+                    };
+                    let prec_val = match (parsed.precision, prec_cap) {
+                        (crate::check::data::SpecValue::Const(v), _) => {
+                            let iv = child.node(Kind::Int(v as i128), usize_ty, c);
+                            let pay = child.push_items(&[iv]);
+                            child.node(Kind::Variant { index: some_idx, payload: pay }, opt_usize_ty, c)
+                        }
+                        (_, Some(loc)) => {
+                            let lv = child.node(Kind::Local(loc), usize_ty, c);
+                            let pay = child.push_items(&[lv]);
+                            child.node(Kind::Variant { index: some_idx, payload: pay }, opt_usize_ty, c)
+                        }
+                        _ => child.node(Kind::Variant { index: none_idx, payload: CoreRange::EMPTY }, opt_usize_ty, c),
+                    };
+                    let fmt_fields = child.push_items(&[
+                        style_val, pretty_val, alt_val, sign_val, fill_val, align_val, zero_val, thou_val, width_val,
+                        prec_val,
+                    ]);
+                    let fmt_val = child.node(Kind::Struct(fmt_fields), format_ty, c);
+
+                    // 5. Call the resolved `show` / `debug` / `debugFields` method on the captured value.
+                    let method_id = match self.side.res(c) {
+                        Resolution::Entity(f) => f,
+                        _ => {
+                            return Err(self.not_yet(c, "interpolated placeholder without resolved formatter"));
+                        }
+                    };
+                    let self_val = if by_ref {
+                        let ptr_ty = self.s.types.intern(Type::Ptr { pointee: expr_ty });
+                        let p = child.node(Kind::Local(cap_local), ptr_ty, expr_node);
+                        child.node(Kind::Deref(p), expr_ty, expr_node)
+                    } else {
+                        child.node(Kind::Local(cap_local), expr_ty, expr_node)
+                    };
+                    let w_place = Place { root: Root::Param(1), fields: CoreRange::EMPTY, ty: dyn_writer_ty };
+                    let call_args = child.push_args(&[
+                        Arg::Value(self_val),
+                        Arg::Place(w_place),
+                        Arg::Value(fmt_val),
+                    ]);
+                    let fmt_call = child.node(Kind::Call { f: method_id, args: call_args }, unit, c);
+                    body_stmts.push(fmt_call);
+                }
+                _ => {}
+            }
+        }
+
+        let ret_node = child.node(Kind::Return(None), unit, n);
+        body_stmts.push(ret_node);
+        let stmts_range = child.push_items(&body_stmts);
+        let root = child.node(Kind::Block { stmts: stmts_range, value: None }, unit, n);
+        let child_owned = child.owned_targets;
+        let mut child_body = super::core::Body {
+            file: child.file,
+            nodes: child.nodes,
+            locals: child.locals,
+            args: child.args,
+            items: child.items,
+            fields: child.fields,
+            exp_locs: child.exp_locs,
+            closures: child.closures,
+            ct_quotes: child.ct_quotes,
+            ct_token_quotes: child.ct_token_quotes,
+            ct_interps: child.ct_interps,
+            local_consts: child.local_consts.into_boxed_slice(),
+            loop_hints: child.loop_hints.into_boxed_slice(),
+            root,
+        };
+        super::drops::insert_last_use_drops(self.s, &mut child_body, &child_owned);
+
+        let closure_idx = self.closures.len() as u32;
+        self.closures.push(super::core::ClosureBody {
+            at: n,
+            params: Box::new([dyn_writer_ty]),
+            param_modes: Box::new([crate::types::header::Mode::Default]),
+            result: unit,
+            captures: closure_captures.into_boxed_slice(),
+            is_thin: false,
+            body: child_body,
+        });
+
+        let captures_range = self.push_args(&parent_args);
+        let make_cl = self.node(Kind::MakeClosure { closure: closure_idx, captures: captures_range }, render_fn_ty, n);
+        let text_fields = self.push_items(&[make_cl]);
+        let text_val = self.node(Kind::Struct(text_fields), text_ty, n);
+
+        let result_val = if ty == text_ty {
+            text_val
+        } else if let Resolution::Entity(from_text_fn) = self.side.res(n) {
+            let args = self.push_args(&[Arg::Value(text_val)]);
+            self.node(Kind::Call { f: from_text_fn, args }, ty, n)
+        } else {
+            text_val
+        };
+
+        if outer_stmts.is_empty() {
+            Ok(result_val)
+        } else {
+            let stmts = self.push_items(&outer_stmts);
+            Ok(self.node(Kind::Block { stmts, value: Some(result_val) }, ty, n))
+        }
     }
 
     /// Extracts a compile-time [`CtSpanLoc`] from a spliced `Loc` node (`#insert(Loc.of(...))`).

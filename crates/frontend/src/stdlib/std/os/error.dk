@@ -10,7 +10,7 @@ use std.core.cmp.{ PartialEq, Eq }
 use std.core.convert.{ From }
 use std.core.dyn.{ Dyn }
 use std.core.error.{ Error }
-use std.core.fmt.{ Writer }
+use std.core.fmt.{ Format, Writer }
 use std.core.io.{ IoError, IoErrorKind }
 use std.core.slice.{ Slice }
 raw :: use std.os.raw
@@ -114,35 +114,13 @@ extend OsError: PartialEq, Eq {
     eq :: fn(in self, other: in Self) -> bool = self.kindVal == other.kindVal && self.rawVal == other.rawVal
 }
 
-@private(file)
-writeDecimalI32 :: fn(w: inout Dyn(Writer), value: i32) {
-    if value == 0 {
-        w.write("0".asBytes())
-        return
-    }
-    n: i64 = value.to(i64)
-    if n < 0 {
-        w.write("-".asBytes())
-        n = 0i64 - n
-    }
-    buf: [12]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    sl: Slice(u8) = buf
-    pos := 12usize
-    while n > 0 {
-        pos = pos -% 1
-        sl[pos] = 48u8 +% (n % 10i64).to(u8, .wrap)
-        n = n / 10i64
-    }
-    w.write(unsafe { sl.sliceUnchecked(pos, 12) })
-}
-
 extend OsError: Error {
     /// Streams a human-readable error message (including the raw OS error code when present) into [`w`].
     writeError :: fn(in self, w: inout Dyn(Writer)) {
         w.write(self.kindVal.description().asBytes())
         if self.rawVal != 0 {
             w.write(" (os error ".asBytes())
-            writeDecimalI32(inout w, self.rawVal)
+            self.rawVal.show(inout w, Format.{})
             w.write(")".asBytes())
         }
     }

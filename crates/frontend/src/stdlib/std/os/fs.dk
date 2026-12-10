@@ -8,7 +8,7 @@
 
 use std.core.base
 use std.core.build.{ target, info }
-use std.core.mem.{ UninitBuffer, UninitSlice }
+use std.core.mem.{ UninitBuffer, UninitSlice, findByte }
 use std.core.result.{ Result }
 use std.core.slice.{ Slice }
 use std.core.str.{ str }
@@ -128,12 +128,8 @@ writeCStr :: fn(path: str, dst: UninitSlice(u8)) -> Result(Slice(u8), OsError) f
     if n >= dst.len() {
         return .err(OsError.ofKind(.nameTooLong))
     }
-    i := 0usize
-    while i < n {
-        if bytes[i] == 0u8 {
-            return .err(OsError.invalidPath())
-        }
-        i = i +% 1usize
+    if findByte(bytes, 0u8) is .some(_) {
+        return .err(OsError.invalidPath())
     }
     parts := dst.initPrefixCopy(bytes)
     tail := parts.1
@@ -271,14 +267,10 @@ using #if target().isUnix() && info().linkLibc {
         if p.addr() == 0u64 {
             return .err(OsError.last())
         }
-        i := 0usize
-        n := dst.len()
-        while i < n {
-            if unsafe { dst.asPtr().add(i).read() } == 0u8 {
-                return .ok(unsafe { dst.slice(0usize, i).assumeInit() })
-            }
-            i = i +% 1usize
+        full := unsafe { dst.assumeInit() }
+        match findByte(full, 0u8) {
+            .some(len) => return .ok(unsafe { full.sliceUnchecked(0usize, len) }),
+            .none => return .ok(full),
         }
-        return .ok(unsafe { dst.assumeInit() })
     }
 }

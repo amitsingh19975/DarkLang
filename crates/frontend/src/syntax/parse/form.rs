@@ -460,8 +460,12 @@ impl Parser<'_> {
                                 self.bump();
                                 true
                             }
-                            // the separator may be left out only after an element that ends in `}` (section 37)
-                            Some(_) => self.t.get_kind(self.tok(self.pos - 1)) == Tok::RBrace,
+                            // the separator may be left out after an element that ends in `}`, and, where line ends count
+                            // (inside `{ }`, not `( )` or `[ ]`), when the next element starts on a new line (section 37)
+                            Some(_) => {
+                                self.t.get_kind(self.tok(self.pos - 1)) == Tok::RBrace
+                                    || (!self.free_lines && self.pos < self.end && self.newline_before(self.pos))
+                            }
                         };
                     let p = &parts[part as usize];
                     if goes_on && self.part_starts(p.start, p.first, item(p.at)) {

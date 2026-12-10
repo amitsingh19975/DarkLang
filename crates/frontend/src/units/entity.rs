@@ -155,6 +155,9 @@ pub struct InstanceOf {
     pub binders: Box<[Option<TypeId>]>,
     pub const_binders: Box<[(u16, CtValue)]>,
     pub ext: Box<[CtValue]>,
+    /// For the instance of a `#run` inside the generic function `f` (not of `f` itself): the `#run`'s expression. It is
+    /// computed once per instance of `f`, with that instance's binders, so it can read the function's `$` parameters.
+    pub run: Option<crate::syntax::NodeId>,
 }
 
 impl Entities {
@@ -200,6 +203,13 @@ impl Entities {
         self.instance_by.get(of).map(|e| *e)
     }
 
+    /// Whether `e`'s body is a computed expression with no parameters of its own: a `#run` (or a computed attribute
+    /// argument), or the instance of a `#run` that reads its function's `$` parameters.
+    pub fn is_computed(&self, e: EntityId) -> bool {
+        let entity = self.get(e);
+        entity.kind == EntityKind::Comptime || self.instance_of(e).is_some_and(|of| of.run.is_some())
+    }
+
     /// What the instance `e` is.
     #[inline]
     pub fn instance_of(&self, e: EntityId) -> Option<std::sync::Arc<InstanceOf>> {
@@ -235,6 +245,20 @@ impl Entities {
         self.add_instance(id, of);
         stages.advance(stages.key(crate::units::UnitId::Entity(id), crate::units::EntityStage::Declared));
         id
+    }
+
+    /// The instance of the `#run` written at `expr` inside the instance `enclosing` of a generic function: its entity,
+    /// made on first use. Its binders are the function instance's, so what the expression reads of `$T` is known.
+    pub(crate) fn get_or_create_run_instance(
+        &self,
+        stages: &crate::units::Stages,
+        enclosing: &InstanceOf,
+        expr: crate::syntax::NodeId,
+    ) -> EntityId {
+        let function = *self.get(enclosing.f);
+        let of = InstanceOf { run: Some(expr), ..enclosing.clone() };
+        let template = Entity { node: expr, ..function };
+        self.get_or_create_instance(stages, of, template)
     }
 
     /// Whether any `Comptime` (`#run` / computed attribute arg) entity has been declared in this session.

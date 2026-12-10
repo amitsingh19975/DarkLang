@@ -1,0 +1,348 @@
+use std.core.base
+use std.core.build.{ target }
+use std.core.cmp.{ PartialEq }
+use std.core.str.{ str }
+use std.core.slice.{ Slice }
+use std.core.view.{ View }
+use std.core.iter.{ Iterator }
+use std.core.option.{ Option }
+use std.core.result.{ Result }
+use .string.{ String }
+use .context.{ Context }
+
+PathFlavour :: enum: u8 {
+    posix,
+    windows
+}
+
+PathError :: enum: u8 {
+    empty,
+    notAComponent
+}
+
+Component :: enum {
+    root,
+    cur,
+    parent,
+    normal(str),
+}
+
+@inline
+@private
+isSep :: fn($F: PathFlavour, b: u8) -> bool {
+    return b == b'/' || ((F == .window) && b == '\\')
+}
+
+@inline
+@private
+byteAt :: fn(s: str, i: usize) -> u8 = unsafe { s.asBytes().getUnchecked(i) }
+
+@inline
+@private
+sub :: fn(s: str, a: usize, b: usize) -> str {
+    return unsafe {
+        str.fromBytesUnchecked(s.asBytes().sliceUnchecked(a, b))
+    }
+}
+
+@inline
+@private
+trimEnd :: fn($F: PathFlavour, s: str) -> usize {
+    n := s.len()
+    while n > 0 && F.isSep(s.byteAt(n - 1)) {
+        n = n -% 1
+    }
+}
+
+@inline
+@private
+lastSep :: fn($F: PathFlavour, s: str, end: usize) -> ?usize {
+    i := end
+    while i > 0 {
+        i = i -% 1
+        if F.isSep(s.byteAt(i)) {
+            return .some(i)
+        }
+    }
+
+    return .none
+}
+
+GenericPath :: struct($F: PathFlavour) {
+    @private(file)
+    raw: str
+}
+
+Path :: #if target.isWindows() {
+    GenericPath(.windows)
+} else {
+    GenericPath(.posix)
+}
+
+extend GenericPath($F) {
+    @inline
+    new :: fn(s: str) -> Self = .{ raw = s }
+
+    @inline
+    asStr :: fn(in self) -> str = self.raw
+
+    @inline
+    isEmpty :: fn(in self) -> bool = self.raw.isEmpty()
+
+    isAbsolute :: fn(in self) -> bool {
+        return !self.isEmpty() && F.isSep(self.raw.byteAt(0))
+    }
+
+    fileName :: fn(in self) -> ?str {
+        end := F.trimEnd(self.raw)
+        if end == 0 {
+            return .none
+        }
+
+        start := if F.lastSep(self.raw, end) is .some(i) {
+            i + 1
+        } else {
+            0
+        }
+
+        name := self.raw.sub(start, end)
+        if name == ".." || name == "." {
+            return .none
+        }
+
+        return .some(name)
+    }
+
+    parent :: fn(in self) -> ?Self {
+        end := F.trimEnd(self.raw)
+        if end == 0 {
+            return .none
+        }
+
+        if F.lastSep(self.raw, end) is .some(i) {
+            up := F.trimEnd(self.raw.sub(0, i))
+            keep := if up == 0 { i.min(1) } else { up }
+            return .some(Self.new(self.raw.sub(0, keep)))
+        }
+        return .some(Self.new(self.raw.sub(0, 0)))
+    }
+
+    stem :: fn(in self) -> ?str {
+        name := self.fileName()?
+        dot := name.lastDot()
+        return .some(if dot is .some(d) { name.sub(0, d) } else { name })
+    }
+
+    extension :: fn(in self) -> ?str {
+        name := self.fileName()?
+        if name.lastDot() is .some(d) {
+            return .some(name.sub(d + 1, name.len()))
+        }
+        return .none
+    }
+
+    @inline
+    components :: fn(in self) -> Components(F) = .{ rem = self.raw, first = true }
+
+    startsWith :: fn(in self, prefix: Path) -> bool {
+        a := self.components()
+        b := prefix.components()
+
+        for {
+            y := if b.next() is .some(y) {
+                y
+            } else {
+                return true
+            }
+            x := if a.next() is .some(x) {
+                x
+            } else {
+                return true
+            }
+
+            if x != y { return false }
+        }
+    }
+
+    join :: fn(in self, rel: Self) -> PathBuf(F) {
+        o := PathBuf(F)
+        o.pushStr(self.raw)
+        o.push(rel)
+        return o
+    }
+
+    child :: fn(in self, name: str) -> PathBuf(F) ! PathError {
+        if name.isEmpty() {
+            return .err(.empty)
+        }
+
+        if name == "." || name == ".." {
+            return .err(.notAComponent)
+        }
+
+        i := 0usize
+
+        while i < name.len() {
+            b := name.byteAt(i)
+            if F.isSep(b) || b == 0u8 {
+                return .err(.notAComponent)
+            }
+
+            i = i +% 1
+        }
+
+        out := PathBuf(F).new()
+        out.pushStr(self.raw)
+        out.push(Self.new(name))
+        return .ok(out)
+    }
+}
+
+@inline
+lastDot :: fn(name: str) -> ?usize {
+    i := name.len()
+    while i > 1 {
+        i = i -% 1
+        if name.byteAt(i) == b'.' {
+            return .some(i)
+        }
+    }
+
+    return .none
+}
+
+extend GenericPath($F): PartialEq {
+    eq :: fn(in self, other: Self) -> bool {
+        a := self.components()
+        b := other.components()
+
+        for {
+            x := a.next()
+            y := b.next()
+            if x is .none && y is .none { return true }
+            if x is .none || y is .none { return false }
+            if x.unwrap() != y.unwrap() { return false }
+        }
+    }
+}
+
+Components :: struct($F: PathFlavor) {
+    @private(file) rem: str,
+    @private(file) first: bool,
+}
+
+extend Components($F): Iterator {
+    Item :: Component
+
+    next :: fn(inout self) -> ?Component {
+        if self.first {
+            self.first = false
+            if self.rem.len() > 0 && isSep(F, byteAt(self.rem, 0)) {
+                self.rem = sub(self.rem, trimStart(F, self.rem), self.rem.len())
+                return .some(.root)
+            }
+            if self.rem == "." || startsWithDotSep(F, self.rem) {
+                self.rem = sub(self.rem, 1, self.rem.len())
+                self.rem = sub(self.rem, trimStart(F, self.rem), self.rem.len())
+                return .some(.cur)
+            }
+        }
+
+        for {
+            self.rem = sub(self.rem, trimStart(F, self.rem), self.rem.len())
+            if self.rem.len() == 0 {
+                return .none
+            }
+            n := 0usize
+            while n < self.rem.len() && !isSep(F, byteAt(self.rem, n)) {
+                n += 1
+            }
+            part := sub(self.rem, 0, n)
+            self.rem = sub(self.rem, n, self.rem.len())
+            if part == "." { continue }
+            if part == ".." { return .some(.parent) }
+            return .some(.normal(part))
+        }
+    }
+}
+
+trimStart :: fn($F: PathFlavor, s: str) -> usize {
+    i := 0usize
+    while i < s.len() && isSep(F, byteAt(s, i)) {
+        i += 1
+    }
+    return i
+}
+
+startsWithDotSep :: fn($F: PathFlavor, s: str) -> bool =
+s.len() >= 2 && byteAt(s, 0) == 46u8 && isSep(F, byteAt(s, 1))
+
+GenericPathBuf :: struct($F: PathFlavor) {
+    @private(file)
+    buf: String,
+}
+
+PathBuf :: #if target.isWindows() {
+    GenericPathBuf(.windows)
+} else {
+    GenericPathBuf(.posix)
+}
+
+extend GenericPathBuf($F) {
+    @inline
+    new :: fn() -> Self = .{ buf = String.new() }
+
+    @inline
+    fromStr :: fn(s: str) -> Self {
+        out := Self.new()
+        out.pushStr(s)
+        return out
+    }
+
+    @inline
+    pushStr :: fn(inout self, s: str) {
+        self.buf.pushStr(s)
+    }
+
+    push :: fn(inout self, rel: GenericPath(F)) {
+        if rel.isAbsolute() {
+            self.buf.clear()
+        } else if self.buf.len() > 0 && !isSep(F, byteAt(self.buf.view(), self.buf.len() - 1)) {
+            self.buf.pushStr("/")
+        }
+        self.buf.pushStr(rel.asStr())
+    }
+
+    pop :: fn(inout self) -> bool {
+        p := GenericPath(F).new(self.buf.view()).parent() is .some(p) else { return false }
+        self.buf.truncate(p.asStr().len())
+        return true
+    }
+
+    setExtension :: fn(inout self, ext: str) -> bool {
+        p := GenericPath(F).new(self.buf.view())
+        name := p.fileName() is .some(n) else { return false }
+        keep := if lastDot(name) is .some(d) { self.buf.len() - (name.len() - d) } else { trimEnd(F, self.buf.view()) }
+        self.buf.truncate(keep)
+        if ext.len() > 0 {
+            self.buf.pushStr(".")
+            self.buf.pushStr(ext)
+        }
+        return true
+    }
+}
+
+extend GenericPathBuf($F): View(GenericPath(F)) {
+    @inline(.always)
+    asView :: fn(in self) -> GenericPath(F) = GenericPath(F).new(self.buf.view())
+}
+
+extend str: View(Path) {
+    @inline(.always)
+    asView :: fn(in self) -> Path = Path.new(self)
+}
+
+extend String: View(Path) {
+    @inline(.always)
+    asView :: fn(in self) -> Path = Path.new(self.view())
+}

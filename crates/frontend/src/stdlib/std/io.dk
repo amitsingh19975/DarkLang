@@ -10,7 +10,7 @@ use std.core.build.{ target, info }
 use std.core.fmt.{ Text }
 fmt :: use std.core.fmt
 use.export std.core.io.{ IoError, IoErrorKind, Writer, Reader, CountingWriter, copy }
-use std.core.mem.{ UninitBuffer, UninitSlice }
+use std.core.mem.{ UninitBuffer, UninitSlice, copyNonOverlapping }
 use std.core.ptr.{ Ptr }
 use std.core.result.{ Result }
 use std.core.slice.{ Slice }
@@ -29,9 +29,10 @@ use std.vec.{ Vec }
 Stdout :: struct {}
 
 extend Stdout: fmt.Writer {
-    /// Writes raw UTF-8 [`bytes`] directly to standard output (or the build log at compile time).
-    @compiler(Runtime.stdoutWrite)
-    write :: fn(inout self, bytes: Slice(u8))
+    /// Writes raw UTF-8 [`bytes`] directly to standard output, ignoring OS write errors.
+    write :: fn(inout self, bytes: Slice(u8)) {
+        _ = BorrowedFd.stdout().writeAll(bytes)
+    }
 }
 
 /// Zero-sized `fmt.Writer` sink targeting standard error.
@@ -59,8 +60,8 @@ extend StackStdout {
     @inline
     flush :: fn(inout self) {
         if self.len > 0 {
-            out := stdout()
-            out.write(unsafe { self.buf.sliceUnchecked(0, self.len) })
+            sink := stdout()
+            sink.write(unsafe { self.buf.sliceUnchecked(0, self.len) })
             self.len = 0
         }
     }
@@ -77,13 +78,12 @@ extend StackStdout: fmt.Writer {
         if self.len + n > cap {
             self.flush()
             if n >= cap {
-                out := stdout()
-                out.write(bytes)
+                sink := stdout()
+                sink.write(bytes)
                 return
             }
         }
-        dst := unsafe { self.buf.sliceUnchecked(self.len, self.len +% n) }
-        dst.copyFrom(bytes)
+        unsafe { copyNonOverlapping(self.buf.asPtr().add(self.len), bytes.asPtr(), n) }
         self.len = self.len +% n
     }
 }
@@ -393,34 +393,32 @@ using #if target().isUnix() && info().linkLibc {
 // MARK: Convenience Helpers (readToEnd / readFile / writeFile)
 // =================================================================================================
 
-/// Reads all remaining bytes from [`r`] until EOF, appending them into [`dst`], and returns total bytes appended.
+/// Reads all remaining bytes from [`r`] until EOF, reading directly into [`dst`]'s uninitialized
+/// spare capacity with zero intermediate buffer or byte-by-byte copy, and returns total bytes appended.
 readToEnd :: fn(r: inout Reader, dst: inout Vec(u8)) -> Result(usize, IoError) {
     total := 0usize
-    chunkBuf := UninitBuffer(u8, 4096).new()
     while true {
-        chunk := r.readUninit(chunkBuf.asUninit())?
-        n := chunk.len()
+        if dst.spareCapacity().len() < 4096usize {
+            dst.reserve(4096usize)
+        }
+        got := r.readUninit(dst.spareCapacity())?
+        n := got.len()
         if n == 0 {
             return .ok(total)
         }
-        dst.reserve(n)
-        i := 0usize
-        while i < n {
-            dst.push(chunk[i])
-            i = i +% 1usize
-        }
+        unsafe { dst.setLen(dst.len() +% n) }
         total = total +% n
     }
     return .ok(total)
 }
 
 using #if target().isUnix() && info().linkLibc {
-    /// Opens [`path`], reads its entire contents into [`dst`], closes the file, and returns bytes read.
+    /// Opens [`path`], reads its entire contents directly into [`dst`]'s spare capacity (zero intermediate buffer),
+    /// closes the file, and returns bytes read.
     readFile :: fn(path: str, dst: inout Vec(u8)) -> Result(usize, IoError) {
         f := File.open(path)?
         defer f.closeIgnore()
-        rbuf := UninitBuffer(u8, 4096).new()
-        r := f.reader(rbuf.asUninit())
+        r := f.reader(UninitSlice(u8).empty())
         n := readToEnd(inout r, inout dst)?
         f.close()?
         return .ok(n)
