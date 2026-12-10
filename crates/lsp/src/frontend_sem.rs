@@ -1326,14 +1326,23 @@ impl DkAnalysis {
                 && before.as_bytes()[recv_end - 1] != b','
                 && before.as_bytes()[recv_end - 1] != b'='
                 && dot == recv_end;
+            // `T.Info.|`, `T.Info.flags.|`: the members of the reflection record.
+            if has_receiver && let Some(items) = self.type_info_member_items(recv_end) {
+                return items;
+            }
             // `Color.|` / `P.|`: variants and associated functions, never instance members.
             if has_receiver && let Some(e) = self.type_named_by_receiver(recv_end) {
                 let mut items = self.type_member_items(e);
+                items.extend(self.info_item());
                 dedup_items(&mut items);
                 return items;
             }
+            // `T.|`, `i32.|`: `Info` beside whatever else the type has.
+            if has_receiver && self.receiver_is_type(recv_end, offset) {
+                items.extend(self.info_item());
+            }
             if has_receiver {
-                let mut found = false;
+                let mut found = !items.is_empty();
                 if let Some(ty) = self.receiver_type_before(recv_end).or_else(|| self.expr_type_ending_at(recv_end)) {
                     found = true;
                     let session = &self.frontend.session;
@@ -1639,6 +1648,77 @@ impl DkAnalysis {
     }
 
     /// The `a.b.c` identifier chain ending at byte `end`.
+    /// The record type `T.Info` gives (`core.reflection.TypeInfo`).
+    fn type_info_type(&self) -> Option<TypeId> {
+        let session = &self.frontend.session;
+        match session.entities.header(session.well_known.type_info?)? {
+            Header::Function(h) => h.result,
+            _ => None,
+        }
+    }
+
+    fn info_item(&self) -> Option<CompletionItem> {
+        // (nothing here needs the record's header, which is only made once something reads `.Info`)
+        self.frontend.session.well_known.type_info?;
+        Some(CompletionItem {
+            label: "Info".to_owned(),
+            kind: Some(CompletionItemKind::PROPERTY),
+            detail: Some("TypeInfo".to_owned()),
+            documentation: Some(lsp_types::Documentation::String("The type's reflection record: size, alignment, kind, flags, members.".to_owned())),
+            ..Default::default()
+        })
+    }
+
+    /// Whether the name before the dot at `end` is a type: a built-in one, or a type parameter of what surrounds it.
+    fn receiver_is_type(&self, end: usize, offset: usize) -> bool {
+        let Some(path) = self.dotted_path_ending_at(end) else { return false };
+        let sized = |p: &str| path.strip_prefix(p).is_some_and(|bits| !bits.is_empty() && bits.bytes().all(|b| b.is_ascii_digit()));
+        if matches!(path.as_str(), "usize" | "isize" | "bool" | "str" | "char") || sized("i") || sized("u") || sized("f") {
+            return true;
+        }
+        let owner = self.enclosing_entity_at_offset(offset);
+        matches!(self.frontend.session.resolve_doc_link(self.file, owner, &path), ResolvedLink::GenericParam { .. })
+    }
+
+    /// The members after `.Info` at `end`: of the record, or of the field of it that was named.
+    fn type_info_member_items(&self, end: usize) -> Option<Vec<CompletionItem>> {
+        let path = self.dotted_path_ending_at(end)?;
+        let mut segments = path.split('.').skip_while(|s| *s != "Info");
+        segments.next()?;
+        let session = &self.frontend.session;
+        let mut ty = self.type_info_type()?;
+        for field in segments {
+            let Type::Nominal { entity, .. } = session.types.get(ty) else { return None };
+            let Some(Header::Record(h)) = session.entities.header(*entity) else { return None };
+            ty = h.fields.iter().find(|f| session.stores.identifiers().get(f.name) == field)?.ty;
+        }
+        let Type::Nominal { entity, .. } = session.types.get(ty) else { return None };
+        let mut items = Vec::new();
+        if let Some(Header::Record(h)) = session.entities.header(*entity) {
+            for field in &h.fields {
+                let name = session.stores.identifiers().get(field.name).to_owned();
+                let documentation = self
+                    .member_link(*entity, &name)
+                    .and_then(|link| self.render_resolved_hover(&link))
+                    .map(|value| lsp_types::Documentation::MarkupContent(lsp_types::MarkupContent { kind: lsp_types::MarkupKind::Markdown, value }));
+                items.push(CompletionItem {
+                    label: name,
+                    kind: Some(CompletionItemKind::FIELD),
+                    detail: self.type_name(field.ty),
+                    documentation,
+                    ..Default::default()
+                });
+            }
+        }
+        for (name, member) in self.extension_members_for(ty) {
+            if self.takes_self(member) {
+                items.push(self.function_item(name, member, CompletionItemKind::METHOD));
+            }
+        }
+        dedup_items(&mut items);
+        Some(items)
+    }
+
     fn dotted_path_ending_at(&self, end: usize) -> Option<String> {
         let bytes = self.text.as_bytes();
         let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_';

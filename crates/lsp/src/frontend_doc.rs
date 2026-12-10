@@ -1898,6 +1898,24 @@ main :: fn() -> i64 {
     }
 
     #[test]
+    fn completion_offers_info_after_a_type_and_the_records_members_after_it() {
+        let at = |line: &str| -> Vec<String> {
+            let src = format!("Point :: struct {{ x: i32 }}\nf :: fn($T: type) -> i32 {{\n    a := {line}\n    return 1i32\n}}\n");
+            let a = analyze(&src);
+            let offset = src.find("\n    return").unwrap();
+            a.completion(a.line_index.position(&src, offset)).into_iter().map(|i| i.label).collect()
+        };
+        for receiver in ["Point.", "Point.In", "T.", "i32."] {
+            assert!(at(receiver).iter().any(|l| l == "Info"), "{receiver}: {:?}", at(receiver));
+        }
+        for receiver in ["Point.Info.", "T.Info."] {
+            let members = at(receiver);
+            assert!(["size", "kind", "flags", "satisfies"].iter().all(|m| members.iter().any(|l| l == m)), "{receiver}: {members:?}");
+        }
+        assert!(at("i32.Info.flags.").iter().any(|l| l == "needsDrop"));
+    }
+
+    #[test]
     fn non_exhaustive_match_offers_missing_arms_and_wildcard() {
         let src = "Color :: enum { red, green, blue }\n\nname :: fn(c: Color) -> i32 {\n    return match c {\n        .red => 1\n    }\n}\n";
         let a = analyze(src);
