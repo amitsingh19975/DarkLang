@@ -58,8 +58,9 @@ pub fn lower_with(context: &Context, module: &mut Module, canonicalize: bool) ->
         }
         if has.affine {
             let f = manager.nested_under("func.func");
+            // not `affine-loop-invariant-code-motion`: with a branch in the loop body (`??`) it lifts an instruction out and
+            // leaves what it reads inside. The loop-invariant code motion below runs on these loops once they are `scf`.
             f.add_pass(pass::affine::create_affine_scalar_replacement());
-            f.add_pass(pass::affine::create_affine_loop_invariant_code_motion());
         }
         manager.add_pass(pass::transform::create_canonicalizer());
         manager.add_pass(pass::transform::create_cse());
