@@ -1870,7 +1870,7 @@ impl<'a> Checker<'a> {
                     ))
                     .emit()
             }),
-            None => self.emit_error(nat, |e| {
+            Some((_, _, SubjectKind::Failure)) | None => self.emit_error(nat, |e| {
                 attach_place_ctx(e.error(n.into(), diag), ctx)
                     .note_at_loc(decl.into(), diag_msg!(code(&name) " is bound read-only here"))
                     .help(diag_msg!(

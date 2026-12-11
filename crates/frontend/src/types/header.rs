@@ -5050,3 +5050,43 @@ pub fn bind_trait_params(f: &Folder<'_>, env: &mut Env, ext: EntityId) {
         }
     }
 }
+
+/// What `??` sees of an `Option(T)` or a `Result(T, E)`.
+#[derive(Clone, Copy)]
+pub struct Fallible {
+    /// The variant that holds the value (`some`, `ok`), and the other one (`none`, `err`).
+    pub value_variant: u32,
+    pub other_variant: u32,
+    pub value: TypeId,
+    /// The error of a `Result`; an `Option` has none.
+    pub error: Option<TypeId>,
+}
+
+impl Fallible {
+    pub fn of(s: &crate::session::Session, ty: TypeId) -> Option<Fallible> {
+        let crate::types::ty::Type::Nominal { entity, args } = s.types.get(ty) else {
+            return None;
+        };
+        let type_at = |i: usize| match args.get(i) {
+            Some(crate::comptime::value::CtValue::Type(t)) => Some(*t),
+            _ => None,
+        };
+        let (value_name, other_name, error) = if Some(*entity) == s.well_known.option {
+            (s.common.some, s.common.none, None)
+        } else if Some(*entity) == s.well_known.result {
+            (s.common.ok, s.common.err, Some(type_at(1)?))
+        } else {
+            return None;
+        };
+        let Some(Header::Enum(h)) = s.entities.header(*entity) else {
+            return None;
+        };
+        let place = |name| h.variants.iter().position(|v| v.name == name).map(|i| i as u32);
+        Some(Fallible {
+            value_variant: place(value_name)?,
+            other_variant: place(other_name)?,
+            value: type_at(0)?,
+            error,
+        })
+    }
+}

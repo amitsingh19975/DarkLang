@@ -14,7 +14,7 @@ use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
     AmbiguousOverload, BadArgMode, BadArguments, BadPositionalParam, BreakValues,
     ClosureCaptureNotAllowed, ClosureEscape, ClosureModeViolation, ClosureNeedsTypes,
-    ContinueBlock, DeferEscape, IndexOutOfBounds, InterpIntoStr, IsBindingHere, NotCompileTime, IrAttribute, MissingReturn, IrSpread, RunReadsLocal,
+    ContinueBlock, DeferEscape, IndexOutOfBounds, InterpIntoStr, IsBindingHere, NotCompileTime, IrAttribute, MissingReturn, IrSpread, NoFallback, HandlerName, ErrorName, RunReadsLocal,
     AmbiguousResult, CtIfUnknown, IsMatchesAll, NeedsUnsafe, NotAPrefix, NotASuffix, NotAPointer, NotIndexable, OutsideLoop, UnknownLabel, LiteralDoesntFit, MemberNeedsType,
     MissingField, NoDefaultType, NoOverload, NoSuchField, NoVariant, NotAValue, NotAssignable,
     NotCallable, NotCheckedYet, NotExhaustive, NotIterable, PatternMismatch, PayloadCount,
@@ -542,6 +542,9 @@ fn checked_report<'e>(
             }
             b
         }
+        Problem::NoFallback(ty) => attach(emitter.error(at, NoFallback::diag(&ty)), diag_msg!("no value to fall back from")),
+        Problem::ErrorName(why) => attach(emitter.error(at, ErrorName::diag(&why)), diag_msg!("no error to name")),
+        Problem::HandlerName(why) => attach(emitter.error(at, HandlerName::diag(&why)), diag_msg!("here")),
         Problem::MissingReturn(ty) => {
             let mut b = attach(emitter.error(at, MissingReturn::diag(&ty)), diag_msg!("control can go on past here"));
             if !has_help {

@@ -98,6 +98,7 @@ fn run(
         active_exp: None,
         splices: None,
         quote_frames: SmallVec::new(),
+        errors: SmallVec::new(),
         inline_frames: SmallVec::new(),
         active_inline_params: SmallVec::new(),
         loops: SmallVec::new(),
@@ -332,6 +333,8 @@ pub(super) struct Desugarer<'a> {
     pub(super) splices: Option<&'a [(NodeId, SpliceValue)]>,
     /// Stack of saved caller / enclosing quote frames (empty when not inside a quote expansion).
     pub(super) quote_frames: SmallVec<[QuoteFrame<'a>; 2]>,
+    /// The local each enclosing `??` holds its error in, for `$err`.
+    pub(super) errors: SmallVec<[LocalId; 2]>,
     /// Stack of saved caller frames pushed while desugar-inlining `@caller` functions.
     pub(super) inline_frames: SmallVec<[InlineFrame<'a>; 2]>,
     /// Parameter bindings for the currently active inlined `@caller` callee (empty outside inline calls).

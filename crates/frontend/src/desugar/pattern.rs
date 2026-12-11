@@ -287,6 +287,110 @@ impl<'a> Desugarer<'a> {
         Ok(self.node(Kind::Block { stmts, value: Some(test) }, bool_ty, n))
     }
 
+    /// `a ?? b`: a `match` of two arms, the value's and the rest, which runs `b` (for `{ |err| ... }`, with the error
+    /// bound). Payloads move and drop as in a `match`.
+    pub(super) fn coalesce(&mut self, n: NodeId, lhs: NodeId, rhs: NodeId) -> Result<CoreId, String> {
+        let t = self.tree;
+        let ty = self.ty(n)?;
+        let mut stmts = Vec::new();
+        let (subject, subject_ty) = self.subject(lhs, &mut stmts)?;
+        let fallible = crate::types::header::Fallible::of(self.s, subject_ty).ok_or_else(|| self.not_yet(n, "`??` of this type"))?;
+        if !stmts.is_empty()
+            && !self.is_primitive_no_drop(subject_ty)
+            && let Kind::Local(l) = self.nodes[subject.0 as usize].kind
+        {
+            self.register_owned(DropTarget::Local(l), subject_ty);
+        }
+        let subject_target = match self.nodes[subject.0 as usize].kind {
+            Kind::Local(l) => Some(DropTarget::Local(l)),
+            Kind::Param(p) => Some(DropTarget::Param(p)),
+            _ => None,
+        };
+        let moves = |this: &mut Self, held: TypeId, out: &mut SmallVec<[CoreId; 4]>| {
+            if !this.is_primitive_no_drop(held)
+                && !this.is_primitive_no_drop(subject_ty)
+                && let Some(st) = subject_target
+            {
+                let unit = this.unit();
+                out.push(this.node(Kind::MarkMoved(st), unit, n));
+            }
+        };
+        let id = self.enter_loop(false, false, None, None);
+        let result = (|| {
+            let bool_ty = self.bool_ty();
+            let never = self.s.types.never();
+            let unit = self.unit();
+            // the value
+            let mut taken = SmallVec::<[CoreId; 4]>::new();
+            moves(self, fallible.value, &mut taken);
+            let value = (ty != unit).then(|| {
+                let held = self.node(Kind::Payload { value: subject, index: fallible.value_variant, field: 0 }, ty, n);
+                self.consume_moved(held, n)
+            });
+            taken.push(self.node(Kind::Break { to: id, value }, unit, n));
+            let taken = self.push_items(&taken);
+            let taken = self.node(Kind::Block { stmts: taken, value: None }, unit, n);
+            let cond = self.node(Kind::Is { value: subject, index: fallible.value_variant }, bool_ty, n);
+            let found = self.node(Kind::If { cond, then: taken, otherwise: None }, unit, n);
+            // what to do without one
+            let mut rest = SmallVec::<[CoreId; 4]>::new();
+            // `$err` is a name too: the error is held for it as for a `|...|`
+            let mentions = t.error_names(self.tokens, rhs).len();
+            if mentions > 0 {
+                let held = fallible.error.ok_or_else(|| self.not_yet(rhs, "`$err` of an `Option`"))?;
+                let error = self.node(Kind::Payload { value: subject, index: fallible.other_variant, field: 0 }, held, rhs);
+                let local = self.hidden(rhs, held, false);
+                rest.push(self.node(Kind::Let { local, value: error }, unit, rhs));
+                moves(self, held, &mut rest);
+                self.register_owned(DropTarget::Local(local), held);
+                self.errors.push(local);
+            }
+            let body = if t.kind(rhs) == K::Handler {
+                if let Some(param) = t.nodes(t.child(rhs, 1)).next() {
+                    let held = fallible.error.ok_or_else(|| self.not_yet(rhs, "an error name for an `Option`"))?;
+                    let error = self.node(Kind::Payload { value: subject, index: fallible.other_variant, field: 0 }, held, rhs);
+                    let mut tests = Tests::default();
+                    self.pattern(t.child(param, 0), error, held, &mut tests)?;
+                    for &(local, v) in &tests.binds {
+                        rest.push(self.node(Kind::Let { local, value: v }, unit, rhs));
+                    }
+                    if !tests.binds.is_empty() {
+                        moves(self, held, &mut rest);
+                        for &(local, _) in &tests.binds {
+                            let bty = self.locals[local.0 as usize].ty;
+                            self.register_owned(DropTarget::Local(local), bty);
+                        }
+                    }
+                }
+                self.expr(t.child(rhs, 3))?
+            } else {
+                self.expr(rhs)?
+            };
+            if mentions > 0 {
+                self.errors.pop();
+            }
+            if self.ty_of(body) != never && ty != unit {
+                let value = self.consume_moved(body, rhs);
+                rest.push(self.node(Kind::Break { to: id, value: Some(value) }, unit, rhs));
+            } else {
+                rest.push(body);
+                rest.push(self.node(Kind::Break { to: id, value: None }, unit, rhs));
+            }
+            let rest = self.push_items(&rest);
+            let rest = self.node(Kind::Block { stmts: rest, value: None }, unit, rhs);
+            let arms = self.push_items(&[found, rest]);
+            Ok::<_, String>(self.node(Kind::Block { stmts: arms, value: None }, unit, n))
+        })();
+        self.leave();
+        let body = result?;
+        let scope = self.node(Kind::Scope { id, body }, ty, n);
+        if stmts.is_empty() {
+            return Ok(scope);
+        }
+        let stmts = self.push_items(&stmts);
+        Ok(self.node(Kind::Block { stmts, value: Some(scope) }, ty, n))
+    }
+
     /// `match x { p if g => e, ... }`: a scope each arm leaves with its value when its pattern and guard hold.
     pub(super) fn match_(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;

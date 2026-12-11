@@ -140,8 +140,8 @@ node_kinds! {
     Capture,
     /// `unsafe { }`: (`Block`).
     Unsafe,
-    /// `e else |err| { ... }`: (expr, `ClosureParams` | None, `Block`).
-    Else,
+    /// The `{ |err| ... }` of `a ?? { |err| ... }`, written as a closure and run as a block: the children of `Closure`.
+    Handler,
     /// `move b`, `inout x` at a value, `in Allocator` as a type: the mode's token, then (expr).
     WithMode,
     /// `in T from(a)`, `Slice(T) from(a, b)`, `Array(T) from(ctx)`, `T from(.static)`: (type | None, target...).
@@ -389,6 +389,32 @@ impl Tree {
     /// Walks only the enclosing scopes (typically depth 1-4) and uses a per-scope Bloom filter + linked chain so
     /// resolution is O(locals in enclosing scopes) rather than O(decls in file).
     #[inline]
+    /// Whether the `Binder` `n` is `$err`.
+    pub fn is_error_name(&self, tokens: &Tokens, n: NodeId) -> bool {
+        self.nodes(n).next().and_then(|name| self.token(name)).is_some_and(|t| tokens.get_token_text(t) == "err")
+    }
+
+    /// Whether the `Binary` `n` is a `??`.
+    pub fn is_coalesce(&self, tokens: &Tokens, n: NodeId) -> bool {
+        self.token(n).is_some_and(|t| tokens.get_token_text(t) == "??")
+    }
+
+    /// The `$err`s under `root`, the right side of a `??`, that mean its error. One on the right of a `??` inside is that
+    /// one's, and a closure is a function of its own, which the name does not reach into.
+    pub fn error_names(&self, tokens: &Tokens, root: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut pending = vec![root];
+        while let Some(n) = pending.pop() {
+            match self.kind(n) {
+                NodeKind::Binder if self.is_error_name(tokens, n) => out.push(n),
+                NodeKind::Closure | NodeKind::Fn => {}
+                NodeKind::Binary if self.is_coalesce(tokens, n) => pending.extend(self.nodes(n).next()),
+                _ => pending.extend(self.nodes(n)),
+            }
+        }
+        out
+    }
+
     pub fn local(&self, name: IdentifierId, at: NodeId) -> Option<NodeId> {
         let mut scope = self.scope_of(at)?;
         let bit = scope_bloom_bit(name);

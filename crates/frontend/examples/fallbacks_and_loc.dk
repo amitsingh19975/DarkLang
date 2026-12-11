@@ -1,0 +1,80 @@
+//! Fallbacks with `??`, passing errors up with `?`, and call-site locations with `#loc`:
+//!
+//! 1. `a ?? b`: a default, read only when it is needed
+//! 2. `a ?? return x`, `a ?? continue`: leave the function or the loop your own way
+//! 3. `a ?? { ... }`: a block, in which `return`, `break` and `continue` act on the code around it
+//! 4. `a ?? { |e| ... }` and `$err`: the error of a `Result`
+//! 5. `?`: pass the failure up unchanged
+//! 6. `at: Loc = #loc`: the caller's file, line and column
+//!
+//! Run:
+//!   cargo run -p dark-lang-cli -- --lib-dir crates/frontend/src/stdlib crates/frontend/examples/fallbacks_and_loc.dk --run main --no-jit
+
+use std.io.{ println }
+use std.core.loc.{ Loc }
+
+ParseError :: enum { empty, notADigit(u8) }
+ConfigError :: enum { missing, port(ParseError) }
+
+digit :: fn(c: u8) -> Option(u32) {
+    if c >= b'0' && c <= b'9' { return .some((c - b'0').to(u32)) }
+    return .none
+}
+
+parse :: fn(text: str) -> Result(u32, ParseError) {
+    if text.len() == 0 { return .err(.empty) }
+    n: u32 = 0
+    for c in text.asBytes() {
+        d := digit(c) ?? return .err(.notADigit(c))
+        n = n * 10 + d
+    }
+    return .ok(n)
+}
+
+/// The port written in `text`: an empty one is the usual port, anything else unreadable is the caller's error.
+port :: fn(text: Option(str)) -> Result(u32, ConfigError) {
+    written := text ?? return .err(.missing)
+    n := parse(written) ?? { |e|
+        if e is .empty { return .ok(80) }
+        return .err(.port(e))
+    }
+    return .ok(n)
+}
+
+/// The same in one line each way: `$err` converts on the way out.
+strictPort :: fn(text: str) -> Result(u32, ConfigError) {
+    n := parse(text) ?? return .err(.port($err))
+    return .ok(n)
+}
+
+/// `?` hands a failure to the caller as it is.
+twice :: fn(text: str) -> Result(u32, ParseError) {
+    n := parse(text)?
+    return .ok(n * 2)
+}
+
+total :: fn(lines: Slice(str)) -> u32 {
+    sum: u32 = 0
+    for line in lines {
+        sum += parse(line) ?? continue
+    }
+    return sum
+}
+
+report :: fn(what: str, at: Loc = #loc) {
+    println(f"{at.file()}:{at.line()}: {what}")
+}
+
+main :: fn() -> i64 {
+    println(f"{parse("42") ?? 0} {parse("x") ?? 0}")
+    println(f"{port(.some("8080")):?} {port(.some("")):?} {port(.none):?}")
+    println(f"{strictPort("9x"):?} {twice("21"):?}")
+    lines: FixedArray(str, 3) = ["10", "oops", "5"]
+    println(f"total {total(lines)}")
+    fallback := parse("?") ?? {
+        report("using the usual port")
+        80
+    }
+    println(f"{fallback}")
+    return 0
+}

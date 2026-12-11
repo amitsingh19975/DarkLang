@@ -4351,6 +4351,27 @@ impl<'a> Folder<'a> {
         }
         let lhs_node = tree.child(n, 0);
         let rhs_node = tree.child(n, 1);
+        // `a ?? b`: the payload of `some` or `ok`, else `b`, read only then
+        if op.as_ref() == "??" {
+            let a = self.fold(env, lhs_node)?;
+            self.generic_stop(std::slice::from_ref(&a))?;
+            let (ty, index, payload) = match &a {
+                CtValue::Variant { ty, index } => (*ty, *index, None),
+                CtValue::VariantOf { ty, index, payload } => (*ty, *index, payload.first().cloned()),
+                _ => return self.bad(env, n, "`??` of an `Option` or a `Result`"),
+            };
+            let Header::Enum(h) = self.header(ty)? else {
+                return Err(Stop::Failed);
+            };
+            let name = h.variants.get(index as usize).map(|v| v.name);
+            if name == Some(self.s.common.some) || name == Some(self.s.common.ok) {
+                return payload.ok_or(Stop::Failed);
+            }
+            if tree.kind(rhs_node) == K::Handler {
+                return self.bad(env, rhs_node, "`{ |err| ... }` in a constant (use `#run` of a function)");
+            }
+            return self.fold(env, rhs_node);
+        }
         let is_eq = matches!(op.as_ref(), "==" | "!=");
         let (a, a_ty, b, b_ty) = if is_eq
             && self.is_implicit_enum_node(env.file, lhs_node)

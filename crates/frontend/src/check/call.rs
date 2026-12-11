@@ -1443,11 +1443,73 @@ impl<'a> Checker<'a> {
 
     // MARK: Operators
 
+    /// `$err` on the right of a `??`: the error of its left side.
+    pub(super) fn error_name(&mut self, n: NodeId) -> Visit {
+        let Some(&lhs) = self.walk.error_names.get(&n) else {
+            return self.report(n, Problem::ErrorName("there is no `??` it is on the right of".into()));
+        };
+        let ty = match self.value(lhs).and_then(|v| self.settle(lhs, v)) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        match crate::types::header::Fallible::of(self.s, ty) {
+            Some(f) => match f.error {
+                Some(error) => Visit::Done(error),
+                None => self.report(n, Problem::ErrorName("an `Option` has no error".into())),
+            },
+            // (not something `??` takes at all: the `??` says so)
+            None => Visit::Error,
+        }
+    }
+
+    /// `a ?? b`: the value of the `Option` or `Result` `a`, else `b`, which is read only then. `b` is a value of that
+    /// type or leaves (`return`, `break`); braces after `??` are a block, with a name for the error in `{ |err| ... }`.
+    fn coalesce(&mut self, n: NodeId) -> Visit {
+        let t = self.tree;
+        let (lhs, rhs) = (t.child(n, 0), t.child(n, 1));
+        let ty = match self.value(lhs).and_then(|v| self.settle(lhs, v)) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        if ty == self.s.types.error() {
+            return Visit::Error;
+        }
+        let Some(fallible) = crate::types::header::Fallible::of(self.s, ty) else {
+            let name = self.ty_name(ty);
+            return self.report(lhs, Problem::NoFallback(name));
+        };
+        let checked = if t.kind(rhs) == K::Handler {
+            let params = t.child(rhs, 1);
+            let mut names = t.nodes(params);
+            if let Some(first) = names.next() {
+                if names.next().is_some() {
+                    return self.report(params, Problem::HandlerName("write one name".into()));
+                }
+                if t.kind(t.child(first, 1)) != K::None {
+                    return self.report(first, Problem::HandlerName("its type is the `Result`'s, so write none".into()));
+                }
+            }
+            self.eager_block(t.child(rhs, 3), fallible.value)
+        } else if self.walk.shorthand_blocks.contains_key(&rhs) {
+            // (braces after `??` are a block: it has no parameters to number)
+            return self.report(rhs, Problem::HandlerName("`$0` is not one: write `{ |err| ... }`".into()));
+        } else {
+            self.expect(rhs, fallible.value)
+        };
+        match checked {
+            Ok(()) => Visit::Done(fallible.value),
+            Err(v) => v,
+        }
+    }
+
     /// `a + b`, `-a`: the module's functions of the operator's spelling (`fn.op`) for its operands.
     pub(super) fn operator(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
         let at = t.token(n).expect("an operator");
         let raw_id = self.tokens.get_identifier(at);
+        if t.kind(n) == K::Binary && raw_id == self.s.common.coalesce {
+            return self.coalesce(n);
+        }
         let mut vals = SmallVec::<[(NodeId, Val); 2]>::new();
         let mut types = SmallVec::<[TypeId; 2]>::new();
         for o in t.nodes(n) {

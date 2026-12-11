@@ -26,7 +26,17 @@ impl<'a> Checker<'a> {
             return Visit::Error;
         }
         // a loop clause matches what the iterable gives
-        let ty = if kind == SubjectKind::Loop {
+        // `a ?? { |err| ... }`: the name is for the error
+        let ty = if kind == SubjectKind::Failure {
+            match crate::types::header::Fallible::of(self.s, ty) {
+                Some(f) => match f.error {
+                    Some(e) => e,
+                    None => return self.report(root, Problem::HandlerName("an `Option` has no error to name".into())),
+                },
+                // (not something `??` takes at all: the `??` says so)
+                None => self.s.types.error(),
+            }
+        } else if kind == SubjectKind::Loop {
             match self.element_type(root, subject, ty) {
                 Ok(e) => e,
                 Err(v) => return v,

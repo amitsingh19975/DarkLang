@@ -280,6 +280,12 @@ pub enum Problem {
     NotCompileTime(String),
     /// An `#ir`'s `..set` that isn't a set of attributes, and why.
     IrSpread(String),
+    /// `??` on something that is neither an `Option` nor a `Result`: its type.
+    NoFallback(String),
+    /// The `|...|` after `??` names nothing it can: why.
+    HandlerName(String),
+    /// A `$err` with no error to be: why.
+    ErrorName(String),
     /// A body that can end without giving the function's result (of this type).
     MissingReturn(String),
     /// A `#ir` attribute binding (named, with its `#`) that has no constant to be.
@@ -411,6 +417,8 @@ pub(super) enum SubjectKind {
     Match,
     Loop,
     Is,
+    /// The name `a ?? { |err| ... }` gives the error of `a`.
+    Failure,
 }
 
 #[inline(always)]
@@ -459,6 +467,8 @@ pub struct Walk {
     pub(super) subjects: FastMap<NodeId, (NodeId, SubjectKind)>,
     /// 64-bit Bloom mask over keys in `subjects` (skips `FastMap` hash on ~95% of nodes in `visit`).
     pub(super) subjects_bloom: u64,
+    /// Each `$err` and the left side of the `??` whose error it is.
+    pub(super) error_names: FastMap<NodeId, NodeId>,
     /// The closures whose reader gave them a function type: the closure, and the result its body must have.
     pub(super) finished: SmallVec<[(NodeId, TypeId); 2]>,
     /// Each `$0`/`$1` node -> its owning shorthand closure block (or error classification).
@@ -580,6 +590,7 @@ impl Walk {
             foreign: Vec::new(),
             reported_unchecked: false,
             subjects: FastMap::default(),
+            error_names: FastMap::default(),
             subjects_bloom: 0,
             finished: SmallVec::new(),
             pos_owners: FastMap::default(),
@@ -648,6 +659,7 @@ impl Walk {
         self.foreign.clear();
         self.reported_unchecked = false;
         self.subjects.clear();
+        self.error_names.clear();
         self.subjects_bloom = 0;
         self.finished.clear();
         self.pos_owners.clear();
@@ -876,10 +888,29 @@ impl Walk {
                         structural_blocks.insert(inner);
                     }
                 }
-                K::Else => {
-                    let blk = tree.child(n, 2);
-                    if tree.kind(blk) == K::Block {
-                        structural_blocks.insert(blk);
+                // `a ?? { |err| ... }`: the name is a pattern for the error of `a`, and the braces are a block
+                K::Handler => {
+                    structural_blocks.insert(tree.child(n, 3));
+                }
+                K::Binary if tree.is_coalesce(tokens, n) => {
+                    let (lhs, rhs) = (tree.child(n, 0), tree.child(n, 1));
+                    for binder in tree.error_names(tokens, rhs) {
+                        self.error_names.insert(binder, lhs);
+                        skip_descendants(tree, side, binder);
+                    }
+                    let params = if tree.kind(rhs) == K::Handler { Some(tree.child(rhs, 1)) } else { None };
+                    for (i, param) in params.into_iter().flat_map(|p| tree.nodes(p)).enumerate() {
+                        let (root, ty) = (tree.child(param, 0), tree.child(param, 1));
+                        side.set(param, NodeState::Skipped, None);
+                        skip_subtree(tree, side, ty);
+                        // (more than one name is an error, reported at the `??`)
+                        if i == 0 {
+                            self.subjects_bloom |= node_bloom_bit(root);
+                            self.subjects.insert(root, (lhs, SubjectKind::Failure));
+                            skip_descendants(tree, side, root);
+                        } else {
+                            skip_subtree(tree, side, root);
+                        }
                     }
                 }
                 // a quote is code, not values: what it holds is checked where it is inserted,
@@ -1491,6 +1522,9 @@ impl<'a> Checker<'a> {
             K::CaptureItem => self.capture_item(n),
             K::CaptureList | K::CaptureRest => Visit::Done(self.unit()),
             K::Closure => self.closure(n),
+            // (typed by the `??` it is the right side of)
+            K::Handler => Visit::Done(self.unit()),
+            K::Binder if self.tree.is_error_name(self.tokens, n) => self.error_name(n),
             K::ClosureParams | K::Params => Visit::Done(self.unit()),
             K::MoveClosure => self.move_closure(n),
             K::PositionalParam | K::Hole => self.positional_param(n),

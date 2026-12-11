@@ -316,14 +316,14 @@ extend GenericPathBuf($F) {
     }
 
     pop :: fn(inout self) -> bool {
-        p := GenericPath(F).new(self.buf.view()).parent() is .some(p) else { return false }
+        p := GenericPath(F).new(self.buf.view()).parent() ?? return false
         self.buf.truncate(p.asStr().len())
         return true
     }
 
     setExtension :: fn(inout self, ext: str) -> bool {
         p := GenericPath(F).new(self.buf.view())
-        name := p.fileName() is .some(n) else { return false }
+        name := p.fileName() ?? return false
         keep := if lastDot(name) is .some(d) { self.buf.len() - (name.len() - d) } else { trimEnd(F, self.buf.view()) }
         self.buf.truncate(keep)
         if ext.len() > 0 {

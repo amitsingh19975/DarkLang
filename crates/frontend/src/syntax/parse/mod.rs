@@ -87,6 +87,7 @@ pub struct Words {
     // operator spellings the grammar checks itself (an operator token's payload is its spelling's id)
     pub(super) bar: IdentifierId,
     pub(super) bar_bar: IdentifierId,
+    pub(super) coalesce: IdentifierId,
     pub(super) dot_dot: IdentifierId,
     pub(super) dot_dot_eq: IdentifierId,
     pub(super) amp: IdentifierId,
@@ -142,6 +143,7 @@ impl Words {
             self_: w("self"),
             bar: w("|"),
             bar_bar: w("||"),
+            coalesce: w("??"),
             dot_dot: w(".."),
             dot_dot_eq: w("..="),
             amp: w("&"),

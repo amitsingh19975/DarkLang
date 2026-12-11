@@ -252,6 +252,15 @@ f :: fn(x: $T) -> T {
 }
 
 #[test]
+fn what_a_fallback_takes_is_checked() {
+    let (_, _, report) = checked(
+        "f :: fn(x: i32) -> i32 = x ?? 2
+",
+    );
+    assert_eq!(codes(&report), vec!["E351"], "{report}");
+}
+
+#[test]
 fn a_block_sees_the_locals_around_it_and_keeps_its_own() {
     let (_, _, report) = checked(
         "f :: fn() {
@@ -2857,7 +2866,7 @@ unwrapHints :: fn(o: Option(i32), r: Result(i32, i32), c: Color, n: i32) {
 "#;
     let broad_rep = check_with_core(&[("broad.dk", broad)]);
     assert!(
-        broad_rep.contains("unwrap the Option with else")
+        broad_rep.contains("unwrap the Option with ??")
             && broad_rep.contains("propagate errors with ?")
             && broad_rep.contains("error[E284]")
             && broad_rep.contains("missing match case(s)")

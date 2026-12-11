@@ -819,6 +819,12 @@ impl<'a> Desugarer<'a> {
                 // Param 0 of every closure is `%env: !llvm.ptr`, so `$0` is Param(1), `$1` is Param(2), ...
                 Ok(self.node(Kind::Param(1 + idx), ty, n))
             }
+            // `$err`: the error the innermost `??` holds
+            K::Binder if self.errors.last().is_some() => {
+                let ty = self.ty(n)?;
+                let local = *self.errors.last().expect("checked");
+                Ok(self.node(Kind::Local(local), ty, n))
+            }
             K::Unsafe => self.block(t.child(n, 0)),
             K::Binary => self.binary(n),
             K::Call => self.call(n),
@@ -984,6 +990,9 @@ impl<'a> Desugarer<'a> {
         let operands: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
         let id = self.ident(n);
         let c = &self.s.common;
+        if id == Some(c.coalesce) && operands.len() == 2 {
+            return self.coalesce(n, operands[0], operands[1]);
+        }
         if (id == Some(c.and_and) || id == Some(c.or_or)) && operands.len() == 2 {
             let ty = self.ty(n)?;
             let (a, b) = (self.expr(operands[0])?, self.expr(operands[1])?);
@@ -3618,6 +3627,8 @@ impl<'a> Desugarer<'a> {
             active_exp: self.active_exp,
             splices: self.splices,
             quote_frames: self.quote_frames.clone(),
+            // (a closure is a function of its own: no `$err` reaches into it)
+            errors: SmallVec::new(),
             inline_frames: SmallVec::new(),
             active_inline_params: SmallVec::new(),
             loops: SmallVec::new(),
@@ -3995,6 +4006,8 @@ impl<'a> Desugarer<'a> {
             active_exp: self.active_exp,
             splices: self.splices,
             quote_frames: self.quote_frames.clone(),
+            // (a closure is a function of its own: no `$err` reaches into it)
+            errors: SmallVec::new(),
             inline_frames: SmallVec::new(),
             active_inline_params: SmallVec::new(),
             loops: SmallVec::new(),

@@ -820,10 +820,13 @@ impl Parser<'_> {
     fn brace_expr(&mut self) -> NodeId {
         let next = self.pos + 1;
         if self.op_is(next, self.w.bar) || self.op_is(next, self.w.bar_bar) {
-            return self.closure(false);
+            // `a ?? { |err| ... }`: a block that names the error, not a closure (section 42)
+            let handler = self.pos > 0 && self.op_is(self.pos - 1, self.w.coalesce);
+            let kind = if handler { K::Handler } else { K::Closure };
+            return self.closure(false, kind);
         }
         if self.kind_at(next) == Tok::LBracket && self.is_closure_capture_list(next) {
-            return self.closure(true);
+            return self.closure(true, K::Closure);
         }
         self.block()
     }
@@ -933,7 +936,7 @@ impl Parser<'_> {
     }
 
     /// `{ [captures] |a, b: T| -> R  statements }` or `{ [captures] statements }`
-    fn closure(&mut self, has_captures: bool) -> NodeId {
+    fn closure(&mut self, has_captures: bool, kind: K) -> NodeId {
         let m = self.mark();
         let saved = std::mem::replace(&mut self.items, false);
         let mut cap_items: smallvec::SmallVec<[NodeId; 4]> = smallvec::SmallVec::new();
@@ -967,7 +970,7 @@ impl Parser<'_> {
             p.close_scope();
         });
         self.items = saved;
-        self.finish(m, K::Closure)
+        self.finish(m, kind)
     }
 
     /// `[move buf, in cfg, &sum, inout count, n = x + 1, ..]`
@@ -1141,9 +1144,6 @@ impl<'t> Grammar<Parser<'t>> for Expr {
                 } else if w == p.w.within {
                     // `u32 within 0..=100`: a restricted integer type (section 24)
                     Some(Group::Comparison.infix(1).node(K::Within))
-                } else if w == p.w.else_ {
-                    // `e else |err| { ... }`: as loose as assignment
-                    Some(Group::Assignment.infix(1).node(K::Else))
                 } else {
                     None
                 }

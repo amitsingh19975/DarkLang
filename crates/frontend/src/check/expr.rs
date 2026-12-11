@@ -3177,7 +3177,7 @@ impl<'a> Checker<'a> {
                         "found " found(&found_name) ", expected unwrapped " expected(&exp_name)
                     );
                     help = Some(diag_msg!(
-                        "unwrap the " code("Option") " with " code("else ...")
+                        "unwrap the " code("Option") " with " code("?? ...")
                         " or handle " code(".some(v)") " / " code(".none") " with " code("match")
                     ));
                 } else if is_res(ft) == Some(expected) {
@@ -3185,7 +3185,7 @@ impl<'a> Checker<'a> {
                         "found " found(&found_name) ", expected unwrapped " expected(&exp_name)
                     );
                     help = Some(diag_msg!(
-                        "propagate errors with " code("?") " or handle them with " code("else |e| ...")
+                        "propagate errors with " code("?") " or handle them with " code("?? { |e| ... }")
                     ));
                 } else if is_opt(expected) == Some(ft) {
                     help = Some(diag_msg!("wrap the value in " code(".some(...)")));

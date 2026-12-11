@@ -2,7 +2,8 @@
 //!
 //! Locations are compact 4-byte indices into a module's static source table,
 //! created with `#loc` (the call site when used as a default parameter) or
-//! expression captures (`expr#name`).
+//! expression captures (`expr#name`). The table is only in a program that reads
+//! one: a `Loc` that is just passed around costs nothing.
 
 use .syntax.{ Span }
 use .str.{ str }
@@ -16,10 +17,12 @@ use .base.{ unsignedInt, NonZero }
 ///
 /// # Examples
 ///
-/// ```dark ignore
-/// log_callsite :: fn(at: Loc = #loc) {
-///     io.print(f"{at.file()}:{at.line()}:{at.col()}")
-/// }
+/// ```dark
+/// lineOf :: fn(at: Loc = #loc) -> u32 = at.line().get()
+///
+/// first := lineOf()
+/// second := lineOf()
+/// assert(second == first + 1)
 /// ```
 @repr(transparent)
 Loc :: struct: Copy {

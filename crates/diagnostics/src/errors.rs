@@ -1199,6 +1199,18 @@ pub mod diganostic_error {
             msg: ["this function can end without returning a " code(ty)]
             , class: User
         };
+        NoFallback("E351", ty: &str) {
+            msg: [code("??") " takes an " code("Option") " or a " code("Result") " on its left, not " code(ty)]
+            , class: User
+        };
+        HandlerName("E352", why: &str) {
+            msg: [code("|...|") " after " code("??") " names the error of a " code("Result") ": " val(why)]
+            , class: User
+        };
+        ErrorName("E353", why: &str) {
+            msg: [code("$err") " is the error of a " code("Result") " on the right of " code("??") ": " val(why)]
+            , class: User
+        };
         IrSpread("E350", why: &str) {
             msg: [code("..") " in an " code("#ir") " takes a set of attributes: " val(why)]
             , class: User

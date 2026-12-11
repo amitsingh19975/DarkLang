@@ -1,6 +1,9 @@
 //! Optional values ([`Option`]).
 //!
 //! Used by iterators (`next`), loop break values, and nullable pointers (`Option(Ptr(T))`).
+//!
+//! `a ?? b` gives the value of `a`, else `b`, which is read only then and may leave (`?? return`, `?? continue`).
+//! Braces after `??` are a block: `return` in them leaves the function around it. `a?` hands a `.none` to the caller.
 
 use .base
 use.syntax .syntax
@@ -20,6 +23,8 @@ use.syntax .syntax
 ///
 /// assert(present.isSome())
 /// assert(empty.isNone())
+/// assert((present ?? 0) == 42)
+/// assert((empty ?? { 7 }) == 7)
 /// ```
 @compiler(Option)
 Option :: enum($T: type) {

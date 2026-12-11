@@ -321,7 +321,7 @@ query :: tag(str)
 implement :: fn(f: Header(.function, tagged = query)) -> Change {
     sql := f.decl().tag(query) ?? return .none
     schema := parseSchema(fs.read("db/schema.sql"))          // its hash joins the cache key
-    plan := schema.check(sql, params = f.sig().params(), result = f.sig().resultType()) else |err| {
+    plan := schema.check(sql, params = f.sig().params(), result = f.sig().resultType()) ?? { |err|
         error(err.text, at = err.span)
         return .none
     }

@@ -1,7 +1,11 @@
 //! Recoverable error results ([`Result`]).
 //!
-//! Recognised directly by the compiler for `?` propagation, `else |e|` handling,
+//! Recognised directly by the compiler for `?` propagation, `??` fallbacks,
 //! `defer.err`, must-use diagnostics, and collapsing `Result(T, never)` to `T`.
+//!
+//! `a ?? b` gives the `ok` value of `a`, else `b`, which is read only then and may leave (`?? return`). The error is
+//! `$err` anywhere on the right, or the name in `a ?? { |e| ... }`. Braces after `??` are a block: `return` in them
+//! leaves the function around it. `a?` hands the error to the caller unchanged.
 
 use .base
 use .convert.{ From }
@@ -21,6 +25,10 @@ use.syntax .syntax
 /// err_val: Result(i32, i32) = .err(404)
 /// assert(status_code(ok_val) == 200)
 /// assert(status_code(err_val) == 404)
+///
+/// assert((err_val ?? 0) == 0)
+/// assert((err_val ?? $err) == 404)
+/// assert((err_val ?? { |e| e + 1 }) == 405)
 /// ```
 @compiler(Result)
 Result :: enum($T: type, $E: type) {

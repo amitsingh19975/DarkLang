@@ -3394,7 +3394,7 @@ match i { 0..=7 as k => table[k], _ => 0 }      // `k: usize within 0..=7`; the 
 - **Rejected:** `@pattern` extractor declarations (a section and `is` do the job, above); `ref`, `ref mut` and `&` patterns; `n @ pat`; an `else`
   arm in place of `_`; multi-clause functions that dispatch by pattern (they collide with the overload rules); modular or SMT reasoning for
   exhaustiveness; postfix `.match { }` (a second way to write one thing).
-- **Deferred:** a refutable declaration with `else` (`.some(x) := e else { return }`), until `e else |err| { }` (section 42) is refined; bit patterns for
+- **Deferred:** a refutable declaration with `else` (`.some(x) := e else { return }`), until `??` (section 42) is built; bit patterns for
   integers (`0b10xx_0001`, `x` is don't-care: it tests `value & mask == bits`, and exhaustiveness splits by mask, for decoders and the VM's
   instruction set); remainder types for enum variants; symbolic boundaries; `@nonexhaustive` on a library enum (no `_` needed inside its package,
   required from another); `@cold` and `@likely` on an arm.
@@ -4082,7 +4082,7 @@ load :: fn(path: str) -> Result(Config, IoError | ParseError) {
 }
 
 cfg := load("app.cfg") ?? Config.default()       // a fallback value
-cfg := load("app.cfg") else |e| {                // handle it: diverge, or give a Config
+cfg := load("app.cfg") ?? { |e|                  // handle it: diverge, or give a Config
     log("using defaults: {e}")
     Config.default()
 }
@@ -4125,10 +4125,18 @@ match load("app.cfg") {
   written at the site.
 - On an `Option(T)`, postfix `?` returns `none` from a function that returns an optional. Turning a none into an error is written:
   `x.okOr(NotFound{ key })?`.
-- **`a ?? b`** gives the `ok` (or `some`) value of `a`, else `b`. `b` is evaluated only when needed, and may be `never` (`?? return`).
-- **`e else |err| { ... }`** after an expression handles its failure in place. The block either diverges (`return`, `break`, a call that returns
-  `never`) or gives a `T`. `|err|` may be left out. It is decided at the token `else` after a complete expression, which an `if` has already
-  taken for its own `else`.
+- **`a ?? b`** gives the `ok` (or `some`) value of `a`, else `b`. `b` is evaluated only when needed, and may be `never` (`?? return`,
+  `?? break`).
+- **`a ?? { ... }`** and **`a ?? { |err| ... }`** run the braces when `a` fails, and give their last expression. `|err|` names the error of a
+  `Result`; on an `Option` there is none, and it is an error. The braces have no positional parameters: `$0` there is an
+  error (a closure nested inside has its own).
+- **`$err`** is that error's short name, anywhere on the right of a `??` of a `Result`: `x ?? return .err(.config($err))`. With `??` inside
+  `??`, the innermost one's. It does not reach into a closure written there: name the error with `{ |err| ... }` and capture that.
+- **The braces after `??` are a block, not a closure**, though they are written as one. They run where they stand and can't be stored or run
+  later, so `return`, `break` and `continue` in them mean what they mean around the `??`: `a ?? { return 4 }` leaves the function, as
+  `a ?? return 4` does (Kotlin's inlined lambdas). To leave only the braces early, label them and `break@name v` (section 44).
+- It is the one fallback operator: there is no `e else |err| { ... }`, and `else` belongs to `if`. A function value to call on failure is
+  called in the braces (`a ?? { |err| recover(err) }`).
 - **`defer.err`** (later: not in v1, section 44) runs only when its scope is left with an error (through `?` or a `return .err(...)`), innermost first with the ordinary
   `defer`s: undo work that is only kept on success. `defer.err |e| log(e)` sees the error. It is a variant of `defer` (section 3).
 
@@ -4236,7 +4244,7 @@ would still be valid code:
 ### Jumps: `return`, `break`, `continue`
 
 They are the compiler's, not forms, because rule 5 is about line ends. Each is an expression of type `never`, so it fits where a value is
-expected (`x ?? return .err(e)`, `f() else |e| { return .err(e) }`, a `match` arm).
+expected (`x ?? return .err(e)`, `f() ?? { |e| return .err(e) }`, a `match` arm).
 
 ```text
 return              return v
@@ -4282,7 +4290,7 @@ defer {                         // or a block (may contain nested `defer`s)
 
 ### Later
 
-These are left out of v1 and can be added without changing anything above: `defer.err` (section 42; until then, `else |e| { cleanup();
+These are left out of v1 and can be added without changing anything above: `defer.err` (section 42; until then, `?? { |e| cleanup();
 return .err(e) }`) and leaving a labeled closure (a labeled block and `break@name` cover it).
 
 ## 45. Source locations: `#loc`

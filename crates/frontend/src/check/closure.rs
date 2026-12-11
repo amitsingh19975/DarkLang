@@ -1517,6 +1517,11 @@ impl<'a> Checker<'a> {
         if matches!(self.s.types.get(expected), Type::Fn { .. } | Type::SomeFn { .. }) {
             return self.finish_closure(at, b, expected);
         }
+        self.eager_block(b, expected)
+    }
+
+    /// Fits the block `b`, run where it stands, to `expected`.
+    pub(super) fn eager_block(&mut self, b: NodeId, expected: TypeId) -> Result<(), Visit> {
         self.walk.eager_blocks.insert(b);
         let value = self.branch_value(b)?;
         let tail = self.tree.nodes(b).last().unwrap_or(b);
