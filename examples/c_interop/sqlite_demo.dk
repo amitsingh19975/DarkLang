@@ -3,7 +3,8 @@
 //! Zero hand-written FFI declarations: Dark imports `sqlite3.h` directly through Clang,
 //! strips the `sqlite3_` / `SQLITE_` prefixes, enables nullable pointers (`Option(Ptr(T))`),
 //! opens an in-memory database, creates a table, inserts rows, queries `SUM(score)`,
-//! and cleans up cleanly.
+//! and cleans up cleanly. A step that fails ends the program with an error, which `std.start` prints as
+//! `error: ...` (and the exit status 1).
 //!
 //! Run:
 //!   cargo run --bin dark -- examples/c_interop/sqlite_demo.dk --run main
@@ -20,14 +21,14 @@ sql :: use @c(
     nullable = true,
 )
 
-main :: fn() -> i32 {
-    return unsafe {
+main :: fn() -> i32 ! str {
+    unsafe {
         c.puts(c.cstr("[dark + sqlite3] Opening :memory: database...\0"))
 
         db: Option(Ptr(sql.sqlite3)) = sql.null(sql.sqlite3)
         rc := sql.open(.some(sql.cstr(":memory:\0")), .some(Ptr.of(db)))
         if rc != sql.OK {
-            return -1
+            return .err("could not open an in-memory database")
         }
 
         // Create table and insert 3 rows (100 + 250 + 70 = 420)
@@ -41,7 +42,7 @@ main :: fn() -> i32 {
         )
         if rc != sql.OK {
             sql.close(db)
-            return -2
+            return .err("could not create the table")
         }
 
         // Prepare and step a SELECT SUM(score) query
@@ -56,18 +57,22 @@ main :: fn() -> i32 {
         )
         if rc != sql.OK {
             sql.close(db)
-            return -3
+            return .err("could not prepare the query")
         }
 
-        total := -4i32
-        if sql.step(stmt) == sql.ROW {
+        total := 0i32
+        found := sql.step(stmt) == sql.ROW
+        if found {
             total = sql.column_int(stmt, 0i32)
         }
 
         sql.finalize(stmt)
         sql.close(db)
+        if !found {
+            return .err("the query returned no row")
+        }
 
         c.puts(c.cstr("[dark + sqlite3] Query succeeded! Returning SUM(score) = 420.\0"))
-        total
+        return .ok(total)
     }
 }

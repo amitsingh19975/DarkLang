@@ -2,7 +2,8 @@
 //!
 //! Calls typed Python functions from `stats_helper.py` and stdlib `math`, reads a Python
 //! `bytearray` zero-copy via `PyBuffer.asBytes()`, renders a colorful SVG chart via Python,
-//! and releases all Python objects automatically via `@drop` (`Py_DECREF` / `PyBuffer_Release`).
+//! and releases all Python objects automatically via `@drop` (`Py_DECREF` / `PyBuffer_Release`). A step that
+//! fails ends the program with an error, which `std.start` prints as `error: ...` (and the exit status 1).
 //!
 //! Run (ORC JIT):
 //!   cargo run --bin dark -- examples/python_interop/python_demo.dk --run main
@@ -17,7 +18,7 @@ c :: use @c("stdio.h")
 py :: use @python("stats_helper.py", safe = ["add"])
 pymath :: use @python("math")
 
-main :: fn() -> i64 {
+main :: fn() -> i64 ! str {
     unsafe { c.cstr("test")}
     // 1. Safe typed Python function (`add(18, 24) == 42`)
     sum := py.add(18, 24)
@@ -30,7 +31,7 @@ main :: fn() -> i64 {
                 unsafe { c.puts(c.cstr("[dark + Python 3] Embedded CPython interop running!\0")) }
             }
         },
-        .err(_) => return -1,
+        .err(_) => return .err("the greeting is not valid UTF-8"),
     }
 
     // 3. Zero-copy CPython buffer protocol (`bytearray` -> Dark `Slice(u8)`)
@@ -38,10 +39,10 @@ main :: fn() -> i64 {
     wave_len := match unsafe { wave_obj.buffer() } {
         .ok(buf) => {
             bytes := buf.asBytes()
-            if bytes.len() != 16 { return -2 }
+            if bytes.len() != 16 { return .err("the wave buffer has the wrong length") }
             bytes.len().to(i64) // 16
         },
-        .err(_) => return -3,
+        .err(_) => return .err("could not read the wave as a buffer"),
     }
 
     // 4. Generate a colorful visual SVG chart at `/tmp/dark_python_wave.svg`
@@ -58,17 +59,17 @@ main :: fn() -> i64 {
                         ri := r.toInt()
                         match ri {
                             .ok(v) => v, // 18
-                            .err(_) => return -4,
+                            .err(_) => return .err("math.gcd did not give an integer"),
                         }
                     },
-                    .err(_) => return -5,
+                    .err(_) => return .err("calling math.gcd failed"),
                 }
             },
-            .err(_) => return -6,
+            .err(_) => return .err("the math module has no gcd"),
         },
-        .err(_) => return -7,
+        .err(_) => return .err("could not import the math module"),
     }
 
     // 42 + 16 + 24 + 18 = 100
-    return sum + wave_len + bars + gcd_val
+    return .ok(sum + wave_len + bars + gcd_val)
 }

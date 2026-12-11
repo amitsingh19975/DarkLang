@@ -1,0 +1,40 @@
+//! What a program's `main` can be (`std.start`): it may take the command line and the environment, and return an
+//! error instead of a number.
+//!
+//! `main` takes an `Init` (`init.args`, `init.env`) or `args: []str`, or nothing; it returns nothing, an integer
+//! (the exit status), or `T ! E`. An error is printed as `error: ...`, with `show` if the type has one, and the
+//! program ends with status 1.
+//!
+//! Run (the `--arg`s are the program's arguments):
+//!   cargo run --bin dark -- examples/start/args_and_errors.dk --run main --arg 12 --arg 30
+//!
+//! Build & run a native program (the arguments are the ones after its name; a missing one is an error):
+//!   cargo run --bin dark -- examples/start/args_and_errors.dk -o /tmp/sum && /tmp/sum 12 30; echo $?
+//!   /tmp/sum 12; echo $?
+
+use std.io.{ println }
+use std.start.{ Init }
+
+/// Reads a whole number from `text`.
+parse :: fn(text: str) -> i64 ! str {
+    value: i64 = 0
+    for b in text.asBytes() {
+        if b < 48u8 || b > 57u8 {
+            return .err("an argument is not a whole number")
+        }
+        value = value * 10 + (b - 48u8).to(i64)
+    }
+    return .ok(value)
+}
+
+main :: fn(init: Init) -> i32 ! str {
+    if init.args.len() != 3 {
+        return .err("give two whole numbers to add")
+    }
+    a := parse(init.args.get(1) ?? "")?
+    b := parse(init.args.get(2) ?? "")?
+    // an environment variable, if the caller set one
+    label := init.env.get("LABEL") ?? "sum"
+    println(f"{label}: {a + b}")
+    return .ok(0)
+}

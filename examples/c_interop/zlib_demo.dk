@@ -1,7 +1,8 @@
 //! Real zlib C library example using `use @c("zlib.h", lib = "z", ...)`.
 //!
 //! Compresses a string with `z.compress`, verifies it shrinks, decompresses it back with
-//! `z.uncompress`, and checks that the round-tripped CRC32 matches the original.
+//! `z.uncompress`, and checks that the round-tripped CRC32 matches the original. A step that fails ends the
+//! program with an error, which `std.start` prints as `error: ...` (and the exit status 1).
 //!
 //! Run:
 //!   cargo run --bin dark -- examples/c_interop/zlib_demo.dk --run main
@@ -14,14 +15,14 @@ use std.core.ptr.{ Ptr }
 c :: use @c("stdio.h")
 z :: use @c("zlib.h", lib = "z", safe = ["compressBound"])
 
-main :: fn() -> i64 {
+main :: fn() -> i64 ! str {
     input := "dark-lang + clang-import + zlib compression round-trip! dark-lang + clang-import + zlib!"
     src_len := input.len().to(u64)
 
     // `compressBound` was opted into `safe = ["compressBound"]`
     bound := z.compressBound(src_len)
     if bound > 256u64 {
-        return -1
+        return .err("the compressed text would not fit in the buffer")
     }
 
     compressed := mem.zeroInit(FixedArray(u8, 256))
@@ -29,7 +30,7 @@ main :: fn() -> i64 {
     comp_len := 256u64
     out_len := 256u64
 
-    return unsafe {
+    unsafe {
         c.puts(c.cstr("[dark + zlib] Compressing & verifying CRC32 round-trip...\0"))
 
         src_ptr := input.asBytes().asPtr()
@@ -40,20 +41,20 @@ main :: fn() -> i64 {
 
         rc1 := z.compress(comp_ptr, Ptr.of(comp_len), src_ptr, src_len)
         if rc1 != z.Z_OK {
-            return -2
+            return .err("compress failed")
         }
 
         rc2 := z.uncompress(out_ptr, Ptr.of(out_len), comp_ptr, comp_len)
         if rc2 != z.Z_OK || out_len != src_len {
-            return -3
+            return .err("uncompress failed or gave a different length")
         }
 
         new_crc := z.crc32(0u64, out_ptr, out_len.to(u32))
         if new_crc != orig_crc {
-            return -4
+            return .err("the CRC32 of the round trip does not match")
         }
 
         c.puts(c.cstr("[dark + zlib] Round-trip CRC32 matched! Returning compressed byte count.\0"))
-        comp_len.to(i64)
+        return .ok(comp_len.to(i64))
     }
 }

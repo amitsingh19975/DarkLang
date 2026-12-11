@@ -2,7 +2,8 @@
 //!
 //! Renders a smooth-colored 800×600 Mandelbrot fractal in pure Dark directly into an
 //! Objective-C `NSBitmapImageRep` pixel buffer, wraps it in an `NSImage` + `NSImageView`,
-//! and presents it inside a real native macOS Cocoa `NSWindow`!
+//! and presents it inside a real native macOS Cocoa `NSWindow`! A step that fails ends the program with an
+//! error, which `std.start` prints as `error: ...` (and the exit status 1).
 //!
 //! Run (ORC JIT):
 //!   cargo run --bin dark -- examples/objc_interop/appkit_mandelbrot_window.dk --run main
@@ -99,7 +100,7 @@ renderMandelbrot :: fn(buf: Ptr(u8)) {
     }
 }
 
-main :: fn() -> i64 {
+main :: fn() -> i64 ! str {
     unsafe {
         c.puts(c.cstr("[dark + AppKit] Rendering 800x600 Mandelbrot fractal and opening native macOS window...\0"))
     }
@@ -127,9 +128,9 @@ main :: fn() -> i64 {
             )
         } {
             .some(ok) => ok,
-            .none => return -1,
+            .none => return .err("could not set up the bitmap"),
         },
-        .none => return -1,
+        .none => return .err("could not allocate the bitmap"),
     }
 
     pixels := unsafe { rep.bitmapData() }
@@ -139,7 +140,7 @@ main :: fn() -> i64 {
     size := appkit.CGSize.{ width = 800.0, height = 600.0 }
     img := match unsafe { appkit.NSImage.alloc() } {
         .some(r) => unsafe { r.initWithSize(size) },
-        .none => return -2,
+        .none => return .err("could not allocate the image"),
     }
     // Implicit `View(NSImageRep)` upcast from `NSBitmapImageRep`!
     unsafe { img.addRepresentation(rep) }
@@ -150,7 +151,7 @@ main :: fn() -> i64 {
     }
     image_view := match unsafe { appkit.NSImageView.alloc() } {
         .some(r) => unsafe { r.initWithFrame(frame) },
-        .none => return -3,
+        .none => return .err("could not allocate the image view"),
     }
     unsafe { image_view.setImage(img) }
 
@@ -159,7 +160,7 @@ main :: fn() -> i64 {
     // Backing store: NSBackingStoreBuffered = 2
     win := match unsafe { appkit.NSWindow.alloc() } {
         .some(r) => unsafe { r.initWithContentRect_styleMask_backing_defer(frame, 15u64, 2u64, false) },
-        .none => return -4,
+        .none => return .err("could not allocate the window"),
     }
 
     title := unsafe { appkit.NSString.fromStr("Dark + Objective-C AppKit — Mandelbrot Fractal") }
@@ -175,5 +176,5 @@ main :: fn() -> i64 {
         _ := win.isVisible()
     }
 
-    return 0
+    return .ok(0)
 }

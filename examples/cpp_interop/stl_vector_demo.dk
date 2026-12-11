@@ -3,7 +3,8 @@
 //! Zero hand-written FFI bindings: Dark instantiates `std::vector<int>` and `std::string`
 //! through Clang's C++ AST, synthesizes RAII `@drop`, `Index` (`v[i] = x`), `Shaped` (`for x in v`),
 //! and zero-copy `asSlice()` / `asStr()` / `View` traits, compiles `.bc` bitcode trampolines
-//! for LLVM LTO inlining, and runs directly on Dark's native LLVM JIT or AOT compiler!
+//! for LLVM LTO inlining, and runs directly on Dark's native LLVM JIT or AOT compiler! A check that fails ends
+//! the program with an error, which `std.start` prints as `error: ...` (and the exit status 1).
 //!
 //! Run:
 //!   cargo run --bin dark -- examples/cpp_interop/stl_vector_demo.dk --run main
@@ -36,7 +37,7 @@ sumSlice :: fn(xs: Slice(i32)) -> i64 {
 /// Pure Dark helper taking a native `str` — accepts `std::string` directly via `View(str)`!
 strLen :: fn(s: str) -> i64 = s.len().to(i64)
 
-main :: fn() -> i64 {
+main :: fn() -> i64 ! str {
     unsafe {
         c.puts(c.cstr("[dark + C++20 STL] RAII std::vector<int> and std::string directly in Dark...\0"))
     }
@@ -57,16 +58,16 @@ main :: fn() -> i64 {
         vec_sum += x.to(i64) // 10 + 25 + 30 = 65
     }
     // Zero-copy implicit `View(Slice(i32))` coercion into a pure Dark function
-    if sumSlice(v) != vec_sum { return -1 }
+    if sumSlice(v) != vec_sum { return .err("the vector summed through a slice gave another total") }
 
     // 2. Stack-allocated C++ `std::string` via `fromStr` — automatic `@drop` calls `~std::string()`!
     s := unsafe { stl.CppString.fromStr("Hello from C++20 std::string!") }
     unsafe { c.puts(s.c_str()) }
 
     // Zero-copy `s.asStr()` and implicit `View(str)` coercion into a pure Dark function
-    if s.asStr() != "Hello from C++20 std::string!" { return -2 }
+    if s.asStr() != "Hello from C++20 std::string!" { return .err("the C++ string read back differently") }
     str_len := strLen(s) // 29
 
     // 65 + 29 = 94 (both `s` and `v` automatically run their C++ destructors on return!)
-    return vec_sum + str_len
+    return .ok(vec_sum + str_len)
 }
