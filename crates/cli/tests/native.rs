@@ -81,3 +81,28 @@ fn native_builds_print_what_the_vm_prints() {
     assert_eq!(run(&binary, &[]), SAID, "the compiled binary");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// a `str` is a slice, so a `Vec(str)` holds slices: taking a part of it steps over their descriptors
+const SLICES: &str = r#"main :: fn() -> i64 {
+    v := Vec(str).new()
+    for i in 0usize..20usize { v.push("abcdefghijklmnopqrstu".slice(0, i)) }
+    mid := v.asSlice().slice(3, 9)
+    total: i64 = 0
+    for w in mid { total += w.asBytes().len().to(i64) }
+    return total + mid[5].asBytes().len().to(i64) * 10
+}
+"#;
+
+#[test]
+fn a_slice_of_strings_builds_natively() {
+    let dir = std::env::temp_dir().join(format!("dark-native-slices-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("slices.dk");
+    let binary = dir.join("slices.bin");
+    std::fs::write(&file, SLICES).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    run(Path::new(env!("CARGO_BIN_EXE_dark")), &[file.to_str().unwrap(), "--lib-dir", lib, "--release", "-o", binary.to_str().unwrap()]);
+    let status = std::process::Command::new(&binary).status().unwrap();
+    assert_eq!(status.code(), Some(113));
+    std::fs::remove_dir_all(&dir).ok();
+}

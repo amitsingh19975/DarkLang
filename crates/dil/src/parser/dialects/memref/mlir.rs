@@ -165,6 +165,15 @@ pub(crate) fn descriptor_of(
     Some(ctx.intern_type(Type::Struct { fields, layout: StructLayout::empty() }))
 }
 
+/// The element type `llvm.getelementptr` steps over: LLVM knows neither `index` nor `memref`, so a slice of slices
+/// (`Vec(str)`) steps over descriptors.
+fn step_type(ctx: &Context, module: &Module, elem: crate::parser::ir::ids::TypeId) -> crate::parser::ir::ids::TypeId {
+    if matches!(ctx.get_type(elem.base()), Some(crate::parser::ir::types::Type::Index)) {
+        return ctx.intern_type(crate::parser::ir::types::Type::Integer(module.target.pointer_width()));
+    }
+    descriptor_of(ctx, module, elem).unwrap_or(elem)
+}
+
 /// Builds a rank-1 MLIR `memref<?xT>` (or `memref<NxT>`) descriptor from a raw `!llvm.ptr` and `index` length:
 /// `!llvm.struct<(ptr, ptr, i64, array<1 x i64>, array<1 x i64>)>` cast via `builtin.unrealized_conversion_cast`
 /// (which cancels out during MLIR's `convert-memref-to-llvm` + `reconcile-unrealized-casts`).
@@ -324,11 +333,7 @@ pub(super) fn convert(
                     Some(n) => emit.op("arith.constant", &[], &[index], vec![("value", MlirAttr::Int(n, Some(index)))])[0],
                     None => dyn_ops.next().ok_or("memref.subview missing dynamic size")?,
                 };
-                let elem_llvm = if matches!(ctx.get_type(res_elem.base()), Some(Type::Index)) {
-                    word
-                } else {
-                    res_elem
-                };
+                let elem_llvm = step_type(ctx, module, res_elem);
                 let stepped = emit.op(
                     "llvm.getelementptr",
                     &[base_ptr, off_w],
@@ -393,7 +398,7 @@ pub(super) fn convert(
                     Some(Some(0)) => base_ptr,
                     Some(Some(k)) => {
                         let k_w = emit.op("arith.constant", &[], &[word], vec![("value", MlirAttr::Int(k, Some(word)))])[0];
-                        let elem_llvm = if matches!(ctx.get_type(src_elem.base()), Some(Type::Index)) { word } else { src_elem };
+                        let elem_llvm = step_type(ctx, module, src_elem);
                         emit.op(
                             "llvm.getelementptr",
                             &[base_ptr, k_w],
@@ -407,7 +412,7 @@ pub(super) fn convert(
                     _ => {
                         let shift_idx = dyn_ops.next().ok_or("memref.view missing byte shift")?;
                         let shift_w = emit.op("arith.index_cast", &[shift_idx], &[word], vec![])[0];
-                        let elem_llvm = if matches!(ctx.get_type(src_elem.base()), Some(Type::Index)) { word } else { src_elem };
+                        let elem_llvm = step_type(ctx, module, src_elem);
                         emit.op(
                             "llvm.getelementptr",
                             &[base_ptr, shift_w],
