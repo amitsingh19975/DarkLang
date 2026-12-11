@@ -975,6 +975,30 @@ const HEAP_PROGRAM: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.
     func.func @grow(%n: index) -> i64 {\n %p = func.call @malloc(%n) : (index) -> !llvm.ptr\n %two = arith.constant 2 : index\n %m = arith.muli %n, %two : index\n %q = func.call @realloc(%p, %m) : (!llvm.ptr, index) -> !llvm.ptr\n func.call @free(%q) : (!llvm.ptr) -> ()\n %z = arith.constant 0 : i64\n func.return %z : i64\n}";
 
 #[test]
+fn blocks_made_at_one_place_share_its_stack() {
+    use heap::Site;
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_source_named(HEAP_PROGRAM, "heap.dil").unwrap();
+    for _ in 0..3 {
+        vm.call("make", &[Value::Int(16)]).unwrap();
+    }
+    vm.call("leaky", &[Value::Int(32)]).unwrap();
+    let report = vm.leak_report();
+    let stack = |size: usize| -> Vec<_> {
+        let blocks = report.leaks.iter().filter(|l| l.size == size);
+        blocks.map(|l| match &l.site {
+            Site::Vm(trace) => std::sync::Arc::as_ptr(trace),
+            _ => panic!("a VM site"),
+        }).collect()
+    };
+    let (made, leaked) = (stack(16), stack(32));
+    assert!(made.len() == 3 && made.iter().all(|s| *s == made[0]), "{made:?}");
+    assert!(leaked.len() == 1 && leaked[0] != made[0]);
+    assert!(report.render().contains("3 blocks (48 bytes) allocated here"), "{}", report.render());
+}
+
+#[test]
 fn the_heap_knows_what_a_program_leaks_and_frees_wrongly() {
     use heap::{BadKind, Site};
     let vm = Vm::new();

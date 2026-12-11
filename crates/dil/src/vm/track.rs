@@ -22,12 +22,14 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, VecDeque},
     ffi::c_void,
+    hash::{Hash, Hasher},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
+use dark_lang_adt::map::FastSet;
 use dark_lang_diagnostics::{
     config::RendererConfig,
     stacktrace::{Frame, StackTrace, StackTraceOptions, Thread, ThreadInfo, thread_to_string},
@@ -37,14 +39,91 @@ use parking_lot::Mutex;
 use super::backtrace::Backtrace;
 use crate::parser::ir::ids::OpId;
 
-/// Where a block was allocated.
+/// Where a block was allocated. A stack is kept once, and shared by every record made there ([`Sites`]).
 #[derive(Clone)]
 pub enum Site {
     /// By the VM's code: its call stack.
-    Vm(Backtrace),
+    Vm(Arc<Backtrace>),
     /// By native code (the JIT, a C library calling in): the machine addresses of its stack.
+    Native(Arc<[usize]>),
+    Unknown,
+}
+
+/// A stack as it was captured, before it is looked up in [`Sites`].
+enum Captured {
+    Vm(Backtrace),
     Native(Vec<usize>),
     Unknown,
+}
+
+/// A stack of the VM as a key: the places its frames are at. (A site holds no values, so two stacks at the same places say the same.)
+struct VmSite(Arc<Backtrace>);
+
+impl VmSite {
+    fn places(&self) -> impl Iterator<Item = (usize, OpId, OpId, bool)> + '_ {
+        self.0.frames.iter().map(|f| {
+            let unit = f.unit.as_ref().map_or(0, |u| Arc::as_ptr(&u.0) as usize);
+            (unit, f.func, f.op, f.native)
+        })
+    }
+}
+
+impl PartialEq for VmSite {
+    fn eq(&self, other: &VmSite) -> bool {
+        self.places().eq(other.places())
+    }
+}
+
+impl Eq for VmSite {}
+
+impl Hash for VmSite {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_usize(self.0.frames.len());
+        for place in self.places() {
+            place.hash(state);
+        }
+    }
+}
+
+/// The fewest stacks [`Sites`] holds before it looks for ones nothing refers to.
+const SWEEP_AT: usize = 1024;
+
+/// The stacks the records refer to, each once. Those that nothing refers to any more are dropped when the table has doubled since the last look.
+#[derive(Default)]
+struct Sites {
+    vm: FastSet<VmSite>,
+    native: FastSet<Arc<[usize]>>,
+    sweep_at: usize,
+}
+
+impl Sites {
+    fn intern(&mut self, captured: Captured) -> Site {
+        if self.vm.len() + self.native.len() >= self.sweep_at.max(SWEEP_AT) {
+            self.vm.retain(|s| Arc::strong_count(&s.0) > 1);
+            self.native.retain(|s| Arc::strong_count(s) > 1);
+            self.sweep_at = 2 * (self.vm.len() + self.native.len());
+        }
+        match captured {
+            Captured::Vm(backtrace) => {
+                let new = VmSite(Arc::new(backtrace));
+                if let Some(held) = self.vm.get(&new) {
+                    return Site::Vm(held.0.clone());
+                }
+                let site = new.0.clone();
+                self.vm.insert(new);
+                Site::Vm(site)
+            }
+            Captured::Native(addresses) => {
+                if let Some(held) = self.native.get(addresses.as_slice()) {
+                    return Site::Native(held.clone());
+                }
+                let site: Arc<[usize]> = addresses.into();
+                self.native.insert(site.clone());
+                Site::Native(site)
+            }
+            Captured::Unknown => Site::Unknown,
+        }
+    }
 }
 
 struct Block {
@@ -93,6 +172,7 @@ struct State {
     freed: BTreeMap<usize, Freed>,
     freed_order: VecDeque<usize>,
     bad: Vec<BadFree>,
+    sites: Sites,
 }
 
 const REMEMBERED: usize = 1 << 16;
@@ -822,18 +902,18 @@ impl Tracker {
         }
     }
 
-    fn site(&self) -> Site {
+    fn site(&self) -> Captured {
         self.site_of(MAX_FRAMES)
     }
 
     /// The place of an allocation or a free: the VM's stack when the interpreter set one, else the machine frames (at most `frames` of them).
-    fn site_of(&self, frames: usize) -> Site {
+    fn site_of(&self, frames: usize) -> Captured {
         if !self.tracking_sites() {
-            return Site::Unknown;
+            return Captured::Unknown;
         }
         match SITE.with(|s| s.borrow_mut().take()) {
-            Some(backtrace) => Site::Vm(backtrace),
-            None => Site::Native(native_stack_of(frames)),
+            Some(backtrace) => Captured::Vm(backtrace),
+            None => Captured::Native(native_stack_of(frames)),
         }
     }
 
@@ -876,6 +956,7 @@ impl Tracker {
                 }
             }
         }
+        let site = state.sites.intern(site);
         state.live.insert(
             address,
             Block {
@@ -899,7 +980,7 @@ impl Tracker {
                 let size = block.size;
                 // where it was freed, for the message of a use after free (only when checking: the capture costs)
                 let freed_at = if self.checking() {
-                    self.site_of(6)
+                    state.sites.intern(self.site_of(6))
                 } else {
                     Site::Unknown
                 };
@@ -1005,7 +1086,7 @@ impl Tracker {
         block.size = size;
         if new != old {
             let freed_at = if self.checking() {
-                self.site()
+                state.sites.intern(self.site())
             } else {
                 Site::Unknown
             };
@@ -1040,7 +1121,9 @@ impl Tracker {
     /// A free that makes no sense: recorded in the report, with where it came from.
     pub fn record_bad(&self, kind: BadKind, address: usize) {
         let site = self.site();
-        self.state.lock().bad.push(BadFree {
+        let mut state = self.state.lock();
+        let site = state.sites.intern(site);
+        state.bad.push(BadFree {
             kind,
             address,
             site,
@@ -1204,11 +1287,16 @@ impl Report {
         ));
         // the blocks allocated at the same place are one entry
         let mut groups: Vec<(Vec<(String, OpId)>, usize, usize, &Leak)> = Vec::new();
-        let mut native: Vec<(Vec<usize>, usize, usize, &Leak)> = Vec::new();
+        let mut native: Vec<(Arc<[usize]>, usize, usize, &Leak)> = Vec::new();
         let mut unknown = (0usize, 0usize);
         for leak in normal.iter().copied() {
             match &leak.site {
                 Site::Vm(bt) => {
+                    if let Some(g) = groups.iter_mut().find(|g| matches!(&g.3.site, Site::Vm(b) if Arc::ptr_eq(b, bt))) {
+                        g.1 += 1;
+                        g.2 += leak.size;
+                        continue;
+                    }
                     let key: Vec<(String, OpId)> = bt
                         .frames
                         .iter()
@@ -1410,4 +1498,30 @@ fn remember(tracker: u64, epoch: u64, start: usize, end: usize, bits: Option<Arc
             bits,
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn native(site: &Site) -> &Arc<[usize]> {
+        let Site::Native(stack) = site else { panic!("a native stack") };
+        stack
+    }
+
+    #[test]
+    fn a_stack_is_kept_once_and_dropped_when_nothing_refers_to_it() {
+        let mut sites = Sites::default();
+        let held = sites.intern(Captured::Native(vec![1, 2]));
+        let again = sites.intern(Captured::Native(vec![1, 2]));
+        let other = sites.intern(Captured::Native(vec![1, 3]));
+        assert!(Arc::ptr_eq(native(&held), native(&again)));
+        assert!(!Arc::ptr_eq(native(&held), native(&other)));
+        drop((again, other));
+        for i in 0..10 * SWEEP_AT {
+            sites.intern(Captured::Native(vec![2, i]));
+        }
+        assert!(sites.native.len() <= SWEEP_AT, "{} stacks are kept", sites.native.len());
+        assert!(Arc::ptr_eq(native(&held), native(&sites.intern(Captured::Native(vec![1, 2])))));
+    }
 }
