@@ -52,6 +52,18 @@ unused :: fn() {
     for i in 0..3 { match fail(1) { .ok(v) => v, .err(_) => Box.new(7) } }
     for i in 0..3 { fail(1) ?? Box.new(7) }
     for i in 0..3 { if i < 2 { fail(1) } }
+    // a loop's last value is decided though nothing takes it
+    for i in 0..3 { Box.new(1) }
+    n: i64 = 0
+    while n < 2 {
+        n += 1
+        Box.new(2)
+    }
+    for {
+        n += 1
+        if n > 4 { break }
+        Box.new(3)
+    }
 }
 last :: fn() { fail(1) ?? Box.new(7) }
 

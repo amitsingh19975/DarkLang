@@ -464,6 +464,13 @@ impl<'a> Checker<'a> {
     /// What a loop gives (section 38): `for { }` the type of its `break` values (`never` with no `break`); `for` with a
     /// header and `while` can also run out, so with `break v` they give `Option(T)`, else `()`.
     pub(super) fn loop_value(&mut self, n: NodeId, form: BuiltinForm) -> Visit {
+        // nothing takes the body's last value, so whatever is still undecided in it is decided here (`Box.new(1)`)
+        if let Some(body) = self.tree.nodes(n).last()
+            && self.tree.kind(body) == K::Block
+            && let Err(v) = self.settle_block_statements(body, true)
+        {
+            return v;
+        }
         let values = match self.break_values(n) {
             Ok(v) => v,
             Err(v) => return v,
