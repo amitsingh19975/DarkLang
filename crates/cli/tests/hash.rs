@@ -92,6 +92,26 @@ main :: fn() -> i64 {
 }
 "#;
 
+// thousands of inserts, removes and re-inserts, so groups fill, wrap past the end and hold deleted slots
+const CHURN: &str = r#"// inserts, removes and re-inserts, checked against what must be there
+main :: fn() -> i64 {
+    d := Dict(u64, u64).new()
+    wrong: i64 = 0
+    for i in 0u64..5000u64 { _ = d.insert(i *% 7, i) }
+    for i in 0u64..5000u64 { if i % 3 == 0 { _ = d.remove(i *% 7) } }
+    for i in 0u64..5000u64 {
+        want: u64 = if i % 3 == 0 { 999999 } else { i }
+        if (d.get(i *% 7) ?? 999999) != want { wrong += 1 }
+    }
+    for round in 0u64..20u64 {
+        for i in 0u64..200u64 { _ = d.insert(1000000 +% round *% 200 +% i, i) }
+        for i in 0u64..200u64 { _ = d.remove(1000000 +% round *% 200 +% i) }
+    }
+    for i in 0u64..5000u64 { if i % 3 != 0 && (d.get(i *% 7) ?? 999999) != i { wrong += 100 } }
+    return d.len().to(i64) * 1000 + wrong
+}
+"#;
+
 // builds `source` to a native program and runs it: the exit status is what `main` returned
 fn native(dir: &std::path::Path, lib: &str, source: &str) -> Option<i32> {
     let file = dir.join("native.dk");
@@ -135,6 +155,11 @@ fn keys_are_found_by_what_they_hold() {
         assert!(said.trim() == "20100000" || said.contains("Int(20100000)"), "{mode}: {said}");
     }
     assert_eq!(native(&dir, lib, LENGTHS), Some(20100000 % 256));
+    for mode in ["--no-jit", "--release"] {
+        let said = run("churn.dk", CHURN, mode);
+        assert!(said.trim() == "3333000" || said.contains("Int(3333000)"), "{mode}: {said}");
+    }
+    assert_eq!(native(&dir, lib, CHURN), Some(3333000 % 256));
     let said = run("sources.dk", SOURCES, "--no-jit");
     assert_eq!(said.trim(), "231311", "{said}");
     // a member is named by its path, so a misspelled one does not quietly answer `missing`

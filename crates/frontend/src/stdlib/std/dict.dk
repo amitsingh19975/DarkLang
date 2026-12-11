@@ -1,10 +1,11 @@
 //! Key-value dictionary ([`Dict`]) mapping keys of type `K` to values of type `V`.
 //!
-//! Backed by a single-allocation SIMD SwissTable probing 16 control bytes per step via
-//! 128-bit `vector<16xi8>` comparisons and trailing-zero bitmask iteration.
+//! Backed by a single-allocation SwissTable probing a group of control bytes per step: 8 as a
+//! 64-bit word on ARM, 16 as a SIMD vector elsewhere.
 //! Type shorthand: `[K: V]` desugars to `Dict(K, V)`. A key is [`Hash`] (see [`std.hash`]).
 
 use std.core.base
+use std.core.build.{ target }
 use std.core.cmp
 use std.core.assert.{ panic }
 use std.core.dyn.{ Dyn }
@@ -27,9 +28,23 @@ CTRL_EMPTY :: 128u8
 @private(file)
 CTRL_DELETED :: 254u8
 
-/// Number of control bytes probed in parallel per SIMD step.
+/// Whether a group of control bytes is one 64-bit word rather than a 16-byte vector. ARM has no cheap way to turn a
+/// vector comparison into a bit mask, and a word does 8 slots in a few ordinary instructions; its byte order must be
+/// little-endian.
 @private(file)
-GROUP_WIDTH :: 16usize
+WORD_GROUPS :: target().arch == .aarch64 || target().arch == .aarch32
+
+/// Number of control bytes probed at once.
+@private(file)
+GROUP_WIDTH :: if WORD_GROUPS { 8usize } else { 16usize }
+
+/// A group mask has `1 << SLOT_SHIFT` bits a slot: its top one in a word, the only one in a vector's mask.
+@private(file)
+SLOT_SHIFT :: if WORD_GROUPS { 3usize } else { 0usize }
+
+/// The smallest table.
+@private(file)
+MIN_BUCKETS :: 16usize
 
 /// Sentinel returned by [`Dict.findSlot`] when a key is not present.
 @private(file)
@@ -40,31 +55,71 @@ NOT_FOUND :: highOf(usize)
 @inline(.always)
 h2Tag :: fn(hash: u64) -> u8 = (hash >>% 57).to(u8, .wrap) & 127u8
 
-/// SIMD group match: returns a 16-bit mask of lanes in `ctrl[pos..pos+16]` equal to [`tag`].
+/// The 8 control bytes from [`pos`] as a word, the first of them lowest.
+@private(file)
+@inline(.always)
+loadWord :: fn(ctrl: []u8, pos: usize) -> u64 {
+    at := unsafe { ctrl.asPtr().add(pos) }
+    return #ir(%ptr = at) -> u64 {
+        %v = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i64
+        scf.yield %v : i64
+    }
+}
+
+/// The slots of the group at [`pos`] whose control byte is [`tag`], as a mask. A word group may also report a slot whose
+/// tag differs in the lowest bit, next to one that matches: the key comparison that follows settles it, and only a full
+/// slot is ever reported.
 @private(file)
 @pure
 @inline(.always)
-matchTag :: fn(ctrl: []u8, pos: usize, tag: u8) -> u32 {
-    grp := unsafe { u8x16.loadUnchecked(ctrl, pos) }
-    return (grp .== u8x16.splat(tag)).toBitmask().to(u32, .wrap)
+matchTag :: fn(ctrl: []u8, pos: usize, tag: u8) -> u64 {
+    #if WORD_GROUPS {
+        x := loadWord(ctrl, pos) ^ (0x0101010101010101u64 *% tag.to(u64))
+        return (x -% 0x0101010101010101u64) & ~x & 0x8080808080808080u64
+    } else {
+        grp := unsafe { u8x16.loadUnchecked(ctrl, pos) }
+        return (grp .== u8x16.splat(tag)).toBitmask().to(u64, .wrap)
+    }
 }
 
-/// Lightweight 128-bit SIMD empty-slot check: returns `true` iff any lane in `ctrl[pos..pos+16]` is `CTRL_EMPTY`.
+/// The never-used slots of the group at [`pos`], exactly.
+@private(file)
+@pure
+@inline(.always)
+matchEmpty :: fn(ctrl: []u8, pos: usize) -> u64 {
+    #if WORD_GROUPS {
+        // of the bytes with the high bit set, `CTRL_EMPTY` is the one with bit 1 clear
+        g := loadWord(ctrl, pos)
+        return g & (~g <<% 6) & 0x8080808080808080u64
+    } else {
+        return matchTag(ctrl, pos, CTRL_EMPTY)
+    }
+}
+
+/// Whether the group at [`pos`] has a never-used slot, which ends a search.
 @private(file)
 @pure
 @inline(.always)
 hasEmpty :: fn(ctrl: []u8, pos: usize) -> bool {
-    grp := unsafe { u8x16.loadUnchecked(ctrl, pos) }
-    return (grp .== u8x16.splat(CTRL_EMPTY)).any()
+    #if WORD_GROUPS {
+        return matchEmpty(ctrl, pos) != 0
+    } else {
+        grp := unsafe { u8x16.loadUnchecked(ctrl, pos) }
+        return (grp .== u8x16.splat(CTRL_EMPTY)).any()
+    }
 }
 
-/// SIMD group match: returns a 16-bit mask of empty (`0x80`) or deleted (`0xFE`) lanes (high bit set).
+/// The slots of the group at [`pos`] a new key may take: empty or deleted (high bit set).
 @private(file)
 @pure
 @inline(.always)
-matchEmptyOrDeleted :: fn(ctrl: []u8, pos: usize) -> u32 {
-    grp := unsafe { u8x16.loadUnchecked(ctrl, pos) }.bitCast(i8x16)
-    return (grp .< i8x16.splat(0i8)).toBitmask().to(u32, .wrap)
+matchEmptyOrDeleted :: fn(ctrl: []u8, pos: usize) -> u64 {
+    #if WORD_GROUPS {
+        return loadWord(ctrl, pos) & 0x8080808080808080u64
+    } else {
+        grp := unsafe { u8x16.loadUnchecked(ctrl, pos) }.bitCast(i8x16)
+        return (grp .< i8x16.splat(0i8)).toBitmask().to(u64, .wrap)
+    }
 }
 
 /// Returns the maximum alignment needed for the single contiguous SwissTable backing buffer.
@@ -72,12 +127,12 @@ matchEmptyOrDeleted :: fn(ctrl: []u8, pos: usize) -> u32 {
 @inline
 tableAlign :: fn($K: type, $V: type) -> Align = Align.of(K).max(Align.of(V)).max(Align.of(u8x16))
 
-/// Rounds [`minBuckets`] up to a power of two `>= 16`.
+/// Rounds [`minBuckets`] up to a power of two, at least `MIN_BUCKETS`.
 @private(file)
 @inline
 nextBucketCap :: fn(minBuckets: usize) -> usize {
-    if minBuckets <= GROUP_WIDTH {
-        return GROUP_WIDTH
+    if minBuckets <= MIN_BUCKETS {
+        return MIN_BUCKETS
     }
     bits := usize.Info.bits
     shift := bits - (minBuckets - 1).leadingZeros()
@@ -100,7 +155,7 @@ Dict :: struct($K: type, $V: type) {
     /// Single contiguous backing allocation containing `[ctrl | keys | vals]`.
     @private(file)
     raw: []u8,
-    /// Control-byte metadata (`cap + 16` bytes with 16-byte tail mirror for branchless SIMD loads).
+    /// Control-byte metadata: a byte a bucket, then the first group again so a load may run past the end.
     @private(file)
     ctrl: []u8,
     /// Backing storage for keys (`self.keys.len()` is the power-of-two bucket capacity).
@@ -196,7 +251,7 @@ extend Dict($K, $V) {
         }
     }
 
-    /// Writes control byte [`tag`] to slot [`idx`] and maintains the 16-byte wrap-around mirror.
+    /// Writes control byte [`tag`] to slot [`idx`] and keeps the copy of the first group after the end.
     @private(file)
     @inline
     setCtrl :: fn(inout self, idx: usize, tag: u8) {
@@ -281,9 +336,9 @@ extend Dict($K, $V) {
                     pos := h.to(usize) & capMask
                     stride: usize = 0
                     while true {
-                        emptyMask := matchTag(self.ctrl, pos, CTRL_EMPTY)
+                        emptyMask := matchEmpty(self.ctrl, pos)
                         if emptyMask != 0 {
-                            slot := (pos + emptyMask.trailingZeros().to(usize)) & capMask
+                            slot := (pos + (emptyMask.trailingZeros().to(usize) >> SLOT_SHIFT)) & capMask
                             self.setCtrl(slot, tag)
                             unsafe {
                                 if !isZst(K) {
@@ -305,7 +360,7 @@ extend Dict($K, $V) {
         }
     }
 
-    /// Probes for [`key`] using SIMD 16-way control-byte matching, returning its bucket index or `NOT_FOUND`.
+    /// Probes for [`key`] a group of control bytes at a time, returning its bucket index or `NOT_FOUND`.
     @private(file)
     @inline
     findSlot :: fn(in self, key: in K) -> usize {
@@ -321,7 +376,7 @@ extend Dict($K, $V) {
         while true {
             m := matchTag(self.ctrl, pos, tag)
             while m != 0 {
-                bit := m.trailingZeros().to(usize)
+                bit := m.trailingZeros().to(usize) >> SLOT_SHIFT
                 idx := (pos +% bit) & capMask
                 if unsafe { self.keys.getUnchecked(idx) } == key {
                     return idx
@@ -358,7 +413,7 @@ extend Dict($K, $V) {
     growForInsert :: fn(inout self) {
         oldCap := self.keys.len()
         newCap := if oldCap == 0 {
-            GROUP_WIDTH
+            MIN_BUCKETS
         } else if self.len < (oldCap >> 1) {
             // Reclaim tombstones in-place at the same capacity.
             oldCap
@@ -385,7 +440,7 @@ extend Dict($K, $V) {
         while true {
             m := matchTag(self.ctrl, pos, tag)
             while m != 0 {
-                bit := m.trailingZeros().to(usize)
+                bit := m.trailingZeros().to(usize) >> SLOT_SHIFT
                 idx := (pos +% bit) & capMask
                 if unsafe { self.keys.getUnchecked(idx) } == key {
                     prev := unsafe { self.vals.getUnchecked(idx) }
@@ -399,7 +454,7 @@ extend Dict($K, $V) {
             if firstFree == NOT_FOUND {
                 freeMask := matchEmptyOrDeleted(self.ctrl, pos)
                 if freeMask != 0 {
-                    firstFree = (pos +% freeMask.trailingZeros().to(usize)) & capMask
+                    firstFree = (pos +% (freeMask.trailingZeros().to(usize) >> SLOT_SHIFT)) & capMask
                 }
             }
             if hasEmpty(self.ctrl, pos) {
