@@ -152,6 +152,16 @@ impl<'a> Desugarer<'a> {
     }
 
     pub(super) fn expr(&mut self, n: NodeId) -> Result<CoreId, String> {
+        if let Some(at) = self.temporaries.iter().position(|&(temp, _)| temp == n) {
+            let (_, local) = self.temporaries.remove(at);
+            return self.keep_temporary(n, local);
+        }
+        if self.reading != Some(n) {
+            let temps = self.temporaries_of(n);
+            if !temps.is_empty() {
+                return self.with_temporaries(n, &temps);
+            }
+        }
         if self.expanding_curried != Some(n) && self.side.curried_body(n).is_some() {
             return self.desugar_closure(n);
         }
@@ -3629,6 +3639,8 @@ impl<'a> Desugarer<'a> {
             quote_frames: self.quote_frames.clone(),
             // (a closure is a function of its own: no `$err` reaches into it)
             errors: SmallVec::new(),
+            temporaries: SmallVec::new(),
+            reading: None,
             inline_frames: SmallVec::new(),
             active_inline_params: SmallVec::new(),
             loops: SmallVec::new(),
@@ -4009,6 +4021,8 @@ impl<'a> Desugarer<'a> {
             quote_frames: self.quote_frames.clone(),
             // (a closure is a function of its own: no `$err` reaches into it)
             errors: SmallVec::new(),
+            temporaries: SmallVec::new(),
+            reading: None,
             inline_frames: SmallVec::new(),
             active_inline_params: SmallVec::new(),
             loops: SmallVec::new(),

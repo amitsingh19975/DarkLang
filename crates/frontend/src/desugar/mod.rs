@@ -12,6 +12,7 @@
 mod control;
 pub mod core;
 mod drops;
+mod temporaries;
 mod expr;
 mod pattern;
 
@@ -99,6 +100,8 @@ fn run(
         splices: None,
         quote_frames: SmallVec::new(),
         errors: SmallVec::new(),
+        temporaries: SmallVec::new(),
+        reading: None,
         inline_frames: SmallVec::new(),
         active_inline_params: SmallVec::new(),
         loops: SmallVec::new(),
@@ -344,6 +347,10 @@ pub(super) struct Desugarer<'a> {
     pub(super) quote_frames: SmallVec<[QuoteFrame<'a>; 2]>,
     /// The local each enclosing `??` holds its error in, for `$err`.
     pub(super) errors: SmallVec<[LocalId; 2]>,
+    /// Temporaries not yet made, and the local each is kept in.
+    pub(super) temporaries: SmallVec<[(NodeId, LocalId); 2]>,
+    /// The expression whose temporaries are being kept, so that it is lowered as itself.
+    pub(super) reading: Option<NodeId>,
     /// Stack of saved caller frames pushed while desugar-inlining `@caller` functions.
     pub(super) inline_frames: SmallVec<[InlineFrame<'a>; 2]>,
     /// Parameter bindings for the currently active inlined `@caller` callee (empty outside inline calls).

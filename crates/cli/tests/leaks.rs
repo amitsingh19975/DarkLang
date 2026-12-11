@@ -187,3 +187,72 @@ fn a_matched_field_or_projection_is_not_freed() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// new values that are only read where they are made, and what must not be taken for one
+const TEMPORARIES: &str = r#"use std.box.{ Box }
+use std.io.{ println }
+
+mk :: fn(x: i64) -> Box(i64) = Box.new(x)
+peek :: fn(b: Box(i64)) -> i64 = b.*
+both :: fn(a: Box(i64), b: Box(i64)) -> i64 = a.* + b.*
+take :: fn(b: move Box(i64)) -> i64 = b.*
+touch :: fn(b: Box(i64)) {}
+W :: struct { b: Box(i64), n: i64 }
+w :: fn(n: i64) -> W = .{ b = Box.new(n), n = n }
+first :: fn(x: in W) -> in Box(i64) = x.b
+extend W {
+    sum :: fn(self) -> i64 = self.b.* + self.n
+}
+// each notes that it ran: a temporary is made where it is written
+made :: fn(log: inout i64) -> Box(i64) {
+    log = log * 10 + 2
+    return Box.new(1)
+}
+number :: fn(log: inout i64) -> i64 {
+    log = log * 10 + 1
+    return 0
+}
+pair :: fn(a: i64, b: Box(i64)) -> i64 = a + b.*
+borrowed :: fn(r: Option(Box(i64))) -> i64 = (match r { .some(v) => v, .none => return 0 }).* + peek(r ?? return 0)
+
+main :: fn() -> i64 {
+    read := mk(1).* + peek(mk(2)) + both(mk(3), mk(4)) + peek(mk(peek(mk(5)))) + take(mk(6))
+    parts := w(1).b.* + w(2).sum() + first(w(3)).* + (if read > 0 { mk(4) } else { mk(5) }).*
+    looped: i64 = 0
+    for i in 0..3 {
+        touch(mk(1))
+        looped += peek(mk(1))
+    }
+    n: i64 = 0
+    while peek(mk(n)) < 3 { n += 1 }
+    x := w(5)
+    // parts of what is still owned are left alone
+    kept := first(x).* + peek(first(x)) + peek(x.b) + x.b.*
+    o: Option(Box(i64)) = .some(mk(5))
+    log: i64 = 0
+    ordered := pair(number(&log), made(&log))
+    println(f"{read} {parts} {looped} {n} {kept} {borrowed(o) + borrowed(o)} {log} {ordered} {mk(7).*}")
+    return 0
+}
+"#;
+
+#[test]
+fn a_value_read_where_it_is_made_is_freed() {
+    let dir = std::env::temp_dir().join(format!("dark-temporaries-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("temporaries.dk");
+    std::fs::write(&file, TEMPORARIES).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    for mode in ["--no-jit", "--jit-eager", "--release"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+            .arg(&file)
+            .args(["--lib-dir", lib, "--run", "main", mode, "--check-memory", "--fail-on-leaks"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && said.starts_with("21 12 3 3 20 20 12 1 7\n"), "{mode}: {} {said} {errors}", out.status);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
