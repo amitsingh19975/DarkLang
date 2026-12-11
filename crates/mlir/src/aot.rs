@@ -545,15 +545,6 @@ fn link_executable(object_bytes: &[u8], out_exe: &Path, opts: &AotOptions) -> Re
 #include <stdio.h>
 #include <stdlib.h>
 
-void __internal_dark_panic(uint64_t code, const char* msg, uint64_t len) {
-    (void)code;
-    if (msg && len > 0) {
-        fprintf(stderr, "dark panic: %.*s\n", (int)len, msg);
-    } else {
-        fprintf(stderr, "dark panic\n");
-    }
-    exit(101);
-}
 
 void __internal_dark_bounds(const void* ptr, const void* base, uint64_t off, uint64_t len, uint64_t size) {
     (void)ptr; (void)base; (void)off; (void)len; (void)size;
@@ -567,6 +558,7 @@ void __internal_dark_check(const void* ptr, uint64_t a, uint64_t b, uint64_t c) 
 }
 "#,
     );
+    shim.push_str(&dark_lang_dil::vm::panic::aot_runtime("exit(101)"));
 
     if let Some(entry) = &opts.entry_symbol
         && entry != "main"
@@ -657,19 +649,10 @@ fn link_shared_library(object_bytes: &[u8], out_dylib: &Path, opts: &AotOptions)
     std::fs::write(&tmp_obj, object_bytes)
         .map_err(|e| format!("failed to write temporary object {}: {e}", tmp_obj.display()))?;
 
-    let shim = r#"#include <stdint.h>
+    let mut shim = String::from(r#"#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-void __internal_dark_panic(uint64_t code, const char* msg, uint64_t len) {
-    (void)code;
-    if (msg && len > 0) {
-        fprintf(stderr, "dark panic: %.*s\n", (int)len, msg);
-    } else {
-        fprintf(stderr, "dark panic\n");
-    }
-    abort();
-}
 void __internal_dark_bounds(const void* ptr, const void* base, uint64_t off, uint64_t len, uint64_t size) {
     (void)ptr; (void)base; (void)off; (void)len; (void)size;
 }
@@ -680,7 +663,8 @@ void __internal_dark_escape(const void* ptr) { (void)ptr; }
 void __internal_dark_check(const void* ptr, uint64_t a, uint64_t b, uint64_t c) {
     (void)ptr; (void)a; (void)b; (void)c;
 }
-"#;
+"#);
+    shim.push_str(&dark_lang_dil::vm::panic::aot_runtime("abort()"));
     std::fs::write(&tmp_rt, shim)
         .map_err(|e| format!("failed to write temporary runtime shim {}: {e}", tmp_rt.display()))?;
 

@@ -10,6 +10,8 @@
 //!     ╰─2  this index is 9
 //! ```
 
+use std::fmt::Write as _;
+use crate::parser::ir::template::Spec;
 use std::cell::RefCell;
 
 use crate::parser::ir::{source::SourcePosition, template::Arg};
@@ -527,3 +529,216 @@ pub unsafe extern "C" fn native_panic(site: u64, words: *const u64, count: u64) 
         Some(found.place.clone()),
     )
 }
+
+/// The C of `__internal_dark_panic` for a program built ahead of time: the sites [`register_panic`] kept while it was
+/// compiled, as tables, and the code that writes one with the words the program passes. The binary has no VM, so it
+/// writes the message, where it was, and the labels the message does not already say. `ending` is the C that follows:
+/// a program exits, a library aborts.
+pub fn aot_runtime(ending: &str) -> String {
+    let mut tables = String::new();
+    let mut sites = Vec::new();
+    for (number, (_, site)) in SITES.get_or_init(Default::default).iter().enumerate() {
+        let parts = site.c_parts();
+        let rows: String = parts.iter().map(CPart::row).collect();
+        let _ = writeln!(tables, "static const struct dark_part dark_parts_{number}[] = {{\n{rows}}};");
+        sites.push(format!("    {{ dark_parts_{number}, {} }},\n", parts.len()));
+    }
+    if sites.is_empty() {
+        sites.push("    { 0, 0 },\n".to_owned());
+    }
+    format!(
+        "{C_PRINTER_TYPES}{tables}static const struct dark_site dark_sites[] = {{\n{}}};\n{}",
+        sites.concat(),
+        C_PRINTER.replace("DARK_ENDING", ending)
+    )
+}
+
+/// A piece of a message in C: text, or the value of some words.
+enum CPart {
+    Text(String),
+    Value { kind: u8, bits: u32, spec: u8, word: usize },
+}
+
+impl CPart {
+    fn row(&self) -> String {
+        match self {
+            CPart::Text(text) => format!("    {{ {}, 0, 0, 0, 0 }},\n", c_string(text)),
+            CPart::Value { kind, bits, spec, word } => format!("    {{ 0, {kind}, {bits}, {spec}, {word} }},\n"),
+        }
+    }
+}
+
+fn c_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for byte in text.bytes() {
+        match byte {
+            b'"' | b'\\' => {
+                out.push('\\');
+                out.push(byte as char);
+            }
+            0x20..=0x7e if byte != b'?' => out.push(byte as char),
+            // (three octal digits, so what follows is never read as part of the escape)
+            _ => {
+                let _ = write!(out, "\\{byte:03o}");
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The value at word `at` (which moves past it) as pieces.
+fn c_value(kind: &ArgKind, spec: Spec, at: &mut usize, out: &mut Vec<CPart>) {
+    let spec_code = match spec {
+        Spec::Unsigned => 1,
+        Spec::Hex => 2,
+        _ => 0,
+    };
+    let mut scalar = |code: u8, bits: u32, words: usize, out: &mut Vec<CPart>| {
+        out.push(CPart::Value { kind: code, bits, spec: spec_code, word: *at });
+        *at += words;
+    };
+    match kind {
+        ArgKind::Int { bits } => scalar(0, *bits, 1, out),
+        ArgKind::Bool => scalar(1, 1, 1, out),
+        ArgKind::F32 => scalar(2, 32, 1, out),
+        ArgKind::F64 => scalar(3, 64, 1, out),
+        ArgKind::Ptr => scalar(4, 64, 1, out),
+        ArgKind::Str => scalar(5, 0, 2, out),
+        // (what C has no type for is written as its bits)
+        ArgKind::Wide { .. } | ArgKind::F80 | ArgKind::F128 => scalar(6, 128, 2, out),
+        ArgKind::F16 => scalar(7, 16, 1, out),
+        ArgKind::BF16 => scalar(8, 16, 1, out),
+        ArgKind::Vector { shown, total, elem } => {
+            out.push(CPart::Text("[".into()));
+            for lane in 0..*shown {
+                if lane > 0 {
+                    out.push(CPart::Text(", ".into()));
+                }
+                c_value(elem, spec, at, out);
+            }
+            if total > shown {
+                out.push(CPart::Text(format!(", ... {} more", total - shown)));
+            }
+            out.push(CPart::Text("]".into()));
+        }
+        ArgKind::Struct { fields } => {
+            out.push(CPart::Text("{ ".into()));
+            for (i, (name, field)) in fields.iter().enumerate() {
+                if i > 0 {
+                    out.push(CPart::Text(", ".into()));
+                }
+                out.push(CPart::Text(format!("{name}: ")));
+                c_value(field, spec, at, out);
+            }
+            out.push(CPart::Text(" }".into()));
+        }
+    }
+}
+
+impl PanicSite {
+    fn c_parts(&self) -> Vec<CPart> {
+        let capture = |name: &str| self.captures.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone());
+        let mut out = vec![CPart::Text("panic: ".into())];
+        let mut kinds = self.kinds.iter();
+        let mut at = 0;
+        let mut add = |template: &crate::parser::ir::template::Template, shown: bool, out: &mut Vec<CPart>| {
+            for piece in template.pieces_with(&capture) {
+                let mut hidden = Vec::new();
+                let out = if shown { &mut *out } else { &mut hidden };
+                match piece {
+                    Ok(text) => out.push(CPart::Text(text)),
+                    Err(spec) => match kinds.next() {
+                        Some(kind) => c_value(kind, spec, &mut at, out),
+                        None => out.push(CPart::Text("{?}".into())),
+                    },
+                }
+            }
+        };
+        add(&self.msg, true, &mut out);
+        let place = match &self.primary {
+            Some(p) => format!("\n  at {}:{}:{}", p.file, p.line + 1, p.col + 1),
+            None => format!("\n  in {}", self.place.function),
+        };
+        out.push(CPart::Text(place));
+        let said = self.msg.to_text();
+        for (_, label) in &self.labels {
+            let new = !said.contains(&label.to_text());
+            if new {
+                out.push(CPart::Text("\n  ".into()));
+            }
+            add(label, new, &mut out);
+        }
+        out.push(CPart::Text("\n".into()));
+        out
+    }
+}
+
+const C_PRINTER_TYPES: &str = r#"
+struct dark_part { const char* text; uint8_t kind; uint32_t bits; uint8_t spec; uint32_t word; };
+struct dark_site { const struct dark_part* parts; uint32_t count; };
+"#;
+
+const C_PRINTER: &str = r#"
+static double dark_half(uint16_t h) {
+    int e = (h >> 10) & 31;
+    double m = h & 1023, v;
+    if (e == 31) v = m ? __builtin_nan("") : __builtin_inf();
+    else if (e == 0) v = m * 0x1p-24;
+    else v = __builtin_ldexp(1.0 + m / 1024.0, e - 15);
+    return (h >> 15) ? -v : v;
+}
+
+static void dark_float(double v, int single) {
+    char text[40];
+    /* the shortest digits that read back as the same number */
+    for (int digits = 1; digits <= 17; digits++) {
+        snprintf(text, sizeof text, "%.*g", digits, v);
+        double back = strtod(text, 0);
+        if (single ? (float)back == (float)v : back == v) break;
+    }
+    fputs(text, stderr);
+    if (!__builtin_strpbrk(text, ".eni")) fputs(".0", stderr);
+}
+
+static void dark_value(const struct dark_part* p, const uint64_t* words, uint64_t count) {
+    uint64_t w = p->word < count ? words[p->word] : 0;
+    uint64_t w1 = p->word + 1 < count ? words[p->word + 1] : 0;
+    switch (p->kind) {
+        case 0: {
+            uint64_t v = p->bits >= 64 ? w : w & ((1ULL << p->bits) - 1);
+            if (p->spec == 2) fprintf(stderr, "0x%llx", (unsigned long long)v);
+            else if (p->spec == 1) fprintf(stderr, "%llu", (unsigned long long)v);
+            else {
+                if (p->bits < 64 && (v >> (p->bits - 1)) & 1) v |= ~0ULL << p->bits;
+                fprintf(stderr, "%lld", (long long)v);
+            }
+            break;
+        }
+        case 1: fputs((w & 1) ? "true" : "false", stderr); break;
+        case 2: dark_float(__builtin_bit_cast(double, w), 1); break;
+        case 3: dark_float(__builtin_bit_cast(double, w), 0); break;
+        case 4: fprintf(stderr, "0x%llx", (unsigned long long)w); break;
+        case 5: if (w) fwrite((const void*)(uintptr_t)w, 1, (size_t)w1, stderr); break;
+        case 6: fprintf(stderr, "0x%llx%016llx", (unsigned long long)w1, (unsigned long long)w); break;
+        case 7: dark_float(dark_half((uint16_t)w), 1); break;
+        case 8: dark_float(__builtin_bit_cast(float, (uint32_t)w << 16), 1); break;
+    }
+}
+
+void __internal_dark_panic(uint64_t site, const uint64_t* words, uint64_t count) {
+    uint64_t sites = sizeof dark_sites / sizeof dark_sites[0];
+    if (site < sites && dark_sites[site].count) {
+        for (uint32_t i = 0; i < dark_sites[site].count; i++) {
+            const struct dark_part* p = &dark_sites[site].parts[i];
+            if (p->text) fputs(p->text, stderr);
+            else dark_value(p, words, count);
+        }
+    } else {
+        fputs("panic\n", stderr);
+    }
+    fflush(stderr);
+    DARK_ENDING;
+}
+"#;
+

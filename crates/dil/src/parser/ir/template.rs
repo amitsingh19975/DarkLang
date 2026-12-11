@@ -228,6 +228,19 @@ impl Template {
         self.value_specs().map(Spec::operands).sum()
     }
 
+    /// The template as what is already known and what is not: the text between values (with the source parts `capture`
+    /// gives filled in), and each value's spec.
+    pub fn pieces_with(&self, capture: &dyn Fn(&str) -> Option<String>) -> Vec<Result<String, Spec>> {
+        self.pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Text(text) => Ok(text.clone()),
+                Piece::Capture(name) => Ok(capture(name).unwrap_or_else(|| format!("{{{name}:src}}"))),
+                Piece::Value(spec) => Err(*spec),
+            })
+            .collect()
+    }
+
     /// The names of the parts of the source the template mentions.
     pub fn captures(&self) -> impl Iterator<Item = &str> {
         self.pieces.iter().filter_map(|p| match p {
