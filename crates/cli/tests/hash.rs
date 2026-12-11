@@ -73,6 +73,41 @@ main :: fn() -> i64 {
 }
 "#;
 
+// every length up to 200 takes some path through the byte hasher: each prefix is its own key, found again
+const LENGTHS: &str = r#"use std.hash.{ hashOf }
+main :: fn() -> i64 {
+    text: str = "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij"
+    d: [str: u64] = [:]
+    for n in 0usize..201usize { _ = d.insert(text.slice(0, n), n.to(u64)) }
+    wrong: i64 = 0
+    // `??` in a loop did not compile to native code
+    for n in 0usize..201usize {
+        if (d.get(text.slice(0, n)) ?? 999) != n.to(u64) { wrong += 1 }
+    }
+    // the same letters elsewhere in the text hash the same
+    for n in 0usize..191usize {
+        if hashOf(text.slice(0, n)) != hashOf(text.slice(10, 10 +% n)) { wrong += 1000 }
+    }
+    return d.len().to(i64) * 100000 + wrong
+}
+"#;
+
+// builds `source` to a native program and runs it: the exit status is what `main` returned
+fn native(dir: &std::path::Path, lib: &str, source: &str) -> Option<i32> {
+    let file = dir.join("native.dk");
+    let out = dir.join("native.bin");
+    std::fs::write(&file, source).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_dark"))
+        .arg(&file)
+        .args(["--lib-dir", lib, "--release", "-o"])
+        .arg(&out)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    Command::new(&out).status().unwrap().code()
+}
+
 #[test]
 fn keys_are_found_by_what_they_hold() {
     let dir = std::env::temp_dir().join(format!("dark-hash-{}", std::process::id()));
@@ -95,6 +130,11 @@ fn keys_are_found_by_what_they_hold() {
         let said = run("wide.dk", WIDE, mode);
         assert!(said.trim() == "-2" || said.contains("Int(-2)"), "{mode}: {said}");
     }
+    for mode in ["--no-jit", "--release"] {
+        let said = run("lengths.dk", LENGTHS, mode);
+        assert!(said.trim() == "20100000" || said.contains("Int(20100000)"), "{mode}: {said}");
+    }
+    assert_eq!(native(&dir, lib, LENGTHS), Some(20100000 % 256));
     let said = run("sources.dk", SOURCES, "--no-jit");
     assert_eq!(said.trim(), "231311", "{said}");
     // a member is named by its path, so a misspelled one does not quietly answer `missing`

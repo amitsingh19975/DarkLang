@@ -136,18 +136,32 @@ hashParts :: fn(v: in $T, state: inout some Hasher) {
     }
 }
 
-/// Mixes a word so that every bit of it reaches every bit of the result (the SplitMix64 finalizer): a `Dict` takes its
-/// bucket from the low bits of a hash and its tag from the high ones.
+// the first hex digits of pi, and the multiplier Carbon's hash uses
+@private(file)
+SEED :: 0x243f6a8885a308d3u64
+@private(file)
+MUL :: 0x79d5f9e0de1e8cf5u64
+@private(file)
+KEY0 :: 0x13198a2e03707344u64
+@private(file)
+KEY1 :: 0xa4093822299f31d0u64
+@private(file)
+KEY2 :: 0x082efa98ec4e6c89u64
+@private(file)
+KEY3 :: 0x452821e638d01377u64
+
+/// The 128-bit product of two words, its halves xored: one multiply that carries every bit of both into the low bits (a
+/// `Dict`'s bucket) and the high ones (its tag).
 @private(file)
 @inline(.always)
-mix64 :: fn(x: u64) -> u64 {
-    z := (x ^ (x >>% 30)) *% 0xbf58476d1ce4e5b9u64
-    z = (z ^ (z >>% 27)) *% 0x94d049bb133111ebu64
-    return z ^ (z >>% 31)
+fold :: fn(a: u64, b: u64) -> u64 {
+    p := a.to(u128) *% b.to(u128)
+    return p.to(u64, .wrap) ^ (p >> 64u128).to(u64, .wrap)
 }
 
-/// A fast hash for in-memory tables: a multiply per word, mixed at the end. Its seed is fixed, so equal values hash the
-/// same in every run. It is no defence against keys chosen to collide.
+/// A fast hash for in-memory tables: one multiply per word, and for long input four independent ones per 64 bytes. Its
+/// seed is fixed, so equal values hash the same in every run. It is no defence against keys chosen to collide, and its
+/// values may change between releases of the library.
 DefaultHasher :: struct {
     @private(file)
     state: u64,
@@ -156,49 +170,78 @@ DefaultHasher :: struct {
 extend DefaultHasher {
     /// A hasher with nothing written.
     @inline(.always)
-    new :: fn() -> Self = .{ state = 0xcbf29ce484222325u64 }
+    new :: fn() -> Self = .{ state = SEED }
 }
 
 extend DefaultHasher: Hasher {
     @inline(.always)
     writeU64 :: fn(inout self, v: u64) {
-        turned := (self.state <<% 5) | (self.state >>% 59)
-        self.state = (turned ^ v) *% 0x517cc1b727220a95u64
+        self.state = fold(self.state ^ v, MUL)
     }
 
-    /// The length, then the bytes by words; the last word of what is not a whole number of them overlaps the one before.
+    /// Up to 16 bytes are two words, read from both ends so they overlap, and take one multiply.
     @inline
     write :: fn(inout self, bytes: []u8) {
         n := bytes.len()
-        self.writeU64(n.to(u64))
-        if n == 0 {
+        if n > 16 {
+            self.state = foldLong(bytes, self.state)
             return
         }
         p := bytes.asPtr()
+        a: u64 = 0
+        b: u64 = 0
         if n >= 8 {
-            i: usize = 0
-            while i +% 8 < n {
-                self.writeU64(load64(unsafe { p.add(i) }))
-                i = i +% 8
-            }
-            self.writeU64(load64(unsafe { p.add(n -% 8) }))
-            return
+            a = load64(p)
+            b = load64(unsafe { p.add(n -% 8) })
+        } else if n >= 4 {
+            a = load32(p).to(u64)
+            b = load32(unsafe { p.add(n -% 4) }).to(u64)
+        } else if n > 0 {
+            // one to three bytes: the first, the middle and the last are all of them
+            first := unsafe { bytes.getUnchecked(0) }.to(u64)
+            middle := unsafe { bytes.getUnchecked(n >> 1) }.to(u64)
+            last := unsafe { bytes.getUnchecked(n -% 1) }.to(u64)
+            a = first | (middle <<% 8) | (last <<% 16)
         }
-        if n >= 4 {
-            low := load32(p).to(u64)
-            high := load32(unsafe { p.add(n -% 4) }).to(u64)
-            self.writeU64(low | (high <<% 32))
-            return
-        }
-        // one to three bytes: the first, the middle and the last are all of them
-        first := unsafe { bytes.getUnchecked(0) }.to(u64)
-        middle := unsafe { bytes.getUnchecked(n >> 1) }.to(u64)
-        last := unsafe { bytes.getUnchecked(n -% 1) }.to(u64)
-        self.writeU64(first | (middle <<% 8) | (last <<% 16))
+        self.state = fold(a ^ KEY0, b ^ self.state ^ (n.to(u64) <<% 56))
     }
 
     @inline(.always)
-    finish :: fn(in self) -> u64 = mix64(self.state)
+    finish :: fn(in self) -> u64 = self.state
+}
+
+/// More than 16 bytes: blocks of 64 in four lanes the CPU multiplies at once, then 16 at a time, then the last 16.
+/// Inlined, long as it is: as a call it makes every `Dict` lookup save registers around it, short keys too, and a chain
+/// of lookups ran at half the speed.
+@private(file)
+@inline(.always)
+foldLong :: fn(bytes: []u8, seed: u64) -> u64 {
+    p := bytes.asPtr()
+    n := bytes.len()
+    state := seed
+    i: usize = 0
+    if n > 64 {
+        a := state ^ KEY0
+        b := state ^ KEY1
+        c := state ^ KEY2
+        d := state ^ KEY3
+        while n -% i > 64 {
+            q := unsafe { p.add(i) }
+            a = fold(load64(q) ^ KEY0, load64(unsafe { q.add(8) }) ^ a)
+            b = fold(load64(unsafe { q.add(16) }) ^ KEY1, load64(unsafe { q.add(24) }) ^ b)
+            c = fold(load64(unsafe { q.add(32) }) ^ KEY2, load64(unsafe { q.add(40) }) ^ c)
+            d = fold(load64(unsafe { q.add(48) }) ^ KEY3, load64(unsafe { q.add(56) }) ^ d)
+            i = i +% 64
+        }
+        state = fold(a ^ b ^ MUL, c ^ d)
+    }
+    while n -% i > 16 {
+        q := unsafe { p.add(i) }
+        state = fold(load64(q) ^ KEY1, load64(unsafe { q.add(8) }) ^ state)
+        i = i +% 16
+    }
+    last := unsafe { p.add(n -% 16) }
+    return fold(load64(last) ^ KEY2, load64(unsafe { last.add(8) }) ^ state ^ n.to(u64))
 }
 
 @private(file)
