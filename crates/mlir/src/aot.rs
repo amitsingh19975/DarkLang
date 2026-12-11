@@ -527,6 +527,17 @@ unsafe fn materialize_static_data(
 }
 
 /// Links an emitted object file with a minimal C runtime shim into a standalone native executable.
+/// Tells Apple's `cc` what a `--target` object was made for: without it the shim is built, and the whole linked, for the
+/// host (an `x86_64` program on an Apple Silicon Mac). Other hosts' `cc` may not take the option.
+fn apple_target(cmd: &mut Command, opts: &AotOptions) {
+    if let Some(target) = &opts.target {
+        let triple = target.triple.llvm_string();
+        if cfg!(target_os = "macos") && triple.contains("-apple-") {
+            cmd.arg("-target").arg(triple);
+        }
+    }
+}
+
 fn link_executable(object_bytes: &[u8], out_exe: &Path, opts: &AotOptions) -> Result<(), String> {
     let pid = std::process::id();
     let stamp = std::time::SystemTime::now()
@@ -598,6 +609,7 @@ void __internal_dark_check(const void* ptr, uint64_t a, uint64_t b, uint64_t c) 
     };
     let mut cmd = Command::new(cc);
     cmd.arg("-O2").arg(&tmp_obj).arg(&tmp_rt);
+    apple_target(&mut cmd, opts);
     for arg in &opts.link_args {
         cmd.arg(arg);
     }
@@ -671,6 +683,7 @@ void __internal_dark_check(const void* ptr, uint64_t a, uint64_t b, uint64_t c) 
     let cc = if Path::new("/usr/bin/cc").exists() { "/usr/bin/cc" } else { "cc" };
     let mut cmd = Command::new(cc);
     cmd.arg("-shared").arg("-fPIC").arg("-O2").arg(&tmp_obj).arg(&tmp_rt);
+    apple_target(&mut cmd, opts);
     if cfg!(target_os = "macos") {
         let abs_out = if out_dylib.is_absolute() {
             out_dylib.to_path_buf()
