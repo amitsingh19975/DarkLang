@@ -1,0 +1,225 @@
+//! Program start: what `main` may be, and what the program is given.
+//!
+//! The compiler enters a native program through [`startProgram`], which builds an [`Init`] from the C `main`'s arguments, calls
+//! the program's `main` in whichever of these forms it is written, and turns what it returns into the exit status:
+//!
+//! | `main` | |
+//! |---|---|
+//! | `fn()` | status 0 |
+//! | `fn() -> i32`, `fn() -> i64` | the value is the status |
+//! | `fn() -> T ! E` | the status of the `T`; an error is printed (`show`, or `debug` if it has none) and is status 1 |
+//! | `fn(init: Init)` | the same, given the arguments, the environment and the allocator context |
+//! | `fn(args: []str)` | the same, given the arguments (the program's name first) |
+//!
+//! What a `main` does not ask for costs nothing: the arguments are read, and the environment looked at, only when it
+//! reaches for them.
+
+use std.core.base
+use std.core.fmt.{ Display, Debug }
+use std.core.mem.{ UninitBuffer }
+use std.core.option.{ Option }
+use std.core.ptr.{ Ptr }
+use std.core.reflection
+use std.core.result.{ Result }
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+use std.core.assert.{ panic }
+use .context.{ Context }
+use .io.{ eprintln }
+use .vec.{ Vec }
+
+@private(file)
+libc :: @library("c")
+
+/// The value of the environment variable `name` (NUL-terminated), or a null pointer.
+@private(file)
+@unsafe
+@extern(libc, name = "getenv", cc = .c)
+getenv :: fn(name: Ptr(u8)) -> Ptr(u8)
+
+/// A pointer from the number the C side passed.
+@private(file)
+@inline(.always)
+pointerAt :: fn($T: type, address: u64) -> Ptr(T) {
+    return #ir(%a = address) {
+        %p = llvm.inttoptr %a : i64 to !llvm.ptr
+        scf.yield %p : !llvm.ptr
+    }
+}
+
+/// The text of the NUL-terminated string at `p`, if it is valid UTF-8.
+@private(file)
+text :: fn(p: Ptr(u8)) -> Option(str) {
+    n: usize = 0
+    while unsafe { p.add(n).read() } != 0u8 {
+        n = n +% 1
+    }
+    bytes := unsafe { Slice(u8).fromRaw(p, n) }
+    return match str.fromUtf8(bytes) {
+        .ok(s) => .some(s),
+        .err(_) => .none,
+    }
+}
+
+/// The program's command-line arguments, the program's name first: a view of the memory the process was started with.
+Args :: struct {
+    @private(file)
+    count: usize,
+    @private(file)
+    vector: Ptr(Ptr(u8)),
+}
+
+extend Args {
+    /// How many arguments there are, the program's name included.
+    @inline
+    len :: fn(in self) -> usize = self.count
+
+    /// The argument at `i`, or `.none` when there is none or it is not valid UTF-8.
+    get :: fn(in self, i: usize) -> Option(str) {
+        if i >= self.count {
+            return .none
+        }
+        return text(unsafe { self.vector.add(i).read() })
+    }
+
+    /// The program's name as it was started, or `""`.
+    program :: fn(in self) -> str = self.get(0) ?? ""
+}
+
+/// The process's environment variables.
+Env :: struct {}
+
+extend Env {
+    /// The value of the variable `name`, or `.none` when it is not set (or not valid UTF-8, or its name is over 255 bytes).
+    get :: fn(in self, name: str) -> Option(str) {
+        bytes := name.asBytes()
+        n := bytes.len()
+        if n > 255 {
+            return .none
+        }
+        storage := UninitBuffer(u8, 256).new()
+        buf := unsafe { storage.assumeInitSlice() }
+        p := buf.asPtr()
+        i: usize = 0
+        while i < n {
+            unsafe { p.add(i).write(unsafe { bytes.getUnchecked(i) }) }
+            i = i +% 1
+        }
+        unsafe { p.add(n).write(0u8) }
+        found := unsafe { getenv(p) }
+        if found.addr() == 0 {
+            return .none
+        }
+        return text(found)
+    }
+}
+
+/// What a program is given at its start.
+Init :: struct {
+    /// The command-line arguments.
+    args: Args,
+    /// The environment variables.
+    env: Env,
+    /// The allocator context the program starts with.
+    ctx: Context,
+}
+
+/// How a returned value becomes the exit status of the program.
+Termination :: trait {
+    /// The status: `0` for success.
+    code :: fn(in self) -> i32
+}
+
+extend (): Termination {
+    @inline(.always)
+    code :: fn(in self) -> i32 = 0
+}
+
+extend i32: Termination {
+    @inline(.always)
+    code :: fn(in self) -> i32 = self
+}
+
+extend i64: Termination {
+    @inline(.always)
+    code :: fn(in self) -> i32 = self.to(i32, .wrap)
+}
+
+/// An error that ends the program: printed, with status 1 unless it picks its own by being [`Termination`] itself.
+extend Result($T, $E): Termination where Termination(T) {
+    code :: fn(in self) -> i32 {
+        return match self {
+            .ok(v) => v.code(),
+            .err(e) => reportError(e),
+        }
+    }
+}
+
+/// Prints `error: ` and the error (with `show`, or with `debug` for a type that has no `show`), and gives its status.
+@private(file)
+reportError :: fn(e: in $E) -> i32 {
+    #if Display(E) {
+        eprintln(f"error: {e}")
+    } else {
+        eprintln(f"error: {e:?}")
+    }
+    #if Termination(E) {
+        return e.code()
+    } else {
+        return 1
+    }
+}
+
+/// What the one parameter of the function type `F` is, or `none` for the shape of a function with no parameter: `0` it
+/// takes none, `1` it takes an [`Init`], `2` it takes `[]str`, `3` it is not a function a program can start with. Takes a
+/// plain `type`, so a `where` that calls it runs it on the compile-time VM.
+@private
+shapeOf :: fn(F: type) -> u8 {
+    match F.Info.detail {
+        .some(d) => {
+            match unsafe { d.* } {
+                .function(f) => {
+                    if f.params.len() == 0 { return 0 }
+                    if f.params.len() != 1 { return 3 }
+                    p := unsafe { f.params.getUnchecked(0).type.asType() }
+                    if p == Init { return 1 }
+                    if p == Slice(str) { return 2 }
+                    return 3
+                }
+                _ => { return 3 }
+            }
+        }
+        .none => { return 3 }
+    }
+}
+
+/// Runs `main`, as it is written when it takes nothing, and gives the exit status.
+call :: fn(main: $F, init: Init) -> i32 where shapeOf(F) == 0 = main().code()
+
+/// Runs `main`, when it takes the [`Init`].
+call :: fn(main: $F, init: Init) -> i32 where shapeOf(F) == 1 = main(init).code()
+
+/// Runs `main`, when it takes the arguments as `[]str`: built only for a `main` that asks for it.
+call :: fn(main: $F, init: Init) -> i32 where shapeOf(F) == 2 {
+    list := Vec(str).withContext(init.ctx)
+    i: usize = 0
+    while i < init.args.len() {
+        match init.args.get(i) {
+            .some(s) => list.push(s),
+            .none => panic("an argument is not valid UTF-8"),
+        }
+        i = i +% 1
+    }
+    return main(list.asSlice()).code()
+}
+
+/// The native program's start, called by the C `main` with its `argc` and `argv` (the address of the vector): the
+/// arguments are read from them only when `main` asks for them.
+startProgram :: fn(main: $F, argc: i32, argv: u64) -> i32 where shapeOf(F) != 3 {
+    init := Init.{
+        args = Args.{ count = argc.to(usize, .wrap), vector = pointerAt(Ptr(u8), argv) },
+        env = Env.{},
+        ctx = Context.default(),
+    }
+    return call(main, init)
+}

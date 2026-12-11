@@ -731,6 +731,16 @@ fn main() {
 /// A `.dk` program through the front end: the libraries the workspace asks for (loaded from `--lib-dir` or
 /// `DARK_LIB_DIR`; nothing is built in), then the program, parsed, declared, and its functions' bodies checked (the libraries' too with `--check-lib`). `--dump-cst`
 /// prints its tree.
+/// Whether `text` declares the function `name` at the top level (`name :: fn`).
+fn declares_entry(text: &str, name: &str) -> bool {
+    text.lines().any(|line| {
+        line.strip_prefix(name)
+            .map(str::trim_start)
+            .and_then(|rest| rest.strip_prefix("::"))
+            .is_some_and(|rest| rest.trim_start().starts_with("fn"))
+    })
+}
+
 fn run_frontend(args: &Args) {
     use dark_lang_diagnostics::consumer::ErrorTrackingConsumer;
     use dark_lang_frontend::sched::Outcome;
@@ -816,10 +826,22 @@ fn run_frontend(args: &Args) {
     fe.set_workspace(workspace);
 
     let path = Path::new(&args.input);
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+    let mut text = std::fs::read_to_string(path).unwrap_or_else(|e| {
         eprintln!("error: can't read {}: {e}", args.input);
         std::process::exit(1);
     });
+    // an executable is entered through `std.start`, which reads what the `main` asks for (`fn(init: Init)`, a returned
+    // error) and turns what it gives back into the exit status: one line after the program says so
+    let starts = args.output.is_some()
+        && args.emit_dylib.is_none()
+        && matches!(args.lib, LibArg::Std)
+        && declares_entry(&text, args.entry.as_deref().unwrap_or("main"));
+    if starts {
+        let entry = args.entry.as_deref().unwrap_or("main");
+        text.push_str(&format!(
+            "\nuse std.start.{{ startProgram }}\n__start :: fn(argc: i32, argv: u64) -> i32 = startProgram({entry}, argc, argv)\n"
+        ));
+    }
     let app = fe.add_package("app");
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -968,7 +990,7 @@ fn run_frontend(args: &Args) {
             use dark_lang_mlir::aot::{AotOptions, EntryReturn, compile_aot};
             use dark_lang_mlir::frontend::Program;
 
-            let entry_name = args.entry.as_deref().unwrap_or("main");
+            let entry_name = if starts { "__start" } else { args.entry.as_deref().unwrap_or("main") };
             let mut roots: Vec<EntityId> = Vec::new();
             let mut entry_entity: Option<EntityId> = None;
 
@@ -1044,6 +1066,7 @@ fn run_frontend(args: &Args) {
                     _ => None,
                 })
                 .unwrap_or(EntryReturn::Void);
+            let entry_return = if starts { EntryReturn::Start } else { entry_return };
 
             if let Some(ref hdr_path) = args.emit_header {
                 let hdr = generate_c_export_header(&fe, program, &roots);

@@ -41,6 +41,8 @@ pub enum EntryReturn {
     Void,
     I32,
     I64,
+    /// `fn(argc: i32, argv: u64) -> i32`: the C `main`'s own arguments are handed on (`std.start` entry).
+    Start,
 }
 
 /// Configuration for ahead-of-time compilation.
@@ -614,6 +616,11 @@ void __internal_dark_check(const void* ptr, uint64_t a, uint64_t b, uint64_t c) 
             EntryReturn::I64 => {
                 shim.push_str(&format!(
                     "extern int64_t dark_entry(void) __asm__(\"{asm_sym}\");\nint main(void) {{ return (int)dark_entry(); }}\n"
+                ));
+            }
+            EntryReturn::Start => {
+                shim.push_str(&format!(
+                    "extern int32_t dark_entry(int32_t, uint64_t) __asm__(\"{asm_sym}\");\nint main(int argc, char** argv) {{ return (int)dark_entry((int32_t)argc, (uint64_t)(uintptr_t)argv); }}\n"
                 ));
             }
         }
