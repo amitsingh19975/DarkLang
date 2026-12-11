@@ -238,7 +238,8 @@ impl Default for MemoryMode {
 }
 
 impl MemoryMode {
-    fn apply(&self, vm: &Vm) {
+    /// Sets `vm` up to watch memory this way: before it loads the program.
+    pub fn apply(&self, vm: &Vm) {
         vm.set_accounting(self.accounting);
         vm.set_check_memory(self.check);
         // with `fail_on_leaks` the report is made (and printed) by `finish`, once
@@ -246,7 +247,7 @@ impl MemoryMode {
     }
 
     /// After the run: with `fail_on_leaks`, prints the report if there is one and turns it into the run's failure.
-    fn finish(&self, vm: &Vm) -> Result<(), String> {
+    pub fn finish(&self, vm: &Vm) -> Result<(), String> {
         if !self.fail_on_leaks {
             return Ok(());
         }

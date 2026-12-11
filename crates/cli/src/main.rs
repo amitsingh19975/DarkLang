@@ -1172,12 +1172,16 @@ fn run_frontend(args: &Args) {
                 let level = if args.release { args.opt.max(3) } else { args.opt };
                 // the runner reads the program from text, which names the front end's sources by number
                 lowered.built.ctx.extension::<dark_lang_dil::parser::ir::source::SourceRegistry>().hand_down();
+                let text = lowered.built.text();
+                let entry = lowered.roots.swap_remove(0).1;
+                drop(lowered);
+                release_front_end(fe);
                 let result = run_source_with(
-                    lowered.built.text(),
+                    text,
                     Job {
                         file: args.input.clone(),
                         imports: args.imports.clone(),
-                        function: lowered.roots[0].1.clone(),
+                        function: entry,
                         args: values,
                         mode,
                         level,
@@ -1185,19 +1189,7 @@ fn run_frontend(args: &Args) {
                         ignore: args.ignore.clone(),
                         tier: !args.no_jit,
                         eager: args.jit_eager || args.release,
-                        memory: dark_lang_debugger::tool::MemoryMode {
-                            check: args.check_memory,
-                            report: !args.no_leak_report,
-                            fail_on_leaks: args.fail_on_leaks,
-                            accounting: args
-                                .accounting
-                                .unwrap_or(if args.release {
-                                    AccountingArg::Off
-                                } else {
-                                    AccountingArg::Full
-                                })
-                                .into(),
-                        },
+                        memory: memory_mode(args),
                     },
                     format,
                 );
@@ -1211,6 +1203,10 @@ fn run_frontend(args: &Args) {
             }
         }
         let vm = dark_lang_dil::vm::Vm::new();
+        #[cfg(feature = "run")]
+        let memory = memory_mode(args);
+        #[cfg(feature = "run")]
+        memory.apply(&vm);
         if let Err(e) = vm.add_built_named(&lowered.built, name) {
             eprintln!("error: the lowered program doesn't load:\n{e}");
             std::process::exit(1);
@@ -1243,9 +1239,33 @@ fn run_frontend(args: &Args) {
                 std::process::exit(101);
             }
         }
+        #[cfg(feature = "run")]
+        if let Err(e) = memory.finish(&vm) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
     } else if args.dump_expansions && !fe.expansion_source().is_empty() {
         println!("{}", fe.expansion_source());
     }
+}
+
+/// How `--check-memory`, `--no-leak-report`, `--fail-on-leaks` and `--accounting` ask a run's memory to be watched.
+#[cfg(feature = "run")]
+fn memory_mode(args: &Args) -> dark_lang_debugger::tool::MemoryMode {
+    dark_lang_debugger::tool::MemoryMode {
+        check: args.check_memory,
+        report: !args.no_leak_report,
+        fail_on_leaks: args.fail_on_leaks,
+        accounting: args.accounting.unwrap_or(if args.release { AccountingArg::Off } else { AccountingArg::Full }).into(),
+    }
+}
+
+/// Called once the program is lowered and before it runs: frees what the front end built and gives the pages back, so the VM and the JIT don't allocate on
+/// top of it for the length of the run.
+fn release_front_end(front_end: dark_lang_frontend::session::Frontend) {
+    drop(front_end);
+    // SAFETY: only frees what mimalloc holds that is no longer in use
+    unsafe { libmimalloc_sys::mi_collect(true) };
 }
 
 /// Generates a clean C11 / C++ (`extern "C"`) header file for all `@export` functions and

@@ -20,6 +20,7 @@ clap.workspace = true
 dark-lang-debugger = { path = "../debugger/", optional = true }
 dark-lang-mlir = { path = "../mlir/", optional = true }
 mimalloc = "0.1.52"
+libmimalloc-sys = { version = "0.1", features = ["extended"] }
 
 [features]
 # `dark FILE --run FUNCTION [--debug | --diff | --native]` and AOT `-o/--emit-obj/--emit-llvm/--emit-asm` (needs LLVM/MLIR)
