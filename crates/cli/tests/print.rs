@@ -59,3 +59,52 @@ fn types_nested_values_and_compiler_records_print() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// plain strings and interpolated ones, to both streams, and a method that writes through a `.*`
+const STREAMS: &str = r#"use std.io.{ print, println, eprint, eprintln }
+
+Counter :: struct { n: i64 }
+extend Counter {
+    bump :: fn(inout self) { self.n += 1 }
+}
+Holder :: struct { target: Ptr(Counter) }
+through :: fn(h: inout Holder) { unsafe { h.target.*.bump() } }
+
+main :: fn() -> i64 {
+    println("hi")
+    print("a ")
+    s := "stored {no}"
+    println(s)
+    n := 3
+    println(f"n={n}")
+    eprint("to ")
+    eprintln("stderr")
+    eprintln(f"err {n}")
+    c := Counter.{ n = 0 }
+    h := Holder.{ target = Ptr(Counter).of(&c) }
+    through(&h)
+    println(f"count {c.n}")
+    return 0
+}
+"#;
+
+#[test]
+fn strings_and_interpolations_print_to_both_streams() {
+    let dir = std::env::temp_dir().join(format!("dark-streams-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("streams.dk");
+    std::fs::write(&file, STREAMS).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    for mode in ["--no-jit", "--jit-eager", "--release"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+            .arg(&file)
+            .args(["--lib-dir", lib, "--run", "main", mode])
+            .output()
+            .unwrap();
+        let (said, errors) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{mode}: {errors}");
+        assert!(said.starts_with("hi\na stored {no}\nn=3\ncount 1\n"), "{mode}: {said}");
+        assert_eq!(errors, "to stderr\nerr 3\n", "{mode}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

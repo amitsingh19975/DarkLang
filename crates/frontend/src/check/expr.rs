@@ -1694,9 +1694,10 @@ impl<'a> Checker<'a> {
             return Ok(());
         }
         if is_receiver {
-            // If an `inout self` method is called on a call result (`m.index(0, 1).bump()`, `m.index(0).x.bump()`),
-            // upgrade mode-polymorphic or mode-overloaded projection calls to `.inout` (skipping synthetic `for`-loop
-            // checks where `call_node` is not a `K::Call`, and non-projection temporary receivers).
+            // If an `inout self` method is called on a call result (`m.index(0, 1).bump()`, `m.index(0).x.bump()`) or
+            // through a `.*` (`h.ptr.*.bump()`), upgrade mode-polymorphic or mode-overloaded projections to `.inout`
+            // (skipping synthetic `for`-loop checks where `call_node` is not a `K::Call`, and non-projection temporary
+            // receivers).
             if mode == Mode::Inout
                 && self.tree.kind(call_node) == K::Call
                 && self.side.deref_plan(call_node).is_none()
@@ -1705,7 +1706,8 @@ impl<'a> Checker<'a> {
                 while matches!(self.tree.kind(cur), K::Paren | K::Member | K::Index) {
                     cur = self.tree.child(cur, 0);
                 }
-                if self.tree.kind(cur) == K::Call && self.call_can_upgrade_to_inout(cur)? {
+                let derefs = self.tree.kind(cur) == K::Postfix && self.side.deref_plan(cur).is_some();
+                if derefs || (self.tree.kind(cur) == K::Call && self.call_can_upgrade_to_inout(cur)?) {
                     self.place_in(arg_node, super::record::PlaceCtx::Assign)?;
                 }
             }

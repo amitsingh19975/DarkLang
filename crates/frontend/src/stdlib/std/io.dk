@@ -118,6 +118,11 @@ print :: fn(t: Text) {
     buf.flush()
 }
 
+/// Writes the string [`s`] to [`stdout`] as it is.
+print :: fn(s: str) {
+    print(f"{s}")
+}
+
 /// Streams interpolated [`Text`] [`t`] followed by a newline (`'\n'`) to [`stdout`] without heap allocation.
 println :: fn(t: Text) {
     storage := UninitBuffer(u8, 512).new()
@@ -125,6 +130,11 @@ println :: fn(t: Text) {
     t.writeTo(&buf)
     buf.write("\n".asBytes())
     buf.flush()
+}
+
+/// Writes the string [`s`] followed by a newline (`'\n'`) to [`stdout`].
+println :: fn(s: str) {
+    println(f"{s}")
 }
 
 /// Streams interpolated [`Text`] [`t`] through a 512-byte stack buffer to [`stderr`] without heap allocation.
@@ -135,6 +145,11 @@ eprint :: fn(t: Text) {
     _ = w.flush()
 }
 
+/// Writes the string [`s`] to [`stderr`] as it is.
+eprint :: fn(s: str) {
+    eprint(f"{s}")
+}
+
 /// Streams interpolated [`Text`] [`t`] followed by a newline (`'\n'`) to [`stderr`] without heap allocation.
 eprintln :: fn(t: Text) {
     storage := UninitBuffer(u8, 512).new()
@@ -142,6 +157,11 @@ eprintln :: fn(t: Text) {
     _ = w.writeText(t)
     _ = w.writeByte(10u8)
     _ = w.flush()
+}
+
+/// Writes the string [`s`] followed by a newline (`'\n'`) to [`stderr`].
+eprintln :: fn(s: str) {
+    eprintln(f"{s}")
 }
 
 // =================================================================================================
