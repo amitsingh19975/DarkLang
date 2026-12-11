@@ -20,6 +20,7 @@ use dark_lang_diagnostics::errors::diganostic_error::{
 };
 use smallvec::SmallVec;
 
+use super::SubjectKind;
 use super::report::CheckLoc;
 use super::side::{CLOSURE_ESCAPE_COPY, NodeState, Resolution, Side};
 use super::{Checker, Problem, first};
@@ -1069,6 +1070,29 @@ impl<'a> Checker<'a> {
     }
 
     /// Marks `expr` as moved when ownership is transferred (e.g. `return`, `let`, `=`, struct/tuple/array/enum init).
+    /// The borrowed parameter whose value `decl` is: the parameter itself, or a name a pattern bound out of it, which
+    /// is still the caller's.
+    fn borrowed_from(&self, decl: NodeId, param_idx: Option<usize>) -> Option<NodeId> {
+        let (from, pi) = match param_idx {
+            Some(pi) => (decl, pi),
+            None => {
+                let (_, subject, SubjectKind::Match | SubjectKind::Is | SubjectKind::Failure) = self.pattern_subject_of(decl)? else {
+                    return None;
+                };
+                let (from, _, pi) = self.root_decl(subject)?;
+                (from, pi?)
+            }
+        };
+        matches!(h_param_mode(self.header, pi), Mode::Default | Mode::In | Mode::Inout).then_some(from)
+    }
+
+    fn borrowed_move(&mut self, from: NodeId, at: NodeId) {
+        let name = self.decl_name(from);
+        let err = Problem::BadArgMode(format!("cannot move out of borrowed parameter `{name}`"))
+            .help(format!("change parameter `{name}` to `move`, or call `.clone()` if its type implements `Clone`"));
+        self.mode_error(at, err);
+    }
+
     fn mark_expr_moved(&mut self, expr: NodeId, at_node: NodeId, state: &mut ModeState, linear: &LinearTracker) {
         let t = self.tree;
         let mut inner = expr;
@@ -1090,13 +1114,8 @@ impl<'a> Checker<'a> {
         if !self.needs_owned_move(ty) {
             return;
         }
-        if let Some(pi) = param_idx
-            && matches!(h_param_mode(self.header, pi), Mode::Default | Mode::In | Mode::Inout)
-        {
-            let name = self.decl_name(decl);
-            let err = Problem::BadArgMode(format!("cannot move out of borrowed parameter `{name}`"))
-                .help(format!("change parameter `{name}` to `move`, or call `.clone()` if its type implements `Clone`"));
-            self.mode_error(at_node, err);
+        if let Some(from) = self.borrowed_from(decl, param_idx) {
+            self.borrowed_move(from, at_node);
             return;
         }
         let tok = t.span(at_node).start_index();
@@ -2154,7 +2173,20 @@ impl<'a> Checker<'a> {
                 let ops: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
                 if ops.len() == 2 {
                     self.mode_node(ops[0], state, closures, linear);
-                    self.mode_node(ops[1], state, closures, linear);
+                    if !t.is_coalesce(self.tokens, n) {
+                        self.mode_node(ops[1], state, closures, linear);
+                        return;
+                    }
+                    // `b` of `a ?? b` runs on one path only: a `return` in it ends that path and not what follows
+                    let mut without = state.clone();
+                    self.mode_node(ops[1], &mut without, closures, linear);
+                    if !without.diverged {
+                        *state = ModeState::merge(state, &without);
+                    }
+                    // and the value is taken out of `a`: one that is dropped is no longer `a`'s
+                    if self.expr_type(n).is_some_and(|ty| self.needs_owned_move(ty)) {
+                        self.mark_expr_moved(ops[0], n, state, linear);
+                    }
                 }
             }
             K::Prefix | K::WithMode => {
@@ -2469,17 +2501,8 @@ impl<'a> Checker<'a> {
                     if let Some((decl, is_whole, param_idx)) = self.root_decl(inner) {
                         let ty = self.expr_type(inner).unwrap_or_else(|| self.s.types.error());
                         if !self.is_copy_in_fn(ty) {
-                            if let Some(pi) = param_idx
-                                && matches!(h_param_mode(self.header, pi), Mode::Default | Mode::In | Mode::Inout)
-                            {
-                                let name = self.decl_name(decl);
-                                let err = Problem::BadArgMode(format!(
-                                    "cannot move out of borrowed parameter `{name}`"
-                                ))
-                                .help(format!(
-                                    "change parameter `{name}` to `move`, or call `.clone()` if its type implements `Clone`"
-                                ));
-                                self.mode_error(a, err);
+                            if let Some(from) = self.borrowed_from(decl, param_idx) {
+                                self.borrowed_move(from, a);
                             } else if is_whole {
                                 self.check_readable(inner, decl, state);
                                 moves.push((decl, None, t.span(a).start_index()));

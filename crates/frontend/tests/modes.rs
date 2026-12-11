@@ -2792,3 +2792,59 @@ badEscapeScope :: fn(x: i32, @caller ret: Return(i32)) -> i32 {
     let ex_out = ex_vm.call(&ex_main, &[]).expect("run example main");
     assert_eq!(ex_out, dark_lang_dil::vm::Value::Int(1785), "example returned {ex_out:?}");
 }
+
+#[test]
+fn a_fallback_or_a_pattern_takes_nothing_from_a_borrowed_parameter() {
+    let rep = check_only(
+        "\
+use std.core.base
+Handle :: struct: ~Copy { fd: i64 }
+consume :: fn(h: move Handle) -> i64 = h.fd
+fallback :: fn(r: Option(Handle)) -> i64 {
+    h := r ?? return 0
+    return h.fd
+}
+matched :: fn(r: Option(Handle)) -> i64 {
+    return match r {
+        .some(h) => consume(move h),
+        .none => 0,
+    }
+}
+",
+    );
+    assert_eq!(rep.matches("cannot move out of borrowed parameter `r`").count(), 2, "{rep}");
+
+    // a `move` parameter gives its value away, and reading through a pattern takes nothing
+    let ok = check_only(
+        "\
+use std.core.base
+Handle :: struct: ~Copy { fd: i64 }
+owned :: fn(r: move Option(Handle)) -> i64 {
+    h := r ?? return 0
+    return h.fd
+}
+read :: fn(r: Option(Handle)) -> i64 {
+    return match r {
+        .some(h) => h.fd,
+        .none => 0,
+    }
+}
+",
+    );
+    assert!(ok.is_empty(), "{ok}");
+
+    // what a `return` on the right of `??` ends is that path, so what follows is still checked
+    let after = check_only(
+        "\
+use std.core.base
+Handle :: struct: ~Copy { fd: i64 }
+consume :: fn(h: move Handle) -> i64 = h.fd
+twice :: fn(r: move Option(Handle)) -> i64 {
+    h := r ?? return 0
+    again := r ?? return 1
+    return h.fd + again.fd
+}
+",
+    );
+    assert!(after.contains("use of moved value `r`"), "{after}");
+}

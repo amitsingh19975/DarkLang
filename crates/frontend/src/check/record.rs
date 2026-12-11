@@ -1600,7 +1600,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Finds the innermost pattern root (`for`, `match`, or `is`) whose subtree contains `decl`.
-    fn pattern_subject_of(&self, decl: NodeId) -> Option<(NodeId, NodeId, SubjectKind)> {
+    pub(super) fn pattern_subject_of(&self, decl: NodeId) -> Option<(NodeId, NodeId, SubjectKind)> {
         let mut best: Option<(NodeId, NodeId, SubjectKind)> = None;
         for (&root, &(subject, kind)) in &self.walk.subjects {
             if decl.index() <= root.index() && decl.index() >= first(self.tree, root).index() {
