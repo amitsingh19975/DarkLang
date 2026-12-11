@@ -15,6 +15,7 @@ mod rewrite;
 pub(crate) mod types;
 pub(crate) mod typeinfo;
 mod variant;
+mod loc;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -173,6 +174,7 @@ impl LowerSession {
                 exported: FastMap::default(),
                 externs: FastMap::default(),
                 strings: FastMap::default(),
+                locs: loc::Locs::default(),
                 globals: Vec::new(),
                 arenas: FastMap::default(),
                 vtables: FastMap::default(),
@@ -390,6 +392,8 @@ impl LowerSession {
         }
         // High-level algebraic rewrite rules & `@fact` declarations for `hl-egraph`
         rewrite::emit_rewrites(s, &lw, &mut b);
+        // the places `Loc`s name, for what the program reads of them (their file names are strings, added next)
+        loc::emit(s, &mut lw).map_err(LowerStop::Fail)?;
         // the string literals' bytes: read-only globals at the module's level
         let mut strings: Vec<(Vec<u8>, String)> = lw.strings.into_iter().collect();
         strings.sort_by(|a, b| a.1.cmp(&b.1));
@@ -700,6 +704,8 @@ pub(super) struct Lowerer {
     pub(super) externs: FastMap<String, EntityId>,
     /// The string literals' bytes, each a constant global (made at the end, at the module's level), by their bytes.
     pub(super) strings: FastMap<Vec<u8>, String>,
+    /// The places this module's `Loc`s name.
+    pub(super) locs: loc::Locs,
     /// Relocatable constant blobs (pointer arenas and non-byte constant slices), emitted at the module's level.
     pub(super) globals: Vec<ConstGlobal>,
     /// Deduplication map for [`ConstArena`]s so shared pointers into the same arena emit one global.

@@ -530,9 +530,10 @@ impl<'a> Desugarer<'a> {
                     self.desugar_runtime_interp(n, ty)
                 }
             }
+            // `#loc`: the place it is written
             K::HashName => {
                 let ty = self.ty(n)?;
-                Ok(self.node(Kind::Int(0), ty, n))
+                Ok(self.loc_here(n, ty))
             }
             K::Prefix => {
                 if self.ty(n).ok() == Some(self.s.types.type_type()) {
@@ -2643,7 +2644,7 @@ impl<'a> Desugarer<'a> {
         }
         // Call-site `#loc` default (`at: Loc = #loc`)
         if def_tree.kind(def_node) == K::HashName {
-            return Ok(Some(self.node(Kind::Int(0), target_ty, at)));
+            return Ok(Some(self.loc_here(at, target_ty)));
         }
         Ok(None)
     }
@@ -4308,6 +4309,13 @@ impl<'a> Desugarer<'a> {
             let stmts = self.push_items(&outer_stmts);
             Ok(self.node(Kind::Block { stmts, value: Some(result_val) }, ty, n))
         }
+    }
+
+    /// The `Loc` of the source `n` is written at.
+    fn loc_here(&mut self, n: NodeId, ty: TypeId) -> CoreId {
+        let span = self.tree.span(n);
+        let value = CtValue::Loc { file: self.file, start: span.start_index(), end: span.end_index() };
+        self.node(Kind::Const(value), ty, n)
     }
 
     /// Extracts a compile-time [`CtSpanLoc`] from a spliced `Loc` node (`#insert(Loc.of(...))`).

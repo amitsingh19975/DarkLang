@@ -15,6 +15,7 @@ use smallvec::SmallVec;
 use super::{FnCx, Lowerer};
 use crate::comptime::value::{CtPtr, CtValue};
 use crate::ids::TypeId;
+use crate::session::Session;
 use crate::syntax::NodeId;
 use crate::types::header::Header;
 use crate::types::ty::{FloatFormat, Type};
@@ -36,6 +37,10 @@ impl<'a> FnCx<'a> {
             (Type::Int { bits, lanes, signed, scalable: false }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
                 let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed, scalable: false });
                 self.const_vector(lw, b, n, ir, elem_ty, vals)
+            }
+            (Type::Nominal { entity, .. }, CtValue::Loc { file, start, .. }) if Some(entity) == self.s.well_known.loc => {
+                let index = self.loc_index(lw, *file, *start);
+                Ok(Some(b.const_int(ir, i128::from(index))))
             }
             (Type::Mask { lanes: 1, scalable: false }, CtValue::Bool(x)) => Ok(Some(b.const_bool(*x))),
             (Type::Type, CtValue::Type(t)) => {
@@ -566,7 +571,7 @@ impl<'a> FnCx<'a> {
                 Ok(())
             }
             (Type::Tuple { elems, .. }, CtValue::Tuple(values)) => {
-                let offsets = self.struct_field_offsets(ir_ty.ir())?;
+                let offsets = struct_field_offsets(self.s, ir_ty.ir())?;
                 for ((&et, ev), &off) in elems.iter().zip(values.iter()).zip(offsets.iter()) {
                     self.serialize_ct_into_bytes(lw, n, bytes, relocs, at + off as usize, et, ev)?;
                 }
@@ -591,7 +596,7 @@ impl<'a> FnCx<'a> {
                 if let CtValue::Bytes(raw) = v {
                     if Some(entity) == self.s.well_known.slice {
                         let sym = lw.intern_string(raw);
-                        return self.serialize_slice_header(ir_ty.ir(), bytes, relocs, at, Some(sym), raw.len());
+                        return slice_header(self.s, ir_ty.ir(), bytes, relocs, at, Some(sym), raw.len());
                     }
                     let Some((_, h, _)) = self.record(ty) else {
                         return Err(self.not_yet(n, "constant bytes in slice"));
@@ -637,7 +642,7 @@ impl<'a> FnCx<'a> {
                         }
                         Some(lw.add_global(inner_bytes, ealign.clamp(1, 16) as u32, inner_relocs))
                     };
-                    return self.serialize_slice_header(ir_ty.ir(), bytes, relocs, at, sym, elems.len());
+                    return slice_header(self.s, ir_ty.ir(), bytes, relocs, at, sym, elems.len());
                 }
                 match (self.s.entities.get(entity).kind, self.s.entities.header(entity), v) {
                     (EntityKind::Struct, Some(Header::Record(_)), CtValue::Int(code))
@@ -686,7 +691,7 @@ impl<'a> FnCx<'a> {
                             let fty = crate::types::subst::subst(self.s, only.ty, entity, &args);
                             return self.serialize_ct_into_bytes(lw, n, bytes, relocs, at, fty, fv);
                         }
-                        let offsets = self.struct_field_offsets(ir_ty.ir())?;
+                        let offsets = struct_field_offsets(self.s, ir_ty.ir())?;
                         for (f, &off) in rfields.iter().zip(offsets.iter()) {
                             let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
                             if self.is_zst_marker(fty) {
@@ -717,49 +722,6 @@ impl<'a> FnCx<'a> {
             }
             _ => Err(self.not_yet(n, "constant element in slice")),
         }
-    }
-
-    fn serialize_slice_header(
-        &self,
-        slice_ir: IrType,
-        bytes: &mut [u8],
-        relocs: &mut Vec<(u32, String, i64)>,
-        at: usize,
-        sym: Option<String>,
-        len: usize,
-    ) -> Result<(), String> {
-        let little = self.s.build.target.is_little_endian();
-        let idx_bytes = (self.s.rules.pointer_width / 8) as usize;
-        if matches!(self.s.vm.context().get_type(slice_ir), Some(Ir::Memref { .. })) {
-            // 1D memref descriptor layout: [alloc, aligned, offset(0), size0(len), stride0(1)]
-            if let Some(ref sym) = sym {
-                relocs.push((at as u32, sym.clone(), 0));
-                relocs.push(((at + idx_bytes) as u32, sym.clone(), 0));
-            } else {
-                put_uint(&mut bytes[at..at + idx_bytes], 8, little);
-                put_uint(&mut bytes[at + idx_bytes..at + 2 * idx_bytes], 8, little);
-            }
-            put_uint(&mut bytes[at + 2 * idx_bytes..at + 3 * idx_bytes], 0, little);
-            put_uint(&mut bytes[at + 3 * idx_bytes..at + 4 * idx_bytes], len as u128, little);
-            put_uint(&mut bytes[at + 4 * idx_bytes..at + 5 * idx_bytes], 1, little);
-            return Ok(());
-        }
-        let offsets = self.struct_field_offsets(slice_ir)?;
-        let slice_entity = self.s.well_known.slice.ok_or("no `Slice` binding")?;
-        let Some(Header::Record(h)) = self.s.entities.header(slice_entity) else {
-            return Err("`Slice` has no record header".into());
-        };
-        let c = &self.s.common;
-        for (f, &off) in h.fields.iter().filter(|f| !f.compile_time).zip(offsets.iter()) {
-            if f.name == c.ptr {
-                if let Some(ref sym) = sym {
-                    relocs.push(((at + off as usize) as u32, sym.clone(), 0));
-                }
-            } else if f.name == c.len_field {
-                put_uint(&mut bytes[at + off as usize..at + off as usize + idx_bytes], len as u128, little);
-            }
-        }
-        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -805,7 +767,7 @@ impl<'a> FnCx<'a> {
                     for step in &niche.path {
                         match step {
                             crate::types::layout::NicheStep::Field { index, .. } => {
-                                let offsets = self.struct_field_offsets(cur_ir)?;
+                                let offsets = struct_field_offsets(self.s, cur_ir)?;
                                 niche_off += offsets[*index] as usize;
                                 cur_ir = match ctx.get_type(cur_ir) {
                                     Some(Ir::Struct { fields, .. }) => fields[*index].ty,
@@ -845,7 +807,7 @@ impl<'a> FnCx<'a> {
             }
             EnumLayout::SingleDataTagged { ir, tag_ir, data_variant, payload_tys, .. } => {
                 let tag = self.tag_value(n, ty, index)?;
-                let offsets = self.struct_field_offsets(ir)?;
+                let offsets = struct_field_offsets(self.s, ir)?;
                 let tag_size = layout_for(self.s.rules, ctx, tag_ir)
                     .ok_or("enum tag has no layout")?
                     .size as usize;
@@ -859,7 +821,7 @@ impl<'a> FnCx<'a> {
             }
             EnumLayout::Tagged { ir, tag_ir, .. } => {
                 let tag = self.tag_value(n, ty, index)?;
-                let offsets = self.struct_field_offsets(ir)?;
+                let offsets = struct_field_offsets(self.s, ir)?;
                 let tag_size = layout_for(self.s.rules, ctx, tag_ir)
                     .ok_or("enum tag has no layout")?
                     .size as usize;
@@ -877,7 +839,7 @@ impl<'a> FnCx<'a> {
                     .size as usize;
                 put_uint(&mut bytes[at..at + tag_size], tag as u128, little);
                 if let Some(fv) = variants.get(index as usize).and_then(|v| v.as_ref()) {
-                    let v_offsets = self.struct_field_offsets(fv.struct_ir)?;
+                    let v_offsets = struct_field_offsets(self.s, fv.struct_ir)?;
                     for (pos, &fi) in fv.field_order.iter().enumerate() {
                         self.serialize_ct_into_bytes(
                             lw,
@@ -918,23 +880,6 @@ impl<'a> FnCx<'a> {
         }
     }
 
-    fn struct_field_offsets(&self, ir: IrType) -> Result<Vec<u64>, String> {
-        let ctx = self.s.vm.context();
-        let Some(Ir::Struct { fields, layout }) = ctx.get_type(ir) else {
-            return Err("expected struct IR type".into());
-        };
-        let tys: SmallVec<[IrType; 8]> = fields.iter().map(|f| f.ty).collect();
-        let mut offsets = vec![0u64; tys.len()];
-        let mut at = 0u64;
-        for i in physical_order_for(self.s.rules, ctx, &tys, *layout) {
-            let f = layout_for(self.s.rules, ctx, tys[i]).ok_or("field has no layout")?;
-            at = at.div_ceil(f.align) * f.align;
-            offsets[i] = at;
-            at += f.size;
-        }
-        Ok(offsets)
-    }
-
     /// Lowers a compile-time enum variant (with optional payload values) into its DIL representation.
     fn const_variant(
         &mut self,
@@ -963,4 +908,64 @@ impl<'a> FnCx<'a> {
             None => Ok(b.struct_make(self.empty(lw, n)?, &[])),
         }
     }
+}
+
+pub(super) fn slice_header(
+    s: &Session,
+    slice_ir: IrType,
+    bytes: &mut [u8],
+    relocs: &mut Vec<(u32, String, i64)>,
+    at: usize,
+    sym: Option<String>,
+    len: usize,
+) -> Result<(), String> {
+    let little = s.build.target.is_little_endian();
+    let idx_bytes = (s.rules.pointer_width / 8) as usize;
+    if matches!(s.vm.context().get_type(slice_ir), Some(Ir::Memref { .. })) {
+        // 1D memref descriptor layout: [alloc, aligned, offset(0), size0(len), stride0(1)]
+        if let Some(ref sym) = sym {
+            relocs.push((at as u32, sym.clone(), 0));
+            relocs.push(((at + idx_bytes) as u32, sym.clone(), 0));
+        } else {
+            put_uint(&mut bytes[at..at + idx_bytes], 8, little);
+            put_uint(&mut bytes[at + idx_bytes..at + 2 * idx_bytes], 8, little);
+        }
+        put_uint(&mut bytes[at + 2 * idx_bytes..at + 3 * idx_bytes], 0, little);
+        put_uint(&mut bytes[at + 3 * idx_bytes..at + 4 * idx_bytes], len as u128, little);
+        put_uint(&mut bytes[at + 4 * idx_bytes..at + 5 * idx_bytes], 1, little);
+        return Ok(());
+    }
+    let offsets = struct_field_offsets(s, slice_ir)?;
+    let slice_entity = s.well_known.slice.ok_or("no `Slice` binding")?;
+    let Some(Header::Record(h)) = s.entities.header(slice_entity) else {
+        return Err("`Slice` has no record header".into());
+    };
+    let c = &s.common;
+    for (f, &off) in h.fields.iter().filter(|f| !f.compile_time).zip(offsets.iter()) {
+        if f.name == c.ptr {
+            if let Some(ref sym) = sym {
+                relocs.push(((at + off as usize) as u32, sym.clone(), 0));
+            }
+        } else if f.name == c.len_field {
+            put_uint(&mut bytes[at + off as usize..at + off as usize + idx_bytes], len as u128, little);
+        }
+    }
+    Ok(())
+}
+
+fn struct_field_offsets(s: &Session, ir: IrType) -> Result<Vec<u64>, String> {
+    let ctx = s.vm.context();
+    let Some(Ir::Struct { fields, layout }) = ctx.get_type(ir) else {
+        return Err("expected struct IR type".into());
+    };
+    let tys: SmallVec<[IrType; 8]> = fields.iter().map(|f| f.ty).collect();
+    let mut offsets = vec![0u64; tys.len()];
+    let mut at = 0u64;
+    for i in physical_order_for(s.rules, ctx, &tys, *layout) {
+        let f = layout_for(s.rules, ctx, tys[i]).ok_or("field has no layout")?;
+        at = at.div_ceil(f.align) * f.align;
+        offsets[i] = at;
+        at += f.size;
+    }
+    Ok(offsets)
 }

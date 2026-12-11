@@ -2096,6 +2096,17 @@ impl<'a> FnCx<'a> {
         if crate::comptime::target::is_target_binding(self.s, f) {
             return Ok((self.lower_target_binding(lw, b, source, id, f, args)?, false));
         }
+        // (at run time a `Loc` is read from its table; at compile time the VM is asked)
+        if !lw.reuse
+            && self.is_loc_reader(f)
+            && let Some(Arg::Value(recv)) = args.first()
+        {
+            let result = self.concrete(self.core.node(id).ty);
+            let Some(loc) = self.lower(lw, b, source, *recv)? else {
+                return Err(self.not_yet(at, "a `Loc` of no value"));
+            };
+            return Ok((self.read_loc(lw, b, at, f, loc, result)?, false));
+        }
         let Some(Header::Function(h)) = self.s.entities.header(f) else {
             return Err(self.not_yet(at, "a call of something that is no function"));
         };
