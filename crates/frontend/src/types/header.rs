@@ -794,8 +794,15 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         EntityKind::Extension => {
             // (target, trait | None, where | None, members...): its binders are its parameters
             let target = tree.child(n, 0);
-            f.binders = Some((e, Vec::new()));
-            let folded = f.ty(&env, target);
+            // bound before the target is read, so a later part may name an earlier `$T` (`extend Pair($T, T)`)
+            let mut names = Vec::new();
+            collect_binders(f, env.file, target, &mut names);
+            let mut target_env = Env::new(env.file);
+            for (k, &b) in names.iter().enumerate() {
+                target_env.bind(b, CtValue::Type(f.s.types.intern(Type::Param { owner: e, index: k as u16 })));
+            }
+            f.binders = Some((e, names.clone()));
+            let folded = f.ty(if names.is_empty() { &env } else { &target_env }, target);
             let (_, binders) = f.binders.take().expect("binders");
             let target = match folded {
                 Ok(t) => t,
@@ -1071,6 +1078,12 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         && tree.kind(ty_node) != K::SomeType
                         && holds_binder(tree, ty_node)
                     {
+                        // bound before the type is read, so a later part may name an earlier `$T` (`Pair($T, T)`)
+                        collect_binders(f, env.file, ty_node, &mut nested);
+                        for (k, &b) in nested.iter().enumerate() {
+                            let index = NESTED_BINDERS + k as u16;
+                            env.bind(b, CtValue::Type(f.s.types.intern(Type::Param { owner: e, index })));
+                        }
                         f.binders = Some((e, std::mem::take(&mut nested)));
                         f.binder_base = NESTED_BINDERS;
                         f.generic = true;
@@ -1078,11 +1091,6 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         f.generic = false;
                         f.binder_base = 0;
                         nested = f.binders.take().map(|(_, names)| names).unwrap_or_default();
-                        collect_binders(f, env.file, ty_node, &mut nested);
-                        for (k, &b) in nested.iter().enumerate() {
-                            let index = NESTED_BINDERS + k as u16;
-                            env.bind(b, CtValue::Type(f.s.types.intern(Type::Param { owner: e, index })));
-                        }
                         match folded {
                             Ok(t) => (t, None, Box::<[CtValue]>::default(), None),
                             Err(Stop::Generic) => (f.s.types.intern(Type::Dependent { owner: e, node: ty_node }), None, Box::<[CtValue]>::default(), None),

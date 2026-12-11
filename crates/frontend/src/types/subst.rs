@@ -332,58 +332,67 @@ fn subst_slow(s: &Session, ty: TypeId, owner: EntityId, args: &[CtValue]) -> Typ
 /// Whether the type `pattern` (an extension's target, with its parameters in it) matches `ty`, binding the parameters
 /// of `owner` it holds to `ty`'s parts.
 pub fn unify(s: &Session, pattern: TypeId, ty: TypeId, owner: EntityId, binds: &mut [Option<CtValue>]) -> bool {
+    unify_over(s, pattern, ty, &mut |o, index, v| {
+        (o == owner).then(|| match binds.get_mut(index as usize) {
+            Some(Some(b)) => *b == v,
+            Some(slot) => {
+                *slot = Some(v);
+                true
+            }
+            None => false,
+        })
+    })
+}
+
+/// [`unify`] for any set of binders: `bind` takes one of the pattern's, and answers whether its value agrees, or `None`
+/// for a parameter that is not the pattern's to bind.
+pub fn unify_over(
+    s: &Session,
+    pattern: TypeId,
+    ty: TypeId,
+    bind: &mut dyn FnMut(EntityId, u16, CtValue) -> Option<bool>,
+) -> bool {
     if pattern == ty && !s.types.has_param(pattern) {
         return true;
     }
     let types = &s.types;
-    let bind = |index: u16, v: CtValue, binds: &mut [Option<CtValue>]| match binds.get_mut(index as usize) {
-        Some(Some(b)) => *b == v,
-        Some(slot) => {
-            *slot = Some(v);
-            true
-        }
-        None => false,
+    // a part of the pattern that is a parameter takes the part of `ty` in its place; anything else is the same
+    let value = |p: &CtValue, t: &CtValue, bind: &mut dyn FnMut(EntityId, u16, CtValue) -> Option<bool>| match p {
+        CtValue::Param { owner, index } => bind(*owner, *index, t.clone()).unwrap_or(p == t),
+        p => p == t,
     };
+    if let Type::Param { owner, index } = types.get(pattern)
+        && let Some(agrees) = bind(*owner, *index, CtValue::Type(ty))
+    {
+        return agrees;
+    }
     match (types.get(pattern), types.get(ty)) {
-        (Type::Param { owner: o, index }, _) if *o == owner => bind(*index, CtValue::Type(ty), binds),
+        (Type::Param { .. }, _) => pattern == ty,
         (Type::Nominal { entity: a, args: pa }, Type::Nominal { entity: b, args: ta })
             if a == b && pa.len() == ta.len() =>
         {
             pa.iter().zip(ta.iter()).all(|(p, t)| match (p, t) {
-                (CtValue::Type(p), CtValue::Type(t)) => unify(s, *p, *t, owner, binds),
+                (CtValue::Type(p), CtValue::Type(t)) => unify_over(s, *p, *t, bind),
                 // a value parameter (`FixedArray($T, $N)` and `FixedArray(u8, 3)`: `N = 3`)
                 (CtValue::Type(p), t) => match types.get(*p) {
-                    Type::Param { owner: o, index } if *o == owner => bind(*index, t.clone(), binds),
+                    Type::Param { owner, index } => bind(*owner, *index, t.clone()).unwrap_or(false),
                     _ => false,
                 },
-                (CtValue::Param { owner: o, index }, t) if *o == owner => bind(*index, t.clone(), binds),
-                (p, t) => p == t,
+                (p, t) => value(p, t, bind),
             })
         }
-        (Type::Ptr { pointee: p }, Type::Ptr { pointee: t }) => unify(s, *p, *t, owner, binds),
-        (Type::MemRef { elem: p }, Type::MemRef { elem: t }) => unify(s, *p, *t, owner, binds),
+        (Type::Ptr { pointee: p }, Type::Ptr { pointee: t }) => unify_over(s, *p, *t, bind),
+        (Type::MemRef { elem: p }, Type::MemRef { elem: t }) => unify_over(s, *p, *t, bind),
         (Type::Array { elem: p, len: a }, Type::Array { elem: t, len: b }) => {
-            let len = match a {
-                CtValue::Param { owner: o, index } if *o == owner => bind(*index, b.clone(), binds),
-                _ => a == b,
-            };
-            len && unify(s, *p, *t, owner, binds)
+            value(a, b, bind) && unify_over(s, *p, *t, bind)
         }
         (Type::Within { base: pb, lo: plo, hi: phi }, Type::Within { base: tb, lo: tlo, hi: thi }) => {
-            let ok_lo = match plo {
-                CtValue::Param { owner: o, index } if *o == owner => bind(*index, tlo.clone(), binds),
-                _ => plo == tlo,
-            };
-            let ok_hi = match phi {
-                CtValue::Param { owner: o, index } if *o == owner => bind(*index, thi.clone(), binds),
-                _ => phi == thi,
-            };
-            ok_lo && ok_hi && unify(s, *pb, *tb, owner, binds)
+            value(plo, tlo, bind) && value(phi, thi, bind) && unify_over(s, *pb, *tb, bind)
         }
         (Type::Tuple { elems: pe, names: pn }, Type::Tuple { elems: te, names: tn })
             if pn == tn && pe.len() == te.len() =>
         {
-            pe.iter().zip(te.iter()).all(|(&p, &t)| unify(s, p, t, owner, binds))
+            pe.iter().zip(te.iter()).all(|(&p, &t)| unify_over(s, p, t, bind))
         }
         _ => false,
     }

@@ -2799,8 +2799,8 @@ Line ends and jumps: a required `;`; semicolon insertion in the lexer (Go's: it 
     tensor view and its rank; `FixedArray(FixedArray(T, 4), 3)` against `Tensor(T, [3, 4])`.
 28. Variadics (section 34): the spread (`...xs`) written always, the shape of `Any`, the static pack (`...args: $Ts`) and its limits (one pack, parameters after it by name only),
     `for` over a pack unrolling, `Tuple(...Ts)`.
-29. Constraints (section 35): `require(cond, msg)` and what a message may be (an interpolated string folded at compile time), the tie-break between
-    specializations (structure first, then a holding `where` over none, two holding is an error), and the failure listing.
+29. Constraints (section 35): `require(cond, msg)` and what a message may be (an interpolated string folded at compile time), and the failure listing (the tie-break between
+    specializations is decided: C++'s ordering, section 35).
 30. Vectors (section 36): whether `Lanes` is a named type or a plain `UInt`; the tile type for two-dimensional scalable vectors (SME);
     the strict sizeless rule for scalable vectors; whether the compiler infers streaming mode or an attribute sets it.
 31. `match` (section 37): the type pattern is `T as name` (decided); open are `using #match` for declarations, a `#match` with a run-time guard, the deferred items of section 37 (refutable declarations, bit patterns, enum remainder types) and which of its decisions the first build keeps.
@@ -3128,8 +3128,11 @@ Tensor :: struct($T: type, $Dims: Slice(isize)) where { ... } { ... }           
   body: as for an `if` condition, a clause does not take a trailing closure (while `T.{ ... }` struct literals are unambiguous).
 - Specialization is an overload set whose candidates differ in `where`: filter by the signature, then by `where`, and take the one left.
   If none is left the error lists every candidate with the condition that failed and its value ("needs `S.len() == 2`, it is 3").
-  The tie-break is open (section 30 item 29): the proposal is a more specific signature first, then a holding `where` over none, and two
-  holding `where`s are an error at the call.
+- **Which of two that fit is called** follows C++'s ordering. *Patterns first:* a candidate whose parameter types cover another's loses
+  (`$T` covers `Wrap($U)`, which covers `Wrap(i64)`; `($A, $B)` covers `($T, T)`). *Then conditions:* with equal patterns, one whose
+  `where` and bounds are all of the other's and more wins; a named predicate is opened to its body, so `Unsigned(T)` includes
+  `Integer(T)`. Candidates neither rule orders are an ambiguity at the call. One exception: a blanket over a trait's types
+  (`extend $A where Allocator(A)`) adds overloads, so one that gives another type is left to the type expected.
 - `require(cond, msg)` inside a `where` block rejects the candidate with `msg` (a soft failure, not a compile error). Its details are
   open (section 30 item 29).
 

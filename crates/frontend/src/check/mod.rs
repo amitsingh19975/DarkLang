@@ -20,6 +20,7 @@ mod keypath;
 pub(crate) mod modes;
 pub(crate) mod place;
 mod returns;
+mod ordering;
 mod overload;
 mod pattern;
 mod record;

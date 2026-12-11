@@ -590,6 +590,27 @@ impl<'a> Checker<'a> {
                 fits.retain(|(f, _, _)| !default_for(*f) || !own.contains(&rest(*f)));
             }
         }
+        // C++'s ordering (`ordering`): a signature another's pattern covers, then conditions that include another's.
+        // Only where every fit is certain: what a generic body leaves open is its instance's to order.
+        if fits.len() > 1 && fits.iter().all(|(_, fit, _)| fit.sure) {
+            let candidates: SmallVec<[EntityId; 4]> = fits.iter().map(|(f, _, _)| *f).collect();
+            // a blanket over a trait's types adds overloads to each of them: one that gives something else is picked by
+            // the type expected, so neither is more precise than the other
+            let adds: SmallVec<[bool; 4]> = candidates
+                .iter()
+                .map(|&f| {
+                    self.s.entities.get(f).owner.is_some_and(|x| match self.s.entities.header(x) {
+                        Some(Header::Extension { target, where_, .. }) if matches!(self.s.types.get(*target), Type::Param { .. }) => {
+                            where_.is_some_and(|w| self.names_a_trait(self.s.entities.get(x).file, w))
+                        }
+                        _ => false,
+                    })
+                })
+                .collect();
+            let apart = |i: usize, j: usize| (adds[i] || adds[j]) && fits[i].1.result != fits[j].1.result;
+            let mut kept = self.keep_most_precise(&candidates, vals.len(), &apart).into_iter();
+            fits.retain(|_| kept.next().unwrap_or(true));
+        }
         // Prefer the more specific signature (section 20): a member of an `extend` of some type beats one of a blanket
         // `extend $T`, and then a candidate whose parameters name fewer open type parameters beats one that is generic
         // over them, so a type's own `eq` (a generic type's too) beats the structural one. Candidates that give different
