@@ -63,6 +63,9 @@ impl<'a> Desugarer<'a> {
         let built_res: Result<CoreId, String> = (|| {
             let wrap_arm = |this: &mut Self, body_node: NodeId, at: NodeId| -> Result<CoreId, String> {
                 let v = this.expr(body_node)?;
+                if ty == unit {
+                    return Ok(this.discard(v, at));
+                }
                 if is_opt_if && this.ty_of(v) != never {
                     let some_idx = this.variant_index(ty, this.s.common.some).unwrap_or(1);
                     let payload = this.push_items(&[v]);
@@ -86,7 +89,8 @@ impl<'a> Desugarer<'a> {
                 }
             }
             if !decided && has_else {
-                otherwise = Some(self.expr(captures[3])?);
+                let v = self.expr(captures[3])?;
+                otherwise = Some(if ty == unit { self.discard(v, n) } else { v });
             } else if !decided && is_opt_if {
                 otherwise = Some(self.node(Kind::Variant { index: 0, payload: CoreRange::EMPTY }, ty, n));
             }
@@ -223,7 +227,7 @@ impl<'a> Desugarer<'a> {
             Some(c) => Some(self.expr(c)?),
             None => None,
         };
-        let body = self.block(body);
+        let body = self.block(body).map(|b| self.discard(b, n));
         let exits = self.leave();
         let body = body?;
         // a loop with a value (`break v`) is left by its `break`s
@@ -259,7 +263,8 @@ impl<'a> Desugarer<'a> {
     fn clauses(&mut self, n: NodeId, clauses: &[NodeId], body: NodeId, head: bool) -> Result<CoreId, String> {
         let t = self.tree;
         let Some((&clause, rest)) = clauses.split_first() else {
-            return self.block(body);
+            let body = self.block(body)?;
+            return Ok(self.discard(body, n));
         };
         let parts: SmallVec<[NodeId; 2]> = t.nodes(clause).collect();
         let (pattern, iterable) = (parts[0], parts[1]);
@@ -870,7 +875,8 @@ impl<'a> Desugarer<'a> {
                     }
                 }
             }
-            inner.push(self.block(body)?);
+            let body = self.block(body)?;
+            inner.push(self.discard(body, n));
             let stmts = self.push_items(&inner);
             Ok(self.node(Kind::Block { stmts, value: None }, unit, n))
         })();

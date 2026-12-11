@@ -14,8 +14,9 @@
 //! - **Branch-precise drops**: on `Kind::If`, if a value is live on one arm and not the other, it is
 //!   dropped at the entry of the arm that does not use it (synthesizing an `else` block when needed).
 //! - **Loop safety**: outer values used inside a loop stay live across every iteration and drop right
-//!   after the loop finishes; values declared inside a loop body drop at their last use per iteration
-//!   (and before `break`/`continue` when still live).
+//!   after the loop finishes; values declared inside a loop body, at any depth (a `match`'s subject, an
+//!   arm's binding), drop at their last use per iteration (and before `break`/`continue` when still live).
+//! - **Moves are not borrows**: a local that took a target's value does not keep that target live.
 //! - **Tie-breaking**: multiple values dying at the same point drop in reverse creation order (LIFO).
 
 use dark_lang_adt::map::FastMap;
@@ -127,11 +128,21 @@ impl TargetSet {
     }
 }
 
+/// What desugaring knows about ownership that the IR does not say.
+#[derive(Default)]
+pub(crate) struct DropFacts {
+    /// `(local, from)`: `local` took the value of `from` (or a part of it), which is marked moved with it.
+    pub(crate) moved: SmallVec<[(LocalId, DropTarget); 4]>,
+    /// Per loop, the range of the owned targets declared inside it.
+    pub(crate) in_loop: SmallVec<[(LoopId, u32, u32); 4]>,
+}
+
 /// Inserts all `Kind::Drop` nodes into `body` in one unified last-use pass.
 pub(super) fn insert_last_use_drops(
     s: &Session,
     body: &mut Body,
     owned_targets: &[(DropTarget, TypeId)],
+    facts: &DropFacts,
 ) {
     if owned_targets.is_empty() {
         return;
@@ -169,8 +180,19 @@ pub(super) fn insert_last_use_drops(
         _ => None,
     });
 
+    let breaks = body
+        .nodes
+        .iter()
+        .filter_map(|node| match node.kind {
+            Kind::Break { to, value: Some(v) } => Some((to, v)),
+            _ => None,
+        })
+        .collect();
+
     let mut pass = DropPass {
         s,
+        facts,
+        breaks,
         body,
         targets: owned_targets,
         n,
@@ -208,6 +230,9 @@ pub(super) fn insert_last_use_drops(
 
 struct DropPass<'a> {
     s: &'a Session,
+    facts: &'a DropFacts,
+    /// Every `break` with a value: what flows out of the scope it leaves.
+    breaks: SmallVec<[(LoopId, CoreId); 8]>,
     body: &'a mut Body,
     targets: &'a [(DropTarget, TypeId)],
     n: usize,
@@ -424,9 +449,12 @@ impl<'a> DropPass<'a> {
                     }
                 }
             }
-            Kind::Scope { body, .. } => {
+            Kind::Scope { id, body } => {
                 if self.is_borrow_carrying_ty(ty) {
-                    self.collect_any_target_refs(*body, out);
+                    self.expr_borrow_sources(*body, out);
+                    for &(_, v) in self.breaks.iter().filter(|(to, _)| to == id) {
+                        self.expr_borrow_sources(v, out);
+                    }
                 }
             }
             _ => {}
@@ -481,6 +509,11 @@ impl<'a> DropPass<'a> {
                         self.expr_borrow_sources(value, &mut srcs);
                         if let Some(self_idx) = self.local_idx(local) {
                             srcs.remove(self_idx);
+                        }
+                        for &(_, from) in self.facts.moved.iter().filter(|(l, _)| *l == local) {
+                            if let Some(from_idx) = self.target_idx(from) {
+                                srcs.remove(from_idx);
+                            }
                         }
                         if self.local_deps[local.0 as usize].union_with(&srcs) {
                             changed = true;
@@ -832,6 +865,15 @@ impl<'a> DropPass<'a> {
             Root::Local(l) => self.add_local_uses(l, uses),
             Root::Param(idx) => self.add_param_uses(idx, uses),
             Root::Expr(e) => self.collect_uses_and_moves(e, uses, moves, has_cf),
+        }
+    }
+
+    /// Removes from a loop's uses the targets declared inside it: each iteration has its own.
+    fn remove_declared_in(&self, loop_id: LoopId, uses: &mut TargetSet) {
+        for &(_, start, end) in self.facts.in_loop.iter().filter(|(id, ..)| *id == loop_id) {
+            for idx in start..end {
+                uses.remove(idx as usize);
+            }
         }
     }
 
@@ -1406,6 +1448,7 @@ impl<'a> DropPass<'a> {
                 }
                 let mut body_cf = false;
                 self.collect_uses_and_moves(body, &mut loop_uses, &mut dummy_moves, &mut body_cf);
+                self.remove_declared_in(loop_id, &mut loop_uses);
 
                 let dying_after_loop = loop_uses.diff(live_after);
                 let header_live = live_after.union(&loop_uses);
@@ -1448,6 +1491,7 @@ impl<'a> DropPass<'a> {
                 if let Some(idx) = self.local_idx(var) {
                     loop_uses.remove(idx);
                 }
+                self.remove_declared_in(loop_id, &mut loop_uses);
 
                 let mut bound_uses = TargetSet::empty(self.n);
                 let mut bound_moves = TargetSet::empty(self.n);

@@ -3637,6 +3637,7 @@ impl<'a> Desugarer<'a> {
             block_depth: 0,
             defers: SmallVec::new(),
             owned_targets: SmallVec::new(),
+            drop_facts: Default::default(),
             bool_ty: self.bool_ty,
             slice_u8_ty: self.slice_u8_ty,
             expanding_curried: None,
@@ -3884,7 +3885,7 @@ impl<'a> Desugarer<'a> {
             parent_args.push(self.materialize_capture(n, key, cap.ty, cap.by_ref)?);
         }
         let closure_captures: Box<[super::core::ClosureCapture]> = closure_captures_vec.into_boxed_slice();
-        let child_owned = child.owned_targets;
+        let (child_owned, child_facts) = (child.owned_targets, child.drop_facts);
         let mut child_body = super::core::Body {
             file: child.file,
             nodes: child.nodes,
@@ -3901,7 +3902,7 @@ impl<'a> Desugarer<'a> {
             loop_hints: child.loop_hints.into_boxed_slice(),
             root,
         };
-        super::drops::insert_last_use_drops(self.s, &mut child_body, &child_owned);
+        super::drops::insert_last_use_drops(self.s, &mut child_body, &child_owned, &child_facts);
         let closure_idx = self.closures.len() as u32;
         self.closures.push(super::core::ClosureBody {
             at: n,
@@ -4016,6 +4017,7 @@ impl<'a> Desugarer<'a> {
             block_depth: 0,
             defers: SmallVec::new(),
             owned_targets: SmallVec::new(),
+            drop_facts: Default::default(),
             bool_ty: self.bool_ty,
             slice_u8_ty: Some(slice_u8_ty),
             expanding_curried: None,
@@ -4272,7 +4274,7 @@ impl<'a> Desugarer<'a> {
         body_stmts.push(ret_node);
         let stmts_range = child.push_items(&body_stmts);
         let root = child.node(Kind::Block { stmts: stmts_range, value: None }, unit, n);
-        let child_owned = child.owned_targets;
+        let (child_owned, child_facts) = (child.owned_targets, child.drop_facts);
         let mut child_body = super::core::Body {
             file: child.file,
             nodes: child.nodes,
@@ -4289,7 +4291,7 @@ impl<'a> Desugarer<'a> {
             loop_hints: child.loop_hints.into_boxed_slice(),
             root,
         };
-        super::drops::insert_last_use_drops(self.s, &mut child_body, &child_owned);
+        super::drops::insert_last_use_drops(self.s, &mut child_body, &child_owned, &child_facts);
 
         let closure_idx = self.closures.len() as u32;
         self.closures.push(super::core::ClosureBody {

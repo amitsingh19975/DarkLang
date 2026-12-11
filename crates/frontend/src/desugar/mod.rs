@@ -107,6 +107,7 @@ fn run(
         block_depth: 0,
         defers: SmallVec::new(),
         owned_targets: SmallVec::new(),
+        drop_facts: Default::default(),
         bool_ty: None,
         slice_u8_ty: None,
         expanding_curried: None,
@@ -152,7 +153,13 @@ fn run(
             _ => return Err(d.not_yet(body_node, "a function with no body")),
         }
     };
-    let owned_targets = d.owned_targets;
+    // a unit function's last expression may have a value, which nothing takes
+    let root = if !comptime && h.result.is_none_or(|r| r == s.types.unit()) && tree.kind(body_node) == K::Block {
+        d.discard(root, body_node)
+    } else {
+        root
+    };
+    let (owned_targets, drop_facts) = (d.owned_targets, d.drop_facts);
     let mut body = Body {
         file,
         nodes: d.nodes,
@@ -169,7 +176,7 @@ fn run(
         loop_hints: d.loop_hints.into_boxed_slice(),
         root,
     };
-    drops::insert_last_use_drops(s, &mut body, &owned_targets);
+    drops::insert_last_use_drops(s, &mut body, &owned_targets, &drop_facts);
     Ok(body)
 }
 
@@ -191,6 +198,8 @@ pub(super) struct Frame {
     pub(super) looping: bool,
     /// Block nesting depth when this frame began (a `break` runs `defer`s with depth > this).
     pub(super) defers: usize,
+    /// How many owned targets there were when this frame began.
+    pub(super) owned: u32,
 }
 
 /// Active quote expansion metadata for mapping each synthesized `core::Node` to its exact
@@ -351,6 +360,7 @@ pub(super) struct Desugarer<'a> {
     defers: SmallVec<[(usize, NodeId, usize); 4]>,
     /// Owned droppable targets (`move` params and owned locals) in creation order; consumed by `drops::insert_last_use_drops`.
     pub(super) owned_targets: SmallVec<[(DropTarget, TypeId); 8]>,
+    pub(super) drop_facts: drops::DropFacts,
     /// Cached `bool` `TypeId` for this function.
     bool_ty: Option<TypeId>,
     /// Cached `Slice(u8)` `TypeId` for string literals in this function.
@@ -894,12 +904,18 @@ impl<'a> Desugarer<'a> {
         self.next_loop += 1;
         let label = self.label.take();
         let defers = self.block_depth;
-        self.loops.push(Frame { id, label, keyword, option_ty, value_target, exits: false, head, looping, defers });
+        let owned = self.owned_targets.len() as u32;
+        self.loops.push(Frame { id, label, keyword, option_ty, value_target, exits: false, head, looping, defers, owned });
         id
     }
 
     pub(super) fn leave(&mut self) -> bool {
-        self.loops.pop().is_some_and(|f| f.exits)
+        let Some(frame) = self.loops.pop() else { return false };
+        let owned = self.owned_targets.len() as u32;
+        if owned > frame.owned {
+            self.drop_facts.in_loop.push((frame.id, frame.owned, owned));
+        }
+        frame.exits
     }
 
     // MARK: Automatic Drop Helpers
@@ -976,6 +992,7 @@ impl<'a> Desugarer<'a> {
         let tmp = self.hidden(at, ty, false);
         let s1 = self.node(Kind::Let { local: tmp, value: val }, unit, at);
         let s2 = self.node(Kind::MarkMoved(target), unit, at);
+        self.drop_facts.moved.push((tmp, target));
         let stmts = self.push_items(&[s1, s2]);
         let out = self.node(Kind::Local(tmp), ty, at);
         self.node(Kind::Block { stmts, value: Some(out) }, ty, at)
@@ -993,6 +1010,16 @@ impl<'a> Desugarer<'a> {
         let tmp = self.hidden(at, ty, false);
         self.register_owned(DropTarget::Local(tmp), ty);
         self.node(Kind::Let { local: tmp, value: val }, unit, at)
+    }
+
+    /// `val` as a statement: a value it has is dropped right after.
+    pub(super) fn discard(&mut self, val: CoreId, at: NodeId) -> CoreId {
+        if self.is_primitive_no_drop(self.ty_of(val)) {
+            return val;
+        }
+        let stmt = self.bind_discarded_temp(val, at);
+        let stmts = self.push_items(&[stmt]);
+        self.node(Kind::Block { stmts, value: None }, self.unit(), at)
     }
 
     // MARK: Statements

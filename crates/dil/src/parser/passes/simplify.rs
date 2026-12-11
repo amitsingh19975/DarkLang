@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use crate::parser::{
-    ir::ids::OpId,
+    ir::ids::{BlockId, OpId},
     pass::{Effect, Pass, PassCx, PassResult, ShardFactory},
 };
 
@@ -775,6 +775,10 @@ fn op_dominates_op(module: &crate::parser::ir::module::Module, def_op: OpId, use
     let mut cur = use_op;
     loop {
         let cur_block = module.op(cur).parent;
+        // past the outermost op: `def_op` sits in a region `use_op` is not inside of
+        if cur_block == BlockId::INVALID {
+            return false;
+        }
         if cur_block == def_block {
             for o in module.block_ops(def_block) {
                 if o == def_op {
@@ -820,6 +824,9 @@ fn value_dominates_op(
                 let cur_block = module.op(cur).parent;
                 if cur_block == def_block {
                     return true;
+                }
+                if cur_block == BlockId::INVALID {
+                    return false;
                 }
                 let cur_region = module.block(cur_block).parent;
                 if cur_region == def_region {
@@ -912,5 +919,22 @@ mod tests {
             !out.contains("memref.from_ptr") && !out.contains("memref.as_ptr"),
             "all from_ptr/as_ptr round-trips should fold away:\n{out}"
         );
+    }
+
+    #[test]
+    fn a_store_in_a_nested_region_is_not_forwarded_to_a_load_outside_it() {
+        let src = "\
+            func.func @nested_store() -> i64 {
+              %one = arith.constant 1 : i64
+              %slot = llvm.alloca %one x i64 : (i64) -> !llvm.ptr
+              scf.execute_region {
+                llvm.store %one, %slot : i64, !llvm.ptr
+                scf.yield
+              }
+              %v = llvm.load %slot : !llvm.ptr -> i64
+              func.return %v : i64
+            }";
+        let out = after_simplify(src);
+        assert!(out.contains("llvm.load"), "the load is not forwarded:\n{out}");
     }
 }
