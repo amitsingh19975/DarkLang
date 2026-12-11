@@ -98,3 +98,47 @@ fn another_entry_and_a_wrong_signature() {
     let said = b.build("bad", "main :: fn(a: i64, b: i64) -> i32 = 1\n", None).unwrap_err();
     assert!(said.contains("startProgram"), "{said}");
 }
+
+/// `--run main` on the VM goes through `std.start` for a `main` written in one of the new forms.
+fn run_on_vm(b: &Built, name: &str, source: &str, args: &[&str], mode: &str) -> String {
+    let file = b.dir.join(format!("{name}.dk"));
+    std::fs::write(&file, source).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dark"));
+    command.arg(&file).args(["--lib-dir", lib, "--run", "main", mode]);
+    for a in args {
+        command.args(["--arg", a]);
+    }
+    let out = command.current_dir(&b.dir).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+}
+
+#[test]
+fn run_gives_a_main_in_a_new_form_its_arguments() {
+    let b = Built::new("run");
+    let init = "use std.start.{ Init }\nuse std.io.{ println }\nmain :: fn(init: Init) -> i32 {\n    first := init.args.get(1) ?? \"-\"\n    println(f\"{init.args.len()} {first}\")\n    return 3\n}\n";
+    for mode in ["--no-jit", "--jit-eager"] {
+        let said = run_on_vm(&b, "init", init, &["x", "y"], mode);
+        assert!(said.contains("3 x"), "{mode}: {said}");
+        // an argument is text, not a number
+        let said = run_on_vm(&b, "init", init, &["a \"q\""], mode);
+        assert!(said.contains("2 a \"q\""), "{mode}: {said}");
+    }
+    let fails = "Oops :: struct { code: i64 }\nmain :: fn() -> () ! Oops = .err(Oops.{ code = 4 })\n";
+    let said = run_on_vm(&b, "fails", fails, &[], "--no-jit");
+    assert!(said.contains("error: Oops { code: 4 }"), "{said}");
+    // a `main` that takes numbers is run as it was: its arguments are numbers
+    let legacy = "main :: fn(n: i64) -> i64 = n * 2\n";
+    let said = run_on_vm(&b, "legacy", legacy, &["21"], "--no-jit");
+    assert!(said.trim() == "42", "{said}");
+}
+
+#[test]
+fn the_start_example_adds_two_numbers_or_says_what_is_wrong() {
+    let b = Built::new("example");
+    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/start/args_and_errors.dk")).unwrap();
+    let binary = b.build("sum", &source, None).unwrap();
+    assert_eq!(b.run(&binary, &["12", "30"]), (0, "sum: 42\n".into(), String::new()));
+    assert_eq!(b.run(&binary, &["12"]).2, "error: give two whole numbers to add\n");
+    assert_eq!(b.run(&binary, &["12", "x"]).2, "error: an argument is not a whole number\n");
+}

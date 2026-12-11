@@ -728,9 +728,42 @@ fn main() {
     std::process::exit(has_error as i32);
 }
 
-/// A `.dk` program through the front end: the libraries the workspace asks for (loaded from `--lib-dir` or
-/// `DARK_LIB_DIR`; nothing is built in), then the program, parsed, declared, and its functions' bodies checked (the libraries' too with `--check-lib`). `--dump-cst`
-/// prints its tree.
+/// Whether the function `name` of `text` is written in a form that only `std.start` can run: it takes an `Init` or
+/// `[]str`, or returns an error (`T ! E`, `Result(T, E)`). Read from its signature line: a program's own `main` that takes
+/// numbers, and what it returns, are run as they are.
+fn takes_start_form(text: &str, name: &str) -> bool {
+    let Some(line) = text.lines().find(|line| {
+        line.strip_prefix(name)
+            .map(str::trim_start)
+            .and_then(|rest| rest.strip_prefix("::"))
+            .is_some_and(|rest| rest.trim_start().starts_with("fn"))
+    }) else {
+        return false;
+    };
+    let (params, result) = line.split_once("->").map_or((line, ""), |(p, r)| (p, r));
+    // the result ends where the body begins
+    let result = result.split(['{']).next().unwrap_or("");
+    let result = result.split(" =").next().unwrap_or("");
+    params.contains(": Init") || params.contains(": []str") || params.contains(": Slice(str)") || result.contains(" ! ") || result.contains("Result(")
+}
+
+/// `s` as the text of a Dark string literal.
+fn dark_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Whether `text` declares the function `name` at the top level (`name :: fn`).
 fn declares_entry(text: &str, name: &str) -> bool {
     text.lines().any(|line| {
@@ -741,6 +774,9 @@ fn declares_entry(text: &str, name: &str) -> bool {
     })
 }
 
+/// A `.dk` program through the front end: the libraries the workspace asks for (loaded from `--lib-dir` or
+/// `DARK_LIB_DIR`; nothing is built in), then the program, parsed, declared, and its functions' bodies checked (the libraries' too with `--check-lib`). `--dump-cst`
+/// prints its tree.
 fn run_frontend(args: &Args) {
     use dark_lang_diagnostics::consumer::ErrorTrackingConsumer;
     use dark_lang_frontend::sched::Outcome;
@@ -840,6 +876,21 @@ fn run_frontend(args: &Args) {
         let entry = args.entry.as_deref().unwrap_or("main");
         text.push_str(&format!(
             "\nuse std.start.{{ startProgram }}\n__start :: fn(argc: i32, argv: u64) -> i32 = startProgram({entry}, argc, argv)\n"
+        ));
+    }
+    // the same for `--run` of a `main` in a form that needs it: the VM has no C `main`, so the arguments are the program's
+    // name and the `--arg`s, as strings
+    let run_starts = !starts
+        && args.output.is_none()
+        && matches!(args.lib, LibArg::Std)
+        && args.run.as_deref().is_some_and(|f| takes_start_form(&text, f));
+    if run_starts {
+        let entry = args.run.as_deref().unwrap_or("main");
+        let mut words = vec![dark_string(&args.input)];
+        words.extend(args.run_args.iter().map(|a| dark_string(a)));
+        text.push_str(&format!(
+            "\nuse std.start.{{ startWith }}\n__start :: fn() -> i32 = startWith({entry}, [{}])\n",
+            words.join(", ")
         ));
     }
     let app = fe.add_package("app");
@@ -1111,6 +1162,7 @@ fn run_frontend(args: &Args) {
 
     // `--run f`: the program lowered to DIL (as IR, through the builder) and `f` run on the VM
     if let Some(function) = &args.run {
+        let function = &if run_starts { "__start".to_owned() } else { function.clone() };
         let Some(main) = (0..fe.session.entities.len()).map(|i| EntityId::new(i as i32)).find(|&e| {
             let entity = fe.session.entities.get(e);
             entity.file == program
@@ -1176,9 +1228,11 @@ fn run_frontend(args: &Args) {
                 } else {
                     Mode::Run
                 };
+                // (a `main` run through `std.start` was given them as its arguments)
                 let values = match args
                     .run_args
                     .iter()
+                    .filter(|_| !run_starts)
                     .map(|a| parse_value(a))
                     .collect::<Result<Vec<_>, _>>()
                 {
@@ -1237,6 +1291,7 @@ fn run_frontend(args: &Args) {
         let values: Vec<dark_lang_dil::vm::Value> = args
             .run_args
             .iter()
+            .filter(|_| !run_starts)
             .map(|a| match a.parse::<i64>() {
                 Ok(i) => dark_lang_dil::vm::Value::Int(i),
                 Err(_) => match a.parse::<f64>() {
