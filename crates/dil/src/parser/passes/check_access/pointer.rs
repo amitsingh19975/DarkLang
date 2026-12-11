@@ -128,3 +128,29 @@ pub(super) fn check_pointer(rw: &mut Rw<'_, '_>, op: OpId, write: bool, hoist: b
     mark(rw, op);
     Some(())
 }
+
+/// `llvm.intr.memset`, `memcpy` and `memmove` write as many bytes as they are told at their first operand: asked about as a
+/// store is, which also marks the bytes written. What a copy reads is not asked about, as for the `memcpy` function:
+/// copying bytes nothing wrote (padding) is no error.
+pub(super) fn check_bulk(rw: &mut Rw<'_, '_>, op: OpId) -> Option<()> {
+    if rw.m().attr(op, DONE).is_some() {
+        return None;
+    }
+    let [dst, _, len] = rw.operands::<3>(op)?;
+    let i64t = rw.ctx().intern_type(Type::Integer(64));
+    let ty = rw.module().value(len).ty;
+    let len = if ty == i64t {
+        len
+    } else {
+        let wide = rw.create_before(op, OpSpec::new("arith.extui").operand(len).result(i64t));
+        rw.editor.copy_name_span(wide, op);
+        rw.results(wide)[0]
+    };
+    let flag = constant_before(rw, op, 1, i64t);
+    let sym = symbol(rw, CHECK);
+    let site = site_before(rw, op);
+    let call = rw.create_before(op, OpSpec::new("func.call").operands(&[dst, len, flag, site]).attr("callee", sym));
+    rw.editor.copy_name_span(call, op);
+    mark(rw, op);
+    Some(())
+}

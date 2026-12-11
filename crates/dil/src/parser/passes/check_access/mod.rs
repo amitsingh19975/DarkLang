@@ -14,6 +14,8 @@
 //!                                   func.call @__internal_dark_check(%a, bytes, 0)    the block is live, the bytes are written
 //!                                   %v = memref.load %m[%i, %j]
 //!
+//! llvm.intr.memset(%p, %v, %n)      func.call @__internal_dark_check(%p, %n, 1)       a `memset`, `memcpy` or `memmove` writes `%n` bytes
+//!
 //! func.call @strdup(%p)             func.call @__internal_dark_escape(%p)             a C function may write the block: its bytes count as written
 //! ```
 //!
@@ -193,6 +195,15 @@ fn accesses(name: &'static str, hoist: bool) -> PatternPass {
     set.on("memref.store")
         .named("check-buffer-store")
         .run(|rw, op| check_buffer(rw, op, true, false));
+    for bulk in [
+        "llvm.intr.memset",
+        "llvm.intr.memset.inline",
+        "llvm.intr.memcpy",
+        "llvm.intr.memcpy.inline",
+        "llvm.intr.memmove",
+    ] {
+        set.on(bulk).named("check-bulk-write").run(check_bulk);
+    }
     set.on("func.call").named("check-escape").run(escape_blocks);
     PatternPass::new(name, set).with_config(GreedyConfig {
         reseed: false,

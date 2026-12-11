@@ -256,3 +256,35 @@ fn a_value_read_where_it_is_made_is_freed() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// what `memset` writes in native code counts as written, and what it writes past the end is refused, as in the VM
+#[test]
+fn checked_native_code_sees_what_memset_writes() {
+    let dir = std::env::temp_dir().join(format!("dark-check-memset-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    let run = |written: usize, mode: &str| {
+        let file = dir.join("memset.dk");
+        let source = format!(
+            "use std.core.mem.{{ writeBytes }}\nmain :: fn() -> i64 {{\n    v := Vec(u8).withCapacity(16)\n    n: usize = {written}\n    unsafe {{ writeBytes(v.asPtr(), 7u8, n) }}\n    s := unsafe {{ Slice(u8).fromRaw(v.asPtr(), 16) }}\n    t: i64 = 0\n    for i in 0usize..16usize {{ t += unsafe {{ s.getUnchecked(i) }}.to(i64) }}\n    d := Dict(u64, u64).new()\n    _ = d.insert(1, 2)\n    return t\n}}\n"
+        );
+        std::fs::write(&file, source).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_dark"))
+            .arg(&file)
+            .args(["--lib-dir", lib, "--run", "main", "--check-memory", mode])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    for mode in ["--no-jit", "--jit-eager"] {
+        let said = run(16, mode);
+        assert!(said.contains("112") && !said.contains("uninitialized"), "{mode}: {said}");
+        let said = run(8, mode);
+        assert!(said.contains("read of uninitialized memory: byte 8"), "{mode}: {said}");
+        let said = run(40, mode);
+        // (the VM stops at the first byte past it, native code is asked about all of them at once; a long line is cut)
+        assert!(said.contains("write of") && said.contains("the end of the 16-byte"), "{mode}: {said}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
