@@ -273,6 +273,13 @@ pub(super) fn take_pending(message: &str) -> Option<PanicReport> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_runtime_of_a_native_program_is_plain_c() {
+        // a Linux `cc` is gcc, which has no `__builtin_bit_cast`
+        let runtime = aot_runtime("exit(101)");
+        assert!(!runtime.contains("__builtin_bit_cast"), "{runtime}");
+    }
+
     fn at(col: usize, len: usize) -> SourcePosition {
         SourcePosition {
             file: "game.dk".into(),
@@ -701,6 +708,10 @@ static void dark_float(double v, int single) {
     if (!__builtin_strpbrk(text, ".eni")) fputs(".0", stderr);
 }
 
+/* the bits of a number, read as one (clang's bit cast is not in the gcc a Linux `cc` is) */
+static double dark_double_of(uint64_t w) { double d; __builtin_memcpy(&d, &w, sizeof d); return d; }
+static float dark_float_of(uint32_t w) { float f; __builtin_memcpy(&f, &w, sizeof f); return f; }
+
 static void dark_value(const struct dark_part* p, const uint64_t* words, uint64_t count) {
     uint64_t w = p->word < count ? words[p->word] : 0;
     uint64_t w1 = p->word + 1 < count ? words[p->word + 1] : 0;
@@ -716,13 +727,13 @@ static void dark_value(const struct dark_part* p, const uint64_t* words, uint64_
             break;
         }
         case 1: fputs((w & 1) ? "true" : "false", stderr); break;
-        case 2: dark_float(__builtin_bit_cast(double, w), 1); break;
-        case 3: dark_float(__builtin_bit_cast(double, w), 0); break;
+        case 2: dark_float(dark_double_of(w), 1); break;
+        case 3: dark_float(dark_double_of(w), 0); break;
         case 4: fprintf(stderr, "0x%llx", (unsigned long long)w); break;
         case 5: if (w) fwrite((const void*)(uintptr_t)w, 1, (size_t)w1, stderr); break;
         case 6: fprintf(stderr, "0x%llx%016llx", (unsigned long long)w1, (unsigned long long)w); break;
         case 7: dark_float(dark_half((uint16_t)w), 1); break;
-        case 8: dark_float(__builtin_bit_cast(float, (uint32_t)w << 16), 1); break;
+        case 8: dark_float(dark_float_of((uint32_t)w << 16), 1); break;
     }
 }
 

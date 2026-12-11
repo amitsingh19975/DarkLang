@@ -527,12 +527,32 @@ unsafe fn materialize_static_data(
 }
 
 /// Links an emitted object file with a minimal C runtime shim into a standalone native executable.
+/// Whether the program is for an Apple system, whose C symbols start with an underscore: the target of a `--target` build,
+/// else the machine the compiler runs on.
+fn targets_apple(opts: &AotOptions) -> bool {
+    match &opts.target {
+        Some(target) => target.triple.llvm_string().contains("-apple-"),
+        None => cfg!(target_os = "macos"),
+    }
+}
+
+/// The C compiler that links the program: `$DARK_CC` (a cross compiler, or a script that runs one in a container), else
+/// the system's `cc`.
+fn linker() -> String {
+    if let Ok(cc) = std::env::var("DARK_CC")
+        && !cc.is_empty()
+    {
+        return cc;
+    }
+    if Path::new("/usr/bin/cc").exists() { "/usr/bin/cc" } else { "cc" }.to_owned()
+}
+
 /// Tells Apple's `cc` what a `--target` object was made for: without it the shim is built, and the whole linked, for the
 /// host (an `x86_64` program on an Apple Silicon Mac). Other hosts' `cc` may not take the option.
 fn apple_target(cmd: &mut Command, opts: &AotOptions) {
     if let Some(target) = &opts.target {
         let triple = target.triple.llvm_string();
-        if cfg!(target_os = "macos") && triple.contains("-apple-") {
+        if cfg!(target_os = "macos") && targets_apple(opts) {
             cmd.arg("-target").arg(triple);
         }
     }
@@ -575,7 +595,7 @@ void __internal_dark_check(const void* ptr, uint64_t a, uint64_t b, uint64_t c) 
         && entry != "main"
     {
         // Escape C symbol name via `__asm__` so mangled Dark symbols like `main$0` link directly.
-        let asm_sym = if cfg!(target_os = "macos") {
+        let asm_sym = if targets_apple(opts) {
             format!("_{entry}")
         } else {
             entry.clone()
@@ -602,11 +622,8 @@ void __internal_dark_check(const void* ptr, uint64_t a, uint64_t b, uint64_t c) 
     std::fs::write(&tmp_rt, &shim)
         .map_err(|e| format!("failed to write temporary runtime shim {}: {e}", tmp_rt.display()))?;
 
-    let cc = if Path::new("/usr/bin/cc").exists() {
-        "/usr/bin/cc"
-    } else {
-        "cc"
-    };
+    let cc = linker();
+    let cc = cc.as_str();
     let mut cmd = Command::new(cc);
     cmd.arg("-O2").arg(&tmp_obj).arg(&tmp_rt);
     apple_target(&mut cmd, opts);
@@ -680,7 +697,8 @@ void __internal_dark_check(const void* ptr, uint64_t a, uint64_t b, uint64_t c) 
     std::fs::write(&tmp_rt, shim)
         .map_err(|e| format!("failed to write temporary runtime shim {}: {e}", tmp_rt.display()))?;
 
-    let cc = if Path::new("/usr/bin/cc").exists() { "/usr/bin/cc" } else { "cc" };
+    let cc = linker();
+    let cc = cc.as_str();
     let mut cmd = Command::new(cc);
     cmd.arg("-shared").arg("-fPIC").arg("-O2").arg(&tmp_obj).arg(&tmp_rt);
     apple_target(&mut cmd, opts);
@@ -728,4 +746,23 @@ void __internal_dark_check(const void* ptr, uint64_t a, uint64_t b, uint64_t c) 
         return Err(format!("linker `{cc}` failed to build shared library:\n{stderr}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    fn built_for(triple: &str) -> AotOptions {
+        AotOptions { target: Some(dark_lang_features::target::TargetSpec::new(triple.parse().unwrap())), ..AotOptions::default() }
+    }
+
+    #[test]
+    fn only_an_apple_target_puts_an_underscore_before_a_c_symbol() {
+        assert!(targets_apple(&built_for("aarch64-apple-darwin")));
+        assert!(targets_apple(&built_for("x86_64-apple-darwin")));
+        assert!(!targets_apple(&built_for("x86_64-unknown-linux-gnu")));
+        assert!(!targets_apple(&built_for("aarch64-unknown-linux-gnu")));
+        // no `--target`: the machine the compiler runs on
+        assert_eq!(targets_apple(&AotOptions::default()), cfg!(target_os = "macos"));
+    }
 }
