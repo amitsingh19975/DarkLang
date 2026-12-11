@@ -1647,7 +1647,9 @@ impl<'c, 'm> Builder<'c, 'm> {
         Ok(match value {
             AttrValue::Int(id, _) => {
                 let ty = want.unwrap_or_else(|| IntegerType::new(self.ctx, 64).into());
-                match self.int_of(value) {
+                // MLIR zero-extends the 64 bits it is given into a wider type, so a negative constant there goes by words
+                let wider = IntegerType::try_from(ty).is_ok_and(|t| t.width() > 64);
+                match self.int_of(value).filter(|&n| n >= 0 || !wider) {
                     Some(n) => IntegerAttribute::new(ty, n).into(),
                     // wider than 64 bits (`i128`): its words, which the C API has no call for
                     None => {
