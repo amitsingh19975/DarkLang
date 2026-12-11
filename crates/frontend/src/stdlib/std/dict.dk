@@ -2,7 +2,7 @@
 //!
 //! Backed by a single-allocation SIMD SwissTable probing 16 control bytes per step via
 //! 128-bit `vector<16xi8>` comparisons and trailing-zero bitmask iteration.
-//! Type shorthand: `[K: V]` desugars to `Dict(K, V)`.
+//! Type shorthand: `[K: V]` desugars to `Dict(K, V)`. A key is [`Hash`] (see [`std.hash`]).
 
 use std.core.base
 use std.core.cmp
@@ -17,6 +17,7 @@ use std.core.slice.{ Slice }
 use std.core.str.{ str }
 use .allocator.{ Align, Allocator }
 use .context.{ Context }
+use .hash.{ Hash, hashOf }
 
 /// SwissTable control byte for an empty, never-occupied slot (high bit set).
 @private(file)
@@ -33,100 +34,6 @@ GROUP_WIDTH :: 16usize
 /// Sentinel returned by [`Dict.findSlot`] when a key is not present.
 @private(file)
 NOT_FOUND :: highOf(usize)
-
-/// Mixes a 64-bit integer with SplitMix64 finalizer for strong `h1` and `h2` bit dispersion.
-@private(file)
-@inline(.always)
-mix64 :: fn(x: u64) -> u64 {
-    z := (x ^ (x >>% 30)) *% 0xbf58476d1ce4e5b9u64
-    z = (z ^ (z >>% 27)) *% 0x94d049bb133111ebu64
-    return z ^ (z >>% 31)
-}
-
-/// Computes a 64-bit hash for key [`key`] specialized at compile time for primitives, strings,
-/// pointers, floats, and reflected structs.
-@private(file)
-@inline
-hashKey :: fn(key: in $K) -> u64 {
-    #if Integer(K) {
-        return mix64(key.to(u64, .wrap))
-    } else #if K == str {
-        bytes := key.asBytes()
-        n := bytes.len()
-        h: u64 = 0xcbf29ce484222325u64 ^ n.to(u64)
-        if n == 0 {
-            return mix64(h)
-        }
-        p := bytes.asPtr()
-        if n >= 8 {
-            i: usize = 0
-            while i +% 8 < n {
-                pi := unsafe { p.add(i) }
-                w: u64 = #ir(%ptr = pi) -> u64 {
-                    %v8 = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i64
-                    scf.yield %v8 : i64
-                }
-                h = (h ^ w) *% 0xbf58476d1ce4e5b9u64
-                i = i +% 8
-            }
-            pt := unsafe { p.add(n -% 8) }
-            wt: u64 = #ir(%ptr = pt) -> u64 {
-                %v8t = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i64
-                scf.yield %v8t : i64
-            }
-            h = (h ^ wt) *% 0x94d049bb133111ebu64
-            return mix64(h)
-        }
-        if n >= 4 {
-            pt := unsafe { p.add(n -% 4) }
-            w0: u32 = #ir(%ptr = p) -> u32 {
-                %v40 = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i32
-                scf.yield %v40 : i32
-            }
-            w1: u32 = #ir(%ptr = pt) -> u32 {
-                %v41 = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i32
-                scf.yield %v41 : i32
-            }
-            h = h ^ (w0.to(u64) | (w1.to(u64) <<% 32))
-            return mix64(h)
-        }
-        if n >= 2 {
-            pt := unsafe { p.add(n -% 2) }
-            w0: u16 = #ir(%ptr = p) -> u16 {
-                %v20 = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i16
-                scf.yield %v20 : i16
-            }
-            w1: u16 = #ir(%ptr = pt) -> u16 {
-                %v21 = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i16
-                scf.yield %v21 : i16
-            }
-            h = h ^ (w0.to(u64) | (w1.to(u64) <<% 16))
-            return mix64(h)
-        }
-        b0 := unsafe { bytes.getUnchecked(0) }
-        return mix64(h ^ b0.to(u64))
-    } else #if K == bool {
-        return if key { 0x9e3779b97f4a7c15u64 } else { 0x517cc1b727220a95u64 }
-    } else #if K == f32 {
-        x := if key == 0.0f32 { 0.0f32 } else { key }
-        bits: u32 = #ir(%v = x) -> u32 {
-            %b = arith.bitcast %v : f32 to i32
-            scf.yield %b : i32
-        }
-        return mix64(bits.to(u64))
-    } else #if K == f64 {
-        x := if key == 0.0f64 { 0.0f64 } else { key }
-        bits: u64 = #ir(%v = x) -> u64 {
-            %b = arith.bitcast %v : f64 to i64
-            scf.yield %b : i64
-        }
-        return mix64(bits)
-    } else #if K.Info is .pointer(_) {
-        return mix64(key.addr())
-    } else {
-        return 0x9e3779b97f4a7c15u64
-    }
-}
 
 /// Extracts the 7-bit SwissTable tag (`0x00..=0x7F`) from the top bits of [`hash`].
 @private(file)
@@ -218,13 +125,13 @@ extend Dict($K, $V) {
     @inline
     @compiler(Dict.new)
     new :: fn() -> Self
-    where !K.Info.flags.explicitDrop && !V.Info.flags.explicitDrop && Move(K) && Move(V) =
+    where Hash(K) && !K.Info.flags.explicitDrop && !V.Info.flags.explicitDrop && Move(K) && Move(V) =
         Self.withContext(Context.default())
 
     /// Creates an empty [`Dict`] bound to [`ctx`]'s allocator without allocating memory.
     @inline
     withContext :: fn(ctx: Context) -> Self
-    where !K.Info.flags.explicitDrop && !V.Info.flags.explicitDrop && Move(K) && Move(V) {
+    where Hash(K) && !K.Info.flags.explicitDrop && !V.Info.flags.explicitDrop && Move(K) && Move(V) {
         return .{
             raw = Slice(u8).empty(),
             ctrl = Slice(u8).empty(),
@@ -239,13 +146,13 @@ extend Dict($K, $V) {
     /// Creates an empty [`Dict`] with capacity for at least [`cap`] entries using the default [`Context`].
     @inline
     withCapacity :: fn(cap: usize) -> Self
-    where !K.Info.flags.explicitDrop && !V.Info.flags.explicitDrop && Move(K) && Move(V) =
+    where Hash(K) && !K.Info.flags.explicitDrop && !V.Info.flags.explicitDrop && Move(K) && Move(V) =
         Self.withCapacityIn(Context.default(), cap)
 
     /// Creates an empty [`Dict`] bound to [`ctx`]'s allocator with capacity for at least [`cap`] entries.
     @inline
     withCapacityIn :: fn(ctx: Context, cap: usize) -> Self
-    where !K.Info.flags.explicitDrop && !V.Info.flags.explicitDrop && Move(K) && Move(V) {
+    where Hash(K) && !K.Info.flags.explicitDrop && !V.Info.flags.explicitDrop && Move(K) && Move(V) {
         d := Self.withContext(ctx)
         if cap > 0 {
             d.reserve(cap)
@@ -369,7 +276,7 @@ extend Dict($K, $V) {
                 if (c & CTRL_EMPTY) == 0 {
                     k := unsafe { oldKeys.getUnchecked(i) }
                     v := unsafe { oldVals.getUnchecked(i) }
-                    h := hashKey(k)
+                    h := hashOf(k)
                     tag := h2Tag(h)
                     pos := h.to(usize) & capMask
                     stride: usize = 0
@@ -407,7 +314,7 @@ extend Dict($K, $V) {
             return NOT_FOUND
         }
         capMask := cap -% 1
-        h := hashKey(key)
+        h := hashOf(key)
         tag := h2Tag(h)
         pos := h.to(usize) & capMask
         stride: usize = 0
@@ -469,7 +376,7 @@ extend Dict($K, $V) {
         }
         cap := self.keys.len()
         capMask := cap -% 1
-        h := hashKey(key)
+        h := hashOf(key)
         tag := h2Tag(h)
         pos := h.to(usize) & capMask
         stride: usize = 0

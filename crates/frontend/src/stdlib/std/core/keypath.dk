@@ -4,10 +4,12 @@
 //! string member names across reflection, layout queries, `Dyn` witnesses, and higher-order functions.
 
 use .base
+use .cmp
 use .ops
 use .str.{ str }
 use .option.{ Option }
 use .reflection.{ Member }
+use.syntax .syntax
 
 /// A typed, zero-allocation path to a field (or nested field chain / tuple element) of type `Value` inside `Root`.
 ///
@@ -110,6 +112,39 @@ extend MemberPath($Root, $Sig) {
     /// Returns the compile-time name of the referenced method or member.
     @compiler(MemberPath.name)
     name :: fn(self) -> str
+
+    /// The compiler's answer behind [`memberSource`]: 0 the type has no such member, 1 a blanket gives it, 2 an
+    /// `extend` of the type writes it.
+    @compiler(MemberPath.sourceCode)
+    sourceCode :: fn(self, T: type) -> u8
+}
+
+/// Where a type gets a member from: see [`memberSource`].
+MemberSource :: enum {
+    /// The type has no such member.
+    missing,
+    /// From an `extend $T`: derived, or shared by every type the block takes.
+    blanket,
+    /// An `extend` of this type writes it.
+    own,
+}
+
+/// Where `T` gets the member `m` from. The member is named by its path, `\Trait.member` or `\Type.method`, and the
+/// compiler looks the name up: a misspelled one is never answered `missing` (in a `where`, the condition does not
+/// hold). Write the path where `memberSource` is called; passing it on through a `$m` of your own does not work yet.
+/// A derivation that must agree with a member asks this: a hand-written `eq` means
+/// the derived hash of the parts would not agree with it.
+///
+/// # Examples
+///
+/// ```text
+/// Id :: struct { n: u64 }
+/// extend Id: PartialEq { eq :: fn(in self, other: in Self) -> bool = self.n % 10 == other.n % 10 }
+/// derives :: fn($T: type) -> bool = memberSource(T, \PartialEq.eq) != MemberSource.own    // false for Id
+/// ```
+memberSource :: fn($T: type, $m: MemberPath($Root, $Sig)) -> MemberSource {
+    code := m.sourceCode(T)
+    return if code == 2 { MemberSource.own } else if code == 1 { MemberSource.blanket } else { MemberSource.missing }
 }
 
 /// A typed path to an enum variant of `Root` carrying payload type `Payload` (`()` for payload-less variants).

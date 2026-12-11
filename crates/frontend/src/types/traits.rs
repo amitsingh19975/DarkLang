@@ -1359,7 +1359,7 @@ fn infer_assoc(
                 while matches!(tree.kind(ty_node), K::WithFrom | K::WithMode) {
                     ty_node = tree.child(ty_node, 0);
                 }
-                if matches!(tree.kind(ty_node), K::Binder | K::Wildcard)
+                if matches!(tree.kind(ty_node), K::Binder | K::Wildcard | K::SomeType)
                     || assoc_member_name(f, file, subject, ty_node).is_some_and(|a| missing.contains(&a))
                 {
                     want_params.push(deferred);
@@ -2092,7 +2092,7 @@ fn required_sig_inner(
                     while matches!(tree.kind(ty), K::WithFrom | K::WithMode) {
                         ty = tree.child(ty, 0);
                     }
-                    if matches!(tree.kind(ty), K::Binder | K::Wildcard) {
+                    if matches!(tree.kind(ty), K::Binder | K::Wildcard | K::SomeType) {
                         return Ok(None);
                     }
                     match fold(f, ty)? {
@@ -2327,7 +2327,12 @@ fn trait_refines(f: &mut Folder<'_>, sub: EntityId, want: EntityId) -> Result<bo
     let Header::Trait(h) = f.header(sub)? else {
         return Ok(false);
     };
-    Ok(h.supers.contains(&want))
+    for &up in &h.supers {
+        if trait_refines(f, up, want)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Checks whether a visible `extend` block on `t` explicitly declares conformance to `(tr, trait_args)`
@@ -2925,6 +2930,46 @@ pub fn satisfies_trait_args(
         }
     }
     res
+}
+
+/// Where `t` gets the member `name` of `root` (a trait, or the type itself) from: 2 an `extend` of `t` writes it, 1 a
+/// blanket `extend $T` gives it, 0 `t` has none.
+pub fn member_source(
+    f: &mut Folder<'_>,
+    from: crate::ids::FileId,
+    root: TypeId,
+    name: IdentifierId,
+    t: TypeId,
+) -> Result<i128, Stop> {
+    let s = f.s;
+    let nominal = |ty: TypeId| match s.types.get(ty) {
+        Type::Nominal { entity, .. } => Some(*entity),
+        _ => None,
+    };
+    let mut files = crate::names::scope::visible_modules(&s.sources, from);
+    files.extend([root, t].into_iter().filter_map(nominal).map(|e| s.entities.get(e).file));
+    for file in files {
+        let Some(scope) = s.sources.get(file).scope.get() else { continue };
+        for (ext, members) in scope.extensions() {
+            if !members.iter().any(|&(m, _)| m == name) {
+                continue;
+            }
+            let Header::Extension { target, binders, .. } = f.header(*ext)? else { continue };
+            if matches!(s.types.get(*target), Type::Param { .. }) {
+                continue;
+            }
+            let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
+            if crate::types::subst::unify(s, *target, t, *ext, &mut binds) {
+                return Ok(2);
+            }
+        }
+    }
+    // a blanket's `where` decides whether it gives the member: a trait's member is there when the type satisfies it
+    let given = match nominal(root) {
+        Some(tr) if matches!(f.header(tr)?, Header::Trait(_)) => satisfies_trait(f, from, tr, t)?,
+        _ => root == t,
+    };
+    Ok(i128::from(given))
 }
 
 fn satisfies_trait_inner(
@@ -3988,7 +4033,8 @@ pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLa
                     rmode = if m == Mode::Inout { Mode::Inout } else { Mode::In };
                     continue;
                 }
-                if tree.kind(ty_node) == K::Binder {
+                // `some Tr` makes the method generic as `$T` does: there is no type to read here
+                if matches!(tree.kind(ty_node), K::Binder | K::SomeType) {
                     if is_provided {
                         continue 'req_loop;
                     }

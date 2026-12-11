@@ -1,0 +1,228 @@
+//! Hashing: a [`Hash`] type feeds what it holds into a [`Hasher`], and `Dict` asks its keys for it.
+//!
+//! Integers, `bool`, `char`, `str`, pointers and arrays of these are [`Hash`]. A struct, tuple or enum is when its parts
+//! are, with nothing to write. A type that writes its own `eq` gets no derived hash, since the parts would not agree
+//! with it: it writes `hash` too, over whatever its `eq` looks at.
+//!
+//! ```text
+//! Id :: struct { n: u64, seen: u64 }
+//! extend Id: PartialEq { eq :: fn(in self, other: in Self) -> bool = self.n == other.n }
+//! extend Id: Eq {}
+//! extend Id: Hash { hash :: fn(in self, state: inout some Hasher) { self.n.hash(state) } }
+//! ```
+//!
+//! Floats have no hash: `NaN` equals nothing, so a key holding one is never found again.
+
+use std.core.base
+use std.core.array.{ FixedArray }
+use std.core.char.{ char }
+use std.core.cmp
+use std.core.cmp.{ PartialEq, hasParts, partsSatisfy }
+use std.core.keypath.{ MemberSource, memberSource }
+use std.core.mem.{ sizeOf }
+use std.core.ptr.{ Ptr }
+use std.core.reflection
+use std.core.slice.{ Slice }
+use std.core.str.{ str }
+
+/// What a hash is built in. [`DefaultHasher`] is the one `Dict` uses.
+///
+/// A hasher writes these three. `write` also takes an integer of any width, which reaches it as one of the first two.
+Hasher :: trait {
+    /// Takes `bytes` as one piece: their count is part of the hash, so `"ab", "c"` and `"a", "bc"` differ.
+    write :: fn(inout self, bytes: []u8)
+
+    /// Takes one word.
+    writeU64 :: fn(inout self, v: u64)
+
+    /// The hash of everything written.
+    finish :: fn(in self) -> u64
+}
+
+extend $H where Hasher(H) {
+    /// Takes an integer: one of up to 64 bits as a word, a wider one as the bytes it already is in memory.
+    @inline
+    write :: fn(inout self, v: $T) where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
+        #if T.Info.bits <= 64 {
+            self.writeU64(v.to(u64, .wrap))
+        } else #if T.Info.bits == sizeOf(T) * 8 {
+            self.write(unsafe { Slice(u8).fromRaw(Ptr(T).of(v).cast(u8), sizeOf(T)) })
+        } else {
+            // the bits of its storage above its own hold anything: widen it so they are its sign
+            self.write(v.to(UInt(sizeOf(T) * 8), .wrap))
+        }
+    }
+}
+
+/// A value that can be a `Dict` key. Two that are equal write the same.
+Hash :: trait: Eq {
+    /// Feeds this value into `state`.
+    hash :: fn(in self, state: inout some Hasher)
+}
+
+extend $T: Hash where Integer(T) && T.Info.lanes == 1 && !T.Info.flags.scalable {
+    @inline(.always)
+    hash :: fn(in self, state: inout some Hasher) { state.write(self) }
+}
+
+extend bool: Hash {
+    @inline(.always)
+    hash :: fn(in self, state: inout some Hasher) { state.writeU64(if self { 1u64 } else { 0u64 }) }
+}
+
+extend (): Hash {
+    @inline(.always)
+    hash :: fn(in self, state: inout some Hasher) {}
+}
+
+extend char: Hash {
+    @inline(.always)
+    hash :: fn(in self, state: inout some Hasher) { state.writeU64(self.toU32().to(u64)) }
+}
+
+extend str: Hash {
+    @inline
+    hash :: fn(in self, state: inout some Hasher) { state.write(self.asBytes()) }
+}
+
+/// A pointer is its address, as its `==` is.
+extend Ptr($T): Hash {
+    @inline(.always)
+    hash :: fn(in self, state: inout some Hasher) { state.writeU64(self.addr().to(u64)) }
+}
+
+extend FixedArray($T, $N): Hash where Hash(T) {
+    @inline
+    hash :: fn(in self, state: inout some Hasher) {
+        for i in 0..N {
+            self[i].hash(state)
+        }
+    }
+}
+
+/// Structural hash, for what has the structural `==`: each part in order. A type that writes its own `eq` is left out.
+extend $T: Hash where hasParts(T) && partsSatisfy(T, Hash) && memberSource(T, \PartialEq.eq) != MemberSource.own {
+    hash :: fn(in self, state: inout some Hasher) { hashParts(self, state) }
+}
+
+/// A struct's or tuple's members in order; an enum's variant and then its payload.
+@private(file)
+hashParts :: fn(v: in $T, state: inout some Hasher) {
+    #match T.Info.detail {
+        .some(d) => {
+            #match d.* {
+                .record(r) => {
+                    #for m in r.members {
+                        #if T.Info.kind == .tuple {
+                            v.#insert(m.index).hash(state)
+                        } else {
+                            v.#insert(m.ident()).hash(state)
+                        }
+                    }
+                }
+                .variants(vi) => {
+                    #for case in vi.variants {
+                        if #insert(case.casePath(T)).extract(v) is .some(payload) {
+                            state.writeU64(case.index.to(u64))
+                            payload.hash(state)
+                            return
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+}
+
+/// Mixes a word so that every bit of it reaches every bit of the result (the SplitMix64 finalizer): a `Dict` takes its
+/// bucket from the low bits of a hash and its tag from the high ones.
+@private(file)
+@inline(.always)
+mix64 :: fn(x: u64) -> u64 {
+    z := (x ^ (x >>% 30)) *% 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >>% 27)) *% 0x94d049bb133111ebu64
+    return z ^ (z >>% 31)
+}
+
+/// A fast hash for in-memory tables: a multiply per word, mixed at the end. Its seed is fixed, so equal values hash the
+/// same in every run. It is no defence against keys chosen to collide.
+DefaultHasher :: struct {
+    @private(file)
+    state: u64,
+}
+
+extend DefaultHasher {
+    /// A hasher with nothing written.
+    @inline(.always)
+    new :: fn() -> Self = .{ state = 0xcbf29ce484222325u64 }
+}
+
+extend DefaultHasher: Hasher {
+    @inline(.always)
+    writeU64 :: fn(inout self, v: u64) {
+        turned := (self.state <<% 5) | (self.state >>% 59)
+        self.state = (turned ^ v) *% 0x517cc1b727220a95u64
+    }
+
+    /// The length, then the bytes by words; the last word of what is not a whole number of them overlaps the one before.
+    @inline
+    write :: fn(inout self, bytes: []u8) {
+        n := bytes.len()
+        self.writeU64(n.to(u64))
+        if n == 0 {
+            return
+        }
+        p := bytes.asPtr()
+        if n >= 8 {
+            i: usize = 0
+            while i +% 8 < n {
+                self.writeU64(load64(unsafe { p.add(i) }))
+                i = i +% 8
+            }
+            self.writeU64(load64(unsafe { p.add(n -% 8) }))
+            return
+        }
+        if n >= 4 {
+            low := load32(p).to(u64)
+            high := load32(unsafe { p.add(n -% 4) }).to(u64)
+            self.writeU64(low | (high <<% 32))
+            return
+        }
+        // one to three bytes: the first, the middle and the last are all of them
+        first := unsafe { bytes.getUnchecked(0) }.to(u64)
+        middle := unsafe { bytes.getUnchecked(n >> 1) }.to(u64)
+        last := unsafe { bytes.getUnchecked(n -% 1) }.to(u64)
+        self.writeU64(first | (middle <<% 8) | (last <<% 16))
+    }
+
+    @inline(.always)
+    finish :: fn(in self) -> u64 = mix64(self.state)
+}
+
+@private(file)
+@inline(.always)
+load64 :: fn(at: Ptr(u8)) -> u64 = #ir(%ptr = at) -> u64 {
+    %v = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i64
+    scf.yield %v : i64
+}
+
+@private(file)
+@inline(.always)
+load32 :: fn(at: Ptr(u8)) -> u32 = #ir(%ptr = at) -> u32 {
+    %v = "llvm.load"(%ptr) <{alignment = 1 : i64}> : (!llvm.ptr) -> i32
+    scf.yield %v : i32
+}
+
+/// The [`DefaultHasher`] hash of one value.
+///
+/// ```text
+/// assert(hashOf("a") == hashOf("a"))
+/// ```
+@inline
+hashOf :: fn(v: in $T) -> u64 where Hash(T) {
+    h := DefaultHasher.new()
+    v.hash(&h)
+    return h.finish()
+}

@@ -2889,6 +2889,14 @@ impl<'a> Folder<'a> {
         root: TypeId,
         name: IdentifierId,
     ) -> Result<Option<CtValue>, Stop> {
+        // `\Trait.member`: the member is the trait's, and each type that has it has its own signature
+        if let Type::Nominal { entity, .. } = self.s.types.get(root)
+            && let Header::Trait(h) = self.header(*entity)?
+            && h.required.iter().chain(&h.provided_methods).any(|r| r.name == name)
+        {
+            let sig = self.s.types.deferred();
+            return Ok(Some(CtValue::KeyPath(Box::new(CtKeyPath::Member { root, sig, name, entity: None }))));
+        }
         let members = crate::types::traits::members_of(self, env.file, root, Some(name))?;
         let Some((m, ext_args)) = members
             .into_iter()
@@ -2989,6 +2997,11 @@ impl<'a> Folder<'a> {
             (CtKeyPath::Member { name, .. }, "name") if args.is_empty() => {
                 let text = self.s.stores.identifiers().get(*name);
                 Ok(Some(CtValue::Bytes(std::sync::Arc::from(text.as_bytes()))))
+            }
+            (CtKeyPath::Member { root, name, .. }, "sourceCode") if args.len() == 1 => {
+                let CtValue::Type(t) = args[0] else { return Ok(None) };
+                let source = crate::types::traits::member_source(self, env.file, *root, *name, t)?;
+                Ok(Some(CtValue::Int(source)))
             }
             (CtKeyPath::Case { index, .. }, "index") if args.is_empty() => {
                 Ok(Some(CtValue::Int(i128::from(*index))))
