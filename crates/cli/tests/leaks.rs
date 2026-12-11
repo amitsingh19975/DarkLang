@@ -124,3 +124,54 @@ fn a_match_or_fallback_frees_what_it_does_not_hand_on() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+const PARTS: &str = r#"use std.box.{ Box }
+use std.io.{ println }
+
+W :: struct { b: Box(i64), o: Option(Box(i64)) }
+first :: fn(w: in W) -> in Box(i64) = w.b
+maybe :: fn(w: in W) -> in Option(Box(i64)) = w.o
+
+// a field or a projection that is matched keeps its value, whether `w` is borrowed or this function's own
+field :: fn(w: W) -> i64 { match w.o { .some(v) => { return v.* }, .none => { return 0 } } }
+projected :: fn(w: W) -> i64 { match maybe(w) { .some(v) => { return v.* }, .none => { return 0 } } }
+whole :: fn(w: W) -> i64 { match first(w) { v => { return v.* } } }
+fallback :: fn(w: W) -> i64 = (maybe(w) ?? return 0).*
+local :: fn() -> i64 {
+    w := W.{ b = Box.new(1), o = .some(Box.new(2)) }
+    t: i64 = 0
+    for i in 0..3 {
+        match w.o { .some(v) => { t += v.* }, .none => {} }
+        match maybe(w) { .some(v) => { t += v.* }, .none => {} }
+    }
+    return t + first(w).*
+}
+
+main :: fn() -> i64 {
+    w := W.{ b = Box.new(3), o = .some(Box.new(4)) }
+    println(f"{field(w)} {projected(w)} {whole(w)} {fallback(w)} {first(w).*} {local()}")
+    println(f"{field(w)} {projected(w)} {whole(w)}")
+    return 0
+}
+"#;
+
+#[test]
+fn a_matched_field_or_projection_is_not_freed() {
+    let dir = std::env::temp_dir().join(format!("dark-parts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("parts.dk");
+    std::fs::write(&file, PARTS).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    for mode in ["--no-jit", "--jit-eager", "--release"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dark"))
+            .arg(&file)
+            .args(["--lib-dir", lib, "--run", "main", mode, "--check-memory", "--fail-on-leaks"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && said.starts_with("4 4 3 4 3 13\n4 4 3\n"), "{mode}: {} {said} {errors}", out.status);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

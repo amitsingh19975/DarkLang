@@ -2848,3 +2848,46 @@ twice :: fn(r: move Option(Handle)) -> i64 {
     );
     assert!(after.contains("use of moved value `r`"), "{after}");
 }
+
+#[test]
+fn a_fallback_of_a_borrowed_value_is_read_in_place() {
+    let prelude = "\
+use std.core.base
+Handle :: struct: ~Copy { fd: i64 }
+peek :: fn(h: Handle) -> i64 = h.fd
+consume :: fn(h: move Handle) -> i64 = h.fd
+";
+    // what only reads takes nothing out, as reading a field would not
+    let read = check_only(&format!(
+        "{prelude}member :: fn(r: Option(Handle)) -> i64 = (r ?? return 0).fd
+passed :: fn(r: Option(Handle)) -> i64 = peek(r ?? return 0)
+"
+    ));
+    assert!(read.is_empty(), "{read}");
+
+    // what would give it a second owner does
+    let moved = check_only(&format!(
+        "{prelude}passed :: fn(r: Option(Handle)) -> i64 = consume(move (r ?? return 0))
+bound :: fn(r: Option(Handle)) -> i64 {{
+    h := r ?? return 0
+    return h.fd
+}}
+"
+    ));
+    assert_eq!(moved.matches("cannot move out of borrowed parameter `r`").count(), 2, "{moved}");
+
+    // a `match` whose arms give parts of it follows the same rule
+    let matched = check_only(&format!(
+        "{prelude}member :: fn(r: Option(Handle)) -> i64 = (match r {{ .some(h) => h, .none => return 0 }}).fd
+bound :: fn(r: Option(Handle)) -> i64 {{
+    h := match r {{ .some(h) => h, .none => return 0 }}
+    return h.fd
+}}
+"
+    ));
+    assert_eq!(matched.matches("cannot move out of borrowed parameter `r`").count(), 1, "{matched}");
+
+    // and a new value to fall back on would have no owner
+    let made = check_only(&format!("{prelude}made :: fn(r: Option(Handle)) -> i64 = (r ?? Handle.{{ fd = 1 }}).fd\n"));
+    assert!(made.contains("borrowed `r` can't be given a new value"), "{made}");
+}

@@ -2198,6 +2198,11 @@ consume(move a)                        // `a` is dead from here
   place that is valid while the source is not changed. The checker needs no annotation because of one rule: the result
   borrows from `self`, or from the only borrowed parameter. If that is ambiguous it is an error, and the function returns
   an index or an owned copy instead. It lowers to a result with one `holds`.
+- **Nothing moves out of a place something else owns (built).** For a value that has a destructor, what a projection, a `.*` that
+  borrows, or a field or element gives is used where it is (read, passed to a borrowing parameter, matched) and is not bound,
+  stored, returned or passed to `move`; `b := first(w)` is an error as `b := w.b` is. What a pattern binds out of such a place is
+  a view of it too. A `move self` method takes `self` apart, and an `@unsafe` projection or raw pointer answers for itself.
+  *(Not yet: such a projection as a function value, since `fn` types have no result mode.)*
 - **Mode polymorphism (`$m` / `_`) and safe projection soundness (built).** Functions and trait methods may bind a compile-time
   `Access` mode in their signature (`index :: fn($m self, i: usize) -> m T where m != .move`, `deref :: fn(_ self) -> _ T`),
   avoiding separate `get`/`getMut` or `index`/`indexMut` duplicates. At each call site, `$m` is inferred from call-site markers
@@ -4132,6 +4137,11 @@ match load("app.cfg") {
   error (a closure nested inside has its own).
 - **`$err`** is that error's short name, anywhere on the right of a `??` of a `Result`: `x ?? return .err(.config($err))`. With `??` inside
   `??`, the innermost one's. It does not reach into a closure written there: name the error with `{ |err| ... }` and capture that.
+- **It follows the left side's mode,** for a value that has a destructor. Of a value you own (a local, a `move` parameter), `??` takes
+  the value out, and the left side no longer has it. Of a borrowed parameter, `a ?? ...` is a part of `a`, as a field is: it can be read
+  in place (`(r ?? return 0).*`, passed to a borrowing parameter) but not bound, stored, returned or moved. A `match` of a borrowed
+  value whose arms each leave or give what their pattern bound is a part of it in the same way. *(Not yet: writing through
+  an `inout` one, and a new value as the fallback of a borrowed one, which has no owner to drop it; leave with `return` instead.)*
 - **The braces after `??` are a block, not a closure**, though they are written as one. They run where they stand and can't be stored or run
   later, so `return`, `break` and `continue` in them mean what they mean around the `??`: `a ?? { return 4 }` leaves the function, as
   `a ?? return 4` does (Kotlin's inlined lambdas). To leave only the braces early, label them and `break@name v` (section 44).

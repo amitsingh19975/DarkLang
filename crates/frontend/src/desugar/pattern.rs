@@ -1,5 +1,6 @@
 //! Pattern, `is` / `!is`, and `match` desugaring for [`Desugarer`].
 
+use crate::check::place::Places;
 use crate::comptime::value::CtKeyPath;
 use crate::types::header::Header;
 use crate::check::side::Resolution;
@@ -227,6 +228,14 @@ impl<'a> Desugarer<'a> {
         Ok((self.node(Kind::Local(local), ty, n), ty))
     }
 
+    /// Whether the value matched at `n` stays with whatever it is part of: what is bound out of it is only a view. A
+    /// linear one is moved into the `match`.
+    fn is_lent(&self, n: NodeId, ty: TypeId) -> bool {
+        let places = Places { s: self.s, tree: self.tree, tokens: self.tokens, side: self.side, header: self.h };
+        places.is_part(n)
+            && !matches!(crate::types::layout::explicit_drop_info_of_ty(self.s, self.stages, ty), Ok(Some(_)))
+    }
+
     /// What a payload bound out of `subject` takes ownership from. A borrowed parameter keeps its payload.
     fn taken_from(&self, subject: CoreId, ty: TypeId) -> Option<DropTarget> {
         let target = match self.nodes[subject.0 as usize].kind {
@@ -305,13 +314,15 @@ impl<'a> Desugarer<'a> {
         let mut stmts = Vec::new();
         let (subject, subject_ty) = self.subject(lhs, &mut stmts)?;
         let fallible = crate::types::header::Fallible::of(self.s, subject_ty).ok_or_else(|| self.not_yet(n, "`??` of this type"))?;
-        if !stmts.is_empty()
+        let lent = self.is_lent(lhs, subject_ty);
+        if !lent
+            && !stmts.is_empty()
             && !self.is_primitive_no_drop(subject_ty)
             && let Kind::Local(l) = self.nodes[subject.0 as usize].kind
         {
             self.register_owned(DropTarget::Local(l), subject_ty);
         }
-        let subject_target = self.taken_from(subject, subject_ty);
+        let subject_target = self.taken_from(subject, subject_ty).filter(|_| !lent);
         // a payload that needs dropping takes the subject's place
         let moves = |this: &mut Self, held: TypeId| subject_target.filter(|_| !this.is_primitive_no_drop(held));
         let id = self.enter_loop(false, false, None, None);
@@ -407,15 +418,17 @@ impl<'a> Desugarer<'a> {
         let ty = self.side.ty(n).unwrap_or(self.unit());
         let mut stmts = Vec::new();
         let (subject, subject_ty) = self.subject(captures[0], &mut stmts)?;
+        let lent = self.is_lent(captures[0], subject_ty);
         // If `subject` created a fresh hidden temporary (not an outer local/param), register it as owned so
         // `drops::insert_last_use_drops` drops it on any arm that does not consume its payload.
-        if !stmts.is_empty()
+        if !lent
+            && !stmts.is_empty()
             && !self.is_primitive_no_drop(subject_ty)
             && let Kind::Local(l) = self.nodes[subject.0 as usize].kind
         {
             self.register_owned(DropTarget::Local(l), subject_ty);
         }
-        let subject_target = self.taken_from(subject, subject_ty);
+        let subject_target = self.taken_from(subject, subject_ty).filter(|_| !lent);
         let is_open_enum = matches!(
             *self.s.types.get(subject_ty),
             Type::Nominal { entity, .. }

@@ -10,6 +10,7 @@
 //! Designed to stay completely frictionless for normal code: primitives, `@copy` types, and normal `in`/`inout` calls
 //! incur zero extra ceremony and zero heap allocations when no `out`/uninit/`move` state is tracked.
 
+use crate::check::place::Places;
 use dark_lang_adt::map::{FastMap, FastSet};
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::{TokenIndex, TokenKind};
@@ -324,6 +325,15 @@ impl ModeState {
             }
         }
     }
+}
+
+/// Who keeps a value that may not be moved.
+#[derive(Clone, Copy)]
+enum Borrowed {
+    /// A borrowed parameter, by its declaration.
+    Param(NodeId),
+    /// The value a pattern bound it out of a part of.
+    Part,
 }
 
 impl<'a> Checker<'a> {
@@ -1070,26 +1080,106 @@ impl<'a> Checker<'a> {
     }
 
     /// Marks `expr` as moved when ownership is transferred (e.g. `return`, `let`, `=`, struct/tuple/array/enum init).
-    /// The borrowed parameter whose value `decl` is: the parameter itself, or a name a pattern bound out of it, which
-    /// is still the caller's.
-    fn borrowed_from(&self, decl: NodeId, param_idx: Option<usize>) -> Option<NodeId> {
-        let (from, pi) = match param_idx {
-            Some(pi) => (decl, pi),
-            None => {
-                let (_, subject, SubjectKind::Match | SubjectKind::Is | SubjectKind::Failure) = self.pattern_subject_of(decl)? else {
-                    return None;
-                };
-                let (from, _, pi) = self.root_decl(subject)?;
-                (from, pi?)
-            }
+    /// Whose value `decl` is, if not its own: a borrowed parameter's (the parameter itself, or a name a pattern bound
+    /// out of it), or that of the place a pattern bound it out of.
+    fn borrowed_from(&self, decl: NodeId, param_idx: Option<usize>) -> Option<Borrowed> {
+        if let Some(pi) = param_idx {
+            return matches!(h_param_mode(self.header, pi), Mode::Default | Mode::In | Mode::Inout)
+                .then_some(Borrowed::Param(decl));
+        }
+        let (_, subject, SubjectKind::Match | SubjectKind::Is | SubjectKind::Failure) = self.pattern_subject_of(decl)? else {
+            return None;
         };
-        matches!(h_param_mode(self.header, pi), Mode::Default | Mode::In | Mode::Inout).then_some(from)
+        if let Some((from, _, pi)) = self.root_decl(subject)
+            && let Some(borrowed) = self.borrowed_from(from, pi)
+        {
+            return Some(borrowed);
+        }
+        // a linear scrutinee is moved into the `match`, which is checked where it is moved
+        let linear = self.expr_type(subject).is_some_and(|ty| self.explicit_drop_of(ty).is_some());
+        (!linear && self.places().is_part(subject)).then_some(Borrowed::Part)
     }
 
-    fn borrowed_move(&mut self, from: NodeId, at: NodeId) {
-        let name = self.decl_name(from);
-        let err = Problem::BadArgMode(format!("cannot move out of borrowed parameter `{name}`"))
-            .help(format!("change parameter `{name}` to `move`, or call `.clone()` if its type implements `Clone`"));
+    fn places(&self) -> Places<'_> {
+        Places { s: self.s, tree: self.tree, tokens: self.tokens, side: &self.side, header: self.header }
+    }
+
+    /// Whether `n` is a `??` of a value that stays where it is: one that is, or comes from, a borrowed parameter, or
+    /// the place a projection gives.
+    fn is_borrowed_coalesce(&self, n: NodeId) -> bool {
+        let t = self.tree;
+        if !t.is_coalesce(self.tokens, n) {
+            return false;
+        }
+        let lhs = t.child(n, 0);
+        match self.root_decl(lhs) {
+            Some((decl, _, param_idx)) => self.borrowed_from(decl, param_idx).is_some(),
+            None => self.places().is_part(lhs),
+        }
+    }
+
+    /// Whether `n` is a `match` of a borrowed value whose arms give parts of it: each leaves, or gives what its pattern
+    /// bound. One with a new value in some arm owns that value, so its other arms may not hand out borrowed ones.
+    fn is_borrowed_match(&self, n: NodeId) -> bool {
+        let t = self.tree;
+        if t.builtin_form(n) != Some(BuiltinForm::Match) {
+            return false;
+        }
+        let captures: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
+        let [subject, arms] = captures[..] else { return false };
+        let borrowed = |e: NodeId| self.root_decl(e).is_some_and(|(decl, _, pi)| self.borrowed_from(decl, pi).is_some());
+        if !borrowed(subject) {
+            return false;
+        }
+        let mut gives = false;
+        let each_borrows = t.nodes(arms).all(|arm| {
+            let Some(mut body) = t.nodes(arm).last() else { return false };
+            if self.expr_type(body) == Some(self.s.types.never()) {
+                return true;
+            }
+            while t.kind(body) == K::Block {
+                let Some(tail) = t.nodes(body).last() else { return false };
+                body = tail;
+            }
+            gives = true;
+            borrowed(body)
+        });
+        each_borrows && gives
+    }
+
+    /// A function named as a value. A `fn` type has no result mode, so a call through it would own what a projection
+    /// only lends.
+    fn check_projection_value(&mut self, n: NodeId, f: EntityId) {
+        let Some(Header::Function(h)) = self.s.entities.header(f) else {
+            return;
+        };
+        let result = match self.side.ty(n).map(|ty| self.s.types.get(ty)) {
+            Some(Type::Fn { result, .. }) => Some(*result),
+            _ => h.result,
+        };
+        if self.places().projects(n, f) == Some(true) && result.is_some_and(|ty| self.needs_owned_move(ty)) {
+            let err = Problem::BadArgMode("a projection can't be a function value yet".to_string())
+                .help("call it where it is needed: `{ |x| use(first(x)) }`");
+            self.mode_error(n, err);
+        }
+    }
+
+    fn borrowed_move(&mut self, from: Borrowed, at: NodeId) {
+        match from {
+            Borrowed::Param(decl) => {
+                let name = self.decl_name(decl);
+                let err = Problem::BadArgMode(format!("cannot move out of borrowed parameter `{name}`"))
+                    .help(format!("change parameter `{name}` to `move`, or call `.clone()` if its type implements `Clone`"));
+                self.mode_error(at, err);
+            }
+            Borrowed::Part => self.part_move(at),
+        }
+    }
+
+    /// A move at `at` of a part of a value, which something else still owns.
+    fn part_move(&mut self, at: NodeId) {
+        let err = Problem::BadArgMode("cannot move out of what is part of a value that keeps it".to_string())
+            .help("use it where it is, or call `.clone()` if its type implements `Clone`");
         self.mode_error(at, err);
     }
 
@@ -1105,15 +1195,18 @@ impl<'a> Checker<'a> {
         if self.side.view_coerce(expr).is_some() || self.side.view_coerce(inner).is_some() {
             return;
         }
-        let Some((decl, is_whole, param_idx)) = self.root_decl(inner) else {
-            return;
-        };
         let Some(ty) = self.expr_type(inner) else {
             return;
         };
         if !self.needs_owned_move(ty) {
             return;
         }
+        let Some((decl, is_whole, param_idx)) = self.root_decl(inner) else {
+            if self.places().is_part(inner) {
+                self.part_move(at_node);
+            }
+            return;
+        };
         if let Some(from) = self.borrowed_from(decl, param_idx) {
             self.borrowed_move(from, at_node);
             return;
@@ -1203,6 +1296,16 @@ impl<'a> Checker<'a> {
         loop {
             match t.kind(n) {
                 K::Paren => n = t.child(n, 0),
+                // `r ?? ...` and `match r { ... }` of a borrowed `r` are a part of `r`, as a field of it is: read in place,
+                // never moved out
+                K::Binary if self.is_borrowed_coalesce(n) => {
+                    is_whole = false;
+                    n = t.child(n, 0);
+                }
+                K::Form if self.is_borrowed_match(n) => {
+                    is_whole = false;
+                    n = t.child(n, 0);
+                }
                 K::Member | K::Index => {
                     is_whole = false;
                     n = t.child(n, 0);
@@ -2006,6 +2109,9 @@ impl<'a> Checker<'a> {
                 }
             }
             K::Name => {
+                if let Resolution::Entity(f) = self.side.res(n) {
+                    self.check_projection_value(n, f);
+                }
                 if let Resolution::Param(i) = self.side.res(n)
                     && self.header.params.get(i as usize).is_some_and(|p| p.caller)
                 {
@@ -2183,9 +2289,24 @@ impl<'a> Checker<'a> {
                     if !without.diverged {
                         *state = ModeState::merge(state, &without);
                     }
-                    // and the value is taken out of `a`: one that is dropped is no longer `a`'s
-                    if self.expr_type(n).is_some_and(|ty| self.needs_owned_move(ty)) {
+                    if !self.expr_type(n).is_some_and(|ty| self.needs_owned_move(ty)) {
+                        return;
+                    }
+                    if !self.is_borrowed_coalesce(n) {
+                        // the value is taken out of `a`, which no longer has it
                         self.mark_expr_moved(ops[0], n, state, linear);
+                    } else if !without.diverged {
+                        // a borrowed `a` keeps its value, so a new one made here would have no owner to drop it
+                        let err = match self.root_decl(ops[0]) {
+                            Some((decl, ..)) => {
+                                let name = self.decl_name(decl);
+                                Problem::BadArgMode(format!("borrowed `{name}` can't be given a new value to fall back on yet"))
+                                    .help(format!("leave instead (`?? return`), make `{name}` a `move` parameter, or use `match`"))
+                            }
+                            None => Problem::BadArgMode("a projection can't be given a new value to fall back on yet".to_string())
+                                .help("leave instead (`?? return`), or use `match`"),
+                        };
+                        self.mode_error(ops[1], err);
                     }
                 }
             }
@@ -2207,19 +2328,21 @@ impl<'a> Checker<'a> {
                 {
                     let op_ty = self.expr_type(op).unwrap_or_else(|| self.s.types.unit());
                     if !self.is_copy_in_fn(op_ty) {
-                        if let Some(pi) = param_idx
-                            && matches!(h_param_mode(self.header, pi), Mode::Default | Mode::In | Mode::Inout)
-                        {
-                            let name = self.decl_name(decl);
-                            self.mode_error(
-                                n,
-                                Problem::BadArgMode(format!(
-                                    "cannot move out of borrowed parameter `{name}` via `DerefMove`"
-                                ))
-                                .help(format!("change parameter `{name}` to `move`")),
-                            );
-                        } else {
-                            state.vars.insert(decl, VarState::Moved(t.span(n).start_index()));
+                        match self.borrowed_from(decl, param_idx) {
+                            Some(Borrowed::Param(from)) => {
+                                let name = self.decl_name(from);
+                                self.mode_error(
+                                    n,
+                                    Problem::BadArgMode(format!(
+                                        "cannot move out of borrowed parameter `{name}` via `DerefMove`"
+                                    ))
+                                    .help(format!("change parameter `{name}` to `move`")),
+                                );
+                            }
+                            Some(Borrowed::Part) => self.part_move(n),
+                            None => {
+                                state.vars.insert(decl, VarState::Moved(t.span(n).start_index()));
+                            }
                         }
                     }
                 } else if let Resolution::Entity(f) = self.side.res(n)
@@ -2238,6 +2361,9 @@ impl<'a> Checker<'a> {
                 }
             }
             K::Member => {
+                if let Resolution::Entity(f) = self.side.res(n) {
+                    self.check_projection_value(n, f);
+                }
                 if let Some((decl, fk, _)) = self.direct_field_place(n) {
                     self.check_field_readable(n, decl, fk, state);
                 } else {
@@ -2526,6 +2652,11 @@ impl<'a> Checker<'a> {
                         }
                     } else {
                         self.mode_node(inner, state, closures, linear);
+                        if self.places().is_part(inner)
+                            && self.expr_type(inner).is_some_and(|ty| self.needs_owned_move(ty))
+                        {
+                            self.part_move(a);
+                        }
                     }
                 }
                 Mode::Default | Mode::In | Mode::Inout => {
@@ -2928,7 +3059,8 @@ impl<'a> Checker<'a> {
                         self.mode_node(parts[1], &mut branch, closures, linear);
                     }
                     self.mode_node(parts[2], &mut branch, closures, linear);
-                    if form_yields_value && t.kind(parts[2]) != K::Block && !branch.diverged {
+                    // (a `match` that is a part of a borrowed value moves nothing: what takes its result is checked there)
+                    if form_yields_value && t.kind(parts[2]) != K::Block && !branch.diverged && !self.is_borrowed_match(n) {
                         self.mark_expr_moved(parts[2], parts[2], &mut branch, linear);
                     }
                     let arm_defers = linear.defers.pop().unwrap_or_default();
