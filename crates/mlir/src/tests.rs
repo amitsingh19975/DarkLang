@@ -3178,6 +3178,17 @@ fn osr_works_with_memory_and_calls() {
 }
 
 #[test]
+fn osr_compiles_a_callee_the_vm_has_no_entry_for() {
+    use dark_lang_dil::vm::Value;
+    // `@first` passes a struct by value, so only native code of it can be called from the loop's continuation, and nothing has asked for it yet
+    let source = "func.func @first(%s: struct<x: i64, y: i64>) -> i64 {\n %x = struct.extract %s, x : struct<x: i64, y: i64>\n func.return %x : i64\n}\nfunc.func @count(%n: i64) -> i64 {\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n cf.br ^loop(%zero : i64)\n^loop(%i: i64):\n %more = arith.cmpi slt, %i, %n : i64\n cf.cond_br %more, ^body, ^done\n^body:\n %i2 = arith.addi %i, %one : i64\n cf.br ^loop(%i2 : i64)\n^done:\n %s = struct.make %i, %n : struct<x: i64, y: i64>\n %r = func.call @first(%s) : (struct<x: i64, y: i64>) -> i64\n func.return %r : i64\n}";
+    let (tiering, result) = osr_agrees(source, "count", &[Value::Int(500)]);
+    assert_eq!(result, Ok(Value::Int(500)));
+    let outcomes: Vec<_> = (0..8).filter_map(|h| tiering.osr_outcome("count", h)).collect();
+    assert!(outcomes.contains(&Ok(())), "the loop was not continued natively: {outcomes:?}");
+}
+
+#[test]
 fn osr_works_with_nested_regions_before_and_inside_loop() {
     use dark_lang_dil::vm::Value;
     // Both an `scf.execute_region` BEFORE the loop (defining a live-in value) and a nested

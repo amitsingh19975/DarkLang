@@ -541,13 +541,42 @@ impl Drop for Native {
     }
 }
 
+/// The symbols the ops under `root` call, or take the address of.
+fn references(
+    ctx: &dark_lang_dil::parser::ir::context::Context,
+    module: &dark_lang_dil::parser::ir::module::Module,
+    root: dark_lang_dil::parser::ir::ids::OpId,
+) -> Vec<String> {
+    use dark_lang_dil::parser::{ir::attr::AttrValue, passes::to_mlir::visit};
+    let mut found = Vec::new();
+    visit(module, root, &mut |op| {
+        // a call, or a function used as a value (its address goes to `pthread_create`, say): both need the callee compiled. The calls of the
+        // dialects that are lowered to `func.call` (`spirv.FunctionCall`, `wasmssa.call`) name the callee in the same `callee` attribute.
+        let key = match module.get_string(module.op(op).name) {
+            "func.constant" => "value",
+            "llvm.mlir.addressof" => "global_name",
+            _ => "callee",
+        };
+        match ir_attr(ctx, module, op, key) {
+            Some(MlirAttr::Ir(AttrValue::SymbolRef(path, _))) => {
+                if let Some(callee) = path.last() {
+                    found.push(module.get_ident(*callee).to_owned());
+                }
+            }
+            Some(MlirAttr::Ir(AttrValue::Id(id, _))) => found.push(module.get_ident(id).to_owned()),
+            _ => {}
+        }
+        true
+    });
+    found
+}
+
 /// The names of the functions `name` calls, directly or not, that are defined in the program and not in `done`; `name` too.
 fn reachable(
     compiled: &crate::frontend::Compiled,
     name: &str,
     done: &FastSet<String>,
 ) -> FastSet<String> {
-    use dark_lang_dil::parser::{ir::attr::AttrValue, passes::to_mlir::visit};
     let module = &compiled.module;
     let functions: FastMap<&str, dark_lang_dil::parser::ir::ids::OpId> = module
         .block_ops(module.module_block())
@@ -567,32 +596,9 @@ fn reachable(
         if done.contains(&next) || !seen.insert(next.clone()) {
             continue;
         }
-        let Some(&root) = functions.get(next.as_str()) else {
-            continue;
-        };
-        visit(module, root, &mut |op| {
-            let op_name = module.get_string(module.op(op).name);
-            // a call, or a function used as a value (its address goes to `pthread_create`, say): both need the callee compiled. The calls of the
-            // dialects that are lowered to `func.call` (`spirv.FunctionCall`, `wasmssa.call`) name the callee in the same `callee` attribute.
-            let key = match op_name {
-                "func.constant" => Some("value"),
-                _ => Some("callee"),
-            };
-            if let Some(key) = key {
-                match ir_attr(&compiled.ctx, module, op, key) {
-                    Some(MlirAttr::Ir(AttrValue::SymbolRef(path, _))) => {
-                        if let Some(callee) = path.last() {
-                            pending.push(module.get_ident(*callee).to_owned());
-                        }
-                    }
-                    Some(MlirAttr::Ir(AttrValue::Id(id, _))) => {
-                        pending.push(module.get_ident(id).to_owned())
-                    }
-                    _ => {}
-                }
-            }
-            true
-        });
+        if let Some(&root) = functions.get(next.as_str()) {
+            pending.extend(references(&compiled.ctx, module, root));
+        }
     }
     seen.retain(|n| functions.contains_key(n.as_str()));
     seen
@@ -764,6 +770,7 @@ impl Native {
         ),
         String,
     > {
+        self.make_referenced(runtime, job.unit.ctx(), &prepared.copy, job.func)?;
         let name = format!("{}$osr{}{tag}", job.function, job.header);
         // the functions made earlier that are worth inlining into the loop get a private copy in its module (a call of one through its entry cell is not inlined)
         let own: FastSet<String> = std::iter::once(job.function.clone()).collect();
@@ -852,6 +859,7 @@ impl Native {
                 },
             );
         }
+        self.make_referenced(runtime, job.unit.ctx(), module, job.func)?;
         let name = format!("{}$d", job.function);
         let (mut built, _) = build::build_deopt(
             &self.context,
@@ -1440,8 +1448,45 @@ impl Native {
         speculation: Option<&build::Speculation>,
         inlining: bool,
     ) -> Result<usize, String> {
+        self.make(runtime, name, speculation, inlining)?;
+        // (asked of the JIT, a symbol that was never made is an error LLVM prints)
+        if !build::has_entry(&self.compiled, name) {
+            return Err(format!("`{name}` passes a struct by value: it stays in the VM"));
+        }
+        self.orc.lookup(&format!("{name}$boxed"))
+    }
+
+    /// Makes what a module that only declares the program's functions (a loop continued, a function without its rare blocks) refers to and cannot
+    /// reach otherwise: a function with no entry of the VM's (it passes a struct by value) is nowhere else until compiled, and the module would not link.
+    fn make_referenced(
+        &mut self,
+        runtime: &Runtime,
+        ctx: &dark_lang_dil::parser::ir::context::Context,
+        module: &dark_lang_dil::parser::ir::module::Module,
+        func: dark_lang_dil::parser::ir::ids::OpId,
+    ) -> Result<(), String> {
+        for callee in references(ctx, module, func) {
+            // (one with an entry is called through the VM until it is hot, and is compiled then, with what the VM saw of its arguments)
+            if !build::has_entry(&self.compiled, &callee) {
+                self.make(runtime, &callee, None, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Compiles `name` and what it refers to that is not compiled yet, if there is anything.
+    fn make(
+        &mut self,
+        runtime: &Runtime,
+        name: &str,
+        speculation: Option<&build::Speculation>,
+        inlining: bool,
+    ) -> Result<(), String> {
         if !self.done.contains(name) {
             let closure = reachable(&self.compiled, name, &self.done);
+            if closure.is_empty() {
+                return Ok(());
+            }
             // for a debugger: the locations carry the file it will look for, and each function gets its line table
             let debug = self.orc.debug_file();
             if let Some(file) = &debug {
@@ -1505,11 +1550,7 @@ impl Native {
             }
             self.done.extend(closure);
         }
-        // (asked of the JIT, a symbol that was never made is an error LLVM prints)
-        if !build::has_entry(&self.compiled, name) {
-            return Err(format!("`{name}` passes a struct by value: it stays in the VM"));
-        }
-        self.orc.lookup(&format!("{name}$boxed"))
+        Ok(())
     }
 }
 
