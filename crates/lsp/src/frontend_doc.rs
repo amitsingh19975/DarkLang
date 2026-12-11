@@ -290,6 +290,8 @@ impl DkAnalysis {
                         header_keys.push(frontend.key(UnitId::Entity(eid), EntityStage::Header));
                         body_keys.push(frontend.key(UnitId::Entity(eid), EntityStage::Body));
                     }
+                    // (grammar written as values: computing it would report names that mean themselves)
+                    EntityKind::Constant if is_written_form(&frontend, file, ent.node) => {}
                     EntityKind::Constant
                     | EntityKind::Variable
                     | EntityKind::Struct
@@ -1714,6 +1716,15 @@ fn builtin_dk_keyword_hover(word: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether the declaration at `node` of `file` is grammar written as a value (a hand-written `Syntax(R).{ ... }` form).
+fn is_written_form(frontend: &Frontend, file: FileId, node: NodeId) -> bool {
+    let source = frontend.session.sources.get(file);
+    match (source.tree.get(), source.lexed.get()) {
+        (Some(tree), Some(tokens)) => dark_lang_frontend::syntax::forms::is_written_form(tree, tokens, node),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;
@@ -1801,6 +1812,15 @@ main :: fn() -> i64 {
         assert!(doc.value.contains("**Parameters**"), "{}", doc.value);
         assert!(doc.value.contains("`dst: i64` — Destination buffer."), "{}", doc.value);
         assert!(doc.value.contains("Copies bytes from"), "{}", doc.value);
+    }
+
+    #[test]
+    fn the_librarys_own_grammar_has_no_diagnostics() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/src/stdlib/std/core/syntax.dk");
+        let path = path.canonicalize().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let a = DkAnalysis::analyze(path_to_uri(&path).unwrap(), &text);
+        assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
     }
 
     #[test]

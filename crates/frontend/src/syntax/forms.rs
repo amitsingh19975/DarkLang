@@ -1033,6 +1033,47 @@ impl Forms {
 }
 
 /// Reads a form from the tree.
+/// Whether the constant `decl` is grammar the compiler does not compute: a form written by hand,
+/// `name :: Syntax(R).{ sig = ..., build = ... }` (what `fn.syntax` stands for, which the library writes out where
+/// `fn.syntax` cannot be written yet: an item's `name = k` is the identifier `k` itself, which no value can name), or
+/// what is built from one, as the declaration of the `syntax` flavour is.
+pub fn is_written_form(tree: &Tree, tokens: &Tokens, decl: NodeId) -> bool {
+    let text = |n: NodeId| tree.token(n).map(|t| tokens.get_token_text(t));
+    let written = |d: NodeId| {
+        if tree.kind(d) != K::Const {
+            return false;
+        }
+        let value = tree.child(d, 3);
+        if tree.kind(value) != K::StructLit {
+            return false;
+        }
+        let ty = tree.child(value, 0);
+        tree.kind(ty) == K::Call && text(tree.child(ty, 0)).is_some_and(|t| t == "Syntax")
+    };
+    if tree.kind(decl) != K::Const {
+        return false;
+    }
+    if written(decl) {
+        return true;
+    }
+    let names: Vec<_> = tree
+        .nodes(tree.root())
+        .filter(|&d| written(d))
+        .filter_map(|d| text(tree.child(d, 1)))
+        .collect();
+    if names.is_empty() {
+        return false;
+    }
+    let mut pending = vec![tree.child(decl, 3)];
+    while let Some(n) = pending.pop() {
+        if tree.kind(n) == K::Name && text(n).is_some_and(|t| names.contains(&t)) {
+            return true;
+        }
+        pending.extend(tree.nodes(n));
+    }
+    false
+}
+
 struct Reader<'a> {
     tree: &'a Tree,
     tokens: &'a Tokens,

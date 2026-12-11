@@ -715,7 +715,7 @@ if <c> { <then> } [else if <c> { <body> }...] [else { <body> }]
 ## 10. The syntax data model, and compiler bindings
 
 Compiler tree, language code. Flat: no pointers and no self-containing type. Nested repetition is not expressible,
-because `Rep.of` is `RepOf` (an `Atom` or an `Alt`), and `Alt.of` is `Array(Atom)`.
+because `Rep.of` is `RepOf` (an `Atom` or an `Alt`), and `Alt.of` is `Slice(Atom)`.
 
 ```text
 Mode :: enum {
@@ -745,7 +745,7 @@ Leaf :: enum {
 Atom :: enum.comptime {
     @compiler(Kind.Atom.leaf) leaf(Leaf),   @compiler(Kind.Atom.shape) shape(ShapeId),   @compiler(Kind.Atom.token) exact(Token),
 }
-Alt  :: struct.comptime { @compiler(Kind.Alt.of) of: Array(Atom) }                 // .oneOf(...)
+Alt  :: struct.comptime { @compiler(Kind.Alt.of) of: Slice(Atom) }                 // .oneOf(...)
 RepOf :: enum.comptime { @compiler(Kind.RepOf.atom) atom(Atom),   @compiler(Kind.RepOf.alt) alt(Alt) }
 Rep  :: struct.comptime {                                                          // .opt / .many / .some
     @compiler(Kind.Rep.of)   of: RepOf,
@@ -758,7 +758,7 @@ Name :: enum.comptime { @compiler(Name.ident) ident(Ident),   @compiler(Name.tok
 Item :: struct.comptime { @compiler(Item.name) name: Name, @compiler(Item.kind) kind: Option(Kind) = .none, @compiler(Item.glued) glued: bool = false }   // none: the name is the exact token
 Glue :: enum.comptime { @compiler(Glue.glued) glued }                               // `.glued` in an item list, see section 9
 
-Signature :: struct.comptime { @compiler(Signature.items) items: Array(Item), @compiler(Signature.result) result: Option(Category) }
+Signature :: struct.comptime { @compiler(Signature.items) items: Slice(Item), @compiler(Signature.result) result: Option(Category) }
 Syntax :: struct.comptime($R: type) {                                              // entry forms are Syntax(Code)
     @compiler(Syntax.sig) sig: Signature, @compiler(Syntax.build) build: Builder,
 }

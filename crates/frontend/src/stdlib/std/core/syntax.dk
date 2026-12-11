@@ -445,7 +445,7 @@ Atom :: enum.comptime {
 /// Alternation (`.oneOf(...)`) matching any of [`Alt.of`].
 Alt :: struct.comptime {
     /// Candidate atomic patterns.
-    @compiler(Kind.Alt.of) of: Array(Atom)
+    @compiler(Kind.Alt.of) of: Slice(Atom)
 }
 
 /// Target element of a repetition ([`Rep`]).
@@ -503,7 +503,7 @@ Glue :: enum.comptime {
 /// Compiled grammar signature of a `fn.syntax` form or sub-pattern.
 Signature :: struct.comptime {
     /// Ordered pattern items.
-    @compiler(Signature.items)  items: Array(Item),
+    @compiler(Signature.items)  items: Slice(Item),
     /// Target grammar [`Category`], or `.none` for a reusable sub-pattern.
     @compiler(Signature.result) result: Option(Category),
 }
