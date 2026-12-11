@@ -706,6 +706,8 @@ fn load_pre(
         }
     }
     let mut done = 0;
+    // `outs` was found before any load here went: what it names may since have become a block argument
+    let mut gone: AHashMap<ValueId, ValueId> = AHashMap::new();
     for &b in order.iter().skip(1) {
         let Some(into) = edges.get(&b).cloned() else {
             continue;
@@ -756,7 +758,11 @@ fn load_pre(
                         .find(|(k, v)| *k == key && module.value(*v).ty == ty)
                 }) {
                     Some((_, v)) => {
-                        value_in.insert(p, *v);
+                        let mut v = *v;
+                        while let Some(&to) = gone.get(&v) {
+                            v = to;
+                        }
+                        value_in.insert(p, v);
                     }
                     None => missing.push(p),
                 }
@@ -790,6 +796,7 @@ fn load_pre(
             }
             ed.replace_all_uses(result, arg);
             ed.erase_op(op);
+            gone.insert(result, arg);
             done += 1;
         }
     }
@@ -1338,6 +1345,32 @@ mod tests {
             .expect("prints");
         assert!(ok, "{}\n{text}", capture.take());
         text
+    }
+
+    #[test]
+    fn a_load_taken_over_by_a_block_argument_is_not_handed_on_to_a_later_one() {
+        // both `^head` and `^join` take their load as an argument; `^join` learns of the place from `^head`'s load, which
+        // by then is that argument
+        let text = after(
+            "func.func private @write(memref<4xi32> {mut})\n\
+             func.func @f(%m: memref<4xi32> {mut}, %c: i1) -> i32 {\n\
+             %i = arith.constant 0 : index\n\
+             cf.br ^head\n\
+             ^head:\n\
+             %x = memref.load %m[%i] : memref<4xi32>\n\
+             cf.cond_br %c, ^straight, ^other\n\
+             ^other:\n\
+             func.call @write(%m) : (memref<4xi32>) -> ()\n\
+             cf.br ^join\n\
+             ^straight:\n\
+             cf.br ^join\n\
+             ^join:\n\
+             %y = memref.load %m[%i] : memref<4xi32>\n\
+             cf.cond_br %c, ^head, ^exit\n\
+             ^exit:\n\
+             func.return %y : i32\n}",
+        );
+        assert_eq!(count(&text, "memref.load"), 2, "{text}");
     }
 
     const DECLS: &str = "func.func private @pure_read(memref<4xi32> {borrow}) -> i32\nfunc.func private @write(memref<4xi32> {mut})\nfunc.func private @mystery(memref<4xi32>)\n";
