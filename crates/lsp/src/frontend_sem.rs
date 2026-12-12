@@ -8,7 +8,7 @@ use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::span::Span;
 use dark_lang_frontend::comptime::fold::Folder;
 use dark_lang_frontend::types::traits::{callable_as_method, members_of};
-use dark_lang_frontend::check::side::Resolution;
+use dark_lang_frontend::check::side::{Resolution, CONTEXT_PARAM};
 use dark_lang_frontend::doc::ResolvedLink;
 use dark_lang_frontend::ids::{EntityId, TypeId};
 use dark_lang_frontend::syntax::{NodeId, NodeKind as K, Tok, Tokens, Tree};
@@ -430,7 +430,7 @@ impl DkAnalysis {
         };
         let range = self.line_index.range(&self.text, r.span);
         let name = self.text.get(r.span.start()..r.span.end())?.to_owned();
-        match r.res {
+        match self.declared(r.res) {
             Resolution::Local(decl) => {
                 let ty = match (tree.kind(decl) == K::Var).then(|| tree.nodes(decl).nth(3)).flatten() {
                     Some(init) => self.local_type_label(self.decl_type(decl), init),
@@ -509,6 +509,17 @@ impl DkAnalysis {
         self.location_for_file_span(ent.file, span)
     }
 
+    /// `res`, with `context` as the library's declaration of it, which is where it is explained.
+    fn declared(&self, res: Resolution) -> Resolution {
+        match res {
+            Resolution::Param(CONTEXT_PARAM) => {
+                let declaration = self.frontend.session.well_known.context_variable;
+                declaration.map_or(res, Resolution::Entity)
+            }
+            other => other,
+        }
+    }
+
     pub(crate) fn semantic_goto_definition(&self, offset: usize) -> Option<Location> {
         let (tree, tokens) = self.tree_tokens()?;
         if let Some((link, _)) = self.field_link_at(offset)
@@ -520,7 +531,7 @@ impl DkAnalysis {
             // A method on a receiver the checker left "decided per instance".
             return self.method_at(offset).and_then(|(m, _)| self.location_for_entity(m));
         };
-        match r.res {
+        match self.declared(r.res) {
             Resolution::Local(decl) => {
                 let span = Self::decl_name_span(tokens, tree, decl)?;
                 self.location_for_file_span(self.file, span)

@@ -6,6 +6,7 @@
 //! - `b.* = v` / `b.field = v` / `b.mutMethod()` / `&b` borrows the boxed value mutably.
 //! - `move b.*` (or [`Box.intoInner`]) moves `T` out of the box and frees its heap storage.
 
+use .context.{ context }
 use std.core.base
 use std.core.assert.{ panic }
 use std.core.deref.{ Deref }

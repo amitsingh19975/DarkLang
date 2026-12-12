@@ -6,6 +6,7 @@
 //! - [`AnyView`] is a non-owning, `Copy`, zero-allocation borrowed view (`16B` on 64-bit)
 //!   created via [`AnyView.of`] / [`Any.view`] or implicitly coerced from [`Any`] via [`View`].
 
+use .context.{ context }
 use std.core.base
 use std.core.mem.{ sizeOf, alignOf, isZst, forget, dropFn }
 use std.core.marker.{ Copy, Move }

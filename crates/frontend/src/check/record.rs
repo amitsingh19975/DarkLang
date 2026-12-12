@@ -1179,6 +1179,9 @@ impl<'a> Checker<'a> {
                 let s = self.s;
                 match self.lookup_module(id, false) {
                     Lookup::Found(ids) if ids.len() == 1 && s.entities.get(ids[0]).kind == EntityKind::Variable => {
+                        if let Some(ty) = self.current_context(n, ids[0]) {
+                            return Ok(ty);
+                        }
                         match self.header(ids[0])? {
                             Header::Variable(Some(ty)) => Ok(*ty),
                             _ => self.unchecked_val(n, "a global whose type its value gives"),
@@ -1186,10 +1189,7 @@ impl<'a> Checker<'a> {
                     }
                     Lookup::Found(ids) if !ids.is_empty() => self.not_assignable_module_item(n, Some(ids[0]), ctx),
                     Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
-                    _ => match self.current_context(n) {
-                        Some(ty) => Ok(ty),
-                        None => self.not_assignable_module_item(n, None, ctx),
-                    },
+                    _ => self.not_assignable_module_item(n, None, ctx),
                 }
             }
             K::Member => {

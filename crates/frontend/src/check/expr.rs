@@ -233,9 +233,6 @@ impl<'a> Checker<'a> {
             }
             Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
             Lookup::Missing { suggestion } => {
-                if let Some(ty) = self.current_context(n) {
-                    return Ok(Val::Typed(ty));
-                }
                 if let Some(val) = self.try_ident_resolver_value(n, id)? {
                     return Ok(val);
                 }
@@ -245,13 +242,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `context`, where nothing else is named so: the current context, a variable of type `Context`. Its type, after
-    /// noting on `n` what it is.
-    pub(super) fn current_context(&mut self, n: NodeId) -> Option<TypeId> {
-        if self.text(n) != "context" {
+    /// The type of `context`, when `e` is its declaration, after noting on `n` that it names the current context: a
+    /// variable, not the module's item.
+    pub(super) fn current_context(&mut self, n: NodeId, e: EntityId) -> Option<TypeId> {
+        if self.s.well_known.context_variable != Some(e) {
             return None;
         }
-        self.s.well_known.context_current?;
         let (ty, _) = self.s.context_types()?;
         self.side.resolve(n, Resolution::Param(crate::check::side::CONTEXT_PARAM));
         self.side.set(n, NodeState::Done, Some(ty));
@@ -461,6 +457,9 @@ impl<'a> Checker<'a> {
 
     /// What a module's entity is as a value: a constant's value, a global's type.
     pub(super) fn entity_value(&mut self, n: NodeId, e: EntityId) -> Result<Val, Visit> {
+        if let Some(ty) = self.current_context(n, e) {
+            return Ok(Val::Typed(ty));
+        }
         let entity = self.s.entities.get(e);
         match entity.kind {
             // a type, as a value of `type` (`typeInfo(Point)`, `sizeOf(u8)`)
@@ -495,6 +494,12 @@ impl<'a> Checker<'a> {
                 }
                 Header::Constant(CtValue::Bytes(_)) => {
                     let ty = self.default_type(DefaultType::String)?;
+                    self.side.set(n, NodeState::Done, Some(ty));
+                    Ok(Val::Typed(ty))
+                }
+                // `heap :: HeapAllocator.{}`: a constant of a struct with nothing in it
+                Header::Constant(CtValue::Record(fields)) if fields.is_empty() && self.s.entities.const_type(e).is_some() => {
+                    let ty = self.s.entities.const_type(e).expect("checked");
                     self.side.set(n, NodeState::Done, Some(ty));
                     Ok(Val::Typed(ty))
                 }

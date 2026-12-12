@@ -354,3 +354,15 @@ fn a_contextless_function_needs_a_context_assigned_before_what_needs_one() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_constant_of_an_empty_struct_is_a_value_at_run_time() {
+    let dir = std::env::temp_dir().join(format!("dark-struct-constant-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "S :: struct {}\nextend S { hi :: fn(in self) -> i64 = 3 }\ns :: S.{}\n\nmain :: fn() -> i64 = s.hi() + 4\n";
+    for mode in ["--no-jit", "--jit-eager"] {
+        let said = dark(&dir, "constant.dk", source, &["--run", "main", mode]);
+        assert!(said.trim() == "7" || said.contains("Int(7)"), "{mode}: {said}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

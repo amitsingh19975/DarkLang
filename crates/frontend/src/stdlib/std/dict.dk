@@ -4,6 +4,7 @@
 //! 64-bit word on ARM, 16 as a SIMD vector elsewhere.
 //! Type shorthand: `[K: V]` desugars to `Dict(K, V)`. A key is [`Hash`] (see [`std.hash`]).
 
+use .context.{ context }
 use std.core.base
 use std.core.build.{ target }
 use std.core.cmp

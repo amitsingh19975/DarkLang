@@ -1,13 +1,53 @@
-//! The context every Dark function is given ([`Context`]), read and assigned as `context`.
+//! The context: what every Dark function is given without writing it, and what `context` names.
 //!
-//! Assigning `context`, or a field of it, lasts until the block is left and is seen by everything the block calls. A
-//! container allocates from the allocator `context` had when the container was made.
+//! # How it works
+//!
+//! **Passing it.** Every `fn` has one more parameter than it writes, its last: a pointer to the context. Each call passes
+//! the caller's on. C functions and `@contextless` functions have none. A program that never reads the context is compiled
+//! as if there were none.
+//!
+//! **The first one.** `main`, and each other function the program is entered through, makes it with [`Context.default`].
+//!
+//! **Reading it.** `context` is the context that pointer points at ([`currentContext`] is the pointer).
+//!
+//! **Assigning it.** The first assignment in a block gives the block a copy of its own, made by [`fork`], and the block's
+//! old one comes back however it is left. So this
+//!
+//! ```dark ignore
+//! {
+//!     context.allocator = arena.asDyn(Allocator)
+//!     work()
+//! }
+//! ```
+//!
+//! is compiled as
+//!
+//! ```dark ignore
+//! {
+//!     saved := currentContext()
+//!     own := fork(unsafe { saved.* })
+//!     setContext(Ptr.of(own))                     // from here on, `own` is the context
+//!     defer setContext(saved)
+//!     context.allocator = arena.asDyn(Allocator)  // writes `own`
+//!     work()                                      // is passed `own`
+//! }
+//! ```
+//!
+//! The caller never sees the change, and there is nothing to restore by hand. Where there is no context yet (a
+//! contextless function), the first assignment must give a whole one, `context = Context.default()`, and it is that
+//! value the block works with.
+//!
+//! **At compile time** (`#run`), where functions are compiled one at a time, the pointer is kept by the compiler instead
+//! of being passed; a program behaves the same.
+//!
+//! **Containers** (`Vec`, `String`, ...) keep the allocator `context` had when they were made.
 
 use std.core.dyn.{ Dyn }
 use std.core.ptr.{ Ptr }
-use .allocator.{ Allocator, HeapAllocator }
+use .allocator.{ Allocator }
+use std.allocator.{ heap }
 
-/// What a Dark function is given without writing it.
+/// What a Dark function is given without writing it. A block's own copy of it is shallow: see [`fork`].
 ///
 /// # Examples
 ///
@@ -22,18 +62,35 @@ Context :: struct {
 }
 
 extend Context {
-    /// Returns the default execution context backed by the system [`HeapAllocator`].
+    /// Returns the default execution context backed by the system [`heap`].
     ///
-    /// `HeapAllocator` is zero-sized, so `h.asDyn(Allocator)` lowers to a constant
+    /// `heap` is zero-sized, so `heap.asDyn(Allocator)` lowers to a constant
     /// non-null dangling data pointer + static vtable (no stack reference).
     @contextless
     @compiler(Context.default)
     default :: fn() -> Self {
-        h := HeapAllocator.{}
-        return .{ allocator = h.asDyn(Allocator) }
+        return .{ allocator = heap.asDyn(Allocator) }
     }
 
 }
+
+/// The current context: the one the running function was given, or the block's own after an assignment.
+///
+/// It is not a global. The declaration gives the name and its type; see the top of this module for what reading and
+/// assigning it do.
+///
+/// # Examples
+///
+/// ```dark ignore
+/// context.allocator = arena.asDyn(Allocator)    // for the rest of this block
+/// allocator := context.allocator
+/// ```
+@compiler(Context.variable)
+context: Context
+
+/// Makes a block's own context from the one it had, at the block's first assignment of `context`.
+@compiler(Context.fork)
+fork :: fn(outer: in Context) -> Context = outer
 
 /// The context the calling function was given: what every Dark function is passed without writing it.
 ///
@@ -48,7 +105,8 @@ currentContext :: fn.ir() -> Ptr(Context) {
     func.return %p : !llvm.ptr
 }
 
-/// Makes `ctx` the context of what follows in the calling function. What `context = …` is made of.
+/// Makes `ctx` the context of what follows in the calling function. A call of it is not a call: the compiler makes `ctx`
+/// what the rest of that function reads and passes on.
 @private
 @compiler(Context.set)
 setContext :: fn(ctx: Ptr(Context)) {}

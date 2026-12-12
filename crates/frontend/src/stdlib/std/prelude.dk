@@ -9,5 +9,5 @@ use .dict.{ Dict }
 use .box.{ Box }
 use .any.{ Any, AnyView }
 use .allocator.{ Allocator, Align, HeapAllocator }
-use .context.{ Context }
+use .context.{ Context, context }
 use .io.{ Stdout }

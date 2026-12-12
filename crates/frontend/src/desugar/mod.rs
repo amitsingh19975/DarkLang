@@ -1268,7 +1268,16 @@ impl<'a> Desugarer<'a> {
         let saved = self.hidden(at, ptr, false);
         out.push(self.node(Kind::Let { local: saved, value: before }, unit, at));
         let read = self.node(Kind::Local(saved), ptr, at);
-        let value = self.node(Kind::Deref(read), context, at);
+        let outer = self.node(Kind::Deref(read), context, at);
+        // the library's `fork` says how a block's own is made from it
+        let Some(fork) = self.s.well_known.context_fork else {
+            return Err(self.not_yet(at, "assigning `context` without `std.context`"));
+        };
+        if self.header(fork).is_none() {
+            return Err(self.not_yet(at, "assigning `context` before `std.context` is declared"));
+        }
+        let args = self.push_args(&[Arg::Value(outer)]);
+        let value = self.node(Kind::Call { f: fork, args }, context, at);
         let copy = self.hidden(at, context, true);
         out.push(self.node(Kind::Let { local: copy, value }, unit, at));
         let place = self.node(Kind::Local(copy), context, at);

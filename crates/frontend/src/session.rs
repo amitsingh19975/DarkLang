@@ -159,6 +159,10 @@ pub struct WellKnownBindings {
     pub context_default: Option<EntityId>,
     /// `@compiler(Context.set)`: makes a context the current one, for what `context = …` is made of.
     pub context_set: Option<EntityId>,
+    /// `@compiler(Context.variable)`: the declaration of `context`.
+    pub context_variable: Option<EntityId>,
+    /// `@compiler(Context.fork)`: makes a block's own copy of the context.
+    pub context_fork: Option<EntityId>,
     pub default_int: Option<EntityId>,
     pub default_bool: Option<EntityId>,
     pub default_char: Option<EntityId>,
@@ -804,6 +808,8 @@ impl Session {
             "Context.current" => self.well_known.context_current = Some(id),
             "Context.default" => self.well_known.context_default = Some(id),
             "Context.set" => self.well_known.context_set = Some(id),
+            "Context.variable" => self.well_known.context_variable = Some(id),
+            "Context.fork" => self.well_known.context_fork = Some(id),
             "Interp.Text" => self.well_known.text = Some(id),
             "Interp.writeTo" => {
                 if self.well_known.text.is_none() {

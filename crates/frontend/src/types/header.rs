@@ -779,6 +779,19 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             {
                 f.s.entities.set_const_type(e, ty);
             }
+            // `heap :: HeapAllocator.{}`: a struct with nothing in it is a value at run time too, of the type written here
+            // (the record it folds to doesn't carry it)
+            let rhs = tree.child(n, 3);
+            if const_ty.is_none()
+                && matches!(&value, CtValue::Record(fields) if fields.is_empty())
+                && tree.kind(rhs) == K::StructLit
+                && tree.kind(tree.child(rhs, 0)) != K::None
+            {
+                let ty = f.ty_or_error(&env, tree.child(rhs, 0))?;
+                if matches!(f.s.types.get(ty), Type::Nominal { .. }) {
+                    f.s.entities.set_const_type(e, ty);
+                }
+            }
             Ok(Header::Constant(value))
         }
         EntityKind::Variable => {

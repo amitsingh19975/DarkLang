@@ -2,6 +2,7 @@
 //!
 //! For borrowed immutable string views without an allocator, see `std.core.str.str`.
 
+use .context.{ context }
 use std.core.assert.{ panic }
 use std.core.base
 use std.core.char.{ char }

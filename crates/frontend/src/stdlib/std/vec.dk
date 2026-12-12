@@ -2,6 +2,7 @@
 //!
 //! Type shorthand: `[..]T` desugars to `Vec(T)`.
 
+use .context.{ context }
 use std.core.base
 use std.core.assert.{ assert, debugAssert, panic }
 use std.core.array.{ FixedArray }

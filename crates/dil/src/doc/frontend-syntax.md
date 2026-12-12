@@ -2422,10 +2422,11 @@ extend Pool($T) {
 ### The context and allocators
 
 Design. Built so far: an `fn.ir`'s context parameter (below), the hidden argument, and `context` with its block-local
-assignment (written as a statement of a block; at compile time the current context is a cell of the compiler's), and
+assignment (written as a statement of a block; at compile time the current context is a cell of the compiler's), the
+declarations of `context` and `fork` in the library (`std/context.dk`, which explains what the compiler makes of them), and
 `@contextless` functions, C functions among them: "needs a context" means reading it, itself or through what it calls, a call
-through a value included. Not built: a `@contextless` function type, the check that a pointer to the context does not outlive
-its block, and `context` declared in the library (the compiler knows the name). The library's containers take
+through a value included. Not built: a `@contextless` function type, and the check that a pointer to the context does not
+outlive its block. The library's containers take
 `context.allocator` when they are made.
 
 The context exists so that the allocator, the logger and the like can be **overridden for a whole call tree**, library code included,
