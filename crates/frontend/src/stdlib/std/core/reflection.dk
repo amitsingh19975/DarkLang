@@ -47,6 +47,7 @@ use .ptr.{ Ptr }
 use .slice.{ Slice }
 use .str.{ str }
 use .syntax.{ Ident }     // only the name type: syntax.dk has its own `Mode`
+use .meta.{ Tag }
 
 /// Parameter, field, or return value passing mode.
 ParamMode :: enum: u2 {
@@ -542,6 +543,27 @@ extend Member {
     /// This field's type as a compile-time `type` (`type` as a value, where [`Member.type`] is its descriptor).
     @compiler(Member.ty)
     ty :: fn(self) -> type
+
+    /// What the field's `#[t(...)]` mark says, or `.none` if it isn't marked with `t`. At compile time only.
+    ///
+    /// # Examples
+    ///
+    /// ```text
+    /// #for m in r.members {
+    ///     o :: #run m.tag(opt)          // Option(Opt)
+    /// }
+    /// ```
+    @compiler(Member.tag)
+    tag :: fn(self, t: Tag($T)) -> Option(T)
+
+    /// The value the field is declared to have when none is given (`jobs: u32 = 4`), of the field's type `F`. At compile
+    /// time only.
+    @compiler(Member.defaultValue)
+    defaultValue :: fn(self, $F: type) -> Option(F)
+
+    /// The field's `///` comment, empty if it has none. At compile time only.
+    @compiler(Member.doc)
+    doc :: fn(self) -> str
 }
 
 extend Variant {

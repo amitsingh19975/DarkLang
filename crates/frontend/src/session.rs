@@ -39,6 +39,8 @@ pub struct MetaBindings {
     pub package: Option<EntityId>,
     /// `@compiler(Meta.tag)`: what declares a tag.
     pub tag: Option<EntityId>,
+    /// `@compiler(Meta.Tag)`: the type of a tag, `Tag(T)`.
+    pub tag_type: Option<EntityId>,
     pub declared: Option<EntityId>,
     pub lowered: Option<EntityId>,
     pub missing: Option<EntityId>,
@@ -1053,6 +1055,7 @@ impl Session {
             "Diag.emit" => self.well_known.diag.emit = Some(id),
             "Meta.report" => self.well_known.diag.meta_report = Some(id),
             "Meta.tag" => self.well_known.meta.tag = Some(id),
+            "Meta.Tag" => self.well_known.meta.tag_type = Some(id),
             "Span" => self.well_known.span = Some(id),
             "Loc" => self.well_known.loc = Some(id),
             "Loc.of" => {

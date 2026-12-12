@@ -49,7 +49,11 @@ impl<'a> Checker<'a> {
             }
         }
         if t.kind(callee) == K::Member {
-            return self.member_call(n, callee);
+            let checked = self.member_call(n, callee);
+            return match checked {
+                Visit::Done(ty) if self.reads_reflected_field(callee) => self.fold_reflected_field(n, ty),
+                other => other,
+            };
         }
         if t.kind(callee) != K::Name {
             return self.value_call(n, callee);
@@ -92,6 +96,36 @@ impl<'a> Checker<'a> {
             }
         };
         self.call_entity(n, callee, f)
+    }
+
+    /// Whether `callee` is `m.tag`, `m.defaultValue` or `m.doc` of a compile-time `m`: a member of a reflected struct,
+    /// which the run time knows nothing about.
+    fn reads_reflected_field(&self, callee: NodeId) -> bool {
+        let t = self.tree;
+        let (base, method) = (t.child(callee, 0), t.child(callee, 1));
+        let (Some(base), Some(method)) = (t.token(base).filter(|_| t.kind(base) == K::Name), t.token(method)) else {
+            return false;
+        };
+        let base = self.tokens.get_identifier(base);
+        matches!(self.tokens.get_token_text(method).as_ref(), "tag" | "defaultValue" | "doc")
+            && self.ct_locals.iter().any(|&(id, _, _)| id == base)
+    }
+
+    /// The call `n` of one of those, of type `ty`, as the constant it is.
+    fn fold_reflected_field(&mut self, n: NodeId, ty: crate::ids::TypeId) -> Visit {
+        let env = self.env();
+        let folded = {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            folder.fold_expected(&env, n, Some(ty))
+        };
+        match folded {
+            Ok(value) => {
+                self.side.set_expansion(n, super::side::ExpandedCode::Const(value));
+                Visit::Done(ty)
+            }
+            Err(Stop::Wait(k)) => Visit::Wait(k),
+            Err(_) => Visit::Done(ty),
+        }
     }
 
     /// Checks a direct call `n` whose callee resolved to entity `f` (used by both unqualified `f(...)`

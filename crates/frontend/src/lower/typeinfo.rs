@@ -4,6 +4,7 @@
 //! `T.Info` / `typeInfo(T)` escapes into runtime code (`Any`, `VTable.info()`, `ptrOf(T.Info)`).
 //! Under `InfoLevel::Minimal` / `InfoLevel::None`, cold `TypeDetail` globals are omitted (`detail = .none`).
 
+use dark_lang_common::index::Index as _;
 use std::sync::Arc;
 
 use dark_lang_common::value_store::IdentifierId;
@@ -398,6 +399,9 @@ where
                     let k_is_private = intern("isPrivate");
                     let k_is_pinned = intern("isPinned");
                     let k_index = intern("index");
+                    // (not a field of `Member`: what the compile-time methods find the declaration by)
+                    let owner = crate::types::tags::fields_have_notes(s, entity)
+                        .then(|| (intern(crate::types::tags::OWNER), CtValue::Int(entity.index() as i128)));
                     let mut members = Vec::with_capacity(resolved.len());
                     for (idx, f) in resolved.iter().enumerate() {
                         if f.compile_time {
@@ -410,7 +414,7 @@ where
                         let is_priv = !matches!(f.visibility, CtVisibility::Public);
                         let is_pin = crate::types::header::is_pinned(s, fty);
                         let fname = ids.get(f.name);
-                        members.push(CtValue::Record(std::sync::Arc::from([
+                        let mut fields = vec![
                             (k_name, CtValue::Bytes(Arc::from(fname.as_bytes()))),
                             (k_type, fptr),
                             (k_offset, CtValue::Int(i128::from(off))),
@@ -418,7 +422,9 @@ where
                             (k_is_private, CtValue::Bool(is_priv)),
                             (k_is_pinned, CtValue::Bool(is_pin)),
                             (k_index, CtValue::Int(member_index)),
-                        ])));
+                        ];
+                        fields.extend(owner.clone());
+                        members.push(CtValue::Record(fields.into()));
                     }
                     let rec = CtValue::Record(std::sync::Arc::from([
                         (intern("members"), CtValue::Array(members.into())),

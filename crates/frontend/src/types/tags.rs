@@ -9,6 +9,7 @@ use smallvec::SmallVec;
 
 use crate::comptime::fold::{Env, Folder, Located, Problem, Stop};
 use crate::comptime::value::{CtDefault, CtValue};
+use dark_lang_common::index::Index as _;
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::names::scope::{Lookup, lookup_fast};
 use crate::syntax::{NodeId, NodeKind as K};
@@ -93,6 +94,199 @@ fn written(f: &Folder<'_>, file: FileId, n: NodeId) -> String {
 /// constant has no value of its own to compute.
 pub(crate) fn declares_tag(f: &mut Folder<'_>, entity: EntityId) -> Result<bool, Stop> {
     Ok(tag_slots(f, entity)?.is_some())
+}
+
+/// The key a reflected member carries the struct it is a field of by. Only the members of a struct with something to say
+/// of its fields ([`fields_have_notes`]) carry it: look-alike structs otherwise share one description of their members.
+pub(crate) const OWNER: &str = "@owner";
+/// The key a tag's value carries its declaration by.
+const DECLARATION: &str = "@tag";
+
+/// Whether a field of the struct `entity` is marked, has a default or has a `///` comment.
+pub(crate) fn fields_have_notes(s: &crate::session::Session, entity: EntityId) -> bool {
+    let decl = *s.entities.get(entity);
+    let tree = s.sources.tree(decl.file);
+    let tokens = s.sources.lexed(decl.file);
+    let mut pending: SmallVec<[NodeId; 16]> = smallvec::smallvec![decl.node];
+    while let Some(node) = pending.pop() {
+        if !matches!(tree.kind(node), K::Field | K::UsingField) {
+            pending.extend(tree.nodes(node));
+            continue;
+        }
+        let attrs = tree.child(node, 0);
+        if tree.kind(tree.child(node, 3)) != K::None
+            || (tree.kind(attrs) == K::Attrs && tree.nodes(attrs).any(|a| tree.kind(a) == K::MetaAttrs))
+            || crate::doc::extract::extract_node_doc(tokens, tree, &s.common, None, node).is_some()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The header of the tag constant `entity`: a value of type `Tag(T)` that says which tag it is, so `member.tag(x)` can
+/// look for it.
+pub(crate) fn tag_constant(f: &mut Folder<'_>, entity: EntityId) -> Result<Header, Stop> {
+    let payload = payload_type(f, entity)?.unwrap_or_else(|| f.s.types.unit());
+    if let Some(tag) = f.s.well_known.meta.tag_type {
+        let args = [CtValue::Type(payload)];
+        let ty = f.s.types.intern(Type::Nominal { entity: tag, args: args.into_iter().collect() });
+        f.s.entities.set_const_type(entity, ty);
+    }
+    let key = f.s.stores.identifiers().intern(DECLARATION);
+    let value = [(key, CtValue::Int(entity.index() as i128))];
+    Ok(Header::Constant(CtValue::Record(std::sync::Arc::from(value))))
+}
+
+/// The one type a tag's arguments make: `T` of `tag(T)` and of `tag(..fieldsOf(T))`; none for `tag()` and for a spread of
+/// a schema that is no struct's.
+fn payload_type(f: &mut Folder<'_>, entity: EntityId) -> Result<Option<TypeId>, Stop> {
+    let decl = *f.s.entities.get(entity);
+    let env = Env::new(decl.file);
+    let tree = f.tree(decl.file);
+    let value = tree.child(decl.node, 3);
+    let Some(payload) = tree.nodes(value).nth(1) else { return Ok(None) };
+    if tree.kind(payload) == K::ArgSplice {
+        return Ok(f.fold_schema(&env, tree.child(payload, 0))?.root);
+    }
+    Ok(Some(f.ty(&env, payload)?))
+}
+
+/// The compile-time methods of a reflected struct field (`Member.tag`, `Member.defaultValue`, `Member.doc`). None when
+/// `record` is no such member, or `method` is another's.
+pub(crate) fn member_method(
+    f: &mut Folder<'_>,
+    record: &[(dark_lang_common::value_store::IdentifierId, CtValue)],
+    method: &str,
+    args: &[CtValue],
+) -> Result<Option<CtValue>, Stop> {
+    let get = |f: &Folder<'_>, key: &str| record.iter().find(|(k, _)| f.text(*k) == key).map(|(_, v)| v.clone());
+    let (Some(CtValue::Bytes(name)), Some(CtValue::Int(_))) = (get(f, "name"), get(f, "offset")) else { return Ok(None) };
+    let Some(CtValue::Int(owner)) = get(f, OWNER) else {
+        // a member with nothing said of it: no mark, default or comment to find
+        let Some(option) = f.s.well_known.option else { return Err(Stop::Failed) };
+        return Ok(match method {
+            "doc" => Some(CtValue::Bytes(std::sync::Arc::from(&b""[..]))),
+            "tag" | "defaultValue" => Some(CtValue::Variant { ty: option, index: 0 }),
+            _ => None,
+        });
+    };
+    let owner = *f.s.entities.get(EntityId::new(owner as i32));
+    let tree = f.tree(owner.file);
+    let mut pending: SmallVec<[NodeId; 16]> = smallvec::smallvec![owner.node];
+    let mut field = None;
+    while let Some(node) = pending.pop() {
+        if matches!(tree.kind(node), K::Field | K::UsingField) {
+            let written = tree.token(tree.child(node, 1)).map(|t| f.tokens(owner.file).get_token_text(t));
+            if written.is_some_and(|w| w.as_bytes() == &*name) {
+                field = Some(node);
+                break;
+            }
+        } else {
+            pending.extend(tree.nodes(node));
+        }
+    }
+    let Some(field) = field else { return Ok(None) };
+    let env = Env::new(owner.file);
+    let Some(option) = f.s.well_known.option else { return Err(Stop::Failed) };
+    let some = |value: CtValue| CtValue::VariantOf { ty: option, index: 1, payload: std::sync::Arc::from([value]) };
+    let none = CtValue::Variant { ty: option, index: 0 };
+    match (method, args) {
+        ("doc", []) => {
+            let text = crate::doc::extract::extract_node_doc(f.tokens(owner.file), tree, &f.s.common, None, field)
+                .map(|block| block.raw_markdown.trim().to_owned())
+                .unwrap_or_default();
+            Ok(Some(CtValue::Bytes(std::sync::Arc::from(text.as_bytes()))))
+        }
+        ("defaultValue", [CtValue::Type(ty)]) => {
+            let written = tree.child(field, 3);
+            if tree.kind(written) == K::None {
+                return Ok(Some(none));
+            }
+            Ok(Some(some(value_of(f, &env, written, *ty)?)))
+        }
+        ("tag", [CtValue::Record(tag)]) => {
+            let Some((_, CtValue::Int(tag))) = tag.iter().find(|(k, _)| f.text(*k) == DECLARATION) else { return Ok(None) };
+            let tag = EntityId::new(*tag as i32);
+            let attrs = tree.child(field, 0);
+            if tree.kind(attrs) != K::Attrs {
+                return Ok(Some(none));
+            }
+            for group in tree.nodes(attrs).filter(|&g| tree.kind(g) == K::MetaAttrs) {
+                for mark in tree.nodes(group) {
+                    let path = if tree.kind(mark) == K::Call { tree.child(mark, 0) } else { mark };
+                    if named(f, &env, path)? == Some(tag) {
+                        return Ok(payload(f, &env, tag, mark)?.map(some).or(Some(none)));
+                    }
+                }
+            }
+            Ok(Some(none))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// `written` computed as a value of type `ty`: a `T` written for an `Option(T)` is its `.some`, as it is in code.
+fn value_of(f: &mut Folder<'_>, env: &Env, written: NodeId, ty: TypeId) -> Result<CtValue, Stop> {
+    let option = f.s.well_known.option;
+    let inner = match f.s.types.get(ty) {
+        Type::Nominal { entity, args } if Some(*entity) == option => match args.first() {
+            Some(CtValue::Type(inner)) => Some(*inner),
+            _ => None,
+        },
+        _ => None,
+    };
+    let value = f.fold_expected(env, written, Some(ty))?;
+    let (Some(option), Some(_)) = (option, inner) else { return Ok(value) };
+    Ok(match value {
+        CtValue::Variant { ty, .. } | CtValue::VariantOf { ty, .. } if ty == option => value,
+        // `.none` and `.some(x)` written by name
+        CtValue::Member(_) => value,
+        other => CtValue::VariantOf { ty: option, index: 1, payload: std::sync::Arc::from([other]) },
+    })
+}
+
+/// What the mark `mark` of the tag `tag` says: the tag's struct with the arguments in their fields and its defaults in
+/// the rest, or the one value of a tag of another type; none where it has no such type.
+fn payload(f: &mut Folder<'_>, env: &Env, tag: EntityId, mark: NodeId) -> Result<Option<CtValue>, Stop> {
+    let Some(ty) = payload_type(f, tag)? else { return Ok(None) };
+    let tree = f.tree(env.file);
+    let args: SmallVec<[NodeId; 8]> =
+        if tree.kind(mark) == K::Call { tree.nodes(mark).skip(1).collect() } else { SmallVec::new() };
+    let is_struct = matches!(f.s.types.get(ty), Type::Nominal { entity, .. } if f.s.entities.get(*entity).kind == EntityKind::Struct)
+        && Some(ty) != default_of(f, f.s.well_known.default_string)?;
+    if !is_struct {
+        return match args.first() {
+            Some(&value) => Ok(Some(value_of(f, env, value, ty)?)),
+            None => Ok(None),
+        };
+    }
+    let at = f.tree(f.s.entities.get(tag).file).child(f.s.entities.get(tag).node, 3);
+    let decl_env = Env::new(f.s.entities.get(tag).file);
+    let schema = f.schema_from_type(&decl_env, at, ty)?;
+    let mut values = Vec::with_capacity(schema.fields.len());
+    for (i, field) in schema.fields.iter().enumerate() {
+        let named_arg = args.iter().copied().find(|&a| {
+            tree.kind(a) == K::NamedArg
+                && tree.token(tree.child(a, 0)).is_some_and(|t| f.tokens(env.file).get_identifier(t) == field.name)
+        });
+        let by_position = args.get(i).copied().filter(|&a| tree.kind(a) != K::NamedArg);
+        let value = match (named_arg, by_position) {
+            (Some(a), _) => value_of(f, env, tree.child(a, 1), field.ty)?,
+            (None, Some(a)) => value_of(f, env, a, field.ty)?,
+            (None, None) => match &field.default {
+                CtDefault::Node { file, node } => {
+                    let written = Env::new(*file);
+                    value_of(f, &written, *node, field.ty)?
+                }
+                CtDefault::None => return Ok(None),
+                CtDefault::Value(value) => (**value).clone(),
+                CtDefault::Code(_) => return Ok(None),
+            },
+        };
+        values.push((field.name, value));
+    }
+    Ok(Some(CtValue::Record(values.into())))
 }
 
 /// What the tag declared by the constant `entity` takes: `None` when it is no tag.

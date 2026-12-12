@@ -267,9 +267,9 @@ impl Env<'_, '_> {
             // the old buffer goes: a consume, like a free
             "memref.realloc" => set(&mut roles, 0, Role::Consume),
             "memref.store" => {
-                // an owned buffer moves in; a view of memory that is lent stays a view, held by the memory
+                // an owned buffer moves in; a view of memory that is lent, or is static, stays a view, held by the memory
                 let view = operands.first().is_some_and(|v| {
-                    matches!(self.kinds.get(v), Some(Kind::Borrowed | Kind::Exclusive))
+                    matches!(self.kinds.get(v), Some(Kind::Alias | Kind::Borrowed | Kind::Exclusive))
                 });
                 set(
                     &mut roles,

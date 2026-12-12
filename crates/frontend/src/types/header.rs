@@ -761,7 +761,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         EntityKind::Constant => {
             // `x :: tag(...)` is read where a mark names it: there is no value to compute
             if super::tags::declares_tag(f, e)? {
-                return Ok(Header::Constant(CtValue::Record(std::sync::Arc::from([]))));
+                return super::tags::tag_constant(f, e);
             }
             let prev_generic = f.generic;
             if is_generic_ext {

@@ -98,3 +98,74 @@ fn an_unnamed_schema_spread_gives_parameters_by_the_fields_names() {
         assert!(said.trim() == "327" || said.contains("Int(327)"), "{mode}: {said}");
     }
 }
+
+// a generic function reads what each field's mark says, the value it defaults to and its doc comment
+const REFLECT: &str = r#"use std.core.meta.{ tag }
+use std.core.schema.{ fieldsOf }
+use std.core.reflection.{ Member }
+use std.io.{ println }
+
+Action :: enum { auto, set, count }
+Full :: struct {
+    name: str = "",
+    short: ?char = .none,
+    aliases: []str = [],
+    index: ?u31 = .none,
+    action: Action = .auto,
+    global: bool = false,
+}
+arg :: tag(..fieldsOf(Full))
+rename :: tag(str)
+
+App :: struct {
+    /// Say more
+    #[arg(short = 'v', aliases = ["vv", "noisy"], global = true, action = .count)]
+    verbose: bool,
+    #[rename("out"), arg(index = 3)]
+    output: str = "a.out",
+}
+
+show :: fn($T: type) {
+    #match T.Info.detail {
+        .some(info) => {
+            #match info.* {
+                .record(r) => {
+                    #for m in r.members {
+                        if m.tag(arg) is .some(a) {
+                            n: usize = a.aliases.len()
+                            s := a.short ?? '-'
+                            i := a.index ?? 0
+                            c := match a.action { .count => "count", _ => "other" }
+                            println(f"{m.name}: short={s} aliases={n} global={a.global} index={i} action={c} doc=[{m.doc()}]")
+                        }
+                        if m.tag(rename) is .some(to) { println(f"  renamed to {to}") }
+                        if m.defaultValue(m.ty()) is .some(v) { println(f"  default {v}") }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+}
+
+main :: fn() { show(App) }
+"#;
+
+#[test]
+fn a_fields_mark_default_and_doc_are_read_at_compile_time() {
+    for mode in ["--no-jit", "--jit-eager"] {
+        let said = dark("reflect", REFLECT, &["--run", "main", mode]);
+        let want = "verbose: short=v aliases=2 global=true index=0 action=count doc=[Say more]\noutput: short=- aliases=0 global=false index=3 action=other doc=[]\n  renamed to out\n  default a.out\n";
+        assert!(said.starts_with(want), "{mode}: {said}");
+    }
+}
+
+#[test]
+fn a_none_of_a_string_or_slice_option_is_a_value() {
+    let source = "use std.io.{ println }\nnone :: fn() -> Option(str) = .none\nmain :: fn() {\n    a: Option(str) = .none\n    b: Option(str) = #run none()\n    if a is .some(v) { println(v) } else { println(\"none\") }\n    if b is .some(v) { println(v) } else { println(\"none\") }\n}\n";
+    for mode in ["--no-jit", "--jit-eager"] {
+        let said = dark("none", source, &["--run", "main", mode]);
+        assert!(said.starts_with("none\nnone\n"), "{mode}: {said}");
+    }
+}

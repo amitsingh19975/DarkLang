@@ -1082,6 +1082,12 @@ impl<'a> Folder<'a> {
         args: &[CtValue],
     ) -> Result<Option<CtValue>, Stop> {
         let m = self.text(method_name);
+        if let CtValue::Record(fields) = base
+            && matches!(m, "tag" | "defaultValue" | "doc")
+            && let Some(value) = crate::types::tags::member_method(self, fields, m, args)?
+        {
+            return Ok(Some(value));
+        }
         match (base, m, args) {
             // reflection: the type a descriptor's `Ptr(TypeInfo)` points to (`Variant.payloadType(i)`, `Member.ty()`)
             (CtValue::Record(fields), "payloadType", [CtValue::Int(i)]) => {
