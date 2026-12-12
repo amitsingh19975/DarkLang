@@ -2818,15 +2818,13 @@ useBad :: fn() {
             && rep.contains("#run"),
         "expected rich E261 without stale boilerplate:\n{rep}"
     );
-    // E275 on module import `m`, compile-time record `REC`, and overloaded function `ov`:
+    // E275 on module import `m` and overloaded function `ov` (a constant struct like `REC` is a value):
     // specific cause + declaration note + tailored help (never generic boilerplate).
     assert!(
         rep.contains("error[E275]: m is not a value")
             && rep.contains("m is an imported module, not a value")
             && rep.contains("module m is imported here")
-            && rep.contains("error[E275]: REC is not a value")
-            && rep.contains("compile-time struct value")
-            && rep.contains("constant REC is declared here")
+            && !rep.contains("REC is not a value")
             && rep.contains("error[E275]: ov is not a value")
             && rep.contains("ov refers to 2 overloaded functions")
             && !rep.contains("a type, a module or a function names no value here"),

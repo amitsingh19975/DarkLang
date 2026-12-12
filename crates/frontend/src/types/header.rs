@@ -779,16 +779,45 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             {
                 f.s.entities.set_const_type(e, ty);
             }
-            // `heap :: HeapAllocator.{}`: a struct with nothing in it is a value at run time too, of the type written here
-            // (the record it folds to doesn't carry it)
+            // `S.{ … }` writes its type, which the record it folds to doesn't carry
             let rhs = tree.child(n, 3);
-            if const_ty.is_none()
-                && matches!(&value, CtValue::Record(fields) if fields.is_empty())
+            // (the fold's last type may be that of a field, so the written one wins)
+            if matches!(value, CtValue::Record(_))
                 && tree.kind(rhs) == K::StructLit
                 && tree.kind(tree.child(rhs, 0)) != K::None
             {
                 let ty = f.ty_or_error(&env, tree.child(rhs, 0))?;
                 if matches!(f.s.types.get(ty), Type::Nominal { .. }) {
+                    f.s.entities.set_const_type(e, ty);
+                }
+            }
+            // `[a, b, c]` is a `FixedArray` of its first element's type, as a local written so is
+            if let CtValue::Array(values) = &value
+                && !const_ty.is_some_and(|ty| matches!(f.s.types.get(ty), Type::Array { .. }))
+                && tree.kind(rhs) == K::Array
+                && let (Some(first), Some(written)) = (values.first(), tree.nodes(rhs).next())
+                && let Some(elem) = element_type(f, &env, written, first)?
+            {
+                let len = CtValue::Int(values.len() as i128);
+                let ty = match f.s.well_known.fixed_array {
+                    Some(entity) => f.s.types.intern(Type::Nominal { entity, args: Box::new([CtValue::Type(elem), len]) }),
+                    None => f.s.types.intern(Type::Array { elem, len }),
+                };
+                f.s.entities.set_const_type(e, ty);
+            }
+            // `(a, b)`: the tuple of its elements' types
+            if let CtValue::Tuple(values) = &value
+                && !const_ty.is_some_and(|ty| matches!(f.s.types.get(ty), Type::Tuple { .. }))
+                && tree.kind(rhs) == K::Tuple
+                && tree.nodes(rhs).count() == values.len()
+            {
+                let mut elems = Vec::with_capacity(values.len());
+                for (written, value) in tree.nodes(rhs).zip(values.iter()) {
+                    let Some(elem) = element_type(f, &env, written, value)? else { break };
+                    elems.push(elem);
+                }
+                if elems.len() == values.len() {
+                    let ty = f.s.types.intern(Type::Tuple { elems: elems.into(), names: Box::new([]) });
                     f.s.entities.set_const_type(e, ty);
                 }
             }
@@ -892,6 +921,35 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
 
 /// `fn(params) -> R = body`: the parameters' kinds, modes and types (a `$T: type` binds `T` for the ones after it),
 /// the result, and the body when it is one expression.
+/// The type of an element of an array or tuple constant: the one its first element writes (`S.{ … }`, `1i64`), else the default type
+/// of a literal of its value.
+fn element_type(f: &mut Folder<'_>, env: &Env, written: NodeId, value: &CtValue) -> Result<Option<TypeId>, Stop> {
+    let tree = f.tree(env.file);
+    if tree.kind(written) == K::StructLit && tree.kind(tree.child(written, 0)) != K::None {
+        return Ok(Some(f.ty_or_error(env, tree.child(written, 0))?));
+    }
+    let _ = f.fold(env, written)?;
+    let folded = f.last_expr_ty;
+    if let (CtValue::Int(_), None) = (value, folded) {
+        // a literal with no suffix is an `isize`
+        return Ok(Some(f.s.types.intern(Type::Index { signed: true })));
+    }
+    let default = match value {
+        CtValue::Bool(_) => f.s.well_known.default_bool,
+        CtValue::Float(_) | CtValue::Float128(_) => f.s.well_known.default_float,
+        CtValue::Bytes(_) => f.s.well_known.default_string,
+        _ => return Ok(folded),
+    };
+    if let Some(ty) = folded {
+        return Ok(Some(ty));
+    }
+    let Some(entity) = default else { return Ok(None) };
+    Ok(match f.header(entity)? {
+        Header::Constant(CtValue::Type(ty)) => Some(*ty),
+        _ => None,
+    })
+}
+
 fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Result<Header, Stop> {
     let tree = f.tree(env.file);
     let tokens = f.tokens(env.file);

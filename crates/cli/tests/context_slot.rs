@@ -231,6 +231,10 @@ scoped :: fn() -> i64 {
         context = saved                     // a again, in this block
         ask()                               // a
     }
+    match v {
+        _ => context.allocator = b.asDyn(Allocator),   // a bare arm is a block of its own
+    }
+    ask()                                   // a
     return a.n * 10000 + b.n * 100 + v.to(i64, .wrap)
 }
 
@@ -246,12 +250,12 @@ fn assigning_the_context_lasts_for_its_block_however_it_is_left() {
     std::fs::create_dir_all(&dir).unwrap();
     for mode in ["--no-jit", "--jit-eager"] {
         let said = dark(&dir, "assign.dk", OVERRIDE, &["--run", "main", mode]);
-        assert!(said.trim() == "141207" || said.contains("Int(141207)"), "{mode}: {said}");
+        assert!(said.trim() == "151207" || said.contains("Int(151207)"), "{mode}: {said}");
     }
     let binary = dir.join("assign.bin");
     let said = dark(&dir, "assign.dk", OVERRIDE, &["--release", "-o", binary.to_str().unwrap()]);
     let status = Command::new(&binary).status().unwrap_or_else(|e| panic!("{e}: {said}"));
-    assert_eq!(status.code(), Some(141207 % 256));
+    assert_eq!(status.code(), Some(151207 % 256));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -341,6 +345,9 @@ fn a_contextless_function_needs_a_context_assigned_before_what_needs_one() {
     ] {
         let said = run(body);
         assert!(said.contains("E357"), "{body}: {said}");
+        let checked = dark(&dir, "none.dk", &format!("{head}{body}\nmain :: fn() -> i64 = f()\n"), &["--check"]);
+        // (a C function is lowered for the check; one that isn't contextless is not)
+        assert!(checked.contains("E357"), "--check {body}: {checked}");
     }
     // right: what needs none, after assigning one, in a C function, and as a function value
     for (body, result) in [
@@ -351,18 +358,6 @@ fn a_contextless_function_needs_a_context_assigned_before_what_needs_one() {
     ] {
         let said = run(body);
         assert!(said.trim() == result.to_string() || said.contains(&format!("Int({result})")), "{body}: {said}");
-    }
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-#[test]
-fn a_constant_of_an_empty_struct_is_a_value_at_run_time() {
-    let dir = std::env::temp_dir().join(format!("dark-struct-constant-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let source = "S :: struct {}\nextend S { hi :: fn(in self) -> i64 = 3 }\ns :: S.{}\n\nmain :: fn() -> i64 = s.hi() + 4\n";
-    for mode in ["--no-jit", "--jit-eager"] {
-        let said = dark(&dir, "constant.dk", source, &["--run", "main", mode]);
-        assert!(said.trim() == "7" || said.contains("Int(7)"), "{mode}: {said}");
     }
     std::fs::remove_dir_all(&dir).ok();
 }

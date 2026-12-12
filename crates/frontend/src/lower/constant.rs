@@ -209,6 +209,15 @@ impl<'a> FnCx<'a> {
                     let inner = self.field(lw, b, n, fty, v)?;
                     return Ok(Some(if self.transparent(h) { inner } else { b.struct_make(ir, &[inner]) }));
                 }
+                // `FixedArray(T, N)`: a struct of its one array
+                if Some(entity) == self.s.well_known.fixed_array && matches!(v, CtValue::Array(_)) {
+                    let Some((_, h, _)) = self.record(ty) else { return Err(cant(self)) };
+                    let fields: SmallVec<[_; 2]> = h.fields.iter().filter(|f| !f.compile_time).collect();
+                    let [only] = fields.as_slice() else { return Err(cant(self)) };
+                    let fty = crate::types::subst::subst(self.s, only.ty, entity, &args);
+                    let inner = self.field(lw, b, n, fty, v)?;
+                    return Ok(Some(if self.transparent(h) { inner } else { b.struct_make(ir, &[inner]) }));
+                }
                 // arbitrary `Slice(T)` from `CtValue::Array(elems)`
                 if Some(entity) == self.s.well_known.slice
                     && let CtValue::Array(elems) = v

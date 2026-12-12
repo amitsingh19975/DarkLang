@@ -2422,11 +2422,12 @@ extend Pool($T) {
 ### The context and allocators
 
 Design. Built so far: an `fn.ir`'s context parameter (below), the hidden argument, and `context` with its block-local
-assignment (written as a statement of a block; at compile time the current context is a cell of the compiler's), the
+assignment (one that is no statement of a block, a bare `match` arm, is a block of its own; at compile time the current context is a cell of the compiler's), the
 declarations of `context` and `fork` in the library (`std/context.dk`, which explains what the compiler makes of them), and
 `@contextless` functions, C functions among them: "needs a context" means reading it, itself or through what it calls, a call
-through a value included. Not built: a `@contextless` function type, and the check that a pointer to the context does not
-outlive its block. The library's containers take
+through a value included. Not built: a `@contextless` function type. A pointer to the context is a raw pointer: one that
+outlives its block is not reported, as with `Ptr.of` of any local. The missing-context error (E357) is reported by `--run`,
+builds and `--check`, not by the editor. The library's containers take
 `context.allocator` when they are made.
 
 The context exists so that the allocator, the logger and the like can be **overridden for a whole call tree**, library code included,
@@ -2469,7 +2470,7 @@ extend Context {
   adapter, and never the other way.
 - **An assignment makes the block's own copy** and lasts to the end of that block, any block, an `if` or a loop body included. A caller
   never sees it, and nothing is restored by hand. There is no `with` form. The copy is shallow. A pointer to the context
-  (`Ptr.of(context)`) writes through to what it points at without a copy, and may not outlive the block.
+  (`Ptr.of(context)`) writes through to what it points at without a copy, and must not outlive the block (not checked, as for any raw pointer).
   ```text
   work :: fn() {
       context.allocator = &a          // work's own: its caller does not see it

@@ -497,8 +497,8 @@ impl<'a> Checker<'a> {
                     self.side.set(n, NodeState::Done, Some(ty));
                     Ok(Val::Typed(ty))
                 }
-                // `heap :: HeapAllocator.{}`: a constant of a struct with nothing in it
-                Header::Constant(CtValue::Record(fields)) if fields.is_empty() && self.s.entities.const_type(e).is_some() => {
+                // a constant struct, tuple or array is a value of its type at run time too
+                Header::Constant(CtValue::Record(_) | CtValue::Tuple(_) | CtValue::Array(_)) if self.s.entities.const_type(e).is_some() => {
                     let ty = self.s.entities.const_type(e).expect("checked");
                     self.side.set(n, NodeState::Done, Some(ty));
                     Ok(Val::Typed(ty))

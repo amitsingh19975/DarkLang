@@ -109,6 +109,7 @@ fn run(
         label: None,
         block_depth: 0,
         defers: SmallVec::new(),
+        context_statement: [None; 2],
         owned_targets: SmallVec::new(),
         drop_facts: Default::default(),
         bool_ty: None,
@@ -374,6 +375,9 @@ pub(super) struct Desugarer<'a> {
     pub(super) block_depth: usize,
     /// Flat stack of `(block_depth, deferred_stmt, inline_depth)` in source order (zero allocations per block without `defer`).
     defers: SmallVec<[(usize, Deferred, usize); 4]>,
+    /// The statement of the innermost block being desugared (and the assignment it discards, if it is one), for telling an
+    /// assignment of `context` that is a statement from one that isn't.
+    context_statement: [Option<NodeId>; 2],
     /// Owned droppable targets (`move` params and owned locals) in creation order; consumed by `drops::insert_last_use_drops`.
     pub(super) owned_targets: SmallVec<[(DropTarget, TypeId); 8]>,
     pub(super) drop_facts: drops::DropFacts,
@@ -1062,10 +1066,14 @@ impl<'a> Desugarer<'a> {
                         None => self.own_context(st, depth, &mut out)?,
                     }
                 }
+                // `x = v;` is the assignment inside the statement
+                let inner = (t.kind(st) == K::Discard).then(|| t.child(st, 0));
+                let outer_statement = std::mem::replace(&mut self.context_statement, [Some(st), inner]);
                 let c = match whole {
                     Some(c) => c,
                     None => self.stmt(st)?,
                 };
+                self.context_statement = outer_statement;
                 let last = i + 1 == stmts.len();
                 if last && is_expression(t.kind(st)) && self.ty(st).is_ok_and(|ty| ty != self.unit()) {
                     value = Some(c);
@@ -1321,6 +1329,35 @@ impl<'a> Desugarer<'a> {
         Ok(set)
     }
 
+    fn lone_context_assignment(&mut self, at: NodeId) -> Result<CoreId, String> {
+        self.block_depth += 1;
+        let depth = self.block_depth;
+        let outer_statement = std::mem::replace(&mut self.context_statement, [Some(at), None]);
+        let mut out = Vec::new();
+        let result = (|| {
+            let assigned = match self.first_context(at) {
+                Some(value) => self.give_context(at, value, depth, &mut out)?,
+                None => {
+                    self.own_context(at, depth, &mut out)?;
+                    self.stmt(at)?
+                }
+            };
+            out.push(assigned);
+            if let Some(&(d, Deferred::Context { saved, at }, _)) = self.defers.last()
+                && d == depth
+            {
+                self.defers.pop();
+                out.push(self.restore_context(saved, at)?);
+            }
+            Ok::<(), String>(())
+        })();
+        self.block_depth -= 1;
+        self.context_statement = outer_statement;
+        result?;
+        let stmts = self.push_items(&out);
+        Ok(self.node(Kind::Block { stmts, value: None }, self.unit(), at))
+    }
+
     fn restore_context(&mut self, saved: LocalId, at: NodeId) -> Result<CoreId, String> {
         let Some((_, ptr)) = self.s.context_types() else {
             return Err(self.not_yet(at, "assigning `context` without `std.context`"));
@@ -1396,8 +1433,9 @@ impl<'a> Desugarer<'a> {
     pub(super) fn stmt(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         let unit = self.unit();
-        if self.assigns_context(n) && !self.has_own_context(self.block_depth) {
-            return Err(self.not_yet(n, "assigning `context` other than as a statement of a block"));
+        // an assignment that is no statement of a block (a `match` arm) is a block of its own
+        if self.assigns_context(n) && !self.context_statement.contains(&Some(n)) {
+            return self.lone_context_assignment(n);
         }
         match t.kind(n) {
             K::Var => {

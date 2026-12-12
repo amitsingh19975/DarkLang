@@ -1815,6 +1815,21 @@ main :: fn() -> i64 {
     }
 
     #[test]
+    fn context_leads_to_its_declaration_in_the_library() {
+        let src = "use std.context.{ Context }\n\nmain :: fn() {\n    a := context.allocator\n    context.allocator = a\n}\n";
+        let a = analyze(src);
+        assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+        for at in [src.find("context.allocator").unwrap(), src.rfind("context.allocator").unwrap()] {
+            let def = a.goto_definition(a.line_index.position(src, at)).expect("goto def on `context`");
+            let GotoDefinitionResponse::Scalar(loc) = def else { panic!("expected scalar location") };
+            assert!(loc.uri.as_str().ends_with("std/context.dk"), "{}", loc.uri.as_str());
+            let hover = a.hover(a.line_index.position(src, at)).expect("hover on `context`");
+            let HoverContents::Markup(m) = hover.contents else { panic!("expected markdown hover") };
+            assert!(m.value.contains("context"), "{}", m.value);
+        }
+    }
+
+    #[test]
     fn the_librarys_own_grammar_has_no_diagnostics() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/src/stdlib/std/core/syntax.dk");
         let path = path.canonicalize().unwrap();
