@@ -1114,7 +1114,8 @@ w.set(.{
 - **Commands.** Some `dark` commands are the toolchain's and the rest come from the build program:
   - Built in: `build`, `run`, `update`, `audit`, `fmt`. `update`, `audit` and `fmt` run no project code, so a project
     can be audited before it is trusted. Their names are reserved.
-  - The default build program adds `test` and `doc`; `std.build.default(w)` keeps them.
+  - `test` and `doc` come from the default build program's parts (below), so a `build.dk` may leave them out or
+    replace them.
   - The root adds its own, and **a library may offer commands that the root turns on**. No dependency adds one by
     itself, so none can quietly take over `dark test`.
 
@@ -1161,6 +1162,29 @@ p.link(.system("z", pkgConfig = "zlib"))
   - **Not imported yet** (each has no binding today): variadic functions and `extern` variables; bit-field structs are
     opaque bytes; function-pointer fields are `Ptr(u8)`; an inline function that fails to compile is left out without
     a reason.
+- **The default build is made of parts, and nothing is added behind them.** What the build program does (as opposed to
+  the toolchain) is in `std.build`, each part callable on its own. A project with no `build.dk` gets all of them. A
+  `build.dk` gets only what it calls:
+
+```text
+build :: fn(w: Workspace) {
+    std.build.default(w)                        // all of it: the same as having no build.dk
+}
+
+build :: fn(w: Workspace) {                     // or choose, replace and add
+    std.build.grants(w)                         // w.grantDeclared()
+    std.build.packages(w)                       // the package in this folder, its outputs, `tests/`
+    std.build.entry(w)                          // the forms of `main`: an `Init`, a returned error
+    w.use(std.build.testCommand)                // `dark test`
+    w.command("doc", fn(c: Command) { ... })    // your own `dark doc` instead of `std.build.docCommand`
+}
+```
+
+  - A part that is not called is not there: no hidden commands, meta functions or grants. A command is replaced by not
+    taking the default one and registering your own; two of one name are an error.
+  - `std.build.default(w, except = [.doc])` takes all but what is named.
+  - A plugin is an ordinary package: `w.use(its.plugin)` registers its meta functions and commands, the same way the
+    default's parts are registered. Part names are placeholders.
 - **Outputs.** A package is code; an output is what is made from it.
 
 ```text
@@ -2043,27 +2067,33 @@ neg   := xs.map(-_)                  // fixity by a section, when the arity does
 ### Permissions for external packages
 
 - Permissions govern code that runs at compile or build time (the build script, comptime functions, `#run`, functions
-  producing `@paste` sources) from **external** packages only. The root package, and packages the build script marks
-  `own: true`, run with everything allowed and no checks. The class comes from the build script, so a dependency
-  can't mark itself own. The stdlib is external but pre-granted what its build helpers need *(placeholder)*. A compiled
-  program's runtime is not sandboxed. Form bodies stay pure whatever the grants.
+  producing `@paste` sources) from **external libraries** only. **The stdlib and your own workspace** (the root package,
+  and packages the build script marks `own: true`) have every permission, with nothing to declare or grant. The class
+  comes from the build script, so a dependency can't mark itself own. A compiled program's runtime is not sandboxed.
+  Form bodies stay pure whatever the grants.
+- **Trying your library as its users get it.** A library's own repository is a workspace, so it needs no grants; it can
+  still run as a dependency would, to check that `package.dk` declares all it uses and that both sides of
+  `build.granted` work: `w.emulate(pkg, .declared)` allows what it declares, `w.emulate(pkg, [.net])` just those, and
+  `w.emulate(pkg, [])` nothing (`dark test --emulate=none` from the command line). An emulated package gets the errors a
+  user would. Names are placeholders.
 - **A package declares what it needs**, so it can be audited before any of it runs: `permissions :: [...]` in its
   `package.dk`, a literal list the toolchain reads without evaluating the file. Its setup, `#run`s, comptime functions and
   `@paste` producers may use only what is both declared and granted. A use that is not declared is an error whatever is
   granted; a declared capability that is not granted stops the build before the package's code runs, naming what to add
   to `build.dk`. A new version that declares more needs a new grant.
-- **The default grants nothing**, in the default build program and in a `build.dk` that says nothing. A project that does
-  not want to choose says so in one visible line, `w.grantDeclared()` (the name is a placeholder): every package then
-  gets what it declares, and still nothing it did not declare. The lock records each package's declared list, so a
-  change shows up in review.
+- **The default build trusts every package.** It calls `w.grantDeclared()`: each package gets everything it declared,
+  required and optional, `native` and `rawFlags` included, with no exceptions. A package still cannot use what it did
+  not declare, and the lock records each declared list, so auditing is the user's. **A `build.dk` of your own grants
+  external libraries nothing until it says so:** call `std.build.default(w)`, or `w.grantDeclared()`, or grant library
+  by library.
 - **Optional permissions, and asking what was granted.** A library that can do with or without a capability lists it in
   `optionalPermissions :: [...]`, beside `permissions`: the build goes on when it is not granted. `build.granted(cap)`
   (`core.build`, beside `build.define`) is a compile-time `bool` for the **asking package's** own grant, so the library
   can choose with `#if`; `setup` asks the same of its handle, `p.granted(cap)`. It is true only when the grant covers the
   whole of what is asked (a narrower `fs.read` glob is a no). Asking about a capability the package declared in neither
   list is an error, so the two lists stay complete. No package can ask what another was granted. The answers are part of
-  the configuration hash, so changing a grant rebuilds what asked. `w.grantDeclared()` grants the required list only: an
-  optional capability is granted by naming it.
+  the configuration hash, so changing a grant rebuilds what asked. To try a library without an optional capability,
+  grant by name instead of with `w.grantDeclared()`.
 
 ```text
 // package.dk
@@ -2080,7 +2110,8 @@ tables :: fn() -> Tables {
 
 - Capabilities: `fs.read(globs)`, `fs.write(globs)` (default: the build directory only), `net`, `env`, `process`,
   `clock`, `random`, `rawFlags`, and `native` (= `asm` | `ffi`, which implies all; not the language's `unsafe`, section 27). Granted per package by the root script:
-  `w.grant("codegen", .fsRead("src/**"), .fsWrite(buildDir))`, `w.grant("legacy_native", .all)`. The default is none.
+  `w.grant("codegen", .fsRead("src/**"), .fsWrite(buildDir))`, `w.grant("legacy_native", .all)`. For an external library: with the default build,
+  every declared capability; in your own `build.dk`, none until granted.
 - **`rawFlags`** lets a package pass its own strings to the compiler and linker. A linker or LLVM flag can load a
   plugin, so this is as much trust as `native`, and what it adds reaches the whole program, not only the library. It is
   declared like any other, and the lock records the exact flags each package added, so a change in them shows in review.
