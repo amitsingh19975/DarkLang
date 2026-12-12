@@ -1199,6 +1199,42 @@ build :: fn(w: Workspace) {
   network is reused until `dark update`; the result of a process is not cached unless the call names its input files.
   `dark build --why` says why something was built again. Every cached step has a test that changes each input and
   checks that it is rebuilt.
+- **Tests** (`dark test`, added by the default build program):
+
+```text
+use std.testing.{ test }
+
+#[test] addsTwo :: fn() { assertEq(add(1, 1), 2) }
+#[test] reads :: fn() -> () ! IoError { _ = readConfig()? }        // an error return fails the test
+#[test(.panics("empty"))] popsEmpty :: fn() { Vec(i64).new().pop().unwrap() }
+#[test(.slow)] bigInput :: fn() { ... }
+```
+
+  - Tests sit beside the code or in a test folder, and are compiled only for `dark test`. Doctests run with them.
+    Test-only dependencies are `w.testDependency(...)`; a dependency's own tests do not run.
+  - **A block groups and isolates them.** `#[test] { ... }` at item level holds declarations (no statements): its names
+    are seen only inside it, it sees the file around it, and each test in it still has its own `#[test]`, so a helper
+    is never run as a test. A block has no name; a failure names file and line.
+
+```text
+#[test]
+{
+    empty :: fn() -> Vec(i64) = .new()      // a helper of this block
+
+    #[test] grows :: fn() { v := empty(); v.push(1); assertEq(v.len(), 1) }
+}
+```
+
+  - **Test folders.** `tests/` by default; `w.tests(app, path = "integration", name = "slow")` adds another, run alone
+    with `dark test --suite=slow`. **Visibility is off for the package under test:** its test files see private names
+    (of a file too, qualified where two clash). Its dependencies' private names stay hidden. `public = true` on
+    `w.tests` keeps a folder to the public API, to test it as a user would. `tests/common/` holds helpers, no tests.
+  - **Each test runs in its own process**, in parallel: a panic or crash fails that test only, and no state carries over.
+  - Compiled native, as `dark run`; `dark test --jit` adds the VM's memory and leak checks. `dark test parse` runs the
+    tests whose name contains `parse`; `--skip-slow` leaves out `.slow`.
+  - **Safety checks are always on** in a test run, in every mode, or `assert` would check nothing.
+  - To begin with the runner is the toolchain's, over the tag index; it moves into the default build program as a meta
+    function once those run. Not built yet: `std.testing`, `assertEq`.
 - After configuring, the build program can keep running as the message-loop metaprogram (a coroutine on the VM with a
   message channel) from the earlier front-end design.
 - The result is cached by the build program's source hash, the toolchain version, the command-line flags, and every
