@@ -1333,7 +1333,8 @@ impl<'a> FnCx<'a> {
         let exit = b.block(&[]);
         self.loops.insert(id, Targets { next: exit, exit, value: false, dst_ptr: Some(dst_ptr) });
         if !self.try_lower_switch(lw, b, source, at, id, body, exit)? {
-            let _ = self.lower(lw, b, source, body)?;
+            // a `break` writes the slot itself; so does the value the body ends with, when it falls through
+            self.lower_into(lw, b, source, body, dst_ptr)?;
             if !b.is_terminated() {
                 b.br(exit, &[]);
             }
