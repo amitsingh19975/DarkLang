@@ -85,7 +85,7 @@ impl<'a> FnCx<'a> {
                 self.const_vector(lw, b, n, ir, elem_ty, vals)
             }
             (Type::Ptr { .. }, CtValue::Ptr(ptr)) => self.const_ptr(lw, b, n, ptr).map(Some),
-            (Type::Fn { thin, .. }, CtValue::Function(f)) => {
+            (Type::Fn { thin, contextless, .. }, CtValue::Function(f)) => {
                 let Some(Header::Function(fh)) = self.s.entities.header(*f) else {
                     return Err(cant(self));
                 };
@@ -136,7 +136,7 @@ impl<'a> FnCx<'a> {
                         .ok_or_else(|| cant(self))?;
                     return Ok(Some(fn_ptr));
                 }
-                let wrap_sym = lw.intern_fn_env_wrapper(&sym, &fn_inputs, &ret_tys);
+                let wrap_sym = lw.intern_fn_env_wrapper(&sym, &fn_inputs, &ret_tys, contextless);
                 let mut env_inputs = SmallVec::<[Ty; 8]>::with_capacity(1 + fn_inputs.len());
                 env_inputs.push(ptr_ty);
                 env_inputs.extend_from_slice(&fn_inputs);

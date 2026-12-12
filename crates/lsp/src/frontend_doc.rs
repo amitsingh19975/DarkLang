@@ -1830,6 +1830,17 @@ main :: fn() -> i64 {
     }
 
     #[test]
+    fn formatting_keeps_contextless_in_a_type() {
+        let src = "take :: fn(f:   @contextless fn(i64)->i64) -> i64 = 1\n";
+        let a = analyze(src);
+        assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+        let options = lsp_types::FormattingOptions { tab_size: 4, insert_spaces: true, ..Default::default() };
+        let edits = a.format(&options).unwrap_or_default();
+        let text: String = edits.iter().map(|e| e.new_text.as_str()).collect();
+        assert!(text.is_empty() || text.contains("@contextless fn"), "{text:?}");
+    }
+
+    #[test]
     fn the_librarys_own_grammar_has_no_diagnostics() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/src/stdlib/std/core/syntax.dk");
         let path = path.canonicalize().unwrap();

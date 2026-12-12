@@ -87,8 +87,19 @@ impl Parser<'_> {
             self.ty_inner();
             return self.finish(m, K::WithMode);
         }
-        if self.at_word(self.w.fn_) {
+        // `@contextless fn(...)`: the type of a function that is given no context
+        let contextless = self.at(Tok::At)
+            && self.kind_at(self.pos + 1) == Tok::Identifier
+            && self.t.get_identifier(self.tok(self.pos + 1)) == self.w.contextless;
+        if contextless || self.at_word(self.w.fn_) {
             let m = self.mark();
+            if contextless {
+                self.bump();
+                self.bump();
+                if !self.at_word(self.w.fn_) {
+                    self.unexpected("`fn` after `@contextless` in a type");
+                }
+            }
             self.bump();
             let is_thin = if self.at(Tok::Dot) && self.glued(self.pos) {
                 self.bump();
@@ -109,8 +120,9 @@ impl Parser<'_> {
                 self.none()
             };
             let id = self.finish(m, K::FnType);
-            if is_thin {
-                self.b.set_data(id, std::num::NonZeroU32::new(1).expect("not zero"));
+            // bit 0: `.thin`; bit 1: `@contextless`
+            if let Some(flags) = std::num::NonZeroU32::new(u32::from(is_thin) | u32::from(contextless) << 1) {
+                self.b.set_data(id, flags);
             }
             return id;
         }

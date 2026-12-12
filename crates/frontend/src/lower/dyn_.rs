@@ -1027,6 +1027,7 @@ impl<'a> FnCx<'a> {
             // Thin 8-byte function pointer (`fn.thin(...)` or `cc = .c` callback):
             // call directly with no `%env` argument!
             let is_dark_thin = matches!(self.s.types.get(callee_ty), Type::Fn { thin: true, .. });
+            let contextless = matches!(self.s.types.get(callee_ty), Type::Fn { contextless: true, .. });
             let mut call_vals: SmallVec<[Value; 8]> = SmallVec::with_capacity(args.len());
             let mut fn_inputs: SmallVec<[Ty; 8]> = SmallVec::with_capacity(args.len());
             for a in args {
@@ -1069,6 +1070,8 @@ impl<'a> FnCx<'a> {
             if !is_dark_thin {
                 // a C function: it takes no context
                 call = call.attr("cc", Attr::str("c"));
+            } else if contextless {
+                call = call.attr("contextless", Attr::unit());
             }
             let out = call.operand(fn_val).operands(&call_vals).results(&ret_tys).build();
             return Ok(out.iter().next().copied());
@@ -1133,12 +1136,11 @@ impl<'a> FnCx<'a> {
             .copied()
             .ok_or_else(|| self.not_yet(at, "indirect function cast"))?;
         self.locate(b, source, at);
-        let out = b
-            .op("func.call_indirect")
-            .operand(fn_val)
-            .operands(&call_vals)
-            .results(&ret_tys)
-            .build();
+        let mut call = b.op("func.call_indirect");
+        if matches!(self.s.types.get(callee_ty), Type::Fn { contextless: true, .. }) {
+            call = call.attr("contextless", Attr::unit());
+        }
+        let out = call.operand(fn_val).operands(&call_vals).results(&ret_tys).build();
         Ok(out.iter().next().copied())
     }
 
@@ -1201,7 +1203,7 @@ impl<'a> FnCx<'a> {
             }
         }
         let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, method.result)?.into_iter().collect();
-        let wrap_sym = lw.intern_fn_env_wrapper(&thunk_sym, &inputs, &ret_tys);
+        let wrap_sym = lw.intern_fn_env_wrapper(&thunk_sym, &inputs, &ret_tys, false);
         let mut env_inputs: SmallVec<[Ty; 8]> = SmallVec::with_capacity(1 + inputs.len());
         env_inputs.push(ptr_ty);
         env_inputs.extend_from_slice(&inputs);

@@ -2352,6 +2352,7 @@ impl<'a> FnCx<'a> {
                                 _ => unreachable!(),
                             },
                             thin: false,
+                            contextless: false,
                         });
                         values.push(self.coerce_some_fn_to_fn(lw, b, source, at, *v, target_ty, fn_ty)?);
                     } else if (arg_idx == 0 && self.s.is_view_receiver_by_ptr(f))

@@ -448,7 +448,14 @@ impl Tree {
     #[inline]
     pub fn is_thin_fn_type(&self, n: NodeId) -> bool {
         let node = self.cst.node(n);
-        node.kind == NodeKind::FnType && node.data.is_some()
+        node.kind == NodeKind::FnType && node.data.is_some_and(|d| d.get() & 1 != 0)
+    }
+
+    /// Whether a `K::FnType` node was written `@contextless`.
+    #[inline]
+    pub fn is_contextless_fn_type(&self, n: NodeId) -> bool {
+        let node = self.cst.node(n);
+        node.kind == NodeKind::FnType && node.data.is_some_and(|d| d.get() & 2 != 0)
     }
 
     #[inline]

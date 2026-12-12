@@ -117,12 +117,12 @@ impl<'a> Checker<'a> {
     fn intern_fn_type_with_thin(&mut self, tys: SmallVec<[TypeId; 4]>, result: TypeId, thin: bool) -> TypeId {
         match tys.as_slice() {
             [] => *self.caches.fn1_types.entry((TypeId::INVALID, result, thin)).or_insert_with(|| {
-                self.s.types.intern(Type::Fn { params: Box::new([]), result, thin })
+                self.s.types.intern(Type::Fn { params: Box::new([]), result, thin, contextless: false })
             }),
             [p0] => *self.caches.fn1_types.entry((*p0, result, thin)).or_insert_with(|| {
-                self.s.types.intern(Type::Fn { params: Box::new([*p0]), result, thin })
+                self.s.types.intern(Type::Fn { params: Box::new([*p0]), result, thin, contextless: false })
             }),
-            _ => self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result, thin }),
+            _ => self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result, thin, contextless: false }),
         }
     }
 
@@ -1662,7 +1662,7 @@ impl<'a> Checker<'a> {
         }
         let params: Box<[TypeId]> = h.params.iter().map(|p| p.ty).collect();
         let result = h.result.unwrap_or_else(|| self.unit());
-        Ok(Some(self.s.types.intern(Type::Fn { params, result, thin: false })))
+        Ok(Some(self.s.types.intern(Type::Fn { params, result, thin: false, contextless: h.contextless })))
     }
 
     /// A call of a value of function type (a local, a parameter, a call's result): its arguments by position.

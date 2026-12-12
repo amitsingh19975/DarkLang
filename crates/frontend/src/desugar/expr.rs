@@ -3991,6 +3991,7 @@ impl<'a> Desugarer<'a> {
             params: Box::new([dyn_writer_ty]),
             result: unit,
             thin: false,
+            contextless: false,
         });
 
         let some_idx = self.variant_index(opt_usize_ty, self.s.common.some).unwrap_or(1);

@@ -36,7 +36,7 @@ use crate::parser::{
 };
 
 use dark_lang_common::value_store::IdentifierId;
-use dark_lang_diagnostics::errors::diganostic_error::{ContextlessValue, NoContextYet};
+use dark_lang_diagnostics::errors::diganostic_error::NoContextYet;
 
 use super::purity::{callee_name, func_uses_context};
 
@@ -89,8 +89,6 @@ fn is_contextless(module: &Module, ctx: &Context, op: OpId) -> bool {
 enum Wrong {
     /// Something that needs the context, where there is none.
     Needs(String),
-    /// A `@contextless` function taken as a value, which is called with one.
-    Value(String),
 }
 
 /// Whether `op` reads the context: the marker, or the library's function for it, which is what a front end calls.
@@ -121,7 +119,7 @@ fn needing(module: &Module, ctx: &Context, functions: &[(OpId, Has)], by_name: &
                     needs.insert(name);
                 }
                 "func.call" => callees.extend(callee_name(module, ctx, op).filter(|c| by_name.get(c) == Some(&Has::Hidden))),
-                "func.call_indirect" | "dyn.call" if !has_attr(module, ctx, op, "cc") => {
+                "func.call_indirect" | "dyn.call" if !has_attr(module, ctx, op, "cc") && !has_attr(module, ctx, op, "contextless") => {
                     needs.insert(name);
                 }
                 _ => {}
@@ -142,26 +140,12 @@ fn needing(module: &Module, ctx: &Context, functions: &[(OpId, Has)], by_name: &
     }
 }
 
-/// Every use of the context that has none to use, in contextless functions, and every contextless function taken as a value.
+/// Every use of the context that has none to use, in contextless functions.
 fn check(module: &Module, ctx: &Context, functions: &[(OpId, Has)], by_name: &ahash::AHashMap<IdentifierId, Has>) -> Vec<(OpId, Wrong)> {
     let mut errors = Vec::new();
-    let marked: ahash::AHashSet<IdentifierId> = functions
-        .iter()
-        .filter(|&&(f, _)| has_attr(module, ctx, f, "contextless"))
-        .map(|&(f, _)| module.op(f).sym_name)
-        .collect();
     let needs = needing(module, ctx, functions, by_name);
     for &(func, has) in functions {
         let ops = ops_under(module, func);
-        for &op in &ops {
-            if module.get_string(module.op(op).name) == "func.constant"
-                && let Some(AttrValue::SymbolRef(path, _)) = attr(module, ctx, op, "value")
-                && let Some(name) = path.last()
-                && marked.contains(name)
-            {
-                errors.push((op, Wrong::Value(written(module.get_ident(*name)).to_owned())));
-            }
-        }
         if has != Has::No || !is_contextless(module, ctx, func) {
             continue;
         }
@@ -379,7 +363,6 @@ impl Pass for ThreadContextPass {
             for (op, error) in errors {
                 let diagnostic = match &error {
                     Wrong::Needs(what) => NoContextYet::diag(what),
-                    Wrong::Value(name) => ContextlessValue::diag(name),
                 };
                 cx.diagnostics().error_at(op, diagnostic);
             }

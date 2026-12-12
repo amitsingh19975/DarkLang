@@ -533,7 +533,7 @@ impl<'a> Folder<'a> {
                 }
             }
             K::Call => self.call(env, n),
-            K::FnType => self.fn_type(env, n, 0, 1, tree.is_thin_fn_type(n)),
+            K::FnType => self.fn_type(env, n, 0, 1, tree.is_thin_fn_type(n), tree.is_contextless_fn_type(n)),
             // A bodiless `fn(...) -> R` or `fn.thin(...) -> R` parsed in expression/argument position (e.g. `Option(fn.thin(Ptr(u8)) -> ())`).
             K::Fn if tree.kind(tree.child(n, 4)) == K::None => {
                 let flavour = tree.child(n, 0);
@@ -552,7 +552,7 @@ impl<'a> Folder<'a> {
                         return self.fail(env, flavour, Problem::NotAType);
                     }
                 };
-                self.fn_type(env, n, 1, 2, thin)
+                self.fn_type(env, n, 1, 2, thin, false)
             }
             // `$T` in an extension's target: the extension's parameter
             K::Binder | K::BakeBinder if self.binders.is_some() => {
@@ -2924,7 +2924,7 @@ impl<'a> Folder<'a> {
             .map(|p| sub_ty(p.ty))
             .collect();
         let result = sub_ty(fh.result.unwrap_or_else(|| self.s.types.unit()));
-        let sig = self.s.types.intern(Type::Fn { params, result, thin: false });
+        let sig = self.s.types.intern(Type::Fn { params, result, thin: false, contextless: false });
         Ok(Some(CtValue::KeyPath(Box::new(CtKeyPath::Member {
             root,
             sig,
@@ -4635,6 +4635,7 @@ impl<'a> Folder<'a> {
         params_slot: usize,
         result_slot: usize,
         thin: bool,
+        contextless: bool,
     ) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
         let mut params = Vec::new();
@@ -4664,6 +4665,7 @@ impl<'a> Folder<'a> {
             self.ty(env, result)?
         };
         if params.len() <= 1
+            && !contextless
             && let Some(caches) = self.caches.as_deref_mut()
         {
             let p0 = params.first().copied().unwrap_or(TypeId::INVALID);
@@ -4672,6 +4674,7 @@ impl<'a> Folder<'a> {
                     params: params.into(),
                     result,
                     thin,
+                    contextless: false,
                 })
             });
             return Ok(CtValue::Type(ty));
@@ -4680,6 +4683,7 @@ impl<'a> Folder<'a> {
             params: params.into(),
             result,
             thin,
+            contextless,
         })))
     }
 

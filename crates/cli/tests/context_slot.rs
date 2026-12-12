@@ -361,3 +361,64 @@ fn a_contextless_function_needs_a_context_assigned_before_what_needs_one() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// values of a `@contextless fn` type are called without a context, and a named one goes into a plain `fn` wrapped
+const TYPED: &str = r#"use std.context.{ Context }
+use std.vec.{ Vec }
+
+Handler :: struct { run: @contextless fn(i64) -> i64, raw: @contextless fn.thin(i64) -> i64 }
+
+@contextless
+double :: fn(n: i64) -> i64 = n * 2
+
+work :: fn(n: i64) -> i64 {
+    v := Vec(i64).new()
+    v.push(n)
+    return v.len().to(i64, .wrap)
+}
+
+// no context: it may call what its own type says is contextless
+@contextless
+apply :: fn(f: @contextless fn(i64) -> i64, n: i64) -> i64 = f(n)
+
+// an ordinary slot takes a contextless function through a wrapper
+plain :: fn(f: fn(i64) -> i64, n: i64) -> i64 = f(n)
+
+@contextless
+onEvent :: fn() -> i64 {
+    h := Handler.{ run = double, raw = double }
+    r := h.run(1) + h.raw(2) + apply(double, 3) + apply(h.run, 4)
+    context = Context.default()
+    return r + plain(double, 5) + plain(work, 6) + work(1)
+}
+
+main :: fn() -> i64 = onEvent()
+"#;
+
+#[test]
+fn a_contextless_function_type_is_called_without_a_context() {
+    let dir = std::env::temp_dir().join(format!("dark-contextless-type-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for mode in ["--no-jit", "--jit-eager"] {
+        let said = dark(&dir, "typed.dk", TYPED, &["--run", "main", mode]);
+        assert!(said.trim() == "32" || said.contains("Int(32)"), "{mode}: {said}");
+    }
+    let binary = dir.join("typed.bin");
+    let said = dark(&dir, "typed.dk", TYPED, &["--release", "-o", binary.to_str().unwrap()]);
+    let status = Command::new(&binary).status().unwrap_or_else(|e| panic!("{e}: {said}"));
+    assert_eq!(status.code(), Some(32));
+    // nothing else converts: a function that has the context, a value of the contextless type into a plain slot, and a
+    // thin pointer, which is the function itself
+    let head = "@contextless\ndouble :: fn(n: i64) -> i64 = n * 2\nwork :: fn(n: i64) -> i64 = n\ntake :: fn(f: @contextless fn(i64) -> i64) -> i64 = f(1)\nplain :: fn(f: fn(i64) -> i64) -> i64 = f(1)\n";
+    for body in [
+        "return take(work)",
+        "h: @contextless fn(i64) -> i64 = double\n    return plain(h)",
+        "h: fn.thin(i64) -> i64 = double\n    return h(1)",
+        "return take({ |x: i64| x })",
+    ] {
+        let source = format!("{head}main :: fn() -> i64 {{\n    {body}\n}}\n");
+        let said = dark(&dir, "wrong.dk", &source, &["--check"]);
+        assert!(said.contains("E270"), "{body}: {said}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

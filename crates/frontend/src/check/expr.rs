@@ -618,7 +618,7 @@ impl<'a> Checker<'a> {
             Val::Typed(t) if self.keypath_coerces_to_field_path(t, expected) => Ok(()),
             Val::Typed(t) if self.some_fn_coerces_to_fn(t, expected) => Ok(()),
             Val::Typed(t)
-                if self.closure_fits_some_fn(n, t, expected) || self.fn_or_closure_fits_thin_fn(n, t, expected) =>
+                if self.closure_fits_some_fn(n, t, expected) || self.fn_or_closure_fits_thin_fn(n, t, expected) || self.contextless_fn_fits(n, t, expected) =>
             {
                 let inner = self.unwrap_closure(n);
                 self.side.set(inner, NodeState::Done, Some(expected));
@@ -922,7 +922,7 @@ impl<'a> Checker<'a> {
     /// (concrete value closure coercing to a non-escaping 16-byte borrowed `fn(...)` view).
     pub(super) fn some_fn_coerces_to_fn(&self, found: TypeId, expected: TypeId) -> bool {
         match (self.s.types.get(found), self.s.types.get(expected)) {
-            (Type::SomeFn { params: fp, result: fr, .. }, Type::Fn { params: ep, result: er, thin: false }) => {
+            (Type::SomeFn { params: fp, result: fr, .. }, Type::Fn { params: ep, result: er, thin: false, contextless: false }) => {
                 fp == ep && fr == er
             }
             _ => false,
@@ -943,11 +943,29 @@ impl<'a> Checker<'a> {
         }
         match (self.s.types.get(found), self.s.types.get(expected)) {
             (
-                Type::Fn { params: fp, result: fr, thin: false },
-                Type::Fn { params: ep, result: er, thin: true },
-            ) => fp == ep && fr == er,
+                Type::Fn { params: fp, result: fr, thin: false, contextless: a },
+                Type::Fn { params: ep, result: er, thin: true, contextless: b },
+            ) => fp == ep && fr == er && a == b,
             _ => false,
         }
+    }
+
+    /// True when `n` names a `@contextless` function and a `fn(...)` with the context is wanted: it is wrapped in one
+    /// that takes the context and drops it. A value of the contextless type has no such wrapper, and nor has a
+    /// `fn.thin`, which is the function's own address.
+    pub(super) fn contextless_fn_fits(&self, n: NodeId, found: TypeId, expected: TypeId) -> bool {
+        let is_named = matches!(
+            self.side.res(n),
+            Resolution::Entity(e) if matches!(self.s.entities.get(e).kind, EntityKind::Function(_))
+        );
+        is_named
+            && match (self.s.types.get(found), self.s.types.get(expected)) {
+                (
+                    Type::Fn { params: fp, result: fr, thin: false, contextless: true },
+                    Type::Fn { params: ep, result: er, thin: false, contextless: false },
+                ) => fp == ep && fr == er,
+                _ => false,
+            }
     }
 
     /// True when `n` is a closure expression already typed as `Type::Fn` (e.g. with explicit parameter types)
@@ -958,7 +976,7 @@ impl<'a> Checker<'a> {
         }
         match (self.s.types.get(found), self.s.types.get(expected)) {
             (
-                Type::Fn { params: fp, result: fr, thin: false },
+                Type::Fn { params: fp, result: fr, thin: false, contextless: false },
                 Type::SomeFn { owner, params: ep, result: er, .. },
             ) => *owner == self.me && fp == ep && fr == er,
             _ => false,

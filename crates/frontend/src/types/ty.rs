@@ -52,7 +52,7 @@ pub enum Type {
     /// `builtin.memref.make(T)`: a contiguous 1D dynamic `memref<?xT>` buffer view (what the library's `Slice(T)` holds).
     MemRef { elem: TypeId },
     /// `fn(A, B) -> R` (`thin: false`, 16B `{ fn_ptr, env_ptr }`) or `fn.thin(A, B) -> R` (`thin: true`, 8B `!llvm.ptr`).
-    Fn { params: Box<[TypeId]>, result: TypeId, thin: bool },
+    Fn { params: Box<[TypeId]>, result: TypeId, thin: bool, contextless: bool },
     /// `some fn(A, B) -> R`: concrete value-closure opaque return type owned by `owner`.
     /// Stored inline by value (0 bytes if captureless, inline env struct if capturing); escapes safely by value
     /// and coerces to a non-escaping 16-byte `Type::Fn` view.

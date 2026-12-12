@@ -50,6 +50,7 @@ use crate::vm::CompileVm;
 pub struct Words {
     pub(super) fn_: IdentifierId,
     pub(super) thin: IdentifierId,
+    pub(super) contextless: IdentifierId,
     pub(super) struct_: IdentifierId,
     pub(super) enum_: IdentifierId,
     pub(super) union_: IdentifierId,
@@ -107,6 +108,7 @@ impl Words {
         Words {
             fn_: w("fn"),
             thin: w("thin"),
+            contextless: w("contextless"),
             struct_: w("struct"),
             enum_: w("enum"),
             union_: w("union"),

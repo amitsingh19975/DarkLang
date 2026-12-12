@@ -2425,7 +2425,8 @@ Design. Built so far: an `fn.ir`'s context parameter (below), the hidden argumen
 assignment (one that is no statement of a block, a bare `match` arm, is a block of its own; at compile time the current context is a cell of the compiler's), the
 declarations of `context` and `fork` in the library (`std/context.dk`, which explains what the compiler makes of them), and
 `@contextless` functions, C functions among them: "needs a context" means reading it, itself or through what it calls, a call
-through a value included. Not built: a `@contextless` function type. A pointer to the context is a raw pointer: one that
+through a value included. A `@contextless fn(...)` type is called without a context; only a `@contextless` function (not a closure) makes a value of
+it, and only a function named outright goes into a plain `fn` slot. A pointer to the context is a raw pointer: one that
 outlives its block is not reported, as with `Ptr.of` of any local. The missing-context error (E357) is reported by `--run`,
 builds and `--check`, not by the editor. The library's containers take
 `context.allocator` when they are made.
@@ -2466,8 +2467,8 @@ extend Context {
   from a private function that does not use it. A function type includes it: `fn(Event)` takes the context.
 - **Contextless** are C functions (`@extern`, and `@export` with `cc = .c`), an `fn.ir` without a context parameter, and a `fn` marked
   `@contextless` (a signal handler, a callback, an allocator's own functions, which would otherwise call themselves through
-  `context.allocator`). A `@contextless fn(Event)` is its own type: it can be stored where a `fn(Event)` is expected, through an
-  adapter, and never the other way.
+  `context.allocator`). A `@contextless fn(Event)` is its own type: a `@contextless` function named where a
+  `fn(Event)` is expected is wrapped in an adapter. A value already of that type is not converted, nor is the other way.
 - **An assignment makes the block's own copy** and lasts to the end of that block, any block, an `if` or a loop body included. A caller
   never sees it, and nothing is restored by hand. There is no `with` form. The copy is shallow. A pointer to the context
   (`Ptr.of(context)`) writes through to what it points at without a copy, and must not outlive the block (not checked, as for any raw pointer).

@@ -655,6 +655,7 @@ pub(super) struct ConstGlobal {
 /// A thin private `inline` wrapper adapting a plain function `@target_sym(T0, ...) -> R`
 /// to the uniform closure calling convention `@wrap_sym(%env: !llvm.ptr, T0, ...) -> R`.
 pub(in crate::lower) struct FnEnvWrapper {
+    pub(super) contextless: bool,
     pub(super) wrap_sym: String,
     pub(super) target_sym: String,
     pub(super) inputs: smallvec::SmallVec<[Ty; 8]>,
@@ -679,6 +680,9 @@ impl FnEnvWrapper {
             .args(&args)
             .returns(&self.ret_tys)
             .attr("inline", Attr::unit());
+        if self.contextless {
+            f.attr("contextless", Attr::unit());
+        }
         f.define(|b, values| {
             let call_args: smallvec::SmallVec<[Value; 8]> = values.iter().skip(1).copied().collect();
             let res = b
@@ -1074,23 +1078,28 @@ impl Lowerer {
         wrap_sym
     }
 
-    /// Interns a private `inline` closure-ABI wrapper taking a leading `%env: !llvm.ptr` for `target_sym`.
+    /// Interns a private `inline` closure-ABI wrapper taking a leading `%env: !llvm.ptr` for `target_sym`. `contextless`:
+    /// the value is of a `@contextless fn` type, so the wrapper takes no context either.
     pub(super) fn intern_fn_env_wrapper(
         &mut self,
         target_sym: &str,
         inputs: &[Ty],
         ret_tys: &[Ty],
+        contextless: bool,
     ) -> String {
-        if let Some(existing) = self.fn_wrappers.get(target_sym) {
+        let key = if contextless { format!("@contextless {target_sym}") } else { target_sym.to_owned() };
+        if let Some(existing) = self.fn_wrappers.get(&key) {
             return existing.clone();
         }
+        let kind = if contextless { "fnwrapn" } else { "fnwrap" };
         let wrap_sym = if self.reuse {
-            format!("fnwrap${}${target_sym}", self.module)
+            format!("{kind}${}${target_sym}", self.module)
         } else {
-            format!("fnwrap${target_sym}")
+            format!("{kind}${target_sym}")
         };
-        self.fn_wrappers.insert(target_sym.to_owned(), wrap_sym.clone());
+        self.fn_wrappers.insert(key, wrap_sym.clone());
         self.pending_fn_wrappers.push(FnEnvWrapper {
+            contextless,
             wrap_sym: wrap_sym.clone(),
             target_sym: target_sym.to_owned(),
             inputs: inputs.iter().copied().collect(),
