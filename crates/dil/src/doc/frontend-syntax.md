@@ -1134,6 +1134,32 @@ build :: fn(w: Workspace) {
   - A library's command runs under that library's grants (section 23), with its `Command` handle: it reads its
     arguments and builds the workspace as the root configured it, and changes no option. Two commands of one name are
     an error that the root settles. Names are placeholders.
+- **C and C++ sources.** Headers are imported where they are used (`z :: use @c("zlib.h", strip = ["z_"])`, built
+  today); what has to be found, compiled and linked belongs to the package, so a source file holds no paths:
+
+```text
+// deps/zlib/package.dk
+setup :: fn(p: Package, o: Options) {
+    z := p.cLibrary("z", sources = ["vendor/*.c"], include = ["vendor"], defines = ["HAVE_UNISTD_H"])
+    p.link(z)                                            // the headers of `z` are now found by `use @c`
+}
+
+// a system library instead
+p.link(.system("z", pkgConfig = "zlib"))
+```
+
+  - `use @c` is the binding generator: there is no separate step, and nothing to write out with `w.addSource`.
+  - **The toolchain compiles** the sources with its own clang (the root can name another, `w.set(.{ cc = ... })`), and
+    runs `pkg-config`, so a library needs no `process` permission. Extra compiler flags are `rawFlags` (section 23).
+  - A package finds headers in its own folder, its libraries and the system, not elsewhere.
+  - **For the target:** headers are read and sources compiled for the build's target, with that target's SDK
+    (`w.target(name, .{ sysroot = ... })`).
+  - Native code a package compiles or links runs in the program, which is not sandboxed. `dark audit` lists each
+    package's C sources and libraries.
+  - Results are cached in the build directory, by the preprocessed text and the flags.
+  - **Not imported yet** (each has no binding today): variadic functions and `extern` variables; bit-field structs are
+    opaque bytes; function-pointer fields are `Ptr(u8)`; an inline function that fails to compile is left out without
+    a reason.
 - After configuring, the build program can keep running as the message-loop metaprogram (a coroutine on the VM with a
   message channel) from the earlier front-end design.
 - The result is cached by the build program's source hash, the toolchain version, the command-line flags, and every
