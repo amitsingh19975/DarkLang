@@ -502,10 +502,9 @@ fn.syntax :: @fn.flavour(...)                  compiler tree only: declares a de
 - Everything an import brings is scoped to the file or block that wrote it. There is no re-export of any kind: an
   import is visible only inside its own file or block. A name is handed on with an ordinary public alias
   (`Array :: core.Array`); forms are never handed on, so each file imports the syntax it uses.
-- A path in `use` starts with `self`, a package found under a root registered by the build script (`w.addRoot`), or
-  the stdlib. A package is a folder under a root, and its entry file has a fixed name by convention
-  (`module.dk`, placeholder). A name found under two roots is an error; there is no silent search order. Name imports
-  never block the parse; only the syntax imports do (section 16).
+- A path in `use` starts with `self`, a declared dependency (section 15), or the stdlib. A dependency's entry file has
+  a fixed name by convention (`module.dk`, placeholder). Name imports never block the parse; only the syntax imports do
+  (section 16).
 - `@paste` takes a constant path (relative to the file, never leaving the package) or a `Source` value, so generated
   text can be spliced (`@paste(gen.tables(), as: .code)`). It may call only builtins and functions of imported
   packages (the reach limit of form bodies). Modes:
@@ -1042,11 +1041,32 @@ entries into scratch memory; ids cross as integers.
   data artifact between the build program and the compiler, read through the usual `@compiler` binding. A generated
   lockfile is possible; whether hashes are inline or locked is open. Generated text can be added without a file:
   `w.addSource(name, text)`.
-- **Finding a library.** The build script registers roots (`w.addRoot("deps")`); a dependency's own dependencies are
-  found from the `use` paths in its sources, resolved against the roots as files are reached (a lazy graph). The build
-  script writes a lock into the build directory: name, root and content hash of each resolved package. The next run
-  verifies against it and fails on a mismatch unless an update flag is given; the path is configurable
-  (`w.lock(path: ...)`) for people who want to commit it.
+- **Where a library comes from: git or a local path** (no central registry for now). The root build script names them,
+  and a library lists its own in `package.dk`, a literal list read without running the file, as its permissions are:
+
+```text
+// build.dk
+zlib := w.dependency("zlib", git = "https://github.com/acme/zlib-dk", tag = "v1.3")     // or branch = , commit =
+json := w.dependency("json", path = "../json")
+
+// a library's package.dk
+dependencies :: [
+    .git("zlib", "https://github.com/acme/zlib-dk", tag = "v1.3"),
+]
+```
+
+  - **The root has the last word:** a `w.dependency` of the same name replaces what a library asked for (a fork, a
+    local copy).
+  - **One version per library.** Two libraries that ask for different commits of one name stop the build until the root
+    names one. Without a registry there are no version ranges to resolve.
+  - **The toolchain fetches, not build code,** so fetching needs no `net` permission and nothing from a repository runs
+    while it is fetched, git hooks included.
+  - **A git library may not name a path outside its own repository.**
+  - A `use` path's first segment must be a declared dependency (of the root, or of the library that writes the `use`).
+    A library is fetched when a `use` first reaches it.
+- **Pinning.** The build writes a lock: name, source, exact commit and content hash of each git library. Later builds use
+  those until `dark update`; a tag that has moved is reported, not followed. A local path is not pinned and is rebuilt
+  when its files change. The lock's path is configurable (`w.lock(path: ...)`) for people who want to commit it.
 - **The setup file, `package.dk`** (the name may still change). When a library's folder has one, the build reads its
   permissions, then runs its `setup` once per target, before any other file of the library is parsed. When it has none,
   the folder's `.dk` files are included, as by a setup of `p.addDir(".")`, and the library asks for no permission.
@@ -2750,7 +2770,7 @@ Hoisting (a definition visible above itself) and a pre-pass that collects all sy
 grammar, so it would parse twice); `use` lines first; a recursive-descent parser (cannot pause); stackful coroutines
 (a dependency); the DIL event-log builder for the new tree; a separate AST; self-referencing forms in v1.
 
-Imports: a manifest file (folder scan with build-script roots instead; a library's `package.dk` is code, not a
+Imports: a manifest file (declared dependencies in code instead; a library's `package.dk` is code, not a
 manifest, section 15); one module
 per directory scanned eagerly (a pasted file would be parsed twice); per-file imports of sibling files; `pub use`,
 `@pub` and any re-export (public aliases for names; forms are never handed on); per-form selection; `use.paste`,
@@ -2831,8 +2851,7 @@ Line ends and jumps: a required `;`; semicolon insertion in the lexer (Go's: it 
 1. ~~The name of the marker attribute~~: decided, no attribute: compile-time-only types are inferred from the compiler's opaque roots, and the optional `comptime` variant (`struct.comptime`) makes a root (section 4).
 2. Imports (decided in sections 6 and 15; open parts): the spelling of the build-script grant (`w.trustSyntax`); the
    entry file name (`module.dk`); (decided 2026-11-30: `use.syntax path` imports one module's forms, `name :: use.syntax
-   path` namespaces them, and it blocks the parse;) the root and lock APIs (`addRoot`,
-   `lock`); `Source :: struct { name: String, text: String }` in the stdlib. The `@paste` name and its modes
+   path` namespaces them, and it blocks the parse;) the lock API (`lock`); `Source :: struct { name: String, text: String }` in the stdlib. The `@paste` name and its modes
    (`.module`, `.code`, `.string`, `.bytes`) are kept.
 3. The home of `int(N)` and the `allow(...)` spelling in flavours (generics spelling is decided in section 19; the
    standalone comptime value parameter `$N: UInt` is a placeholder).
