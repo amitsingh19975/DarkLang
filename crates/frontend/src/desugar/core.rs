@@ -70,6 +70,8 @@ pub struct ClosureBody {
     pub captures: Box<[ClosureCapture]>,
     /// True when lowered for a thin function pointer (`fn.thin(...)`): emits no `%env` parameter and no captures.
     pub is_thin: bool,
+    /// True when its type is a `@contextless fn(...)`: it is given no context.
+    pub contextless: bool,
     pub body: Body,
 }
 

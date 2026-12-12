@@ -110,6 +110,7 @@ fn run(
         block_depth: 0,
         defers: SmallVec::new(),
         context_statement: [None; 2],
+        contextless: h.contextless || h.export.as_ref().is_some_and(|e| e.cc != "dark"),
         owned_targets: SmallVec::new(),
         drop_facts: Default::default(),
         bool_ty: None,
@@ -340,6 +341,8 @@ pub(super) struct Desugarer<'a> {
     pub(super) in_reduce: bool,
     /// Active closure capture & parameter context (present only while desugaring a closure body).
     pub(super) closure_state: Option<ClosureState>,
+    /// Whether what is being desugared is given no context: a contextless function's body, or such a closure's.
+    pub(super) contextless: bool,
     /// Each declaration `(scope, decl_node)` -> its local (hygienic across quote expansions; inline for zero map allocs).
     pub(super) local_of: SmallVec<[(u32, NodeId, LocalId); 16]>,
     /// Pointer-backed mutable loop bindings (`for inout x in xs`): `(scope, decl_node, ptr_local, elem_ty)`.
@@ -1299,10 +1302,7 @@ impl<'a> Desugarer<'a> {
     /// gave it one.
     fn first_context(&self, st: NodeId) -> Option<NodeId> {
         let t = self.tree;
-        let contextless = self.closure_state.is_none()
-            && self.inline_frames.is_empty()
-            && (self.h.contextless || self.h.export.as_ref().is_some_and(|e| e.cc != "dark"));
-        if !contextless || self.defers.iter().any(|&(_, d, _)| matches!(d, Deferred::Context { .. })) {
+        if !(self.contextless && self.inline_frames.is_empty()) || self.defers.iter().any(|&(_, d, _)| matches!(d, Deferred::Context { .. })) {
             return None;
         }
         let st = if t.kind(st) == K::Discard { t.child(st, 0) } else { st };

@@ -500,6 +500,8 @@ pub struct Walk {
     pub(super) closure_some_fn: FastMap<NodeId, TypeId>,
     /// Closures fitted to a thin function pointer type (`fn.thin(...) -> ...`).
     pub(super) closure_thin: dark_lang_adt::map::FastSet<NodeId>,
+    /// Closures wanted as a `@contextless fn(...)`.
+    pub(super) closure_contextless: dark_lang_adt::map::FastSet<NodeId>,
     /// Plain `value_blocks` that were fitted/settled as eager block expressions (so `return` inside them targets outer).
     pub(super) eager_blocks: dark_lang_adt::map::FastSet<NodeId>,
     /// Each node's parent, built lazily on first use and reused across functions without reallocating.
@@ -609,6 +611,7 @@ impl Walk {
             closure_ret: FastMap::default(),
             closure_some_fn: FastMap::default(),
             closure_thin: dark_lang_adt::map::FastSet::default(),
+            closure_contextless: dark_lang_adt::map::FastSet::default(),
             eager_blocks: dark_lang_adt::map::FastSet::default(),
             parents: Vec::new(),
             parents_ready: false,
@@ -678,6 +681,7 @@ impl Walk {
         self.closure_ret.clear();
         self.closure_some_fn.clear();
         self.closure_thin.clear();
+        self.closure_contextless.clear();
         self.eager_blocks.clear();
         self.parents_ready = false;
         self.breaks.clear();

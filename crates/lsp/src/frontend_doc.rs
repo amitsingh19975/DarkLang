@@ -15,6 +15,7 @@ use std::sync::Arc;
 use dark_lang_adt::map::FastMap;
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
+use dark_lang_diagnostics::basic::Level;
 use dark_lang_diagnostics::consumer::Consumer;
 use dark_lang_diagnostics::span::Span;
 use dark_lang_frontend::check::side::Resolution;
@@ -331,8 +332,16 @@ impl DkAnalysis {
         // 4. Filter compiler diagnostics strictly to `file` so unrelated stdlib/sibling issues
         //    never pollute the active editor buffer.
         let self_source_id = frontend.session.sources.get(file).text.id().to_owned();
-        let raw_diags: Vec<_> = consumer
-            .take_all()
+        let mut all_diags = consumer.take_all();
+        // a use of the context where there is none shows up only when the code is lowered: look once the rest is clean
+        let clean = !all_diags.iter().any(|d| {
+            d.primary_label().is_some_and(|l| l.level() == Level::Error && l.source().is_none_or(|src| src == self_source_id))
+        });
+        if clean {
+            let _ = dark_lang_frontend::lower::check_context_use(&mut frontend, file);
+            all_diags.extend(consumer.take_all());
+        }
+        let raw_diags: Vec<_> = all_diags
             .into_iter()
             .filter(|d| {
                 d.primary_label()
@@ -1827,6 +1836,17 @@ main :: fn() -> i64 {
             let HoverContents::Markup(m) = hover.contents else { panic!("expected markdown hover") };
             assert!(m.value.contains("context"), "{}", m.value);
         }
+    }
+
+    #[test]
+    fn a_context_used_where_there_is_none_is_shown_on_its_line() {
+        let head = "use std.context.{ Context }\nuse std.vec.{ Vec }\n\nwork :: fn() {\n    v := Vec(i64).new()\n    v.push(1)\n}\n\n@contextless\nf :: fn() {\n";
+        let wrong = analyze(&format!("{head}    work()\n}}\n"));
+        let [d] = wrong.diagnostics.as_slice() else { panic!("{:?}", wrong.diagnostics) };
+        assert_eq!(d.code, Some(lsp_types::NumberOrString::String("E357".into())), "{d:?}");
+        assert_eq!(d.range.start.line, 10, "{d:?}");
+        let right = analyze(&format!("{head}    context = Context.default()\n    work()\n}}\n"));
+        assert!(right.diagnostics.is_empty(), "{:?}", right.diagnostics);
     }
 
     #[test]

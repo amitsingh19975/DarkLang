@@ -27,7 +27,7 @@ use dark_lang_dil::builder::prelude::*;
 use dark_lang_dil::builder::Built;
 use dark_lang_dil::parser::ir::source::SourceRegistry;
 use dark_lang_dil::parser::pass::PassManager;
-use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+use dark_lang_diagnostics::consumer::Consumer;
 
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
@@ -87,6 +87,29 @@ pub fn lower(fe: &mut Frontend, roots: &[EntityId]) -> Result<Program, String> {
             }
         }
     }
+}
+
+/// Reports (E357) every use of the context, in a contextless function written in `file`, where there is none. That is
+/// found on the lowered code, so a check that builds nothing calls this: it lowers those functions and what they call, and
+/// does nothing for a file with none. The program must have checked cleanly.
+pub fn check_context_use(fe: &mut Frontend, file: FileId) -> Result<(), String> {
+    let contextless: Vec<EntityId> = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .filter(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == file
+                && matches!(entity.kind, EntityKind::Function(_))
+                && matches!(
+                    fe.session.entities.header(e),
+                    Some(Header::Function(h))
+                        if !h.has_generic_params && (h.contextless || h.export.as_ref().is_some_and(|x| x.cc != "dark"))
+                )
+        })
+        .collect();
+    if contextless.is_empty() {
+        return Ok(());
+    }
+    lower(fe, &contextless).map(|_| ())
 }
 
 /// Whether `stage` of `unit` is reached: none when it is, the keys to run when it isn't yet, a failure when it failed
@@ -493,7 +516,7 @@ impl LowerSession {
         if let Some(default) = context {
             let roots = named_roots.iter().map(|(_, name)| name.clone()).collect();
             let pass = dil_context::ThreadContextPass { roots, default, ambient: self.reuse };
-            thread_context(&mut built, pass).map_err(LowerStop::Fail)?;
+            thread_context(&mut built, pass, &s.consumer).map_err(LowerStop::Fail)?;
         }
         Ok(Program { built, roots: named_roots })
     }
@@ -523,16 +546,16 @@ mod dil_context {
     pub(super) const SET: &str = "dark_context_set";
 }
 
-fn thread_context(built: &mut Built, pass: dil_context::ThreadContextPass) -> Result<(), String> {
-    let capture = StringConsumer::new();
-    let consumer: Arc<dyn Consumer> = capture.clone();
+/// Hands the context along. What it reports, a use of the context where there is none, is the program's mistake and goes
+/// where the program's other diagnostics go.
+fn thread_context(built: &mut Built, pass: dil_context::ThreadContextPass, consumer: &Arc<dyn Consumer>) -> Result<(), String> {
     let codes = dark_lang_diagnostics::code_registry();
     let mut manager = PassManager::new();
     manager.add(pass);
     manager
-        .run(&built.ctx, &mut built.module, &consumer, &codes)
+        .run(&built.ctx, &mut built.module, consumer, &codes)
         .map(|_| ())
-        .map_err(|_| format!("the context is used where there is none:\n{}", capture.take()))
+        .map_err(|_| "the context is used where there is none".to_owned())
 }
 
 impl Lowerer {
@@ -1677,6 +1700,9 @@ impl Lowerer {
                 .args(&sig_args)
                 .returns(&returns)
                 .attr("inline", Attr::unit());
+            if cl.contextless {
+                f.attr("contextless", Attr::unit());
+            }
             // Emit `arg_attrs` for the closure (`nocapture` + `noundef` on `%env`, plus scalar hints on user params)
             // and `res_attrs` on the return so DIL's `vrp`/`mem_opt`/`pea` and LLVM optimize closure calls cleanly.
             {

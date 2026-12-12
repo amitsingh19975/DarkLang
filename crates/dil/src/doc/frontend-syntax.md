@@ -2425,10 +2425,10 @@ Design. Built so far: an `fn.ir`'s context parameter (below), the hidden argumen
 assignment (one that is no statement of a block, a bare `match` arm, is a block of its own; at compile time the current context is a cell of the compiler's), the
 declarations of `context` and `fork` in the library (`std/context.dk`, which explains what the compiler makes of them), and
 `@contextless` functions, C functions among them: "needs a context" means reading it, itself or through what it calls, a call
-through a value included. A `@contextless fn(...)` type is called without a context; only a `@contextless` function (not a closure) makes a value of
+through a value included. A `@contextless fn(...)` type is called without a context; a `@contextless` function or a closure literal wanted as one makes a value of
 it, and only a function named outright goes into a plain `fn` slot. A pointer to the context is a raw pointer: one that
 outlives its block is not reported, as with `Ptr.of` of any local. The missing-context error (E357) is reported by `--run`,
-builds and `--check`, not by the editor. The library's containers take
+builds, `--check` and the editor. The library's containers take
 `context.allocator` when they are made.
 
 The context exists so that the allocator, the logger and the like can be **overridden for a whole call tree**, library code included,

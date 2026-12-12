@@ -1029,30 +1029,13 @@ fn run_frontend(args: &Args) {
         || args.emit_llvm.is_some()
         || args.emit_asm.is_some();
 
-    // whether a contextless function uses a context it has not been given is found on the lowered code, so a check that
-    // builds nothing lowers those functions (and what they call) too
-    if !wants_aot && args.run.is_none() {
-        use dark_lang_frontend::types::header::Header;
-        let contextless: Vec<EntityId> = (0..fe.session.entities.len())
-            .map(|i| EntityId::new(i as i32))
-            .filter(|&e| {
-                let entity = fe.session.entities.get(e);
-                entity.file == program
-                    && matches!(entity.kind, EntityKind::Function(_))
-                    && matches!(
-                        fe.session.entities.header(e),
-                        Some(Header::Function(h))
-                            if !h.has_generic_params
-                                && (h.contextless || h.export.as_ref().is_some_and(|x| x.cc != "dark"))
-                    )
-            })
-            .collect();
-        if !contextless.is_empty()
-            && let Err(e) = dark_lang_frontend::lower::lower(&mut fe, &contextless)
-        {
-            eprintln!("error: {e}");
-            std::process::exit(1);
-        }
+    // a check that builds nothing still looks for uses of the context where there is none
+    if !wants_aot
+        && args.run.is_none()
+        && let Err(e) = dark_lang_frontend::lower::check_context_use(&mut fe, program)
+    {
+        eprintln!("error: {e}");
+        std::process::exit(1);
     }
 
     if wants_aot {

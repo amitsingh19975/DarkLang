@@ -3602,6 +3602,7 @@ impl<'a> Desugarer<'a> {
             != 0;
         let fn_ty = self.ty(n)?;
         let is_thin = matches!(self.s.types.get(fn_ty), Type::Fn { thin: true, .. });
+        let contextless = matches!(self.s.types.get(fn_ty), Type::Fn { contextless: true, .. });
         let (params, result) = match self.s.types.get(fn_ty).clone() {
             Type::Fn { params, result, .. } | Type::SomeFn { params, result, .. } => (params, result),
             _ => return Err(self.not_yet(n, "a closure with non-function type")),
@@ -3656,6 +3657,7 @@ impl<'a> Desugarer<'a> {
             block_depth: 0,
             defers: SmallVec::new(),
             context_statement: [None; 2],
+            contextless,
             owned_targets: SmallVec::new(),
             drop_facts: Default::default(),
             bool_ty: self.bool_ty,
@@ -3931,6 +3933,7 @@ impl<'a> Desugarer<'a> {
             result,
             captures: closure_captures,
             is_thin,
+            contextless,
             body: child_body,
         });
 
@@ -4040,6 +4043,7 @@ impl<'a> Desugarer<'a> {
             block_depth: 0,
             defers: SmallVec::new(),
             context_statement: [None; 2],
+            contextless: false,
             owned_targets: SmallVec::new(),
             drop_facts: Default::default(),
             bool_ty: self.bool_ty,
@@ -4325,6 +4329,7 @@ impl<'a> Desugarer<'a> {
             result: unit,
             captures: closure_captures.into_boxed_slice(),
             is_thin: false,
+            contextless: false,
             body: child_body,
         });
 

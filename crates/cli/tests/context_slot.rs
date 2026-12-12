@@ -414,11 +414,52 @@ fn a_contextless_function_type_is_called_without_a_context() {
         "return take(work)",
         "h: @contextless fn(i64) -> i64 = double\n    return plain(h)",
         "h: fn.thin(i64) -> i64 = double\n    return h(1)",
-        "return take({ |x: i64| x })",
     ] {
         let source = format!("{head}main :: fn() -> i64 {{\n    {body}\n}}\n");
         let said = dark(&dir, "wrong.dk", &source, &["--check"]);
         assert!(said.contains("E270"), "{body}: {said}");
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// a closure wanted as a `@contextless fn` is one, its types written or not, and is checked as a contextless function
+const CLOSURES: &str = r#"use std.context.{ Context }
+use std.vec.{ Vec }
+
+work :: fn(n: i64) -> i64 {
+    v := Vec(i64).new()
+    v.push(n)
+    return v.len().to(i64, .wrap)
+}
+
+@contextless
+apply :: fn(f: @contextless fn(i64) -> i64, n: i64) -> i64 = f(n)
+
+@contextless
+start :: fn() -> i64 {
+    k: i64 = 100
+    captured: @contextless fn(i64) -> i64 = fn(x: i64) -> i64 = x + k
+    thin: @contextless fn.thin(i64) -> i64 = fn(x: i64) -> i64 = x * 2
+    assigns: @contextless fn(i64) -> i64 = fn(x: i64) -> i64 {
+        context = Context.default()
+        return work(x) + work(x)
+    }
+    return apply({ |x| x + 1 }, 1) + apply({ |x: i64| x + 2 }, 1) + captured(1) + thin(5) + apply(assigns, 9) + apply(captured, 2)
+}
+
+main :: fn() -> i64 = start()
+"#;
+
+#[test]
+fn a_closure_of_a_contextless_type_is_given_no_context() {
+    let dir = std::env::temp_dir().join(format!("dark-contextless-closure-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for mode in ["--no-jit", "--jit-eager"] {
+        let said = dark(&dir, "closures.dk", CLOSURES, &["--run", "main", mode]);
+        assert!(said.trim() == "220" || said.contains("Int(220)"), "{mode}: {said}");
+    }
+    let wrong = "make :: fn(n: i64) -> i64 {\n    v := Vec(i64).new()\n    v.push(n)\n    return n\n}\n@contextless\nstart :: fn() -> i64 {\n    f: @contextless fn(i64) -> i64 = fn(x: i64) -> i64 = make(x)\n    return f(1)\n}\nmain :: fn() -> i64 = start()\n";
+    let said = dark(&dir, "wrong.dk", &format!("use std.vec.{{ Vec }}\n{wrong}"), &["--check"]);
+    assert!(said.contains("E357"), "{said}");
     std::fs::remove_dir_all(&dir).ok();
 }

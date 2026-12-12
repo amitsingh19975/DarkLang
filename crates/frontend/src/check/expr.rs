@@ -618,7 +618,7 @@ impl<'a> Checker<'a> {
             Val::Typed(t) if self.keypath_coerces_to_field_path(t, expected) => Ok(()),
             Val::Typed(t) if self.some_fn_coerces_to_fn(t, expected) => Ok(()),
             Val::Typed(t)
-                if self.closure_fits_some_fn(n, t, expected) || self.fn_or_closure_fits_thin_fn(n, t, expected) || self.contextless_fn_fits(n, t, expected) =>
+                if self.closure_fits_some_fn(n, t, expected) || self.fn_or_closure_fits_thin_fn(n, t, expected) || self.contextless_fn_fits(n, t, expected) || self.closure_fits_contextless(n, t, expected) =>
             {
                 let inner = self.unwrap_closure(n);
                 self.side.set(inner, NodeState::Done, Some(expected));
@@ -948,6 +948,20 @@ impl<'a> Checker<'a> {
             ) => fp == ep && fr == er && a == b,
             _ => false,
         }
+    }
+
+    /// True when `n` is a closure literal with its types written, wanted as a `@contextless fn(...)` (or `fn.thin`): what
+    /// it does is the same, so it is given that type, and whether it may do it without a context is checked as for a
+    /// contextless function.
+    pub(super) fn closure_fits_contextless(&self, n: NodeId, found: TypeId, expected: TypeId) -> bool {
+        matches!(self.tree.kind(n), K::Closure | K::MoveClosure | K::Fn | K::Block)
+            && match (self.s.types.get(found), self.s.types.get(expected)) {
+                (
+                    Type::Fn { params: fp, result: fr, thin: false, contextless: false },
+                    Type::Fn { params: ep, result: er, contextless: true, .. },
+                ) => fp == ep && fr == er,
+                _ => false,
+            }
     }
 
     /// True when `n` names a `@contextless` function and a `fn(...)` with the context is wanted: it is wrapped in one

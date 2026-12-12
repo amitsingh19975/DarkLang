@@ -105,6 +105,9 @@ impl<'a> Checker<'a> {
             return some_ty;
         }
         let thin = self.walk.closure_thin.contains(&owner);
+        if self.walk.closure_contextless.contains(&owner) {
+            return self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result, thin, contextless: true });
+        }
         self.intern_fn_type_with_thin(tys, result, thin)
     }
 
@@ -1221,8 +1224,13 @@ impl<'a> Checker<'a> {
         let inner = self.unwrap_closure(c);
         if matches!(self.s.types.get(expected), Type::SomeFn { .. }) {
             self.walk.closure_some_fn.insert(inner, expected);
-        } else if matches!(self.s.types.get(expected), Type::Fn { thin: true, .. }) {
-            self.walk.closure_thin.insert(inner);
+        } else {
+            if matches!(self.s.types.get(expected), Type::Fn { thin: true, .. }) {
+                self.walk.closure_thin.insert(inner);
+            }
+            if matches!(self.s.types.get(expected), Type::Fn { contextless: true, .. }) {
+                self.walk.closure_contextless.insert(inner);
+            }
         }
         match self.tree.kind(inner) {
             K::Closure => {
