@@ -228,6 +228,10 @@ pub struct CheckCaches {
 
 /// Lazy description of a callee or operator: formatted to `String` only when an overload error is actually reported,
 /// avoiding heap allocations on every operator, method call, and generic call on the happy path.
+/// Where a binding of an `is` test may be read: ranges of nodes, whether the test was `!is`, and the code after a
+/// guard's `if` (with the call that has to be of `never` for that).
+pub(super) type IsScope = (SmallVec<[(u32, u32); 2]>, bool, Option<((u32, u32), Option<NodeId>)>);
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum CalleeDesc {
     Op(IdentifierId),
@@ -513,7 +517,7 @@ pub struct Walk {
     pub(super) breaks: FastMap<NodeId, SmallVec<[NodeId; 2]>>,
     /// An `is` test's bindings -> where they may be read: subtrees as `(first, last)` node ids.
     /// The flag: the test is `!is` (its bindings live where it is false).
-    pub(super) is_scopes: FastMap<NodeId, (SmallVec<[(u32, u32); 2]>, bool)>,
+    pub(super) is_scopes: FastMap<NodeId, IsScope>,
     /// What the body's bounds say of its binders, `(predicate, binder)`: made on first use.
     pub(super) facts: Option<SmallVec<[(EntityId, TypeId); 4]>>,
     /// The first node of each `#run`'s expression -> the `#run`: the walk goes on from there (that expression is checked

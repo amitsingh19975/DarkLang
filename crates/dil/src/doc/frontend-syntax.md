@@ -3139,6 +3139,15 @@ using #if c { ... } else { ... }                       // declarations of the ch
 - A binding lives where the test is known to be true:
   - `x is .some(v)`: in the block, and to the right of `&&`.
   - `x !is .some(v)`: in the `else` block, and to the right of `||`.
+  - **After a guard:** when the block of `if x !is .some(v)` leaves (it ends in `return`, `break`, `continue` or
+    `panic(...)`), `v` is bound for the rest of the enclosing block. Several may be joined with `||`
+    (`if a !is .some(x) || b !is .some(y) { return }`), not with `&&`.
+
+```text
+if shape !is .rect(w, h) { return -1 }
+return w * h
+```
+
   - Not in the other branch, and not through `||` (for `is`), `&&` (for `!is`) or `!`. Using it there is an error that says where it is bound.
 - Lowering: `if o is .some(v) { A } else { B }` is `match o { .some(v) => A, _ => B }`, with the branches swapped for `!is`. A `&&` chain
   nests, and the `else` is one shared block (a join point in the IR), not a copy.
@@ -3677,7 +3686,7 @@ match i { 0..=7 as k => table[k], _ => 0 }      // `k: usize within 0..=7`; the 
 - **Rejected:** `@pattern` extractor declarations (a section and `is` do the job, above); `ref`, `ref mut` and `&` patterns; `n @ pat`; an `else`
   arm in place of `_`; multi-clause functions that dispatch by pattern (they collide with the overload rules); modular or SMT reasoning for
   exhaustiveness; postfix `.match { }` (a second way to write one thing).
-- **Deferred:** a refutable declaration with `else` (`.some(x) := e else { return }`), until `??` (section 42) is built; bit patterns for
+- **Proposed:** a refutable declaration with `else` (`.rect(w, h) := shape else { return }`, the block leaving); `??`, which it waited on, is built. Not `??` in its place: that unwraps the value before the pattern sees it. Also deferred: bit patterns for
   integers (`0b10xx_0001`, `x` is don't-care: it tests `value & mask == bits`, and exhaustiveness splits by mask, for decoders and the VM's
   instruction set); remainder types for enum variants; symbolic boundaries; `@nonexhaustive` on a library enum (no `_` needed inside its package,
   required from another); `@cold` and `@likely` on an arm.

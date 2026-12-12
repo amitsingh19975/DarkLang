@@ -439,15 +439,27 @@ impl<'a> Checker<'a> {
             };
         }
         self.side.resolve(n, Resolution::Local(decl));
+        // a guard that leaves by a call: whether it does is known once the call is checked
+        if let Some((_, _, Some((_, Some(call))))) = self.walk.is_scopes.get(&decl)
+            && matches!(self.side.state(*call), NodeState::Unvisited | NodeState::Deferred | NodeState::Soft)
+        {
+            return Err(Visit::Blocked);
+        }
         // a binding of `x is p` is read only where the test is known to hold (frontend-syntax.md section 31)
         if !self.walk.is_scopes.is_empty()
-            && let Some((ranges, negated)) = self.walk.is_scopes.get(&decl)
+            && let Some((ranges, negated, guard)) = self.walk.is_scopes.get(&decl)
             && !ranges.iter().any(|&(a, b)| a as usize <= n.index() && n.index() <= b as usize)
+            && !guard.is_some_and(|((a, b), call)| {
+                a as usize <= n.index()
+                    && n.index() <= b as usize
+                    && call.is_none_or(|call| self.side.ty(call) == Some(self.never()))
+            })
         {
             let negated = *negated;
             let name = self.text(n);
             let (where_, help) = if negated {
-                ("in the `else` branch of its test", "a binding of `x !is p` is read in its `if`'s `else` branch, and to the right of `||`")
+                ("in the `else` branch of its test", "a binding of `x !is p` is read in its `if`'s `else` branch, to the right of `||`, and after an `if` whose block \
+                 leaves (`return`, `break`, `continue`, `panic`)")
             } else {
                 ("where its test is true", "a binding of `x is p` is read in the block its test guards, and to the right of `&&`")
             };

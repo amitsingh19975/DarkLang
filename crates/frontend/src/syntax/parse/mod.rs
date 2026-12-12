@@ -658,6 +658,66 @@ impl<'t> Parser<'t> {
         self.prev_in_scope.push(prev);
     }
 
+    /// `if x !is .some(v) { return }`: where the `if`'s block leaves, what `!is` binds is also a name of the block
+    /// around it (frontend-syntax.md section 31); the checker says where it may be read.
+    pub(super) fn declare_guarded(&mut self, form: NodeId) {
+        let Some(&scope) = self.open_scopes.last() else { return };
+        let cst = self.b.cst();
+        let nodes = |n: NodeId| -> SmallVec<[NodeId; 4]> {
+            cst.children_of(n)
+                .iter()
+                .filter_map(|c| match c {
+                    CstChild::Node(x) => Some(x),
+                    CstChild::Token(_) => None,
+                })
+                .collect()
+        };
+        let captures = nodes(form);
+        let [condition, block, ..] = captures[..] else { return };
+        // a jump, or `panic(...)`: the checker makes sure of the latter
+        let leaves = nodes(block).last().is_some_and(|&s| match cst.node(s).kind {
+            K::Return | K::Break | K::Continue => true,
+            K::Call => nodes(s).first().is_some_and(|&callee| {
+                let callee = cst.node(callee);
+                callee.kind == K::Name && self.t.get_token_text(callee.token.start_index()) == "panic"
+            }),
+            _ => false,
+        });
+        if !leaves {
+            return;
+        }
+        // the tests known to have held after it: `a !is p || b !is q`, not `&&`
+        let mut tests: SmallVec<[NodeId; 4]> = smallvec::smallvec![condition];
+        let mut bindings: SmallVec<[(NodeId, K); 4]> = SmallVec::new();
+        while let Some(test) = tests.pop() {
+            let node = cst.node(test);
+            match node.kind {
+                K::Paren => tests.extend(nodes(test)),
+                K::Binary
+                    if cst.children_of(test).iter().any(|c| {
+                        matches!(c, CstChild::Token(at) if self.t.get_token_text(at) == "||")
+                    }) =>
+                {
+                    tests.extend(nodes(test))
+                }
+                K::NotIs => {
+                    let mut pattern: SmallVec<[NodeId; 8]> = nodes(test).into_iter().skip(1).collect();
+                    while let Some(n) = pattern.pop() {
+                        match cst.node(n).kind {
+                            kind @ (K::PatBind | K::PatField) => bindings.push((n, kind)),
+                            _ => {}
+                        }
+                        pattern.extend(nodes(n));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (binding, kind) in bindings {
+            self.in_scope(binding, kind, scope);
+        }
+    }
+
     /// Registers a [`K::CaptureItem`]'s bound name in `scope` (the closure's scope), after the capture
     /// item's own expression/source name was parsed in the enclosing scope.
     pub(super) fn bind_capture_item(&mut self, id: NodeId, scope: u32) {

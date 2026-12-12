@@ -604,12 +604,43 @@ impl<'a> Checker<'a> {
         };
         let mut ranges = SmallVec::<[(u32, u32); 2]>::new();
         self.held_in(test, !negated, &mut ranges);
+        let guard = negated.then(|| self.held_after(test)).flatten();
         for i in first(self.tree, root).index()..=root.index() {
             let b = NodeId::new(i as i32);
             if self.is_binding(b) {
-                self.walk.is_scopes.insert(b, (ranges.clone(), negated));
+                self.walk.is_scopes.insert(b, (ranges.clone(), negated, guard));
             }
         }
+    }
+
+    /// The code after the `if` a `!is` test `test` guards, when its block leaves: the rest of the block the `if` is a
+    /// statement of (or the value of a declaration of). With the call that has to be of `never` when that is what leaves.
+    fn held_after(&mut self, test: NodeId) -> Option<((u32, u32), Option<NodeId>)> {
+        let t = self.tree;
+        let mut c = test;
+        let form = loop {
+            let p = self.parent(c)?;
+            match t.kind(p) {
+                K::Paren => {}
+                K::Binary if t.token(p).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.or_or) => {}
+                K::Form if t.builtin_form(p) == Some(BuiltinForm::If) && t.nodes(p).next() == Some(c) => break p,
+                _ => return None,
+            }
+            c = p;
+        };
+        let last = t.nodes(t.nodes(form).nth(1)?).last()?;
+        let call = match t.kind(last) {
+            K::Return | K::Break | K::Continue => None,
+            K::Call => Some(last),
+            _ => return None,
+        };
+        let mut statement = form;
+        let mut block = self.parent(statement)?;
+        if t.kind(block) == K::Var {
+            statement = block;
+            block = self.parent(statement)?;
+        }
+        (t.kind(block) == K::Block).then_some(((statement.index() as u32 + 1, block.index() as u32), call))
     }
 
     /// The code that runs only when `c` is `truth`: the right of `&&` (`||` for false), and the block of the `if` or

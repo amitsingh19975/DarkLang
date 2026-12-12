@@ -352,6 +352,9 @@ impl Parser<'_> {
                     let id = self.finish(m, K::Form);
                     self.b
                         .set_data(id, NonZeroU32::new(g + 1).expect("not zero"));
+                    if forms.at(g as usize).builtin == Some(crate::syntax::forms::BuiltinForm::If) {
+                        self.declare_guarded(id);
+                    }
                     last = Some(id);
                 }
                 Op::CloseList => {
