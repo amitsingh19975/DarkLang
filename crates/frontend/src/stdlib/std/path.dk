@@ -1,342 +1,593 @@
-//! File system paths: [`Path`] and the operations on the text of one.
+//! File system paths: [`Path`], a view of a path's text, and [`PathBuf`], a path that owns its text and can be changed.
+//!
+//! These work on the text only: nothing here touches the file system, so `..` is not resolved through symbolic links.
+//! A `str` or a `String` is taken wherever a [`Path`] is. [`Path`] and [`PathBuf`] follow the target's rules;
+//! [`PosixPath`] and [`WindowsPath`] follow theirs on any target.
+//!
+//! ```dark
+//! p := Path.new("src/main.dk")
+//! p.fileName()                  // .some("main.dk")
+//! p.extension()                 // .some("dk")
+//! p.withExtension("o")          // "src/main.o"
+//! p.parent().unwrapOr(p).join("lib.dk")     // "src/lib.dk"
+//! ```
 
 use std.core.base
 use std.core.build.{ target }
 use std.core.cmp.{ PartialEq }
+use std.core.fmt.{ Writer, Format, Display, Debug }
 use std.core.str.{ str }
-use std.core.slice.{ Slice }
+use std.core.dyn.{ Dyn }
 use std.core.view.{ View }
 use std.core.iter.{ Iterator }
 use std.core.option.{ Option }
 use std.core.result.{ Result }
 use .string.{ String }
-use .context.{ Context }
 
-PathFlavour :: enum: u8 {
-    posix,
-    windows
-}
+/// The rules a path follows where `/` separates.
+PosixRules :: struct {}
 
+/// The rules of Windows: `/` and `\` separate, and a path may start with a drive (`C:`) or be a share
+/// (`\\server\share`).
+WindowsRules :: struct {}
+
+/// Why a name cannot be a child of a path.
 PathError :: enum: u8 {
+    /// The name is empty.
     empty,
-    notAComponent
+    /// The name is `.` or `..`, or holds a separator or a zero byte.
+    notAComponent,
 }
 
+/// One part of a path, as `Path.components` gives them.
 Component :: enum {
+    /// A Windows drive (`C:`), or the start of a share (`\\`).
+    prefix(str),
+    /// The leading separator of an absolute path.
     root,
+    /// A leading `.`.
     cur,
+    /// `..`.
     parent,
+    /// A name.
     normal(str),
 }
 
-@inline
-@private
-isSep :: fn($F: PathFlavour, b: u8) -> bool {
-    return b == b'/' || ((F == .window) && b == '\\')
+extend Component: PartialEq {
+    eq :: fn(in self, other: in Self) -> bool {
+        return match self {
+            .prefix(a) => other is .prefix(b) && a == b,
+            .root => other is .root,
+            .cur => other is .cur,
+            .parent => other is .parent,
+            .normal(a) => other is .normal(b) && a == b,
+        }
+    }
 }
 
-@inline
 @private
-byteAt :: fn(s: str, i: usize) -> u8 = unsafe { s.asBytes().getUnchecked(i) }
+isSep :: fn($F: type, b: u8) -> bool {
+    #if F == WindowsRules {
+        return b == b'/' || b == b'\\'
+    } else {
+        return b == b'/'
+    }
+}
 
-@inline
+@private
+separator :: fn($F: type) -> str {
+    #if F == WindowsRules {
+        return "\\"
+    } else {
+        return "/"
+    }
+}
+
+@private
+byteAt :: fn(s: str, i: usize) -> u8 = s.asBytes()[i]
+
 @private
 sub :: fn(s: str, a: usize, b: usize) -> str {
-    return unsafe {
-        str.fromBytesUnchecked(s.asBytes().sliceUnchecked(a, b))
-    }
+    // every `a` and `b` here is a place a separator or a dot was found, or an end: a character boundary
+    return unsafe { s.sliceUnchecked(a, b) }
 }
 
-@inline
+/// The bytes of a drive or a share's start: 0 for a path without one, and always in the POSIX flavor.
 @private
-trimEnd :: fn($F: PathFlavour, s: str) -> usize {
-    n := s.len()
-    while n > 0 && F.isSep(s.byteAt(n - 1)) {
-        n = n -% 1
+prefixLen :: fn($F: type, s: str) -> usize {
+    #if F == WindowsRules {
+        if s.len() >= 2 {
+            first := byteAt(s, 0)
+            letter := (first >= b'a' && first <= b'z') || (first >= b'A' && first <= b'Z')
+            if letter && byteAt(s, 1) == b':' {
+                return 2
+            }
+            if isSep(F, first) && isSep(F, byteAt(s, 1)) {
+                return 2
+            }
+        }
     }
+    return 0
 }
 
-@inline
+/// Where the names begin: past the prefix and the root's separators.
 @private
-lastSep :: fn($F: PathFlavour, s: str, end: usize) -> ?usize {
-    i := end
-    while i > 0 {
-        i = i -% 1
-        if F.isSep(s.byteAt(i)) {
-            return .some(i)
-        }
-    }
-
-    return .none
-}
-
-GenericPath :: struct($F: PathFlavour) {
-    @private(file)
-    raw: str
-}
-
-Path :: #if target.isWindows() {
-    GenericPath(.windows)
-} else {
-    GenericPath(.posix)
-}
-
-extend GenericPath($F) {
-    @inline
-    new :: fn(s: str) -> Self = .{ raw = s }
-
-    @inline
-    asStr :: fn(in self) -> str = self.raw
-
-    @inline
-    isEmpty :: fn(in self) -> bool = self.raw.isEmpty()
-
-    isAbsolute :: fn(in self) -> bool {
-        return !self.isEmpty() && F.isSep(self.raw.byteAt(0))
-    }
-
-    fileName :: fn(in self) -> ?str {
-        end := F.trimEnd(self.raw)
-        if end == 0 {
-            return .none
-        }
-
-        start := if F.lastSep(self.raw, end) is .some(i) {
-            i + 1
-        } else {
-            0
-        }
-
-        name := self.raw.sub(start, end)
-        if name == ".." || name == "." {
-            return .none
-        }
-
-        return .some(name)
-    }
-
-    parent :: fn(in self) -> ?Self {
-        end := F.trimEnd(self.raw)
-        if end == 0 {
-            return .none
-        }
-
-        if F.lastSep(self.raw, end) is .some(i) {
-            up := F.trimEnd(self.raw.sub(0, i))
-            keep := if up == 0 { i.min(1) } else { up }
-            return .some(Self.new(self.raw.sub(0, keep)))
-        }
-        return .some(Self.new(self.raw.sub(0, 0)))
-    }
-
-    stem :: fn(in self) -> ?str {
-        name := self.fileName()?
-        dot := name.lastDot()
-        return .some(if dot is .some(d) { name.sub(0, d) } else { name })
-    }
-
-    extension :: fn(in self) -> ?str {
-        name := self.fileName()?
-        if name.lastDot() is .some(d) {
-            return .some(name.sub(d + 1, name.len()))
-        }
-        return .none
-    }
-
-    @inline
-    components :: fn(in self) -> Components(F) = .{ rem = self.raw, first = true }
-
-    startsWith :: fn(in self, prefix: Path) -> bool {
-        a := self.components()
-        b := prefix.components()
-
-        for {
-            y := if b.next() is .some(y) {
-                y
-            } else {
-                return true
-            }
-            x := if a.next() is .some(x) {
-                x
-            } else {
-                return true
-            }
-
-            if x != y { return false }
-        }
-    }
-
-    join :: fn(in self, rel: Self) -> PathBuf(F) {
-        o := PathBuf(F)
-        o.pushStr(self.raw)
-        o.push(rel)
-        return o
-    }
-
-    child :: fn(in self, name: str) -> PathBuf(F) ! PathError {
-        if name.isEmpty() {
-            return .err(.empty)
-        }
-
-        if name == "." || name == ".." {
-            return .err(.notAComponent)
-        }
-
-        i := 0usize
-
-        while i < name.len() {
-            b := name.byteAt(i)
-            if F.isSep(b) || b == 0u8 {
-                return .err(.notAComponent)
-            }
-
-            i = i +% 1
-        }
-
-        out := PathBuf(F).new()
-        out.pushStr(self.raw)
-        out.push(Self.new(name))
-        return .ok(out)
-    }
-}
-
-@inline
-lastDot :: fn(name: str) -> ?usize {
-    i := name.len()
-    while i > 1 {
-        i = i -% 1
-        if name.byteAt(i) == b'.' {
-            return .some(i)
-        }
-    }
-
-    return .none
-}
-
-extend GenericPath($F): PartialEq {
-    eq :: fn(in self, other: Self) -> bool {
-        a := self.components()
-        b := other.components()
-
-        for {
-            x := a.next()
-            y := b.next()
-            if x is .none && y is .none { return true }
-            if x is .none || y is .none { return false }
-            if x.unwrap() != y.unwrap() { return false }
-        }
-    }
-}
-
-Components :: struct($F: PathFlavor) {
-    @private(file) rem: str,
-    @private(file) first: bool,
-}
-
-extend Components($F): Iterator {
-    Item :: Component
-
-    next :: fn(inout self) -> ?Component {
-        if self.first {
-            self.first = false
-            if self.rem.len() > 0 && isSep(F, byteAt(self.rem, 0)) {
-                self.rem = sub(self.rem, trimStart(F, self.rem), self.rem.len())
-                return .some(.root)
-            }
-            if self.rem == "." || startsWithDotSep(F, self.rem) {
-                self.rem = sub(self.rem, 1, self.rem.len())
-                self.rem = sub(self.rem, trimStart(F, self.rem), self.rem.len())
-                return .some(.cur)
-            }
-        }
-
-        for {
-            self.rem = sub(self.rem, trimStart(F, self.rem), self.rem.len())
-            if self.rem.len() == 0 {
-                return .none
-            }
-            n := 0usize
-            while n < self.rem.len() && !isSep(F, byteAt(self.rem, n)) {
-                n += 1
-            }
-            part := sub(self.rem, 0, n)
-            self.rem = sub(self.rem, n, self.rem.len())
-            if part == "." { continue }
-            if part == ".." { return .some(.parent) }
-            return .some(.normal(part))
-        }
-    }
-}
-
-trimStart :: fn($F: PathFlavor, s: str) -> usize {
-    i := 0usize
+namesStart :: fn($F: type, s: str) -> usize {
+    i := prefixLen(F, s)
     while i < s.len() && isSep(F, byteAt(s, i)) {
         i += 1
     }
     return i
 }
 
-startsWithDotSep :: fn($F: PathFlavor, s: str) -> bool =
-s.len() >= 2 && byteAt(s, 0) == 46u8 && isSep(F, byteAt(s, 1))
+/// The length of `s` without the separators and `.` names that end it, never cutting into its root.
+@private
+trimmedLen :: fn($F: type, s: str) -> usize {
+    floor := namesStart(F, s)
+    n := s.len()
+    for {
+        if n > floor && isSep(F, byteAt(s, n - 1)) {
+            n -= 1
+        } else if n > floor + 1 && byteAt(s, n - 1) == b'.' && isSep(F, byteAt(s, n - 2)) {
+            n -= 1
+        } else {
+            return n
+        }
+    }
+}
 
-GenericPathBuf :: struct($F: PathFlavor) {
+/// Where the last name of `s[..end]` begins.
+@private
+nameStart :: fn($F: type, s: str, end: usize) -> usize {
+    floor := namesStart(F, s)
+    i := end
+    while i > floor && !isSep(F, byteAt(s, i - 1)) {
+        i -= 1
+    }
+    return i
+}
+
+/// The dot an extension starts at. A name's first byte never starts one (`.gitignore` has no extension).
+@private
+extensionDot :: fn(name: str) -> Option(usize) {
+    i := name.len()
+    while i > 1 {
+        i -= 1
+        if byteAt(name, i) == b'.' {
+            return .some(i)
+        }
+    }
+    return .none
+}
+
+/// A path as a view of its text, under the rules of `F`. Use [`Path`].
+GenericPath :: struct($F: type) {
+    @private(file)
+    raw: str,
+}
+
+/// A path under the target's rules.
+Path :: #if target().isWindows() {
+    GenericPath(WindowsRules)
+} else {
+    GenericPath(PosixRules)
+}
+
+/// A path under POSIX rules, on any target.
+PosixPath :: GenericPath(PosixRules)
+
+/// A path under Windows rules, on any target.
+WindowsPath :: GenericPath(WindowsRules)
+
+extend GenericPath($F) {
+    /// The path [`s`] writes. Nothing is checked or changed.
+    new :: fn(s: str) -> Self = .{ raw = s }
+
+    /// The path's text.
+    asStr :: fn(self) -> str = self.raw
+
+    /// Whether the text is empty.
+    isEmpty :: fn(self) -> bool = self.raw.isEmpty()
+
+    /// Whether the path starts at a root: `/a`, and on Windows `C:\a`, `\a` or `\\server\share`.
+    isAbsolute :: fn(self) -> bool {
+        at := prefixLen(F, self.raw)
+        if at == 2 && isSep(F, byteAt(self.raw, 0)) {
+            return true
+        }
+        return at < self.raw.len() && isSep(F, byteAt(self.raw, at))
+    }
+
+    /// Whether the path is not absolute.
+    isRelative :: fn(self) -> bool = !self.isAbsolute()
+
+    /// The last name; none for a root, an empty path, or a path ending in `..`.
+    fileName :: fn(self) -> Option(str) {
+        end := trimmedLen(F, self.raw)
+        name := sub(self.raw, nameStart(F, self.raw, end), end)
+        if name.isEmpty() || name == ".." || name == "." {
+            return .none
+        }
+        return .some(name)
+    }
+
+    /// The path without its last part: `a/b` of `a/b/c`, the empty path of `a`; none of a root or an empty path.
+    parent :: fn(self) -> Option(Self) {
+        end := trimmedLen(F, self.raw)
+        floor := namesStart(F, self.raw)
+        if end <= floor {
+            return .none
+        }
+        up := nameStart(F, self.raw, end)
+        return .some(Self.new(sub(self.raw, 0, trimmedLen(F, sub(self.raw, 0, up)))))
+    }
+
+    /// `Path.fileName` without its extension.
+    stem :: fn(self) -> Option(str) {
+        name := self.fileName()?
+        return .some(if extensionDot(name) is .some(d) { sub(name, 0, d) } else { name })
+    }
+
+    /// The text after the last dot of `Path.fileName`.
+    extension :: fn(self) -> Option(str) {
+        name := self.fileName()?
+        if extensionDot(name) is .some(d) {
+            return .some(sub(name, d + 1, name.len()))
+        }
+        return .none
+    }
+
+    /// The path's parts in order. Repeated separators and `.` names (but a leading one) are passed over.
+    components :: fn(self) -> Components(F) = .{ text = self.raw, at = 0, stage = 0 }
+
+    /// Whether the path's first parts are [`prefix`]'s: `a/b` starts with `a`, not `ab`.
+    startsWith :: fn(self, prefix: Self) -> bool {
+        a := self.components()
+        b := prefix.components()
+        for {
+            y := if b.next() is .some(y) { y } else { return true }
+            x := if a.next() is .some(x) { x } else { return false }
+            if !x.eq(y) {
+                return false
+            }
+        }
+    }
+
+    /// Whether the path's last names are [`suffix`]'s: `a/b.c` ends with `b.c`, not `.c`.
+    endsWith :: fn(self, suffix: Self) -> bool {
+        mine := self
+        theirs := suffix
+        for {
+            left := theirs.components()
+            if left.next() is .none {
+                return true
+            }
+            x := if mine.lastPart() is .some(x) { x } else { return false }
+            y := if theirs.lastPart() is .some(y) { y } else { return false }
+            if !x.eq(y) {
+                return false
+            }
+            mine = if mine.parent() is .some(up) { up } else { Self.new("") }
+            theirs = if theirs.parent() is .some(up) { up } else { Self.new("") }
+        }
+    }
+
+    /// The last of `Path.components`.
+    lastPart :: fn(self) -> Option(Component) {
+        parts := self.components()
+        last: Option(Component) = .none
+        for {
+            if parts.next() is .some(part) {
+                last = .some(part)
+            } else {
+                return last
+            }
+        }
+    }
+
+    /// What follows [`prefix`]: `b/c` of `a/b/c` without `a`; none if the path does not start with it.
+    stripPrefix :: fn(self, prefix: Self) -> Option(Self) {
+        a := self.components()
+        b := prefix.components()
+        for {
+            y := if b.next() is .some(y) { y } else { break }
+            x := if a.next() is .some(x) { x } else { return .none }
+            if !x.eq(y) {
+                return .none
+            }
+        }
+        at := a.at
+        while at < self.raw.len() && isSep(F, byteAt(self.raw, at)) {
+            at += 1
+        }
+        return .some(Self.new(sub(self.raw, at, self.raw.len())))
+    }
+
+    /// An owned copy.
+    toPathBuf :: fn(self) -> GenericPathBuf(F) = GenericPathBuf(F).fromStr(self.raw)
+
+    /// This path followed by [`rel`]; [`rel`] alone if it is absolute.
+    join :: fn(self, rel: Self) -> GenericPathBuf(F) {
+        o := self.toPathBuf()
+        o.push(rel)
+        return o
+    }
+
+    /// This path followed by the single name [`name`]: an error for anything that could lead elsewhere, so a name read
+    /// from outside stays inside this folder.
+    child :: fn(self, name: str) -> Result(GenericPathBuf(F), PathError) {
+        if name.isEmpty() {
+            return .err(.empty)
+        }
+        if name == "." || name == ".." || prefixLen(F, name) != 0 {
+            return .err(.notAComponent)
+        }
+        i := 0usize
+        while i < name.len() {
+            b := byteAt(name, i)
+            if isSep(F, b) || b == 0u8 {
+                return .err(.notAComponent)
+            }
+            i += 1
+        }
+        return .ok(self.join(Self.new(name)))
+    }
+
+    /// The path with its extension replaced, added, or (for an empty [`ext`]) removed. A path with no file name is
+    /// left as it is.
+    withExtension :: fn(self, ext: str) -> GenericPathBuf(F) {
+        o := self.toPathBuf()
+        _ = o.setExtension(ext)
+        return o
+    }
+
+    /// The path with its file name replaced by [`name`], or with [`name`] added if it has none.
+    withFileName :: fn(self, name: str) -> GenericPathBuf(F) {
+        o := self.toPathBuf()
+        o.setFileName(name)
+        return o
+    }
+
+    /// The path written plainly: one separator between names, no `.` names, and `name/..` taken out. By the text only,
+    /// so it can name another file where `name` is a symbolic link.
+    normalized :: fn(self) -> GenericPathBuf(F) {
+        o := GenericPathBuf(F).new()
+        parts := self.components()
+        for {
+            part := if parts.next() is .some(part) { part } else { break }
+            match part {
+                .prefix(p) => o.pushStr(p),
+                .root => {
+                    if !o.asStr().endsWith("\\\\") {
+                        o.pushStr(separator(F))
+                    }
+                },
+                .cur => {},
+                .parent => {
+                    here := Self.new(o.asStr())
+                    if here.fileName() is .some(_) {
+                        _ = o.pop()
+                    } else if !here.isAbsolute() {
+                        o.push(Self.new(".."))
+                    }
+                },
+                .normal(name) => o.push(Self.new(name)),
+            }
+        }
+        if o.asStr().isEmpty() {
+            o.pushStr(".")
+        }
+        return o
+    }
+}
+
+/// Two paths are equal when their parts are: `a//b/.` equals `a/b`.
+extend GenericPath($F): PartialEq {
+    eq :: fn(in self, other: in Self) -> bool {
+        a := self.components()
+        b := other.components()
+        for {
+            x := a.next()
+            y := b.next()
+            if x is .some(x) {
+                if y is .some(y) {
+                    if !x.eq(y) {
+                        return false
+                    }
+                } else {
+                    return false
+                }
+            } else {
+                return y is .none
+            }
+        }
+    }
+}
+
+extend GenericPath($F): Display, Debug {
+    show  :: fn(self, w: inout Dyn(Writer), f: Format) = self.raw.show(inout w, f)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.raw.debug(inout w, f)
+}
+
+/// The parts of a path, from `Path.components`.
+Components :: struct($F: type) {
+    @private(file) text: str,
+    @private(file) at: usize,
+    /// 0: a prefix may come, 1: a root may come, 2: a leading `.` may come, 3: names.
+    @private(file) stage: u8,
+}
+
+extend Components($F): Iterator {
+    Item :: Component
+
+    next :: fn(inout self) -> Option(Component) {
+        n := self.text.len()
+        if self.stage == 0 {
+            self.stage = 1
+            len := prefixLen(F, self.text)
+            if len > 0 {
+                self.at = len
+                return .some(.prefix(sub(self.text, 0, len)))
+            }
+        }
+        if self.stage == 1 {
+            self.stage = 2
+            share := self.at == 2 && isSep(F, byteAt(self.text, 0))
+            if share || (self.at < n && isSep(F, byteAt(self.text, self.at))) {
+                while self.at < n && isSep(F, byteAt(self.text, self.at)) {
+                    self.at += 1
+                }
+                return .some(.root)
+            }
+            if self.at < n && byteAt(self.text, self.at) == b'.' && (self.at + 1 == n || isSep(F, byteAt(self.text, self.at + 1))) {
+                self.at += 1
+                return .some(.cur)
+            }
+        }
+        for {
+            while self.at < n && isSep(F, byteAt(self.text, self.at)) {
+                self.at += 1
+            }
+            if self.at >= n {
+                return .none
+            }
+            start := self.at
+            while self.at < n && !isSep(F, byteAt(self.text, self.at)) {
+                self.at += 1
+            }
+            part := sub(self.text, start, self.at)
+            if part == ".." {
+                return .some(.parent)
+            }
+            if part != "." {
+                return .some(.normal(part))
+            }
+        }
+    }
+}
+
+/// A path that owns its text, under the rules of `F`. Use [`PathBuf`].
+GenericPathBuf :: struct($F: type) {
     @private(file)
     buf: String,
 }
 
-PathBuf :: #if target.isWindows() {
-    GenericPathBuf(.windows)
+/// An owned path under the target's rules. Every [`Path`] method works on it.
+PathBuf :: #if target().isWindows() {
+    GenericPathBuf(WindowsRules)
 } else {
-    GenericPathBuf(.posix)
+    GenericPathBuf(PosixRules)
 }
 
 extend GenericPathBuf($F) {
-    @inline
+    /// An empty path.
     new :: fn() -> Self = .{ buf = String.new() }
 
-    @inline
+    /// A copy of [`s`].
     fromStr :: fn(s: str) -> Self {
-        out := Self.new()
-        out.pushStr(s)
-        return out
+        o := Self.new()
+        o.pushStr(s)
+        return o
     }
 
-    @inline
+    /// The path as a view.
+    asPath :: fn(in self) -> GenericPath(F) = GenericPath(F).new(self.buf.view())
+
+    /// The path's text.
+    asStr :: fn(in self) -> str = self.buf.view()
+
+    /// Whether the text is empty.
+    isEmpty :: fn(in self) -> bool = self.asPath().isEmpty()
+
+    /// `Path.isAbsolute`.
+    isAbsolute :: fn(in self) -> bool = self.asPath().isAbsolute()
+
+    /// `Path.fileName`.
+    fileName :: fn(in self) -> Option(str) from(self) = self.asPath().fileName()
+
+    /// `Path.stem`.
+    stem :: fn(in self) -> Option(str) from(self) = self.asPath().stem()
+
+    /// `Path.extension`.
+    extension :: fn(in self) -> Option(str) from(self) = self.asPath().extension()
+
+    /// `Path.parent`, as a view of this path.
+    parent :: fn(in self) -> Option(GenericPath(F)) from(self) = self.asPath().parent()
+
+    /// `Path.components`.
+    components :: fn(in self) -> Components(F) from(self) = self.asPath().components()
+
+    /// `Path.startsWith`.
+    startsWith :: fn(in self, prefix: GenericPath(F)) -> bool = self.asPath().startsWith(prefix)
+
+    /// `Path.join`.
+    join :: fn(in self, rel: GenericPath(F)) -> GenericPathBuf(F) = self.asPath().join(rel)
+
+    /// Adds text as it is, with no separator.
     pushStr :: fn(inout self, s: str) {
         self.buf.pushStr(s)
     }
 
+    /// Follows the path with [`rel`], putting a separator between; an absolute or drive-led [`rel`] replaces it.
     push :: fn(inout self, rel: GenericPath(F)) {
-        if rel.isAbsolute() {
+        if rel.isAbsolute() || prefixLen(F, rel.asStr()) != 0 {
             self.buf.clear()
-        } else if self.buf.len() > 0 && !isSep(F, byteAt(self.buf.view(), self.buf.len() - 1)) {
-            self.buf.pushStr("/")
+        } else {
+            len := self.buf.len()
+            drive := len == 2 && prefixLen(F, self.buf.view()) == 2
+            if len > 0 && !drive && !isSep(F, byteAt(self.buf.view(), len - 1)) {
+                self.buf.pushStr(separator(F))
+            }
         }
         self.buf.pushStr(rel.asStr())
     }
 
+    /// Goes to the parent; false, changing nothing, where there is none.
     pop :: fn(inout self) -> bool {
-        p := GenericPath(F).new(self.buf.view()).parent() ?? return false
-        self.buf.truncate(p.asStr().len())
+        len := if self.asPath().parent() is .some(up) { up.asStr().len() } else { return false }
+        self.buf.truncate(len)
         return true
     }
 
+    /// Replaces, adds, or (for an empty [`ext`]) removes the extension; false, changing nothing, with no file name.
     setExtension :: fn(inout self, ext: str) -> bool {
-        p := GenericPath(F).new(self.buf.view())
-        name := p.fileName() ?? return false
-        keep := if lastDot(name) is .some(d) { self.buf.len() - (name.len() - d) } else { trimEnd(F, self.buf.view()) }
+        end := trimmedLen(F, self.buf.view())
+        start := nameStart(F, self.buf.view(), end)
+        name := sub(self.buf.view(), start, end)
+        if name.isEmpty() || name == "." || name == ".." {
+            return false
+        }
+        keep := if extensionDot(name) is .some(d) { start + d } else { end }
         self.buf.truncate(keep)
-        if ext.len() > 0 {
+        if !ext.isEmpty() {
             self.buf.pushStr(".")
             self.buf.pushStr(ext)
         }
         return true
+    }
+
+    /// Replaces the file name with [`name`], or adds it if there is none.
+    setFileName :: fn(inout self, name: str) {
+        if self.asPath().fileName() is .some(_) {
+            _ = self.pop()
+        }
+        self.push(GenericPath(F).new(name))
+    }
+
+    /// Empties the path, keeping its memory.
+    clear :: fn(inout self) {
+        self.buf.clear()
     }
 }
 
 extend GenericPathBuf($F): View(GenericPath(F)) {
     @inline(.always)
     asView :: fn(in self) -> GenericPath(F) = GenericPath(F).new(self.buf.view())
+}
+
+extend GenericPathBuf($F): Display, Debug {
+    show  :: fn(self, w: inout Dyn(Writer), f: Format) = self.buf.view().show(inout w, f)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.buf.view().debug(inout w, f)
 }
 
 extend str: View(Path) {

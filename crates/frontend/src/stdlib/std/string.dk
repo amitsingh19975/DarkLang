@@ -18,12 +18,19 @@ use .allocator.{ Align, Allocator }
 
 /// Owned, growable UTF-8 string allocated through the allocator `context` had when it was made.
 ///
+/// A `String` reads as a [`str`] through [`String.view`], and frees its buffer when it goes out of scope.
+///
 /// # Examples
 ///
-/// ```dark ignore
+/// ```dark
 /// name := "Dark"
-/// msg: String = f"hello, {name}!"
-/// assert(msg.view().len() == 12)
+/// msg: String = f"hello, {name}!"     // made by interpolation
+/// assert(msg.len() == 12)
+///
+/// s: String = .new()
+/// s.push("ab")
+/// s.push('c')
+/// assert(s.view() == "abc")
 /// ```
 @invariant(self.len <= self.buf.len())
 String :: struct {
@@ -43,7 +50,7 @@ extend String {
     ///
     /// # Examples
     ///
-    /// ```dark ignore
+    /// ```dark
     /// buf := String.new()
     /// assert(buf.len() == 0)
     /// assert(buf.cap() == 0)
@@ -69,7 +76,7 @@ extend String {
         return s
     }
 
-    /// Returns the current length of this string in bytes.
+    /// The length in bytes, not in characters.
     @inline
     len :: fn(self) -> usize = self.len
 
@@ -94,6 +101,23 @@ extend String {
     @inline(.always)
     clear :: fn(inout self) {
         self.len = 0
+    }
+
+    /// Shortens the string to its first [`len`] bytes, keeping its buffer; a longer [`len`] changes nothing. Panics if
+    /// [`len`] falls inside a character.
+    ///
+    /// ```dark
+    /// s: String = .new()
+    /// s.pushStr("hello")
+    /// s.truncate(2)
+    /// assert(s.view() == "he")
+    /// ```
+    truncate :: fn(inout self, len: usize) {
+        if len >= self.len {
+            return
+        }
+        assert(self.view().isCharBoundary(len), "`truncate` inside a character")
+        self.len = len
     }
 
     /// Ensures capacity for at least [`additional`] more bytes beyond `self.len`.
@@ -190,11 +214,12 @@ extend String: Writer {
     ///
     /// # Examples
     ///
-    /// ```dark ignore
+    /// ```dark
+    /// use std.core.fmt.{ Writer }
+    ///
     /// buf := String.new()
-    /// w: Dyn(Writer) = buf.asDyn(Writer)
-    /// w.print(f"score = {42}")
-    /// assert(buf.view().len() == 10)
+    /// buf.write("score = 42".asBytes())
+    /// assert(buf.len() == 10)
     /// ```
     @inline
     write :: fn(inout self, bytes: Slice(u8)) {
