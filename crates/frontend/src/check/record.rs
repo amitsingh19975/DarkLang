@@ -1192,6 +1192,14 @@ impl<'a> Checker<'a> {
                     _ => self.not_assignable_module_item(n, None, ctx),
                 }
             }
+            // `&x.#insert(m.ident())`: the spliced name is read as it is elsewhere, and the base must be writable
+            K::Member if t.kind(t.child(n, 1)) == K::Insert => {
+                self.place_in(t.child(n, 0), ctx)?;
+                match self.value(n)? {
+                    Val::Typed(ty) => Ok(ty),
+                    _ => Err(Visit::Error),
+                }
+            }
             K::Member => {
                 // `args.x` where `args` is a `K::ParamSplice` pack and `x` is an `inout`/`out` parameter in that pack
                 let base_node = t.child(n, 0);

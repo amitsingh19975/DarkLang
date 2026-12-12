@@ -239,6 +239,8 @@ pub struct WellKnownBindings {
     pub vtable_size: Option<EntityId>,
     pub vtable_align: Option<EntityId>,
     pub vtable_info: Option<EntityId>,
+    /// `@compiler(Ptr.deref)`: what `p.*` of a `Ptr` is; the address of what it gives is `p` itself.
+    pub ptr_deref: Option<EntityId>,
     pub ptr_of: Option<EntityId>,
     pub mem_forget: Option<EntityId>,
     pub any_view_ty: Option<EntityId>,
@@ -946,6 +948,7 @@ impl Session {
             "VTable.align" => self.well_known.vtable_align = Some(id),
             "VTable.info" => self.well_known.vtable_info = Some(id),
             "Ptr.of" => self.well_known.ptr_of = Some(id),
+            "Ptr.deref" => self.well_known.ptr_deref = Some(id),
             "mem.forget" => self.well_known.mem_forget = Some(id),
             "AnyView" => self.well_known.any_view_ty = Some(id),
             "Any.view" => self.well_known.any_view = Some(id),

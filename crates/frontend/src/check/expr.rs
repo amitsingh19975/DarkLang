@@ -367,6 +367,16 @@ impl<'a> Checker<'a> {
     /// A local read: its declaration's type (a parameter's from the header).
     fn local(&mut self, n: NodeId, decl: NodeId) -> Result<Val, Visit> {
         let t = self.tree;
+        // a constant of this body that is a type (`F :: m.ty()`): its uses carry the type, which desugaring passes on as
+        // a type argument without reading the name again (by then the body is one instance's and one `#for` turn's)
+        if t.kind(decl) == K::Const
+            && let Some(at) = self.tree.token(n)
+            && let id = self.tokens.get_identifier(at)
+            && let Some(&(_, CtValue::Type(ty), _)) = self.walk.local_consts.iter().rev().find(|c| c.0 == id)
+            && ty != self.s.types.deferred()
+        {
+            self.side.set_expansion(n, super::side::ExpandedCode::Const(CtValue::Type(ty)));
+        }
         // a compile-time expression may read a constant of the function around it (`k :: 21`): its value is known
         let computed = self.params == NodeId::INVALID || self.instance.as_ref().is_some_and(|of| of.run.is_some());
         if computed && t.kind(decl) == K::Const && !(self.walk.start..=self.walk.end).contains(&decl.index()) {

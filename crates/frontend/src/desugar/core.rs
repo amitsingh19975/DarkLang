@@ -252,6 +252,9 @@ pub enum Arg {
     Place(Place),
     /// `$U: type`: the type written there, folded per instance.
     Type(NodeId),
+    /// A type argument the body names by a constant of its own (`F :: m.ty()`): the type, which its text can't be read
+    /// for again once the body is one instance's and one `#for` turn's.
+    KnownType(TypeId),
     /// `$n: usize` / `$e: E` / `$$n: usize`: compile-time value argument folded per instance into `const_binders`.
     Const { node: NodeId, ty: TypeId },
     /// Omitted `$` / `$$` compile-time parameter whose default expression (or default type) is folded per instance.

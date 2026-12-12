@@ -1,0 +1,675 @@
+//! Command Line Parser: a struct's fields are the program's options, read by [`parse`].
+//!
+//! # Example
+//! ```dark ignore
+//! cli :: use std.cli
+//!
+//! App :: struct {
+//!     /// Say more (-vvv says even more)
+//!     #[cli.opt(short = 'v')]
+//!     verbose: cli.Count,
+//!     /// Output path
+//!     #[cli.opt(short = 'o', valueName = "FILE")]
+//!     output: ?str,
+//!     jobs: u32 = 4,
+//!     /// Build target
+//!     #[cli.pos]
+//!     target: str,
+//! }
+//!
+//! main :: fn(args: []str) -> i32 {
+//!     app := cli.parse(App, args, .{ name = "forge", version = "0.4.2" }) ?? { |err|
+//!         return cli.report(err)
+//!     }
+//!     ...
+//! }
+//! ```
+//!
+//! A field's long name is its own, written `--like-this` for `likeThis` or `like_this`. Its type decides how it is read:
+//! `bool` and [`Count`] are flags, `?T` may be left out, `Vec(T)` may be given many times, and any other must be given
+//! unless the field has a default. A field marked [`pos`] is read by its position.
+
+use std.core.meta.{ tag }
+use std.core.reflection.{ Member }
+use std.core.ptr.{ Ptr }
+use std.core.result.{ Result }
+use std.core.option.{ Option }
+use std.core.str.{ str }
+use std.core.fmt.{ Display, Writer, Format }
+use std.core.dyn.{ Dyn }
+use std.io.{ print, println, eprintln }
+use .vec.{ Vec }
+use .allocator.{ Allocator }
+use .context.{ Context, context }
+
+/// What `#[cli.opt(...)]` says of an option.
+Opt :: struct {
+    /// The one-letter form, `-v`.
+    short: ?char = .none,
+    /// The long form without its dashes; the field's name when empty.
+    long: str = "",
+    /// Shown in the help; the field's `///` comment when empty.
+    help: str = "",
+    /// What the value is called in the help, `<FILE>`.
+    valueName: str = "",
+}
+opt :: tag(Opt)
+
+/// What `#[cli.pos(...)]` says of a positional argument.
+Pos :: struct {
+    help: str = "",
+    valueName: str = "",
+}
+pos :: tag(Pos)
+
+/// What the program as a whole is called, for its help and `--version`.
+Command :: struct {
+    name: str = "",
+    version: str = "",
+    about: str = "",
+    /// The colors of the help; none by default.
+    style: HelpTheme = HelpTheme.PLAIN,
+}
+
+AnsiStyle :: struct {
+    fg:         ?u8 = .none,
+    bold:       bool = false,
+    underline:  bool = false,
+    dim:        bool = false,
+}
+
+HelpTheme :: struct {
+    header:      AnsiStyle = .{ fg = 33, bold = true },      // Section headings ("USAGE:", "OPTIONS:")
+    usage:       AnsiStyle = .{ fg = 32, bold = true },      // Binary & subcommand names
+    literal:     AnsiStyle = .{ fg = 36, bold = true },      // Flags like `--port`, `-p`
+    placeholder: AnsiStyle = .{ fg = 36 },                   // Value names like `<FILE>`, `<PORT>`
+    valid_value: AnsiStyle = .{ fg = 32 },                   // Enum choices & `[default: ...]`
+    invalid:     AnsiStyle = .{ fg = 31, bold = true },      // Error labels & invalid tokens
+    context:     AnsiStyle = .{ dim = true },                // `[env: ...]` and hints
+}
+
+extend HelpTheme {
+    PLAIN :: Self.{
+        header      = .{},
+        usage       = .{},
+        literal     = .{},
+        placeholder = .{},
+        valid_value = .{},
+        invalid     = .{},
+        context     = .{},
+    }
+
+    MONOCHROME :: Self.{
+        header      = .{ bold = true, underline = true },
+        usage       = .{ bold = true },
+        literal     = .{ bold = true },
+        placeholder = .{ dim = true },
+        valid_value = .{},
+        invalid     = .{ bold = true },
+        context     = .{ dim = true },
+    }
+}
+
+/// A flag that counts how often it is given.
+Count :: struct {
+    n: u32,
+}
+
+/// Why [`parse`] gave no value.
+Error :: enum {
+    /// `--help` was asked for, and has been printed.
+    help,
+    /// `--version` was asked for, and has been printed.
+    version,
+    unknown(str),
+    missingValue(str),
+    invalid((str, str)),
+    missing(str),
+    unexpected(str),
+}
+
+extend Error: Display {
+    show :: fn(self, w: inout Dyn(Writer), f: Format) {
+        match self {
+            .help => w.writeStr("help was asked for"),
+            .version => w.writeStr("the version was asked for"),
+            .unknown(a) => w.print(f"unknown argument `{a}`"),
+            .missingValue(a) => w.print(f"`{a}` needs a value"),
+            .invalid(both) => w.print(f"`{both.0}`: {both.1}"),
+            .missing(a) => w.print(f"`{a}` is required"),
+            .unexpected(a) => w.print(f"unexpected argument `{a}`"),
+        }
+    }
+}
+
+/// The exit status a program ends with for `error`, which is printed if it hasn't been: 0 for help and the version, 2
+/// for arguments that are wrong.
+report :: fn(error: Error) -> i32 {
+    match error {
+        .help => return 0,
+        .version => return 0,
+        _ => {
+            eprintln(f"error: {error}")
+            eprintln("try `--help`")
+            return 2
+        }
+    }
+}
+
+/// What a type needs to be a field of the struct [`parse`] reads. Implement it to read a type of your own.
+Field :: trait {
+    /// The value before anything is read, for a field with no default.
+    empty :: fn() -> Self
+    /// Takes `text`, or says why it can't; a flag is given `""`.
+    accept :: fn(inout self, text: str) -> () ! str from(text)
+    /// Whether it takes no value.
+    flag :: fn() -> bool
+    /// Whether it must be given when it has no default.
+    required :: fn() -> bool
+}
+
+extend bool: Field {
+    empty :: fn() -> Self = false
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        self = true
+        return .ok(())
+    }
+    flag :: fn() -> bool = true
+    required :: fn() -> bool = false
+}
+
+extend Count: Field {
+    empty :: fn() -> Self = .{ n = 0 }
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        self.n += 1
+        return .ok(())
+    }
+    flag :: fn() -> bool = true
+    required :: fn() -> bool = false
+}
+
+extend str: Field {
+    empty :: fn() -> Self = ""
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        self = text
+        return .ok(())
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+/// The digits of `text` as a number no larger than `max`.
+@private
+digits :: fn(text: str, max: u64) -> u64 ! str {
+    bytes := text.asBytes()
+    if bytes.len() == 0 {
+        return .err("a number is expected")
+    }
+    value: u64 = 0
+    for b in bytes {
+        if b < 48u8 || b > 57u8 {
+            return .err("not a number")
+        }
+        digit := (b - 48u8).to(u64)
+        if value > (max - digit) / 10 {
+            return .err("the number is too large")
+        }
+        value = value * 10 + digit
+    }
+    return .ok(value)
+}
+
+/// [`digits`] with an optional leading `-`, between `-max - 1` and `max`.
+@private
+signedDigits :: fn(text: str, max: u64) -> i64 ! str {
+    if text.startsWith("-") {
+        value := digits(text.slice(1, text.len()), max + 1)?
+        return .ok((0u64 -% value).to(i64, .wrap))
+    }
+    value := digits(text, max)?
+    return .ok(value.to(i64, .wrap))
+}
+
+extend u16: Field {
+    empty :: fn() -> Self = 0
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        self = digits(text, 65535u64)?.to(u16, .wrap)
+        return .ok(())
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend u32: Field {
+    empty :: fn() -> Self = 0
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        self = digits(text, 4294967295u64)?.to(u32, .wrap)
+        return .ok(())
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend u64: Field {
+    empty :: fn() -> Self = 0
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        self = digits(text, 18446744073709551615u64)?
+        return .ok(())
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend i32: Field {
+    empty :: fn() -> Self = 0
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        self = signedDigits(text, 2147483647u64)?.to(i32, .wrap)
+        return .ok(())
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend i64: Field {
+    empty :: fn() -> Self = 0
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        self = signedDigits(text, 9223372036854775807u64)?
+        return .ok(())
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend Option($T): Field where Field(T) {
+    empty :: fn() -> Self = .none
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        value := T.empty()
+        value.accept(text)?
+        self = .some(value)
+        return .ok(())
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = false
+}
+
+extend Vec($T): Field where Field(T) {
+    empty :: fn() -> Self = Vec(T).new()
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        value := T.empty()
+        value.accept(text)?
+        self.push(value)
+        return .ok(())
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = false
+}
+
+/// Whether `given` is how the field `name` is written as a long option: `likeThis` and `like_this` are `like-this`.
+@private
+matches :: fn(given: str, name: str) -> bool {
+    bytes := given.asBytes()
+    at: usize = 0
+    for b in name.asBytes() {
+        upper := b >= 65u8 && b <= 90u8
+        if upper {
+            if at >= bytes.len() || unsafe { bytes.getUnchecked(at) } != 45u8 {
+                return false
+            }
+            at += 1
+        }
+        want := if upper { b + 32u8 } else if b == 95u8 { 45u8 } else { b }
+        if at >= bytes.len() || unsafe { bytes.getUnchecked(at) } != want {
+            return false
+        }
+        at += 1
+    }
+    return at == bytes.len()
+}
+
+/// Reads `args` (the program's name first, as `main` is given them) into a `T`, one field at a time.
+///
+/// Options are written `--long value`, `--long=value`, `-s value`, `-svalue`, and flags together as `-abc`. After `--`
+/// every argument is positional. `--help` and `-h` print the help and give [`Error.help`].
+parse :: fn($T: type, args: []str, command: Command = .{}) -> T ! Error from(args, command) {
+    allocator := context.allocator
+    place := allocator.alloc(T) ?? panic("out of memory")
+    seen: u64 = 0
+    // every field starts at its default, or at its type's empty value
+    #match T.Info.detail {
+        .some(info) => {
+            #match info.* {
+                .record(r) => {
+                    #for m in r.members {
+                        {
+                            F :: m.ty()
+                            given := m.defaultValue(F)
+                            value := given ?? F.empty()
+                            // each field's first write, over memory that holds nothing to drop
+                            unsafe { Ptr.of(place.*.#insert(m.ident())).write(move value) }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    result := unsafe { place.read() }
+    unsafe { allocator.free(place) }
+
+    i: usize = 1
+    positional: usize = 0
+    onlyPositional := false
+    while i < args.len() {
+        arg := unsafe { args.getUnchecked(i) }
+        i += 1
+        if !onlyPositional && arg == "--" {
+            onlyPositional = true
+            continue
+        }
+        if !onlyPositional && (arg == "--help" || arg == "-h") {
+            help(T, command)
+            return .err(.help)
+        }
+        if !onlyPositional && arg == "--version" && command.version.len() > 0 {
+            println(f"{command.name} {command.version}")
+            return .err(.version)
+        }
+        if !onlyPositional && arg.startsWith("--") {
+            written := arg.slice(2, arg.len())
+            attached: ?str = .none
+            key := written
+            if written.find("=") is .some(at) {
+                attached = .some(written.slice(at + 1, written.len()))
+                key = written.slice(0, at)
+            }
+            found := false
+            #match T.Info.detail {
+                .some(info) => {
+                    #match info.* {
+                        .record(r) => {
+                            #for m in r.members {
+                                {
+                                    F :: m.ty()
+                                    o := m.tag(opt)
+                                    p := m.tag(pos)
+                                    named := match o {
+                                        .some(o) => if o.long.len() > 0 { key == o.long } else { matches(key, m.name) },
+                                        .none => matches(key, m.name),
+                                    }
+                                    if !found && !p.isSome() && named {
+                                        found = true
+                                        seen |= 1u64 << m.index.to(u64)
+                                        if F.flag() && attached.isSome() {
+                                            return .err(.invalid((arg, "it takes no value")))
+                                        }
+                                        text := if F.flag() {
+                                            ""
+                                        } else if attached is .some(value) {
+                                            value
+                                        } else if i < args.len() {
+                                            i += 1
+                                            unsafe { args.getUnchecked(i - 1) }
+                                        } else {
+                                            return .err(.missingValue(arg))
+                                        }
+                                        result.#insert(m.ident()).accept(text) ?? { |why| return .err(.invalid((arg, why))) }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                .none => {}
+            }
+            if !found {
+                return .err(.unknown(arg))
+            }
+            continue
+        }
+        if !onlyPositional && arg.startsWith("-") && arg.len() > 1 {
+            // `-abc`: each letter a flag, until one that takes a value, which is the rest or the next argument
+            at: usize = 1
+            while at < arg.len() {
+                letter := unsafe { arg.asBytes().getUnchecked(at) }.to(u32)
+                at += 1
+                found := false
+                #match T.Info.detail {
+                    .some(info) => {
+                        #match info.* {
+                            .record(r) => {
+                                #for m in r.members {
+                                    {
+                                        F :: m.ty()
+                                        o := m.tag(opt)
+                                        if !found && o is .some(o) && o.short is .some(short) && short.to(u32) == letter {
+                                            found = true
+                                            seen |= 1u64 << m.index.to(u64)
+                                            rest := at
+                                            if !F.flag() {
+                                                at = arg.len()
+                                            }
+                                            text := if F.flag() {
+                                                ""
+                                            } else if rest < arg.len() {
+                                                arg.slice(rest, arg.len())
+                                            } else if i < args.len() {
+                                                i += 1
+                                                unsafe { args.getUnchecked(i - 1) }
+                                            } else {
+                                                return .err(.missingValue(arg))
+                                            }
+                                            result.#insert(m.ident()).accept(text) ?? { |why| return .err(.invalid((arg, why))) }
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    .none => {}
+                }
+                if !found {
+                    return .err(.unknown(arg))
+                }
+            }
+            continue
+        }
+        // positional: the next of the fields marked `pos`, or more of one that takes many
+        found := false
+        passed: usize = 0
+        #match T.Info.detail {
+            .some(info) => {
+                #match info.* {
+                    .record(r) => {
+                        #for m in r.members {
+                            {
+                                F :: m.ty()
+                                if !found && m.tag(pos).isSome() {
+                                    if passed == positional {
+                                        found = true
+                                        seen |= 1u64 << m.index.to(u64)
+                                        result.#insert(m.ident()).accept(arg) ?? { |why| return .err(.invalid((arg, why))) }
+                                        // one that must be given is given once; one that may be left out takes the rest
+                                        if F.required() {
+                                            positional += 1
+                                        }
+                                    }
+                                    passed += 1
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            .none => {}
+        }
+        if !found {
+            return .err(.unexpected(arg))
+        }
+    }
+
+    #match T.Info.detail {
+        .some(info) => {
+            #match info.* {
+                .record(r) => {
+                    #for m in r.members {
+                        {
+                            F :: m.ty()
+                            if F.required() && !m.defaultValue(F).isSome() && (seen & (1u64 << m.index.to(u64))) == 0u64 {
+                                return .err(.missing(m.name))
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    return .ok(result)
+}
+
+/// Writes `text` in the colors of `style`.
+@private
+paint :: fn(text: str, style: AnsiStyle) {
+    plain := !style.bold && !style.underline && !style.dim && !style.fg.isSome()
+    if !plain {
+        print("\x1b[0")
+        if style.bold { print(";1") }
+        if style.dim { print(";2") }
+        if style.underline { print(";4") }
+        if style.fg is .some(color) { print(f";{color}") }
+        print("m")
+    }
+    print(text)
+    if !plain {
+        print("\x1b[0m")
+    }
+}
+
+/// Writes the field `name` as its long option writes it.
+@private
+printKebab :: fn(name: str) {
+    letters := "abcdefghijklmnopqrstuvwxyz"
+    at: usize = 0
+    for b in name.asBytes() {
+        if b >= 65u8 && b <= 90u8 {
+            lower := (b - 65u8).to(usize)
+            print("-")
+            print(letters.slice(lower, lower + 1))
+        } else if b == 95u8 {
+            print("-")
+        } else {
+            print(name.slice(at, at + 1))
+        }
+        at += 1
+    }
+}
+
+/// Prints the help of a program whose arguments [`parse`] reads into a `T`.
+help :: fn($T: type, command: Command = .{}) {
+    theme := command.style
+    if command.name.len() > 0 {
+        paint(command.name, theme.usage)
+        if command.version.len() > 0 {
+            print(f" {command.version}")
+        }
+        println("")
+    }
+    if command.about.len() > 0 {
+        println(command.about)
+    }
+    println("")
+    paint("USAGE:", theme.header)
+    print(" ")
+    print(command.name)
+    print(" [OPTIONS]")
+    #match T.Info.detail {
+        .some(info) => {
+            #match info.* {
+                .record(r) => {
+                    #for m in r.members {
+                        {
+                            if m.tag(pos) is .some(p) {
+                                name := if p.valueName.len() > 0 { p.valueName } else { m.name }
+                                print(f" <{name}>")
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    println("")
+    println("")
+    paint("ARGUMENTS:", theme.header)
+    println("")
+    #match T.Info.detail {
+        .some(info) => {
+            #match info.* {
+                .record(r) => {
+                    #for m in r.members {
+                        {
+                            if m.tag(pos) is .some(p) {
+                                name := if p.valueName.len() > 0 { p.valueName } else { m.name }
+                                print(f"  <{name}>")
+                                about := if p.help.len() > 0 { p.help } else { m.doc() }
+                                println(f"  {about}")
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    println("")
+    paint("OPTIONS:", theme.header)
+    println("")
+    #match T.Info.detail {
+        .some(info) => {
+            #match info.* {
+                .record(r) => {
+                    #for m in r.members {
+                        {
+                            F :: m.ty()
+                            o := m.tag(opt) ?? .{}
+                            if !m.tag(pos).isSome() {
+                                print("  ")
+                                if o.short is .some(short) {
+                                    print(f"-{short}, ")
+                                } else {
+                                    print("    ")
+                                }
+                                print("--")
+                                if o.long.len() > 0 {
+                                    print(o.long)
+                                } else {
+                                    printKebab(m.name)
+                                }
+                                if !F.flag() {
+                                    value := if o.valueName.len() > 0 { o.valueName } else { m.name }
+                                    print(f" <{value}>")
+                                }
+                                about := if o.help.len() > 0 { o.help } else { m.doc() }
+                                println(f"  {about}")
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .none => {}
+    }
+    println("  -h, --help  Print this help")
+    if command.version.len() > 0 {
+        println("      --version  Print the version")
+    }
+}

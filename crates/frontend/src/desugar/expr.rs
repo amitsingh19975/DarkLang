@@ -2086,7 +2086,14 @@ impl<'a> Desugarer<'a> {
             };
             if matches!(p.kind, ParamKind::Const | ParamKind::Bake) && !(p.kind == ParamKind::Bake && p.ty != type_ty && !self.is_known(a)) {
                 if p.ty == type_ty {
-                    out.push(Arg::Type(a));
+                    out.push(match (t.kind(a), self.side.res(a), self.side.expansion(a)) {
+                        (K::Name, Resolution::Local(decl), Some(crate::check::side::ExpandedCode::Const(CtValue::Type(ty))))
+                            if t.kind(decl) == K::Const =>
+                        {
+                            Arg::KnownType(*ty)
+                        }
+                        _ => Arg::Type(a),
+                    });
                 } else {
                     out.push(Arg::Const { node: a, ty: p.ty });
                 }
@@ -2648,7 +2655,11 @@ impl<'a> Desugarer<'a> {
         // Compile-time foldable default (`8080`, `"localhost"`, `true`, `1 + 2`, `.b(42)`, etc.)
         let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
         let env = crate::comptime::fold::Env::new(def_file);
-        match folder.fold_expected(&env, def_node, Some(target_ty)) {
+        // (a struct written with fields left out, `.{}`, holds them at their defaults)
+        let folded = folder
+            .fold_expected(&env, def_node, Some(target_ty))
+            .and_then(|val| crate::types::tags::completed(&mut folder, val, target_ty, 0));
+        match folded {
             Ok(val) => return Ok(Some(self.desugar_ct_default_val(at, &val, target_ty)?)),
             Err(crate::comptime::fold::Stop::Wait(k)) => {
                 self.need.borrow_mut().push(k);

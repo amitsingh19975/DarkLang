@@ -28,7 +28,11 @@ impl<'a> Checker<'a> {
         // a loop clause matches what the iterable gives
         // `a ?? { |err| ... }`: the name is for the error
         let ty = if kind == SubjectKind::Failure {
-            match crate::types::header::Fallible::of(self.s, ty) {
+            let fallible = match self.fallible(ty) {
+                Ok(fallible) => fallible,
+                Err(v) => return v,
+            };
+            match fallible {
                 Some(f) => match f.error {
                     Some(e) => e,
                     None => return self.report(root, Problem::HandlerName("an `Option` has no error to name".into())),

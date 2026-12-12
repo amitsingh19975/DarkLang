@@ -828,6 +828,11 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
                     f.s.entities.set_const_type(e, ty);
                 }
             }
+            // a constant struct holds every field, so that it can be written into code
+            let value = match f.s.entities.const_type(e) {
+                Some(ty) if matches!(value, CtValue::Record(_)) => super::tags::completed(f, value, ty, 0)?,
+                _ => value,
+            };
             Ok(Header::Constant(value))
         }
         EntityKind::Variable => {

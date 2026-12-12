@@ -237,6 +237,9 @@ fn value_of(f: &mut Folder<'_>, env: &Env, written: NodeId, ty: TypeId) -> Resul
         _ => None,
     };
     let value = f.fold_expected(env, written, Some(ty))?;
+    if inner.is_none() {
+        return completed(f, value, ty, 0);
+    }
     let (Some(option), Some(_)) = (option, inner) else { return Ok(value) };
     Ok(match value {
         CtValue::Variant { ty, .. } | CtValue::VariantOf { ty, .. } if ty == option => value,
@@ -244,6 +247,54 @@ fn value_of(f: &mut Folder<'_>, env: &Env, written: NodeId, ty: TypeId) -> Resul
         CtValue::Member(_) => value,
         other => CtValue::VariantOf { ty: option, index: 1, payload: std::sync::Arc::from([other]) },
     })
+}
+
+/// `value` as a whole value of type `ty`: a record with every field of its struct, those left out at their defaults, and
+/// a `T` where an `Option(T)` goes wrapped, however deep. What a field has no default for, or a generic struct, is left.
+pub(crate) fn completed(f: &mut Folder<'_>, value: CtValue, ty: TypeId, depth: u32) -> Result<CtValue, Stop> {
+    let Type::Nominal { entity, args } = f.s.types.get(ty) else { return Ok(value) };
+    let (entity, args) = (*entity, args.clone());
+    if depth > 16 {
+        return Ok(value);
+    }
+    if Some(entity) == f.s.well_known.option {
+        let Some(CtValue::Type(inner)) = args.first() else { return Ok(value) };
+        return Ok(match value {
+            CtValue::Variant { .. } | CtValue::Member(_) => value,
+            CtValue::VariantOf { ty, index, payload } => {
+                let payload: Vec<CtValue> =
+                    payload.iter().map(|v| completed(f, v.clone(), *inner, depth + 1)).collect::<Result<_, _>>()?;
+                CtValue::VariantOf { ty, index, payload: payload.into() }
+            }
+            other => {
+                let other = completed(f, other, *inner, depth + 1)?;
+                CtValue::VariantOf { ty: entity, index: 1, payload: std::sync::Arc::from([other]) }
+            }
+        });
+    }
+    let CtValue::Record(given) = value else { return Ok(value) };
+    let keep = CtValue::Record(given.clone());
+    if !args.is_empty() || f.s.entities.get(entity).kind != EntityKind::Struct {
+        return Ok(keep);
+    }
+    let file = f.s.entities.get(entity).file;
+    let Header::Record(header) = f.header(entity)? else { return Ok(keep) };
+    let mut fields = Vec::with_capacity(header.fields.len());
+    for field in header.fields.iter().filter(|field| !field.compile_time) {
+        let value = match given.iter().find(|(name, _)| *name == field.name) {
+            Some((_, value)) => value.clone(),
+            None => match (field.default, &field.default_val) {
+                (Some(written), _) => {
+                    let env = Env::new(field.default_file.unwrap_or(file));
+                    f.fold_expected(&env, written, Some(field.ty))?
+                }
+                (None, Some(CtDefault::Value(value))) => (**value).clone(),
+                _ => return Ok(keep),
+            },
+        };
+        fields.push((field.name, completed(f, value, field.ty, depth + 1)?));
+    }
+    Ok(CtValue::Record(fields.into()))
 }
 
 /// What the mark `mark` of the tag `tag` says: the tag's struct with the arguments in their fields and its defaults in
@@ -286,7 +337,7 @@ fn payload(f: &mut Folder<'_>, env: &Env, tag: EntityId, mark: NodeId) -> Result
         };
         values.push((field.name, value));
     }
-    Ok(Some(CtValue::Record(values.into())))
+    Ok(Some(completed(f, CtValue::Record(values.into()), ty, 0)?))
 }
 
 /// What the tag declared by the constant `entity` takes: `None` when it is no tag.

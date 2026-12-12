@@ -2209,6 +2209,10 @@ impl<'a> FnCx<'a> {
                         binders[i] = Some(self.fold_type(*n)?);
                         generic = true;
                     }
+                    Arg::KnownType(ty) => {
+                        binders[i] = Some(self.concrete(*ty));
+                        generic = true;
+                    }
                     // `$n: usize` / `$e: E` / `$$n: usize`: fold the compile-time value argument into `const_binders`.
                     Arg::Const { node, ty } => {
                         if p.value_match.is_some() {
@@ -2415,7 +2419,7 @@ impl<'a> FnCx<'a> {
                         continue;
                     }
                 }
-                Arg::Type(_) | Arg::Const { .. } | Arg::DefaultConst(_) | Arg::ModeBind { .. } | Arg::ModeForward { .. } => {}
+                Arg::Type(_) | Arg::KnownType(_) | Arg::Const { .. } | Arg::DefaultConst(_) | Arg::ModeBind { .. } | Arg::ModeForward { .. } => {}
             }
         }
         self.locate_core(b, source, id, at);
@@ -3138,7 +3142,7 @@ impl<'a> FnCx<'a> {
                 }
                 Some(ty)
             }
-            Arg::Type(_)
+            Arg::Type(_) | Arg::KnownType(_)
             | Arg::Const { .. }
             | Arg::DefaultConst(_)
             | Arg::ModeBind { .. }
@@ -3392,6 +3396,12 @@ impl<'a> FnCx<'a> {
                     .ok_or_else(|| self.not_yet(at, "array element GEP"))
             }
             Kind::Call { f, args } => {
+                // `p.*` read by value has no address of its own to give: the place is where `p` points
+                if self.s.well_known.ptr_deref == Some(*f)
+                    && let Some(Arg::Value(pointer)) = core.args(*args).first()
+                {
+                    return self.lower(lw, b, source, *pointer)?.ok_or_else(|| self.not_yet(at, "a `Ptr` of no value"));
+                }
                 let (ret, returns_ptr) = self.call_raw(lw, b, source, id, *f, core.args(*args))?;
                 if !returns_ptr {
                     return Err(self.not_yet(at, "taking address of a non-projection call"));
@@ -4108,7 +4118,7 @@ impl<'a> FnCx<'a> {
                             env_vals.push(v);
                         }
                     }
-                    Arg::Type(_)
+                    Arg::Type(_) | Arg::KnownType(_)
                     | Arg::Const { .. }
                     | Arg::DefaultConst(_)
                     | Arg::ModeBind { .. }
@@ -4205,7 +4215,7 @@ impl<'a> FnCx<'a> {
                             env_vals.push(v);
                         }
                     }
-                    Arg::Type(_)
+                    Arg::Type(_) | Arg::KnownType(_)
                     | Arg::Const { .. }
                     | Arg::DefaultConst(_)
                     | Arg::ModeBind { .. }

@@ -1477,6 +1477,17 @@ impl<'a> Checker<'a> {
 
     // MARK: Operators
 
+    /// What `??` takes `ty` apart as: `None` if it is no `Option` or `Result`. Which of their variants is which is read
+    /// from their declaration, so it is asked for first (a program may name a `Result` before anything else needs one).
+    pub(super) fn fallible(&mut self, ty: TypeId) -> Result<Option<crate::types::header::Fallible>, Visit> {
+        if let crate::types::ty::Type::Nominal { entity, .. } = self.s.types.get(ty)
+            && (Some(*entity) == self.s.well_known.option || Some(*entity) == self.s.well_known.result)
+        {
+            self.header(*entity)?;
+        }
+        Ok(crate::types::header::Fallible::of(self.s, ty))
+    }
+
     /// `$err` on the right of a `??`: the error of its left side.
     pub(super) fn error_name(&mut self, n: NodeId) -> Visit {
         let Some(&lhs) = self.walk.error_names.get(&n) else {
@@ -1486,7 +1497,11 @@ impl<'a> Checker<'a> {
             Ok(ty) => ty,
             Err(v) => return v,
         };
-        match crate::types::header::Fallible::of(self.s, ty) {
+        let fallible = match self.fallible(ty) {
+            Ok(fallible) => fallible,
+            Err(v) => return v,
+        };
+        match fallible {
             Some(f) => match f.error {
                 Some(error) => Visit::Done(error),
                 None => self.report(n, Problem::ErrorName("an `Option` has no error".into())),
@@ -1508,7 +1523,11 @@ impl<'a> Checker<'a> {
         if ty == self.s.types.error() {
             return Visit::Error;
         }
-        let Some(fallible) = crate::types::header::Fallible::of(self.s, ty) else {
+        let fallible = match self.fallible(ty) {
+            Ok(fallible) => fallible,
+            Err(v) => return v,
+        };
+        let Some(fallible) = fallible else {
             let name = self.ty_name(ty);
             return self.report(lhs, Problem::NoFallback(name));
         };

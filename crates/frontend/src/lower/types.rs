@@ -493,7 +493,15 @@ impl<'a> FnCx<'a> {
                 if !holds_list.is_empty() {
                     attrs.push(("holds", Attr::List(holds_list)));
                 }
-                attrs.push(("nonnull", Attr::Unit));
+                // a slice's pointer is never null (an empty one dangles), but an enum kept in the pointer's niche, `.none`
+                // of an `Option(str)`, is told by a null one
+                let is_enum = self.solve(p.ty, i).is_ok_and(|ty| {
+                    matches!(self.s.types.get(ty), crate::types::ty::Type::Nominal { entity, .. }
+                        if self.s.entities.get(*entity).kind == crate::units::entity::EntityKind::Enum)
+                });
+                if !is_enum {
+                    attrs.push(("nonnull", Attr::Unit));
+                }
                 if let Some(elem_l) = dark_lang_dil::parser::ir::layout::layout_for(self.s.rules, self.s.vm.context(), elem)
                     && elem_l.align > 1
                     && elem_l.align.is_power_of_two()

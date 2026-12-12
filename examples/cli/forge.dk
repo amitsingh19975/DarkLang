@@ -1,0 +1,60 @@
+//! A command line read into a struct (`std.cli`): each field is an option, its type says how it is read, and its `///`
+//! comment is its help.
+//!
+//! Run (each `--arg` is one of the program's arguments):
+//!   cargo run --bin dark -- examples/cli/forge.dk --run main --arg --help
+//!   cargo run --bin dark -- examples/cli/forge.dk --run main --arg -vv --arg -j8 --arg --include --arg src --arg app
+//!
+//! Build & run a native program:
+//!   cargo run --bin dark -- examples/cli/forge.dk -o /tmp/forge && /tmp/forge -vv -j8 --output=app.bin --dry-run app
+//!   /tmp/forge --help
+//!   /tmp/forge --jobs many app; echo $?      # an argument that is wrong: a message, and status 2
+
+cli :: use std.cli
+use std.io.{ println }
+use std.vec.{ Vec }
+
+App :: struct {
+    /// Say more, and more still when given again
+    #[cli.opt(short = 'v')]
+    verbose: cli.Count,
+
+    /// Where to write what is built
+    #[cli.opt(short = 'o', valueName = "FILE")]
+    output: ?str,
+
+    /// How many jobs to run at once
+    #[cli.opt(short = 'j', valueName = "N")]
+    jobs: u32 = 4,
+
+    /// A directory to search, once for each
+    #[cli.opt(short = 'I', valueName = "DIR")]
+    include: Vec(str),
+
+    /// Say what would be done, and do nothing
+    dryRun: bool,
+
+    /// What to build
+    #[cli.pos]
+    target: str,
+}
+
+main :: fn(args: []str) -> i32 {
+    app := cli.parse(App, args, .{ name = "forge", version = "0.4.2", about = "Build and package tool" }) ?? { |err|
+        return cli.report(err)
+    }
+
+    if app.verbose.n > 0 {
+        println(f"verbosity {app.verbose.n}, {app.jobs} jobs")
+        for dir in app.include {
+            println(f"searching {dir}")
+        }
+    }
+    output := app.output ?? "a.out"
+    if app.dryRun {
+        println(f"would build {app.target} into {output}")
+    } else {
+        println(f"building {app.target} into {output}")
+    }
+    return 0
+}

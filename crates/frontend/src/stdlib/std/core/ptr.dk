@@ -247,5 +247,6 @@ extend Ptr($T): Deref {
     /// > reads/writes), properly aligned for `T`, and point to an initialized value of `T`.
     @inline(.always)
     @unsafe
+    @compiler(Ptr.deref)
     deref :: fn(in self) -> _ T = self.raw.*
 }
