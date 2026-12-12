@@ -463,3 +463,71 @@ fn a_closure_of_a_contextless_type_is_given_no_context() {
     assert!(said.contains("E357"), "{said}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// values ride along with the context, the newest of a type found first, and a C callback gets them back
+const USER_DATA: &str = r#"use std.context.{ Context }
+use std.any.{ AnyView }
+use std.core.ptr.{ Ptr }
+
+Request :: struct { id: i64 }
+
+// the newest `Request` and the newest `i32`, as one number
+seen :: fn() -> i64 {
+    n: i64 = 0
+    if context.user.find(Request) is .some(r) { n = r.id * 100 }
+    if context.user.find(i32) is .some(v) { n += v.to(i64, .wrap) }
+    return n
+}
+
+@export(cc = .c)
+onEvent :: fn(data: Ptr(u8)) -> i64 {
+    context = unsafe { Context.fromUserData(data) }
+    return seen()
+}
+
+outer :: fn() -> i64 {
+    info := Request.{ id = 7 }
+    prev := context.user
+    context.user = prev.with(AnyView.of(info))
+    a := seen()                                     // 700
+    b: i64 = 0
+    {
+        number: i32 = 42
+        mid := context.user
+        context.user = mid.with(AnyView.of(number))
+        second := Request.{ id = 8 }
+        top := context.user
+        context.user = top.with(AnyView.of(second))
+        b = seen() + onEvent(context.asUserData())  // 842 twice
+    }
+    return a + b * 1000 + seen() * 10000000         // and 700 again
+}
+
+main :: fn() -> i64 = if seen() == 0 { outer() } else { -1 }
+"#;
+
+const SELF_LINK: &str = r#"use std.context.{ Context }
+use std.any.{ AnyView }
+
+// the second link is made from the field it is assigned to, so it would point at itself
+main :: fn() -> i64 {
+    a: i64 = 1
+    b: i64 = 2
+    context.user = context.user.with(AnyView.of(a))
+    context.user = context.user.with(AnyView.of(b))
+    return if context.user.find(i32) is .some(_) { 1 } else { 0 }
+}
+"#;
+
+#[test]
+fn user_data_rides_along_with_the_context() {
+    let dir = std::env::temp_dir().join(format!("dark-context-user-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for mode in ["--no-jit", "--jit-eager"] {
+        let said = dark(&dir, "user.dk", USER_DATA, &["--run", "main", mode]);
+        assert!(said.trim() == "7001684700" || said.contains("Int(7001684700)"), "{mode}: {said}");
+    }
+    let said = dark(&dir, "link.dk", SELF_LINK, &["--run", "main", "--no-jit"]);
+    assert!(said.contains("points at itself"), "{said}");
+    std::fs::remove_dir_all(&dir).ok();
+}

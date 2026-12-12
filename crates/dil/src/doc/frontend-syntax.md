@@ -2516,23 +2516,25 @@ extend Context {
       w := Array(i32).new()      // made in the arena
   }                              // context.allocator is the heap again
   ```
-- **User data is a chain of views**, newest first, each link a local of the frame that added it, so it needs no heap and ends with that
-  block. A library adds a value without hiding the ones below it:
+- **User data is a chain of views** (`context.user`), newest first, each link a local of the block that added it, so it needs no
+  heap and ends with that block. A library adds a value without hiding the ones below it:
   ```text
-  UserData :: struct { value: AnyView, next: Option(Ptr(UserData)) }
+  UserData :: struct { value: Option(AnyView), next: Option(Ptr(UserData)) }
   extend UserData {
-      with :: fn(in self, value: in $T) -> UserData from(self, value)    // value in front of self
-      find :: fn(in self, $T: type) -> Option(T)                        // the nearest value of type T, or none
+      with :: fn(inout self, value: AnyView) -> UserData    // value in front of self
+      find :: fn(in self, $T: type) -> Option(T)            // the newest value of type T, or none
   }
 
   info := RequestInfo.{ id = req.id }
   prev := context.user
-  context.user = prev.with(info)
+  context.user = prev.with(AnyView.of(info))
   ...
   context.user.find(RequestInfo)
   ```
-  Values are found by type, so two libraries use their own struct types, and a later value of one type shadows an earlier. A link borrows
-  `info`: a temporary there (`prev.with(RequestInfo.{ id = 1 })` kept in the context) is an error.
+  Values are found by type, so two libraries use their own struct types, and a later value of one type hides an earlier. The
+  view is made by the caller, and `with` is called on a local holding the chain, since a link points at the value and at the
+  link before it: a temporary or `context.user` itself in their place is not reported (a link that points at itself panics
+  in `find`). `context.asUserData()` and `Context.fromUserData(data)` carry the context through a C callback.
 - **`from(...)` is for views only** (section 26, returned views). An owner carries no provenance.
 - **What is not checked:** that an arena outlives the containers made in it, or a global or another thread's use of them. Using one after
   its arena is gone is undefined, as with raw pointers. A debug-build check in the allocators can be added later without changing the

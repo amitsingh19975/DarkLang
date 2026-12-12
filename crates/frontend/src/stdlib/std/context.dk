@@ -44,8 +44,63 @@
 
 use std.core.dyn.{ Dyn }
 use std.core.ptr.{ Ptr }
+use std.core.option.{ Option }
+use std.any.{ AnyView }
 use .allocator.{ Allocator }
 use std.allocator.{ heap }
+
+/// The program's own values that ride along with the context: a chain of views, newest first, each link a local of the
+/// block that added it, so it takes no heap and ends with that block.
+///
+/// # Examples
+///
+/// ```dark ignore
+/// info := RequestInfo.{ id = 7 }
+/// prev := context.user
+/// context.user = prev.with(AnyView.of(info))    // for the rest of this block, and what it calls
+/// ...
+/// if context.user.find(RequestInfo) is .some(found) { println(found.id) }
+/// ```
+///
+/// Call `with` on a local holding the chain (`prev` above), not on `context.user` itself: a link points at the one before
+/// it, and `context.user` is the field being assigned.
+///
+/// Values are found by type, so each library uses its own, and a later one of a type hides an earlier. A link borrows the
+/// value and the link before it: keep both in locals that live as long as the context that holds it.
+UserData :: struct {
+    value: Option(AnyView),
+    next: Option(Ptr(UserData)),
+}
+
+extend UserData {
+    /// A chain with `value` in front of this one.
+    with :: fn(inout self, value: AnyView) -> UserData {
+        return .{ value = .some(value), next = .some(Ptr.of(self)) }
+    }
+
+    /// The newest value of type `T`, or `.none`.
+    find :: fn(in self, $T: type) -> Option(T) {
+        link := self
+        while true {
+            if link.value is .some(view) {
+                if view.get(T) is .some(found) {
+                    return .some(found)
+                }
+            }
+            if link.next is .some(older) {
+                link = unsafe { older.* }
+                if link.next is .some(again) {
+                    if again.addr() == older.addr() {
+                        panic("a user data link points at itself: call `with` on a local that holds the chain")
+                    }
+                }
+            } else {
+                return .none
+            }
+        }
+        return .none
+    }
+}
 
 /// What a Dark function is given without writing it. A block's own copy of it is shallow: see [`fork`].
 ///
@@ -59,9 +114,30 @@ use std.allocator.{ heap }
 Context :: struct {
     /// Active memory allocator borrowed for allocations made under this context.
     allocator: Dyn(Allocator),
+    /// The program's own values: see [`UserData`].
+    user: UserData,
 }
 
 extend Context {
+    /// This context as the `void*` of a C library that calls back: see [`Context.fromUserData`]. It points at this
+    /// context, so the context must still be alive when the callback runs.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// c_register(onEvent, context.asUserData())
+    /// ```
+    asUserData :: fn(inout self) -> Ptr(u8) = Ptr.of(self).cast(u8)
+
+    /// The context behind a pointer that [`Context.asUserData`] made, for a C function to assign: `context =
+    /// Context.fromUserData(data)`.
+    ///
+    /// > [!SAFETY]
+    /// > [`data`] must come from [`Context.asUserData`] of a context that is still alive.
+    @contextless
+    @unsafe
+    fromUserData :: fn(data: Ptr(u8)) -> Self = data.cast(Context).read()
+
     /// Returns the default execution context backed by the system [`heap`].
     ///
     /// `heap` is zero-sized, so `heap.asDyn(Allocator)` lowers to a constant
@@ -69,7 +145,7 @@ extend Context {
     @contextless
     @compiler(Context.default)
     default :: fn() -> Self {
-        return .{ allocator = heap.asDyn(Allocator) }
+        return .{ allocator = heap.asDyn(Allocator), user = .{ value = .none, next = .none } }
     }
 
 }
