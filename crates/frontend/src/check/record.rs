@@ -1186,7 +1186,10 @@ impl<'a> Checker<'a> {
                     }
                     Lookup::Found(ids) if !ids.is_empty() => self.not_assignable_module_item(n, Some(ids[0]), ctx),
                     Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
-                    _ => self.not_assignable_module_item(n, None, ctx),
+                    _ => match self.current_context(n) {
+                        Some(ty) => Ok(ty),
+                        None => self.not_assignable_module_item(n, None, ctx),
+                    },
                 }
             }
             K::Member => {

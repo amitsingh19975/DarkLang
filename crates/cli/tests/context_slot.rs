@@ -114,3 +114,143 @@ fn the_context_a_program_starts_with_reaches_every_call() {
     assert_eq!(status.code(), Some(3000 % 256));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// an allocator that only counts tells apart which context each call was given
+const OVERRIDE: &str = r#"use std.context.{ Context }
+use std.allocator.{ Allocator, HeapAllocator }
+use std.core.dyn.{ Dyn }
+use std.core.loc.{ Loc }
+
+// hands out nothing: it only has to be told apart by how often it is asked
+Count :: struct { n: i64 }
+extend Count: Allocator {
+    alloc :: fn(inout self, size: usize, align: Align, at: Loc = #loc) -> move Option([]u8) {
+        self.n += 1
+        return .none
+    }
+    resize :: fn(inout self, buf: move []u8, newSize: usize, align: Align, at: Loc = #loc) -> move ([]u8, bool) = (buf, false)
+    free :: fn(inout self, buf: move []u8, align: Align) {}
+}
+
+@inline(.never)
+ask :: fn() {
+    a := context.allocator
+    _ = a.alloc(u8)
+}
+
+early :: fn(x: inout Count, leave: bool) -> i64 {
+    context.allocator = x.asDyn(Allocator)
+    if leave {
+        return 1
+    }
+    ask()
+    return 2
+}
+
+Oops :: enum { bad }
+
+failing :: fn() -> i32 ! Oops = .err(.bad)
+
+fails :: fn(x: inout Count) -> i32 ! Oops {
+    context.allocator = x.asDyn(Allocator)
+    ask()
+    n := failing()?
+    return .ok(n)
+}
+
+pick :: fn(x: inout Count) -> i32 {
+    v := {
+        context.allocator = x.asDyn(Allocator)
+        ask()
+        seven: i32 = 7
+        seven
+    }
+    return v
+}
+
+@inline(.always)
+inlined :: fn(x: inout Count) {
+    context.allocator = x.asDyn(Allocator)
+    ask()
+}
+
+scoped :: fn() -> i64 {
+    a := Count.{ n = 0 }
+    b := Count.{ n = 0 }
+    context.allocator = a.asDyn(Allocator)
+    ask()                                   // a
+    {
+        context.allocator = b.asDyn(Allocator)
+        ask()                               // b
+    }
+    ask()                                   // a
+    if true { context.allocator = b.asDyn(Allocator); ask() }   // b
+    ask()                                   // a
+    for i in 0..3 {
+        context.allocator = b.asDyn(Allocator)
+        if i == 1 { continue }
+        ask()                               // b twice
+    }
+    ask()                                   // a
+    _ = early(&b, true)
+    ask()                                   // a
+    _ = early(&b, false)                     // b
+    ask()                                   // a
+    for i in 0..3 {
+        context.allocator = b.asDyn(Allocator)
+        ask()                               // b once
+        break
+    }
+    ask()                                   // a
+    _ = fails(&b)                           // b
+    ask()                                   // a
+    {
+        context = Context.default()
+        context.allocator = b.asDyn(Allocator)
+        ask()                               // b
+    }
+    ask()                                   // a
+    {
+        context.allocator = b.asDyn(Allocator)
+        defer ask()                         // b: before the context goes back
+    }
+    f := fn() { ask() }
+    f()                                     // a
+    {
+        context.allocator = b.asDyn(Allocator)
+        f()                                 // b
+    }
+    v := pick(&b)                           // b
+    ask()                                   // a
+    inlined(&b)                             // b
+    ask()                                   // a
+    _ = context.allocator.alloc(u8)         // a: through the variable itself
+    saved := context                        // a copy as data
+    {
+        context.allocator = b.asDyn(Allocator)
+        context = saved                     // a again, in this block
+        ask()                               // a
+    }
+    return a.n * 10000 + b.n * 100 + v.to(i64, .wrap)
+}
+
+// the same at compile time, where the current context is the compiler's cell, and then again at run time
+AT_COMPILE :: #run scoped()
+
+main :: fn() -> i64 = if scoped() == AT_COMPILE { AT_COMPILE } else { 0 }
+"#;
+
+#[test]
+fn assigning_the_context_lasts_for_its_block_however_it_is_left() {
+    let dir = std::env::temp_dir().join(format!("dark-context-assign-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for mode in ["--no-jit", "--jit-eager"] {
+        let said = dark(&dir, "assign.dk", OVERRIDE, &["--run", "main", mode]);
+        assert!(said.trim() == "141207" || said.contains("Int(141207)"), "{mode}: {said}");
+    }
+    let binary = dir.join("assign.bin");
+    let said = dark(&dir, "assign.dk", OVERRIDE, &["--release", "-o", binary.to_str().unwrap()]);
+    let status = Command::new(&binary).status().unwrap_or_else(|e| panic!("{e}: {said}"));
+    assert_eq!(status.code(), Some(141207 % 256));
+    std::fs::remove_dir_all(&dir).ok();
+}

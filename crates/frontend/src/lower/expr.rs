@@ -2093,6 +2093,17 @@ impl<'a> FnCx<'a> {
     ) -> Result<(Option<Value>, bool), String> {
         let core = self.core;
         let at = core.node(id).at;
+        if self.s.well_known.context_set == Some(f)
+            && let [Arg::Value(context)] = args
+        {
+            // a marker the context pass reads, in the function that writes it
+            let Some(pointer) = self.lower(lw, b, source, *context)? else {
+                return Ok((None, false));
+            };
+            self.locate_core(b, source, id, at);
+            b.op("func.call").attr("callee", Attr::sym("dark_context_set")).operand(pointer).build();
+            return Ok((None, false));
+        }
         if crate::comptime::target::is_target_binding(self.s, f) {
             return Ok((self.lower_target_binding(lw, b, source, id, f, args)?, false));
         }

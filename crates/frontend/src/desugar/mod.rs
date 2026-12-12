@@ -207,6 +207,15 @@ pub(super) struct Frame {
 
 /// Active quote expansion metadata for mapping each synthesized `core::Node` to its exact
 /// line/col range inside `Session::expansions`.
+/// What a block does when it is left.
+#[derive(Clone, Copy)]
+enum Deferred {
+    /// A `defer`'s statement.
+    Stmt(NodeId),
+    /// Make the context that `saved` points at the current one again (`at`: the assignment that replaced it).
+    Context { saved: LocalId, at: NodeId },
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ActiveExpansion<'a> {
     pub(super) loc: ExpansionLoc,
@@ -364,7 +373,7 @@ pub(super) struct Desugarer<'a> {
     /// Current open block nesting depth (0 outside blocks, 1 in the outermost block, ...).
     pub(super) block_depth: usize,
     /// Flat stack of `(block_depth, deferred_stmt, inline_depth)` in source order (zero allocations per block without `defer`).
-    defers: SmallVec<[(usize, NodeId, usize); 4]>,
+    defers: SmallVec<[(usize, Deferred, usize); 4]>,
     /// Owned droppable targets (`move` params and owned locals) in creation order; consumed by `drops::insert_last_use_drops`.
     pub(super) owned_targets: SmallVec<[(DropTarget, TypeId); 8]>,
     pub(super) drop_facts: drops::DropFacts,
@@ -835,6 +844,7 @@ impl<'a> Desugarer<'a> {
                         self.side.ty(n)
                     }
                 }
+                Resolution::Param(crate::check::side::CONTEXT_PARAM) => self.side.ty(n),
                 Resolution::Param(i) => self.h.params.get(i as usize).map(|p| p.ty),
                 _ => self.side.ty(n),
             },
@@ -1042,8 +1052,11 @@ impl<'a> Desugarer<'a> {
         let result = (|| {
             for (i, &st) in stmts.iter().enumerate() {
                 if t.kind(st) == K::Defer {
-                    self.defers.push((depth, t.child(st, 0), self.inline_frames.len()));
+                    self.defers.push((depth, Deferred::Stmt(t.child(st, 0)), self.inline_frames.len()));
                     continue;
+                }
+                if self.assigns_context(st) && !self.has_own_context(depth) {
+                    self.own_context(st, depth, &mut out)?;
                 }
                 let c = self.stmt(st)?;
                 let last = i + 1 == stmts.len();
@@ -1063,7 +1076,7 @@ impl<'a> Desugarer<'a> {
             Ok::<(), String>(())
         })();
         // Pop this block's deferred statements in LIFO (reverse) order.
-        let mut deferred: SmallVec<[NodeId; 4]> = SmallVec::new();
+        let mut deferred: SmallVec<[Deferred; 4]> = SmallVec::new();
         while self.defers.last().is_some_and(|&(d, _, _)| d == depth) {
             deferred.push(self.defers.pop().expect("checked").1);
         }
@@ -1080,7 +1093,7 @@ impl<'a> Desugarer<'a> {
                 value = Some(self.node(Kind::Local(local), ty, n));
             }
             for d in deferred {
-                out.push(self.emit_defer_stmt(d)?);
+                out.push(self.emit_deferred(d, n)?);
             }
         } else if let Some(v) = value
             && need_move_value
@@ -1180,14 +1193,107 @@ impl<'a> Desugarer<'a> {
         }
     }
 
+    fn emit_deferred(&mut self, d: Deferred, _block: NodeId) -> Result<CoreId, String> {
+        match d {
+            Deferred::Stmt(d) => self.emit_defer_stmt(d),
+            Deferred::Context { saved, at } => self.restore_context(saved, at),
+        }
+    }
+
+    /// Whether the statement `st` writes `context` or a part of it.
+    fn assigns_context(&self, st: NodeId) -> bool {
+        let t = self.tree;
+        // `x = v;` is the assignment, discarded
+        let st = if t.kind(st) == K::Discard { t.child(st, 0) } else { st };
+        if t.kind(st) != K::Assign {
+            return false;
+        }
+        let mut n = t.child(st, 0);
+        while matches!(t.kind(n), K::Paren | K::Member | K::Index) {
+            n = t.child(n, 0);
+        }
+        self.is_context_name(n)
+    }
+
+    /// Whether `n` is the name `context`, standing for the current context.
+    fn is_context_name(&self, n: NodeId) -> bool {
+        self.tree.kind(n) == K::Name && self.side.res(n) == Resolution::Param(crate::check::side::CONTEXT_PARAM)
+    }
+
+    /// Whether the block at `depth` already has its own copy of the context.
+    fn has_own_context(&self, depth: usize) -> bool {
+        let inline = self.inline_frames.len();
+        self.defers.iter().any(|&(d, deferred, i)| d == depth && i == inline && matches!(deferred, Deferred::Context { .. }))
+    }
+
+    /// `currentContext()`: a pointer to the current context.
+    fn context_pointer(&mut self, at: NodeId) -> Result<CoreId, String> {
+        let (Some(f), Some((_, ptr))) = (self.s.well_known.context_current, self.s.context_types()) else {
+            return Err(self.not_yet(at, "`context` without `std.context`"));
+        };
+        // nothing in the source names it, so ask for its header here (waiting for it if need be)
+        if self.header(f).is_none() {
+            return Err(self.not_yet(at, "`context` before `std.context` is declared"));
+        }
+        let args = self.push_args(&[]);
+        Ok(self.node(Kind::Call { f, args }, ptr, at))
+    }
+
+    fn set_context(&mut self, pointer: CoreId, at: NodeId) -> Result<CoreId, String> {
+        let Some(f) = self.s.well_known.context_set else {
+            return Err(self.not_yet(at, "assigning `context` without `std.context`"));
+        };
+        if self.header(f).is_none() {
+            return Err(self.not_yet(at, "assigning `context` before `std.context` is declared"));
+        }
+        let args = self.push_args(&[Arg::Value(pointer)]);
+        Ok(self.node(Kind::Call { f, args }, self.unit(), at))
+    }
+
+    /// Before the first assignment of `context` in a block: a copy of the context, made the current one until the block
+    /// is left, however it is left.
+    fn own_context(&mut self, at: NodeId, depth: usize, out: &mut Vec<CoreId>) -> Result<(), String> {
+        let Some((context, ptr)) = self.s.context_types() else {
+            return Err(self.not_yet(at, "assigning `context` without `std.context`"));
+        };
+        let unit = self.unit();
+        let before = self.context_pointer(at)?;
+        let saved = self.hidden(at, ptr, false);
+        out.push(self.node(Kind::Let { local: saved, value: before }, unit, at));
+        let read = self.node(Kind::Local(saved), ptr, at);
+        let value = self.node(Kind::Deref(read), context, at);
+        let copy = self.hidden(at, context, true);
+        out.push(self.node(Kind::Let { local: copy, value }, unit, at));
+        let place = self.node(Kind::Local(copy), context, at);
+        let address = self.node(Kind::AddrOf(place), ptr, at);
+        out.push(self.set_context(address, at)?);
+        self.defers.push((depth, Deferred::Context { saved, at }, self.inline_frames.len()));
+        Ok(())
+    }
+
+    fn restore_context(&mut self, saved: LocalId, at: NodeId) -> Result<CoreId, String> {
+        let Some((_, ptr)) = self.s.context_types() else {
+            return Err(self.not_yet(at, "assigning `context` without `std.context`"));
+        };
+        let before = self.node(Kind::Local(saved), ptr, at);
+        self.set_context(before, at)
+    }
+
     /// The deferred statements of the blocks opened since `depth`, innermost first: what leaving them runs.
     /// Temporarily removes the running defers from `self.defers` so a `return`/`break` inside a `defer`
     /// body cannot recursively re-trigger the same `defer`s infinitely.
     fn run_defers(&mut self, depth: usize, out: &mut SmallVec<[CoreId; 8]>) -> Result<(), String> {
         let keep = self.defers.iter().take_while(|&&(d, _, _)| d <= depth).count();
-        let saved: SmallVec<[(usize, NodeId, usize); 4]> = self.defers.drain(keep..).collect();
+        let saved: SmallVec<[(usize, Deferred, usize); 4]> = self.defers.drain(keep..).collect();
         let res = (|| {
-            for &(_, d, idepth) in saved.iter().rev() {
+            for &(_, deferred, idepth) in saved.iter().rev() {
+                let d = match deferred {
+                    Deferred::Stmt(d) => d,
+                    Deferred::Context { saved, at } => {
+                        out.push(self.restore_context(saved, at)?);
+                        continue;
+                    }
+                };
                 if idepth == self.inline_frames.len() {
                     out.push(self.emit_defer_stmt(d)?);
                 } else {
@@ -1240,6 +1346,9 @@ impl<'a> Desugarer<'a> {
     pub(super) fn stmt(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         let unit = self.unit();
+        if self.assigns_context(n) && !self.has_own_context(self.block_depth) {
+            return Err(self.not_yet(n, "assigning `context` other than as a statement of a block"));
+        }
         match t.kind(n) {
             K::Var => {
                 let name = t.child(n, 1);
@@ -1573,6 +1682,13 @@ impl<'a> Desugarer<'a> {
                     } else {
                         return Err(self.not_yet(cur, "an assignment to a place that is no local or `inout`/`out` parameter"));
                     }
+                }
+                Resolution::Param(_) if self.is_context_name(cur) => {
+                    let pointer = self.context_pointer(cur)?;
+                    let Some((context, _)) = self.s.context_types() else {
+                        return Err(self.not_yet(cur, "`context` without `std.context`"));
+                    };
+                    (Root::Expr(self.node(Kind::Deref(pointer), context, cur)), context)
                 }
                 Resolution::Param(i) => {
                     if let Some(&(_, binding)) = self.active_inline_params.iter().find(|&&(k, _)| k == i) {

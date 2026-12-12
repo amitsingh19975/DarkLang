@@ -40,6 +40,9 @@ pub enum Resolution {
     Entity(EntityId),
 }
 
+/// The parameter `context` resolves to: the current context, which no header lists.
+pub const CONTEXT_PARAM: u16 = u16::MAX;
+
 /// 4-byte packed [`Resolution`] (2-bit tag in the high bits + 30-bit payload, arch 5.1).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[repr(transparent)]

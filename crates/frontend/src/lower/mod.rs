@@ -341,7 +341,7 @@ impl LowerSession {
                 return Err(LowerStop::Need(missing));
             }
             // Demand-lower RHS target callees (e.g. `binarySearch`, `mapInPlace`, `sincos`) for active `rewrite` rules.
-            if !rewrite::demand_rhs_callees(s, lw)? && !lw.demand_default_context(s)? {
+            if !rewrite::demand_rhs_callees(s, lw)? && !lw.demand_default_context(s, self.reuse)? {
                 break;
             }
         }
@@ -397,7 +397,11 @@ impl LowerSession {
         // the places `Loc`s name, for what the program reads of them (their file names are strings, added next)
         loc::emit(s, &mut lw).map_err(LowerStop::Fail)?;
         // what the context needs, read before the lowerer's tables are taken apart
-        let context = lw.current_context_is_read(s).then(|| lw.default_context_name(s));
+        // at compile time a module is added to those before it, which may read the context though it does not
+        if self.reuse && lw.current_context_is_read(s) {
+            s.context_read_at_compile_time.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let context = lw.context_is_needed(s, self.reuse).then(|| lw.default_context_name(s));
         // the string literals' bytes: read-only globals at the module's level
         let mut strings: Vec<(Vec<u8>, String)> = lw.strings.into_iter().collect();
         strings.sort_by(|a, b| a.1.cmp(&b.1));
@@ -473,11 +477,23 @@ impl LowerSession {
             let mut f = b.func(dil_context::CURRENT);
             f.private().returns(&[ptr]);
             f.declare();
+            let mut f = b.func(dil_context::SET);
+            f.private().args(&[("ctx", ptr)]);
+            f.declare();
+            if self.reuse {
+                let mut f = b.func(dil_context::GET_CELL);
+                f.private().returns(&[ptr]);
+                f.declare();
+                let mut f = b.func(dil_context::SET_CELL);
+                f.private().args(&[("ctx", ptr)]);
+                f.declare();
+            }
         }
         let mut built = b.finish().map_err(|e| LowerStop::Fail(format!("the lowered IR is wrong (a lowering bug):\n{e}")))?;
         if let Some(default) = context {
             let roots = named_roots.iter().map(|(_, name)| name.clone()).collect();
-            thread_context(&mut built, dil_context::ThreadContextPass { roots, default }).map_err(LowerStop::Fail)?;
+            let pass = dil_context::ThreadContextPass { roots, default, ambient: self.reuse };
+            thread_context(&mut built, pass).map_err(LowerStop::Fail)?;
         }
         Ok(Program { built, roots: named_roots })
     }
@@ -499,9 +515,12 @@ enum FnFail {
 /// The pass that hands the context along, and what it names.
 mod dil_context {
     pub(super) use dark_lang_dil::parser::passes::ThreadContextPass;
+    pub(super) use dark_lang_dil::parser::passes::{GET_CELL, SET_CELL};
 
     /// The call that reads the context (see the pass).
     pub(super) const CURRENT: &str = "dark_context";
+    /// The call that makes another context the current one.
+    pub(super) const SET: &str = "dark_context_set";
 }
 
 fn thread_context(built: &mut Built, pass: dil_context::ThreadContextPass) -> Result<(), String> {
@@ -521,15 +540,19 @@ impl Lowerer {
         s.well_known.context_current.is_some_and(|f| self.names.keys().any(|i| i.f == f))
     }
 
+    fn context_is_needed(&self, s: &Session, comptime: bool) -> bool {
+        self.current_context_is_read(s) || (comptime && s.context_read_at_compile_time.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     fn default_context_instance(s: &Session) -> Option<Instance> {
         let f = s.well_known.context_default?;
         Some(Instance { f, binders: Box::new([]), const_binders: Box::new([]), ext: Box::new([]) })
     }
 
     /// Has `Context.default` lowered too, once something reads the context. Whether it was queued now.
-    fn demand_default_context(&mut self, s: &Session) -> Result<bool, String> {
+    fn demand_default_context(&mut self, s: &Session, comptime: bool) -> Result<bool, String> {
         match Self::default_context_instance(s) {
-            Some(inst) if self.current_context_is_read(s) && !self.names.contains_key(&inst) => {
+            Some(inst) if self.context_is_needed(s, comptime) && !self.names.contains_key(&inst) => {
                 self.name(s, inst)?;
                 Ok(true)
             }

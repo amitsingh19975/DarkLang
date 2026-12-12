@@ -48,3 +48,8 @@ currentContext :: fn.ir() -> Ptr(Context) {
     %p = func.call @dark_context() : () -> !llvm.ptr
     func.return %p : !llvm.ptr
 }
+
+/// Makes `ctx` the context of what follows in the calling function. What `context = …` is made of.
+@private
+@compiler(Context.set)
+setContext :: fn(ctx: Ptr(Context)) {}

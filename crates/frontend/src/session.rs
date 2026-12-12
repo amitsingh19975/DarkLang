@@ -157,6 +157,8 @@ pub struct WellKnownBindings {
     pub context_current: Option<EntityId>,
     /// `@compiler(Context.default)`: makes the context an entry point starts with.
     pub context_default: Option<EntityId>,
+    /// `@compiler(Context.set)`: makes a context the current one, for what `context = …` is made of.
+    pub context_set: Option<EntityId>,
     pub default_int: Option<EntityId>,
     pub default_bool: Option<EntityId>,
     pub default_char: Option<EntityId>,
@@ -408,6 +410,8 @@ pub struct Session {
     pub comptime_cache: FastMap<crate::comptime::run::CallKey, crate::comptime::value::CtValue>,
     /// How many compile-time runs the VM made (a cached call makes none).
     pub comptime_runs: u64,
+    /// Whether code lowered for the compile-time VM has read the context: every entry there sets one from then on.
+    pub context_read_at_compile_time: std::sync::atomic::AtomicBool,
     /// Cached `use @c(...)` Clang-imported synthetic Dark modules keyed by import spec.
     pub c_imports: std::sync::Mutex<FastMap<dark_lang_clang_import::CImportSpec, FileId>>,
     /// Monotonic counter incremented whenever any module is loaded into the session VM (invalidates `LowerSession` reuse).
@@ -479,6 +483,7 @@ impl Session {
             comptime: FastMap::default(),
             comptime_cache: FastMap::default(),
             comptime_runs: 0,
+            context_read_at_compile_time: Default::default(),
             c_imports: std::sync::Mutex::new(FastMap::default()),
             vm_epoch: 0,
             docs: crate::doc::DocCache::default(),
@@ -774,6 +779,15 @@ impl Session {
         matches!(self.types.get(*to), Type::Nominal { entity, .. } if Some(*entity) == self.well_known.context)
     }
 
+    /// The type `Context`, and `Ptr(Context)`.
+    pub(crate) fn context_types(&self) -> Option<(crate::ids::TypeId, crate::ids::TypeId)> {
+        use crate::types::ty::Type;
+        let context = self.types.intern(Type::Nominal { entity: self.well_known.context?, args: Default::default() });
+        let args = [crate::comptime::value::CtValue::Type(context)];
+        let ptr = self.types.intern(Type::Nominal { entity: self.well_known.ptr?, args: args.into_iter().collect() });
+        Some((context, ptr))
+    }
+
     pub(crate) fn register_binding(&mut self, path: String, id: EntityId) {
         if self.bindings.contains_key(&path) {
             return;
@@ -789,6 +803,7 @@ impl Session {
             "Context" => self.well_known.context = Some(id),
             "Context.current" => self.well_known.context_current = Some(id),
             "Context.default" => self.well_known.context_default = Some(id),
+            "Context.set" => self.well_known.context_set = Some(id),
             "Interp.Text" => self.well_known.text = Some(id),
             "Interp.writeTo" => {
                 if self.well_known.text.is_none() {

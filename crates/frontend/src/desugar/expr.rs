@@ -624,6 +624,13 @@ impl<'a> Desugarer<'a> {
                 Ok(self.node(Kind::Bool(self.tokens.get_kind(at) == Tok::TrueLiteral), ty, n))
             }
             K::Unit => Ok(self.node(Kind::Unit, self.unit(), n)),
+            K::Name if self.is_context_name(n) => {
+                let pointer = self.context_pointer(n)?;
+                let Some((context, _)) = self.s.context_types() else {
+                    return Err(self.not_yet(n, "`context` without `std.context`"));
+                };
+                Ok(self.node(Kind::Deref(pointer), context, n))
+            }
             K::Name => self.name(n),
             K::Run => {
                 let inner = t.child(n, 0);

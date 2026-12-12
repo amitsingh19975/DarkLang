@@ -83,7 +83,7 @@ pub mod to_mlir;
 pub mod trace;
 mod tco;
 mod thread_context;
-pub use thread_context::ThreadContextPass;
+pub use thread_context::{ThreadContextPass, GET_CELL, SET_CELL};
 mod vrp;
 
 pub use affine_opt::{

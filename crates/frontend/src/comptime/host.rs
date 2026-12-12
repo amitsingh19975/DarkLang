@@ -34,6 +34,7 @@ struct HostPtrs {
 }
 
 thread_local! {
+    static CONTEXT: Cell<i64> = const { Cell::new(0) };
     static HOST_CX: RefCell<Option<HostPtrs>> = const { RefCell::new(None) };
     static WAIT_KEY: Cell<Option<Key>> = const { Cell::new(None) };
     static EMITTED_DIAGS: RefCell<Vec<EmittedDiag>> = const { RefCell::new(Vec::new()) };
@@ -163,6 +164,16 @@ fn enum_variant_word(s: &Session, enum_entity: crate::ids::EntityId, tag: i128) 
 
 /// Registers all compile-time `type` host intrinsics on `vm` (called once on `CompileVm` initialization).
 pub(crate) fn register_host_fns(vm: &Vm) {
+    // the current context of compile-time code, the address of one (see the `thread-context` pass)
+    let _ = vm.add_host_function("__ct_context_get", |_| Ok(Value::Int(CONTEXT.with(Cell::get))));
+    let _ = vm.add_host_function("__ct_context_set", |args| match args {
+        [Value::Int(address)] => {
+            CONTEXT.with(|c| c.set(*address));
+            Ok(Value::Int(0))
+        }
+        _ => Err("a context is set by its address".to_owned()),
+    });
+
     let _ = vm.add_host_function("__ct_int_is", |args| {
         with_cx(|s, _| {
             let ty = arg_type(args, 0)?;

@@ -233,6 +233,9 @@ impl<'a> Checker<'a> {
             }
             Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
             Lookup::Missing { suggestion } => {
+                if let Some(ty) = self.current_context(n) {
+                    return Ok(Val::Typed(ty));
+                }
                 if let Some(val) = self.try_ident_resolver_value(n, id)? {
                     return Ok(val);
                 }
@@ -240,6 +243,19 @@ impl<'a> Checker<'a> {
                 self.problem(n, Problem::Fold(FoldProblem::UnknownName { name, suggestion }))
             }
         }
+    }
+
+    /// `context`, where nothing else is named so: the current context, a variable of type `Context`. Its type, after
+    /// noting on `n` what it is.
+    pub(super) fn current_context(&mut self, n: NodeId) -> Option<TypeId> {
+        if self.text(n) != "context" {
+            return None;
+        }
+        self.s.well_known.context_current?;
+        let (ty, _) = self.s.context_types()?;
+        self.side.resolve(n, Resolution::Param(crate::check::side::CONTEXT_PARAM));
+        self.side.set(n, NodeState::Done, Some(ty));
+        Some(ty)
     }
 
     /// The type of a binder named `id` as a value: `type` for a type binder, the parameter's type for a value one

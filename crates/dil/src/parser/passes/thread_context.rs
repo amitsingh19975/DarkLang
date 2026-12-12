@@ -13,6 +13,10 @@
 //!
 //! Given the name of the function that makes the default context, an entry point (a name the caller of the compiler runs, or a
 //! C function) takes no parameter and makes its own with it.
+//!
+//! **Ambient** is for a VM that is given one module at a time, where a function of an earlier module is only a declaration in
+//! a later one, so no signature may change: the current context is a cell of the host's instead. A read is
+//! `__ct_context_get()`, a change `__ct_context_set(p)`, and an entry point sets the default and puts back what was there.
 
 use dark_lang_common::index::Index as _;
 use smallvec::SmallVec;
@@ -45,7 +49,13 @@ pub struct ThreadContextPass {
     pub roots: Vec<String>,
     /// The symbol of the contextless function that returns a default context.
     pub default: Option<String>,
+    /// Keep the context in the host's cell; no signature changes.
+    pub ambient: bool,
 }
+
+/// The host's cell of the current context, in ambient mode.
+pub const GET_CELL: &str = "__ct_context_get";
+pub const SET_CELL: &str = "__ct_context_set";
 
 /// How a function has its context.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,6 +85,43 @@ fn attr<'a>(module: &Module, ctx: &'a Context, op: OpId, key: &str) -> Option<&'
 /// Whether `op` is a direct call of `callee`.
 fn calls(module: &Module, ctx: &Context, op: OpId, callee: &str) -> bool {
     module.get_string(module.op(op).name) == "func.call" && callee_name(module, ctx, op).is_some_and(|c| module.get_ident(c) == callee)
+}
+
+/// Ambient mode: reads and changes go through the host's cell, and no signature changes.
+fn ambient(ed: &mut Editor<'_>, ctx: &Context, functions: &[(OpId, Has)], default: Option<(IdentifierId, TypeId)>, ptr: TypeId, target: OpId) {
+    let symbol = |ed: &mut Editor<'_>, name: &str| {
+        let id = ed.module().intern_ident(name);
+        ctx.intern_attr(AttrValue::SymbolRef(smallvec::smallvec![id], TokenSpanIndex::INVALID))
+    };
+    let get = symbol(ed, GET_CELL);
+    let set = symbol(ed, SET_CELL);
+    for op in ops_under(ed.module(), target) {
+        if calls(ed.module(), ctx, op, CURRENT) {
+            let result = ed.module().op(op).results[0].0;
+            let read = ed.create_op_before(ctx, op, "func.call", &[], &[ptr], &[("callee", get)]);
+            let value = ed.module().op(read).results[0].0;
+            ed.replace_all_uses(result, value);
+            ed.erase_op(op);
+        } else if calls(ed.module(), ctx, op, SET) {
+            let value = ed.module().op(op).operands[0].value;
+            ed.create_op_before(ctx, op, "func.call", &[value], &[], &[("callee", set)]);
+            ed.erase_op(op);
+        }
+    }
+    for &(func, has) in functions {
+        let (Has::Root, Some((name, ty))) = (has, default) else { continue };
+        let module = ed.module();
+        let Some(entry) = module.op(func).regions.first().and_then(|&r| module.region(r).blocks.first().copied()) else { continue };
+        let start = module.block(entry).head;
+        let returns: Vec<OpId> = ops_under(module, func).into_iter().filter(|&op| module.get_string(module.op(op).name) == "func.return").collect();
+        let before = ed.create_op_before(ctx, start, "func.call", &[], &[ptr], &[("callee", get)]);
+        let before = ed.module().op(before).results[0].0;
+        let own = root_context(ed, ctx, start, name, ty, ptr);
+        ed.create_op_before(ctx, start, "func.call", &[own], &[], &[("callee", set)]);
+        for back in returns {
+            ed.create_op_before(ctx, back, "func.call", &[before], &[], &[("callee", set)]);
+        }
+    }
 }
 
 /// The context of an entry point: a local one, made at the start of its body with the default.
@@ -126,7 +173,8 @@ impl Pass for ThreadContextPass {
         let module = cx.module();
         let all = ops_under(module, target);
         let named = |module: &Module, op: OpId| module.get_string(module.op(op).name).to_owned();
-        if !all.iter().any(|&op| calls(module, &ctx, op, CURRENT) || calls(module, &ctx, op, SET)) {
+        let uses = all.iter().any(|&op| calls(module, &ctx, op, CURRENT) || calls(module, &ctx, op, SET));
+        if !uses && !(self.ambient && self.default.is_some()) {
             return Ok(());
         }
         // the default's symbol and the type it returns, when the module has it
@@ -166,6 +214,10 @@ impl Pass for ThreadContextPass {
         let ptr = ctx.intern_type(Type::Ptr);
         let default = default.map(|(op, ty)| (module.op(op).sym_name, ty));
         let mut ed = cx.edit()?;
+        if self.ambient {
+            ambient(&mut ed, &ctx, &functions, default, ptr, target);
+            return Ok(());
+        }
         // a function taken as a value has the longer type now
         let constants: SmallVec<[(ValueId, TypeId); 8]> = {
             let module = ed.module();
@@ -189,12 +241,13 @@ impl Pass for ThreadContextPass {
             let Some(entry) = module.op(func).regions.first().and_then(|&r| module.region(r).blocks.first().copied()) else {
                 continue;
             };
+            // what is made at the start of the body goes before this, in the order it is made
+            let start = module.block(entry).head;
             let own: Option<ValueId> = match has {
                 Has::No => None,
                 Has::Root => {
                     let (name, ty) = default.expect("a root has a default");
-                    let first = module.block(entry).head;
-                    Some(root_context(&mut ed, &ctx, first, name, ty, ptr))
+                    Some(root_context(&mut ed, &ctx, start, name, ty, ptr))
                 }
                 Has::Declared => module.block(entry).args.last().copied(),
                 Has::Hidden => {
@@ -221,8 +274,7 @@ impl Pass for ThreadContextPass {
             };
             let ops = ops_under(ed.module(), func);
             let slot = ops.iter().any(|&op| calls(ed.module(), &ctx, op, SET)).then(|| {
-                let first = ed.module().block(entry).head;
-                context_slot(&mut ed, &ctx, first, own, ptr, ptr)
+                context_slot(&mut ed, &ctx, start, own, ptr, ptr)
             });
             let mut none = None;
             for op in ops {
@@ -254,8 +306,7 @@ impl Pass for ThreadContextPass {
                         // a read where there is no context is left for the front end to have reported
                         None if read => continue,
                         None => *none.get_or_insert_with(|| {
-                            let first = ed.module().block(entry).head;
-                            let zero = ed.create_op_before(&ctx, first, "llvm.mlir.zero", &[], &[ptr], &[]);
+                            let zero = ed.create_op_before(&ctx, start, "llvm.mlir.zero", &[], &[ptr], &[]);
                             ed.module().op(zero).results[0].0
                         }),
                     },
@@ -299,7 +350,7 @@ mod tests {
 
     #[test]
     fn an_entry_point_makes_the_default_and_takes_nothing() {
-        let pass = ThreadContextPass { roots: vec!["main".into()], default: Some("make".into()) };
+        let pass = ThreadContextPass { roots: vec!["main".into()], default: Some("make".into()), ambient: false };
         let text = after_with(&format!(
             "{DECL}func.func private @make() -> i64 {{\n %z = arith.constant 7 : i64\n func.return %z : i64\n}}\nfunc.func private @leaf() -> !llvm.ptr {{\n %c = func.call @dark_context() : () -> !llvm.ptr\n func.return %c : !llvm.ptr\n}}\nfunc.func @main() -> !llvm.ptr {{\n %r = func.call @leaf() : () -> !llvm.ptr\n func.return %r : !llvm.ptr\n}}"
         ), pass);
@@ -355,6 +406,14 @@ mod tests {
         ));
         assert!(text.contains("@c() -> i64"), "{text}");
         assert!(text.contains("func.call @c() : () -> (i64)"), "{text}");
+    }
+
+    #[test]
+    fn an_entry_point_that_sets_the_context_makes_the_default_first() {
+        let pass = ThreadContextPass { roots: vec!["main".into()], default: Some("make".into()), ambient: false };
+        after_with(&format!(
+            "{DECL}func.func private @dark_context_set(!llvm.ptr) -> ()\nfunc.func private @make() -> i64 {{\n %z = arith.constant 7 : i64\n func.return %z : i64\n}}\nfunc.func @main(%p: !llvm.ptr) {{\n %c = func.call @dark_context() : () -> !llvm.ptr\n func.call @dark_context_set(%p) : (!llvm.ptr) -> ()\n func.return\n}}"
+        ), pass);
     }
 
     #[test]
