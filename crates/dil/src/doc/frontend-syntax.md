@@ -1110,6 +1110,30 @@ w.set(.{
   (section 23).
 - LLVM options belong to the whole process: workspaces that ask for different ones are compiled in separate processes,
   or refused.
+- **Commands.** Some `dark` commands are the toolchain's and the rest come from the build program:
+  - Built in: `build`, `run`, `update`, `audit`, `fmt`. `update`, `audit` and `fmt` run no project code, so a project
+    can be audited before it is trusted. Their names are reserved.
+  - The default build program adds `test` and `doc`; `std.build.default(w)` keeps them.
+  - The root adds its own, and **a library may offer commands that the root turns on**. No dependency adds one by
+    itself, so none can quietly take over `dark test`.
+
+```text
+build :: fn(w: Workspace) {
+    app := w.package("app", entry = "main.dk")
+    protoc := w.dependency("protoc", git = "https://github.com/acme/protoc-dk", tag = "v2")
+
+    w.use(protoc.commands)                                   // the library's commands, by name
+
+    w.command("deploy", doc = "Build for release and upload", fn(c: Command) {
+        result := c.build(.{ mode = .release })
+        if result.ok() { upload(result.executable("app").path) }
+    })
+}
+```
+
+  - A library's command runs under that library's grants (section 23), with its `Command` handle: it reads its
+    arguments and builds the workspace as the root configured it, and changes no option. Two commands of one name are
+    an error that the root settles. Names are placeholders.
 - After configuring, the build program can keep running as the message-loop metaprogram (a coroutine on the VM with a
   message channel) from the earlier front-end design.
 - The result is cached by the build program's source hash, the toolchain version, the command-line flags, and every
