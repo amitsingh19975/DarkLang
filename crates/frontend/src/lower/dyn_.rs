@@ -1065,14 +1065,12 @@ impl<'a> FnCx<'a> {
                 .copied()
                 .ok_or_else(|| self.not_yet(at, "thin C indirect function cast"))?;
             self.locate(b, source, at);
-            let out = b
-                .op("func.call_indirect")
+            let mut call = b.op("func.call_indirect");
+            if !is_dark_thin {
                 // a C function: it takes no context
-                .attr("cc", Attr::str("c"))
-                .operand(fn_val)
-                .operands(&call_vals)
-                .results(&ret_tys)
-                .build();
+                call = call.attr("cc", Attr::str("c"));
+            }
+            let out = call.operand(fn_val).operands(&call_vals).results(&ret_tys).build();
             return Ok(out.iter().next().copied());
         }
         let raw_fn = b

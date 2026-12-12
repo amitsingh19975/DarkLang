@@ -809,8 +809,8 @@ main :: fn() -> i64 {
     slabOpt: Option([]u8) = h.alloc(256, Align.of(i64))
     slab := match slabOpt { .some(b) => b, .none => [] }
     arena := Arena.{ slab = slab, offset = 0 }
-    localCtx := Context.{ allocator = arena.asDyn(Allocator) }
-    av := Vec(i64).withContext(localCtx)
+    context.allocator = arena.asDyn(Allocator)
+    av := Vec(i64).new()
     for i in 1..=6 {
         av.push(i.to(i64) * 10)
     }

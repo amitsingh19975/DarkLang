@@ -1,4 +1,4 @@
-//! Heap-allocated single-value smart pointer ([`Box`]) backed by its provenance [`Context`].
+//! Heap-allocated single-value smart pointer ([`Box`]) backed by the allocator it was made with.
 //!
 //! [`Box`] owns a single value of type `T` on the heap (with zero allocation for zero-sized
 //! types) and implements [`Deref`] across `.in`, `.inout`, and `.move`:
@@ -17,55 +17,42 @@ use std.core.option.{ Option }
 use std.core.ptr.{ Ptr }
 use std.core.slice.{ Slice }
 use .allocator.{ Align, Allocator }
-use .context.{ Context }
 
-/// Owned heap-allocated value of type `T`, allocated through its provenance [`Context`].
+/// Owned heap-allocated value of type `T`, allocated through the allocator `context` had when it was made.
 Box :: struct($T: type) {
     /// Non-null pointer to the heap-allocated `T` (or a dangling aligned pointer for ZSTs).
     @private(file)
     ptr: Ptr(T),
-    /// Provenance allocator captured from [`Context`].
+    /// The allocator of `context` when the box was made.
     @private(file)
     alloc: Dyn(Allocator),
 }
 
 extend Box($T) {
-    /// Allocates space on the default heap [`Context`] and moves [`value`] into it,
+    /// Allocates space through `context.allocator` and moves [`value`] into it,
     /// panicking on out-of-memory.
     @inline
     new :: fn(value: move T, at: Loc = #loc) -> Self
-    where !T.Info.flags.explicitDrop && Move(T) = Self.newIn(Context.default(), move value, at = at)
-
-    /// Allocates space through [`ctx`]'s allocator and moves [`value`] into it,
-    /// panicking on out-of-memory.
-    @inline
-    newIn :: fn(ctx: Context, value: move T, at: Loc = #loc) -> Self
     where !T.Info.flags.explicitDrop && Move(T) {
-        return match Self.tryNewIn(ctx, move value, at = at) {
+        return match Self.tryNew(move value, at = at) {
             .some(b) => b,
             .none => panic("Box allocation failed (out of memory)", at = at),
         }
     }
 
-    /// Fallibly allocates space on the default heap [`Context`] and moves [`value`] into it,
+    /// Fallibly allocates space through `context.allocator` and moves [`value`] into it,
     /// returning `.none` on out-of-memory.
     @inline
     tryNew :: fn(value: move T, at: Loc = #loc) -> Option(Self)
-    where !T.Info.flags.explicitDrop && Move(T) = Self.tryNewIn(Context.default(), move value, at = at)
-
-    /// Fallibly allocates space through [`ctx`]'s allocator and moves [`value`] into it,
-    /// returning `.none` on out-of-memory.
-    @inline
-    tryNewIn :: fn(ctx: Context, value: move T, at: Loc = #loc) -> Option(Self)
     where !T.Info.flags.explicitDrop && Move(T) {
         if isZst(T) {
             forget(move value)
             return .some(.{
                 ptr = Ptr(T).dangling(),
-                alloc = ctx.allocator,
+                alloc = context.allocator,
             })
         }
-        alloc := ctx.allocator
+        alloc := context.allocator
         match alloc.alloc(sizeOf(T), Align.of(T), at = at) {
             .some(buf) => {
                 p := buf.asPtr().cast(T)
@@ -81,16 +68,16 @@ extend Box($T) {
     asPtr :: fn(in self) -> Ptr(T) = self.ptr
 
     /// Reconstructs a [`Box`] from a raw pointer [`ptr`] previously returned by [`Box.intoRaw`]
-    /// and the [`ctx`] whose allocator owns the allocation.
+    /// while `context.allocator` is the one that owns the allocation.
     ///
     /// > [!SAFETY]
     /// > [`ptr`] must point to a valid initialized `T` allocated with `sizeOf(T)` and `Align.of(T)`
-    /// > from `ctx.allocator` (or be dangling for ZSTs), and must not be aliased by another owner.
+    /// > from `context.allocator` (or be dangling for ZSTs), and must not be aliased by another owner.
     @inline(.always)
     @unsafe
-    fromRaw :: fn(ptr: Ptr(T), ctx: Context = Context.default()) -> Self = .{
+    fromRaw :: fn(ptr: Ptr(T)) -> Self = .{
         ptr = ptr,
-        alloc = ctx.allocator,
+        alloc = context.allocator,
     }
 
     /// Consumes this [`Box`] and returns its raw pointer without freeing the heap allocation.

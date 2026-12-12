@@ -2424,8 +2424,8 @@ extend Pool($T) {
 Design. Built so far: an `fn.ir`'s context parameter (below), the hidden argument, and `context` with its block-local
 assignment (written as a statement of a block; at compile time the current context is a cell of the compiler's). Not built:
 `@contextless` (a C function is given a default context of its own), the check that a pointer to the context does not outlive
-its block, and `context` declared in the library (the compiler knows the name). Today the library passes `ctx: Context` as an ordinary argument
-defaulting to `Context.default()`, and each container stores its allocator.
+its block, and `context` declared in the library (the compiler knows the name). The library's containers take
+`context.allocator` when they are made.
 
 The context exists so that the allocator, the logger and the like can be **overridden for a whole call tree**, library code included,
 as easily as in Odin. It is kept small: no lifetimes or provenance for owners, and no fields added by libraries. Its behaviour is

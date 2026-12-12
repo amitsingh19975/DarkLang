@@ -1,4 +1,4 @@
-//! Owned, growable contiguous array ([`Vec`]) allocated through its provenance [`Context`].
+//! Owned, growable contiguous array ([`Vec`]) allocated through the allocator it was made with.
 //!
 //! Type shorthand: `[..]T` desugars to `Vec(T)`.
 
@@ -15,9 +15,8 @@ use std.core.mem.{ UninitSlice, copyNonOverlapping, sizeOf, isZst, forget, dropF
 use std.core.slice.{ Slice }
 use std.core.view.{ View }
 use .allocator.{ Align, Allocator }
-use .context.{ Context }
 
-/// Owned, growable contiguous array of `T` backed by a slice allocated through its [`Context`].
+/// Owned, growable contiguous array of `T` backed by a slice allocated through the allocator `context` had when it was made.
 ///
 /// Type shorthand: `[..]T`.
 @compiler(Vec)
@@ -28,39 +27,29 @@ Vec :: struct($T: type) {
     /// Number of initialized elements currently stored.
     @private(file)
     len: usize,
-    /// Provenance allocator captured from [`Context`].
+    /// The allocator of `context` when the vector was made.
     @private(file)
     alloc: Dyn(Allocator),
 }
 
 extend Vec($T) {
-    /// Creates an empty [`Vec`] using the default heap [`Context`] without allocating memory.
+    /// Creates an empty [`Vec`] bound to `context.allocator` without allocating memory.
     @inline
     @compiler(Vec.new)
     new :: fn() -> Self
-    where !T.Info.flags.explicitDrop && Move(T) = Self.withContext(Context.default())
-
-    /// Creates an empty [`Vec`] bound to [`ctx`]'s allocator without allocating memory.
-    @inline
-    withContext :: fn(ctx: Context) -> Self
     where !T.Info.flags.explicitDrop && Move(T) {
         return .{
             buf = Slice(T).empty(),
             len = 0,
-            alloc = ctx.allocator,
+            alloc = context.allocator,
         }
     }
 
-    /// Creates an empty [`Vec`] with space for at least [`cap`] elements using the default [`Context`].
+    /// Creates an empty [`Vec`] bound to `context.allocator` with space for at least [`cap`] elements.
     @inline
     withCapacity :: fn(cap: usize) -> Self
-    where !T.Info.flags.explicitDrop && Move(T) = Self.withCapacityIn(Context.default(), cap)
-
-    /// Creates an empty [`Vec`] bound to [`ctx`]'s allocator with space for at least [`cap`] elements.
-    @inline
-    withCapacityIn :: fn(ctx: Context, cap: usize) -> Self
     where !T.Info.flags.explicitDrop && Move(T) {
-        v := Self.withContext(ctx)
+        v := Self.new()
         if cap > 0 {
             v.reserve(cap)
         }
@@ -255,9 +244,8 @@ extend Vec($T) {
             v.len = n
             return v
         }
-        ctx := Context.default()
         align := Align.of(T)
-        alloc := ctx.allocator
+        alloc := context.allocator
         buf: []T = match alloc.alloc(n * sizeOf(T), align, #loc) {
             .some(bytes) => unsafe { bytes.castLen(T, n) },
             .none => panic("Vec allocation failed (out of memory)"),

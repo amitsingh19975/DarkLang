@@ -8,7 +8,7 @@
 //! | `fn()` | status 0 |
 //! | `fn() -> i32`, `fn() -> i64` | the value is the status |
 //! | `fn() -> T ! E` | the status of the `T`; an error is printed (`show`, or `debug` if it has none) and is status 1 |
-//! | `fn(init: Init)` | the same, given the arguments, the environment and the allocator context |
+//! | `fn(init: Init)` | the same, given the arguments and the environment |
 //! | `fn(args: []str)` | the same, given the arguments (the program's name first) |
 //!
 //! What a `main` does not ask for costs nothing: the arguments are read, and the environment looked at, only when it
@@ -24,7 +24,6 @@ use std.core.result.{ Result }
 use std.core.slice.{ Slice }
 use std.core.str.{ str }
 use std.core.assert.{ panic }
-use .context.{ Context }
 use .io.{ eprintln }
 use .vec.{ Vec }
 
@@ -127,8 +126,6 @@ Init :: struct {
     args: Args,
     /// The environment variables.
     env: Env,
-    /// The allocator context the program starts with.
-    ctx: Context,
 }
 
 /// How a returned value becomes the exit status of the program.
@@ -208,7 +205,7 @@ call :: fn(main: $F, init: Init) -> i32 where shapeOf(F) == 1 = main(init).code(
 
 /// Runs `main`, when it takes the arguments as `[]str`: built only for a `main` that asks for it.
 call :: fn(main: $F, init: Init) -> i32 where shapeOf(F) == 2 {
-    list := Vec(str).withContext(init.ctx)
+    list := Vec(str).new()
     i: usize = 0
     while i < init.args.len() {
         match init.args.get(i) {
@@ -226,7 +223,6 @@ startProgram :: fn(main: $F, argc: i32, argv: u64) -> i32 where shapeOf(F) != 3 
     init := Init.{
         args = Args.{ count = argc.to(usize, .wrap), vector = pointerAt(Ptr(u8), argv), items = Slice(str).empty() },
         env = Env.{},
-        ctx = Context.default(),
     }
     return call(main, init)
 }
@@ -237,7 +233,6 @@ startWith :: fn(main: $F, args: []str) -> i32 where shapeOf(F) != 3 {
     init := Init.{
         args = Args.{ count = args.len(), vector = pointerAt(Ptr(u8), 0u64), items = args },
         env = Env.{},
-        ctx = Context.default(),
     }
     return call(main, init)
 }

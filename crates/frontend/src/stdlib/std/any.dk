@@ -2,7 +2,7 @@
 //!
 //! - [`Any`] is an owned dynamically typed value with 2-word Small-Value Optimization
 //!   (`<= sizeOf([2]usize)` and `<= alignOf([2]usize)` values live inline with zero heap
-//!   allocation; larger or over-aligned values spill onto `ctx.allocator`).
+//!   allocation; larger or over-aligned values spill onto `context.allocator`).
 //! - [`AnyView`] is a non-owning, `Copy`, zero-allocation borrowed view (`16B` on 64-bit)
 //!   created via [`AnyView.of`] / [`Any.view`] or implicitly coerced from [`Any`] via [`View`].
 
@@ -15,7 +15,6 @@ use std.core.keypath.{ MemberPath }
 use std.core.result.{ Result }
 use std.core.view.{ View }
 use .allocator.{ Align, Allocator }
-use .context.{ Context }
 use std.core.loc.{ Loc }
 use std.core.assert.{ panic }
 use std.core.option.{ Option }
@@ -136,7 +135,7 @@ extend AnyView {
 ///
 /// Values of size `<= sizeOf([2]usize)` and alignment `<= alignOf([2]usize)` (as well as all
 /// zero-sized types) are stored inline with zero heap allocation. Larger or over-aligned values
-/// are allocated through `ctx.allocator`.
+/// are allocated through `context.allocator`.
 ///
 /// Types with `@drop(.explicit)` require passing a consuming destructor method path
 /// (e.g. `Any.new(move tx, \.rollback)`) so the linear resource is always disposed of when dropped.
@@ -185,7 +184,6 @@ extend Any {
     newWithDrop :: fn(
         x: move $T,
         drop: Option(fn.thin(_: Ptr(u8)) -> ()),
-        ctx: Context,
         at: Loc,
     ) -> Any
     where !T.Info.flags.comptimeOnly && Move(T) {
@@ -205,7 +203,7 @@ extend Any {
                 drop = drop,
             }
         } else {
-            alloc := ctx.allocator
+            alloc := context.allocator
             valOff := heapValueOffset(alignOf(T))
             totalSize := valOff +% sizeOf(T)
             totalAlign := heapBlockAlign(Align.of(T))
@@ -227,7 +225,7 @@ extend Any {
         }
     }
 
-    /// Moves [`x`] into an owned [`Any`] using the default heap [`Context`] when spilling.
+    /// Moves [`x`] into an owned [`Any`] using `context.allocator` when spilling.
     ///
     /// Values of size `<= sizeOf([2]usize)` and alignment `<= alignOf([2]usize)` are stored
     /// inline with zero allocation. Rejects `@drop(.explicit)` types at compile time; use
@@ -238,11 +236,11 @@ extend Any {
     @inline
     new :: fn(x: move $T, at: Loc = #loc) -> Any
     where !T.Info.flags.comptimeOnly && !T.Info.flags.explicitDrop && Move(T) {
-        return Any.newIn(Context.default(), move x, at = at)
+        return Any.newWithDrop(move x, dropFn(T), at)
     }
 
     /// Moves [`x`] into an owned [`Any`] with a custom consuming destructor [`drop`] (e.g. `\.rollback`),
-    /// using the default heap [`Context`] when spilling.
+    /// using `context.allocator` when spilling.
     ///
     /// Enables storing `@drop(.explicit)` linear types or overriding disposal behavior inside [`Any`].
     ///
@@ -251,51 +249,21 @@ extend Any {
     @inline
     new :: fn(x: move $T, $drop: MemberPath(T, fn(T) -> ()), at: Loc = #loc) -> Any
     where !T.Info.flags.comptimeOnly && Move(T) {
-        return Any.newIn(Context.default(), move x, drop, at = at)
+        return Any.newWithDrop(move x, .some(Any.dropThunk(T, drop)), at)
     }
 
-    /// Moves [`x`] into an owned [`Any`] using [`ctx`] when heap allocation is required.
-    ///
-    /// > [!PANICS]
-    /// > Panics at [`at`] with `"out of memory"` if heap allocation is needed and fails.
+    /// Alias for [`Any.new`].
     @inline
-    newIn :: fn(ctx: Context, x: move $T, at: Loc = #loc) -> Any
+    box :: fn(x: move $T, at: Loc = #loc) -> Any
     where !T.Info.flags.comptimeOnly && !T.Info.flags.explicitDrop && Move(T) {
-        return Any.newWithDrop(move x, dropFn(T), ctx, at)
+        return Any.new(move x, at = at)
     }
 
-    /// Moves [`x`] into an owned [`Any`] with custom destructor [`drop`] using [`ctx`] when heap-allocated.
-    ///
-    /// > [!PANICS]
-    /// > Panics at [`at`] with `"out of memory"` if heap allocation is needed and fails.
+    /// Alias for [`Any.new`] with a custom consuming destructor [`drop`].
     @inline
-    newIn :: fn(
-        ctx: Context,
-        x: move $T,
-        $drop: MemberPath(T, fn(T) -> ()),
-        at: Loc = #loc,
-    ) -> Any
+    box :: fn(x: move $T, $drop: MemberPath(T, fn(T) -> ()), at: Loc = #loc) -> Any
     where !T.Info.flags.comptimeOnly && Move(T) {
-        return Any.newWithDrop(move x, .some(Any.dropThunk(T, drop)), ctx, at)
-    }
-
-    /// Alias for [`Any.newIn`] moving [`x`] into an owned [`Any`] backed by [`ctx`].
-    @inline
-    box :: fn(ctx: Context, x: move $T, at: Loc = #loc) -> Any
-    where !T.Info.flags.comptimeOnly && !T.Info.flags.explicitDrop && Move(T) {
-        return Any.newIn(ctx, move x, at = at)
-    }
-
-    /// Alias for [`Any.newIn`] with a custom consuming destructor [`drop`] backed by [`ctx`].
-    @inline
-    box :: fn(
-        ctx: Context,
-        x: move $T,
-        $drop: MemberPath(T, fn(T) -> ()),
-        at: Loc = #loc,
-    ) -> Any
-    where !T.Info.flags.comptimeOnly && Move(T) {
-        return Any.newIn(ctx, move x, drop, at = at)
+        return Any.new(move x, drop, at = at)
     }
 
     /// Returns the raw data pointer to the stored value (inline buffer, heap payload, or ZST dangling pointer).

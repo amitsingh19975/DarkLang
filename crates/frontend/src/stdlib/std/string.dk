@@ -14,9 +14,8 @@ use std.core.fmt.{ Display, Debug, Writer, Format, Text, FromInterpolation }
 use std.core.ptr.{ Ptr }
 use std.core.view.{ View }
 use .allocator.{ Align, Allocator }
-use .context.{ Context }
 
-/// Owned, growable UTF-8 string allocated through its provenance [`Context`].
+/// Owned, growable UTF-8 string allocated through the allocator `context` had when it was made.
 ///
 /// # Examples
 ///
@@ -33,13 +32,13 @@ String :: struct {
     /// Current string length in bytes.
     @private(file)
     len: usize,
-    /// Provenance allocator captured from [`Context`].
+    /// The allocator of `context` when the string was made.
     @private(file)
     alloc: Dyn(Allocator),
 }
 
 extend String {
-    /// Creates an empty [`String`] using the default heap [`Context`] without allocating memory.
+    /// Creates an empty [`String`] bound to `context.allocator` without allocating memory.
     ///
     /// # Examples
     ///
@@ -49,26 +48,18 @@ extend String {
     /// assert(buf.cap() == 0)
     /// ```
     @inline
-    new :: fn() -> Self = Self.withContext(Context.default())
-
-    /// Creates an empty [`String`] bound to [`ctx`]'s allocator without allocating memory.
-    @inline
-    withContext :: fn(ctx: Context) -> Self {
+    new :: fn() -> Self {
         return .{
             buf = Slice(u8).empty(),
             len = 0,
-            alloc = ctx.allocator,
+            alloc = context.allocator,
         }
     }
 
-    /// Creates an empty [`String`] with capacity for at least [`cap`] bytes using the default [`Context`].
+    /// Creates an empty [`String`] bound to `context.allocator` with capacity for at least [`cap`] bytes.
     @inline
-    withCapacity :: fn(cap: usize) -> Self = Self.withCapacityIn(Context.default(), cap)
-
-    /// Creates an empty [`String`] bound to [`ctx`]'s allocator with capacity for at least [`cap`] bytes.
-    @inline
-    withCapacityIn :: fn(ctx: Context, cap: usize) -> Self {
-        s := Self.withContext(ctx)
+    withCapacity :: fn(cap: usize) -> Self {
+        s := Self.new()
         if cap > 0 {
             if s.alloc.alloc(cap, Align.of(u8), #loc) is .some(buf) {
                 s.buf = buf

@@ -2169,12 +2169,12 @@ main :: fn() -> i64 {
     allocs: i64 = 0
     frees: i64 = 0
     ca := CountingAlloc.{ allocs = Ptr.of(allocs), frees = Ptr.of(frees) }
-    ctx := Context.{ allocator = ca.asDyn(Allocator) }
+    context.allocator = ca.asDyn(Allocator)
 
     // 1. Inline SVO & ZST: 0 heap allocations!
-    aInt := Any.newIn(ctx, 42i32)
-    aPair := Any.newIn(ctx, Pair16.{ a = 10, b = 32 })
-    aZst := Any.newIn(ctx, EmptyZst.{})
+    aInt := Any.new(42i32)
+    aPair := Any.new(Pair16.{ a = 10, b = 32 })
+    aZst := Any.new(EmptyZst.{})
     if allocs != 0 || frees != 0 { return 1 }
     if !aInt.is(i32) || aInt.is(i64) { return 2 }
     match aInt.get(i32) {
@@ -2196,7 +2196,7 @@ main :: fn() -> i64 {
     // 3. Inline @drop (16B): 0 heap allocs, destructor still runs!
     drops: i64 = 0
     {
-        sd := Any.newIn(ctx, SmallDrop.{ delta = 17, counter = Ptr.of(drops) })
+        sd := Any.new(SmallDrop.{ delta = 17, counter = Ptr.of(drops) })
         if allocs != 0 { return 10 }
         if !sd.is(SmallDrop) { return 11 }
     }
@@ -2204,7 +2204,7 @@ main :: fn() -> i64 {
 
     // 4. Heap spill (> 2*usize = 32B) with @drop: 1 alloc, destructor + 1 free on drop!
     {
-        bd := Any.newIn(ctx, BigDrop.{ a = 11, b = 22, c = 33, counter = Ptr.of(drops) })
+        bd := Any.new(BigDrop.{ a = 11, b = 22, c = 33, counter = Ptr.of(drops) })
         if allocs != 1 || frees != 0 { return 13 }
         if inspectView(bd) != 11 { return 14 }
         // Borrowed AnyView from parameter via View coercion works for heap Any too!
@@ -2217,7 +2217,7 @@ main :: fn() -> i64 {
     txLog: i64 = 0
     {
         tx := SmallTx.{ id = 5, counter = Ptr.of(txLog) }
-        aTx := Any.newIn(ctx, move tx, \.rollback)
+        aTx := Any.new(move tx, \.rollback)
         if allocs != 1 { return 17 }
         if !aTx.is(SmallTx) { return 18 }
     }
@@ -2226,7 +2226,7 @@ main :: fn() -> i64 {
     // 6. Linear SmallTx + `take`: mismatch preserves Any, match transfers ownership (commit, no rollback)!
     {
         tx := SmallTx.{ id = 7, counter = Ptr.of(txLog) }
-        aTx := Any.newIn(ctx, move tx, \.rollback)
+        aTx := Any.new(move tx, \.rollback)
         match aTx.take(i32) {
             .ok(_) => return 20,
             .err(aTx2) => {
@@ -2243,7 +2243,7 @@ main :: fn() -> i64 {
     // 7. Linear BigTx (heap spill 32B): rollback on drop AND take frees buffer without running rollback!
     {
         btx := BigTx.{ id = 3, pad1 = 0, pad2 = 0, counter = Ptr.of(txLog) }
-        aBig := Any.newIn(ctx, move btx, \.rollback)
+        aBig := Any.new(move btx, \.rollback)
         if allocs != 2 || frees != 1 { return 24 }
         if !aBig.is(BigTx) { return 240 }
     }
@@ -2251,7 +2251,7 @@ main :: fn() -> i64 {
 
     {
         btx := BigTx.{ id = 4, pad1 = 0, pad2 = 0, counter = Ptr.of(txLog) }
-        aBig := Any.newIn(ctx, move btx, \.rollback)
+        aBig := Any.new(move btx, \.rollback)
         if allocs != 3 || frees != 2 { return 26 }
         match aBig.take(BigTx) {
             .ok(live) => live.commit(),
@@ -2283,14 +2283,16 @@ main :: fn() -> i64 {
 
     // 10. Over-aligned small type (`u128`: size 16 <= INLINE_SIZE, align 16 > INLINE_ALIGN) spills with aligned header!
     {
-        aU128 := Any.newIn(ctx, 123456789u128)
-        if allocs != 4 || frees != 3 { return 33 }
+        // the vector above came from this allocator too, so count what is live
+        before := allocs
+        aU128 := Any.new(123456789u128)
+        if allocs != before + 1 || allocs - frees != 1 { return 33 }
         match aU128.get(u128) {
             .some(v) => { if v != 123456789u128 { return 34 } }
             .none => return 35,
         }
     }
-    if allocs != 4 || frees != 4 { return 36 }
+    if allocs != frees { return 36 }
 
     // 11. `Any` is 4 pointer words (`storage: 2w + info: 1w + thin drop: 1w = 32B` on 64-bit).
     if sizeOf(Any) != 4 * sizeOf(usize) { return 37 }

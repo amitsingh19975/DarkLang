@@ -6474,8 +6474,7 @@ main :: fn() -> i64 {
 
     // 5. `Any.box` + dynamic `@drop` destructor via `mem.dropFn`!
     dropped: i64 = 0
-    ctx := Context.default()
-    boxed := Any.box(ctx, DropTracker.{ counter = Ptr.of(dropped), delta = 55 })
+    boxed := Any.box(DropTracker.{ counter = Ptr.of(dropped), delta = 55 })
     if !boxed.is(DropTracker) || !unsafe { boxed.typeInfo().flags.needsDrop } { return 38 }
     boxed.drop()
     if dropped != 55 { return 39 }
@@ -7268,7 +7267,7 @@ extend Point {
 
 Token :: struct { id: i64 }
 
-// Tracking allocator wrapping HeapAllocator to verify Box.newIn, intoInner, and drop free counts
+// Tracking allocator wrapping HeapAllocator to verify Box.new, intoInner, and drop free counts
 TrackAlloc :: struct {
     allocs: i64,
     frees: i64,
@@ -7318,26 +7317,26 @@ main :: fn() -> i64 {
 
     // 2. Non-copy `move b.*` calls `Deref(.move)` -> `intoInner()`, freeing heap storage
     ta := TrackAlloc.{ allocs = 0, frees = 0 }
-    ctx := Context.{ allocator = ta.asDyn(Allocator) }
-    tb := Box(Token).newIn(ctx, Token.{ id = 42 })
+    context.allocator = ta.asDyn(Allocator)
+    tb := Box(Token).new(Token.{ id = 42 })
     assert(tb.id == 42 && ta.allocs == 1 && ta.frees == 0)
     tok := takeToken(move tb.*)
     assert(tok == 42 && ta.allocs == 1 && ta.frees == 1)
 
     // 3. `tryNewIn`, `intoRaw` / `fromRaw`, and explicit `@drop`
-    raw_box := match Box(i64).tryNewIn(ctx, 77) {
+    raw_box := match Box(i64).tryNew(77) {
         .some(x) => x,
-        .none => Box(i64).newIn(ctx, 0),
+        .none => Box(i64).new(0),
     }
     assert(raw_box.* == 77 && ta.allocs == 2 && ta.frees == 1)
     raw_p := raw_box.intoRaw()
-    reclaimed := unsafe { Box(i64).fromRaw(raw_p, ctx = ctx) }
+    reclaimed := unsafe { Box(i64).fromRaw(raw_p) }
     assert(reclaimed.* == 77)
     reclaimed.drop()
     assert(ta.allocs == 2 && ta.frees == 2)
 
     // 4. ZST Box does zero allocations
-    zb := Box(()).newIn(ctx, ())
+    zb := Box(()).new(())
     _ = zb.intoInner()
     assert(ta.allocs == 2 && ta.frees == 2)
 

@@ -254,3 +254,71 @@ fn assigning_the_context_lasts_for_its_block_however_it_is_left() {
     assert_eq!(status.code(), Some(141207 % 256));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// a heap that counts: what a container takes from it, it gives back to it, whatever `context` says by then
+const CONTAINERS: &str = r#"use std.allocator.{ Allocator, HeapAllocator }
+use std.core.dyn.{ Dyn }
+use std.core.loc.{ Loc }
+use std.core.ptr.{ Ptr }
+use std.vec.{ Vec }
+use std.string.{ String }
+use std.dict.{ Dict }
+use std.box.{ Box }
+
+Counting :: struct { allocs: Ptr(i64), frees: Ptr(i64) }
+extend Counting: Allocator {
+    alloc :: fn(inout self, size: usize, align: Align, at: Loc = #loc) -> move Option([]u8) {
+        unsafe { self.allocs.* = self.allocs.* + 1 }
+        h := HeapAllocator.{}
+        return h.alloc(size, align, at = at)
+    }
+    resize :: fn(inout self, buf: move []u8, newSize: usize, align: Align, at: Loc = #loc) -> move ([]u8, bool) {
+        h := HeapAllocator.{}
+        return h.resize(move buf, newSize, align, at = at)
+    }
+    free :: fn(inout self, buf: move []u8, align: Align) {
+        unsafe { self.frees.* = self.frees.* + 1 }
+        h := HeapAllocator.{}
+        h.free(move buf, align)
+    }
+}
+
+// one allocation each, made by whoever's context this is
+fill :: fn() {
+    v := Vec(i64).new()
+    v.push(1)
+    s := String.new()
+    s.pushStr("hello")
+    d := Dict(i32, i32).new()
+    d.insert(1, 2)
+    b := Box(i64).new(5)
+}
+
+main :: fn() -> i64 {
+    allocs: i64 = 0
+    frees: i64 = 0
+    fill()                                  // the heap: not counted
+    if allocs != 0 { return 1 }
+    kept := Vec(i64).new()                  // made on the heap
+    {
+        counting := Counting.{ allocs = Ptr.of(allocs), frees = Ptr.of(frees) }
+        context.allocator = counting.asDyn(Allocator)
+        fill()
+        kept.push(1)                        // grows where it was made
+        if kept.len() != 1 { return 2 }
+    }
+    fill()
+    return allocs * 100 + frees
+}
+"#;
+
+#[test]
+fn an_override_reaches_what_containers_are_made_from() {
+    let dir = std::env::temp_dir().join(format!("dark-context-containers-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for mode in ["--no-jit", "--jit-eager"] {
+        let said = dark(&dir, "containers.dk", CONTAINERS, &["--run", "main", mode]);
+        assert!(said.trim() == "404" || said.contains("Int(404)"), "{mode}: {said}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

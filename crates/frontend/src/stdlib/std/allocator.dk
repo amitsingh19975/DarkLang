@@ -1,6 +1,6 @@
 //! Memory alignment ([`Align`]), custom allocator interface ([`Allocator`]), and the global [`heap`] allocator.
 //!
-//! Allocators are passed via `std.context.Context` (`ctx.allocator`) and transfer
+//! Allocators are passed via `std.context.Context` (`context.allocator`) and transfer
 //! block ownership through `move []u8` slices so callers work with ordinary slices
 //! while DIL optimizes the underlying `memref<?xi8>` buffers.
 
@@ -23,8 +23,8 @@ use std.core.dyn.{ Dyn }
 /// # Examples
 ///
 /// ```dark ignore
-/// allocate_buffer :: fn(ctx: Context, len: usize) -> Option([]u8) {
-///     return ctx.allocator.alloc(len, Align.of(u8))
+/// allocate_buffer :: fn(len: usize) -> Option([]u8) {
+///     return context.allocator.alloc(len, Align.of(u8))
 /// }
 /// ```
 Allocator :: trait {

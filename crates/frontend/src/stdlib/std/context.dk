@@ -1,21 +1,19 @@
-//! Implicit execution context ([`Context`]) threaded through Dark calls.
+//! The context every Dark function is given ([`Context`]), read and assigned as `context`.
 //!
-//! Functions that read or override ambient services (such as the active `Allocator`)
-//! accept `ctx` in their parameter list; owning types record their provenance from `ctx`.
+//! Assigning `context`, or a field of it, lasts until the block is left and is seen by everything the block calls. A
+//! container allocates from the allocator `context` had when the container was made.
 
 use std.core.dyn.{ Dyn }
 use std.core.ptr.{ Ptr }
 use .allocator.{ Allocator, HeapAllocator }
 
-/// Ambient execution context passed under the `dark` calling convention.
+/// What a Dark function is given without writing it.
 ///
 /// # Examples
 ///
 /// ```dark ignore
-/// with_custom_allocator :: fn(ctx: Context, custom: Dyn(Allocator)) {
-///     local_ctx := Context.{ allocator = custom }
-///     run_work(local_ctx)
-/// }
+/// context.allocator = arena.asDyn(Allocator)    // for the rest of this block, and what it calls
+/// names := Vec(str).new()                       // allocated in the arena
 /// ```
 @compiler(Context)
 Context :: struct {

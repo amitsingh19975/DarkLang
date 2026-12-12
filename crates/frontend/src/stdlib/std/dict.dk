@@ -17,7 +17,6 @@ use std.core.simd
 use std.core.slice.{ Slice }
 use std.core.str.{ str }
 use .allocator.{ Align, Allocator }
-use .context.{ Context }
 use .hash.{ Hash, hashOf }
 
 /// SwissTable control byte for an empty, never-occupied slot (high bit set).
@@ -170,22 +169,16 @@ Dict :: struct($K: type, $V: type) {
     /// Remaining empty slots before triggering a rehash (`<= 7/8` load factor).
     @private(file)
     growthLeft: usize,
-    /// Provenance allocator captured from [`Context`].
+    /// The allocator of `context` when the map was made.
     @private(file)
     alloc: Dyn(Allocator),
 }
 
 extend Dict($K, $V) {
-    /// Creates an empty [`Dict`] using the default heap [`Context`] without allocating memory.
+    /// Creates an empty [`Dict`] bound to `context.allocator` without allocating memory.
     @inline
     @compiler(Dict.new)
     new :: fn() -> Self
-    where Hash(K) && !K.Info.flags.explicitDrop && !V.Info.flags.explicitDrop && Move(K) && Move(V) =
-        Self.withContext(Context.default())
-
-    /// Creates an empty [`Dict`] bound to [`ctx`]'s allocator without allocating memory.
-    @inline
-    withContext :: fn(ctx: Context) -> Self
     where Hash(K) && !K.Info.flags.explicitDrop && !V.Info.flags.explicitDrop && Move(K) && Move(V) {
         return .{
             raw = Slice(u8).empty(),
@@ -194,21 +187,15 @@ extend Dict($K, $V) {
             vals = Slice(V).empty(),
             len = 0,
             growthLeft = 0,
-            alloc = ctx.allocator,
+            alloc = context.allocator,
         }
     }
 
-    /// Creates an empty [`Dict`] with capacity for at least [`cap`] entries using the default [`Context`].
+    /// Creates an empty [`Dict`] bound to `context.allocator` with capacity for at least [`cap`] entries.
     @inline
     withCapacity :: fn(cap: usize) -> Self
-    where Hash(K) && !K.Info.flags.explicitDrop && !V.Info.flags.explicitDrop && Move(K) && Move(V) =
-        Self.withCapacityIn(Context.default(), cap)
-
-    /// Creates an empty [`Dict`] bound to [`ctx`]'s allocator with capacity for at least [`cap`] entries.
-    @inline
-    withCapacityIn :: fn(ctx: Context, cap: usize) -> Self
     where Hash(K) && !K.Info.flags.explicitDrop && !V.Info.flags.explicitDrop && Move(K) && Move(V) {
-        d := Self.withContext(ctx)
+        d := Self.new()
         if cap > 0 {
             d.reserve(cap)
         }
