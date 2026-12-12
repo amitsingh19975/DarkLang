@@ -80,7 +80,7 @@ impl Parser<'_> {
     }
 
     /// `#[`
-    fn at_meta_attrs(&self) -> bool {
+    pub(super) fn at_meta_attrs(&self) -> bool {
         self.at(Tok::Hash)
             && self.kind_at(self.pos + 1) == Tok::LBracket
             && self.glued(self.pos + 1)

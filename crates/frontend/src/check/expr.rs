@@ -177,6 +177,12 @@ impl<'a> Checker<'a> {
         if let Some(decl) = self.tree.local(id, n) {
             return self.local(n, decl);
         }
+        // a field of an unnamed `..schema` parameter
+        if let Some((i, ty)) = self.header.spread.iter().find_map(|&i| self.header.params.get(i as usize).filter(|p| p.name == id).map(|p| (i, p.ty))) {
+            self.side.resolve(n, Resolution::Param(i));
+            self.side.set(n, NodeState::Done, Some(ty));
+            return Ok(Val::Typed(ty));
+        }
         // Synthetic `Code.parse` / `TokenStream.toCode` fragments can refer to caller locals and parameters.
         if let Some(cs) = self.callsite_scope
             && let Some(decl) = cs.tree.local(id, cs.call_node)

@@ -410,7 +410,7 @@ impl Parser<'_> {
 
     fn param(&mut self, in_type: bool) {
         let m = self.mark();
-        if self.at(Tok::At) {
+        if self.at(Tok::At) || self.at_meta_attrs() {
             self.attrs();
         } else {
             self.none();
@@ -515,6 +515,14 @@ impl Parser<'_> {
                 return;
             }
         }
+        // `..fieldsOf(X)`: a schema's fields as parameters of their own names (no pack to name): (.., None, schema, None)
+        if !in_type && kind == K::ParamSplice && !named && !self.at(Tok::Dollar) {
+            self.none();
+            self.ty();
+            self.none();
+            self.finish(m, kind);
+            return;
+        }
         let unnamed_type_start = matches!(self.kind(), Tok::LBracket | Tok::Operator | Tok::LParen);
         if (in_type || unnamed_type_start) && !named && !self.at(Tok::Dollar) {
             // a function type's unnamed parameter: (.., None, type, None)
@@ -605,7 +613,7 @@ impl Parser<'_> {
     /// `[attrs] name: T = default`, `$name: T`, `using name: T`
     fn field(&mut self) {
         let m = self.mark();
-        if self.at(Tok::At) {
+        if self.at(Tok::At) || self.at_meta_attrs() {
             self.attrs();
         } else {
             self.none();

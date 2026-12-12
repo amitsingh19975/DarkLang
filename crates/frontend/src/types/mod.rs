@@ -5,5 +5,6 @@ pub mod display;
 pub mod header;
 pub mod layout;
 pub mod subst;
+pub(crate) mod tags;
 pub mod traits;
 pub mod ty;

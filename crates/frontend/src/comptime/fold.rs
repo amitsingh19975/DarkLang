@@ -72,6 +72,10 @@ pub enum Problem {
     BadArguments {
         what: String,
     },
+    /// A `#[...]` mark that names no tag, or whose arguments aren't the tag's.
+    Tag {
+        what: String,
+    },
     TooDeep,
     /// Written right, but what it makes isn't built yet.
     NotBuiltYet(&'static str),

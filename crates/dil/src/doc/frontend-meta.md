@@ -1,6 +1,8 @@
 # Compile-time metaprogramming (draft)
 
-Status: design only, nothing here is built. Written 2026-11-29, restarting the compile-time API from its goals. It replaces the `#[...]`
+Status: design; built so far only the declaration and checking of tags (section 3): `tag()`, `tag(T)`, `tag(..fieldsOf(T))`, and
+`#[x(...)]` on declarations and members checked against them or against a meta function's parameters (E359). No meta function runs and
+no tag can be read yet. The rest is design. Written 2026-11-29, restarting the compile-time API from its goals. It replaces the `#[...]`
 role rules of `frontend-syntax.md` section 40 (quotes, `#insert( )`, `#run`, `Code` and hygiene stay as they are there) and fits the task model of
 `frontend-arch.md` (stages, `need`, the worklist, generations).
 

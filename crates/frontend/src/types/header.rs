@@ -235,6 +235,8 @@ pub struct FnHeader {
     pub params: Vec<Param>,
     /// Expanded `..name: Schema` parameter packs in this function's signature.
     pub packs: Vec<ParamPack>,
+    /// The parameters an unnamed `..schema` expanded to, by position.
+    pub spread: SmallVec<[u16; 4]>,
     /// None when none is written (the unit type).
     pub result: Option<TypeId>,
     /// `-> in T`, `-> inout T`: a projection, a place in what the function borrows from (section 26).
@@ -753,6 +755,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             _ => return Err(Stop::Failed),
         }
     }
+    super::tags::check(f, &env, n, e)?;
     let slot = |i: usize| Some(tree.child(n, i)).filter(|&c| tree.kind(c) != K::None);
     match entity.kind {
         EntityKind::Constant => {
@@ -886,6 +889,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         EntityKind::Comptime => Ok(Header::Function(FnHeader {
             params: Vec::new(),
             packs: Vec::new(),
+            spread: SmallVec::new(),
             result: None,
             result_mode: Mode::Default,
             result_mode_binder: None,
@@ -957,6 +961,8 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let list = tree.child(func, 1);
     let mut params = Vec::new();
     let mut packs = Vec::new();
+    // the parameters an unnamed `..schema` gave: named in the body though nothing there declares them
+    let mut spread: SmallVec<[u16; 4]> = SmallVec::new();
     let mut param_wheres: SmallVec<[NodeId; 1]> = SmallVec::new();
     let mut pending_param_froms: SmallVec<[(usize, NodeId); 2]> = SmallVec::new();
     // binders written inside a parameter's type (`t: Tag($T)`): the function's parameters after its own, solved from
@@ -983,10 +989,12 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                 // `ParamSplice`: `..pack: Schema` -> expands schema into real parameters and records a `ParamPack`.
                 K::ParamSplice => {
                     let (_, _, name_node, schema_node) = tree.children4(p);
-                    if tree.kind(name_node) != K::Name {
-                        continue;
-                    }
-                    let pack_name = f.ident(env.file, name_node).0;
+                    // none written: the fields are parameters by their own names, and there is no pack
+                    let pack_name = match tree.kind(name_node) {
+                        K::Name => Some(f.ident(env.file, name_node).0),
+                        K::None => None,
+                        _ => continue,
+                    };
                     let start = params.len() as u16;
                     let schema = f.fold_schema(&env, schema_node)?;
                     for fs in schema.fields.iter() {
@@ -1029,13 +1037,17 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         });
                     }
                     let len = (params.len() as u16).saturating_sub(start);
-                    packs.push(ParamPack {
-                        name: pack_name,
-                        decl: p,
-                        start,
-                        len,
-                        source_ty: schema.root,
-                    });
+                    if let Some(name) = pack_name {
+                        packs.push(ParamPack {
+                            name,
+                            decl: p,
+                            start,
+                            len,
+                            source_ty: schema.root,
+                        });
+                    } else {
+                        spread.extend(start..start + len);
+                    }
                 }
                 // `Param`: (attrs | None, mode | None, name, type | None, [Where,] default | None)
                 // `VariadicParam`: (attrs | None, mode | None, count | None, name, type | None, [Where,] default | None)
@@ -1545,6 +1557,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     Ok(Header::Function(FnHeader {
         params,
         packs,
+        spread,
         result,
         result_mode,
         result_mode_binder,
@@ -5095,6 +5108,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
     Ok(Header::Function(FnHeader {
         params,
         packs: g.packs.clone(),
+        spread: g.spread.clone(),
         result,
         result_mode,
         result_mode_binder: None,

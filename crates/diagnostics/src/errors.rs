@@ -1223,6 +1223,10 @@ pub mod diganostic_error {
             msg: [val(what) " needs the context, and there is none here: assign " code("context") " first"]
             , class: User
         };
+        TagError("E359", what: &str) {
+            msg: [val(what)]
+            , class: User
+        };
         ErrorName("E353", why: &str) {
             msg: [code("$err") " is the error of a " code("Result") " on the right of " code("??") ": " val(why)]
             , class: User
