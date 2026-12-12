@@ -138,6 +138,19 @@ impl<'a> Checker<'a> {
         w: NodeId,
         callee_params: Option<&[crate::types::header::Param]>,
     ) -> Result<Result<bool, Stop>, Visit> {
+        let outer = std::mem::replace(&mut folder.in_where, true);
+        let holds = self.where_part(folder, env, w, callee_params);
+        folder.in_where = outer;
+        holds
+    }
+
+    fn where_part(
+        &mut self,
+        folder: &mut Folder<'_>,
+        env: &crate::comptime::fold::Env,
+        w: NodeId,
+        callee_params: Option<&[crate::types::header::Param]>,
+    ) -> Result<Result<bool, Stop>, Visit> {
         let file = env.file;
         let tree = self.s.sources.tree(file);
         let tokens = self.s.sources.lexed(file);

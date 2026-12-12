@@ -1171,6 +1171,14 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         }
                     } else if tree.kind(ty_node) == K::None {
                         (f.s.types.error(), None, Box::<[CtValue]>::default(), None)
+                    } else if kind == ParamKind::Run && f.alternatives(env.file, ty_node).is_some() {
+                        // `v: str | char` is `v: $T where T == str | char`: a binder of its own, and the parameter
+                        // itself as the clause (`Folder::param_choice`)
+                        let binder = f.s.types.intern(Type::Param { owner: e, index: index as u16 });
+                        let type_name = f.s.stores.identifiers().intern(&format!("{}.Type", f.text(name)));
+                        env.bind(type_name, CtValue::Type(binder));
+                        param_wheres.push(p);
+                        (binder, None, Box::<[CtValue]>::default(), Some(type_name))
                     } else if tree.kind(ty_node) != K::Name
                         && tree.kind(ty_node) != K::Binder
                         && tree.kind(ty_node) != K::SomeType

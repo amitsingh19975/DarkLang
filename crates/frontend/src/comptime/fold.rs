@@ -72,6 +72,11 @@ pub enum Problem {
     BadArguments {
         what: String,
     },
+    /// A `where` that is false: of what, and why.
+    WhereFalse {
+        of: String,
+        why: Vec<String>,
+    },
     /// A `#[...]` mark that names no tag, or whose arguments aren't the tag's.
     Tag {
         what: String,
@@ -225,6 +230,8 @@ pub struct Folder<'a> {
     pub problems: Vec<Located>,
     /// User-emitted compile-time diagnostics (`core.diag.Diag.emit()` / `core.meta.report(...)`).
     pub emitted_diags: Vec<super::diag::EmittedDiag>,
+    /// A `where` clause is being folded: there `x == 1 | 2` is "one of".
+    pub(crate) in_where: bool,
     depth: u32,
     /// Folding a signature: what needs a binder's value stops with `Stop::Generic` rather than an error.
     pub generic: bool,
@@ -261,6 +268,7 @@ impl<'a> Folder<'a> {
             caches: None,
             problems: Vec::new(),
             emitted_diags: Vec::new(),
+            in_where: false,
             depth: 0,
             generic: false,
             allow_infer: false,
@@ -288,6 +296,7 @@ impl<'a> Folder<'a> {
             caches: Some(caches),
             problems: Vec::new(),
             emitted_diags: Vec::new(),
+            in_where: false,
             depth: 0,
             generic: false,
             allow_infer: false,
@@ -588,6 +597,7 @@ impl<'a> Folder<'a> {
             K::VecType => self.fold_vec_type(env, n),
             K::Dict => self.fold_dict_type(env, n),
             K::Binary => self.binary(env, n),
+            K::Param => self.param_choice(env, n),
             K::Prefix => self.prefix(env, n),
             K::Postfix => {
                 let base_node = tree.child(n, 0);
@@ -2111,19 +2121,12 @@ impl<'a> Folder<'a> {
                             }
                             for p in params {
                                 let Some(w) = p.where_ else { continue };
-                                match self.fold(&inner, w) {
+                                match self.fold_where(&inner, w) {
                                     Ok(CtValue::Bool(true)) => {}
                                     Ok(CtValue::Bool(false)) => {
-                                        return self.fail(
-                                            env,
-                                            n,
-                                            Problem::BadArguments {
-                                                what: format!(
-                                                    "generic argument for `{}` does not satisfy its `where` constraint",
-                                                    self.text(p.name)
-                                                ),
-                                            },
-                                        );
+                                        let why = crate::types::why::why_false(self, env.file, &inner, w);
+                                        let of = format!("generic argument for `{}`", self.text(p.name));
+                                        return self.fail(env, n, Problem::WhereFalse { of, why });
                                     }
                                     Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
                                     _ => {}
@@ -3308,16 +3311,11 @@ impl<'a> Folder<'a> {
         // Enforce any `where` constraints on the function / extension method once all binders are bound.
         for &w in &h.where_ {
             let saved_problems = self.problems.len();
-            match self.fold(&inner, w) {
+            match self.fold_where(&inner, w) {
                 Ok(CtValue::Bool(true)) => {}
                 Ok(CtValue::Bool(false)) => {
-                    return self.fail(
-                        env,
-                        n,
-                        Problem::BadArguments {
-                            what: "the call does not satisfy its `where` constraint".to_string(),
-                        },
-                    );
+                    let why = crate::types::why::why_false(self, env.file, &inner, w);
+                    return self.fail(env, n, Problem::WhereFalse { of: "call".to_owned(), why });
                 }
                 Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
                 Err(Stop::Generic) => return Err(Stop::Generic),
@@ -4350,6 +4348,63 @@ impl<'a> Folder<'a> {
 
     // MARK: Operators
 
+    /// [`Self::fold`] of a `where` clause or a part of one.
+    fn fold_where(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        let outer = std::mem::replace(&mut self.in_where, true);
+        let value = self.fold(env, n);
+        self.in_where = outer;
+        value
+    }
+
+    /// The clause a parameter `v: A | B` stands for: whether the type given for `v` is one of them.
+    fn param_choice(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        let Some((name, choice)) = self.param_alternatives(env.file, n) else { return Err(Stop::Failed) };
+        let type_name = self.s.stores.identifiers().intern(&format!("{}.Type", self.text(name)));
+        let Some(CtValue::Type(given)) = env.get(type_name).cloned() else { return Err(Stop::Generic) };
+        self.generic_stop(&[CtValue::Type(given)])?;
+        let mut any = false;
+        for alternative in choice {
+            any |= self.ty(env, alternative)? == given;
+        }
+        Ok(CtValue::Bool(any))
+    }
+
+    /// The name and the types of a parameter written `name: A | B`.
+    pub(crate) fn param_alternatives(&self, file: FileId, param: NodeId) -> Option<(IdentifierId, SmallVec<[NodeId; 4]>)> {
+        let tree = self.tree(file);
+        if tree.kind(param) != K::Param {
+            return None;
+        }
+        let mut ty = tree.child(param, 3);
+        while matches!(tree.kind(ty), K::WithFrom | K::WithMode) {
+            ty = tree.child(ty, 0);
+        }
+        let choice = self.alternatives(file, ty)?;
+        Some((self.ident(file, tree.child(param, 2)).0, choice))
+    }
+
+    /// The sides of `a | b | …` as written (not in brackets); None for anything else.
+    pub(crate) fn alternatives(&self, file: FileId, n: NodeId) -> Option<SmallVec<[NodeId; 4]>> {
+        let tree = self.tree(file);
+        let or = |n: NodeId| {
+            tree.kind(n) == K::Binary && tree.token(n).is_some_and(|at| self.tokens(file).get_token_text(at) == "|")
+        };
+        if !or(n) {
+            return None;
+        }
+        let mut found = SmallVec::new();
+        let mut pending: SmallVec<[NodeId; 4]> = smallvec::smallvec![n];
+        while let Some(n) = pending.pop() {
+            if or(n) {
+                pending.push(tree.child(n, 1));
+                pending.push(tree.child(n, 0));
+            } else {
+                found.push(n);
+            }
+        }
+        Some(found)
+    }
+
     fn binary(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
         let op = self
@@ -4408,6 +4463,28 @@ impl<'a> Folder<'a> {
             let a = self.fold(env, lhs_node)?;
             let a_ty = self.last_expr_ty;
             self.generic_stop(std::slice::from_ref(&a))?;
+            // `x == a | b` in a `where`: whether `x` is one of them (types, literals, variants, constants). In brackets,
+            // `(a | b)` is the operator.
+            if is_eq
+                && self.in_where
+                && let Some(alternatives) = self.alternatives(env.file, rhs_node)
+            {
+                // no value yet, only its type: as `==` does
+                if matches!(a, CtValue::Typed(_) | CtValue::Param { .. }) {
+                    return self.fail(env, n, Problem::NeedsVm);
+                }
+                let mut any = false;
+                for alternative in alternatives {
+                    let other = match a {
+                        CtValue::Type(_) => CtValue::Type(self.ty(env, alternative)?),
+                        _ => self.fold_expected(env, alternative, a_ty)?,
+                    };
+                    self.generic_stop(std::slice::from_ref(&other))?;
+                    any |= other == a;
+                }
+                self.last_expr_ty = Some(self.s.types.intern(Type::Mask { lanes: 1, scalable: false }));
+                return Ok(CtValue::Bool(any == (op.as_ref() == "==")));
+            }
             // `&&` and `||` look at their right side only when they must
             match (op.as_ref(), &a) {
                 ("&&", CtValue::Bool(false)) => {

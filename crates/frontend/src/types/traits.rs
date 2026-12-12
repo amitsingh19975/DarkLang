@@ -673,7 +673,19 @@ fn extension_where_holds(
     res
 }
 
-fn eval_where_node(
+pub(crate) fn eval_where_node(
+    f: &mut Folder<'_>,
+    from: crate::ids::FileId,
+    env: &Env,
+    w: NodeId,
+) -> Result<bool, Stop> {
+    let outer = std::mem::replace(&mut f.in_where, true);
+    let holds = eval_where_part(f, from, env, w);
+    f.in_where = outer;
+    holds
+}
+
+fn eval_where_part(
     f: &mut Folder<'_>,
     from: crate::ids::FileId,
     env: &Env,
@@ -1360,6 +1372,7 @@ fn infer_assoc(
                     ty_node = tree.child(ty_node, 0);
                 }
                 if matches!(tree.kind(ty_node), K::Binder | K::Wildcard | K::SomeType)
+                    || f.alternatives(file, ty_node).is_some()
                     || assoc_member_name(f, file, subject, ty_node).is_some_and(|a| missing.contains(&a))
                 {
                     want_params.push(deferred);
@@ -4034,7 +4047,7 @@ pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLa
                     continue;
                 }
                 // `some Tr` makes the method generic as `$T` does: there is no type to read here
-                if matches!(tree.kind(ty_node), K::Binder | K::SomeType) {
+                if matches!(tree.kind(ty_node), K::Binder | K::SomeType) || f.alternatives(env.file, ty_node).is_some() {
                     if is_provided {
                         continue 'req_loop;
                     }

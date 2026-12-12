@@ -850,14 +850,143 @@ impl<'a> Checker<'a> {
             })
             .collect();
         let p = Problem::NoOverload { what: what_str.clone(), args: found.join(" and ") };
-        let shown: Vec<String> = candidates.iter().take(6).map(|&f| format!("    {}", self.signature(f))).collect();
-        let p = if shown.is_empty() {
+        let shown: Vec<String> = candidates
+            .iter()
+            .take(6)
+            .map(|&f| {
+                let mut shown = format!("    {}", self.signature(f));
+                for line in self.rejection(f) {
+                    shown.push_str("\n        rejected: ");
+                    shown.push_str(&line);
+                }
+                shown
+            })
+            .collect();
+        // one candidate whose argument is bounded to a few types: say which, rather than leave them to its `where`
+        let choice = match candidates {
+            [f] => self.one_of_types(*f),
+            _ => None,
+        };
+        // methods an extension's `where` kept from this receiver are not candidates at all: find them to say why
+        let hidden = match (what, candidates.is_empty()) {
+            (CalleeDesc::Method(name), true) => match vals.first() {
+                Some(&(_, Val::Typed(receiver))) => self.methods_refused(receiver, name),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        let p = if !hidden.is_empty() {
+            p.help(hidden.join("\n"))
+        } else if let Some((param, types)) = choice {
+            let listed = types.iter().map(|t| format!("`{t}`")).collect::<Vec<_>>().join(" or ");
+            let mut help = format!("`{param}` of {what_str} takes {listed}");
+            // a literal written as the wrong kind: how it is written as one that fits
+            if let Some(&(_, Val::Int(i))) = vals.last() {
+                let as_text = [("str", format!("`\"{i}\"`")), ("char", format!("`'{i}'`"))];
+                let writes: Vec<String> = as_text
+                    .into_iter()
+                    .filter(|(ty, text)| types.iter().any(|t| t == ty) && (*ty == "str" || text.len() == 5))
+                    .map(|(_, text)| text)
+                    .collect();
+                if !writes.is_empty() {
+                    help.push_str(&format!(": write {}", writes.join(" or ")));
+                }
+            }
+            p.help(help)
+        } else if shown.is_empty() {
             p.help(format!("no function {what_str} is in scope: declare one, or import it with `use`"))
         } else {
             let more = if candidates.len() > shown.len() { "\n    …" } else { "" };
             p.help(format!("none of these fits (their parameters, bounds and `where` are tried):\n{}{more}", shown.join("\n")))
         };
         self.problem(n, p)
+    }
+
+    /// Why the last try of `f` found its `where` false; nothing if it didn't.
+    fn rejection(&mut self, f: EntityId) -> Vec<String> {
+        let Some((_, env, w)) = self.walk.where_rejections.iter().find(|(of, _, _)| *of == f) else { return Vec::new() };
+        let (env, w) = (env.clone(), *w);
+        let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+        crate::types::why::why_false(&mut folder, self.walk.file, &env, w)
+    }
+
+    /// The methods named `name` that extensions of `receiver`'s type declare but don't give it, their `where` being false,
+    /// each with why.
+    fn methods_refused(&mut self, receiver: TypeId, name: dark_lang_common::value_store::IdentifierId) -> Vec<String> {
+        use crate::types::ty::Type;
+        let Type::Nominal { entity, args } = self.s.types.get(receiver) else { return Vec::new() };
+        let (entity, args) = (*entity, args.clone());
+        let mut out = Vec::new();
+        for file in [self.walk.file, self.s.entities.get(entity).file] {
+            let Some(scope) = self.s.sources.get(file).scope.get() else { continue };
+            for (ext, members) in scope.extensions() {
+                if !members.iter().any(|&(n, _)| n == name) {
+                    continue;
+                }
+                let Some(Header::Extension { target, binders, where_: Some(clause), .. }) = self.s.entities.header(*ext) else { continue };
+                if !matches!(self.s.types.get(*target), Type::Nominal { entity: of, .. } if *of == entity) || binders.len() != args.len() {
+                    continue;
+                }
+                let mut env = crate::comptime::fold::Env::new(self.s.entities.get(*ext).file);
+                for (&binder, arg) in binders.iter().zip(args.iter()) {
+                    env.bind(binder, arg.clone());
+                }
+                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                let lines = crate::types::why::why_false(&mut folder, self.walk.file, &env, *clause);
+                if lines.is_empty() {
+                    continue;
+                }
+                let ty = self.ty_name(receiver);
+                let method = self.s.stores.identifiers().get(name);
+                let line = format!("`.{method}` is declared for this type, but its extension's `where` refuses `{ty}`:\n    {}", lines.join("\n    "));
+                if !out.contains(&line) {
+                    out.push(line);
+                }
+            }
+        }
+        out
+    }
+
+    /// The parameter of `f` whose `where` only lists the types its binder may be (`T == str || T == char`, or
+    /// `T == str | char`), with those types as written.
+    fn one_of_types(&self, f: EntityId) -> Option<(String, Vec<String>)> {
+        let entity = self.s.entities.get(f);
+        let tree = self.s.sources.tree(entity.file);
+        let tokens = self.s.sources.lexed(entity.file);
+        if !matches!(entity.kind, crate::units::entity::EntityKind::Function(_)) {
+            return None;
+        }
+        let text = |n: NodeId| tree.token(n).map(|at| tokens.get_token_text(at).to_string());
+        let params = tree.child(tree.child(entity.node, 3), 1);
+        for param in tree.nodes(params) {
+            // `v: str | char`, or a `where` on the parameter that says the same
+            let written = (tree.kind(param) == K::Param).then(|| tree.child(param, 3)).filter(|&ty| {
+                tree.kind(ty) == K::Binary && text(ty).as_deref() == Some("|")
+            });
+            let Some(clause) = written.or_else(|| {
+                tree.nodes(param).find(|&c| tree.kind(c) == K::Where).map(|c| tree.child(c, 0))
+            }) else {
+                continue;
+            };
+            let mut types = Vec::new();
+            let mut pending: SmallVec<[NodeId; 8]> = smallvec::smallvec![clause];
+            let mut only_types = true;
+            while let Some(node) = pending.pop() {
+                let operator = (tree.kind(node) == K::Binary).then(|| text(node)).flatten();
+                match operator.as_deref() {
+                    Some("||" | "|") => pending.extend(tree.nodes(node).collect::<SmallVec<[NodeId; 2]>>().into_iter().rev()),
+                    Some("==") => pending.push(tree.child(node, 1)),
+                    _ => match (tree.kind(node), text(node)) {
+                        (K::Name, Some(ty)) => types.push(ty),
+                        _ => only_types = false,
+                    },
+                }
+            }
+            if only_types && types.len() > 1 {
+                return Some((text(tree.child(param, 2))?, types));
+            }
+        }
+        None
     }
 
     /// Whether `f` takes `args`, and the types it gives them and its result.
@@ -1232,6 +1361,14 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
+        // `v: i64 | bool` given `5`: a literal may be any of the types the parameter names, in the order written
+        for &i in &literal_only {
+            for t in self.choice_types(f, h, i)? {
+                if !tries.contains(&t) {
+                    tries.push(t);
+                }
+            }
+        }
         for &t in &tries {
             let mut b = binders.clone();
             for &i in &literal_only {
@@ -1305,8 +1442,137 @@ impl<'a> Checker<'a> {
 
     /// Phases 3 and 4 of a candidate: its signature for `binders` (cached when not a generic extension method), then
     /// every argument value (literal ranges too) against it.
+    /// The types parameter `i` of `h` names, when it is written `v: A | B`.
+    fn choice_types(&mut self, f: EntityId, h: &FnHeader, i: usize) -> Result<SmallVec<[TypeId; 4]>, Visit> {
+        let file = self.s.entities.get(f).file;
+        let mut types = SmallVec::new();
+        let Some(name) = h.params.get(i).map(|p| p.name) else { return Ok(types) };
+        let env = Env::new(file);
+        let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+        for &w in &h.where_ {
+            let Some((of, choice)) = folder.param_alternatives(file, w) else { continue };
+            if of != name {
+                continue;
+            }
+            for alternative in choice {
+                match folder.ty(&env, alternative) {
+                    Ok(ty) => types.push(ty),
+                    Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                    Err(_) => {}
+                }
+            }
+        }
+        Ok(types)
+    }
+
+    /// Whether the clause `w` of `h` names a `$` parameter that is a value.
+    fn reads_value(&self, file: crate::ids::FileId, w: NodeId, h: &FnHeader) -> bool {
+        let tree = self.s.sources.tree(file);
+        let type_ty = self.s.types.type_type();
+        let named = tree.kind(w) == K::Name
+            && tree.token(w).is_some_and(|at| {
+                let name = self.s.sources.lexed(file).get_identifier(at);
+                h.params.iter().any(|p| p.name == name && p.kind != ParamKind::Run && p.ty != type_ty)
+            });
+        named || tree.nodes(w).any(|c| self.reads_value(file, c, h))
+    }
+
+    /// The `where` clauses that read a `$` parameter's value, with the values this call gives: false if one doesn't
+    /// hold. A value not known yet, in a generic body, leaves `fit` unsure.
+    fn value_clauses(
+        &mut self,
+        f: EntityId,
+        h: &'a FnHeader,
+        args: &[(NodeId, Val)],
+        binders: &[Option<TypeId>],
+        inst_idx: Option<usize>,
+        fit: &mut Fit,
+    ) -> Result<bool, Visit> {
+        let file = self.s.entities.get(f).file;
+        let clauses: SmallVec<[NodeId; 1]> = h.where_.iter().copied().filter(|&w| self.reads_value(file, w, h)).collect();
+        if clauses.is_empty() {
+            return Ok(true);
+        }
+        let mut env = Env::new(file);
+        if let Some(idx) = inst_idx {
+            let (_, ext, ref ext_args) = self.instances[idx];
+            if let Header::Extension { target, binders: names, .. } = self.header(ext)? {
+                env.bind(self.s.common.self_type, CtValue::Type(self.subst(*target, ext, ext_args)));
+                for (&name, value) in names.iter().zip(ext_args.iter()) {
+                    env.bind(name, value.clone());
+                }
+            }
+        }
+        let type_ty = self.s.types.type_type();
+        for (i, (p, &ty)) in h.params.iter().zip(&fit.params).enumerate() {
+            if let Some(b) = p.binder {
+                env.bind(b, CtValue::Type(ty));
+            }
+            if p.kind == ParamKind::Run {
+                env.bind(p.name, CtValue::Typed(ty));
+            } else if p.ty == type_ty {
+                env.bind(p.name, CtValue::Type(binders.get(i).copied().flatten().unwrap_or(self.s.types.deferred())));
+            } else {
+                let here = self.env();
+                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                folder.generic = self.instance.is_none();
+                let value = match args.get(i) {
+                    Some(&(arg, _)) => match folder.fold_expected(&here, arg, Some(ty)) {
+                        Ok(value) => value,
+                        Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                        Err(Stop::Generic) => {
+                            fit.sure = false;
+                            return Ok(true);
+                        }
+                        Err(_) => CtValue::Typed(ty),
+                    },
+                    None => CtValue::Typed(ty),
+                };
+                env.bind_typed(p.name, value, ty);
+            }
+        }
+        for w in clauses {
+            let mut folder = Folder::new(self.s, self.stages);
+            folder.generic = true;
+            match self.where_holds(&mut folder, &env, w, Some(&h.params))? {
+                Ok(true) => {}
+                Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                Err(Stop::Generic) => fit.sure = false,
+                other => {
+                    if matches!(other, Ok(false)) {
+                        self.walk.where_rejections.retain(|(of, _, _)| *of != f);
+                        self.walk.where_rejections.push((f, env.clone(), w));
+                    }
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn fit_with(
+        &mut self,
+        call: NodeId,
+        f: EntityId,
+        h: &'a FnHeader,
+        args: &[(NodeId, Val)],
+        binders: SmallVec<[Option<TypeId>; 4]>,
+        inst_idx: Option<usize>,
+        mode_access: Option<(u16, super::side::ModeSource)>,
+        any_open: bool,
+        ignore_int_range: bool,
+        sig_match: Option<&mut bool>,
+    ) -> Result<Option<Fit>, Visit> {
+        let given = binders.clone();
+        let fit = self.fit_types(call, f, h, args, binders, inst_idx, mode_access, any_open, ignore_int_range, sig_match)?;
+        let Some(mut fit) = fit else { return Ok(None) };
+        Ok(self.value_clauses(f, h, args, &given, inst_idx, &mut fit)?.then_some(fit))
+    }
+
+    /// [`Self::fit_with`] but for the clauses that read values: what the types alone say.
+    #[allow(clippy::too_many_arguments)]
+    fn fit_types(
         &mut self,
         call: NodeId,
         f: EntityId,
@@ -1659,12 +1925,23 @@ impl<'a> Checker<'a> {
                 env.bind(mname, val);
             }
         }
+        self.walk.where_rejections.retain(|(of, _, _)| *of != f);
         for &w in &h.where_ {
+            // one that reads a `$` parameter's value is each call's to judge (`value_clauses`), not the types'
+            if self.reads_value(entity.file, w, h) {
+                continue;
+            }
             match self.where_holds(&mut folder, &env, w, Some(&h.params))? {
                 Ok(true) => {}
                 Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
                 Err(Stop::Generic) => sure = false,
-                _ => return Ok((None, folder.problems.is_empty())),
+                other => {
+                    // kept for the report, if nothing else fits either
+                    if matches!(other, Ok(false)) {
+                        self.walk.where_rejections.push((f, env.clone(), w));
+                    }
+                    return Ok((None, folder.problems.is_empty()));
+                }
             }
         }
 

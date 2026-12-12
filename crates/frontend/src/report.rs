@@ -7,7 +7,7 @@ use dark_lang_diagnostics::basic::{DiagnosticBuilder, Fix};
 use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousName, BadArguments, TagError, ComptimeFailed, EnumOpenValue, EnumValueNeeded, EnumValuePayload, EnumValueTwice, EnumValueType, ExportArguments, ExportGeneric, TwoContexts, ContextNotLast, ExportName, ExternArguments, ExternBody, ExternLibrary, InvalidCopyDecl, InvalidDropAttr, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
+    AmbiguousName, BadArguments, TagError, WhereFalse, ComptimeFailed, EnumOpenValue, EnumValueNeeded, EnumValuePayload, EnumValueTwice, EnumValueType, ExportArguments, ExportGeneric, TwoContexts, ContextNotLast, ExportName, ExternArguments, ExternBody, ExternLibrary, InvalidCopyDecl, InvalidDropAttr, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
     PinnedCopyConflict, SomeNeedsBound, TooDeep, TraitParamNeedsSome, UnexpectedTraitMember, UnknownBuilder, UnknownName,
 };
 use dark_lang_diagnostics::span::Span;
@@ -365,6 +365,11 @@ pub fn fold_report<'e>(
             len,
             diag_msg!("unknown compiler builtin " found(path)),
         ),
+        FoldProblem::WhereFalse { of, why } => {
+            let listed = if why.is_empty() { "it doesn't hold for these arguments".to_owned() } else { why.join("\n") };
+            with_primary_label(emitter.error(at, WhereFalse::diag(of)), at, len, diag_msg!("refused here"))
+                .help(diag_msg!(val(rich_text(&listed))))
+        }
         FoldProblem::Tag { what } => with_primary_label(
             emitter.error(at, TagError::diag(what)),
             at,

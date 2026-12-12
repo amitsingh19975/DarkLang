@@ -3128,6 +3128,14 @@ where {
 Tensor :: struct($T: type, $Dims: Slice(isize)) where { ... } { ... }                                   // on a type too
 ```
 
+- **A choice.** In a `where`, `x == a | b | c` holds when `x` is one of them, and `x != a | b` when it is none: types
+  (`T == str | char`), literals (`mode == "read" | "write"`), variants (`d == .up | .down`) and constants (`n == READ | WRITE`).
+  No union type is made. In brackets `(a | b)` is the operator, so `flags == (READ | WRITE)` compares with the bits of both.
+  Elsewhere `|` is the operator as usual.
+- **A parameter of several types.** `v: str | char` is `v: $T where T == str | char`: the function is made once for each type the
+  calls give, and `#if v.Type == str` tells them apart. A literal takes the first named type it fits (`5` is `i64` for `i64 | bool`).
+  It is not a union type: `str | char` cannot be written anywhere else, and the body knows of `v` only what it knows of a `$T`:
+  what a type has is used inside an `#if v.Type == ...` branch.
 - A `where` block runs at compile time with the binders and comptime values only. It succeeds if it reaches the end (or its last expression is
   `true`). A list is a block of conditions that names the one that failed. In `where S.len() == 2 { body }` the `{` after the clause is the
   body: as for an `if` condition, a clause does not take a trailing closure (while `T.{ ... }` struct literals are unambiguous).

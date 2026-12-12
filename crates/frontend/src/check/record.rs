@@ -10,7 +10,7 @@ use smallvec::SmallVec;
 
 use super::report::CheckLoc;
 use super::side::{NodeState, Resolution};
-use super::{Checker, Problem, SubjectKind, Val, Visit, first};
+use super::{CalleeDesc, Checker, Problem, SubjectKind, Val, Visit, first};
 use crate::comptime::fold::Problem as FoldProblem;
 use crate::comptime::value::{CtValue, CtVisibility};
 use crate::ids::{EntityId, FileId, TypeId};
@@ -79,6 +79,18 @@ impl<'a> Checker<'a> {
             return self.problem(call, Problem::Mismatch { expected, found });
         };
         let (entity, args): (EntityId, &'a [CtValue]) = (*entity, args);
+        // `.name(...)` where the type has no such variant: its static function (`a: String = .new()`)
+        let is_variant = matches!(self.header(entity)?, Header::Enum(h) if h.variants.iter().any(|v| v.name == name));
+        if !is_variant {
+            let statics = self.methods(ty, name)?;
+            if !statics.is_empty() {
+                let given: SmallVec<[NodeId; 4]> = self.tree.nodes(call).skip(1).collect();
+                return match self.overload_methods(call, CalleeDesc::Static(name_node, name), &statics, &given) {
+                    Visit::Done(found) => self.fit(call, Val::Typed(found), ty),
+                    other => Err(other),
+                };
+            }
+        }
         let Header::Enum(h) = self.header(entity)? else {
             let expected = self.ty_name(ty);
             return self.problem(call, Problem::Mismatch { expected, found: "a variant".into() });
