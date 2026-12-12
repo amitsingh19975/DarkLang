@@ -120,6 +120,23 @@ extend String {
         self.write(unsafe { sl.sliceUnchecked(0, n) })
     }
 
+    /// Appends [`v`], a `str` or a `char`, to the end of this string: [`String.pushStr`] or [`String.pushChar`],
+    /// chosen at compile time by its type.
+    ///
+    /// ```dark
+    /// s: String = .new()
+    /// s.push("ab")
+    /// s.push('c')       // "abc"
+    /// ```
+    @inline
+    push :: fn(inout self, v: str | char) {
+        #if v.Type == str {
+            self.pushStr(v)
+        } else {
+            self.pushChar(v)
+        }
+    }
+
     @private(file)
     @cold
     @inline(.never)
@@ -166,7 +183,7 @@ extend String: FromInterpolation {
 /// Default type of an unconstrained runtime interpolated string (`s := f"{n} items"`).
 @doc(hidden)
 @compiler(Literal.default.interp)
-InterpolationType :: String
+_ :: String
 
 extend String: Writer {
     /// Appends UTF-8 [`bytes`] directly to this string, growing through its allocator.
