@@ -355,9 +355,9 @@ fn compile_inline_wrappers(
     }
 
     let mut hasher = DefaultHasher::new();
-    wrapper_src.hash(&mut hasher);
-    spec.include_dirs.hash(&mut hasher);
-    spec.defines.hash(&mut hasher);
+    // keyed by what is compiled: an edited header, another target or flag each give another file
+    crate::preprocess(spec, &wrapper_src)?.hash(&mut hasher);
+    crate::build_clang_args(spec).hash(&mut hasher);
     let hash = hasher.finish();
 
     let cache_dir: PathBuf = std::env::temp_dir().join("dark_c_inline_bc_cache");

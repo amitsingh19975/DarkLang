@@ -1223,6 +1223,10 @@ pub mod diganostic_error {
             msg: [val(what) " needs the context, and there is none here: assign " code("context") " first"]
             , class: User
         };
+        ImportOption("E361", what: &str) {
+            msg: [val(what)]
+            , class: User
+        };
         WhereFalse("E360", of: &str) {
             msg: ["the " val(of) " does not satisfy its " code("where") " constraint"]
             , class: User

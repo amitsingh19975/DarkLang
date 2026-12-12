@@ -17,7 +17,7 @@ use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
 use dark_lang_diagnostics::consumer::Consumer;
 use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
-use dark_lang_diagnostics::errors::diganostic_error::{DuplicateName, UnknownModule};
+use dark_lang_diagnostics::errors::diganostic_error::{DuplicateName, ImportOption, UnknownModule};
 use smallvec::SmallVec;
 
 use super::scope::{Scope, suggest};
@@ -674,6 +674,32 @@ impl Declarer<'_> {
                     let val_n = self.tree.child(arg, 1);
                     let Some(kt) = self.tree.token(key_n) else { continue };
                     let key = ids.get(self.tokens.get_identifier(kt));
+                    // an option that is misspelled, or given the wrong kind of value, would silently change what is
+                    // imported
+                    let takes = match key {
+                        "header" | "code" | "include" | "inc" | "define" | "def" | "strip" | "prefix" | "namespace"
+                        | "ns" | "instantiate" | "templates" | "template" | "framework" | "frameworks" | "classes"
+                        | "class" | "protocols" | "protocol" => Some(("a string or a list of them", read_strs(val_n).is_some())),
+                        "lib" | "library" | "std" | "module" | "mod" => Some(("a string", read_str(val_n).is_some())),
+                        "safe" => Some(("`true`, `false` or a list of names", read_bool(val_n).is_some() || read_strs(val_n).is_some())),
+                        "nullable" | "exceptions" | "catch" => Some(("`true` or `false`", read_bool(val_n).is_some())),
+                        _ => None,
+                    };
+                    if !matches!(takes, Some((_, true))) {
+                        let at = self.tree.span(key_n).start_index();
+                        let what = match takes {
+                            Some((kind, _)) => format!("`{key}` takes {kind}"),
+                            None => format!("`@{attr_name}` has no option `{key}`"),
+                        };
+                        let help = "the options are `include`, `define`, `lib`, `header`, `safe`, `strip`, `nullable`, `std`, \
+                                    `namespace`, `instantiate`, `exceptions`, `framework`, `classes` and `module`";
+                        self.emitter
+                            .error(at, ImportOption::diag(&what))
+                            .found_at_loc(at, diag_msg!(found(&what)))
+                            .help(diag_msg!(val(help)))
+                            .emit()
+                            .expect("emits");
+                    }
                     match key {
                         "header" | "code" => {
                             if let Some(vals) = read_strs(val_n) {

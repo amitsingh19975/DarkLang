@@ -514,8 +514,12 @@ impl Session {
         &self,
         stages: &crate::units::Stages,
         package: PackageId,
-        spec: dark_lang_clang_import::CImportSpec,
+        mut spec: dark_lang_clang_import::CImportSpec,
     ) -> Result<FileId, String> {
+        let target = self.build.target.triple.llvm_string();
+        if target != self.build.host.triple.llvm_string() {
+            spec.target = Some(target);
+        }
         let mut cache = self.c_imports.lock().expect("c_imports mutex");
         if let Some(&existing) = cache.get(&spec) {
             return Ok(existing);

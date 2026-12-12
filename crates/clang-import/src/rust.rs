@@ -502,5 +502,6 @@ pub fn prepare_rust_c_spec(spec: &CImportSpec) -> Result<CImportSpec, String> {
         frameworks: Vec::new(),
         objc_classes: Vec::new(),
         swift_module: None,
+        target: spec.target.clone(),
     })
 }

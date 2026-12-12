@@ -129,6 +129,7 @@ pub fn prepare_swift_cpp_spec(spec: &CImportSpec) -> Result<CImportSpec, String>
         frameworks: spec.frameworks.clone(),
         objc_classes: Vec::new(),
         swift_module: Some(module_name.clone()),
+        target: spec.target.clone(),
     };
 
     if !cpp_spec.include_dirs.iter().any(|d| d == swift_inc) {

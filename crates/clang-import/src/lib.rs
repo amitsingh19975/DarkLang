@@ -112,6 +112,9 @@ pub struct CImportSpec {
     pub objc_classes: Vec<String>,
     /// Swift module name for `use @swift(...)` (defaults to source filename stem or `"DarkSwiftMod"`).
     pub swift_module: Option<String>,
+    /// The LLVM triple the headers are read and compiled for, when it isn't this machine's: layouts, macros and
+    /// `#if`s are the target's.
+    pub target: Option<String>,
 }
 
 impl Default for CImportSpec {
@@ -134,6 +137,7 @@ impl Default for CImportSpec {
             frameworks: Vec::new(),
             objc_classes: Vec::new(),
             swift_module: None,
+            target: None,
         }
     }
 }
@@ -578,7 +582,13 @@ pub fn build_clang_args(spec: &CImportSpec) -> Vec<String> {
         args.push("-resource-dir".to_owned());
         args.push(resource_dir.to_owned());
     }
-    if let Some(sysroot) = detect_sysroot() {
+    if let Some(target) = &spec.target {
+        args.push("-target".to_owned());
+        args.push(target.clone());
+    }
+    // the SDK found here serves this machine, and another Apple architecture of it; another system brings its own
+    let ours = spec.target.as_deref().is_none_or(|t| cfg!(target_os = "macos") && t.contains("apple-"));
+    if ours && let Some(sysroot) = detect_sysroot() {
         args.push("-isysroot".to_owned());
         args.push(sysroot.to_owned());
     }
@@ -587,6 +597,11 @@ pub fn build_clang_args(spec: &CImportSpec) -> Vec<String> {
     }
     for dir in default_search_dirs() {
         args.push(format!("-I{}", dir.display()));
+    }
+    // a `"local.h"` found from the working directory is found the same way by the helper compiled elsewhere
+    if let Ok(here) = std::env::current_dir() {
+        args.push("-iquote".to_owned());
+        args.push(here.to_string_lossy().into_owned());
     }
     for def in &spec.defines {
         args.push(format!("-D{def}"));
@@ -637,6 +652,38 @@ pub fn extract_c_unit(spec: &CImportSpec) -> Result<CUnit, String> {
         return Err(text);
     }
     serde_json::from_str::<CUnit>(&text).map_err(|e| format!("failed to decode clang AST JSON: {e}"))
+}
+
+/// `code` with its includes and macros expanded, as `spec` compiles it: what a cached compile of it depends on.
+pub fn preprocess(spec: &CImportSpec, code: &str) -> Option<String> {
+    use std::io::Write;
+    let cpp = matches!(spec.lang, ClangLang::Cpp | ClangLang::Swift);
+    let compiler = if cpp { env!("DARK_CLANGXX_BIN") } else { env!("DARK_CLANG_BIN") };
+    let language = match spec.lang {
+        ClangLang::Cpp | ClangLang::Swift => "c++",
+        ClangLang::ObjC => "objective-c",
+        ClangLang::C | ClangLang::Python | ClangLang::Rust => "c",
+    };
+    let mut args = build_clang_args(spec);
+    while let Some(at) = args.iter().position(|a| a == "-x") {
+        args.drain(at..at + 2);
+    }
+    let mut child = Command::new(compiler)
+        .args(["-E", "-P", "-x", language])
+        .args(args)
+        .arg("-")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut input = child.stdin.take()?;
+    let code = code.to_owned();
+    // fed from another thread: the output can fill its pipe before the input is all read
+    let feed = std::thread::spawn(move || input.write_all(code.as_bytes()));
+    let output = child.wait_with_output().ok()?;
+    feed.join().ok()?.ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Compiles `code` directly to an LLVM bitcode (`.bc`) file (`-emit-llvm -c -O2`) ready for
@@ -932,5 +979,15 @@ mod tests {
         assert!(dark.contains("addInts :: fn("), "{dark}");
         assert!(dark.contains("greet :: fn("), "{dark}");
         assert!(dark.contains("@drop"), "{dark}");
+    }
+
+    #[test]
+    fn another_target_is_passed_to_clang_without_this_machines_sdk() {
+        let spec = CImportSpec { target: Some("x86_64-unknown-linux-gnu".into()), ..Default::default() };
+        let args = build_clang_args(&spec);
+        let at = args.iter().position(|a| a == "-target").expect("a target");
+        assert_eq!(args[at + 1], "x86_64-unknown-linux-gnu");
+        assert!(!args.iter().any(|a| a == "-isysroot"), "{args:?}");
+        assert!(!build_clang_args(&CImportSpec::default()).iter().any(|a| a == "-target"));
     }
 }
