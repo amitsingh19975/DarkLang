@@ -532,7 +532,7 @@ fn thread_context(built: &mut Built, pass: dil_context::ThreadContextPass) -> Re
     manager
         .run(&built.ctx, &mut built.module, &consumer, &codes)
         .map(|_| ())
-        .map_err(|_| format!("the context couldn't be passed along (a lowering bug):\n{}", capture.take()))
+        .map_err(|_| format!("the context is used where there is none:\n{}", capture.take()))
 }
 
 impl Lowerer {
@@ -719,7 +719,9 @@ impl FnCWrapper {
         f.private()
             .args(&args)
             .returns(&self.ret_tys)
-            .attr("cc", Attr::str("c"));
+            .attr("cc", Attr::str("c"))
+            // it calls Dark code for a C caller, which has no context to give
+            .attr("context_root", Attr::unit());
         f.define(|b, values| {
             let mut call_args: smallvec::SmallVec<[Value; 8]> =
                 smallvec::SmallVec::with_capacity(values.len() + usize::from(self.pass_null_env));
@@ -1422,6 +1424,9 @@ impl Lowerer {
         // - `@inline(never)` -> `noinline`
         // - `@inline(always)` or an IR-only body (`= #ir { ... }`) -> `alwaysinline`
         // - `@inline` / `@inline(hint)` -> `inlinehint`
+        if h.contextless {
+            f.attr("contextless", Attr::unit());
+        }
         if !comptime && !h.is_naked() {
             use crate::types::header::InlineMode;
             match h.inline {

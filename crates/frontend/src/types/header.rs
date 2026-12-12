@@ -265,6 +265,8 @@ pub struct FnHeader {
     pub is_unsafe: bool,
     /// `@inline`, `@inline(always)`, `@inline(never)`, `@inline(hint)`: controls DIL/MLIR/LLVM inlining.
     pub inline: InlineMode,
+    /// `@contextless`: is given no context, and needs one assigned before it can do what needs one.
+    pub contextless: bool,
     /// `@cold`: marks the function cold for branch-prediction and code-layout optimization.
     pub cold: bool,
     /// `@hot`: marks the function hot for aggressive inlining and code placement.
@@ -857,6 +859,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             is_unsafe: false,
             inline: InlineMode::Default,
             cold: false,
+            contextless: false,
             hot: false,
             cost: None,
             fact_join: None,
@@ -1402,6 +1405,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let is_unsafe = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.unsafe_).is_some();
     let inline = if has_attrs { parse_inline_mode(f, env.file, attrs) } else { InlineMode::Default };
     let cold = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.cold).is_some();
+    let contextless = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.contextless).is_some();
     let hot = has_attrs && tree.attr(f.tokens(env.file), attrs, f.s.common.hot).is_some();
     let cost = if has_attrs { parse_fn_cost(f, env.file, attrs) } else { None };
     let fact_join = if has_attrs { parse_fact_join(f, env.file, attrs) } else { None };
@@ -1485,6 +1489,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         is_unsafe,
         inline,
         cold,
+        contextless,
         hot,
         cost,
         context_slot,
@@ -5034,6 +5039,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         is_unsafe: g.is_unsafe,
         inline: g.inline,
         cold: g.cold,
+        contextless: g.contextless,
         hot: g.hot,
         cost: g.cost.clone(),
         fact_join: g.fact_join.clone(),

@@ -322,3 +322,35 @@ fn an_override_reaches_what_containers_are_made_from() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_contextless_function_needs_a_context_assigned_before_what_needs_one() {
+    let dir = std::env::temp_dir().join(format!("dark-contextless-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let head = "use std.context.{ Context }\nuse std.vec.{ Vec }\n\nwork :: fn() -> i64 {\n    v := Vec(i64).new()\n    v.push(1)\n    return v.len().to(i64, .wrap)\n}\nplain :: fn() -> i64 = 10\n";
+    let run = |body: &str| {
+        let source = format!("{head}{body}\nmain :: fn() -> i64 = f()\n");
+        dark(&dir, "none.dk", &source, &["--run", "main", "--no-jit"])
+    };
+    // wrong: before any context, after the block that gave one, reading it, and from a C function
+    for body in [
+        "@contextless\nf :: fn() -> i64 = work()",
+        "@contextless\nf :: fn() -> i64 {\n    if true {\n        context = Context.default()\n        _ = work()\n    }\n    return work()\n}",
+        "@contextless\nf :: fn() -> i64 {\n    context.allocator = Context.default().allocator\n    return 1\n}",
+        "@export(cc = .c)\ncb :: fn() -> i64 = work()\nf :: fn() -> i64 = cb()",
+    ] {
+        let said = run(body);
+        assert!(said.contains("E357"), "{body}: {said}");
+    }
+    // right: what needs none, after assigning one, in a C function, and as a function value
+    for (body, result) in [
+        ("@contextless\nf :: fn() -> i64 = plain()", 10),
+        ("@contextless\nf :: fn() -> i64 {\n    context = Context.default()\n    return work() + work()\n}", 2),
+        ("@export(cc = .c)\ncb :: fn() -> i64 {\n    context = Context.default()\n    return work()\n}\nf :: fn() -> i64 = cb() + work()", 2),
+        ("@contextless\ng :: fn() -> i64 = 7\nf :: fn() -> i64 {\n    h := g\n    return h()\n}", 7),
+    ] {
+        let said = run(body);
+        assert!(said.trim() == result.to_string() || said.contains(&format!("Int({result})")), "{body}: {said}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

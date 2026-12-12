@@ -2,8 +2,9 @@
 //!
 //! A front end writes `func.call @dark_context() : () -> !llvm.ptr` where a program reads the current context. A module
 //! with no such call is left as it is, so a program that never looks at the context is not changed by having one.
-//! Otherwise every function with a body takes a trailing `!llvm.ptr`, except a contextless one (a `cc` or `contextless`
-//! attribute) and one that already declares its context parameter (`swiftself`); each read becomes that parameter, and
+//! Otherwise every function with a body takes a trailing `!llvm.ptr`, except a contextless one (a `contextless`
+//! attribute, or a `cc` that is not `dark`) and one that already declares its context parameter (`swiftself`). A contextless
+//! function may not read the context, or call what does, before it has set one. Each read becomes that parameter, and
 //! every call passes it on, a call through a function value included, unless that call says it calls a C or contextless
 //! function (a `cc` or `contextless` attribute).
 //!
@@ -11,8 +12,8 @@
 //! keeps its context in a local slot; a block that overrides the context stores the one before back when it ends. A
 //! contextless function has no context to read until it has set one, and what it passes on is null.
 //!
-//! Given the name of the function that makes the default context, an entry point (a name the caller of the compiler runs, or a
-//! C function) takes no parameter and makes its own with it.
+//! Given the name of the function that makes the default context, an entry point (a name the caller of the compiler runs, or
+//! a function with a `context_root` attribute) takes no parameter and makes its own with it.
 //!
 //! **Ambient** is for a VM that is given one module at a time, where a function of an earlier module is only a declaration in
 //! a later one, so no signature may change: the current context is a cell of the host's instead. A read is
@@ -25,21 +26,24 @@ use crate::parser::{
     ir::{
         attr::AttrValue,
         context::Context,
-        ids::{OpId, TypeId, ValueId},
+        ids::{BlockId, OpId, TypeId, ValueId},
         loc::TokenSpanIndex,
         module::Module,
         types::{Type, TypeSig},
         walk::ops_under,
     },
-    pass::{Editor, Effect, Pass, PassCx, PassResult},
+    pass::{Editor, Effect, Pass, PassCx, PassFailure, PassResult},
 };
 
 use dark_lang_common::value_store::IdentifierId;
+use dark_lang_diagnostics::errors::diganostic_error::{ContextlessValue, NoContextYet};
 
 use super::purity::{callee_name, func_uses_context};
 
 /// The call a front end writes for the current context.
 pub const CURRENT: &str = "dark_context";
+/// The library's function that reads it, which a change of the context calls to keep what was there.
+const CURRENT_FN: &str = "currentContext";
 /// The call a front end writes to make another context current.
 pub const SET: &str = "dark_context_set";
 
@@ -73,6 +77,165 @@ enum Has {
 fn has_attr(module: &Module, ctx: &Context, op: OpId, key: &str) -> bool {
     let key = module.attr_key(key);
     matches!(ctx.get_attr(module.op(op).attrs), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == key))
+}
+
+/// Whether the function `op` is given no context by whoever calls it.
+fn is_contextless(module: &Module, ctx: &Context, op: OpId) -> bool {
+    has_attr(module, ctx, op, "contextless")
+        || matches!(attr(module, ctx, op, "cc"), Some(AttrValue::Str(cc, _)) if module.get_string(*cc) != "dark")
+}
+
+/// What is wrong with a use of the context.
+enum Wrong {
+    /// Something that needs the context, where there is none.
+    Needs(String),
+    /// A `@contextless` function taken as a value, which is called with one.
+    Value(String),
+}
+
+/// Whether `op` reads the context: the marker, or the library's function for it, which is what a front end calls.
+fn reads(module: &Module, ctx: &Context, op: OpId) -> bool {
+    calls(module, ctx, op, CURRENT)
+        || (module.get_string(module.op(op).name) == "func.call"
+            && callee_name(module, ctx, op).is_some_and(|c| written(module.get_ident(c)) == CURRENT_FN))
+}
+
+/// A function's name as it was written.
+fn written(name: &str) -> &str {
+    name.split('$').next().unwrap_or(name)
+}
+
+/// The functions that read the context, themselves or through what they call. A call through a value may do either.
+fn needing(module: &Module, ctx: &Context, functions: &[(OpId, Has)], by_name: &ahash::AHashMap<IdentifierId, Has>) -> ahash::AHashSet<IdentifierId> {
+    let mut needs: ahash::AHashSet<IdentifierId> = Default::default();
+    let mut calls_of: Vec<(IdentifierId, Vec<IdentifierId>)> = Vec::new();
+    for &(func, has) in functions {
+        if has != Has::Hidden {
+            continue;
+        }
+        let name = module.op(func).sym_name;
+        let mut callees = Vec::new();
+        for op in ops_under(module, func) {
+            match module.get_string(module.op(op).name) {
+                "func.call" if calls(module, ctx, op, CURRENT) => {
+                    needs.insert(name);
+                }
+                "func.call" => callees.extend(callee_name(module, ctx, op).filter(|c| by_name.get(c) == Some(&Has::Hidden))),
+                "func.call_indirect" | "dyn.call" if !has_attr(module, ctx, op, "cc") => {
+                    needs.insert(name);
+                }
+                _ => {}
+            }
+        }
+        calls_of.push((name, callees));
+    }
+    loop {
+        let before = needs.len();
+        for (name, callees) in &calls_of {
+            if callees.iter().any(|c| needs.contains(c)) {
+                needs.insert(*name);
+            }
+        }
+        if needs.len() == before {
+            return needs;
+        }
+    }
+}
+
+/// Every use of the context that has none to use, in contextless functions, and every contextless function taken as a value.
+fn check(module: &Module, ctx: &Context, functions: &[(OpId, Has)], by_name: &ahash::AHashMap<IdentifierId, Has>) -> Vec<(OpId, Wrong)> {
+    let mut errors = Vec::new();
+    let marked: ahash::AHashSet<IdentifierId> = functions
+        .iter()
+        .filter(|&&(f, _)| has_attr(module, ctx, f, "contextless"))
+        .map(|&(f, _)| module.op(f).sym_name)
+        .collect();
+    let needs = needing(module, ctx, functions, by_name);
+    for &(func, has) in functions {
+        let ops = ops_under(module, func);
+        for &op in &ops {
+            if module.get_string(module.op(op).name) == "func.constant"
+                && let Some(AttrValue::SymbolRef(path, _)) = attr(module, ctx, op, "value")
+                && let Some(name) = path.last()
+                && marked.contains(name)
+            {
+                errors.push((op, Wrong::Value(written(module.get_ident(*name)).to_owned())));
+            }
+        }
+        if has != Has::No || !is_contextless(module, ctx, func) {
+            continue;
+        }
+        let Some(blocks) = module.op(func).regions.first().map(|&r| module.region(r).blocks.clone()) else { continue };
+        // (the blocks' own lists of predecessors are not kept up to date for a module just built)
+        let mut preds: ahash::AHashMap<BlockId, Vec<BlockId>> = Default::default();
+        for &block in &blocks {
+            for op in module.block_ops(block) {
+                for successor in &module.op(op).successors {
+                    preds.entry(successor.block).or_default().push(block);
+                }
+            }
+        }
+        // whether a context is set at the start of each block: on every way there
+        let mut set_at: ahash::AHashMap<BlockId, bool> = blocks.iter().enumerate().map(|(i, &b)| (b, i != 0)).collect();
+        loop {
+            let mut changed = false;
+            let mut out: ahash::AHashMap<BlockId, bool> = Default::default();
+            // what a read saw, which is what a `set` of it puts back
+            let mut read: ahash::AHashMap<ValueId, bool> = Default::default();
+            for &block in &blocks {
+                let mut set = set_at[&block];
+                for op in module.block_ops(block) {
+                    if reads(module, ctx, op) {
+                        read.insert(module.op(op).results[0].0, set);
+                    } else if calls(module, ctx, op, SET) {
+                        set = read.get(&module.op(op).operands[0].value).copied().unwrap_or(true);
+                    }
+                }
+                out.insert(block, set);
+            }
+            for &block in blocks.iter().skip(1) {
+                let now = preds.get(&block).is_none_or(|from| from.iter().all(|p| out.get(p).copied().unwrap_or(true)));
+                if set_at.insert(block, now) != Some(now) {
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // a read that only puts the context back needs none
+        let mut used: ahash::AHashSet<ValueId> = Default::default();
+        for &op in &ops {
+            if !calls(module, ctx, op, SET) {
+                used.extend(module.op(op).operands.iter().map(|u| u.value));
+                used.extend(module.op(op).successors.iter().flat_map(|s| s.args.iter().map(|u| u.value)));
+            }
+        }
+        let mut read: ahash::AHashMap<ValueId, bool> = Default::default();
+        for &block in &blocks {
+            let mut set = set_at[&block];
+            for op in module.block_ops(block) {
+                if calls(module, ctx, op, SET) {
+                    set = read.get(&module.op(op).operands[0].value).copied().unwrap_or(true);
+                    continue;
+                }
+                if reads(module, ctx, op) {
+                    let value = module.op(op).results[0].0;
+                    read.insert(value, set);
+                    if !set && used.contains(&value) {
+                        errors.push((op, Wrong::Needs("reading `context`".to_owned())));
+                    }
+                } else if !set
+                    && module.get_string(module.op(op).name) == "func.call"
+                    && let Some(callee) = callee_name(module, ctx, op)
+                    && needs.contains(&callee)
+                {
+                    errors.push((op, Wrong::Needs(format!("`{}`", written(module.get_ident(callee))))));
+                }
+            }
+        }
+    }
+    errors
 }
 
 /// The value of the attribute `key` of `op`.
@@ -195,12 +358,13 @@ impl Pass for ThreadContextPass {
             }
             let body = module.op(op).regions.first().is_some_and(|&r| !module.region(r).blocks.is_empty());
             let is_default = default.is_some_and(|(d, _)| d == op);
-            let entry = has_attr(module, &ctx, op, "cc") || self.roots.iter().any(|r| module.get_ident(module.op(op).sym_name) == r);
-            let has = if !body || is_default || has_attr(module, &ctx, op, "contextless") {
+            let contextless = is_contextless(module, &ctx, op);
+            let entry = !contextless && self.roots.iter().any(|r| module.get_ident(module.op(op).sym_name) == r);
+            let has = if !body || is_default {
                 Has::No
-            } else if entry && default.is_some() {
+            } else if (entry || has_attr(module, &ctx, op, "context_root")) && default.is_some() {
                 Has::Root
-            } else if has_attr(module, &ctx, op, "cc") {
+            } else if contextless {
                 Has::No
             } else if func_uses_context(module, &ctx, op) {
                 Has::Declared
@@ -210,6 +374,17 @@ impl Pass for ThreadContextPass {
             functions.push((op, has));
         }
         let by_name: ahash::AHashMap<_, _> = functions.iter().map(|&(f, has)| (module.op(f).sym_name, has)).collect();
+        let errors = check(module, &ctx, &functions, &by_name);
+        if !errors.is_empty() {
+            for (op, error) in errors {
+                let diagnostic = match &error {
+                    Wrong::Needs(what) => NoContextYet::diag(what),
+                    Wrong::Value(name) => ContextlessValue::diag(name),
+                };
+                cx.diagnostics().error_at(op, diagnostic);
+            }
+            return Err(PassFailure);
+        }
 
         let ptr = ctx.intern_type(Type::Ptr);
         let default = default.map(|(op, ty)| (module.op(op).sym_name, ty));

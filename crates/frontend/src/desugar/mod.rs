@@ -1055,10 +1055,17 @@ impl<'a> Desugarer<'a> {
                     self.defers.push((depth, Deferred::Stmt(t.child(st, 0)), self.inline_frames.len()));
                     continue;
                 }
+                let mut whole = None;
                 if self.assigns_context(st) && !self.has_own_context(depth) {
-                    self.own_context(st, depth, &mut out)?;
+                    match self.first_context(st) {
+                        Some(value) => whole = Some(self.give_context(st, value, depth, &mut out)?),
+                        None => self.own_context(st, depth, &mut out)?,
+                    }
                 }
-                let c = self.stmt(st)?;
+                let c = match whole {
+                    Some(c) => c,
+                    None => self.stmt(st)?,
+                };
                 let last = i + 1 == stmts.len();
                 if last && is_expression(t.kind(st)) && self.ty(st).is_ok_and(|ty| ty != self.unit()) {
                     value = Some(c);
@@ -1269,6 +1276,40 @@ impl<'a> Desugarer<'a> {
         out.push(self.set_context(address, at)?);
         self.defers.push((depth, Deferred::Context { saved, at }, self.inline_frames.len()));
         Ok(())
+    }
+
+    /// The value of `context = value` where there is no context yet: in a contextless function, outside every block that
+    /// gave it one.
+    fn first_context(&self, st: NodeId) -> Option<NodeId> {
+        let t = self.tree;
+        let contextless = self.closure_state.is_none()
+            && self.inline_frames.is_empty()
+            && (self.h.contextless || self.h.export.as_ref().is_some_and(|e| e.cc != "dark"));
+        if !contextless || self.defers.iter().any(|&(_, d, _)| matches!(d, Deferred::Context { .. })) {
+            return None;
+        }
+        let st = if t.kind(st) == K::Discard { t.child(st, 0) } else { st };
+        self.is_context_name(t.child(st, 0)).then(|| t.child(st, 1))
+    }
+
+    /// The first context of a block that had none: `value`, until the block is left.
+    fn give_context(&mut self, at: NodeId, value: NodeId, depth: usize, out: &mut Vec<CoreId>) -> Result<CoreId, String> {
+        let Some((context, ptr)) = self.s.context_types() else {
+            return Err(self.not_yet(at, "assigning `context` without `std.context`"));
+        };
+        let unit = self.unit();
+        // none: what is there to put back when the block is left
+        let before = self.context_pointer(at)?;
+        let saved = self.hidden(at, ptr, false);
+        out.push(self.node(Kind::Let { local: saved, value: before }, unit, at));
+        let value = self.expr(value)?;
+        let copy = self.hidden(at, context, true);
+        out.push(self.node(Kind::Let { local: copy, value }, unit, at));
+        let place = self.node(Kind::Local(copy), context, at);
+        let address = self.node(Kind::AddrOf(place), ptr, at);
+        let set = self.set_context(address, at)?;
+        self.defers.push((depth, Deferred::Context { saved, at }, self.inline_frames.len()));
+        Ok(set)
     }
 
     fn restore_context(&mut self, saved: LocalId, at: NodeId) -> Result<CoreId, String> {

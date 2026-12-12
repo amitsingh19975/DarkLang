@@ -1219,6 +1219,14 @@ pub mod diganostic_error {
             msg: [code(name) " takes the context, and a C function has none to give it"]
             , class: User
         };
+        NoContextYet("E357", what: &str) {
+            msg: [val(what) " needs the context, and there is none here: assign " code("context") " first"]
+            , class: User
+        };
+        ContextlessValue("E358", name: &str) {
+            msg: [code(name) " is " code("@contextless") ", and can't be used as a function value yet"]
+            , class: User
+        };
         ErrorName("E353", why: &str) {
             msg: [code("$err") " is the error of a " code("Result") " on the right of " code("??") ": " val(why)]
             , class: User

@@ -26,6 +26,7 @@ extend Context {
     ///
     /// `HeapAllocator` is zero-sized, so `h.asDyn(Allocator)` lowers to a constant
     /// non-null dangling data pointer + static vtable (no stack reference).
+    @contextless
     @compiler(Context.default)
     default :: fn() -> Self {
         h := HeapAllocator.{}
