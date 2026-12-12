@@ -718,6 +718,26 @@ impl<'t> Parser<'t> {
         }
     }
 
+    /// The names of `pattern`, declared in the current scope.
+    pub(super) fn declare_pattern(&mut self, pattern: NodeId) {
+        let Some(&scope) = self.open_scopes.last() else { return };
+        let cst = self.b.cst();
+        let mut pending: SmallVec<[NodeId; 8]> = smallvec::smallvec![pattern];
+        let mut bindings: SmallVec<[(NodeId, K); 4]> = SmallVec::new();
+        while let Some(n) = pending.pop() {
+            if let kind @ (K::PatBind | K::PatField) = cst.node(n).kind {
+                bindings.push((n, kind));
+            }
+            pending.extend(cst.children_of(n).iter().filter_map(|c| match c {
+                CstChild::Node(x) => Some(x),
+                CstChild::Token(_) => None,
+            }));
+        }
+        for (binding, kind) in bindings {
+            self.in_scope(binding, kind, scope);
+        }
+    }
+
     /// Registers a [`K::CaptureItem`]'s bound name in `scope` (the closure's scope), after the capture
     /// item's own expression/source name was parsed in the enclosing scope.
     pub(super) fn bind_capture_item(&mut self, id: NodeId, scope: u32) {

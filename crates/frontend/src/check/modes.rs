@@ -1994,6 +1994,12 @@ impl<'a> Checker<'a> {
                 }
                 self.mode_block(n, false, state, closures, linear);
             }
+            K::LetElse => {
+                self.mode_node(t.child(n, 1), state, closures, linear);
+                // the block leaves: what it moves is not moved after the statement
+                let mut leaving = state.clone();
+                self.mode_node(t.child(n, 2), &mut leaving, closures, linear);
+            }
             K::Discard => {
                 let children: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
                 for c in children {
@@ -4959,6 +4965,11 @@ impl<'a> LinearInstChecker<'a> {
                 {
                     scope.push(b);
                 }
+            }
+            K::LetElse => {
+                self.walk(t.child(n, 1), state, linear);
+                let mut leaving = state.clone();
+                self.walk(t.child(n, 2), &mut leaving, linear);
             }
             K::Discard => {
                 let cs: SmallVec<[NodeId; 2]> = t.nodes(n).collect();

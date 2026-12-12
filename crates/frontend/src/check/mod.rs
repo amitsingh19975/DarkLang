@@ -890,6 +890,15 @@ impl Walk {
                     self.subjects.insert(root, (tree.child(n, 0), SubjectKind::Is));
                     skip_descendants(tree, side, root);
                 }
+                // `p := v else { }`: the pattern is checked whole against `v`
+                K::LetElse => {
+                    let root = tree.child(n, 0);
+                    self.subjects_bloom |= node_bloom_bit(root);
+                    self.subjects.insert(root, (tree.child(n, 1), SubjectKind::Is));
+                    skip_descendants(tree, side, root);
+                    // its `else` block is statements, as an `if`'s: a `return` in it is the function's
+                    structural_blocks.insert(tree.child(n, 2));
+                }
                 // a label is no value; its body block is structural
                 K::Labeled => {
                     side.set(tree.child(n, 0), NodeState::Skipped, None);
@@ -1555,6 +1564,7 @@ impl<'a> Checker<'a> {
             K::Defer => Visit::Done(self.unit()),
             K::Unsafe => self.unsafe_(n),
             K::Is | K::NotIs => self.is(n),
+            K::LetElse => self.let_else(n),
             K::Real => Visit::Soft,
             K::Suffixed => self.suffixed(n),
             K::Prefixed => self.prefixed(n),

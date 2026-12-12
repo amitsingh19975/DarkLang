@@ -594,6 +594,38 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `.some(x) := value else { ... }`: once the pattern and the value are checked, the block must leave.
+    pub(super) fn let_else(&mut self, n: NodeId) -> Visit {
+        let (pattern, block) = (self.tree.child(n, 0), self.tree.child(n, 2));
+        for part in [pattern, block] {
+            match self.side.state(part) {
+                NodeState::Deferred | NodeState::Unvisited => return Visit::Blocked,
+                NodeState::Poison => return Visit::Error,
+                _ => {}
+            }
+        }
+        // whether a call leaves (`panic`) is its type's to say
+        let statements: SmallVec<[NodeId; 4]> = self.tree.nodes(block).collect();
+        for s in statements {
+            match self.side.state(s) {
+                NodeState::Deferred | NodeState::Unvisited => return Visit::Blocked,
+                NodeState::Soft => {
+                    if let Ok(v) = self.value(s)
+                        && let Err(visit) = self.settle(s, v)
+                    {
+                        return visit;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.completes(&self.side, block) {
+            let expected = "a block that leaves (`return`, `break`, `continue` or `panic`)".into();
+            return self.report(block, Problem::Mismatch { expected, found: "one that goes on".into() });
+        }
+        Visit::Done(self.unit())
+    }
+
     /// After an `is` test's pattern is checked: where each of its bindings may be read.
     pub(super) fn is_scopes(&mut self, root: NodeId) {
         let Some(test) = self.parent(root) else { return };

@@ -927,8 +927,11 @@ impl Parser<'_> {
         if !items {
             self.open_scope();
         }
+        let depth = self.open_scopes.len();
         self.within(false, |p| p.statements());
         if !items {
+            // a `.some(x) := v else { }` opened a scope for what follows it
+            self.open_scopes.truncate(depth);
             self.close_scope();
         }
         self.items = saved;
@@ -965,8 +968,10 @@ impl Parser<'_> {
                 p.none();
             }
             let bm = p.mark();
+            let depth = p.open_scopes.len();
             p.statements();
             p.finish(bm, K::Block);
+            p.open_scopes.truncate(depth);
             p.close_scope();
         });
         self.items = saved;

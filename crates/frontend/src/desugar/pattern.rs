@@ -306,6 +306,30 @@ impl<'a> Desugarer<'a> {
         Ok(self.node(Kind::Block { stmts, value: Some(test) }, bool_ty, n))
     }
 
+    /// `.some(x) := value else { ... }`: the names are set where the value matches, and the block runs where it does not.
+    pub(super) fn let_else(&mut self, n: NodeId) -> Result<CoreId, String> {
+        let t = self.tree;
+        let unit = self.unit();
+        let mut stmts = Vec::new();
+        let mut tests = Tests::default();
+        let (subject, ty) = self.subject(t.child(n, 1), &mut stmts)?;
+        self.pattern(t.child(n, 0), subject, ty, &mut tests)?;
+        let mut then = SmallVec::<[CoreId; 4]>::new();
+        for &(local, v) in &tests.binds {
+            self.locals[local.0 as usize].assigned = true;
+            let ty = self.locals[local.0 as usize].ty;
+            let place = Place { root: Root::Local(local), fields: CoreRange::EMPTY, ty };
+            then.push(self.node(Kind::Assign { place, value: v }, unit, n));
+        }
+        let then = self.push_items(&then);
+        let then = self.node(Kind::Block { stmts: then, value: None }, unit, n);
+        let otherwise = self.expr(t.child(n, 2))?;
+        let cond = self.all(&tests.conds, n);
+        stmts.push(self.node(Kind::If { cond, then, otherwise: Some(otherwise) }, unit, n));
+        let stmts = self.push_items(&stmts);
+        Ok(self.node(Kind::Block { stmts, value: None }, unit, n))
+    }
+
     /// `a ?? b`: a `match` of two arms, the value's and the rest, which runs `b` (for `{ |err| ... }`, with the error
     /// bound). Payloads move and drop as in a `match`.
     pub(super) fn coalesce(&mut self, n: NodeId, lhs: NodeId, rhs: NodeId) -> Result<CoreId, String> {

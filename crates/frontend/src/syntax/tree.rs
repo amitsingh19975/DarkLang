@@ -177,6 +177,8 @@ node_kinds! {
     Labeled,
     /// A statement ended by `;` (its value is dropped).
     Discard,
+    /// `.some(x) := value else { return }`: (pattern, value, block that leaves). The names are bound after it.
+    LetElse,
 
     // MARK: Patterns
     /// `x`, `inout x`: (`Mode` | None, `Name`).

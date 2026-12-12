@@ -3686,7 +3686,10 @@ match i { 0..=7 as k => table[k], _ => 0 }      // `k: usize within 0..=7`; the 
 - **Rejected:** `@pattern` extractor declarations (a section and `is` do the job, above); `ref`, `ref mut` and `&` patterns; `n @ pat`; an `else`
   arm in place of `_`; multi-clause functions that dispatch by pattern (they collide with the overload rules); modular or SMT reasoning for
   exhaustiveness; postfix `.match { }` (a second way to write one thing).
-- **Proposed:** a refutable declaration with `else` (`.rect(w, h) := shape else { return }`, the block leaving); `??`, which it waited on, is built. Not `??` in its place: that unwraps the value before the pattern sees it. Also deferred: bit patterns for
+- **A declaration with `else`:** `.rect(w, h) := shape else { return }`. The names are bound by the statements after it;
+  the value and the block see what was in scope before (`.some(cfg) := cfg else { return }`). The block must leave. The
+  pattern starts with `.`, as a variant of the value's type; `??` is not used here, as it unwraps the value before a
+  pattern could see it. Also deferred: bit patterns for
   integers (`0b10xx_0001`, `x` is don't-care: it tests `value & mask == bits`, and exhaustiveness splits by mask, for decoders and the VM's
   instruction set); remainder types for enum variants; symbolic boundaries; `@nonexhaustive` on a library enum (no `_` needed inside its package,
   required from another); `@cold` and `@likely` on an arm.

@@ -50,7 +50,7 @@ impl Checker<'_> {
 
     /// Whether control can go on past `n`. What can't be told from here (inline IR, code a macro wrote, a compile-time
     /// choice an instance makes) counts as not going on, so nothing is reported on a guess.
-    fn completes(&self, side: &Side, n: NodeId) -> bool {
+    pub(super) fn completes(&self, side: &Side, n: NodeId) -> bool {
         let t = self.tree;
         if side.ty(n) == Some(self.never()) {
             return false;
@@ -68,6 +68,8 @@ impl Checker<'_> {
             K::Block => t.nodes(n).all(|c| self.completes(side, c)),
             // (`return x;` is its `return`, dropped)
             K::Unsafe | K::Discard => t.nodes(n).all(|c| self.completes(side, c)),
+            // its `else` block leaves; the statement goes on when the value matches
+            K::LetElse => self.completes(side, t.child(n, 1)),
             _ => match t.builtin_form(n) {
                 Some(BuiltinForm::If | BuiltinForm::CtIf) => self.if_completes(side, n),
                 Some(BuiltinForm::Match) => {

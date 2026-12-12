@@ -106,3 +106,58 @@ fn a_variant_made_for_a_call_is_freed_once() {
         assert!(!said.contains("never freed") && !said.contains("bad free:"), "{mode}: {said}");
     }
 }
+
+const LET_ELSE: &str = r#"use std.io.{ println }
+
+Shape :: enum { circle(i64), rect(i64, i64), empty }
+Cfg :: struct { n: i64 }
+
+area :: fn(s: Shape) -> i64 {
+    .rect(w, h) := s else { return -1 }
+    return w * h
+}
+same :: fn(cfg: Option(i64)) -> i64 {
+    .some(cfg) := cfg else { return 0 }
+    return cfg + 1
+}
+loops :: fn() -> i64 {
+    total: i64 = 0
+    for o in [Option(i64).some(1), Option(i64).none, Option(i64).some(5)] {
+        .some(v) := o else { continue }
+        total += v
+    }
+    return total
+}
+named :: fn(move o: Option(String)) -> usize {
+    .some(s) := o else { panic("none") }
+    return s.len()
+}
+unit :: fn(s: Shape) -> i64 {
+    .empty := s else { return 0 }
+    return 1
+}
+main :: fn() {
+    t: String = .new()
+    t.push("abcd")
+    println(f"{area(.rect(3, 4))} {area(.empty)} {same(.some(6))} {same(.none)} {loops()} {named(.some(t))} {unit(.empty)} {unit(.circle(1))}")
+}
+"#;
+
+#[test]
+fn a_declaration_with_an_else_binds_after_it() {
+    for (i, mode) in ["--no-jit", "--jit-eager"].into_iter().enumerate() {
+        let said = run(&format!("let{i}"), LET_ELSE, &["--run", "main", mode, "--fail-on-leaks"]);
+        assert!(said.starts_with("12 -1 7 0 6 4 1 0\n"), "{mode}: {said}");
+        assert!(!said.contains("never freed"), "{mode}: {said}");
+    }
+}
+
+#[test]
+fn a_declarations_else_leaves_and_does_not_see_its_names() {
+    let source = "f :: fn(o: Option(i64)) -> i64 {\n    .some(v) := o else { _ = 1 }\n    return v\n}\nmain :: fn() {}\n";
+    let said = run("goes-on", source, &["--check"]);
+    assert!(said.contains("expected a block that leaves"), "{said}");
+    let source = "f :: fn(o: Option(i64)) -> i64 {\n    .some(v) := o else { return v }\n    return v\n}\nmain :: fn() {}\n";
+    let said = run("unseen", source, &["--check"]);
+    assert!(said.contains("no v here"), "{said}");
+}

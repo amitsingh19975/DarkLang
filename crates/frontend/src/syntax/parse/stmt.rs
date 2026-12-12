@@ -86,7 +86,58 @@ impl Parser<'_> {
             && self.glued(self.pos + 1)
     }
 
+    /// `.name(...) :=` or `.name :=`
+    fn at_let_else(&self) -> bool {
+        if !(self.at(Tok::Dot) && self.glued(self.pos + 1) && matches!(self.kind_at(self.pos + 1), Tok::Identifier | Tok::RawIdentifier)) {
+            return false;
+        }
+        let mut i = self.pos + 2;
+        if self.kind_at(i) == Tok::LParen && self.glued(i) {
+            let mut depth = 0usize;
+            loop {
+                match self.kind_at(i) {
+                    Tok::LParen => depth += 1,
+                    Tok::RParen => depth -= 1,
+                    Tok::LBrace | Tok::RBrace | Tok::Semi => return false,
+                    _ => {}
+                }
+                i += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        self.kind_at(i) == Tok::Colon && self.kind_at(i + 1) == Tok::Eq
+    }
+
+    /// `.some(x) := value else { return }`
+    fn let_else(&mut self) {
+        let m = self.mark();
+        // the names are the statements' after it, so the value and the `else` block do not see them
+        self.open_scope();
+        let pattern = self.pattern();
+        self.close_scope();
+        self.bump(); // `:`
+        self.bump(); // `=`
+        // (`else` is no operator, so the value ends before it)
+        let saved = std::mem::replace(&mut self.no_brace, true);
+        pratt::expr_bp(self, &Expr, NO_ASSIGN);
+        self.no_brace = saved;
+        if self.at_word(self.w.else_) {
+            self.bump();
+            self.block();
+        } else {
+            self.unexpected("`else { ... }`, which leaves when the pattern does not match");
+        }
+        self.finish(m, K::LetElse);
+        self.open_scope();
+        self.declare_pattern(pattern);
+    }
+
     pub(super) fn statement(&mut self) {
+        if !self.open_scopes.is_empty() && self.at_let_else() {
+            return self.let_else();
+        }
         if self.starts_declaration() {
             let m = self.mark();
             self.none();

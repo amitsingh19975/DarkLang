@@ -1505,6 +1505,7 @@ impl<'a> Desugarer<'a> {
                 let local = self.local(n, ty);
                 Ok(self.node(Kind::Let { local, value: v }, unit, n))
             }
+            K::LetElse => self.let_else(n),
             K::Discard => {
                 let v = self.expr(t.child(n, 0))?;
                 Ok(self.bind_discarded_temp(v, n))
