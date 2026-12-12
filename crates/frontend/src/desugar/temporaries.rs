@@ -111,7 +111,11 @@ impl Desugarer<'_> {
             K::Paren => self.is_new_value(t.child(n, 0)),
             K::StructLit | K::ImplicitStruct => true,
             // a function that gives a place (`-> in T`) gives part of what it borrowed
-            K::Call => self.called(n).is_some_and(gives_a_value),
+            K::Call => match self.called(n) {
+                Some(h) => gives_a_value(h),
+                // `.some(x)`: a variant takes what it is given, so it is new when its payload was new or is moved in
+                None => t.kind(t.child(n, 0)) == K::ImplicitMember && t.nodes(n).skip(1).all(|a| self.is_taken(a)),
+            },
             K::Block => t.nodes(n).last().is_some_and(new_or_leaves),
             K::Binary if t.is_coalesce(self.tokens, n) => {
                 self.is_new_value(t.child(n, 0)) && new_or_leaves(t.child(n, 1))
@@ -131,6 +135,21 @@ impl Desugarer<'_> {
                     .is_some_and(|arms| t.nodes(arms).all(|arm| t.nodes(arm).last().is_some_and(new_or_leaves))),
                 _ => false,
             },
+        }
+    }
+
+    /// Whether the value `a` given to a variant is the variant's alone: a new one, a local or a `move` parameter (which
+    /// this moves), or nothing that is ever freed. A field, an element or a borrowed parameter is still its owner's.
+    fn is_taken(&self, a: NodeId) -> bool {
+        if self.ty(a).is_ok_and(|ty| !self.needs_an_owner(ty)) || self.is_new_value(a) {
+            return true;
+        }
+        match self.side.res(a) {
+            Resolution::Local(_) => self.tree.kind(a) == K::Name,
+            Resolution::Param(i) => {
+                self.tree.kind(a) == K::Name && self.h.params.get(i as usize).is_some_and(|p| p.mode == Mode::Move)
+            }
+            _ => false,
         }
     }
 
