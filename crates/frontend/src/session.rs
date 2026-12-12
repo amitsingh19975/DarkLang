@@ -151,6 +151,8 @@ pub struct DiagBindings {
 /// Cached well-known `@compiler(...)` binding entities so hot paths never hash path strings.
 #[derive(Default)]
 pub struct WellKnownBindings {
+    /// `@compiler(Context)`: a parameter written `Ptr(Context)` is the function's context slot.
+    pub context: Option<EntityId>,
     pub default_int: Option<EntityId>,
     pub default_bool: Option<EntityId>,
     pub default_char: Option<EntityId>,
@@ -756,6 +758,18 @@ impl Session {
         (ids.len() == 1).then(|| ids[0])
     }
 
+    /// Whether a parameter written with the type `ty` is the context slot: `Ptr(Context)`, spelled so. A `Context`
+    /// passed as data is passed as a `Context`, and a `Ptr($T)` that happens to be given one is not the slot.
+    pub(crate) fn is_context_slot(&self, ty: crate::ids::TypeId) -> bool {
+        use crate::types::ty::Type;
+        let Type::Nominal { entity, args } = self.types.get(ty) else { return false };
+        if Some(*entity) != self.well_known.ptr {
+            return false;
+        }
+        let Some(crate::comptime::value::CtValue::Type(to)) = args.first() else { return false };
+        matches!(self.types.get(*to), Type::Nominal { entity, .. } if Some(*entity) == self.well_known.context)
+    }
+
     pub(crate) fn register_binding(&mut self, path: String, id: EntityId) {
         if self.bindings.contains_key(&path) {
             return;
@@ -768,6 +782,7 @@ impl Session {
             "Literal.default.float" => self.well_known.default_float = Some(id),
             "Literal.default.interp" => self.well_known.default_interp = Some(id),
             "Char" => self.well_known.char_type = Some(id),
+            "Context" => self.well_known.context = Some(id),
             "Interp.Text" => self.well_known.text = Some(id),
             "Interp.writeTo" => {
                 if self.well_known.text.is_none() {

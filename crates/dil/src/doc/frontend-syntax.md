@@ -534,7 +534,7 @@ h :: fn(a: i32, b: i32) -> i32 {                                // a block body:
     return s * 2
 }
 
-g :: fn.ir(%ctx: !llvm.ptr, %cap: index, %x: $T) -> Array(T) {   // the existing IR text as the body
+g :: fn.ir(%ctx: Ptr(Context), %cap: usize, %x: $T) -> Array(T) {   // language types; the existing IR text as the body
   %bytes = arith.muli %cap, %size : index
   %ptr   = func.call_indirect %alloc(%bytes) : (index) -> !llvm.ptr
   func.return %arr : Array
@@ -553,8 +553,8 @@ step :: fn(n: Code) -> Code                                    // a builtin: no 
   `fn.ir` keep their own bodies. In a type position (`f: fn() -> i32 = g`) the `=` is still the field's default, since a function type has no
   body. The stdlib writes one-line functions this way and keeps `return` in block bodies.
 - `fn.ir` is open to everyone, like `unsafe`: the IR is a user-facing language here and the verifier and ownership
-  passes run on it. In `fn.ir` the context is an explicit parameter (`%ctx`); a plain `fn` passes it implicitly and
-  the lowering adds it (a body that uses it names it `ctx`, section 26). Generic binders (`$T`) are written in the parameter list like any function's (section 19).
+  passes run on it. In `fn.ir` the context is a parameter like any other (`%ctx`); a plain `fn` writes `ctx` last
+  and its callers leave it out (section 26). Generic binders (`$T`) are written in the parameter list like any function's (section 19).
 - **Modes are the IR's ownership.** A mode on an `fn.ir` parameter or result, or on any function's, becomes the attribute
   `verify-ownership` checks: `move` is `{own}`, `in` `{borrow}`, `inout` `{mut}`, `out` `{out}`. On a raw pointer a mode is what makes it
   tracked: `move Ptr(u8)` is an owned block (freed exactly once, never used after), and a bare `Ptr(u8)` stays untracked (section 27). A bodiless
@@ -1541,7 +1541,7 @@ c3 := circle.asDyn(CustomDyn(Shape))                       // explicit container
   - `w.size()`, `w.align()` -> `usize`
 - **Custom storage containers (`FromDyn`, `FromDynOwned`, `DynDispatch`).**
   - `FromDyn($Tr)`: borrowed view constructor `@unsafe fromDyn :: fn(data: Ptr(u8), $w: Witness($T, Tr)) -> Self` (zero allocation; `in D` reads, `inout D` mutates).
-  - `FromDynOwned($Tr)`: owning container constructor `fromDynOwned :: fn(ctx, value: move $T, $w: Witness(T, Tr)) -> Self` (enables C++-style single-pointer `ThinDyn(Tr)` or Swift-style inline-buffer `SmallDyn(Tr, 24)`).
+  - `FromDynOwned($Tr)`: owning container constructor `fromDynOwned :: fn(value: move $T, $w: Witness(T, Tr), ctx) -> Self` (enables C++-style single-pointer `ThinDyn(Tr)` or Swift-style inline-buffer `SmallDyn(Tr, 24)`).
   - `DynDispatch($Tr)`: `@unsafe dynData :: fn(self) -> Ptr(u8)` and `@unsafe dynVTable :: fn(self) -> Ptr(VTable(Tr))`. Any explicit method on the container (`extend FastWriter { write :: ... }`) takes priority over default vtable dispatch, allowing 1-method traits like `Writer` to store an inline function pointer with zero vtable indirection.
 - **Complete trait & object safety.** `Dyn(Tr)` needs the *complete* requirement list of `Tr` (Collect mode), because a vtable is built from it. Included: `r.method` entries (without `$` binders, not returning `Self`, with no `Self` in non-receiver parameters) and `r.field` entries. Static members, generic methods, and `Self`-returning methods are rejected with an error naming the offending member.
 - **`VTable(Tr)` layout.** Constant read-only global per `(concrete type, trait)` deduplicated by that pair: fixed header (`size: usize`, `align: usize`), followed by one `!llvm.ptr` thunk slot per trait method (with `Self` erased to `!llvm.ptr`), followed by one `usize` byte-offset slot per trait field (`r.field`). Lowered to `llvm.mlir.global constant` with `relocs` and `func.call_indirect` (`examples/dil/vtable.dil`), so JIT devirtualization turns calls on known concrete types into direct calls.
@@ -2063,7 +2063,7 @@ A Jai-style record per type, used for introspection at compile time and at run t
   Any :: struct { type: Ptr(TypeInfo), data: Ptr(u8) }                  // `in Any` is a view, `Any` an owner (section 26); stdlib any.dk
   extend Any {
       view :: fn(x: in $T) -> in Any { ... }                     // a view of x, no allocation
-      box  :: fn(ctx, x: move $T) -> Any { ... }                    // an owner, allocated through the context (`from(ctx)`)
+      box  :: fn(x: move $T, ctx) -> Any { ... }                    // an owner, allocated through `ctx.allocator`
       is   :: fn(self, $T: type) -> bool = self.type == Ptr.of(T.Info)
       get  :: fn(self, $T: type) -> Option(in T) { ... }
   }
@@ -2165,7 +2165,7 @@ consume(move a)                        // `a` is dead from here
   types (`&T`) in safe code, no lifetimes in types, no region names in signatures.
 - Results are `move` by default (the caller owns what is returned). `self` is `in` by default.
 - **`self` takes its mode before its name**, since its type is always `Self`: `fn(self)` is `in`, `fn(inout self)`, `fn(move self)`, `fn(out self)`,
-  and `from(...)` follows the name (`fn(inout self from(ctx))`). It is the way a pattern carries a mode (`for inout x in xs`). Only `self` has it:
+  and `from(...)` follows the name (`fn(inout self from(src))`). It is the way a pattern carries a mode (`for inout x in xs`). Only `self` has it:
   another parameter writes the mode in its type (`x: inout T`), the same `inout T` that results and function types use. The long form
   `self: inout T` stays for a receiver whose type is not `Self` (a function type such as `fn(self: in Allocator, ...)`, a trait default written
   for `T`).
@@ -2275,7 +2275,7 @@ consume(move a)                        // `a` is dead from here
 | you write | what it is |
 |---|---|
 | `str` | a view of text, `{bytes: Slice(u8)}`: borrowed like a slice; a string literal is one, over immortal read-only bytes |
-| `String` | owned, growable text, `{ptr, len, cap}` in `Array(T)`'s order: grows and frees through `self.ctx`, moves, `clone()` is explicit |
+| `String` | owned, growable text, `{ptr, len, cap}` in `Array(T)`'s order: grows and frees through the allocator it stores, moves, `clone()` is explicit |
 
 - UTF-8 by convention: not checked when made, so a file's bytes are text with no conversion (section 2, "Strings"). `s.len` is the length in
   bytes; iterating gives `char`s, and a bad byte reads as U+FFFD.
@@ -2283,17 +2283,17 @@ consume(move a)                        // `a` is dead from here
   stores `String`. A `String` converts to a `str` at a call argument, a view `from` it, so it stays borrowed while the view is used.
 - `String` is not made from a literal: that would allocate and copy at run time, which a literal hook can't (it is a pure comptime
   function). `String.from("abc")` says it. There is no `+`: `"{a}{b}"` with a `String` expected is the explicit form.
-- An empty `String.new()` allocates nothing and takes no context: its pointer is dangling but non-null, so its view is valid with no branch.
+- An empty `String.new()` stores `ctx.allocator` and allocates nothing: its pointer is dangling but non-null, so its view is valid with no branch.
 - `str` is core's (`core/str.dk`), `String` std's (`std/string.dk`); small-string storage is a later change of layout, not of the API.
 
 ### Containers written in the language (a sketch)
 
 ```text
-Array :: struct($T: type) { ptr: Ptr(T), len: usize, cap: usize }    // owns its buffer: not @copy
+Array :: struct($T: type) { ptr: Ptr(T), len: usize, cap: usize, alloc: Dyn(Allocator) }    // owns its buffer: not @copy
 
 extend Array($T) {
     push :: fn(inout self, x: move T, at: Loc = #loc) {
-        if self.len == self.cap { self.grow(at = at) }               // through `self.ctx`: the allocator that made the buffer
+        if self.len == self.cap { self.grow(at = at) }               // through `self.alloc`: the allocator that made the buffer
         unsafe { self.ptr.add(self.len).write(move x) }             // x moves into the slot
         self.len += 1
     }
@@ -2307,22 +2307,22 @@ extend Array($T) {
     @drop
     drop :: fn(move self) {
         for i in 0..self.len { _ = unsafe { self.ptr.add(i).read() } }        // moving out then letting go drops the element
-        if self.cap > 0 { self.ctx.allocator.free(self.ptr.cast(u8), self.cap * sizeOf(T), Align.of(T)) }
+        if self.cap > 0 { self.alloc.free(self.ptr.cast(u8), self.cap * sizeOf(T), Align.of(T)) }
     }
 }
 
-Box :: struct($T: type): ~Move { ptr: Ptr(T) }                                       // one owned address-pinned heap value
+Box :: struct($T: type): ~Move { ptr: Ptr(T), alloc: Dyn(Allocator) }              // one owned address-pinned heap value
 extend Box($T) {
-    new :: fn(ctx, x: move T, at: Loc = #loc) -> Self {
+    new :: fn(x: move T, at: Loc = #loc, ctx) -> Self {
         if ctx.allocator.alloc(sizeOf(T), Align.of(T), at = at) is .some(p) {
             unsafe { p.cast(T).write(move x) }
-            return .{ ptr = p.cast(T) }
+            return .{ ptr = p.cast(T), alloc = ctx.allocator }
         }
         panic("out of memory", at = at)
     }
     intoInner :: fn(move self) -> T {
         v := unsafe { self.ptr.read() }
-        self.ctx.allocator.free(self.ptr.cast(u8), sizeOf(T), Align.of(T))
+        self.alloc.free(self.ptr.cast(u8), sizeOf(T), Align.of(T))
         forget(self)
         return v
     }
@@ -2334,7 +2334,7 @@ extend Box($T) {
     @drop
     drop :: fn(move self) {
         _ = unsafe { self.ptr.read() }
-        self.ctx.allocator.free(self.ptr.cast(u8), sizeOf(T), Align.of(T))
+        self.alloc.free(self.ptr.cast(u8), sizeOf(T), Align.of(T))
     }
 }
 
@@ -2350,7 +2350,7 @@ extend Pool($T) {
 - Unsafe is confined to a handful of one-line blocks, each tied to an invariant (`len <= cap`, slots below `len` are
   initialized). `Handle` holds no pointer, so a stored handle can't dangle in memory, only go stale, and the generation
   detects that; trees and graphs are `Handle` links in a `Pool`.
-- Needs from the language: the allocator interface (`allocator.dk`: `alloc`, `resize`, `free` through `ctx.allocator` or `self.ctx.allocator`,
+- Needs from the language: the allocator interface (`allocator.dk`: `alloc`, `resize`, `free` through `ctx.allocator` when a container is made and its stored `alloc` after,
   over the runtime's `sysAlloc`, `sysRealloc`, `sysFree`; the VM tracks every block), raw pointer methods `add`, `read`, `write` (all unsafe), `forget` (consumed without a drop), and the safe `Ptr.dangling()`: non-null
   and aligned to `T`, never read through, for an empty container (`ptr = .dangling()`, the type from the field).
 - **Drop (built)** is a function marked `@drop`, so its name is free (`close`, `release`, `deinit`, `drop`):
@@ -2419,127 +2419,69 @@ extend Pool($T) {
   `needsDrop(T)` (a comptime function, not a trait) holds when dropping a `T` does anything, its own `@drop` or a field's, so a container skips
   the loop over its elements with `#if needsDrop(T)`. A type can't be both `@copy` and `Drop` (or `@drop(.explicit)`).
 
-### Allocators and provenance
+### The context and allocators
 
-No owning value stores its allocator. The compiler knows, statically, which context allocator made each owner (its *provenance*) and drops
-it through that one.
+Design, not built. Today the library passes `ctx: Context` as an ordinary argument defaulting to `Context.default()`, and each
+container stores its allocator.
 
-- **Provenance.** When an owning value (`Any`, `Array(T)`, `Map`, any type that allocates) is created, its provenance is the `ctx` it was made
-  through: the copy of the innermost scope that changed the context at that point (any field), or the function's incoming context when nothing
-  in the function changed it. It is inferred
-  and never written (as in Hylo). The compiler never looks at which field changed: a scope that changes the context gets its own copy in its
-  frame (copy-on-write), and that copy is the provenance. Only library code reads `ctx.allocator`. An allocator is a resource owned by a scope (`a := Arena.new()`); the context holds a borrow of it, and
-  a block that sets it (`{ ctx.allocator = &a; ... }`, in a function that declares `ctx`) borrows `a` for that block. There is no `with` form:
-  changing the context is an assignment to the block's own copy. The global heap is immortal.
-- **Drop.** At the end of an owner's scope the compiler calls its `drop` with the context of its provenance, so a `drop` frees through
-  `self.ctx.allocator` and that is the allocator that made the block, whatever the context is where the owner goes out of scope. The context is a
-  struct in the frame of the scope that set it (the `dark` convention), and that frame is alive, because:
-- **An owner can't outlive its provenance.** Keeping it past the scope that changed the context is an error that names the line and offers the
-  fixes (drop it there, or clone it into an allocator that lives longer). An owner stored inside another owner has the same provenance, since a
-  container frees its elements; mixing is an error that suggests `clone`, which allocates through the current context. A container grows and
-  frees through its provenance allocator, so it needs no stored allocator either.
-- **The contract at a call.** An owner that crosses a call (a result, an argument by `move` or `inout`) has the callee's incoming context as its
-  provenance. It is the same for every function, so it composes through any depth of calls and needs no body: each function is checked once,
-  against its own body and its callees' signatures. A function returns only owners of its incoming context (one made in a block of its own that
-  changed `ctx` can't be returned), and passing an outer owner by `move` or `inout` to a call made inside such a block is an error, unless the parameter
-  says otherwise (`from(p.ctx)`, below). Function pointers, `dyn` calls and trait methods follow the same contract.
-- **The prototype carries it.** The defaults below come from the signature (types and modes), never from the body. After desugaring the
-  prototype is written with them explicitly (`box :: fn(ctx, x: move $T) -> Any from(ctx)`); that is what goes into the module interface, what tools
-  show, and what becomes the IR ownership attribute on the result. The body is checked against it: it can't change it. The one fact taken from
-  the body is whether the function uses the context (the calling convention). Were `from` taken from the body, editing a body would silently
-  change what every caller may do with the result.
-- **`from`.** A result or a parameter may name where it comes from, and a provenance reads like a view's source: it is a binding. `from(x)` is
-  from the parameter `x` (a view of it); `from(ctx)` is made through the context named `ctx` (the incoming one); `from(p.ctx)` on a parameter `p` is
-  made through `p`'s own context, which the caller passes as a hidden argument; `from(.static)` is immortal, the one form that is not a binding.
-  The defaults make it rare: an owning result is `from(ctx)` and a view is from its single source (section 26, returned views).
+The context exists so that the allocator, the logger and the like can be **overridden for a whole call tree**, library code included. It
+is kept deliberately small: no lifetimes or provenance for owners, and no fields added by libraries.
+
+```text
+Context :: struct {
+    allocator:    Dyn(Allocator),
+    temp:         Dyn(Allocator),     // scratch
+    logger:       Logger,
+    panicHandler: PanicFn,
+    user:         UserData,           // user data, below
+}
+```
+
+- **A plain `fn` has the context without writing it** (*not built*). A C function (`cc = "c"`) never does: a callback that needs a
+  context makes one (`Context.default()`).
+- **An `fn.ir` receives it where it asks:** a parameter of type `Ptr(Context)`, named `%ctx` by convention, which must be its **last**
+  (E355; at most one, E354). It travels in the context register (`swiftself`). Without one an `fn.ir` is contextless. A `Ptr(Context)`
+  in a plain `fn` or a C function is ordinary data. A contextless function can't call an `fn.ir` that takes the context (E356),
+  with one it built itself either. *Built:* the parameter; *not built:* leaving the argument out at the call, so
+  that the caller's context is passed. Today it is written.
   ```text
-  box   :: fn(ctx, x: move $T) -> Any                           // from(ctx): not written
-  first :: fn(xs: in Array($T)) -> in T                            // from(xs): a view, not written
-  make  :: fn() -> Config from(.static)                          // immortal: can be stored in a global
-  fill  :: fn(list: inout Array(i32) from(list.ctx)) { ... }        // the caller passes `list`'s context as a hidden argument
-  ```
-  `from(list.ctx)` is what makes `{ ctx.allocator = temp; fill(&list) }` legal: the caller passes a pointer to the context of `list`'s provenance as
-  a hidden extra argument, `list.ctx` names it in the body (as `self.ctx` does, below), and `fill` grows `list` through it. A provenance annotation
-  is only ever one more hidden context pointer. Since every form but `.static` names a binding, a provenance is checked as a view's source is:
-  an owner made through a block's `ctx` copy can't leave that block, as a view of a local can't leave its scope, and an error names the binding
-  (`w` was made through the `ctx` changed on line 12). Only a body that declares `ctx` can make a shorter-lived one, so those are the places to
-  look. `ctx` here is a parameter's name, so `from(ctx)` in a function that does not declare `ctx` means its incoming context; the prototype writes
-  it out.
-- **`inout self` of an owning type is `from(self.ctx)` by default.** A method that grows or frees its owner (`push`, `insert`, `reserve`,
-  `clear`) runs with the context of the owner's provenance, wherever it is called, so a container always grows through the allocator that made it
-  and never mixes two:
-  ```text
-  v := Array(i32).new()                 // provenance: the incoming context (the heap here); `push` is `fn(inout self, x: move T)`
-  {
-      ctx.allocator = arena          // this scope gets its own copy of the context (the function declares `ctx`)
-      v.push(1)                      // grows through the heap, `v`'s provenance; the arena is not involved
-      v.push(makeThing())            // error if what is pushed owns memory from the arena: an element shares its container's provenance
-                                     // (the fix offered is `.clone()`, which allocates through `v`'s context)
-      w := Array(i32).new()             // provenance: this scope (the arena)
-  }                                  // `w` can't be used after here: an owner can't outlive its provenance
-  ```
-  The caller passes the owner's context as the hidden argument (section 26, `from`), so it costs one pointer and nothing is stored in the
-  container. Only `self` gets the default: another `inout` parameter that is an owner keeps the strict rule (an outer owner passed to a call
-  inside a changed context is an error), because a function that receives someone else's owner should say so (`from(p.ctx)` written). A
-  method that wants the current context instead writes `from(ctx)` on `self` (`fn(inout self from(ctx), ...)`).
-- **Allocation always goes through the context.** There is no allocator parameter on library functions (`box`, `push`, `insert`): to use another
-  allocator, set it for a block (`{ ctx.allocator = &arena; ... }`).
-- **Globals and threads** have no scope, so what they hold must be `from(.static)`: made in a scope whose allocator is immortal, such as
-  `{ ctx.allocator = heap; config = load() }`, where a block that sets an immortal allocator gives its values `.static` provenance. Moving an owner to
-  another thread needs the same, until threads are designed.
-- **External functions.** A `dark` function from another unit or a precompiled module was checked against the contract when it was compiled; its
-  interface records its signature and whether it uses the context. The IR may carry the provenance as an ownership attribute, so an imported
-  module is re-verified (`verify-ownership`) and not trusted. A C function (`cc = "c"`) never receives the context, and an owning type in its
-  signature is an error: C returns raw pointers, and taking ownership is explicit and `@unsafe`, inside a block that sets the allocator that made the block
-  (`{ ctx.allocator = libcMalloc; a := unsafe { Any.adopt(p, T) } }`). A hand-written declaration of a `dark` function without a module interface is `@unsafe` (a promise that it obeys the contract)
-  and writes `ctx` in its parameter list when it takes the context; everywhere else that fact is inferred.
-- **`ctx`: the context in a body.** There is no `context` keyword. A function whose body reads the context or changes it for a scope writes
-  `ctx` in its parameter list, first, and uses that name; one that only calls functions that use it writes nothing, and the context is threaded
-  through it (inferred, below):
-  ```text
-  a :: fn()                { b() }                          // passes it along: writes nothing
-  b :: fn(ctx)             { ctx.allocator = arena; c() }    // changes it for this scope (its own copy, copy-on-write)
-  c :: fn()                { d("hi") }
-  d :: fn(ctx, msg: Str)   { ctx.logger.write(msg) }        // reads it
-  ```
-  `ctx` has no type (it is always the library's `Context`) and is never an argument: `d("hi")` passes it as `x.f()` passes the receiver. A body
-  that uses `ctx` without declaring it is an error whose fix adds it, and declaring it without using it is a warning. So `ctx` in a parameter list
-  means "this body touches the context", never only "this function takes it", which inference and the interface record.
-- **`self.ctx`: an owner's own context.** In a method with `inout self` or `move self` of an owning type, `self.ctx` is the context of `self`'s
-  provenance: the hidden argument `inout self` already receives (its default `from(self.ctx)`, above), given a name. It is never stored. Growing
-  and freeing `self` go through it; `ctx` stays the caller's context, for new owners:
-  ```text
-  extend Array($T) {
-      grow :: fn(inout self) {                               // the allocator that made the buffer, not the caller's
-          (p, _) := self.ctx.allocator.resize(self.ptr, self.cap * sizeOf(T), 2 * self.cap * sizeOf(T), Align.of(T))
-          ...
-      }
-      join :: fn(self, ctx, sep: str) -> String { ... }       // the result is made through `ctx`, the caller's context
+  current :: fn.ir(%ctx: Ptr(Context)) -> Ptr(Context) {
+      func.return %ctx : !llvm.ptr
   }
-  v := Array(i32).new()                                        // made by the heap
-  { ctx.allocator = arena; v.grow(); s := v.join(", ") }    // `grow` resizes through the heap; `s` is made in the arena
   ```
-  A drop (`fn(move self)`, no other parameter) frees through `self.ctx.allocator`. Any other parameter declared `from(p.ctx)` has `p.ctx` the
-  same way. Only container code writes them.
-- **Who takes the context.** The context is an implicit first argument (the `dark` convention), passed only to a function that uses it:
-  - **A function with a body:** inferred. It takes the context when its body declares `ctx` or calls a function that takes it. The front end
-    decides it bottom-up over the call graph (a recursive group together) and writes `ctx` into the prototype and the module interface, so
-    callers in other units know the ABI without the body. It is the front end's because the interface depends on it.
-  - **After optimization:** an IR dead-argument pass after `simplify` drops the context from a function that is not exported and whose address is
-    not taken, once inlining and folding have removed its last use (it rewrites every call, all of which are visible). The interface keeps the
-    front end's answer.
-  - **A function type** says it, since there is no body to infer from: `fn(ctx, Event)` takes the context, a plain `fn(Event)` never does. Plain
-    is what C callbacks, signal and interrupt handlers (`onSignal: fn(sig: i32)`) and an allocator's functions (`Allocator.allocFn`: inside one,
-    `ctx.allocator` is usually that allocator itself, so one that took the context would call itself) need. Storing a function that takes the
-    context in a plain type is an error at the assignment that names the call path that makes it take it; a function that doesn't take it
-    goes into `fn(ctx, ...)` through an adapter, made once when its address is taken, that drops it.
-  - **A closure** takes the context the same way: a closure whose body reads it names `ctx` among its parameters (`{ ctx, e in
-    ctx.logger.write("got {e}") }`), which fits only a type that says `ctx`. Its `ctx` is the context of the call, not the one where it was
-    made: that one lives in a frame that may be gone when the closure runs.
-  - **A declaration without a body** (`@compiler`, extern, a `dark` function without an interface) writes `ctx` when it takes the context; a
-    C function (`cc = "c"`) never takes it.
-  - **`fn.ir`:** only as an explicit parameter (`%ctx`, section 7).
-- **What is not tracked:** raw pointers, `@unsafe` code and C, where the discipline is the programmer's.
+- **An override is an assignment**, and lasts to the end of its block: the block works on its own copy (copy-on-write), so a caller's
+  context is never changed by a callee. There is no `with` form.
+- **A container stores its allocator.** It takes `ctx.allocator` when it is made and grows, frees and is dropped through the one it stored,
+  whatever `ctx` says by then:
+  ```text
+  v := Array(i32).new()          // the heap
+  {
+      ctx.allocator = &arena
+      v.push(1)                  // grows in the heap
+      w := Array(i32).new()      // made in the arena
+  }                              // ctx.allocator is the heap again
+  ```
+- **User data is a chain of views**, newest first, each link a local of the frame that added it, so it needs no heap and ends with that
+  block. A library adds a value without hiding the ones below it:
+  ```text
+  UserData :: struct { value: AnyView, next: Option(Ptr(UserData)) }
+  extend UserData {
+      with :: fn(in self, value: in $T) -> UserData from(self, value)    // value in front of self
+      find :: fn(in self, $T: type) -> Option(T)                        // the nearest value of type T, or none
+  }
+
+  info := RequestInfo.{ id = req.id }
+  prev := ctx.user
+  ctx.user = prev.with(info)
+  ...
+  ctx.user.find(RequestInfo)
+  ```
+  Values are found by type, so two libraries use their own struct types, and a later value of one type shadows an earlier. A link borrows
+  `info`: a temporary there (`prev.with(RequestInfo.{ id = 1 })` kept in `ctx`) is an error.
+- **`from(...)` is for views only** (section 26, returned views). An owner carries no provenance.
+- **What is not checked:** that an arena outlives the containers made in it, or a global or another thread's use of them. Using one after
+  its arena is gone is undefined, as with raw pointers. A debug-build check in the allocators can be added later without changing the
+  language.
 
 ## 27. Unsafe and pointers
 
@@ -2653,7 +2595,9 @@ Status: the block and function forms are decided; the rest is *proposed*.
 ## 29. Rejected or removed along the way
 
 Context (section 26): a `with allocator = &a { ... }` form; changing the context is an assignment in a block (`{ ctx.allocator = &a; ... }`),
-which `ctx` already gives, so a second spelling would only duplicate it.
+which `ctx` already gives, so a second spelling would only duplicate it. Static provenance for owners (`from(ctx)`, `from(p.ctx)`, a
+context per owner instead of a stored allocator): sound and free of storage, but too much for a user to read and write. Context fields
+added by libraries (registration, composed structs, typed keys): `ctx.user` does the job with no layout to agree on.
 
 Source locations (section 45): `expr@loc(name)` for a capture (`@` is an attribute and `name@` a label), `expr~name` (`~` is an operator),
 `expr at name` (`at` is a common name), and `#mark(name, expr)` as the only form (it wraps the expression it marks); Rust's
@@ -2686,7 +2630,7 @@ Calls: automatic currying (`f(a)` with arguments missing as a function; a partia
 the full range); a bound method without a call (`a.add`; `a.add(..)`).
 Ownership and pointers: the keywords `inout x` and `out x` as call-site markers (`&x`), and modes in front of the parameter name
 (`inout x: T`; they are in front of the type); first-class references (`&T`, `&inout T`) with lifetimes, elision and `from` clauses (replaced by modes,
-projections and contagious view types; the provenance `from(...)` of section 26 is a different thing and is kept); `own` as the mode word (`move`); `&x` as
+projections and contagious view types; `from(...)` on a returned view (section 26) is a different thing and is kept); `own` as the mode word (`move`); `&x` as
 raw address-of (`Ptr.of`); C's prefix `*p` and Pascal's postfix `^` as the deref (`p.*`, Zig's, chains without parentheses); auto-deref of raw pointers outside `unsafe`; a
 separate mutable slice type; the permission capability named `unsafe` (`native`).
 Traits: nominal-only traits and structural-only traits (the hybrid: structural satisfaction, the optional `extend T: Trait`
@@ -2806,8 +2750,8 @@ Line ends and jumps: a required `;`; semicolon insertion in the lexer (Go's: it 
 31. `match` (section 37): the type pattern is `T as name` (decided); open are `using #match` for declarations, a `#match` with a run-time guard, the deferred items of section 37 (refutable declarations, bit patterns, enum remainder types) and which of its decisions the first build keeps.
 32. Names (sections 2 and 19): whether the camelCase rule for fields, methods, functions, variants and attributes (and PascalCase for types) is a lint or an error
     (raw strings are decided: `#"..."#` and `f#"..."#`, section 2; raw identifiers use Kotlin/Swift backticks `` `name` ``).
-33. Provenance (section 26): the type record's `drop` slot that `Any.drop` needs (and `clone`);
-    re-verifying provenance from the IR of an imported module; threads.
+33. The context (section 26): how a plain `fn` names its context and passes it on; when `temp` is reset; what
+    context a new thread starts with.
 34. Loops (section 38): whether a dependence `for.parallel` can't rule out is an error or a warning; the label as an entry form (a label starts with a name, and an entry form starts with a token).
 35. Compile-time code (section 40): how a function that both replaces and adds returns its two results (a pair or a struct); what a `where`
     rejection looks like at the `#[`; whether a `Code` parameter can say what it accepts (an expression of type `T`, checked at the call, not inside the expansion); whether a call
@@ -4185,7 +4129,7 @@ fact the compiler infers from its body and writes into the IR, where the optimiz
 - **Written only where there is no body to read**: a bodiless `@compiler` declaration, an extern, a bodiless `fn.ir`. They state their facts
   as attributes, as they already state their modes and whether they take `ctx` (section 26).
 - **Written on a function type** where a call is indirect and the body can't be seen: a pointer or an erased closure (`in Dyn(Fn)`) is assumed
-  to do anything, unless its type states the fact, as `fn(ctx, ...)` states the context. A generic `$F` is specialized, so it sees the real closure and needs
+  to do anything, unless its type states the fact, as `fn(..., ctx)` states the context. A generic `$F` is specialized, so it sees the real closure and needs
   nothing.
 - **Stated on a library item** (optional): an attribute that promises a fact. The body is checked against it, and a change that breaks it is an
   error in the library, not in a distant caller.

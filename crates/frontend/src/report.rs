@@ -7,7 +7,7 @@ use dark_lang_diagnostics::basic::{DiagnosticBuilder, Fix};
 use dark_lang_diagnostics::diag_msg;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousName, BadArguments, ComptimeFailed, EnumOpenValue, EnumValueNeeded, EnumValuePayload, EnumValueTwice, EnumValueType, ExportArguments, ExportGeneric, ExportName, ExternArguments, ExternBody, ExternLibrary, InvalidCopyDecl, InvalidDropAttr, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
+    AmbiguousName, BadArguments, ComptimeFailed, EnumOpenValue, EnumValueNeeded, EnumValuePayload, EnumValueTwice, EnumValueType, ExportArguments, ExportGeneric, TwoContexts, ContextNotLast, ExportName, ExternArguments, ExternBody, ExternLibrary, InvalidCopyDecl, InvalidDropAttr, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
     PinnedCopyConflict, SomeNeedsBound, TooDeep, TraitParamNeedsSome, UnexpectedTraitMember, UnknownBuilder, UnknownName,
 };
 use dark_lang_diagnostics::span::Span;
@@ -393,6 +393,20 @@ pub fn fold_report<'e>(
             "export a function with the types written, which calls it: "
             code(format!("@export {name}I32 :: fn(a: i32, b: i32) -> i32 = {name}(a, b)"))
         )),
+        FoldProblem::TwoContexts(name) => with_primary_label(
+            emitter.error(at, TwoContexts::diag(name)),
+            at,
+            len,
+            diag_msg!("two context parameters"),
+        )
+        .help(diag_msg!("pass the other one as data: a " code("Context") ", by value")),
+        FoldProblem::ContextNotLast(name) => with_primary_label(
+            emitter.error(at, ContextNotLast::diag(name)),
+            at,
+            len,
+            diag_msg!("the context parameter comes before another"),
+        )
+        .help(diag_msg!("move it to the end of the parameter list, where every function takes it")),
         FoldProblem::ExternBody(name) => with_primary_label(
             emitter.error(at, ExternBody::diag(name)),
             at,

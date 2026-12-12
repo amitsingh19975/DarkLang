@@ -275,6 +275,8 @@ pub struct FnHeader {
     pub fact_join: Option<String>,
     /// `@drop` (automatic destructor) or `@drop(.explicit, msg?)` (linear explicit consumer).
     pub drop_attr: DropAttr,
+    /// The index of an `fn.ir`'s `Ptr(Context)` parameter, which receives the context.
+    pub context_slot: Option<u16>,
     /// True if any parameter is compile-time, bounded, a binder, dependent, or holds a binder of this function.
     pub has_generic_params: bool,
     /// True if the signature has no generic parameters, no `where` clause, and no open result type (fast path in `call` / `try_candidate`).
@@ -859,6 +861,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             cost: None,
             fact_join: None,
             drop_attr: DropAttr::None,
+            context_slot: None,
             has_generic_params: false,
             is_plain: true,
             has_code_params: false,
@@ -1436,6 +1439,34 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
             matches!(f.s.types.get(r), Type::Param { .. } | Type::Dependent { .. })
                 || crate::types::subst::holds_param_of(f.s, r, e)
         });
+    // An `fn.ir` receives the context only where it asks for it: its one, last `Ptr(Context)` parameter. A plain `fn`
+    // has the context without writing it, so a `Ptr(Context)` there is data, as it is in a C function.
+    let is_c = extern_.is_some() || export.as_ref().is_some_and(|e| e.cc != "dark");
+    let mut context_slot = None;
+    if !is_c && tree.kind(tree.child(func, 4)) == K::IrBody {
+        let slots: SmallVec<[usize; 2]> = params
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.kind == ParamKind::Run && f.s.is_context_slot(p.ty))
+            .map(|(i, _)| i)
+            .collect();
+        if let Some(&first) = slots.first() {
+            let entity = *f.s.entities.get(e);
+            let name = entity.name.map(|n| f.s.stores.identifiers().get(n).to_string()).unwrap_or_default();
+            let problem = if slots.len() > 1 {
+                Some(Problem::TwoContexts(name))
+            } else if first + 1 != params.len() {
+                Some(Problem::ContextNotLast(name))
+            } else {
+                context_slot = Some(first as u16);
+                None
+            };
+            if let Some(problem) = problem {
+                let at = tree.span(entity.node).start_index();
+                f.problems.push(Located { file: env.file, at, node: Some(entity.node), problem });
+            }
+        }
+    }
     Ok(Header::Function(FnHeader {
         params,
         packs,
@@ -1456,6 +1487,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         cold,
         hot,
         cost,
+        context_slot,
         fact_join,
         drop_attr,
         has_generic_params,
@@ -5006,6 +5038,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         cost: g.cost.clone(),
         fact_join: g.fact_join.clone(),
         drop_attr: g.drop_attr.clone(),
+        context_slot: g.context_slot,
         has_generic_params: false,
         is_plain: !g.has_code_params && !g.returns_code && !g.params.iter().any(|p| p.value_match.is_some()),
         has_code_params: g.has_code_params,

@@ -66,8 +66,16 @@ impl<'a> Checker<'a> {
         false
     }
 
-    /// Calling an `@unsafe` function requires an `unsafe { ... }` block or an enclosing `@unsafe` function.
-    pub(super) fn check_unsafe_call(&mut self, call: NodeId, f: crate::ids::EntityId) -> Result<(), Visit> {
+    /// What calling `f` asks of the caller: an `@unsafe` one needs an `unsafe { ... }` block or an enclosing `@unsafe`
+    /// function, and an `fn.ir` that takes the context can't be called where there is none.
+    pub(super) fn check_callee(&mut self, call: NodeId, f: crate::ids::EntityId) -> Result<(), Visit> {
+        // a C function has no context, so it has none to hand over, one it builds itself included
+        if self.header.export.as_ref().is_some_and(|e| e.cc != "dark")
+            && matches!(self.s.entities.header(f), Some(crate::types::header::Header::Function(h)) if h.context_slot.is_some())
+        {
+            let name = self.s.entities.get(f).name.map(|id| self.s.stores.identifiers().get(id).to_string());
+            return self.problem(call, super::Problem::NoContextHere(name.unwrap_or_default()));
+        }
         let is_unsafe = match self.s.entities.header(f) {
             Some(crate::types::header::Header::Function(h)) => h.is_unsafe,
             _ => false,

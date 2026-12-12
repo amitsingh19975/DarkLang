@@ -77,6 +77,8 @@ pub enum Problem {
     NotBuiltYet(&'static str),
     /// `@export` on a generic function (named).
     ExportGeneric(String),
+    TwoContexts(String),
+    ContextNotLast(String),
     /// `@export(x)` where `x` is no string.
     ExportName,
     /// `@export` with bad arguments or a `cc = .naked` function whose body isn't `#ir`: what it takes, and the help.

@@ -264,7 +264,7 @@ impl<'a> Checker<'a> {
         if failed {
             return Visit::Error;
         }
-        if let Err(v) = self.check_unsafe_call(n, f) {
+        if let Err(v) = self.check_callee(n, f) {
             return v;
         }
         Visit::Done(h.result.unwrap_or_else(|| self.unit()))
@@ -671,7 +671,7 @@ impl<'a> Checker<'a> {
                                 return v;
                             }
                         }
-                        if let Err(v) = self.check_unsafe_call(n, f) {
+                        if let Err(v) = self.check_callee(n, f) {
                             return v;
                         }
                         return Visit::Done(h.result.unwrap_or_else(|| self.unit()));
@@ -1646,7 +1646,7 @@ impl<'a> Checker<'a> {
             };
             if int_ok {
                 self.side.resolve(n, Resolution::Entity(hit.f));
-                if let Err(v) = self.check_unsafe_call(n, hit.f) {
+                if let Err(v) = self.check_callee(n, hit.f) {
                     return v;
                 }
                 if !hit.compound {

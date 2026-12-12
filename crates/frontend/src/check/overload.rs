@@ -1753,7 +1753,7 @@ impl<'a> Checker<'a> {
         if let Some(cc) = &fit.caller_call {
             self.side.set_caller_call(call, cc.clone());
         }
-        self.check_unsafe_call(call, f)?;
+        self.check_callee(call, f)?;
         let caller_param_idx = match self.s.entities.header(f) {
             Some(Header::Function(h)) => h.caller_param().map(|(i, _)| i),
             _ => None,

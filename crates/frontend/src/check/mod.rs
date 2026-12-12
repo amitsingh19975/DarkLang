@@ -278,6 +278,8 @@ pub enum Problem {
     IsBindingHere { name: String, where_: &'static str },
     /// `#run f(x)` with `x` a local of the function around it (named).
     RunReadsLocal(String),
+    /// A C function calls an `fn.ir` that takes the context.
+    NoContextHere(String),
     /// A run-time value (named) given to a `$` parameter.
     NotCompileTime(String),
     /// An `#ir`'s `..set` that isn't a set of attributes, and why.

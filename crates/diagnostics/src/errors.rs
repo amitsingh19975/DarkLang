@@ -1207,6 +1207,18 @@ pub mod diganostic_error {
             msg: [code("|...|") " after " code("??") " names the error of a " code("Result") ": " val(why)]
             , class: User
         };
+        TwoContexts("E354", name: &str) {
+            msg: [code(name) " takes two " code("Ptr(Context)") " parameters, and a function has one context"]
+            , class: User
+        };
+        ContextNotLast("E355", name: &str) {
+            msg: ["the " code("Ptr(Context)") " parameter of " code(name) " is not its last"]
+            , class: User
+        };
+        NoContextHere("E356", name: &str) {
+            msg: [code(name) " takes the context, and a C function has none to give it"]
+            , class: User
+        };
         ErrorName("E353", why: &str) {
             msg: [code("$err") " is the error of a " code("Result") " on the right of " code("??") ": " val(why)]
             , class: User

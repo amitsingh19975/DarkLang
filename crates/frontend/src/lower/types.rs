@@ -523,6 +523,10 @@ impl<'a> FnCx<'a> {
                 if hints.noundef {
                     attrs.push(("noundef", Attr::Unit));
                 }
+                // an `fn.ir`'s context parameter travels in its own register
+                if self.h.context_slot == Some(i as u16) {
+                    attrs.push(("swiftself", Attr::Unit));
+                }
                 if !attrs.is_empty() {
                     any = true;
                 }
