@@ -2535,6 +2535,10 @@ extend Context {
   view is made by the caller, and `with` is called on a local holding the chain, since a link points at the value and at the
   link before it: a temporary or `context.user` itself in their place is not reported (a link that points at itself panics
   in `find`). `context.asUserData()` and `Context.fromUserData(data)` carry the context through a C callback.
+- **Logging and panics** are the context's: `context.logger` (a `write` function and a minimum `level`; `debug`, `info`, `warn`,
+  `error`) and `context.panicHandler`, which `panic` runs before its report. The handler is taken out of the context while it
+  runs, so one that panics is not run again; a contextless function's panic runs none, and neither do the checks the compiler
+  inserts (bounds, overflow, `assert`).
 - **`from(...)` is for views only** (section 26, returned views). An owner carries no provenance.
 - **What is not checked:** that an arena outlives the containers made in it, or a global or another thread's use of them. Using one after
   its arena is gone is undefined, as with raw pointers. A debug-build check in the allocators can be added later without changing the

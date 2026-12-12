@@ -531,3 +531,64 @@ fn user_data_rides_along_with_the_context() {
     assert!(said.contains("points at itself"), "{said}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// the logger and the panic handler are the context's: what is set there is used, until the block is left
+const LOGGING: &str = r#"use std.context.{ Context, LogLevel }
+use std.core.fmt.{ Text }
+use std.core.loc.{ Loc }
+use std.io.{ eprintln }
+
+mine :: fn(level: LogLevel, message: Text, at: Loc) {
+    eprintln(f"[{level.label()}]")
+    eprintln(message)
+}
+
+report :: fn(message: str, at: Loc) {
+    eprintln(f"handler saw: {message}")
+    context.logger.error("from the handler")
+}
+
+work :: fn(n: i64) {
+    context.logger.debug(f"debug {n}")
+    context.logger.info(f"info {n}")
+    context.logger.warn("plain warn")
+}
+
+@contextless
+quiet :: fn() {
+    panic("no context here")
+}
+
+main :: fn() -> i64 {
+    work(1)
+    {
+        context.logger.level = .debug
+        work(2)
+        context.logger.write = mine
+        context.logger.error(f"custom {3}")
+    }
+    work(4)
+    context.panicHandler = report
+    panic("boom")
+}
+"#;
+
+#[test]
+fn logging_and_panics_go_where_the_context_says() {
+    let dir = std::env::temp_dir().join(format!("dark-context-log-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let said_first = "info: info 1\nwarning: plain warn\ndebug: debug 2\ninfo: info 2\nwarning: plain warn\n[error]\ncustom 3\ninfo: info 4\nwarning: plain warn\nhandler saw: boom\nerror: from the handler\npanic: boom";
+    for mode in ["--no-jit", "--jit-eager"] {
+        let said = dark(&dir, "log.dk", LOGGING, &["--run", "main", mode]);
+        assert!(said.starts_with(said_first), "{mode}: {said}");
+    }
+    // a handler that panics is not run again, and a contextless function has none to run
+    let body = "again :: fn(message: str, at: Loc) {\n    panic(\"inside the handler\")\n}\n";
+    let head = "use std.context.{ Context }\nuse std.core.loc.{ Loc }\n";
+    let said = dark(&dir, "twice.dk", &format!("{head}{body}main :: fn() -> i64 {{\n    context.panicHandler = again\n    panic(\"first\")\n}}\n"), &["--run", "main", "--no-jit"]);
+    assert!(said.starts_with("panic: inside the handler"), "{said}");
+    let none = "@contextless\nquiet :: fn() -> i64 {\n    panic(\"no context\")\n}\nmain :: fn() -> i64 = quiet()\n";
+    let said = dark(&dir, "none.dk", none, &["--run", "main", "--no-jit"]);
+    assert!(said.starts_with("panic: no context"), "{said}");
+    std::fs::remove_dir_all(&dir).ok();
+}

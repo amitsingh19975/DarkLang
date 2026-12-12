@@ -44,6 +44,8 @@ use super::purity::{callee_name, func_uses_context};
 pub const CURRENT: &str = "dark_context";
 /// The library's function that reads it, which a change of the context calls to keep what was there.
 const CURRENT_FN: &str = "currentContext";
+/// The library's function that runs the context's panic handler.
+const PANIC_HOOK: &str = "runPanicHandler";
 /// The call a front end writes to make another context current.
 pub const SET: &str = "dark_context_set";
 
@@ -112,6 +114,10 @@ fn needing(module: &Module, ctx: &Context, functions: &[(OpId, Has)], by_name: &
             continue;
         }
         let name = module.op(func).sym_name;
+        // run by `panic`, which anything may call: it does nothing where there is no context
+        if written(module.get_ident(name)) == PANIC_HOOK {
+            continue;
+        }
         let mut callees = Vec::new();
         for op in ops_under(module, func) {
             match module.get_string(module.op(op).name) {

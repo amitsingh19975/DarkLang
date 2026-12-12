@@ -1229,7 +1229,8 @@ impl<'a> Desugarer<'a> {
                         Some(&m) => Some(self.expr(m)?),
                         None => None,
                     };
-                    return Ok(self.node(Kind::Panic { msg }, ty, n));
+                    let panics = self.node(Kind::Panic { msg }, ty, n);
+                    return self.after_panic_handler(panics, ty, n);
                 }
             }
         }

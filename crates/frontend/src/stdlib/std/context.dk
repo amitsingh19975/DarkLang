@@ -45,6 +45,10 @@
 use std.core.dyn.{ Dyn }
 use std.core.ptr.{ Ptr }
 use std.core.option.{ Option }
+use std.core.fmt.{ Text }
+use std.core.loc.{ Loc }
+use std.core.mem.{ UninitBuffer }
+use std.io.{ stderrWriter }
 use std.any.{ AnyView }
 use .allocator.{ Allocator }
 use std.allocator.{ heap }
@@ -102,6 +106,98 @@ extend UserData {
     }
 }
 
+/// How much a log message matters.
+LogLevel :: enum {
+    debug,
+    info,
+    warn,
+    error,
+}
+
+extend LogLevel {
+    /// Its place in the order: a [`Logger`] drops what ranks below its own level.
+    rank :: fn(in self) -> u8 = match self {
+        .debug => 0,
+        .info => 1,
+        .warn => 2,
+        .error => 3,
+    }
+
+    /// Its name, as the default logger writes it.
+    label :: fn(in self) -> str = match self {
+        .debug => "debug",
+        .info => "info",
+        .warn => "warning",
+        .error => "error",
+    }
+}
+
+/// Where log messages go (`context.logger`). Replace `write` to send them elsewhere, or `level` to hear more or less.
+///
+/// # Examples
+///
+/// ```dark ignore
+/// context.logger.level = .debug                     // for this block, and what it calls
+/// context.logger.debug(f"read {n} bytes")
+/// context.logger.write = toFile                     // fn(level: LogLevel, message: Text, at: Loc)
+/// ```
+Logger :: struct {
+    /// Writes one message. `message` borrows what it was made of, so write it before returning.
+    write: fn(LogLevel, Text, Loc),
+    /// Messages below this are dropped.
+    level: LogLevel,
+}
+
+extend Logger {
+    log :: fn(in self, level: LogLevel, message: Text, at: Loc = #loc) {
+        if level.rank() >= self.level.rank() {
+            self.write(level, message, at)
+        }
+    }
+    log :: fn(in self, level: LogLevel, message: str, at: Loc = #loc) {
+        self.log(level, f"{message}", at)
+    }
+    debug :: fn(in self, message: Text, at: Loc = #loc) = self.log(.debug, message, at)
+    debug :: fn(in self, message: str, at: Loc = #loc) = self.log(.debug, message, at)
+    info :: fn(in self, message: Text, at: Loc = #loc) = self.log(.info, message, at)
+    info :: fn(in self, message: str, at: Loc = #loc) = self.log(.info, message, at)
+    warn :: fn(in self, message: Text, at: Loc = #loc) = self.log(.warn, message, at)
+    warn :: fn(in self, message: str, at: Loc = #loc) = self.log(.warn, message, at)
+    error :: fn(in self, message: Text, at: Loc = #loc) = self.log(.error, message, at)
+    error :: fn(in self, message: str, at: Loc = #loc) = self.log(.error, message, at)
+}
+
+/// The logger a program starts with: `level: message` on standard error.
+@private
+writeLog :: fn(level: LogLevel, message: Text, at: Loc) {
+    _ = at
+    storage := UninitBuffer(u8, 512).new()
+    w := stderrWriter(storage.asUninit())
+    _ = w.writeText(f"{level.label()}: ")
+    _ = w.writeText(message)
+    _ = w.writeByte(10u8)
+    _ = w.flush()
+}
+
+/// The panic handler a program starts with: it does nothing, and the usual report follows.
+@private
+ignorePanic :: fn(message: str, at: Loc) {
+    _ = (message, at)
+}
+
+/// Run by `panic` before it stops the program. The handler is taken out of the context first, so one that panics is not
+/// run again, and a function with no context has none to run.
+@private
+@compiler(Context.onPanic)
+runPanicHandler :: fn(message: str, at: Loc) {
+    if currentContext().addr() == 0u64 {
+        return
+    }
+    handler := context.panicHandler
+    context.panicHandler = ignorePanic
+    handler(message, at)
+}
+
 /// What a Dark function is given without writing it. A block's own copy of it is shallow: see [`fork`].
 ///
 /// # Examples
@@ -116,6 +212,11 @@ Context :: struct {
     allocator: Dyn(Allocator),
     /// The program's own values: see [`UserData`].
     user: UserData,
+    /// Where log messages go: see [`Logger`].
+    logger: Logger,
+    /// Run when `panic` is called (`unwrap` and `expect` among the callers), before the usual report: it may report the
+    /// failure elsewhere. A check the compiler inserts (a bounds or overflow check, `assert`) does not run it.
+    panicHandler: fn(str, Loc),
 }
 
 extend Context {
@@ -145,7 +246,12 @@ extend Context {
     @contextless
     @compiler(Context.default)
     default :: fn() -> Self {
-        return .{ allocator = heap.asDyn(Allocator), user = .{ value = .none, next = .none } }
+        return .{
+            allocator = heap.asDyn(Allocator),
+            user = .{ value = .none, next = .none },
+            logger = .{ write = writeLog, level = .info },
+            panicHandler = ignorePanic,
+        }
     }
 
 }

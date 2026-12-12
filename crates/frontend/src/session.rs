@@ -159,6 +159,10 @@ pub struct WellKnownBindings {
     pub context_default: Option<EntityId>,
     /// `@compiler(Context.set)`: makes a context the current one, for what `context = …` is made of.
     pub context_set: Option<EntityId>,
+    /// `@compiler(panic)`: the library's `panic`.
+    pub panic: Option<EntityId>,
+    /// `@compiler(Context.onPanic)`: what `panic` runs the context's handler with.
+    pub context_on_panic: Option<EntityId>,
     /// `@compiler(Context.variable)`: the declaration of `context`.
     pub context_variable: Option<EntityId>,
     /// `@compiler(Context.fork)`: makes a block's own copy of the context.
@@ -808,6 +812,8 @@ impl Session {
             "Context.current" => self.well_known.context_current = Some(id),
             "Context.default" => self.well_known.context_default = Some(id),
             "Context.set" => self.well_known.context_set = Some(id),
+            "panic" => self.well_known.panic = Some(id),
+            "Context.onPanic" => self.well_known.context_on_panic = Some(id),
             "Context.variable" => self.well_known.context_variable = Some(id),
             "Context.fork" => self.well_known.context_fork = Some(id),
             "Interp.Text" => self.well_known.text = Some(id),

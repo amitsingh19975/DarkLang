@@ -1329,6 +1329,25 @@ impl<'a> Desugarer<'a> {
         Ok(set)
     }
 
+    /// In the library's `panic`, `panics` after the context's handler has been run with its message and place.
+    pub(super) fn after_panic_handler(&mut self, panics: CoreId, ty: TypeId, at: NodeId) -> Result<CoreId, String> {
+        let (Some(panic), Some(hook)) = (self.s.well_known.panic, self.s.well_known.context_on_panic) else {
+            return Ok(panics);
+        };
+        if self.me != panic || self.h.params.len() < 2 {
+            return Ok(panics);
+        }
+        if self.header(hook).is_none() {
+            return Err(self.not_yet(at, "`panic` before `std.context` is declared"));
+        }
+        let message = self.node(Kind::Param(0), self.h.params[0].ty, at);
+        let location = self.node(Kind::Param(1), self.h.params[1].ty, at);
+        let args = self.push_args(&[Arg::Value(message), Arg::Value(location)]);
+        let run = self.node(Kind::Call { f: hook, args }, self.unit(), at);
+        let stmts = self.push_items(&[run]);
+        Ok(self.node(Kind::Block { stmts, value: Some(panics) }, ty, at))
+    }
+
     fn lone_context_assignment(&mut self, at: NodeId) -> Result<CoreId, String> {
         self.block_depth += 1;
         let depth = self.block_depth;
