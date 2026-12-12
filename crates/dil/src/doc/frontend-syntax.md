@@ -1066,7 +1066,8 @@ dependencies :: [
     A library is fetched when a `use` first reaches it.
 - **Pinning.** The build writes a lock: name, source, exact commit and content hash of each git library. Later builds use
   those until `dark update`; a tag that has moved is reported, not followed. A local path is not pinned and is rebuilt
-  when its files change. The lock's path is configurable (`w.lock(path: ...)`) for people who want to commit it.
+  when its files change. The lock is `dark.lock` at the project root, meant to be committed: pinning and auditing both
+  rest on it.
 - **The setup file, `package.dk`** (the name may still change). When a library's folder has one, the build reads its
   permissions, then runs its `setup` once per target, before any other file of the library is parsed. When it has none,
   the folder's `.dk` files are included, as by a setup of `p.addDir(".")`, and the library asks for no permission.
@@ -1160,6 +1161,31 @@ p.link(.system("z", pkgConfig = "zlib"))
   - **Not imported yet** (each has no binding today): variadic functions and `extern` variables; bit-field structs are
     opaque bytes; function-pointer fields are `Ptr(u8)`; an inline function that fails to compile is left out without
     a reason.
+- **Outputs.** A package is code; an output is what is made from it.
+
+```text
+build :: fn(w: Workspace) {
+    app := w.package("app", path = "src")
+
+    w.executable("server", app, entry = "server.dk")
+    w.executable("migrate", app, entry = "tools/migrate.dk")
+    w.library("core", app, kind = .shared, header = true)     // header: a C header of its `@export` functions
+
+    w.defaultRun("server")
+}
+```
+
+  - With no output declared, a package with a `main` makes one executable named after it, and one without makes a
+    library.
+  - Files go to `build/<target>/<mode>/<name>`, so another mode or target overwrites nothing; `w.outDir()` is that
+    folder.
+- **`dark run` compiles a native executable, then runs it**, in every mode. The JIT is used only when asked for
+  (`dark run --jit`).
+  - `dark run` runs the only executable or the `defaultRun` one; `dark run migrate` runs that one; with several and no
+    default it lists their names.
+  - Everything after `--` is the program's: `dark run server -- --port 80`.
+  - `dark run script.dk` runs a single file with no `build.dk`.
+  - An executable for another machine is built, not run.
 - After configuring, the build program can keep running as the message-loop metaprogram (a coroutine on the VM with a
   message channel) from the earlier front-end design.
 - The result is cached by the build program's source hash, the toolchain version, the command-line flags, and every
