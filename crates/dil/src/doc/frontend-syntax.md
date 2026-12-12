@@ -1186,6 +1186,19 @@ build :: fn(w: Workspace) {
   - Everything after `--` is the program's: `dark run server -- --port 80`.
   - `dark run script.dk` runs a single file with no `build.dk`.
   - An executable for another machine is built, not run.
+- **Caching**, in layers, built in this order:
+  1. **The whole build:** nothing changed, so `dark run` only runs.
+  2. **Per package:** reused while its sources and its dependencies' interfaces (above) are unchanged. A package's
+     result is a `.dilm` unit with its machine code.
+  3. **Per function** (later): code generation is reused while a function's content hash is unchanged. Debug builds
+     then emit many small objects and lose some cross-function optimization; release builds keep it.
+
+  The key covers the sources, the dependencies' interfaces, the compiler version, the target, the settings and the
+  granted permissions. Dependencies are cached in `~/.dark/cache`, shared by projects; a project's own packages in
+  `build/cache`. A `setup` or a generator runs again when its code or a file it read changes; what it got over the
+  network is reused until `dark update`; the result of a process is not cached unless the call names its input files.
+  `dark build --why` says why something was built again. Every cached step has a test that changes each input and
+  checks that it is rebuilt.
 - After configuring, the build program can keep running as the message-loop metaprogram (a coroutine on the VM with a
   message channel) from the earlier front-end design.
 - The result is cached by the build program's source hash, the toolchain version, the command-line flags, and every
