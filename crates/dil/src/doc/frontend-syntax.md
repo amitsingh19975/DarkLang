@@ -1029,30 +1029,53 @@ entries into scratch memory; ids cross as integers.
 - **Cache keys.** A unit is cached by its source hash (exactly the files reached, in order), the interface hashes of
   its dependencies (public names, signatures, types and exported forms) and the compiler version. A change that
   leaves a package's interface hash unchanged does not rebuild its importers.
-- `build.dark` with `build :: fn(w: Workspace)`; without it the toolchain's default build program runs. The default
+- `build.dk` with `build :: fn(w: Workspace)`; without it the toolchain's default build program runs. The default
   is written in the language, ships with the toolchain, and is callable as `std.build.default(w)` for composition.
 - Two phases. Phase 1 compiles and runs the build program with the bundled stdlib. Phase 2 compiles the project with
   the resulting configuration (`w.libs(.std)`, `.core` or `.none` picks the libraries of section 14, `Libs` in
   `core/compiler.dk`; the driver's `--lib std|core|none` does the same without a build program). Settings that change the grammar (the libraries, the edition) must be set before
   the first `addFile`; later they are frozen and setting one is an error.
-- Only the root build program runs; dependencies don't run build code and can export helpers as library functions.
-  There is no manifest: packages and dependencies are declared in the build program, in the language
-  (`geom := w.addPackage("geom", path: "../geom", hash: "...")`, `w.addPackage("app", entry: "main.dark",
-  deps: [geom])`). The first segment of a `use` path is a name bound that way. The resolved table (name, directory,
-  hash, dependencies) is the one data artifact between the build program and the compiler, read through the usual
-  `@compiler` binding. A generated lockfile (`w.lock()`) is possible; whether hashes are inline or locked is open.
-  Generated text can be added without a file: `w.addSource(name, text)`.
-- There is no `package.dark` and no manifest. The build script registers roots (`w.addRoot("deps")`) and the entry
-  of the root package; a dependency's own dependencies are found from the `use` paths in its sources, resolved
-  against the roots as files are reached (a lazy graph). The build script writes a lock into the build directory: name,
-  root and content hash of each resolved package. The next run verifies against it and fails on a mismatch unless an
-  update flag is given; the path is configurable (`w.lock(path: ...)`) for people who want to commit it.
+- Only the root `build.dk` configures the build. A library may also carry a setup file (below), which configures that
+  library and nothing else. There is no manifest: packages and dependencies are declared in the language
+  (`geom := w.dependency("geom", .{ simd = true })`, `w.package("app", entry = "main.dk", deps = [geom])`). The first
+  segment of a `use` path is a name bound that way. The resolved table (name, directory, hash, dependencies) is the one
+  data artifact between the build program and the compiler, read through the usual `@compiler` binding. A generated
+  lockfile is possible; whether hashes are inline or locked is open. Generated text can be added without a file:
+  `w.addSource(name, text)`.
+- **Finding a library.** The build script registers roots (`w.addRoot("deps")`); a dependency's own dependencies are
+  found from the `use` paths in its sources, resolved against the roots as files are reached (a lazy graph). The build
+  script writes a lock into the build directory: name, root and content hash of each resolved package. The next run
+  verifies against it and fails on a mismatch unless an update flag is given; the path is configurable
+  (`w.lock(path: ...)`) for people who want to commit it.
+- **The setup file, `package.dk`** (the name may still change). When a library's folder has one, the build reads its
+  permissions, then runs its `setup` once per target, before any other file of the library is parsed. When it has none,
+  the folder's `.dk` files are included, as by a setup of `p.addDir(".")`, and the library asks for no permission.
+  `package.dk` itself is not one of the library's sources.
+
+```text
+// deps/zlib/package.dk
+permissions :: [.fsRead("include/**"), .native]          // section 23; read without running any of this file
+
+Options :: struct { shared: bool = false }
+
+setup :: fn(p: Package, o: Options) {
+    p.addDir("src")
+    p.link("z")
+    if p.target().os == .windows { p.define("ZLIB_DLL", o.shared) }
+}
+```
+
+- **`Package` is a limited handle**, not the `Workspace`: it adds the library's own files and generated source, links
+  libraries, defines the library's own constants and reads the target and mode. It cannot set build options, attach meta
+  functions to other packages, add dependencies to them or stop the build. Only the root build script chooses a
+  library's `Options`, so two dependents cannot ask for different ones.
 - After configuring, the build program can keep running as the message-loop metaprogram (a coroutine on the VM with a
   message channel) from the earlier front-end design.
 - The result is cached by the build program's source hash, the toolchain version, the command-line flags, and every
   file or environment variable it read. With no `build.dark` and unchanged inputs the VM does not run at all. The
   configuration hash feeds the table and parse cache keys.
-- The trust model is Jai's: a user's `build.dark` has full power. Capability limits (network, filesystem) are later.
+- A user's own `build.dk` has full power, as in Jai. What other packages' code may do at compile and build time is
+  declared by them and granted by it (section 23).
 
 ## 16. Single-pass grammar (no hoisting)
 
@@ -1858,6 +1881,15 @@ neg   := xs.map(-_)                  // fixity by a section, when the arity does
   `own: true`, run with everything allowed and no checks. The class comes from the build script, so a dependency
   can't mark itself own. The stdlib is external but pre-granted what its build helpers need *(placeholder)*. A compiled
   program's runtime is not sandboxed. Form bodies stay pure whatever the grants.
+- **A package declares what it needs**, so it can be audited before any of it runs: `permissions :: [...]` in its
+  `package.dk`, a literal list the toolchain reads without evaluating the file. Its setup, `#run`s, comptime functions and
+  `@paste` producers may use only what is both declared and granted. A use that is not declared is an error whatever is
+  granted; a declared capability that is not granted stops the build before the package's code runs, naming what to add
+  to `build.dk`. A new version that declares more needs a new grant.
+- **The default grants nothing**, in the default build program and in a `build.dk` that says nothing. A project that does
+  not want to choose says so in one visible line, `w.grantDeclared()` (the name is a placeholder): every package then
+  gets what it declares, and still nothing it did not declare. The lock records each package's declared list, so a
+  change shows up in review.
 - Capabilities: `fs.read(globs)`, `fs.write(globs)` (default: the build directory only), `net`, `env`, `process`,
   `clock`, `random`, and `native` (= `asm` | `ffi`, which implies all; not the language's `unsafe`, section 27). Granted per package by the root script:
   `w.grant("codegen", .fsRead("src/**"), .fsWrite(buildDir))`, `w.grant("legacy_native", .all)`. The default is none.
@@ -2672,7 +2704,8 @@ Hoisting (a definition visible above itself) and a pre-pass that collects all sy
 grammar, so it would parse twice); `use` lines first; a recursive-descent parser (cannot pause); stackful coroutines
 (a dependency); the DIL event-log builder for the new tree; a separate AST; self-referencing forms in v1.
 
-Imports: a manifest file and a per-package `package.dark` (folder scan with build-script roots instead); one module
+Imports: a manifest file (folder scan with build-script roots instead; a library's `package.dk` is code, not a
+manifest, section 15); one module
 per directory scanned eagerly (a pasted file would be parsed twice); per-file imports of sibling files; `pub use`,
 `@pub` and any re-export (public aliases for names; forms are never handed on); per-form selection; `use.paste`,
 `use.load` and `include` (replaced by `@paste` with modes); implicit syntax activation for packages other than the
