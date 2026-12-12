@@ -1,0 +1,377 @@
+//! `thread-context`: gives every Dark function the context as a hidden last parameter, and passes it at every call.
+//!
+//! A front end writes `func.call @dark_context() : () -> !llvm.ptr` where a program reads the current context. A module
+//! with no such call is left as it is, so a program that never looks at the context is not changed by having one.
+//! Otherwise every function with a body takes a trailing `!llvm.ptr`, except a contextless one (a `cc` or `contextless`
+//! attribute) and one that already declares its context parameter (`swiftself`); each read becomes that parameter, and
+//! every call passes it on, a call through a function value included, unless that call says it calls a C or contextless
+//! function (a `cc` or `contextless` attribute).
+//!
+//! `func.call @dark_context_set(%p) : (!llvm.ptr) -> ()` makes `%p` the context of what comes after it. A function with one
+//! keeps its context in a local slot; a block that overrides the context stores the one before back when it ends. A
+//! contextless function has no context to read until it has set one, and what it passes on is null.
+//!
+//! Given the name of the function that makes the default context, an entry point (a name the caller of the compiler runs, or a
+//! C function) takes no parameter and makes its own with it.
+
+use dark_lang_common::index::Index as _;
+use smallvec::SmallVec;
+
+use crate::parser::{
+    ir::{
+        attr::AttrValue,
+        context::Context,
+        ids::{OpId, TypeId, ValueId},
+        loc::TokenSpanIndex,
+        module::Module,
+        types::{Type, TypeSig},
+        walk::ops_under,
+    },
+    pass::{Editor, Effect, Pass, PassCx, PassResult},
+};
+
+use dark_lang_common::value_store::IdentifierId;
+
+use super::purity::{callee_name, func_uses_context};
+
+/// The call a front end writes for the current context.
+pub const CURRENT: &str = "dark_context";
+/// The call a front end writes to make another context current.
+pub const SET: &str = "dark_context_set";
+
+#[derive(Default)]
+pub struct ThreadContextPass {
+    /// The entry points, by symbol.
+    pub roots: Vec<String>,
+    /// The symbol of the contextless function that returns a default context.
+    pub default: Option<String>,
+}
+
+/// How a function has its context.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Has {
+    /// Not at all: a `@contextless` function, one with no body, or a C function when there is no default to give it.
+    No,
+    /// An entry point: it makes a default context, and its callers pass nothing.
+    Root,
+    /// It declares the parameter, and its callers write the argument.
+    Declared,
+    /// It is given the parameter here, and its callers pass it.
+    Hidden,
+}
+
+fn has_attr(module: &Module, ctx: &Context, op: OpId, key: &str) -> bool {
+    let key = module.attr_key(key);
+    matches!(ctx.get_attr(module.op(op).attrs), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == key))
+}
+
+/// The value of the attribute `key` of `op`.
+fn attr<'a>(module: &Module, ctx: &'a Context, op: OpId, key: &str) -> Option<&'a AttrValue> {
+    let key = module.attr_key(key);
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else { return None };
+    ctx.get_attr(items.iter().find(|(k, _)| *k == key)?.1)
+}
+
+/// Whether `op` is a direct call of `callee`.
+fn calls(module: &Module, ctx: &Context, op: OpId, callee: &str) -> bool {
+    module.get_string(module.op(op).name) == "func.call" && callee_name(module, ctx, op).is_some_and(|c| module.get_ident(c) == callee)
+}
+
+/// The context of an entry point: a local one, made at the start of its body with the default.
+fn root_context(ed: &mut Editor<'_>, ctx: &Context, first: OpId, default: IdentifierId, ty: TypeId, ptr: TypeId) -> ValueId {
+    let callee = ctx.intern_attr(AttrValue::SymbolRef(smallvec::smallvec![default], TokenSpanIndex::INVALID));
+    let made = ed.create_op_before(ctx, first, "func.call", &[], &[ty], &[("callee", callee)]);
+    let made = ed.module().op(made).results[0].0;
+    let at = context_slot(ed, ctx, first, None, ty, ptr);
+    ed.create_op_before(ctx, first, "llvm.store", &[made, at], &[], &[]);
+    at
+}
+
+/// A local slot of an `elem`, made before `first`, holding `own` if there is one.
+fn context_slot(ed: &mut Editor<'_>, ctx: &Context, first: OpId, own: Option<ValueId>, elem: TypeId, ptr: TypeId) -> ValueId {
+    let int = ctx.intern_type(Type::Integer(64));
+    let id = ed.module().buf.value_store.intern_int(rug::Integer::from(1));
+    let inner = ctx.intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+    let one = ctx.intern_attr(AttrValue::Typed { value: inner, ty: int, span: TokenSpanIndex::INVALID });
+    let count = ed.create_op_before(ctx, first, "arith.constant", &[], &[int], &[("value", one)]);
+    let count = ed.module().op(count).results[0].0;
+    let elem = ctx.intern_attr(AttrValue::Type(elem, TokenSpanIndex::INVALID));
+    let slot = ed.create_op_before(ctx, first, "llvm.alloca", &[count], &[ptr], &[("elem_type", elem)]);
+    let slot = ed.module().op(slot).results[0].0;
+    if let Some(own) = own {
+        ed.create_op_before(ctx, first, "llvm.store", &[own, slot], &[], &[]);
+    }
+    slot
+}
+
+/// `ty`, a function type, with one more input of type `extra`.
+fn with_input(ctx: &Context, ty: TypeId, extra: TypeId) -> Option<TypeId> {
+    let Some(Type::Func(sig)) = ctx.get_type(ty.base()).cloned() else { return None };
+    let mut inputs = sig.inputs.clone();
+    inputs.push(extra);
+    Some(ctx.intern_type(Type::Func(TypeSig { inputs, outputs: sig.outputs })))
+}
+
+impl Pass for ThreadContextPass {
+    fn name(&self) -> &'static str {
+        "thread-context"
+    }
+
+    fn effect(&self) -> Effect {
+        Effect::Mutates
+    }
+
+    fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        let ctx = cx.ctx_shared();
+        let module = cx.module();
+        let all = ops_under(module, target);
+        let named = |module: &Module, op: OpId| module.get_string(module.op(op).name).to_owned();
+        if !all.iter().any(|&op| calls(module, &ctx, op, CURRENT) || calls(module, &ctx, op, SET)) {
+            return Ok(());
+        }
+        // the default's symbol and the type it returns, when the module has it
+        let default = self.default.as_deref().and_then(|name| {
+            all.iter().copied().find(|&op| named(module, op) == "func.func" && module.op(op).sym_name.is_valid() && module.get_ident(module.op(op).sym_name) == name)
+        });
+        let default = default.and_then(|op| match attr(module, &ctx, op, "function_type") {
+            Some(AttrValue::Type(ty, _)) => match ctx.get_type(ty.base()) {
+                Some(Type::Func(sig)) => Some((op, sig.outputs.first().copied()?)),
+                _ => None,
+            },
+            _ => None,
+        });
+        let mut functions: Vec<(OpId, Has)> = Vec::new();
+        for &op in &all {
+            if named(module, op) != "func.func" || !module.op(op).sym_name.is_valid() {
+                continue;
+            }
+            let body = module.op(op).regions.first().is_some_and(|&r| !module.region(r).blocks.is_empty());
+            let is_default = default.is_some_and(|(d, _)| d == op);
+            let entry = has_attr(module, &ctx, op, "cc") || self.roots.iter().any(|r| module.get_ident(module.op(op).sym_name) == r);
+            let has = if !body || is_default || has_attr(module, &ctx, op, "contextless") {
+                Has::No
+            } else if entry && default.is_some() {
+                Has::Root
+            } else if has_attr(module, &ctx, op, "cc") {
+                Has::No
+            } else if func_uses_context(module, &ctx, op) {
+                Has::Declared
+            } else {
+                Has::Hidden
+            };
+            functions.push((op, has));
+        }
+        let by_name: ahash::AHashMap<_, _> = functions.iter().map(|&(f, has)| (module.op(f).sym_name, has)).collect();
+
+        let ptr = ctx.intern_type(Type::Ptr);
+        let default = default.map(|(op, ty)| (module.op(op).sym_name, ty));
+        let mut ed = cx.edit()?;
+        // a function taken as a value has the longer type now
+        let constants: SmallVec<[(ValueId, TypeId); 8]> = {
+            let module = ed.module();
+            ops_under(module, target)
+                .into_iter()
+                .filter(|&op| named(module, op) == "func.constant")
+                .filter_map(|op| {
+                    let AttrValue::SymbolRef(path, _) = attr(module, &ctx, op, "value")? else { return None };
+                    let value = module.op(op).results.first()?.0;
+                    (by_name.get(path.last()?) == Some(&Has::Hidden))
+                        .then(|| with_input(&ctx, module.value(value).ty, ptr))?
+                        .map(|ty| (value, ty))
+                })
+                .collect()
+        };
+        for (value, ty) in constants {
+            ed.parts().0.value_mut(value).ty = ty;
+        }
+        for &(func, has) in &functions {
+            let module = ed.module();
+            let Some(entry) = module.op(func).regions.first().and_then(|&r| module.region(r).blocks.first().copied()) else {
+                continue;
+            };
+            let own: Option<ValueId> = match has {
+                Has::No => None,
+                Has::Root => {
+                    let (name, ty) = default.expect("a root has a default");
+                    let first = module.block(entry).head;
+                    Some(root_context(&mut ed, &ctx, first, name, ty, ptr))
+                }
+                Has::Declared => module.block(entry).args.last().copied(),
+                Has::Hidden => {
+                    let signature = match attr(module, &ctx, func, "function_type") {
+                        Some(AttrValue::Type(ty, _)) => with_input(&ctx, *ty, ptr),
+                        _ => None,
+                    };
+                    let arg_attrs = match attr(module, &ctx, func, "arg_attrs") {
+                        Some(AttrValue::List(items, _)) => Some(items.clone()),
+                        _ => None,
+                    };
+                    let value = ed.add_block_arg(entry, ptr);
+                    if let Some(ty) = signature {
+                        let id = ctx.intern_attr(AttrValue::Type(ty, TokenSpanIndex::INVALID));
+                        ed.set_attr(&ctx, func, "function_type", id);
+                    }
+                    if let Some(mut items) = arg_attrs {
+                        items.push(AttrValue::Dict(Default::default(), TokenSpanIndex::INVALID));
+                        let id = ctx.intern_attr(AttrValue::List(items, TokenSpanIndex::INVALID));
+                        ed.set_attr(&ctx, func, "arg_attrs", id);
+                    }
+                    Some(value)
+                }
+            };
+            let ops = ops_under(ed.module(), func);
+            let slot = ops.iter().any(|&op| calls(ed.module(), &ctx, op, SET)).then(|| {
+                let first = ed.module().block(entry).head;
+                context_slot(&mut ed, &ctx, first, own, ptr, ptr)
+            });
+            let mut none = None;
+            for op in ops {
+                let module = ed.module();
+                if calls(module, &ctx, op, SET) {
+                    let value = module.op(op).operands[0].value;
+                    let slot = slot.expect("a function that sets the context has a slot");
+                    ed.create_op_before(&ctx, op, "llvm.store", &[value, slot], &[], &[]);
+                    ed.erase_op(op);
+                    continue;
+                }
+                let read = calls(module, &ctx, op, CURRENT);
+                let passes = match named(module, op).as_str() {
+                    "func.call" => callee_name(module, &ctx, op).and_then(|c| by_name.get(&c)) == Some(&Has::Hidden),
+                    // what is called through a value is a Dark function, which takes the context
+                    "func.call_indirect" | "dyn.call" => !has_attr(module, &ctx, op, "cc") && !has_attr(module, &ctx, op, "contextless"),
+                    _ => false,
+                };
+                if !read && !passes {
+                    continue;
+                }
+                let value = match slot {
+                    Some(slot) => {
+                        let load = ed.create_op_before(&ctx, op, "llvm.load", &[slot], &[ptr], &[]);
+                        ed.module().op(load).results[0].0
+                    }
+                    None => match own {
+                        Some(own) => own,
+                        // a read where there is no context is left for the front end to have reported
+                        None if read => continue,
+                        None => *none.get_or_insert_with(|| {
+                            let first = ed.module().block(entry).head;
+                            let zero = ed.create_op_before(&ctx, first, "llvm.mlir.zero", &[], &[ptr], &[]);
+                            ed.module().op(zero).results[0].0
+                        }),
+                    },
+                };
+                if read {
+                    let result = ed.module().op(op).results[0].0;
+                    ed.replace_all_uses(result, value);
+                    ed.erase_op(op);
+                } else {
+                    ed.append_operand(op, value);
+                    // a function value called here (a pointer cast to its type) takes one more input now
+                    if named(ed.module(), op) == "func.call_indirect" {
+                        let callee = ed.module().op(op).operands[0].value;
+                        let ty = ed.module().value(callee).ty;
+                        let short = matches!(ctx.get_type(ty.base()), Some(Type::Func(sig)) if sig.inputs.len() + 1 < ed.module().op(op).operands.len());
+                        if short && let Some(longer) = with_input(&ctx, ty, ptr) {
+                            ed.parts().0.value_mut(callee).ty = longer;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+
+    use super::ThreadContextPass;
+    use crate::{
+        parser::{
+            pass::{PassManager, PassRegistry, Pipeline},
+            passes::register_standard,
+        },
+        testing::convert::run,
+    };
+
+    #[test]
+    fn an_entry_point_makes_the_default_and_takes_nothing() {
+        let pass = ThreadContextPass { roots: vec!["main".into()], default: Some("make".into()) };
+        let text = after_with(&format!(
+            "{DECL}func.func private @make() -> i64 {{\n %z = arith.constant 7 : i64\n func.return %z : i64\n}}\nfunc.func private @leaf() -> !llvm.ptr {{\n %c = func.call @dark_context() : () -> !llvm.ptr\n func.return %c : !llvm.ptr\n}}\nfunc.func @main() -> !llvm.ptr {{\n %r = func.call @leaf() : () -> !llvm.ptr\n func.return %r : !llvm.ptr\n}}"
+        ), pass);
+        assert!(text.contains("@main() -> !llvm.ptr") && text.contains("func.call @make()"), "{text}");
+        assert!(text.contains("llvm.alloca") && text.contains("func.call @leaf(%"), "{text}");
+    }
+
+    fn after(src: &str) -> String {
+        after_with(src, ThreadContextPass::default())
+    }
+
+    /// `src` after `pass`, which must leave a module that verifies.
+    fn after_with(src: &str, pass: ThreadContextPass) -> String {
+        let mut c = run(src);
+        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut registry = PassRegistry::new();
+        register_standard(&mut registry);
+        let checks = Pipeline::parse("verify-structure, verify-types", &registry).expect("a known pipeline");
+        let mut manager = PassManager::new();
+        manager.add(pass).nest(crate::parser::pass::PassTarget::Module).append(checks);
+        manager.keep_going(true);
+        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        let mut text = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+        assert!(ok, "{}\n{text}", capture.take());
+        text
+    }
+
+    const DECL: &str = "func.func private @dark_context() -> !llvm.ptr\n";
+
+    #[test]
+    fn a_module_that_never_reads_the_context_is_left_alone() {
+        let text = after("func.func @f(%x: i64) -> i64 {\n func.return %x : i64\n}");
+        assert!(text.contains("@f(%x: i64) -> i64"), "{text}");
+    }
+
+    #[test]
+    fn a_read_is_the_parameter_and_every_call_passes_it_on() {
+        let text = after(&format!(
+            "{DECL}func.func private @leaf() -> !llvm.ptr {{\n %c = func.call @dark_context() : () -> !llvm.ptr\n func.return %c : !llvm.ptr\n}}\nfunc.func @top(%x: i64) -> !llvm.ptr {{\n %r = func.call @leaf() : () -> !llvm.ptr\n func.return %r : !llvm.ptr\n}}"
+        ));
+        assert_eq!(text.matches("func.call @dark_context").count(), 0, "{text}");
+        assert!(text.contains("func.call @leaf(%"), "{text}");
+    }
+
+    #[test]
+    fn a_contextless_function_takes_none() {
+        let text = after(&format!(
+            "{DECL}func.func @c() -> i64 attributes {{cc = \"c\"}} {{\n %z = arith.constant 0 : i64\n func.return %z : i64\n}}\nfunc.func @f() -> !llvm.ptr {{\n %n = func.call @c() : () -> i64\n %c = func.call @dark_context() : () -> !llvm.ptr\n func.return %c : !llvm.ptr\n}}"
+        ));
+        assert!(text.contains("@c() -> i64"), "{text}");
+        assert!(text.contains("func.call @c() : () -> (i64)"), "{text}");
+    }
+
+    #[test]
+    fn what_is_set_is_passed_on_until_it_is_set_back() {
+        let text = after(&format!(
+            "{DECL}func.func private @dark_context_set(!llvm.ptr) -> ()\nfunc.func private @leaf() {{\n func.return\n}}\nfunc.func @c(%p: !llvm.ptr) attributes {{cc = \"c\"}} {{\n func.call @dark_context_set(%p) : (!llvm.ptr) -> ()\n func.call @leaf() : () -> ()\n func.return\n}}"
+        ));
+        assert!(text.contains("llvm.store %p") && text.contains("llvm.load"), "{text}");
+        assert!(text.contains("func.call @leaf(%"), "{text}");
+        assert!(!text.contains("func.call @dark_context"), "{text}");
+    }
+
+    #[test]
+    fn a_function_taken_as_a_value_is_called_with_it() {
+        let text = after(&format!(
+            "{DECL}func.func private @leaf() -> !llvm.ptr {{\n %c = func.call @dark_context() : () -> !llvm.ptr\n func.return %c : !llvm.ptr\n}}\nfunc.func @top() -> !llvm.ptr {{\n %f = func.constant @leaf : () -> !llvm.ptr\n %r = func.call_indirect %f() : () -> !llvm.ptr\n func.return %r : !llvm.ptr\n}}"
+        ));
+        assert!(text.contains("func.call_indirect") && text.contains("@leaf : (!llvm.ptr) -> (!llvm.ptr)") && text.contains(") : (!llvm.ptr) -> (!llvm.ptr)"), "{text}");
+    }
+}

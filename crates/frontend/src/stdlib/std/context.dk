@@ -4,6 +4,7 @@
 //! accept `ctx` in their parameter list; owning types record their provenance from `ctx`.
 
 use std.core.dyn.{ Dyn }
+use std.core.ptr.{ Ptr }
 use .allocator.{ Allocator, HeapAllocator }
 
 /// Ambient execution context passed under the `dark` calling convention.
@@ -27,9 +28,23 @@ extend Context {
     ///
     /// `HeapAllocator` is zero-sized, so `h.asDyn(Allocator)` lowers to a constant
     /// non-null dangling data pointer + static vtable (no stack reference).
-    @inline
+    @compiler(Context.default)
     default :: fn() -> Self {
         h := HeapAllocator.{}
         return .{ allocator = h.asDyn(Allocator) }
     }
+
+}
+
+/// The context the calling function was given: what every Dark function is passed without writing it.
+///
+/// # Examples
+///
+/// ```dark ignore
+/// allocator := currentContext().*.allocator
+/// ```
+@compiler(Context.current)
+currentContext :: fn.ir() -> Ptr(Context) {
+    %p = func.call @dark_context() : () -> !llvm.ptr
+    func.return %p : !llvm.ptr
 }

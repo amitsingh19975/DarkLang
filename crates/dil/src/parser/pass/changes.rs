@@ -896,6 +896,29 @@ impl<'m> Editor<'m> {
         moved.first().copied()
     }
 
+    /// Makes `op` read `value` as one more ordinary operand, after the ones it has. The op must take it: a call whose
+    /// callee has gained a parameter. Logs `SSA`.
+    pub fn append_operand(&mut self, op: OpId, value: ValueId) {
+        use crate::parser::ir::op::Use;
+        let index = self.module.op(op).operands.len();
+        self.module.op_mut(op).operands.push(Use {
+            value,
+            span: TokenSpanIndex::INVALID,
+        });
+        self.uses.extend(
+            value,
+            &[UseSite {
+                op,
+                slot: UseSlot::Operand(index as u32),
+            }],
+        );
+        let scope = self.enclosing_op(op);
+        self.log.push(MutationEvent {
+            changes: ChangeSet::SSA,
+            op: scope,
+        });
+    }
+
     /// Passes `value` to successor `succ` of the branch `op`, as one more argument: the block must
     /// have taken one more argument (`add_block_arg`) for the branch to stay valid. Logs
     /// `SSA | CFG`.

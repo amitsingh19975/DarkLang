@@ -26,6 +26,8 @@ use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_dil::builder::prelude::*;
 use dark_lang_dil::builder::Built;
 use dark_lang_dil::parser::ir::source::SourceRegistry;
+use dark_lang_dil::parser::pass::PassManager;
+use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
 
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
@@ -339,7 +341,7 @@ impl LowerSession {
                 return Err(LowerStop::Need(missing));
             }
             // Demand-lower RHS target callees (e.g. `binarySearch`, `mapInPlace`, `sincos`) for active `rewrite` rules.
-            if !rewrite::demand_rhs_callees(s, lw)? {
+            if !rewrite::demand_rhs_callees(s, lw)? && !lw.demand_default_context(s)? {
                 break;
             }
         }
@@ -394,6 +396,8 @@ impl LowerSession {
         rewrite::emit_rewrites(s, &lw, &mut b);
         // the places `Loc`s name, for what the program reads of them (their file names are strings, added next)
         loc::emit(s, &mut lw).map_err(LowerStop::Fail)?;
+        // what the context needs, read before the lowerer's tables are taken apart
+        let context = lw.current_context_is_read(s).then(|| lw.default_context_name(s));
         // the string literals' bytes: read-only globals at the module's level
         let mut strings: Vec<(Vec<u8>, String)> = lw.strings.into_iter().collect();
         strings.sort_by(|a, b| a.1.cmp(&b.1));
@@ -463,7 +467,18 @@ impl LowerSession {
             }
             op.build();
         }
-        let built = b.finish().map_err(|e| LowerStop::Fail(format!("the lowered IR is wrong (a lowering bug):\n{e}")))?;
+        // a program that reads the context has it passed along; the entry points start with the default one
+        if context.is_some() {
+            let ptr = b.ptr();
+            let mut f = b.func(dil_context::CURRENT);
+            f.private().returns(&[ptr]);
+            f.declare();
+        }
+        let mut built = b.finish().map_err(|e| LowerStop::Fail(format!("the lowered IR is wrong (a lowering bug):\n{e}")))?;
+        if let Some(default) = context {
+            let roots = named_roots.iter().map(|(_, name)| name.clone()).collect();
+            thread_context(&mut built, dil_context::ThreadContextPass { roots, default }).map_err(LowerStop::Fail)?;
+        }
         Ok(Program { built, roots: named_roots })
     }
 }
@@ -481,7 +496,51 @@ enum FnFail {
     Fail(String),
 }
 
+/// The pass that hands the context along, and what it names.
+mod dil_context {
+    pub(super) use dark_lang_dil::parser::passes::ThreadContextPass;
+
+    /// The call that reads the context (see the pass).
+    pub(super) const CURRENT: &str = "dark_context";
+}
+
+fn thread_context(built: &mut Built, pass: dil_context::ThreadContextPass) -> Result<(), String> {
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut manager = PassManager::new();
+    manager.add(pass);
+    manager
+        .run(&built.ctx, &mut built.module, &consumer, &codes)
+        .map(|_| ())
+        .map_err(|_| format!("the context couldn't be passed along (a lowering bug):\n{}", capture.take()))
+}
+
 impl Lowerer {
+    fn current_context_is_read(&self, s: &Session) -> bool {
+        s.well_known.context_current.is_some_and(|f| self.names.keys().any(|i| i.f == f))
+    }
+
+    fn default_context_instance(s: &Session) -> Option<Instance> {
+        let f = s.well_known.context_default?;
+        Some(Instance { f, binders: Box::new([]), const_binders: Box::new([]), ext: Box::new([]) })
+    }
+
+    /// Has `Context.default` lowered too, once something reads the context. Whether it was queued now.
+    fn demand_default_context(&mut self, s: &Session) -> Result<bool, String> {
+        match Self::default_context_instance(s) {
+            Some(inst) if self.current_context_is_read(s) && !self.names.contains_key(&inst) => {
+                self.name(s, inst)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn default_context_name(&self, s: &Session) -> Option<String> {
+        Self::default_context_instance(s).and_then(|i| self.names.get(&i).cloned())
+    }
+
     /// The `@extern` declaration `e` (its library known) says the same of its symbol as the session's first declaration of it.
     fn agrees(&self, s: &Session, e: EntityId) -> Result<(), String> {
         let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(e) else { return Ok(()) };
@@ -1109,6 +1168,8 @@ impl Lowerer {
             // what isn't desugared yet, unless it needs no body (a declaration from a library, the VM's, or a VM host compiler binding)
             Some(Err(e))
                 if h.extern_.is_none()
+                    // an `fn.ir` has no body to check, so nothing may have made its file's side
+                    && tree.kind(tree.child(tree.child(entity.node, 3), 4)) != K::IrBody
                     && !(self.reuse && crate::comptime::host::is_vm_compiler_binding(s, inst.f))
                     && !(self.reuse && s.vm.made().is_some_and(|vm| vm.has_function(name))) =>
             {

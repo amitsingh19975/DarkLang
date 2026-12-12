@@ -306,7 +306,7 @@ fn mem_origin(
     MemOrigin::Other
 }
 
-fn func_uses_context(module: &Module, ctx: &Context, func: OpId) -> bool {
+pub(super) fn func_uses_context(module: &Module, ctx: &Context, func: OpId) -> bool {
     let arg_attrs_key = module.attr_key("arg_attrs");
     let swiftself_key = module.attr_key("swiftself");
     let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(func).attrs) else {

@@ -1067,6 +1067,8 @@ impl<'a> FnCx<'a> {
             self.locate(b, source, at);
             let out = b
                 .op("func.call_indirect")
+                // a C function: it takes no context
+                .attr("cc", Attr::str("c"))
                 .operand(fn_val)
                 .operands(&call_vals)
                 .results(&ret_tys)

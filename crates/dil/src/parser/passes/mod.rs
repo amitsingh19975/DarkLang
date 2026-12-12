@@ -82,6 +82,8 @@ pub(crate) mod target_eval;
 pub mod to_mlir;
 pub mod trace;
 mod tco;
+mod thread_context;
+pub use thread_context::ThreadContextPass;
 mod vrp;
 
 pub use affine_opt::{
@@ -319,6 +321,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("purity", PurityPass::default)
         .register("vrp", VrpPass::default)
         .register("tco", TcoPass::default)
+        .register("thread-context", ThreadContextPass::default)
         .register("loop-raise", LoopRaisePass::default)
         .register("ipa", IpaPass::default)
         .register("cold-outline", ColdOutlinePass::default)

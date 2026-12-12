@@ -153,6 +153,10 @@ pub struct DiagBindings {
 pub struct WellKnownBindings {
     /// `@compiler(Context)`: a parameter written `Ptr(Context)` is the function's context slot.
     pub context: Option<EntityId>,
+    /// `@compiler(Context.current)`: reads the current context, so a program that lowers it has its context passed along.
+    pub context_current: Option<EntityId>,
+    /// `@compiler(Context.default)`: makes the context an entry point starts with.
+    pub context_default: Option<EntityId>,
     pub default_int: Option<EntityId>,
     pub default_bool: Option<EntityId>,
     pub default_char: Option<EntityId>,
@@ -783,6 +787,8 @@ impl Session {
             "Literal.default.interp" => self.well_known.default_interp = Some(id),
             "Char" => self.well_known.char_type = Some(id),
             "Context" => self.well_known.context = Some(id),
+            "Context.current" => self.well_known.context_current = Some(id),
+            "Context.default" => self.well_known.context_default = Some(id),
             "Interp.Text" => self.well_known.text = Some(id),
             "Interp.writeTo" => {
                 if self.well_known.text.is_none() {

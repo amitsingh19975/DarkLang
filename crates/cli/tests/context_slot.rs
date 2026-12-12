@@ -73,3 +73,44 @@ fn the_context_reaches_an_fn_ir_and_is_checked_where_it_is_declared() {
     assert!(said.contains("E356"), "{said}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// calls of every kind between the two reads: direct, through a function value, and through a `dyn`
+const CURRENT: &str = r#"use std.context.{ currentContext }
+use std.core.ptr.{ Ptr }
+use std.core.dyn.{ Dyn }
+
+Reads :: trait { at :: fn(in self) -> u64 }
+S :: struct { n: i32 }
+extend S: Reads { at :: fn(in self) -> u64 = currentContext().addr() }
+
+@inline(.never)
+direct :: fn() -> u64 = currentContext().addr()
+@inline(.never)
+through :: fn(f: fn() -> u64) -> u64 = f()
+
+main :: fn() -> i64 {
+    here := currentContext().addr()
+    s := S.{ n = 1 }
+    d := s.asDyn(Reads)
+    n: i64 = 0
+    for i in 0..3000 {
+        if here != 0u64 && direct() == here && through(direct) == here && d.at() == here { n += 1 }
+    }
+    return n
+}
+"#;
+
+#[test]
+fn the_context_a_program_starts_with_reaches_every_call() {
+    let dir = std::env::temp_dir().join(format!("dark-context-current-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for mode in ["--no-jit", "--jit-eager"] {
+        let said = dark(&dir, "current.dk", CURRENT, &["--run", "main", mode]);
+        assert!(said.trim() == "3000" || said.contains("Int(3000)"), "{mode}: {said}");
+    }
+    let binary = dir.join("current.bin");
+    let said = dark(&dir, "current.dk", CURRENT, &["--release", "-o", binary.to_str().unwrap()]);
+    let status = Command::new(&binary).status().unwrap_or_else(|e| panic!("{e}: {said}"));
+    assert_eq!(status.code(), Some(3000 % 256));
+    std::fs::remove_dir_all(&dir).ok();
+}

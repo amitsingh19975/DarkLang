@@ -2421,7 +2421,8 @@ extend Pool($T) {
 
 ### The context and allocators
 
-Design. Built so far: an `fn.ir`'s context parameter (below). Today the library passes `ctx: Context` as an ordinary argument
+Design. Built so far: an `fn.ir`'s context parameter (below), and the hidden argument, read with `currentContext()`; `context`
+and assigning it are not. Until `@contextless` exists, a C function is given a default context of its own. Today the library passes `ctx: Context` as an ordinary argument
 defaulting to `Context.default()`, and each container stores its allocator.
 
 The context exists so that the allocator, the logger and the like can be **overridden for a whole call tree**, library code included,
