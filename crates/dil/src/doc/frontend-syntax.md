@@ -45,6 +45,8 @@ expr#name            a capture: `name` is the place of `expr` as a `Loc` (glued 
 `.x` is an implicit member expression, as in Swift. Given an expected type it resolves to a variant or static function
 of that type. When the expected type is an enum with no variant or static function of that name, it looks through the variants that hold
 one payload, at any depth, and requires exactly one match: where a `Kind` is expected, `.expr` is `.atom(.leaf(.expr))`.
+Built so far: a variant, and a static function when called (`a: String = .new()`, `take(.at(4))`); a variant of the name wins.
+A static function named without a call (`.origin`) and the look through payloads are not.
 
 `.{ ... }` is the same for a struct literal: `.{ at = p, text = "the price" }` is a `Label` where a `Label` is expected, as `Label.{ ... }` is.
 - Named fields only, with `=` (or field shorthand `.{ bytes }` for `.{ bytes = bytes }`, as in `T.{ }` and struct patterns, section 37); a field left out takes its default, so `.{}` is every default.
@@ -141,7 +143,7 @@ name := expr                   variable
 name: Type = expr              typed variable
 _ = expr                       discard a value or return value (evaluates `expr` for side effects)
 _ := expr                      discard declaration (`_: Type = expr`, `_ :: value`, `fn(_: Type)` never bind `_` in scope)
-T :: A | B                     union type (`|` on type values, section 19)
+T :: A | B                     union type (`|` on type values, section 19; not built: choices, section 35)
 
 @private @inline
 f :: fn(x: i32) -> i32 { ... }
@@ -1293,6 +1295,8 @@ zip   :: fn(a: Array($T, $N), b: Array($U, N)) -> Array(Pair(T, U), N) { ... }
   `a: some Numeric` desugars to an anonymous binder `a: $T0 where Numeric(T0)` monomorphized per caller type.
   On compile-time `$` parameters, `$T: Integer` / `$T: Trait` declares a bounded `type` parameter (caller passes a type,
   e.g. `NonZero(u32)`), while `$x: some Integer` declares a bounded compile-time value parameter (caller passes a value).
+- **Bounds on values, and choices.** A `where` may read a `$` value (`fn($n: i64) where n > 0`); it is judged at each call, with
+  the value given. `x == a | b` in a `where`, and a parameter `v: str | char`, offer a choice of values or types (section 35).
 - **Combining traits.** `&` (both) and `|` (either) are ordinary overloaded operators on trait values, resolved by
   operand kinds after the parse: trait with trait gives a trait, type with type gives a union type, a mix is an error.
   `Key :: Numeric & Hashable` is a plain constant.
@@ -3135,12 +3139,16 @@ Tensor :: struct($T: type, $Dims: Slice(isize)) where { ... } { ... }           
 - **A parameter of several types.** `v: str | char` is `v: $T where T == str | char`: the function is made once for each type the
   calls give, and `#if v.Type == str` tells them apart. A literal takes the first named type it fits (`5` is `i64` for `i64 | bool`).
   It is not a union type: `str | char` cannot be written anywhere else, and the body knows of `v` only what it knows of a `$T`:
-  what a type has is used inside an `#if v.Type == ...` branch.
+  what a type has is used inside an `#if v.Type == ...` branch. A body is not a `where`, so a test there names one type
+  (`v.Type == str`), not a choice.
 - A `where` block runs at compile time with the binders and comptime values only. It succeeds if it reaches the end (or its last expression is
   `true`). A list is a block of conditions that names the one that failed. In `where S.len() == 2 { body }` the `{` after the clause is the
   body: as for an `if` condition, a clause does not take a trailing closure (while `T.{ ... }` struct literals are unambiguous).
 - Specialization is an overload set whose candidates differ in `where`: filter by the signature, then by `where`, and take the one left.
-  If none is left the error lists every candidate with the condition that failed and its value ("needs `S.len() == 2`, it is 3").
+  If none is left the error lists every candidate with the condition that failed and its value:
+  ``rejected: `sizeOf(T) == 4` is false: `sizeOf(T)` is 8``. Of `A && B` it names the first part that failed, of `A || B` both.
+  A method that an extension's `where` withholds is reported with that clause, and a generic argument a type's `where` refuses
+  is `E360`. An argument that may be only a few types is told which (``takes `str` or `char`: write `"3"` or `'3'` ``).
 - **Which of two that fit is called** follows C++'s ordering. *Patterns first:* a candidate whose parameter types cover another's loses
   (`$T` covers `Wrap($U)`, which covers `Wrap(i64)`; `($A, $B)` covers `($T, T)`). *Then conditions:* with equal patterns, one whose
   `where` and bounds are all of the other's and more wins; a named predicate is opened to its body, so `Unsigned(T)` includes
