@@ -440,6 +440,8 @@ pub struct Session {
     pub rules: Rules,
     /// Target and build metadata exposed through `core.build` (`@compiler(Target.*)`).
     pub build: BuildConfig,
+    /// Imports may run `cargo`, `rustc` and `swiftc` ([`Frontend::allow_foreign_builds`]).
+    build_foreign: bool,
     /// Lazy side cache of extracted documentation (empty on normal builds).
     pub docs: crate::doc::DocCache,
     /// Single Jai-style generated code-expansion file collecting all compile-time `Code` expansions.
@@ -498,6 +500,7 @@ impl Session {
             comptime_cache: FastMap::default(),
             comptime_runs: 0,
             context_read_at_compile_time: Default::default(),
+            build_foreign: false,
             c_imports: std::sync::Mutex::new(FastMap::default()),
             vm_epoch: 0,
             docs: crate::doc::DocCache::default(),
@@ -516,6 +519,7 @@ impl Session {
         package: PackageId,
         mut spec: dark_lang_clang_import::CImportSpec,
     ) -> Result<FileId, String> {
+        spec.build_foreign = self.build_foreign;
         let target = self.build.target.triple.llvm_string();
         if target != self.build.host.triple.llvm_string() {
             spec.target = Some(target);
@@ -1348,6 +1352,14 @@ impl Frontend {
         self.session.build.link_libc = BuildConfig::default_link_libc(&target);
         self.session.rules = Rules::of(&target);
         self.session.build.target = target;
+    }
+
+    /// Lets the program's own code run while it compiles: `use @rust` and `use @swift` build what they import, and
+    /// compile-time code may call into C. Only for a program that is being built to run, as it all runs as you; a
+    /// program that is only checked runs none of it. Call before adding files.
+    pub fn allow_project_code(&mut self) {
+        self.session.build_foreign = true;
+        self.session.vm.allow_foreign_calls();
     }
 
     /// Replaces the full [`BuildConfig`] (updating layout rules from `build.target`).

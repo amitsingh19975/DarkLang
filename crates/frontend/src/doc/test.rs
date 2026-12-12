@@ -473,6 +473,8 @@ fn build_frontend_with_core(
 ) -> Frontend {
     let consumer_dyn: Arc<dyn Consumer> = consumer;
     let mut fe = Frontend::new(consumer_dyn);
+    // a doctest is run, so what it compiles may call C
+    fe.allow_project_code();
     let std_pkg = fe.add_package("std");
     fe.set_workspace(Workspace::core(std_pkg));
     let core_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core"));

@@ -735,6 +735,8 @@ struct Inner {
     leak_report: std::sync::atomic::AtomicBool,
     /// This is a compiler's own VM (see [`Vm::set_compile_time`]).
     compile_time: std::sync::atomic::AtomicBool,
+    /// External functions are refused (see [`Vm::refuse_foreign_calls`]).
+    foreign_refused: std::sync::atomic::AtomicBool,
     /// What moves a loop that gets hot into native code while it runs (see [`osr`]).
     osr: RwLock<Option<Arc<dyn osr::OsrHook>>>,
     /// What is told of the blocks that never run (see [`deopt`]).
@@ -868,6 +870,20 @@ fn take_error() -> Option<String> {
     PENDING_ERROR.with(|e| e.borrow_mut().take())
 }
 
+/// Whether `lib` names the platform's C library.
+fn is_c_library(lib: &str) -> bool {
+    matches!(lib, "c" | "m" | "System" | "msvcrt" | "ucrt")
+}
+
+/// Whether the external `symbol` of `lib` only reads and writes the memory it is given: the C library's, by name.
+fn only_memory(lib: &str, symbol: &str) -> bool {
+    is_c_library(lib)
+        && matches!(
+            symbol,
+            "memcpy" | "memmove" | "memset" | "memcmp" | "memchr" | "strlen" | "strcmp" | "strncmp"
+        )
+}
+
 impl Vm {
     pub fn new() -> Vm {
         Vm::with_runtime(Arc::new(Runtime::new()))
@@ -914,6 +930,7 @@ impl Vm {
                 heap: heap::Heap::new(),
                 leak_report: std::sync::atomic::AtomicBool::new(true),
                 compile_time: std::sync::atomic::AtomicBool::new(false),
+                foreign_refused: std::sync::atomic::AtomicBool::new(false),
                 debugging: std::sync::atomic::AtomicBool::new(false),
             }),
         }
@@ -945,6 +962,16 @@ impl Vm {
         self.inner
             .compile_time
             .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// From now on a module's external functions are not bound: no library is opened (loading one runs its code), and a
+    /// call of one is an error. Only the C library's functions that work on the memory they are given are still real.
+    /// For code that is looked at and not trusted to run, as a file that is only checked. Not a sandbox: the VM's memory
+    /// accesses are what they were.
+    pub fn refuse_foreign_calls(&self, refuse: bool) {
+        self.inner
+            .foreign_refused
+            .store(refuse, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn is_compile_time(&self) -> bool {
@@ -1848,6 +1875,28 @@ impl Vm {
             };
             let sig = Signature::of(ctx, *function_type, attr("variadic").is_some())
                 .map_err(|e| format!("`{name}`: {e}"))?;
+            if self.inner.foreign_refused.load(std::sync::atomic::Ordering::Relaxed) && !only_memory(&lib, &symbol) {
+                let called = symbol.clone();
+                // the helper a header's `static inline` function was compiled to is that function
+                let called = called.strip_prefix("__dark_c_inline_").unwrap_or(&called).to_owned();
+                let printing = symbol == "write" && is_c_library(&lib);
+                // an earlier module may have declared it: one refusal is enough
+                let _ = self.add_host_function_typed(&name, sig, move |args| {
+                    match (printing, args) {
+                        // what compile-time code prints: to standard error, standard output being an editor's channel
+                        (true, [Value::Int(1 | 2), Value::Int(at), Value::Int(len)]) => {
+                            // SAFETY: the VM's memory is this process's, and the program says these bytes are its own
+                            let bytes = unsafe { std::slice::from_raw_parts(*at as usize as *const u8, (*len).max(0) as usize) };
+                            std::io::Write::write_all(&mut std::io::stderr(), bytes).map_err(|e| e.to_string())?;
+                            Ok(Value::Int(*len))
+                        }
+                        _ => Err(format!(
+                            "`{called}` is C code, which checking does not run: build or run the program for it"
+                        )),
+                    }
+                });
+                continue;
+            }
             let address = if library::is_object(&lib) {
                 let loader = self.inner.loader.read().expect("not poisoned").clone();
                 if let Some(loader) = loader {

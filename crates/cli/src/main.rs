@@ -814,6 +814,16 @@ fn run_frontend(args: &Args) {
         });
     }
     fe.set_build_config(build);
+    // checking only reads; running or writing a program builds what it imports and lets its `#run`s call C
+    if args.run.is_some()
+        || args.output.is_some()
+        || args.emit_dylib.is_some()
+        || args.emit_obj.is_some()
+        || args.emit_asm.is_some()
+        || args.emit_llvm.is_some()
+    {
+        fe.allow_project_code();
+    }
     let mut files = Vec::new();
     let lib_dir = args
         .lib_dir

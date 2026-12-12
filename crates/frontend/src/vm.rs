@@ -140,6 +140,8 @@ pub const TYPE_RECORD_SIZE: usize = 256;
 pub struct CompileVm {
     stores: Arc<SharedValueStores>,
     vm: Arc<OnceLock<Vm>>,
+    /// Compile-time code may call C ([`CompileVm::allow_foreign_calls`]).
+    foreign_calls: Arc<std::sync::atomic::AtomicBool>,
     ir: Arc<OnceLock<Arc<Context>>>,
     loaded: Arc<Loaded>,
     handles: Arc<CtHandles>,
@@ -196,6 +198,7 @@ impl CompileVm {
         CompileVm {
             stores,
             vm: Arc::default(),
+            foreign_calls: Arc::default(),
             ir: Arc::default(),
             loaded: Arc::default(),
             handles: Arc::default(),
@@ -263,11 +266,20 @@ impl CompileVm {
         })
     }
 
+    /// Lets compile-time code call into C libraries. Without it such a call is an error.
+    pub fn allow_foreign_calls(&self) {
+        self.foreign_calls.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(vm) = self.vm.get() {
+            vm.refuse_foreign_calls(false);
+        }
+    }
+
     /// The VM, made on the first call (with compile-time `type` host intrinsics registered once).
     pub fn vm(&self) -> &Vm {
         self.vm.get_or_init(|| {
             let vm = Vm::new();
             vm.set_compile_time();
+            vm.refuse_foreign_calls(!self.foreign_calls.load(std::sync::atomic::Ordering::Relaxed));
             crate::comptime::host::register_host_fns(&vm);
             vm
         })

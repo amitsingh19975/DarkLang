@@ -298,6 +298,8 @@ pub fn prepare_rust_c_spec(spec: &CImportSpec) -> Result<CImportSpec, String> {
             .parent()
             .ok_or_else(|| format!("invalid Cargo.toml path `{}`", toml_path.display()))?
             .to_path_buf();
+        // cargo runs inside it, so what is named from here has to be a whole path
+        let dir = std::path::absolute(&dir).map_err(|e| format!("invalid crate folder `{}`: {e}", dir.display()))?;
         let toml_text = std::fs::read_to_string(&toml_path)
             .map_err(|e| format!("failed to read `{}`: {e}", toml_path.display()))?;
         let cname = toml_text
@@ -428,10 +430,19 @@ pub fn prepare_rust_c_spec(spec: &CImportSpec) -> Result<CImportSpec, String> {
     std::fs::write(&hdr_path, &c_hdr)
         .map_err(|e| format!("failed to write Rust C header `{}`: {e}", hdr_path.display()))?;
 
-    let dylib_path = if let Some(dir) = cargo_dir {
+    // the bindings come from the source, so checking needs no library: its path is only named
+    let dylib_path = if !spec.build_foreign {
+        match &cargo_dir {
+            Some(dir) => dir.join("target/release").join(format!("lib{crate_name}.{ext}")),
+            None => cache_dir.join(format!("lib{crate_name}.{ext}")),
+        }
+    } else if let Some(dir) = cargo_dir {
         let out = Command::new("cargo")
             .arg("build")
             .arg("--release")
+            // where it is looked for below, whatever `CARGO_TARGET_DIR` says
+            .arg("--target-dir")
+            .arg(dir.join("target"))
             .current_dir(&dir)
             .output()
             .map_err(|e| format!("failed to run `cargo build --release`: {e}"))?;
@@ -503,5 +514,6 @@ pub fn prepare_rust_c_spec(spec: &CImportSpec) -> Result<CImportSpec, String> {
         objc_classes: Vec::new(),
         swift_module: None,
         target: spec.target.clone(),
+        build_foreign: spec.build_foreign,
     })
 }

@@ -38,6 +38,8 @@ fn lowered_in(src: &str) -> Result<(dark_lang_dil::builder::Built, String, Front
 fn lowered_reporting(src: &str) -> (Result<(dark_lang_dil::builder::Built, String, Frontend), String>, String) {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
+    // the program is built to be run: its compile-time code may call C
+    fe.allow_project_code();
     let core = fe.add_package("std");
     fe.set_workspace(Workspace::core(core));
     fe.add_dir_under(core, "core", std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/std/core")))

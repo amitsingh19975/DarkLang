@@ -115,6 +115,9 @@ pub struct CImportSpec {
     /// The LLVM triple the headers are read and compiled for, when it isn't this machine's: layouts, macros and
     /// `#if`s are the target's.
     pub target: Option<String>,
+    /// Whether the import may run `cargo`, `rustc` or `swiftc`, which run or build the project's own code. Off unless
+    /// the program is being built: checking a file, in a terminal or an editor, only reads.
+    pub build_foreign: bool,
 }
 
 impl Default for CImportSpec {
@@ -138,6 +141,7 @@ impl Default for CImportSpec {
             objc_classes: Vec::new(),
             swift_module: None,
             target: None,
+            build_foreign: false,
         }
     }
 }

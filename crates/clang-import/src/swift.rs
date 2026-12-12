@@ -130,6 +130,7 @@ pub fn prepare_swift_cpp_spec(spec: &CImportSpec) -> Result<CImportSpec, String>
         objc_classes: Vec::new(),
         swift_module: Some(module_name.clone()),
         target: spec.target.clone(),
+        build_foreign: spec.build_foreign,
     };
 
     if !cpp_spec.include_dirs.iter().any(|d| d == swift_inc) {
@@ -195,7 +196,14 @@ pub fn prepare_swift_cpp_spec(spec: &CImportSpec) -> Result<CImportSpec, String>
     let header_path = cache_dir.join(format!("{module_name}-Swift.h"));
     let dylib_path = cache_dir.join(format!("lib{module_name}.{ext}"));
 
-    if !header_path.exists() || !dylib_path.exists() {
+    // the header is `swiftc`'s: without one already made, there is nothing to check against
+    if !spec.build_foreign && !header_path.exists() {
+        return Err(format!(
+            "the Swift module `{module_name}` is not built yet: build or run the program once (checking runs no compiler \
+             on your sources)"
+        ));
+    }
+    if spec.build_foreign && (!header_path.exists() || !dylib_path.exists()) {
         let mut src_paths = Vec::with_capacity(combined_sources.len());
         for (idx, (fname, content)) in combined_sources.iter().enumerate() {
             let p = cache_dir.join(format!("{idx}_{fname}"));

@@ -49,7 +49,7 @@ lib = next((p for p in cands if p and os.path.exists(p)), cands[0] if cands else
 print(json.dumps({"include_dir": inc, "lib_path": lib}))
 "#;
             let out = Command::new(&py_bin)
-                .arg("-c")
+                .args(["-I", "-c"])
                 .arg(script)
                 .output()
                 .map_err(|e| format!("failed to run `{py_bin}` to probe CPython config: {e}"))?;
@@ -132,7 +132,7 @@ for node in tree.body:
 print(json.dumps(out))
 "#;
     let Ok(mut child) = Command::new(&py_bin)
-        .arg("-c")
+        .args(["-I", "-c"])
         .arg(script)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
