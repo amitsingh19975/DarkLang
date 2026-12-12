@@ -759,6 +759,10 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
     let slot = |i: usize| Some(tree.child(n, i)).filter(|&c| tree.kind(c) != K::None);
     match entity.kind {
         EntityKind::Constant => {
+            // `x :: tag(...)` is read where a mark names it: there is no value to compute
+            if super::tags::declares_tag(f, e)? {
+                return Ok(Header::Constant(CtValue::Record(std::sync::Arc::from([]))));
+            }
             let prev_generic = f.generic;
             if is_generic_ext {
                 f.generic = true;

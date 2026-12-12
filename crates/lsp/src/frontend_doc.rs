@@ -1861,6 +1861,13 @@ main :: fn() -> i64 {
     }
 
     #[test]
+    fn a_tag_declaration_is_no_error_in_the_editor() {
+        let src = "use std.core.meta.{ tag }\nuse std.core.schema.{ fieldsOf }\n\nA :: struct { n: i64 = 1 }\n\nplain :: tag()\ntyped :: tag(A)\nspread :: tag(..fieldsOf(A))\n\n#[spread(n = 2), plain]\nf :: fn() {}\n";
+        let a = analyze(src);
+        assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+    }
+
+    #[test]
     fn the_librarys_own_grammar_has_no_diagnostics() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/src/stdlib/std/core/syntax.dk");
         let path = path.canonicalize().unwrap();

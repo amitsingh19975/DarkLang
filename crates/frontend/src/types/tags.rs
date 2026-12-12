@@ -89,6 +89,12 @@ fn written(f: &Folder<'_>, file: FileId, n: NodeId) -> String {
     }
 }
 
+/// Whether the constant `entity` declares a tag (`x :: tag(...)`), after checking what it says the tag takes. Such a
+/// constant has no value of its own to compute.
+pub(crate) fn declares_tag(f: &mut Folder<'_>, entity: EntityId) -> Result<bool, Stop> {
+    Ok(tag_slots(f, entity)?.is_some())
+}
+
 /// What the tag declared by the constant `entity` takes: `None` when it is no tag.
 fn tag_slots(f: &mut Folder<'_>, entity: EntityId) -> Result<Option<SmallVec<[Slot; 8]>>, Stop> {
     let decl = *f.s.entities.get(entity);
