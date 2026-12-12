@@ -1069,6 +1069,27 @@ setup :: fn(p: Package, o: Options) {
   libraries, defines the library's own constants and reads the target and mode. It cannot set build options, attach meta
   functions to other packages, add dependencies to them or stop the build. Only the root build script chooses a
   library's `Options`, so two dependents cannot ask for different ones.
+- **Backend and link settings.** `w.set` takes typed settings, with raw strings only as the way out; `w.target(name,
+  .{...})` overrides them for one target. Every setting is part of the configuration hash, and `build.info()` reports the
+  backend, CPU and features so a library can choose its code (it cannot change them). Names are placeholders:
+
+```text
+w.set(.{
+    opt = .speed,
+    lto = .thin,                                  // .none, .thin, .full
+    cpu = "x86-64-v3",
+    features = ["+avx2"],
+    llvm = .{ args = ["-inline-threshold=400"] },
+    link = .{ linker = "lld", libs = ["z"], frameworks = ["Metal"], searchPaths = ["vendor/lib"], args = [] },
+    gpu = [.metal(.{ version = "3.1" }), .ptx(.{ arch = "sm_80" })],     // each backend has its own settings
+})
+```
+
+- A library asks for **named** things through `Package`: `p.link("z")`, a framework, a search path inside its own
+  folder. **Raw** compiler or linker flags (`p.llvmArgs([...])`, `p.linkArgs([...])`) need the `rawFlags` permission
+  (section 23).
+- LLVM options belong to the whole process: workspaces that ask for different ones are compiled in separate processes,
+  or refused.
 - After configuring, the build program can keep running as the message-loop metaprogram (a coroutine on the VM with a
   message channel) from the earlier front-end design.
 - The result is cached by the build program's source hash, the toolchain version, the command-line flags, and every
@@ -1890,9 +1911,34 @@ neg   := xs.map(-_)                  // fixity by a section, when the arity does
   not want to choose says so in one visible line, `w.grantDeclared()` (the name is a placeholder): every package then
   gets what it declares, and still nothing it did not declare. The lock records each package's declared list, so a
   change shows up in review.
+- **Optional permissions, and asking what was granted.** A library that can do with or without a capability lists it in
+  `optionalPermissions :: [...]`, beside `permissions`: the build goes on when it is not granted. `build.granted(cap)`
+  (`core.build`, beside `build.define`) is a compile-time `bool` for the **asking package's** own grant, so the library
+  can choose with `#if`; `setup` asks the same of its handle, `p.granted(cap)`. It is true only when the grant covers the
+  whole of what is asked (a narrower `fs.read` glob is a no). Asking about a capability the package declared in neither
+  list is an error, so the two lists stay complete. No package can ask what another was granted. The answers are part of
+  the configuration hash, so changing a grant rebuilds what asked. `w.grantDeclared()` grants the required list only: an
+  optional capability is granted by naming it.
+
+```text
+// package.dk
+permissions         :: []
+optionalPermissions :: [.net]
+
+// in the library's sources
+build :: use core.build
+
+tables :: fn() -> Tables {
+    #if build.granted(.net) { return downloaded() } else { return bundled() }
+}
+```
+
 - Capabilities: `fs.read(globs)`, `fs.write(globs)` (default: the build directory only), `net`, `env`, `process`,
-  `clock`, `random`, and `native` (= `asm` | `ffi`, which implies all; not the language's `unsafe`, section 27). Granted per package by the root script:
+  `clock`, `random`, `rawFlags`, and `native` (= `asm` | `ffi`, which implies all; not the language's `unsafe`, section 27). Granted per package by the root script:
   `w.grant("codegen", .fsRead("src/**"), .fsWrite(buildDir))`, `w.grant("legacy_native", .all)`. The default is none.
+- **`rawFlags`** lets a package pass its own strings to the compiler and linker. A linker or LLVM flag can load a
+  plugin, so this is as much trust as `native`, and what it adds reaches the whole program, not only the library. It is
+  declared like any other, and the lock records the exact flags each package added, so a change in them shows in review.
 - **Static effects.** Each function has an effect set inferred from the ops and builtins it calls (builtins and
   dialect ops declare theirs; `asm` and extern calls are `native`). Effects flow to callers. A comptime run is checked
   once at its start against the grant of the package that defines the running code. A package calling another's
