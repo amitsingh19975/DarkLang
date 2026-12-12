@@ -270,16 +270,20 @@ fn mem_origin(
     entry_blk: crate::parser::ir::ids::BlockId,
     mut v: ValueId,
 ) -> MemOrigin {
+    // LLVM's argument memory is what the pointer *arguments* point at: a pointer inside a struct that is passed by
+    // value (a `Dyn`'s data) is not one, and calling it so lets the caller drop the stores the callee reads
+    let mut in_aggregate = false;
     for _ in 0..16 {
         match module.value(v).def {
             ValueDef::BlockArg { block, .. } => {
-                return if block == entry_blk {
+                return if block == entry_blk && !in_aggregate {
                     MemOrigin::Arg
                 } else {
                     MemOrigin::Other
                 };
             }
-            ValueDef::FuncParam { .. } => return MemOrigin::Arg,
+            ValueDef::FuncParam { .. } if !in_aggregate => return MemOrigin::Arg,
+            ValueDef::FuncParam { .. } => return MemOrigin::Other,
             ValueDef::Undefined => return MemOrigin::Other,
             ValueDef::OpResult { op } => {
                 let d = module.op(op);
@@ -287,9 +291,13 @@ fn mem_origin(
                     ("llvm.alloca" | "memref.alloca", _) => return MemOrigin::LocalStack,
                     (
                         "llvm.getelementptr" | "memref.cast" | "memref.subview" | "memref.view"
-                        | "memref.leak" | "memref.as_ptr" | "memref.from_ptr" | "struct.extract",
+                        | "memref.leak" | "memref.as_ptr" | "memref.from_ptr",
                         Some(src),
                     ) => v = src.value,
+                    ("struct.extract", Some(src)) => {
+                        in_aggregate = true;
+                        v = src.value;
+                    }
                     _ => return MemOrigin::Other,
                 }
             }

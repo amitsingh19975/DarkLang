@@ -328,7 +328,14 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
                 }
             }
             let takes_addr = inputs.iter().any(|&t| type_has_addr(ctx, module, t));
-            attrs.set("dark.memory", MlirAttr::Int(if takes_addr { 1 } else { 0 }, None));
+            // LLVM's argument memory is what pointer arguments point at: a pointer inside a struct or an array passed by
+            // value is not one, so such a function is left for LLVM to work out
+            let inside_a_value = inputs.iter().any(|&t| {
+                matches!(ctx.get_type(t.base()), Some(Type::Struct { .. } | Type::Array { .. })) && type_has_addr(ctx, module, t)
+            });
+            if !inside_a_value {
+                attrs.set("dark.memory", MlirAttr::Int(if takes_addr { 1 } else { 0 }, None));
+            }
         } else if has_readonly {
             attrs.set("dark.memory", MlirAttr::Int(1, None));
         }

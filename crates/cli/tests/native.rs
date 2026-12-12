@@ -106,3 +106,45 @@ fn a_slice_of_strings_builds_natively() {
     assert_eq!(status.code(), Some(113));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// reads through a pointer that sits inside a struct it was given: a `dyn` value's data, and a plain struct's field.
+// Called "reads argument memory only", the optimiser dropped the caller's store of what they read
+const THROUGH_A_STRUCT: &str = r#"use std.core.dyn.{ Dyn }
+use std.core.ptr.{ Ptr }
+Run :: trait { run :: fn(in self) -> i64 }
+Job :: struct { n: i64 }
+extend Job: Run {
+    @inline(.never)
+    run :: fn(in self) -> i64 = self.n
+}
+@inline(.never)
+call :: fn(r: Dyn(Run)) -> i64 = r.run()
+Held :: struct { at: Ptr(i64), tag: i64 }
+@inline(.never)
+read :: fn(h: Held) -> i64 = unsafe { h.at.read() } + h.tag
+main :: fn() -> i64 {
+    j := Job.{ n = 5 }
+    v: i64 = 30
+    return call(j.asDyn(Run)) * 100 + read(Held.{ at = Ptr.of(v), tag = 2 })
+}
+"#;
+
+#[test]
+fn what_is_read_through_a_struct_is_still_written_first() {
+    let dir = std::env::temp_dir().join(format!("dark-native-through-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("through.dk");
+    let binary = dir.join("through.bin");
+    std::fs::write(&file, THROUGH_A_STRUCT).unwrap();
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../frontend/src/stdlib");
+    let dark = Path::new(env!("CARGO_BIN_EXE_dark"));
+    let file = file.to_str().unwrap();
+    for mode in ["--jit-eager", "--release"] {
+        let said = run(dark, &[file, "--lib-dir", lib, "--run", "main", mode]);
+        assert!(said.contains("532"), "{mode}: {said}");
+    }
+    run(dark, &[file, "--lib-dir", lib, "--release", "-o", binary.to_str().unwrap()]);
+    let status = std::process::Command::new(&binary).status().unwrap();
+    assert_eq!(status.code(), Some(532 % 256));
+    std::fs::remove_dir_all(&dir).ok();
+}

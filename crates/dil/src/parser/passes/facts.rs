@@ -168,12 +168,17 @@ impl Pass for ExportFactsPass {
                     .iter()
                     .chain(&sig.outputs)
                     .any(|t| type_contains_memory(ctx, *t));
-                let id = ed
-                    .module()
-                    .intern_string(if takes_address { "read" } else { "none" });
-                let value = ctx.intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID));
-                ed.set_attr(ctx, f, "memory", value);
-                hinted += 1;
+                // `read` becomes LLVM's "reads argument memory only", which is wrong for a function that reads through a
+                // pointer it took out of a struct (or anywhere else): nothing is said of that one
+                let only_arguments = effects.get(&sym).is_some_and(|e| e.is_argmem_only() && !e.writes_argmem);
+                if !takes_address || only_arguments {
+                    let id = ed
+                        .module()
+                        .intern_string(if takes_address { "read" } else { "none" });
+                    let value = ctx.intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID));
+                    ed.set_attr(ctx, f, "memory", value);
+                    hinted += 1;
+                }
             } else if sym.is_valid()
                 && !has_attr(ed.module(), ctx, f, "memory")
                 && !has_attr(ed.module(), ctx, f, "argmem_effect")
