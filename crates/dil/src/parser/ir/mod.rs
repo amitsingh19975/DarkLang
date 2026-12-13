@@ -1,5 +1,6 @@
 pub mod alias;
 pub mod attr;
+pub mod binary;
 pub mod context;
 pub mod dense;
 pub mod dialect;

@@ -91,7 +91,13 @@ pub(crate) fn exec_build_vm(
     if let Some(fp) = save_cache_fp
         && !crate::cache::is_disabled()
     {
-        crate::cache::save_runner_dil(root, fp, entry_sym, &built.text());
+        let encoded = dark_lang_frontend::profile::span("driver.runner_dilb_encode", || {
+            dark_lang_dil::parser::ir::binary::encode_module(&built.ctx, &built.module)
+        });
+        match encoded {
+            Ok(bytes) => crate::cache::save_runner_dilb(root, fp, entry_sym, &bytes),
+            Err(_) => crate::cache::save_runner_dil(root, fp, entry_sym, &built.text()),
+        }
     }
     dark_lang_frontend::profile::span("driver.runner_vm_load", || {
         vm.add_prelowered_comptime_built(built, name)
@@ -136,13 +142,30 @@ pub(crate) fn run_build_program_in_process(
         .and_then(|n| n.to_str())
         .unwrap_or("build.dk");
 
-    // Level 2 cache: reuse lowered DIL of `build.dk` when `dark` exe, `build.dk`, and `std` are unchanged.
-    let (runner_fp, cached) = dark_lang_frontend::profile::span("driver.runner_cache_lookup", || {
-        let fp = crate::cache::runner_fingerprint(&program.file, program.entry, lib_dir);
-        let hit = crate::cache::load_runner_dil(root, &fp);
-        (fp, hit)
-    });
-    if let Some((entry_sym, dil_text)) = cached {
+    // Level 2 cache: reuse pre-lowered binary DIL (`DILB`) of `build.dk` when `dark` exe,
+    // `build.dk`, and `std` are unchanged (zero text lex/parse, zero VM_LOWER passes).
+    let (runner_fp, cached_bin, cached_txt) =
+        dark_lang_frontend::profile::span("driver.runner_cache_lookup", || {
+            let fp = crate::cache::runner_fingerprint(&program.file, program.entry, lib_dir);
+            let bin = crate::cache::load_runner_dilb(root, &fp);
+            let txt = if bin.is_none() {
+                crate::cache::load_runner_dil(root, &fp)
+            } else {
+                None
+            };
+            (fp, bin, txt)
+        });
+    if let Some((entry_sym, dilb_bytes)) = cached_bin {
+        let ctx = Arc::new(dark_lang_dil::parser::ir::context::Context::new());
+        let decoded = dark_lang_frontend::profile::span("driver.runner_dilb_decode", || {
+            dark_lang_dil::parser::ir::binary::decode_module(&ctx, &dilb_bytes)
+        });
+        if let Ok(module) = decoded {
+            let built = dark_lang_dil::builder::Built { ctx, module };
+            return exec_build_vm(built, &entry_sym, name, program, root, lib_dir, run_args, false, None);
+        }
+    }
+    if let Some((entry_sym, dil_text)) = cached_txt {
         let ctx = Arc::new(dark_lang_dil::parser::ir::context::Context::new());
         let parsed = dark_lang_frontend::profile::span("driver.runner_dil_parse", || {
             dark_lang_dil::vm::parse_module(&ctx, &dil_text, name)

@@ -257,11 +257,11 @@ fn global_runner_cache_dir() -> Option<PathBuf> {
 }
 
 /// Computes a project-independent content fingerprint for a prepared `build.dk` runner program
-/// so every project using `default/build.dk` (or an identical `build.dk`) shares one cached DIL.
+/// so every project using `default/build.dk` (or an identical `build.dk`) shares one cached binary DIL.
 pub(crate) fn runner_fingerprint(program_file: &Path, entry: &str, lib_dir: &str) -> String {
     let mut fp = Fingerprint::new();
     fp.update_compiler_identity();
-    fp.update_str("runner-dil-v3-prelowered");
+    fp.update_str("runner-dilb-v4");
     fp.update_str(entry);
     if let Ok(bytes) = std::fs::read(program_file) {
         fp.update_u64(bytes.len() as u64);
@@ -271,6 +271,57 @@ pub(crate) fn runner_fingerprint(program_file: &Path, entry: &str, lib_dir: &str
     }
     fp.update_dir_dk_stat(&Path::new(lib_dir).join("std"));
     fp.finish_hex()
+}
+
+/// Loads `(entry_symbol, dilb_bytes)` from the global runner cache (`~/.dark/cache/runner/`)
+/// or local `build/.runner/` when the cached fingerprint matches.
+pub(crate) fn load_runner_dilb(root: &Path, expected_fp: &str) -> Option<(String, Vec<u8>)> {
+    if is_disabled() {
+        return None;
+    }
+    if let Some(gdir) = global_runner_cache_dir() {
+        let meta_path = gdir.join(format!("{expected_fp}.bmeta"));
+        let dilb_path = gdir.join(format!("{expected_fp}.dilb"));
+        if let (Ok(entry_sym), Ok(bytes)) =
+            (std::fs::read_to_string(&meta_path), std::fs::read(&dilb_path))
+        {
+            let entry_sym = entry_sym.trim();
+            if !entry_sym.is_empty() {
+                return Some((entry_sym.to_owned(), bytes));
+            }
+        }
+    }
+    let dir = root.join("build").join(".runner");
+    let meta = std::fs::read_to_string(dir.join("build.bmeta")).ok()?;
+    let mut lines = meta.lines();
+    let stored_fp = lines.next()?;
+    let entry_sym = lines.next()?;
+    if stored_fp != expected_fp || entry_sym.is_empty() {
+        return None;
+    }
+    let bytes = std::fs::read(dir.join("build.dilb")).ok()?;
+    Some((entry_sym.to_owned(), bytes))
+}
+
+/// Saves `(entry_symbol, dilb_bytes)` to `~/.dark/cache/runner/` (and local `build/.runner/` as fallback).
+pub(crate) fn save_runner_dilb(root: &Path, fp: &str, entry_sym: &str, bytes: &[u8]) {
+    if is_disabled() {
+        return;
+    }
+    if let Some(gdir) = global_runner_cache_dir()
+        && std::fs::create_dir_all(&gdir).is_ok()
+    {
+        let dilb_path = gdir.join(format!("{fp}.dilb"));
+        let meta_path = gdir.join(format!("{fp}.bmeta"));
+        if std::fs::write(&dilb_path, bytes).is_ok() {
+            let _ = std::fs::write(&meta_path, format!("{entry_sym}\n"));
+        }
+    }
+    let dir = root.join("build").join(".runner");
+    let _ = std::fs::create_dir_all(&dir);
+    if std::fs::write(dir.join("build.dilb"), bytes).is_ok() {
+        let _ = std::fs::write(dir.join("build.bmeta"), format!("{fp}\n{entry_sym}\n"));
+    }
 }
 
 /// Loads `(entry_symbol, dil_text)` from the global runner cache (`~/.dark/cache/runner/`)
