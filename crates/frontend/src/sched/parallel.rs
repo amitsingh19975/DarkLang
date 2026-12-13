@@ -457,7 +457,17 @@ impl ParallelDriver for Session {
         _made_for: Key,
         scratch: Option<&mut WorkerScratch>,
     ) -> TaskOut {
-        match task {
+        let phase = match task {
+            AnyTask::Lex(_) => "fe.lex",
+            AnyTask::Parse(_) => "fe.parse",
+            AnyTask::Declare(_) => "fe.declare",
+            AnyTask::Header(_) => "fe.header",
+            AnyTask::Size(_) => "fe.size",
+            AnyTask::Check(_) => "fe.check",
+            AnyTask::Desugar(_) => "fe.desugar",
+            AnyTask::Run(_) => unreachable!("sequential task dispatched in parallel"),
+        };
+        crate::profile::span(phase, || match task {
             AnyTask::Lex(t) => lex_parallel(self, t),
             AnyTask::Parse(t) => parse_parallel(self, stages, t),
             AnyTask::Declare(t) => declare_parallel(self, stages, t),
@@ -466,7 +476,7 @@ impl ParallelDriver for Session {
             AnyTask::Check(t) => check_parallel(self, stages, t, scratch.expect("check scratch")),
             AnyTask::Desugar(t) => desugar_parallel(self, stages, t),
             AnyTask::Run(_) => unreachable!("sequential task dispatched in parallel"),
-        }
+        })
     }
 
     fn commit(

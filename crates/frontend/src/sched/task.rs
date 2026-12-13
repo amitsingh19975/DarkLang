@@ -42,7 +42,17 @@ const _: () = assert!(std::mem::size_of::<AnyTask>() <= 24);
 
 impl AnyTask {
     pub fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
-        match self {
+        let phase = match self {
+            AnyTask::Lex(_) => "fe.lex",
+            AnyTask::Parse(_) => "fe.parse",
+            AnyTask::Declare(_) => "fe.declare",
+            AnyTask::Header(_) => "fe.header",
+            AnyTask::Size(_) => "fe.size",
+            AnyTask::Check(_) => "fe.check",
+            AnyTask::Desugar(_) => "fe.desugar",
+            AnyTask::Run(_) => "fe.comptime_run",
+        };
+        crate::profile::span(phase, || match self {
             AnyTask::Lex(t) => t.step(s, cx),
             AnyTask::Parse(t) => t.step(s, cx),
             AnyTask::Declare(t) => t.step(s, cx),
@@ -51,7 +61,7 @@ impl AnyTask {
             AnyTask::Check(t) => t.step(s, cx),
             AnyTask::Desugar(t) => t.step(s, cx),
             AnyTask::Run(t) => t.step(s, cx),
-        }
+        })
     }
 }
 

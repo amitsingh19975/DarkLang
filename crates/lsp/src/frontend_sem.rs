@@ -2548,6 +2548,20 @@ pub fn format_dk(source: &str, options: &FormattingOptions) -> String {
     dark_lang_frontend::fmt::format_source(source, &opts)
 }
 
+/// Computes LSP whole-document formatting edits for a `.dk` buffer.
+pub fn format_dk_edits(source: &str, options: &FormattingOptions) -> Vec<TextEdit> {
+    let formatted = format_dk(source, options);
+    if formatted == source {
+        return Vec::new();
+    }
+    let line_index = crate::document::LineIndex::new(source);
+    let end = line_index.position(source, source.len());
+    vec![TextEdit {
+        range: Range::new(Position::new(0, 0), end),
+        new_text: formatted,
+    }]
+}
+
 /// Whether what follows `before` (the text up to the name being typed) is where a type is written: after `x:`, `->` or
 /// `extend`, or among the arguments of a type written there (`Option(|)`, a variant's payload).
 fn in_type_position(before: &str) -> bool {

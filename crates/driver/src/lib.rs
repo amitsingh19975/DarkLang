@@ -37,6 +37,7 @@ pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, St
             // driver-level options consumed before forwarding to build.dk
             "--lib-dir" => lib_dir = words.next().ok_or("`--lib-dir` takes a folder")?.clone(),
             "--no-cache" => no_cache = true,
+            "--timing" => dark_lang_frontend::profile::enable(),
             "--" => {
                 rest.push(word.clone());
                 rest.extend(words.cloned());
@@ -58,7 +59,14 @@ pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, St
             }
         }
     }
-    let program = prepare(&root)?;
+    // Fast path for `dark fmt` when no custom project `build.dk` exists: format directly in-process
+    // without creating `build/.runner/` or booting the DIL VM (~5ms vs ~1.4s warm / ~12s cold).
+    if command == "fmt" && !has_custom_build_script(&root) {
+        let code = dark_lang_frontend::profile::span("driver.fmt", || run_default_fmt(&root, &rest));
+        dark_lang_frontend::profile::finish();
+        return code;
+    }
+    let program = dark_lang_frontend::profile::span("driver.prepare", || prepare(&root))?;
     let target = dark_lang_features::target::TargetSpec::host(false).triple.llvm_string();
     let folder = root.file_name().and_then(|n| n.to_str()).unwrap_or("app");
     let mut argv = vec![command.to_owned(), folder.to_owned(), target];
@@ -74,6 +82,7 @@ pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, St
         let _ = write!(std::io::stderr(), "\r\x1b[2K");
         let _ = std::io::stderr().flush();
     }
+    dark_lang_frontend::profile::finish();
     Ok(code)
 }
 
@@ -90,6 +99,171 @@ struct Program {
     entry: &'static str,
 }
 
+fn is_build_script_text(text: &str) -> bool {
+    text.lines().any(|l| {
+        l.strip_prefix("main").is_some_and(|r| r.trim_start().starts_with("::"))
+            || l.strip_prefix("build").is_some_and(|r| r.trim_start().starts_with("::"))
+    })
+}
+
+fn has_custom_build_script(root: &Path) -> bool {
+    let own = root.join("build.dk");
+    own.is_file() && std::fs::read_to_string(&own).is_ok_and(|t| is_build_script_text(&t))
+}
+
+fn run_default_fmt(base: &Path, args: &[String]) -> Result<i32, String> {
+    let mut opts = dark_lang_frontend::fmt::FormatOptions::default();
+    let mut check = false;
+    let mut show_diff = false;
+    let mut to_stdout = false;
+    let mut paths: Vec<String> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" => {
+                println!(
+                    "Usage: dark fmt [OPTIONS] [FILES]...\n\n\
+                     Format Dark source files\n\n\
+                     Options:\n\
+                       --check            Check formatting without writing files\n\
+                       --diff             Print unified diffs for files that would change\n\
+                       --stdout           Print formatted source to stdout\n\
+                       --indent <N>       Spaces per indentation level (default: 4)\n\
+                       --max-width <N>    Target maximum line width (default: 100)\n\
+                       --tabs             Indent with tabs instead of spaces\n\
+                       -h, --help         Print help"
+                );
+                return Ok(0);
+            }
+            "--check" => check = true,
+            "--diff" => show_diff = true,
+            "--stdout" => to_stdout = true,
+            "--tabs" => opts.use_tabs = true,
+            "--indent" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--indent` requires a number")?;
+                opts.indent = v.parse::<usize>().map_err(|_| format!("invalid `--indent`: {v}"))?.max(1);
+            }
+            "--max-width" => {
+                i += 1;
+                let v = args.get(i).ok_or("`--max-width` requires a number")?;
+                opts.max_width = v.parse::<usize>().map_err(|_| format!("invalid `--max-width`: {v}"))?.max(20);
+            }
+            "--" => {
+                paths.extend(args[i + 1..].iter().cloned());
+                break;
+            }
+            s if s.starts_with("--indent=") => {
+                let v = &s["--indent=".len()..];
+                opts.indent = v.parse::<usize>().map_err(|_| format!("invalid `--indent`: {v}"))?.max(1);
+            }
+            s if s.starts_with("--max-width=") => {
+                let v = &s["--max-width=".len()..];
+                opts.max_width = v.parse::<usize>().map_err(|_| format!("invalid `--max-width`: {v}"))?.max(20);
+            }
+            s if s.starts_with('-') => {
+                return Err(format!("unknown option `{s}` for `dark fmt`"));
+            }
+            _ => paths.push(arg.to_owned()),
+        }
+        i += 1;
+    }
+
+    run_fmt_files(base, &paths, &opts, check, show_diff, to_stdout)
+}
+
+fn run_fmt_files(
+    base_fmt: &Path,
+    paths: &[String],
+    opts: &dark_lang_frontend::fmt::FormatOptions,
+    check: bool,
+    show_diff: bool,
+    to_stdout: bool,
+) -> Result<i32, String> {
+    let mut targets: Vec<PathBuf> = Vec::new();
+    fn collect_dk(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for p in entries {
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue };
+            if name.starts_with('.') {
+                continue;
+            }
+            if p.is_dir() {
+                let is_build_output = name == "build"
+                    && (p == root.join("build")
+                        || p.join(".runner").exists()
+                        || p.join(".cache").exists());
+                if !is_build_output && !matches!(name, "target" | "deps") {
+                    collect_dk(&p, root, out);
+                }
+            } else if name.ends_with(".dk") {
+                out.push(p);
+            }
+        }
+    }
+
+    if paths.is_empty() {
+        collect_dk(base_fmt, base_fmt, &mut targets);
+    } else {
+        for rel in paths {
+            let p = if Path::new(rel).is_absolute() {
+                PathBuf::from(rel)
+            } else {
+                base_fmt.join(rel)
+            };
+            if p.is_dir() {
+                collect_dk(&p, base_fmt, &mut targets);
+            } else if p.is_file() {
+                targets.push(p);
+            } else {
+                eprintln!("error: `{rel}` not found");
+                return Ok(1);
+            }
+        }
+    }
+
+    let mut needs_fmt = false;
+    let mut changed_count = 0usize;
+    for path in &targets {
+        let src = std::fs::read_to_string(path)
+            .map_err(|e| format!("can't read {}: {e}", path.display()))?;
+        let formatted = dark_lang_frontend::fmt::format_source(&src, opts);
+        let display = path
+            .strip_prefix(base_fmt)
+            .unwrap_or(path)
+            .to_string_lossy();
+        if to_stdout {
+            print!("{formatted}");
+            continue;
+        }
+        if formatted != src {
+            needs_fmt = true;
+            changed_count += 1;
+            if show_diff {
+                print!("{}", dark_lang_frontend::fmt::unified_diff(&display, &src, &formatted));
+            }
+            if check {
+                println!("would reformat {display}");
+            } else {
+                std::fs::write(path, &formatted)
+                    .map_err(|e| format!("can't write {}: {e}", path.display()))?;
+                println!("formatted {display}");
+            }
+        }
+    }
+    if check && needs_fmt {
+        return Ok(1);
+    }
+    if !to_stdout && !check && changed_count == 0 {
+        println!("all {} file(s) already formatted", targets.len());
+    }
+    Ok(0)
+}
+
 /// Lays the build program out under `build/.runner`: the project's `build.dk` (or the toolchain's
 /// default `build.dk`), appending `__dark_main` when it declares `build` without its own `main`.
 fn prepare(root: &Path) -> Result<Program, String> {
@@ -100,15 +274,9 @@ fn prepare(root: &Path) -> Result<Program, String> {
     let file = folder.join("build.dk");
     std::fs::create_dir_all(&folder).map_err(|e| format!("can't make {}: {e}", folder.display()))?;
     let own = root.join("build.dk");
-    let is_build_script = |text: &str| {
-        text.lines().any(|l| {
-            l.strip_prefix("main").is_some_and(|r| r.trim_start().starts_with("::"))
-                || l.strip_prefix("build").is_some_and(|r| r.trim_start().starts_with("::"))
-        })
-    };
     let mut text = if own.exists() {
         let candidate = read(&own)?;
-        if is_build_script(&candidate) {
+        if is_build_script_text(&candidate) {
             candidate
         } else {
             read(&toolchain.join("build.dk"))?
@@ -1069,87 +1237,8 @@ pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
         let check = f[3].int()? != 0;
         let show_diff = f[4].int()? != 0;
         let to_stdout = f[5].int()? != 0;
-
-        let mut targets: Vec<PathBuf> = Vec::new();
-        fn collect_dk(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
-            let Ok(rd) = std::fs::read_dir(dir) else { return };
-            let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-            entries.sort();
-            for p in entries {
-                let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue };
-                if name.starts_with('.') {
-                    continue;
-                }
-                if p.is_dir() {
-                    let is_build_output = name == "build"
-                        && (p == root.join("build")
-                            || p.join(".runner").exists()
-                            || p.join(".cache").exists());
-                    if !is_build_output && !matches!(name, "target" | "deps") {
-                        collect_dk(&p, root, out);
-                    }
-                } else if name.ends_with(".dk") {
-                    out.push(p);
-                }
-            }
-        }
-
-        if paths.is_empty() {
-            collect_dk(&base_fmt, &base_fmt, &mut targets);
-        } else {
-            for rel in &paths {
-                let p = if Path::new(rel).is_absolute() {
-                    PathBuf::from(rel)
-                } else {
-                    base_fmt.join(rel)
-                };
-                if p.is_dir() {
-                    collect_dk(&p, &base_fmt, &mut targets);
-                } else if p.is_file() {
-                    targets.push(p);
-                } else {
-                    eprintln!("error: `{rel}` not found");
-                    return Ok(Value::Int(1));
-                }
-            }
-        }
-
-        let mut needs_fmt = false;
-        let mut changed_count = 0usize;
-        for path in &targets {
-            let src = std::fs::read_to_string(path)
-                .map_err(|e| format!("can't read {}: {e}", path.display()))?;
-            let formatted = dark_lang_frontend::fmt::format_source(&src, &opts);
-            let display = path
-                .strip_prefix(&base_fmt)
-                .unwrap_or(path)
-                .to_string_lossy();
-            if to_stdout {
-                print!("{formatted}");
-                continue;
-            }
-            if formatted != src {
-                needs_fmt = true;
-                changed_count += 1;
-                if show_diff {
-                    print!("{}", dark_lang_frontend::fmt::unified_diff(&display, &src, &formatted));
-                }
-                if check {
-                    println!("would reformat {display}");
-                } else {
-                    std::fs::write(path, &formatted)
-                        .map_err(|e| format!("can't write {}: {e}", path.display()))?;
-                    println!("formatted {display}");
-                }
-            }
-        }
-        if check && needs_fmt {
-            return Ok(Value::Int(1));
-        }
-        if !to_stdout && !check && changed_count == 0 {
-            println!("all {} file(s) already formatted", targets.len());
-        }
-        Ok(Value::Int(0))
+        let code = run_fmt_files(&base_fmt, &paths, &opts, check, show_diff, to_stdout)?;
+        Ok(Value::Int(i64::from(code)))
     })?;
 
     let (state, base) = (asked.clone(), root.clone());

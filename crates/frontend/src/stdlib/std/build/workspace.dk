@@ -232,7 +232,11 @@ Artifact :: struct {
 
 extend Artifact {
     /// Creates a new executable artifact with default options.
-    executable :: fn(name: str, entry: str = "main.dk", rootDir: str = ".") -> Self from (name, entry, rootDir) = .{
+    executable :: fn(
+        name: str,
+        entry: str = "main.dk",
+        rootDir: str = ".",
+    ) -> Self from (name, entry, rootDir) = .{
         name,
         kind = .executable,
         rootDir,
@@ -246,7 +250,11 @@ extend Artifact {
     }
 
     /// Creates a new artifact from [`spec`] inheriting [`defaults`] where unset.
-    fromSpec :: fn(spec: ArtifactSpec, defaultRoot: str, defaults: CompileOptions) -> Self from (spec, defaultRoot, defaults) = .{
+    fromSpec :: fn(
+        spec: ArtifactSpec,
+        defaultRoot: str,
+        defaults: CompileOptions,
+    ) -> Self from (spec, defaultRoot, defaults) = .{
         name = spec.name,
         kind = spec.kind,
         rootDir = spec.rootDir.unwrapOr(defaultRoot),
@@ -480,13 +488,31 @@ extend OwnedSwiftLib {
 }
 
 /// Constructs a string [`PackageOption`] for `w.dependency(..., options = [b.opt("a", "test")])`.
-opt :: fn(key: str, value: str) -> PackageOption from (key, value) = .{ key, kind = 0u8, textVal = value, intVal = 0i64, boolVal = false }
+opt :: fn(key: str, value: str) -> PackageOption from (key, value) = .{
+    key,
+    kind = 0u8,
+    textVal = value,
+    intVal = 0i64,
+    boolVal = false,
+}
 
 /// Constructs a boolean [`PackageOption`] for `w.dependency(..., options = [b.opt("core", true)])`.
-opt :: fn(key: str, value: bool) -> PackageOption = .{ key, kind = 1u8, textVal = "", intVal = 0i64, boolVal = value }
+opt :: fn(key: str, value: bool) -> PackageOption = .{
+    key,
+    kind = 1u8,
+    textVal = "",
+    intVal = 0i64,
+    boolVal = value,
+}
 
 /// Constructs an integer [`PackageOption`] for `w.dependency(..., options = [b.opt("level", 3)])`.
-opt :: fn(key: str, value: i64) -> PackageOption = .{ key, kind = 2u8, textVal = "", intVal = value, boolVal = false }
+opt :: fn(key: str, value: i64) -> PackageOption = .{
+    key,
+    kind = 2u8,
+    textVal = "",
+    intVal = value,
+    boolVal = false,
+}
 
 @private
 collectStructOptions :: fn($O: type, opts: O, dst: inout Vec(PackageOption)) {
@@ -987,7 +1013,12 @@ extend Workspace {
     }
 
     /// Registers (or overrides) a CLI subcommand handled by [`handler`].
-    command :: fn(inout self, name: str, about: str, handler: fn(inout Workspace, CommandContext) -> i32) {
+    command :: fn(
+        inout self,
+        name: str,
+        about: str,
+        handler: fn(inout Workspace, CommandContext) -> i32,
+    ) {
         for i in 0..self.commands.len() {
             if self.commands[i].name == name {
                 self.commands[i] = .{ name, about, handler }
@@ -998,7 +1029,12 @@ extend Workspace {
     }
 
     /// Registers a compiler event hook invoked during compilation of workspace artifacts.
-    onEvent :: fn(inout self, events: []EventKind, handler: fn(Job, Event) -> Change, mutatesAst: bool = false) {
+    onEvent :: fn(
+        inout self,
+        events: []EventKind,
+        handler: fn(Job, Event) -> Change,
+        mutatesAst: bool = false,
+    ) {
         if mutatesAst {
             self.hasMutatingPlugin = true
         }
@@ -1142,7 +1178,12 @@ extend Workspace {
     addFile :: fn(inout self, path: str, module: str = "") = self.pkg.addFile(path, module)
 
     /// Registers a syntax-form `.dk` file parsed first and blocking (delegates to [`Workspace.pkg`]).
-    addSyntax :: fn(inout self, path: str, module: str = "", prelude: bool = false) = self.pkg.addSyntax(path, module, prelude)
+    addSyntax :: fn(
+        inout self,
+        path: str,
+        module: str = "",
+        prelude: bool = false,
+    ) = self.pkg.addSyntax(path, module, prelude)
 
     /// Manually globs all `.dk` files inside directory [`dir`] and mounts them as a module (delegates to [`Workspace.pkg`]).
     addModule :: fn(inout self, dir: str, name: str = "") = self.pkg.addModule(dir, name)
@@ -1160,7 +1201,13 @@ extend Workspace {
         permissions: []Permission = [.all],
         options: []PackageOption = [],
         trusted: bool = true,
-    ) -> DepSpec from (name, source, permissions) = self.pkg.dependency(name, source, permissions, options, trusted)
+    ) -> DepSpec from (name, source, permissions) = self.pkg.dependency(
+        name,
+        source,
+        permissions,
+        options,
+        trusted,
+    )
 
     /// Declares (or overrides) a package dependency with options supplied as any concrete struct value.
     dependencyWith :: fn(
@@ -1171,7 +1218,14 @@ extend Workspace {
         options: O,
         permissions: []Permission = [.all],
         trusted: bool = true,
-    ) -> DepSpec from (name, source, permissions) = self.pkg.dependencyWith(name, source, O, options, permissions, trusted)
+    ) -> DepSpec from (name, source, permissions) = self.pkg.dependencyWith(
+        name,
+        source,
+        O,
+        options,
+        permissions,
+        trusted,
+    )
 
     /// Passes typed options to `std/pkg.dk`'s `Options` struct (delegates to [`Workspace.pkg`]).
     configureStd :: fn(inout self, options: []PackageOption) = self.pkg.configureStd(options)
@@ -1475,7 +1529,9 @@ compileArtifactWithPkg :: fn(
     }
 
     srcPath := joinPath(artifact.rootDir, artifact.entry)
-    sourcesDir := if artifact.rootDir == "." || artifact.rootDir.isEmpty() { "" } else { artifact.rootDir }
+    sourcesDir := if artifact.rootDir == "." || artifact.rootDir.isEmpty() {
+        ""
+    } else { artifact.rootDir }
 
     hasSubscribers := eventHooks.len() > 0
     for i in 0..plugins.len() {
@@ -1552,7 +1608,9 @@ runTestSuite :: fn(
 ) -> bool {
     caps := term.stdoutCaps()
     srcPath := joinPath(artifact.rootDir, artifact.entry)
-    sourcesDir := if artifact.rootDir == "." || artifact.rootDir.isEmpty() { "" } else { artifact.rootDir }
+    sourcesDir := if artifact.rootDir == "." || artifact.rootDir.isEmpty() {
+        ""
+    } else { artifact.rootDir }
     binPath := f"{outDir}/{artifact.name}_tests"
 
     job := Job.new()
@@ -1621,7 +1679,13 @@ runTestSuite :: fn(
                 skipped += 1
                 name := job.testName(i)
                 reason := job.testIgnore(i).unwrapOr("slow")
-                testing.printResult(name, .skipped, reason = reason, padWidth = maxLabel, caps = caps)
+                testing.printResult(
+                    name,
+                    .skipped,
+                    reason = reason,
+                    padWidth = maxLabel,
+                    caps = caps,
+                )
             },
             .testFinished((i, ok, elapsed)) => {
                 name := job.testName(i)
@@ -1630,11 +1694,24 @@ runTestSuite :: fn(
                 tag := if slow { " (slow)" } else if hasPanics { " (panics)" } else { "" }
                 if ok {
                     passed += 1
-                    testing.printResult(name, .passed, tag = tag, elapsed = elapsed, padWidth = maxLabel, caps = caps)
+                    testing.printResult(
+                        name,
+                        .passed,
+                        tag = tag,
+                        elapsed = elapsed,
+                        padWidth = maxLabel,
+                        caps = caps,
+                    )
                 } else {
                     failed += 1
                     failedIndices.push(i)
-                    testing.printResult(name, .failed, elapsed = elapsed, padWidth = maxLabel, caps = caps)
+                    testing.printResult(
+                        name,
+                        .failed,
+                        elapsed = elapsed,
+                        padWidth = maxLabel,
+                        caps = caps,
+                    )
                 }
             },
             .done(st) => {
@@ -1683,7 +1760,9 @@ startCompile :: fn(
         job.subscribe(subscribe)
     }
     srcPath := joinPath(artifact.rootDir, artifact.entry)
-    sourcesDir := if artifact.rootDir == "." || artifact.rootDir.isEmpty() { "" } else { artifact.rootDir }
+    sourcesDir := if artifact.rootDir == "." || artifact.rootDir.isEmpty() {
+        ""
+    } else { artifact.rootDir }
     job.startCompile(artifact.kind, srcPath.view(), sourcesDir, outputPath)
     return job
 }
@@ -1721,7 +1800,11 @@ findArtifact :: fn(artifacts: []Artifact, name: str) -> Option(usize) {
 }
 
 /// Computes the final output file path for [`art`] under [`outDir`], honoring [`outOverride`] and `art.outPath`.
-resolveOutPath :: fn(art: Artifact, outDir: str, outOverride: Option(str)) -> String from (art, outDir, outOverride) {
+resolveOutPath :: fn(
+    art: Artifact,
+    outDir: str,
+    outOverride: Option(str),
+) -> String from (art, outDir, outOverride) {
     if outOverride is .some(p) {
         return f"{p}"
     }

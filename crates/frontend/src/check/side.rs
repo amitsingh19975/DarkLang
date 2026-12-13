@@ -130,6 +130,8 @@ pub enum DynInfo {
         target_ty: TypeId,
         owned: bool,
     },
+    /// No-op `.asDyn(...)` on a receiver that already has the target dynamic container type (`d: Dyn(Tr) = d.asDyn()`).
+    Identity,
     /// Virtual method call `d.foo(args...)` on a `DynDispatch(Tr)` container.
     Call {
         trait_entity: EntityId,

@@ -2249,3 +2249,63 @@ fn a_foreign_import_reports_progress_to_clients_that_show_it() {
     client.shutdown();
 }
 
+#[test]
+fn will_save_wait_until_formats_dk_on_save_and_respects_config() {
+    let mut client = TestClient::start();
+    let uri = test_uri("fmt_on_save.dk");
+    open_dk(&client, &uri, 1, "add::fn(a:i64,b:i64)->i64{\nreturn a+b\n}\n");
+    let _ = client.recv_diagnostics();
+
+    // 1. By default (`formatOnSave = true`), `textDocument/willSaveWaitUntil` returns formatted edits.
+    let edits = client
+        .request::<lsp_types::request::WillSaveWaitUntil>(lsp_types::WillSaveTextDocumentParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            reason: lsp_types::TextDocumentSaveReason::MANUAL,
+        })
+        .expect("willSaveWaitUntil edits");
+    assert_eq!(edits.len(), 1);
+    assert_eq!(
+        edits[0].new_text,
+        "add :: fn(a: i64, b: i64) -> i64 {\n    return a + b\n}\n"
+    );
+
+    // 2. Disabling `formatOnSave` via `workspace/didChangeConfiguration` suppresses save edits.
+    client.notify::<lsp_types::notification::DidChangeConfiguration>(
+        lsp_types::DidChangeConfigurationParams {
+            settings: serde_json::json!({ "dark": { "formatOnSave": false } }),
+        },
+    );
+    let disabled = client.request::<lsp_types::request::WillSaveWaitUntil>(
+        lsp_types::WillSaveTextDocumentParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            reason: lsp_types::TextDocumentSaveReason::MANUAL,
+        },
+    );
+    assert!(disabled.is_none(), "expected no edits when formatOnSave is false, got {disabled:?}");
+
+    client.shutdown();
+}
+
+#[test]
+fn stdlib_build_workspace_has_zero_lsp_errors() {
+    let ws_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../frontend/src/stdlib/std/build/workspace.dk")
+        .canonicalize()
+        .unwrap();
+    let uri = lsp_types::Uri::from_str(&format!("file://{}", ws_path.display())).unwrap();
+    let text = std::fs::read_to_string(&ws_path).unwrap();
+    let analysis = dark_lang_lsp::frontend_doc::DkAnalysis::analyze(uri, &text);
+    let errors: Vec<_> = analysis
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "expected 0 LSP errors in std/build/workspace.dk, got {}:\n{:#?}",
+        errors.len(),
+        errors
+    );
+}
+
+

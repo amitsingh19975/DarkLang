@@ -238,24 +238,58 @@ fn safe_cache_name(key: &str) -> String {
 }
 
 // -------------------------------------------------------------------------------------------------
-// Level 2: `build.dk` Runner DIL Cache (`build/.runner/build.dil` + `build/.runner/build.meta`)
+// Level 2: `build.dk` Runner DIL Cache (`~/.dark/cache/runner/<fp>.dil` + `build/.runner/`)
 // -------------------------------------------------------------------------------------------------
 
-/// Computes the fingerprint for a prepared `build.dk` runner program.
+fn global_runner_cache_dir() -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("DARK_CACHE_DIR")
+        && !dir.is_empty()
+    {
+        return Some(PathBuf::from(dir).join("runner"));
+    }
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .ok()?;
+    if home.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(home).join(".dark").join("cache").join("runner"))
+}
+
+/// Computes a project-independent content fingerprint for a prepared `build.dk` runner program
+/// so every project using `default/build.dk` (or an identical `build.dk`) shares one cached DIL.
 pub(crate) fn runner_fingerprint(program_file: &Path, entry: &str, lib_dir: &str) -> String {
     let mut fp = Fingerprint::new();
     fp.update_compiler_identity();
-    fp.update_str("runner-dil-v1");
+    fp.update_str("runner-dil-v2");
     fp.update_str(entry);
-    fp.update_file_content(program_file);
+    if let Ok(bytes) = std::fs::read(program_file) {
+        fp.update_u64(bytes.len() as u64);
+        fp.update_bytes(&bytes);
+    } else {
+        fp.update_u64(u64::MAX);
+    }
     fp.update_dir_dk_stat(&Path::new(lib_dir).join("std"));
     fp.finish_hex()
 }
 
-/// Loads `(entry_symbol, dil_text)` from `build/.runner/` when the cached fingerprint matches.
+/// Loads `(entry_symbol, dil_text)` from the global runner cache (`~/.dark/cache/runner/`)
+/// or local `build/.runner/` when the cached fingerprint matches.
 pub(crate) fn load_runner_dil(root: &Path, expected_fp: &str) -> Option<(String, String)> {
     if is_disabled() {
         return None;
+    }
+    if let Some(gdir) = global_runner_cache_dir() {
+        let meta_path = gdir.join(format!("{expected_fp}.meta"));
+        let dil_path = gdir.join(format!("{expected_fp}.dil"));
+        if let (Ok(entry_sym), Ok(dil)) =
+            (std::fs::read_to_string(&meta_path), std::fs::read_to_string(&dil_path))
+        {
+            let entry_sym = entry_sym.trim();
+            if !entry_sym.is_empty() {
+                return Some((entry_sym.to_owned(), dil));
+            }
+        }
     }
     let dir = root.join("build").join(".runner");
     let meta = std::fs::read_to_string(dir.join("build.meta")).ok()?;
@@ -269,10 +303,19 @@ pub(crate) fn load_runner_dil(root: &Path, expected_fp: &str) -> Option<(String,
     Some((entry_sym.to_owned(), dil))
 }
 
-/// Saves `(entry_symbol, dil_text)` to `build/.runner/` for future invocations.
+/// Saves `(entry_symbol, dil_text)` to `~/.dark/cache/runner/` (and local `build/.runner/` as fallback).
 pub(crate) fn save_runner_dil(root: &Path, fp: &str, entry_sym: &str, dil_text: &str) {
     if is_disabled() {
         return;
+    }
+    if let Some(gdir) = global_runner_cache_dir()
+        && std::fs::create_dir_all(&gdir).is_ok()
+    {
+        let dil_path = gdir.join(format!("{fp}.dil"));
+        let meta_path = gdir.join(format!("{fp}.meta"));
+        if std::fs::write(&dil_path, dil_text).is_ok() {
+            let _ = std::fs::write(&meta_path, format!("{entry_sym}\n"));
+        }
     }
     let dir = root.join("build").join(".runner");
     let _ = std::fs::create_dir_all(&dir);

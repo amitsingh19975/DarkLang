@@ -226,12 +226,14 @@ local function attach_buffer(bufnr)
     init_options = {
       dark = {
         fullChecks = opts.full_checks == true,
+        formatOnSave = opts.format_on_save ~= false,
         libDir = resolve_lib_dir(),
       },
     },
     settings = {
       dark = {
         fullChecks = opts.full_checks == true,
+        formatOnSave = opts.format_on_save ~= false,
         libDir = resolve_lib_dir(),
       },
     },
@@ -443,6 +445,7 @@ local function register_commands()
       "  filetype     : " .. vim.bo[bufnr].filetype,
       "  lib_dir      : " .. tostring(resolve_lib_dir() or "<auto-detect>"),
       "  full_checks  : " .. tostring(state.opts.full_checks == true),
+      "  format_on_save: " .. tostring(state.opts.format_on_save ~= false),
     }
     vim.notify(table.concat(lines, "\n"), vim.log.levels.INFO)
   end, { desc = "Show dark-lsp binary path and connection info" })
@@ -550,6 +553,7 @@ end
 --- - `repo_root` (`string?`): Path to the `dark-lang` workspace root (auto-detected by default).
 --- - `lib_dir` (`string?`): Dark stdlib root containing `std/` (default: `$DARK_LIB_DIR`, else auto-detected).
 --- - `full_checks` (`boolean?`): Enable full `STANDARD` verification pipeline (default `false`).
+--- - `format_on_save` (`boolean?`): Auto-format `.dk` / `.dil` buffers on save via `dark-lsp` (default `true`).
 --- - `inlay_hints` (`boolean?`): Auto-enable LSP inlay hints on attach (default `true`).
 --- - `codelens` (`boolean?`): Show code lenses (`▶ Run`, reference counts) in `.dk` buffers (default `true`).
 --- - `dark_bin` (`string?`): The `dark` compiler driver used by `▶ Run` / `:DarkRun` (default: `$DARK_BIN`, repo build, `$PATH`, else `cargo run`).
@@ -579,6 +583,26 @@ function M.setup(opts)
     pattern = FILETYPES,
     callback = function(ev)
       attach_buffer(ev.buf)
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("BufWritePre", {
+    group = state.augroup,
+    pattern = { "*.dk", "*.dil" },
+    callback = function(ev)
+      if state.opts.format_on_save == false then
+        return
+      end
+      if not get_client(ev.buf) then
+        return
+      end
+      vim.lsp.buf.format({
+        bufnr = ev.buf,
+        async = false,
+        filter = function(c)
+          return c.name == "dark_lsp"
+        end,
+      })
     end,
   })
 

@@ -1061,6 +1061,23 @@ impl Builder {
         self.set_attr_id(op, "sym_name", attr);
     }
 
+    /// Saves the current builder `uses` and `errors` lengths before defining a function so a
+    /// mid-body pause (e.g. waiting on an unreached frontend stage) can remove just that function
+    /// without discarding previously lowered functions.
+    pub fn func_checkpoint(&self) -> (usize, usize) {
+        (self.uses.len(), self.errors.len())
+    }
+
+    /// Removes the given defined functions and rolls back `uses`/`errors` to `checkpoint`.
+    pub fn rollback_funcs(&mut self, funcs: &[FuncRef], checkpoint: (usize, usize)) {
+        for fref in funcs {
+            self.module.remove_op(fref.op);
+            self.defs.retain(|d| d.op != fref.op);
+        }
+        self.uses.truncate(checkpoint.0);
+        self.errors.truncate(checkpoint.1);
+    }
+
     pub(crate) fn use_symbol(&mut self, from: BlockId, path: &[IdentifierId]) {
         self.uses.push(SymbolUse {
             block: from,

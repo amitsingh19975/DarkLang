@@ -28,7 +28,7 @@ use lsp_types::{
         DocumentSymbolRequest, ExecuteCommand, FoldingRangeRequest, Formatting, GotoDefinition,
         GotoTypeDefinition, HoverRequest, InlayHintRequest, PrepareRenameRequest, References,
         Rename, Request as _, ResolveCompletionItem, SemanticTokensFullRequest,
-        SignatureHelpRequest, WorkspaceSymbolRequest,
+        SignatureHelpRequest, WillSaveWaitUntil, WorkspaceSymbolRequest,
     },
 };
 use serde_json::Value;
@@ -51,6 +51,7 @@ pub fn server_capabilities() -> ServerCapabilities {
             TextDocumentSyncOptions {
                 open_close: Some(true),
                 change: Some(TextDocumentSyncKind::INCREMENTAL),
+                will_save_wait_until: Some(true),
                 save: Some(TextDocumentSyncSaveOptions::Supported(true)),
                 ..Default::default()
             },
@@ -177,6 +178,8 @@ pub struct Server {
     /// The client shows `$/progress` for tokens the server creates.
     progress_supported: bool,
     progress_active: bool,
+    /// Automatically format `.dk` / `.dil` documents on save via `textDocument/willSaveWaitUntil` (default `true`).
+    format_on_save: bool,
 }
 
 impl Server {
@@ -215,9 +218,13 @@ impl Server {
 
         let mut config = AnalysisConfig::default();
         let mut dk_lib_dir: Option<std::path::PathBuf> = None;
+        let mut format_on_save = true;
         if let Some(opts) = init.initialization_options {
             apply_config_json(&mut config, &opts);
             dk_lib_dir = lib_dir_from_json(&opts);
+            if let Some(fos) = format_on_save_from_json(&opts) {
+                format_on_save = fos;
+            }
         }
 
         let snippet_support = init
@@ -248,6 +255,7 @@ impl Server {
             watch_files,
             progress_supported,
             progress_active: false,
+            format_on_save,
             inflight: FastMap::default(),
             done_tx,
             done_rx,
@@ -829,6 +837,9 @@ impl Server {
                 if let Some(d) = lib_dir_from_json(&params.settings) {
                     self.dk_lib_dir = Some(d);
                 }
+                if let Some(fos) = format_on_save_from_json(&params.settings) {
+                    self.format_on_save = fos;
+                }
                 if self.config.full_checks != old_full {
                     // Re-analyze all open documents with the updated pipeline setting.
                     for uri in self.docs.uris() {
@@ -1204,17 +1215,20 @@ impl Server {
             }
             Formatting::METHOD => {
                 let p: lsp_types::DocumentFormattingParams = parse_params(req.params)?;
-                if is_dk_uri(&p.text_document.uri) {
-                    let res = self
-                        .dk_docs
-                        .get(&p.text_document.uri)
-                        .and_then(|d| d.analysis.format(&p.options));
-                    return to_json(res);
+                let res = self.format_document(&p.text_document.uri, &p.options);
+                to_json(res)
+            }
+            WillSaveWaitUntil::METHOD => {
+                let p: lsp_types::WillSaveTextDocumentParams = parse_params(req.params)?;
+                if !self.format_on_save {
+                    return to_json(None::<Vec<TextEdit>>);
                 }
-                let res = self
-                    .docs
-                    .get_analysis(&p.text_document.uri)
-                    .and_then(|a| handlers::format::handle(&a, &p.options));
+                let opts = lsp_types::FormattingOptions {
+                    tab_size: 4,
+                    insert_spaces: true,
+                    ..Default::default()
+                };
+                let res = self.format_document(&p.text_document.uri, &opts);
                 to_json(res)
             }
             ExecuteCommand::METHOD => {
@@ -1226,6 +1240,22 @@ impl Server {
                 format!("unsupported LSP method `{other}`"),
             )),
         }
+    }
+
+    fn format_document(
+        &self,
+        uri: &Uri,
+        options: &lsp_types::FormattingOptions,
+    ) -> Option<Vec<TextEdit>> {
+        if is_dk_uri(uri) {
+            return self
+                .dk_docs
+                .get(uri)
+                .map(|d| crate::frontend_sem::format_dk_edits(&d.text, options));
+        }
+        self.docs
+            .get_analysis(uri)
+            .and_then(|a| handlers::format::handle(&a, options))
     }
 
     fn execute_command(
@@ -1353,6 +1383,11 @@ fn apply_config_json(cfg: &mut AnalysisConfig, val: &Value) {
     if let Some(full) = obj.get("fullChecks").and_then(Value::as_bool) {
         cfg.full_checks = full;
     }
+}
+
+fn format_on_save_from_json(val: &Value) -> Option<bool> {
+    let obj = val.get("dark").or(val.get("dil")).unwrap_or(val);
+    obj.get("formatOnSave").and_then(Value::as_bool)
 }
 
 fn parse_params<T: serde::de::DeserializeOwned>(val: Value) -> Result<T, (ErrorCode, String)> {

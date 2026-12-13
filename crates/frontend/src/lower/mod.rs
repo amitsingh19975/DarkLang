@@ -75,35 +75,35 @@ impl From<String> for LowerStop {
 /// Uses a resumable [`LowerSession`] so already-lowered functions in the DIL [`Builder`] are preserved across
 /// `LowerStop::Need` pauses rather than discarded and re-lowered.
 pub fn lower(fe: &mut Frontend, roots: &[EntityId]) -> Result<Program, String> {
-    let timing = std::env::var_os("DARK_TIMING").is_some();
-    let mut step_time = std::time::Duration::ZERO;
-    let mut sched_time = std::time::Duration::ZERO;
     let mut waves = 0usize;
-    let mut keys_total = 0usize;
     let mut session = LowerSession::new(roots, false);
     loop {
-        let t0 = std::time::Instant::now();
         let res = session.step(&fe.session, fe.sched.stages());
-        step_time += t0.elapsed();
         match res {
             Ok(p) => {
-                if timing {
-                    eprintln!(
-                        "[timing] lower: waves={waves} keys={keys_total} step={:.1}ms sched(fe.run)={:.1}ms total={:.1}ms",
-                        step_time.as_secs_f64() * 1000.0,
-                        sched_time.as_secs_f64() * 1000.0,
-                        (step_time + sched_time).as_secs_f64() * 1000.0,
+                if crate::profile::is_enabled() {
+                    crate::profile::record(
+                        "fe.lower.fn",
+                        session.fn_time,
+                        vec![
+                            ("fns", session.fns_lowered as u64),
+                            ("resets", session.resets as u64),
+                            ("waves", waves as u64),
+                        ],
                     );
+                    if !session.finish_time.is_zero() {
+                        crate::profile::record("fe.lower.finish", session.finish_time, Vec::new());
+                    }
+                    if !session.ctx_time.is_zero() {
+                        crate::profile::record("fe.lower.thread_context", session.ctx_time, Vec::new());
+                    }
                 }
                 return Ok(p);
             }
             Err(LowerStop::Fail(e)) => return Err(e),
             Err(LowerStop::Need(keys)) => {
                 waves += 1;
-                keys_total += keys.len();
-                let ts = std::time::Instant::now();
                 let out = fe.run(&keys);
-                sched_time += ts.elapsed();
                 if !matches!(out, Outcome::Done) {
                     return Err("lowering waits on a stage that can't be reached".to_owned());
                 }
@@ -170,6 +170,11 @@ pub struct LowerSession {
     builder: Option<Builder>,
     lw: Option<Lowerer>,
     deferred: VecDeque<Instance>,
+    fns_lowered: usize,
+    resets: usize,
+    fn_time: std::time::Duration,
+    finish_time: std::time::Duration,
+    ctx_time: std::time::Duration,
 }
 
 impl LowerSession {
@@ -183,6 +188,11 @@ impl LowerSession {
             builder: None,
             lw: None,
             deferred: VecDeque::new(),
+            fns_lowered: 0,
+            resets: 0,
+            fn_time: std::time::Duration::ZERO,
+            finish_time: std::time::Duration::ZERO,
+            ctx_time: std::time::Duration::ZERO,
         }
     }
 
@@ -368,8 +378,13 @@ impl LowerSession {
                         }
                     }
                 }
-                match lw.function(s, stages, b, &inst, body, &name) {
-                    Ok(()) => {}
+                let tf = std::time::Instant::now();
+                let fn_res = lw.function(s, stages, b, &inst, body, &name);
+                self.fn_time += tf.elapsed();
+                match fn_res {
+                    Ok(()) => {
+                        self.fns_lowered += 1;
+                    }
                     Err(FnFail::NeedBeforeEmit) => {
                         push_unique(&mut missing, lw.need.drain(..));
                         self.deferred.push_back(inst);
@@ -377,6 +392,7 @@ impl LowerSession {
                     Err(FnFail::NeedDuringEmit) => {
                         // Rare fallback (e.g. an `#ir` type binding waiting on a header): discard partial IR cleanly.
                         push_unique(&mut missing, lw.need.drain(..));
+                        self.resets += 1;
                         self.reset();
                         return Err(LowerStop::Need(missing));
                     }
@@ -535,11 +551,15 @@ impl LowerSession {
                 f.declare();
             }
         }
+        let tfin = std::time::Instant::now();
         let mut built = b.finish().map_err(|e| LowerStop::Fail(format!("the lowered IR is wrong (a lowering bug):\n{e}")))?;
+        self.finish_time += tfin.elapsed();
         if let Some(default) = context {
+            let tctx = std::time::Instant::now();
             let roots = named_roots.iter().map(|(_, name)| name.clone()).collect();
             let pass = dil_context::ThreadContextPass { roots, default, ambient: self.reuse };
             thread_context(&mut built, pass, &s.consumer).map_err(LowerStop::Fail)?;
+            self.ctx_time += tctx.elapsed();
         }
         Ok(Program { built, roots: named_roots })
     }
@@ -945,6 +965,12 @@ impl Lowerer {
         align: u32,
         relocs: Vec<(u32, String, i64)>,
     ) {
+        if let Some(existing) = self.globals.iter_mut().find(|g| g.name == name) {
+            existing.bytes = bytes;
+            existing.align = align;
+            existing.relocs = relocs;
+            return;
+        }
         self.globals.push(ConstGlobal { name, bytes, align, relocs, vtable_trait: None });
     }
 
@@ -1451,6 +1477,8 @@ impl Lowerer {
         let returns: smallvec::SmallVec<[Ty; 1]> = result.into_iter().collect();
         // the function op points at its declaration
         fx.locate(b, source, func);
+        let ckpt = b.func_checkpoint();
+        let mut emitted: smallvec::SmallVec<[dark_lang_dil::builder::FuncRef; 4]> = smallvec::SmallVec::new();
         let mut f = b.func(name);
         if !self.reuse && h.export.is_none() && !self.root_entities.contains(&inst.f) {
             f.private();
@@ -1564,7 +1592,7 @@ impl Lowerer {
             }
             return Ok(());
         }
-        f.define(|b, values| {
+        let fref = f.define(|b, values| {
             // each run-time parameter's value, by its place in the signature
             let mut given = values.iter().copied();
             fx.params = params.iter().map(|t| t.and_then(|_| given.next())).collect();
@@ -1581,13 +1609,23 @@ impl Lowerer {
             }
             Values::new()
         });
+        emitted.push(fref);
         match failed {
-            Some(_) if !self.need.is_empty() => return Err(FnFail::NeedDuringEmit),
+            Some(_) if !self.need.is_empty() => {
+                b.rollback_funcs(&emitted, ckpt);
+                return Err(FnFail::NeedBeforeEmit);
+            }
             Some(e) => return Err(FnFail::Fail(e)),
             None => {}
         }
         if !core.closures.is_empty() {
-            self.lower_closures(s, stages, b, inst, file, tree, h, entity.owner, source, name, &core.nodes, &core.closures)?;
+            if let Err(err) = self.lower_closures(s, stages, b, inst, file, tree, h, entity.owner, source, name, &core.nodes, &core.closures, &mut emitted) {
+                if matches!(err, FnFail::NeedBeforeEmit | FnFail::NeedDuringEmit) {
+                    b.rollback_funcs(&emitted, ckpt);
+                    return Err(FnFail::NeedBeforeEmit);
+                }
+                return Err(err);
+            }
         }
         Ok(())
     }
@@ -1608,6 +1646,7 @@ impl Lowerer {
         parent_sym: &str,
         parent_nodes: &[crate::desugar::core::Node],
         closures: &[crate::desugar::core::ClosureBody],
+        emitted: &mut smallvec::SmallVec<[dark_lang_dil::builder::FuncRef; 4]>,
     ) -> Result<(), FnFail> {
         let ptr_ty = b.ptr();
         for (idx, cl) in closures.iter().enumerate() {
@@ -1791,7 +1830,7 @@ impl Lowerer {
                     }
                 }
             }
-            f.define(|b, values| {
+            let cl_ref = f.define(|b, values| {
                 let mut given = values.iter().copied();
                 fx.params = param_ir_tys.iter().map(|t| t.and_then(|_| given.next())).collect();
                 let out = fx.slots(self, b).and_then(|()| {
@@ -1844,13 +1883,14 @@ impl Lowerer {
                 }
                 Values::new()
             });
+            emitted.push(cl_ref);
             match failed {
                 Some(_) if !self.need.is_empty() => return Err(FnFail::NeedDuringEmit),
                 Some(e) => return Err(FnFail::Fail(e)),
                 None => {}
             }
             if !cl.body.closures.is_empty() {
-                self.lower_closures(s, stages, b, inst, file, tree, h, ext, source, &cl_sym, &cl.body.nodes, &cl.body.closures)?;
+                self.lower_closures(s, stages, b, inst, file, tree, h, ext, source, &cl_sym, &cl.body.nodes, &cl.body.closures, emitted)?;
             }
         }
         Ok(())

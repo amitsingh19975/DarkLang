@@ -169,6 +169,12 @@ impl<'a> Desugarer<'a> {
             let ty = self.ty(n)?;
             return Ok(self.node(Kind::Param(1 + idx), ty, n));
         }
+        if let Some(&DynInfo::Identity) = self.side.dyn_op(n) {
+            if self.tree.kind(n) == K::Call && self.tree.kind(self.tree.child(n, 0)) == K::Member {
+                let src = self.tree.child(self.tree.child(n, 0), 0);
+                return self.expr(src);
+            }
+        }
         if let Some(&DynInfo::Coerce { concrete, trait_entity, target_ty, owned }) = self.side.dyn_op(n) {
             // `x.asDyn(Tr)`: receiver `x` is the concrete source; otherwise `n` itself is.
             let src = if self.tree.kind(n) == K::Call && self.tree.kind(self.tree.child(n, 0)) == K::Member {

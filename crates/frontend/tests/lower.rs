@@ -2152,6 +2152,56 @@ main :: fn() -> i64 {
 }
 
 #[test]
+fn as_dyn_infers_trait_from_lhs_and_supports_identity() {
+    let src = "\
+use std.core.base
+use std.core.ops
+use std.core.dyn.{ Dyn }
+
+Shape :: trait { area :: fn(self) -> i64 }
+Rect :: struct { w: i64, h: i64 }
+Square :: struct { s: i64 }
+extend Rect: Shape { area :: fn(self) -> i64 = self.w * self.h }
+extend Square: Shape { area :: fn(self) -> i64 = self.s * self.s }
+
+takeShape :: fn(s: Dyn(Shape)) -> i64 = s.area()
+makeShape :: fn(in r: Rect) -> Dyn(Shape) { return r.asDyn() }
+Holder :: struct { s: Dyn(Shape) }
+
+main :: fn() -> i64 {
+    // LHS inference on local declaration + shadowing (`a: Dyn(Shape) = a.asDyn()`)
+    a := Rect.{ w = 3, h = 4 }
+    a: Dyn(Shape) = a.asDyn()
+    if a.area() != 12 { return 1 }
+
+    // Identity `.asDyn()` / `.asDyn(Shape)` / `.asDyn(Dyn(Shape))` on an existing `Dyn(Shape)`
+    id1: Dyn(Shape) = a.asDyn()
+    if id1.area() != 12 { return 2 }
+    id2 := a.asDyn(Shape)
+    if id2.area() != 12 { return 3 }
+    id3 := a.asDyn(Dyn(Shape))
+    if id3.area() != 12 { return 4 }
+
+    // Call arg, return value, struct field, branch, array element, reassignment
+    sq := Square.{ s = 5 }
+    r := Rect.{ w = 2, h = 6 }
+    if takeShape(sq.asDyn()) != 25 { return 5 }
+    if makeShape(r).area() != 12 { return 6 }
+    h := Holder.{ s = sq.asDyn() }
+    if h.s.area() != 25 { return 7 }
+    cond: Dyn(Shape) = if true { r.asDyn() } else { sq.asDyn() }
+    if cond.area() != 12 { return 8 }
+    cond = sq.asDyn()
+    if cond.area() != 25 { return 9 }
+    arr: [2]Dyn(Shape) = [r.asDyn(), sq.asDyn()]
+    if arr[0].area() + arr[1].area() != 37 { return 10 }
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
 fn fast_local_bidirectional_inference_executes_end_to_end() {
     let src = "\
 use std.core.base

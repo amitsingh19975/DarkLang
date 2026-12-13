@@ -6,6 +6,7 @@ pub mod fmt;
 pub mod ids;
 pub mod lower;
 pub mod names;
+pub mod profile;
 pub mod report;
 pub mod sched;
 pub mod session;

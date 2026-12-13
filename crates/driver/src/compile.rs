@@ -79,8 +79,10 @@ pub(crate) fn exec_build_vm(
 ) -> Result<i32, String> {
     let vm = Vm::new();
     let build = host(&vm, root.to_path_buf(), lib_dir.to_owned())?;
-    vm.add_comptime_built(built, name)
-        .map_err(|e| format!("the build program failed to load into the VM:\n{e}"))?;
+    dark_lang_frontend::profile::span("driver.runner_vm_load", || {
+        vm.add_comptime_built(built, name)
+    })
+    .map_err(|e| format!("the build program failed to load into the VM:\n{e}"))?;
 
     let prog_display = program.file.to_string_lossy();
     let (_cstrings, ptrs) = make_c_argv(&prog_display, run_args);
@@ -88,7 +90,9 @@ pub(crate) fn exec_build_vm(
         Value::Int(ptrs.len() as i64),
         Value::Int(ptrs.as_ptr() as usize as i64),
     ];
-    match vm.call_traced(entry_sym, &values) {
+    match dark_lang_frontend::profile::span("driver.runner_vm_exec", || {
+        vm.call_traced(entry_sym, &values)
+    }) {
         Ok(value) => {
             let asked = build.status();
             let own = match value {
@@ -119,10 +123,17 @@ pub(crate) fn run_build_program_in_process(
         .unwrap_or("build.dk");
 
     // Level 2 cache: reuse lowered DIL of `build.dk` when `dark` exe, `build.dk`, and `std` are unchanged.
-    let runner_fp = crate::cache::runner_fingerprint(&program.file, program.entry, lib_dir);
-    if let Some((entry_sym, dil_text)) = crate::cache::load_runner_dil(root, &runner_fp) {
+    let (runner_fp, cached) = dark_lang_frontend::profile::span("driver.runner_cache_lookup", || {
+        let fp = crate::cache::runner_fingerprint(&program.file, program.entry, lib_dir);
+        let hit = crate::cache::load_runner_dil(root, &fp);
+        (fp, hit)
+    });
+    if let Some((entry_sym, dil_text)) = cached {
         let ctx = Arc::new(dark_lang_dil::parser::ir::context::Context::new());
-        if let Ok(module) = dark_lang_dil::vm::parse_module(&ctx, &dil_text, name) {
+        let parsed = dark_lang_frontend::profile::span("driver.runner_dil_parse", || {
+            dark_lang_dil::vm::parse_module(&ctx, &dil_text, name)
+        });
+        if let Ok(module) = parsed {
             let built = dark_lang_dil::builder::Built { ctx, module };
             return exec_build_vm(&built, &entry_sym, name, program, root, lib_dir, run_args);
         }
@@ -134,10 +145,19 @@ pub(crate) fn run_build_program_in_process(
     fe.allow_project_code();
 
     let std_pkg = fe.add_package("std");
-    let mut files = fe
-        .add_dir(std_pkg, &Path::new(lib_dir).join("std"))
-        .map_err(|e| format!("can't read the library `std` in {lib_dir}: {e}"))?;
-    fe.set_workspace(Workspace::std(std_pkg));
+    let std_files = dark_lang_frontend::profile::span("driver.add_std_dir", || {
+        fe.add_dir(std_pkg, &Path::new(lib_dir).join("std"))
+    })
+    .map_err(|e| format!("can't read the library `std` in {lib_dir}: {e}"))?;
+    let mut ws = Workspace::std(std_pkg);
+    // Register `std/core/syntax.dk` explicitly so the frontend skips scanning all 70+ `std` files for `fn.syntax`.
+    let syntax_fid = std_files.iter().copied().find(|&fid| {
+        fe.session.sources.get(fid).text.id().replace('\\', "/") == "core/syntax.dk"
+    });
+    if let Some(sf) = syntax_fid {
+        ws.syntax_files.push((sf, true));
+    }
+    fe.set_workspace(ws);
 
     let mut text = std::fs::read_to_string(&program.file)
         .map_err(|e| format!("can't read {}: {e}", program.file.display()))?;
@@ -154,13 +174,16 @@ pub(crate) fn run_build_program_in_process(
         dark_lang_clang_import::add_default_search_dir(parent);
     }
     let prog_file = fe.add_file(app, name, text);
-    files.push(prog_file);
 
-    let keys: Vec<_> = files
-        .iter()
-        .map(|&f| fe.key(UnitId::File(f), FileStage::Imported))
-        .collect();
-    if let Outcome::Stuck(report) = fe.run(&keys) {
+    if let Some(sf) = syntax_fid {
+        let gkey = fe.key(UnitId::File(sf), FileStage::Grammar);
+        if let Outcome::Stuck(report) = fe.run(&[gkey]) {
+            return Err(format!("std syntax failed: {report:?}"));
+        }
+    }
+    // Only import `prog_file` (pulls in only the `std` modules transitively used by `build.dk`).
+    let prog_import = fe.key(UnitId::File(prog_file), FileStage::Imported);
+    if let Outcome::Stuck(report) = fe.run(&[prog_import]) {
         return Err(format!("the build program is stuck: {report:?}"));
     }
     fe.check_type_decls(&[prog_file]);

@@ -222,6 +222,10 @@ impl<'a> Checker<'a> {
         // Explicit container type (e.g. `r.asDyn(CustomDyn(Shape))` or `r.asDyn(FastCounter)`)
         match self.dyn_container_info_cached(arg_ty) {
             Ok(Some(info)) if info.from_borrowed.is_some() || info.from_owned.is_some() => {
+                if base_ty == arg_ty {
+                    self.side.set_dyn(n, DynInfo::Identity);
+                    return Visit::Done(arg_ty);
+                }
                 return match self.fit_dyn(n, base_ty, arg_ty) {
                     Ok(true) => Visit::Done(arg_ty),
                     Ok(false) => Visit::Error,
@@ -276,6 +280,11 @@ impl<'a> Checker<'a> {
                 return self.problem(n, Problem::Mismatch { expected: expected_name, found: found_tr }.help(help));
             }
         }
+        if base_ty == expected {
+            self.side.set_dyn(cast, DynInfo::Identity);
+            self.side.set(cast, NodeState::Done, Some(expected));
+            return Ok(());
+        }
         self.fit_dyn(cast, base_ty, expected)?;
         self.side.set(cast, NodeState::Done, Some(expected));
         Ok(())
@@ -297,6 +306,11 @@ impl<'a> Checker<'a> {
             entity: dyn_entity,
             args: Box::new([CtValue::Type(tr_ty)]),
         });
+        if base_ty == default_ty {
+            self.side.set_dyn(cast, DynInfo::Identity);
+            self.side.set(cast, NodeState::Done, Some(default_ty));
+            return Ok(default_ty);
+        }
         self.fit_dyn(cast, base_ty, default_ty)?;
         self.side.set(cast, NodeState::Done, Some(default_ty));
         Ok(default_ty)

@@ -185,11 +185,13 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
     }
 
     let comments = &tokens.comments;
+    let plan = plan_line_breaks(src, &infos, tokens, opts);
     let mut ci = 0usize;
     let mut out = String::with_capacity(src.len() + 32);
-    // Stack of open brackets `(source_line, incremented_indent)`: at most one indent level per line
+    // Stack of open brackets `(output_line, incremented_indent)`: at most one indent level per line
     // (so `foo(.{\n    x = 1,\n})` indents once, not twice).
     let mut open_stack: Vec<(u32, bool)> = Vec::new();
+    let mut out_line: u32 = 1;
     let mut depth: isize = 0;
     let mut at_line_start = true;
     let mut last_emitted_end: usize = 0;
@@ -220,6 +222,7 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
                 out.push_str(c_text);
                 if c_text.starts_with("//") {
                     out.push('\n');
+                    out_line += 1;
                     at_line_start = true;
                     prev_tok = None;
                     prev2_tok = None;
@@ -227,13 +230,16 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
             } else {
                 if !at_line_start {
                     out.push('\n');
+                    out_line += 1;
                 }
                 if !out.is_empty() && nl >= 2 && !out.ends_with("\n\n") {
                     out.push('\n');
+                    out_line += 1;
                 }
                 push_indent(&mut out, &unit, depth.max(0));
                 out.push_str(c_text);
                 out.push('\n');
+                out_line += 1;
                 at_line_start = true;
                 prev_tok = None;
                 prev2_tok = None;
@@ -251,11 +257,25 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
         if nl > 0 {
             if !at_line_start {
                 out.push('\n');
+                out_line += 1;
                 at_line_start = true;
             }
             if !out.is_empty() && nl >= 2 && !out.ends_with("\n\n") {
                 out.push('\n');
+                out_line += 1;
             }
+            prev_tok = None;
+            prev2_tok = None;
+        }
+
+        // Apply planned trailing comma / line break before `tok` (from `max_width` wrapping).
+        if plan.trailing_comma_before[ti] {
+            out.push(',');
+        }
+        if plan.break_before[ti] && !at_line_start {
+            out.push('\n');
+            out_line += 1;
+            at_line_start = true;
             prev_tok = None;
             prev2_tok = None;
         }
@@ -286,10 +306,12 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
                     out.push_str(rl.trim());
                 } else if li + 1 == raw_lines.len() && rl.trim() == "}" {
                     out.push('\n');
+                    out_line += 1;
                     push_indent(&mut out, &unit, depth.max(0));
                     out.push('}');
                 } else {
                     out.push('\n');
+                    out_line += 1;
                     out.push_str(rl.trim_end());
                 }
             }
@@ -319,7 +341,7 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
             let raw_start = tok.start;
             let raw_end = infos[end_ti].end;
             if at_line_start {
-                let leading = leading_close_dedent(&infos, ti, &open_stack);
+                let leading = leading_close_dedent(&infos, ti, &open_stack, &plan);
                 push_indent(&mut out, &unit, (depth - leading).max(0));
                 at_line_start = false;
             } else if let Some(p) = prev_tok
@@ -338,7 +360,7 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
         // Normal token: emit indentation at line start or CST-driven space mid-line.
         let next_tok = infos.get(ti + 1).copied();
         if at_line_start {
-            let leading = leading_close_dedent(&infos, ti, &open_stack);
+            let leading = leading_close_dedent(&infos, ti, &open_stack, &plan);
             push_indent(&mut out, &unit, (depth - leading).max(0));
             at_line_start = false;
         } else if let Some(p) = prev_tok
@@ -355,9 +377,9 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
                 let already_indented_line = open_stack
                     .iter()
                     .rev()
-                    .any(|&(line, ind)| line == tok.line && ind);
+                    .any(|&(line, ind)| line == out_line && ind);
                 let inc = !already_indented_line;
-                open_stack.push((tok.line, inc));
+                open_stack.push((out_line, inc));
                 if inc {
                     depth += 1;
                 }
@@ -373,8 +395,16 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
         }
 
         last_emitted_end = tok.end;
-        prev2_tok = prev_tok;
-        prev_tok = Some(tok);
+        if plan.break_after[ti] {
+            out.push('\n');
+            out_line += 1;
+            at_line_start = true;
+            prev_tok = None;
+            prev2_tok = None;
+        } else {
+            prev2_tok = prev_tok;
+            prev_tok = Some(tok);
+        }
         ti += 1;
     }
 
@@ -413,13 +443,346 @@ pub fn format_tree(tokens: &Tokens, tree: &Tree, opts: &FormatOptions) -> String
     out
 }
 
+struct BreakPlan {
+    break_before: Vec<bool>,
+    break_after: Vec<bool>,
+    trailing_comma_before: Vec<bool>,
+}
+
+/// Plans `rustfmt`-style line wraps for single-line delimited groups (`.{ ... }`, `(...)`, `[...]`,
+/// `{ ... }`) on lines that exceed `opts.max_width`.
+fn plan_line_breaks(
+    src: &str,
+    infos: &[TokInfo],
+    tokens: &Tokens,
+    opts: &FormatOptions,
+) -> BreakPlan {
+    let n = infos.len();
+    let mut plan = BreakPlan {
+        break_before: vec![false; n],
+        break_after: vec![false; n],
+        trailing_comma_before: vec![false; n],
+    };
+    if n == 0 || opts.max_width == 0 {
+        return plan;
+    }
+
+    // 1. Mark verbatim spans (`#ir { ... }`, `fn.ir { ... }`, `f"..."`) and match bracket pairs.
+    let mut in_verbatim = vec![false; n];
+    let mut matching_close: Vec<Option<usize>> = vec![None; n];
+    let mut bracket_stack: Vec<(Tok, usize)> = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let k = infos[i].kind;
+        if matches!(k, Tok::IrFnBegin | Tok::IrSnippetBegin) {
+            let end_kind = if k == Tok::IrFnBegin { Tok::IrFnEnd } else { Tok::IrSnippetEnd };
+            in_verbatim[i] = true;
+            while i + 1 < n && infos[i].kind != end_kind {
+                i += 1;
+                in_verbatim[i] = true;
+            }
+            i += 1;
+            continue;
+        }
+        if k == Tok::FormatBegin {
+            let mut fdepth = 1usize;
+            in_verbatim[i] = true;
+            while i + 1 < n && fdepth > 0 {
+                i += 1;
+                in_verbatim[i] = true;
+                match infos[i].kind {
+                    Tok::FormatBegin => fdepth += 1,
+                    Tok::FormatEnd => fdepth -= 1,
+                    _ => {}
+                }
+            }
+            i += 1;
+            continue;
+        }
+        match k {
+            Tok::LParen | Tok::LBracket | Tok::LBrace => bracket_stack.push((k, i)),
+            Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                let want = match k {
+                    Tok::RParen => Tok::LParen,
+                    Tok::RBracket => Tok::LBracket,
+                    _ => Tok::LBrace,
+                };
+                if let Some(&(ok, oi)) = bracket_stack.last()
+                    && ok == want
+                {
+                    bracket_stack.pop();
+                    matching_close[oi] = Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let indent_w = opts.indent.max(1);
+    let has_comment_in = |lo: usize, hi: usize| -> bool {
+        tokens.comments.iter().any(|c| {
+            let cs = c.span.start() as usize;
+            cs >= lo && cs < hi
+        })
+    };
+
+    let rendered_width = |start: usize, end: usize, base_indent: usize| -> usize {
+        let mut w = base_indent;
+        let mut prev: Option<TokInfo> = None;
+        let mut prev2: Option<TokInfo> = None;
+        let mut j = start;
+        while j < end {
+            let tok = infos[j];
+            if tok.kind == Tok::FormatBegin {
+                let mut e = j;
+                let mut fd = 1usize;
+                while e + 1 < end && fd > 0 {
+                    e += 1;
+                    match infos[e].kind {
+                        Tok::FormatBegin => fd += 1,
+                        Tok::FormatEnd => fd -= 1,
+                        _ => {}
+                    }
+                }
+                if let Some(p) = prev
+                    && cst_needs_space(src, infos, j, prev2, p, tok, infos.get(j + 1).copied())
+                {
+                    w += 1;
+                }
+                w += infos[e].end.saturating_sub(tok.start);
+                prev2 = prev;
+                prev = Some(infos[e]);
+                j = e + 1;
+                continue;
+            }
+            if let Some(p) = prev
+                && cst_needs_space(src, infos, j, prev2, p, tok, infos.get(j + 1).copied())
+            {
+                w += 1;
+            }
+            w += tok.end.saturating_sub(tok.start);
+            prev2 = prev;
+            prev = Some(tok);
+            j += 1;
+        }
+        w
+    };
+
+    // 2. Walk source lines, tracking indent depth, and wrap any line exceeding `opts.max_width`.
+    let mut open_stack: Vec<(u32, bool)> = Vec::new();
+    let mut depth: isize = 0;
+    let mut line_start = 0usize;
+    while line_start < n {
+        if in_verbatim[line_start] {
+            line_start += 1;
+            continue;
+        }
+        let line_no = infos[line_start].line;
+        let mut line_end = line_start + 1;
+        while line_end < n && !in_verbatim[line_end] && infos[line_end].line == line_no {
+            line_end += 1;
+        }
+
+        // Compute leading dedent for this source line.
+        let mut lead_closes = 0usize;
+        for tok in &infos[line_start..line_end] {
+            if matches!(tok.kind, Tok::RBrace | Tok::RParen | Tok::RBracket) {
+                lead_closes += 1;
+            } else {
+                break;
+            }
+        }
+        let lead_dedent: isize = open_stack
+            .iter()
+            .rev()
+            .take(lead_closes)
+            .filter(|&&(_, inc)| inc)
+            .count() as isize;
+        let base_indent = ((depth - lead_dedent).max(0) as usize) * indent_w;
+
+        // Worklist of `(seg_start, seg_end, cur_indent)` on this source line.
+        let mut work: Vec<(usize, usize, usize)> = vec![(line_start, line_end, base_indent)];
+        while let Some((s_start, s_end, cur_indent)) = work.pop() {
+            if s_start >= s_end || rendered_width(s_start, s_end, cur_indent) <= opts.max_width {
+                continue;
+            }
+
+            // Collect top-level commas inside an open..close span.
+            let top_commas = |open: usize, close: usize| -> Vec<usize> {
+                let mut res = Vec::new();
+                let mut k = open + 1;
+                while k < close {
+                    if let Some(mc) = matching_close[k]
+                        && mc < close
+                    {
+                        k = mc + 1;
+                        continue;
+                    }
+                    if infos[k].kind == Tok::Comma {
+                        res.push(k);
+                    }
+                    k += 1;
+                }
+                res
+            };
+
+            // Pick best outermost single-line group in `s_start..s_end`:
+            // Tier 1: `{ ... }` with commas (struct literal `.{ ... }`, `use .{ ... }`, `match { ... }`)
+            // Tier 2: widest `[ ... ]` or `( ... )` with commas (params, calls, arrays)
+            // Tier 3: `{ ... }` block without commas (`if cond { return ... }`)
+            let mut tier1: Option<(usize, usize, Vec<usize>)> = None;
+            let mut tier2: Option<(usize, usize, Vec<usize>)> = None;
+            let mut tier3: Option<(usize, usize)> = None;
+
+            let mut k = s_start;
+            while k < s_end {
+                if !in_verbatim[k]
+                    && let Some(close) = matching_close[k]
+                    && close < s_end
+                    && close > k + 1
+                    && !has_comment_in(infos[k].start, infos[close].end)
+                {
+                    let is_ir_header = k >= 2
+                        && infos[k - 2].kind == Tok::Hash
+                        && &src[infos[k - 1].start..infos[k - 1].end] == "ir";
+                    let is_from_clause = k >= 1
+                        && &src[infos[k - 1].start..infos[k - 1].end] == "from";
+                    if !is_ir_header && !is_from_clause {
+                        let commas = top_commas(k, close);
+                        match infos[k].kind {
+                            Tok::LBrace if !commas.is_empty() => {
+                                if tier1.is_none() {
+                                    tier1 = Some((k, close, commas));
+                                }
+                            }
+                            Tok::LBracket | Tok::LParen if !commas.is_empty() => {
+                                let span_w = infos[close].end.saturating_sub(infos[k].start);
+                                let better = tier2
+                                    .as_ref()
+                                    .is_none_or(|&(bo, bc, _)| span_w > infos[bc].end.saturating_sub(infos[bo].start));
+                                if better {
+                                    tier2 = Some((k, close, commas));
+                                }
+                            }
+                            Tok::LBrace => {
+                                if tier3.is_none() {
+                                    tier3 = Some((k, close));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    k = close + 1;
+                    continue;
+                }
+                k += 1;
+            }
+
+            let chosen = if let Some((o, c, commas)) = tier1 {
+                Some((o, c, commas))
+            } else if let Some((o, c, commas)) = tier2 {
+                Some((o, c, commas))
+            } else {
+                tier3.map(|(o, c)| (o, c, Vec::new()))
+            };
+
+            if let Some((open, close, commas)) = chosen {
+                let inner_indent = cur_indent + indent_w;
+                if !commas.is_empty() {
+                    plan.break_after[open] = true;
+                    plan.break_before[close] = true;
+                    let mut item_start = open + 1;
+                    for &cm in &commas {
+                        plan.break_after[cm] = true;
+                        work.push((item_start, cm + 1, inner_indent));
+                        item_start = cm + 1;
+                    }
+                    if item_start < close {
+                        let extra = if infos[close - 1].kind != Tok::Comma {
+                            plan.trailing_comma_before[close] = true;
+                            1
+                        } else {
+                            0
+                        };
+                        work.push((item_start, close, inner_indent + extra));
+                    }
+                } else {
+                    // For a block with closure captures `{ |a, b| body }`, break after the closing `|`.
+                    let mut break_open = open;
+                    if infos[open].kind == Tok::LBrace
+                        && open + 2 < close
+                        && infos[open + 1].kind == Tok::Operator
+                        && &src[infos[open + 1].start..infos[open + 1].end] == "|"
+                    {
+                        let mut p = open + 2;
+                        while p < close {
+                            if infos[p].kind == Tok::Operator && &src[infos[p].start..infos[p].end] == "|" {
+                                break_open = p;
+                                break;
+                            }
+                            p += 1;
+                        }
+                    }
+                    plan.break_after[break_open] = true;
+                    plan.break_before[close] = true;
+                    if break_open + 1 < close {
+                        work.push((break_open + 1, close, inner_indent));
+                    }
+                }
+                if open > s_start {
+                    work.push((s_start, open + 1, cur_indent));
+                }
+                if close + 1 < s_end {
+                    work.push((close, s_end, cur_indent));
+                }
+            }
+        }
+
+        // Advance `open_stack` / `depth` across this source line.
+        for tok in &infos[line_start..line_end] {
+            match tok.kind {
+                Tok::LBrace | Tok::LParen | Tok::LBracket => {
+                    let already = open_stack.iter().rev().any(|&(l, ind)| l == line_no && ind);
+                    let inc = !already;
+                    open_stack.push((line_no, inc));
+                    if inc {
+                        depth += 1;
+                    }
+                }
+                Tok::RBrace | Tok::RParen | Tok::RBracket => {
+                    if let Some((_, inc)) = open_stack.pop()
+                        && inc
+                    {
+                        depth = (depth - 1).max(0);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        line_start = line_end;
+    }
+
+    plan
+}
+
 /// Computes how many indent levels the leading closing brackets (`}`, `)`, `]`) on `infos[start]`'s
-/// line pop from `open_stack`.
-fn leading_close_dedent(infos: &[TokInfo], start: usize, open_stack: &[(u32, bool)]) -> isize {
+/// output line pop from `open_stack`.
+fn leading_close_dedent(
+    infos: &[TokInfo],
+    start: usize,
+    open_stack: &[(u32, bool)],
+    plan: &BreakPlan,
+) -> isize {
     let line = infos[start].line;
     let mut count = 0usize;
-    for tok in &infos[start..] {
+    for (offset, tok) in infos[start..].iter().enumerate() {
+        let idx = start + offset;
         if tok.line != line {
+            break;
+        }
+        if offset > 0 && (plan.break_before[idx] || plan.break_after[idx - 1]) {
             break;
         }
         if matches!(tok.kind, Tok::RBrace | Tok::RParen | Tok::RBracket) {
@@ -753,6 +1116,23 @@ run :: fn(w: inout Workspace) {
         let formatted = format_source(src, &FormatOptions::default());
         assert!(formatted.contains("  %r = arith.addi %a, %b : i32\n"));
         assert!(formatted.contains("  func.return %r : i32\n"));
+    }
+
+    #[test]
+    fn wraps_long_struct_literals_and_params_at_max_width_like_rustfmt() {
+        let src = "opt :: fn(key: str, value: str) -> PackageOption from (key, value) = .{ key, kind = 0u8, textVal = value, intVal = 0i64, boolVal = false }\n";
+        let expected = "\
+opt :: fn(key: str, value: str) -> PackageOption from (key, value) = .{
+    key,
+    kind = 0u8,
+    textVal = value,
+    intVal = 0i64,
+    boolVal = false,
+}
+";
+        let once = format_source(src, &FormatOptions::default());
+        assert_eq!(once, expected);
+        assert_eq!(format_source(&once, &FormatOptions::default()), once);
     }
 
     #[test]
