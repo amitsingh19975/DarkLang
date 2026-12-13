@@ -11,7 +11,7 @@ use ahash::{AHashMap, AHashSet};
 use dark_lang_common::{index::Index, value_store::IdentifierId};
 
 use crate::parser::{
-    ir::{attr::AttrValue, context::Context, ids::OpId, module::Module, walk::ops_under},
+    ir::{attr::AttrValue, context::Context, ids::OpId, module::Module},
     pass::{Effect, Pass, PassCx, PassResult},
 };
 
@@ -108,67 +108,114 @@ fn symbols_in(ctx: &Context, value: &AttrValue, out: &mut Vec<IdentifierId>) {
     }
 }
 
-/// The symbols the attributes of `op` itself refer to.
-fn refs_of(module: &Module, ctx: &Context, op: OpId, out: &mut Vec<IdentifierId>) {
-    if let Some(attrs) = ctx.get_attr(module.op(op).attrs) {
+/// The symbols the attributes of `op` itself refer to (skipping cached symbol-free `AttrId`s).
+fn refs_of(
+    module: &Module,
+    ctx: &Context,
+    op: OpId,
+    no_sym_ref_attrs: &mut AHashSet<crate::parser::ir::ids::AttrId>,
+    out: &mut Vec<IdentifierId>,
+) {
+    let aid = module.op(op).attrs;
+    if !aid.is_valid() || no_sym_ref_attrs.contains(&aid) {
+        return;
+    }
+    let before = out.len();
+    if let Some(attrs) = ctx.get_attr(aid) {
         symbols_in(ctx, attrs, out);
+    }
+    if out.len() == before {
+        no_sym_ref_attrs.insert(aid);
     }
 }
 
 pub(crate) fn find_dead(module: &Module, ctx: &Context, root: OpId) -> Vec<OpId> {
-    let func = module.intern_string("func.func");
-    let global = module.intern_string("llvm.mlir.global");
+    use crate::parser::ir::dialect::op_id::{FuncOp, LlvmOp};
     // most programs have no private function with a body or private global: one look at the arena
     let any = module.ops.iter().any(|(id, op)| {
         op.parent.is_valid()
-            && ((op.name == func && !op.regions.is_empty() && is_private_func(module, ctx, id))
-                || (op.name == global && is_private_global(module, ctx, id)))
+            && ((op.op_id == FuncOp::FUNC
+                && !op.regions.is_empty()
+                && is_private_func(module, ctx, id))
+                || (op.op_id == LlvmOp::MLIR_GLOBAL && is_private_global(module, ctx, id)))
     });
     if !any {
         return Vec::new();
     }
-    let all = ops_under(module, root);
-    let funcs: Vec<OpId> = all
-        .iter()
-        .copied()
-        .filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid())
-        .collect();
-    let globals: Vec<OpId> = all
-        .iter()
-        .copied()
-        .filter(|&o| module.op(o).name == global && module.op(o).sym_name.is_valid())
-        .collect();
-    let mut by_name: AHashMap<IdentifierId, OpId> =
-        AHashMap::with_capacity(funcs.len() + globals.len());
-    for &f in &funcs {
-        by_name.insert(module.op(f).sym_name, f);
-    }
-    for &g in &globals {
-        by_name.insert(module.op(g).sym_name, g);
-    }
 
-    // what each function body or global refers to, and what is referred to from outside every symbol
+    let mut funcs: Vec<OpId> = Vec::new();
+    let mut globals: Vec<OpId> = Vec::new();
+    let mut by_name: AHashMap<IdentifierId, OpId> = AHashMap::new();
     let mut inside: AHashMap<OpId, Vec<IdentifierId>> = AHashMap::new();
     let mut outside: Vec<IdentifierId> = Vec::new();
-    let mut enclosing: AHashMap<OpId, OpId> = funcs
-        .iter()
-        .flat_map(|&f| ops_under(module, f).into_iter().map(move |o| (o, f)))
-        .collect();
-    for &g in &globals {
-        enclosing.insert(g, g);
-    }
-    for &op in &all {
-        match enclosing.get(&op) {
+    let mut no_sym_ref_attrs: AHashSet<crate::parser::ir::ids::AttrId> = AHashSet::new();
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk(
+        module: &Module,
+        ctx: &Context,
+        op: OpId,
+        enclosing: Option<OpId>,
+        funcs: &mut Vec<OpId>,
+        globals: &mut Vec<OpId>,
+        by_name: &mut AHashMap<IdentifierId, OpId>,
+        inside: &mut AHashMap<OpId, Vec<IdentifierId>>,
+        outside: &mut Vec<IdentifierId>,
+        no_sym_ref_attrs: &mut AHashSet<crate::parser::ir::ids::AttrId>,
+    ) {
+        let data = module.op(op);
+        let next_enclosing = if data.op_id == FuncOp::FUNC && data.sym_name.is_valid() {
+            funcs.push(op);
+            by_name.insert(data.sym_name, op);
             // a function's own attributes (its name, its type) do not use it
-            Some(&f) if f == op && module.op(op).name == func => {}
+            Some(op)
+        } else if data.op_id == LlvmOp::MLIR_GLOBAL && data.sym_name.is_valid() {
+            globals.push(op);
+            by_name.insert(data.sym_name, op);
             // a global's attributes (`relocs`) record edges from this global to its targets
-            Some(&g) if g == op && module.op(op).name == global => {
-                refs_of(module, ctx, op, inside.entry(g).or_default());
+            refs_of(module, ctx, op, no_sym_ref_attrs, inside.entry(op).or_default());
+            Some(op)
+        } else {
+            match enclosing {
+                Some(owner) => {
+                    refs_of(module, ctx, op, no_sym_ref_attrs, inside.entry(owner).or_default())
+                }
+                None => refs_of(module, ctx, op, no_sym_ref_attrs, outside),
             }
-            Some(&f) => refs_of(module, ctx, op, inside.entry(f).or_default()),
-            None => refs_of(module, ctx, op, &mut outside),
+            enclosing
+        };
+        for &r in &data.regions {
+            for &b in &module.region(r).blocks {
+                for child in module.block_ops(b) {
+                    walk(
+                        module,
+                        ctx,
+                        child,
+                        next_enclosing,
+                        funcs,
+                        globals,
+                        by_name,
+                        inside,
+                        outside,
+                        no_sym_ref_attrs,
+                    );
+                }
+            }
         }
     }
+
+    walk(
+        module,
+        ctx,
+        root,
+        None,
+        &mut funcs,
+        &mut globals,
+        &mut by_name,
+        &mut inside,
+        &mut outside,
+        &mut no_sym_ref_attrs,
+    );
 
     let mut live: AHashSet<OpId> = AHashSet::new();
     let mut work: Vec<OpId> = funcs
