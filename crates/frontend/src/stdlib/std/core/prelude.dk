@@ -5,7 +5,7 @@
 use .base
 use .array.{ FixedArray }
 use .assert.{ assert, debugAssert, panic, unreachable }
-use .build.{ NativeSimd }
+use .compiler.{ NativeSimd }
 use .char.{ char }
 use .cmp
 use .convert.{ From, To, TryFrom, TryTo, RangeError }

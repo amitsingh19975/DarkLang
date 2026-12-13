@@ -243,6 +243,25 @@ dup2 :: fn(oldfd: i32, newfd: i32) -> i32
 
 // MARK: Core POSIX Filesystem Calls
 
+/// `access` mode flag: test for existence of the file.
+F_OK :: 0i32
+/// `access` mode flag: test for execute/search permission.
+X_OK :: 1i32
+/// `access` mode flag: test for write permission.
+W_OK :: 2i32
+/// `access` mode flag: test for read permission.
+R_OK :: 4i32
+
+/// Checks real-user accessibility or existence of NUL-terminated [`path`] according to [`mode`] (`F_OK`/`R_OK`/`W_OK`/`X_OK`).
+///
+/// Returns `0` on success, or `-1` on error with `errno` set.
+///
+/// > [!SAFETY]
+/// > [`path`] must point to a valid NUL-terminated byte string.
+@unsafe
+@extern(libc, name = "access", cc = .c)
+access :: fn(path: Ptr(u8), mode: i32) -> i32
+
 /// Removes the directory entry at NUL-terminated [`path`].
 ///
 /// Returns `0` on success, or `-1` on error with `errno` set.

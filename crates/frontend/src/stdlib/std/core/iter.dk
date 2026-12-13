@@ -6,7 +6,7 @@
 //! `.min`, `.max`).
 
 use .base
-use .build.{ info }
+use .compiler.{ info }
 use .ops
 use .assert.{ debugAssert }
 use .option.{ Option }

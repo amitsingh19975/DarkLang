@@ -13,7 +13,8 @@
 //! ```
 
 use std.core.base
-use std.core.build.{ target }
+use std.core.compiler.{ target }
+fs :: use .os.fs
 use std.core.cmp.{ PartialEq }
 use std.core.fmt.{ Writer, Format, Display, Debug }
 use std.core.str.{ str }
@@ -303,6 +304,9 @@ extend GenericPath($F) {
         return .some(Self.new(sub(self.raw, at, self.raw.len())))
     }
 
+    /// Returns `true` if a file or directory exists at this path.
+    exists :: fn(self) -> bool = fs.exists(self.raw)
+
     /// An owned copy.
     toPathBuf :: fn(self) -> GenericPathBuf(F) = GenericPathBuf(F).fromStr(self.raw)
 
@@ -573,6 +577,9 @@ extend GenericPathBuf($F) {
         }
         self.push(GenericPath(F).new(name))
     }
+
+    /// Returns `true` if a file or directory exists at this path.
+    exists :: fn(in self) -> bool = fs.exists(self.asStr())
 
     /// Empties the path, keeping its memory.
     clear :: fn(inout self) {

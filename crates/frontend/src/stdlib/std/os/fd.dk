@@ -7,7 +7,7 @@
 //! - New descriptors created by [`pipe`] and [`BorrowedFd.dup`] enable close-on-exec (`FD_CLOEXEC`) by default.
 
 use std.core.base
-use std.core.build.{ target, info }
+use std.core.compiler.{ target, info }
 use std.core.ptr.{ Ptr }
 use std.core.result.{ Result }
 use std.core.slice.{ Slice }

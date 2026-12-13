@@ -1203,7 +1203,7 @@ fn core_build_target_and_build_info() {
     use dark_lang_frontend::workspace::{BuildConfig, BuildMode, OptLevel};
 
     // 1. Default host target: comptime `#if` and runtime queries agree
-    let src = "use std.core.build.{ target, host, info, inComptime }
+    let src = "use std.core.compiler.{ target, host, info, inComptime }
 main :: fn() -> i64 {
     score: i64 = 0
     #if target().pointerWidth == 64 {
@@ -1240,7 +1240,7 @@ main :: fn() -> i64 {
     assert_eq!(run(src, &[]), Ok(Value::Int(210)));
 
     // 2. Cross-compilation: `target()` reflects Linux x86_64 musl while `host()` stays the real host
-    let cross_src = "use std.core.build.{ target, host, info }
+    let cross_src = "use std.core.compiler.{ target, host, info }
 main :: fn() -> i64 {
     score: i64 = 0
     #if target().os == .linux && target().arch == .x86_64 && target().env == .musl && target().isUnix() && !target().isApple() {
@@ -1294,7 +1294,7 @@ fn core_build_features_simd_and_define() {
     x86_avx2.features.push("+avx2".to_string());
     x86_avx2.vec_ext = dark_lang_features::simd::VecExt::Avx2;
 
-    let src = "use std.core.build.{ target, define }
+    let src = "use std.core.compiler.{ target, define }
 use std.core.str
 PORT :: define(i32, \"PORT\").unwrapOr(80)
 MISSING :: define(i32, \"MISSING\").unwrapOr(99)
@@ -3394,7 +3394,7 @@ fn core_simd_vectors_masks_memory_reductions_and_shuffles_end_to_end() {
 use std.core.base
 use std.core.ops
 use std.core.array.{ FixedArray }
-use std.core.build.{ NativeSimd }
+use std.core.compiler.{ NativeSimd }
 use std.core.option.{ Option }
 use std.core.simd.{ Simd, SimdLanes, SimdType, FixedSimd, ScalableSimd, SimdElem, SimdMask, simdLanes, simdMinLanes, simdBits }
 use std.core.slice.{ Slice }

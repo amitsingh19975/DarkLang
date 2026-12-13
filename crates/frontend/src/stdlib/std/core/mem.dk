@@ -30,7 +30,7 @@
 use .array.{ FixedArray }
 use .assert.{ assert }
 use .base
-use .build.{ NativeSimd }
+use .compiler.{ NativeSimd }
 use .cmp
 use .cmp.{ PartialEq, Eq, Ordering, PartialOrd }
 use .enum

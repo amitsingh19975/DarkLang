@@ -7,7 +7,7 @@
 //! - Every operation returns `Result(T, OsError)` and retries `EINTR` automatically.
 
 use std.core.base
-use std.core.build.{ target, info }
+use std.core.compiler.{ target, info }
 use std.core.mem.{ copyNonOverlapping, findByte }
 use std.core.result.{ Result }
 use std.core.slice.{ Slice }
@@ -196,6 +196,13 @@ using #if target().isUnix() && info().linkLibc {
             }
         }
         return .err(OsError.ofKind(.other))
+    }
+
+    /// Returns `true` if a filesystem entry exists at [`path`] (`access(path, F_OK) == 0`).
+    exists :: fn(path: str) -> bool {
+        buf: [4096]u8 = _
+        cpath := writeCStr(path, out buf) ?? { return false }
+        return unsafe { raw.access(cpath.asPtr(), raw.F_OK) } == 0
     }
 
     /// Removes the file (or symbolic link) at [`path`] (`unlink`).

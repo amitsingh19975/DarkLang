@@ -5,7 +5,7 @@
 //! [`OsError`] conforms to `std.core.error.Error` (and therefore `Display`) with zero allocation.
 
 use std.core.base
-use std.core.build.{ target, info }
+use std.core.compiler.{ target, info }
 use std.core.cmp.{ PartialEq, Eq }
 use std.core.convert.{ From }
 use std.core.dyn.{ Dyn }

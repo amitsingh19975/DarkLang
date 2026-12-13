@@ -33,7 +33,7 @@ build :: fn(w: inout Workspace) {
 
 const SERVER: &str = r#"
 use std.io.{ println }
-use std.core.build.{ define }
+use std.core.compiler.{ define }
 use .util.greet.{ hello }
 
 main :: fn(args: []str) {
@@ -277,5 +277,53 @@ fn an_external_function_needs_no_library_named() {
         assert!(said.starts_with("7\n"), "{mode}: {said}");
     }
     assert!(dark(&root, &["run"]).contains("7\n"), "the native executable");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Bidirectional in-process intercept: `build.dk` uses the public `std.core.compiler.Job` API
+/// directly to subscribe to `.declared`, receive the held declaration over `job.nextEvent`,
+/// inject a missing function via `job.reply(.add(...))`, and run the resulting binary.
+#[test]
+fn bidirectional_declared_intercept_injects_code() {
+    let build_dk = r#"
+use std.build.{ Artifact, startCompile, runBinary, fail }
+
+main :: fn(args: []str) -> i32 {
+    app := Artifact.executable("intercepted", "main.dk")
+    job := startCompile(app, "build/intercepted", subscribe = [.declared])
+    injected := false
+    while true {
+        match job.nextEvent(200) {
+            .declared((_, name)) => {
+                if name == "main" && !injected {
+                    injected = true
+                    job.reply(.add("generatedAnswer :: fn() -> i64 = 42"))
+                } else {
+                    job.reply(.keep)
+                }
+            },
+            .done(rc) => {
+                if rc != 0 {
+                    fail("intercepted compile failed")
+                    return rc
+                }
+                break
+            },
+            _ => {},
+        }
+    }
+    return runBinary("build/intercepted")
+}
+"#;
+    let main_dk = r#"
+use std.io.{ println }
+
+main :: fn() {
+    println(f"answer={generatedAnswer()}")
+}
+"#;
+    let root = project("intercept", &[("build.dk", build_dk), ("main.dk", main_dk)]);
+    let said = dark(&root, &["build"]);
+    assert!(said.contains("answer=42"), "expected injected function output, got:\n{said}");
     std::fs::remove_dir_all(&root).ok();
 }

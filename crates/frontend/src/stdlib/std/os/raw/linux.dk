@@ -1,7 +1,7 @@
 //! Linux and Android raw `libc` ABI bindings and UAPI constants.
 
 use std.core.base
-use std.core.build.{ target }
+use std.core.compiler.{ target }
 use std.core.ptr.{ Ptr }
 
 @private(file)

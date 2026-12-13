@@ -1,7 +1,7 @@
 //! BSD-family (FreeBSD, OpenBSD, NetBSD, DragonFly BSD) raw `libc` ABI bindings and constants.
 
 use std.core.base
-use std.core.build.{ target }
+use std.core.compiler.{ target }
 use std.core.ptr.{ Ptr }
 
 @private(file)

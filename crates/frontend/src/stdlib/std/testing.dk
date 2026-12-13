@@ -50,18 +50,50 @@ TestOutcome :: enum: u8 {
     skipped,
 }
 
-/// Formats a microsecond duration using [`Duration`]'s adaptive `Display`.
-formatDuration :: fn(elapsedUs: u64) -> String = f"{Duration.fromMicros(elapsedUs)}"
+/// Formats a [`Duration`] using its adaptive `Display`.
+formatDuration :: fn(d: Duration) -> String = f"{d}"
 
-/// Shows a live dim compiling indicator on interactive terminals (no-op when piped).
-printCompiling :: fn(fileName: str, caps: term.Capabilities = term.stdoutCaps()) {
+/// Braille spinner frames for live progress indicators on interactive terminals.
+@private
+spinnerGlyph :: fn(frame: usize, unicode: bool) -> str {
+    if unicode {
+        idx := frame % 10
+        if idx == 0 { return "⠋" }
+        if idx == 1 { return "⠙" }
+        if idx == 2 { return "⠹" }
+        if idx == 3 { return "⠸" }
+        if idx == 4 { return "⠼" }
+        if idx == 5 { return "⠴" }
+        if idx == 6 { return "⠦" }
+        if idx == 7 { return "⠧" }
+        if idx == 8 { return "⠇" }
+        return "⠏"
+    }
+    idx := frame % 4
+    if idx == 0 { return "|" }
+    if idx == 1 { return "/" }
+    if idx == 2 { return "-" }
+    return "\\"
+}
+
+/// Shows a live animated spinner line (`⠋ <label>...`) on interactive terminals (no-op when piped).
+printSpinner :: fn(label: str, frame: usize = 0, caps: term.Capabilities = term.stdoutCaps()) {
     if !caps.isTty {
         return
     }
     sink := stdout()
     term.clearLine(&sink, caps)
-    msg := f"  compiling {fileName}..."
+    print("   ")
+    term.writeStyled(&sink, spinnerGlyph(frame, caps.unicode), .{ fg = .cyan }, caps.color)
+    print(" ")
+    msg := f"{label}..."
     term.writeStyled(&sink, msg.view(), .{ dim = true }, caps.color)
+}
+
+/// Shows a live dim compiling indicator on interactive terminals (no-op when piped).
+printCompiling :: fn(fileName: str, frame: usize = 0, caps: term.Capabilities = term.stdoutCaps()) {
+    label := f"compiling {fileName}"
+    printSpinner(label.view(), frame, caps)
 }
 
 /// Prints the file header (`main.dk (6 tests)`), clearing any prior live status line.
@@ -77,18 +109,9 @@ printHeader :: fn(fileName: str, count: usize, caps: term.Capabilities = term.st
     print("\n")
 }
 
-/// Shows a live `running <name>...` line on interactive terminals right before executing a test.
-printRunning :: fn(name: str, caps: term.Capabilities = term.stdoutCaps()) {
-    if !caps.isTty {
-        return
-    }
-    sink := stdout()
-    term.clearLine(&sink, caps)
-    print("   ")
-    term.writeStyled(&sink, if caps.unicode { "⠋" } else { ">" }, .{ fg = .cyan }, caps.color)
-    print(" ")
-    msg := f"{name}..."
-    term.writeStyled(&sink, msg.view(), .{ dim = true }, caps.color)
+/// Shows a live animated `⠋ <name>...` line on interactive terminals while a test is running.
+printRunning :: fn(name: str, frame: usize = 0, caps: term.Capabilities = term.stdoutCaps()) {
+    printSpinner(name, frame, caps)
 }
 
 /// Prints a single styled test result line (`✓` / `✗` / `○` + test name + optional tag/reason + duration).
@@ -97,13 +120,13 @@ printResult :: fn(
     outcome: TestOutcome,
     tag: str = "",
     reason: str = "",
-    elapsedUs: u64 = 0,
+    elapsed: Duration = Duration.zero(),
     padWidth: usize = 32,
     caps: term.Capabilities = term.stdoutCaps(),
 ) {
     sink := stdout()
     term.clearLine(&sink, caps)
-    dur := formatDuration(elapsedUs)
+    dur := formatDuration(elapsed)
     match outcome {
         .passed => {
             print("   ")
@@ -164,7 +187,7 @@ printSummary :: fn(
     passed: usize,
     failed: usize,
     skipped: usize,
-    totalUs: u64 = 0,
+    elapsed: Duration = Duration.zero(),
     ruleWidth: usize = 48,
     caps: term.Capabilities = term.stdoutCaps(),
 ) {
@@ -197,7 +220,7 @@ printSummary :: fn(
     print("\n ")
     term.writeStyled(&sink, "Time", .{ dim = true }, caps.color)
     print("   ")
-    dur := formatDuration(totalUs)
+    dur := formatDuration(elapsed)
     print(dur.view())
     print("\n\n")
 }

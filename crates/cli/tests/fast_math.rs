@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-const PROGRAM: &str = r#"use std.core.build.{ info }
+const PROGRAM: &str = r#"use std.core.compiler.{ info }
 
 main :: fn() -> i64 {
     f := info().fastMath

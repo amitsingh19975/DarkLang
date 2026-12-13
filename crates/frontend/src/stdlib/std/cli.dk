@@ -36,7 +36,11 @@ use std.core.result.{ Result }
 use std.core.option.{ Option }
 use std.core.str.{ str }
 use std.core.fmt.{ Display, Writer, Format }
-use std.core.compiler.{ BuildMode, OptLevel, Libs }
+use std.core.compiler.{
+    BuildMode, OptLevel, Libs,
+    SafetyMode, LtoMode, CodeModel, RelocModel, FramePointerMode, DebugInfoLevel,
+    Linker, FastMathSpec, DocFormat,
+}
 use std.core.dyn.{ Dyn }
 use std.io.{ print, println, eprintln, stdout }
 term :: use .term
@@ -332,6 +336,154 @@ extend Libs: Field {
         if text == "core" { self = .core; return .ok(()) }
         if text == "none" { self = .none; return .ok(()) }
         return .err("expected std, core, or none")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend SafetyMode: Field {
+    empty :: fn() -> Self = .auto
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "auto" { self = .auto; return .ok(()) }
+        if text == "on" || text == "true" { self = .on; return .ok(()) }
+        if text == "off" || text == "false" { self = .off; return .ok(()) }
+        return .err("expected auto, on, or off")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend LtoMode: Field {
+    empty :: fn() -> Self = .none
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "none" || text == "off" { self = .none; return .ok(()) }
+        if text == "thin" { self = .thin; return .ok(()) }
+        if text == "full" || text == "fat" { self = .full; return .ok(()) }
+        return .err("expected none, thin, or full")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend CodeModel: Field {
+    empty :: fn() -> Self = .default
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "default" { self = .default; return .ok(()) }
+        if text == "tiny" { self = .tiny; return .ok(()) }
+        if text == "small" { self = .small; return .ok(()) }
+        if text == "kernel" { self = .kernel; return .ok(()) }
+        if text == "medium" { self = .medium; return .ok(()) }
+        if text == "large" { self = .large; return .ok(()) }
+        return .err("expected default, tiny, small, kernel, medium, or large")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend RelocModel: Field {
+    empty :: fn() -> Self = .default
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "default" { self = .default; return .ok(()) }
+        if text == "static" { self = .static; return .ok(()) }
+        if text == "pic" { self = .pic; return .ok(()) }
+        if text == "dynamic-no-pic" || text == "dynamicNoPic" { self = .dynamicNoPic; return .ok(()) }
+        if text == "ropi" { self = .ropi; return .ok(()) }
+        if text == "rwpi" { self = .rwpi; return .ok(()) }
+        if text == "ropi-rwpi" || text == "ropiRwpi" { self = .ropiRwpi; return .ok(()) }
+        return .err("expected default, static, pic, dynamic-no-pic, ropi, rwpi, or ropi-rwpi")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend FramePointerMode: Field {
+    empty :: fn() -> Self = .nonLeaf
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "none" { self = .none; return .ok(()) }
+        if text == "non-leaf" || text == "nonLeaf" { self = .nonLeaf; return .ok(()) }
+        if text == "all" { self = .all; return .ok(()) }
+        return .err("expected none, non-leaf, or all")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend DebugInfoLevel: Field {
+    empty :: fn() -> Self = .lineTables
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "none" || text == "0" { self = .none; return .ok(()) }
+        if text == "line-tables" || text == "lineTables" || text == "1" { self = .lineTables; return .ok(()) }
+        if text == "full" || text == "2" { self = .full; return .ok(()) }
+        return .err("expected none, line-tables, or full")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend Linker: Field {
+    empty :: fn() -> Self = .system
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "system" { self = .system; return .ok(()) }
+        if text == "lld" { self = .lld; return .ok(()) }
+        if text == "mold" { self = .mold; return .ok(()) }
+        if text == "gold" { self = .gold; return .ok(()) }
+        if text == "ld64" { self = .ld64; return .ok(()) }
+        if text == "msvc" { self = .msvc; return .ok(()) }
+        return .err("expected system, lld, mold, gold, ld64, or msvc")
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend FastMathSpec: Field {
+    empty :: fn() -> Self = .{}
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "none" {
+            self = FastMathSpec.none()
+            return .ok(())
+        }
+        if text == "fast" || text == "all" {
+            self = FastMathSpec.fast()
+            return .ok(())
+        }
+        spec := FastMathSpec.none()
+        bytes := text.asBytes()
+        start: usize = 0
+        while start <= bytes.len() {
+            end := start
+            while end < bytes.len() && bytes[end] != 44u8 { // ','
+                end += 1
+            }
+            tok := text.slice(start, end)
+            if tok == "reassoc" { spec.reassoc = true }
+            else if tok == "nnan" || tok == "no-nans" { spec.noNans = true }
+            else if tok == "ninf" || tok == "no-infs" { spec.noInfs = true }
+            else if tok == "nsz" || tok == "no-signed-zeros" { spec.noSignedZeros = true }
+            else if tok == "arcp" || tok == "reciprocal" { spec.reciprocal = true }
+            else if tok == "contract" { spec.contract = true }
+            else if tok == "afn" || tok == "approx" { spec.approxFunctions = true }
+            else if !tok.isEmpty() {
+                return .err("unknown fast-math flag (expected fast, none, reassoc, nnan, ninf, nsz, arcp, contract, afn)")
+            }
+            if end >= bytes.len() {
+                break
+            }
+            start = end + 1
+        }
+        self = spec
+        return .ok(())
+    }
+    flag :: fn() -> bool = false
+    required :: fn() -> bool = true
+}
+
+extend DocFormat: Field {
+    empty :: fn() -> Self = .html
+    accept :: fn(inout self, text: str) -> () ! str from(text) {
+        if text == "html" { self = .html; return .ok(()) }
+        if text == "markdown" || text == "md" { self = .markdown; return .ok(()) }
+        if text == "json" { self = .json; return .ok(()) }
+        return .err("expected html, markdown (md), or json")
     }
     flag :: fn() -> bool = false
     required :: fn() -> bool = true

@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use dark_lang_dil::vm::{Value, Vm};
 
+mod compile;
+
 /// Runs `dark build` or `dark run` with `words` after it, in the current folder; the exit status. `lib_dir` is the
 /// standard library's folder unless `--lib-dir` or `DARK_LIB_DIR` names another. Every other word is the build
 /// program's to read.
@@ -31,7 +33,6 @@ pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, St
             _ => rest.push(word.clone()),
         }
     }
-    let dark = std::env::current_exe().map_err(|e| format!("can't find `dark` itself: {e}"))?;
     let mut root = std::env::current_dir().map_err(|e| format!("can't read the current folder: {e}"))?;
     // If the first positional argument before `--` is an existing directory, run the command in that project folder.
     if let Some(pos) = rest.iter().take_while(|w| w.as_str() != "--").position(|w| !w.starts_with('-')) {
@@ -44,28 +45,20 @@ pub fn project(command: &str, words: &[String], lib_dir: &str) -> Result<i32, St
     let program = prepare(&root)?;
     let target = dark_lang_features::target::TargetSpec::host(false).triple.llvm_string();
     let folder = root.file_name().and_then(|n| n.to_str()).unwrap_or("app");
+    let mut argv = vec![command.to_owned(), folder.to_owned(), target];
+    argv.extend(rest);
 
-    let mut run = Command::new(&dark);
-    run.current_dir(&root)
-        .arg(&program.file)
-        .args(["--lib-dir", &lib_dir, "--run", program.entry, "--no-jit", "--build-host"]);
-    if program.imports {
-        run.arg("--sources").arg(&program.folder);
-    }
-    for word in [command, folder, &target].into_iter().chain(rest.iter().map(String::as_str)) {
-        run.args(["--arg", word]);
-    }
     let show_status = std::io::IsTerminal::is_terminal(&std::io::stderr());
     if show_status {
         let _ = write!(std::io::stderr(), "\r\x1b[2m  loading build ({command})...\x1b[0m");
         let _ = std::io::stderr().flush();
     }
-    let status = run.status().map_err(|e| format!("can't run the build program: {e}"))?;
+    let code = compile::run_build_program_in_process(&program, &root, &lib_dir, &argv)?;
     if show_status {
         let _ = write!(std::io::stderr(), "\r\x1b[2K");
         let _ = std::io::stderr().flush();
     }
-    Ok(status.code().unwrap_or(1))
+    Ok(code)
 }
 
 /// What `dark` adds after a project's `build.dk`, which declares only `build`.
@@ -118,14 +111,39 @@ fn prepare(root: &Path) -> Result<Program, String> {
     Ok(Program { folder, file, entry: "__dark_main", imports: true })
 }
 
-/// One discovered test case held by the host for a test job (UI/reporting lives in Dark).
+/// One discovered test case held by the host for a test job (all timing and UI live in Dark).
 struct TestEntry {
     name: String,
     slow: bool,
     ignore: Option<String>,
     panics: Option<String>,
-    elapsed_us: u64,
     detail: Option<String>,
+}
+
+/// Event delivered from the compiler / VM host to `std.build` over a job's unified event channel.
+pub(crate) enum HostEvent {
+    /// Compiler entered a pipeline phase (`0=lexing..6=linking`, with label such as file name).
+    Phase(i64, String),
+    /// Held declaration event (`kind_tag`: 0=fn, 1=struct, 2=enum, 3=union, 4=trait, 5=const, 6=other; `name`).
+    Declared(i64, String),
+    /// Test compilation finished and discovered `count` tests.
+    TestsReady(usize),
+    /// A test case is about to start executing.
+    TestStarting(usize),
+    /// A test case was skipped.
+    TestSkipped(usize),
+    /// A test case finished executing (`passed`, duration in nanoseconds).
+    TestFinished(usize, bool, u64),
+    /// All work for this job finished with exit status (`0` = ok).
+    Done(i32),
+}
+
+/// Reply sent from `std.build` back to a held compiler event over the bidirectional channel.
+pub(crate) enum HostReply {
+    Keep,
+    Add(String),
+    Replace(String),
+    Remove,
 }
 
 /// Per-artifact isolated compilation job configured via typed enum tags from `std.build`.
@@ -171,12 +189,15 @@ struct CompileJob {
     doc_test: bool,
     doc_out_dir: Option<String>,
     doc_filter: Option<String>,
-    // Test runner
+    // Test runner & unified bidirectional event channel
     test_enabled: bool,
     test_skip_slow: bool,
     test_filter: Option<String>,
     test_bin: Option<PathBuf>,
     tests: Vec<TestEntry>,
+    subscribe_mask: i64,
+    events: Option<Arc<Mutex<std::sync::mpsc::Receiver<HostEvent>>>>,
+    replies: Option<std::sync::mpsc::Sender<HostReply>>,
 }
 
 /// Per-invocation run arguments.
@@ -190,6 +211,8 @@ struct RunJob {
 struct Asked {
     jobs: Vec<CompileJob>,
     runs: Vec<RunJob>,
+    /// Pinned host strings shared directly with the VM as zero-copy `str` slices for the build's lifetime.
+    string_arena: Vec<Box<str>>,
     /// The status to end with: the last failure's, or the program's that was run.
     status: i32,
 }
@@ -204,22 +227,260 @@ impl Build {
     }
 }
 
-/// The text of the `str` the VM passes as an address and a length.
-fn text(args: &[Value], at: usize) -> Result<String, String> {
-    match (args.get(at), args.get(at + 1)) {
-        (Some(Value::Int(address)), Some(Value::Int(len))) => {
-            // SAFETY: a `str` of the running program: its bytes, alive for the call
-            let bytes = unsafe { std::slice::from_raw_parts(*address as usize as *const u8, (*len).max(0) as usize) };
-            Ok(String::from_utf8_lossy(bytes).into_owned())
-        }
-        _ => Err("a build function takes text".to_owned()),
+fn vm_fields(v: &Value) -> Result<&[Value], String> {
+    match v {
+        Value::Struct(fields) => Ok(fields.as_slice()),
+        _ => Err(format!("expected struct value, got {v:?}")),
     }
 }
 
-fn int_arg(args: &[Value], at: usize) -> Result<i64, String> {
-    match args.get(at) {
-        Some(Value::Int(v)) => Ok(*v),
-        _ => Err(format!("expected integer argument at index {at}")),
+fn vm_handle_id(v: &Value) -> Result<usize, String> {
+    match v {
+        Value::Int(id) => Ok(*id as usize),
+        Value::Struct(fields) if !fields.is_empty() => Ok(fields[0].int()? as usize),
+        _ => Err(format!("expected handle value, got {v:?}")),
+    }
+}
+
+fn vm_memref_words(v: &Value) -> Result<[i64; 5], String> {
+    fn collect(v: &Value, out: &mut Vec<i64>) -> Result<(), String> {
+        match v {
+            Value::Struct(inner) => {
+                for f in inner.iter() {
+                    collect(f, out)?;
+                }
+                Ok(())
+            }
+            other => {
+                out.push(other.int()?);
+                Ok(())
+            }
+        }
+    }
+    let mut words = Vec::with_capacity(5);
+    collect(v, &mut words)?;
+    if words.len() != 5 {
+        return Err(format!("expected 5-word rank-1 memref descriptor, got {} words", words.len()));
+    }
+    Ok([words[0], words[1], words[2], words[3], words[4]])
+}
+
+fn vm_str(v: &Value) -> Result<String, String> {
+    let [_, aligned, offset, size, _] = vm_memref_words(v)?;
+    let len = size.max(0) as usize;
+    if len == 0 || aligned == 0 {
+        return Ok(String::new());
+    }
+    // SAFETY: `str` is a valid UTF-8 byte slice in the VM's address space for the duration of the call.
+    let bytes = unsafe {
+        let base = (aligned as usize as *const u8).add(offset.max(0) as usize);
+        std::slice::from_raw_parts(base, len)
+    };
+    Ok(String::from_utf8_lossy(bytes).into_owned())
+}
+
+fn vm_opt_str(v: &Value) -> Result<Option<String>, String> {
+    let [_, aligned, offset, size, _] = vm_memref_words(v)?;
+    if aligned == 0 {
+        return Ok(None);
+    }
+    let len = size.max(0) as usize;
+    if len == 0 {
+        return Ok(Some(String::new()));
+    }
+    // SAFETY: non-null `Option(str)` points to valid UTF-8 bytes in the VM's address space.
+    let bytes = unsafe {
+        let base = (aligned as usize as *const u8).add(offset.max(0) as usize);
+        std::slice::from_raw_parts(base, len)
+    };
+    Ok(Some(String::from_utf8_lossy(bytes).into_owned()))
+}
+
+fn vm_u8_slice(v: &Value) -> Result<Vec<u8>, String> {
+    let [_, aligned, offset, size, _] = vm_memref_words(v)?;
+    let len = size.max(0) as usize;
+    if len == 0 || aligned == 0 {
+        return Ok(Vec::new());
+    }
+    // SAFETY: valid `memref<?xu8>` in the VM's address space.
+    let bytes = unsafe {
+        let base = (aligned as usize as *const u8).add(offset.max(0) as usize);
+        std::slice::from_raw_parts(base, len)
+    };
+    Ok(bytes.to_vec())
+}
+
+fn vm_str_slice(v: &Value) -> Result<Vec<String>, String> {
+    let [_, aligned, offset, size, stride] = vm_memref_words(v)?;
+    let len = size.max(0) as usize;
+    if len == 0 || aligned == 0 {
+        return Ok(Vec::new());
+    }
+    let step = stride.max(1) as usize;
+    let mut out = Vec::with_capacity(len);
+    // Each `str` element in memory is a 5-word `[alloc, aligned, offset, size, stride]` descriptor (40 bytes).
+    for i in 0..len {
+        let elem_idx = offset.max(0) as usize + i * step;
+        // SAFETY: `memref<?xmemref<?xi8>>` stores contiguous 5-word memref descriptors.
+        let words = unsafe {
+            let ptr = (aligned as usize as *const [i64; 5]).add(elem_idx);
+            *ptr
+        };
+        let slen = words[3].max(0) as usize;
+        if slen == 0 || words[1] == 0 {
+            out.push(String::new());
+        } else {
+            let bytes = unsafe {
+                let sbase = (words[1] as usize as *const u8).add(words[2].max(0) as usize);
+                std::slice::from_raw_parts(sbase, slen)
+            };
+            out.push(String::from_utf8_lossy(bytes).into_owned());
+        }
+    }
+    Ok(out)
+}
+
+fn vm_link_spec_slice(v: &Value) -> Result<Vec<(i64, String)>, String> {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct RawLinkSpec {
+        name: [i64; 5],
+        kind: u8,
+        _pad: [u8; 7],
+    }
+    let [_, aligned, offset, size, stride] = vm_memref_words(v)?;
+    let len = size.max(0) as usize;
+    if len == 0 || aligned == 0 {
+        return Ok(Vec::new());
+    }
+    let step = stride.max(1) as usize;
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        let elem_idx = offset.max(0) as usize + i * step;
+        // SAFETY: `LinkSpec { name: str, kind: LinkKind }` has 40-byte `str` + 1-byte `u8` + 7-byte pad.
+        let raw = unsafe {
+            let ptr = (aligned as usize as *const RawLinkSpec).add(elem_idx);
+            *ptr
+        };
+        let slen = raw.name[3].max(0) as usize;
+        let name = if slen == 0 || raw.name[1] == 0 {
+            String::new()
+        } else {
+            let bytes = unsafe {
+                let sbase = (raw.name[1] as usize as *const u8).add(raw.name[2].max(0) as usize);
+                std::slice::from_raw_parts(sbase, slen)
+            };
+            String::from_utf8_lossy(bytes).into_owned()
+        };
+        out.push((i64::from(raw.kind), name));
+    }
+    Ok(out)
+}
+
+fn vm_opt_bool(v: &Value) -> Result<Option<bool>, String> {
+    match v {
+        Value::Int(0) => Ok(Some(false)),
+        Value::Int(1) => Ok(Some(true)),
+        Value::Int(_) => Ok(None),
+        Value::Struct(fields) if fields.len() >= 2 => {
+            if fields[0].int()? == 0 {
+                Ok(None)
+            } else {
+                Ok(Some(fields[1].int()? != 0))
+            }
+        }
+        _ => Err(format!("expected Option(bool), got {v:?}")),
+    }
+}
+
+fn vm_opt_enum(v: &Value, variant_count: i64) -> Result<Option<i64>, String> {
+    match v {
+        Value::Int(n) => {
+            if *n >= 0 && *n < variant_count {
+                Ok(Some(*n))
+            } else {
+                Ok(None)
+            }
+        }
+        Value::Struct(fields) if fields.len() >= 2 => {
+            if fields[0].int()? == 0 {
+                Ok(None)
+            } else {
+                Ok(Some(fields[1].int()?))
+            }
+        }
+        _ => Err(format!("expected Option(enum), got {v:?}")),
+    }
+}
+
+fn vm_opt_int(v: &Value) -> Result<Option<i64>, String> {
+    match v {
+        Value::Struct(fields) if fields.len() >= 2 => {
+            if fields[0].int()? == 0 {
+                Ok(None)
+            } else {
+                Ok(Some(fields[1].int()?))
+            }
+        }
+        _ => Err(format!("expected Option(int), got {v:?}")),
+    }
+}
+
+fn memref_descriptor(ptr: usize, len: usize) -> Value {
+    Value::Struct(Arc::new(vec![
+        Value::Int(ptr as i64),
+        Value::Int(ptr as i64),
+        Value::Int(0),
+        Value::Struct(Arc::new(vec![Value::Int(len as i64)])),
+        Value::Struct(Arc::new(vec![Value::Int(1)])),
+    ]))
+}
+
+fn rust_str_to_vm(arena: &mut Vec<Box<str>>, s: &str) -> Value {
+    if s.is_empty() {
+        // Non-null dangling pointer for empty `str` so `Option(str)` null-niche stays `.some("")`.
+        return memref_descriptor(1, 0);
+    }
+    let boxed: Box<str> = s.into();
+    let ptr = boxed.as_ptr() as usize;
+    let len = boxed.len();
+    arena.push(boxed);
+    memref_descriptor(ptr, len)
+}
+
+fn rust_opt_str_to_vm(arena: &mut Vec<Box<str>>, opt: Option<&str>) -> Value {
+    match opt {
+        Some(s) => rust_str_to_vm(arena, s),
+        None => memref_descriptor(0, 0),
+    }
+}
+
+fn raw_event_value(
+    arena: &mut Vec<Box<str>>,
+    tag: u8,
+    phase: i64,
+    decl_kind: i64,
+    a: i64,
+    b: bool,
+    c: i64,
+    text: &str,
+) -> Value {
+    Value::Struct(Arc::new(vec![
+        Value::Int(i64::from(tag)),
+        Value::Int(phase),
+        Value::Int(decl_kind),
+        Value::Int(a),
+        Value::Int(i64::from(b)),
+        Value::Int(c),
+        rust_str_to_vm(arena, text),
+    ]))
+}
+
+fn tri_bool_bits(v: Option<bool>, shift: u32) -> i64 {
+    match v {
+        None => 0,
+        Some(true) => 1i64 << shift,
+        Some(false) => 2i64 << shift,
     }
 }
 
@@ -241,11 +502,8 @@ fn fast_math_string(mask: u8) -> Option<String> {
     Some(parts.join(","))
 }
 
-/// Registers in `vm` the typed per-job functions `std.build` declares: what a build program calls
-/// on `dark` to do, in the current folder. `lib_dir` is the standard library it compiles with.
-pub fn host(vm: &Vm, lib_dir: String) -> Result<Build, String> {
-    let dark = std::env::current_exe().map_err(|e| format!("can't find `dark` itself: {e}"))?;
-    let root = std::env::current_dir().map_err(|e| format!("can't read the current folder: {e}"))?;
+/// Registers in `vm` the direct `@compiler(Build.*)` host functions declared in `std.core.compiler`.
+pub fn host(vm: &Vm, root: PathBuf, lib_dir: String) -> Result<Build, String> {
     let asked = Arc::new(Mutex::new(Asked::default()));
 
     let state = asked.clone();
@@ -253,85 +511,129 @@ pub fn host(vm: &Vm, lib_dir: String) -> Result<Build, String> {
         let mut guard = state.lock().expect("not poisoned");
         let id = guard.jobs.len() as i64;
         guard.jobs.push(CompileJob { opt: -1, inline_threshold: -1, frame_pointer: 1, debug_info: 1, ..Default::default() });
-        Ok(Value::Int(id))
+        Ok(Value::Struct(Arc::new(vec![Value::Int(id)])))
     })?;
 
     let state = asked.clone();
-    vm.add_host_function("__dark_build_job_options", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let mut guard = state.lock().expect("not poisoned");
-        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
-        job.mode = int_arg(args, 1)?;
-        job.opt = int_arg(args, 2)?;
-        job.safety = int_arg(args, 3)?;
-        job.fast_math_mask = int_arg(args, 4)? as u8;
-        job.libs = int_arg(args, 5)?;
-        job.check_only = int_arg(args, 6)? != 0;
-        Ok(Value::Int(0))
-    })?;
-
-    let state = asked.clone();
-    vm.add_host_function("__dark_build_job_llvm", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let mut guard = state.lock().expect("not poisoned");
-        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
-        job.lto = int_arg(args, 1)?;
-        job.code_model = int_arg(args, 2)?;
-        job.reloc_model = int_arg(args, 3)?;
-        job.frame_pointer = int_arg(args, 4)?;
-        job.debug_info = int_arg(args, 5)?;
-        job.llvm_flags_mask = int_arg(args, 6)?;
-        job.inline_threshold = int_arg(args, 7)?;
-        Ok(Value::Int(0))
-    })?;
-
-    let state = asked.clone();
-    vm.add_host_function("__dark_build_job_llvm_str", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let slot = int_arg(args, 1)?;
-        let val = text(args, 2)?;
-        let mut guard = state.lock().expect("not poisoned");
-        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
-        match slot {
-            0 => job.cpu = Some(val),
-            1 => job.tune_cpu = Some(val),
-            2 => job.features.push(val),
-            3 => job.passes = Some(val),
-            4 => job.emit_llvm_ir = Some(val),
-            5 => job.emit_asm = Some(val),
-            6 => job.emit_obj = Some(val),
-            7 => job.llvm_args.push(val),
-            _ => {}
+    vm.add_host_function("__dark_build_job_set_options", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let mode = args.get(1).ok_or("missing mode")?.int()?;
+        let opt = vm_opt_enum(args.get(2).ok_or("missing opt")?, 3)?.unwrap_or(-1);
+        let safety = args.get(3).ok_or("missing safety")?.int()?;
+        let fm = vm_fields(args.get(4).ok_or("missing fastMath")?)?;
+        let mut mask: u8 = 0;
+        for (bit, f) in fm.iter().take(7).enumerate() {
+            if f.int()? != 0 {
+                mask |= 1u8 << bit;
+            }
         }
-        Ok(Value::Int(0))
-    })?;
-
-    let state = asked.clone();
-    vm.add_host_function("__dark_build_job_linker", move |args| {
-        let id = int_arg(args, 0)? as usize;
+        let libs = args.get(5).ok_or("missing libs")?.int()?;
+        let check_only = args.get(6).ok_or("missing checkOnly")?.int()? != 0;
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
-        job.linker = int_arg(args, 1)?;
-        job.strip = int_arg(args, 2)? != 0;
-        job.static_link = int_arg(args, 3)? != 0;
-        job.gc_sections = int_arg(args, 4)? != 0;
+        job.mode = mode;
+        job.opt = opt;
+        job.safety = safety;
+        job.fast_math_mask = mask;
+        job.libs = libs;
+        job.check_only = check_only;
         Ok(Value::Int(0))
     })?;
 
     let state = asked.clone();
-    vm.add_host_function("__dark_build_job_link_arg", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let arg = text(args, 1)?;
+    vm.add_host_function("__dark_build_job_set_llvm", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let f = vm_fields(args.get(1).ok_or("missing LlvmConfig")?)?;
+        if f.len() < 20 {
+            return Err(format!("expected 20 fields in LlvmConfig, got {}", f.len()));
+        }
+        let cpu = vm_opt_str(&f[0])?;
+        let tune_cpu = vm_opt_str(&f[1])?;
+        let features = vm_str_slice(&f[2])?;
+        let lto = f[3].int()?;
+        let code_model = f[4].int()?;
+        let reloc_model = f[5].int()?;
+        let frame_pointer = f[6].int()?;
+        let debug_info = f[7].int()?;
+        let vec_loops = vm_opt_bool(&f[8])?;
+        let vec_slp = vm_opt_bool(&f[9])?;
+        let unroll = vm_opt_bool(&f[10])?;
+        let merge_fns = f[11].int()? != 0;
+        let fn_secs = f[12].int()? != 0;
+        let data_secs = f[13].int()? != 0;
+        let inline_threshold = vm_opt_int(&f[14])?.unwrap_or(-1);
+        let passes = vm_opt_str(&f[15])?;
+        let emit_llvm_ir = vm_opt_str(&f[16])?;
+        let emit_asm = vm_opt_str(&f[17])?;
+        let emit_obj = vm_opt_str(&f[18])?;
+        let llvm_args = vm_str_slice(&f[19])?;
+
+        let mut flags: i64 = 0;
+        flags |= tri_bool_bits(vec_loops, 0);
+        flags |= tri_bool_bits(vec_slp, 2);
+        flags |= tri_bool_bits(unroll, 4);
+        if merge_fns { flags |= 64; }
+        if fn_secs { flags |= 128; }
+        if data_secs { flags |= 256; }
+
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
-        job.link_args.push(arg);
+        job.lto = lto;
+        job.code_model = code_model;
+        job.reloc_model = reloc_model;
+        job.frame_pointer = frame_pointer;
+        job.debug_info = debug_info;
+        job.llvm_flags_mask = flags;
+        job.inline_threshold = inline_threshold;
+        if let Some(s) = cpu { job.cpu = Some(s); }
+        if let Some(s) = tune_cpu { job.tune_cpu = Some(s); }
+        job.features.extend(features);
+        if let Some(s) = passes { job.passes = Some(s); }
+        if let Some(s) = emit_llvm_ir { job.emit_llvm_ir = Some(s); }
+        if let Some(s) = emit_asm { job.emit_asm = Some(s); }
+        if let Some(s) = emit_obj { job.emit_obj = Some(s); }
+        job.llvm_args.extend(llvm_args);
         Ok(Value::Int(0))
     })?;
 
     let state = asked.clone();
-    vm.add_host_function("__dark_build_job_target", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let triple = text(args, 1)?;
+    vm.add_host_function("__dark_build_job_add_llvm_arg", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let arg = vm_str(args.get(1).ok_or("missing arg")?)?;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        job.llvm_args.push(arg);
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_set_linker", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let f = vm_fields(args.get(1).ok_or("missing LinkOptions")?)?;
+        if f.len() < 6 {
+            return Err(format!("expected 6 fields in LinkOptions, got {}", f.len()));
+        }
+        let linker = f[0].int()?;
+        let strip = f[1].int()? != 0;
+        let static_link = f[2].int()? != 0;
+        let gc_sections = f[3].int()? != 0;
+        let deps = vm_link_spec_slice(&f[4])?;
+        let raw_args = vm_str_slice(&f[5])?;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        job.linker = linker;
+        job.strip = strip;
+        job.static_link = static_link;
+        job.gc_sections = gc_sections;
+        job.links.extend(deps);
+        job.link_args.extend(raw_args);
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_set_target", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let triple = vm_str(args.get(1).ok_or("missing triple")?)?;
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
         if !triple.is_empty() {
@@ -342,9 +644,9 @@ pub fn host(vm: &Vm, lib_dir: String) -> Result<Build, String> {
 
     let state = asked.clone();
     vm.add_host_function("__dark_build_job_define", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let name = text(args, 1)?;
-        let val = text(args, 3)?;
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let name = vm_str(args.get(1).ok_or("missing name")?)?;
+        let val = vm_str(args.get(2).ok_or("missing value")?)?;
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
         job.defines.push((name, val));
@@ -353,9 +655,13 @@ pub fn host(vm: &Vm, lib_dir: String) -> Result<Build, String> {
 
     let state = asked.clone();
     vm.add_host_function("__dark_build_job_link", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let kind = int_arg(args, 1)?;
-        let name = text(args, 2)?;
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let f = vm_fields(args.get(1).ok_or("missing LinkSpec")?)?;
+        if f.len() < 2 {
+            return Err("expected 2 fields in LinkSpec".to_owned());
+        }
+        let name = vm_str(&f[0])?;
+        let kind = f[1].int()?;
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
         job.links.push((kind, name));
@@ -363,9 +669,19 @@ pub fn host(vm: &Vm, lib_dir: String) -> Result<Build, String> {
     })?;
 
     let state = asked.clone();
-    vm.add_host_function("__dark_build_job_header", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let path = text(args, 1)?;
+    vm.add_host_function("__dark_build_job_link_arg", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let arg = vm_str(args.get(1).ok_or("missing arg")?)?;
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        job.link_args.push(arg);
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_emit_header", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let path = vm_str(args.get(1).ok_or("missing path")?)?;
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
         job.emit_header = Some(path);
@@ -373,232 +689,315 @@ pub fn host(vm: &Vm, lib_dir: String) -> Result<Build, String> {
     })?;
 
     let state = asked.clone();
-    vm.add_host_function("__dark_build_job_doc", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let format = int_arg(args, 1)?;
-        let check_docs = int_arg(args, 2)? != 0;
-        let doctest = int_arg(args, 3)? != 0;
-        let out_dir = text(args, 4)?;
-        let filter = text(args, 6)?;
+    vm.add_host_function("__dark_build_job_set_doc", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let f = vm_fields(args.get(1).ok_or("missing DocOptions")?)?;
+        if f.len() < 5 {
+            return Err("expected 5 fields in DocOptions".to_owned());
+        }
+        let out_dir = vm_opt_str(&f[0])?;
+        let format = f[1].int()?;
+        let check_docs = f[2].int()? != 0;
+        let doctest = f[3].int()? != 0;
+        let filter = vm_opt_str(&f[4])?;
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
         job.doc_enabled = true;
         job.doc_format = format;
         job.doc_check = check_docs;
         job.doc_test = doctest;
-        if !out_dir.is_empty() {
-            job.doc_out_dir = Some(out_dir);
-        }
-        if !filter.is_empty() {
-            job.doc_filter = Some(filter);
-        }
+        job.doc_out_dir = out_dir.filter(|s| !s.is_empty());
+        job.doc_filter = filter.filter(|s| !s.is_empty());
         Ok(Value::Int(0))
     })?;
 
     let state = asked.clone();
-    vm.add_host_function("__dark_build_job_test", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let skip_slow = int_arg(args, 1)? != 0;
-        let filter = text(args, 2)?;
+    vm.add_host_function("__dark_build_job_set_test", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let f = vm_fields(args.get(1).ok_or("missing TestOptions")?)?;
+        if f.len() < 2 {
+            return Err("expected 2 fields in TestOptions".to_owned());
+        }
+        let filter = vm_opt_str(&f[0])?;
+        let skip_slow = f[1].int()? != 0;
         let mut guard = state.lock().expect("not poisoned");
         let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
         job.test_enabled = true;
         job.test_skip_slow = skip_slow;
-        if !filter.is_empty() {
-            job.test_filter = Some(filter);
+        job.test_filter = filter.filter(|s| !s.is_empty());
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_subscribe", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let kinds = vm_u8_slice(args.get(1).ok_or("missing events")?)?;
+        let mut mask: i64 = 0;
+        for k in kinds {
+            if k == 1 {
+                // EventKind.declared
+                mask |= 1;
+            }
+        }
+        let mut guard = state.lock().expect("not poisoned");
+        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+        job.subscribe_mask |= mask;
+        Ok(Value::Int(0))
+    })?;
+
+    let (state, base, lib_for_test) = (asked.clone(), root.clone(), lib_dir.clone());
+    vm.add_host_function("__dark_build_job_start_test", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let source = vm_str(args.get(1).ok_or("missing source")?)?;
+        let sources = vm_str(args.get(2).ok_or("missing sourcesDir")?)?;
+        let bin_rel = vm_str(args.get(3).ok_or("missing output")?)?;
+        let bin_path = base.join(&bin_rel);
+        let (cfg, skip_slow) = {
+            let guard = state.lock().expect("not poisoned");
+            let job = guard.jobs.get(id).ok_or("invalid build job id")?;
+            (compile::JobConfig::from_job(job), job.test_skip_slow)
+        };
+
+        let (tx, rx) = std::sync::mpsc::channel::<HostEvent>();
+        let (reply_tx, _reply_rx) = std::sync::mpsc::channel::<HostReply>();
+        {
+            let mut guard = state.lock().expect("not poisoned");
+            let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+            job.events = Some(Arc::new(Mutex::new(rx)));
+            job.replies = Some(reply_tx);
+            job.test_bin = Some(bin_path.clone());
+        }
+
+        let state_bg = state.clone();
+        let base_bg = base.clone();
+        let lib_bg = lib_for_test.clone();
+        std::thread::spawn(move || {
+            let entries = match compile::compile_test_binary_in_process(
+                &cfg,
+                &base_bg,
+                &lib_bg,
+                &source,
+                &sources,
+                &bin_path,
+                &tx,
+            ) {
+                Ok(e) => e,
+                Err(e) => {
+                    if !e.is_empty() && e != "test compilation failed" {
+                        eprintln!("error: {e}");
+                    }
+                    state_bg.lock().expect("not poisoned").status = 1;
+                    let _ = tx.send(HostEvent::Done(1));
+                    return;
+                }
+            };
+            let plan: Vec<(usize, bool, bool, Option<String>)> = entries
+                .iter()
+                .enumerate()
+                .map(|(idx, t)| (idx, t.ignore.is_some(), t.slow, t.panics.clone()))
+                .collect();
+            let count = entries.len();
+            {
+                let mut guard = state_bg.lock().expect("not poisoned");
+                if let Some(job) = guard.jobs.get_mut(id) {
+                    job.tests = entries;
+                }
+            }
+            let _ = tx.send(HostEvent::TestsReady(count));
+
+            let mut any_failed = false;
+            for (tidx, is_ignored, is_slow, panics) in plan {
+                if is_ignored || (skip_slow && is_slow) {
+                    let _ = tx.send(HostEvent::TestSkipped(tidx));
+                    continue;
+                }
+                let _ = tx.send(HostEvent::TestStarting(tidx));
+                let proc_start = std::time::Instant::now();
+                let out = Command::new(&bin_path).arg(tidx.to_string()).output();
+                let fallback_ns = proc_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                let (passed, detail, duration_ns) = match out {
+                    Ok(o) => {
+                        let raw_stderr = String::from_utf8_lossy(&o.stderr);
+                        let mut measured_ns: Option<u64> = None;
+                        let mut cleaned_stderr = String::new();
+                        for line in raw_stderr.lines() {
+                            if let Some(rest) = line.strip_prefix("__DARK_TEST_NS__=") {
+                                if let Ok(ns) = rest.trim().parse::<u64>() {
+                                    measured_ns = Some(ns);
+                                    continue;
+                                }
+                            }
+                            if !cleaned_stderr.is_empty() {
+                                cleaned_stderr.push('\n');
+                            }
+                            cleaned_stderr.push_str(line);
+                        }
+                        let dur_ns = measured_ns.unwrap_or(fallback_ns);
+                        let combined = format!("{}{}", String::from_utf8_lossy(&o.stdout), cleaned_stderr);
+                        if let Some(expected) = panics {
+                            if !o.status.success() && combined.contains(&expected) {
+                                (true, None, dur_ns)
+                            } else if o.status.success() {
+                                (false, Some(format!("expected panic containing `{expected}`, but test succeeded")), dur_ns)
+                            } else {
+                                (false, Some(format!("expected panic containing `{expected}`, got:\n{}", combined.trim())), dur_ns)
+                            }
+                        } else if o.status.success() {
+                            (true, None, dur_ns)
+                        } else {
+                            let msg = if combined.trim().is_empty() {
+                                format!("exited with status {}", o.status)
+                            } else {
+                                combined.trim().to_owned()
+                            };
+                            (false, Some(msg), dur_ns)
+                        }
+                    }
+                    Err(e) => (false, Some(format!("failed to spawn test process: {e}")), fallback_ns),
+                };
+                if !passed {
+                    any_failed = true;
+                }
+                {
+                    let mut guard = state_bg.lock().expect("not poisoned");
+                    if !passed {
+                        guard.status = 1;
+                    }
+                    if let Some(job) = guard.jobs.get_mut(id)
+                        && let Some(t) = job.tests.get_mut(tidx)
+                    {
+                        t.detail = detail;
+                    }
+                }
+                let _ = tx.send(HostEvent::TestFinished(tidx, passed, duration_ns));
+            }
+            let _ = tx.send(HostEvent::Done(if any_failed { 1 } else { 0 }));
+        });
+        Ok(Value::Int(0))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_poll_event", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let timeout_ms = args.get(1).ok_or("missing timeoutMs")?.int()?.max(1) as u64;
+        let rx = {
+            let guard = state.lock().expect("not poisoned");
+            guard.jobs.get(id).and_then(|j| j.events.clone())
+        };
+        let Some(rx) = rx else {
+            let mut guard = state.lock().expect("not poisoned");
+            return Ok(raw_event_value(&mut guard.string_arena, 0, 0, 0, 0, false, 0, ""));
+        };
+        let ev = rx
+            .lock()
+            .expect("not poisoned")
+            .recv_timeout(std::time::Duration::from_millis(timeout_ms));
+        let mut guard = state.lock().expect("not poisoned");
+        let arena = &mut guard.string_arena;
+        Ok(match ev {
+            Ok(HostEvent::Phase(pid, label)) => raw_event_value(arena, 5, pid, 0, 0, false, 0, &label),
+            Ok(HostEvent::Declared(kind_tag, name)) => raw_event_value(arena, 7, 0, kind_tag, 0, false, 0, &name),
+            Ok(HostEvent::TestsReady(count)) => raw_event_value(arena, 6, 0, 0, count as i64, false, 0, ""),
+            Ok(HostEvent::TestStarting(idx)) => raw_event_value(arena, 1, 0, 0, idx as i64, false, 0, ""),
+            Ok(HostEvent::TestSkipped(idx)) => raw_event_value(arena, 2, 0, 0, idx as i64, false, 0, ""),
+            Ok(HostEvent::TestFinished(idx, passed, dur_ns)) => {
+                raw_event_value(arena, 3, 0, 0, idx as i64, passed, dur_ns as i64, "")
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => raw_event_value(arena, 4, 0, 0, 0, false, 0, ""),
+            Ok(HostEvent::Done(status)) => raw_event_value(arena, 0, 0, 0, i64::from(status), false, 0, ""),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => raw_event_value(arena, 0, 0, 0, 0, false, 0, ""),
+        })
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_send_reply", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let kind = args.get(1).ok_or("missing kind")?.int()?;
+        let payload = vm_str(args.get(2).ok_or("missing code")?)?;
+        let reply = match kind {
+            1 => HostReply::Add(payload),
+            2 => HostReply::Replace(payload),
+            3 => HostReply::Remove,
+            _ => HostReply::Keep,
+        };
+        let guard = state.lock().expect("not poisoned");
+        if let Some(job) = guard.jobs.get(id)
+            && let Some(ref tx) = job.replies
+        {
+            let _ = tx.send(reply);
         }
         Ok(Value::Int(0))
     })?;
 
-    let (state, base, dark_for_test, lib_for_test) = (asked.clone(), root.clone(), dark.clone(), lib_dir.clone());
-    vm.add_host_function("__dark_build_test_prepare", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let source = text(args, 1)?;
-        let sources = text(args, 3)?;
-        let bin_rel = text(args, 5)?;
-        let bin_path = base.join(&bin_rel);
-        let manifest_path = base.join(format!("{bin_rel}.manifest"));
-        if let Some(parent) = bin_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("can't make {}: {e}", parent.display()))?;
-        }
-
-        let mut compile = Command::new(&dark_for_test);
-        compile
-            .arg(base.join(&source))
-            .args(["--lib-dir", &lib_for_test])
-            .arg("--test")
-            .arg("--test-manifest")
-            .arg(&manifest_path)
-            .arg("-o")
-            .arg(&bin_path);
-        if !sources.is_empty() {
-            compile.arg("--sources").arg(base.join(&sources));
-        }
-        {
-            let guard = state.lock().expect("not poisoned");
-            let job = guard.jobs.get(id).ok_or("invalid build job id")?;
-            if let Some(ref f) = job.test_filter {
-                compile.args(["--test-filter", f]);
-            }
-            if job.mode == 1 {
-                compile.arg("--release");
-            }
-            for (name, val) in &job.defines {
-                compile.args(["--define", &format!("{name}={val}")]);
-            }
-            for (lk, name) in &job.links {
-                match lk {
-                    2 => { compile.args(["--link-arg", "-framework", "--link-arg", name]); }
-                    3 => { compile.args(["--link-arg", &format!("-L{name}")]); }
-                    _ => { compile.args(["--link", name]); }
-                }
-            }
-            for arg in &job.link_args {
-                compile.args(["--link-arg", arg]);
-            }
-        }
-        let ok = compile.status().map_err(|e| format!("can't run the compiler: {e}"))?.success();
-        if !ok {
-            let _ = std::fs::remove_file(&manifest_path);
-            state.lock().expect("not poisoned").status = 1;
-            return Ok(Value::Int(-1));
-        }
-        let raw = std::fs::read_to_string(&manifest_path).unwrap_or_default();
-        let _ = std::fs::remove_file(&manifest_path);
-        let mut entries = Vec::new();
-        for line in raw.lines() {
-            if line.is_empty() {
-                continue;
-            }
-            let mut cols = line.splitn(4, '\t');
-            let name = cols.next().unwrap_or("").to_owned();
-            let slow = cols.next().unwrap_or("0") == "1";
-            let ign = cols.next().unwrap_or("");
-            let pan = cols.next().unwrap_or("");
-            entries.push(TestEntry {
-                name,
-                slow,
-                ignore: (!ign.is_empty()).then(|| ign.to_owned()),
-                panics: (!pan.is_empty()).then(|| pan.to_owned()),
-                elapsed_us: 0,
-                detail: None,
-            });
-        }
-        let count = entries.len() as i64;
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_test_name", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let tidx = args.get(1).ok_or("missing index")?.int()? as usize;
         let mut guard = state.lock().expect("not poisoned");
-        let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
-        job.test_bin = Some(bin_path);
-        job.tests = entries;
-        Ok(Value::Int(count))
-    })?;
-
-    let state = asked.clone();
-    vm.add_host_function("__dark_build_test_meta", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let tidx = int_arg(args, 1)? as usize;
-        let field = int_arg(args, 2)?;
-        let dst_ptr = int_arg(args, 3)? as usize as *mut u8;
-        let dst_cap = int_arg(args, 4)?.max(0) as usize;
-        let guard = state.lock().expect("not poisoned");
-        let job = guard.jobs.get(id).ok_or("invalid build job id")?;
-        let t = job.tests.get(tidx).ok_or("invalid test index")?;
-        if field == 3 {
-            return Ok(Value::Int(i64::from(t.slow)));
-        }
-        let src_opt: Option<&str> = match field {
-            0 => Some(t.name.as_str()),
-            1 => t.ignore.as_deref(),
-            2 => t.panics.as_deref(),
-            4 => t.detail.as_deref(),
-            _ => None,
-        };
-        let Some(src) = src_opt else {
-            return Ok(Value::Int(-1));
-        };
-        let bytes = src.as_bytes();
-        let n = bytes.len().min(dst_cap);
-        if n > 0 && !dst_ptr.is_null() {
-            // SAFETY: caller passed a valid writable slice buffer of `dst_cap` bytes
-            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst_ptr, n) };
-        }
-        Ok(Value::Int(n as i64))
-    })?;
-
-    let state = asked.clone();
-    vm.add_host_function("__dark_build_test_exec", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let tidx = int_arg(args, 1)? as usize;
-        let (bin, panics) = {
-            let guard = state.lock().expect("not poisoned");
-            let job = guard.jobs.get(id).ok_or("invalid build job id")?;
-            let bin = job.test_bin.clone().ok_or("test binary not compiled")?;
-            let t = job.tests.get(tidx).ok_or("invalid test index")?;
-            (bin, t.panics.clone())
-        };
-        let t0 = std::time::Instant::now();
-        let out = Command::new(&bin).arg(tidx.to_string()).output();
-        let elapsed_us = t0.elapsed().as_micros() as u64;
-        let (passed, detail) = match out {
-            Ok(o) => {
-                let combined = format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&o.stdout),
-                    String::from_utf8_lossy(&o.stderr)
-                );
-                if let Some(expected) = panics {
-                    if !o.status.success() && combined.contains(&expected) {
-                        (true, None)
-                    } else if o.status.success() {
-                        (false, Some(format!("expected panic containing `{expected}`, but test succeeded")))
-                    } else {
-                        (false, Some(format!("expected panic containing `{expected}`, got:\n{}", combined.trim())))
-                    }
-                } else if o.status.success() {
-                    (true, None)
-                } else {
-                    let msg = if combined.trim().is_empty() {
-                        format!("exited with status {}", o.status)
-                    } else {
-                        combined.trim().to_owned()
-                    };
-                    (false, Some(msg))
-                }
-            }
-            Err(e) => (false, Some(format!("failed to spawn test process: {e}"))),
-        };
-        let mut guard = state.lock().expect("not poisoned");
-        if !passed {
-            guard.status = 1;
-        }
-        if let Some(job) = guard.jobs.get_mut(id)
-            && let Some(t) = job.tests.get_mut(tidx)
-        {
-            t.elapsed_us = elapsed_us;
-            t.detail = detail;
-        }
-        Ok(Value::Int(i64::from(passed)))
-    })?;
-
-    let state = asked.clone();
-    vm.add_host_function("__dark_build_test_elapsed_us", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let tidx = int_arg(args, 1)? as usize;
-        let guard = state.lock().expect("not poisoned");
-        let us = guard
+        let name = guard
             .jobs
             .get(id)
             .and_then(|j| j.tests.get(tidx))
-            .map(|t| t.elapsed_us as i64)
-            .unwrap_or(0);
-        Ok(Value::Int(us))
+            .map(|t| t.name.clone())
+            .unwrap_or_default();
+        Ok(rust_str_to_vm(&mut guard.string_arena, &name))
     })?;
 
     let state = asked.clone();
-    vm.add_host_function("__dark_build_test_cleanup", move |args| {
-        let id = int_arg(args, 0)? as usize;
+    vm.add_host_function("__dark_build_job_test_ignore", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let tidx = args.get(1).ok_or("missing index")?.int()? as usize;
+        let mut guard = state.lock().expect("not poisoned");
+        let ign = guard
+            .jobs
+            .get(id)
+            .and_then(|j| j.tests.get(tidx))
+            .and_then(|t| t.ignore.clone());
+        Ok(rust_opt_str_to_vm(&mut guard.string_arena, ign.as_deref()))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_test_panics", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let tidx = args.get(1).ok_or("missing index")?.int()? as usize;
+        let mut guard = state.lock().expect("not poisoned");
+        let pan = guard
+            .jobs
+            .get(id)
+            .and_then(|j| j.tests.get(tidx))
+            .and_then(|t| t.panics.clone());
+        Ok(rust_opt_str_to_vm(&mut guard.string_arena, pan.as_deref()))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_test_detail", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let tidx = args.get(1).ok_or("missing index")?.int()? as usize;
+        let mut guard = state.lock().expect("not poisoned");
+        let det = guard
+            .jobs
+            .get(id)
+            .and_then(|j| j.tests.get(tidx))
+            .and_then(|t| t.detail.clone());
+        Ok(rust_opt_str_to_vm(&mut guard.string_arena, det.as_deref()))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_test_is_slow", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let tidx = args.get(1).ok_or("missing index")?.int()? as usize;
+        let guard = state.lock().expect("not poisoned");
+        let slow = guard
+            .jobs
+            .get(id)
+            .and_then(|j| j.tests.get(tidx))
+            .is_some_and(|t| t.slow);
+        Ok(Value::Int(i64::from(slow)))
+    })?;
+
+    let state = asked.clone();
+    vm.add_host_function("__dark_build_job_cleanup", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
         let mut guard = state.lock().expect("not poisoned");
         if let Some(job) = guard.jobs.get_mut(id)
             && let Some(bin) = job.test_bin.take()
@@ -608,189 +1007,84 @@ pub fn host(vm: &Vm, lib_dir: String) -> Result<Build, String> {
         Ok(Value::Int(0))
     })?;
 
-    let (state, base) = (asked.clone(), root.clone());
-    vm.add_host_function("__dark_build_job_compile", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let kind = int_arg(args, 1)?;
-        let source = text(args, 2)?;
-        let sources = text(args, 4)?;
-        let output = text(args, 6)?;
-
-        let mut compile = Command::new(&dark);
-        compile.arg(base.join(&source)).args(["--lib-dir", &lib_dir]);
-
-        {
+    let (state, base, lib_for_start) = (asked.clone(), root.clone(), lib_dir.clone());
+    vm.add_host_function("__dark_build_job_start_compile", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let kind = args.get(1).ok_or("missing kind")?.int()?;
+        let source = vm_str(args.get(2).ok_or("missing source")?)?;
+        let sources = vm_str(args.get(3).ok_or("missing sourcesDir")?)?;
+        let output = vm_str(args.get(4).ok_or("missing output")?)?;
+        let cfg = {
             let guard = state.lock().expect("not poisoned");
             let job = guard.jobs.get(id).ok_or("invalid build job id")?;
-
-            if job.test_enabled {
-                compile.arg("--test");
-                if job.test_skip_slow {
-                    compile.arg("--skip-slow");
-                }
-                if let Some(f) = &job.test_filter {
-                    compile.args(["--test-filter", f]);
-                }
-            } else if job.doc_enabled {
-                if let Some(dir) = &job.doc_out_dir {
-                    compile.arg("--doc").arg(base.join(dir));
-                    match job.doc_format {
-                        1 => { compile.args(["--doc-format", "md"]); }
-                        2 => { compile.args(["--doc-format", "json"]); }
-                        _ => { compile.args(["--doc-format", "html"]); }
-                    }
-                }
-                if job.doc_check {
-                    compile.arg("--check-docs");
-                }
-                if job.doc_test {
-                    compile.arg("--doctest");
-                    if let Some(f) = &job.doc_filter {
-                        compile.args(["--doctest-filter", f]);
-                    }
-                }
-                if job.doc_out_dir.is_none() && !job.doc_check && !job.doc_test {
-                    compile.arg("--doc").arg(base.join("build/doc"));
-                }
-            } else if job.check_only {
-                compile.arg("--check");
-            } else {
-                if let Some(folder) = Path::new(&output).parent()
-                    && !folder.as_os_str().is_empty()
-                {
-                    std::fs::create_dir_all(base.join(folder))
-                        .map_err(|e| format!("can't make {}: {e}", folder.display()))?;
-                }
-                match kind {
-                    2 => { compile.arg("--emit-dylib").arg(base.join(&output)); }
-                    1 => { compile.arg("--emit-obj").arg(base.join(&output)); }
-                    _ => { compile.arg("-o").arg(base.join(&output)); }
-                }
-            }
-
-            if !sources.is_empty() {
-                compile.arg("--sources").arg(base.join(&sources));
-            }
-
-            // Build mode & opt level
-            if job.mode == 1 {
-                compile.arg("--release");
-            }
-            match job.opt {
-                0 => { compile.args(["--opt", "0"]); }
-                1 => { compile.args(["--opt", "2"]); }
-                2 => { compile.args(["--opt", "3"]); }
-                _ => {}
-            }
-
-            // Safety checks
-            match job.safety {
-                1 => { compile.arg("--safety-checks"); }
-                2 => { compile.arg("--no-safety-checks"); }
-                _ => {}
-            }
-
-            // Fast-math
-            if let Some(fm) = fast_math_string(job.fast_math_mask) {
-                compile.arg(format!("--fast-math={fm}"));
-            }
-
-            // Standard library prelude
-            match job.libs {
-                1 => { compile.args(["--lib", "core"]); }
-                2 => { compile.args(["--lib", "none"]); }
-                _ => {}
-            }
-
-            // Target triple
-            if let Some(triple) = &job.target_triple {
-                compile.args(["--target", triple]);
-            }
-
-            // Extra LLVM emission & pipeline options
-            if let Some(p) = &job.passes {
-                compile.args(["--pipeline", p]);
-            }
-            if let Some(ll) = &job.emit_llvm_ir {
-                compile.arg("--emit-llvm").arg(base.join(ll));
-            }
-            if let Some(s) = &job.emit_asm {
-                compile.arg("--emit-asm").arg(base.join(s));
-            }
-            if let Some(o) = &job.emit_obj {
-                compile.arg("--emit-obj").arg(base.join(o));
-            }
-            if let Some(hdr) = &job.emit_header {
-                compile.arg("--emit-header").arg(base.join(hdr));
-            }
-
-            // LLVM backend options forwarded via `DARK_LLVM_OPTS`
-            let mut llvm_opts = Vec::new();
-            if job.inline_threshold >= 0 {
-                llvm_opts.push(format!("-inline-threshold={}", job.inline_threshold));
-            }
-            let vec_loops = job.llvm_flags_mask & 3;
-            if vec_loops == 1 { llvm_opts.push("-vectorize-loops=true".to_owned()); }
-            else if vec_loops == 2 { llvm_opts.push("-vectorize-loops=false".to_owned()); }
-            let vec_slp = (job.llvm_flags_mask >> 2) & 3;
-            if vec_slp == 1 { llvm_opts.push("-vectorize-slp=true".to_owned()); }
-            else if vec_slp == 2 { llvm_opts.push("-vectorize-slp=false".to_owned()); }
-            if job.llvm_flags_mask & 128 != 0 {
-                llvm_opts.push("-function-sections".to_owned());
-            }
-            if job.llvm_flags_mask & 256 != 0 {
-                llvm_opts.push("-data-sections".to_owned());
-            }
-            llvm_opts.extend(job.llvm_args.iter().cloned());
-            if !llvm_opts.is_empty() {
-                compile.env("DARK_LLVM_OPTS", llvm_opts.join(" "));
-            }
-
-            // Defines
-            for (name, val) in &job.defines {
-                compile.args(["--define", &format!("{name}={val}")]);
-            }
-
-            // Linker selection & typed linker flags
-            match job.linker {
-                1 => { compile.args(["--link-arg", "-fuse-ld=lld"]); }
-                2 => { compile.args(["--link-arg", "-fuse-ld=mold"]); }
-                3 => { compile.args(["--link-arg", "-fuse-ld=gold"]); }
-                _ => {}
-            }
-            if job.strip {
-                compile.args(["--link-arg", "-Wl,-S"]);
-            }
-            if job.static_link {
-                compile.args(["--link-arg", "-static"]);
-            }
-            if job.gc_sections {
-                if cfg!(target_os = "macos") {
-                    compile.args(["--link-arg", "-Wl,-dead_strip"]);
-                } else {
-                    compile.args(["--link-arg", "-Wl,--gc-sections"]);
-                }
-            }
-            for (lk, name) in &job.links {
-                match lk {
-                    2 => {
-                        compile.args(["--link-arg", "-framework"]);
-                        compile.args(["--link-arg", name]);
-                    }
-                    3 => {
-                        compile.args(["--link-arg", &format!("-L{name}")]);
-                    }
-                    _ => {
-                        compile.args(["--link", name]);
-                    }
-                }
-            }
-            for arg in &job.link_args {
-                compile.args(["--link-arg", arg]);
-            }
+            compile::JobConfig::from_job(job)
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<HostEvent>();
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel::<HostReply>();
+        {
+            let mut guard = state.lock().expect("not poisoned");
+            let job = guard.jobs.get_mut(id).ok_or("invalid build job id")?;
+            job.events = Some(Arc::new(Mutex::new(rx)));
+            job.replies = Some(reply_tx);
         }
+        let state_bg = state.clone();
+        let base_bg = base.clone();
+        let lib_bg = lib_for_start.clone();
+        std::thread::spawn(move || {
+            let ok = match compile::compile_artifact_in_process(
+                &cfg,
+                &base_bg,
+                &lib_bg,
+                kind,
+                &source,
+                &sources,
+                &output,
+                Some(&tx),
+                Some(&reply_rx),
+            ) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    false
+                }
+            };
+            if !ok {
+                state_bg.lock().expect("not poisoned").status = 1;
+            }
+            let _ = tx.send(HostEvent::Done(if ok { 0 } else { 1 }));
+        });
+        Ok(Value::Int(0))
+    })?;
 
-        let built = compile.status().map_err(|e| format!("can't run the compiler: {e}"))?.success();
+    let (state, base) = (asked.clone(), root.clone());
+    vm.add_host_function("__dark_build_job_compile", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing job")?)?;
+        let kind = args.get(1).ok_or("missing kind")?.int()?;
+        let source = vm_str(args.get(2).ok_or("missing source")?)?;
+        let sources = vm_str(args.get(3).ok_or("missing sourcesDir")?)?;
+        let output = vm_str(args.get(4).ok_or("missing output")?)?;
+        let cfg = {
+            let guard = state.lock().expect("not poisoned");
+            let job = guard.jobs.get(id).ok_or("invalid build job id")?;
+            compile::JobConfig::from_job(job)
+        };
+        let built = match compile::compile_artifact_in_process(
+            &cfg,
+            &base,
+            &lib_dir,
+            kind,
+            &source,
+            &sources,
+            &output,
+            None,
+            None,
+        ) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("error: {e}");
+                false
+            }
+        };
         if !built {
             eprintln!("error: `{source}` did not build");
             state.lock().expect("not poisoned").status = 1;
@@ -799,17 +1093,17 @@ pub fn host(vm: &Vm, lib_dir: String) -> Result<Build, String> {
     })?;
 
     let state = asked.clone();
-    vm.add_host_function("__dark_build_run_new", move |_| {
+    vm.add_host_function("__dark_build_command_new", move |_| {
         let mut guard = state.lock().expect("not poisoned");
         let id = guard.runs.len() as i64;
         guard.runs.push(RunJob::default());
-        Ok(Value::Int(id))
+        Ok(Value::Struct(Arc::new(vec![Value::Int(id)])))
     })?;
 
     let state = asked.clone();
-    vm.add_host_function("__dark_build_run_arg", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let arg = text(args, 1)?;
+    vm.add_host_function("__dark_build_command_arg", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing command")?)?;
+        let arg = vm_str(args.get(1).ok_or("missing arg")?)?;
         let mut guard = state.lock().expect("not poisoned");
         let run = guard.runs.get_mut(id).ok_or("invalid run job id")?;
         run.args.push(arg);
@@ -817,9 +1111,9 @@ pub fn host(vm: &Vm, lib_dir: String) -> Result<Build, String> {
     })?;
 
     let (state, base) = (asked.clone(), root.clone());
-    vm.add_host_function("__dark_build_run_exec", move |args| {
-        let id = int_arg(args, 0)? as usize;
-        let path = base.join(text(args, 1)?);
+    vm.add_host_function("__dark_build_command_exec", move |args| {
+        let id = vm_handle_id(args.first().ok_or("missing command")?)?;
+        let path = base.join(vm_str(args.get(1).ok_or("missing path")?)?);
         let program_args = state
             .lock()
             .expect("not poisoned")
@@ -837,15 +1131,15 @@ pub fn host(vm: &Vm, lib_dir: String) -> Result<Build, String> {
         Ok(Value::Int(i64::from(status)))
     })?;
 
-    let base = root;
-    vm.add_host_function("__dark_build_exists", move |args| {
-        let p = base.join(text(args, 0)?);
-        Ok(Value::Int(i64::from(p.exists())))
+    let (state, root_str) = (asked.clone(), root.to_string_lossy().into_owned());
+    vm.add_host_function("__dark_build_project_root", move |_| {
+        let mut guard = state.lock().expect("not poisoned");
+        Ok(rust_str_to_vm(&mut guard.string_arena, &root_str))
     })?;
 
     let state = asked.clone();
     vm.add_host_function("__dark_build_fail", move |args| {
-        eprintln!("error: {}", text(args, 0)?);
+        eprintln!("error: {}", vm_str(args.first().ok_or("missing message")?)?);
         state.lock().expect("not poisoned").status = 1;
         Ok(Value::Int(0))
     })?;

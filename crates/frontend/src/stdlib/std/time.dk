@@ -14,7 +14,7 @@
 //! ```
 
 use std.core.base
-use std.core.build.{ target, info }
+use std.core.compiler.{ target, info }
 use std.core.ptr.{ Ptr }
 use std.core.result.{ Result }
 raw :: use std.os.raw

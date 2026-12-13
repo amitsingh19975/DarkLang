@@ -1,32 +1,26 @@
-//! Compile-time build script API ([`Workspace`], [`BuildResult`], [`Intercept`]).
+//! Unified compiler, target, build-job, and event-stream API (`std.core.compiler`).
 //!
-//! Build scripts (`build :: fn(w: Workspace)` in `build.dk`) are ordinary Dark programs
-//! executed by the compiler before building user packages. Everything in this module is compile-time only.
-//!
-//! # Examples
-//!
-//! ```dark ignore
-//! // build.dk
-//! use std.core.compiler.{ Workspace }
-//!
-//! build :: fn(w: Workspace) {
-//!     if w.mode() == .release {
-//!         w.set(.{ opt = .some(.speed), lto = .some(true) })
-//!     }
-//!     w.define("VERSION", "1.0.0")
-//!     res := w.build()
-//!     assert(res.ok)
-//! }
-//! ```
+//! Provides compile-time target and build metadata ([`Target`], [`BuildInfo`], [`target`], [`host`],
+//! [`info`], [`inComptime`], [`define`]), compiler configuration enums ([`BuildMode`], [`OptLevel`],
+//! [`OutputKind`], [`InfoLevel`], [`Libs`], [`GpuBackend`]), and the public in-process [`Job`],
+//! [`Event`], [`Change`], and [`Command`] primitives used by both `std.build` and user `build.dk`
+//! scripts.
 
 use .base
 use .dyn.{ Dyn }
 use .fmt.{ Writer, Format }
-use .meta
-use .str.{ str }
-use .syntax.{ Span }
-use .slice.{ Slice }
+use .meta.{ Decl, Diagnostic, Symbol }
 use .option.{ Option }
+use .ptr.{ Ptr }
+use .simd.{ Simd }
+use .slice.{ Slice }
+use .str.{ str }
+use .time.{ Duration }
+use.syntax .syntax
+
+// =====================================================================================================================
+// Compiler configuration enums
+// =====================================================================================================================
 
 /// Controls how much runtime type metadata (`TypeInfo`) is emitted into the binary.
 InfoLevel :: enum: u8 {
@@ -70,7 +64,7 @@ OptLevel :: enum {
     speed,
 }
 
-/// Output artifact kind for a build [`Workspace`].
+/// Output artifact kind for a compilation job.
 OutputKind :: enum {
     /// Standalone native executable binary.
     executable,
@@ -94,130 +88,1016 @@ GpuBackend :: enum {
     wgsl,
 }
 
-/// Patch-style build configuration passed to [`Workspace.set`].
+// =====================================================================================================================
+// Target description and active build metadata
+// =====================================================================================================================
+
+/// Target CPU or GPU instruction set architecture.
 ///
-/// Any field left as `.none` preserves its existing setting.
-Options :: struct {
-    /// Optimization level override.
-    opt:              Option(OptLevel)     = .none,
-    /// Enable link-time optimization.
-    lto:              Option(bool)         = .none,
-    /// Target triples or short names (e.g. `"linux-x64"`); `.none` targets the host.
-    targets:          Option(Slice(str))        = .none,
-    /// Enabled GPU compilation backends.
-    gpuBackends:      Option(Slice(GpuBackend)) = .none,
-    /// Runtime reflection [`InfoLevel`].
-    info:             Option(InfoLevel)    = .none,
-    /// Promote compiler warnings to hard errors.
-    warningsAsErrors: Option(bool)         = .none,
-    /// Build a reloadable shared library for live hot-reload.
-    hotReload:        Option(bool)         = .none,
-    /// Enable or disable runtime safety checks (`assert`, bounds checks).
-    safetyChecks:     Option(bool)         = .none,
-    /// Substring filter for `dark test --filter=...`.
-    testFilter:       Option(str)          = .none,
-    /// Skip tests tagged as slow.
-    testSkipSlow:     Option(bool)         = .none,
+/// Variant declaration order matches the compiler backend's `CpuArch` table.
+Arch :: enum: u8 {
+    /// 64-bit x86 (AMD64 / Intel 64).
+    x86_64,
+    /// 32-bit x86 (i386 / IA-32).
+    x86_32,
+    /// 64-bit ARM (ARMv8+ little-endian).
+    aarch64,
+    /// 32-bit ARM (ARMv7 / Thumb-2 little-endian).
+    aarch32,
+    /// 64-bit RISC-V.
+    riscv64,
+    /// 32-bit RISC-V.
+    riscv32,
+    /// 64-bit MIPS.
+    mips64,
+    /// 32-bit MIPS.
+    mips32,
+    /// 64-bit PowerPC.
+    ppc64,
+    /// 32-bit PowerPC.
+    ppc32,
+    /// 32-bit WebAssembly.
+    wasm32,
+    /// 64-bit WebAssembly (memory64).
+    wasm64,
+    /// Unrecognized or unspecified architecture.
+    unknown,
+    /// 32-bit SPARC.
+    sparc32,
+    /// 64-bit SPARC.
+    sparc64,
+    /// IBM SystemZ (s390x).
+    systemZ,
+    /// 8-bit Atmel AVR microcontroller.
+    avr,
+    /// 16-bit TI MSP430 microcontroller.
+    msp430,
+    /// Qualcomm Hexagon DSP.
+    hexagon,
+    /// Linux eBPF virtual machine.
+    bpf,
+    /// Lanai processor.
+    lanai,
+    /// XMOS XCore.
+    xcore,
+    /// NEC SX-Aurora Vector Engine.
+    ve,
+    /// 32-bit LoongArch.
+    loongArch32,
+    /// 64-bit LoongArch.
+    loongArch64,
+    /// 32-bit NVIDIA PTX GPU architecture.
+    nvptx32,
+    /// 64-bit NVIDIA PTX GPU architecture.
+    nvptx64,
+    /// 32-bit SPIR-V GPU architecture.
+    spirv32,
+    /// 64-bit SPIR-V GPU architecture.
+    spirv64,
+    /// AMD GCN / RDNA GPU architecture.
+    amdgcn,
+    /// 64-bit ARM big-endian (`aarch64_be`).
+    aarch64Be,
+    /// 32-bit ARM big-endian (`armeb`).
+    aarch32Be,
+    /// 64-bit ARM with 32-bit pointers (`arm64_32`, watchOS).
+    arm64_32,
+    /// 32-bit Apple Intermediate Representation (Metal GPU).
+    air32,
+    /// 64-bit Apple Intermediate Representation (Metal GPU).
+    air64,
 }
 
-/// Predicate selecting which declarations a meta function or [`Workspace.intercept`] observes.
+/// Target operating system or compute runtime.
 ///
-/// Every non-`.none` field must match. Structural fields compile to index lookups; only
-/// [`Select.filter`] executes compile-time code.
-Select :: struct {
-    /// Restrict to declarations inside a specific [`Package`].
-    package:  Option(Package) = .none,
-    /// Glob pattern matched against module paths inside the package (e.g. `"audio/**"`).
-    path:     Option(str)     = .none,
-    /// Restrict to a specific [`DeclKind`].
-    kind:     Option(DeclKind) = .none,
-    /// Glob pattern matched against declaration names (e.g. `"test*"`).
-    name:     Option(str)     = .none,
-    /// Restrict by public visibility.
-    isPublic: Option(bool)    = .none,
-    /// Restrict to declarations carrying a specific [`AnyTag`].
-    tagged:   Option(AnyTag)  = .none,
-    /// Arbitrary compile-time predicate run on matching declarations.
-    filter:   Option(fn(d: Decl) -> bool) = .none,
+/// Variant declaration order matches the compiler backend's stable `OperatingSystem::target_id`.
+Os :: enum: u32 {
+    /// Linux kernel.
+    linux,
+    /// Microsoft Windows.
+    windows,
+    /// Apple macOS.
+    macos,
+    /// Generic Apple Darwin kernel.
+    darwin,
+    /// Apple iOS.
+    ios,
+    /// Google Android.
+    android,
+    /// FreeBSD.
+    freebsd,
+    /// OpenBSD.
+    openbsd,
+    /// NetBSD.
+    netbsd,
+    /// DragonFly BSD.
+    dragonfly,
+    /// Oracle Solaris.
+    solaris,
+    /// illumos.
+    illumos,
+    /// Haiku OS.
+    haiku,
+    /// Redox OS.
+    redox,
+    /// Bare metal / freestanding (no operating system).
+    none,
+    /// Unrecognized or unspecified operating system.
+    unknown,
+    /// Apple tvOS.
+    tvos,
+    /// Apple watchOS.
+    watchos,
+    /// Apple visionOS.
+    visionos,
+    /// WebAssembly System Interface (WASI).
+    wasi,
+    /// Emscripten WebAssembly runtime.
+    emscripten,
+    /// Google Fuchsia.
+    fuchsia,
+    /// Unified Extensible Firmware Interface (UEFI).
+    uefi,
+    /// Hermit unikernel.
+    hermit,
+    /// RTEMS real-time operating system.
+    rtems,
+    /// NVIDIA CUDA GPU device runtime.
+    cuda,
+    /// AMD HSA GPU device runtime.
+    amdHsa,
+    /// Vulkan SPIR-V compute runtime.
+    vulkan,
+    /// OpenCL SPIR-V compute runtime.
+    openCl,
 }
 
-/// Configuration for creating a child [`Workspace`] via [`Workspace.workspace`].
-WorkspaceOptions :: struct {
-    /// Name of the child workspace and default output artifact.
-    name:   str,
-    /// Target triple (`.none` inherits parent; `"host"` builds for the build machine).
-    target: Option(str)        = .none,
-    /// Optional [`BuildMode`] override.
-    mode:   Option(BuildMode)  = .none,
-    /// Output artifact kind (defaults to [`OutputKind.executable`]).
-    kind:   OutputKind  = .executable,
-    /// Package dependencies visible to this workspace.
-    deps:   Slice(Package)   = [],
+/// Coarse operating-system family for high-level platform selection.
+OsFamily :: enum: u8 {
+    /// Unix-like operating systems (Linux, macOS/Darwin/iOS, Android, *BSD, Solaris, illumos, Haiku, Redox).
+    unix,
+    /// Microsoft Windows.
+    windows,
+    /// WebAssembly runtimes (WASI, Emscripten, or freestanding `wasm32`/`wasm64`).
+    wasm,
+    /// GPU compute runtimes (CUDA, AMDHSA, Vulkan, OpenCL).
+    gpu,
+    /// Bare-metal and firmware environments (`Os.none`, UEFI, Hermit, RTEMS).
+    bareMetal,
+    /// Unclassified or unknown family.
+    unknown,
 }
 
-/// Handle to a compiler build workspace passed into `build :: fn(w: Workspace)`.
-@compiler(Build.Workspace)
-Workspace :: struct.opaque
-
-extend Workspace {
-    /// Formats this workspace for display.
-    @compiler(Build.Workspace.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
-    /// Formats this workspace for debugging.
-    @compiler(Build.Workspace.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
-
-    // ---- what is built ----
-
-    /// Registers a package named [`name`] with optional entry file, root directory, and [`deps`].
-    @compiler(Build.package)   package   :: fn(self, name: str, entry: Option(str) = .none, path: Option(str) = .none, deps: Slice(Package) = []) -> Package
-    /// Adds a search directory [`dir`] where `use` paths discover packages.
-    @compiler(Build.addRoot)   addRoot   :: fn(self, dir: str)
-    /// Adds or replaces a virtual source file named [`name`] with contents [`text`].
-    @compiler(Build.addSource) addSource :: fn(self, name: str, text: str)
-    /// Creates an isolated child [`Workspace`] configured with [`o`].
-    @compiler(Build.workspace) workspace :: fn(self, o: WorkspaceOptions) -> Workspace
-
-    // ---- how ----
-
-    /// Configures the implicit standard library prelude [`l`] (must be called before the first file).
-    @compiler(Build.libs)   libs   :: fn(self, l: Libs)
-    /// Applies non-`.none` fields of [`o`] to this workspace's build configuration.
-    @compiler(Build.set)    set    :: fn(self, o: Options)
-    /// Defines a compile-time build constant readable in source code via `build.define(name)`.
-    @compiler(Build.define) define :: fn(self, name: str, value: $T)
-    /// Grants compile-time capabilities [`caps`] to external package [`package`].
-    @compiler(Build.grant)  grant  :: fn(self, package: str, ...caps: Capability)
-
-    /// Attaches meta function [`f`] to declarations matching [`in`], forwarding extra [`args`].
-    @compiler(Build.use) use :: fn(self, f: $F, in: Select = .{}, ...args: $A)
-
-    // ---- what the build was asked to do ----
-
-    /// Returns the active [`BuildMode`].
-    @compiler(Build.mode)    mode    :: fn(self) -> BuildMode
-    /// Returns parsed command-line [`Args`] forwarded after `dark build`.
-    @compiler(Build.args)    args    :: fn(self) -> Args
-    /// Returns `true` when running in a CI environment (`CI` env var set).
-    @compiler(Build.ci)      ci      :: fn(self) -> bool
-    /// Returns the build output directory path.
-    @compiler(Build.outDir)  outDir  :: fn(self) -> str
-    /// Returns the directory in which `dark build` was invoked.
-    @compiler(Build.dirName) dirName :: fn(self) -> str
-
-    // ---- building ----
-
-    /// Executes the build immediately and returns its [`BuildResult`].
-    @compiler(Build.build) build :: fn(self) -> BuildResult
-    /// Cleanly aborts every workspace in the build with [`reason`].
-    @compiler(Build.stop)  stop  :: fn(self, reason: str) -> never
-    /// Writes a diagnostic log line [`msg`] to the build log.
-    @compiler(Build.log)   log   :: fn(self, msg: str)
-
-    /// Opens an interactive [`Intercept`] stream yielding compiler events matching [`o`].
-    @compiler(Build.intercept) intercept :: fn(self, o: InterceptOptions) -> Intercept
-
-    /// Compiles a lowered function [`f`] with a custom DIL pass pipeline [`passes`] into a [`Runnable`].
-    @compiler(Build.variant) variant :: fn(self, f: Lowered(.function), passes: str) -> Runnable
+/// C-library and toolchain flavor (fourth component of a target triple).
+Env :: enum: u8 {
+    /// No separate toolchain suffix (macOS, bare metal, wasm).
+    none,
+    /// GNU C Library (`glibc`).
+    gnu,
+    /// musl libc.
+    musl,
+    /// Microsoft Visual C++ / UCRT runtime.
+    msvc,
+    /// Android Bionic libc.
+    android,
+    /// Embedded ABI (soft-float).
+    eabi,
+    /// Embedded ABI (hard-float).
+    eabihf,
 }
+
+/// Platform calling convention / binary interface.
+Abi :: enum: u8 {
+    /// System V ABI (Linux, macOS, *BSD).
+    sysV,
+    /// Microsoft x64 ABI (Windows).
+    microsoft,
+    /// ARM Procedure Call Standard (AAPCS / AAPCS64).
+    aapcs,
+    /// Embedded ABI (32-bit ARM).
+    eabi,
+    /// Unspecified or non-standard ABI.
+    unknown,
+}
+
+/// Byte ordering of multi-byte scalar values in memory.
+Endian :: enum: u8 {
+    /// Least significant byte at the lowest address.
+    little,
+    /// Most significant byte at the lowest address.
+    big,
+}
+
+/// Complete compile-time description of a compilation target (or host machine).
+///
+/// # Examples
+///
+/// ```dark check
+/// mac := Target.{
+///     arch = .aarch64,
+///     os = .macos,
+///     env = .none,
+///     abi = .aapcs,
+///     endian = .little,
+///     pointerWidth = 64,
+///     cacheLineSize = 128,
+///     triple = "aarch64-apple-darwin",
+/// }
+/// assert(mac.isUnix())
+/// assert(mac.isApple())
+/// assert(mac.requiresLibc())
+/// assert(!mac.isWindows())
+/// ```
+Target :: struct {
+    /// Target instruction set architecture.
+    arch:          Arch,
+    /// Target operating system or compute runtime.
+    os:            Os,
+    /// Toolchain / C-library flavor.
+    env:           Env,
+    /// Platform calling convention ABI.
+    abi:           Abi,
+    /// Memory byte order.
+    endian:        Endian,
+    /// Pointer width in bits (`32` or `64`).
+    pointerWidth:  u16,
+    /// Data cache line size in bytes (e.g. `64` on x86-64, `128` on Apple Silicon).
+    cacheLineSize: usize,
+    /// Canonical target triple string (e.g. `"aarch64-apple-darwin"`).
+    triple:        str,
+}
+
+extend Os {
+    /// Returns the coarse [`OsFamily`] of this operating system.
+    family :: fn(self) -> OsFamily = match self {
+        .linux => OsFamily.unix,
+        .macos => OsFamily.unix,
+        .darwin => OsFamily.unix,
+        .ios => OsFamily.unix,
+        .tvos => OsFamily.unix,
+        .watchos => OsFamily.unix,
+        .visionos => OsFamily.unix,
+        .android => OsFamily.unix,
+        .freebsd => OsFamily.unix,
+        .openbsd => OsFamily.unix,
+        .netbsd => OsFamily.unix,
+        .dragonfly => OsFamily.unix,
+        .solaris => OsFamily.unix,
+        .illumos => OsFamily.unix,
+        .haiku => OsFamily.unix,
+        .redox => OsFamily.unix,
+        .windows => OsFamily.windows,
+        .wasi => OsFamily.wasm,
+        .emscripten => OsFamily.wasm,
+        .cuda => OsFamily.gpu,
+        .amdHsa => OsFamily.gpu,
+        .vulkan => OsFamily.gpu,
+        .openCl => OsFamily.gpu,
+        .none => OsFamily.bareMetal,
+        .uefi => OsFamily.bareMetal,
+        .hermit => OsFamily.bareMetal,
+        .rtems => OsFamily.bareMetal,
+        _ => OsFamily.unknown,
+    }
+}
+
+extend Target {
+    /// Returns the coarse [`OsFamily`] of this target (treating freestanding `wasm32`/`wasm64` as [`OsFamily.wasm`]).
+    family :: fn(self) -> OsFamily {
+        if self.isWasm() {
+            return .wasm
+        }
+        return self.os.family()
+    }
+
+    /// Returns `true` for Unix-like operating systems (Linux, macOS/iOS, Android, *BSD, Solaris, etc.).
+    isUnix :: fn(self) -> bool = self.family() == .unix
+
+    /// Returns `true` for Apple platforms (macOS, Darwin, iOS, tvOS, watchOS, visionOS).
+    isApple :: fn(self) -> bool = match self.os {
+        .macos | .darwin | .ios | .tvos | .watchos | .visionos => true,
+        _ => false,
+    }
+
+    /// Returns `true` for BSD-family operating systems (FreeBSD, OpenBSD, NetBSD, DragonFly).
+    isBsd :: fn(self) -> bool = match self.os {
+        .freebsd | .openbsd | .netbsd | .dragonfly => true,
+        _ => false,
+    }
+
+    /// Returns `true` when targeting Microsoft Windows.
+    isWindows :: fn(self) -> bool = self.os == .windows
+
+    /// Returns `true` when targeting WebAssembly (`wasm32` or `wasm64`).
+    isWasm :: fn(self) -> bool = match self.arch {
+        .wasm32 | .wasm64 => true,
+        _ => false,
+    }
+
+    /// Returns `true` when targeting a GPU compute backend (`cuda`, `amdHsa`, `vulkan`, `openCl`).
+    isGpu :: fn(self) -> bool = self.family() == .gpu
+
+    /// Returns `true` when the platform requires linking the system C library (for example,
+    /// macOS/iOS `libSystem`, OpenBSD, or Android Bionic, where raw kernel syscalls are not a stable ABI).
+    requiresLibc :: fn(self) -> bool = match self.os {
+        .macos | .darwin | .ios | .tvos | .watchos | .visionos | .openbsd | .android => true,
+        _ => false,
+    }
+
+    /// Returns `true` when this target stores multi-byte integers in little-endian byte order.
+    isLittleEndian :: fn(self) -> bool = self.endian == .little
+
+    /// Queries whether CPU feature [`name`] (e.g. `"avx2"`, `"neon"`, `"simd128"`) is enabled on this target.
+    @compiler(Target.hasFeature)
+    hasFeature :: fn(self, name: str) -> bool
+
+    /// Returns the recommended SIMD vector lane count for scalar element type `T` on this target.
+    @compiler(Target.simdLanes)
+    simdLanes :: fn(self, $T: type) -> usize
+}
+
+/// Builds a SIMD vector of scalar element type `T` sized to the current target's native SIMD register width:
+/// - On fixed-width SIMD targets (NEON, SSE2/SSE4.2, AVX2, AVX-512, Wasm SIMD128), resolves to an
+///   exact fixed vector (`u8x16` on NEON/SSE2/Wasm, `u8x32` on AVX2, `u8x64` on AVX-512).
+/// - On native scalable SIMD targets (ARM SVE/SVE2, RISC-V RVV), resolves to scalable `Simd(T)`.
+NativeSimd :: fn($T: type) -> type {
+    #if info().target.simdLanes(T) > 1 {
+        return Simd(T, .fixed(info().target.simdLanes(T).to(u30, .wrap)))
+    } else {
+        return Simd(T)
+    }
+}
+
+/// The fast-math flags a build allows: what float code may assume or change. All off unless `--fast-math` says.
+///
+/// # Examples
+///
+/// ```text
+/// #if info().fastMath.noNans { ... }                      // choose at compile time
+/// #ir(#fm = info().fastMath.flags, ...) { ... {fastmath = #fm} : f64 }   // or hand them to the IR
+/// ```
+FastMath :: struct {
+    /// The flags as the IR writes them (`"nnan,nsz"`, `"none"`): for an `#ir`'s `{fastmath = #flags}`.
+    flags:           str,
+    /// A chain of one operation may be regrouped.
+    reassoc:         bool,
+    /// No operand or result is a NaN.
+    noNans:          bool,
+    /// No operand or result is an infinity.
+    noInfs:          bool,
+    /// The sign of a zero doesn't matter.
+    noSignedZeros:   bool,
+    /// A division may be a product by the reciprocal.
+    reciprocal:      bool,
+    /// A product and a sum may be one fused operation.
+    contract:        bool,
+    /// Functions may be approximated.
+    approxFunctions: bool,
+}
+
+/// Active build configuration for the current compilation unit.
+///
+/// # Examples
+///
+/// ```dark check
+/// cfg := info()
+/// assert(cfg.target.pointerWidth == 64 || cfg.target.pointerWidth == 32)
+/// #if info().isDebug() {
+///     assert(cfg.isDebug())
+/// }
+/// ```
+BuildInfo :: struct {
+    /// Which fast-math flags float code may use (`dark --fast-math[=nnan,nsz]`).
+    fastMath:     FastMath,
+    /// Target machine this compilation emits code for.
+    target:       Target,
+    /// Host machine running the compiler and compile-time VM.
+    host:         Target,
+    /// Active build profile ([`BuildMode`]).
+    mode:         BuildMode,
+    /// Active optimization goal ([`OptLevel`]).
+    opt:          OptLevel,
+    /// Output artifact kind ([`OutputKind`]).
+    output:       OutputKind,
+    /// Emitted runtime reflection metadata level ([`InfoLevel`]).
+    infoLevel:    InfoLevel,
+    /// Whether link-time optimization is enabled.
+    lto:          bool,
+    /// Whether hot-reload shared library mode is active.
+    hotReload:    bool,
+    /// Whether this build links the platform C library (`libc` / `libSystem` / UCRT).
+    linkLibc:     bool,
+    /// Whether runtime safety checks (`assert`, bounds checks) are enabled in this build.
+    safetyChecks: bool,
+}
+
+extend BuildInfo {
+    /// Returns `true` when building in [`BuildMode.debug`].
+    isDebug :: fn(self) -> bool = self.mode == .debug
+
+    /// Returns `true` when building in [`BuildMode.release`].
+    isRelease :: fn(self) -> bool = self.mode == .release
+
+    /// Returns `true` when building in [`BuildMode.profile`].
+    isProfile :: fn(self) -> bool = self.mode == .profile
+
+    /// Returns `true` when building under `dark test` ([`BuildMode.test`]).
+    isTest :: fn(self) -> bool = self.mode == .test
+}
+
+/// Returns the active compilation [`Target`] (the machine the emitted binary runs on).
+///
+/// # Examples
+///
+/// ```dark check
+/// t := target()
+/// assert(t.pointerWidth == 64 || t.pointerWidth == 32)
+/// assert(t.simdLanes(f32) >= 1)
+/// ```
+@compiler(Target.current)
+target :: fn() -> Target
+
+/// Returns the host machine [`Target`] running the compiler and compile-time VM.
+///
+/// Differs from [`target`] when cross-compiling.
+///
+/// # Examples
+///
+/// ```dark check
+/// assert(host().pointerWidth == 64 || host().pointerWidth == 32)
+/// ```
+@compiler(Target.host)
+host :: fn() -> Target
+
+/// Returns the active [`BuildInfo`] for the current compilation.
+@compiler(Target.buildInfo)
+info :: fn() -> BuildInfo
+
+/// Returns `true` when executing inside the compile-time VM and `false` in emitted target code.
+///
+/// Useful for routing compile-time I/O (such as build logs) differently from runtime OS calls.
+///
+/// # Examples
+///
+/// ```dark check
+/// #if inComptime() {
+///     assert(!inComptime())
+/// }
+/// ```
+@compiler(Target.inComptime)
+inComptime :: fn() -> bool
+
+/// Reads a compile-time constant of type `T` defined via `Workspace.define` in `build.dk`.
+///
+/// Returns `.none` if no constant named [`name`] was defined.
+///
+/// # Examples
+///
+/// ```dark check
+/// assert(define(i32, "UNSET_BUILD_VAR").isNone())
+/// assert(define(i32, "UNSET_BUILD_VAR").unwrapOr(42) == 42)
+/// ```
+@compiler(Target.define)
+define :: fn($T: type, name: str) -> Option(T)
+
+// =====================================================================================================================
+// Typed Build, Backend (LLVM), Linker, Doc, and Test Configuration (all pure-core `Copy` types)
+// =====================================================================================================================
+
+/// Typed test runner options for `dark test`.
+TestOptions :: struct {
+    /// Only run tests whose name contains this substring.
+    filter:   Option(str) = .none,
+    /// Skip tests marked `#[test(slow = true)]`.
+    skipSlow: bool        = false,
+}
+
+/// Documentation output format for `dark doc`.
+DocFormat :: enum: u8 {
+    html,
+    markdown,
+    json,
+}
+
+/// Typed documentation generation, checking, and doctest options.
+DocOptions :: struct {
+    /// Output directory for generated documentation (defaults to `"build/doc"` when generating).
+    outDir:    Option(str) = .none,
+    /// Output format (`.html` or `.markdown`).
+    format:    DocFormat   = .html,
+    /// Check doc comments and intra-doc links without emitting files.
+    checkDocs: bool        = false,
+    /// Execute fenced `dark` documentation examples.
+    doctest:   bool        = false,
+    /// Optional substring filter for `--doctest`.
+    filter:    Option(str) = .none,
+}
+
+/// Runtime safety check override (`assert`, bounds checks).
+SafetyMode :: enum: u8 {
+    /// Follow the build mode (enabled in `.debug`/`.test`, disabled in `.release`).
+    auto,
+    /// Force runtime safety checks on (even in `.release`).
+    on,
+    /// Force runtime safety checks off (even in `.debug`).
+    off,
+}
+
+/// Link-time optimization mode for the LLVM backend.
+LtoMode :: enum: u8 {
+    /// No link-time optimization.
+    none,
+    /// Parallel ThinLTO across translation units.
+    thin,
+    /// Full monolithic LTO.
+    full,
+}
+
+/// LLVM code model controlling address range assumptions for symbols and jumps.
+CodeModel :: enum: u8 {
+    default,
+    tiny,
+    small,
+    kernel,
+    medium,
+    large,
+}
+
+/// LLVM relocation model for generated object code.
+RelocModel :: enum: u8 {
+    default,
+    static,
+    pic,
+    dynamicNoPic,
+    ropi,
+    rwpi,
+    ropiRwpi,
+}
+
+/// Frame-pointer preservation policy for stack unwinding and profiling.
+FramePointerMode :: enum: u8 {
+    /// Omit frame pointers where the ABI permits.
+    none,
+    /// Keep frame pointers in non-leaf functions (default).
+    nonLeaf,
+    /// Keep frame pointers in all functions.
+    all,
+}
+
+/// Debug information emission level.
+DebugInfoLevel :: enum: u8 {
+    /// Emit no debug info.
+    none,
+    /// Emit line tables for stack traces only.
+    lineTables,
+    /// Emit full DWARF/CodeView debug info.
+    full,
+}
+
+/// Typed floating-point fast-math specification.
+FastMathSpec :: struct {
+    /// Allow algebraic reassociation of floating-point operations.
+    reassoc:         bool = false,
+    /// Assume operands and results are never NaN.
+    noNans:          bool = false,
+    /// Assume operands and results are never infinite.
+    noInfs:          bool = false,
+    /// Ignore the sign of zero (`-0.0` vs `+0.0`).
+    noSignedZeros:   bool = false,
+    /// Allow division to be replaced by multiplication by reciprocal.
+    reciprocal:      bool = false,
+    /// Allow fused multiply-add contraction (`a * b + c`).
+    contract:        bool = false,
+    /// Allow approximate elementary math functions.
+    approxFunctions: bool = false,
+}
+
+extend FastMathSpec {
+    /// Strict IEEE-754 floating-point semantics (default).
+    none :: fn() -> Self = .{}
+
+    /// Enable all fast-math relaxations.
+    fast :: fn() -> Self = .{
+        reassoc = true,
+        noNans = true,
+        noInfs = true,
+        noSignedZeros = true,
+        reciprocal = true,
+        contract = true,
+        approxFunctions = true,
+    }
+
+    /// Returns `true` when no fast-math flags are enabled.
+    isEmpty :: fn(self) -> bool = !self.reassoc
+    && !self.noNans
+    && !self.noInfs
+    && !self.noSignedZeros
+    && !self.reciprocal
+    && !self.contract
+    && !self.approxFunctions
+}
+
+/// Extensive typed configuration for the LLVM code-generation backend.
+LlvmConfig :: struct {
+    /// Target CPU model (e.g. `"native"`, `"apple-m4"`, `"x86-64-v3"`, `"generic"`).
+    cpu:              Option(str)      = .none,
+    /// Scheduling target CPU separate from the ISA CPU.
+    tuneCpu:          Option(str)      = .none,
+    /// Target CPU feature toggles (e.g. `["+avx2", "-fma", "+dotprod"]`).
+    features:         []str            = [],
+    /// Link-time optimization mode (`.none`, `.thin`, `.full`).
+    lto:              LtoMode          = .none,
+    /// Code model (`.default`, `.tiny`, `.small`, `.kernel`, `.medium`, `.large`).
+    codeModel:        CodeModel        = .default,
+    /// Relocation model (`.default`, `.static`, `.pic`, `.dynamicNoPic`, `.ropi`, `.rwpi`, `.ropiRwpi`).
+    relocModel:       RelocModel       = .default,
+    /// Frame-pointer retention policy.
+    framePointer:     FramePointerMode = .nonLeaf,
+    /// Debug info emission level.
+    debugInfo:        DebugInfoLevel   = .lineTables,
+    /// Override loop vectorization (`.none` lets the opt level decide).
+    vectorizeLoops:   Option(bool)     = .none,
+    /// Override SLP (superword-level) vectorization.
+    vectorizeSlp:     Option(bool)     = .none,
+    /// Override loop unrolling.
+    unrollLoops:      Option(bool)     = .none,
+    /// Merge identical functions to reduce code size.
+    mergeFunctions:   bool             = false,
+    /// Place each function in its own section (`-ffunction-sections`) for linker GC.
+    functionSections: bool             = false,
+    /// Place each global data item in its own section (`-fdata-sections`) for linker GC.
+    dataSections:     bool             = false,
+    /// Override LLVM's inline cost threshold (`.none` uses LLVM's default for the opt level).
+    inlineThreshold:  Option(u32)      = .none,
+    /// Custom DIL/LLVM pass pipeline string override.
+    passes:           Option(str)      = .none,
+    /// Emit LLVM IR (`.ll`) to this path alongside compilation.
+    emitLlvmIr:       Option(str)      = .none,
+    /// Emit native assembly (`.s`) to this path alongside compilation.
+    emitAsm:          Option(str)      = .none,
+    /// Emit object file (`.o`) to this path alongside compilation.
+    emitObj:          Option(str)      = .none,
+    /// Raw LLVM command-line options (e.g. `["-enable-misched=false"]`) when no typed field covers it.
+    args:             []str            = [],
+}
+
+extend LlvmConfig {
+    /// Default LLVM backend configuration.
+    default :: fn() -> Self = .{}
+}
+
+/// Code-generation backend selection and its backend-specific configuration.
+///
+/// Designed as a tagged enum so future backends can be added with their own typed config structs.
+Backend :: enum {
+    /// LLVM optimizing native/Wasm backend.
+    llvm(LlvmConfig),
+}
+
+extend Backend {
+    /// Default backend (`.llvm(LlvmConfig.default())`).
+    default :: fn() -> Self = .llvm(.{})
+}
+
+/// Native linker selection.
+Linker :: enum: u8 {
+    /// Platform default linker.
+    system,
+    /// LLVM `lld`.
+    lld,
+    /// `mold` fast linker.
+    mold,
+    /// GNU `gold`.
+    gold,
+    /// Apple `ld64` / `ld_prime`.
+    ld64,
+    /// Microsoft `link.exe`.
+    msvc,
+}
+
+/// How a native dependency is linked into an artifact.
+LinkKind :: enum: u8 {
+    /// Dynamic shared library (`-l<name>`).
+    dynamic,
+    /// Static archive library (`-l<name>`).
+    static,
+    /// Apple framework (`-framework <name>`).
+    framework,
+    /// Native library search directory (`-L<path>`).
+    searchPath,
+}
+
+/// Typed native library or linker search-path dependency.
+LinkSpec :: struct {
+    name: str,
+    kind: LinkKind = .dynamic,
+}
+
+/// Typed linker configuration with a raw string escape hatch (`args`) for target-specific flags.
+LinkOptions :: struct {
+    /// Linker binary selection (`.system` by default).
+    linker:     Linker     = .system,
+    /// Strip debug symbols from the linked output.
+    strip:      bool       = false,
+    /// Prefer static linking where supported.
+    staticLink: bool       = false,
+    /// Garbage-collect unused sections (`--gc-sections` / `-dead_strip`).
+    gcSections: bool       = false,
+    /// Typed library, framework, and search-path dependencies.
+    deps:       []LinkSpec = [],
+    /// Raw linker arguments (forwarded via `--link-arg`) when no typed field covers a flag.
+    args:       []str      = [],
+}
+
+extend LinkOptions {
+    /// Default linker configuration.
+    default :: fn() -> Self = .{}
+}
+
+// =====================================================================================================================
+// Unified Compiler Event Channel, Job Handle, and Host Command API
+// =====================================================================================================================
+
+/// Compiler pipeline phase reported by [`Event.phase`].
+BuildPhase :: enum: u8 {
+    lexing,
+    parsing,
+    declaring,
+    checking,
+    lowering,
+    codegen,
+    linking,
+}
+
+extend BuildPhase {
+    /// Human-readable phase label for terminal status indicators.
+    label :: fn(self) -> str {
+        match self {
+            .lexing    => return "lexing",
+            .parsing   => return "parsing",
+            .declaring => return "declaring",
+            .checking  => return "checking",
+            .lowering  => return "lowering",
+            .codegen   => return "codegen",
+            .linking   => return "linking",
+        }
+    }
+}
+
+/// Kind of top-level declaration reported by [`Event.declared`].
+DeclKind :: enum: u8 {
+    function,
+    structDecl,
+    enumDecl,
+    unionDecl,
+    traitDecl,
+    constant,
+    other,
+}
+
+/// Compiler pipeline event kinds subscribable via [`Job.subscribe`].
+EventKind :: enum: u8 {
+    /// A package was discovered or registered.
+    package,
+    /// A declaration was parsed and declared.
+    declared,
+    /// A declaration's signature or fields are resolved.
+    header,
+    /// A type's size and alignment are computed.
+    sized,
+    /// A declaration's body finished type-checking.
+    checked,
+    /// A declaration finished lowering to DIL.
+    lowered,
+    /// A name or member lookup failed.
+    missing,
+    /// A diagnostic was emitted.
+    diagnostic,
+    /// Scheduler reached an idle barrier.
+    idle,
+    /// A test case is about to start executing.
+    testStarting,
+    /// A test case was skipped (`ignore` or `--skip-slow`).
+    testSkipped,
+    /// A test case finished executing.
+    testFinished,
+    /// Build or test run completed.
+    done,
+}
+
+/// Reply sent from a build script back to a held compiler event via [`Job.reply`].
+Change :: enum {
+    /// Continue compilation without modifying the declaration.
+    keep,
+    /// Inject generated Dark source code into the module.
+    add(str),
+    /// Replace the held declaration or token stream with generated Dark source code.
+    replace(str),
+    /// Remove the held declaration.
+    remove,
+}
+
+/// Runtime event delivered from the compiler / VM host over the unified event channel.
+Event :: enum {
+    /// Compiler entered a pipeline phase with its target/file label.
+    phase((BuildPhase, str)),
+    /// A top-level declaration was parsed and declared with its name;
+    /// compiler pauses this declaration until [`Job.reply`] is called.
+    declared((DeclKind, str)),
+    /// Test compilation finished and discovered `count` tests.
+    testsReady(usize),
+    /// A test case is about to start executing (carries its test index).
+    testStarting(usize),
+    /// A test case was skipped (carries its test index).
+    testSkipped(usize),
+    /// A test case finished executing (carries `(index, passed, duration)`).
+    testFinished((usize, bool, Duration)),
+    /// Periodic heartbeat while waiting on host work (used to animate live terminal indicators).
+    tick,
+    /// All work for this job has finished (carries the exit status: `0` = ok).
+    done(i32),
+}
+
+@private
+RawEvent :: struct {
+    tag:      u8,
+    phase:    BuildPhase,
+    declKind: DeclKind,
+    a:        i64,
+    b:        bool,
+    c:        i64,
+    text:     str,
+}
+
+/// Handle to an in-process compiler build or test job, exposing typed configuration and the
+/// bidirectional compiler event channel to both `std.build` and user `build.dk` scripts.
+Job :: struct {
+    /// Opaque host job identifier.
+    id: i64,
+}
+
+extend Job {
+    /// Allocates a new isolated compiler job with default options.
+    @compiler(Build.Job.new)
+    new :: fn() -> Job
+
+    /// Configures core compilation options for this job.
+    @compiler(Build.Job.setOptions)
+    setOptions :: fn(
+        self,
+        mode: BuildMode = .debug,
+        opt: Option(OptLevel) = .none,
+        safety: SafetyMode = .auto,
+        fastMath: FastMathSpec = .{},
+        libs: Libs = .std,
+        checkOnly: bool = false,
+    )
+
+    /// Configures the LLVM code-generation backend directly from a typed [`LlvmConfig`].
+    @compiler(Build.Job.setLlvm)
+    setLlvm :: fn(self, cfg: LlvmConfig)
+
+    /// Appends an extra raw LLVM argument for this job.
+    @compiler(Build.Job.addLlvmArg)
+    addLlvmArg :: fn(self, arg: str)
+
+    /// Configures linker selection, flags, dependencies, and raw arguments from a typed [`LinkOptions`].
+    @compiler(Build.Job.setLinker)
+    setLinker :: fn(self, cfg: LinkOptions)
+
+    /// Sets the target triple for cross-compilation.
+    @compiler(Build.Job.setTarget)
+    setTarget :: fn(self, triple: str)
+
+    /// Defines a compile-time constant visible to target code via [`define`].
+    @compiler(Build.Job.define)
+    define :: fn(self, name: str, value: str)
+
+    /// Adds a typed library, framework, or search-path link dependency.
+    @compiler(Build.Job.link)
+    link :: fn(self, spec: LinkSpec)
+
+    /// Appends a raw linker argument for this job.
+    @compiler(Build.Job.linkArg)
+    linkArg :: fn(self, arg: str)
+
+    /// Requests C header emission at [`path`].
+    @compiler(Build.Job.emitHeader)
+    emitHeader :: fn(self, path: str)
+
+    /// Configures documentation generation, checking, or doctests from a typed [`DocOptions`].
+    @compiler(Build.Job.setDoc)
+    setDoc :: fn(self, doc: DocOptions)
+
+    /// Configures test filtering from a typed [`TestOptions`].
+    @compiler(Build.Job.setTest)
+    setTest :: fn(self, opts: TestOptions)
+
+    /// Subscribes this job to held compiler [`EventKind`]s so [`Job.nextEvent`] yields them
+    /// and pauses compilation until [`Job.reply`] is called.
+    @compiler(Build.Job.subscribe)
+    subscribe :: fn(self, events: []EventKind)
+
+    /// Compiles [`source`] synchronously in-process, returning `true` on success.
+    @compiler(Build.Job.compile)
+    compile :: fn(self, kind: OutputKind, source: str, sourcesDir: str, output: str) -> bool
+
+    /// Starts compiling [`source`] asynchronously in-process; drive progress with [`Job.nextEvent`] and [`Job.reply`].
+    @compiler(Build.Job.startCompile)
+    startCompile :: fn(self, kind: OutputKind, source: str, sourcesDir: str, output: str)
+
+    /// Starts compiling and running the test suite for [`source`] asynchronously in-process;
+    /// drive test events with [`Job.nextEvent`].
+    @compiler(Build.Job.startTest)
+    startTest :: fn(self, source: str, sourcesDir: str, output: str)
+
+    @private
+    @compiler(Build.Job.pollEvent)
+    pollEvent :: fn(self, timeoutMs: i64) -> RawEvent
+
+    /// Pulls the next [`Event`] from the compiler/VM host, returning `.tick` if [`timeoutMs`] elapses.
+    nextEvent :: fn(self, timeoutMs: i64 = 80) -> Event {
+        ev := self.pollEvent(timeoutMs)
+        if ev.tag == 5 { return .phase((ev.phase, ev.text)) }
+        if ev.tag == 7 { return .declared((ev.declKind, ev.text)) }
+        if ev.tag == 6 { return .testsReady(ev.a.to(usize, .wrap)) }
+        if ev.tag == 1 { return .testStarting(ev.a.to(usize, .wrap)) }
+        if ev.tag == 2 { return .testSkipped(ev.a.to(usize, .wrap)) }
+        if ev.tag == 3 { return .testFinished((ev.a.to(usize, .wrap), ev.b, Duration.fromNanos(ev.c.to(u128, .wrap)))) }
+        if ev.tag == 4 { return .tick }
+        return .done(ev.a.to(i32, .wrap))
+    }
+
+    @private
+    @compiler(Build.Job.sendReply)
+    sendReply :: fn(self, kind: u8, code: str)
+
+    /// Sends a [`Change`] reply back to the compiler for a held event (e.g. [`Event.declared`]).
+    reply :: fn(self, change: Change) {
+        match change {
+            .keep          => self.sendReply(0u8, ""),
+            .add(code)     => self.sendReply(1u8, code),
+            .replace(code) => self.sendReply(2u8, code),
+            .remove        => self.sendReply(3u8, ""),
+        }
+    }
+
+    /// Returns the name of discovered test [`index`] as a zero-copy `str`.
+    @compiler(Build.Job.testName)
+    testName :: fn(self, index: usize) -> str
+
+    /// Returns the `ignore` reason for test [`index`], if skipped via `#[test(ignore = "...")]`.
+    @compiler(Build.Job.testIgnore)
+    testIgnore :: fn(self, index: usize) -> Option(str)
+
+    /// Returns the expected panic substring for test [`index`], if marked `#[test(panics = "...")]`.
+    @compiler(Build.Job.testPanics)
+    testPanics :: fn(self, index: usize) -> Option(str)
+
+    /// Returns the captured failure output for test [`index`], if it failed.
+    @compiler(Build.Job.testDetail)
+    testDetail :: fn(self, index: usize) -> Option(str)
+
+    /// Returns whether discovered test [`index`] is marked `#[test(slow = true)]`.
+    @compiler(Build.Job.testIsSlow)
+    testIsSlow :: fn(self, index: usize) -> bool
+
+    /// Cleans up temporary test binaries created for this job.
+    @compiler(Build.Job.cleanup)
+    cleanup :: fn(self)
+}
+
+/// Handle for invoking an external process or compiled binary from a build script.
+Command :: struct {
+    /// Opaque host command identifier.
+    id: i64,
+}
+
+extend Command {
+    /// Creates a new empty command builder.
+    @compiler(Build.Command.new)
+    new :: fn() -> Command
+
+    /// Appends a single command-line argument.
+    @compiler(Build.Command.arg)
+    arg :: fn(self, value: str)
+
+    /// Executes the binary at [`path`] with all appended arguments, returning its exit code.
+    @compiler(Build.Command.exec)
+    exec :: fn(self, path: str) -> i32
+}
+
+/// Returns the absolute filesystem path of the active project root directory.
+@compiler(Build.projectRoot)
+projectRoot :: fn() -> str
+
+/// Reports a build error message to the host driver and marks the build as failed.
+@compiler(Build.fail)
+fail :: fn(message: str)
+
+// =====================================================================================================================
+// Comptime meta-reflection build result types
+// =====================================================================================================================
 
 /// Command-line flags and `--name=value` arguments passed after `dark build`.
 @compiler(Build.Args)
@@ -235,7 +1115,7 @@ extend Args {
     @compiler(Build.Args.list) list :: fn(self, name: str) -> Option(Slice(str))
 }
 
-/// Outcome of a completed workspace build returned by [`Workspace.build`].
+/// Outcome of a completed workspace build.
 @compiler(Build.Result)
 BuildResult :: struct {
     /// `true` if the build succeeded with zero errors.
@@ -251,8 +1131,6 @@ BuildResult :: struct {
 extend BuildResult {
     /// Returns all emitted binary [`Symbol`]s (computed lazily on demand).
     @compiler(Build.Result.symbols)    symbols    :: fn(self) -> Slice(Symbol)
-    /// Returns declarations in the build matching selector [`s`].
-    @compiler(Build.Result.decls)      decls      :: fn(self, s: Select = .{}) -> Slice(Decl)
     /// Looks up a built executable [`Artifact`] by [`name`].
     @compiler(Build.Result.executable) executable :: fn(self, name: str) -> Artifact
 }
@@ -269,11 +1147,11 @@ Artifact :: struct {
 }
 
 extend Artifact {
-    /// Executes this artifact with [`args`] and returns its captured output (requires `process` capability for external packages).
+    /// Executes this artifact with [`args`] and returns its captured output.
     @compiler(Build.Artifact.run) run :: fn(self, args: Slice(str)) -> str
 }
 
-/// Handle to compiled code callable directly at compile time (e.g. from [`Workspace.variant`]).
+/// Handle to compiled code callable directly at compile time.
 @compiler(Build.Runnable)
 Runnable :: struct.opaque
 extend Runnable {
@@ -281,90 +1159,4 @@ extend Runnable {
     @compiler(Build.Runnable.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this runnable handle for debugging.
     @compiler(Build.Runnable.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
-}
-
-// =====================================================================================================================
-// The intercept loop
-// =====================================================================================================================
-
-/// Compiler pipeline event kinds subscribable via [`InterceptOptions`].
-EventKind :: enum {
-    /// A package was discovered or registered.
-    package,
-    /// A declaration was parsed and declared.
-    declared,
-    /// A declaration's signature or fields are resolved.
-    header,
-    /// A type's size and alignment are computed.
-    sized,
-    /// A declaration's body finished type-checking.
-    checked,
-    /// A declaration finished lowering to DIL.
-    lowered,
-    /// A name or member lookup failed.
-    missing,
-    /// A diagnostic was emitted.
-    diagnostic,
-    /// Compiler scheduler reached an idle barrier.
-    idle,
-    /// Build completed.
-    done,
-}
-
-/// Subscription filter passed to [`Workspace.intercept`].
-InterceptOptions :: struct {
-    /// Which [`EventKind`]s to pause and yield to the build script.
-    events: Slice(EventKind),
-    /// Optional declaration [`Select`] filter.
-    in:     Select = .{},
-}
-
-/// Compiler event yielded by [`Intercept.next`].
-Event :: enum.comptime {
-    /// Package discovery event.
-    package(Package),
-    /// Declaration parsed event.
-    declared(Declared(.any)),
-    /// Header resolved event.
-    header(Header(.any)),
-    /// Type layout sized event.
-    sized(Sized(.any)),
-    /// Body type-checked event.
-    checked(Checked(.any)),
-    /// Function lowered to DIL event.
-    lowered(Lowered(.any)),
-    /// Unresolved name/member lookup event.
-    missing(Missing(.any)),
-    /// Emitted diagnostic event.
-    diagnostic(Diagnostic),
-    /// Scheduler idle barrier with remaining unresolved lookups.
-    idle(Idle),
-    /// Build completion event carrying the final [`BuildResult`].
-    done(BuildResult),
-}
-
-extend Event {
-    /// Replies to this held compiler event with [`Change`] [`c`], resuming compilation of the subject.
-    @compiler(Build.Event.reply) reply :: fn(self, c: Change)
-}
-
-/// Deterministic iterator over held compiler [`Event`]s ordered by pipeline stage and source position.
-@compiler(Build.Intercept)
-Intercept :: struct.opaque
-
-extend Intercept {
-    /// Formats this intercept stream for display.
-    @compiler(Build.Intercept.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
-    /// Formats this intercept stream for debugging.
-    @compiler(Build.Intercept.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
-
-    /// Yields the next held [`Event`], or `.none` once the build terminates.
-    @compiler(Build.Intercept.next) next :: fn(inout self) -> Option(Event)
-}
-
-/// Payload of [`Event.idle`] when no further compilation tasks can advance without intervention.
-@compiler(Build.Idle)
-Idle :: struct {
-    /// Currently unresolved name and member lookups across the build.
-    missing: Slice(Missing(.any)),
 }

@@ -280,7 +280,7 @@ fn within_new_unchecked_debug_safety_check_and_release_elision() {
 fn core_build_simplified_predicates_work_at_comptime_and_runtime() {
     let src = "
         use std.core.assert.{ assert }
-        use std.core.build.{ info, target }
+        use std.core.compiler.{ info, target }
 
         main :: fn() -> i32 {
             #if info().isDebug() {

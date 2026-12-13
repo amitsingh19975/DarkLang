@@ -2035,7 +2035,35 @@ fn extern_(
     let tree = f.tree(env.file);
     let tokens = f.tokens(env.file);
     let attrs = tree.child(entity.node, 0);
-    let Some(first) = tree.attr(tokens, attrs, f.s.common.extern_) else { return Ok(None) };
+    let Some(first) = tree.attr(tokens, attrs, f.s.common.extern_) else {
+        if tree.kind(tree.child(func, 4)) == K::None
+            && let Some(binding) = tree.compiler_binding(tokens, attrs, f.s.common.compiler)
+            && let Some((prefix, suffix)) = binding
+                .strip_prefix("Build.Job.")
+                .map(|s| ("__dark_build_job_", s))
+                .or_else(|| binding.strip_prefix("Build.Command.").map(|s| ("__dark_build_command_", s)))
+                .or_else(|| (binding == "Build.projectRoot").then_some(("__dark_build_", "projectRoot")))
+                .or_else(|| (binding == "Build.fail").then_some(("__dark_build_", "fail")))
+        {
+            let mut symbol = String::from(prefix);
+            for ch in suffix.chars() {
+                if ch.is_ascii_uppercase() {
+                    symbol.push('_');
+                    symbol.push(ch.to_ascii_lowercase());
+                } else {
+                    symbol.push(ch);
+                }
+            }
+            let pure = tree.attr(tokens, attrs, f.s.common.pure).is_some();
+            return Ok(Some(Extern {
+                library: None,
+                symbol,
+                cc: "c".to_owned(),
+                pure,
+            }));
+        }
+        return Ok(None);
+    };
     // `@pure`: what the library's function gives depends on its arguments alone
     let pure = tree.attr(tokens, attrs, f.s.common.pure).is_some();
     let name = entity.name.map(|n| f.text(n).to_string()).unwrap_or_default();

@@ -6,7 +6,7 @@
 //! (linear `@drop(.explicit)` `OwnedFd`, `BorrowedFd`, `OpenFlags`, and `OsError`).
 
 use std.core.base
-use std.core.build.{ target, info }
+use std.core.compiler.{ target, info }
 use std.core.fmt.{ Text }
 fmt :: use std.core.fmt
 use.export std.core.io.{ IoError, IoErrorKind, Writer, Reader, CountingWriter, copy }

@@ -10,7 +10,7 @@ use.syntax .syntax      // the forms: `if`, `for`, `match`
 use .slice.{ Slice }
 use .base
 builtin :: use @compiler(builtin)
-use .build.{ info }
+use .compiler.{ info }
 
 /// Stops the program when [`cond`] evaluates to `false` in builds with `info().safetyChecks` enabled.
 ///

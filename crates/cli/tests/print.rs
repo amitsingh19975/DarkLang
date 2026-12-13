@@ -3,7 +3,7 @@
 use std::process::Command;
 
 const PROGRAM: &str = r#"use std.io.{ println }
-use std.core.build.{ info }
+use std.core.compiler.{ info }
 
 Color :: enum { red, black }
 P :: struct { x: i32, c: Color }

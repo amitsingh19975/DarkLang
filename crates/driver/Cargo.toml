@@ -4,5 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+dark-lang-common = { path = "../common/" }
+dark-lang-diagnostics = { path = "../diagnostics/" }
 dark-lang-features = { path = "../features/" }
 dark-lang-dil = { path = "../dil/" }
+dark-lang-frontend = { path = "../frontend/" }
+dark-lang-clang-import = { path = "../clang-import/" }
+dark-lang-mlir = { path = "../mlir/", optional = true }
+
+[features]
+default = ["run"]
+run = ["dep:dark-lang-mlir"]

@@ -6,7 +6,7 @@
 //! borders according to [`Capabilities`].
 
 use std.core.base
-use std.core.build.{ target, info }
+use std.core.compiler.{ target, info }
 use std.core.dyn.{ Dyn }
 use std.core.fmt.{ Display, Format, Writer }
 use std.core.option.{ Option }

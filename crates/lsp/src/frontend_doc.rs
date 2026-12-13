@@ -1933,14 +1933,14 @@ main :: fn() -> i64 {
         });
         let c = import.unwrap_or_else(|| panic!("no import fix; diags={:?}", a.diagnostics.iter().map(|d| d.message.clone()).collect::<Vec<_>>()));
         let edit = c.edit.as_ref().unwrap().changes.as_ref().unwrap().values().next().unwrap()[0].clone();
-        assert_eq!(edit.new_text, "use std.core.build.{ info }\n");
+        assert_eq!(edit.new_text, "use std.core.compiler.{ info }\n");
         assert_eq!(edit.range.start.line, 3);
     }
 
     #[test]
     fn an_import_is_never_written_twice() {
         // a list over several lines gets the name inside it, not a second `use`
-        let src = "use std.core.build.{\n    target,\n}\n\nmain :: fn() -> i32 {\n    x := info()\n    y := info()\n    return 1i32\n}\n";
+        let src = "use std.core.compiler.{\n    target,\n}\n\nmain :: fn() -> i32 {\n    x := info()\n    y := info()\n    return 1i32\n}\n";
         let a = analyze(src);
         let (from, to) = (src.find("info()").unwrap(), src.rfind("info()").unwrap());
         let acts = a.code_actions(lsp_types::Range::new(a.line_index.position(src, from), a.line_index.position(src, to)));
@@ -1955,8 +1955,8 @@ main :: fn() -> i64 {
         let edit = imports[0].edit.as_ref().unwrap().changes.as_ref().unwrap().values().next().unwrap()[0].clone();
         assert_eq!((edit.new_text.as_str(), edit.range.start.line), (" info", 1));
         // already imported in the text: nothing to write, whatever the analysis knows
-        let a = analyze("use std.core.build.{ info }\n\nmain :: fn() -> i32 = 1i32\n");
-        assert!(a.import_edit("std.core.build", "info").is_none());
+        let a = analyze("use std.core.compiler.{ info }\n\nmain :: fn() -> i32 = 1i32\n");
+        assert!(a.import_edit("std.core.compiler", "info").is_none());
         assert!(a.import_edit("std.core.other", "info").is_none());
         assert!(a.auto_import_items("info").iter().all(|i| i.label != "info"));
     }

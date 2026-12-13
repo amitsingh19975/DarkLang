@@ -6,7 +6,7 @@
 
 use .context.{ context }
 use std.core.base
-use std.core.build.{ target }
+use std.core.compiler.{ target }
 use std.core.cmp
 use std.core.assert.{ panic }
 use std.core.dyn.{ Dyn }

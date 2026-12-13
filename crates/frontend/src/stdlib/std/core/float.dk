@@ -5,7 +5,7 @@
 
 builtin :: use @compiler(builtin)
 use .base
-use .build.{ info }
+use .compiler.{ info }
 use .ops
 use.syntax .syntax
 

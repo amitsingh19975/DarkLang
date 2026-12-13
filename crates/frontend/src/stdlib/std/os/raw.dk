@@ -7,7 +7,7 @@
 //! All foreign declarations are `@unsafe` and follow the host C ABI directly; prefer the safe
 //! wrappers in `std.os` unless you need direct access to raw OS calls.
 
-use std.core.build.{ target, info }
+use std.core.compiler.{ target, info }
 
 using #if target().isUnix() && info().linkLibc {
     use.export std.os.raw.posix

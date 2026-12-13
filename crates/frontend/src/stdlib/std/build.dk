@@ -1,10 +1,9 @@
 //! Unified, type-checked build system API (`std.build`).
 //!
-//! Re-exports all compile-time target and build metadata from [`std.core.build`] (`Target`, `Arch`,
-//! `Os`, `Env`, `Abi`, `Endian`, `FastMath`, `BuildInfo`, `target`, `host`, `info`, `define`)
-//! alongside compiler enums (`BuildMode`, `OptLevel`, `OutputKind`, `InfoLevel`, `Libs`,
-//! `GpuBackend`), and provides strongly-typed structs and enums for `build.dk` — inspired by Zig's
-//! `build.zig` and Jai's metaprogram build scripts.
+//! Re-exports all compile-time target, build metadata, compiler enums, and the public in-process
+//! [`Job`], [`Event`], [`Change`], and [`Command`] primitives from [`std.core.compiler`], and layers
+//! strongly-typed high-level structs and defaults (`Workspace`, `Artifact`, `default`, `runTestSuite`)
+//! purely on top of `std.core.compiler`.
 //!
 //! # Examples
 //!
@@ -36,282 +35,30 @@ use std.core.result.{ Result }
 use std.core.ptr.{ Ptr }
 use std.core.slice.{ Slice }
 use std.core.str.{ str }
+use std.core.time.{ Duration, Instant }
+use std.time.{ Stopwatch }
+use std.io.{ println }
 cli :: use .cli
 use .cli.{ Field }
+use .path.{ Path }
 use .string.{ String }
 term :: use .term
 testing :: use .testing
 use .vec.{ Vec }
 
-use.export std.core.build
-use.export std.core.compiler.{ BuildMode, OptLevel, OutputKind, InfoLevel, Libs, GpuBackend }
+use.export std.core.compiler.{
+    Arch, Os, OsFamily, Env, Abi, Endian, Target, NativeSimd, FastMath, BuildInfo,
+    target, host, info, inComptime, define,
+    BuildMode, OptLevel, OutputKind, InfoLevel, Libs, GpuBackend,
+    TestOptions, DocFormat, DocOptions, SafetyMode, LtoMode, CodeModel, RelocModel,
+    FramePointerMode, DebugInfoLevel, FastMathSpec, LlvmConfig, Backend, Linker,
+    LinkKind, LinkSpec, LinkOptions,
+    BuildPhase, DeclKind, EventKind, Change, Event, Job, Command, projectRoot, fail,
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Typed Build, Backend (LLVM), and Linker Configuration (all `Copy` value types!)
+// Workspace-Level Constant & Target Query Types
 // ---------------------------------------------------------------------------------------------------------------------
-
-/// Typed test runner options for `dark test`.
-TestOptions :: struct {
-    /// Only run tests whose name contains this substring.
-    filter:   Option(str) = .none,
-    /// Skip tests marked `#[test(slow = true)]`.
-    skipSlow: bool        = false,
-}
-
-/// Documentation output format for `dark doc`.
-DocFormat :: enum: u8 {
-    html,
-    markdown,
-    json,
-}
-
-/// Typed documentation generation, checking, and doctest options.
-DocOptions :: struct {
-    /// Output directory for generated documentation (defaults to `"build/doc"` when generating).
-    outDir:    Option(str) = .none,
-    /// Output format (`.html` or `.markdown`).
-    format:    DocFormat   = .html,
-    /// Check doc comments and intra-doc links without emitting files.
-    checkDocs: bool        = false,
-    /// Execute fenced `dark` documentation examples.
-    doctest:   bool        = false,
-    /// Optional substring filter for `--doctest`.
-    filter:    Option(str) = .none,
-}
-
-/// Runtime safety check override (`assert`, bounds checks).
-SafetyMode :: enum: u8 {
-    /// Follow the build mode (enabled in `.debug`/`.test`, disabled in `.release`).
-    auto,
-    /// Force runtime safety checks on (even in `.release`).
-    on,
-    /// Force runtime safety checks off (even in `.debug`).
-    off,
-}
-
-/// Link-time optimization mode for the LLVM backend.
-LtoMode :: enum: u8 {
-    /// No link-time optimization.
-    none,
-    /// Parallel ThinLTO across translation units.
-    thin,
-    /// Full monolithic LTO.
-    full,
-}
-
-/// LLVM code model controlling address range assumptions for symbols and jumps.
-CodeModel :: enum: u8 {
-    default,
-    tiny,
-    small,
-    kernel,
-    medium,
-    large,
-}
-
-/// LLVM relocation model for generated object code.
-RelocModel :: enum: u8 {
-    default,
-    static,
-    pic,
-    dynamicNoPic,
-    ropi,
-    rwpi,
-    ropiRwpi,
-}
-
-/// Frame-pointer preservation policy for stack unwinding and profiling.
-FramePointerMode :: enum: u8 {
-    /// Omit frame pointers where the ABI permits.
-    none,
-    /// Keep frame pointers in non-leaf functions (default).
-    nonLeaf,
-    /// Keep frame pointers in all functions.
-    all,
-}
-
-/// Debug information emission level.
-DebugInfoLevel :: enum: u8 {
-    /// Emit no debug info.
-    none,
-    /// Emit line tables for stack traces only.
-    lineTables,
-    /// Emit full DWARF/CodeView debug info.
-    full,
-}
-
-/// Typed floating-point fast-math specification.
-FastMathSpec :: struct {
-    /// Allow algebraic reassociation of floating-point operations.
-    reassoc:         bool = false,
-    /// Assume operands and results are never NaN.
-    noNans:          bool = false,
-    /// Assume operands and results are never infinite.
-    noInfs:          bool = false,
-    /// Ignore the sign of zero (`-0.0` vs `+0.0`).
-    noSignedZeros:   bool = false,
-    /// Allow division to be replaced by multiplication by reciprocal.
-    reciprocal:      bool = false,
-    /// Allow fused multiply-add contraction (`a * b + c`).
-    contract:        bool = false,
-    /// Allow approximate elementary math functions.
-    approxFunctions: bool = false,
-}
-
-extend FastMathSpec {
-    /// Strict IEEE-754 floating-point semantics (default).
-    none :: fn() -> Self = .{}
-
-    /// Enable all fast-math relaxations.
-    fast :: fn() -> Self = .{
-        reassoc = true,
-        noNans = true,
-        noInfs = true,
-        noSignedZeros = true,
-        reciprocal = true,
-        contract = true,
-        approxFunctions = true,
-    }
-
-    /// Returns `true` when no fast-math flags are enabled.
-    isEmpty :: fn(self) -> bool = !self.reassoc
-        && !self.noNans
-        && !self.noInfs
-        && !self.noSignedZeros
-        && !self.reciprocal
-        && !self.contract
-        && !self.approxFunctions
-
-    /// Encodes the flags as a bitmask for the typed build host ABI.
-    toMask :: fn(self) -> u8 {
-        mask: u8 = 0
-        if self.reassoc         { mask = mask | 1u8 }
-        if self.noNans          { mask = mask | 2u8 }
-        if self.noInfs          { mask = mask | 4u8 }
-        if self.noSignedZeros   { mask = mask | 8u8 }
-        if self.reciprocal      { mask = mask | 16u8 }
-        if self.contract        { mask = mask | 32u8 }
-        if self.approxFunctions { mask = mask | 64u8 }
-        return mask
-    }
-}
-
-/// Extensive typed configuration for the LLVM code-generation backend.
-LlvmConfig :: struct {
-    /// Target CPU model (e.g. `"native"`, `"apple-m4"`, `"x86-64-v3"`, `"generic"`).
-    cpu:              Option(str)      = .none,
-    /// Scheduling target CPU separate from the ISA CPU.
-    tuneCpu:          Option(str)      = .none,
-    /// Target CPU feature toggles (e.g. `["+avx2", "-fma", "+dotprod"]`).
-    features:         []str            = [],
-    /// Link-time optimization mode (`.none`, `.thin`, `.full`).
-    lto:              LtoMode          = .none,
-    /// Code model (`.default`, `.tiny`, `.small`, `.kernel`, `.medium`, `.large`).
-    codeModel:        CodeModel        = .default,
-    /// Relocation model (`.default`, `.static`, `.pic`, `.dynamicNoPic`, `.ropi`, `.rwpi`, `.ropiRwpi`).
-    relocModel:       RelocModel       = .default,
-    /// Frame-pointer retention policy.
-    framePointer:     FramePointerMode = .nonLeaf,
-    /// Debug info emission level.
-    debugInfo:        DebugInfoLevel   = .lineTables,
-    /// Override loop vectorization (`.none` lets the opt level decide).
-    vectorizeLoops:   Option(bool)     = .none,
-    /// Override SLP (superword-level) vectorization.
-    vectorizeSlp:     Option(bool)     = .none,
-    /// Override loop unrolling.
-    unrollLoops:      Option(bool)     = .none,
-    /// Merge identical functions to reduce code size.
-    mergeFunctions:   bool             = false,
-    /// Place each function in its own section (`-ffunction-sections`) for linker GC.
-    functionSections: bool             = false,
-    /// Place each global data item in its own section (`-fdata-sections`) for linker GC.
-    dataSections:     bool             = false,
-    /// Override LLVM's inline cost threshold (`.none` uses LLVM's default for the opt level).
-    inlineThreshold:  Option(u32)      = .none,
-    /// Custom DIL/LLVM pass pipeline string override.
-    passes:           Option(str)      = .none,
-    /// Emit LLVM IR (`.ll`) to this path alongside compilation.
-    emitLlvmIr:       Option(str)      = .none,
-    /// Emit native assembly (`.s`) to this path alongside compilation.
-    emitAsm:          Option(str)      = .none,
-    /// Emit object file (`.o`) to this path alongside compilation.
-    emitObj:          Option(str)      = .none,
-    /// Raw LLVM command-line options (e.g. `["-enable-misched=false"]`) when no typed field covers it.
-    args:             []str            = [],
-}
-
-extend LlvmConfig {
-    /// Default LLVM backend configuration.
-    default :: fn() -> Self = .{}
-}
-
-/// Code-generation backend selection and its backend-specific configuration.
-///
-/// Designed as a tagged enum so future backends can be added with their own typed config structs.
-Backend :: enum {
-    /// LLVM optimizing native/Wasm backend.
-    llvm(LlvmConfig),
-}
-
-extend Backend {
-    /// Default backend (`.llvm(LlvmConfig.default())`).
-    default :: fn() -> Self = .llvm(.{})
-}
-
-/// Native linker selection.
-Linker :: enum: u8 {
-    /// Platform default linker.
-    system,
-    /// LLVM `lld`.
-    lld,
-    /// `mold` fast linker.
-    mold,
-    /// GNU `gold`.
-    gold,
-    /// Apple `ld64` / `ld_prime`.
-    ld64,
-    /// Microsoft `link.exe`.
-    msvc,
-}
-
-/// How a native dependency is linked into an artifact.
-LinkKind :: enum: u8 {
-    /// Dynamic shared library (`-l<name>`).
-    dynamic,
-    /// Static archive library (`-l<name>`).
-    static,
-    /// Apple framework (`-framework <name>`).
-    framework,
-    /// Native library search directory (`-L<path>`).
-    searchPath,
-}
-
-/// Typed native library or linker search-path dependency.
-LinkSpec :: struct {
-    name: str,
-    kind: LinkKind = .dynamic,
-}
-
-/// Typed linker configuration with a raw string escape hatch (`args`) for target-specific flags.
-LinkOptions :: struct {
-    /// Linker binary selection (`.system` by default).
-    linker:     Linker     = .system,
-    /// Strip debug symbols from the linked output.
-    strip:      bool       = false,
-    /// Prefer static linking where supported.
-    staticLink: bool       = false,
-    /// Garbage-collect unused sections (`--gc-sections` / `-dead_strip`).
-    gcSections: bool       = false,
-    /// Typed library, framework, and search-path dependencies.
-    deps:       []LinkSpec = [],
-    /// Raw linker arguments (forwarded via `--link-arg`) when no typed field covers a flag.
-    args:       []str      = [],
-}
-
-extend LinkOptions {
-    /// Default linker configuration.
-    default :: fn() -> Self = .{}
-}
 
 /// Typed compile-time constant value passed to the compiled program.
 DefineValue :: enum {
@@ -782,100 +529,6 @@ extend Workspace {
 
 // `BuildMode`, `OptLevel`, and `Libs` implement `Field` in `std.cli`.
 
-extend SafetyMode: Field {
-    empty :: fn() -> Self = .auto
-    accept :: fn(inout self, text: str) -> () ! str from(text) {
-        if text == "auto" { self = .auto; return .ok(()) }
-        if text == "on" || text == "true" { self = .on; return .ok(()) }
-        if text == "off" || text == "false" { self = .off; return .ok(()) }
-        return .err("expected auto, on, or off")
-    }
-    flag :: fn() -> bool = false
-    required :: fn() -> bool = true
-}
-
-extend LtoMode: Field {
-    empty :: fn() -> Self = .none
-    accept :: fn(inout self, text: str) -> () ! str from(text) {
-        if text == "none" || text == "off" { self = .none; return .ok(()) }
-        if text == "thin" { self = .thin; return .ok(()) }
-        if text == "full" || text == "fat" { self = .full; return .ok(()) }
-        return .err("expected none, thin, or full")
-    }
-    flag :: fn() -> bool = false
-    required :: fn() -> bool = true
-}
-
-extend CodeModel: Field {
-    empty :: fn() -> Self = .default
-    accept :: fn(inout self, text: str) -> () ! str from(text) {
-        if text == "default" { self = .default; return .ok(()) }
-        if text == "tiny" { self = .tiny; return .ok(()) }
-        if text == "small" { self = .small; return .ok(()) }
-        if text == "kernel" { self = .kernel; return .ok(()) }
-        if text == "medium" { self = .medium; return .ok(()) }
-        if text == "large" { self = .large; return .ok(()) }
-        return .err("expected default, tiny, small, kernel, medium, or large")
-    }
-    flag :: fn() -> bool = false
-    required :: fn() -> bool = true
-}
-
-extend RelocModel: Field {
-    empty :: fn() -> Self = .default
-    accept :: fn(inout self, text: str) -> () ! str from(text) {
-        if text == "default" { self = .default; return .ok(()) }
-        if text == "static" { self = .static; return .ok(()) }
-        if text == "pic" { self = .pic; return .ok(()) }
-        if text == "dynamic-no-pic" || text == "dynamicNoPic" { self = .dynamicNoPic; return .ok(()) }
-        if text == "ropi" { self = .ropi; return .ok(()) }
-        if text == "rwpi" { self = .rwpi; return .ok(()) }
-        if text == "ropi-rwpi" || text == "ropiRwpi" { self = .ropiRwpi; return .ok(()) }
-        return .err("expected default, static, pic, dynamic-no-pic, ropi, rwpi, or ropi-rwpi")
-    }
-    flag :: fn() -> bool = false
-    required :: fn() -> bool = true
-}
-
-extend FramePointerMode: Field {
-    empty :: fn() -> Self = .nonLeaf
-    accept :: fn(inout self, text: str) -> () ! str from(text) {
-        if text == "none" { self = .none; return .ok(()) }
-        if text == "non-leaf" || text == "nonLeaf" { self = .nonLeaf; return .ok(()) }
-        if text == "all" { self = .all; return .ok(()) }
-        return .err("expected none, non-leaf, or all")
-    }
-    flag :: fn() -> bool = false
-    required :: fn() -> bool = true
-}
-
-extend DebugInfoLevel: Field {
-    empty :: fn() -> Self = .lineTables
-    accept :: fn(inout self, text: str) -> () ! str from(text) {
-        if text == "none" || text == "0" { self = .none; return .ok(()) }
-        if text == "line-tables" || text == "lineTables" || text == "1" { self = .lineTables; return .ok(()) }
-        if text == "full" || text == "2" { self = .full; return .ok(()) }
-        return .err("expected none, line-tables, or full")
-    }
-    flag :: fn() -> bool = false
-    required :: fn() -> bool = true
-}
-
-extend Linker: Field {
-    empty :: fn() -> Self = .system
-    accept :: fn(inout self, text: str) -> () ! str from(text) {
-        if text == "system" { self = .system; return .ok(()) }
-        if text == "lld" { self = .lld; return .ok(()) }
-        if text == "mold" { self = .mold; return .ok(()) }
-        if text == "gold" { self = .gold; return .ok(()) }
-        if text == "ld64" { self = .ld64; return .ok(()) }
-        if text == "msvc" { self = .msvc; return .ok(()) }
-        return .err("expected system, lld, mold, gold, ld64, or msvc")
-    }
-    flag :: fn() -> bool = false
-    required :: fn() -> bool = true
-}
-
 extend TargetQuery: Field {
     empty :: fn() -> Self = .{}
     accept :: fn(inout self, text: str) -> () ! str from(text) {
@@ -887,176 +540,11 @@ extend TargetQuery: Field {
     required :: fn() -> bool = true
 }
 
-extend FastMathSpec: Field {
-    empty :: fn() -> Self = .{}
-    accept :: fn(inout self, text: str) -> () ! str from(text) {
-        if text == "none" {
-            self = FastMathSpec.none()
-            return .ok(())
-        }
-        if text == "fast" || text == "all" {
-            self = FastMathSpec.fast()
-            return .ok(())
-        }
-        spec := FastMathSpec.none()
-        bytes := text.asBytes()
-        start: usize = 0
-        while start <= bytes.len() {
-            end := start
-            while end < bytes.len() && bytes[end] != 44u8 { // ','
-                end += 1
-            }
-            tok := text.slice(start, end)
-            if tok == "reassoc" { spec.reassoc = true }
-            else if tok == "nnan" || tok == "no-nans" { spec.noNans = true }
-            else if tok == "ninf" || tok == "no-infs" { spec.noInfs = true }
-            else if tok == "nsz" || tok == "no-signed-zeros" { spec.noSignedZeros = true }
-            else if tok == "arcp" || tok == "reciprocal" { spec.reciprocal = true }
-            else if tok == "contract" { spec.contract = true }
-            else if tok == "afn" || tok == "approx" { spec.approxFunctions = true }
-            else if !tok.isEmpty() {
-                return .err("unknown fast-math flag (expected fast, none, reassoc, nnan, ninf, nsz, arcp, contract, afn)")
-            }
-            if end >= bytes.len() {
-                break
-            }
-            start = end + 1
-        }
-        self = spec
-        return .ok(())
-    }
-    flag :: fn() -> bool = false
-    required :: fn() -> bool = true
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
-// Typed Per-Job Host Bridge (Registered in VM by `crates/driver`)
+// High-Level Build Execution Helpers (built directly on `std.core.compiler.Job` & `Command`)
 // ---------------------------------------------------------------------------------------------------------------------
 
-@private
-@extern(name = "__dark_build_job_new", cc = .c)
-hostJobNew :: fn() -> i64
-
-@private
-@extern(name = "__dark_build_job_options", cc = .c)
-hostJobOptions :: fn(job: i64, mode: i64, opt: i64, safety: i64, fastMathMask: i64, libs: i64, checkOnly: i64) -> i32
-
-@private
-@extern(name = "__dark_build_job_llvm", cc = .c)
-hostJobLlvm :: fn(
-    job: i64,
-    lto: i64,
-    codeModel: i64,
-    relocModel: i64,
-    framePointer: i64,
-    debugInfo: i64,
-    flagsMask: i64,
-    inlineThreshold: i64,
-) -> i32
-
-@private
-@extern(name = "__dark_build_job_llvm_str", cc = .c)
-hostJobLlvmStr :: fn(job: i64, slot: i64, at: Ptr(u8), len: usize) -> i32
-
-@private
-@extern(name = "__dark_build_job_linker", cc = .c)
-hostJobLinker :: fn(job: i64, linker: i64, strip: i64, staticLink: i64, gcSections: i64) -> i32
-
-@private
-@extern(name = "__dark_build_job_link_arg", cc = .c)
-hostJobLinkArg :: fn(job: i64, at: Ptr(u8), len: usize) -> i32
-
-@private
-@extern(name = "__dark_build_job_target", cc = .c)
-hostJobTarget :: fn(job: i64, triple: Ptr(u8), tripleLen: usize) -> i32
-
-@private
-@extern(name = "__dark_build_job_define", cc = .c)
-hostJobDefine :: fn(job: i64, name: Ptr(u8), nameLen: usize, value: Ptr(u8), valueLen: usize) -> i32
-
-@private
-@extern(name = "__dark_build_job_link", cc = .c)
-hostJobLink :: fn(job: i64, kind: i64, name: Ptr(u8), nameLen: usize) -> i32
-
-@private
-@extern(name = "__dark_build_job_header", cc = .c)
-hostJobHeader :: fn(job: i64, path: Ptr(u8), pathLen: usize) -> i32
-
-@private
-@extern(name = "__dark_build_job_doc", cc = .c)
-hostJobDoc :: fn(
-    job: i64,
-    format: i64,
-    checkDocs: i64,
-    doctest: i64,
-    outDir: Ptr(u8), outDirLen: usize,
-    filter: Ptr(u8), filterLen: usize,
-) -> i32
-
-@private
-@extern(name = "__dark_build_job_test", cc = .c)
-hostJobTest :: fn(
-    job: i64,
-    skipSlow: i64,
-    filter: Ptr(u8), filterLen: usize,
-) -> i32
-
-@private
-@extern(name = "__dark_build_test_prepare", cc = .c)
-hostTestPrepare :: fn(
-    job: i64,
-    source: Ptr(u8), sourceLen: usize,
-    sources: Ptr(u8), sourcesLen: usize,
-    binPath: Ptr(u8), binPathLen: usize,
-) -> i64
-
-@private
-@extern(name = "__dark_build_test_meta", cc = .c)
-hostTestMeta :: fn(job: i64, idx: i64, field: i64, dst: Ptr(u8), cap: usize) -> i64
-
-@private
-@extern(name = "__dark_build_test_exec", cc = .c)
-hostTestExec :: fn(job: i64, idx: i64) -> i64
-
-@private
-@extern(name = "__dark_build_test_elapsed_us", cc = .c)
-hostTestElapsedUs :: fn(job: i64, idx: i64) -> i64
-
-@private
-@extern(name = "__dark_build_test_cleanup", cc = .c)
-hostTestCleanup :: fn(job: i64) -> i32
-
-@private
-@extern(name = "__dark_build_job_compile", cc = .c)
-hostJobCompile :: fn(
-    job: i64,
-    kind: i64,
-    source: Ptr(u8), sourceLen: usize,
-    sources: Ptr(u8), sourcesLen: usize,
-    output: Ptr(u8), outputLen: usize,
-) -> i32
-
-@private
-@extern(name = "__dark_build_run_new", cc = .c)
-hostRunNew :: fn() -> i64
-
-@private
-@extern(name = "__dark_build_run_arg", cc = .c)
-hostRunArg :: fn(runId: i64, at: Ptr(u8), len: usize) -> i32
-
-@private
-@extern(name = "__dark_build_run_exec", cc = .c)
-hostRunExec :: fn(runId: i64, at: Ptr(u8), len: usize) -> i32
-
-@private
-@extern(name = "__dark_build_exists", cc = .c)
-hostExists :: fn(at: Ptr(u8), len: usize) -> i32
-
-@private
-@extern(name = "__dark_build_fail", cc = .c)
-hostFail :: fn(at: Ptr(u8), len: usize) -> i32
-
-/// Compiles a single typed [`Artifact`] in an isolated compiler job with zero shared global flag state.
+/// Compiles a single typed [`Artifact`] in an isolated compiler [`Job`] with zero shared global flag state.
 ///
 /// Optionally merges workspace-level [`extraDefines`], [`extraLinks`], [`extraLinkArgs`], [`extraLlvmArgs`],
 /// and optional [`doc`] options before compiling.
@@ -1071,223 +559,71 @@ compileArtifact :: fn(
     doc: Option(DocOptions) = .none,
     testOpts: Option(TestOptions) = .none,
 ) -> bool {
-    job := unsafe { hostJobNew() }
+    job := Job.new()
     opts := artifact.options
-    modeTag: i64 = match opts.mode {
-        .debug   => 0,
-        .release => 1,
-        .profile => 2,
-        .test    => 3,
-    }
-    optTag: i64 = match opts.opt {
-        .none => -1,
-        .some(.none)  => 0,
-        .some(.size)  => 1,
-        .some(.speed) => 2,
-    }
-    safetyTag: i64 = match opts.safety {
-        .auto => 0,
-        .on   => 1,
-        .off  => 2,
-    }
-    libsTag: i64 = match opts.libs {
-        .std  => 0,
-        .core => 1,
-        .none => 2,
-    }
-    checkTag: i64 = if opts.checkOnly { 1 } else { 0 }
-    _ = unsafe {
-        hostJobOptions(job, modeTag, optTag, safetyTag, opts.fastMath.toMask().to(i64), libsTag, checkTag)
-    }
+    job.setOptions(
+        mode = opts.mode,
+        opt = opts.opt,
+        safety = opts.safety,
+        fastMath = opts.fastMath,
+        libs = opts.libs,
+        checkOnly = opts.checkOnly,
+    )
 
-    // Backend configuration (LLVM)
     match opts.backend {
         .llvm(cfg) => {
-            ltoTag: i64 = match cfg.lto {
-                .none => 0,
-                .thin => 1,
-                .full => 2,
-            }
-            cmTag: i64 = match cfg.codeModel {
-                .default => 0,
-                .tiny    => 1,
-                .small   => 2,
-                .kernel  => 3,
-                .medium  => 4,
-                .large   => 5,
-            }
-            rmTag: i64 = match cfg.relocModel {
-                .default      => 0,
-                .static       => 1,
-                .pic          => 2,
-                .dynamicNoPic => 3,
-                .ropi         => 4,
-                .rwpi         => 5,
-                .ropiRwpi     => 6,
-            }
-            fpTag: i64 = match cfg.framePointer {
-                .none    => 0,
-                .nonLeaf => 1,
-                .all     => 2,
-            }
-            dbgTag: i64 = match cfg.debugInfo {
-                .none       => 0,
-                .lineTables => 1,
-                .full       => 2,
-            }
-            flags: i64 = 0
-            flags = flags | triBoolBits(cfg.vectorizeLoops, 0)
-            flags = flags | triBoolBits(cfg.vectorizeSlp, 2)
-            flags = flags | triBoolBits(cfg.unrollLoops, 4)
-            if cfg.mergeFunctions   { flags = flags | 64 }
-            if cfg.functionSections { flags = flags | 128 }
-            if cfg.dataSections     { flags = flags | 256 }
-            thresh: i64 = match cfg.inlineThreshold {
-                .none    => -1,
-                .some(v) => v.to(i64),
-            }
-            _ = unsafe { hostJobLlvm(job, ltoTag, cmTag, rmTag, fpTag, dbgTag, flags, thresh) }
-
-            // String slots: 0=cpu, 1=tuneCpu, 2=feature, 3=passes, 4=emitLlvmIr, 5=emitAsm, 6=emitObj, 7=rawArg
-            if cfg.cpu is .some(s)        { _ = unsafe { hostJobLlvmStr(job, 0, s.asBytes().asPtr(), s.len()) } }
-            if cfg.tuneCpu is .some(s)    { _ = unsafe { hostJobLlvmStr(job, 1, s.asBytes().asPtr(), s.len()) } }
-            for i in 0..cfg.features.len() {
-                f := cfg.features[i]
-                _ = unsafe { hostJobLlvmStr(job, 2, f.asBytes().asPtr(), f.len()) }
-            }
-            if cfg.passes is .some(s)     { _ = unsafe { hostJobLlvmStr(job, 3, s.asBytes().asPtr(), s.len()) } }
-            if cfg.emitLlvmIr is .some(s) { _ = unsafe { hostJobLlvmStr(job, 4, s.asBytes().asPtr(), s.len()) } }
-            if cfg.emitAsm is .some(s)    { _ = unsafe { hostJobLlvmStr(job, 5, s.asBytes().asPtr(), s.len()) } }
-            if cfg.emitObj is .some(s)    { _ = unsafe { hostJobLlvmStr(job, 6, s.asBytes().asPtr(), s.len()) } }
+            job.setLlvm(cfg)
             for i in 0..extraLlvmArgs.len() {
-                a := extraLlvmArgs[i].text
-                _ = unsafe { hostJobLlvmStr(job, 7, a.asBytes().asPtr(), a.len()) }
-            }
-            for i in 0..cfg.args.len() {
-                a := cfg.args[i]
-                _ = unsafe { hostJobLlvmStr(job, 7, a.asBytes().asPtr(), a.len()) }
+                job.addLlvmArg(extraLlvmArgs[i].text)
             }
         }
     }
 
-    // Linker configuration
-    lnk := opts.link
-    linkerTag: i64 = match lnk.linker {
-        .system => 0,
-        .lld    => 1,
-        .mold   => 2,
-        .gold   => 3,
-        .ld64   => 4,
-        .msvc   => 5,
-    }
-    _ = unsafe {
-        hostJobLinker(
-            job,
-            linkerTag,
-            if lnk.strip { 1 } else { 0 },
-            if lnk.staticLink { 1 } else { 0 },
-            if lnk.gcSections { 1 } else { 0 },
-        )
-    }
+    job.setLinker(opts.link)
 
     if !opts.target.isHost() {
         tripleStr := opts.target.triple(hostTarget)
-        tv := tripleStr.view()
-        _ = unsafe { hostJobTarget(job, tv.asBytes().asPtr(), tv.len()) }
+        job.setTarget(tripleStr.view())
     }
 
     for i in 0..extraDefines.len() {
         c := extraDefines[i]
         valStr := c.value.toString()
-        vv := valStr.view()
-        _ = unsafe { hostJobDefine(job, c.name.asBytes().asPtr(), c.name.len(), vv.asBytes().asPtr(), vv.len()) }
+        job.define(c.name, valStr.view())
     }
     for i in 0..artifact.defines.len() {
         c := artifact.defines[i]
         valStr := c.value.toString()
-        vv := valStr.view()
-        _ = unsafe { hostJobDefine(job, c.name.asBytes().asPtr(), c.name.len(), vv.asBytes().asPtr(), vv.len()) }
+        job.define(c.name, valStr.view())
     }
 
-    for i in 0..lnk.deps.len() {
-        l := lnk.deps[i]
-        _ = unsafe { hostJobLink(job, linkKindTag(l.kind), l.name.asBytes().asPtr(), l.name.len()) }
-    }
     for i in 0..extraLinks.len() {
-        l := extraLinks[i]
-        _ = unsafe { hostJobLink(job, linkKindTag(l.kind), l.name.asBytes().asPtr(), l.name.len()) }
+        job.link(extraLinks[i])
     }
     for i in 0..artifact.links.len() {
-        l := artifact.links[i]
-        _ = unsafe { hostJobLink(job, linkKindTag(l.kind), l.name.asBytes().asPtr(), l.name.len()) }
+        job.link(artifact.links[i])
     }
 
-    for i in 0..lnk.args.len() {
-        a := lnk.args[i]
-        _ = unsafe { hostJobLinkArg(job, a.asBytes().asPtr(), a.len()) }
-    }
     for i in 0..extraLinkArgs.len() {
-        a := extraLinkArgs[i].text
-        _ = unsafe { hostJobLinkArg(job, a.asBytes().asPtr(), a.len()) }
+        job.linkArg(extraLinkArgs[i].text)
     }
     for i in 0..artifact.linkArgs.len() {
-        a := artifact.linkArgs[i]
-        _ = unsafe { hostJobLinkArg(job, a.asBytes().asPtr(), a.len()) }
+        job.linkArg(artifact.linkArgs[i])
     }
 
     if artifact.emitHeader is .some(hdr) {
-        _ = unsafe { hostJobHeader(job, hdr.asBytes().asPtr(), hdr.len()) }
+        job.emitHeader(hdr)
     }
-
     if doc is .some(d) {
-        fmtTag: i64 = match d.format {
-            .html     => 0,
-            .markdown => 1,
-            .json     => 2,
-        }
-        outDir := d.outDir.unwrapOr("")
-        flt := d.filter.unwrapOr("")
-        _ = unsafe {
-            hostJobDoc(
-                job,
-                fmtTag,
-                if d.checkDocs { 1 } else { 0 },
-                if d.doctest { 1 } else { 0 },
-                outDir.asBytes().asPtr(), outDir.len(),
-                flt.asBytes().asPtr(), flt.len(),
-            )
-        }
+        job.setDoc(d)
     }
-
     if testOpts is .some(t) {
-        flt := t.filter.unwrapOr("")
-        _ = unsafe {
-            hostJobTest(
-                job,
-                if t.skipSlow { 1 } else { 0 },
-                flt.asBytes().asPtr(), flt.len(),
-            )
-        }
+        job.setTest(t)
     }
 
-    kindTag: i64 = match artifact.kind {
-        .executable    => 0,
-        .staticLibrary => 1,
-        .sharedLibrary => 2,
-    }
     srcPath := joinPath(artifact.rootDir, artifact.entry)
-    sv := srcPath.view()
     sourcesDir := if artifact.rootDir == "." || artifact.rootDir.isEmpty() { "" } else { artifact.rootDir }
-    built := unsafe {
-        hostJobCompile(
-            job,
-            kindTag,
-            sv.asBytes().asPtr(), sv.len(),
-            sourcesDir.asBytes().asPtr(), sourcesDir.len(),
-            outputPath.asBytes().asPtr(), outputPath.len(),
-        )
-    }
-    return built != 0
+    return job.compile(artifact.kind, srcPath.view(), sourcesDir, outputPath)
 }
 
 /// Compiles and runs a test suite for [`artifact`] with 100% pure-Dark live reporting via
@@ -1303,168 +639,156 @@ runTestSuite :: fn(
 ) -> bool {
     caps := term.stdoutCaps()
     srcPath := joinPath(artifact.rootDir, artifact.entry)
-    sv := srcPath.view()
     sourcesDir := if artifact.rootDir == "." || artifact.rootDir.isEmpty() { "" } else { artifact.rootDir }
     binPath := f"{outDir}/{artifact.name}_tests"
-    bv := binPath.view()
 
-    testing.printCompiling(artifact.entry, caps)
-
-    job := unsafe { hostJobNew() }
+    job := Job.new()
     opts := artifact.options
-    modeTag: i64 = match opts.mode {
-        .debug   => 0,
-        .release => 1,
-        .profile => 2,
-        .test    => 3,
-    }
-    _ = unsafe { hostJobOptions(job, modeTag, -1, 1, opts.fastMath.toMask().to(i64), 0, 0) }
-    flt := testOpts.filter.unwrapOr("")
-    _ = unsafe {
-        hostJobTest(job, if testOpts.skipSlow { 1 } else { 0 }, flt.asBytes().asPtr(), flt.len())
-    }
+    job.setOptions(mode = opts.mode, safety = .on, fastMath = opts.fastMath)
+    job.setTest(testOpts)
     for i in 0..extraDefines.len() {
         c := extraDefines[i]
         valStr := c.value.toString()
-        vv := valStr.view()
-        _ = unsafe { hostJobDefine(job, c.name.asBytes().asPtr(), c.name.len(), vv.asBytes().asPtr(), vv.len()) }
+        job.define(c.name, valStr.view())
     }
     for i in 0..artifact.defines.len() {
         c := artifact.defines[i]
         valStr := c.value.toString()
-        vv := valStr.view()
-        _ = unsafe { hostJobDefine(job, c.name.asBytes().asPtr(), c.name.len(), vv.asBytes().asPtr(), vv.len()) }
+        job.define(c.name, valStr.view())
     }
     for i in 0..extraLinks.len() {
-        l := extraLinks[i]
-        _ = unsafe { hostJobLink(job, linkKindTag(l.kind), l.name.asBytes().asPtr(), l.name.len()) }
+        job.link(extraLinks[i])
     }
     for i in 0..artifact.links.len() {
-        l := artifact.links[i]
-        _ = unsafe { hostJobLink(job, linkKindTag(l.kind), l.name.asBytes().asPtr(), l.name.len()) }
+        job.link(artifact.links[i])
     }
     for i in 0..extraLinkArgs.len() {
-        a := extraLinkArgs[i].text
-        _ = unsafe { hostJobLinkArg(job, a.asBytes().asPtr(), a.len()) }
+        job.linkArg(extraLinkArgs[i].text)
     }
 
-    count := unsafe {
-        hostTestPrepare(
-            job,
-            sv.asBytes().asPtr(), sv.len(),
-            sourcesDir.asBytes().asPtr(), sourcesDir.len(),
-            bv.asBytes().asPtr(), bv.len(),
-        )
-    }
-    if count < 0 {
-        return false
-    }
+    job.startTest(srcPath.view(), sourcesDir, binPath.view())
 
-    n := count.to(usize, .wrap)
-    testing.printHeader(artifact.entry, n, caps)
-    if n == 0 {
-        testing.printSummary(0, 0, 0, 0u64, 48, caps)
-        _ = unsafe { hostTestCleanup(job) }
-        return true
-    }
-
-    // Pre-scan max label width for clean right-aligned durations.
     maxLabel: usize = 28
-    nameBuf: [256]u8 = _
-    ignBuf: [256]u8 = _
-    panBuf: [256]u8 = _
-    detailBuf: [1024]u8 = _
-    for i in 0..n {
-        idx := i.to(i64)
-        nlen := unsafe { hostTestMeta(job, idx, 0, Ptr.of(nameBuf).cast(u8), 256usize) }
-        slow := unsafe { hostTestMeta(job, idx, 3, Ptr.of(nameBuf).cast(u8), 0usize) } != 0
-        plen := unsafe { hostTestMeta(job, idx, 2, Ptr.of(panBuf).cast(u8), 256usize) }
-        extra: usize = if slow { 7 } else if plen >= 0 { 9 } else { 0 }
-        w := (if nlen > 0 { nlen.to(usize, .wrap) } else { 0 }) + extra
-        if w > maxLabel { maxLabel = w }
-    }
-
     passed: usize = 0
     failed: usize = 0
     skipped: usize = 0
-    totalUs: u64 = 0
+    sawHeader := false
     failedIndices := Vec(usize).new()
 
-    for i in 0..n {
-        idx := i.to(i64)
-        nlen := unsafe { hostTestMeta(job, idx, 0, Ptr.of(nameBuf).cast(u8), 256usize) }
-        name := if nlen > 0 {
-            unsafe { str.fromBytesUnchecked(Slice(u8).fromRaw(Ptr.of(nameBuf).cast(u8), nlen.to(usize, .wrap))) }
-        } else {
-            ""
-        }
-        slow := unsafe { hostTestMeta(job, idx, 3, Ptr.of(nameBuf).cast(u8), 0usize) } != 0
-        ilen := unsafe { hostTestMeta(job, idx, 1, Ptr.of(ignBuf).cast(u8), 256usize) }
-        plen := unsafe { hostTestMeta(job, idx, 2, Ptr.of(panBuf).cast(u8), 256usize) }
+    suiteTimer := Stopwatch.start()
+    spinFrame: usize = 0
+    activeLabel := f"compiling {artifact.entry}"
+    testing.printSpinner(activeLabel.view(), spinFrame, caps)
 
-        if ilen >= 0 {
-            skipped += 1
-            reason := unsafe { str.fromBytesUnchecked(Slice(u8).fromRaw(Ptr.of(ignBuf).cast(u8), ilen.to(usize, .wrap))) }
-            testing.printResult(name, .skipped, reason = reason, padWidth = maxLabel, caps = caps)
-            continue
+    doneStatus: i32 = 0
+    while true {
+        match job.nextEvent(80) {
+            .phase((p, target)) => {
+                evTarget := if !target.isEmpty() { target } else { artifact.entry }
+                activeLabel = f"{p.label()} {evTarget}"
+                spinFrame = 0
+                testing.printSpinner(activeLabel.view(), spinFrame, caps)
+            },
+            .testsReady(count) => {
+                sawHeader = true
+                for i in 0..count {
+                    name := job.testName(i)
+                    slow := job.testIsSlow(i)
+                    hasPanics := job.testPanics(i).isSome()
+                    extra: usize = if slow { 7 } else if hasPanics { 9 } else { 0 }
+                    w := name.len() + extra
+                    if w > maxLabel { maxLabel = w }
+                }
+                testing.printHeader(artifact.entry, count, caps)
+                suiteTimer.reset()
+            },
+            .testStarting(i) => {
+                activeLabel = f"{job.testName(i)}"
+                spinFrame = 0
+                testing.printRunning(activeLabel.view(), spinFrame, caps)
+            },
+            .tick => {
+                spinFrame += 1
+                testing.printSpinner(activeLabel.view(), spinFrame, caps)
+            },
+            .testSkipped(i) => {
+                skipped += 1
+                name := job.testName(i)
+                reason := job.testIgnore(i).unwrapOr("slow")
+                testing.printResult(name, .skipped, reason = reason, padWidth = maxLabel, caps = caps)
+            },
+            .testFinished((i, ok, elapsed)) => {
+                name := job.testName(i)
+                slow := job.testIsSlow(i)
+                hasPanics := job.testPanics(i).isSome()
+                tag := if slow { " (slow)" } else if hasPanics { " (panics)" } else { "" }
+                if ok {
+                    passed += 1
+                    testing.printResult(name, .passed, tag = tag, elapsed = elapsed, padWidth = maxLabel, caps = caps)
+                } else {
+                    failed += 1
+                    failedIndices.push(i)
+                    testing.printResult(name, .failed, elapsed = elapsed, padWidth = maxLabel, caps = caps)
+                }
+            },
+            .done(st) => {
+                doneStatus = st
+                break
+            },
+            .declared(_) => {
+                job.reply(.keep)
+            },
         }
-        if testOpts.skipSlow && slow {
-            skipped += 1
-            testing.printResult(name, .skipped, reason = "slow", padWidth = maxLabel, caps = caps)
-            continue
-        }
+    }
 
-        // Show live running indicator before spawning this test's isolated process!
-        testing.printRunning(name, caps)
-        ok := unsafe { hostTestExec(job, idx) } != 0
-        us := unsafe { hostTestElapsedUs(job, idx) }.to(u64, .wrap)
-        totalUs += us
-
-        tag := if slow { " (slow)" } else if plen >= 0 { " (panics)" } else { "" }
-        if ok {
-            passed += 1
-            testing.printResult(name, .passed, tag = tag, elapsedUs = us, padWidth = maxLabel, caps = caps)
-        } else {
-            failed += 1
-            failedIndices.push(i)
-            testing.printResult(name, .failed, elapsedUs = us, padWidth = maxLabel, caps = caps)
-        }
+    if !sawHeader {
+        job.cleanup()
+        return false
     }
 
     // Print failure boxes for any failed tests.
     for fi in 0..failedIndices.len() {
-        idx := failedIndices[fi].to(i64)
-        nlen := unsafe { hostTestMeta(job, idx, 0, Ptr.of(nameBuf).cast(u8), 256usize) }
-        dlen := unsafe { hostTestMeta(job, idx, 4, Ptr.of(detailBuf).cast(u8), 1024usize) }
-        if nlen > 0 && dlen > 0 {
-            name := unsafe { str.fromBytesUnchecked(Slice(u8).fromRaw(Ptr.of(nameBuf).cast(u8), nlen.to(usize, .wrap))) }
-            detail := unsafe { str.fromBytesUnchecked(Slice(u8).fromRaw(Ptr.of(detailBuf).cast(u8), dlen.to(usize, .wrap))) }
-            testing.printFailureBox(name, detail, caps)
+        idx := failedIndices[fi]
+        name := job.testName(idx)
+        if job.testDetail(idx) is .some(detail) {
+            if !name.isEmpty() && !detail.isEmpty() {
+                testing.printFailureBox(name, detail, caps)
+            }
         }
     }
 
     ruleW := if maxLabel + 14 > 48 { maxLabel + 14 } else { 48 }
-    testing.printSummary(passed, failed, skipped, totalUs, ruleW, caps)
-    _ = unsafe { hostTestCleanup(job) }
-    return failed == 0
+    testing.printSummary(passed, failed, skipped, suiteTimer.elapsed(), ruleW, caps)
+    job.cleanup()
+    return failed == 0 && doneStatus == 0
+}
+
+/// Starts compiling [`artifact`] asynchronously in-process and returns a [`Job`] handle for
+/// driving [`Job.nextEvent`] and [`Job.reply`].
+startCompile :: fn(
+    artifact: Artifact,
+    outputPath: str,
+    subscribe: []EventKind = [],
+) -> Job {
+    job := Job.new()
+    opts := artifact.options
+    job.setOptions(mode = opts.mode, fastMath = opts.fastMath)
+    if subscribe.len() > 0 {
+        job.subscribe(subscribe)
+    }
+    srcPath := joinPath(artifact.rootDir, artifact.entry)
+    sourcesDir := if artifact.rootDir == "." || artifact.rootDir.isEmpty() { "" } else { artifact.rootDir }
+    job.startCompile(artifact.kind, srcPath.view(), sourcesDir, outputPath)
+    return job
 }
 
 /// Runs a built executable at [`path`] with [`args`], returning its exit code.
 runBinary :: fn(path: str, args: []str = []) -> i32 {
-    rid := unsafe { hostRunNew() }
+    cmd := Command.new()
     for i in 0..args.len() {
-        a := args[i]
-        _ = unsafe { hostRunArg(rid, a.asBytes().asPtr(), a.len()) }
+        cmd.arg(args[i])
     }
-    return unsafe { hostRunExec(rid, path.asBytes().asPtr(), path.len()) }
-}
-
-/// Returns `true` if [`path`] exists relative to the project root.
-pathExists :: fn(path: str) -> bool = unsafe { hostExists(path.asBytes().asPtr(), path.len()) } != 0
-
-/// Reports a build error message and marks the build as failed.
-fail :: fn(message: str) {
-    _ = unsafe { hostFail(message.asBytes().asPtr(), message.len()) }
+    return cmd.exec(path)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1493,18 +817,6 @@ CommandKind :: enum: u8 {
     doc,
     test,
     custom,
-}
-
-extend DocFormat: Field {
-    empty :: fn() -> Self = .html
-    accept :: fn(inout self, text: str) -> () ! str from(text) {
-        if text == "html" { self = .html; return .ok(()) }
-        if text == "markdown" || text == "md" { self = .markdown; return .ok(()) }
-        if text == "json" { self = .json; return .ok(()) }
-        return .err("expected html, markdown (md), or json")
-    }
-    flag :: fn() -> bool = false
-    required :: fn() -> bool = true
 }
 
 /// Typed CLI options for `dark build` and `dark run`, parsed directly by `std.cli`.
@@ -1629,9 +941,10 @@ Runner :: struct {
 
 /// Default package discovery: registers `main.dk` or `src/main.dk` if present.
 defaultPackages :: fn(w: inout Workspace) {
-    if pathExists("main.dk") {
+    root := Path.new(projectRoot())
+    if root.join(Path.new("main.dk")).exists() {
         w.package(path = ".", entry = "main.dk")
-    } else if pathExists("src/main.dk") {
+    } else if root.join(Path.new("src/main.dk")).exists() {
         w.package(path = "src", entry = "main.dk")
     }
 }
@@ -1701,8 +1014,8 @@ start :: fn(args: []str) -> Runner {
     }
 
     parsed := cli.parse(CliOptions, cliInput, .{
-        name = cmdLabel,
-        about = cmdAbout,
+            name = cmdLabel,
+            about = cmdAbout,
     }) ?? { |err|
         code := cli.report(err)
         return .{
@@ -1745,11 +1058,11 @@ start :: fn(args: []str) -> Runner {
 
     docOpts: Option(DocOptions) = if cmd == .doc || parsed.docOut.isSome() || parsed.checkDocs || parsed.doctest {
         .some(.{
-            outDir = parsed.docOut,
-            format = parsed.docFormat.unwrapOr(.html),
-            checkDocs = parsed.checkDocs,
-            doctest = parsed.doctest,
-            filter = parsed.doctestFilter,
+                outDir = parsed.docOut,
+                format = parsed.docFormat.unwrapOr(.html),
+                checkDocs = parsed.checkDocs,
+                doctest = parsed.doctest,
+                filter = parsed.doctestFilter,
         })
     } else {
         .none
@@ -1765,8 +1078,8 @@ start :: fn(args: []str) -> Runner {
             _ => .none,
         }
         Option(TestOptions).some(.{
-            filter = flt,
-            skipSlow = parsed.skipSlow,
+                filter = flt,
+                skipSlow = parsed.skipSlow,
         })
     } else {
         .none
@@ -1848,7 +1161,7 @@ finish :: fn(r: inout Runner) {
         },
     }
     if directInput is .some(named) {
-        if !pathExists(named) {
+        if !Path.new(projectRoot()).join(Path.new(named)).exists() {
             msg := f"there is no `{named}`"
             fail(msg.view())
             r.status = 1
@@ -1935,7 +1248,7 @@ finish :: fn(r: inout Runner) {
                 extraLinkArgs = r.w.linkArgs.asSlice(),
                 extraLlvmArgs = r.w.llvmArgs.asSlice(),
                 doc = r.docOptions,
-            testOpts = r.testOptions,
+                testOpts = r.testOptions,
             ) {
                 r.status = 1
             }
@@ -1970,7 +1283,7 @@ finish :: fn(r: inout Runner) {
                 extraLinkArgs = r.w.linkArgs.asSlice(),
                 extraLlvmArgs = r.w.llvmArgs.asSlice(),
                 doc = r.docOptions,
-            testOpts = r.testOptions,
+                testOpts = r.testOptions,
             ) {
                 r.status = 1
                 return
@@ -2088,24 +1401,6 @@ unknownArtifactMessage :: fn(name: str, artifacts: []Artifact) -> String from(na
 // ---------------------------------------------------------------------------------------------------------------------
 // Private Helpers
 // ---------------------------------------------------------------------------------------------------------------------
-
-@private
-triBoolBits :: fn(v: Option(bool), shift: u32) -> i64 {
-    code: i64 = match v {
-        .none        => 0,
-        .some(true)  => 1,
-        .some(false) => 2,
-    }
-    return code << shift.to(i64)
-}
-
-@private
-linkKindTag :: fn(k: LinkKind) -> i64 = match k {
-    .dynamic    => 0,
-    .static     => 1,
-    .framework  => 2,
-    .searchPath => 3,
-}
 
 @private
 joinPath :: fn(dir: str, file: str) -> String from(dir, file) {
